@@ -1,3 +1,7 @@
+import { createLocalRunnerRuntime } from "../factory/lean/runner-adapters.js";
+import { initializeRunnerProvenance } from "../factory/lean/runner-provenance.js";
+import { createLeanStateStore, emptyLedger } from "../factory/lean/state.js";
+import { ProjectFactoryStateStore } from "../factory/project/state.js";
 import { SessionHostFrameTooLargeError } from "../session-host/client.js";
 import { PARENT_SERVER_ID_LABEL } from "@getpaseo/protocol/agent-labels";
 import { PROJECT_FACTORY_ROLE_LABEL } from "../factory/project/roles.js";
@@ -18,7 +22,15 @@ import { expect, test, vi, onTestFinished } from "vitest";
 
 import { spawn } from "node:child_process";
 
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  realpathSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 
 import { join } from "node:path";
 
@@ -5355,6 +5367,352 @@ test("a tool-less agent launches without tools, only on Claude, and stays tool-l
   expectNoTools(reloadedClient.launches[1]);
   await reloaded.flush();
   expect((await reloadedStorage.get(agent.id))?.config?.toolAccess).toBe("none");
+});
+
+test("only reserved local runners require Factory state during recovery and ordinary turns", async () => {
+  const home = realpathSync(mkdtempSync(join(tmpdir(), "factory-provenance-")));
+  onTestFinished(() => rmSync(home, { recursive: true, force: true }));
+  const pool = join(home, "factory", "lean");
+  mkdirSync(pool, { recursive: true });
+  const workspaceId = randomUUID();
+  const projectId = randomUUID();
+  const cwd = join(pool, "runner-workspaces", "a".repeat(64), "foreman-op-1-" + "a".repeat(40));
+  mkdirSync(cwd, { recursive: true });
+  const privateWorkspace = randomUUID();
+  const rows = [{ workspaceId, cwd: home, projectId }];
+  const workspace = {
+    list: async () => rows,
+    get: async (id: string) => rows.find((row) => row.workspaceId === id) ?? null,
+  };
+  const ledger = createLeanStateStore(home);
+  const ledgerReads = vi.spyOn(ledger, "read");
+  const configReads = vi.spyOn(ProjectFactoryStateStore.prototype, "read");
+  onTestFinished(() => configReads.mockRestore());
+  writeFileSync(join(home, "factory", "projects.json"), "broken");
+  const file = join(pool, projectId + ".json");
+  writeFileSync(file, "broken");
+  const path = join(home, "agents");
+  const storage = new AgentStorage(path, logger);
+  const ordinary = randomUUID();
+  const privateId = randomUUID();
+  const instant = new Date().toISOString();
+  const base: StoredAgentRecord = {
+    id: ordinary,
+    cwd: home,
+    workspaceId,
+    provider: "claude",
+    createdAt: instant,
+    updatedAt: instant,
+    lastStatus: "idle",
+    labels: {},
+    config: { toolAccess: "none" },
+  };
+  await storage.upsert({ ...base, factoryRunnerProjectId: projectId });
+  expect((await storage.get(ordinary))?.factoryRunnerProjectId).toBeUndefined();
+  const callTool = vi.fn(async () => ({ content: [] }));
+  function restart() {
+    const registry = new AgentStorage(path, logger);
+    const host = new AgentManager({
+      registry,
+      logger,
+      clients: {
+        claude: new (class extends TestAgentClient {
+          override async createSession(config: AgentSessionConfig) {
+            const session = await super.createSession(config);
+            return Object.assign(session, {
+              describePersistence: () => ({ provider: "claude", sessionId: session.id }),
+            });
+          }
+        })("claude"),
+      },
+      pluginAgentTools: { callTool, detachTools() {}, isToolPluginAvailable: () => true },
+      providerDefinitions: { claude: { enabled: true, derivedFromProviderId: null } },
+    });
+    return { registry, host };
+  }
+  const first = restart();
+  await initializeRunnerProvenance(home, first.registry, first.host, workspace, logger, ledger);
+  expect(ledgerReads).not.toHaveBeenCalled();
+  rows.push({ workspaceId: privateWorkspace, cwd, projectId });
+  await storage.upsert({ ...base, id: privateId, workspaceId: privateWorkspace, cwd });
+  const damaged = restart();
+  await initializeRunnerProvenance(home, damaged.registry, damaged.host, workspace, logger, ledger);
+  expect(ledgerReads).toHaveBeenCalledTimes(1);
+  await expect(
+    damaged.host.createAgent({ provider: "claude", cwd, toolAccess: "none" }, privateId, {
+      workspaceId,
+    }),
+  ).rejects.toThrow("verified project reservation");
+  ledgerReads.mockClear();
+  const agent = await damaged.host.createAgent({ provider: "claude", cwd: home }, ordinary, {
+    workspaceId,
+  });
+  await expect(damaged.host.getToolAccess(agent.id)).resolves.toBe("none");
+  const normal = await damaged.host.createAgent({ provider: "claude", cwd: home }, undefined, {
+    workspaceId,
+  });
+  await expect(damaged.host.getToolAccess(normal.id)).resolves.toBe("default");
+  const tool = {
+    name: "inspect",
+    description: "Inspect the fixture",
+    inputSchema: {},
+    pluginId: "test",
+    pluginInstanceId: "test",
+  };
+  await damaged.host.executePluginTool(tool, normal.id, {});
+  await damaged.host.executePluginTool(tool, agent.id, {});
+  await expect(damaged.host.hasFactoryOperationalRole(agent.id)).resolves.toBe(false);
+  damaged.host.trackFactoryHostRunner(agent.id, null);
+  await expect(damaged.host.hasFactoryOperationalRole(agent.id)).resolves.toBe(false);
+  await expect(damaged.host.executePluginTool(tool, agent.id, {})).rejects.toThrow("unavailable");
+  expect(callTool).toHaveBeenCalledTimes(2);
+  await damaged.host.setAgentMode(normal.id, "default");
+  const result = await damaged.host.runAgent(normal.id, "hello");
+  expect(result).toBeDefined();
+  expect(ledgerReads).not.toHaveBeenCalled();
+  expect(configReads).not.toHaveBeenCalled();
+  await damaged.host.closeAgent(normal.id);
+  await damaged.host.closeAgent(agent.id);
+  await damaged.host.flush();
+
+  // A crash after sealing the reservation left an unmarked Claude acceptance record.
+  const reservedId = randomUUID();
+  const runner = {
+    agentId: privateId,
+    role: "foreman-op" as const,
+    account: "claude",
+    providerType: "claude",
+    accountDefinition: null,
+    attempt: 1,
+    openedAt: instant,
+    serverId: null,
+  };
+  writeFileSync(
+    file,
+    JSON.stringify({
+      ...emptyLedger(),
+      pendingRunnerLaunches: {
+        [privateId]: { workspaceId: privateWorkspace, runner },
+        [reservedId]: { workspaceId: privateWorkspace, runner: { ...runner, agentId: reservedId } },
+      },
+    }),
+  );
+  const restored = restart();
+  await initializeRunnerProvenance(
+    home,
+    restored.registry,
+    restored.host,
+    workspace,
+    logger,
+    ledger,
+  );
+  await expect(restored.host.getToolAccess(reservedId)).resolves.toBe("none");
+  const enrolled = await restored.registry.get(privateId);
+  expect(enrolled?.factoryRunnerProjectId).toBe(projectId);
+  await restored.registry.upsert({ ...enrolled!, factoryRunnerProjectId: "another" });
+  expect((await restored.registry.get(privateId))?.factoryRunnerProjectId).toBe(projectId);
+  const settings = {
+    enabled: true,
+    paused: false,
+    mode: "lean",
+    repository: "example/project",
+    roles: {},
+    workers: { workerProfileId: null, reviewerProfileId: null },
+  };
+  function settingsFile(overrides: Partial<typeof settings>) {
+    writeFileSync(
+      join(home, "factory", "projects.json"),
+      JSON.stringify({
+        schemaVersion: 1,
+        projects: { [projectId]: { ...settings, ...overrides } },
+      }),
+    );
+  }
+  const reopen = () =>
+    restored.host.createAgent({ provider: "claude", cwd, toolAccess: "none" }, privateId, {
+      workspaceId: privateWorkspace,
+    });
+  for (const inactive of [{ paused: true }, { enabled: false }, { mode: "crew" }]) {
+    settingsFile(inactive);
+    await expect(reopen()).rejects.toThrow("reservation is unavailable");
+  }
+  settingsFile({});
+  const saved = {
+    ...runner,
+    workspaceId: privateWorkspace,
+    closedAt: null,
+    closeReason: null,
+    issue: null,
+  };
+  writeFileSync(file, JSON.stringify({ ...emptyLedger(), runners: { [privateId]: saved } }));
+  await expect(
+    restored.host.createAgent({ provider: "claude", cwd, toolAccess: "none" }, privateId, {
+      workspaceId,
+    }),
+  ).rejects.toThrow("reservation is unavailable");
+  const privateRow = rows.find((row) => row.workspaceId === privateWorkspace)!;
+  privateRow.projectId = randomUUID();
+  await expect(reopen()).rejects.toThrow("reservation is unavailable");
+  privateRow.projectId = projectId;
+  writeFileSync(file, JSON.stringify({ ...emptyLedger(), runners: { [privateId]: runner } }));
+  await expect(reopen()).rejects.toThrow("reservation is unavailable");
+  writeFileSync(file, JSON.stringify({ ...emptyLedger(), runners: { [privateId]: saved } }));
+  const acceptance = await reopen();
+  await restored.host.reloadAgentSession(acceptance.id);
+  const unused = () => {
+    throw new Error("Unexpected runner launch during recovery");
+  };
+  const { runners } = createLocalRunnerRuntime({
+    projectId,
+    installation: "test",
+    repository: "example/project",
+    logger,
+    agentManager: restored.host,
+    agentStorage: restored.registry,
+    state: ledger,
+    now: () => new Date(),
+    workspaces: {
+      get: async (id) => {
+        const row = await workspace.get(id);
+        return (
+          row && {
+            ...row,
+            kind: "worktree",
+            displayName: "runner",
+            title: null,
+            branch: null,
+            baseBranch: null,
+            worktreeRoot: cwd,
+            mainRepoRoot: null,
+            isPaseoOwnedWorktree: true,
+            createdAt: instant,
+            updatedAt: instant,
+            archivedAt: null,
+            autoArchivedChangeRequestUrl: null,
+            pinnedAt: null,
+          }
+        );
+      },
+    },
+    github: { rest: unused },
+    createAgent: unused,
+    resolveWorkspace: unused,
+    roleAccounts: unused,
+    accountDefinitions: unused,
+    accounts: {
+      readyProviders: unused,
+      providerType: unused,
+      profileAccount: unused,
+      readUsage: unused,
+      defaultProvider: unused,
+      destinationAccounts: unused,
+    },
+  });
+  const reattach = () => runners.reattach([runner]);
+  expect((await reattach()).attached).toHaveLength(1);
+  privateRow.projectId = randomUUID();
+  await expect(reattach()).rejects.toThrow("active workspace");
+  privateRow.projectId = projectId;
+  const historical = { ...saved, workspaceId: undefined };
+  const historicalLedger = JSON.stringify({
+    ...emptyLedger(),
+    runners: { [privateId]: historical },
+  });
+  writeFileSync(file, historicalLedger);
+  await expect(reattach()).rejects.toThrow("original sealed workspace");
+  expect(readFileSync(file, "utf8")).toBe(historicalLedger);
+  writeFileSync(file, JSON.stringify({ ...emptyLedger(), runners: { [privateId]: saved } }));
+  runners.dispose();
+
+  await expect(restored.host.getToolAccess(acceptance.id)).resolves.toBe("none");
+  await expect(restored.host.setAgentMode(acceptance.id, "plan")).rejects.toThrow("tool boundary");
+  await restored.host.closeAgent(acceptance.id);
+  await restored.host.flush();
+  writeFileSync(join(home, "factory", "projects.json"), "broken");
+  writeFileSync(file, "broken");
+  ledgerReads.mockClear();
+  const again = restart();
+  await initializeRunnerProvenance(home, again.registry, again.host, workspace, logger, ledger);
+  expect(ledgerReads).toHaveBeenCalledTimes(1);
+  await expect(again.host.getToolAccess(privateId)).resolves.toBe("none");
+  await expect(
+    again.host.createAgent({ provider: "claude", cwd, toolAccess: "none" }, privateId, {
+      workspaceId: privateWorkspace,
+    }),
+  ).rejects.toThrow("damaged");
+});
+
+test("Factory Reviewer authority pins its session across creation, mode changes, and reload", async () => {
+  const cwd = mkdtempSync(join(tmpdir(), "factory-review-manager-"));
+  onTestFinished(() => rmSync(cwd, { recursive: true, force: true }));
+  const storage = new AgentStorage(join(cwd, "agents"), logger);
+  function reviewerSession(config: AgentSessionConfig): AgentSession {
+    const session = new TestAgentSession(config);
+    return Object.assign(session, {
+      describePersistence: () => ({ provider: "claude", sessionId: session.id }),
+    });
+  }
+  class ReviewerClient extends TestAgentClient {
+    override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+      this.createdConfigs.push(config);
+      return reviewerSession(config);
+    }
+    override async resumeSession(
+      _handle: AgentPersistenceHandle,
+      config?: Partial<AgentSessionConfig>,
+    ): Promise<AgentSession> {
+      this.resumeOverrides.push(config);
+      return reviewerSession({ provider: "claude", cwd, ...config });
+    }
+  }
+  const client = new ReviewerClient("claude");
+  const host = new AgentManager({
+    clients: { claude: client },
+    providerDefinitions: { claude: { enabled: true, derivedFromProviderId: null } },
+    registry: storage,
+    logger,
+    mcpBaseUrl: "http://127.0.0.1:6767/mcp/agents",
+  });
+  const head = "a".repeat(40);
+  const id = randomUUID();
+  const workspaceId = randomUUID();
+  const config: AgentSessionConfig = {
+    provider: "claude",
+    cwd,
+    factoryReviewHead: head,
+    mcpServers: { injected: { type: "stdio", command: "/usr/bin/false" } },
+  };
+  await expect(host.createAgent(config, id, { workspaceId })).rejects.toThrow(
+    "no authenticated runner record",
+  );
+  host.trackFactoryHostRunner(id, "project");
+  host.setFactoryHostRunnerLookup(async (agent, workspace) =>
+    agent === id && workspace === workspaceId
+      ? { role: "reviewer", account: "claude", head }
+      : null,
+  );
+  try {
+    await host.createAgent(config, id, { workspaceId });
+    expect(client.createdConfigs.at(-1)).toMatchObject({ factoryReviewHead: head, modeId: "plan" });
+    expect(client.createdConfigs.at(-1)?.mcpServers).toBeUndefined();
+    await expect(host.getToolAccess(id)).resolves.toBe("none");
+    await expect(host.setAgentMode(id, "bypassPermissions")).rejects.toThrow(
+      "verified tool boundary",
+    );
+    await host.flush();
+    expect((await storage.get(id))?.config?.factoryReviewHead).toBe(head);
+    await host.reloadAgentSession(id);
+    expect(client.resumeOverrides.at(-1)).toMatchObject({
+      factoryReviewHead: head,
+      modeId: "plan",
+    });
+    await expect(
+      host.reloadAgentSession(id, { factoryReviewHead: "b".repeat(40) }),
+    ).rejects.toThrow("commit cannot change");
+  } finally {
+    if (host.getAgent(id)) await host.closeAgent(id);
+    await host.flush();
+  }
 });
 
 test("createAgent closes and rejects a provider session that cannot honor MCP servers", async () => {

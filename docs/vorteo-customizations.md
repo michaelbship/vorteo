@@ -2989,6 +2989,8 @@ Owner-controlled daemon automation: Installation controls expose a persistent ow
 
 ## Goals, queues and supervised workers
 
+- **Account selection evidence.** Callers can inspect the ranked accounts behind a worker placement decision, including each quota window, its reset, the reading age and the reason an account was excluded. The caller can reserve additional quota above the owner's floor, supply a concurrent-session cap and live count, require measured usage or prefer a different account for review. Ordinary worker launches supply no capacity limit or extra reservation.
+
 The daemon refuses agent-initiated profile switches targeting a governed supervisor, including a switch that names its current preset. Workers carry their supervisor binding in memory and in saved sessions. MCP agents and CLI sessions cannot directly edit account quota policy or automatic account eligibility. A caller with the daemon credential that declares a mobile or browser client is admitted by the existing app check. This identity limitation is tracked in #525. Claude quota readings retain their original observation time during rate limits. See the [worker team rollback guidance](protocol-compatibility.md#worker-teams).
 
 When a workspace split clears the parent label (D6), the thread keeps any governance inherited through its daemon-recorded creator. The fence follows parent labels for older threads without a recorded creator.
@@ -3180,6 +3182,8 @@ Sidebar integration review: shared state is integrated with the published Nova b
 - **Calendar versions.** Versions follow Freed's `YY.M.DDNN` scheme, such as `26.10.3001`, and change only when a release is prepared; the Git commit identifies a build. Legacy `0.11.0-beta.3.vorteo.<counter>` versions sort below every calendar version, so earlier installations are offered the first release. `paseoVersion` in the root manifest records the adopted upstream release. Manifests, internal dependency pins, lockfiles and native metadata stay synchronized through the installed hook. See [Vorteo versions](release.md#vorteo-versions).
 
 ## Incomplete integrations
+
+- A development daemon took a private GitHub issue from its ready label to a pinned merge using separate Builder, Reviewer and Lead sessions on one Codex account. The hosted check passed and GitHub confirmed the reviewed head and merge commit. The Builder needed manual permissions to commit, push and open the pull request.
 
 - **Linux Host adapters.** Inert source reads systemd user services through the pinned user manager and observes process identity through procfs. Linux Host provisioning, protocol support, launcher units, restarts, peer authentication, watchdog signal binding and recovery remain unimplemented. See the [Linux Host hardening](https://github.com/terran-labs/vorteo/issues/40).
 
@@ -3884,3 +3888,17 @@ The installation settings coordinator reuses successful background skill catalog
 Dev Compose uses a [generated, checksum-verified seccomp profile](../docker/multiplex/seccomp/README.md) pinned to moby/profiles seccomp v0.2.3 commit `836ae4d37ef2ec995c77c99fc55f5b5f3af3a897`, retaining the installed Dev namespace and private mount exceptions for bubblewrap and allowing chroot for Chromium's user namespace sandbox. The six unconditional exceptions are explicitly documented and verified against the full upstream policy. Disposable removal probes proved the five bubblewrap allowances necessary for the installed provider; clone3 was unnecessary and removed. Deployments using Docker's default gain six allowances; the installed Dev snapshot gains chroot and drops its redundant clone3 rule. No container capability is added. A mapped non-root user namespace could not chroot under the previous filter; adding only the chroot allowance made that probe succeed. Seccomp filters are immutable for a running container, so applying this policy requires tracked container recreation rather than a daemon source update. Provider browser acceptance remains pending installation.
 
 Vorteo locks the worktrees it creates and cleans up only the requested worktree's registration, preserving worktrees another environment cannot see. New worktrees avoid paths already registered elsewhere. Registration cleanup resolves links before checking ownership; the lock migration supports existing worktrees and removes only Vorteo's own locks for downgrades. See [worktree cleanup](task-delivery.md#archive-a-task).
+
+### Lean Factory
+
+A project enabled in Lean mode discovers trusted ready issues using its repository settings. Dry-run permits discovery. In review rehearsal, the daemon can claim an issue, publish approved changes through the Builder publisher, and record review and acceptance against the pull request head. Merge and release execution require live authority. Existing projects keep their standing Factory roles until the owner selects Lean mode.
+
+The daemon stores Builder plans and review feedback privately. It uses saved launch records to bind managed runners to their project and workspace across restart. An older runner whose workspace identity cannot be verified stays parked for recovery.
+
+### Factory wire contracts
+
+The daemon imports the project and Lean Factory contracts through separate package exports. The app can bundle the same contract sources with Metro.
+
+The Lean delivery executor records each release step before launch. If the daemon loses the result, recovery waits for the owner to resolve that step before another deployment starts.
+
+Lean Factory Builders can return approved file paths to the daemon for a commit, push and pull request scoped to their issue. The worker account picker preserves an extra ten percentage points above the floor when the Builder shares its provider with the Reviewer.

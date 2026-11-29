@@ -171,12 +171,12 @@ import { ProviderUsageService } from "../services/quota-fetcher/service.js";
 import { attachAgentStoragePersistence } from "./persistence-hooks.js";
 import { createAgentMcpServer, serveStatelessAgentMcpRequest } from "./agent/mcp-server.js";
 import {
-  createPaseoToolCatalog,
+  createNativePaseoToolCatalog,
   createPaseoAgentToolManifest,
   type PaseoToolHostDependencies,
 } from "./agent/tools/paseo-tools.js";
 import type { PaseoToolRuntimeContext } from "./agent/tools/types.js";
-import { createAgentProviderRuntime } from "./agent/provider-runtime.js";
+import { createAgentProviderRuntime, factoryAccountRouting } from "./agent/provider-runtime.js";
 import { createSessionHostConnector } from "./session-host/connector.js";
 import type { HostedSessionRouting } from "./session-host/hosted-agent-client.js";
 import { sessionHostPaths } from "./session-host/host-files.js";
@@ -196,6 +196,14 @@ import { switchAgentProfileCommand } from "./agent/profile-switch/command.js";
 import { ProjectFactoryService } from "./factory/project/service.js";
 import { createFactoryHomeClient } from "./execution-installation/factory-home.js";
 import { daemonFactoryAccounts } from "./factory/project/account-choice.js";
+import { initializeRunnerProvenance } from "./factory/lean/runner-provenance.js";
+import { createLeanBootstrap } from "./factory/lean/bootstrap.js";
+import { createNativeDeliveryProvider } from "./factory/lean/delivery-native.js";
+import {
+  createManagedHostBuilderPublication,
+  loadStandaloneBuilderPublication,
+} from "./factory/lean/builder-provisioning.js";
+import { createLeanHandlers } from "./factory/lean/handlers.js";
 import { pickWorkerAccount } from "./agent/account-pool/worker-account.js";
 import { resolveProviderType } from "@getpaseo/protocol/provider-preferences";
 import { profileProvider, resolveDefaultLaunch } from "./system-project/launch-selection.js";
@@ -845,8 +853,11 @@ export async function createPaseoDaemon(
     logger,
   });
   let projectFactoryService: ProjectFactoryService | null = null;
+  let leanFactory: ReturnType<typeof createLeanBootstrap> | null = null;
+  const leanHandlers = createLeanHandlers((projectId) => leanFactory?.runtime(projectId) ?? null);
   const pluginRuntime: PluginService = new PluginService(logger, daemonConfigStore, daemonVersion, {
     factoryProject: () => projectFactoryService,
+    factoryLean: leanHandlers,
     usageAgents: {
       hasAgent: (id) => agentManager.getAgent(id) !== null,
       usageSession: (id) => agentManager.usageSession(id),
@@ -1283,10 +1294,12 @@ export async function createPaseoDaemon(
   });
   const { connector: sessionHostConnector, routing: sessionHostRouting } =
     createDurableSessionsRouting({ paseoHome: config.paseoHome, logger, release: daemonVersion });
+  const factoryHome = createFactoryHomeClient(process.env.VORTEO_INSTALLATION_CLIENT_CONFIG);
   const agentProviderRuntime = await createAgentProviderRuntime({
     paseoHome: config.paseoHome,
     logger,
     snapshotManager: {
+      ...factoryAccountRouting(factoryHome, daemonConfigStore, config.paseoHome, serverId),
       sessionHost: sessionHostRouting,
       refreshTimeoutMs: config.providerCatalogRefreshTimeoutMs,
       runtimeSettings: config.agentProviderSettings,
@@ -1359,6 +1372,20 @@ export async function createPaseoDaemon(
     agentStorage,
   );
   await agentStorage.initialize();
+  const openLeanFactory = await initializeRunnerProvenance(
+    config.paseoHome,
+    agentStorage,
+    agentManager,
+    archiveWorkspaceRegistry,
+    logger,
+  ).then(
+    () => createLeanBootstrap,
+    (err: unknown) => {
+      agentManager.setFactoryHostRunnerLookup(async () => null);
+      logger.warn({ err }, "Lean Factory disabled because runner provenance recovery failed");
+      return () => null;
+    },
+  );
   const reserveRecoveryStops = await reconcileQuotaReserveStartup(agentStorage);
   logger.info({ reserveRecoveryStops }, "Quota reserve startup reconciliation completed");
   const staleQuotaPausesReleased = await agentManager.releaseStaleQuotaPauses();
@@ -2069,13 +2096,161 @@ export async function createPaseoDaemon(
     if (!wsServer) throw new Error("Daemon is not accepting host operations");
     return wsServer.toolHosts();
   };
+  const factoryAccounts = daemonFactoryAccounts({
+    providers: providerSnapshotManager,
+    readUsage: (options) => providerUsageService.listUsage(options),
+    getSettings: () => daemonConfigStore.get(),
+    hosts: factoryHosts,
+    serverId,
+    readInstallationSettings: () => daemonConfigStore.readInstallationSettingsAuthority(),
+  });
+  async function enqueueFactoryMessage(agentId: string, message: string, messageId: string) {
+    const stored = await agentStorage.get(agentId);
+    if (!stored || stored.archivedAt) return false;
+    const agent = await ensureUnarchivedAgentLoaded(agentId, {
+      agentManager,
+      agentStorage,
+      logger,
+    });
+    const rows = await agentManager.getTimelineRows(agent.id);
+    if (
+      rows.some(({ item }) => item.type === "user_message" && item.clientMessageId === messageId)
+    ) {
+      return true;
+    }
+    if (agentManager.hasInFlightRun(agent.id) || agent.pendingPermissions.size > 0) return false;
+    const hold = agent.config.usageLimitHold;
+    if (hold && !hold.releasedAt) return false;
+    await startAgentRun(agentManager, agent.id, formatSystemNotificationPrompt(message), logger, {
+      runOptions: { origin: "agent", clientMessageId: messageId },
+    });
+    return true;
+  }
+  async function openFactoryPublishers() {
+    const standaloneBuilderPublication = await loadStandaloneBuilderPublication({
+      paseoHome: config.paseoHome,
+      standalone:
+        !process.env.VORTEO_INSTALLATION_CLIENT_CONFIG &&
+        !daemonConfigStore.get().sharedProviderPreferences?.installation,
+    }).catch((err: unknown) => {
+      logger.warn({ err }, "Standalone Factory Builder publication is unavailable");
+      return null;
+    });
+    const managedBuilderPublication = createManagedHostBuilderPublication({
+      paseoHome: config.paseoHome,
+      identity: factoryHome ? { environment: factoryHome.environment, serverId } : null,
+    });
+    return {
+      standaloneBuilderPublication,
+      managedBuilderPublication,
+      builderPublication: standaloneBuilderPublication?.forProject,
+    };
+  }
+  const { standaloneBuilderPublication, managedBuilderPublication, builderPublication } =
+    await openFactoryPublishers();
+
+  let factoryShutdown: Promise<void> | undefined;
+  function stopFactory(step?: (label: string) => void): Promise<void> {
+    const settle = (label: string, close: () => Promise<void> | undefined) =>
+      withTimeout({
+        promise: Promise.resolve().then(close),
+        timeoutMs: AGENT_CLOSE_TIMEOUT_MS,
+        label,
+      }).catch((err: unknown) => {
+        logger.warn({ err, label }, "Factory shutdown stage did not finish");
+      });
+    return (factoryShutdown ??= (async () => {
+      step?.("Lean Factory");
+      await settle("Lean Factory shutdown", () => leanFactory?.shutdown());
+      step?.("Factory Builder publishers");
+      await Promise.all([
+        settle("standalone Factory Builder publisher close", () =>
+          standaloneBuilderPublication?.close(),
+        ),
+        settle("managed Factory Builder publisher close", managedBuilderPublication.close),
+      ]);
+    })());
+  }
+  leanFactory = openLeanFactory({
+    delivery: createNativeDeliveryProvider({
+      paseoHome: config.paseoHome,
+      projects: projectRegistry,
+      canRun: () => !agentManager.isRestartDraining(),
+      async isManagedHost() {
+        if (factoryHome?.environment !== "host") return false;
+        const authority = await daemonConfigStore.readInstallationSettingsAuthority();
+        return authority?.environment === "host" && authority.serverId === serverId;
+      },
+      async notifyOwner(payload) {
+        if (config.pushNotificationSender) return config.pushNotificationSender.send(payload);
+        if (!wsServer) throw new Error("The installation push sender is not available.");
+        await wsServer.sendPushNotification(payload);
+      },
+      unavailable(projectId, reason) {
+        logger.warn({ projectId, reason }, "Lean Factory native delivery unavailable");
+      },
+    }),
+    builderPublication,
+    managedBuilderPublication: managedBuilderPublication.forProject,
+    paseoHome: config.paseoHome,
+    serverId,
+    logger,
+    settings: () => daemonConfigStore.get(),
+    readAuthority: () => daemonConfigStore.readInstallationSettingsAuthority(),
+    factoryAccounts,
+    providerSnapshot: () => providerSnapshotManager.listProviders({ wait: false }),
+    readUsage: (options) => providerUsageService.listUsage(options),
+    runner: {
+      agentManager,
+      agentStorage,
+      createAgent,
+      logger,
+    },
+    get localEnvironment() {
+      return factoryHome?.environment;
+    },
+    async ensureConversation(projectId, kind) {
+      return projectFactoryService?.ensureLeanConversation(projectId, kind);
+    },
+    enqueueConversation: enqueueFactoryMessage,
+    workspace: {
+      projects: projectRegistry,
+      workspaces: workspaceRegistry,
+      onWorkspaceChanged: (workspaceId) => void emitWorkspaceUpdatesExternal([workspaceId]),
+    },
+    operations: {
+      questions: {
+        readQuestions: (agentId) => agentManager.readQuestions(agentId),
+        async mutateQuestions(agentId, mutation) {
+          await ensureUnarchivedAgentLoaded(agentId, { agentManager, agentStorage, logger });
+          return agentManager.mutateQuestions(agentId, mutation);
+        },
+      },
+      push: {
+        async send(payload) {
+          if (config.pushNotificationSender) return config.pushNotificationSender.send(payload);
+          await wsServer?.sendPushNotification(payload);
+        },
+      },
+    },
+    async enqueue(runner, message, messageId) {
+      if (runner.serverId !== null) return false;
+      return enqueueFactoryMessage(runner.agentId, message, messageId);
+    },
+  });
   projectFactoryService = new ProjectFactoryService({
     paseoHome: config.paseoHome,
     serverId,
-    home: createFactoryHomeClient(process.env.VORTEO_INSTALLATION_CLIENT_CONFIG),
+    home: factoryHome,
     projects: projectRegistry,
     workspaces: workspaceRegistry,
     agentStorage,
+    get lean() {
+      return leanFactory?.mode;
+    },
+    async canOpenLeanConversation(projectId, repository) {
+      return (await leanFactory?.canOpenConversation(projectId, repository)) === true;
+    },
     createAgent,
     createWorkspace: async (input) => {
       const workspace = await workspaceProvisioning.createWorkspaceForDirectory(
@@ -2118,22 +2293,12 @@ export async function createPaseoDaemon(
         refreshSupport: () => daemonConfigStore.refreshPrimaryConnectionSupport(),
       }),
     profileProvider: (profileId) => profileProvider(profileId, daemonConfigStore.get()),
-    accounts: daemonFactoryAccounts({
-      providers: providerSnapshotManager,
-      readUsage: (options) => providerUsageService.listUsage(options),
-      getSettings: () => daemonConfigStore.get(),
-      hosts: factoryHosts,
-      serverId,
-      readInstallationSettings: () => daemonConfigStore.readInstallationSettingsAuthority(),
-    }),
+    accounts: factoryAccounts,
     hosts: factoryHosts,
     schedules: scheduleService,
     onWorkspacesChanged: (workspaceIds) => void emitWorkspaceUpdatesExternal(workspaceIds),
     logger,
   });
-  void projectFactoryService
-    .start()
-    .catch((error) => logger.warn({ err: error }, "Per-project Factory did not start"));
   let optimizerAgent: { stop: () => void } | null = null;
   const startOptimizerSeeding = (environment: SystemEnvironment) =>
     startOptimizerAgent({
@@ -2339,7 +2504,7 @@ export async function createPaseoDaemon(
     logger,
   });
   const createAgentToolCatalog = (runtime: PaseoToolRuntimeContext) =>
-    createPaseoToolCatalog(createAgentToolHostDependencies(runtime));
+    createNativePaseoToolCatalog(createAgentToolHostDependencies(runtime), leanHandlers);
   const setAgentProviderToolsEnabled = (enabled: boolean) => {
     agentProviderRuntime.setPaseoToolCatalog(
       enabled ? createPaseoAgentToolManifest(createAgentToolHostDependencies({})) : null,
@@ -2633,9 +2798,13 @@ export async function createPaseoDaemon(
             providerSnapshotManager.settlePluginProviders();
             restartRecovery.resumePending();
             await finishSubscriptions.start();
+            leanFactory?.activate();
             checklistMonitoring = true;
             checklistWakes.start();
             wsServer.beginAcceptingConnections();
+            void projectFactoryService
+              ?.start()
+              .catch((error) => logger.warn({ err: error }, "Per-project Factory did not start"));
             const relaySecurityLogger = logger.child({ module: "relay-security" });
             relayRuntime = createRelayRuntime({
               config: {
@@ -2739,6 +2908,8 @@ export async function createPaseoDaemon(
       quotaPreflight.stop();
       wsServer?.prepareForShutdown();
       agentManager.prepareForShutdown();
+      projectFactoryService?.stop();
+      await stopFactory();
       await scheduleService.stop().catch(() => undefined);
       const governedFailures: unknown[] = [];
       try {
@@ -2776,11 +2947,13 @@ export async function createPaseoDaemon(
   };
 
   /** onStep names each awaited stage, so a stalled shutdown reports where it stopped. */
-  const stop = async (options?: { onStep?: (step: string) => void; keepTerminals?: boolean }) => {
+  const stop = async (
+    options: { onStep?: (step: string) => void; keepTerminals?: boolean } = {},
+  ) => {
     // A pending start can finish after shutdown has begun.
     dashboardStopRequested = true;
     const dashboardStopped = dashboard.stop();
-    const step = options?.onStep ?? (() => {});
+    const step = options.onStep ?? (() => {});
     optimizerAgent?.stop();
     projectFactoryService?.stop();
     // A stopped daemon never starts it later, even if seeding settles now.
@@ -2798,6 +2971,7 @@ export async function createPaseoDaemon(
     try {
       await hubRelationships.stop();
     } finally {
+      await stopFactory(step);
       step("dashboard sampling");
       await dashboardStopped;
     }
@@ -2816,7 +2990,7 @@ export async function createPaseoDaemon(
     }
     step("governor observations");
     await governorObservations.stop();
-    const keepTerminals = options?.keepTerminals === true;
+    const keepTerminals = options.keepTerminals === true;
     let terminalShutdownError: unknown = null;
     localCredential = null;
     step("local credential");

@@ -40,6 +40,26 @@ The app checks for the capability and either runs the feature or tells the user 
 
 Existing functionality keeps working across versions. Never gate an established request on a new enhancement: negotiate the optional enhancement at the client boundary and preserve the existing request for older hosts. Whole-turn pagination can require a capability; reading conversation history cannot.
 
+### Lean Factory discovery and owner actions
+
+The optional `server_info.features.factoryLean` flag means the daemon has native Lean read handlers
+and the built-in Factory plugin is loaded. Clients require `true` before sending Lean reads or a
+explicit Factory mode field. The SDK rejects these requests before sending them to older daemons,
+whose strict project request schemas lack the mode field. Existing Crew requests omit the field
+and continue to work.
+Password-authenticated owner connections can read Lean status, view and activity for available
+projects. The flag grants no permission and does not guarantee that a given project has a runtime.
+
+A project view reports optional `readiness.ownerActions` and `readiness.deliveryActions`. Treat
+missing or false values as unavailable. The first needs a verified installation owner transport
+and current intake authority. The second needs the verified transport and a ready delivery
+delegate. A password-authenticated WebSocket can report readiness. Writes require the verified
+installation owner ingress, which rechecks the applicable authority for each request.
+
+Both compatibility guards were staged on 26.11.2700. After 2027-05-28, retire the older-daemon
+absence handling only when the supported daemon floor implements this negotiation. Preserve
+optional wire parsing and the checks for runtime availability and owner authority.
+
 ### Account switch previews and preconditions
 
 The optional `agentProfileSwitchPreview` capability gates `dryRun`, `explanation` and

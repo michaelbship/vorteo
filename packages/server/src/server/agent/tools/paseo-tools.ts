@@ -171,6 +171,7 @@ import { createJournalTools } from "../journal/tools.js";
 import { createChecklistTools } from "../task-checklist/tools.js";
 import { createQuestionTools } from "../questions/tools.js";
 import { createPreviewTools } from "../../previews/tools.js";
+import { isLeanFactoryMethod, type LeanHandlers } from "../../factory/lean/handlers.js";
 
 export interface PaseoToolHostDependencies {
   agentMessages?: () => AgentMessageDelivery;
@@ -232,6 +233,7 @@ export interface PaseoToolHostDependencies {
    * Used for cwd/mode inheritance when agents spawn child agents.
    */
   callerAgentId?: string;
+  /** Set only by the daemon's native catalog, never for the shared-token HTTP MCP route. */
   /**
    * Optional resolver for session-bound speak handlers.
    * Used by hidden voice agents to narrate through daemon-managed TTS.
@@ -689,6 +691,16 @@ export function createPaseoToolCatalog(options: PaseoToolHostDependencies): Pase
   return createToolCatalog(options, options.callerAgentId ? "agent" : "top-level");
 }
 
+export async function createNativePaseoToolCatalog(
+  options: PaseoToolHostDependencies,
+  factoryLean: Pick<LeanHandlers, "invokeAgent">,
+): Promise<PaseoToolCatalog> {
+  const { callerAgentId, agentManager } = options;
+  if (!callerAgentId) return createPaseoToolCatalog(options);
+  const eligible = await agentManager.hasFactoryOperationalRole(callerAgentId);
+  return createToolCatalog(options, "agent", eligible ? factoryLean : undefined);
+}
+
 export function createPaseoAgentToolManifest(
   options: PaseoToolHostDependencies,
 ): Pick<PaseoToolCatalog, "tools"> {
@@ -731,6 +743,7 @@ function toolSwitchRefusal(
 function createToolCatalog(
   options: PaseoToolHostDependencies,
   scope: "agent" | "top-level",
+  factoryLean?: Pick<LeanHandlers, "invokeAgent">,
 ): PaseoToolCatalog {
   const {
     agentManager,
@@ -1014,6 +1027,9 @@ function createToolCatalog(
       input: unknown,
       context: PaseoToolExecutionContext = {},
     ): Promise<PaseoToolResult> {
+      if (callerAgentId && (await agentManager.getToolAccess(callerAgentId)) === "none") {
+        throw new PaseoToolInputError("Daemon tools are unavailable for this agent.");
+      }
       const tool = tools.get(name);
       if (!tool) {
         throw new PaseoToolInputError(`Vorteo tool not found: ${name}`);
@@ -1650,6 +1666,29 @@ function createToolCatalog(
   }
 
   if (scope === "agent") {
+    if (factoryLean) {
+      registerTool(
+        "factory_lean_call",
+        {
+          title: "Call Lean Factory",
+          description:
+            "Read lean Factory status or activity, or decide an event assigned to this Lead session.",
+          inputSchema: {
+            method: z.string().refine(isLeanFactoryMethod),
+            input: z.record(z.string(), z.unknown()),
+          },
+        },
+        async ({ method, input }) => {
+          if (!callerAgentId)
+            throw new PaseoToolInputError("Factory calls require an agent session.");
+          const output = await factoryLean.invokeAgent(callerAgentId, method, input);
+          return {
+            content: [],
+            structuredContent: ensureValidJson(output as Record<string, unknown>),
+          };
+        },
+      );
+    }
     for (const tool of [
       ...createJournalTools(agentManager, callerAgentId),
       ...createChecklistTools(agentManager, callerAgentId),

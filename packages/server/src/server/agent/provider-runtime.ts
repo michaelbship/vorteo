@@ -1,4 +1,8 @@
 import type { Logger } from "pino";
+import type { FactoryHomePort } from "../execution-installation/factory-home.js";
+import type { DaemonConfigStore } from "../daemon-config-store.js";
+import { resolveFactoryCodexAccount } from "../execution-installation/accounts/codex-signin-consumer.js";
+import { findDefaultCodexBinary } from "./providers/codex-app-server-agent.js";
 
 import {
   ProviderSnapshotManager,
@@ -17,6 +21,20 @@ interface CreateAgentProviderRuntimeOptions {
   paseoHome: string;
   logger: Logger;
   snapshotManager: Omit<ProviderSnapshotManagerOptions, "logger" | "openCodeBridge">;
+}
+
+export function factoryAccountRouting(
+  installation: Pick<FactoryHomePort, "environment"> | null,
+  store: DaemonConfigStore,
+  paseoHome: string,
+  serverId: string,
+): Pick<ProviderSnapshotManagerOptions, "resolveFactoryManagedCodexAccount"> {
+  return {
+    resolveFactoryManagedCodexAccount: async (providerId) =>
+      installation?.environment === "host"
+        ? resolveFactoryCodexAccount(store, paseoHome, serverId, providerId, findDefaultCodexBinary)
+        : null,
+  };
 }
 
 export async function createAgentProviderRuntime(

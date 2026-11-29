@@ -7746,6 +7746,21 @@ export class DaemonClient {
    * must not contain a `Uint8Array`.
    */
   async invokePluginRpc(pluginId: string, method: string, input: unknown): Promise<unknown> {
+    const leanMethod = method.startsWith("factory.lean.");
+    const modeChange =
+      (method === "factory.project.enable" || method === "factory.project.configure") &&
+      typeof input === "object" &&
+      input !== null &&
+      "mode" in input &&
+      input.mode !== undefined;
+    // COMPAT(factoryLeanClient): staged on 26.11.2700. Remove the old-daemon guard after
+    // 2027-05-28 once the daemon floor supports mode negotiation; retain availability checks.
+    if (
+      pluginId === "factory" &&
+      (leanMethod || modeChange) &&
+      this.getLastServerInfoMessage()?.features?.factoryLean !== true
+    )
+      throw new Error("Lean Factory is unavailable on this daemon.");
     assertPluginWireValue(input, "input");
     const requestId = this.createRequestId();
     if (!(input instanceof Uint8Array)) {

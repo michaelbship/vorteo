@@ -99,6 +99,11 @@ const SERIALIZABLE_CONFIG_SCHEMA = z
     quotaReserve: QuotaReserveConfigSchema.optional(),
     mcpServers: z.record(z.string(), z.any()).nullable().optional(),
     toolAccess: z.literal("none").optional(),
+    factoryCodexBoundary: z.enum(["checkout-write", "no-tool-effects"]).optional(),
+    factoryReviewHead: z
+      .string()
+      .regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/)
+      .optional(),
   })
   .nullable()
   .optional();
@@ -155,6 +160,7 @@ const STORED_AGENT_SCHEMA = z.object({
   // Daemon-owned and write-once (#360 C2): the governance a Host forwarded with this thread's
   // creation. Only recordForwardedGovernance sets it; every other write keeps the stored value.
   forwardedGovernance: ForwardedGovernanceSchema.optional(),
+  factoryRunnerProjectId: z.string().min(1).optional(),
   workerGovernance: WorkerGovernanceSchema.optional(),
   tasks: z.array(AgentTaskItemSchema).optional(),
   checklistWakeGenerations: z.array(ChecklistWakeGenerationSchema).optional(),
@@ -228,6 +234,8 @@ export type SerializableAgentConfig = Pick<
   | "quotaReserve"
   | "mcpServers"
   | "toolAccess"
+  | "factoryReviewHead"
+  | "factoryCodexBoundary"
 >;
 
 export type StoredAgentRecord = z.infer<typeof STORED_AGENT_SCHEMA>;
@@ -678,6 +686,29 @@ export class AgentStorage {
       { forwardedGovernanceWrite: true },
     );
     return recorded;
+  }
+
+  async recordFactoryRunnerProject(
+    agentId: string,
+    projectId: string,
+    initial?: { agent: ManagedAgent; title: string | null },
+  ): Promise<void> {
+    await this.load();
+    if (!projectId || (initial && initial.agent.id !== agentId))
+      throw new Error("Invalid Factory runner registration.");
+    await this.queueRecordMutation(
+      agentId,
+      (record) => {
+        if (record?.factoryRunnerProjectId === projectId) return null;
+        if (record?.factoryRunnerProjectId)
+          throw new Error("Factory runner project cannot change.");
+        const current =
+          record ?? (initial && toStoredAgentRecord(initial.agent, { title: initial.title }));
+        if (!current) return null;
+        return { ...current, factoryRunnerProjectId: projectId };
+      },
+      { factoryRunnerWrite: true },
+    );
   }
 
   /** Saves local team authority once. Generic snapshots and imports cannot set this field. */
@@ -1512,6 +1543,7 @@ interface RecordMutationOptions {
   questionsWrite?: boolean;
   blockedReviewWrite?: boolean;
   forwardedGovernanceWrite?: boolean;
+  factoryRunnerWrite?: boolean;
   workerGovernanceWrite?: boolean;
 }
 
@@ -1521,14 +1553,20 @@ interface OwnedRecordFields {
   options: RecordMutationOptions;
 }
 
-// Snapshot writers cannot rewrite state owned by dedicated serialized mutations.
-function preserveOwnedRecordFields({ record, existing, options }: OwnedRecordFields): void {
-  if (!options.checklistWrite) preserveManagedChecklist(record, existing);
+function preserveLaunchProvenance({ record, existing, options }: OwnedRecordFields): void {
   // Never set by a snapshot, an import or a full-record write, and never cleared or replaced.
   if (!options.forwardedGovernanceWrite || existing?.forwardedGovernance)
     record.forwardedGovernance = existing?.forwardedGovernance;
+  if (!options.factoryRunnerWrite || existing?.factoryRunnerProjectId)
+    record.factoryRunnerProjectId = existing?.factoryRunnerProjectId;
   if (!options.workerGovernanceWrite || existing?.workerGovernance)
     record.workerGovernance = existing?.workerGovernance;
+}
+
+// Snapshot writers cannot rewrite state owned by dedicated serialized mutations.
+function preserveOwnedRecordFields({ record, existing, options }: OwnedRecordFields): void {
+  if (!options.checklistWrite) preserveManagedChecklist(record, existing);
+  preserveLaunchProvenance({ record, existing, options });
   if (!options.checklistWakeWrite)
     record.checklistWakeGenerations = existing?.checklistWakeGenerations;
   if (!existing) return;
@@ -1548,6 +1586,15 @@ function preserveOwnedRecordFields({ record, existing, options }: OwnedRecordFie
 
 /** Tool access is fixed at creation. No later snapshot or update can widen it. */
 function preserveToolAccess(record: StoredAgentRecord, existing: StoredAgentRecord | null): void {
+  if (existing?.config?.factoryCodexBoundary) {
+    record.config = {
+      ...record.config,
+      factoryCodexBoundary: existing.config.factoryCodexBoundary,
+    };
+  }
+  if (existing?.config?.factoryReviewHead) {
+    record.config = { ...record.config, factoryReviewHead: existing.config.factoryReviewHead };
+  }
   if (existing?.config?.toolAccess === "none" && record.config?.toolAccess !== "none") {
     record.config = { ...record.config, toolAccess: "none" };
   }

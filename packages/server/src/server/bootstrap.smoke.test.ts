@@ -31,6 +31,9 @@ import { createTestAgentClients } from "./test-utils/fake-agent-client.js";
 import { DaemonClient } from "./test-utils/daemon-client.js";
 import { isPlatform } from "../test-utils/platform.js";
 import { findFreePort } from "./service-proxy.js";
+import * as leanFactoryBootstrap from "./factory/lean/bootstrap.js";
+import * as runnerProvenance from "./factory/lean/runner-provenance.js";
+import * as builderProvisioning from "./factory/lean/builder-provisioning.js";
 import {
   configureGitProcessPolicy,
   snapshotGitCommandRuntimeMetrics,
@@ -91,6 +94,96 @@ describe("paseo daemon bootstrap", () => {
       expect(typeof payload.timestamp).toBe("string");
     } finally {
       await daemonHandle.close();
+    }
+  });
+
+  test("starts the daemon with standalone Factory publishing unavailable after a descriptor error", async () => {
+    const failure = new Error("Invalid standalone publisher descriptor");
+    vi.spyOn(builderProvisioning, "loadStandaloneBuilderPublication").mockRejectedValueOnce(
+      failure,
+    );
+    const createFactory = vi.spyOn(leanFactoryBootstrap, "createLeanBootstrap");
+    const handle = await createTestPaseoDaemon({ systemProjectEnabled: false });
+    try {
+      expect(createFactory).toHaveBeenCalledWith(
+        expect.objectContaining({
+          builderPublication: undefined,
+          managedBuilderPublication: expect.any(Function),
+        }),
+      );
+      const health = await fetch(`http://127.0.0.1:${handle.port}/api/health`);
+      expect(health.ok).toBe(true);
+    } finally {
+      await handle.close();
+    }
+  });
+
+  test("keeps ordinary agents available when Factory provenance recovery fails", async () => {
+    vi.spyOn(runnerProvenance, "initializeRunnerProvenance").mockRejectedValueOnce(
+      new Error("Cannot resolve Factory home"),
+    );
+    const openFactory = vi.spyOn(leanFactoryBootstrap, "createLeanBootstrap");
+    const handle = await createTestPaseoDaemon({ systemProjectEnabled: false });
+    try {
+      const manager = handle.daemon.agentManager;
+      const config = { provider: "claude" as const, cwd: os.tmpdir() };
+      expect((await fetch(`http://127.0.0.1:${handle.port}/api/health`)).ok).toBe(true);
+      const options = { workspaceId: undefined };
+      const ordinary = await manager.createAgent(config, undefined, options);
+      expect(manager.getAgent(ordinary.id)).toBeTruthy();
+      await expect(
+        manager.createAgent({ ...config, factoryReviewHead: "a".repeat(40) }, undefined, options),
+      ).rejects.toThrow(/authenticated runner record/);
+      expect(openFactory).not.toHaveBeenCalled();
+    } finally {
+      await handle.close();
+    }
+  });
+
+  test("continues daemon shutdown after stuck Factory startup and publisher close", async () => {
+    const never = new Promise<never>(() => {});
+    const createFactory = leanFactoryBootstrap.createLeanBootstrap;
+    const shutdown = vi.fn(async () => never);
+    vi.spyOn(leanFactoryBootstrap, "createLeanBootstrap").mockImplementationOnce((input) => ({
+      ...createFactory(input),
+      shutdown,
+    }));
+    const standaloneClose = vi.fn(async () => never);
+    vi.spyOn(builderProvisioning, "loadStandaloneBuilderPublication").mockResolvedValueOnce({
+      forProject: () => undefined,
+      close: standaloneClose,
+    });
+    const managedClose = vi.fn(async () => {});
+    vi.spyOn(builderProvisioning, "createManagedHostBuilderPublication").mockReturnValueOnce({
+      forProject: async () => undefined,
+      close: managedClose,
+    });
+    const warnings: string[] = [];
+    const logger = pino(
+      { level: "warn" },
+      {
+        write(line) {
+          const warning = JSON.parse(line) as { label?: string };
+          if (warning.label) warnings.push(warning.label);
+        },
+      },
+    );
+    const handle = await createTestPaseoDaemon({ logger, systemProjectEnabled: false });
+    const steps: string[] = [];
+    try {
+      await handle.daemon.stop({ onStep: (label) => steps.push(label) });
+      expect(shutdown).toHaveBeenCalledOnce();
+      expect(standaloneClose).toHaveBeenCalledOnce();
+      expect(managedClose).toHaveBeenCalledOnce();
+      expect(warnings).toEqual([
+        "Lean Factory shutdown",
+        "standalone Factory Builder publisher close",
+      ]);
+      expect(steps).toEqual(
+        expect.arrayContaining(["Lean Factory", "Factory Builder publishers", "schedules"]),
+      );
+    } finally {
+      await handle.close();
     }
   });
 

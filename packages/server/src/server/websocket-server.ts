@@ -666,6 +666,9 @@ export class VoiceAssistantWebSocketServer {
   private readonly daemonConfigStore: DaemonConfigStore;
   private readonly pushNotifications: PushNotifications;
   private readonly pushNotificationSender: PushNotificationSender;
+  sendPushNotification(payload: Parameters<PushNotificationSender["send"]>[0]): Promise<void> {
+    return this.pushNotificationSender.send(payload);
+  }
   private readonly mcpBaseUrl: string | null;
   private speech!: SpeechService | null;
   private terminalManager!: TerminalManager | null;
@@ -698,6 +701,7 @@ export class VoiceAssistantWebSocketServer {
   private eventLoopDelayMonitor: ReturnType<typeof monitorEventLoopDelay> | null = null;
   private unsubscribeSpeechReadiness: (() => void) | null = null;
   private unsubscribeBootstrapAvailability: (() => void) | null = null;
+  private unsubscribeLeanAvailability: (() => void) | null = null;
   private unsubscribeDaemonConfigChange: (() => void) | null = null;
   private readonly providerUsageService: ProviderUsageService;
   private readonly providerLoginService: ProviderLoginService;
@@ -994,7 +998,7 @@ export class VoiceAssistantWebSocketServer {
     });
 
     this.wss = this.createWebSocketServer(server, wsConfig, auth);
-    this.subscribeBootstrapAvailability();
+    this.subscribeCapabilityAvailability();
     this.startRuntimeMetricsInterval();
     this.startApplicationSocketLeaseInterval();
 
@@ -1416,6 +1420,8 @@ export class VoiceAssistantWebSocketServer {
     this.unsubscribeSpeechReadiness = null;
     this.unsubscribeBootstrapAvailability?.();
     this.unsubscribeBootstrapAvailability = null;
+    this.unsubscribeLeanAvailability?.();
+    this.unsubscribeLeanAvailability = null;
     this.unsubscribeDaemonConfigChange?.();
     this.unsubscribeDaemonConfigChange = null;
     this.unsubscribeTerminalActivity?.();
@@ -2368,6 +2374,7 @@ export class VoiceAssistantWebSocketServer {
   }
 
   private buildServerInfoStatusPayload(session: Session): ServerInfoStatusPayload {
+    const leanAvailable = this.pluginRuntime?.supportsLeanFactoryReads?.() === true;
     return {
       status: "server_info",
       protocolVersion: WS_PROTOCOL_VERSION,
@@ -2387,6 +2394,7 @@ export class VoiceAssistantWebSocketServer {
         // COMPAT(workspaceTitleSuggestions): added in v0.7.2, remove gate after 2027-03-10.
         // Advertise RPC support independently of catalog freshness.
         workspaceTitleSuggestions: true,
+        ...(leanAvailable ? { factoryLean: true } : {}),
         connectedHosts: true,
         hostMultiplexing: true,
         // COMPAT(servicePrincipals): added 2026-11-03, remove gate after 2027-05-03.
@@ -2734,11 +2742,15 @@ export class VoiceAssistantWebSocketServer {
     });
   }
 
-  private subscribeBootstrapAvailability(): void {
+  private subscribeCapabilityAvailability(): void {
     this.unsubscribeBootstrapAvailability =
       this.coordinatorBootstrap?.subscribeAvailability?.(() =>
         this.broadcastCapabilitiesUpdate(),
       ) ?? null;
+    this.unsubscribeLeanAvailability =
+      this.pluginRuntime?.subscribe((id) => {
+        if (id === "factory") this.broadcastCapabilitiesUpdate();
+      }) ?? null;
   }
 
   private broadcastCapabilitiesUpdate(): void {

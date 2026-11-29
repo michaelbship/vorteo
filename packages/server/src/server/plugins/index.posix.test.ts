@@ -20,6 +20,8 @@ import pino from "pino";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { DaemonConfigStore } from "../daemon-config-store.js";
 import { PluginService } from "./index.js";
+import { createLeanHandlers, type LeanProjectRuntime } from "../factory/lean/handlers.js";
+import { emptyLedger } from "../factory/lean/state.js";
 import { BuiltinPluginLoader } from "./builtin/index.js";
 import { ManagedPluginSources } from "./managed-source.js";
 import type { PluginProviderMetadata } from "./plugin-process-protocol.js";
@@ -50,6 +52,30 @@ it.each([
   { builtin: false, loaded: true, method: "factory.project.get", delegated: false },
   { builtin: true, loaded: false, method: "factory.project.get", delegated: false },
   { builtin: true, loaded: true, method: "factory.command", delegated: false },
+  { builtin: true, loaded: true, method: "factory.lean.status", lean: true, delegated: true },
+  {
+    builtin: true,
+    loaded: true,
+    method: "factory.lean.status",
+    unavailable: true,
+    delegated: false,
+  },
+  {
+    builtin: true,
+    loaded: false,
+    method: "factory.lean.status",
+    lean: true,
+    unavailable: true,
+    delegated: false,
+  },
+  {
+    builtin: false,
+    loaded: true,
+    method: "factory.lean.status",
+    lean: true,
+    unavailable: true,
+    delegated: false,
+  },
   {
     builtin: true,
     loaded: true,
@@ -88,15 +114,92 @@ it.each([
         runtime,
         builtinPlugins: new BuiltinPluginLoader(home, scenario.builtin ? ["factory"] : []),
         factoryProject: () => ({ invoke: native }),
+        ...("lean" in scenario
+          ? {
+              factoryLean: { invokeSocket: native, invokeOwner: native, invokeAgent: native },
+            }
+          : {}),
       },
     );
+    expect(service.supportsLeanFactoryReads()).toBe(
+      "lean" in scenario && !("unavailable" in scenario),
+    );
     const input = { projectId: "project" };
+    if ("unavailable" in scenario) {
+      await expect(service.invokePluginRpc("factory", scenario.method, input)).rejects.toThrow(
+        "Lean Factory is unavailable",
+      );
+      expect(native).not.toHaveBeenCalled();
+      expect(fallback).not.toHaveBeenCalled();
+      return;
+    }
     const result = await service.invokePluginRpc("factory", scenario.method, input);
     expect(result).toBe(scenario.delegated ? "native-result" : "plugin-result");
     expect(scenario.delegated ? native : fallback).toHaveBeenCalledTimes(1);
     expect(scenario.delegated ? fallback : native).not.toHaveBeenCalled();
   },
 );
+
+it("Lean read availability does not authorize owner writes without a ready verified ingress", async () => {
+  const ledger = emptyLedger();
+  const unexpected = () => {
+    throw new Error("Unexpected Factory effect");
+  };
+  const runtime: LeanProjectRuntime = {
+    state: { read: async () => ledger, mutate: async () => unexpected() },
+    get acceptance() {
+      return unexpected();
+    },
+    get activity() {
+      return unexpected();
+    },
+    get intent() {
+      return unexpected();
+    },
+    status: async () => ({
+      projectId: "project",
+      mode: "lean",
+      installation: "host/project",
+      revision: 1,
+      lanes: [],
+      issues: [],
+      escalations: [],
+      alerts: [],
+    }),
+    holdsIntake: async () => true,
+    sessionOwnsEvent: async () => unexpected(),
+    decide: async () => unexpected(),
+    notifyEscalation: async () => unexpected(),
+    applyAnswer: async () => unexpected(),
+  };
+  const mutate = { projectId: "project", issue: 1, quotes: ["Approved"], notes: "" };
+  const owner = { principalId: "owner", credential: "password" };
+  for (const ports of [
+    {},
+    {
+      ownerIngressReady: async () => {
+        throw new Error("Unavailable");
+      },
+    },
+  ]) {
+    const handlers = createLeanHandlers(() => runtime, undefined, ports);
+    await expect(
+      handlers.invokeSocket("factory.lean.view", { projectId: "project" }, owner),
+    ).resolves.toMatchObject({ readiness: { ownerActions: false, deliveryActions: false } });
+    await expect(handlers.invokeOwner("factory.lean.intent.set", mutate)).rejects.toThrow(
+      "Verified Factory owner actions are unavailable",
+    );
+    await expect(handlers.invokeSocket("factory.lean.intent.set", mutate, owner)).rejects.toThrow(
+      "verified installation owner session",
+    );
+  }
+  const ready = createLeanHandlers(() => runtime, undefined, {
+    ownerIngressReady: async () => true,
+  });
+  await expect(
+    ready.invokeSocket("factory.lean.view", { projectId: "project" }, owner),
+  ).resolves.toMatchObject({ readiness: { ownerActions: true, deliveryActions: false } });
+});
 
 it("Factory delegation rejects native project failure without plugin fallback", async () => {
   const home = await mkdtemp(path.join(tmpdir(), "factory-failed-delegate-"));

@@ -152,6 +152,42 @@ import { createWorkspaceProvisioningService } from "../session/workspace-provisi
 
 const REPO_CWD = resolvePath("/tmp/repo");
 
+it("lists Factory only for an eligible caller and forwards the bound agent identity", async () => {
+  const { agentManager, agentStorage } = createTestDeps();
+  agentManager.hasFactoryOperationalRole = async (agentId) => agentId === "lead";
+  const toolAccess = vi.fn(async (): Promise<"default" | "none"> => "default");
+  agentManager.getToolAccess = toolAccess;
+  const invokeAgent = vi.fn(async () => ({ ok: true }));
+  const options = {
+    agentManager,
+    agentStorage,
+    logger: createTestLogger(),
+    providerSnapshotManager: createClaudeOnlyManager(),
+  };
+  const tool = "factory_lean_call";
+  const factoryLean = { invokeAgent };
+  const ordinary = await createNativePaseoToolCatalog(
+    { ...options, callerAgentId: "ordinary" },
+    factoryLean,
+  );
+  expect(ordinary.tools.has(tool)).toBe(false);
+  expect((await createNativePaseoToolCatalog(options, factoryLean)).tools.has(tool)).toBe(false);
+
+  const catalog = await createNativePaseoToolCatalog(
+    { ...options, callerAgentId: "lead" },
+    factoryLean,
+  );
+  const method = "factory.lean.status";
+  const input = { projectId: "project" };
+  await expect(catalog.executeTool(tool, { method, input })).resolves.toMatchObject({
+    structuredContent: { ok: true },
+  });
+  expect(invokeAgent).toHaveBeenCalledExactlyOnceWith("lead", method, input);
+  toolAccess.mockResolvedValue("none");
+  await expect(catalog.executeTool(tool, { method, input })).rejects.toThrow("unavailable");
+  expect(invokeAgent).toHaveBeenCalledTimes(1);
+});
+
 it("switch tool enforces policy, caller scope and exact batch membership", async () => {
   const home = await mkdtemp(join(tmpdir(), "mcp-switch-"));
   const logger = createTestLogger();
@@ -672,6 +708,7 @@ function buildAgentManagerSpies() {
     hydrateTimelineFromProvider: vi.fn().mockResolvedValue(undefined),
     appendTimelineItem: vi.fn().mockResolvedValue(undefined),
     emitLiveTimelineItem: vi.fn().mockResolvedValue(undefined),
+    getToolAccess: vi.fn().mockResolvedValue("default"),
     getPluginTools: () => [],
     reloadStalePluginSession: async () => {},
     hasInFlightRun: vi.fn().mockReturnValue(false),
@@ -1035,6 +1072,10 @@ class FakeBrowserToolsBroker {
 }
 
 class BoundaryAgentManagerFake {
+  public async getToolAccess(): Promise<"default"> {
+    return "default";
+  }
+
   public getPluginTools(): [] {
     return [];
   }
@@ -9380,7 +9421,11 @@ describe("local durable finish subscription MCP wiring", () => {
 import { TaskOwnerEvidenceStore } from "../authorization/task-owner-evidence.js";
 
 import { createAgentCommand } from "./create-agent/create.js";
-import { createPaseoToolCatalog, createPaseoAgentToolManifest } from "./tools/paseo-tools.js";
+import {
+  createNativePaseoToolCatalog,
+  createPaseoToolCatalog,
+  createPaseoAgentToolManifest,
+} from "./tools/paseo-tools.js";
 import { createJournalTools } from "./journal/tools.js";
 import { createChecklistTools } from "./task-checklist/tools.js";
 import { createQuestionTools } from "./questions/tools.js";

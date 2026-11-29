@@ -11,6 +11,7 @@ function connection(
     broadcasts?: boolean;
     browserHost?: { hostKind: string; supportedCommands: string[] };
     acknowledgeTimelineReads?: boolean;
+    factoryLean?: boolean;
   } = {},
 ) {
   const sent: Array<{
@@ -45,6 +46,9 @@ function connection(
                 features: {
                   ...(options.ownedSubscriptions === false ? {} : { ownedSubscriptions: true }),
                   workspaceMultiplicity: options.workspaceMultiplicity ?? true,
+                  ...(options.factoryLean === undefined
+                    ? {}
+                    : { factoryLean: options.factoryLean }),
                   selectiveAgentTimeline: !options.broadcasts,
                   explicitEventSubscriptions: !options.broadcasts,
                 },
@@ -79,6 +83,17 @@ function connection(
           JSON.stringify({
             type: "session",
             message: timelinePage(frame.message.requestId, "epoch", 0),
+          }),
+        );
+      }
+      if (frame.message?.type === "plugin.rpc.invoke.request") {
+        receive(
+          JSON.stringify({
+            type: "session",
+            message: {
+              type: "plugin.rpc.invoke.response",
+              payload: { requestId: frame.message.requestId, output: { accepted: true } },
+            },
           }),
         );
       }
@@ -151,6 +166,44 @@ test("a plain client advertises every protocol capability and no browser host", 
     await h.client.close();
   }
 });
+
+test.each([undefined, false, true])(
+  "only sends new Factory requests with advertised capability %s",
+  async (factoryLean) => {
+    const h = connection({ factoryLean });
+    try {
+      const ready = h.client.connect();
+      h.open();
+      await ready;
+      const project = { projectId: "project", repository: "owner/repo" };
+      await expect(
+        h.client.invokePluginRpc("factory", "factory.project.enable", project),
+      ).resolves.toEqual({ accepted: true });
+      const lean = h.client.invokePluginRpc("factory", "factory.lean.view", {
+        projectId: "project",
+      });
+      const enable = h.client.invokePluginRpc("factory", "factory.project.enable", {
+        ...project,
+        mode: "lean",
+      });
+      if (factoryLean === true) {
+        await expect(lean).resolves.toEqual({ accepted: true });
+        await expect(enable).resolves.toEqual({ accepted: true });
+      } else {
+        await Promise.all([
+          expect(lean).rejects.toThrow("Lean Factory is unavailable"),
+          expect(enable).rejects.toThrow("Lean Factory is unavailable"),
+        ]);
+      }
+      const requests = h.sent.filter(
+        ({ message }) => message?.type === "plugin.rpc.invoke.request",
+      );
+      expect(requests).toHaveLength(factoryLean === true ? 3 : 1);
+    } finally {
+      await h.client.close();
+    }
+  },
+);
 
 test("SDK timelines have independent lifetimes and fresh IDs on reconnect", async () => {
   const { createPaseoApi } = await import("./index");
