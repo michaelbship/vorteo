@@ -138,6 +138,16 @@ export const en = {
     repository: "GitHub repository",
     invalid: "Enter a GitHub repository as owner/name.",
     retained: "Factory heartbeats will be removed. Workspaces, agents and history stay.",
+    enableLeanMenu: "Turn on Lean Factory…",
+    enableLean: "Turn on Lean Factory",
+    leanWhereHost:
+      "This turns on Lean Factory on {{server}}, this installation's Host, for {{repository}}. Builders start only when the repository's Factory settings set runners.placement to host; then they run repository code on the Host Mac as the user its daemon runs as, not on the device showing this page. Until then Lean Factory waits and starts none.",
+    leanWhereStandalone:
+      "This turns on Lean Factory on {{server}}, the daemon this desktop app runs, for {{repository}}. Builders that start run repository code on that computer as the user its daemon runs as, not on another device.",
+    leanUnverified: "Lean Factory: open this app from your installation to turn it on",
+    leanProject: "Project: {{project}}",
+    leanOn: "Lean Factory: on",
+    leanPaused: "Lean Factory: paused",
     design: {
       floor: "Floor",
       mission: "Mission",

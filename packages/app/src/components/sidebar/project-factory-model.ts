@@ -11,6 +11,41 @@ export function factoryActions(
   if (state === "paused") return ["resume", "disable"];
   return [];
 }
+/**
+ * Turn-on actions for a project whose Factory is off, given whether its daemon offers Lean. A
+ * project saved off in Lean offers only the explicit Lean action, since a generic enable sends no
+ * mode and the daemon refuses it; crew and unset modes keep the generic action.
+ */
+export function factoryOffActions(
+  mode: string | undefined,
+  leanEligible: boolean,
+): ("enable" | "enableLean")[] {
+  if (mode === "lean") return leanEligible ? ["enableLean"] : [];
+  return leanEligible ? ["enable", "enableLean"] : ["enable"];
+}
+
+/**
+ * Where Lean may be turned on from `serverId`. Enabling claims the repository's Factory home for
+ * the enabling environment, so in an installation only its verified Host may do it: a Dev claim
+ * would keep the Host from turning Lean on later. Outside the installation descriptor, a daemon
+ * the desktop app manages is a verified standalone daemon with no home to claim. Anything else is
+ * `unverified`: nothing proves it is standalone, so it offers no enable.
+ */
+export type LeanEnablePlacement = "host" | "standalone" | "unverified" | "not-host";
+export function leanEnablePlacement(
+  installation: { environments: readonly { kind: string; serverId: string }[] } | null,
+  serverId: string | undefined,
+  desktopManaged: boolean,
+): LeanEnablePlacement {
+  if (!serverId) return "not-host";
+  if (!installation) return desktopManaged ? "standalone" : "unverified";
+  return installation.environments.some(
+    (environment) => environment.kind === "host" && environment.serverId === serverId,
+  )
+    ? "host"
+    : "not-host";
+}
+
 export function factoryRepositoryFromRemote(remote: string | null | undefined) {
   return remote ? (parseGitHubRemoteUrl(remote)?.repo ?? "") : "";
 }

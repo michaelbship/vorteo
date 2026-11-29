@@ -1,7 +1,7 @@
 import { FormTextInput } from "@/components/ui/form-field";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { StyleSheet } from "react-native-unistyles";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import { Text } from "react-native";
 import { create } from "zustand";
 import { useTranslation } from "react-i18next";
@@ -15,6 +15,8 @@ import type { ProjectFactoryState } from "./factory-state";
 export {
   validFactoryRepository,
   factoryActions,
+  factoryOffActions,
+  leanEnablePlacement,
   factoryRepositoryFromRemote,
 } from "./project-factory-model";
 import { validFactoryRepository, factoryRepositoryFromRemote } from "./project-factory-model";
@@ -26,15 +28,32 @@ interface Request {
   onResult: (state: ProjectFactoryState) => void;
   /** Turn on Factory with this thread adopted as the Foreman (#360). Enable only. */
   adoptForeman?: string;
+  /**
+   * Enable only. Lean must be sent explicitly: the daemon accepts it only from the owner's app
+   * (owner-writes.ts), and absent keeps the project's mode, or crew for a new one.
+   */
+  mode?: "lean";
+  /** The project's display name, shown in the Lean confirmation; the path's last part if absent. */
+  projectName?: string;
+  /**
+   * Lean only: the server that receives the enable and its verified placement. Only the
+   * installation's Host is named as the Mac; a standalone daemon runs Builders on its computer.
+   */
+  leanServer?: { label: string; placement: "host" | "standalone" };
+  /** Which open this is. The dialog keys on it and closes the store only while it still owns it. */
+  openId: number;
 }
 const dialog = create<{ request: Request | null }>(() => ({ request: null }));
+// Each open takes a number; a slow remote lookup for an earlier open never replaces a later one.
+let latestOpen = 0;
 export async function openFactoryDialog(
-  request: Omit<Request, "repository"> & {
+  request: Omit<Request, "repository" | "openId"> & {
     serverId: string;
     projectPath: string;
     repository: string | null;
   },
 ) {
+  const open = ++latestOpen;
   let repository = request.repository ?? "";
   if (request.action === "enable" && !repository) {
     try {
@@ -46,13 +65,19 @@ export async function openFactoryDialog(
       /* Manual entry remains available. */
     }
   }
-  dialog.setState({ request: { ...request, repository } });
+  if (open !== latestOpen) return;
+  const projectName = request.projectName ?? request.projectPath.split(/[\\/]/).findLast(Boolean);
+  dialog.setState({
+    request: { ...request, repository, openId: open, ...(projectName ? { projectName } : {}) },
+  });
+}
+/** Closes the dialog only if this open still owns it; a later open is left alone. */
+function closeIfOwned(openId: number) {
+  if (dialog.getState().request?.openId === openId) dialog.setState({ request: null });
 }
 export function ProjectFactoryDialog() {
   const request = dialog((s) => s.request);
-  return request ? (
-    <FactoryDialog key={`${request.projectId}:${request.action}`} request={request} />
-  ) : null;
+  return request ? <FactoryDialog key={request.openId} request={request} /> : null;
 }
 function FactoryDialog({ request }: { request: Request }) {
   const compact = useIsCompactFormFactor();
@@ -60,38 +85,40 @@ function FactoryDialog({ request }: { request: Request }) {
   const [repository, setRepository] = useState(request.repository);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // State lags within one render batch; the ref stops a second press sending a second request.
+  const submitting = useRef(false);
   const close = useCallback(() => {
-    if (!pending) dialog.setState({ request: null });
-  }, [pending]);
+    if (!pending) closeIfOwned(request.openId);
+  }, [pending, request.openId]);
   const submit = useCallback(async () => {
-    if (pending || (request.action === "enable" && !validFactoryRepository(repository))) return;
+    if (submitting.current || (request.action === "enable" && !validFactoryRepository(repository)))
+      return;
+    submitting.current = true;
     setPending(true);
     setError(null);
     try {
       const state = await request.invoke(`factory.project.${request.action}`, {
         projectId: request.projectId,
         ...(request.action === "enable" ? { repository } : {}),
+        ...(request.action === "enable" && request.mode === "lean" ? { mode: "lean" } : {}),
         ...(request.action === "enable" && request.adoptForeman
           ? { adopt: { "factory-intake": request.adoptForeman } }
           : {}),
       });
       request.onResult(state as ProjectFactoryState);
-      dialog.setState({ request: null });
+      closeIfOwned(request.openId);
     } catch (e) {
       setError(e instanceof Error ? e.message : t("projectFactory.failed"));
+      submitting.current = false;
       setPending(false);
     }
-  }, [pending, request, repository, t]);
+  }, [request, repository, t]);
   const onSubmit = useCallback(() => void submit(), [submit]);
   const adopting = request.action === "enable" && !!request.adoptForeman;
-  const header = useMemo(
-    () => ({
-      title: adopting
-        ? t("projectFactory.makeForemanTitle")
-        : t(`projectFactory.${request.action}`),
-    }),
-    [t, request.action, adopting],
-  );
+  const lean = request.action === "enable" && request.mode === "lean";
+  const labels = dialogLabels(request.action, adopting, lean);
+  const confirmLabel = t(labels.confirm);
+  const header = useMemo(() => ({ title: t(labels.title) }), [t, labels.title]);
   const footer = useMemo(
     () => (
       <ActionFooter>
@@ -102,13 +129,11 @@ function FactoryDialog({ request }: { request: Request }) {
           onPress={onSubmit}
           disabled={pending || (request.action === "enable" && !validFactoryRepository(repository))}
         >
-          {adopting
-            ? t("projectFactory.makeForemanConfirm")
-            : t(`projectFactory.${request.action}`)}
+          {confirmLabel}
         </Button>
       </ActionFooter>
     ),
-    [close, pending, t, onSubmit, request.action, repository, adopting],
+    [close, pending, t, onSubmit, request.action, repository, confirmLabel],
   );
   return (
     <AdaptiveModalSheet visible onClose={close} header={header} footer={footer}>
@@ -130,6 +155,24 @@ function FactoryDialog({ request }: { request: Request }) {
           {repository && !validFactoryRepository(repository) ? (
             <Text style={textStyles.text}>{t("projectFactory.invalid")}</Text>
           ) : null}
+          {lean && request.projectName ? (
+            <Text style={textStyles.text} testID="factory-lean-project">
+              {t("projectFactory.leanProject", { project: request.projectName })}
+            </Text>
+          ) : null}
+          {lean ? (
+            <Text style={textStyles.text} testID="factory-lean-where">
+              {t(
+                request.leanServer?.placement === "standalone"
+                  ? "projectFactory.leanWhereStandalone"
+                  : "projectFactory.leanWhereHost",
+                {
+                  server: request.leanServer?.label ?? "",
+                  repository: validFactoryRepository(repository) ? repository : "owner/name",
+                },
+              )}
+            </Text>
+          ) : null}
         </>
       ) : (
         <Text style={textStyles.text}>{t("projectFactory.retained")}</Text>
@@ -141,6 +184,21 @@ function FactoryDialog({ request }: { request: Request }) {
       ) : null}
     </AdaptiveModalSheet>
   );
+}
+
+/** Title and confirm keys: adopting a Foreman, turning on Lean, or the plain action. */
+function dialogLabels(
+  action: Request["action"],
+  adopting: boolean,
+  lean: boolean,
+): { title: string; confirm: string } {
+  if (adopting)
+    return {
+      title: "projectFactory.makeForemanTitle",
+      confirm: "projectFactory.makeForemanConfirm",
+    };
+  if (lean) return { title: "projectFactory.enableLean", confirm: "projectFactory.enableLean" };
+  return { title: `projectFactory.${action}`, confirm: `projectFactory.${action}` };
 }
 
 const textStyles = StyleSheet.create((theme) => ({

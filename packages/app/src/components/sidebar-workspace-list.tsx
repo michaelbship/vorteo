@@ -836,6 +836,7 @@ function ProjectMenuItems({
             surface={surface}
             settingsTarget={settingsTarget}
             projectPath={projectPath}
+            projectName={projectName}
           />
         </>
       ) : (
