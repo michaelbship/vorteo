@@ -24,8 +24,8 @@ const OWNER_ONLY_CONFIGURE_FIELDS = [
  * The owner-only fields a Factory RPC would write, or an empty list when it writes none.
  *
  * - `factory.project.enable` with `adopt` names which thread holds a role. The role record is the
- *   trust anchor for the Factory stage rule, so only the owner may point it at a thread. Enable
- *   without `adopt` stays open: it creates role threads itself and records them.
+ *   trust anchor for the Factory stage rule, so only the owner may point it at a thread.
+ *   Explicit mode selection also requires the owner. Crew enable can omit both fields.
  * - `factory.project.configure`, for the fields above.
  *
  * Every other method, including `factory.project.status.set` (a role's one-line status, which the

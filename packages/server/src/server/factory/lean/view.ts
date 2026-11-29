@@ -2,6 +2,7 @@ import {
   FactoryLeanViewSchema,
   type FactoryLeanStatus,
   type FactoryLeanView,
+  type FactoryShadowObservation,
 } from "@getpaseo/server/factory-lean";
 import type { LeanLedger } from "./types.js";
 
@@ -90,8 +91,9 @@ export function createLeanView(input: {
   readiness: LeanViewReadiness;
   details?: LeanViewDetails | null;
   deliverySnapshot?: LeanDeliverySnapshot | null;
+  shadow?: readonly FactoryShadowObservation[];
 }): FactoryLeanView {
-  const { status, ledger, details, readiness, deliverySnapshot } = input;
+  const { status, ledger, details, readiness, deliverySnapshot, shadow } = input;
   const run =
     deliverySnapshot?.needsOwner ?? deliverySnapshot?.active ?? deliverySnapshot?.queued[0];
   const delivery = run ? deliveryLine(run) : null;
@@ -111,6 +113,7 @@ export function createLeanView(input: {
   const deliveryLock = describeDeliveryLock(ledger.delivery.lock, status.installation);
   return FactoryLeanViewSchema.parse({
     readiness,
+    shadow,
     pendingBeta: describePendingBeta(deliverySnapshot?.pendingBeta),
     delivery,
     deliveryQueue: deliverySnapshot?.queued.map(deliveryQueueLine) ?? [],

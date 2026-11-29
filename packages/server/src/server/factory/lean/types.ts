@@ -380,6 +380,7 @@ export class RevisionConflictError extends Error {
 // ---------------------------------------------------------------------------------------------
 
 export interface LeanModePort {
+  validateRepositoryMode?(repository: string): Promise<void>;
   /** Starts the reconcile loop for a lean project. Idempotent. */
   start(projectId: string): Promise<void>;
   /** Stops it. "pause" and "disable" release this installation's leases after runners push. */

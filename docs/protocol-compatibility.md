@@ -50,6 +50,8 @@ and continue to work.
 Password-authenticated owner connections can read Lean status, view and activity for available
 projects. The flag grants no permission and does not guarantee that a given project has a runtime.
 
+`COMPAT(factoryLeanShadow)` applies to the optional `shadow` field of the Lean view. Added after 26.11.2800. Readers must accept its absence from older daemons. Remove the compatibility handling only after the oldest supported daemon supplies observation history.
+
 A project view reports optional `readiness.ownerActions` and `readiness.deliveryActions`. Treat
 missing or false values as unavailable. The first needs a verified installation owner transport
 and current intake authority. The second needs the verified transport and a ready delivery

@@ -2,7 +2,7 @@ import { realpath } from "node:fs/promises";
 import { join, relative, resolve, sep } from "node:path";
 import type { Logger } from "pino";
 import type { AgentManager } from "../../agent/agent-manager.js";
-import type { AgentStorage } from "../../agent/agent-storage.js";
+import type { AgentStorage, StoredAgentRecord } from "../../agent/agent-storage.js";
 import { ProjectFactoryStateStore, projectFactoryStatePath } from "../project/state.js";
 import type { LaunchLedger } from "./runners.js";
 import { createLeanStateStore } from "./state.js";
@@ -63,27 +63,44 @@ export async function initializeRunnerProvenance(
     return localRunnerBinding(await ledgerStore.read(projectId), id, workspace);
   });
   const records = new Map((await storage.list()).map((record) => [record.id, record]));
-  let pool = join(resolve(home), "factory", "lean", "runner-workspaces");
+  const pools = new Set([join(resolve(home), "factory", "lean", "runner-workspaces")]);
+  const privateWorkspaces = new Set<string>();
   function privateCheckout(cwd: string) {
-    const parts = relative(pool, resolve(cwd)).split(sep);
+    const checkout = resolve(cwd);
+    for (const pool of pools) {
+      const parts = relative(pool, checkout).split(sep);
+      if (
+        parts.length === 2 &&
+        /^[a-f0-9]{64}$/u.test(parts[0]!) &&
+        /^(builder|reviewer|foreman-op)-/u.test(parts[1]!)
+      )
+        return true;
+    }
+    return false;
+  }
+  function needsRecovery(record: StoredAgentRecord): boolean {
     return (
-      parts.length === 2 &&
-      /^[a-f0-9]{64}$/u.test(parts[0]!) &&
-      /^(builder|reviewer|foreman-op)-/u.test(parts[1]!)
+      Boolean(record.workspaceId && privateWorkspaces.has(record.workspaceId)) ||
+      privateCheckout(record.cwd) ||
+      Boolean(record.config?.factoryCodexBoundary || record.config?.factoryReviewHead)
     );
   }
-  // Preserve restrictions even if canonicalizing the home or loading workspaces fails.
-  for (const record of records.values()) {
-    if (record.factoryRunnerProjectId || privateCheckout(record.cwd)) {
-      manager.trackFactoryHostRunner(record.id, record.factoryRunnerProjectId ?? null);
+  try {
+    pools.add(join(await realpath(home), "factory", "lean", "runner-workspaces"));
+  } finally {
+    // Preserve restrictions even if canonicalizing the home or loading workspaces fails.
+    for (const record of records.values()) {
+      if (record.factoryRunnerProjectId || needsRecovery(record)) {
+        manager.trackFactoryHostRunner(record.id, record.factoryRunnerProjectId ?? null);
+      }
     }
   }
-  pool = join(await realpath(home), "factory", "lean", "runner-workspaces");
   const projectsToRecover = new Set<string>();
   const workspaceRows = await workspaces.list();
   const projectByWorkspace = new Map(workspaceRows.map((row) => [row.workspaceId, row.projectId]));
   for (const row of workspaceRows) {
     if (!privateCheckout(row.cwd)) continue;
+    privateWorkspaces.add(row.workspaceId);
     manager.reserveFactoryWorkspace(row.workspaceId);
     if (row.projectId) projectsToRecover.add(row.projectId);
   }
@@ -92,12 +109,9 @@ export async function initializeRunnerProvenance(
       manager.trackFactoryHostRunner(record.id, record.factoryRunnerProjectId);
       continue;
     }
-    if (
-      !privateCheckout(record.cwd) &&
-      !record.config?.factoryCodexBoundary &&
-      !record.config?.factoryReviewHead
-    )
-      continue;
+    // A daemon-registered private workspace can identify an orphaned runner even when
+    // the stored cwd has drifted. Only the ledger can restore its project authority.
+    if (!needsRecovery(record)) continue;
     manager.trackFactoryHostRunner(record.id, null);
     const project = record.workspaceId && projectByWorkspace.get(record.workspaceId);
     if (project) projectsToRecover.add(project);

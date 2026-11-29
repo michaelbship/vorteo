@@ -27,6 +27,7 @@ import {
   pauseProjectDelivery,
   type DeliveryRuntimeProvider,
 } from "./delivery-runtime.js";
+import { createRehearsalComments, sendIssueComment } from "./issue-comments.js";
 import { createLeanGitHubClient } from "./github-client.js";
 import { createLeanMode } from "./mode.js";
 import {
@@ -37,7 +38,9 @@ import {
 } from "./runtime.js";
 import { createSecurityRuntime, readExactReviewEvidence } from "./security-runtime.js";
 import { createLeanStateStore } from "./state.js";
+import { createShadowObservationStore } from "./shadow-observations.js";
 import { localRunnerBinding } from "./runner-provenance.js";
+import { recoverPausedLean, settleLeanStop } from "./pause.js";
 import { isRunnerRepository } from "./runner-workspaces.js";
 import type { Lane, LeanLedger, LeanModePort, RunnerRole } from "./types.js";
 
@@ -149,6 +152,7 @@ export function createLeanBootstrap(deps: LeanBootstrapDependencies) {
   const pinnedConfigs = new Map<string, { commit: string; config: Config | null }>();
   const conversationAuthorities = new Map<string, BootstrapOptions["canOpenConversation"]>();
   const now = () => new Date();
+  const shadow = createShadowObservationStore({ home: deps.paseoHome, now, logger: deps.logger });
   const usage = cachedUsage(deps, now);
   let closing = false;
   let activate: () => void = () => {};
@@ -256,10 +260,20 @@ export function createLeanBootstrap(deps: LeanBootstrapDependencies) {
     return config;
   }
 
+  async function validateRepositoryMode(repository: string): Promise<void> {
+    if ((await readConfig(repository))?.mode !== "lean") {
+      throw new Error(
+        "The repository's default-branch Factory configuration must select Lean mode.",
+      );
+    }
+  }
+
   async function projectOptions(projectId: string, wake: () => void): Promise<BootstrapOptions> {
     const record = await projectRecord(projectId);
     const { repository } = record;
     const config = await readConfig(repository);
+    if (config?.mode !== "lean")
+      throw new InactiveProjectError("The repository has not authorized Lean Factory.");
     const here = `${deps.serverId}/${projectId}`;
     const initialPrimary = configuredPrimary(config);
     const refusal = placementRefusal(config);
@@ -270,7 +284,7 @@ export function createLeanBootstrap(deps: LeanBootstrapDependencies) {
         : null;
     const reviewerType = configuredReviewerType(deps.factoryAccounts, config);
     const accountPolicy = localAccountPolicy(deps, projectId, scratchProvider, usage, reviewerType);
-    let currentConfig = config;
+    let currentConfig: Config | null = config;
     let refreshing: Promise<Config | null> | null = null;
     function refreshAuthority(): Promise<Config | null> {
       if (refreshing) return refreshing;
@@ -350,7 +364,8 @@ export function createLeanBootstrap(deps: LeanBootstrapDependencies) {
         if (error instanceof InactiveProjectError) return null;
         throw error;
       });
-      if (!current || current.repository !== repository || !currentConfig) return "fenced";
+      if (!current || current.repository !== repository || currentConfig?.mode !== "lean")
+        return "fenced";
       const primary = configuredPrimary(currentConfig);
       if (primary !== initialPrimary || (primary && primary !== here)) return "fenced";
       if (currentConfig?.shadow === "dry-run") return "dry-run";
@@ -510,8 +525,19 @@ export function createLeanBootstrap(deps: LeanBootstrapDependencies) {
       repository,
       github: projectGitHub(github, repository, writeMode),
       githubForIssue(issue) {
+        const context = {
+          repository,
+          projectId,
+          here,
+          now,
+          issue,
+          leaseTtlMs: (config?.lease?.ttlMinutes ?? 120) * 60_000,
+          state: projectState,
+          sameAccountAllowed: () => currentConfig?.review?.allowSameAccount === true,
+        };
         return projectGitHub(github, repository, writeMode, {
           issue,
+          comments: context,
           async readClaim() {
             const ledger: LeanLedger & { runtimeClaims?: Record<string, ClaimState> } =
               await state.read(projectId);
@@ -524,6 +550,11 @@ export function createLeanBootstrap(deps: LeanBootstrapDependencies) {
       paseoHome: deps.paseoHome,
       here,
       executionMode,
+      observeShadow: shadow.writer(
+        projectId,
+        repository,
+        async (mode) => (await writeMode()) === mode,
+      ),
       refreshAuthority,
       async deliveryEpoch() {
         await refreshAuthority();
@@ -698,10 +729,25 @@ export function createLeanBootstrap(deps: LeanBootstrapDependencies) {
 
     let lastPlacementRefusal: string | null = null;
     let attachedPublisher: Options["builderPublication"];
+    async function observeOrAdvanceDelivery(mode: ExecutionMode, config: Config | null) {
+      if (mode === "live") {
+        delivery?.tick();
+        if (config?.release?.checkout && !delivery) void attachDelivery();
+      } else if (mode === "review-rehearsal" && config?.release) {
+        await options.observeShadow?.(mode, [
+          {
+            issue: null,
+            head: null,
+            decision: "delivery-held",
+            reason: "rehearsal-policy",
+            decidedAt: null,
+          },
+        ]);
+      }
+    }
+
     async function reconcile() {
-      delivery?.tick();
       const config = await options.refreshAuthority();
-      if (config?.release?.checkout && !delivery) void attachDelivery();
       const refusal = placementRefusal(config);
       if (refusal && refusal !== lastPlacementRefusal && config?.shadow !== "dry-run") {
         deps.logger.warn({ projectId }, refusal);
@@ -710,9 +756,10 @@ export function createLeanBootstrap(deps: LeanBootstrapDependencies) {
       const mode = await options.executionMode();
       if (!allowsIssueEffects(mode)) {
         await stopChildren();
-        if (mode === "dry-run") await discoverLeanIssues(options);
+        if (mode === "dry-run") await discoverLeanIssues(options, mode);
         return;
       }
+      await observeOrAdvanceDelivery(mode, config);
       const publisher = await options.resolveBuilderPublisher();
       if (publisher !== attachedPublisher) {
         await stopChildren();
@@ -780,8 +827,10 @@ export function createLeanBootstrap(deps: LeanBootstrapDependencies) {
       },
       reconcile,
       async inspectDeadlines() {
-        delivery?.tick();
-        if (allowsIssueEffects(await options.executionMode())) await group.tickWatchdog();
+        await options.refreshAuthority();
+        const mode = await options.executionMode();
+        if (mode === "live") delivery?.tick();
+        if (allowsIssueEffects(mode)) await group.tickWatchdog();
       },
       subscribe(listener: () => void) {
         listeners.add(listener);
@@ -896,7 +945,31 @@ export function createLeanBootstrap(deps: LeanBootstrapDependencies) {
     return pending;
   }
 
+  async function pauseLiveDelivery(projectId: string) {
+    const paused = async () => {
+      const record = (await projects.read()).projects[projectId];
+      if (deps.localEnvironment && record?.home?.environment !== deps.localEnvironment) return null;
+      return !closing && record?.enabled && record.mode === "lean" && record.paused && !record.drain
+        ? record
+        : null;
+    };
+    const [record, project] = await Promise.all([paused(), deps.workspace.projects.get(projectId)]);
+    if (!record || project?.kind !== "git" || project.archivedAt !== null) return;
+    const config = await readConfig(record.repository);
+    if (
+      config?.mode !== "lean" ||
+      !config.release ||
+      config.shadow ||
+      configuredPrimary(config) !== `${deps.serverId}/${projectId}`
+    )
+      return;
+    if ((await paused())?.repository === record.repository) {
+      await pauseProjectDelivery(state, projectId, now);
+    }
+  }
+
   const mode: LeanModePort = {
+    validateRepositoryMode,
     async start(projectId) {
       await ready;
       if (closing) return;
@@ -911,26 +984,62 @@ export function createLeanBootstrap(deps: LeanBootstrapDependencies) {
       if (!entry.retry) await startAttempt(projectId, entry);
     },
     async stop(projectId, reason) {
-      deliveries.get(projectId)?.stop();
       const entry = startups.get(projectId);
       startups.delete(projectId);
       if (entry?.retry) clearTimeout(entry.retry);
-      try {
-        if (reason === "pause" && deps.delivery) {
-          const record = (await projects.read()).projects[projectId];
-          if (record?.mode === "lean" && record.paused && !record.drain) {
-            await pauseProjectDelivery(state, projectId, now);
-          }
-        }
-      } finally {
-        await entry?.pending;
-        await engine.stop(projectId, reason);
-      }
+      await settleLeanStop([
+        () => deliveries.get(projectId)?.stop(),
+        async () => {
+          if (reason === "pause" && deps.delivery) await pauseLiveDelivery(projectId);
+        },
+        async () => {
+          await entry?.pending;
+        },
+        () => engine.stop(projectId, reason),
+        async (failed) => {
+          if (reason !== "pause") return;
+          await recoverPausedLean({
+            projectId,
+            paseoHome: deps.paseoHome,
+            serverId: deps.serverId,
+            environment: deps.localEnvironment,
+            readProject: async () => (await projects.read()).projects[projectId],
+            runner: deps.runner,
+            workspaces: deps.workspace.workspaces,
+            state,
+            github,
+            async canReleaseLeases(repository) {
+              if (failed) return false;
+              const config = await readConfig(repository);
+              if (config?.mode !== "lean" || config.shadow === "dry-run") return false;
+              const primary = configuredPrimary(config);
+              return (
+                primary === `${deps.serverId}/${projectId}` ||
+                (primary === null &&
+                  config.scratch === true &&
+                  !deps.settings().sharedProviderPreferences?.installation)
+              );
+            },
+            now,
+          });
+        },
+      ]);
     },
   };
   return {
     mode,
     runtime: (id: string) => groups.get(id)?.rpc ?? null,
+    async readShadow(projectId: string) {
+      const record = (await projects.read()).projects[projectId];
+      if (!record?.enabled || record.mode !== "lean") return null;
+      if (deps.localEnvironment && record.home?.environment !== deps.localEnvironment) return null;
+      const project = await deps.workspace.projects.get(projectId);
+      if (project?.kind !== "git" || project.archivedAt !== null) return null;
+      return {
+        installation: `${deps.serverId}/${projectId}`,
+        entries: await shadow.list(projectId, record.repository),
+      };
+    },
     activate,
     async canOpenConversation(projectId: string, repository: string) {
       return (await conversationAuthorities.get(projectId)?.(repository)) === true;
@@ -1022,6 +1131,7 @@ function allowsIssueEffects(mode: ExecutionMode | undefined): boolean {
 }
 
 interface IssueClaim {
+  comments?: Omit<Parameters<typeof createRehearsalComments>[0], "issue" | "repository">;
   issue: number;
   readClaim(): Promise<ClaimState | undefined>;
 }
@@ -1047,7 +1157,18 @@ export function projectGitHub(
   mode: () => Promise<ExecutionMode>,
   claim?: IssueClaim,
 ): Options["github"] {
+  const context = claim?.comments && { ...claim.comments, repository, issue: claim.issue };
+  const rehearsal = context && createRehearsalComments(context);
   return {
+    async writeIssueComment(intent) {
+      if (!context || !rehearsal || intent.issue !== context.issue)
+        throw new Error("Factory comments require the assigned issue.");
+      const current = await mode();
+      if (current === "review-rehearsal")
+        return rehearsal(backend, intent, async () => (await mode()) === "review-rehearsal");
+      if (current === "live") return sendIssueComment(backend, context, intent);
+      throw new Error("Factory issue comments are disabled by project configuration.");
+    },
     async rest(method, route, body) {
       const query = graphQLText(method, route, body);
       if (method === "GET" || (query && /^\s*query\b/.test(query) && !/\bmutation\b/.test(query))) {
@@ -1065,10 +1186,7 @@ export function projectGitHub(
           "Factory rehearsal ref creation requires the assigned issue's pending claim and base commit.",
         );
       }
-      if (
-        current === "live" ||
-        (current === "review-rehearsal" && rehearsalIssueWrite(method, route, repository, query))
-      ) {
+      if (current === "live") {
         return backend.rest(method, route, body);
       }
       throw new Error("Factory GitHub write is disabled by project configuration.");
@@ -1082,24 +1200,6 @@ function graphQLText(method: string, route: string, body: unknown): string | nul
 }
 
 const rehearsalRef = z.strictObject({ ref: z.string(), sha: gitSha });
-
-function rehearsalIssueWrite(
-  method: string,
-  route: string,
-  repository: string,
-  query: string | null,
-): boolean {
-  if (method !== "POST") return false;
-  const prefix = `repos/${repository}/`;
-  if (route.startsWith(prefix)) {
-    const pathname = route.slice(prefix.length);
-    return /^issues\/\d+\/comments$/.test(pathname);
-  }
-  // The lease renewal operation is the only GraphQL mutation needed in rehearsal.
-  const leaseComment =
-    "mutation($id:ID!,$body:String!){updateIssueComment(input:{id:$id,body:$body}){issueComment{id}}}";
-  return query?.replace(/\s+/g, "") === leaseComment;
-}
 
 function roleAccounts(
   role: RunnerRole,

@@ -459,7 +459,30 @@ const deliveryQueueLine = z.object({
   waitingOn: z.string().nullable(),
 });
 
+export const FactoryShadowObservationSchema = z.object({
+  /** The mode under which Factory observed this evidence. */
+  mode: z.enum(["dry-run", "review-rehearsal"]),
+  issue: z.number().int().positive().nullable(),
+  head: sha.nullable(),
+  decision: z.enum(["discovered", "review", "acceptance", "merge-held", "delivery-held"]),
+  reason: z.enum([
+    "ready",
+    "tracked",
+    "approved",
+    "changes-requested",
+    "accepted",
+    "sent-back",
+    "escalated",
+    "rehearsal-policy",
+  ]),
+  observedAt: z.iso.datetime(),
+  decidedAt: z.iso.datetime().nullable(),
+});
+export type FactoryShadowObservation = z.infer<typeof FactoryShadowObservationSchema>;
+
 export const FactoryLeanViewSchema = z.object({
+  // COMPAT(factoryLeanShadow): old daemons omit this read-only observation history.
+  shadow: z.array(FactoryShadowObservationSchema).optional(),
   pendingBeta: z
     .object({
       eventId: z.string(),

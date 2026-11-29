@@ -3895,6 +3895,12 @@ A project enabled in Lean mode discovers trusted ready issues using its reposito
 
 The daemon stores Builder plans and review feedback privately. It uses saved launch records to bind managed runners to their project and workspace across restart. An older runner whose workspace identity cannot be verified stays parked for recovery.
 
+Owners can read recent dry-run discoveries and rehearsal decisions through the Lean view after a pause or restart. Pausing stops verified local issue runners and reconciles the installation’s own lease receipts. Rehearsal comments are limited to the assigned issue. Re-enabling a saved Lean project requires an explicit mode selection and matching repository settings.
+
+During an installation drain, a Lean project that cannot stop or resume stays paused for retry. Other projects continue their own drain or resume.
+
+Recovery recognizes both the configured daemon home and its resolved path before reading the workspace registry. A runner identified by its private checkout stays restricted if that read fails.
+
 ### Factory wire contracts
 
 The daemon imports the project and Lean Factory contracts through separate package exports. The app can bundle the same contract sources with Metro.

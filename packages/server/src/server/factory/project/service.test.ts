@@ -49,6 +49,11 @@ import {
 import type { GhRunner } from "./tick-gate.js";
 import type { IssueFacts } from "./trust.js";
 import { ProjectFactoryStateStore, projectFactoryStatePath } from "./state.js";
+import { recoverPausedLean } from "../lean/pause.js";
+import { createRehearsalComments } from "../lean/issue-comments.js";
+import type { PlanLedger } from "../lean/private-plan.js";
+import { createLeanStateStore } from "../lean/state.js";
+import { LEAN_PROTOCOL_MAJOR, type LeanModePort } from "../lean/types.js";
 import type { DevAgent, IssueAgentHosts } from "./issue-agent-host.js";
 import { DEV_HOST_SOURCE_KEY } from "../../execution-installation/dev-host-link.js";
 import type { HostSummary } from "@getpaseo/protocol/hosts";
@@ -382,6 +387,7 @@ function service(
     serverId?: string;
     home?: FactoryHomePort;
     github?: FactoryGitHub;
+    lean?: LeanModePort;
     /** Another installation keeps its own threads. */
     agents?: FakeAgents;
   } = {},
@@ -392,6 +398,7 @@ function service(
     serverId: installation.serverId ?? "srv_test",
     home: installation.home,
     github: installation.github ?? github,
+    lean: installation.lean,
     accounts,
     hosts: () => issueHosts,
     projects,
@@ -542,6 +549,242 @@ beforeEach(async () => {
 afterEach(() => {
   for (const instance of services) instance.stop();
   rmSync(home, { recursive: true, force: true });
+});
+
+test("Lean pause stops its runner before releasing its lease and recovers a lost release response", async () => {
+  const projectsOnDisk = new ProjectFactoryStateStore(projectFactoryStatePath(home));
+  const state = createLeanStateStore(home);
+  const readProject = async () => (await projectsOnDisk.read()).projects[PROJECT];
+  const own = `srv_test/${PROJECT}`;
+  const foreign = "another/installation";
+  const issue = 17;
+  const workspaceId = "saved-builder-worktree";
+  const builder = agents.add({ id: "builder", workspaceId });
+  let recordAvailable = true;
+  await addWorkspace(workspaceId);
+  await projectsOnDisk.mutate((file) => {
+    file.projects[PROJECT] = {
+      enabled: true,
+      paused: false,
+      mode: "lean",
+      repository: REPO,
+      roles: {},
+      workers: {
+        planning: true,
+        plannerProfileId: null,
+        workerProfileId: null,
+        reviewerProfileId: null,
+      },
+    };
+  });
+  const expiresAt = new Date(+clock + 60_000).toISOString();
+  await state.mutate(PROJECT, (ledger: PlanLedger) => {
+    ledger.runtimeClaims = {
+      [issue]: {
+        status: "held",
+        branch: `factory/issue-${issue}`,
+        baseSha: MAIN,
+        startedAt: T0,
+        attemptId: "local-attempt",
+        archivesAtClaim: [],
+      },
+    };
+    ledger.runners.builder = {
+      agentId: "builder",
+      account: "codex",
+      accountDefinition: null,
+      providerType: "codex",
+      serverId: null,
+      role: "lead",
+      issue,
+      attempt: 1,
+      openedAt: T0,
+      closedAt: null,
+      closeReason: null,
+    };
+    for (const [number, installation] of [
+      [issue, own],
+      [18, foreign],
+    ] as const) {
+      ledger.leases[number] = {
+        issue: number,
+        branch: `factory/issue-${number}`,
+        installation,
+        protocol: LEAN_PROTOCOL_MAJOR,
+        expiresAt,
+        renewedAt: T0,
+        seenUnchangedSince: T0,
+        released: false,
+      };
+    }
+  });
+  const comment = (id: number, installation: string) => ({
+    id,
+    node_id: `comment-${id}`,
+    issue_url: `https://api.github.com/repos/${REPO}/issues/${issue}`,
+    html_url: "https://example.invalid/comment",
+    updated_at: T0,
+    user: { id: 77, login: "owner" },
+    body: `<!-- factory-lease v1 installation=${installation} protocol=${LEAN_PROTOCOL_MAJOR} expires=${T0} -->`,
+  });
+  const ownedComment = comment(1, own);
+  const foreignComment = comment(2, foreign);
+  const initialForeign = foreignComment.body;
+  let running = true;
+  let loaded = true;
+  let updates = 0;
+  let releaseAllowed = false;
+  const githubPort: FactoryGitHub = {
+    async rest(method, route, body) {
+      if (method === "GET" && route === "user")
+        return { status: 200, body: { id: 77, login: "owner" } };
+      if (method === "POST" && route === `repos/${REPO}/issues/${issue}/comments`) {
+        ownedComment.body = (body as { body: string }).body;
+        return { status: 201, body: ownedComment };
+      }
+      if (method === "GET" && route === `repos/${REPO}/issues/comments/1`)
+        return { status: 200, body: ownedComment };
+      if (method === "POST" && route === "graphql") {
+        const request = body as { variables: { id: string; body: string } };
+        expect(request.variables.id).toBe(ownedComment.node_id);
+        expect((await readProject())?.paused).toBe(true);
+        expect(loaded || running).toBe(false);
+        ownedComment.body = request.variables.body;
+        updates++;
+        throw new Error("Lost release response");
+      }
+      return github.rest(method, route, body);
+    },
+  };
+  const write = createRehearsalComments({
+    projectId: PROJECT,
+    repository: REPO,
+    here: own,
+    issue,
+    state,
+    now: () => clock,
+    leaseTtlMs: 60_000,
+    sameAccountAllowed: () => false,
+  });
+  await write(
+    githubPort,
+    { kind: "lease", issue, previous: null, release: false },
+    async () => true,
+  );
+  const start = vi.fn(async () => {});
+  const lean: LeanModePort = {
+    start,
+    async validateRepositoryMode() {
+      throw new Error("Repository selects Crew");
+    },
+    async stop() {
+      await recoverPausedLean({
+        projectId: PROJECT,
+        serverId: "srv_test",
+        readProject,
+        state,
+        workspaces,
+        github: githubPort,
+        canReleaseLeases: async () => releaseAllowed,
+        now: () => clock,
+        runner: {
+          agentStorage: { get: async () => (recordAvailable ? builder : null) },
+          agentManager: {
+            getAgent: (id) =>
+              id === "builder" && loaded ? { workspaceId, provider: "codex" } : null,
+            hasInFlightRun: () => running,
+            async cancelAgentRun() {
+              running = false;
+              return { status: "settled" };
+            },
+            async closeAgent() {
+              loaded = false;
+              builder.lastStatus = "closed";
+            },
+          },
+        },
+      });
+    },
+  };
+  const factory = service(undefined, { lean });
+  const pause = () => factory.invoke("factory.project.pause", { projectId: PROJECT });
+  const originalBody = ownedComment.body;
+  await pause();
+  expect(loaded || running).toBe(false);
+  expect(ownedComment.body).toBe(originalBody);
+  expect((await state.read(PROJECT)).leases[issue]?.released).toBe(false);
+  releaseAllowed = true;
+  recordAvailable = false;
+  await expect(pause()).rejects.toThrow("Factory pause could not stop every owned runner.");
+  expect(updates).toBe(0);
+  recordAvailable = true;
+  ownedComment.user.id = 99;
+  await expect(pause()).rejects.toThrow("exact lease comment and author");
+  ownedComment.user.id = 77;
+  ownedComment.body += "\nUnrecorded content";
+  await expect(pause()).rejects.toThrow("differs from the saved lease");
+  ownedComment.body = originalBody;
+  expect(updates).toBe(0);
+  await expect(pause()).rejects.toThrow("Lost release response");
+  expect((await readProject())?.paused).toBe(true);
+  expect((await state.read(PROJECT)).leases[issue]?.released).toBe(false);
+
+  const releaseBody = ownedComment.body;
+  ownedComment.body = originalBody;
+  await service(undefined, { lean }).start();
+  expect(updates).toBe(1);
+  expect((await state.read(PROJECT)).leases[issue]?.released).toBe(false);
+  ownedComment.body = releaseBody;
+  const restarted = service(undefined, { lean });
+  await restarted.start();
+  expect((await restarted.get(PROJECT)).state).toBe("paused");
+  expect(start).not.toHaveBeenCalled();
+  expect((await state.read(PROJECT)).leases[issue]?.released).toBe(true);
+  expect((await state.read(PROJECT)).leases[18]?.released).toBe(false);
+  expect(foreignComment.body).toBe(initialForeign);
+  expect(updates).toBe(1);
+  await expect(restarted.invoke("factory.project.resume", { projectId: PROJECT })).rejects.toThrow(
+    "Repository selects Crew",
+  );
+  expect((await restarted.get(PROJECT)).state).toBe("paused");
+  expect(start).not.toHaveBeenCalled();
+});
+
+test("re-enabling saved Lean requires explicit owner mode and repository validation", async () => {
+  const state = new ProjectFactoryStateStore(projectFactoryStatePath(home));
+  await state.mutate((file) => {
+    file.projects[PROJECT] = {
+      enabled: false,
+      paused: false,
+      mode: "lean",
+      repository: REPO,
+      roles: {},
+      workers: {
+        planning: true,
+        plannerProfileId: null,
+        workerProfileId: null,
+        reviewerProfileId: null,
+      },
+    };
+  });
+  const start = vi.fn(async () => {});
+  const validateRepositoryMode = vi.fn(async (_repository: string) => {
+    throw new Error("Repository selects Crew");
+  });
+  const factory = service(undefined, {
+    lean: { start, stop: async () => {}, validateRepositoryMode },
+  });
+  const request = { projectId: PROJECT, repository: REPO };
+  await expect(factory.invoke("factory.project.enable", request)).rejects.toMatchObject({
+    code: "factory_owner_only",
+  });
+  expect(validateRepositoryMode).not.toHaveBeenCalled();
+  await expect(
+    factory.invoke("factory.project.enable", { ...request, mode: "lean" }),
+  ).rejects.toThrow("Repository selects Crew");
+  expect(validateRepositoryMode).toHaveBeenCalledWith(REPO);
+  expect(start).not.toHaveBeenCalled();
+  expect((await state.read()).projects[PROJECT]).toMatchObject({ mode: "lean", enabled: false });
 });
 
 describe("enable", () => {
@@ -1307,6 +1550,37 @@ describe("list, pause_all and resume_all", () => {
     const twice = byId(await factory.invoke("factory.project.resume_all", {}));
     expect(twice[PROJECT]).toMatchObject({ state: "on", drain: null });
     expect(twice.prj_paused).toMatchObject({ state: "paused" });
+  });
+
+  test("a failed Lean cleanup or resume keeps its drain and lets Crew finish both operations", async () => {
+    const stop = vi.fn(async () => {}).mockRejectedValueOnce(new Error("runner unavailable"));
+    const validateRepositoryMode = vi
+      .fn(async () => {})
+      .mockRejectedValueOnce(new Error("repository unavailable"));
+    const start = vi.fn(async () => {}).mockRejectedValueOnce(new Error("start unavailable"));
+    const factory = service(undefined, { lean: { start, stop, validateRepositoryMode } });
+    await enable(factory);
+    const store = new ProjectFactoryStateStore(projectFactoryStatePath(home));
+    await store.mutate((file) => {
+      file.projects[PROJECT].mode = "lean";
+    });
+    const crew = "prj_crew";
+    await addProject(crew);
+    await factory.invoke("factory.project.enable", { projectId: crew, repository: "acme/crew" });
+    const paused = byId(await factory.invoke("factory.project.pause_all", { reason: "upgrade" }));
+    expect(stop).toHaveBeenCalledWith(PROJECT, "pause");
+    expect(paused[PROJECT].drain).toBeTruthy();
+    expect(paused[crew].state).toBe("paused");
+    expect(factory.hasTimer(crew, "factory-intake")).toBe(false);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const resumed = byId(await factory.invoke("factory.project.resume_all", {}));
+      expect(resumed[PROJECT]).toMatchObject({ paused: true, drain: paused[PROJECT].drain });
+      expect(resumed[crew]).toMatchObject({ state: "on", drain: null });
+      expect(factory.hasTimer(crew, "factory-intake")).toBe(true);
+    }
+    expect(start).toHaveBeenCalledTimes(1);
+    const recovered = byId(await factory.invoke("factory.project.resume_all", {}));
+    expect(recovered[PROJECT]).toMatchObject({ state: "on", drain: null });
   });
 
   test("a manual pause or resume takes a project out of the drain", async () => {

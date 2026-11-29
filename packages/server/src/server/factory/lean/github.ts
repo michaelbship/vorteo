@@ -1,12 +1,8 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import {
-  claimIssue,
-  FactoryGitHubError,
-  ownerOnlyChanges,
-  type FactoryGitHub,
-} from "../project/claims.js";
+import { claimIssue, FactoryGitHubError, ownerOnlyChanges } from "../project/claims.js";
 import type { ClaimState } from "../project/state.js";
+import { sendIssueComment, type CommentClient, type IssueComment } from "./issue-comments.js";
 import { protectedChanges } from "./protected-paths.js";
 import {
   issueBrief,
@@ -40,7 +36,8 @@ export interface LeanGitHubOptions<
   MergeGateDeps,
   "here" | "currentMergeEpoch" | "fenceMerge" | "readIntent" | "recordIntent"
 > {
-  github: FactoryGitHub;
+  github: CommentClient;
+  projectId: string;
   repository: string;
   now(): Date;
   leaseTtlMs: number;
@@ -814,29 +811,29 @@ export function createLeanGitHub<Approval extends LeanGitHubApproval>(
     previous: Comment | null,
     release: boolean,
   ): Promise<Lease> {
-    const now = options.now();
-    const expires = new Date(now.getTime() + options.leaseTtlMs).toISOString();
-    const releasedAt = release ? ` released=${now.toISOString()}` : "";
-    const body = [
-      "(AI Generated)",
-      "",
-      `<!-- factory-lease v1 installation=${here} protocol=${LEAN_PROTOCOL_MAJOR} expires=${expires}${releasedAt} -->`,
-      release ? "Factory released the issue lease." : "Factory holds the issue lease.",
-    ].join("\n");
+    const intent: IssueComment = {
+      kind: "lease",
+      issue,
+      previous: previous?.node_id ?? null,
+      release,
+    };
+    const { body, response } = github.writeIssueComment
+      ? await github.writeIssueComment(intent)
+      : await sendIssueComment(github, options, intent);
     let saved: Comment;
     if (previous) {
-      await graph(
-        `mutation($id:ID!,$body:String!) { updateIssueComment(input:{id:$id,body:$body}) { issueComment { id } } }`,
-        { id: previous.node_id, body },
-        z.object({
+      const updated = z.object({
+        data: z.object({
           updateIssueComment: z.object({
             issueComment: z.object({ id: z.literal(previous.node_id) }),
           }),
         }),
-      );
+        errors: z.array(z.unknown()).max(0).optional(),
+      });
+      if (response.status !== 200 || !updated.safeParse(response.body).success)
+        throw new FactoryGitHubError("GitHub did not confirm the Factory lease mutation.");
       saved = await get(`issues/comments/${previous.id}`, comment);
     } else {
-      const response = await github.rest("POST", `${root}/issues/${issue}/comments`, { body });
       if (response.status !== 201)
         throw new FactoryGitHubError("GitHub refused to write the Factory lease.");
       saved = comment.parse(response.body);

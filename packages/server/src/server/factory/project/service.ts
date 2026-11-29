@@ -114,6 +114,7 @@ import { queueDeadline, readIssueQueue, type DevQueueAgents } from "./queue.js";
 import {
   FACTORY_FOREMAN_UNADOPTED_CODE,
   FACTORY_ISSUE_UNTRUSTED_CODE,
+  FACTORY_OWNER_ONLY_CODE,
   FACTORY_OWNER_ONLY_FILE_CODE,
   FactoryRefusal,
 } from "./owner-writes.js";
@@ -293,8 +294,16 @@ export class ProjectFactoryService {
       for (const [projectId, project] of Object.entries(file.projects)) {
         if (project.mode === "lean") {
           const record = await this.input.projects.get(projectId);
-          if (record && !record.archivedAt && project.enabled && !project.paused)
-            await this.startLean(record);
+          if (record && !record.archivedAt && project.enabled) {
+            if (project.paused) {
+              await this.input.lean?.stop(projectId, "pause").catch((error: unknown) => {
+                this.logger.warn(
+                  { err: error, projectId },
+                  "Lean Factory pause recovery is pending",
+                );
+              });
+            } else await this.startLean(record);
+          }
           continue;
         }
         await this.reconcileOptimizerReview(projectId, project);
@@ -577,10 +586,7 @@ export class ProjectFactoryService {
       if (existing?.enabled && mode !== (existing.mode ?? "crew"))
         throw new ProjectFactoryError("Disable the Factory before switching its mode.");
       if (mode === "lean") {
-        if (!this.input.lean)
-          throw new ProjectFactoryError("Lean Factory is unavailable on this daemon.");
-        if (request.adopt && Object.keys(request.adopt).length > 0)
-          throw new ProjectFactoryError("Lean Factory creates a dedicated Lead conversation.");
+        await this.validateLeanEnable(request, existing, repository.data);
       } else {
         await this.validateAdoption(request.projectId, request.adopt ?? {});
         await this.refuseUnadoptedForeman(request.projectId, request.adopt ?? {});
@@ -647,9 +653,33 @@ export class ProjectFactoryService {
     });
   }
 
+  private async validateLeanEnable(
+    request: Parameters<ProjectFactoryService["enable"]>[0],
+    existing: ProjectState | undefined,
+    repository: string,
+  ): Promise<void> {
+    if (request.mode !== "lean")
+      throw new FactoryRefusal(
+        "Select Lean explicitly in the owner's app to enable this Factory.",
+        FACTORY_OWNER_ONLY_CODE,
+      );
+    if (existing?.mode === "lean" && !sameRepository(existing.repository, repository))
+      throw new ProjectFactoryError(
+        "Use a separate project for a different Lean Factory repository.",
+      );
+    const lean = this.input.lean;
+    if (!lean?.validateRepositoryMode)
+      throw new ProjectFactoryError("Lean Factory is unavailable on this daemon.");
+    if (request.adopt && Object.keys(request.adopt).length > 0)
+      throw new ProjectFactoryError("Lean Factory creates a dedicated Lead conversation.");
+    await lean.validateRepositoryMode(repository);
+    if (existing?.enabled && existing.paused) await lean.stop(request.projectId, "pause");
+  }
+
   private setPaused(projectId: string, paused: boolean): Promise<ProjectFactoryState> {
     return this.serialize(async () => {
       const record = await this.requireActiveProject(projectId);
+      if (!paused) await this.prepareLeanResume(projectId);
       const configured = await this.mutateProject(projectId, (project) => {
         if (!project.enabled) throw new ProjectFactoryError("Factory is off for this project.");
         project.paused = paused;
@@ -665,13 +695,26 @@ export class ProjectFactoryService {
     });
   }
 
+  private async prepareLeanResume(projectId: string): Promise<void> {
+    const project = await this.readProject(projectId);
+    if (!project?.enabled || project.mode !== "lean" || !project.paused) return;
+    const lean = this.input.lean;
+    if (!lean?.validateRepositoryMode)
+      throw new ProjectFactoryError("Lean Factory is unavailable on this daemon.");
+    await lean.stop(projectId, "pause");
+    await lean.validateRepositoryMode(project.repository);
+  }
+
   private disable(projectId: string): Promise<ProjectFactoryState> {
     return this.serialize(async () => {
       const record = await this.requireProject(projectId);
       this.stopTimers(projectId);
       const project = await this.readProject(projectId);
       if (!project) return this.describe(record, undefined, null);
-      if (project.mode === "lean") await this.input.lean?.stop(projectId, "disable");
+      if (project.mode === "lean") {
+        if (project.paused) await this.input.lean?.stop(projectId, "pause");
+        await this.input.lean?.stop(projectId, "disable");
+      }
       const installationId = projectFactoryInstallationId(projectId);
       const changed: string[] = [];
       const roles =
@@ -785,13 +828,26 @@ export class ProjectFactoryService {
             const foreman = project.roles["factory-intake"];
             if (foreman) foreman.status = null;
           });
-          if (configured.mode === "lean") await this.input.lean?.stop(entry.projectId, "pause");
+          if (configured.mode === "lean") await this.stopDrainedLean(entry.projectId);
           else this.stopTimers(entry.projectId);
+        } else if (entry.state === "paused" && entry.drain) {
+          if ((await this.readProject(entry.projectId))?.mode === "lean")
+            await this.stopDrainedLean(entry.projectId);
         }
         if (entry.state !== "unavailable") await this.sendDrainNotice(entry.projectId);
       }
       return this.list();
     });
+  }
+
+  private async stopDrainedLean(projectId: string): Promise<void> {
+    try {
+      if (!this.input.lean)
+        throw new ProjectFactoryError("Lean Factory is unavailable on this daemon.");
+      await this.input.lean.stop(projectId, "pause");
+    } catch (err) {
+      this.logger.warn({ err, projectId }, "Lean Factory remains paused with cleanup pending");
+    }
   }
 
   private async sendDrainNotice(projectId: string): Promise<void> {
@@ -827,18 +883,47 @@ export class ProjectFactoryService {
         // An unavailable project keeps its drain, so restoring it leaves the record intact.
         if (!entry.drain || entry.state === "unavailable") continue;
         const resume = entry.state === "paused";
+        const pausedProject = resume ? await this.readProject(entry.projectId) : undefined;
+        if (pausedProject?.mode === "lean" && pausedProject.drain) {
+          await this.resumeDrainedLean(entry.projectId, pausedProject.drain);
+          continue;
+        }
         const drain = await this.mutateProject(entry.projectId, (project) => {
           if (resume) project.paused = false;
           delete project.drain;
         });
-        if (resume && drain.mode === "lean") {
-          await this.startLean(await this.requireActiveProject(entry.projectId));
-        } else if (resume) this.startTimers(entry.projectId);
+        if (resume) this.startTimers(entry.projectId);
         const foreman = drain.mode === "lean" ? null : drain.roles["factory-intake"]?.agentId;
         if (resume && foreman) await this.notifyForeman(entry.projectId, foreman, DRAIN_ENDED);
       }
       return this.list();
     });
+  }
+
+  private async resumeDrainedLean(
+    projectId: string,
+    previousDrain: NonNullable<ProjectState["drain"]>,
+  ): Promise<void> {
+    try {
+      await this.prepareLeanResume(projectId);
+    } catch (err) {
+      this.logger.warn({ err, projectId }, "Lean Factory could not resume after drain");
+      return;
+    }
+    await this.mutateProject(projectId, (project) => {
+      project.paused = false;
+      delete project.drain;
+    });
+    try {
+      await this.startLean(await this.requireActiveProject(projectId));
+    } catch (err) {
+      await this.mutateProject(projectId, (project) => {
+        project.paused = true;
+        project.drain = previousDrain;
+      });
+      this.logger.warn({ err, projectId }, "Lean Factory start failed; restored its drain");
+      await this.stopDrainedLean(projectId);
+    }
   }
 
   private configure(request: {

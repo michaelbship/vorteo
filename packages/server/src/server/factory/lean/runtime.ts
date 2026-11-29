@@ -24,6 +24,12 @@ import {
 import { protectedChanges } from "./protected-paths.js";
 import { acceptanceEventId } from "./router.js";
 import { createPrimaryGateRuntime, type PrimaryGateRuntimeOptions } from "./gate-runtime.js";
+import {
+  disclosureReceipt,
+  sameAccountDisclosure,
+  sendIssueComment,
+  type IssueComment,
+} from "./issue-comments.js";
 import { createLeanGitHub, type LeanGitHubFacts, type LeanGitHubOptions } from "./github.js";
 import { deriveStages, type IssueLedger } from "./issue-state.js";
 import { createMergeGate, type MergeEvidence, type MergeIntent } from "./merge-gate.js";
@@ -49,6 +55,11 @@ import {
 } from "./runner-workspaces.js";
 import { runnerStatusFromAgent } from "./runners.js";
 import { createLeanReconciler } from "./service.js";
+import {
+  dryRunDiscoveries,
+  rehearsalDecisions,
+  type ObserveShadow,
+} from "./shadow-observations.js";
 import { watchdogMinutes } from "./watchdog.js";
 import type {
   AdmissionFacts,
@@ -133,6 +144,7 @@ export interface LeanRuntimeOptions extends GitHubOptions {
   now(): Date;
   /** A fresh local authority read. This must not wait on a provider or GitHub request. */
   executionMode(): Promise<LeanExecutionMode>;
+  observeShadow?: ObserveShadow;
   runner: RunnerServices;
   workspace: WorkspaceServices;
   builderPublication?: BuilderPublicationOptions;
@@ -404,6 +416,27 @@ function issueWaitReason(
   return null;
 }
 
+/** Reattach saved sessions without treating their historical plan as a new approval. */
+export async function reattachPlanBlockedRunners(
+  runners: Pick<RunnerPort, "reattach">,
+  saved: RunnerRef[],
+  verifyClaim: () => Promise<boolean>,
+): Promise<string> {
+  const blocked = "Go and publication require a private Builder plan for this claim.";
+  if (!(await verifyClaim()))
+    return `Factory cannot reattach while the original issue claim is unverified. ${blocked}`;
+  if (!saved.length) return `No saved runner can be reattached to this advanced branch. ${blocked}`;
+  const attempts = await Promise.allSettled(saved.map((runner) => runners.reattach([runner])));
+  const verified = attempts.every(
+    (result, index) =>
+      result.status === "fulfilled" &&
+      result.value.attached.some((runner) => runner.agentId === saved[index]?.agentId),
+  );
+  if (!verified)
+    return `Factory could not verify every saved runner and its original worktree. ${blocked}`;
+  return `Factory reattached the saved runner on the original claim. ${blocked}`;
+}
+
 function sameFiles(left: readonly string[], right: readonly string[]): boolean {
   return isDeepStrictEqual([...left].sort(), [...right].sort());
 }
@@ -429,6 +462,7 @@ export function createLeanRuntime(options: LeanRuntimeOptions, shared?: LeanOper
   const currentMergeEpoch = async () => ((await live()) ? options.laneEpoch("merge") : null);
   const intent = createMergeIntentStore(state, projectId, fenceMerge);
   let stopped = false;
+  let privatePlanRecoveryWait: string | null = null;
 
   async function holds(lane: Lane): Promise<boolean> {
     const mode = await options.executionMode();
@@ -1187,12 +1221,10 @@ export function createLeanRuntime(options: LeanRuntimeOptions, shared?: LeanOper
     });
   }
 
-  async function sendComment(
-    id: string,
-    body: string,
-    stillAuthorized?: () => Promise<boolean>,
+  async function postDisclosure(
+    disclosure: Extract<IssueComment, { kind: "same-account" }>,
   ): Promise<void> {
-    const marker = `<!-- factory-runtime v1 receipt=${key(projectId, issue, id)} -->`;
+    const { marker } = disclosureReceipt(projectId, disclosure);
     const user = await get("user", z.object({ login: z.string() }));
     for (let page = 1; ; page++) {
       const entries = await get(
@@ -1209,10 +1241,9 @@ export function createLeanRuntime(options: LeanRuntimeOptions, shared?: LeanOper
       if (entries.length < 100) break;
     }
     if (!(await holds("intake"))) throw new Error("The Factory intake lane moved.");
-    if (stillAuthorized && !(await stillAuthorized())) return;
-    const result = await github.rest("POST", `${root}/issues/${issue}/comments`, {
-      body: `(AI Generated)\n\n${body}\n\n${marker}`,
-    });
+    const { response: result } = github.writeIssueComment
+      ? await github.writeIssueComment(disclosure)
+      : await sendIssueComment(github, options, disclosure);
     if (result.status !== 201)
       throw new FactoryGitHubError("GitHub refused to record the Factory activity on the issue.");
   }
@@ -1826,15 +1857,19 @@ export function createLeanRuntime(options: LeanRuntimeOptions, shared?: LeanOper
       );
       return false;
     }
-    const disclosure =
-      "The Reviewer used the Builder's account in a separate, clean session. Factory recorded why the eligible alternatives could not be used.";
-    const id = key("same-account", issue, verdict.sha, runner.agentId);
-    await sendComment(id, disclosure);
+    const disclosure = {
+      kind: "same-account" as const,
+      issue,
+      reviewer: runner.agentId,
+      head: verdict.sha,
+    };
+    const { id } = disclosureReceipt(projectId, disclosure);
+    await postDisclosure(disclosure);
     await operations.recordActivity(id, {
       class: "judgment",
       kind: "same-account-review",
       issue,
-      text: disclosure,
+      text: sameAccountDisclosure,
       url: null,
     });
     return true;
@@ -2021,11 +2056,15 @@ export function createLeanRuntime(options: LeanRuntimeOptions, shared?: LeanOper
     }
   }
 
-  async function waitsForPrivatePlan(facts: LeanGitHubFacts): Promise<boolean> {
-    if (facts.issues.find((item) => item.number === issue)?.plan) return false;
+  async function privatePlanWait(facts: LeanGitHubFacts) {
+    if (facts.issues.find((item) => item.number === issue)?.plan) return null;
     const claim = (await ledger()).runtimeClaims?.[issue];
-    if (claim?.status !== "held" || claim.branch !== branch) return false;
-    return Boolean(issuePull(facts)) || (await branchHead(branch)) !== claim.baseSha;
+    if (claim?.status !== "held" || claim.branch !== branch) return null;
+    const head = await branchHead(branch).catch(() => null);
+    if (!head) return { kind: "unverified" } as const;
+    return issuePull(facts) || head !== claim.baseSha
+      ? ({ kind: "advanced", attemptId: claim.attemptId } as const)
+      : null;
   }
 
   async function recover(): Promise<void> {
@@ -2035,8 +2074,36 @@ export function createLeanRuntime(options: LeanRuntimeOptions, shared?: LeanOper
     const merged = await recoverMerged(facts);
     await syncIssueWaits(facts);
     if (!merged) {
+      const wait = await privatePlanWait(facts);
+      if (wait?.kind === "unverified") {
+        privatePlanRecoveryWait =
+          "Factory cannot verify the original claim branch. Go and publication require a private Builder plan.";
+        return;
+      }
+      if (wait?.kind === "advanced") {
+        const entry = facts.issues.find((item) => item.number === issue);
+        privatePlanRecoveryWait = await reattachPlanBlockedRunners(
+          runners,
+          await liveRunners(),
+          async () => {
+            if (!entry?.trust.trusted || entry.labels.includes("factory:blocked")) return false;
+            if (!(await verifyLease(facts)) || !(await holds("intake"))) return false;
+            await maintainLease(facts);
+            const claim = (await ledger()).runtimeClaims?.[issue];
+            return (
+              claim?.status === "held" &&
+              claim.branch === branch &&
+              claim.attemptId === wait.attemptId &&
+              (await holds("intake"))
+            );
+          },
+        ).catch((error: unknown) => {
+          options.runner.logger.warn({ error, issue }, "Factory could not confirm runner recovery");
+          return "Factory could not confirm the original lease for runner recovery. Go and publication remain blocked.";
+        });
+        return;
+      }
       await maintainLease(facts);
-      if (await waitsForPrivatePlan(facts)) return;
     }
     if (!(await active())) return;
     // The local adapter reattaches only the issue's daemon-created sessions.
@@ -2058,7 +2125,8 @@ export function createLeanRuntime(options: LeanRuntimeOptions, shared?: LeanOper
       return;
     }
     await maintainLease(facts);
-    if (await waitsForPrivatePlan(facts)) return;
+    if (await privatePlanWait(facts)) return;
+    privatePlanRecoveryWait = null;
     for (const runner of await liveRunners()) await processRunner(runner);
     if (!(await pendingOwnerDecision())) {
       const checked = await withReviewChecks(facts);
@@ -2067,6 +2135,12 @@ export function createLeanRuntime(options: LeanRuntimeOptions, shared?: LeanOper
       if (await mergeRebasedHead(checked)) return;
     }
     await reconciler.reconcile();
+    if (options.observeShadow && (await options.executionMode()) === "review-rehearsal") {
+      await options.observeShadow(
+        "review-rehearsal",
+        rehearsalDecisions(issue, facts, await ledger()),
+      );
+    }
     if ((await live()) && (await ledger()).runtimeMerges?.[issue]?.settled) {
       await finishRunners();
       return;
@@ -2119,7 +2193,9 @@ export function createLeanRuntime(options: LeanRuntimeOptions, shared?: LeanOper
                     )
                     .map(([, wait]) => wait.deadline)
                     .sort()[0] ?? null,
-                waitingOn: issueWaitReason(stage, entry, data.runtimeClaims?.[issue]?.status),
+                waitingOn:
+                  privatePlanRecoveryWait ??
+                  issueWaitReason(stage, entry, data.runtimeClaims?.[issue]?.status),
               },
             ]
           : [],
@@ -2211,7 +2287,10 @@ function trackedIssues(data: RuntimeLedger): number[] {
 }
 
 /** Select recovery work before discovering new trusted ready issues. */
-export async function discoverLeanIssues(options: LeanProjectOptions): Promise<number[]> {
+export async function discoverLeanIssues(
+  options: LeanProjectOptions,
+  mode?: "dry-run",
+): Promise<number[]> {
   const data: RuntimeLedger = await options.state.read(options.projectId);
   const tracked = trackedIssues(data);
   const readOnly = createLeanGitHub({
@@ -2264,7 +2343,13 @@ export async function discoverLeanIssues(options: LeanProjectOptions): Promise<n
         a.number - b.number,
     )
     .map((entry) => entry.number);
-  return [...new Set([...tracked, ...ready])].filter((number) => !issueFinished(data, number));
+  const discovered = [...new Set([...tracked, ...ready])].filter(
+    (number) => !issueFinished(data, number),
+  );
+  if (mode === "dry-run") {
+    await options.observeShadow?.(mode, dryRunDiscoveries(facts, discovered, tracked));
+  }
+  return discovered;
 }
 
 type Operations = ReturnType<typeof createOperationRuntime>;

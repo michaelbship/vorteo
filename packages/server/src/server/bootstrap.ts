@@ -854,7 +854,11 @@ export async function createPaseoDaemon(
   });
   let projectFactoryService: ProjectFactoryService | null = null;
   let leanFactory: ReturnType<typeof createLeanBootstrap> | null = null;
-  const leanHandlers = createLeanHandlers((projectId) => leanFactory?.runtime(projectId) ?? null);
+  const leanHandlers = createLeanHandlers(
+    (projectId) => leanFactory?.runtime(projectId) ?? null,
+    undefined,
+    { readShadow: async (projectId) => (await leanFactory?.readShadow(projectId)) ?? null },
+  );
   const pluginRuntime: PluginService = new PluginService(logger, daemonConfigStore, daemonVersion, {
     factoryProject: () => projectFactoryService,
     factoryLean: leanHandlers,

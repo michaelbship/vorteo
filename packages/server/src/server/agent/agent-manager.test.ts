@@ -29,6 +29,7 @@ import {
   readFileSync,
   readdirSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 
@@ -5626,6 +5627,9 @@ test("only reserved local runners require Factory state during recovery and ordi
 
   await expect(restored.host.getToolAccess(acceptance.id)).resolves.toBe("none");
   await expect(restored.host.setAgentMode(acceptance.id, "plan")).rejects.toThrow("tool boundary");
+  await expect(
+    restored.host.respondToPermission(acceptance.id, "fixture", { behavior: "allow" }),
+  ).rejects.toThrow("cannot receive tool approval overrides");
   await restored.host.closeAgent(acceptance.id);
   await restored.host.flush();
   writeFileSync(join(home, "factory", "projects.json"), "broken");
@@ -5640,6 +5644,102 @@ test("only reserved local runners require Factory state during recovery and ordi
       workspaceId: privateWorkspace,
     }),
   ).rejects.toThrow("damaged");
+});
+
+test("Factory runner recovery keeps both daemon home paths and parks a reserved workspace orphan", async () => {
+  const home = realpathSync(mkdtempSync(join(tmpdir(), "factory-home-")));
+  onTestFinished(() => rmSync(home, { recursive: true, force: true }));
+  const alias = join(home, "alias");
+  symlinkSync(home, alias, "junction");
+  const projectId = randomUUID();
+  const logical = join(
+    alias,
+    "factory",
+    "lean",
+    "runner-workspaces",
+    "b".repeat(64),
+    "foreman-op-1",
+  );
+  const canonical = join(
+    home,
+    "factory",
+    "lean",
+    "runner-workspaces",
+    "b".repeat(64),
+    "foreman-op-2",
+  );
+  mkdirSync(logical, { recursive: true });
+  mkdirSync(canonical, { recursive: true });
+  const storage = new AgentStorage(join(home, "agents"), logger);
+  const makeHost = () =>
+    new AgentManager({
+      registry: storage,
+      logger,
+      clients: { claude: new TestAgentClient("claude") },
+      providerDefinitions: { claude: { enabled: true, derivedFromProviderId: null } },
+    });
+  const host = makeHost();
+  const ledger = createLeanStateStore(alias);
+  const reads = vi.spyOn(ledger, "read");
+  const reserved = vi.spyOn(host, "reserveFactoryWorkspace");
+  const rows = [logical, canonical].map((cwd) => ({ workspaceId: randomUUID(), cwd, projectId }));
+  const now = new Date().toISOString();
+  const records: Array<Pick<StoredAgentRecord, "id" | "cwd" | "workspaceId">> = [
+    { id: randomUUID(), cwd: logical },
+    { id: randomUUID(), cwd: canonical },
+    { id: randomUUID(), cwd: home, workspaceId: rows[0]!.workspaceId },
+  ];
+  for (const record of records) {
+    await storage.upsert({
+      ...record,
+      provider: "claude",
+      createdAt: now,
+      updatedAt: now,
+      lastStatus: "idle",
+      labels: {},
+      config: { toolAccess: "none" },
+    });
+  }
+  await initializeRunnerProvenance(
+    alias,
+    storage,
+    host,
+    {
+      list: async () => rows,
+      get: async (id) => rows.find((row) => row.workspaceId === id) ?? null,
+    },
+    logger,
+    ledger,
+  );
+  expect(reserved.mock.calls).toEqual(rows.map((row) => [row.workspaceId]));
+  expect(reads).toHaveBeenCalledExactlyOnceWith(projectId);
+  for (const record of records) {
+    expect((await storage.get(record.id))?.factoryRunnerProjectId).toBeUndefined();
+    await expect(
+      host.createAgent({ provider: "claude", cwd: home, toolAccess: "none" }, record.id, {
+        workspaceId: randomUUID(),
+      }),
+    ).rejects.toThrow("verified project reservation");
+  }
+  const damaged = makeHost();
+  await expect(
+    initializeRunnerProvenance(
+      alias,
+      storage,
+      damaged,
+      {
+        list: async () => {
+          throw new Error("Workspace registry is unreadable");
+        },
+        get: async () => null,
+      },
+      logger,
+      ledger,
+    ),
+  ).rejects.toThrow("Workspace registry is unreadable");
+  await expect(
+    damaged.createAgent({ provider: "claude", cwd: home, toolAccess: "none" }, records[1]!.id, {}),
+  ).rejects.toThrow("verified project reservation");
 });
 
 test("Factory Reviewer authority pins its session across creation, mode changes, and reload", async () => {

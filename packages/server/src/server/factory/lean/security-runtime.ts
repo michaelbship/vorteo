@@ -53,7 +53,7 @@ interface SecurityLaunch {
   profileId: string | null;
 }
 
-interface SecurityLedger extends IssueLedger {
+export interface SecurityLedger extends IssueLedger {
   runtimeSecurityLaunches?: Record<string, SecurityLaunch>;
 }
 

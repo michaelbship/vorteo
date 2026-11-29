@@ -19,6 +19,7 @@ import {
   factoryLeanStatus,
   factoryLeanView,
   type FactoryLeanStatus,
+  type FactoryShadowObservation,
 } from "@getpaseo/server/factory-lean";
 import { z } from "zod";
 import { FACTORY_OWNER_ONLY_CODE, FactoryRefusal } from "../project/owner-writes.js";
@@ -35,6 +36,7 @@ import {
   type RunnerRef,
 } from "./types.js";
 import { createLeanView, type LeanDeliverySnapshot, type LeanViewDetails } from "./view.js";
+import { emptyLedger } from "./state.js";
 
 const deliveryRefusal = z.object({ refused: z.string() });
 const ownerApprovalFields = {
@@ -178,6 +180,10 @@ export interface LeanHandlerPorts {
   /** True only while the daemon's managed owner ingress is accepting verified sessions. */
   ownerIngressReady?(projectId: string): Promise<boolean>;
   readViewDetails?(projectId: string): Promise<LeanViewDetails | null>;
+  readShadow?(projectId: string): Promise<{
+    installation: string;
+    entries: FactoryShadowObservation[];
+  } | null>;
   delivery?(projectId: string): LeanDeliveryConnection | null;
 }
 
@@ -289,12 +295,13 @@ export function createLeanHandlers(
 
   async function readView(projectId: string, runtime: LeanProjectRuntime) {
     const delivery = ports.delivery?.(projectId);
-    const [status, ledger, ingress, details, snapshot] = await Promise.all([
+    const [status, ledger, ingress, details, snapshot, shadow] = await Promise.all([
       runtime.status(),
       runtime.state.read(projectId),
       ingressReady(projectId),
       ports.readViewDetails?.(projectId),
       delivery?.executor.snapshot().catch(() => null),
+      ports.readShadow?.(projectId),
     ]);
     const [ownerActions, deliveryActions] = ingress
       ? await Promise.all([runtime.holdsIntake().catch(() => false), deliveryReady(delivery)])
@@ -305,6 +312,28 @@ export function createLeanHandlers(
       readiness: { ownerActions, deliveryActions: deliveryActions && Boolean(snapshot) },
       details,
       deliverySnapshot: snapshot,
+      shadow: shadow?.entries,
+    });
+  }
+
+  async function readInactiveShadowView(projectId: string) {
+    const shadow = await ports.readShadow?.(projectId);
+    if (!shadow?.entries.length) throw new Error("Lean Factory is unavailable in that project.");
+    const ledger = emptyLedger();
+    return createLeanView({
+      status: {
+        projectId,
+        mode: "lean",
+        installation: shadow.installation,
+        revision: ledger.revision,
+        lanes: [],
+        issues: [],
+        escalations: [],
+        alerts: [],
+      },
+      ledger,
+      readiness: { ownerActions: false, deliveryActions: false },
+      shadow: shadow.entries,
     });
   }
 
@@ -555,7 +584,11 @@ export function createLeanHandlers(
     const input = contract.input.parse(raw);
     const { projectId } = input;
     const runtime = registry(projectId);
-    if (!runtime) throw new Error("Lean Factory is unavailable in that project.");
+    if (!runtime) {
+      if (method === factoryLeanView.name && caller.kind !== "agent")
+        return readInactiveShadowView(projectId);
+      throw new Error("Lean Factory is unavailable in that project.");
+    }
 
     const ledger = caller.kind === "agent" ? await runtime.state.read(projectId) : null;
     const runner = caller.kind === "agent" ? ledger?.runners[caller.agentId] : undefined;

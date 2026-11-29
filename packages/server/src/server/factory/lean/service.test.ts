@@ -7,7 +7,9 @@ import { localAccountPolicy, projectGitHub } from "./bootstrap.js";
 import type { ClaimState } from "../project/state.js";
 import { boundPrivatePlan, makePrivatePlan, type PlanLedger } from "./private-plan.js";
 import { createLeanStateStore } from "./state.js";
+import type { LaunchLedger } from "./runners.js";
 import { createLeanReconciler } from "./service.js";
+import { reattachPlanBlockedRunners } from "./runtime.js";
 import { createMergeGate } from "./merge-gate.js";
 import { createMergeIntentStore } from "./merge-intent.js";
 import type { IssueLedger } from "./issue-state.js";
@@ -341,6 +343,195 @@ it("only recovers the private plan for its assigned Builder, claim attempt and h
     expect(boundPrivatePlan({ ...recovered, runners: {} }, scope, head)).toBeNull();
     recovered.runtimeClaims![1].attemptId = "replacement";
     expect(boundPrivatePlan(recovered, scope, head)).toBeNull();
+
+    // A restart can recover the same runner after an older, public-only plan advanced the
+    // branch, while the private-plan authority checks still refuse that historical work.
+    const store = createLeanStateStore(home);
+    await store.mutate(scope.projectId, (data: PlanLedger) => {
+      delete data.privatePlans;
+    });
+    const before: PlanLedger = await store.read(scope.projectId);
+    const runner = before.runners.builder;
+    const attached: RunnerRef[] = [];
+    const port = {
+      async reattach(records: RunnerRef[]) {
+        attached.push(...records);
+        return { attached: records, gone: [] };
+      },
+    };
+    expect(await reattachPlanBlockedRunners(port, [runner], async () => false)).toMatch(
+      /original issue claim is unverified/,
+    );
+    expect(attached).toEqual([]);
+    expect(await reattachPlanBlockedRunners(port, [runner], async () => true)).toMatch(
+      /reattached.*Go and publication require a private Builder plan/,
+    );
+    expect(attached).toEqual([runner]);
+    expect(
+      await reattachPlanBlockedRunners(
+        {
+          async reattach(records) {
+            return { attached: [], gone: records };
+          },
+        },
+        [runner],
+        async () => true,
+      ),
+    ).toMatch(/original worktree/);
+    const after: PlanLedger = await store.read(scope.projectId);
+    expect(after).toEqual(before);
+    expect(boundPrivatePlan(after, scope, "b".repeat(40))).toBeNull();
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+it("binds rehearsal comments to their issue, purpose and confirmed lease comment across restart", async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), "lease-comment-"));
+  try {
+    const repository = "fixture/scratch",
+      projectId = "project",
+      issue = 7;
+    const at = new Date("2026-11-28T12:00:00Z");
+    const state = createLeanStateStore(home);
+    const held: ClaimState = {
+      status: "held",
+      branch: "factory/issue-7",
+      attemptId: "attempt",
+      baseSha: "a".repeat(40),
+      startedAt: at.toISOString(),
+      archivesAtClaim: [],
+    };
+    await state.mutate(projectId, (data: PlanLedger) => {
+      data.runtimeClaims = { 7: held };
+    });
+    const calls: string[] = [];
+    let allowSameAccount = false;
+    let issueUrl = "https://api.github.com/repos/fixture/scratch/issues/7";
+    let remoteBody = "";
+    const comment = () => ({
+      body: remoteBody,
+      id: 23,
+      node_id: "lease-node",
+      issue_url: issueUrl,
+      user: { id: 19 },
+    });
+    const backend = {
+      async rest(method: "GET" | "POST" | "DELETE", route: string, payload?: unknown) {
+        calls.push(method + " " + route);
+        if (method === "GET") return { status: 200, body: comment() };
+        if (route === "graphql")
+          return {
+            status: 200,
+            body: { data: { updateIssueComment: { issueComment: { id: "lease-node" } } } },
+          };
+        return { status: 201, body: { ...comment(), ...(payload as { body: string }) } };
+      },
+    };
+    const start = () =>
+      projectGitHub(backend, repository, async () => "review-rehearsal", {
+        issue,
+        readClaim: async () => held,
+        comments: {
+          here: "host/project",
+          projectId,
+          state: createLeanStateStore(home),
+          now: () => at,
+          leaseTtlMs: 60_000,
+          sameAccountAllowed: () => allowSameAccount,
+        },
+      });
+    const lease = { kind: "lease" as const, issue, previous: null, release: false };
+    const client = start();
+    await expect(client.writeIssueComment!({ ...lease, issue: 8 })).rejects.toThrow(
+      /assigned issue/,
+    );
+    const post = await client.writeIssueComment!(lease);
+    expect(post.body).toContain("Factory holds the issue lease.");
+    remoteBody = post.body;
+    const restored = start();
+    const renew = { ...lease, previous: "lease-node" };
+    await expect(restored.writeIssueComment!({ ...renew, issue: 8 })).rejects.toThrow(
+      /assigned issue/,
+    );
+    await expect(restored.writeIssueComment!({ ...renew, previous: "unrecorded" })).rejects.toThrow(
+      /recorded/,
+    );
+    await expect(
+      restored.rest("POST", "repos/fixture/scratch/issues/7/comments", { body: post.body }),
+    ).rejects.toThrow();
+    await expect(
+      restored.rest("POST", "graphql", {
+        query:
+          "mutation($id:ID!,$body:String!) { updateIssueComment(input:{id:$id,body:$body}) { issueComment { id } } }",
+        variables: { id: "lease-node", body: "other" },
+      }),
+    ).rejects.toThrow();
+    await expect(
+      restored.writeIssueComment!({
+        kind: "same-account",
+        issue,
+        reviewer: "unassigned",
+        head: "b".repeat(40),
+      }),
+    ).rejects.toThrow(/review/);
+    expect(calls).toEqual(["POST repos/fixture/scratch/issues/7/comments"]);
+    await restored.writeIssueComment!(renew);
+    issueUrl = "https://api.github.com/repos/fixture/scratch/issues/8";
+    await expect(restored.writeIssueComment!(renew)).rejects.toThrow(/original issue/);
+    expect(calls).toEqual([
+      "POST repos/fixture/scratch/issues/7/comments",
+      "GET repos/fixture/scratch/issues/comments/23",
+      "POST graphql",
+      "GET repos/fixture/scratch/issues/comments/23",
+    ]);
+    issueUrl = "https://api.github.com/repos/fixture/scratch/issues/7";
+    remoteBody = "Edited by the owner";
+    await expect(restored.writeIssueComment!(renew)).rejects.toThrow(/original issue/);
+    expect(calls.filter((route) => route === "POST graphql")).toHaveLength(1);
+    allowSameAccount = true;
+    const head = "b".repeat(40),
+      reviewer = "assigned";
+    await state.mutate(projectId, (data: LaunchLedger) => {
+      data.runners[reviewer] = {
+        issue,
+        role: "reviewer",
+        agentId: reviewer,
+        providerType: "claude",
+        account: "same",
+        accountDefinition: "same",
+        serverId: null,
+        openedAt: at.toISOString(),
+        closedAt: null,
+        closeReason: null,
+        attempt: 1,
+        reviewAccountSelection: {
+          mode: "same-account",
+          issue,
+          headSha: head,
+          reviewerAgentId: reviewer,
+          builderAgentId: "builder",
+          builderAccount: "same",
+          builderAccountDefinition: "same",
+          reviewerAccount: "same",
+          reviewerAccountDefinition: "same",
+          candidates: [],
+          at: at.toISOString(),
+          daemonCreated: true,
+          clean: true,
+          nonChild: true,
+          freshSession: true,
+        },
+      };
+    });
+    const disclosure = { kind: "same-account" as const, issue, reviewer, head };
+    await expect(
+      restored.writeIssueComment!({ ...disclosure, head: "c".repeat(40) }),
+    ).rejects.toThrow(/review/);
+    expect((await restored.writeIssueComment!(disclosure)).body).toMatch(
+      /Reviewer used the Builder's account.*\n\n<!-- factory-runtime v1 receipt=[a-f0-9]{64} -->$/s,
+    );
+    expect(calls.at(-1)).toEqual("POST repos/fixture/scratch/issues/7/comments");
   } finally {
     await rm(home, { recursive: true, force: true });
   }

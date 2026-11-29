@@ -35,15 +35,14 @@ export function createLeanMode(
         });
     };
     // Watch deadlines even when the reconcile pass is waiting on an external service.
-    let inspecting = false;
+    let inspecting: Promise<void> | null = null;
     const watchdog = setInterval(() => {
       if (inspecting) return;
-      inspecting = true;
-      void runtime
+      inspecting = runtime
         .inspectDeadlines()
         .catch((error) => report(projectId, error))
         .finally(() => {
-          inspecting = false;
+          inspecting = null;
         });
     }, 30_000);
     watchdog.unref();
@@ -59,6 +58,7 @@ export function createLeanMode(
         clearInterval(poll);
         clearInterval(watchdog);
         await running;
+        await inspecting;
         await runtime.stop(reason);
       };
     } catch (error) {
