@@ -57,7 +57,9 @@ export default defineConfig({
         // Exercise compiler-sensitive labels and overlay lifetime in the same form as Expo.
         const usageComponent = id.includes("/src/usage/") && id.endsWith(".tsx");
         const overlayLayer = id.endsWith("/src/lib/overlay-root.ts");
-        if ((!usageComponent && !overlayLayer) || id.includes(".test.")) return;
+        // The Factory dialog reads a module store from a hook; the compiler must not cache it.
+        const factoryDialog = id.endsWith("/src/components/sidebar/project-factory.tsx");
+        if ((!usageComponent && !overlayLayer && !factoryDialog) || id.includes(".test.")) return;
         const result = transformSync(source, {
           filename: id,
           babelrc: false,

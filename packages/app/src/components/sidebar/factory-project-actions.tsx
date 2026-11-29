@@ -4,20 +4,52 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useToast } from "@/contexts/toast-context";
 import { useInstalledPlugins } from "@/plugins/registry";
 import { useMenuContext } from "@/components/ui/menu";
+import { useHostFeature } from "@/runtime/host-features";
+import { useHosts } from "@/runtime/host-runtime";
+import { useSessionStore } from "@/stores/session-store";
+import { normalizeHostLabel } from "@/types/host-connection";
 import { factoryListQueryKey } from "@/screens/factory/factory-reads";
 import { checkProjectResume, projectResume } from "@/screens/factory/resume-confirm";
 import { openFactoryInstructions } from "./factory-instructions";
-import { openFactoryDialog, factoryActions, type ProjectFactoryState } from "./project-factory";
+import {
+  openFactoryDialog,
+  factoryActions,
+  factoryOffActions,
+  leanEnablePlacement,
+  type ProjectFactoryState,
+} from "./project-factory";
+import { readExecutionInstallation } from "@/execution-installation/policy";
 import { ProjectMenuItem, type ProjectMenuSurface } from "./project-menu-item";
-export function FactoryProjectActions({
+
+type FactoryMenuAction = "enable" | "enableLean" | "pause" | "resume" | "disable";
+
+interface FactoryProjectActionsProps {
+  surface: ProjectMenuSurface;
+  /** `projectPath` is the project's folder on that server; the remote lookup reads only it. */
+  settingsTarget: { serverId: string; projectId: string; projectPath?: string } | null;
+  /** Named in the Lean confirmation, so the owner sees which project they are turning on. */
+  projectName?: string;
+}
+
+/**
+ * Keyed by the exact server and project, so a menu that switches project starts empty: an
+ * earlier project's state, error or late result lands only on its own unmounted instance.
+ */
+export function FactoryProjectActions(props: FactoryProjectActionsProps) {
+  const target = props.settingsTarget;
+  return (
+    <ProjectFactoryActions
+      key={target ? `${target.serverId}/${target.projectId}` : "none"}
+      {...props}
+    />
+  );
+}
+
+function ProjectFactoryActions({
   surface,
   settingsTarget,
-  projectPath,
-}: {
-  surface: ProjectMenuSurface;
-  settingsTarget: { serverId: string; projectId: string } | null;
-  projectPath: string;
-}) {
+  projectName,
+}: FactoryProjectActionsProps) {
   const { t } = useTranslation();
   const toast = useToast();
   const plugins = useInstalledPlugins();
@@ -25,6 +57,28 @@ export function FactoryProjectActions({
     (plugin) => plugin.id === "factory" && plugin.serverId === settingsTarget?.serverId,
   );
   const factoryScreenAvailable = !!factoryPlugin;
+  // Lean is offered where its daemon advertises it and enabling may claim the repository's
+  // Factory home: the installation's Host, or a standalone daemon. Where Builders run is the
+  // repository's runner placement, which the confirmation explains. The dialog reads the
+  // repository from this same server and project path. Reads, pause, resume and turn off stay
+  // available everywhere.
+  const leanAdvertised = useHostFeature(settingsTarget?.serverId, "factoryLean");
+  const desktopManaged = useSessionStore(
+    (state) =>
+      !!settingsTarget &&
+      state.sessions[settingsTarget.serverId]?.serverInfo?.desktopManaged === true,
+  );
+  const leanPlacement = leanAdvertised
+    ? leanEnablePlacement(readExecutionInstallation(), settingsTarget?.serverId, desktopManaged)
+    : "not-host";
+  const leanEligible = leanPlacement === "host" || leanPlacement === "standalone";
+  const hosts = useHosts();
+  const serverLabel = settingsTarget
+    ? normalizeHostLabel(
+        hosts.find((host) => host.serverId === settingsTarget.serverId)?.label,
+        settingsTarget.serverId,
+      )
+    : "";
   const { open: factoryMenuOpen } = useMenuContext("ProjectMenuItems");
   const factoryQueryClient = useQueryClient();
   const [factoryState, setFactoryState] = useState<ProjectFactoryState | null>(null);
@@ -64,13 +118,21 @@ export function FactoryProjectActions({
     [settingsTarget, factoryQueryClient],
   );
   const factoryAction = useCallback(
-    (action: "enable" | "pause" | "resume" | "disable") => {
+    (action: FactoryMenuAction) => {
       if (!factoryPlugin || !settingsTarget || factoryPending) return;
-      if (action === "enable" || action === "disable") {
+      if (action === "enable" || action === "enableLean" || action === "disable") {
         void openFactoryDialog({
-          action,
+          action: action === "disable" ? "disable" : "enable",
+          ...(action === "enableLean" &&
+          (leanPlacement === "host" || leanPlacement === "standalone")
+            ? {
+                mode: "lean" as const,
+                leanServer: { label: serverLabel, placement: leanPlacement },
+              }
+            : {}),
           ...settingsTarget,
-          projectPath,
+          projectPath: settingsTarget.projectPath ?? "",
+          ...(projectName ? { projectName } : {}),
           repository: factoryState?.repository ?? null,
           invoke: factoryPlugin.invoke,
           onResult: applyFactoryState,
@@ -116,7 +178,9 @@ export function FactoryProjectActions({
       factoryPlugin,
       settingsTarget,
       factoryPending,
-      projectPath,
+      projectName,
+      serverLabel,
+      leanPlacement,
       factoryState,
       factoryQueryClient,
       toast,
@@ -125,6 +189,12 @@ export function FactoryProjectActions({
     ],
   );
   const held = projectResume(factoryState?.drain) === "hidden";
+  let actions: FactoryMenuAction[] = [];
+  if (factoryState)
+    actions =
+      factoryState.state === "off"
+        ? factoryOffActions(factoryState.mode, leanEligible)
+        : factoryActions(factoryState.state);
   const openInstructions = useCallback(() => {
     if (settingsTarget) openFactoryInstructions(settingsTarget);
   }, [settingsTarget]);
@@ -133,40 +203,28 @@ export function FactoryProjectActions({
   }, [settingsTarget]);
   return (
     <>
-      {settingsTarget &&
-      factoryState &&
-      (factoryState.state === "on" || factoryState.state === "paused") ? (
-        <ProjectMenuItem surface={surface} onSelect={openInstructions}>
-          {t("projectFactory.instructions")}
-        </ProjectMenuItem>
+      {factoryState ? (
+        <FactoryStateItems
+          surface={surface}
+          state={factoryState}
+          held={held}
+          leanUnverified={leanPlacement === "unverified"}
+          onInstructions={settingsTarget ? openInstructions : null}
+          onModels={settingsTarget ? openModels : null}
+        />
       ) : null}
-      {settingsTarget &&
-      factoryState &&
-      factoryState.state !== "off" &&
-      factoryState.state !== "unavailable" ? (
-        <ProjectMenuItem surface={surface} onSelect={openModels}>
-          {t("projectFactory.workerModels")}
-        </ProjectMenuItem>
-      ) : null}
-      {factoryState && held ? (
-        <ProjectMenuItem surface={surface} disabled>
-          {t("sidebar.factoryCard.heldReason", { reason: factoryState.drain!.reason })}
-        </ProjectMenuItem>
-      ) : null}
-      {factoryState
-        ? factoryActions(factoryState.state)
-            // Another process holds this project, so it offers no Resume, as in the overview.
-            .filter((action) => !(held && action === "resume"))
-            .map((action) => (
-              <FactoryActionItem
-                key={action}
-                surface={surface}
-                action={action}
-                pending={factoryPending}
-                onAction={factoryAction}
-              />
-            ))
-        : null}
+      {actions
+        // Another process holds this project, so it offers no Resume, as in the overview.
+        .filter((action) => !(held && action === "resume"))
+        .map((action) => (
+          <FactoryActionItem
+            key={action}
+            surface={surface}
+            action={action}
+            pending={factoryPending}
+            onAction={factoryAction}
+          />
+        ))}
       {factoryError || !factoryState || factoryState.state === "unavailable" ? (
         <ProjectMenuItem surface={surface} disabled>
           {factoryError ?? factoryState?.reason ?? t("projectFactory.loading")}
@@ -175,6 +233,61 @@ export function FactoryProjectActions({
     </>
   );
 }
+/**
+ * What the menu says about a project's Factory before its actions. A Lean project reads back its
+ * mode and paused state; the crew-only Instructions and Worker models do not apply to it.
+ */
+function FactoryStateItems({
+  surface,
+  state,
+  held,
+  leanUnverified,
+  onInstructions,
+  onModels,
+}: {
+  surface: ProjectMenuSurface;
+  state: ProjectFactoryState;
+  held: boolean;
+  /** Lean is advertised but nothing proves this daemon may claim the repository's home. */
+  leanUnverified: boolean;
+  onInstructions: (() => void) | null;
+  onModels: (() => void) | null;
+}) {
+  const { t } = useTranslation();
+  const lean = state.mode === "lean";
+  const running = state.state === "on" || state.state === "paused";
+  const configured = state.state !== "off" && state.state !== "unavailable";
+  return (
+    <>
+      {leanUnverified && state.state === "off" ? (
+        <ProjectMenuItem surface={surface} disabled>
+          {t("projectFactory.leanUnverified")}
+        </ProjectMenuItem>
+      ) : null}
+      {lean && running ? (
+        <ProjectMenuItem surface={surface} disabled>
+          {t(state.state === "paused" ? "projectFactory.leanPaused" : "projectFactory.leanOn")}
+        </ProjectMenuItem>
+      ) : null}
+      {onInstructions && !lean && running ? (
+        <ProjectMenuItem surface={surface} onSelect={onInstructions}>
+          {t("projectFactory.instructions")}
+        </ProjectMenuItem>
+      ) : null}
+      {onModels && !lean && configured ? (
+        <ProjectMenuItem surface={surface} onSelect={onModels}>
+          {t("projectFactory.workerModels")}
+        </ProjectMenuItem>
+      ) : null}
+      {held ? (
+        <ProjectMenuItem surface={surface} disabled>
+          {t("sidebar.factoryCard.heldReason", { reason: state.drain!.reason })}
+        </ProjectMenuItem>
+      ) : null}
+    </>
+  );
+}
+
 function FactoryActionItem({
   surface,
   action,
@@ -182,9 +295,9 @@ function FactoryActionItem({
   onAction,
 }: {
   surface: ProjectMenuSurface;
-  action: "enable" | "pause" | "resume" | "disable";
+  action: FactoryMenuAction;
   pending: boolean;
-  onAction: (action: "enable" | "pause" | "resume" | "disable") => void;
+  onAction: (action: FactoryMenuAction) => void;
 }) {
   const { t } = useTranslation();
   const select = useCallback(() => onAction(action), [onAction, action]);

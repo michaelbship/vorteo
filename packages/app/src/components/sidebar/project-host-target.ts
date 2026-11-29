@@ -78,7 +78,11 @@ export type ProjectFactoryNotice =
   | { kind: "missing_plugin"; serverId: string };
 
 export interface ProjectMenuTarget {
-  settingsTarget: { serverId: string; projectId: string } | null;
+  /**
+   * `projectPath` is the project's folder on that same server, so a lookup against the target
+   * never borrows another environment's path or falls back to the daemon's own directory.
+   */
+  settingsTarget: { serverId: string; projectId: string; projectPath: string } | null;
   factoryNotice: ProjectFactoryNotice;
 }
 
@@ -116,7 +120,11 @@ export function resolveProjectMenuTarget(input: {
       : candidates.find((host) => host.serverId === hostServerId && isUsableProjectHost(host));
   if (pendingHost) {
     return {
-      settingsTarget: { serverId: pendingHost.serverId, projectId: pendingHost.projectId },
+      settingsTarget: {
+        serverId: pendingHost.serverId,
+        projectId: pendingHost.projectId,
+        projectPath: pendingHost.rootPath.trim(),
+      },
       factoryNotice:
         hostStatus === "loading"
           ? { kind: "loading" }
@@ -130,7 +138,13 @@ export function resolveProjectMenuTarget(input: {
   ]);
   const first = candidates[0];
   const chosen = result.kind === "usable" ? result.host : first;
-  const settingsTarget = chosen ? { serverId: chosen.serverId, projectId: chosen.projectId } : null;
+  const settingsTarget = chosen
+    ? {
+        serverId: chosen.serverId,
+        projectId: chosen.projectId,
+        projectPath: chosen.rootPath.trim(),
+      }
+    : null;
   // An install without the Factory plugin anywhere gets no Factory lines at all.
   if (input.factoryServerIds.size === 0) return { settingsTarget, factoryNotice: { kind: "none" } };
   if (result.kind === "usable") {

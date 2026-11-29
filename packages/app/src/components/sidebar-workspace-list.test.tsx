@@ -660,14 +660,19 @@ describe("sidebar project menu target", () => {
   it("targets settings and the Factory entry at the online host when the first is offline", () => {
     const target = resolveProjectMenuTarget({
       hosts: [
-        { serverId: "dev", projectId: "prj_dev", iconWorkingDir: "/Users/me/dev/app" },
+        { serverId: "dev", projectId: "prj_dev", iconWorkingDir: "/home/paseo/app" },
         { serverId: "host", projectId: "prj_host", iconWorkingDir: "/Users/me/dev/app" },
       ],
       onlineServerIds: new Set(["host"]),
       factoryServerIds: new Set(["dev", "host"]),
       installationHostServerId: null,
     });
-    expect(target.settingsTarget).toEqual({ serverId: "host", projectId: "prj_host" });
+    // The folder belongs to the chosen server, never another environment's.
+    expect(target.settingsTarget).toEqual({
+      serverId: "host",
+      projectId: "prj_host",
+      projectPath: "/Users/me/dev/app",
+    });
     expect(target.factoryNotice).toEqual({ kind: "none" });
   });
 
@@ -683,7 +688,11 @@ describe("sidebar project menu target", () => {
         installationHostServerId: "host",
         installationHostPluginStatus: status,
       });
-    const hostTarget = { serverId: "host", projectId: "prj_host" };
+    const hostTarget = {
+      serverId: "host",
+      projectId: "prj_host",
+      projectPath: "/Users/me/dev/app",
+    };
     expect(resolve("loading")).toEqual({
       settingsTarget: hostTarget,
       factoryNotice: { kind: "loading" },
@@ -692,6 +701,22 @@ describe("sidebar project menu target", () => {
       settingsTarget: hostTarget,
       factoryNotice: { kind: "missing_plugin", serverId: "host" },
     });
+  });
+
+  it("gives a Host-only project its Host folder, and no folder when the Host reports none", () => {
+    const resolve = (iconWorkingDir: string) =>
+      resolveProjectMenuTarget({
+        hosts: [{ serverId: "host", projectId: "prj_host", iconWorkingDir }],
+        onlineServerIds: new Set(["host", "dev"]),
+        factoryServerIds: new Set(["host"]),
+        installationHostServerId: "host",
+      }).settingsTarget;
+    expect(resolve("/Users/me/lean")).toEqual({
+      serverId: "host",
+      projectId: "prj_host",
+      projectPath: "/Users/me/lean",
+    });
+    expect(resolve("  ")?.projectPath).toBe("");
   });
 
   it("keeps project settings on their pinned host when it drops mid-edit", () => {
