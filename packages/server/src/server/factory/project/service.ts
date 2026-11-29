@@ -663,6 +663,8 @@ export class ProjectFactoryService {
         "Select Lean explicitly in the owner's app to enable this Factory.",
         FACTORY_OWNER_ONLY_CODE,
       );
+    if (this.input.home?.environment === "container")
+      throw new ProjectFactoryError("Turn on Lean Factory from the installation Host.");
     if (existing?.mode === "lean" && !sameRepository(existing.repository, repository))
       throw new ProjectFactoryError(
         "Use a separate project for a different Lean Factory repository.",

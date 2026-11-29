@@ -2836,7 +2836,7 @@ describe("Factory assignment diagnostics", () => {
 
 describe("one Factory home per installation", () => {
   /** A Host and a Dev daemon with their own state, decided by the coordinator's authority. */
-  function installation() {
+  function installation(lean?: LeanModePort) {
     const daemons: Partial<Record<"host" | "container", ProjectFactoryService>> = {};
     const reachable = { host: true, container: true };
     const authority = createFactoryHomeAuthority({
@@ -2859,10 +2859,25 @@ describe("one Factory home per installation", () => {
         paseoHome: environment === "host" ? home : devHome,
         serverId: environment === "host" ? "srv_host" : "srv_dev",
         home: withHome ? port(environment) : undefined,
+        lean,
         ...(environment === "host" ? {} : { agents: devAgents }),
       }));
     return { start, reachable, devAgents };
   }
+
+  test("managed Dev cannot claim a Lean repository before its Host", async () => {
+    const { start } = installation({
+      validateRepositoryMode: async () => {},
+      start: async () => {},
+      stop: async () => {},
+    });
+    const host = start("host");
+    const dev = start("container");
+    const request = { projectId: PROJECT, repository: REPO, mode: "lean" as const };
+    await expect(dev.enable(request)).rejects.toThrow("installation Host");
+    expect((await dev.list()).projects).toEqual([]);
+    expect((await host.enable(request)).home).toMatchObject({ environment: "host", here: true });
+  });
 
   test("Dev refuses a repository the Host runs, names the Host and keeps nothing", async () => {
     const { start, reachable, devAgents } = installation();

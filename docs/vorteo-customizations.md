@@ -3894,6 +3894,8 @@ Vorteo locks the worktrees it creates and cleans up only the requested worktree'
 
 Factory and worker teams can omit a Claude weekly limit when the provider identifies a different model family unambiguously. Mixed model and surface limits, and limits with unfamiliar scope fields, keep their own readings and apply to every model. Factory checks the required model after resolving the authoritative launch preset. A changed model requires a new account selection. Crew account recommendations consider every window because the later launch is separate.
 
+On a managed installation, turn Lean Factory on from the Host. The Dev daemon refuses activation before claiming the repository.
+
 A project enabled in Lean mode discovers trusted ready issues using its repository settings. Dry-run permits discovery. In review rehearsal, the daemon can claim an issue, publish approved changes through the Builder publisher, and record review and acceptance against the pull request head. Merge and release execution require live authority. Existing projects keep their standing Factory roles until the owner selects Lean mode.
 
 The daemon stores Builder plans and review feedback privately. It uses saved launch records to bind managed runners to their project and workspace across restart. An older runner whose workspace identity cannot be verified stays parked for recovery.
