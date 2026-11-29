@@ -5647,7 +5647,7 @@ test("only reserved local runners require Factory state during recovery and ordi
 });
 
 test("Factory runner recovery keeps both daemon home paths and parks a reserved workspace orphan", async () => {
-  const home = realpathSync(mkdtempSync(join(tmpdir(), "factory-home-")));
+  const home = realpathSync.native(mkdtempSync(join(tmpdir(), "factory-home-")));
   onTestFinished(() => rmSync(home, { recursive: true, force: true }));
   const alias = join(home, "alias");
   symlinkSync(home, alias, "junction");
@@ -5683,6 +5683,11 @@ test("Factory runner recovery keeps both daemon home paths and parks a reserved 
   const reads = vi.spyOn(ledger, "read");
   const reserved = vi.spyOn(host, "reserveFactoryWorkspace");
   const rows = [logical, canonical].map((cwd) => ({ workspaceId: randomUUID(), cwd, projectId }));
+  const mixedCase = {
+    workspaceId: randomUUID(),
+    cwd: join(home, "factory", "lean", "runner-workspaces", "B".repeat(64), "FOREMAN-OP-2"),
+    projectId,
+  };
   const now = new Date().toISOString();
   const records: Array<Pick<StoredAgentRecord, "id" | "cwd" | "workspaceId">> = [
     { id: randomUUID(), cwd: logical },
@@ -5705,13 +5710,14 @@ test("Factory runner recovery keeps both daemon home paths and parks a reserved 
     storage,
     host,
     {
-      list: async () => rows,
+      list: async () => [...rows, mixedCase],
       get: async (id) => rows.find((row) => row.workspaceId === id) ?? null,
     },
     logger,
     ledger,
   );
-  expect(reserved.mock.calls).toEqual(rows.map((row) => [row.workspaceId]));
+  const expected = process.platform === "win32" ? [...rows, mixedCase] : rows;
+  expect(reserved.mock.calls).toEqual(expected.map((row) => [row.workspaceId]));
   expect(reads).toHaveBeenCalledExactlyOnceWith(projectId);
   for (const record of records) {
     expect((await storage.get(record.id))?.factoryRunnerProjectId).toBeUndefined();

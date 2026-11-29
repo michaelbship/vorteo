@@ -68,7 +68,8 @@ export async function initializeRunnerProvenance(
   function privateCheckout(cwd: string) {
     const checkout = resolve(cwd);
     for (const pool of pools) {
-      const parts = relative(pool, checkout).split(sep);
+      const suffix = relative(pool, checkout);
+      const parts = (process.platform === "win32" ? suffix.toLowerCase() : suffix).split(sep);
       if (
         parts.length === 2 &&
         /^[a-f0-9]{64}$/u.test(parts[0]!) &&

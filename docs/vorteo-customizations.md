@@ -3910,4 +3910,6 @@ The daemon imports the project and Lean Factory contracts through separate packa
 
 The Lean delivery executor records each release step before launch. If the daemon loses the result, recovery waits for the owner to resolve that step before another deployment starts.
 
+Windows runner recovery recognizes case variants inside the private checkout pool. The local launch ledger still determines whether a runner can resume. Native Git, FIFO and newline-filename delivery fixtures run in the POSIX suite.
+
 Lean Factory Builders can return approved file paths to the daemon for a commit, push and pull request scoped to their issue. The worker account picker preserves an extra ten percentage points above the floor when the Builder shares its provider with the Reviewer.
