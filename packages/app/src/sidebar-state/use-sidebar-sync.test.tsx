@@ -5,7 +5,7 @@ import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { emptySidebarState, type SidebarState } from "@getpaseo/protocol/sidebar-state";
 import type { SessionOutboundMessage } from "@getpaseo/protocol/messages";
-import { useSidebarSync } from "./use-sidebar-sync";
+import { useSidebarSync, useSidebarSyncStatus } from "./use-sidebar-sync";
 
 interface Observer {
   snapshot: (snapshot: unknown) => void;
@@ -205,5 +205,40 @@ describe("useSidebarSync", () => {
     });
     expect(mocks.localState?.projectOrder).toEqual(["pushed", "second", "first"]);
     expect(mocks.readSidebarState).toHaveBeenCalledTimes(2);
+  });
+
+  it("reports Sidebar host is disconnected immediately on disconnect even after a transport error", async () => {
+    let rejectInFlight: ((error: Error) => void) | null = null;
+    mocks.connected = true;
+    mocks.readSidebarState.mockImplementationOnce(async () => ({
+      requestId: "req-1",
+      snapshot: { revision: 1, state: { ...emptySidebarState(), projectOrder: ["first"] } },
+    }));
+
+    const { rerender } = renderHook(() => useSidebarSync(), { wrapper });
+    await waitFor(() => expect(useSidebarSyncStatus.getState().status).toBe("synced"));
+
+    // Simulate an in-flight refresh that fails with Transport closed just as the host disconnects.
+    mocks.readSidebarState.mockImplementationOnce(
+      () =>
+        new Promise((_, reject) => {
+          rejectInFlight = reject;
+        }),
+    );
+    act(() => {
+      void queryClient.invalidateQueries({ queryKey: ["sidebar-state", "host-1"] });
+    });
+    await waitFor(() => expect(rejectInFlight).not.toBeNull());
+
+    mocks.connected = false;
+    rerender();
+    act(() => {
+      rejectInFlight?.(new Error("Transport closed (code 0)"));
+    });
+
+    await waitFor(() => {
+      expect(useSidebarSyncStatus.getState().status).toBe("pending");
+      expect(useSidebarSyncStatus.getState().error).toBe("Sidebar host is disconnected");
+    });
   });
 });

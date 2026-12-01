@@ -736,7 +736,18 @@ describe("projectAgentSnapshotSummary", () => {
         },
       },
     });
-    const full = toAgentPayload(agent);
+    const full = {
+      ...toAgentPayload(agent),
+      persistence: {
+        provider: "claude" as const,
+        sessionId: "sess-1",
+        metadata: {
+          systemPrompt: "Huge system prompt",
+          daemonAppendSystemPrompt: "Huge daemon prompt",
+          model: "claude-opus-4-6",
+        },
+      },
+    };
     const summary = projectAgentSnapshotSummary(full);
 
     expect("journal" in summary).toBe(false);
@@ -770,18 +781,17 @@ describe("projectAgentSnapshotSummary", () => {
   });
 
   it("drops persistence.metadata when only prompt fields were present", () => {
-    const full = toAgentPayload(
-      createManagedAgent({
-        persistence: {
-          provider: "codex",
-          sessionId: "sess-2",
-          metadata: {
-            systemPrompt: "Only prompt",
-            daemonAppendSystemPrompt: "Only append",
-          },
+    const full = {
+      ...toAgentPayload(createManagedAgent()),
+      persistence: {
+        provider: "codex" as const,
+        sessionId: "sess-2",
+        metadata: {
+          systemPrompt: "Only prompt",
+          daemonAppendSystemPrompt: "Only append",
         },
-      }),
-    );
+      },
+    };
 
     const summary = projectAgentSnapshotSummary(full);
     expect(summary.persistence).toEqual({
