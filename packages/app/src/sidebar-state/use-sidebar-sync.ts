@@ -26,6 +26,10 @@ import { SidebarSync, type SidebarSyncStatus } from "./sync";
 export const useSidebarSyncStatus = create<{
   status: SidebarSyncStatus | "local";
   error?: string;
+  /** True while an explicit user retry (host reconnect and sidebar read) is in flight. */
+  retrying: boolean;
+  /** Server ID of the sidebar authority host once resolved. */
+  serverId?: string;
   /** Whether the sidebar authority stores folders. Folder controls appear only when it does. */
   foldersSupported: boolean;
   /**
@@ -37,10 +41,55 @@ export const useSidebarSyncStatus = create<{
   hostSnapshotApplied: boolean;
 }>(() => ({
   status: "local",
+  retrying: false,
   foldersSupported: false,
   placementSupport: "unknown",
   hostSnapshotApplied: false,
 }));
+
+let activeSidebarSync: SidebarSync | null = null;
+let activeSidebarRetry: Promise<void> | null = null;
+
+/**
+ * Explicitly retry sidebar sync from the notice button: show progress right away,
+ * trigger a targeted host reconnect when the sidebar host is offline, then refresh state.
+ */
+export function retrySidebarSync(options?: { invalidate?: () => Promise<unknown> }): Promise<void> {
+  if (activeSidebarRetry) return activeSidebarRetry;
+  const { serverId } = useSidebarSyncStatus.getState();
+  useSidebarSyncStatus.setState({ retrying: true });
+  let settled = false;
+  let run: Promise<void> | null = null;
+  run = (async () => {
+    try {
+      if (serverId) {
+        const store = getHostRuntimeStore();
+        const snapshot = store.getSnapshot(serverId);
+        if (!snapshot?.client || snapshot.connectionStatus !== "online") {
+          await store.reconnectHost(serverId);
+        }
+      }
+      if (activeSidebarSync) {
+        await activeSidebarSync.refresh();
+      } else if (options?.invalidate) {
+        await options.invalidate();
+      }
+    } catch (error) {
+      if (useSidebarSyncStatus.getState().serverId === serverId) {
+        useSidebarSyncStatus.setState({
+          status: "pending",
+          error: error instanceof Error ? error.message : "Unable to sync sidebar.",
+        });
+      }
+    } finally {
+      settled = true;
+      if (activeSidebarRetry === run) activeSidebarRetry = null;
+      useSidebarSyncStatus.setState({ retrying: false });
+    }
+  })();
+  if (!settled) activeSidebarRetry = run;
+  return run;
+}
 
 interface PersistHydration {
   hasHydrated(): boolean;
@@ -99,15 +148,15 @@ export function useSidebarSync(): void {
   const runtimeClient = useHostRuntimeClient(serverId ?? "");
   const isConnected = useHostRuntimeIsConnected(serverId ?? "");
   useEffect(() => {
-    useSidebarSyncStatus.setState({ foldersSupported, placementSupport });
-  }, [foldersSupported, placementSupport]);
+    useSidebarSyncStatus.setState({ foldersSupported, placementSupport, serverId });
+  }, [foldersSupported, placementSupport, serverId]);
   const [sync, setSync] = useState<SidebarSync | null>(null);
   useEffect(() => {
     if (demo || !loaded || !serverId) return;
     let cancelled = false;
     let current: SidebarSync | null = null;
     let unsubscribe = () => {};
-    useSidebarSyncStatus.setState({ status: "loading", hostSnapshotApplied: false });
+    useSidebarSyncStatus.setState({ status: "loading", hostSnapshotApplied: false, serverId });
     const storageKey = `sidebar-sync-outbox:${serverId}`;
     function client() {
       const snapshot = getHostRuntimeStore().getSnapshot(serverId!);
@@ -150,6 +199,7 @@ export function useSidebarSync(): void {
         },
       });
       const active = current;
+      activeSidebarSync = active;
       unsubscribe = subscribeSidebarChanges((patch) => active.record(patch));
       setSync(active);
       return undefined;
@@ -158,6 +208,7 @@ export function useSidebarSync(): void {
       cancelled = true;
       unsubscribe();
       current?.stop();
+      if (activeSidebarSync === current) activeSidebarSync = null;
       setSync(null);
     };
   }, [demo, loaded, serverId]);
