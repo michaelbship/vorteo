@@ -213,9 +213,28 @@ export function useSidebarSync(): void {
     };
   }, [demo, loaded, serverId]);
   useEffect(() => {
-    if (demo || !sync || !isConnected) return;
-    void sync.refresh();
-  }, [demo, sync, isConnected]);
+    if (demo || !sync) return;
+    if (isConnected) {
+      void sync.refresh();
+      return;
+    }
+    let active = true;
+    void (async () => {
+      await sync.refresh();
+      if (!active) return;
+      const snapshot = getHostRuntimeStore().getSnapshot(serverId ?? "");
+      const stillDisconnected = !snapshot?.client || snapshot.connectionStatus !== "online";
+      if (
+        stillDisconnected &&
+        useSidebarSyncStatus.getState().error !== "Sidebar host is disconnected"
+      ) {
+        await sync.refresh();
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [demo, sync, isConnected, serverId]);
   useEffect(() => {
     if (demo || !sync || !sidebarStateEventsSupported || !runtimeClient || !isConnected) return;
     let seenSnapshot = false;
