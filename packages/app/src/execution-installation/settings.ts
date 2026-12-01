@@ -3,6 +3,7 @@ import { useCallback } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   InstallationSettingsSnapshotSchema,
+  type InstallationSettingsSnapshot,
   type InstallationSettingsUpdate,
 } from "@getpaseo/protocol/installation-settings";
 import { useFetchQuery } from "@/data/query";
@@ -59,6 +60,14 @@ async function readRefusal(response: Response): Promise<Error> {
   return new Error(message);
 }
 
+function isInstallationSettingsSyncPending(
+  snapshot: InstallationSettingsSnapshot | undefined,
+): boolean {
+  if (!snapshot) return false;
+  if (snapshot.settings === null && !snapshot.conflicts) return true;
+  return Object.values(snapshot.sources).some((source) => source.pendingRevision !== null);
+}
+
 export function useInstallationSettings(enabled = true) {
   const owner = useOwnerAccess();
   const installation = readExecutionInstallation();
@@ -68,7 +77,8 @@ export function useInstallationSettings(enabled = true) {
     queryKey: ["installation-settings", installationId],
     queryFn: () => requestInstallationSettings(),
     enabled: enabled && installation !== null && owner.status === "unlocked",
-    refetchInterval: 5000,
+    refetchInterval: (current) =>
+      isInstallationSettingsSyncPending(current.state.data) ? 5_000 : 60_000,
     retry: false,
     dataShape: "value",
     staleTimeMs: 5000,
