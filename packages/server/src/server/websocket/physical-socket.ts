@@ -1,4 +1,5 @@
 import type { PhysicalTrafficOutcome } from "./runtime-metrics.js";
+export { OutboundFrameQueue, type OutboundFramePriority } from "./outbound-queue.js";
 
 // OOM backstop for a socket whose client stopped draining. A daemon normally has
 // 1-10 physical sockets (tens at the outside), so 64 MiB bounds abandoned queues

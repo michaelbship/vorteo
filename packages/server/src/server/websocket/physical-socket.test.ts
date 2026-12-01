@@ -3,6 +3,7 @@ import {
   APPLICATION_SOCKET_LEASE_MS,
   ApplicationSocketLease,
   MAX_PHYSICAL_SOCKET_BUFFERED_BYTES,
+  OutboundFrameQueue,
   sendBoundedPhysicalFrame,
   sendBoundedPhysicalFrameAndWait,
 } from "./physical-socket.js";
@@ -349,4 +350,182 @@ test("throwing observers cannot change send success or transport failure", async
   ).rejects.toBe(failure);
   // Vitest reports any observer exception or derived-promise rejection left unhandled here.
   await new Promise<void>((resolve) => setImmediate(resolve));
+});
+
+test("OutboundFrameQueue lets a control frame overtake queued normal bulk frames", async () => {
+  const queue = new OutboundFrameQueue();
+  const order: string[] = [];
+  let releaseInFlight: (() => void) | undefined;
+
+  const first = queue.enqueue({
+    priority: "normal",
+    frameBytes: 100_000,
+    send: () =>
+      new Promise<void>((resolve) => {
+        order.push("normal-1");
+        releaseInFlight = resolve;
+      }),
+  });
+  const second = queue.enqueue({
+    priority: "normal",
+    frameBytes: 100_000,
+    send: () => {
+      order.push("normal-2");
+    },
+  });
+  const third = queue.enqueue({
+    priority: "normal",
+    frameBytes: 100_000,
+    send: () => {
+      order.push("normal-3");
+    },
+  });
+  const pong = queue.enqueue({
+    priority: "control",
+    frameBytes: 15,
+    send: () => {
+      order.push("control-pong");
+    },
+  });
+
+  expect(order).toEqual(["normal-1"]);
+  expect(queue.isDraining).toBe(true);
+  expect(queue.queuedByteLength).toBe(200_015);
+
+  releaseInFlight?.();
+  await Promise.all([first, second, third, pong]);
+
+  expect(order).toEqual(["normal-1", "control-pong", "normal-2", "normal-3"]);
+  expect(queue.isDraining).toBe(false);
+  expect(queue.queuedByteLength).toBe(0);
+});
+
+test("OutboundFrameQueue dispose rejects queued entries and clears queued byte accounting", async () => {
+  const queue = new OutboundFrameQueue();
+  let releaseInFlight: (() => void) | undefined;
+
+  const active = queue.enqueue({
+    priority: "normal",
+    frameBytes: 1024,
+    send: () =>
+      new Promise<void>((resolve) => {
+        releaseInFlight = resolve;
+      }),
+  });
+  const waitingNormal = queue.enqueue({
+    priority: "normal",
+    frameBytes: 2048,
+    send: () => undefined,
+  });
+  const waitingControl = queue.enqueue({
+    priority: "control",
+    frameBytes: 15,
+    send: () => undefined,
+  });
+
+  expect(queue.queuedByteLength).toBe(2063);
+  queue.dispose(new Error("socket closed"));
+  expect(queue.queuedByteLength).toBe(0);
+
+  await expect(waitingNormal).rejects.toThrow("socket closed");
+  await expect(waitingControl).rejects.toThrow("socket closed");
+  await expect(
+    queue.enqueue({ priority: "control", frameBytes: 15, send: () => undefined }),
+  ).rejects.toThrow("socket closed");
+
+  releaseInFlight?.();
+  await active;
+});
+
+test("server control frames (pong) overtake queued normal frames on a backpressured socket", async () => {
+  const { VoiceAssistantWebSocketServer } = await import("../websocket-server.js");
+  const { WebSocketRuntimeMetricsWindow } = await import("./runtime-metrics.js");
+  const metrics = new WebSocketRuntimeMetricsWindow(() => 0);
+  const sent: string[] = [];
+  const callbacks: Array<() => void> = [];
+  const socket = {
+    readyState: 1,
+    bufferedAmount: 0,
+    send: (frame: string | Uint8Array | ArrayBuffer, callback?: (error?: Error) => void) => {
+      sent.push(typeof frame === "string" ? frame : Buffer.from(frame).toString("utf8"));
+      if (callback) {
+        callbacks.push(() => callback());
+      }
+    },
+  };
+  const identities = new Map([[socket, { connectionId: "conn-priority" }]]);
+  metrics.traffic.open({
+    connectionId: "conn-priority",
+    transport: "direct",
+    peer: "external",
+    browserOrigin: true,
+  });
+  metrics.traffic.hello({
+    connectionId: "conn-priority",
+    continuityKey: "conn-priority",
+    clientType: "browser",
+    resumed: false,
+    routed: false,
+  });
+  const server: InstanceType<typeof VoiceAssistantWebSocketServer> = Object.create(
+    VoiceAssistantWebSocketServer.prototype,
+  );
+  Object.assign(server, {
+    runtimeMetrics: metrics,
+    chunkedSockets: new WeakMap(),
+    socketIdentities: identities,
+    sessions: new Map([
+      [
+        socket,
+        {
+          session: {
+            supportsForSource: () => true,
+            delivery: { permits: () => true, permitsBinary: () => true },
+          },
+        },
+      ],
+    ]),
+    logger: { warn: () => undefined },
+  });
+
+  const makeSessionMessage = (id: string) => ({
+    type: "session" as const,
+    message: {
+      type: "rpc_error" as const,
+      payload: { requestId: id, requestType: "test", error: "bulk", code: "test" },
+    },
+  });
+
+  const sendToClient = (
+    server as unknown as {
+      sendToClient(ws: unknown, message: unknown): void;
+    }
+  ).sendToClient.bind(server);
+
+  sendToClient(socket, makeSessionMessage("bulk-1"));
+  sendToClient(socket, makeSessionMessage("bulk-2"));
+  sendToClient(socket, makeSessionMessage("bulk-3"));
+  sendToClient(socket, { type: "pong" });
+  sendToClient(socket, { type: "session", message: { type: "pong", payload: { timestamp: 123 } } });
+
+  // Only the first bulk frame has entered the socket so far; the rest wait in the priority queue.
+  expect(sent).toHaveLength(1);
+  expect(sent[0]).toContain("bulk-1");
+
+  // Flush the in-flight frame and drain subsequent frames.
+  while (callbacks.length > 0) {
+    const next = callbacks.shift();
+    next?.();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  }
+
+  expect(sent).toHaveLength(5);
+  expect(sent[0]).toContain("bulk-1");
+  expect(sent[1]).toBe(JSON.stringify({ type: "pong" }));
+  expect(sent[2]).toBe(
+    JSON.stringify({ type: "session", message: { type: "pong", payload: { timestamp: 123 } } }),
+  );
+  expect(sent[3]).toContain("bulk-2");
+  expect(sent[4]).toContain("bulk-3");
+  metrics.traffic.dispose();
 });

@@ -156,10 +156,12 @@ import {
   APPLICATION_SOCKET_LEASE_CHECK_INTERVAL_MS,
   ApplicationSocketLease,
   MAX_PHYSICAL_SOCKET_BUFFERED_BYTES,
+  OutboundFrameQueue,
   outboundFrameByteLength,
   physicalSocketHasCapacity,
   sendBoundedPhysicalFrameAndWait,
   sendBoundedPhysicalFrame,
+  type OutboundFramePriority,
 } from "./websocket/physical-socket.js";
 
 const WS_CLOSE_DAEMON_AUTH_FAILED = 4401;
@@ -1562,6 +1564,32 @@ export class VoiceAssistantWebSocketServer {
   }
 
   private readonly chunkedSockets = new WeakMap<WebSocketLike, ChunkedTransport>();
+  private outboundQueues?: WeakMap<WebSocketLike, OutboundFrameQueue>;
+
+  private outboundQueue(ws: WebSocketLike): OutboundFrameQueue {
+    const queues = (this.outboundQueues ??= new WeakMap<WebSocketLike, OutboundFrameQueue>());
+    let queue = queues.get(ws);
+    if (!queue) {
+      queue = new OutboundFrameQueue();
+      queues.set(ws, queue);
+    }
+    return queue;
+  }
+
+  private outboundPriorityForMessage(message?: WSOutboundMessage): OutboundFramePriority {
+    if (message?.type === "pong") {
+      return "control";
+    }
+    if (message?.type === "session") {
+      if (message.message.type === "pong") {
+        return "control";
+      }
+      if (message.message.type === "status" && message.message.payload.status === "server_info") {
+        return "control";
+      }
+    }
+    return "normal";
+  }
 
   private chunkedSocket(ws: WebSocketLike): ChunkedTransport {
     let transport = this.chunkedSockets.get(ws);
@@ -1603,7 +1631,9 @@ export class VoiceAssistantWebSocketServer {
   }
 
   private socketBufferedAmount(ws: WebSocketLike): number | null {
-    const queued = this.chunkedSockets.get(ws)?.queuedByteLength ?? 0;
+    const queued =
+      (this.chunkedSockets.get(ws)?.queuedByteLength ?? 0) +
+      (this.outboundQueues?.get(ws)?.queuedByteLength ?? 0);
     if (typeof ws.bufferedAmount === "number") return ws.bufferedAmount + queued;
     return queued > 0 ? queued : null;
   }
@@ -1619,16 +1649,25 @@ export class VoiceAssistantWebSocketServer {
     this.runtimeMetrics.traffic.attempt({ connectionId, message, bytes });
     this.runtimeMetrics.traffic.sample({ connectionId, message, frame, bytes });
     const transport = this.chunkedSocket(ws);
-    const admittedBytes = transport.isWriting
-      ? bytes
-      : Math.min(bytes, ws.maxFrameBytes ?? 32 * 1024 * 1024);
+    const queue = this.outboundQueue(ws);
+    const priority = this.outboundPriorityForMessage(message);
+    const admittedBytes =
+      queue.isDraining || transport.isWriting
+        ? bytes
+        : Math.min(bytes, ws.maxFrameBytes ?? 32 * 1024 * 1024);
     if (!this.ensureOutboundCapacity(ws, admittedBytes)) {
       this.runtimeMetrics.traffic.outcome("synchronousRejection", bytes);
       return Promise.reject(new Error("Source is closed"));
     }
+    const waitForPhysicalDrain = waitForDrain || priority === "normal";
     let sending: Promise<void>;
     try {
-      sending = transport.send(frame, { waitForDrain, byteLength: bytes });
+      sending = queue.enqueue({
+        priority,
+        frameBytes: bytes,
+        send: () =>
+          transport.send(frame, { waitForDrain: waitForPhysicalDrain, byteLength: bytes }),
+      });
     } catch (error) {
       this.runtimeMetrics.traffic.outcome("synchronousRejection", bytes);
       throw error;
@@ -1736,6 +1775,7 @@ export class VoiceAssistantWebSocketServer {
   private closePhysicalSocket(params: ClosePhysicalSocketParams): void {
     const { ws, logMessage, logFields } = params;
     this.applicationSocketLease.release(ws);
+    this.outboundQueues?.get(ws)?.dispose();
     if (ws.readyState !== 1) {
       return;
     }
@@ -2282,7 +2322,12 @@ export class VoiceAssistantWebSocketServer {
     // They never send hello.auth, so avoid sending an unknown envelope to them.
     if (hello.auth || hello.capabilities?.[CLIENT_CAPS.helloRejection] === true) {
       try {
-        await ws.send(JSON.stringify({ type: "hello.rejected", reason, accepts: ["password"] }));
+        const payload = JSON.stringify({ type: "hello.rejected", reason, accepts: ["password"] });
+        await this.outboundQueue(ws).enqueue({
+          priority: "control",
+          frameBytes: outboundFrameByteLength(payload),
+          send: () => ws.send(payload),
+        });
       } catch {
         // The close reason remains the compatibility signal.
       }
@@ -2415,6 +2460,12 @@ export class VoiceAssistantWebSocketServer {
         backgroundWorkspaces: true,
         // COMPAT(directorySync): added in v0.3.x, remove gate after 2027-02-12.
         directorySync: true,
+        // COMPAT(directorySyncPagination): added 2026-11-30, remove gate after 2027-05-30.
+        directorySyncPagination: true,
+        // COMPAT(agentDirectorySummary): added 2026-11-30, remove gate after 2027-05-30.
+        agentDirectorySummary: true,
+        // COMPAT(timelineOmitAgent): added 2026-11-30, remove gate after 2027-05-30.
+        timelineOmitAgent: true,
         // COMPAT(workspaceLabels): added in v0.5.0, remove after 2027-08-14.
         ...(this.workspaceLabelService
           ? { workspaceLabels: true, workspaceLabelNeutralColors: true }
@@ -2784,6 +2835,7 @@ export class VoiceAssistantWebSocketServer {
     });
 
     ws.on("close", async (...args: unknown[]) => {
+      this.outboundQueues?.get(ws)?.dispose();
       this.chunkedSockets.get(ws)?.close();
       const code = args[0];
       const reason = args[1];
@@ -2820,6 +2872,7 @@ export class VoiceAssistantWebSocketServer {
       error?: Error;
     },
   ): Promise<void> {
+    this.outboundQueues?.get(ws)?.dispose();
     this.hostLinks.get(ws)?.close();
     this.hostLinks.delete(ws);
 
