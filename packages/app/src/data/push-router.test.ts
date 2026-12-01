@@ -7,6 +7,7 @@ import { checkoutDiffQueryKey } from "@/git/query-keys";
 import { buildTerminalsQueryKey } from "@/screens/workspace/terminals/state";
 import { daemonConfigQueryKey } from "@/data/daemon-config";
 import { daemonPairingOfferQueryKey } from "@/data/daemon-pairing";
+import type { ProviderSnapshotCache } from "@/data/provider-snapshot-cache";
 import { providersSnapshotQueryKey } from "@/data/providers-snapshot";
 import {
   checkoutDiffPushRoute,
@@ -1069,6 +1070,70 @@ describe("server data push router", () => {
     } finally {
       unsubscribeDisabled?.();
       unsubscribeActive?.();
+      unmount();
+      queryClient.clear();
+    }
+  });
+
+  it("materializes unmounted workspace hash announcements from local cache with zero network requests", async () => {
+    const queryClient = new QueryClient();
+    const serverId = "server-1";
+    const fake = createFakeClient();
+    const entries = [{ provider: "mock", status: "ready" as const, enabled: true, models: [] }];
+    const compact = compactProviderSnapshot(entries);
+    const snapshotCalls: Array<{ cwd?: string }> = [];
+    fake.client.getProvidersSnapshot = async (input) => {
+      snapshotCalls.push({ cwd: input?.cwd });
+      return {
+        cwd: input?.cwd,
+        entries: [],
+        snapshotHash: "hash-shared",
+        compactSnapshot: compact,
+        generatedAt: "2026-01-01T00:00:05.000Z",
+        requestId: "pulled",
+      };
+    };
+
+    const cachedBody = {
+      version: 2 as const,
+      hash: "hash-shared",
+      generatedAt: "2026-01-01T00:00:05.000Z",
+      compactSnapshot: compact,
+      entries,
+    };
+    const fakeCache: ProviderSnapshotCache = {
+      read: async () => null,
+      readHash: async (_sid, hash) => (hash === "hash-shared" ? cachedBody : null),
+      materialize: async (_sid, snapshot) => ({
+        ...snapshot,
+        entries,
+      }),
+      write: async () => undefined,
+    };
+
+    const workspaceKey = providersSnapshotQueryKey(serverId, "/schedule-target");
+    const unmount = mountServerDataPushRouter({
+      client: fake.client,
+      queryClient,
+      serverId,
+      cache: fakeCache,
+    });
+
+    try {
+      fake.emit({
+        type: "providers_snapshot_update",
+        payload: {
+          cwd: "/schedule-target",
+          entries: [],
+          snapshotHash: "hash-shared",
+          generatedAt: "2026-01-01T00:00:06.000Z",
+        },
+      });
+      await expect
+        .poll(() => queryClient.getQueryData(workspaceKey))
+        .toMatchObject({ snapshotHash: "hash-shared", entries });
+      expect(snapshotCalls).toEqual([]);
+    } finally {
       unmount();
       queryClient.clear();
     }
