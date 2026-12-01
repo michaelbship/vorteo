@@ -13,6 +13,7 @@ import { daemonConfigQueryKey } from "@/data/daemon-config";
 import { daemonPairingOfferQueryKey } from "@/data/daemon-pairing";
 import { type ProviderSnapshotCache } from "@/data/provider-snapshot-cache";
 import {
+  PROVIDERS_SNAPSHOT_QUERY_ROOT,
   normalizeProvidersSnapshotCwd,
   fetchProvidersSnapshot,
   providersSnapshotQueryKey,
@@ -272,6 +273,19 @@ export function mountServerDataPushRouter(input: PushRouterInput): () => void {
 
   const unsubscribeQueryCache = input.queryClient.getQueryCache().subscribe((event) => {
     if (
+      event.type === "observerAdded" &&
+      isWorkspaceProvidersSnapshotQueryKey(event.query.queryKey, input.serverId) &&
+      event.query.state.isInvalidated &&
+      event.query.state.fetchStatus !== "fetching" &&
+      isObserverEnabled(event.observer, event.query)
+    ) {
+      void input.queryClient.refetchQueries({
+        queryKey: event.query.queryKey,
+        exact: true,
+        type: "active",
+      });
+    }
+    if (
       !shouldReconcileSubscriptionsForCacheEvent(event, input.serverId, {
         checkoutDiff: activeCheckoutDiffSubscriptions,
         workspaceTerminals: activeTerminalSubscriptions,
@@ -289,6 +303,24 @@ export function mountServerDataPushRouter(input: PushRouterInput): () => void {
     snapshot: () => {},
     update: (message) => {
       if (message.type === "providers_snapshot_update") {
+        const cwd = normalizeProvidersSnapshotCwd(message.payload.cwd);
+        const isHashReference = Boolean(
+          message.payload.snapshotHash && !message.payload.compactSnapshot,
+        );
+        if (cwd !== null && isHashReference) {
+          const queryKey = providersSnapshotQueryKey(input.serverId, cwd);
+          const query = input.queryClient.getQueryCache().find({ queryKey, exact: true });
+          if (!query || !hasEnabledObserver(query)) {
+            if (query) {
+              void input.queryClient.invalidateQueries({
+                queryKey,
+                exact: true,
+                refetchType: "none",
+              });
+            }
+            return;
+          }
+        }
         void applyProvidersSnapshotUpdate({
           client: input.client,
           queryClient: input.queryClient,
@@ -728,6 +760,25 @@ function workspaceTerminalSubscriptionInput(route: WorkspaceTerminalsRoute): {
 
 function isQueryForServer(queryKey: QueryKey, kind: string, serverId: string): boolean {
   return queryKey.length >= 2 && queryKey[0] === kind && queryKey[1] === serverId;
+}
+
+function isWorkspaceProvidersSnapshotQueryKey(queryKey: QueryKey, serverId: string): boolean {
+  return (
+    queryKey.length >= 4 &&
+    queryKey[0] === PROVIDERS_SNAPSHOT_QUERY_ROOT &&
+    queryKey[1] === serverId &&
+    queryKey[2] === "cwd" &&
+    typeof queryKey[3] === "string"
+  );
+}
+
+function isObserverEnabled(observer: Query["observers"][number], query: Query): boolean {
+  const enabled = observer.options.enabled;
+  return typeof enabled === "function" ? Boolean(enabled(query)) : enabled !== false;
+}
+
+function hasEnabledObserver(query: Query): boolean {
+  return query.observers.some((observer) => isObserverEnabled(observer, query));
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
