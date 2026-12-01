@@ -159,7 +159,7 @@ import {
   OutboundFrameQueue,
   outboundFrameByteLength,
   physicalSocketHasCapacity,
-  sendBoundedPhysicalFrameAndWait,
+  sendBoundedPhysicalFrameOrWait,
   sendBoundedPhysicalFrame,
   type OutboundFramePriority,
 } from "./websocket/physical-socket.js";
@@ -1615,11 +1615,7 @@ export class VoiceAssistantWebSocketServer {
                 bytes,
               }),
           };
-          if (waitForDrain)
-            return sendBoundedPhysicalFrameAndWait(params).then((sent) => {
-              if (!sent) throw new Error("Source is closed");
-              return undefined;
-            });
+          if (waitForDrain) return sendBoundedPhysicalFrameOrWait(params);
           if (!sendBoundedPhysicalFrame(params)) throw new Error("Source is closed");
         },
         deliver: (frame) =>
@@ -1665,8 +1661,13 @@ export class VoiceAssistantWebSocketServer {
       sending = queue.enqueue({
         priority,
         frameBytes: bytes,
-        send: () =>
-          transport.send(frame, { waitForDrain: waitForPhysicalDrain, byteLength: bytes }),
+        send: () => {
+          const sent = transport.send(frame, {
+            waitForDrain: waitForPhysicalDrain,
+            byteLength: bytes,
+          });
+          return transport.isWriting ? sent : undefined;
+        },
       });
     } catch (error) {
       this.runtimeMetrics.traffic.outcome("synchronousRejection", bytes);
