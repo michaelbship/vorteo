@@ -310,6 +310,10 @@ export class ProviderSnapshotManager {
     return this.getSnapshotForTarget(target);
   }
 
+  getCachedGlobalSnapshot(): ProviderSnapshot | undefined {
+    return this.targets.get(GLOBAL_PROVIDER_SNAPSHOT_KEY)?.snapshot;
+  }
+
   async refreshSnapshotForCwd(options: ProviderSnapshotRefreshOptions): Promise<void> {
     const snapshotCwd = resolveSnapshotCwd(options.cwd);
     const target = createWorkspaceSnapshotTarget(snapshotCwd);
