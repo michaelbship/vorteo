@@ -30,6 +30,32 @@ it("enables queries immediately after owner unlock", () => {
   owner.status = "unlocked";
   hook.rerender();
   expect(query.mock.lastCall?.[0].enabled).toBe(true);
+  const refetchInterval = query.mock.lastCall?.[0].refetchInterval;
+  expect(typeof refetchInterval).toBe("function");
+  expect(
+    refetchInterval({
+      state: {
+        data: {
+          version: 1,
+          revision: 2,
+          settings: { mcp: {} },
+          sources: { host: { appliedRevision: 2, pendingRevision: null, error: null } },
+        },
+      },
+    }),
+  ).toBe(60_000);
+  expect(
+    refetchInterval({
+      state: {
+        data: {
+          version: 1,
+          revision: 3,
+          settings: { mcp: {} },
+          sources: { host: { appliedRevision: 2, pendingRevision: 3, error: null } },
+        },
+      },
+    }),
+  ).toBe(5_000);
 });
 
 it.each(["locked", "checking"])("disables shared profile reads when %s", (status) => {
