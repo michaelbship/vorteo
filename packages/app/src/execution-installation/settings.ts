@@ -1,6 +1,6 @@
 import { useOwnerAccess } from "./owner-access";
-import { useCallback } from "react";
-import { useQueryClient } from "@tanstack/react-query";
+import { useCallback, useEffect } from "react";
+import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import {
   InstallationSettingsSnapshotSchema,
   type InstallationSettingsSnapshot,
@@ -10,6 +10,28 @@ import { useFetchQuery } from "@/data/query";
 import { readExecutionInstallation } from "./policy";
 import { OwnerAccessExpired } from "./client";
 import { PrimaryConnectionUnavailableError } from "./primary-connection-error";
+
+type InstallationSettingsListener = (snapshot: InstallationSettingsSnapshot) => void;
+const installationSettingsListeners = new Set<InstallationSettingsListener>();
+
+function publishInstallationSettingsSnapshot(snapshot: InstallationSettingsSnapshot): void {
+  for (const listener of installationSettingsListeners) {
+    listener(snapshot);
+  }
+}
+
+/** Merge a newer shared settings snapshot into React Query without regressing to an older revision. */
+export function syncInstallationSettingsCache(
+  queryClient: Pick<QueryClient, "setQueryData">,
+  installationId: string | undefined,
+  snapshot: InstallationSettingsSnapshot,
+): void {
+  if (!installationId) return;
+  queryClient.setQueryData<InstallationSettingsSnapshot>(
+    ["installation-settings", installationId],
+    (previous) => (previous && previous.revision > snapshot.revision ? previous : snapshot),
+  );
+}
 
 /** Another owner saved shared settings first. Read them again before retrying. */
 export class InstallationSettingsConflictError extends Error {
@@ -46,7 +68,11 @@ export async function requestInstallationSettings(update?: InstallationSettingsU
   if (response.status === 409) throw new InstallationSettingsConflictError();
   if (response.status === 400) throw await readRefusal(response);
   if (!response.ok) throw new Error("Unable to access shared installation settings.");
-  return InstallationSettingsSnapshotSchema.parse(await response.json());
+  const snapshot = InstallationSettingsSnapshotSchema.parse(await response.json());
+  if (update) {
+    publishInstallationSettingsSnapshot(snapshot);
+  }
+  return snapshot;
 }
 
 async function readRefusal(response: Response): Promise<Error> {
@@ -75,7 +101,15 @@ export function useInstallationSettings(enabled = true) {
   const installationId = installation?.installationId;
   const query = useFetchQuery({
     queryKey: ["installation-settings", installationId],
-    queryFn: () => requestInstallationSettings(),
+    queryFn: async () => {
+      const snapshot = await requestInstallationSettings();
+      if (!installationId) return snapshot;
+      const cached = queryClient.getQueryData<InstallationSettingsSnapshot>([
+        "installation-settings",
+        installationId,
+      ]);
+      return cached && cached.revision > snapshot.revision ? cached : snapshot;
+    },
     enabled: enabled && installation !== null && owner.status === "unlocked",
     refetchInterval: (current) =>
       isInstallationSettingsSyncPending(current.state.data) ? 5_000 : 60_000,
@@ -83,11 +117,21 @@ export function useInstallationSettings(enabled = true) {
     dataShape: "value",
     staleTimeMs: 5000,
   });
+  useEffect(() => {
+    if (!installationId || owner.status !== "unlocked") return;
+    const listener: InstallationSettingsListener = (snapshot) => {
+      syncInstallationSettingsCache(queryClient, installationId, snapshot);
+    };
+    installationSettingsListeners.add(listener);
+    return () => {
+      installationSettingsListeners.delete(listener);
+    };
+  }, [installationId, owner.status, queryClient]);
   const save = useCallback(
     async (update: InstallationSettingsUpdate) => {
       try {
         const saved = await requestInstallationSettings(update);
-        queryClient.setQueryData(["installation-settings", installationId], saved);
+        syncInstallationSettingsCache(queryClient, installationId, saved);
         return saved;
       } catch (error) {
         if (error instanceof InstallationSettingsConflictError) {
