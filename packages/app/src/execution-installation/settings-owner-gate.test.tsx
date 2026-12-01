@@ -2,20 +2,23 @@ import { useInstallationProfiles } from "./profiles";
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from "vitest";
 import { cleanup, renderHook } from "@testing-library/react";
-import { useInstallationSettings } from "./settings";
+import { InstallationSettingsConflictError, useInstallationSettings } from "./settings";
 const owner = vi.hoisted(() => ({ status: "locked" }));
 const query = vi.hoisted(() => vi.fn());
+const invalidateQueries = vi.hoisted(() => vi.fn());
+const setQueryData = vi.hoisted(() => vi.fn());
 vi.mock("./owner-access", () => ({ useOwnerAccess: () => owner }));
 vi.mock("./policy", () => ({
   readExecutionInstallation: () => ({ installationId: "installation" }),
 }));
 vi.mock("@tanstack/react-query", () => ({
-  useQueryClient: () => ({ invalidateQueries: vi.fn() }),
+  useQueryClient: () => ({ invalidateQueries, setQueryData }),
 }));
 vi.mock("@/data/query", () => ({ useFetchQuery: query }));
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
+  vi.unstubAllGlobals();
 });
 it.each(["locked", "checking"])("disables background settings reads when %s", (status) => {
   owner.status = status;
@@ -63,4 +66,17 @@ it.each(["locked", "checking"])("disables shared profile reads when %s", (status
   query.mockReturnValue({ data: undefined });
   renderHook(() => useInstallationProfiles());
   expect(query.mock.lastCall?.[0].enabled).toBe(false);
+});
+
+it("invalidates shared settings immediately when save hits a revision conflict", async () => {
+  owner.status = "unlocked";
+  query.mockReturnValue({ data: undefined });
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(null, { status: 409 })));
+  const { result } = renderHook(() => useInstallationSettings());
+  await expect(result.current.save({ expectedRevision: 0, settings: {} })).rejects.toBeInstanceOf(
+    InstallationSettingsConflictError,
+  );
+  expect(invalidateQueries).toHaveBeenCalledWith({
+    queryKey: ["installation-settings", "installation"],
+  });
 });

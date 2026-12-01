@@ -85,9 +85,18 @@ export function useInstallationSettings(enabled = true) {
   });
   const save = useCallback(
     async (update: InstallationSettingsUpdate) => {
-      const saved = await requestInstallationSettings(update);
-      queryClient.setQueryData(["installation-settings", installationId], saved);
-      return saved;
+      try {
+        const saved = await requestInstallationSettings(update);
+        queryClient.setQueryData(["installation-settings", installationId], saved);
+        return saved;
+      } catch (error) {
+        if (error instanceof InstallationSettingsConflictError) {
+          void queryClient.invalidateQueries({
+            queryKey: ["installation-settings", installationId],
+          });
+        }
+        throw error;
+      }
     },
     [queryClient, installationId],
   );
