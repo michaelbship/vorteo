@@ -1142,11 +1142,14 @@ export class ProviderSnapshotManager {
         fetchedAt: new Date().toISOString(),
       });
     } catch (error) {
+      const hostCredentialUnavailable =
+        error instanceof Error && "code" in error && error.code === "HOST_CREDENTIAL_UNAVAILABLE";
       const emitted = setEntry({
         ...base,
         status: "error",
         enabled: true,
         error: toErrorMessage(error),
+        ...(hostCredentialUnavailable ? { hostCredentialUnavailable: true } : {}),
       });
       if (emitted) {
         this.logger.warn(
