@@ -902,6 +902,84 @@ export class HostRuntimeController {
     this.activeClient?.ensureConnected(options);
   }
 
+  /**
+   * User-triggered reconnect: bypass probe backoff for this host, nudge any existing
+   * client to reconnect immediately, run a fresh probe cycle, and wait up to `timeoutMs`
+   * for the reconnect attempt to either succeed or settle.
+   */
+  async reconnectNow(options?: { timeoutMs?: number }): Promise<boolean> {
+    if (this.getSnapshot().connectionStatus === "online") return true;
+    const timeoutMs = options?.timeoutMs ?? 10_000;
+    if (this.activeClient) {
+      this.activeClient.ensureConnected({ verify: true });
+    }
+    if (this.probeCycleInFlight) {
+      await this.probeCycleInFlight;
+    }
+    if (this.getSnapshot().connectionStatus === "online") return true;
+    // Clear probe backoff after any in-flight cycle settles so the user's retry always probes now.
+    this.connectionLastProbedAt.clear();
+    // Outer waiter resolves only on online or timeout so an already-disconnected activeClient
+    // cannot short-circuit an in-flight probe cycle on alternate connections.
+    const outer = this.createReconnectWaiter(timeoutMs, { settleOnDisconnect: false });
+    const cancels: Array<() => void> = [outer.cancel];
+    const probeAndWait = async (): Promise<void> => {
+      await this.runProbeCycleNow();
+      if (this.getSnapshot().connectionStatus === "online") return;
+      if (this.activeClient && this.activeClient.getConnectionState().status === "connecting") {
+        const inner = this.createReconnectWaiter(timeoutMs, { settleOnDisconnect: true });
+        cancels.push(inner.cancel);
+        await inner.promise;
+      }
+    };
+    try {
+      await Promise.race([outer.promise, probeAndWait()]);
+    } finally {
+      for (const cancel of cancels) cancel();
+    }
+    return this.getSnapshot().connectionStatus === "online";
+  }
+
+  private createReconnectWaiter(
+    timeoutMs: number,
+    options: { settleOnDisconnect: boolean },
+  ): { promise: Promise<void>; cancel: () => void } {
+    if (this.getSnapshot().connectionStatus === "online") {
+      return { promise: Promise.resolve(), cancel: () => undefined };
+    }
+    let resolveWait: (() => void) | null = null;
+    const promise = new Promise<void>((resolve) => {
+      resolveWait = resolve;
+    });
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let unsubscribe: (() => void) | null = null;
+    const done = () => {
+      const resolve = resolveWait;
+      if (!resolve) return;
+      resolveWait = null;
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      unsubscribe?.();
+      unsubscribe = null;
+      resolve();
+    };
+    timer = setTimeout(done, timeoutMs);
+    unsubscribe = this.subscribe(() => {
+      if (this.getSnapshot().connectionStatus === "online") {
+        done();
+        return;
+      }
+      if (!options.settleOnDisconnect) return;
+      const clientStatus = this.activeClient?.getConnectionState().status;
+      if (clientStatus === "disconnected" || clientStatus === "disposed") {
+        done();
+      }
+    });
+    return { promise, cancel: done };
+  }
+
   markAgentDirectorySyncLoading(): void {
     const status = this.snapshot.hasEverLoadedAgentDirectory ? "revalidating" : "initial_loading";
     this.updateSnapshot({
@@ -2779,6 +2857,10 @@ export class HostRuntimeStore {
     return Promise.all(
       Array.from(this.controllers.values(), (controller) => controller.runProbeCycleNow()),
     ).then(() => undefined);
+  }
+
+  reconnectHost(serverId: string, options?: { timeoutMs?: number }): Promise<boolean> {
+    return this.controllers.get(serverId)?.reconnectNow(options) ?? Promise.resolve(false);
   }
 
   async refreshAgentDirectory(

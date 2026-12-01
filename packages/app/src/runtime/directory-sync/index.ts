@@ -39,6 +39,9 @@ type FetchAgentsPayload = Awaited<ReturnType<DaemonClient["fetchAgents"]>>;
 type FetchWorkspacesPayload = Awaited<ReturnType<DaemonClient["fetchWorkspaces"]>>;
 
 const PAGE_LIMIT = 200;
+// Keep agent directory pages bounded so cold/stale reconnects never trigger an
+// unpaginated full-directory frame that starves heartbeats over Wi-Fi.
+const AGENT_PAGE_LIMIT = 15;
 const AGENT_SORT: NonNullable<FetchAgentsOptions["sort"]> = [
   { key: "updated_at", direction: "desc" },
 ];
@@ -163,6 +166,11 @@ export class DirectorySync {
   private subscriptionGeneration = 0;
   private satisfiedDemandSource: DirectorySourceToken | null = null;
   private cursors: DirectoryCheckpoint = {};
+  private liveWorkspaceGeneration: string | null = null;
+  private liveProjectGeneration: string | null = null;
+  private workspaceGenerationReady: Promise<void> | null = null;
+  private resolveWorkspaceGenerationReady: (() => void) | null = null;
+  private readonly rejectedAgentSyncGenerations = new Set<string>();
 
   constructor(
     private readonly serverId: string,
@@ -194,6 +202,9 @@ export class DirectorySync {
     this.releaseSubscriptions();
     this.releaseScriptStatusEvents();
     workspaceLabels.disconnect(this.serverId);
+    this.liveWorkspaceGeneration = null;
+    this.liveProjectGeneration = null;
+    this.finishWorkspaceGenerationWait();
     this.connection = connection;
     this.abortPendingSessionWaits();
     if (!connection.client || connection.status !== "online") return true;
@@ -254,6 +265,7 @@ export class DirectorySync {
   dispose(): void {
     this.flushAbortedTransactions();
     this.abortPendingSessionWaits();
+    this.finishWorkspaceGenerationWait();
     this.scriptStatusDemand.clear();
     this.releaseSubscriptions();
     this.releaseScriptStatusEvents();
@@ -375,10 +387,13 @@ export class DirectorySync {
     const refresh =
       this.fullDemandSources.size > 0
         ? this.refreshAll()
-        : Promise.all([
-            this.refreshAgentsInternal({ subscribe: {} }, false),
-            this.refreshWorkspacesInternal({ subscribe: true }, false),
-          ]).then(() => undefined);
+        : (() => {
+            this.beginWorkspaceGenerationWait();
+            return Promise.all([
+              this.refreshAgentsInternal({ subscribe: {} }, false),
+              this.refreshWorkspacesInternal({ subscribe: true }, false),
+            ]).then(() => undefined);
+          })();
     this.demandRefresh = refresh
       .then(() => {
         if (this.subscriptionGeneration === subscriptionGeneration) {
@@ -547,7 +562,10 @@ export class DirectorySync {
   ): Promise<void> {
     if (loadDirectoryCache) await this.loadCachedDirectory();
     const onlineConnection = this.getOnlineConnection();
-    if (!onlineConnection) return;
+    if (!onlineConnection) {
+      this.finishWorkspaceGenerationWait();
+      return;
+    }
     const { client, source } = onlineConnection;
     const transaction = this.workspaceTransactions.begin(source, () => {
       const baseline = this.workspaces.snapshot();
@@ -598,6 +616,8 @@ export class DirectorySync {
       const deltas = this.workspaceTransactions.fail(transaction);
       if (deltas) for (const delta of deltas) this.applyWorkspaceDelta(delta);
       throw error;
+    } finally {
+      this.finishWorkspaceGenerationWait();
     }
   }
 
@@ -634,6 +654,10 @@ export class DirectorySync {
         });
         payload = await subscription.ready;
       } else payload = await client.fetchWorkspaces(query);
+      if (this.isCurrent(client, source) && payload.sync?.generation) {
+        this.liveWorkspaceGeneration = payload.sync.generation;
+      }
+      this.finishWorkspaceGenerationWait();
       // Fetch both directories together, but apply the project baseline before the
       // workspace page's empty-project overlays, regardless of response order.
       await projectsReady;
@@ -655,6 +679,7 @@ export class DirectorySync {
   }
 
   async refreshAll(): Promise<void> {
+    this.beginWorkspaceGenerationWait();
     await Promise.all([
       this.refreshAgents({ subscribe: {} }),
       this.refreshWorkspaces({ subscribe: true }),
@@ -704,41 +729,136 @@ export class DirectorySync {
     useSessionStore.getState().setHasHydratedWorkspaces(this.serverId, hydrated);
   }
 
+  private resolveAgentSyncCursor(includeBackground: boolean): DirectoryCursor | undefined {
+    const saved = this.readCursors().agents;
+    // Never send an empty `{}` sync cursor on cold bootstrap: daemons disable pagination for
+    // sequenced agent sync and emit the entire agent directory in one unpaginated frame.
+    if (!saved?.generation) return undefined;
+    if (this.rejectedAgentSyncGenerations.has(saved.generation)) return undefined;
+    if (this.liveWorkspaceGeneration && saved.generation !== this.liveWorkspaceGeneration) {
+      return undefined;
+    }
+    if (this.liveProjectGeneration) {
+      const expected = includeBackground
+        ? `${this.liveProjectGeneration}:background`
+        : this.liveProjectGeneration;
+      if (saved.generation !== expected) return undefined;
+    }
+    return saved;
+  }
+
+  private rejectAgentSyncCursor(generation: string): void {
+    this.rejectedAgentSyncGenerations.add(generation);
+    if (this.cursors.agents?.generation !== generation) return;
+    const { agents: _dropped, ...rest } = this.cursors;
+    this.cursors = rest;
+    this.persistCheckpoint();
+  }
+
+  private async fetchAgentsPage(
+    client: DaemonClient,
+    source: DirectorySourceToken,
+    query: Omit<FetchAgentsOptions, "subscribe">,
+    subscribe: RefreshAgentDirectoryInput["subscribe"],
+  ): Promise<FetchAgentsPayload> {
+    if (!subscribe) return client.fetchAgents(query);
+    if (subscribe.subscriptionId) throw new Error("Subscription IDs are assigned by the host");
+    void this.agentSubscription?.release().catch(() => undefined);
+    const subscription = client.observeAgents(query);
+    this.agentSubscription = subscription;
+    subscription.subscribe({
+      snapshot: () => {},
+      update: (message) => {
+        if (message.type === "agent_update" && this.isCurrent(client, source))
+          this.receiveAgentDelta(source, message.payload);
+      },
+    });
+    return subscription.ready;
+  }
+
+  private buildAgentPageQuery(
+    input: RefreshAgentDirectoryInput,
+    includeBackground: boolean,
+    cursor: string | null,
+    syncCursor: DirectoryCursor | undefined,
+  ): Omit<FetchAgentsOptions, "subscribe"> {
+    const limit = input.page?.limit ?? AGENT_PAGE_LIMIT;
+    return {
+      ...(input.filter ? { filter: input.filter } : { scope: "active" as const }),
+      ...(includeBackground ? { includeBackground: true } : {}),
+      sort: AGENT_SORT,
+      page: cursor ? { limit, cursor } : { limit },
+      ...(syncCursor ? { sync: syncCursor } : {}),
+    };
+  }
+
+  private beginWorkspaceGenerationWait(): void {
+    this.finishWorkspaceGenerationWait();
+    this.workspaceGenerationReady = new Promise<void>((resolve) => {
+      this.resolveWorkspaceGenerationReady = resolve;
+    });
+  }
+
+  private finishWorkspaceGenerationWait(): void {
+    const resolve = this.resolveWorkspaceGenerationReady;
+    this.resolveWorkspaceGenerationReady = null;
+    this.workspaceGenerationReady = null;
+    resolve?.();
+  }
+
+  private shouldRejectAgentSyncCursor(
+    client: DaemonClient,
+    source: DirectorySourceToken,
+    transaction: DirectoryTransaction<AgentSnapshot, AgentDirectoryDelta>,
+    error: unknown,
+  ): boolean {
+    if (!this.isCurrent(client, source)) return true;
+    if (!this.agentTransactions.isCurrent(transaction)) return false;
+    if (error instanceof DirectoryRefreshSupersededError) return false;
+    if (!this.hasDemand() && error instanceof Error && error.message === "Subscription released") {
+      return false;
+    }
+    return true;
+  }
+
   private async fetchAgents(
     client: DaemonClient,
     source: DirectorySourceToken,
     transaction: DirectoryTransaction<AgentSnapshot, AgentDirectoryDelta>,
     input: RefreshAgentDirectoryInput,
   ): Promise<void> {
+    const includeBackground = client.supportsBackgroundWorkspaces();
     let cursor = input.page?.cursor ?? null;
     let subscribe = input.subscribe;
     while (true) {
-      const limit = input.page?.limit ?? PAGE_LIMIT;
-      const query: Omit<FetchAgentsOptions, "subscribe"> = {
-        ...(input.filter ? { filter: input.filter } : { scope: "active" as const }),
-        ...(client.supportsBackgroundWorkspaces() ? { includeBackground: true } : {}),
-        sort: AGENT_SORT,
-        page: cursor ? { limit, cursor } : { limit },
-        ...(!input.filter && cursor === null && this.supportsDirectorySync()
-          ? { sync: this.readCursors().agents ?? {} }
-          : {}),
-      };
+      if (
+        !input.filter &&
+        cursor === null &&
+        this.supportsDirectorySync() &&
+        this.readCursors().agents?.generation &&
+        this.workspaceGenerationReady
+      ) {
+        await this.workspaceGenerationReady;
+        this.assertAgentTransactionCurrent(client, source, transaction);
+      }
+      const syncCursor =
+        !input.filter && cursor === null && this.supportsDirectorySync()
+          ? this.resolveAgentSyncCursor(includeBackground)
+          : undefined;
+      const query = this.buildAgentPageQuery(input, includeBackground, cursor, syncCursor);
       let payload: FetchAgentsPayload;
-      if (subscribe) {
-        if (subscribe.subscriptionId) throw new Error("Subscription IDs are assigned by the host");
-        void this.agentSubscription?.release().catch(() => undefined);
-        const subscription = client.observeAgents(query);
-        this.agentSubscription = subscription;
-        subscription.subscribe({
-          snapshot: () => {},
-          update: (message) => {
-            if (message.type === "agent_update" && this.isCurrent(client, source))
-              this.receiveAgentDelta(source, message.payload);
-          },
-        });
-        payload = await subscription.ready;
-      } else payload = await client.fetchAgents(query);
-      this.assertAgentTransactionCurrent(client, source, transaction);
+      try {
+        payload = await this.fetchAgentsPage(client, source, query, subscribe);
+        this.assertAgentTransactionCurrent(client, source, transaction);
+      } catch (error) {
+        // If an incremental agent sync fails or the connection drops while waiting on it,
+        // reject that stale generation so the next attempt paginates cleanly instead of
+        // looping on an oversized full-directory snapshot frame.
+        if (syncCursor && this.shouldRejectAgentSyncCursor(client, source, transaction, error)) {
+          this.rejectAgentSyncCursor(syncCursor.generation);
+        }
+        throw error;
+      }
       transaction.snapshot.entries.push(...payload.entries);
       transaction.snapshot.subscriptionId ??= payload.subscriptionId ?? null;
       this.recordAgentSync(transaction.snapshot, payload.sync);
@@ -813,6 +933,10 @@ export class DirectorySync {
     deltas: readonly AgentDirectoryDelta[],
   ): void {
     if (snapshot.syncCursor) this.writeCursor("agents", snapshot.syncCursor);
+    else if (snapshot.syncMode !== "changes" && this.cursors.agents) {
+      const { agents: _dropped, ...rest } = this.cursors;
+      this.cursors = rest;
+    }
     for (const delta of deltas) this.noteLiveCursor("agents", delta);
   }
 
@@ -828,6 +952,7 @@ export class DirectorySync {
         : undefined,
     );
     this.assertWorkspaceTransactionCurrent(client, source, transaction);
+    if (payload.sync?.generation) this.liveProjectGeneration = payload.sync.generation;
     if (payload.sync?.mode !== "changes") transaction.snapshot.projects.clear();
     (transaction.snapshot.syncModes ??= {}).projects = payload.sync?.mode ?? "snapshot";
     for (const entry of payload.projects) {
