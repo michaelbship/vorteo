@@ -10,7 +10,7 @@ The scripts below print what they checked and refuse rather than guess. These ru
 node scripts/task-worktree.mjs <slug> [--branch fix/<slug>] [--base origin/main] [--root <dir>] [--no-install]
 ```
 
-The script fetches with pruning and creates `../<repo>-<slug>` on a new `feat/<slug>` branch from the fetched base, with its own dependency install. `PASEO_TASK_WORKTREE_ROOT` or `--root` picks another parent directory; `--no-install` skips the install. Branch names start with `feat/`, `fix/`, `chore/`, `docs/`, `refactor/`, `perf/` or `test/`. A Factory issue claim uses `factory/` with `--base origin/factory/issue-<n>`.
+The script fetches with pruning and creates `../<repo>-<slug>` on a new `feat/<slug>` branch from the fetched base, with its own dependency install. `PASEO_TASK_WORKTREE_ROOT` or `--root` picks another parent directory; `--no-install` skips the install but still fetches with pruning. Branch names start with `feat/`, `fix/`, `chore/`, `docs/`, `refactor/`, `perf/` or `test/`. A Factory issue claim uses `factory/` with `--base origin/factory/issue-<n>`.
 
 - Edit only in a task checkout, and reuse it for sequential work. Add separate worktrees only when concurrent edits need isolation; read-only review needs none.
 - A worktree is filesystem isolation, not a new outcome or workspace.
@@ -21,25 +21,27 @@ The script fetches with pruning and creates `../<repo>-<slug>` on a new `feat/<s
 
 ## Build role duties
 
+These rules are mandatory for delivery preparation and handoff.
+
 The build role owns build and release validation, integration, publication, installation and installation recovery. It serializes writes to `main`, interface publication and installation lifecycle state.
 
-- **Source defects stay with their owners.** Feature and CI owners keep implementation and unrelated CI triage. Send them exact evidence and acceptance checks, and keep only a linked delivery dependency naming the defect, its owner and the condition for resuming. The delivery queue never becomes broad implementation or a general make-CI-green project.
+- **Source defects stay with their owners.** Feature and CI owners keep implementation and unrelated CI triage. Send them exact evidence and acceptance checks, keep only a linked delivery dependency naming the defect, its owner and the condition for resuming, then verify the returned fix. The delivery queue never becomes broad implementation or a general make-CI-green project.
 - **Batch and reuse.** Batch compatible deliveries. Reuse verified evidence while the source and relevant inputs are unchanged; rerun affected checks when they change or a failure is unresolved. Never skip, disable or weaken a required check.
 - **Keep independent work moving.** Unrelated server CI, daemon or recovery work does not hold ready interface delivery unless an exact applicable gate requires it. Record that gate and what clears it.
 - **Report three revisions separately:** published source, served interface and installed daemon. `main` can move before installation, and a static interface can publish without a daemon restart. Preserve deployed ancestry and every existing CI, restart and approval gate.
 
 ### Standing delivery authority
 
-An instruction to ship authorizes the routine validation, integration, publication and installation steps its level covers. The build role chooses scheduling, batching, evidence reuse and ordinary recovery within that scope. Carry recorded authorization across phases and handoffs; do not ask the owner again because work reached a new phase or a different worker took it over.
+An instruction to ship authorizes the routine implementation, validation, integration, publication and installation steps its level covers. The build role chooses scheduling, batching, evidence reuse and ordinary recovery within that scope. Carry recorded authorization across phases and handoffs; do not ask the owner again because work reached a new phase or a different worker took it over.
 
-- Settle technical uncertainty with source, evidence and proportionate validation. A review finds defects and unmet checks; it does not create a new permission requirement. Keep technical checks, owner decisions and the lifecycle workflow's recorded approvals distinct.
-- Ask the owner only when existing authorization leaves a consequential decision open: a material change of outcome, an irreversible action outside scope, or an exception to an explicit restriction. Prepare the concrete action first, name the exact decision, combine related questions and never repeat one that is awaiting an answer.
+- Settle technical uncertainty with source, evidence and proportionate validation. A review finds defects, unmet acceptance checks and applicable existing gates; it does not create a new permission requirement. Keep technical checks, owner decisions and the lifecycle workflow's recorded approvals distinct.
+- Ask the owner only when existing authorization leaves a consequential decision open: a material change of outcome, an irreversible action outside scope, or an exception to an explicit restriction. Prepare the concrete action and its consequences first, name the exact decision, combine related questions and never repeat one that is awaiting an answer.
 - Explicit holds, access boundaries, resource limits and tracked approvals stay binding. A general instruction to proceed does not remove them.
-- A blocked dependency pauses only the work that depends on it. Continue everything else and resume when evidence clears it. An empty queue is idle, not permission to invent work, and an owner pause stays a pause.
+- The build role has a standing responsibility to advance authorized deliveries, each with a finite goal and acceptance checks. A blocked dependency pauses only the work that depends on it; continue other authorized work and resume when evidence clears it. An empty queue is idle, not permission to invent work, and an owner pause stays a pause. Record blockers with what clears them, and report verified delivery, not repeated preparation summaries.
 
 ### Install the moment work is ready
 
-When a change has its review and its failing checks are classified, the build role integrates and installs it without asking the owner. Waiving a non-required or pre-existing CI failure and choosing when to install are its calls. A time window from another thread, such as a renewal guard, excludes only that window: never defer ready work to after it, to a later date or to the next batch. Before ending a turn, list green but unmerged pull requests, ready but unsubmitted installs and queued work whose owner has gone quiet; act on each or record the rule that forbids acting now. A lead that schedules its next step for another day is stalling; ask it to start now unless a named external event blocks it.
+When a change has its review and its failing checks are classified, the build role integrates and installs it without asking the owner. It does this immediately. Waiving or deferring a non-required or pre-existing CI failure, and choosing when to install, are its calls, not owner questions. A time window from another thread, such as a renewal guard, excludes only that window: never defer ready work to after it, to a later date or to the next batch. Before ending a turn, list green but unmerged pull requests, ready but unsubmitted installs and queued work whose owner has gone quiet; act on each or record the rule that forbids acting now. A lead that schedules its next step for another day is stalling; ask it to start now unless a named external event blocks it.
 
 ### Keep progress visible
 
@@ -52,7 +54,7 @@ Preview from the task checkout with a dev server or the managed preview helper, 
 A workspace is an outcome and its ownership, not a worker slot or a checkout.
 
 - When delegation is authorized, choose bounded subagents for implementation and independent review within existing permissions, presets, budgets and enforced capacity. There is no fixed lane count. Reuse suitable available agents, and give each an exact scope, file ownership, acceptance checks and return conditions. Reviewers are independent of the author.
-- Children stay in the builder's workspace: omit `workspaceId` when creating them. Concurrent editing worktrees need no extra workspace tabs.
+- Children stay in the builder's workspace: omit `workspaceId` when creating them. Concurrent editing worktrees need no extra workspace tabs, and read-only reviewers need neither a workspace nor a worktree.
 - Agent capacity is not build capacity. Run heavy builds through the [heavy-job queue](development.md#heavy-job-queue).
 - Route work to its existing owner workspace. A new workspace needs a distinct outcome with no existing owner and an explicitly authorized split.
 - Delegation never grants integration, publication, installation or lifecycle authority.
@@ -65,7 +67,7 @@ Reassess scope at the first substantial expansion or handoff, and at least once 
 - A proposal states what is prepared versus installed, the smallest complete path, concrete blockers, a finish line and acceptance checks. It does not authorize new agents or workspaces.
 - An approved split carries source, evidence, failed attempts, decisions, checklist state, file ownership and delivery constraints. A handoff is not implementation completion.
 - Keep one authoritative task per outcome. Reconcile duplicates against source, evidence and ownership, and keep links to transferred dependencies and unfinished acceptance.
-- Record deferrable debt in one deduplicated GitHub issue at Level 3 or higher, or list it in your report otherwise, and return to the task.
+- Record deferrable debt in one deduplicated GitHub issue at Level 3 or higher, or list it in your report otherwise, and return to the task without widening the delivery to fix it.
 - An owner's report of successful everyday use is acceptance for that behavior. Do not hold it open for an extra synthetic test or monitoring, and do not widen acceptance or add infrastructure without showing it is needed.
 - Archive only explicitly authorized threads, after reconciling their outputs and remaining ownership. An idle or finished worker is not permission to archive. See [Archive requests](../AGENTS.md#archive-requests).
 
@@ -88,7 +90,7 @@ The receiver reconciles the handoff with current source and evidence before cont
 
 ### While the build role owns delivery
 
-Keep the wait on your checklist: hold an item such as "Build role merges and publishes the change" in Review, owned by the build role, with what you are waiting for. Mirror the steps it reports as checks. Complete the item only after you have verified `main` and the published interface yourself, and keep a separate pending item for that verification.
+Keep the wait on your checklist: hold an item such as "Build role merges and publishes the change" in Review, owned by the build role, with what you are waiting for. Mirror the steps it reports as checks and update them after each report. Complete the item only after you have verified `main` and the published interface yourself, and keep a separate pending item for that verification.
 
 ## Shared dependency installs
 
@@ -113,10 +115,10 @@ node scripts/publish-main.mjs [--no-merge] [--pr <number>] [--delete-branch] [--
 The build role runs it from a clean integration checkout on a named branch. It refuses local changes, `main`, a detached HEAD, a missing Gitleaks binary and a ruleset without required checks; a branch behind `origin/main` is fine. It then:
 
 1. Pushes without force and opens the pull request, or reuses the open one. Every call names the repository, because `gh` in this fork otherwise targets upstream Paseo.
-2. Refuses a pull request GitHub reports as conflicting (`CONFLICTING` or `DIRTY`): merge `origin/main` into the branch, resolve, commit with a change fragment and run it again. It checks [who may merge](#who-merges) and waits for the required checks in [`.github/rulesets/main.json`](../.github/rulesets/main.json) on the exact head commit. Only success passes; a failed or neutral run stops it, and a cancelled run gets a few polls for its replacement. A skipped `format`, `lint` or `typecheck` counts only when `changes`, whose path filter decides those jobs, passed on the same commit.
-3. Rechecks review and conflicts, then merges with a merge commit pinned to that head, or enqueues it in the merge queue pinned to that head. It waits up to six hours for the merge, printing queue position; `--pr <number>` resumes waiting without enqueueing twice. It refuses if the pull request closes, its head moves or it leaves the queue unmerged, and finally proves `main` contains the merge commit and the head.
+2. Refuses a pull request GitHub reports as conflicting (`CONFLICTING` or `DIRTY`): merge `origin/main` into the branch, resolve, commit with a change fragment and run it again. It checks [who may merge](#who-merges) and waits for the required checks in [`.github/rulesets/main.json`](../.github/rulesets/main.json) on the exact head commit. Only success passes; a failed or neutral run stops it, and a cancelled run gets a few polls for its replacement. A skipped `format`, `lint` or `typecheck` counts only when `changes`, whose path filter decides those jobs, passed on the same commit, and is reported as skipped, not as validation. Any other skip fails.
+3. Rechecks review and conflicts, then merges with a merge commit pinned to that head (`--match-head-commit`). When the checked-in ruleset has a merge queue, it instead enqueues the pull request with `enqueuePullRequest`, `expectedHeadOid` pinned to that head. It waits up to six hours for the merge, printing queue position; `--pr <number>` resumes waiting without enqueueing twice. It refuses if the pull request closes, its head moves or it leaves the queue unmerged, and finally proves `main` contains the merge commit and the head.
 
-The branch is kept unless you pass `--delete-branch`, which deletes it after a verified merge if it did not move. `--no-merge` opens the pull request and stops. `--pr <number>` merges an existing pull request.
+The branch is kept by default, so recovery branches and preservation holds survive delivery. `--delete-branch` deletes it after a verified merge if it did not move; a failed deletion is reported without undoing the merge. `--no-merge` opens the pull request and stops. `--pr <number>` merges an existing pull request.
 
 **Why merge commits.** An installation installs its own commit before it is pushed. A merge commit keeps that exact commit in `main`, so ancestry proves the installed source is published; squash or rebase would not. The merge queue tests a merge group of `main` and the queued pull requests, then fast-forwards `main`, so a branch never needs `main` merged in just because `main` moved. Only release preparation changes the version, so two concurrent preparations conflict at the top of the changelog; change fragments are separate files, so clean merges keep them all.
 
@@ -136,7 +138,7 @@ Required checks are a floor. They never replace the build role's integration and
 
 ### Parallel branches and change fragments
 
-Ordinary commits change neither the [Vorteo version](release.md#vorteo-versions) nor the top of the changelog or inventory; each adds a [change fragment](release.md#change-fragments). Branches therefore conflict only where they change the same code or around a release preparation. Deliver without merging `origin/main` first; when GitHub reports a conflict, merge it, resolve, keep every fragment and commit. The build role integrates a contributor's branch, on its own branch, only after the owner approves that pull request, as above or by an explicit request naming it. That keeps the contributor's commits, and GitHub marks their pull request merged.
+Ordinary commits change neither the [Vorteo version](release.md#vorteo-versions) nor the top of the changelog or inventory; each adds a [change fragment](release.md#change-fragments). Branches therefore conflict only where they change the same code or around a release preparation. Deliver without merging `origin/main` first; when GitHub reports a conflict, merge it, resolve, keep every fragment and commit. The build role integrates a contributor's branch, on its own branch, only after the owner approves that pull request, as above or by an explicit request in the owner's own words naming it. That keeps the contributor's commits, and GitHub marks their pull request merged.
 
 ## Deliver to the Host
 
@@ -158,11 +160,11 @@ The build role submits and follows restart and installation requests; other thre
 
 ### Front doors
 
-Every new installation lifecycle or settings operation ships, in the same change, with an agent request command in `scripts/installation-agent.mjs`, delegated admission under the full maintenance grant through the shared exclusion list in `delegated-admission.ts`, and live status with Cancel in Installation controls. Never ship an owner-only operation to convert later. The front-door test fails when an owner route in `front-door.ts` lacks an agent command, an exclusion or a pinned entry. Read-only views, owner sessions, grant management and release upgrades are pinned exemptions; the pinned gap list of existing owner-only operations only shrinks.
+Every new installation lifecycle or settings operation ships, in the same change, with an agent request command in `scripts/installation-agent.mjs`, delegated admission under the full maintenance grant through the shared exclusion list in `delegated-admission.ts`, and live status with Cancel in Installation controls. Never ship an owner-only operation to convert later. The front-door test fails when an owner route in `front-door.ts` lacks an agent command, an exclusion or a pinned entry. Read-only views, owner sessions, grant management and release upgrades are pinned exemptions. The pinned gap list of existing owner-only operations only shrinks; a new route never joins it.
 
 Operations that change the installation get a pending request with the thirty-second window and Cancel. Read-only or non-disruptive actions, such as a safety snapshot or helper recovery verification, get an immediate door: the grant is checked at the call and the receipt appears under **Agent actions** in Installation controls. The test refuses an immediate door for any handler that restarts, installs or changes configuration.
 
-Every Host or Dev daemon restart, supervisor replacement and preparatory finish-turns hold uses the coordinator's tracked lifecycle workflow, visible in the sidebar and Installation controls with live status and owner cancellation before dispatch. Never call drain or restart RPCs directly, use launchctl, supervisorctl, Docker restart, kill or a private polling loop, or create an invisible hold. Chat approval never substitutes. When the workflow cannot represent an operation, including coordinator or supervisor maintenance, report the gap and build and validate the managed workflow first; never substitute a worker restart or fabricate a receipt. Instruction changes alone do not add coordinator reload support.
+Every Host or Dev daemon restart, supervisor replacement and preparatory finish-turns hold uses the coordinator's tracked lifecycle workflow, visible in the sidebar and Installation controls with live status and owner cancellation before dispatch. Never call drain or restart RPCs directly, use launchctl, supervisorctl, Docker restart, kill or a private polling loop, or create an invisible hold. Chat approval, a plain daemon request or an untracked service operation never substitutes. When the workflow cannot represent an operation, including coordinator or supervisor maintenance, report the gap and build and validate the managed workflow first; never substitute a worker restart or fabricate a receipt. Instruction changes alone do not add coordinator reload support.
 
 ### Source updates
 
