@@ -53,7 +53,7 @@ Preview from the task checkout with a dev server or the managed preview helper, 
 
 A workspace is an outcome and its ownership, not a worker slot or a checkout.
 
-- When delegation is authorized, choose bounded subagents for implementation and independent review within existing permissions, presets, budgets and enforced capacity. There is no fixed lane count. Reuse suitable available agents, and give each an exact scope, file ownership, acceptance checks and return conditions. Reviewers are independent of the author.
+- When delegation is authorized, choose bounded subagents for implementation and independent review within existing permissions, presets, budgets and enforced capacity. There is no fixed lane count. Reuse suitable available agents, and give each an exact scope, file ownership, acceptance checks and return conditions. Reviewers are independent of the author. Choose each worker's provider, model and reasoning level with the [model and role guidance](model-roles.md), and record what you learn there.
 - Children stay in the builder's workspace: omit `workspaceId` when creating them. Concurrent editing worktrees need no extra workspace tabs, and read-only reviewers need neither a workspace nor a worktree.
 - Agent capacity is not build capacity. Run heavy builds through the [heavy-job queue](development.md#heavy-job-queue).
 - Route work to its existing owner workspace. A new workspace needs a distinct outcome with no existing owner and an explicitly authorized split.
