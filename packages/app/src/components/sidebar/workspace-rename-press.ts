@@ -39,5 +39,10 @@ export function isWorkspaceRenamePress(event: RenamePress, enabled: boolean): bo
   const target = mouse.target;
   if (!(target instanceof Element)) return false;
   // Nested menu and navigation controls own their clicks.
-  return target.closest('button, a, input, [role="button"]') === event.currentTarget;
+  const control = target.closest('button, a, input, [role="button"]');
+  return (
+    !control ||
+    control === event.currentTarget ||
+    control.getAttribute("data-testid") === "sidebar-workspace-navigation"
+  );
 }

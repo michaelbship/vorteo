@@ -33,6 +33,8 @@ import {
   PinOff,
   Tag,
 } from "lucide-react-native";
+import { PressHighlight } from "@/components/ui/press-highlight";
+import { StyleSheet as NativeStyleSheet } from "react-native";
 import { isWeb } from "@/constants/platform";
 import { router } from "expo-router";
 import { useInstalledPlugins } from "@/plugins/registry";
@@ -756,9 +758,30 @@ export function SidebarWorkspaceContextMenu({
           {...triggerProps}
           triggerRef={renameTriggerRef}
           enabledOnMobile={false}
-          accessibilityLabel={accessibilityLabel ?? rowAccessibilityLabel}
+          accessibilityLabel={isWeb ? undefined : (accessibilityLabel ?? rowAccessibilityLabel)}
+          {...(isWeb && {
+            accessibilityRole: undefined,
+            accessibilityState: undefined,
+            tabIndex: -1,
+            "aria-selected": undefined,
+          })}
           highlightStyle={highlightStyle}
         >
+          {/* Keep the keyboard target beside the row content, which has its own controls. */}
+          {isWeb ? (
+            <PressHighlight
+              accessibilityRole="button"
+              accessibilityLabel={accessibilityLabel ?? rowAccessibilityLabel}
+              accessibilityState={triggerProps.accessibilityState}
+              disabled={triggerProps.disabled}
+              onPressIn={triggerProps.onPressIn}
+              onPressOut={triggerProps.onPressOut}
+              onTouchMove={triggerProps.onTouchMove}
+              onPress={triggerProps.onPress}
+              style={NativeStyleSheet.absoluteFill}
+              testID="sidebar-workspace-navigation"
+            />
+          ) : null}
           {children}
         </ContextMenuTrigger>
         <ContextMenuContent

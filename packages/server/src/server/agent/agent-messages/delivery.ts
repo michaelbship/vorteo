@@ -47,11 +47,6 @@ export const AGENT_MESSAGE_DEFER_RETRY_MS = 30_000;
 /** A batch that yielded to the owner queue retries soon, in case that queue cannot start. */
 export const AGENT_MESSAGE_OWNER_YIELD_RETRY_MS = 5_000;
 /**
- * Past this, a deferred message is delivered the original way, replacing the running turn, so
- * a turn that never ends cannot hide messages from its agent indefinitely.
- */
-export const AGENT_MESSAGE_DEFER_LIMIT_MS = 15 * 60_000;
-/**
  * "deferred": the running turn could not take the batch and was left alone. "yield_to_owner":
  * the recipient is at a turn boundary with owner messages waiting, which go first.
  * Neither reached the provider, so the batch is redelivered later.
@@ -67,6 +62,11 @@ interface DispatchRequest {
   unarchive: boolean;
   /** Leave a running turn alone when it cannot take the batch; see AgentMessageDispatchResult. */
   deferWhenBusy: boolean;
+  /**
+   * May yield once to queued owner messages at an idle turn boundary. Every non-interrupt batch
+   * may, including one that sets a mode: owner priority does not depend on deferral.
+   */
+  yieldToOwner: boolean;
   /** The batch already waited for one owner message, so it goes next (fair interleaving). */
   yieldedToOwner: boolean;
   onDispatch(disposition: PromptDispatchDisposition): void;
@@ -281,9 +281,6 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     messages: Admitted[],
   ): Promise<"delivered" | "deferred" | "yield_to_owner"> {
     const startedAt = now();
-    const deferredSince = Math.min(
-      ...messages.map((message) => message.deferredSince ?? startedAt),
-    );
     const prompts = messages.map(
       (message) =>
         prepareAgentMessage(message.prompt, message.source, message.receipt.messageId).prompt,
@@ -304,10 +301,16 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       sessionMode: messages.find((message) => message.sessionMode)?.sessionMode,
       clearPendingPermissions: messages.some((message) => message.clearPendingPermissions),
       unarchive: messages.some((message) => message.unarchive !== false),
+      // A steer never replaces a running turn: it waits for the boundary however long the turn
+      // runs. A live 15-minute fallback replaced a coordinator's working turn and let a worker
+      // message jump ahead of queued owner messages. The owner can still stop a stuck turn.
+      // A message that sets the recipient's session mode is a deliberate control action, like an
+      // interrupt: it keeps the original switch-then-steer-or-replace path. Deferring it could
+      // wait forever on a coordinator that needs it, and a mode checked early can change before
+      // the steer lands.
       deferWhenBusy:
-        !closed &&
-        isSteer(messages[0]!) &&
-        startedAt - deferredSince < AGENT_MESSAGE_DEFER_LIMIT_MS,
+        !closed && isSteer(messages[0]!) && !messages.some((message) => message.sessionMode),
+      yieldToOwner: !closed && isSteer(messages[0]!),
       yieldedToOwner: messages.some((message) => message.yieldedToOwner),
       onDispatch: (disposition) => {
         handedOff = true;

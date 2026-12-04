@@ -26,6 +26,7 @@ Use this index to find the document that owns your task. Read relevant subjects 
 | [docs/custom-providers.md](custom-providers.md)                 | Custom provider config: Z.AI, Alibaba/Qwen, ACP agents, profiles, custom binaries                                              |
 | [docs/plugins.md](plugins.md)                                   | Local plugin manifest, directory source config, RPCs, native surfaces, and attachment sources                                  |
 | [Per-project Factory](factory.md)                               | Per-project role agents, heartbeats, instructions, models and workspace membership                                             |
+| [Model and role guidance](model-roles.md)                       | Which providers, models and reasoning levels suit coordinator, builder and reviewer roles, with dated findings                 |
 | [Vorteo System project](system-project.md)                      | Protected per-daemon project for standing upkeep, adoption, source setup and settings                                          |
 | [docs/service-proxy.md](service-proxy.md)                       | Service proxy: exposing workspace scripts at public URLs, DNS setup, reverse proxy config                                      |
 | [docs/development.md](development.md)                           | Dev server, build sync gotchas, CLI reference, agent state, Playwright MCP                                                     |

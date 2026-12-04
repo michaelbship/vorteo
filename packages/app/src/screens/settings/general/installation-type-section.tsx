@@ -1,3 +1,4 @@
+import { labPageDescription } from "@/execution-installation/lab-page-status";
 import type {
   InstallationType,
   InstallationTypeStatus,
@@ -21,7 +22,7 @@ const TYPES: readonly { value: InstallationType; label: string; description: str
     value: "lab",
     label: "Lab",
     description:
-      "Live development: your browser runs the Host's live checkout with hot reload, including uncommitted edits by Host agents, and daemon changes rebuild and swap in here first, then reach main once they are stable.",
+      "Serves the live checkout to signed-in browsers. Host interface edits appear through Fast Refresh.",
   },
 ];
 
@@ -69,6 +70,7 @@ export function InstallationTypeRow() {
   if (!readExecutionInstallation()) return null;
   const selected = TYPES.find((type) => type.value === status?.type);
   let hint = selected?.description ?? "Stable installs tagged releases; Lab evolves itself.";
+  if (selected?.value === "lab") hint = labPageDescription() ?? hint;
   if (!client) hint = "Unlock these settings to change the installation type.";
   else if (!supported) hint = "Available after the next System services update.";
   return (

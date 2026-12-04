@@ -10,7 +10,9 @@ import "@expo/metro-runtime";
 import "expo-router/build/fast-refresh";
 import { renderRootComponent } from "expo-router/build/renderRootComponent";
 import { startWatchdog } from "./src/watchdog";
+import { startDevelopmentConsoleCapture } from "./src/development/console-errors";
 import { RootApp } from "./src/root-app";
 
+if (__DEV__ && typeof document !== "undefined") startDevelopmentConsoleCapture();
 startWatchdog();
 renderRootComponent(RootApp);

@@ -1,3 +1,4 @@
+import { LabPageStatus, labPageDescription } from "./lab-page-status";
 import { disclosureProps } from "@/components/settings/disclosure";
 import { toErrorMessage } from "@/utils/error-messages";
 import { publishMaintenanceSource } from "./maintenance-model-source";
@@ -383,7 +384,9 @@ function InstallationSession({ model }: { model: InstallationPanelModel }) {
     const inSettings = pathname === "/settings" || pathname.startsWith("/settings/");
     if (!inSettings) router.replace(state.unlocked ? "/settings/general" : "/welcome");
   }, [model, pathname, router, state.busy, state.initialized, state.visible, state.unlocked]);
-  return null;
+  return state.unlocked && state.liveDev?.mode === "live" && !isDemoSession() ? (
+    <LabPageStatus ready={state.liveDev.server.state === "ready"} />
+  ) : null;
 }
 
 /** A restart's badge; a failure the owner dismissed reads Dismissed in history. */
@@ -2511,7 +2514,7 @@ function DeliveryModeCard({ state }: { state: ReturnType<InstallationPanelModel[
       <Text style={settingsStyles.rowTitle}>Live development</Text>
       <Text style={styles.text}>
         {live
-          ? "On, because this is a Lab installation. Your browser runs the interface from the Host's live checkout, and edits there appear within seconds. Other browsers keep the published interface."
+          ? (labPageDescription() ?? "This Lab serves the live interface to signed-in browsers.")
           : "Off. Every browser runs the published interface. Choose Lab as the installation type to turn on live development."}
       </Text>
       {live ? (

@@ -106,6 +106,7 @@ export const Search = StubIcon;
 export const Server = StubIcon;
 export const Settings = StubIcon;
 export const Settings2 = StubIcon;
+export const Shield = StubIcon;
 export const ShieldAlert = StubIcon;
 export const ShieldCheck = StubIcon;
 export const ShieldOff = StubIcon;
@@ -129,6 +130,7 @@ export const Users = StubIcon;
 export const Wrench = StubIcon;
 export const X = StubIcon;
 export const XCircle = StubIcon;
+export const Zap = StubIcon;
 
 export const BookOpen = StubIcon;
 export const FolderOpen = StubIcon;

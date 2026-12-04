@@ -4582,8 +4582,9 @@ test("catalog runtime enrollment reuses one disabled shared provider across both
   });
   expect(created.ok()).toBe(true);
   await page.goto(`${origin}/settings/providers`);
-  await page.getByTestId("shared-providers-available-toggle").click();
-  await expect(page.getByTestId("provider-family-auggie")).toBeVisible();
+  await expect(
+    page.getByTestId("shared-provider-off-list").getByTestId("provider-family-auggie"),
+  ).toBeVisible();
   await page.getByRole("button", { name: "Add provider", exact: true }).click();
   for (const kind of ["host", "container"] as const) {
     // Installs run on Host by default; the Dev container is the explicit exception.

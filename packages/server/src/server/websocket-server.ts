@@ -817,7 +817,7 @@ export class VoiceAssistantWebSocketServer {
         // children starts a new turn for every child message and its owner queue, which only
         // delivers to an idle thread, can wait for hours. A batch yields once, then goes next.
         if (
-          batch.deferWhenBusy &&
+          batch.yieldToOwner &&
           !batch.yieldedToOwner &&
           this.atTurnBoundary(batch.recipientId) &&
           (await this.messageQueue.hasPendingItems(batch.recipientId))
