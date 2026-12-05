@@ -224,6 +224,12 @@ export interface NativeSessionLocation {
    * may refuse history this one produced, so a target on a different one declines the carry.
    */
   backend: string;
+  /**
+   * True when the account's own settings file could not be read with certainty, so `backend`
+   * counts the launch environment alone. Only a target in the same home, whose file cannot
+   * differ, then takes the session.
+   */
+  backendUnsure?: boolean;
 }
 
 export type AgentPromptContentBlock =

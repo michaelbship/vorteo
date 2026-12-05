@@ -75,8 +75,8 @@ export async function carryClaudeSession(input: ClaudeSessionCarryInput): Promis
   return true;
 }
 
-/** True when both paths reach one file, as they do through a linked folder. */
-async function sameFile(first: string, second: string): Promise<boolean> {
+/** True when both paths reach one file or folder, as they do through a linked folder. */
+export async function sameFile(first: string, second: string): Promise<boolean> {
   const [a, b] = await Promise.all([
     fs.realpath(first).catch(() => null),
     fs.realpath(second).catch(() => null),

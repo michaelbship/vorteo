@@ -28,10 +28,9 @@ export const ProfileSwitchMarker = memo(function ProfileSwitchMarker({
     from: profileSwitchEndpointLabel(item.from, entries),
     to: profileSwitchEndpointLabel(item.to, entries),
   };
-  const label =
-    item.reason === "quota"
-      ? t("message.profileSwitch.captionQuota", labels)
-      : t("message.profileSwitch.caption", labels);
+  let label = t("message.profileSwitch.caption", labels);
+  if (item.carryRefused) label = t("message.profileSwitch.captionCarryRefused", labels);
+  else if (item.reason === "quota") label = t("message.profileSwitch.captionQuota", labels);
   return (
     <View style={styles.container} testID="profile-switch-marker">
       <View style={styles.marker}>

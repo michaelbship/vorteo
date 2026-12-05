@@ -533,6 +533,8 @@ test("profile switch markers parse and stay optional in requests and server feat
     carriedContextChars: 1200,
   };
   expect(AgentTimelineItemPayloadSchema.parse(item)).toEqual(item);
+  const refused = { ...item, carryRefused: true };
+  expect(AgentTimelineItemPayloadSchema.parse(refused)).toEqual(refused);
   const request = {
     type: "agent.profile.switch.request",
     agentId: "agent",

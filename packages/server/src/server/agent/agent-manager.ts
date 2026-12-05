@@ -198,10 +198,15 @@ import {
   prependSwitchHistory,
   splitCarriedSwitches,
   selectSwitchSegmentEvents,
+  withoutUnconfirmedCarry,
   type ProfileSwitchRecord,
 } from "./profile-switch/history.js";
 import { SwitchHistoryTooLargeError } from "./profile-switch/history-store.js";
-import { readCarriedInstructions, readRecordedContext } from "./profile-switch/context.js";
+import {
+  RECORDED_CONTEXT_SLOT,
+  readCarriedInstructions,
+  readRecordedContext,
+} from "./profile-switch/context.js";
 import type {
   AgentToolAccessSetting,
   ProfileSwitchEndpoint,
@@ -2145,6 +2150,8 @@ export class AgentManager {
   private readonly collectingRuntimes = new Set<string>();
   private readonly lifecycleMutationTails = new Map<string, Promise<void>>();
   private readonly pendingCancellations = new Map<string, Promise<unknown>>();
+  /** Threads whose refused carried session is being replaced; one recovery at a time. */
+  private readonly carryRecoveries = new Set<string>();
   private readonly agentStreamCoalescer: AgentStreamCoalescer;
   private mcpBaseUrl: string | null;
   private readonly mcpAuthToken: string | null;
@@ -2190,6 +2197,7 @@ export class AgentManager {
             | "abandonRestartContinuation"
             | "queueHostedSessionContinuation"
             | "queueUsageLimitContinuation"
+            | "requeueFailedTurn"
             | "read"
             | "hasPendingItems"
           >
@@ -5547,6 +5555,12 @@ export class AgentManager {
   private async switchAgentProfileInternal(
     agentId: string,
     input: AgentProfileSwitchInput,
+    /**
+     * Set when the target account refused the session the latest switch carried: this switch
+     * then starts a new session as a switch that cannot carry does, and retains only the first
+     * `retainedRows` rows, the ones before a failed message that is delivered again.
+     */
+    refusal?: { retainedRows: number },
   ): Promise<ManagedAgent> {
     const {
       existing,
@@ -5561,13 +5575,15 @@ export class AgentManager {
     const sourceRows = input.storedSource
       ? input.storedSource.rows
       : this.timelineStore.getRows(agentId);
-    const nativeSource = await this.locateNativeSwitchSession({
-      agentId,
-      sourceProvider: source.config.provider,
-      target: client,
-      persistence: existing ? existing.persistence : input.storedSource?.record.persistence,
-      launchEnv: existing?.launchEnv,
-    });
+    const nativeSource = refusal
+      ? null
+      : await this.locateNativeSwitchSession({
+          agentId,
+          sourceProvider: source.config.provider,
+          target: client,
+          persistence: existing ? existing.persistence : input.storedSource?.record.persistence,
+          launchEnv: existing?.launchEnv,
+        });
     const launchContext = await this.buildLaunchContext(
       agentId,
       client,
@@ -5582,6 +5598,17 @@ export class AgentManager {
       },
     );
     const switchedAt = new Date().toISOString();
+    // A worker recovery already keeps the source's whole system prompt.
+    const withInstructions = (
+      config: AgentSessionConfig,
+      instructions: string | undefined,
+    ): AgentSessionConfig =>
+      instructions && !config.systemPrompt?.includes(instructions)
+        ? {
+            ...config,
+            systemPrompt: [config.systemPrompt, instructions].filter(Boolean).join("\n\n"),
+          }
+        : config;
     // A carried native session keeps its own history, so it needs no recorded context; it keeps
     // the context an earlier switch recorded, which its native history does not hold.
     const planSwitch = (nativeSession: boolean): ProfileSwitchPlan => {
@@ -5592,19 +5619,11 @@ export class AgentManager {
       let instructions: string | undefined;
       if (nativeSession) instructions = readCarriedInstructions(source.config.systemPrompt);
       else if (context !== null) instructions = input.carryContext?.(context);
-      // A worker recovery already keeps the source's whole system prompt.
-      const withInstructions = (config: AgentSessionConfig): AgentSessionConfig =>
-        instructions && !config.systemPrompt?.includes(instructions)
-          ? {
-              ...config,
-              systemPrompt: [config.systemPrompt, instructions].filter(Boolean).join("\n\n"),
-            }
-          : config;
-      const planned = withInstructions(storedConfig);
+      const planned = withInstructions(storedConfig, instructions);
       return {
         storedConfig: planned,
         providerLaunchConfig: this.resolveProviderLaunchConfig(
-          withInstructions(launchConfig),
+          withInstructions(launchConfig, instructions),
           launchContext,
         ),
         record: {
@@ -5620,7 +5639,20 @@ export class AgentManager {
             to: describeProfileEndpoint(planned, planned.model),
             carriedContextChars: context === null ? input.carriedContextChars : context.length,
             ...(nativeSession ? { nativeSession: true } : {}),
+            ...(refusal ? { carryRefused: true } : {}),
           },
+          // The target account may still refuse the carried session on its first turn. Keep
+          // what the new session that would replace it starts with; the context waits until then.
+          ...(nativeSession
+            ? {
+                unconfirmedCarry: {
+                  systemPrompt: withInstructions(
+                    storedConfig,
+                    input.carryContext?.(RECORDED_CONTEXT_SLOT),
+                  ).systemPrompt,
+                },
+              }
+            : {}),
         },
       };
     };
@@ -5630,7 +5662,12 @@ export class AgentManager {
     // back after the source closes; a successful carry leaves it an orphan, pruned below.
     const previousSwitchId =
       splitCarriedSwitches(source.profileSwitches).retained?.marker.switchId ?? null;
-    await this.writeProfileSwitchSegment(agentId, sourceRows, previousSwitchId, plan.record);
+    await this.writeProfileSwitchSegment(
+      agentId,
+      refusal ? sourceRows.slice(0, refusal.retainedRows) : sourceRows,
+      previousSwitchId,
+      plan.record,
+    );
 
     // History and launch preparation yield. Recheck before closing the source; settings
     // setters share this lifecycle lane and resolve their session only after acquiring it.
@@ -5807,7 +5844,7 @@ export class AgentManager {
         ...(includeStoredRows ? { timelineRows: sourceRows } : {}),
         attention: source.attention,
         restoring: true,
-        profileSwitches: [...(source.profileSwitches ?? []), record],
+        profileSwitches: [...(source.profileSwitches ?? []).map(withoutUnconfirmedCarry), record],
       });
       return plan;
     } catch (error) {
@@ -5868,6 +5905,104 @@ export class AgentManager {
       { agentId, from: record.marker.from.provider, to: record.marker.to.provider },
       "agent.profile.switched",
     );
+  }
+
+  /** A completed turn shows that the target account accepts the session a switch carried. */
+  private confirmCarriedSession(agent: ActiveManagedAgent): void {
+    const switches = agent.profileSwitches ?? [];
+    const latest = switches.at(-1);
+    if (!latest?.unconfirmedCarry) return;
+    agent.profileSwitches = [...switches.slice(0, -1), withoutUnconfirmedCarry(latest)];
+    this.enqueueBackgroundPersist(agent);
+  }
+
+  /**
+   * A turn that fails on a carried session before any turn completed there means the target
+   * account refused the conversation, unless the manager already handles the failure: a usage
+   * stop, a provider outage or the owner's stop. The thread then continues once in a new session
+   * on that account, as a switch that cannot carry would, after the failed turn's run settles.
+   */
+  private recoverRefusedCarry(
+    agent: ActiveManagedAgent,
+    event: Extract<AgentStreamEvent, { type: "turn_failed" }>,
+    turnId: string | undefined,
+  ): void {
+    const carried = agent.profileSwitches?.at(-1);
+    if (
+      !carried?.unconfirmedCarry ||
+      event.code === "quota_exhausted" ||
+      event.code === "provider_unavailable" ||
+      this.pendingCancellations.has(agent.id) ||
+      this.carryRecoveries.has(agent.id)
+    )
+      return;
+    const { id: agentId, session } = agent;
+    this.carryRecoveries.add(agentId);
+    const run = this.runs.getRun(agentId);
+    const recovery = (async () => {
+      // The run settles once its consumer, such as the message queue, has seen the failure.
+      await run?.settledPromise;
+      await this.trackAgentRegistrationOperation(
+        this.runLifecycleMutation(agentId, () =>
+          this.replaceRefusedCarriedSession(agentId, session, carried, turnId),
+        ),
+      );
+    })()
+      .catch((error: unknown) => {
+        this.logger.warn(
+          { err: error, agentId },
+          "Could not continue after the target account refused the carried session",
+        );
+      })
+      .finally(() => this.carryRecoveries.delete(agentId));
+    this.trackBackgroundTask(recovery);
+  }
+
+  private async replaceRefusedCarriedSession(
+    agentId: string,
+    session: AgentSession,
+    carried: ProfileSwitchRecord,
+    turnId: string | undefined,
+  ): Promise<void> {
+    const agent = this.agents.get(agentId);
+    const latest = agent?.profileSwitches?.at(-1);
+    // A switch, a reload or a completed turn came first.
+    if (
+      !agent ||
+      agent.session !== session ||
+      latest?.marker.switchId !== carried.marker.switchId ||
+      !latest.unconfirmedCarry
+    )
+      return;
+    const template = latest.unconfirmedCarry.systemPrompt;
+    const withContext = template?.includes(RECORDED_CONTEXT_SLOT) ? template : undefined;
+    const rows = this.timelineStore.getRows(agentId);
+    // A queued message goes once more, to the new session, whose history then holds it. The
+    // retained history ends before it, so the thread shows it once, after the refusal.
+    const failed = rows.findIndex(
+      (row) =>
+        turnId !== undefined &&
+        row.turnId === turnId &&
+        row.item.type === "user_message" &&
+        row.item.queue !== undefined,
+    );
+    const redeliver = failed >= 0 && this.messageQueueControl?.requeueFailedTurn !== undefined;
+    await this.switchAgentProfileInternal(
+      agentId,
+      {
+        config: { ...agent.config, systemPrompt: withContext ? undefined : template },
+        reason: "auto",
+        carriedContextChars: 0,
+        ...(withContext
+          ? {
+              carryContext: (context: string) =>
+                withContext.replace(RECORDED_CONTEXT_SLOT, () => context),
+            }
+          : {}),
+      },
+      { retainedRows: redeliver ? failed : rows.length },
+    );
+    if (redeliver && turnId) await this.messageQueueControl?.requeueFailedTurn?.(agentId, turnId);
   }
 
   private async resolveProfileSwitchSource(
@@ -10584,6 +10719,7 @@ export class AgentManager {
         this.emitState(agent);
       }
       void this.accountQuotaGate?.recheckWaitingAgents(agent.provider);
+      this.confirmCarriedSession(agent);
     }
     if (
       !isForegroundEvent &&
@@ -10648,6 +10784,7 @@ export class AgentManager {
     if (!isForegroundEvent && !agent.activeForegroundTurnId) {
       this.emitState(agent);
     }
+    if (!options?.fromHistory) this.recoverRefusedCarry(agent, event, eventTurnId);
   }
 
   private async recordProviderLimitReview(

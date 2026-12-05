@@ -16,6 +16,12 @@ export function readRecordedContext(items: readonly AgentTimelineItem[]): string
   return messages.slice(-MAX_MESSAGES).join("\n\n").slice(-MAX_CHARACTERS);
 }
 
+/**
+ * Stands for the recorded context in a stored system prompt, which is completed only when it is
+ * used: the context must then include the conversation up to that moment.
+ */
+export const RECORDED_CONTEXT_SLOT = "\u0000vorteo-recorded-context\u0000";
+
 const INSTRUCTIONS_OPENING = "This thread moved from ";
 
 /**

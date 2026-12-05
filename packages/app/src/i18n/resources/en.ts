@@ -937,6 +937,8 @@ export const en = {
     profileSwitch: {
       caption: "Switched from {{from}} to {{to}}",
       captionQuota: "Switched from {{from}} to {{to}} after quota limit",
+      captionCarryRefused:
+        "{{to}} refused the carried conversation, so this thread continues from recorded context",
       fromProfile: "Previous profile: {{name}}",
       toProfile: "New profile: {{name}}",
       carriedContext: "Carried {{chars}} characters of recent conversation as context.",

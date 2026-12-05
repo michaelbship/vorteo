@@ -271,6 +271,20 @@ test("an account whose own settings name another service does not take a session
     const back = await account("account-back");
     if (fromGateway) await expect(back.client.carryNativeSession(fromGateway)).resolves.toBeNull();
     expect(existsSync(back.transcript)).toBe(false);
+
+    // A profile change stays in one config directory, whose settings then cannot differ: the
+    // session is carried even when they cannot be read. No other account takes it.
+    const unsure = await account("account-unsure", "{ not json");
+    await writeFile(unsure.transcript, '{"type":"user"}\n');
+    const fromUnsure = await unsure.client.locateNativeSession(handle);
+    if (!fromUnsure) throw new Error("Missing the source session");
+    const sameHome = await account("account-unsure", "{ not json");
+    await expect(sameHome.client.carryNativeSession(fromUnsure)).resolves.toMatchObject({
+      sessionId,
+    });
+    const other = await account("account-other");
+    await expect(other.client.carryNativeSession(fromUnsure)).resolves.toBeNull();
+    expect(existsSync(other.transcript)).toBe(false);
   } finally {
     await rm(root, { recursive: true, force: true });
   }

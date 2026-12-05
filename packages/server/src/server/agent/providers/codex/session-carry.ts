@@ -194,8 +194,8 @@ async function listDirectories(folder: string): Promise<string[]> {
     .toReversed();
 }
 
-/** True when both paths reach one file, as they do through a linked folder. */
-async function sameFile(first: string, second: string): Promise<boolean> {
+/** True when both paths reach one file or folder, as they do through a linked folder. */
+export async function sameFile(first: string, second: string): Promise<boolean> {
   const [a, b] = await Promise.all([
     fs.realpath(first).catch(() => null),
     fs.realpath(second).catch(() => null),
@@ -232,41 +232,77 @@ async function endsWithNewline(file: string): Promise<boolean> {
 export interface CodexDeclaredProvider {
   provider: string | null;
   baseUrl: string | null;
+  /** `openai_base_url`, which sends the built-in provider's requests elsewhere. */
+  openaiBaseUrl: string | null;
+  /** `chatgpt_base_url`, the same for an account signed in through ChatGPT. */
+  chatgptBaseUrl: string | null;
 }
 
 const TOML_KEY = String.raw`(?:[\w-]+|"[^"\\]*"|'[^']*')`;
 const TOML_DOTTED = String.raw`${TOML_KEY}(?:\s*\.\s*${TOML_KEY})*`;
 const TOML_PAIR = new RegExp(String.raw`^(${TOML_DOTTED})\s*=\s*(.*)$`);
 const TOML_HEADER = new RegExp(String.raw`^\[(\[?)\s*(${TOML_DOTTED})\s*\]\]?$`);
-const TOML_STRING = /"(?:[^"\\]|\\.)*"|'[^']*'/g;
-const TOML_COMMENT = /("(?:[^"\\]|\\.)*"|'[^']*')|#.*/g;
 const TOML_TEXT = /^(?:"([^"\\]*)"|'([^']*)')$/;
 
 /**
- * Where `config.toml` in a Codex home sends its threads: the `model_provider` it selects,
- * directly or through its `profile`, and that provider's `base_url`. No other value is kept. A
+ * Where `config.toml` in a Codex home sends its threads: the `model_provider` it selects, that
+ * provider's `base_url`, and the `openai_base_url` and `chatgpt_base_url` that redirect the
+ * built-in provider, each set directly or through its `profile`. No other value is kept. A
  * missing file declares nothing; null means the file cannot be read with certainty.
  */
 export async function readCodexDeclaredProvider(
   home: string,
 ): Promise<CodexDeclaredProvider | null> {
-  let text: string;
-  try {
-    text = await fs.readFile(path.join(home, "config.toml"), "utf8");
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") return null;
-    return { provider: null, baseUrl: null };
+  const text = await readConfigText(path.join(home, "config.toml"));
+  if (text === "missing") {
+    return { provider: null, baseUrl: null, openaiBaseUrl: null, chatgptBaseUrl: null };
   }
-  const values = readCodexRouting(text);
+  const values = text === null ? null : readCodexRouting(text);
   if (!values) return null;
   const profile = values.get("profile");
-  const provider =
-    (profile === undefined ? undefined : values.get(`profiles\0${profile}\0model_provider`)) ??
-    values.get("model_provider") ??
+  const setting = (name: string): string | null =>
+    (profile === undefined ? undefined : values.get(`profiles\0${profile}\0${name}`)) ??
+    values.get(name) ??
     null;
+  const provider = setting("model_provider");
   const baseUrl =
     provider === null ? null : (values.get(`model_providers\0${provider}\0base_url`) ?? null);
-  return { provider, baseUrl };
+  return {
+    provider,
+    baseUrl,
+    openaiBaseUrl: setting("openai_base_url"),
+    chatgptBaseUrl: setting("chatgpt_base_url"),
+  };
+}
+
+/** A hand-written `config.toml` is a few kilobytes; a larger one is not read. */
+const CONFIG_MAX_BYTES = 1024 * 1024;
+
+/** The file's text; "missing" when there is none, null when it is not a file of bounded size. */
+async function readConfigText(file: string): Promise<string | "missing" | null> {
+  let handle: fs.FileHandle;
+  try {
+    // A link is followed, as Codex follows it; a pipe or device is never opened.
+    if (!(await fs.stat(file)).isFile()) return null;
+    handle = await fs.open(file, "r");
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ENOENT" ? "missing" : null;
+  }
+  try {
+    const buffer = Buffer.alloc(Math.min((await handle.stat()).size, CONFIG_MAX_BYTES) + 1);
+    let length = 0;
+    while (length < buffer.length) {
+      const { bytesRead } = await handle.read(buffer, length, buffer.length - length, length);
+      if (bytesRead === 0) break;
+      length += bytesRead;
+    }
+    // A full buffer means the file is over the bound, or grew while it was read.
+    return length === buffer.length ? null : buffer.toString("utf8", 0, length);
+  } catch {
+    return null;
+  } finally {
+    await handle.close();
+  }
 }
 
 /** The routing values a `config.toml` sets, keyed by their dotted path; null when unsure. */
@@ -277,9 +313,9 @@ function readCodexRouting(text: string): Map<string, string> | null {
   let table: string[] | "skip" = [];
   let depth = 0;
   for (const raw of text.split(/\r?\n/)) {
-    const code = raw.replace(TOML_COMMENT, (_match, literal?: string) => literal ?? "").trim();
-    const brackets = code.replace(TOML_STRING, "");
-    const opened = (brackets.match(/[[{]/g)?.length ?? 0) - (brackets.match(/[\]}]/g)?.length ?? 0);
+    const line = scanTomlLine(raw);
+    if (!line) return null;
+    const { code, opened } = line;
     // Lines inside a value that spans several lines, such as an array, are not settings.
     if (depth > 0 || code === "") {
       depth += opened;
@@ -308,6 +344,29 @@ function readCodexRouting(text: string): Map<string, string> | null {
   return values;
 }
 
+/**
+ * One line without its comment, and how many more brackets it opens than it closes outside its
+ * strings; null when a string does not close. Each character is read once: an account's file
+ * must not be able to stall the daemon.
+ */
+function scanTomlLine(raw: string): { code: string; opened: number } | null {
+  let quote = "";
+  let opened = 0;
+  let end = raw.length;
+  for (let index = 0; index < raw.length && end === raw.length; index += 1) {
+    const char = raw[index];
+    if (quote) {
+      // Only a basic string has escapes.
+      if (char === "\\" && quote === '"') index += 1;
+      else if (char === quote) quote = "";
+    } else if (char === "#") end = index;
+    else if (char === '"' || char === "'") quote = char;
+    else if (char === "[" || char === "{") opened += 1;
+    else if (char === "]" || char === "}") opened -= 1;
+  }
+  return quote ? null : { code: raw.slice(0, end).trim(), opened };
+}
+
 /** The keys a table header opens; an array of tables never holds provider routing. */
 function tomlTable(arrayOfTables: boolean, name: string): string[] | "skip" | "unsure" {
   const parts = tomlKeyParts(name);
@@ -318,15 +377,19 @@ function tomlTable(arrayOfTables: boolean, name: string): string[] | "skip" | "u
 
 const ROUTING_TABLES = new Set(["profiles", "model_providers"]);
 
+/** The values that choose the service, at the top level or in a profile. */
+const ROUTING_SETTINGS = new Set(["model_provider", "openai_base_url", "chatgpt_base_url"]);
+
 /** Whether a dotted path is one of the routing values read here. */
 function routingKey(route: string[]): boolean | "unsure" {
   const [head, , field] = route;
   if (!ROUTING_TABLES.has(head)) {
-    return route.length === 1 && (head === "profile" || head === "model_provider");
+    return route.length === 1 && (head === "profile" || ROUTING_SETTINGS.has(head));
   }
   // A whole profile or provider written inline is not followed here.
   if (route.length < 3) return "unsure";
-  return route.length === 3 && field === (head === "profiles" ? "model_provider" : "base_url");
+  if (route.length > 3) return false;
+  return head === "profiles" ? ROUTING_SETTINGS.has(field) : field === "base_url";
 }
 
 /** A TOML key's dotted parts, unquoted; null for syntax this reader does not follow. */

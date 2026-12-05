@@ -9,8 +9,26 @@ import type { AgentTimelineRow } from "../agent-timeline-store-types.js";
 export const ProfileSwitchRecordSchema = z.object({
   switchedAt: z.string(),
   marker: ProfileSwitchTimelineItemSchema,
+  /**
+   * Set on a switch that carried the native session until a turn completes on it. A failed turn
+   * before that means the target account refused the conversation; the thread then continues
+   * once in a new session there, with what a switch that cannot carry would have given it.
+   */
+  unconfirmedCarry: z
+    .object({
+      /** That session's system prompt, with `RECORDED_CONTEXT_SLOT` where the context goes. */
+      systemPrompt: z.string().optional(),
+    })
+    .optional(),
 });
 export type ProfileSwitchRecord = z.infer<typeof ProfileSwitchRecordSchema>;
+
+/** Only a thread's latest switch can wait for confirmation: a later switch replaces its session. */
+export function withoutUnconfirmedCarry(record: ProfileSwitchRecord): ProfileSwitchRecord {
+  if (!record.unconfirmedCarry) return record;
+  const { unconfirmedCarry: _confirmed, ...rest } = record;
+  return rest;
+}
 
 export const SwitchHistoryEventSchema = z.object({
   timestamp: z.string(),

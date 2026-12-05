@@ -193,6 +193,13 @@ test("an account whose own config.toml names another service does not take a thr
         "account-inline",
         'model_provider = "azure"\nmodel_providers = { azure = { base_url = "x" } }\n',
       ],
+      // The built-in provider sent to another endpoint, for API keys and for ChatGPT sign-in.
+      ["account-gateway", 'openai_base_url = "https://gateway.example/v1"\n'],
+      ["account-chatgpt", 'chatgpt_base_url = "https://chat.example/backend-api"\n'],
+      ["account-profile-gateway", `profile = "work"\n[profiles.work]\nopenai_base_url = "x"\n`],
+      // One long line of quotes that never close is read once, not once per quote.
+      ["account-long-line", `x = ${'"\\'.repeat(500_000)}\n`],
+      ["account-oversized", `${"# padding\n".repeat(120_000)}model = "gpt-5"\n`],
     ] as const) {
       const target = await account(folder, config);
       await expect(target.client.carryNativeSession(located)).resolves.toBeNull();
@@ -211,6 +218,21 @@ test("an account whose own config.toml names another service does not take a thr
     await expect(twin.client.carryNativeSession(fromAzure)).resolves.toMatchObject({
       sessionId: threadId,
     });
+
+    // A profile change stays in one home, whose file then cannot differ: the thread is carried
+    // even when that file cannot be read with certainty. No other home takes it.
+    const multiline = 'notes = """\nmodel_provider = "azure"\n"""\n';
+    const unsure = await account("account-unsure", multiline);
+    await writeFile(unsure.rollout, record(0, "session_meta", { id: threadId }));
+    const fromUnsure = await unsure.client.locateNativeSession(handle);
+    if (!fromUnsure) throw new Error("Missing the source thread");
+    const sameHome = await account("account-unsure", multiline);
+    await expect(sameHome.client.carryNativeSession(fromUnsure)).resolves.toMatchObject({
+      sessionId: threadId,
+    });
+    const other = await account("account-other");
+    await expect(other.client.carryNativeSession(fromUnsure)).resolves.toBeNull();
+    expect(existsSync(other.rollout)).toBe(false);
   } finally {
     await rm(root, { recursive: true, force: true });
   }
