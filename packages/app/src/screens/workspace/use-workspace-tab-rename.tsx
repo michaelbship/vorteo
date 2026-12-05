@@ -4,6 +4,7 @@ import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { ListTerminalsResponse } from "@getpaseo/protocol/messages";
 import { useTranslation } from "react-i18next";
 import { AdaptiveRenameModal } from "@/components/rename-modal";
+import { AgentTitleSuggestions } from "@/components/workspace-title-suggestions";
 import { useSessionStore } from "@/stores/session-store";
 import type { WorkspaceTabDescriptor } from "@/screens/workspace/workspace-tabs-types";
 
@@ -129,6 +130,20 @@ export function WorkspaceTabRenameModal({
   const testID = renamingTab
     ? `workspace-tab-rename-modal-${renamingTab.kind}-${renamingTab.id}`
     : undefined;
+  const agentId = renamingTab?.kind === "agent" ? renamingTab.id : null;
+  const serverId = renamingTab?.serverId ?? null;
+  const renderSuggestions = useCallback(
+    (select: (title: string) => void, disabled: boolean) =>
+      agentId && serverId ? (
+        <AgentTitleSuggestions
+          serverId={serverId}
+          agentId={agentId}
+          onSelect={select}
+          disabled={disabled}
+        />
+      ) : null,
+    [agentId, serverId],
+  );
   return (
     <AdaptiveRenameModal
       visible={renamingTab !== null}
@@ -139,6 +154,7 @@ export function WorkspaceTabRenameModal({
       onClose={onClose}
       onSubmit={onSubmit}
       testID={testID}
+      renderSuggestions={agentId && serverId ? renderSuggestions : undefined}
     />
   );
 }

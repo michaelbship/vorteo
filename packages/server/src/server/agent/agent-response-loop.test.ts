@@ -8,6 +8,7 @@ import { z } from "zod";
 import {
   getStructuredAgentResponse,
   generateStructuredAgentResponseWithFallback,
+  METADATA_SYSTEM_PROMPT,
   StructuredAgentFallbackError,
   StructuredAgentResponseError,
   type AgentCaller,
@@ -188,6 +189,43 @@ describe("generateStructuredAgentResponseWithFallback", () => {
     expect(result).toEqual({ summary: "ok" });
     expect(calls).toEqual([{ provider: "claude", model: "haiku", persistSession: false }]);
     expect(manager.checkedProviders).toEqual(["claude"]);
+  });
+
+  it("runs only lean internal calls on a Claude account without tools or Claude Code's system prompt", async () => {
+    const manager = Object.assign(
+      createManager([
+        { provider: "claude-account-1", available: true, error: null },
+        { provider: "codex", available: true, error: null },
+      ]),
+      { supportsToolLessLaunch: (provider: string) => provider.startsWith("claude") },
+    );
+    const configs: Array<{ provider: string; toolAccess?: string; systemPrompt?: string }> = [];
+    const generate = (options: { lean?: boolean; internal?: boolean }) =>
+      generateStructuredAgentResponseWithFallback({
+        manager,
+        prompt: "Return JSON",
+        schema,
+        providers: [{ provider: "claude-account-1", model: "haiku" }, { provider: "codex" }],
+        agentConfigOverrides: { title: "Metadata", internal: options.internal },
+        lean: options.lean,
+        runner: async (runOptions) => {
+          const { provider, toolAccess, systemPrompt } = runOptions.agentConfig;
+          configs.push({ provider, toolAccess, systemPrompt });
+          if (provider !== "codex") throw new Error("Claude unavailable");
+          return { summary: "ok" };
+        },
+      });
+
+    await generate({ lean: true, internal: true });
+    // Commit, branch and pull request text keep the ordinary launch.
+    await generate({ internal: true });
+
+    expect(configs).toEqual([
+      { provider: "claude-account-1", toolAccess: "none", systemPrompt: METADATA_SYSTEM_PROMPT },
+      { provider: "codex", toolAccess: undefined, systemPrompt: undefined },
+      { provider: "claude-account-1", toolAccess: undefined, systemPrompt: undefined },
+      { provider: "codex", toolAccess: undefined, systemPrompt: undefined },
+    ]);
   });
 
   it("skips unavailable providers and uses the next available one", async () => {

@@ -233,6 +233,22 @@ function resolveNestedProviderModel(
   return null;
 }
 
+/** Whether the owner chose metadata models in Settings (Manual mode). */
+export function hasConfiguredMetadataProviders(
+  daemonConfig: StructuredGenerationDaemonConfig | null | undefined,
+): boolean {
+  return readConfiguredProviders(daemonConfig).length > 0;
+}
+
+/** A thread's own account's Haiku model, for naming the thread without involving another account. */
+export function resolveOwnAccountNamingProvider(
+  entries: readonly ProviderSnapshotEntry[],
+  provider: AgentProvider,
+): StructuredGenerationProvider | null {
+  const entry = entries.find((candidate) => candidate.provider === provider && candidate.enabled);
+  return entry ? resolveByModelSubstring([entry], { modelSubstring: "haiku" }) : null;
+}
+
 function resolveByModelSubstring(
   entries: readonly ProviderSnapshotEntry[],
   identifier: StructuredGenerationProviderIdentifier,

@@ -1,5 +1,5 @@
 import type pino from "pino";
-import { WorkspaceTitleSuggestions } from "./workspace-title-suggestions.js";
+import { ThreadNaming } from "./thread-naming.js";
 import type { FirstAgentContext } from "@getpaseo/protocol/messages";
 
 import { resolveFirstAgentPromptTitle } from "./agent/create-agent-title.js";
@@ -25,7 +25,7 @@ type CurrentSelection = GenerateBranchNameFromFirstAgentContextOptions["currentS
 
 interface WorkspaceAutoNameOptions {
   agentManager: AgentManager;
-  workspaceRegistry: Pick<WorkspaceRegistry, "update">;
+  workspaceRegistry: Pick<WorkspaceRegistry, "get" | "update">;
   workspaceGitService: WorkspaceGitService;
   providerSnapshotManager: ProviderSnapshotManager;
   readDaemonConfig: () => StructuredGenerationDaemonConfig;
@@ -41,7 +41,8 @@ interface ScheduleContext {
 }
 
 export class WorkspaceAutoName {
-  readonly titleSuggestions: WorkspaceTitleSuggestions;
+  /** Names threads, and workspaces with no named thread yet, from a first message. */
+  readonly threadNaming: ThreadNaming;
   private readonly agentManager: AgentManager;
   private readonly workspaceRegistry: Pick<WorkspaceRegistry, "update">;
   private readonly workspaceGitService: WorkspaceGitService;
@@ -54,7 +55,7 @@ export class WorkspaceAutoName {
   private readonly generateWorkspaceName: WorkspaceNameGenerator;
 
   constructor(options: WorkspaceAutoNameOptions) {
-    this.titleSuggestions = new WorkspaceTitleSuggestions(options);
+    this.threadNaming = new ThreadNaming(options);
     this.agentManager = options.agentManager;
     this.workspaceRegistry = options.workspaceRegistry;
     this.workspaceGitService = options.workspaceGitService;

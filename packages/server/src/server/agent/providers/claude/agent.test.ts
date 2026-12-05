@@ -1112,6 +1112,40 @@ describe("ClaudeAgentSession features", () => {
     await session.close();
   });
 
+  test("a lean internal call sends only its own system prompt, unless the command adds arguments", async () => {
+    const launch = async (
+      runtimeSettings?: ConstructorParameters<typeof ClaudeAgentClient>[0]["runtimeSettings"],
+    ) => {
+      const { queryFactory } = createQueryMock();
+      const client = new ClaudeAgentClient({
+        logger,
+        queryFactory,
+        resolveBinary: async () => "/test/claude/bin",
+        runtimeSettings,
+      });
+      const session = await client.createSession({
+        provider: "claude",
+        cwd: process.cwd(),
+        internal: true,
+        toolAccess: "none",
+        systemPrompt: "Write titles.",
+      });
+      await session.startTurn("hello");
+      const options = queryFactory.mock.calls[0]?.[0].options;
+      await session.close();
+      return options;
+    };
+
+    expect(await launch()).toMatchObject({
+      systemPrompt: "Write titles.",
+      tools: [],
+      settingSources: [],
+    });
+    const fallback = await launch({ command: { mode: "append", args: ["--profile", "work"] } });
+    expect(fallback?.systemPrompt).toMatchObject({ type: "preset", preset: "claude_code" });
+    expect(fallback?.tools).toBeUndefined();
+  });
+
   test("keeps inline extraArgs settings JSON for internal agents", async () => {
     const { queryFactory } = createQueryMock();
     const client = new ClaudeAgentClient({

@@ -3750,6 +3750,17 @@ export class DaemonClient {
     return payload.titles;
   }
 
+  /** Names for an agent's tab from its first message; requires `agentTitleSuggestions`. */
+  async suggestAgentTitles(agentId: string, regenerate = false): Promise<string[]> {
+    const payload = await this.sendCorrelatedSessionRequest({
+      message: { type: "agent.title.suggest.request", agentId, regenerate },
+      responseType: "agent.title.suggest.response",
+      timeout: 120_000,
+    });
+    if (payload.error) throw new Error(payload.error);
+    return payload.titles;
+  }
+
   async setWorkspaceTitle(
     workspaceId: string,
     title: string | null,

@@ -4,17 +4,23 @@ import { JSDOM } from "jsdom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { beforeEach, afterEach, expect, test, vi } from "vitest";
 import { WorkspaceRenameModal } from "./workspace-rename-modal";
+import { WorkspaceTabRenameModal } from "@/screens/workspace/use-workspace-tab-rename";
 
 const state = vi.hoisted(() => ({
   supported: true,
   suggest: vi.fn<() => Promise<string[]>>(),
+  suggestAgent: vi.fn<() => Promise<string[]>>(),
   save: vi.fn<() => Promise<void>>(),
   toastError: vi.fn(),
 }));
 vi.mock("@/runtime/host-features", () => ({ useHostFeature: () => state.supported }));
 vi.mock("@/runtime/host-runtime", () => ({
   getHostRuntimeStore: () => ({
-    getClient: () => ({ suggestWorkspaceTitles: state.suggest, setWorkspaceTitle: state.save }),
+    getClient: () => ({
+      suggestWorkspaceTitles: state.suggest,
+      suggestAgentTitles: state.suggestAgent,
+      setWorkspaceTitle: state.save,
+    }),
   }),
 }));
 vi.mock("react-i18next", () => ({
@@ -122,6 +128,7 @@ beforeEach(() => {
     vi.stubGlobal(key, value);
   state.supported = true;
   state.suggest.mockReset().mockResolvedValue(titles);
+  state.suggestAgent.mockReset().mockResolvedValue(titles);
   state.save.mockReset().mockResolvedValue();
   close.mockReset();
   query = new QueryClient({
@@ -244,4 +251,39 @@ test("older hosts explain availability and retain ordinary rename", () => {
   );
   expect(state.suggest).not.toHaveBeenCalled();
   expect(input().value).toBe("Original title");
+});
+const agentTab = {
+  kind: "agent",
+  id: "agent-1",
+  currentTitle: "Here inside",
+  serverId: "host",
+} as const;
+test("an agent tab offers names from its first message; picking one fills the input before Rename", async () => {
+  const submit = vi.fn(async () => undefined);
+  const renderTab = () =>
+    act(() =>
+      root.render(
+        <QueryClientProvider client={query}>
+          <WorkspaceTabRenameModal renamingTab={agentTab} onClose={close} onSubmit={submit} />
+        </QueryClientProvider>,
+      ),
+    );
+  renderTab();
+  await ready();
+  expect(state.suggestAgent).toHaveBeenCalledWith("agent-1", false);
+  click(titles[1]);
+  expect(input().value).toBe(titles[1]);
+  expect(submit).not.toHaveBeenCalled();
+  click("workspace.tabs.menu.rename");
+  await act(async () => {
+    await vi.waitFor(() => expect(submit).toHaveBeenCalledWith(titles[1]));
+  });
+
+  // Hosts without the request keep the plain rename dialog.
+  act(() => root.render(<div />));
+  state.supported = false;
+  state.suggestAgent.mockClear();
+  renderTab();
+  expect(host.querySelector('[data-testid="agent-title-suggestions"]')).toBeNull();
+  expect(state.suggestAgent).not.toHaveBeenCalled();
 });

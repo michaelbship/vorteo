@@ -1393,6 +1393,25 @@ export const WorkspaceTitleSuggestResponseSchema = z.object({
   }),
 });
 
+// Names suggested for an agent's tab from its first message; the agent counterpart of
+// workspace.title.suggest. Gated by server_info.features.agentTitleSuggestions.
+export const AgentTitleSuggestRequestSchema = z.object({
+  type: z.literal("agent.title.suggest.request"),
+  agentId: z.string(),
+  regenerate: z.boolean().optional(),
+  requestId: z.string(),
+});
+
+export const AgentTitleSuggestResponseSchema = z.object({
+  type: z.literal("agent.title.suggest.response"),
+  payload: z.object({
+    requestId: z.string(),
+    agentId: z.string(),
+    titles: z.array(z.string().min(1).max(80)).max(3),
+    error: z.string().nullable(),
+  }),
+});
+
 export const WorkspaceEnvironmentOwnerSchema = z.object({
   serverId: z.string().min(1),
   workspaceId: z.string().min(1),
@@ -4089,6 +4108,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   ProjectIconSetRequestSchema,
   ProjectRemoveRequestSchema,
   WorkspaceTitleSuggestRequestSchema,
+  AgentTitleSuggestRequestSchema,
   WorkspaceTitleSetRequestSchema,
   WorkspaceProjectSetRequestSchema,
   ProjectSyncListRequestSchema,
@@ -4512,6 +4532,8 @@ export const ServerInfoStatusPayloadSchema = z
       .object({
         // COMPAT(workspaceTitleSuggestions): added in v0.7.2, remove gate after 2027-03-10.
         workspaceTitleSuggestions: z.boolean().optional(),
+        // COMPAT(agentTitleSuggestions): added 2026-12-05, remove gate after 2027-06-05.
+        agentTitleSuggestions: z.boolean().optional(),
         // COMPAT(agentRequestReceipts): added in v0.8.0; remove gate after 2027-03-05.
         agentRequestReceipts: z.boolean().optional(),
         // COMPAT(workspaceRequestReceipts): added in v0.8.0; remove gate after 2027-03-07.
@@ -8513,6 +8535,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   ProjectIconSetResponseSchema,
   ProjectRemoveResponseSchema,
   WorkspaceTitleSuggestResponseSchema,
+  AgentTitleSuggestResponseSchema,
   WorkspaceTitleSetResponseSchema,
   WorkspaceProjectSetResponseSchema,
   ProjectSyncListResponseSchema,
