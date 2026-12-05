@@ -12,7 +12,7 @@ Vorteo asks a language model to write short pieces of text for you so you don't 
 
 Vorteo generates these kinds of metadata:
 
-- **Thread names** — a 2 to 5 word name for a thread you start, made from your first message. Its tab takes the first of three names; Rename offers all three. A workspace with no name and no other messaged thread, such as a new empty workspace, takes the same name.
+- **Thread names** — a 2 to 5 word name for a thread you start, made from your first message. Its tab takes the first of three names; Rename offers all three. A workspace with no name and no other thread, such as a new empty workspace, takes the same name.
 - **Workspace titles** — a short, task-shaped label for a workspace created together with its first prompt, shown in the sidebar.
 - **Worktree branch names** — a slug for a new worktree-isolated workspace's branch.
 - **Commit messages** — a concise message for the changes you're committing.
@@ -22,7 +22,7 @@ A workspace title and its branch name are produced together from the same prompt
 
 ## Thread names
 
-A single-line message of at most five words and 40 characters is already a name, so it makes no call. A name you or an agent chose is never replaced, and a later thread never renames its workspace.
+A single-line message of at most five words and 40 characters is already the tab's name, so it makes no call. It does not name the workspace: a message like "continue" would replace the folder or branch name, so the workspace keeps that until you rename it. A name you or an agent chose is never replaced, and a later thread never renames its workspace. A naming call that takes longer than a minute is cancelled.
 
 Naming sends only the opening 1,500 characters of your first message, and only to an account that may read it:
 

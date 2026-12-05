@@ -10881,7 +10881,11 @@ export class Session {
     });
   }
 
-  private async prepareAgentMessage(agentId: string, text: string): Promise<void> {
+  private async prepareAgentMessage(
+    agentId: string,
+    text: string,
+    origin?: string | null,
+  ): Promise<void> {
     await ensureAgentLoaded(agentId, {
       agentManager: this.agentManager,
       agentStorage: this.agentStorage,
@@ -10891,9 +10895,9 @@ export class Session {
     if (stored && !stored.title && !stored.lastUserMessageAt) {
       const { provisionalTitle } = resolveCreateAgentTitles({ initialPrompt: text });
       if (provisionalTitle) await this.agentManager.setTitle(agentId, provisionalTitle);
-      // The first message typed into a thread that already existed names it, and its
-      // workspace while that has no title and no other messaged thread.
-      if (provisionalTitle && !stored.internal) {
+      // The first message a person typed into a thread that already existed names it, and its
+      // workspace while that has no title and no other thread. Relayed messages carry an origin.
+      if (provisionalTitle && !stored.internal && !origin) {
         this.workspaceAutoName.threadNaming.scheduleForAgent({
           agentId,
           provider: stored.provider,
@@ -11017,7 +11021,7 @@ export class Session {
             prepare: async () => {
               // Service messages neither title the agent nor count as owner evidence.
               if (!msg.sourceAgentId && !this.isServicePrincipal()) {
-                await this.prepareAgentMessage(agentId, msg.text);
+                await this.prepareAgentMessage(agentId, msg.text, msg.origin);
                 await recordOwnerMessage();
               }
             },

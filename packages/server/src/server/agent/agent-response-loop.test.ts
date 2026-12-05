@@ -228,6 +228,51 @@ describe("generateStructuredAgentResponseWithFallback", () => {
     ]);
   });
 
+  it("aborting cancels the provider run, closes its agent and tries no other provider", async () => {
+    const calls: string[] = [];
+    let finishRun: () => void = () => undefined;
+    const manager = {
+      getProviderAvailability: async () => ({ available: true, error: null }),
+      supportsToolLessLaunch: () => true,
+      createAgent: async (config: { provider: string }) => {
+        calls.push(`create ${config.provider}`);
+        return { id: `agent-${config.provider}` };
+      },
+      runAgent: () =>
+        new Promise((resolve) => {
+          finishRun = () => resolve({ finalText: "", timeline: [], canceled: true });
+        }),
+      cancelAgentRun: async (agentId: string) => {
+        calls.push(`cancel ${agentId}`);
+        finishRun();
+      },
+      closeAgent: async (agentId: string) => {
+        calls.push(`close ${agentId}`);
+      },
+      deleteAgentState: async () => undefined,
+    } as unknown as AgentManager;
+    const controller = new AbortController();
+
+    const generation = generateStructuredAgentResponseWithFallback({
+      manager,
+      prompt: "Return JSON",
+      schema,
+      providers: [{ provider: "claude-account-1" }, { provider: "codex" }],
+      agentConfigOverrides: { title: "Thread names", internal: true },
+      lean: true,
+      signal: controller.signal,
+    });
+    await expect.poll(() => calls).toEqual(["create claude-account-1"]);
+    controller.abort();
+
+    await expect(generation).rejects.toThrow();
+    expect(calls).toEqual([
+      "create claude-account-1",
+      "cancel agent-claude-account-1",
+      "close agent-claude-account-1",
+    ]);
+  });
+
   it("skips unavailable providers and uses the next available one", async () => {
     const calls: Array<{ provider: string; model?: string }> = [];
     const manager = createManager([

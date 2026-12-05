@@ -22,9 +22,10 @@ import type { WorkspaceRegistry } from "./workspace-registry.js";
  *
  * One small model call returns three names. The first replaces the thread's provisional
  * first-line title; the rename dialogs offer all three from the cache, without another call.
- * A message of a few words is already its own name, so it costs nothing. A name a person or
- * agent chose is never replaced: a write first checks that the provisional title is still in
- * place, and a workspace is named only while it has no title and no other messaged thread.
+ * A message of a few words is already the tab's name, costs nothing and names no workspace. A
+ * name a person or agent chose is never replaced: a write first checks that the provisional
+ * title is still in place, and a workspace is named only while it has no title and no other
+ * thread.
  *
  * The message only goes where it was going anyway: the thread's own Claude account, using its
  * Haiku model, or the models the owner chose in Metadata generation. Without either, the
@@ -89,10 +90,14 @@ const INVISIBLE_CHARACTERS = /[\p{Cc}\p{Cf}]/gu;
 const EDGE_QUOTES = /^["'“”‘’`]+|["'“”‘’`]+$/g;
 
 function shortenName(name: string): string {
-  if (name.length <= MAX_NAME_CHARS) return name;
-  const cut = name.slice(0, MAX_NAME_CHARS + 1);
+  const characters = Array.from(name);
+  if (characters.length <= MAX_NAME_CHARS) return name;
+  const cut = characters.slice(0, MAX_NAME_CHARS + 1).join("");
   const lastSpace = cut.lastIndexOf(" ");
-  return (lastSpace > 0 ? cut.slice(0, lastSpace) : name.slice(0, MAX_NAME_CHARS)).trim();
+  // Cutting whole code points keeps an emoji or other astral character intact.
+  return (
+    lastSpace > 0 ? cut.slice(0, lastSpace) : characters.slice(0, MAX_NAME_CHARS).join("")
+  ).trim();
 }
 
 /** Single-line, visible, unquoted names of at most 40 characters, without repeats. */
@@ -150,20 +155,15 @@ export class ThreadNaming {
       this.remember(key, cached);
       return cached;
     }
-    const providers = await this.resolveProviders(input.cwd, input.provider, config);
-    if (providers.length === 0) {
-      throw new TitleSuggestionError(
-        "Names come from the thread's own Claude account. To name other threads, choose a model in Metadata generation.",
-      );
-    }
-    const request = this.withSlot(() =>
-      this.generate(
-        cached
-          ? `${prompt}\n\nPrefer different names from these earlier ones: ${JSON.stringify(cached)}`
-          : prompt,
-        providers,
-      ),
-    );
+    // Registered before any further wait, so automatic naming and a Rename dialog share a call.
+    const request = this.request({
+      prompt: cached
+        ? `${prompt}\n\nPrefer different names from these earlier ones: ${JSON.stringify(cached)}`
+        : prompt,
+      cwd: input.cwd,
+      provider: input.provider,
+      config,
+    });
     this.pending.set(key, request);
     try {
       const titles = await request;
@@ -172,6 +172,21 @@ export class ThreadNaming {
     } finally {
       this.pending.delete(key);
     }
+  }
+
+  private async request(input: {
+    prompt: string;
+    cwd: string;
+    provider: AgentProvider | null;
+    config: StructuredGenerationDaemonConfig;
+  }): Promise<string[]> {
+    const providers = await this.resolveProviders(input.cwd, input.provider, input.config);
+    if (providers.length === 0) {
+      throw new TitleSuggestionError(
+        "Names come from the thread's own Claude account. To name other threads, choose a model in Metadata generation.",
+      );
+    }
+    return this.withSlot((signal) => this.generate(input.prompt, providers, signal));
   }
 
   /** Names for an agent's rename dialog, from its first message. */
@@ -226,35 +241,32 @@ export class ThreadNaming {
   async nameAgent(input: NameAgentInput): Promise<void> {
     const text = input.text.trim();
     const { agentManager } = this.options;
-    if (!text || agentManager.isPrivateFactoryAcceptance(input.agentId)) return;
-    let name = input.provisionalTitle;
-    if (!isSelfNamingMessage(text)) {
-      const config = this.options.readDaemonConfig();
-      // Without an account that may read the message, the first-line title stays.
-      if ((await this.resolveProviders(input.cwd, input.provider, config)).length === 0) return;
-      const [first] = await this.suggest({ text, cwd: input.cwd, provider: input.provider });
-      if (!first) return;
-      name = first;
-      if (input.provisionalTitle) {
-        await agentManager.replaceTitleIfUnchanged(input.agentId, input.provisionalTitle, first);
-      }
+    // A short message already is the tab's name. It is not a workspace name: "continue" would
+    // replace the folder or branch name, so the workspace keeps it until renamed.
+    if (!text || isSelfNamingMessage(text)) return;
+    if (agentManager.isPrivateFactoryAcceptance(input.agentId)) return;
+    const config = this.options.readDaemonConfig();
+    // Without an account that may read the message, the first-line title stays.
+    if ((await this.resolveProviders(input.cwd, input.provider, config)).length === 0) return;
+    const [first] = await this.suggest({ text, cwd: input.cwd, provider: input.provider });
+    if (!first) return;
+    if (input.provisionalTitle) {
+      await agentManager.replaceTitleIfUnchanged(input.agentId, input.provisionalTitle, first);
     }
-    if (input.workspaceId && name) {
-      await this.nameWorkspace(input.workspaceId, input.agentId, name);
-    }
+    if (input.workspaceId) await this.nameWorkspace(input.workspaceId, input.agentId, first);
   }
 
   /**
-   * Names a workspace that has no title and no other thread a person has messaged, such as an
-   * empty workspace receiving its first thread. A later thread, like "build to green", never
-   * renames the workspace it starts in, and a workspace created with its prompt is named by its
-   * own creation path.
+   * Names a workspace that has no title and no other thread, such as an empty workspace
+   * receiving its first thread. A later thread, like "build to green", never renames the
+   * workspace it starts in, and a workspace created with its prompt is named by its own
+   * creation path.
    */
   private async nameWorkspace(workspaceId: string, agentId: string, name: string): Promise<void> {
     const { agentManager, workspaceRegistry } = this.options;
     const record = await workspaceRegistry.get(workspaceId);
     if (!record || record.archivedAt || record.systemMembership || record.title !== null) return;
-    if (await agentManager.hasPromptedOtherAgentInWorkspace(workspaceId, agentId)) return;
+    if (await agentManager.hasOtherAgentInWorkspace(workspaceId, agentId)) return;
     let renamed = false;
     await workspaceRegistry.update(workspaceId, (current) => {
       if (current.title !== null) return current;
@@ -314,6 +326,7 @@ export class ThreadNaming {
   private async generate(
     prompt: string,
     providers: StructuredGenerationProvider[],
+    signal: AbortSignal,
   ): Promise<string[]> {
     const generate = this.options.generate ?? generateStructuredAgentResponseWithFallback;
     const result = await generate({
@@ -324,6 +337,7 @@ export class ThreadNaming {
       maxRetries: 1,
       persistSession: false,
       lean: true,
+      signal,
       agentConfigOverrides: { title: "Thread names", internal: true },
       prompt,
       logger: this.options.logger,
@@ -345,24 +359,26 @@ export class ThreadNaming {
   }
 
   /**
-   * Runs at most two calls at once, queueing the rest. A call that outlasts the timeout gives up
-   * its slot, so stuck calls cannot hold up naming or the rename dialogs.
+   * Runs at most two calls at once, queueing the rest. A call that outlasts the timeout is
+   * aborted, which cancels its provider run, and gives up its slot, so stuck calls cannot hold
+   * up naming or the rename dialogs.
    */
-  private async withSlot<T>(run: () => Promise<T>): Promise<T> {
+  private async withSlot<T>(run: (signal: AbortSignal) => Promise<T>): Promise<T> {
     if (this.running >= MAX_CONCURRENT_CALLS) {
       await new Promise<void>((resolve) => this.waiting.push(resolve));
     } else {
       this.running += 1;
     }
+    const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       return await Promise.race([
-        run(),
+        run(controller.signal),
         new Promise<never>((_, reject) => {
-          timer = setTimeout(
-            () => reject(new TitleSuggestionError("Naming took too long. Try again.")),
-            NAMING_TIMEOUT_MS,
-          );
+          timer = setTimeout(() => {
+            controller.abort();
+            reject(new TitleSuggestionError("Naming took too long. Try again."));
+          }, NAMING_TIMEOUT_MS);
         }),
       ]);
     } finally {
