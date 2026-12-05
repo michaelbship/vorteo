@@ -12,14 +12,26 @@ Vorteo asks a language model to write short pieces of text for you so you don't 
 
 Vorteo generates these kinds of metadata:
 
-- **Thread and workspace names** — a 2 to 5 word name for a thread, made from the first message you send it. Its tab takes the first of three names; Rename offers all three. A workspace takes the same name from the first message sent in it, unless you have already named it.
+- **Thread names** — a 2 to 5 word name for a thread you start, made from your first message. Its tab takes the first of three names; Rename offers all three. A workspace with no name and no other messaged thread, such as a new empty workspace, takes the same name.
+- **Workspace titles** — a short, task-shaped label for a workspace created together with its first prompt, shown in the sidebar.
 - **Worktree branch names** — a slug for a new worktree-isolated workspace's branch.
 - **Commit messages** — a concise message for the changes you're committing.
 - **Pull request title and body** — drafted from the diff when you open a PR.
 
-A worktree workspace's title and its branch name are produced together from the same prompt, but you configure their wording independently (see below). A message of five words or fewer is already a name, so it makes no call. A name you or an agent chose is never replaced.
+A workspace title and its branch name are produced together from the same prompt, but you configure their wording independently (see below).
 
-Each call sends only the opening 1,500 characters of the message. On a Claude account it runs without tools, project instructions or Claude Code's own system prompt, so a name costs about 1,250 input tokens.
+## Thread names
+
+A single-line message of at most five words and 40 characters is already a name, so it makes no call. A name you or an agent chose is never replaced, and a later thread never renames its workspace.
+
+Naming sends only the opening 1,500 characters of your first message, and only to an account that may read it:
+
+- In **Automatic** mode, the thread's own Claude account names it with that account's Haiku model. No other account sees the message. A thread on Codex or another provider keeps its first-line title.
+- In **Manual** mode, only your configured models are used, in your order.
+
+The Rename dialogs follow the same rule through the account of the thread that received the first message. Workspace titles for a workspace created together with its prompt still use the Automatic list below, so that prompt can go to another connected account.
+
+On a Claude account the naming call runs without tools, project instructions or Claude Code's own system prompt. Measured with Haiku, it reads about 850 input tokens for a short message and about 1,250 for a 1,000-character one; Haiku also spends a few hundred output tokens reasoning before it answers.
 
 ## How a model is chosen
 

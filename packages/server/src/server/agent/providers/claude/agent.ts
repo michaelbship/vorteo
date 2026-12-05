@@ -534,12 +534,16 @@ export function applyToolLessClaudeOptions(options: ClaudeOptions): ClaudeOption
 }
 
 /** A provider command that adds CLI arguments could re-enable tools, so a tool-less launch refuses it. */
-function assertToolLessClaudeCommand(runtimeSettings: ProviderRuntimeSettings | undefined): void {
+function claudeCommandAddsArguments(runtimeSettings: ProviderRuntimeSettings | undefined): boolean {
   const command = runtimeSettings?.command;
-  const addsArguments =
+  return (
     (command?.mode === "append" && (command.args?.length ?? 0) > 0) ||
-    (command?.mode === "replace" && command.argv.length > 1);
-  if (addsArguments) {
+    (command?.mode === "replace" && command.argv.length > 1)
+  );
+}
+
+function assertToolLessClaudeCommand(runtimeSettings: ProviderRuntimeSettings | undefined): void {
+  if (claudeCommandAddsArguments(runtimeSettings)) {
     throw new Error(
       "A thread without tools cannot run on a Claude provider whose command adds arguments.",
     );
@@ -4433,10 +4437,27 @@ class ClaudeAgentSession implements AgentSession {
    * describes tools and project instructions it does not have.
    */
   private buildSystemPromptOption(appendedSystemPrompt: string): ClaudeOptions["systemPrompt"] {
-    if (this.config.internal === true && this.config.toolAccess === "none") {
-      return this.config.systemPrompt ?? "";
-    }
+    if (this.isLeanInternalLaunch()) return this.config.systemPrompt ?? "";
     return { type: "preset", preset: "claude_code", append: appendedSystemPrompt };
+  }
+
+  /**
+   * An internal call that asked for a lean launch, such as naming a thread. On a provider whose
+   * command adds arguments it takes the ordinary launch instead, as it did before lean calls.
+   */
+  private isLeanInternalLaunch(): boolean {
+    return (
+      this.config.internal === true &&
+      this.config.toolAccess === "none" &&
+      !claudeCommandAddsArguments(this.runtimeSettings)
+    );
+  }
+
+  private applyToolAccess(base: ClaudeOptions): ClaudeOptions {
+    if (this.config.toolAccess !== "none") return base;
+    if (this.config.internal === true && !this.isLeanInternalLaunch()) return base;
+    assertToolLessClaudeCommand(this.runtimeSettings);
+    return applyToolLessClaudeOptions(base);
   }
 
   private buildAppendedSystemPrompt(): string {
@@ -4598,11 +4619,7 @@ class ClaudeAgentSession implements AgentSession {
       await verifyFactoryReviewCheckout(this.config.cwd, this.config.factoryReviewHead);
       return factoryReviewOptions(base, appendedSystemPrompt);
     }
-    if (this.config.toolAccess === "none") {
-      assertToolLessClaudeCommand(this.runtimeSettings);
-      return applyToolLessClaudeOptions(base);
-    }
-    return base;
+    return this.applyToolAccess(base);
   }
 
   private async buildSettingsOptions(

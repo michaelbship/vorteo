@@ -1,11 +1,11 @@
 ### Features
 
-- Name new threads and their empty workspaces automatically from the first message. The tab and workspace take the first of three short names, and Rename offers the other two without another model call. Names you choose are never replaced.
+- Name new threads automatically from the first message, and a new empty workspace from its first thread. The tab and workspace take the first of three short names, and Rename offers the other two without another model call. Names you choose are never replaced.
 
 ### Improvements
 
-- Run title, branch, commit and pull request text generation on Claude accounts without tools, project instructions or Claude Code's system prompt, cutting one title from about 25,700 to about 1,250 input tokens.
+- Name threads only through the thread's own Claude account, or the models chosen in Metadata generation, with a lean call that reads about 1,250 input tokens instead of about 25,700.
 
 ## Maintenance review
 
-Added the automatic thread and workspace names entry under Projects, devices and interface, and described thread names and the lean call in the public metadata generation guide. New optional `agent.title.suggest.request` and response, gated by the `agentTitleSuggestions` capability; older apps and hosts keep the plain tab rename. Upstream #1779 is kept: a thread started with a prompt in an existing workspace names only its tab. README overview and onboarding are unchanged.
+Added the automatic thread and workspace names entry under Projects, devices and interface, and described thread names, the account rule and the lean call in the public metadata generation guide. New optional `agent.title.suggest.request` and response, gated by the `agentTitleSuggestions` capability; older apps and hosts keep the plain tab rename. Removed the workspace title suggestion service, whose generation path the shared naming service replaces, with its tests. Workspace creation with a prompt, branch names, commit messages and pull request text keep their existing calls and launch. A later thread never renames its workspace, as upstream #1779 intends; Vorteo names a workspace that has never had a messaged thread. README overview and onboarding are unchanged.

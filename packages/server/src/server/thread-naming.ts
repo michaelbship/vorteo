@@ -1,43 +1,48 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { AgentManager } from "./agent/agent-manager.js";
+import type { AgentProvider } from "./agent/agent-sdk-types.js";
 import type { ProviderSnapshotManager } from "./agent/provider-snapshot-manager.js";
 import {
   generateStructuredAgentResponseWithFallback,
   type StructuredGenerationLogger,
+  type StructuredGenerationProvider,
 } from "./agent/agent-response-loop.js";
 import {
+  hasConfiguredMetadataProviders,
+  resolveOwnAccountNamingProvider,
   resolveStructuredGenerationProviders,
-  type ResolveStructuredGenerationProvidersOptions,
   type StructuredGenerationDaemonConfig,
 } from "./agent/structured-generation-providers.js";
-import { resolveFirstAgentPromptTitle } from "./agent/create-agent-title.js";
 import { buildMetadataPrompt, type RepoRootResolver } from "../utils/build-metadata-prompt.js";
 import type { WorkspaceRegistry } from "./workspace-registry.js";
 
 /**
- * Names threads and workspaces from the first message a person sends.
+ * Names threads, and workspaces nobody has named, from the first message a person sends.
  *
  * One small model call returns three names. The first replaces the thread's provisional
- * first-line title, and the workspace's when the caller passes the workspace and that message
- * is the first anyone sent in it. The rename dialogs offer all three from the cache, without
- * another call. A message of a few words is already its own name, so it costs nothing. A name
- * a person or agent chose is never replaced: every write first checks that the provisional
- * title is still in place.
+ * first-line title; the rename dialogs offer all three from the cache, without another call.
+ * A message of a few words is already its own name, so it costs nothing. A name a person or
+ * agent chose is never replaced: a write first checks that the provisional title is still in
+ * place, and a workspace is named only while it has no title and no other messaged thread.
+ *
+ * The message only goes where it was going anyway: the thread's own Claude account, using its
+ * Haiku model, or the models the owner chose in Metadata generation. Without either, the
+ * thread keeps its first-line title.
  */
 
 /** About 375 tokens of message. Like other clients, the opening is what names a thread. */
 export const MAX_NAMING_SOURCE_CHARS = 1_500;
+export const MAX_NAME_CHARS = 40;
+export const NAMING_TIMEOUT_MS = 60_000;
 const SHORT_MESSAGE_MAX_WORDS = 5;
-const SHORT_MESSAGE_MAX_CHARS = 40;
 const MAX_CACHED_SOURCES = 200;
 const MAX_CONCURRENT_CALLS = 2;
 
-const NamesSchema = z.object({ titles: z.array(z.string().min(1).max(80)).min(1).max(3) });
+const NamesSchema = z.object({ titles: z.array(z.string().min(1).max(200)).min(1).max(3) });
 
+/** A message for the person renaming; anything else is reported generically. */
 export class TitleSuggestionError extends Error {}
-
-type CurrentSelection = ResolveStructuredGenerationProvidersOptions["currentSelection"];
 
 export interface ThreadNamingOptions {
   agentManager: AgentManager;
@@ -52,20 +57,20 @@ export interface ThreadNamingOptions {
 
 export interface NameAgentInput {
   agentId: string;
+  provider: AgentProvider;
   workspaceId: string | null | undefined;
   cwd: string;
   text: string;
   /** The first-line title the agent received with this message. */
   provisionalTitle: string | null;
-  currentSelection?: CurrentSelection;
 }
 
-/** A single-line message of a few words names itself. */
+/** A single-line message of at most five words and 40 characters names itself. */
 export function isSelfNamingMessage(text: string): boolean {
   const trimmed = text.trim();
   return (
     trimmed.length > 0 &&
-    trimmed.length <= SHORT_MESSAGE_MAX_CHARS &&
+    trimmed.length <= MAX_NAME_CHARS &&
     !/[\r\n]/.test(trimmed) &&
     trimmed.split(/\s+/).length <= SHORT_MESSAGE_MAX_WORDS
   );
@@ -79,20 +84,36 @@ export function clipNamingSource(text: string): string {
   return `${trimmed.slice(0, MAX_NAMING_SOURCE_CHARS)} [… ${omitted} more characters]`;
 }
 
-function cleanTitles(titles: readonly string[]): string[] {
+// Control, zero-width and bidirectional formatting characters can disguise a name.
+const INVISIBLE_CHARACTERS = /[\p{Cc}\p{Cf}]/gu;
+const EDGE_QUOTES = /^["'“”‘’`]+|["'“”‘’`]+$/g;
+
+function shortenName(name: string): string {
+  if (name.length <= MAX_NAME_CHARS) return name;
+  const cut = name.slice(0, MAX_NAME_CHARS + 1);
+  const lastSpace = cut.lastIndexOf(" ");
+  return (lastSpace > 0 ? cut.slice(0, lastSpace) : name.slice(0, MAX_NAME_CHARS)).trim();
+}
+
+/** Single-line, visible, unquoted names of at most 40 characters, without repeats. */
+export function cleanNames(titles: readonly string[]): string[] {
   const seen = new Set<string>();
   const cleaned: string[] = [];
   for (const raw of titles) {
-    const title = raw
-      .replace(/\s+/g, " ")
-      .trim()
-      .replace(/^["'“”‘’`]+|["'“”‘’`]+$/g, "")
-      .replace(/[.。]+$/, "")
-      .trim();
-    const key = title.toLocaleLowerCase();
-    if (!title || /[\r\n]/.test(raw.trim()) || seen.has(key)) continue;
+    if (/[\r\n]/.test(raw.trim())) continue;
+    const name = shortenName(
+      raw
+        .replace(INVISIBLE_CHARACTERS, "")
+        .replace(/\s+/g, " ")
+        .trim()
+        .replace(EDGE_QUOTES, "")
+        .replace(/[.。]+$/, "")
+        .trim(),
+    );
+    const key = name.toLocaleLowerCase();
+    if (!name || seen.has(key)) continue;
     seen.add(key);
-    cleaned.push(title);
+    cleaned.push(name);
   }
   return cleaned.slice(0, 3);
 }
@@ -105,37 +126,43 @@ export class ThreadNaming {
 
   constructor(private readonly options: ThreadNamingOptions) {}
 
-  /** Three names for a message, best first: cached, already in flight, or one model call. */
+  /**
+   * Three names for a message, best first: cached, already in flight, or one model call on the
+   * thread's own account or the owner's chosen metadata models.
+   */
   async suggest(input: {
     text: string;
     cwd: string;
+    provider: AgentProvider | null;
     regenerate?: boolean;
-    currentSelection?: CurrentSelection;
   }): Promise<string[]> {
     const source = clipNamingSource(input.text);
     if (!source) throw new TitleSuggestionError("Send a message before requesting names.");
     const config = this.options.readDaemonConfig();
     const prompt = await this.buildPrompt(source, input.cwd);
     const key = createHash("sha256")
-      .update(JSON.stringify([1, prompt, config.metadataGeneration ?? null]))
+      .update(JSON.stringify([2, prompt, config.metadataGeneration ?? null]))
       .digest("hex");
     const inFlight = this.pending.get(key);
     if (inFlight) return inFlight;
     const cached = this.cache.get(key);
     if (cached && !input.regenerate) {
-      this.cache.delete(key);
-      this.cache.set(key, cached);
+      this.remember(key, cached);
       return cached;
     }
+    const providers = await this.resolveProviders(input.cwd, input.provider, config);
+    if (providers.length === 0) {
+      throw new TitleSuggestionError(
+        "Names come from the thread's own Claude account. To name other threads, choose a model in Metadata generation.",
+      );
+    }
     const request = this.withSlot(() =>
-      this.generate({
-        prompt: cached
+      this.generate(
+        cached
           ? `${prompt}\n\nPrefer different names from these earlier ones: ${JSON.stringify(cached)}`
           : prompt,
-        cwd: input.cwd,
-        config,
-        currentSelection: input.currentSelection,
-      }),
+        providers,
+      ),
     );
     this.pending.set(key, request);
     try {
@@ -147,15 +174,41 @@ export class ThreadNaming {
     }
   }
 
-  /** Names for the rename dialog of one agent, from its first message. */
+  /** Names for an agent's rename dialog, from its first message. */
   async suggestForAgent(input: {
     agentId: string;
+    provider: AgentProvider;
     cwd: string;
     regenerate: boolean;
   }): Promise<string[]> {
     const source = await this.options.agentManager.getFirstAgentPrompt(input.agentId);
     if (!source) throw new TitleSuggestionError("Send a message before requesting names.");
-    return this.suggest({ text: source.prompt, cwd: input.cwd, regenerate: input.regenerate });
+    return this.suggest({
+      text: source.prompt,
+      cwd: input.cwd,
+      provider: input.provider,
+      regenerate: input.regenerate,
+    });
+  }
+
+  /** Names for a workspace's rename dialog, from the first message sent in it. */
+  async suggestForWorkspace(input: {
+    workspaceId: string;
+    cwd: string;
+    regenerate: boolean;
+    providerOf: (agentId: string) => Promise<AgentProvider | null>;
+  }): Promise<string[]> {
+    const source = await this.options.agentManager.getFirstWorkspacePrompt(input.workspaceId);
+    if (!source) {
+      throw new TitleSuggestionError("Send a message before requesting title suggestions.");
+    }
+    const agentId = source.sourceId.slice(0, source.sourceId.lastIndexOf(":"));
+    return this.suggest({
+      text: source.prompt,
+      cwd: input.cwd,
+      provider: await input.providerOf(agentId),
+      regenerate: input.regenerate,
+    });
   }
 
   /** Runs after a person's first message to an agent; failures keep the provisional title. */
@@ -172,61 +225,66 @@ export class ThreadNaming {
 
   async nameAgent(input: NameAgentInput): Promise<void> {
     const text = input.text.trim();
-    if (!text) return;
+    const { agentManager } = this.options;
+    if (!text || agentManager.isPrivateFactoryAcceptance(input.agentId)) return;
     let name = input.provisionalTitle;
     if (!isSelfNamingMessage(text)) {
-      const [first] = await this.suggest({
-        text,
-        cwd: input.cwd,
-        currentSelection: input.currentSelection,
-      });
+      const config = this.options.readDaemonConfig();
+      // Without an account that may read the message, the first-line title stays.
+      if ((await this.resolveProviders(input.cwd, input.provider, config)).length === 0) return;
+      const [first] = await this.suggest({ text, cwd: input.cwd, provider: input.provider });
       if (!first) return;
       name = first;
       if (input.provisionalTitle) {
-        await this.options.agentManager.replaceTitleIfUnchanged(
-          input.agentId,
-          input.provisionalTitle,
-          first,
-        );
+        await agentManager.replaceTitleIfUnchanged(input.agentId, input.provisionalTitle, first);
       }
     }
     if (input.workspaceId && name) {
-      await this.nameWorkspace({
-        workspaceId: input.workspaceId,
-        agentId: input.agentId,
-        text,
-        name,
-      });
+      await this.nameWorkspace(input.workspaceId, input.agentId, name);
     }
   }
 
   /**
-   * Names a workspace from its first message only, and only while it has no chosen name, so a
-   * later thread such as "build to green" never renames the workspace it starts in.
+   * Names a workspace that has no title and no other thread a person has messaged, such as an
+   * empty workspace receiving its first thread. A later thread, like "build to green", never
+   * renames the workspace it starts in, and a workspace created with its prompt is named by its
+   * own creation path.
    */
-  private async nameWorkspace(input: {
-    workspaceId: string;
-    agentId: string;
-    text: string;
-    name: string;
-  }): Promise<void> {
+  private async nameWorkspace(workspaceId: string, agentId: string, name: string): Promise<void> {
     const { agentManager, workspaceRegistry } = this.options;
-    const provisional = resolveFirstAgentPromptTitle({ prompt: input.text });
-    const isUnnamed = (title: string | null) => title === null || title === provisional;
-    const record = await workspaceRegistry.get(input.workspaceId);
-    if (!record || record.archivedAt || record.systemMembership || !isUnnamed(record.title)) {
-      return;
-    }
-    if (await agentManager.hasPromptedOtherAgentInWorkspace(input.workspaceId, input.agentId)) {
-      return;
-    }
+    const record = await workspaceRegistry.get(workspaceId);
+    if (!record || record.archivedAt || record.systemMembership || record.title !== null) return;
+    if (await agentManager.hasPromptedOtherAgentInWorkspace(workspaceId, agentId)) return;
     let renamed = false;
-    await workspaceRegistry.update(input.workspaceId, (current) => {
-      if (!isUnnamed(current.title) || current.title === input.name) return current;
+    await workspaceRegistry.update(workspaceId, (current) => {
+      if (current.title !== null) return current;
       renamed = true;
-      return { ...current, title: input.name, updatedAt: new Date().toISOString() };
+      return { ...current, title: name, updatedAt: new Date().toISOString() };
     });
-    if (renamed) await this.options.emitWorkspaceUpdateForWorkspaceId(input.workspaceId);
+    if (renamed) await this.options.emitWorkspaceUpdateForWorkspaceId(workspaceId);
+  }
+
+  /**
+   * Manual mode uses only the owner's chosen models. Otherwise the thread's own Claude account
+   * names it with its Haiku model, so no other account reads the message.
+   */
+  private async resolveProviders(
+    cwd: string,
+    provider: AgentProvider | null,
+    config: StructuredGenerationDaemonConfig,
+  ): Promise<StructuredGenerationProvider[]> {
+    const { agentManager, providerSnapshotManager } = this.options;
+    if (hasConfiguredMetadataProviders(config)) {
+      return resolveStructuredGenerationProviders({
+        cwd,
+        providerSnapshotManager,
+        daemonConfig: config,
+      });
+    }
+    if (!provider || !agentManager.supportsToolLessLaunch(provider)) return [];
+    const entries = await providerSnapshotManager.listProviders({ cwd, wait: true });
+    const own = resolveOwnAccountNamingProvider(entries, provider);
+    return own ? [own] : [];
   }
 
   private buildPrompt(source: string, cwd: string): Promise<string> {
@@ -242,7 +300,7 @@ export class ThreadNaming {
           configKey: "title",
           label: "Name style",
           default: [
-            "A 2 to 5 word noun phrase in sentence case, at most 40 characters.",
+            `A 2 to 5 word noun phrase in sentence case, at most ${MAX_NAME_CHARS} characters.`,
             "Lead with the most specific identifier, such as an issue or pull request number, component, file or command.",
             "Leave out request words such as please, help, fix or add. Use the message's language.",
           ].join("\n"),
@@ -253,23 +311,10 @@ export class ThreadNaming {
     });
   }
 
-  private async generate(input: {
-    prompt: string;
-    cwd: string;
-    config: StructuredGenerationDaemonConfig;
-    currentSelection?: CurrentSelection;
-  }): Promise<string[]> {
-    const providers = await resolveStructuredGenerationProviders({
-      cwd: input.cwd,
-      providerSnapshotManager: this.options.providerSnapshotManager,
-      daemonConfig: input.config,
-      currentSelection: input.currentSelection,
-    });
-    if (providers.length === 0) {
-      throw new TitleSuggestionError(
-        "No metadata model is available. Choose an available model in Metadata generation, then retry.",
-      );
-    }
+  private async generate(
+    prompt: string,
+    providers: StructuredGenerationProvider[],
+  ): Promise<string[]> {
     const generate = this.options.generate ?? generateStructuredAgentResponseWithFallback;
     const result = await generate({
       manager: this.options.agentManager,
@@ -278,11 +323,12 @@ export class ThreadNaming {
       schemaName: "ThreadNames",
       maxRetries: 1,
       persistSession: false,
+      lean: true,
       agentConfigOverrides: { title: "Thread names", internal: true },
-      prompt: input.prompt,
+      prompt,
       logger: this.options.logger,
     });
-    const titles = cleanTitles(result.titles);
+    const titles = cleanNames(result.titles);
     if (titles.length === 0) {
       throw new TitleSuggestionError("The model returned no usable names. Try again.");
     }
@@ -298,16 +344,29 @@ export class ThreadNaming {
     }
   }
 
-  /** Queues model calls so a burst of new threads never starts more than two at once. */
+  /**
+   * Runs at most two calls at once, queueing the rest. A call that outlasts the timeout gives up
+   * its slot, so stuck calls cannot hold up naming or the rename dialogs.
+   */
   private async withSlot<T>(run: () => Promise<T>): Promise<T> {
     if (this.running >= MAX_CONCURRENT_CALLS) {
       await new Promise<void>((resolve) => this.waiting.push(resolve));
     } else {
       this.running += 1;
     }
+    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      return await run();
+      return await Promise.race([
+        run(),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(
+            () => reject(new TitleSuggestionError("Naming took too long. Try again.")),
+            NAMING_TIMEOUT_MS,
+          );
+        }),
+      ]);
     } finally {
+      clearTimeout(timer);
       // Hand the slot straight to the next waiter so a new caller cannot take it in between.
       const next = this.waiting.shift();
       if (next) next();

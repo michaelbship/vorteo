@@ -191,7 +191,7 @@ describe("generateStructuredAgentResponseWithFallback", () => {
     expect(manager.checkedProviders).toEqual(["claude"]);
   });
 
-  it("runs internal metadata calls on a Claude account without tools or Claude Code's system prompt", async () => {
+  it("runs only lean internal calls on a Claude account without tools or Claude Code's system prompt", async () => {
     const manager = Object.assign(
       createManager([
         { provider: "claude-account-1", available: true, error: null },
@@ -200,23 +200,25 @@ describe("generateStructuredAgentResponseWithFallback", () => {
       { supportsToolLessLaunch: (provider: string) => provider.startsWith("claude") },
     );
     const configs: Array<{ provider: string; toolAccess?: string; systemPrompt?: string }> = [];
-    const generate = (agentConfigOverrides?: { title: string; internal?: boolean }) =>
+    const generate = (options: { lean?: boolean; internal?: boolean }) =>
       generateStructuredAgentResponseWithFallback({
         manager,
         prompt: "Return JSON",
         schema,
         providers: [{ provider: "claude-account-1", model: "haiku" }, { provider: "codex" }],
-        agentConfigOverrides,
-        runner: async (options) => {
-          const { provider, toolAccess, systemPrompt } = options.agentConfig;
+        agentConfigOverrides: { title: "Metadata", internal: options.internal },
+        lean: options.lean,
+        runner: async (runOptions) => {
+          const { provider, toolAccess, systemPrompt } = runOptions.agentConfig;
           configs.push({ provider, toolAccess, systemPrompt });
           if (provider !== "codex") throw new Error("Claude unavailable");
           return { summary: "ok" };
         },
       });
 
-    await generate({ title: "Thread names", internal: true });
-    await generate({ title: "Visible agent" });
+    await generate({ lean: true, internal: true });
+    // Commit, branch and pull request text keep the ordinary launch.
+    await generate({ internal: true });
 
     expect(configs).toEqual([
       { provider: "claude-account-1", toolAccess: "none", systemPrompt: METADATA_SYSTEM_PROMPT },

@@ -284,6 +284,6 @@ test("an agent tab offers names from its first message; picking one fills the in
   state.supported = false;
   state.suggestAgent.mockClear();
   renderTab();
-  expect(host.textContent).not.toContain("Suggested titles");
+  expect(host.querySelector('[data-testid="agent-title-suggestions"]')).toBeNull();
   expect(state.suggestAgent).not.toHaveBeenCalled();
 });
