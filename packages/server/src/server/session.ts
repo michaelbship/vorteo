@@ -9819,14 +9819,17 @@ export class Session {
       const { commandId } = await this.ownerCommands.start({
         agentId: resolved.agentId,
         command: request.command,
-      });
-      // The receipt shows the daemon saw this command from a password-admitted owner session.
-      await this.ownerEvidence.record({
-        taskId: resolved.agentId,
-        principalId: this.principalId,
-        clientId: this.clientId,
-        messageId: commandId,
-        text: `! ${request.command.trim()}`,
+        caller: { clientId: this.clientId, credential: this.credentialFor(source) ?? undefined },
+        // Written before the command starts: the receipt shows the daemon saw this command
+        // from a password-admitted owner session, and a command with no receipt never runs.
+        recordReceipt: (id, command) =>
+          this.ownerEvidence.record({
+            taskId: resolved.agentId,
+            principalId: this.principalId,
+            clientId: this.clientId,
+            messageId: id,
+            text: `! ${command}`,
+          }),
       });
       respond(resolved.agentId, commandId);
     } catch (error) {

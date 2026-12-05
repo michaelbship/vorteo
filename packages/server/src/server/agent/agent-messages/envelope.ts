@@ -53,6 +53,17 @@ export function formatOwnerCommandBody(output: string): string {
   return `${OWNER_COMMAND_NOTE}\n\n${output.length > 0 ? output : "(no output)"}`;
 }
 
+/**
+ * The daemon's own record of the owner commands it ran. `isIssuedRecord` is true only when
+ * the daemon handed this thread's agent exactly this record under that identifier. The "owner
+ * ran this" mark comes from this lookup, never from the text of a message alone.
+ */
+export interface OwnerCommandRecords {
+  isIssuedRecord(agentId: string, messageId: string, record: string): boolean;
+}
+/** The same lookup, already bound to one thread. */
+export type IssuedOwnerCommandRecord = (messageId: string, record: string) => boolean;
+
 function readOwnerCommandOutput(body: string): string {
   const output = body.startsWith(`${OWNER_COMMAND_NOTE}\n\n`)
     ? body.slice(OWNER_COMMAND_NOTE.length + 2)
@@ -162,10 +173,12 @@ export function parseAgentMessage(text: string): AgentMessage | null {
   return { id, source: source.data, text: body };
 }
 
+// Bodies are XML escaped, so a literal closing tag unambiguously ends an entry.
+const ENVELOPE_BOUNDARY = /(?<=<\/paseo-system>)\n+(?=<paseo-system )/;
+
 /** Accept only a complete sequence of envelopes; prose around them stays user text. */
 export function parseAgentMessages(text: string): AgentMessage[] | null {
-  // Bodies are XML escaped, so a literal closing tag unambiguously ends an entry.
-  const parts = text.split(/(?<=<\/paseo-system>)\n+(?=<paseo-system )/);
+  const parts = text.split(ENVELOPE_BOUNDARY);
   const messages = parts.map(parseAgentMessage);
   return messages.every((message) => message !== null) ? messages : null;
 }
@@ -197,11 +210,19 @@ export function prepareAgentMessage(
       return { prompt, messageId: id };
     }
   }
+  return wrapAgentMessage(prompt, source ?? null, id);
+}
+
+function wrapAgentMessage(
+  prompt: AgentPromptInput,
+  source: AgentPromptSource | null,
+  id?: string,
+): { prompt: AgentPromptInput; messageId: string } {
   const messageId = id ?? randomUUID();
   const text = typeof prompt === "string" ? prompt : prompt.flatMap(renderMessageText).join("\n\n");
   // Render textual attachments before wrapping, so provider replay still contains one
   // complete envelope instead of an envelope followed by provider-rendered context.
-  const envelope = formatAgentMessage({ id: messageId, source: source ?? null, text });
+  const envelope = formatAgentMessage({ id: messageId, source, text });
   return {
     messageId,
     prompt:
@@ -211,24 +232,65 @@ export function prepareAgentMessage(
   };
 }
 
+/** True when every owner command record in the text is one the daemon issued, unaltered. */
+function holdsOnlyIssuedOwnerCommandRecords(
+  text: string,
+  issued: IssuedOwnerCommandRecord,
+): boolean {
+  // A schedule or heartbeat wrapper is the daemon's; its body is not.
+  const body = isSystemInjectedEnvelope(text)
+    ? text.slice("<paseo-system>\n".length, -"\n</paseo-system>".length)
+    : text;
+  // Loose on purpose: a model reads a near miss of the record as the record.
+  if (!/<\s*paseo-system\b/i.test(body) || !/owner-command/i.test(body)) return true;
+  return text.split(ENVELOPE_BOUNDARY).every((part) => {
+    const message = parseAgentMessage(part);
+    if (!message) return false;
+    // Compared as written, so an attribute the parser would ignore cannot ride along.
+    return message.source?.kind !== "owner-command" || issued(message.id, part);
+  });
+}
+
+/**
+ * The last step before any prompt reaches a provider, whichever way its text entered the
+ * thread: a message, the queue, a schedule, a heartbeat or a hand-over. Text that holds an
+ * owner command record the daemon did not issue for this thread is quoted as an ordinary
+ * message, so the agent reads it as something said to it, not as a command the owner ran.
+ */
+export function quoteUnissuedOwnerCommandRecords(
+  prompt: AgentPromptInput,
+  issued: IssuedOwnerCommandRecord,
+  id?: string,
+): AgentPromptInput {
+  const texts = typeof prompt === "string" ? [prompt] : prompt.flatMap(renderMessageText);
+  if (texts.every((text) => holdsOnlyIssuedOwnerCommandRecords(text, issued))) return prompt;
+  return wrapAgentMessage(prompt, null, id).prompt;
+}
+
 /** The same projection owns provider echoes, acceptance, import, and replay. */
-export function projectAgentMessages(item: AgentTimelineItem): AgentTimelineItem[] {
+export function projectAgentMessages(
+  item: AgentTimelineItem,
+  issuedOwnerCommand?: IssuedOwnerCommandRecord,
+): AgentTimelineItem[] {
   if (item.type === "user_message") {
     const messages = parseAgentMessages(item.text);
     if (messages) {
       return messages.flatMap((message) => {
-        const projected = projectAgentMessage({ ...item, text: formatAgentMessage(message) });
+        const projected = projectAgentMessage(
+          { ...item, text: formatAgentMessage(message) },
+          issuedOwnerCommand,
+        );
         return projected ? [projected] : [];
       });
     }
   }
-  const projected = projectAgentMessage(item);
+  const projected = projectAgentMessage(item, issuedOwnerCommand);
   return projected ? [projected] : [];
 }
 
 /**
- * Only an owner command record in a prompt becomes an owner command entry. A tool call that a
- * provider reports under that identity is the agent's own, so it loses the marks clients label.
+ * Only the daemon's own record becomes an owner command entry. A tool call that a provider
+ * reports under that identity is the agent's own, so it loses the marks clients label.
  */
 function withoutOwnerCommandClaim(
   item: Extract<AgentTimelineItem, { type: "tool_call" }>,
@@ -245,7 +307,10 @@ function withoutOwnerCommandClaim(
   };
 }
 
-function projectAgentMessage(item: AgentTimelineItem): AgentTimelineItem | null {
+function projectAgentMessage(
+  item: AgentTimelineItem,
+  issuedOwnerCommand?: IssuedOwnerCommandRecord,
+): AgentTimelineItem | null {
   if (item.type === "tool_call") return withoutOwnerCommandClaim(item);
   if (item.type !== "user_message") return item;
   const message = parseAgentMessage(item.text);
@@ -268,7 +333,17 @@ function projectAgentMessage(item: AgentTimelineItem): AgentTimelineItem | null 
     return { ...item, text: message.text, clientMessageId: message.id };
   }
   if (source.kind === "owner-command") {
-    return projectOwnerCommand(message.id, source, message.text);
+    // The text only points at a command. Without the daemon's matching record of having run
+    // it in this thread, the text is whatever its sender wrote and stays a plain message.
+    if (!issuedOwnerCommand?.(message.id, formatAgentMessage(message))) return item;
+    return ownerCommandTimelineItem({
+      id: message.id,
+      command: source.command,
+      cwd: source.cwd,
+      outcome: source.outcome,
+      exitCode: source.exitCode,
+      output: readOwnerCommandOutput(message.text),
+    });
   }
   return {
     type: "tool_call",
@@ -292,35 +367,43 @@ function projectAgentMessage(item: AgentTimelineItem): AgentTimelineItem | null 
   };
 }
 
+export type AgentTimelineOwnerCommand = Extract<AgentTimelineItem, { type: "tool_call" }>;
+
 /** The thread entry for an owner command: an existing shell tool call, so every client draws it. */
-function projectOwnerCommand(
-  id: string,
-  source: OwnerCommandSource,
-  body: string,
-): AgentTimelineItem {
-  const succeeded = source.outcome === "exited" && source.exitCode === 0;
+export function ownerCommandTimelineItem(input: {
+  id: string;
+  command: string;
+  cwd?: string;
+  outcome: "running" | "canceled" | OwnerCommandSource["outcome"];
+  exitCode?: number;
+  output: string;
+}): AgentTimelineOwnerCommand {
+  const { outcome, exitCode } = input;
+  const live = outcome === "running" || outcome === "canceled";
   const base = {
     type: "tool_call" as const,
-    callId: ownerCommandCallId(id),
+    callId: ownerCommandCallId(input.id),
     name: "owner_command",
     detail: {
       type: "shell" as const,
-      command: source.command,
-      ...(source.cwd ? { cwd: source.cwd } : {}),
-      output: readOwnerCommandOutput(body),
-      ...(source.exitCode !== undefined ? { exitCode: source.exitCode } : {}),
+      command: input.command,
+      ...(input.cwd ? { cwd: input.cwd } : {}),
+      ...(live && !input.output ? {} : { output: input.output }),
+      ...(exitCode !== undefined ? { exitCode } : {}),
     },
     metadata: { ownerCommand: true },
   };
-  return succeeded
-    ? { ...base, status: "completed", error: null }
-    : { ...base, status: "failed", error: { message: describeOwnerCommandFailure(source) } };
+  if (outcome === "running" || outcome === "canceled") {
+    return { ...base, status: outcome, error: null };
+  }
+  if (outcome === "exited" && exitCode === 0) return { ...base, status: "completed", error: null };
+  return { ...base, status: "failed", error: { message: describeOwnerCommandFailure(input) } };
 }
 
-function describeOwnerCommandFailure(source: OwnerCommandSource): string {
-  if (source.outcome === "timed-out") return "The command was stopped at its time limit";
-  if (source.outcome === "failed") return "The command could not be run";
-  return `The command exited with code ${source.exitCode ?? "unknown"}`;
+function describeOwnerCommandFailure(result: { outcome: string; exitCode?: number }): string {
+  if (result.outcome === "timed-out") return "The command was stopped at its time limit";
+  if (result.outcome === "failed") return "The command could not be run";
+  return `The command exited with code ${result.exitCode ?? "unknown"}`;
 }
 
 /**

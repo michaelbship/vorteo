@@ -179,8 +179,13 @@ import { readClipboardImage } from "./clipboard-image";
 import { normalizeNativePastedImages, type NativePastedFile } from "./native-pasted-image";
 import { PluginResourceAttachmentPill, usePluginAttachmentPicker } from "@/plugins";
 import { resolveClientSlashCommand, type ClientSlashCommand } from "@/client-slash-commands";
-import { resolveOwnerCommand } from "./owner-command";
-import { ComposerOwnerCommandNotice } from "./owner-command-notice";
+import { decideOwnerCommand } from "./owner-command";
+import {
+  ComposerOwnerCommandNotice,
+  useOwnerCommandIntent,
+  useOwnerCommandTarget,
+} from "./owner-command-notice";
+import { confirmDialog } from "@/utils/confirm-dialog";
 import {
   appendWorkspaceFileAttachment,
   getWorkspaceFileAttachmentKey,
@@ -1343,6 +1348,8 @@ function ComposerContentImpl({
   const clearSendError = useCallback(() => setSendError(null), []);
   useResetOnReconnect(serverId, clearSendError);
   // A host rejection stays visible until the owner edits the draft it describes.
+  const ownerCommandIntent = useOwnerCommandIntent(textSource, agentId);
+  const ownerCommandTarget = useOwnerCommandTarget(serverId);
   const editUserInput = useCallback(
     (text: string) => {
       setSendError(null);
@@ -1765,6 +1772,35 @@ function ComposerContentImpl({
     [replaceUserInput, textSource, setSelectedAttachments, clearSentAttachments],
   );
 
+  /** True when the text was a command and is handled: run, or waiting on the owner's answer. */
+  const submitOwnerCommand = useCallback(
+    (text: string, hasAttachments: boolean, gesture: "send" | "queue"): boolean => {
+      const decision = decideOwnerCommand({
+        text,
+        hasAttachments,
+        supported: supportsOwnerCommand && hasAgent,
+        typed: ownerCommandIntent.typedAsCommand(text),
+        gesture,
+      });
+      if (decision.action === "message") return false;
+      if (decision.action === "run") return runOwnerCommand(decision.command, text);
+      const { command } = decision;
+      const ask = async () => {
+        const confirmed = await confirmDialog({
+          title: "Run this command?",
+          message: `${command}\n\nIt runs ${ownerCommandTarget}, not on this device. Its output goes to the agent.`,
+          confirmLabel: "Run command",
+        });
+        // Declined: the text stays in the box, unsent and not run.
+        if (!confirmed) return;
+        if (!runOwnerCommand(command, text)) setSendError("The command could not be run.");
+      };
+      void ask();
+      return true;
+    },
+    [hasAgent, ownerCommandIntent, ownerCommandTarget, runOwnerCommand, supportsOwnerCommand],
+  );
+
   const handleSubmit = useCallback(
     (payload: MessagePayload) => {
       const outgoingAttachments = buildOutgoingAttachments(attachments);
@@ -1781,12 +1817,7 @@ function ComposerContentImpl({
         commands: pluginClientSlashCommands,
       });
       if (pluginSlashCommand && runPluginClientSlashCommand(pluginSlashCommand)) return;
-      const ownerCommand = resolveOwnerCommand({
-        text: payload.text,
-        hasAttachments: outgoingAttachments.length > 0,
-        supported: supportsOwnerCommand && hasAgent,
-      });
-      if (ownerCommand && runOwnerCommand(ownerCommand, payload.text)) return;
+      if (submitOwnerCommand(payload.text, outgoingAttachments.length > 0, "send")) return;
 
       if (blurOnSubmit) {
         messageInputRef.current?.blur();
@@ -1800,10 +1831,8 @@ function ComposerContentImpl({
       runClientSlashCommand,
       pluginClientSlashCommands,
       runPluginClientSlashCommand,
-      hasAgent,
-      runOwnerCommand,
       sendMessageWithContent,
-      supportsOwnerCommand,
+      submitOwnerCommand,
     ],
   );
 
@@ -2010,13 +2039,8 @@ function ComposerContentImpl({
         commands: pluginClientSlashCommands,
       });
       if (pluginSlashCommand && runPluginClientSlashCommand(pluginSlashCommand)) return;
-      // A command runs now, even while the agent works; its output reaches the agent after.
-      const ownerCommand = resolveOwnerCommand({
-        text: payload.text,
-        hasAttachments: outgoingAttachments.length > 0,
-        supported: supportsOwnerCommand && hasAgent,
-      });
-      if (ownerCommand && runOwnerCommand(ownerCommand, payload.text)) return;
+      // A command cannot wait in the queue. It runs now, and only once the owner confirms it.
+      if (submitOwnerCommand(payload.text, outgoingAttachments.length > 0, "queue")) return;
       setSendError(null);
       setIsProcessing(true);
       try {
@@ -2035,10 +2059,8 @@ function ComposerContentImpl({
       pluginClientSlashCommands,
       queueMessage,
       runClientSlashCommand,
-      hasAgent,
-      runOwnerCommand,
       runPluginClientSlashCommand,
-      supportsOwnerCommand,
+      submitOwnerCommand,
     ],
   );
 
@@ -2468,10 +2490,20 @@ function ComposerContentImpl({
             agentId={hasAgent ? agentId : undefined}
             textSource={textSource}
             hasAttachments={selectedAttachments.length > 0}
+            intent={ownerCommandIntent}
           />
         </>
       ),
-    [agentId, hasAgent, queuedAt, selectedAttachments.length, sendError, serverId, textSource],
+    [
+      agentId,
+      hasAgent,
+      ownerCommandIntent,
+      queuedAt,
+      selectedAttachments.length,
+      sendError,
+      serverId,
+      textSource,
+    ],
   );
   const githubEmptyText = githubSearchResultsQuery.isFetching
     ? t("composer.github.searching")
@@ -2561,6 +2593,7 @@ function ComposerContentImpl({
                   submissionError={sendErrorNode}
                   value={textSource.getSnapshot()}
                   onChangeText={editUserInput}
+                  onUserEdit={ownerCommandIntent.noteTyped}
                   onSubmit={handleSubmit}
                   hasExternalContent={hasExternalContent}
                   allowEmptySubmit={allowEmptySubmit}

@@ -1,12 +1,66 @@
-import { useCallback, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { Button } from "@/components/ui/button";
 import { useHostRuntimeClient } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
 import { toErrorMessage } from "@/utils/error-messages";
-import { findRunningOwnerCommandId, resolveOwnerCommand } from "./owner-command";
+import {
+  decideOwnerCommand,
+  findRunningOwnerCommandId,
+  trackOwnerCommandIntent,
+  type OwnerCommandDecision,
+  type OwnerCommandIntent,
+} from "./owner-command";
 import type { ComposerTextSource } from "./text-source";
+
+export interface OwnerCommandIntentReader {
+  /** The message box reports each edit the owner makes in it, before the text changes. */
+  noteTyped(text: string): void;
+  /** True when this exact text is what the owner typed as a command. */
+  typedAsCommand(text: string): boolean;
+}
+
+/** One per composer: the send path and the notice must agree on what was typed. */
+export function useOwnerCommandIntent(
+  textSource: ComposerTextSource,
+  agentId: string | undefined,
+): OwnerCommandIntentReader {
+  const state = useRef<OwnerCommandIntent>({ text: "", typed: false });
+  const reader = useMemo<OwnerCommandIntentReader>(() => {
+    // Another thread's text, or a restored draft, was never typed here.
+    state.current = { text: textSource.getSnapshot(), typed: false };
+    return {
+      noteTyped: (text) => {
+        state.current = trackOwnerCommandIntent(state.current, text, "typed");
+      },
+      typedAsCommand: (text) => state.current.typed && state.current.text === text,
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- a thread switch resets it
+  }, [agentId, textSource]);
+  useEffect(
+    () =>
+      textSource.subscribe(() => {
+        // Any change the box did not report as an edit was given to it, not typed.
+        state.current = trackOwnerCommandIntent(
+          state.current,
+          textSource.getSnapshot(),
+          "replaced",
+        );
+      }),
+    [reader, textSource],
+  );
+  return reader;
+}
+
+/** Where a command runs: the thread's server and its account, never the owner's device. */
+export function useOwnerCommandTarget(serverId: string): string {
+  const machine = useSessionStore((state) => state.sessions[serverId]?.serverInfo?.hostname);
+  const account = useSessionStore(
+    (state) => state.sessions[serverId]?.serverInfo?.ownerCommandAccount,
+  );
+  return `${machine ? `on ${machine}` : "on this thread's server"}${account ? ` as ${account}` : ""}`;
+}
 
 /**
  * Says where a "!" line will run before the owner sends it, and offers to stop a command that
@@ -18,20 +72,19 @@ export function ComposerOwnerCommandNotice({
   agentId,
   textSource,
   hasAttachments,
+  intent,
 }: {
   serverId: string;
   agentId: string | undefined;
   textSource: ComposerTextSource;
   hasAttachments: boolean;
+  intent: OwnerCommandIntentReader;
 }) {
   const client = useHostRuntimeClient(serverId);
   const supported = useSessionStore(
     (state) => state.sessions[serverId]?.serverInfo?.features?.ownerCommand === true,
   );
-  const machine = useSessionStore((state) => state.sessions[serverId]?.serverInfo?.hostname);
-  const account = useSessionStore(
-    (state) => state.sessions[serverId]?.serverInfo?.ownerCommandAccount,
-  );
+  const target = useOwnerCommandTarget(serverId);
   const runningId = useSessionStore((state) => {
     const session = state.sessions[serverId];
     if (!session || !agentId) return null;
@@ -40,16 +93,17 @@ export function ComposerOwnerCommandNotice({
       findRunningOwnerCommandId(session.agentStreamTail.get(agentId) ?? [])
     );
   });
-  const readsAsCommand = useCallback(
-    () =>
-      resolveOwnerCommand({
-        text: textSource.getSnapshot(),
-        hasAttachments,
-        supported: supported && agentId !== undefined,
-      }) !== null,
-    [agentId, hasAttachments, supported, textSource],
-  );
-  const isCommand = useSyncExternalStore(textSource.subscribe, readsAsCommand, readsAsCommand);
+  const readAction = useCallback((): OwnerCommandDecision["action"] => {
+    const text = textSource.getSnapshot();
+    return decideOwnerCommand({
+      text,
+      hasAttachments,
+      supported: supported && agentId !== undefined,
+      typed: intent.typedAsCommand(text),
+      gesture: "send",
+    }).action;
+  }, [agentId, hasAttachments, intent, supported, textSource]);
+  const action = useSyncExternalStore(textSource.subscribe, readAction, readAction);
   const [stopError, setStopError] = useState<string | null>(null);
   const [stopping, setStopping] = useState(false);
   const stop = useCallback(() => {
@@ -83,12 +137,12 @@ export function ComposerOwnerCommandNotice({
       </View>
     );
   }
-  if (!isCommand) return null;
-  const where = machine ? ` on ${machine}` : " on this thread's server";
-  const who = account ? ` as ${account}` : "";
+  if (action === "message") return null;
   return (
     <Text accessibilityRole="text" style={styles.notice} testID="composer-owner-command-notice">
-      {`Runs as a command${where}${who}, not sent as a message. Its output goes to the agent.`}
+      {action === "run"
+        ? `Runs as a command ${target}, not sent as a message. Its output goes to the agent.`
+        : `A command to run ${target}. You will be asked before it runs.`}
     </Text>
   );
 }

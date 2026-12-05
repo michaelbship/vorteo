@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { StreamItem } from "@/types/stream";
-import { findRunningOwnerCommandId, resolveOwnerCommand } from "./owner-command";
+import {
+  decideOwnerCommand,
+  findRunningOwnerCommandId,
+  trackOwnerCommandIntent,
+} from "./owner-command";
 
 function ownerCommandItem(id: string, status: "running" | "completed"): StreamItem {
   return {
@@ -22,15 +26,55 @@ function ownerCommandItem(id: string, status: "running" | "completed"): StreamIt
 }
 
 describe("owner commands in the composer", () => {
-  it("reads a leading ! as a command only when the daemon offers them", () => {
-    const line = { text: "  ! git status  ", hasAttachments: false };
-    expect(resolveOwnerCommand({ ...line, supported: true })).toBe("git status");
+  const decide = (
+    text: string,
+    overrides: Partial<Parameters<typeof decideOwnerCommand>[0]> = {},
+  ) =>
+    decideOwnerCommand({
+      text,
+      hasAttachments: false,
+      supported: true,
+      typed: true,
+      gesture: "send",
+      ...overrides,
+    });
+  const message = { action: "message" };
+
+  it("runs unasked only a single line the owner typed as a command and sent", () => {
+    expect(decide("! git status ")).toEqual({ action: "run", command: "git status" });
     // An older daemon, or one without a password: the line is sent as a message, as before.
-    expect(resolveOwnerCommand({ ...line, supported: false })).toBeNull();
-    expect(resolveOwnerCommand({ ...line, hasAttachments: true, supported: true })).toBeNull();
-    for (const text of ["!", "!   ", "wait! stop", "/exit"]) {
-      expect(resolveOwnerCommand({ text, hasAttachments: false, supported: true })).toBeNull();
+    expect(decide("! git status", { supported: false })).toEqual(message);
+    expect(decide("! git status", { hasAttachments: true })).toEqual(message);
+    // A leading space, markdown for an image, and text with no command stay messages.
+    for (const text of ["!", "!   ", "wait! stop", "/exit", " ! git status", "![plan](a.png)"]) {
+      expect(decide(text)).toEqual(message);
+      expect(decide(text, { typed: false })).toEqual(message);
     }
+    // Pasted, dictated or restored text, several lines, and the queue gesture all ask first,
+    // with the exact text that would run.
+    const ask = (command: string) => ({ action: "confirm", command });
+    expect(decide("! git status", { typed: false })).toEqual(ask("git status"));
+    expect(decide("! git status", { gesture: "queue" })).toEqual(ask("git status"));
+    expect(decide("! echo a\nrm -rf build")).toEqual(ask("echo a\nrm -rf build"));
+    expect(decide("!important\n\nSee the notes below.", { typed: false })).toEqual(
+      ask("important\n\nSee the notes below."),
+    );
+  });
+
+  it("counts a command as typed only from a typed ! onward", () => {
+    const type = (texts: string[], from = { text: "", typed: false }) =>
+      texts.reduce((state, text) => trackOwnerCommandIntent(state, text, "typed"), from);
+    expect(type(["!", "!l", "!ls"])).toEqual({ text: "!ls", typed: true });
+    // Pasted whole, or a ! put in front of text that was already there.
+    expect(type(["!ls"]).typed).toBe(false);
+    expect(type(["l", "ls", "!ls"]).typed).toBe(false);
+    // Text the box was given: a restored draft, dictation, a completion.
+    const typed = type(["!", "!l"]);
+    expect(trackOwnerCommandIntent(typed, "!l -a from dictation", "replaced").typed).toBe(false);
+    expect(type(["!ls -la"], trackOwnerCommandIntent(typed, "!ls -l", "replaced")).typed).toBe(
+      false,
+    );
+    expect(type(["l", "!"], typed).typed).toBe(true);
   });
 
   it("offers to stop only the thread's own command while it runs", () => {

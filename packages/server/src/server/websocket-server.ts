@@ -30,6 +30,7 @@ import {
   ownerCommandAccount,
   ownerCommandEnvOverrides,
 } from "./owner-command/owner-command-service.js";
+import { OwnerCommandLedger } from "./owner-command/owner-command-ledger.js";
 import { createToolHosts } from "./agent/host-operations/index.js";
 import { HOST_ROUTE_OPCODE } from "@getpaseo/protocol/binary-frames/index";
 import { DaemonLinkEndpoint, VirtualHostSocket } from "./connected-hosts/index.js";
@@ -217,7 +218,13 @@ interface WebSocketConnectionIdentity {
   appVersion?: string;
 }
 
+function ownerCommandLedgerFor(config: WebSocketServerConfig, paseoHome: string) {
+  return config.ownerCommandLedger ?? new OwnerCommandLedger(paseoHome);
+}
+
 interface WebSocketServerConfig {
+  /** Loaded by the daemon before any thread is shown; a server built without one starts empty. */
+  ownerCommandLedger?: OwnerCommandLedger;
   maintenanceRestart?: SessionOptions["maintenanceRestart"];
   coordinatorBootstrap?: SessionOptions["coordinatorBootstrap"];
   allowedOrigins?: Set<string>;
@@ -861,7 +868,10 @@ export class VoiceAssistantWebSocketServer {
               "Agent message batch dispatch failed",
             ),
     });
+    const ownerCommandLedger = ownerCommandLedgerFor(wsConfig, paseoHome);
+    agentManager.setOwnerCommandRecords(ownerCommandLedger);
     this.ownerCommands = new OwnerCommandService({
+      ledger: ownerCommandLedger,
       resolveCwd: async (agentId) =>
         (await ensureAgentLoaded(agentId, { agentManager, agentStorage, logger: this.logger })).cwd,
       appendTimelineItem: (agentId, item) => agentManager.appendTimelineItem(agentId, item),

@@ -3,15 +3,14 @@ import { userInfo } from "node:os";
 import type { Logger } from "pino";
 
 import {
-  formatAgentMessage,
   formatOwnerCommandBody,
-  ownerCommandCallId,
-  projectAgentMessages,
+  ownerCommandTimelineItem,
   type OwnerCommandSource,
 } from "../agent/agent-messages/index.js";
 import type { AgentPromptInput, AgentTimelineItem } from "../agent/agent-sdk-types.js";
 import type { SessionCredentialKind } from "../authorization/index.js";
 import { createExternalProcessEnv } from "../paseo-env.js";
+import type { OwnerCommandLedger } from "./owner-command-ledger.js";
 import {
   runOwnerCommand,
   type OwnerCommandResult,
@@ -101,6 +100,8 @@ interface OwnerCommandDelivery {
 }
 
 export interface OwnerCommandServiceDependencies {
+  /** The daemon's own record of what it ran; the only source of the owner mark. */
+  ledger: Pick<OwnerCommandLedger, "begin" | "finish">;
   /** Loads the thread if needed and returns its working folder. */
   resolveCwd(agentId: string): Promise<string>;
   appendTimelineItem(agentId: string, item: AgentTimelineItem): Promise<unknown>;
@@ -125,8 +126,17 @@ export class OwnerCommandService {
 
   constructor(private readonly dependencies: OwnerCommandServiceDependencies) {}
 
-  /** Starts the command and returns once its entry is in the thread. */
-  async start(input: { agentId: string; command: string }): Promise<{ commandId: string }> {
+  /**
+   * Starts the command and returns once its entry is in the thread. The daemon's record and
+   * the caller's receipt are both written first: a command that cannot be recorded never runs.
+   */
+  async start(input: {
+    agentId: string;
+    command: string;
+    /** Who asked, as transport admission established it. */
+    caller?: { clientId?: string; credential?: string };
+    recordReceipt?: (commandId: string, command: string) => Promise<unknown>;
+  }): Promise<{ commandId: string }> {
     const command = readOwnerCommand(input.command);
     if (!command || this.closed) {
       throw new OwnerCommandRefusal("invalid_command", "The command is empty or too long");
@@ -142,6 +152,8 @@ export class OwnerCommandService {
     this.running.set(agentId, entry);
     try {
       const cwd = await this.dependencies.resolveCwd(agentId);
+      await this.dependencies.ledger.begin({ id, agentId, command, cwd, ...input.caller });
+      await input.recordReceipt?.(id, command);
       await this.dependencies.appendTimelineItem(agentId, runningItem({ id, command, cwd }));
       entry.finished = this.run({ agentId, id, command, cwd, signal: abort.signal }).finally(() => {
         if (this.running.get(agentId) === entry) this.running.delete(agentId);
@@ -208,14 +220,19 @@ export class OwnerCommandService {
     }
 
     try {
-      if (result.outcome === "canceled") {
-        // The owner stopped it, so the thread keeps the entry and the agent is not prompted.
-        await this.dependencies.appendTimelineItem(agentId, {
-          ...runningItem({ id, command, cwd, output: result.output }),
-          status: "canceled",
-        });
-        return;
+      // Recorded before the agent can be told. Without the record the agent still gets the
+      // output, but as quoted text, and a rebuilt thread shows it as a plain message.
+      try {
+        await this.dependencies.ledger.finish(agentId, id, { ...result, command, cwd });
+      } catch (err) {
+        logger.warn({ err, agentId, commandId: id }, "Owner command record was not completed");
       }
+      await this.dependencies.appendTimelineItem(
+        agentId,
+        ownerCommandTimelineItem({ id, command, cwd, ...result }),
+      );
+      // The owner stopped it, so the thread keeps the entry and the agent is not prompted.
+      if (result.outcome === "canceled") return;
       const source: OwnerCommandSource = {
         kind: "owner-command",
         command,
@@ -224,12 +241,6 @@ export class OwnerCommandService {
         cwd,
       };
       const body = formatOwnerCommandBody(result.output);
-      // The entry the owner sees is the projection of what the agent receives, so both agree
-      // and a timeline rebuilt from provider history shows the same entry.
-      const envelope = formatAgentMessage({ id, source, text: body });
-      for (const item of projectAgentMessages({ type: "user_message", text: envelope })) {
-        await this.dependencies.appendTimelineItem(agentId, item);
-      }
       // Not awaited: a busy agent takes the record at its next turn boundary, and the owner
       // can run another command meanwhile.
       void this.dependencies
@@ -256,24 +267,6 @@ export class OwnerCommandService {
   }
 }
 
-function runningItem(input: {
-  id: string;
-  command: string;
-  cwd: string;
-  output?: string;
-}): Extract<AgentTimelineItem, { type: "tool_call"; status: "running" }> {
-  return {
-    type: "tool_call",
-    callId: ownerCommandCallId(input.id),
-    name: "owner_command",
-    status: "running",
-    error: null,
-    detail: {
-      type: "shell",
-      command: input.command,
-      cwd: input.cwd,
-      ...(input.output ? { output: input.output } : {}),
-    },
-    metadata: { ownerCommand: true },
-  };
+function runningItem(input: { id: string; command: string; cwd: string; output?: string }) {
+  return ownerCommandTimelineItem({ ...input, outcome: "running", output: input.output ?? "" });
 }

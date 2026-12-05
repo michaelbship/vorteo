@@ -208,6 +208,9 @@ import {
   isOwnerCommandCallId,
   parseAgentMessage,
   projectAgentMessages,
+  quoteUnissuedOwnerCommandRecords,
+  type IssuedOwnerCommandRecord,
+  type OwnerCommandRecords,
 } from "./agent-messages/index.js";
 import { isStaleProviderSessionError } from "./stale-provider-session-error.js";
 import { isSessionHostFrameTooLargeError } from "../session-host/client.js";
@@ -2155,6 +2158,7 @@ export class AgentManager {
   private appendSystemPrompt: string;
   private ownerTimeZone: string | null;
   private onAgentAttention?: AgentAttentionCallback;
+  private ownerCommandRecords: OwnerCommandRecords | null = null;
   private onAgentArchived?: AgentArchivedCallback;
   private onWorkspaceStateMayHaveChanged?: (params: { cwd: string }) => void;
   private messageQueueControl:
@@ -2874,6 +2878,29 @@ export class AgentManager {
       this.manualQuotaOverrideAgents.delete(agentId);
       throw error;
     }
+  }
+
+  /** The daemon's record of owner commands it ran; without one, no text earns the owner mark. */
+  setOwnerCommandRecords(records: OwnerCommandRecords): void {
+    this.ownerCommandRecords = records;
+  }
+
+  private issuedOwnerCommand(agentId: string): IssuedOwnerCommandRecord {
+    return (messageId, record) =>
+      this.ownerCommandRecords?.isIssuedRecord(agentId, messageId, record) === true;
+  }
+
+  /** Every prompt passes here on its way to a provider, whichever way its text arrived. */
+  private providerPrompt(
+    agentId: string,
+    prompt: AgentPromptInput,
+    clientMessageId?: string,
+  ): AgentPromptInput {
+    return quoteUnissuedOwnerCommandRecords(
+      prompt,
+      this.issuedOwnerCommand(agentId),
+      clientMessageId,
+    );
   }
 
   setAgentAttentionCallback(callback: AgentAttentionCallback): void {
@@ -7720,7 +7747,10 @@ export class AgentManager {
         this.privateAcceptanceOutput.delete(agentId);
         await this.requireRegistry().recordFactoryAcceptanceReply(agentId, undefined);
       }
-      const result = await agent.session.startTurn(prompt, options);
+      const result = await agent.session.startTurn(
+        this.providerPrompt(agentId, prompt, options?.clientMessageId),
+        options,
+      );
       if (pendingRun.settled) {
         throw new Error(`Agent ${agentId} run was canceled before its turn started`);
       }
@@ -8085,10 +8115,10 @@ export class AgentManager {
       return { status: "unavailable" };
     }
     const result = await this.runSteerAdmission(agent, expectedTurnId, async () => {
-      const admission = await agent.session.steerActiveTurn!(prompt, {
-        ...options,
-        expectedTurnId,
-      });
+      const admission = await agent.session.steerActiveTurn!(
+        this.providerPrompt(agentId, prompt, options?.clientMessageId),
+        { ...options, expectedTurnId },
+      );
       if (admission.status === "accepted") {
         await this.recordAcceptedSteer(
           agent,
@@ -8142,10 +8172,10 @@ export class AgentManager {
 
     const result = agent.session.steerActiveTurn
       ? await this.runSteerAdmission(agent, expectedTurnId, async () => {
-          const admission = await agent.session.steerActiveTurn!(prompt, {
-            ...options,
-            expectedTurnId,
-          });
+          const admission = await agent.session.steerActiveTurn!(
+            this.providerPrompt(agentId, prompt, options?.clientMessageId),
+            { ...options, expectedTurnId },
+          );
           if (admission.status === "accepted") {
             await this.recordAcceptedSteer(
               agent,
@@ -9969,7 +9999,7 @@ export class AgentManager {
     )) {
       const event = limitAgentStreamEventContent(rawEvent);
       if (event.type === "timeline") {
-        for (const item of projectAgentMessages(event.item)) {
+        for (const item of projectAgentMessages(event.item, this.issuedOwnerCommand(agent.id))) {
           historyEvents.push({ ...event, item });
         }
       } else if (event.type === "provider_subagent") {
@@ -10042,7 +10072,7 @@ export class AgentManager {
         if (event.type !== "timeline") {
           continue;
         }
-        for (const item of projectAgentMessages(event.item)) {
+        for (const item of projectAgentMessages(event.item, this.issuedOwnerCommand(agent.id))) {
           historyEvents.push({ ...event, item });
         }
       }
@@ -10391,7 +10421,7 @@ export class AgentManager {
     event.item = mergeProviderChecklistEvent(event.item, agent.tasks);
     flags.shouldDispatchEvent = false;
     flags.shouldNotifyWaiters = false;
-    for (const item of projectAgentMessages(event.item)) {
+    for (const item of projectAgentMessages(event.item, this.issuedOwnerCommand(agent.id))) {
       if (
         item.type === "user_message" &&
         item.clientMessageId &&
@@ -10750,22 +10780,25 @@ export class AgentManager {
     const outcome = typeof outcomeOrOptions === "string" ? outcomeOrOptions : "accepted";
     const options =
       (typeof outcomeOrOptions === "string" ? suppliedOptions : outcomeOrOptions) ?? {};
-    const items = projectAgentMessages({
-      type: "user_message",
-      text: options.queuedMessage ? options.queuedMessage.text : submittedPromptText(prompt),
-      ...(options.queuedMessage
-        ? {
-            queue: {
-              attachments: options.queuedMessage.attachments,
-              context: options.queuedMessage.context,
-            },
-          }
-        : {}),
-      ...(options.intent ? { intent: options.intent } : {}),
-      ...(options.origin ? { origin: options.origin } : {}),
-      clientMessageId,
-      ...(options?.messageId ? { messageId: options.messageId } : {}),
-    });
+    const items = projectAgentMessages(
+      {
+        type: "user_message",
+        text: options.queuedMessage ? options.queuedMessage.text : submittedPromptText(prompt),
+        ...(options.queuedMessage
+          ? {
+              queue: {
+                attachments: options.queuedMessage.attachments,
+                context: options.queuedMessage.context,
+              },
+            }
+          : {}),
+        ...(options.intent ? { intent: options.intent } : {}),
+        ...(options.origin ? { origin: options.origin } : {}),
+        clientMessageId,
+        ...(options?.messageId ? { messageId: options.messageId } : {}),
+      },
+      this.issuedOwnerCommand(agent.id),
+    );
     if (
       (options.queuedMessage || answeredQuestionId(clientMessageId)) &&
       options.providerMessageId
