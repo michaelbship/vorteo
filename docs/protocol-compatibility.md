@@ -346,6 +346,10 @@ The daemon accepts answers only from sessions whose hello declared `mobile` or `
 
 Daemons that validate typed questions also advertise `features.agentQuestionInputs`. Questions gain optional `input`, `recommendedOptionIds`, `answerOptionIds`, `answerNote` and `answerSource` fields, and the answer request gains optional `optionIds`, `note` and `source`. `recommendedDefault` and `answer` stay required strings, so an older client shows a typed question as free text and can still answer it in text, which the daemon accepts. The client sends the new answer fields only when the daemon advertises the capability; an older daemon would strip them anyway. A typed question's `input` is part of the ask retry identity, so reusing an ID with different options is a conflict.
 
+## Background work
+
+Daemons advertise `features.agentBackgroundWork`. Background commands and monitors a provider reports travel as an optional `backgroundWork` array in existing agent snapshots; older clients ignore it and newer clients accept snapshots that omit it. The array is the complete current list and replaces the previous one, so a missed update cannot leave a stale row. `kind` and `status` are strings, not enums: a client shows a kind or status it does not know as a generic row and never fails the snapshot. The list is runtime state. It is not saved, and a closed thread reports what was still running as `lost`. `COMPAT(agentBackgroundWork)`: added December 2026; gate any interface that reads the list on the capability until the supported daemon floor includes it.
+
 ## Queue edit holds
 
 Daemons advertise `features.messageQueueEditHold` when `agent.queue.mutate.request` accepts the

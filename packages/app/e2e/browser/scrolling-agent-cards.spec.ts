@@ -1307,6 +1307,75 @@ test("shared card group and thread resize independently and preserve saved width
 // Product regression, reported to Builds on 2026-10-25: card explanations still open on hover,
 // but no longer on keyboard focus or on a press at phone width (commit not identified). The
 // keyboard and tap variants were removed; add them back once those paths work again.
+test("background work card lists what the agent left running at desktop and compact widths", async ({
+  page,
+}, info) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.setViewportSize({ width: 1700, height: 900 });
+  const agent = await seedMockAgentWorkspace({
+    repoPrefix: "background-work-",
+    title: "Background work",
+  });
+  try {
+    await openAgentRoute(page, agent);
+    await agent.client.sendAgentMessage(agent.agentId, "Emit synthetic background work.");
+    for (const width of [1700, 390]) {
+      await page.setViewportSize({ width, height: 900 });
+      await revealSupportingCards(page, width);
+      const card = page.getByTestId("background-work-card").filter({ visible: true });
+      await expect(card).toBeVisible({ timeout: 30_000 });
+      await card.scrollIntoViewIfNeeded();
+
+      // Running work leads in the order it started; what ended follows, most recent first.
+      const rows = card.locator('[data-testid^="background-work-row-"]');
+      await expect(rows).toHaveCount(6);
+      expect(
+        await rows.evaluateAll((elements) =>
+          elements.map((element) => element.getAttribute("data-testid")),
+        ),
+      ).toEqual(
+        ["mock-dev", "mock-ci", "mock-lost", "mock-old-watch", "mock-tests", "mock-typecheck"].map(
+          (id) => `background-work-row-${id}`,
+        ),
+      );
+
+      // One line per row, every row icon on the heading icon's centerline.
+      const box = async (locator: Locator) => (await locator.boundingBox())!;
+      const heading = await box(card.getByTestId("task-card-icon-backgroundWork"));
+      const rowBoxes = await Promise.all((await rows.all()).map(box));
+      expect(new Set(rowBoxes.map((row) => Math.round(row.height))).size).toBe(1);
+      expect(rowBoxes[0].height).toBeLessThanOrEqual(44);
+      for (const id of ["mock-dev", "mock-tests"]) {
+        const icon = await box(card.getByTestId(`background-work-icon-${id}`));
+        expect(Math.abs(icon.x + icon.width / 2 - (heading.x + heading.width / 2))).toBeLessThan(
+          1.5,
+        );
+      }
+
+      await page.screenshot({ path: info.outputPath(`background-work-${width}.png`) });
+
+      // The row explains itself: its command is one hover or tap away.
+      const details = card.getByTestId("background-work-details-mock-dev");
+      if (width > 600) await details.hover();
+      else await details.click();
+      await expect(page.getByTestId("background-work-tooltip-mock-dev")).toContainText(
+        "npm run dev -- --port 4100",
+      );
+      await page.screenshot({ path: info.outputPath(`background-work-details-${width}.png`) });
+      await page.mouse.move(0, 0);
+      await page.keyboard.press("Escape");
+
+      // Collapsing keeps the heading and hides the rows.
+      await card.getByTestId("background-work-toggle").click();
+      await expect(rows).toHaveCount(0);
+      await card.getByTestId("background-work-toggle").click();
+      await expect(rows).toHaveCount(6);
+    }
+  } finally {
+    await agent.cleanup();
+  }
+});
+
 test("blocked task explanation is accessible by hover at 1400px", async ({ page }, info) => {
   await page.setViewportSize({ width: 1400, height: 900 });
   const agent = await seedMockAgentWorkspace({
