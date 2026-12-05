@@ -68,18 +68,23 @@ export function reviewInstructionLines(current: string, proposed: string): Instr
 }
 
 /**
- * Characters that draw nothing or reorder what is drawn: format characters (zero-width, bidi
- * controls, Unicode tags), private-use characters and control characters other than newline,
- * carriage return and tab. The coordinator refuses them in proposed text and reasons; the
- * review still names any it is given, so the owner never approves text that reads differently
- * from what it is.
+ * Characters that draw nothing, reorder what is drawn or break a line unseen: format characters
+ * (zero-width, bidi controls, Unicode tags), private-use characters, Unicode line and paragraph
+ * separators, and control characters other than newline, carriage return and tab. The
+ * coordinator refuses most of them in proposed text and reasons; the review still names any it
+ * is given, so the owner never approves text that reads differently from what it is.
  */
-const HIDDEN_CHARACTER = /[\p{Cf}\p{Co}]|(?![\n\r\t])\p{Cc}/gu;
+const HIDDEN_CHARACTER = /[\p{Cf}\p{Co}\p{Zl}\p{Zp}]|(?![\n\r\t])\p{Cc}/gu;
+/** A name is one line, so every control character in it counts, line breaks included. */
+const HIDDEN_IN_ONE_LINE = /[\p{Cf}\p{Co}\p{Zl}\p{Zp}\p{Cc}]/gu;
 
 /** The text with each hidden character replaced by its visible code point, such as [U+200B]. */
-export function revealHiddenCharacters(text: string): { text: string; hidden: number } {
+export function revealHiddenCharacters(
+  text: string,
+  oneLine = false,
+): { text: string; hidden: number } {
   let hidden = 0;
-  const revealed = text.replace(HIDDEN_CHARACTER, (character) => {
+  const revealed = text.replace(oneLine ? HIDDEN_IN_ONE_LINE : HIDDEN_CHARACTER, (character) => {
     hidden++;
     const code = character.codePointAt(0) ?? 0;
     return `[U+${code.toString(16).toUpperCase().padStart(4, "0")}]`;
@@ -137,7 +142,7 @@ export function reviewInstructionRequest(
   else if (added === 0 && removed === 0) effect = "none";
   else if (kept === 0 && removed === 0) effect = "add";
   else if (kept === 0 && added === 0) effect = "remove";
-  const requester = revealHiddenCharacters(request.requester ?? "");
+  const requester = revealHiddenCharacters(request.requester ?? "", true);
   const reason = revealHiddenCharacters(request.reason ?? "");
   return {
     effect,

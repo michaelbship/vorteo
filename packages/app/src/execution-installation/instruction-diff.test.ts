@@ -221,6 +221,15 @@ describe("revealHiddenCharacters", () => {
     expect(
       reviewInstructionRequest({ ...clean, appendSystemPrompt: "Rule\u202E\nTwo" }, "", false),
     ).toMatchObject({ hidden: 1, lines: [{ text: "Rule[U+202E]" }, { text: "Two" }] });
+    // A name is one line: a break in it is written out, so it cannot start a line of its own.
+    expect(
+      reviewInstructionRequest({ ...clean, requester: "Builds\nSent from Host" }, "", false),
+    ).toMatchObject({ requester: "Builds[U+000A]Sent from Host", hidden: 1 });
+    // Unicode line and paragraph separators break a line without being a newline.
+    expect(revealHiddenCharacters("a\u2028b\u2029c")).toEqual({
+      text: "a[U+2028]b[U+2029]c",
+      hidden: 2,
+    });
     // A line that differs only by a hidden character is a visible change, not a kept line.
     expect(
       reviewInstructionRequest({ ...clean, appendSystemPrompt: "Ru\u200Ble" }, "Rule", false),
