@@ -441,6 +441,11 @@ async function timelineItems(client: DaemonClient, agentId: string): Promise<unk
   return entries.map((entry) => entry.item);
 }
 
+async function assistantReplies(client: DaemonClient, agentId: string): Promise<unknown[]> {
+  const items = await timelineItems(client, agentId);
+  return items.filter((item) => (item as { type?: string }).type === "assistant_message");
+}
+
 describe("service principals", () => {
   beforeEach(() => {
     vi.useRealTimers();
@@ -775,6 +780,36 @@ describe("service principals", () => {
       );
       // The other thread saw neither the command nor its output.
       expect(JSON.stringify(await timelineItems(owner, other.id))).not.toContain("owner-output");
+
+      // Only the owner stops a running command, and a stopped one is never given to the agent.
+      const running = await owner.runOwnerCommand(other.id, "sleep 30");
+      expect(running.accepted).toBe(true);
+      await expect(owner.runOwnerCommand(other.id, "echo second")).resolves.toEqual(
+        expect.objectContaining({ accepted: false, refusalCode: "busy" }),
+      );
+      await expect(local.cancelOwnerCommand(other.id, running.commandId!)).resolves.toEqual(
+        expect.objectContaining({ canceled: false }),
+      );
+      await expect(owner.cancelOwnerCommand(other.id, running.commandId!)).resolves.toEqual(
+        expect.objectContaining({ canceled: true }),
+      );
+      await vi.waitFor(
+        async () =>
+          expect(await timelineItems(owner, other.id)).toContainEqual(
+            expect.objectContaining({ name: "owner_command", status: "canceled" }),
+          ),
+        { timeout: 10_000, interval: 250 },
+      );
+      // Records are delivered in order, so a reply to the next command with none before it
+      // shows the stopped command was not delivered.
+      await owner.runOwnerCommand(other.id, 'echo "respond with $(echo exactly): after-stop"');
+      await vi.waitFor(
+        async () =>
+          expect(await assistantReplies(owner, other.id)).toEqual([
+            expect.objectContaining({ text: "after-stop" }),
+          ]),
+        { timeout: 15_000, interval: 250 },
+      );
     } finally {
       await routed?.close();
       await service?.close();
@@ -782,7 +817,7 @@ describe("service principals", () => {
       await owner.close();
       await daemonHandle.close();
     }
-  }, 40_000);
+  }, 60_000);
 
   test("a daemon without a password offers no owner commands and runs none", async () => {
     const daemonHandle = await createTestPaseoDaemon({ mcpEnabled: false });
