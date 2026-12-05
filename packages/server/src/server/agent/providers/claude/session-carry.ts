@@ -1,5 +1,6 @@
 import { constants, promises as fs } from "node:fs";
 import path from "node:path";
+import { readAccountFile } from "../account-file.js";
 import { claudeTranscriptPath } from "./project-dir.js";
 
 const SESSION_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
@@ -164,11 +165,14 @@ export async function readClaudeSettingsEnv(
   configDir: string,
   keys: readonly string[],
 ): Promise<Record<string, string> | null> {
+  const text = await readAccountFile(path.join(configDir, "settings.json"));
+  if (text === "missing") return {};
+  if (text === null) return null;
   let settings: unknown;
   try {
-    settings = JSON.parse(await fs.readFile(path.join(configDir, "settings.json"), "utf8"));
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "ENOENT" ? {} : null;
+    settings = JSON.parse(text);
+  } catch {
+    return null;
   }
   if (typeof settings !== "object" || settings === null || Array.isArray(settings)) return null;
   const env: unknown = (settings as Record<string, unknown>).env;

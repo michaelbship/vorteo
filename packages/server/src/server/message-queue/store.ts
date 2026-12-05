@@ -524,7 +524,21 @@ export class MessageQueueStore {
       const acceptedIndex = record.accepted.findIndex(
         (receipt) => receipt.messageId === input.messageId && receipt.attemptId === input.attemptId,
       );
-      if (!this.returnAcceptedToQueue(record, acceptedIndex)) return null;
+      if (acceptedIndex < 0) return null;
+      const submissionIndex = record.submissions.findIndex(
+        (entry) => entry.item.id === input.messageId,
+      );
+      if (submissionIndex < 0) return null;
+      const submission = record.submissions[submissionIndex];
+      const restItems = record.snapshot.items.filter(
+        (candidate) => candidate.id !== submission.item.id,
+      );
+      if (restItems.length >= 100) return null;
+      record.submissions.splice(submissionIndex, 1);
+      record.accepted.splice(acceptedIndex, 1);
+      record.providerMessageIds = record.providerMessageIds.filter(
+        (entry) => entry.messageId !== input.messageId,
+      );
       const entries = (record.dispatchClientMessageIds ??= []);
       const existingDispatch = entries.find((entry) => entry.messageId === input.messageId);
       const nextRetryCount = (existingDispatch?.retryCount ?? 0) + 1;
@@ -539,49 +553,15 @@ export class MessageQueueStore {
           retryCount: nextRetryCount,
         });
       }
+      const restored: QueueItem = { ...submission.item };
+      delete restored.sendNow;
+      restored.delivery = { status: "queued" };
+      restored.revision = submission.item.revision + 1;
+      record.snapshot.items = [restored, ...restItems];
+      record.snapshot.revision += 1;
       await this.commit(record);
       return record.snapshot;
     });
-  }
-
-  /**
-   * Returns the accepted message that started a failed turn to the head of the queue, for a
-   * replacement session that never received it. It keeps its client message ID, so the thread
-   * shows the earlier copy rather than a second one. Its receipt goes, so this succeeds once.
-   */
-  requeueFailedTurn(input: { agentId: string; turnId: string }): Promise<QueueSnapshot | null> {
-    return this.serial(input.agentId, async () => {
-      const record = await this.load(input.agentId);
-      const acceptedIndex = record.accepted.findIndex((receipt) => receipt.turnId === input.turnId);
-      if (!this.returnAcceptedToQueue(record, acceptedIndex)) return null;
-      await this.commit(record);
-      return record.snapshot;
-    });
-  }
-
-  /** Moves an accepted message back to the head of the queue; false when it cannot. */
-  private returnAcceptedToQueue(record: QueueRecord, acceptedIndex: number): boolean {
-    if (acceptedIndex < 0) return false;
-    const { messageId } = record.accepted[acceptedIndex];
-    const submissionIndex = record.submissions.findIndex((entry) => entry.item.id === messageId);
-    if (submissionIndex < 0) return false;
-    const submission = record.submissions[submissionIndex];
-    const restItems = record.snapshot.items.filter(
-      (candidate) => candidate.id !== submission.item.id,
-    );
-    if (restItems.length >= 100) return false;
-    record.submissions.splice(submissionIndex, 1);
-    record.accepted.splice(acceptedIndex, 1);
-    record.providerMessageIds = record.providerMessageIds.filter(
-      (entry) => entry.messageId !== messageId,
-    );
-    const restored: QueueItem = { ...submission.item };
-    delete restored.sendNow;
-    restored.delivery = { status: "queued" };
-    restored.revision = submission.item.revision + 1;
-    record.snapshot.items = [restored, ...restItems];
-    record.snapshot.revision += 1;
-    return true;
   }
 
   recordProviderMessageId(input: {

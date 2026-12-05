@@ -1,6 +1,7 @@
 import { constants, createReadStream, promises as fs } from "node:fs";
 import path from "node:path";
 import { createInterface } from "node:readline";
+import { readAccountFile } from "../account-file.js";
 
 const THREAD_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const WRITE_CHUNK_BYTES = 1024 * 1024;
@@ -253,7 +254,7 @@ const TOML_TEXT = /^(?:"([^"\\]*)"|'([^']*)')$/;
 export async function readCodexDeclaredProvider(
   home: string,
 ): Promise<CodexDeclaredProvider | null> {
-  const text = await readConfigText(path.join(home, "config.toml"));
+  const text = await readAccountFile(path.join(home, "config.toml"));
   if (text === "missing") {
     return { provider: null, baseUrl: null, openaiBaseUrl: null, chatgptBaseUrl: null };
   }
@@ -273,36 +274,6 @@ export async function readCodexDeclaredProvider(
     openaiBaseUrl: setting("openai_base_url"),
     chatgptBaseUrl: setting("chatgpt_base_url"),
   };
-}
-
-/** A hand-written `config.toml` is a few kilobytes; a larger one is not read. */
-const CONFIG_MAX_BYTES = 1024 * 1024;
-
-/** The file's text; "missing" when there is none, null when it is not a file of bounded size. */
-async function readConfigText(file: string): Promise<string | "missing" | null> {
-  let handle: fs.FileHandle;
-  try {
-    // A link is followed, as Codex follows it; a pipe or device is never opened.
-    if (!(await fs.stat(file)).isFile()) return null;
-    handle = await fs.open(file, "r");
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "ENOENT" ? "missing" : null;
-  }
-  try {
-    const buffer = Buffer.alloc(Math.min((await handle.stat()).size, CONFIG_MAX_BYTES) + 1);
-    let length = 0;
-    while (length < buffer.length) {
-      const { bytesRead } = await handle.read(buffer, length, buffer.length - length, length);
-      if (bytesRead === 0) break;
-      length += bytesRead;
-    }
-    // A full buffer means the file is over the bound, or grew while it was read.
-    return length === buffer.length ? null : buffer.toString("utf8", 0, length);
-  } catch {
-    return null;
-  } finally {
-    await handle.close();
-  }
 }
 
 /** The routing values a `config.toml` sets, keyed by their dotted path; null when unsure. */

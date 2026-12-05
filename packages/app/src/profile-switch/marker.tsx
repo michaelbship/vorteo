@@ -7,16 +7,20 @@ import { Button } from "@/components/ui/button";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
 import type { ProfileSwitchItem } from "@/types/stream";
 import { profileSwitchEndpointLabel } from "./label";
+import { RecordedContextOffer } from "./recorded-context-offer";
 
 interface ProfileSwitchMarkerProps {
   item: ProfileSwitchItem;
   serverId: string;
+  /** The thread the marker belongs to; with it a carried switch can offer recorded context. */
+  agentId?: string;
 }
 
 /** Divider where a thread moved to another account or profile. */
 export const ProfileSwitchMarker = memo(function ProfileSwitchMarker({
   item,
   serverId,
+  agentId,
 }: ProfileSwitchMarkerProps) {
   const { t } = useTranslation();
   // Account labels come from the host-wide catalog the profile picker reads.
@@ -29,7 +33,7 @@ export const ProfileSwitchMarker = memo(function ProfileSwitchMarker({
     to: profileSwitchEndpointLabel(item.to, entries),
   };
   let label = t("message.profileSwitch.caption", labels);
-  if (item.carryRefused) label = t("message.profileSwitch.captionCarryRefused", labels);
+  if (item.carryAbandoned) label = t("message.profileSwitch.captionCarryAbandoned", labels);
   else if (item.reason === "quota") label = t("message.profileSwitch.captionQuota", labels);
   return (
     <View style={styles.container} testID="profile-switch-marker">
@@ -50,6 +54,9 @@ export const ProfileSwitchMarker = memo(function ProfileSwitchMarker({
         <View style={styles.line} />
       </View>
       {expanded ? <ProfileSwitchDetail item={item} /> : null}
+      {agentId && item.nativeSession ? (
+        <RecordedContextOffer serverId={serverId} agentId={agentId} switchId={item.switchId} />
+      ) : null}
     </View>
   );
 });

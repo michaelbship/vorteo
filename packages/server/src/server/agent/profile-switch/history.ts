@@ -10,16 +10,12 @@ export const ProfileSwitchRecordSchema = z.object({
   switchedAt: z.string(),
   marker: ProfileSwitchTimelineItemSchema,
   /**
-   * Set on a switch that carried the native session until a turn completes on it. A failed turn
-   * before that means the target account refused the conversation; the thread then continues
-   * once in a new session there, with what a switch that cannot carry would have given it.
+   * Set on a switch that carried the native session to another account, until a turn there
+   * produces model output: the account may still refuse the conversation once it is used.
+   * `failed` records that a turn failed first. The owner may then continue in a new session
+   * with recorded context; nothing changes without that choice.
    */
-  unconfirmedCarry: z
-    .object({
-      /** That session's system prompt, with `RECORDED_CONTEXT_SLOT` where the context goes. */
-      systemPrompt: z.string().optional(),
-    })
-    .optional(),
+  unconfirmedCarry: z.object({ failed: z.boolean().optional() }).optional(),
 });
 export type ProfileSwitchRecord = z.infer<typeof ProfileSwitchRecordSchema>;
 

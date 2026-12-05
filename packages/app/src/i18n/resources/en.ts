@@ -937,8 +937,8 @@ export const en = {
     profileSwitch: {
       caption: "Switched from {{from}} to {{to}}",
       captionQuota: "Switched from {{from}} to {{to}} after quota limit",
-      captionCarryRefused:
-        "{{to}} refused the carried conversation, so this thread continues from recorded context",
+      captionCarryAbandoned:
+        "Continued on {{to}} from recorded context in place of the carried conversation",
       fromProfile: "Previous profile: {{name}}",
       toProfile: "New profile: {{name}}",
       carriedContext: "Carried {{chars}} characters of recent conversation as context.",
@@ -953,6 +953,11 @@ export const en = {
         stopping: "Stopping turn...",
         busy: "This thread is still working. Stop turn and switch works like Stop: it cancels the current turn, declines any open permission requests and pauses an active goal, then switches. Resume the goal after switching if you want it to continue.",
         newTask: "New task instead",
+      },
+      recordedContext: {
+        message:
+          "A turn failed on the carried conversation before any turn completed on it. If this account cannot use that conversation, you can continue here in a new session from recorded context. Nothing is sent again.",
+        action: "Continue with recorded context instead",
       },
       quota: {
         message:

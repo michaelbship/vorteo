@@ -264,19 +264,6 @@ export class MessageQueueService {
     return "queued";
   }
 
-  /**
-   * Delivers the message that started a failed turn once more, through the queue, after the
-   * thread replaced the session that refused it. False when no queued message started the turn.
-   */
-  async requeueFailedTurn(agentId: string, turnId: string): Promise<boolean> {
-    await this.initialize();
-    const snapshot = await this.store.requeueFailedTurn({ agentId, turnId });
-    if (!snapshot) return false;
-    this.publish(snapshot);
-    this.wake(agentId);
-    return true;
-  }
-
   wake(agentId: string): void {
     if (this.queuedAgents.has(agentId) || this.deliveryPort?.needsCompletion?.(agentId))
       void this.delivery?.wake(agentId);

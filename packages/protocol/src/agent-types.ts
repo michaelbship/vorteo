@@ -389,10 +389,10 @@ export interface ProfileSwitchTimelineItem {
   /** True when the native session itself was carried to the target account and resumed. */
   nativeSession?: boolean;
   /**
-   * True when the target account refused the session an earlier switch carried, and the thread
-   * continued there in a new session with recorded context. Older clients show a plain switch.
+   * True when the owner chose recorded context after a turn failed on the session an earlier
+   * switch carried, and the thread continued in a new session. Older clients show a plain switch.
    */
-  carryRefused?: boolean;
+  carryAbandoned?: boolean;
 }
 
 export interface PluginTimelineItem {

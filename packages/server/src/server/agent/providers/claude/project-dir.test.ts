@@ -258,6 +258,8 @@ test("an account whose own settings name another service does not take a session
       ["account-gateway", gateway],
       ["account-bedrock", JSON.stringify({ env: { CLAUDE_CODE_USE_BEDROCK: "1" } })],
       ["account-unreadable", "{ not json"],
+      // More than the daemon reads of an account's file, so what it declares is not known.
+      ["account-oversized", JSON.stringify({ padding: "x".repeat(1_100_000) })],
     ] as const) {
       const target = await account(name, settings);
       await expect(target.client.carryNativeSession(located)).resolves.toBeNull();

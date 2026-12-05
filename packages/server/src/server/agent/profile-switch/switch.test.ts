@@ -26,7 +26,8 @@ import { MessageQueueService } from "../../message-queue/service.js";
 import { MessageQueueStore } from "../../message-queue/store.js";
 import { QueueAttachmentStore } from "../../message-queue/attachments.js";
 import { createAgentQueueDelivery } from "../../message-queue/agent-delivery.js";
-import { AgentStorage } from "../agent-storage.js";
+import { AgentStorage, type StoredAgentRecord } from "../agent-storage.js";
+import { buildStoredAgentPayload, toAgentPayload } from "../agent-projections.js";
 import type {
   AgentClient,
   AgentPromptInput,
@@ -50,7 +51,12 @@ const CAPABILITIES = {
 } as const;
 
 /** How the service answers a turn: a reply, a failure, or nothing until the owner stops it. */
-type TurnOutcome = { reply: string } | { fail: string; code?: string } | "hold";
+type TurnOutcome =
+  | { reply: string }
+  // A command the provider answers itself: text, and a count of no output tokens.
+  | { local: string }
+  | { fail: string; code?: string }
+  | "hold";
 
 /** Shared by a client's sessions, so a turn's outcome holds whichever session runs it. */
 interface ServiceScript {
@@ -86,6 +92,7 @@ class FakeSession implements AgentSession {
 
   private readonly listeners = new Set<(event: AgentStreamEvent) => void>();
   private turnId: string | undefined;
+  private turns = 0;
 
   async startTurn(prompt: AgentPromptInput, options?: { clientMessageId?: string }) {
     this.onProviderCall();
@@ -95,13 +102,16 @@ class FakeSession implements AgentSession {
         text: prompt,
         ...(options?.clientMessageId ? { messageId: options.clientMessageId } : {}),
       });
-    this.turnId = randomUUID();
+    // Providers number turns for each session object, so a thread's turn IDs repeat.
+    this.turns += 1;
+    this.turnId = `foreground-turn-${this.turns}`;
     for (const listener of this.listeners)
       listener({ type: "turn_started", provider: this.provider, turnId: this.turnId });
     const outcome = this.script?.outcomes.shift();
     if (outcome && outcome !== "hold")
       setTimeout(() => {
         if ("reply" in outcome) this.completeTurn(outcome.reply);
+        else if ("local" in outcome) this.completeTurn(outcome.local, { outputTokens: 0 });
         else this.failTurn(outcome.fail, outcome.code);
       }, 0);
     return { turnId: this.turnId };
@@ -120,7 +130,7 @@ class FakeSession implements AgentSession {
     this.turnId = undefined;
   }
 
-  completeTurn(text?: string): void {
+  completeTurn(text?: string, usage?: { outputTokens: number }): void {
     if (!this.turnId) return;
     if (text) {
       const item: AgentTimelineItem = { type: "assistant_message", text };
@@ -129,7 +139,12 @@ class FakeSession implements AgentSession {
         listener({ type: "timeline", provider: this.provider, item });
     }
     for (const listener of this.listeners)
-      listener({ type: "turn_completed", provider: this.provider, turnId: this.turnId });
+      listener({
+        type: "turn_completed",
+        provider: this.provider,
+        turnId: this.turnId,
+        ...(usage ? { usage } : {}),
+      });
     this.turnId = undefined;
   }
 
@@ -1259,7 +1274,11 @@ const RECORDED = "recorded: user_message:\nfix the parser\n\nassistant_message:\
  * A thread with two messages on `codex`, switched to its sibling account `codex-second`, or
  * to another profile on `codex` itself.
  */
-async function switchWithinFamily(outcome: CarryOutcome) {
+async function switchWithinFamily(
+  outcome: CarryOutcome,
+  /** Runs on the source account, after its recorded history and before the switch. */
+  beforeSwitch?: (context: Awaited<ReturnType<typeof fixture>>, agentId: string) => Promise<void>,
+) {
   const context = await fixture();
   const { workdir, storage, codex, manager } = context;
   const second = outcome === "same account" ? codex : context.second;
@@ -1273,6 +1292,7 @@ async function switchWithinFamily(outcome: CarryOutcome) {
     { type: "assistant_message", text: "parser fixed" },
   ];
   for (const item of history) await manager.appendTimelineItem(agent.id, item);
+  await beforeSwitch?.(context, agent.id);
   const sessionId = manager.getAgent(agent.id)?.persistence?.sessionId;
   if (!sessionId) throw new Error("Missing the source session");
   codex.locateNativeSession = async (handle) => ({
@@ -1484,7 +1504,7 @@ function summarize(items: AgentTimelineItem[]): string[] {
     if (item.type === "user_message") return [`user: ${item.text}`];
     if (item.type === "assistant_message") return [`assistant: ${item.text}`];
     if (item.type !== "profile_switch") return [];
-    if (item.carryRefused) return ["switch: refused"];
+    if (item.carryAbandoned) return ["switch: recorded context by choice"];
     return [item.nativeSession ? "switch: carried" : "switch: new"];
   });
 }
@@ -1509,7 +1529,8 @@ async function ownerQueue(manager: AgentManager, storage: AgentStorage, workdir:
   );
   return {
     queue,
-    async send(agentId: string, text: string): Promise<string> {
+    /** Sends one message and waits until its turn has ended and the thread has settled. */
+    async send(agentId: string, text: string): Promise<void> {
       const id = randomUUID();
       await queue.mutate(agentId, {
         kind: "enqueue",
@@ -1518,42 +1539,141 @@ async function ownerQueue(manager: AgentManager, storage: AgentStorage, workdir:
         text,
         attachments: [],
       });
-      return id;
+      await expect.poll(() => readTimeline(manager, agentId)).toContain(`user: ${text}`);
+      await expect.poll(() => manager.hasInFlightRun(agentId)).toBe(false);
+      await manager.flush();
     },
   };
 }
 
-/** The target account refuses the carried session's first turn and accepts the next. */
-async function refuseCarriedSession(
-  manager: AgentManager,
-  owner: Awaited<ReturnType<typeof ownerQueue>>,
-  second: FakeClient,
-  agentId: string,
-) {
-  second.script.outcomes.push({ fail: "invalid_encrypted_content" }, { reply: "tests added" });
-  const messageId = await owner.send(agentId, "add tests");
-  await expect
-    .poll(() => readTimeline(manager, agentId), { timeout: 5_000 })
-    .toContain("assistant: tests added");
-  await expect.poll(() => manager.getAgent(agentId)?.lifecycle).toBe("idle");
-  await manager.flush();
-  return messageId;
+/** The switch the thread's snapshot offers to replace with recorded context, as the app reads it. */
+function offeredSwitch(manager: AgentManager, agentId: string): string | undefined {
+  const agent = manager.getAgent(agentId);
+  if (!agent) throw new Error("Missing the thread");
+  return toAgentPayload(agent).failedCarrySwitchId;
 }
 
-test.each([false, true])(
-  "a refused carried session continues once from recorded context (restart before its first turn: %s)",
-  async (restart) => {
+const CHOOSE_RECORDED_CONTEXT = {
+  reason: "manual",
+  carriedContextChars: 0,
+  carryContext: (text: string) => `recorded: ${text}`,
+  recordedContextOnly: true,
+} as const;
+
+test.each([
+  { first: { fail: "invalid_encrypted_content" }, offers: true },
+  // The daemon already explains these, and the session stays usable.
+  { first: { fail: "You've hit your usage limit.", code: "quota_exhausted" }, offers: false },
+  { first: { fail: "429 Too Many Requests" }, offers: false },
+  { first: "hold", offers: false },
+  // Model output shows the account accepts the conversation; a later failure is ordinary.
+  { first: { reply: "parser checked" }, next: { fail: "internal error" }, offers: false },
+  // A command the provider answers itself shows nothing about the account.
+  {
+    first: { local: "Unknown command" },
+    next: { fail: "invalid_encrypted_content" },
+    offers: true,
+  },
+] as const)(
+  "a carried session offers recorded context only after a turn fails before any completes ($first)",
+  async ({ first, next, offers }) => {
     const scenario = await switchWithinFamily("carried");
-    const { workdir, codex, claude, second, agent, history, cleanup } = scenario;
-    let { manager, storage } = scenario;
-    let owner: Awaited<ReturnType<typeof ownerQueue>> | undefined;
+    const { workdir, storage, second, agent, manager, record, cleanup } = scenario;
+    const owner = await ownerQueue(manager, storage, workdir);
     try {
-      // The carry stays unconfirmed until a turn completes on it, across a daemon restart.
+      expect(record.unconfirmedCarry).toEqual({});
+      expect(offeredSwitch(manager, agent.id)).toBeUndefined();
+      const session = manager.getAgent(agent.id)?.persistence?.sessionId;
+      second.script.outcomes.push(first, ...(next ? [next] : []));
+      if (first === "hold") {
+        second.script.stopError = "Request was aborted.";
+        const sent = owner.send(agent.id, "add tests");
+        await expect.poll(() => manager.hasInFlightRun(agent.id)).toBe(true);
+        await manager.cancelAgentRun(agent.id, { reason: "manual" });
+        await sent;
+      } else {
+        await owner.send(agent.id, "add tests");
+        if (next) await owner.send(agent.id, "and document them");
+      }
+      const offered = offers ? record.marker.switchId : undefined;
+      expect(offeredSwitch(manager, agent.id)).toBe(offered);
+      // The offer is all that changes: the session, its history and the queue stay as they are.
+      expect(second.created).toEqual([]);
+      expect(manager.getAgent(agent.id)?.persistence?.sessionId).toBe(session);
+      expect(await readTimeline(manager, agent.id)).not.toContain(
+        "switch: recorded context by choice",
+      );
+      expect((await owner.queue.read(agent.id)).items).toEqual([]);
+      // Without the offer the daemon refuses the choice, whoever asks.
+      if (!offers) {
+        await expect(
+          manager.switchAgentProfile(agent.id, {
+            config: { provider: second.provider, cwd: workdir },
+            ...CHOOSE_RECORDED_CONTEXT,
+          }),
+        ).rejects.toMatchObject({ code: "carry-not-failed" });
+        expect(second.created).toEqual([]);
+      }
+    } finally {
+      owner.queue.close();
+      await manager.flush();
+      cleanup();
+    }
+  },
+);
+
+test("a profile change on one account has no carry to confirm and offers nothing", async () => {
+  const scenario = await switchWithinFamily("same account");
+  const { workdir, storage, codex, agent, manager, record, cleanup } = scenario;
+  const owner = await ownerQueue(manager, storage, workdir);
+  try {
+    expect(record.marker.nativeSession).toBe(true);
+    expect(record.unconfirmedCarry).toBeUndefined();
+    codex.script.outcomes.push({ fail: "invalid_encrypted_content" });
+    await owner.send(agent.id, "add tests");
+    expect(offeredSwitch(manager, agent.id)).toBeUndefined();
+  } finally {
+    owner.queue.close();
+    await manager.flush();
+    cleanup();
+  }
+});
+
+test.each([false, true])(
+  "choosing recorded context after a failed carried turn leaves what a declined carry leaves (daemon restart first: %s)",
+  async (restart) => {
+    // The source account ran one queued message, so its turn and the carried session's first
+    // turn are both `foreground-turn-1`.
+    let owner: Awaited<ReturnType<typeof ownerQueue>> | undefined;
+    const scenario = await switchWithinFamily("carried", async (context, agentId) => {
+      owner = await ownerQueue(context.manager, context.storage, context.workdir);
+      context.codex.script.outcomes.push({ reply: "two files" });
+      await owner.send(agentId, "list the files");
+    });
+    const { workdir, codex, claude, second, agent, record, cleanup } = scenario;
+    let { manager, storage } = scenario;
+    try {
+      if (!owner) throw new Error("Missing the queue");
+      second.script.outcomes.push({ fail: "invalid_encrypted_content" });
+      await owner.send(agent.id, "add tests");
+      expect(offeredSwitch(manager, agent.id)).toBe(record.marker.switchId);
+      const before = await manager.getTimelineRows(agent.id);
+      const shown = [
+        "user: fix the parser",
+        "assistant: parser fixed",
+        "user: list the files",
+        "assistant: two files",
+        "switch: carried",
+        "user: add tests",
+        "assistant: [System Error] invalid_encrypted_content",
+      ];
+      expect(summarize(before.map((row) => row.item))).toEqual(shown);
+
+      let storedSource: { record: StoredAgentRecord; rows: typeof before } | undefined;
       if (restart) {
+        // The offer is on the stored record, so a restarted daemon still makes it.
         await manager.closeAgent(agent.id);
         await manager.flush();
-        // The carried copy holds the conversation the restarted daemon resumes.
-        second.history = [...history];
         storage = new TestStorage(join(workdir, "agents"), createTestLogger());
         await storage.initialize();
         manager = new AgentManager({
@@ -1565,45 +1685,80 @@ test.each([false, true])(
           registry: storage,
           logger: createTestLogger(),
         });
-        expect((await storage.get(agent.id))?.profileSwitches?.at(-1)?.unconfirmedCarry).toEqual(
-          scenario.record.unconfirmedCarry,
-        );
+        const stored = await storage.get(agent.id);
+        if (!stored) throw new Error("Missing the stored thread");
+        expect(
+          buildStoredAgentPayload(stored, ["codex", "claude", "codex-second"]).failedCarrySwitchId,
+        ).toBe(record.marker.switchId);
+        storedSource = { record: stored, rows: before };
       }
-      owner = await ownerQueue(manager, storage, workdir);
-      const messageId = await refuseCarriedSession(manager, owner, second, agent.id);
 
-      // One new session on the same account, given the recorded context up to the failed message.
+      const recorded = shown
+        .filter((entry) => !entry.startsWith("switch"))
+        .map((entry) => entry.replace(/^user: /, "user_message:\n"))
+        .map((entry) => entry.replace(/^assistant: /, "assistant_message:\n"))
+        .join("\n\n");
+      if (storedSource) {
+        await manager.switchAgentProfile(agent.id, {
+          config: { provider: second.provider, cwd: workdir },
+          ...CHOOSE_RECORDED_CONTEXT,
+          storedSource,
+        });
+      } else {
+        // As the app asks for it: the switch request, naming the account the thread is on.
+        const result = await switchAgentProfileCommand(
+          {
+            agentManager: manager,
+            agentStorage: storage,
+            logger: createTestLogger(),
+            providerSnapshotManager: {
+              async resolveCreateConfig(
+                input: Parameters<ProviderSnapshotManager["resolveCreateConfig"]>[0],
+              ) {
+                return { modeId: input.requestedMode, featureValues: input.featureValues };
+              },
+              async *readSessionHistory() {},
+            },
+          },
+          { agentId: agent.id, provider: second.provider, recordedContext: true },
+          { includeResult: true },
+        );
+        expect(result).toMatchObject({ outcome: "switched", provider: second.provider });
+      }
+      await manager.flush();
+
+      // One new session on the same account, started as a declined carry starts one: with the
+      // recorded context and no message. Nothing is delivered or run again.
       expect(second.sessions).toHaveLength(1);
-      const [recovered] = second.sessions;
-      expect(second.created[0]?.provider).toBe(second.provider);
-      expect(second.created[0]?.systemPrompt).toMatch(
-        /^recorded: user_message:\nfix the parser\n\nassistant_message:\nparser fixed\n\nuser_message:\nadd tests\b/,
-      );
-      // The failed message reached it once and shows once, and the refusal is visible.
-      expect(recovered.history).toEqual([
-        { type: "user_message", text: "add tests", messageId },
-        { type: "assistant_message", text: "tests added" },
-      ]);
-      const live = await readTimeline(manager, agent.id);
-      expect(live.filter((entry) => entry === "user: add tests")).toHaveLength(1);
-      expect(live.filter((entry) => entry === "switch: refused")).toHaveLength(1);
+      const [replacement] = second.sessions;
+      expect(manager.getAgent(agent.id)?.persistence?.sessionId).toBe(replacement?.id);
+      expect(replacement?.history).toEqual([]);
+      const handed = second.created.at(-1)?.systemPrompt ?? "";
+      if (storedSource) expect(handed).toBe(`recorded: ${recorded}`);
+      else {
+        // It names the account the conversation came from, not the one it stays on.
+        expect(handed).toContain("moved from codex (model) to codex-second");
+        expect(handed).toContain(recorded);
+      }
       expect((await owner.queue.read(agent.id)).items).toEqual([]);
       const switches = (await storage.get(agent.id))?.profileSwitches ?? [];
       expect(switches.filter((entry) => entry.unconfirmedCarry)).toEqual([]);
+      expect(offeredSwitch(manager, agent.id)).toBeUndefined();
 
-      // A reload shows the earlier conversation, the switch, the refusal, then the message once.
-      second.history = recovered.history;
+      // Every row shows once, in order, then the marker of the choice; a reload shows the same.
+      const after = [...shown, "switch: recorded context by choice"];
+      expect(await readTimeline(manager, agent.id)).toEqual(after);
+      second.history = [];
       await manager.reloadAgentSession(agent.id, undefined, { rehydrateFromDisk: true });
       await manager.hydrateTimelineFromProvider(agent.id);
-      expect(await readTimeline(manager, agent.id)).toEqual([
-        "user: fix the parser",
-        "assistant: parser fixed",
-        "switch: carried",
-        "switch: refused",
-        "user: add tests",
-        "assistant: tests added",
-      ]);
-      expect(scenario.record.unconfirmedCarry).toBeDefined();
+      expect(await readTimeline(manager, agent.id)).toEqual(after);
+
+      // The new session carried nothing, so a failure on it offers nothing more.
+      second.script.outcomes.push({ fail: "overloaded" });
+      await manager.runAgent(agent.id, "add tests").catch(() => undefined);
+      await expect.poll(() => manager.getAgent(agent.id)?.lastError).toBe("overloaded");
+      expect(offeredSwitch(manager, agent.id)).toBeUndefined();
+      expect(second.sessions).toHaveLength(1);
     } finally {
       owner?.queue.close();
       await manager.flush();
@@ -1611,141 +1766,6 @@ test.each([false, true])(
     }
   },
 );
-
-test("switching back after a refused carry carries the recovered session, not the refused one", async () => {
-  const scenario = await switchWithinFamily("carried");
-  const { workdir, storage, codex, second, agent, manager, cleanup } = scenario;
-  const owner = await ownerQueue(manager, storage, workdir);
-  try {
-    const refused = manager.getAgent(agent.id)?.persistence?.sessionId;
-    // Both accounts can carry in either direction, as Claude and Codex accounts can.
-    second.locateNativeSession = async (handle) => ({
-      handle,
-      home: "/accounts/codex-second",
-      backend: "codex",
-    });
-    codex.carryNativeSession = async (source) => ({ ...source.handle, provider: codex.provider });
-    await refuseCarriedSession(manager, owner, second, agent.id);
-    expect(second.sessions).toHaveLength(1);
-    const [recovered] = second.sessions;
-    await manager.switchAgentProfile(agent.id, {
-      config: { provider: codex.provider, cwd: workdir },
-      reason: "manual",
-      carriedContextChars: 0,
-    });
-    expect(codex.resumed.map((handle) => handle.sessionId)).toEqual([recovered?.id]);
-    expect(recovered?.id).not.toBe(refused);
-    expect(scenario.record.unconfirmedCarry).toBeDefined();
-  } finally {
-    owner.queue.close();
-    await manager.flush();
-    cleanup();
-  }
-});
-
-test.each([
-  {
-    stop: "usage limit",
-    outcome: { fail: "You've hit your usage limit.", code: "quota_exhausted" },
-    // The existing behaviour: the thread holds until the limit resets.
-    after: (agent: ReturnType<AgentManager["getAgent"]>) =>
-      expect(agent?.config.usageLimitHold).toBeDefined(),
-  },
-  {
-    stop: "provider outage",
-    outcome: { fail: "429 Too Many Requests" },
-    // The existing behaviour: the session stays ready for the next message.
-    after: (agent: ReturnType<AgentManager["getAgent"]>) =>
-      expect(agent).toMatchObject({ lifecycle: "idle", lastError: undefined }),
-  },
-  {
-    stop: "stop by the owner",
-    outcome: "hold",
-    after: (agent: ReturnType<AgentManager["getAgent"]>) =>
-      expect(agent?.lastError).toBe("Request was aborted."),
-  },
-] as const)(
-  "a carried session's first turn ended by a $stop does not recover",
-  async ({ outcome, after }) => {
-    const scenario = await switchWithinFamily("carried");
-    const { workdir, storage, second, agent, manager, cleanup } = scenario;
-    const owner = await ownerQueue(manager, storage, workdir);
-    try {
-      second.script.outcomes.push(outcome);
-      if (outcome === "hold") second.script.stopError = "Request was aborted.";
-      await owner.send(agent.id, "add tests");
-      await expect.poll(() => readTimeline(manager, agent.id)).toContain("user: add tests");
-      if (outcome === "hold") {
-        await expect.poll(() => manager.hasInFlightRun(agent.id)).toBe(true);
-        await manager.cancelAgentRun(agent.id, { reason: "manual" });
-      }
-      await expect.poll(() => manager.hasInFlightRun(agent.id)).toBe(false);
-      await manager.flush();
-      after(manager.getAgent(agent.id));
-      expect(second.created).toEqual([]);
-      expect(await readTimeline(manager, agent.id)).not.toContain("switch: refused");
-      // Nothing confirmed the carry, so a later refusal can still recover.
-      expect((await storage.get(agent.id))?.profileSwitches?.at(-1)?.unconfirmedCarry).toEqual(
-        scenario.record.unconfirmedCarry,
-      );
-      expect(scenario.record.unconfirmedCarry).toBeDefined();
-    } finally {
-      owner.queue.close();
-      await manager.flush();
-      cleanup();
-    }
-  },
-);
-
-test("a carried session confirmed by a completed turn does not recover a later failure", async () => {
-  const scenario = await switchWithinFamily("carried");
-  const { workdir, storage, second, agent, manager, cleanup } = scenario;
-  const owner = await ownerQueue(manager, storage, workdir);
-  try {
-    second.script.outcomes.push({ reply: "parser checked" }, { fail: "internal error" });
-    await owner.send(agent.id, "check the parser");
-    await expect.poll(() => readTimeline(manager, agent.id)).toContain("assistant: parser checked");
-    await expect.poll(() => manager.getAgent(agent.id)?.lifecycle).toBe("idle");
-    await manager.flush();
-    expect((await storage.get(agent.id))?.profileSwitches?.at(-1)).toEqual(
-      expect.not.objectContaining({ unconfirmedCarry: expect.anything() }),
-    );
-    await owner.send(agent.id, "add tests");
-    await expect.poll(() => manager.getAgent(agent.id)?.lastError).toBe("internal error");
-    await manager.flush();
-    expect(second.created).toEqual([]);
-    expect(await readTimeline(manager, agent.id)).not.toContain("switch: refused");
-    expect(scenario.record.unconfirmedCarry).toBeDefined();
-  } finally {
-    owner.queue.close();
-    await manager.flush();
-    cleanup();
-  }
-});
-
-test("a failure of the recovered turn is an ordinary error, not a second recovery", async () => {
-  const scenario = await switchWithinFamily("carried");
-  const { workdir, storage, second, agent, manager, cleanup } = scenario;
-  const owner = await ownerQueue(manager, storage, workdir);
-  try {
-    second.script.outcomes.push({ fail: "invalid_encrypted_content" }, { fail: "overloaded" });
-    await owner.send(agent.id, "add tests");
-    await expect
-      .poll(() => manager.getAgent(agent.id)?.lastError, { timeout: 5_000 })
-      .toBe("overloaded");
-    await manager.flush();
-    expect(second.sessions).toHaveLength(1);
-    expect(manager.getAgent(agent.id)?.lifecycle).toBe("error");
-    const live = await readTimeline(manager, agent.id);
-    expect(live.filter((entry) => entry === "switch: refused")).toHaveLength(1);
-    expect(live.at(-1)).toBe("assistant: [System Error] overloaded");
-    expect(scenario.record.unconfirmedCarry).toBeDefined();
-  } finally {
-    owner.queue.close();
-    await manager.flush();
-    cleanup();
-  }
-});
 
 test("carried switch markers fall where their switches happened and drop no history", async () => {
   const at = (second: number | null, text: string): AgentStreamEvent => ({
