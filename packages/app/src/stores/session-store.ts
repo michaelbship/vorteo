@@ -742,6 +742,7 @@ function isSessionServerInfoUnchanged(input: {
   nextFeatures: ServerInfoStatusPayload["features"] | undefined;
   nextPermissions: ServerInfoStatusPayload["permissions"] | undefined;
   nextProjectsRoot: string | undefined;
+  nextOwnerCommandAccount: string | undefined;
   nextServerId: string;
 }): boolean {
   const {
@@ -761,6 +762,7 @@ function isSessionServerInfoUnchanged(input: {
     prevVersion === nextVersion &&
     currentServerInfo.desktopManaged === nextDesktopManaged &&
     currentServerInfo.projectsRoot === input.nextProjectsRoot &&
+    currentServerInfo.ownerCommandAccount === input.nextOwnerCommandAccount &&
     areServerCapabilitiesEqual(currentServerInfo.capabilities, nextCapabilities) &&
     areServerInfoFeaturesEqual(currentServerInfo.features, nextFeatures) &&
     JSON.stringify(currentServerInfo.permissions ?? null) ===
@@ -913,6 +915,7 @@ export const useSessionStore = create<SessionStore>()(
               nextFeatures,
               nextPermissions: info.permissions,
               nextProjectsRoot: info.projectsRoot,
+              nextOwnerCommandAccount: info.ownerCommandAccount,
               nextServerId: info.serverId,
             })
           ) {
@@ -935,6 +938,9 @@ export const useSessionStore = create<SessionStore>()(
                   ...(nextCapabilities ? { capabilities: nextCapabilities } : {}),
                   ...(nextFeatures ? { features: nextFeatures } : {}),
                   ...(info.projectsRoot ? { projectsRoot: info.projectsRoot } : {}),
+                  ...(info.ownerCommandAccount
+                    ? { ownerCommandAccount: info.ownerCommandAccount }
+                    : {}),
                   permissions: info.permissions,
                 },
               },
