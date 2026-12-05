@@ -4450,15 +4450,18 @@ export class AgentManager {
     return { sourceId: agentId + ":" + first.seq, prompt: first.item.text.trim() };
   }
 
-  /** Whether a person already messaged an agent in this workspace other than `agentId`. */
-  async hasPromptedOtherAgentInWorkspace(workspaceId: string, agentId: string): Promise<boolean> {
-    for (const agent of this.listAgents()) {
-      if (agent.workspaceId === workspaceId && agent.id !== agentId && agent.lastUserMessageAt) {
-        return true;
-      }
+  /**
+   * Whether the workspace holds any thread besides `agentId`, live or stored, archived or not.
+   * Imported threads may lack a message timestamp, so any record counts.
+   */
+  async hasOtherAgentInWorkspace(workspaceId: string, agentId: string): Promise<boolean> {
+    if (
+      this.listAgents().some((agent) => agent.workspaceId === workspaceId && agent.id !== agentId)
+    ) {
+      return true;
     }
     const stored = (await this.registry?.listByWorkspace(workspaceId)) ?? [];
-    return stored.some((record) => record.id !== agentId && Boolean(record.lastUserMessageAt));
+    return stored.some((record) => record.id !== agentId);
   }
 
   /**

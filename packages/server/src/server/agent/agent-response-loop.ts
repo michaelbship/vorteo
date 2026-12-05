@@ -79,6 +79,8 @@ export interface StructuredAgentGenerationOptions<T> {
   schema: z.ZodType<T> | JsonSchema;
   maxRetries?: number;
   schemaName?: string;
+  /** Aborting cancels the provider run and closes the temporary agent. */
+  signal?: AbortSignal;
 }
 
 export interface StructuredAgentGenerationWithFallbackOptions<T> {
@@ -100,6 +102,8 @@ export interface StructuredAgentGenerationWithFallbackOptions<T> {
    * Code's system prompt. Only for calls whose prompt carries all their source material.
    */
   lean?: boolean;
+  /** Aborting cancels the current provider run and tries no further providers. */
+  signal?: AbortSignal;
 }
 
 // Re-export from the legacy module path so existing server consumers keep working.
@@ -125,8 +129,7 @@ function leanMetadataConfig(
 ): Partial<AgentSessionConfig> {
   const overrides = options.agentConfigOverrides;
   if (options.lean !== true || overrides?.internal !== true) return {};
-  // Test doubles may stand in for the manager without the provider registry.
-  if (manager.supportsToolLessLaunch?.(provider) !== true) return {};
+  if (!manager.supportsToolLessLaunch(provider)) return {};
   return {
     toolAccess: "none",
     ...(overrides.systemPrompt ? {} : { systemPrompt: METADATA_SYSTEM_PROMPT }),
@@ -389,6 +392,8 @@ export async function generateStructuredAgentResponse<T>(
 ): Promise<T> {
   const { manager, agentConfig, agentId, persistSession, prompt, schema, maxRetries, schemaName } =
     options;
+  const { signal } = options;
+  signal?.throwIfAborted();
   const agent = await manager.createAgent(
     { ...agentConfig, cwd: await getProviderProbeCwd() },
     agentId,
@@ -397,9 +402,14 @@ export async function generateStructuredAgentResponse<T>(
       workspaceId: undefined,
     },
   );
+  // A cancelled run ends the turn; the finally block then closes the agent and its process.
+  const cancelRun = () => void manager.cancelAgentRun(agent.id).catch(() => undefined);
+  signal?.addEventListener("abort", cancelRun, { once: true });
   try {
     const caller: AgentCaller = async (nextPrompt) => {
+      signal?.throwIfAborted();
       const result = await manager.runAgent(agent.id, nextPrompt);
+      signal?.throwIfAborted();
       if (typeof result.finalText === "string" && result.finalText.length > 0) {
         return result.finalText;
       }
@@ -415,6 +425,7 @@ export async function generateStructuredAgentResponse<T>(
       schemaName,
     });
   } finally {
+    signal?.removeEventListener("abort", cancelRun);
     try {
       await manager.closeAgent(agent.id);
     } catch {
@@ -447,6 +458,7 @@ export async function generateStructuredAgentResponseWithFallback<T>(
     logger,
     runner,
     lean,
+    signal,
   } = options;
 
   if (providers.length === 0) {
@@ -483,6 +495,7 @@ export async function generateStructuredAgentResponseWithFallback<T>(
         maxRetries,
         schemaName,
         persistSession,
+        signal,
         agentConfig: {
           ...agentConfigOverrides,
           ...leanMetadataConfig(manager, candidate.provider, { agentConfigOverrides, lean }),
@@ -505,6 +518,8 @@ export async function generateStructuredAgentResponseWithFallback<T>(
       }
       return result;
     } catch (error) {
+      // An aborted call stops here instead of starting another provider.
+      if (signal?.aborted) throw error;
       attempts.push({
         provider: candidate.provider,
         model: candidate.model ?? null,

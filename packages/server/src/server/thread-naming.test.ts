@@ -16,7 +16,7 @@ function fixture(
     provider?: string;
     agentTitle?: string;
     workspaceTitle?: string | null;
-    otherThreadPrompted?: boolean;
+    otherThread?: boolean;
     manualProviders?: Array<{ provider: string; model?: string }>;
   } = {},
 ) {
@@ -33,7 +33,7 @@ function fixture(
     supportsToolLessLaunch: (provider: string) => provider.startsWith("claude"),
     getFirstAgentPrompt: async () => ({ sourceId: "agent:1", prompt: text }),
     getFirstWorkspacePrompt: async () => ({ sourceId: "agent:1", prompt: text }),
-    hasPromptedOtherAgentInWorkspace: async () => input.otherThreadPrompted ?? false,
+    hasOtherAgentInWorkspace: async () => input.otherThread ?? false,
     replaceTitleIfUnchanged: async (agentId: string, expected: string, next: string) => {
       if (agentTitles.get(agentId) !== expected) return false;
       agentTitles.set(agentId, next);
@@ -137,7 +137,7 @@ describe("thread naming", () => {
     },
     {
       case: "a later thread does not name the workspace",
-      setup: { otherThreadPrompted: true },
+      setup: { otherThread: true },
       expected: { agent: names[0], workspace: null },
     },
   ])("$case", async ({ setup, expected }) => {
@@ -184,14 +184,31 @@ describe("thread naming", () => {
     expect(manual.agentTitle()).toBe(names[0]);
   });
 
-  test("a message of a few words names itself without a model call", async () => {
-    const subject = fixture({ text: "fix the build" });
+  test("a message of a few words names only its tab, without a model call", async () => {
+    const subject = fixture({ text: "continue" });
 
     await subject.nameAgent();
 
     expect(subject.generate).not.toHaveBeenCalled();
-    expect(subject.agentTitle()).toBe("fix the build");
-    expect(subject.workspaceTitle()).toBe("fix the build");
+    expect(subject.agentTitle()).toBe("continue");
+    // The workspace keeps its folder or branch name rather than becoming "continue".
+    expect(subject.workspaceTitle()).toBeNull();
+  });
+
+  test("automatic naming and an open Rename dialog share one call", async () => {
+    const subject = fixture();
+
+    await Promise.all([
+      subject.nameAgent(),
+      subject.naming.suggestForAgent({
+        agentId: "agent",
+        provider: OWN_ACCOUNT,
+        cwd: "/tmp",
+        regenerate: false,
+      }),
+    ]);
+
+    expect(subject.generate).toHaveBeenCalledOnce();
   });
 
   test("a failed call keeps the first-line title and a later call still works", async () => {
@@ -210,11 +227,15 @@ describe("thread naming", () => {
     const subject = fixture();
     subject.generate.mockImplementation(() => new Promise(() => undefined));
     const stuck = [1, 2].map((index) =>
-      subject.naming.suggest({ text: `${message} ${index}`, cwd: "/tmp", provider: OWN_ACCOUNT }),
+      subject.naming.suggest({ text: `${index} ${message}`, cwd: "/tmp", provider: OWN_ACCOUNT }),
     );
     const settled = Promise.allSettled(stuck);
     await vi.advanceTimersByTimeAsync(NAMING_TIMEOUT_MS);
     expect((await settled).map((result) => result.status)).toEqual(["rejected", "rejected"]);
+    // Each stuck call was aborted, which cancels its provider run.
+    for (const index of [0, 1]) {
+      expect((subject.callArgs(index) as { signal: AbortSignal }).signal.aborted).toBe(true);
+    }
 
     subject.generate.mockResolvedValue({ titles: names });
     await expect(
@@ -229,7 +250,12 @@ describe("thread naming", () => {
         "workspace AUTO-naming",
         "Line one\nline two",
         "A name that runs on well past the forty character limit",
+        `${"x".repeat(39)}😀tail`,
       ]),
-    ).toEqual(["Workspace auto-naming", "A name that runs on well past the forty"]);
+    ).toEqual([
+      "Workspace auto-naming",
+      "A name that runs on well past the forty",
+      `${"x".repeat(39)}😀`,
+    ]);
   });
 });

@@ -8212,6 +8212,27 @@ test("a generated title replaces only the provisional title, so a rename made me
   expect((await storage.get(snapshot.id))?.title).toBe("Workspace auto-naming");
 });
 
+test("a workspace whose only thread was never messaged still holds another thread", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-other-thread-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const manager = new AgentManager({
+    clients: { codex: new TestAgentClient() },
+    registry: storage,
+    logger,
+    idFactory: () => "00000000-0000-4000-8000-000000000130",
+  });
+  // Like an imported thread: stored in the workspace with no message timestamp.
+  const imported = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+    workspaceId: "workspace-1",
+  });
+  expect((await storage.get(imported.id))?.lastUserMessageAt ?? null).toBeNull();
+
+  expect(await manager.hasOtherAgentInWorkspace("workspace-1", "new-thread")).toBe(true);
+  expect(await manager.hasOtherAgentInWorkspace("workspace-1", imported.id)).toBe(false);
+  await manager.closeAgent(imported.id);
+  expect(await manager.hasOtherAgentInWorkspace("workspace-1", "new-thread")).toBe(true);
+});
+
 test("updateAgentMetadata bumps updatedAt for stored agents", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-stored-metadata-updated-at-"));
   const storagePath = join(workdir, "agents");
