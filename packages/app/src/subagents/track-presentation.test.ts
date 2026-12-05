@@ -6,6 +6,8 @@ import {
   buildSubagentRowDetails,
   buildSubagentRowPresentationData,
   countFinishedSubagents,
+  foldsFinishedSubagents,
+  groupSubagentRows,
   resolveRowLabel,
 } from "./track-presentation";
 
@@ -28,6 +30,7 @@ function row(
         ? { phase: "open", turnId: null, startedAt: null, cancellationRequestId: null }
         : { phase: "idle", cancellationRequestId: null }),
     requiresAttention: overrides.requiresAttention ?? false,
+    pendingPermissionCount: overrides.pendingPermissionCount,
     createdAt: overrides.createdAt ?? new Date("2026-04-20T00:00:00.000Z"),
   };
 }
@@ -147,6 +150,31 @@ describe("countFinishedSubagents", () => {
         row({ id: "finished", status: "idle" }),
       ]),
     ).toBe(1);
+  });
+});
+
+describe("groupSubagentRows", () => {
+  const ids = (rows: SubagentRow[]) => rows.map((item) => item.id);
+
+  it("orders rows by what the reader would do, and folds finished ones only behind live work", () => {
+    const done = ["d1", "d2", "d3", "d4"].map((id) => row({ id }));
+    const groups = groupSubagentRows([
+      ...done,
+      row({ id: "working", status: "running" }),
+      row({ id: "starting", status: "initializing" }),
+      // Stopped on a permission prompt: its turn is still open, but it is waiting on the reader.
+      row({ id: "asking", status: "running", pendingPermissionCount: 1 }),
+      row({ id: "failed", status: "error" }),
+    ]);
+
+    expect(ids(groups.needsYou)).toEqual(["asking", "failed"]);
+    expect(ids(groups.working)).toEqual(["working", "starting"]);
+    expect(ids(groups.finished)).toEqual(["d1", "d2", "d3", "d4"]);
+    expect(foldsFinishedSubagents(groups)).toBe(true);
+    // A few finished rows take no more room than the fold, and a finished fan-out has nothing
+    // left to fold behind.
+    expect(foldsFinishedSubagents({ ...groups, finished: done.slice(0, 3) })).toBe(false);
+    expect(foldsFinishedSubagents(groupSubagentRows(done))).toBe(false);
   });
 });
 

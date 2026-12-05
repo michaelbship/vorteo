@@ -223,6 +223,8 @@ export interface ComposerTrackRowProps {
    */
   opensPage?: string;
   disabled?: boolean;
+  /** Set on a row that folds other rows, so assistive technology hears whether they are shown. */
+  expanded?: boolean;
   accessibilityLabel?: string;
   testID?: string;
 }
@@ -269,6 +271,7 @@ function TrackRowContent({
   inline,
   opensPage,
   disabled = false,
+  expanded,
   accessibilityLabel,
   accessibilityHint,
   testID,
@@ -304,6 +307,7 @@ function TrackRowContent({
         dataSet={menuDataSet}
         accessibilityLabel={accessibilityLabel}
         accessibilityHint={accessibilityHint}
+        aria-expanded={expanded}
         testID={testID}
         disabled={disabled}
         onPress={onPress}
