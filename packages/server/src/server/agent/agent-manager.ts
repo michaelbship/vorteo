@@ -4432,16 +4432,46 @@ export class AgentManager {
       (a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id),
     );
     for (const agent of ordered) {
-      // Read durable history directly so closed/archived sessions need not be resumed.
-      const rows = this.durableTimelineStore
-        ? await this.durableTimelineStore.getCommittedRows(agent.id)
-        : this.timelineStore.getRows(agent.id);
-      const first = rows.find((row) => row.item.type === "user_message" && row.item.text.trim());
-      if (first?.item.type === "user_message") {
-        return { sourceId: agent.id + ":" + first.seq, prompt: first.item.text.trim() };
-      }
+      const first = await this.getFirstAgentPrompt(agent.id);
+      if (first) return first;
     }
     return null;
+  }
+
+  /** The first non-empty message a person sent this agent, read from durable history. */
+  async getFirstAgentPrompt(agentId: string): Promise<{ sourceId: string; prompt: string } | null> {
+    if (this.isPrivateFactoryAcceptance(agentId)) return null;
+    // Read durable history directly so closed/archived sessions need not be resumed.
+    const rows = this.durableTimelineStore
+      ? await this.durableTimelineStore.getCommittedRows(agentId)
+      : this.timelineStore.getRows(agentId);
+    const first = rows.find((row) => row.item.type === "user_message" && row.item.text.trim());
+    if (first?.item.type !== "user_message") return null;
+    return { sourceId: agentId + ":" + first.seq, prompt: first.item.text.trim() };
+  }
+
+  /** Whether a person already messaged an agent in this workspace other than `agentId`. */
+  async hasPromptedOtherAgentInWorkspace(workspaceId: string, agentId: string): Promise<boolean> {
+    for (const agent of this.listAgents()) {
+      if (agent.workspaceId === workspaceId && agent.id !== agentId && agent.lastUserMessageAt) {
+        return true;
+      }
+    }
+    const stored = (await this.registry?.listByWorkspace(workspaceId)) ?? [];
+    return stored.some((record) => record.id !== agentId && Boolean(record.lastUserMessageAt));
+  }
+
+  /**
+   * Replaces an automatic title only while the stored title is still `expected`. It shares the
+   * lane that renames use, so a rename made while a name was being generated always wins.
+   */
+  async replaceTitleIfUnchanged(agentId: string, expected: string, next: string): Promise<boolean> {
+    return this.runLifecycleMutation(agentId, async () => {
+      const current = (await this.registry?.get(agentId))?.title ?? null;
+      if (current !== expected || !next.trim()) return false;
+      await this.updateAgentMetadataUnlocked(agentId, { title: next });
+      return true;
+    });
   }
 
   getTimeline(id: string): AgentTimelineItem[] {
@@ -11570,6 +11600,11 @@ export class AgentManager {
       current = definition.derivedFromProviderId;
     }
     return null;
+  }
+
+  /** Whether an agent on this provider can launch without tools; only Claude accounts can. */
+  supportsToolLessLaunch(provider: AgentProvider): boolean {
+    return this.resolveProviderFamily(provider) === TOOL_LESS_PROVIDER_FAMILY;
   }
 
   private assertToolLessProvider(provider: AgentProvider): void {

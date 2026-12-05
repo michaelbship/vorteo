@@ -8,6 +8,7 @@ import { z } from "zod";
 import {
   getStructuredAgentResponse,
   generateStructuredAgentResponseWithFallback,
+  METADATA_SYSTEM_PROMPT,
   StructuredAgentFallbackError,
   StructuredAgentResponseError,
   type AgentCaller,
@@ -188,6 +189,41 @@ describe("generateStructuredAgentResponseWithFallback", () => {
     expect(result).toEqual({ summary: "ok" });
     expect(calls).toEqual([{ provider: "claude", model: "haiku", persistSession: false }]);
     expect(manager.checkedProviders).toEqual(["claude"]);
+  });
+
+  it("runs internal metadata calls on a Claude account without tools or Claude Code's system prompt", async () => {
+    const manager = Object.assign(
+      createManager([
+        { provider: "claude-account-1", available: true, error: null },
+        { provider: "codex", available: true, error: null },
+      ]),
+      { supportsToolLessLaunch: (provider: string) => provider.startsWith("claude") },
+    );
+    const configs: Array<{ provider: string; toolAccess?: string; systemPrompt?: string }> = [];
+    const generate = (agentConfigOverrides?: { title: string; internal?: boolean }) =>
+      generateStructuredAgentResponseWithFallback({
+        manager,
+        prompt: "Return JSON",
+        schema,
+        providers: [{ provider: "claude-account-1", model: "haiku" }, { provider: "codex" }],
+        agentConfigOverrides,
+        runner: async (options) => {
+          const { provider, toolAccess, systemPrompt } = options.agentConfig;
+          configs.push({ provider, toolAccess, systemPrompt });
+          if (provider !== "codex") throw new Error("Claude unavailable");
+          return { summary: "ok" };
+        },
+      });
+
+    await generate({ title: "Thread names", internal: true });
+    await generate({ title: "Visible agent" });
+
+    expect(configs).toEqual([
+      { provider: "claude-account-1", toolAccess: "none", systemPrompt: METADATA_SYSTEM_PROMPT },
+      { provider: "codex", toolAccess: undefined, systemPrompt: undefined },
+      { provider: "claude-account-1", toolAccess: undefined, systemPrompt: undefined },
+      { provider: "codex", toolAccess: undefined, systemPrompt: undefined },
+    ]);
   });
 
   it("skips unavailable providers and uses the next available one", async () => {

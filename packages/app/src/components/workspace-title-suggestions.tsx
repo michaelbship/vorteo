@@ -17,6 +17,15 @@ interface Props {
   disabled: boolean;
 }
 
+interface ListProps {
+  queryKey: readonly unknown[];
+  fetchTitles: (regenerate: boolean) => Promise<string[]>;
+  onSelect: (title: string) => void;
+  disabled: boolean;
+  /** Prefix for test IDs, such as `workspace-title`. */
+  testIDPrefix: string;
+}
+
 const SuggestionSpinner = withUnistyles(LoadingSpinner, (theme) => ({
   color: theme.colors.foregroundMuted,
 }));
@@ -39,8 +48,67 @@ export function WorkspaceTitleSuggestions(props: Props) {
 }
 
 function AvailableSuggestions({ workspace, onSelect, disabled }: Props) {
+  const { serverId, workspaceId } = workspace;
+  const fetchTitles = useCallback(
+    async (regenerate: boolean) => {
+      const client = getHostRuntimeStore().getClient(serverId);
+      if (!client) throw new Error("Host disconnected. Reconnect and try again.");
+      return client.suggestWorkspaceTitles(workspaceId, regenerate);
+    },
+    [serverId, workspaceId],
+  );
+  return (
+    <TitleSuggestionList
+      queryKey={["workspace-title-suggestions", serverId, workspaceId]}
+      fetchTitles={fetchTitles}
+      onSelect={onSelect}
+      disabled={disabled}
+      testIDPrefix="workspace-title"
+    />
+  );
+}
+
+/**
+ * Names for an agent's tab from its first message. Older hosts lack the request, and the
+ * dialog renames without suggestions there, as it always has.
+ */
+export function AgentTitleSuggestions(props: {
+  serverId: string;
+  agentId: string;
+  onSelect: (title: string) => void;
+  disabled: boolean;
+}) {
+  // COMPAT(agentTitleSuggestions): added 2026-12-05, remove gate after 2027-06-05.
+  const supported = useHostFeature(props.serverId, "agentTitleSuggestions");
+  const { serverId, agentId } = props;
+  const fetchTitles = useCallback(
+    async (regenerate: boolean) => {
+      const client = getHostRuntimeStore().getClient(serverId);
+      if (!client) throw new Error("Host disconnected. Reconnect and try again.");
+      return client.suggestAgentTitles(agentId, regenerate);
+    },
+    [serverId, agentId],
+  );
+  if (!supported) return null;
+  return (
+    <TitleSuggestionList
+      queryKey={["agent-title-suggestions", serverId, agentId]}
+      fetchTitles={fetchTitles}
+      onSelect={props.onSelect}
+      disabled={props.disabled}
+      testIDPrefix="agent-title"
+    />
+  );
+}
+
+function TitleSuggestionList({
+  queryKey,
+  fetchTitles,
+  onSelect,
+  disabled,
+  testIDPrefix,
+}: ListProps) {
   const queryClient = useQueryClient();
-  const queryKey = ["workspace-title-suggestions", workspace.serverId, workspace.workspaceId];
   const refreshRequested = useRef(false);
   const cached = queryClient.getQueryState(queryKey);
   const suggestions = useFetchQuery({
@@ -48,12 +116,10 @@ function AvailableSuggestions({ workspace, onSelect, disabled }: Props) {
     enabled: !cached?.data || Date.now() - cached.dataUpdatedAt >= 30 * 60_000,
     queryKey,
     queryFn: async () => {
-      const client = getHostRuntimeStore().getClient(workspace.serverId);
-      if (!client) throw new Error("Host disconnected. Reconnect and try again.");
       // Only the Regenerate button requests new alternatives.
       const regenerate = refreshRequested.current;
       refreshRequested.current = false;
-      return client.suggestWorkspaceTitles(workspace.workspaceId, regenerate);
+      return fetchTitles(regenerate);
     },
     staleTimeMs: 30 * 60_000,
     retry: false,
@@ -68,7 +134,7 @@ function AvailableSuggestions({ workspace, onSelect, disabled }: Props) {
   const showError = suggestions.isError && !suggestions.isFetching;
   const showTitles = !suggestions.isError && !suggestions.isFetching;
   return (
-    <View style={styles.body} testID="workspace-title-suggestions">
+    <View style={styles.body} testID={`${testIDPrefix}-suggestions`}>
       <View style={styles.header}>
         <Text style={styles.hint}>Suggested titles</Text>
         <Button
@@ -76,12 +142,12 @@ function AvailableSuggestions({ workspace, onSelect, disabled }: Props) {
           size="md"
           onPress={regenerate}
           disabled={disabled || suggestions.isFetching}
-          testID="workspace-title-regenerate"
+          testID={`${testIDPrefix}-regenerate`}
         >
           {suggestions.isError ? "Retry" : "Regenerate"}
         </Button>
       </View>
-      <View style={styles.slots} testID="workspace-title-suggestion-slots">
+      <View style={styles.slots} testID={`${testIDPrefix}-suggestion-slots`}>
         {suggestions.isFetching ? (
           <View
             style={styles.status}
@@ -98,7 +164,7 @@ function AvailableSuggestions({ workspace, onSelect, disabled }: Props) {
             tinted
             title="Could not generate title suggestions"
             description={toErrorMessage(suggestions.error)}
-            testID="workspace-title-warning"
+            testID={`${testIDPrefix}-warning`}
           />
         ) : null}
         {showTitles

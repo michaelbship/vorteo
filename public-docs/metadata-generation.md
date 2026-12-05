@@ -12,12 +12,14 @@ Vorteo asks a language model to write short pieces of text for you so you don't 
 
 Vorteo generates these kinds of metadata:
 
-- **Workspace titles** — a short, task-shaped label for a workspace, shown in the sidebar.
+- **Thread and workspace names** — a 2 to 5 word name for a thread, made from the first message you send it. Its tab takes the first of three names; Rename offers all three. A workspace takes the same name from the first message sent in it, unless you have already named it.
 - **Worktree branch names** — a slug for a new worktree-isolated workspace's branch.
 - **Commit messages** — a concise message for the changes you're committing.
 - **Pull request title and body** — drafted from the diff when you open a PR.
 
-A workspace title and its branch name are produced together from the same prompt, but you configure their wording independently (see below).
+A worktree workspace's title and its branch name are produced together from the same prompt, but you configure their wording independently (see below). A message of five words or fewer is already a name, so it makes no call. A name you or an agent chose is never replaced.
+
+Each call sends only the opening 1,500 characters of the message. On a Claude account it runs without tools, project instructions or Claude Code's own system prompt, so a name costs about 1,250 input tokens.
 
 ## How a model is chosen
 

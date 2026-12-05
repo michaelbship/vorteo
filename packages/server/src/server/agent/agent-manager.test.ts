@@ -8181,6 +8181,37 @@ test("setTitle bumps updatedAt and persists title in the same snapshot write", a
   expect(live!.updatedAt.getTime()).toBeGreaterThan(Date.parse(before!.updatedAt));
 });
 
+test("a generated title replaces only the provisional title, so a rename made meanwhile wins", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-generated-title-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const manager = new AgentManager({
+    clients: { codex: new TestAgentClient() },
+    registry: storage,
+    logger,
+    idFactory: () => "00000000-0000-4000-8000-000000000129",
+  });
+  const snapshot = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+    workspaceId: undefined,
+  });
+  await manager.setTitle(snapshot.id, "Please rename the workspaces automatically and");
+
+  // A rename and the generated name race; the rename is queued first.
+  const rename = manager.updateAgentMetadata(snapshot.id, { title: "renaming tabs" });
+  const generated = manager.replaceTitleIfUnchanged(
+    snapshot.id,
+    "Please rename the workspaces automatically and",
+    "Workspace auto-naming",
+  );
+  await rename;
+  expect(await generated).toBe(false);
+  expect((await storage.get(snapshot.id))?.title).toBe("renaming tabs");
+
+  expect(
+    await manager.replaceTitleIfUnchanged(snapshot.id, "renaming tabs", "Workspace auto-naming"),
+  ).toBe(true);
+  expect((await storage.get(snapshot.id))?.title).toBe("Workspace auto-naming");
+});
+
 test("updateAgentMetadata bumps updatedAt for stored agents", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-stored-metadata-updated-at-"));
   const storagePath = join(workdir, "agents");

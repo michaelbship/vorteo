@@ -55,6 +55,7 @@ import {
 } from "../services/provider-login/create-account.js";
 import type { ProviderLoginService } from "../services/provider-login/service.js";
 import { WorkspaceTitleSuggestionError } from "./workspace-title-suggestions.js";
+import { TitleSuggestionError } from "./thread-naming.js";
 import { type WorkspaceRuntimeStore } from "./workspace-runtime-store/index.js";
 import type { AgentMessageDelivery } from "./agent/agent-messages/index.js";
 import { AgentDirectory } from "./agent/directory.js";
@@ -3926,6 +3927,8 @@ export class Session {
         return this.handleProjectRemoveRequest(msg);
       case "workspace.title.suggest.request":
         return this.handleWorkspaceTitleSuggestRequest(msg);
+      case "agent.title.suggest.request":
+        return this.handleAgentTitleSuggestRequest(msg);
       case "workspace.title.set.request":
         return this.handleWorkspaceTitleSetRequest(msg.workspaceId, msg.title, msg.requestId);
       case "workspace.project.set.request":
@@ -5069,11 +5072,45 @@ export class Session {
           requestId,
           titles: [],
           error:
-            error instanceof WorkspaceTitleSuggestionError
+            error instanceof WorkspaceTitleSuggestionError || error instanceof TitleSuggestionError
               ? error.message
               : "Could not generate title suggestions. Check the host's metadata provider and try again.",
         },
       });
+    }
+  }
+
+  private async handleAgentTitleSuggestRequest(
+    request: Extract<SessionInboundMessage, { type: "agent.title.suggest.request" }>,
+  ): Promise<void> {
+    const { agentId, requestId } = request;
+    const reply = (titles: string[], error: string | null) =>
+      this.emit({
+        type: "agent.title.suggest.response",
+        payload: { requestId, agentId, titles, error },
+      });
+    try {
+      const record = await this.agentStorage.get(agentId);
+      if (!record || record.internal) {
+        reply([], "Agent not found");
+        return;
+      }
+      const titles = await this.workspaceAutoName.threadNaming.suggestForAgent({
+        agentId,
+        cwd: record.cwd,
+        regenerate: request.regenerate === true,
+      });
+      reply(titles, null);
+    } catch (error) {
+      if (!(error instanceof TitleSuggestionError)) {
+        this.sessionLogger.warn({ err: error, agentId }, "Agent name suggestions failed");
+      }
+      reply(
+        [],
+        error instanceof TitleSuggestionError
+          ? error.message
+          : "Could not generate name suggestions. Check the host's metadata provider and try again.",
+      );
     }
   }
 
@@ -6196,6 +6233,14 @@ export class Session {
           { currentSelection: this.getFocusedAgentSelectionForCwd(resolvedIntent.config.cwd) },
         );
       }
+      this.scheduleCreatedAgentNaming({
+        agentId: snapshot.id,
+        cwd: resolvedIntent.config.cwd,
+        prompt: trimmedPrompt,
+        provisionalTitle,
+        chosenTitle: config.title,
+        createdByAgent: Boolean(msg.callerAgentId),
+      });
       this.createAgentLifecycleDispatch.registerAutoArchiveIfRequested({
         autoArchive,
         agentId: snapshot.id,
@@ -10800,6 +10845,30 @@ export class Session {
     }
   }
 
+  /**
+   * A person's new thread with no chosen title is named from its first message. Only its tab:
+   * a thread started with a prompt inside an existing workspace never renames the workspace
+   * (#1779), and a workspace created with the prompt is named by its own creation path.
+   */
+  private scheduleCreatedAgentNaming(input: {
+    agentId: string;
+    cwd: string;
+    prompt: string | undefined;
+    provisionalTitle: string | null;
+    chosenTitle: string | null | undefined;
+    createdByAgent: boolean;
+  }): void {
+    if (!input.prompt || input.createdByAgent || input.chosenTitle?.trim()) return;
+    this.workspaceAutoName.threadNaming.scheduleForAgent({
+      agentId: input.agentId,
+      workspaceId: null,
+      cwd: input.cwd,
+      text: input.prompt,
+      provisionalTitle: input.provisionalTitle,
+      currentSelection: this.getFocusedAgentSelectionForCwd(input.cwd),
+    });
+  }
+
   private async prepareAgentMessage(agentId: string, text: string): Promise<void> {
     await ensureAgentLoaded(agentId, {
       agentManager: this.agentManager,
@@ -10810,6 +10879,18 @@ export class Session {
     if (stored && !stored.title && !stored.lastUserMessageAt) {
       const { provisionalTitle } = resolveCreateAgentTitles({ initialPrompt: text });
       if (provisionalTitle) await this.agentManager.setTitle(agentId, provisionalTitle);
+      // The first message typed into a thread that already existed, such as the one created
+      // with an empty workspace, also names that workspace if no other thread was messaged.
+      if (provisionalTitle && !stored.internal) {
+        this.workspaceAutoName.threadNaming.scheduleForAgent({
+          agentId,
+          workspaceId: stored.workspaceId ?? null,
+          cwd: stored.cwd,
+          text,
+          provisionalTitle,
+          currentSelection: this.getFocusedAgentSelectionForCwd(stored.cwd),
+        });
+      }
     }
   }
 

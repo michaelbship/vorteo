@@ -4427,6 +4427,18 @@ class ClaudeAgentSession implements AgentSession {
     return { thinking: undefined, effort: undefined, ultracode: false };
   }
 
+  /**
+   * Uses Claude Code's preset system prompt and appends provider-agnostic agent prompts. An
+   * internal tool-less call, such as naming a thread, sends only its own prompt: the preset
+   * describes tools and project instructions it does not have.
+   */
+  private buildSystemPromptOption(appendedSystemPrompt: string): ClaudeOptions["systemPrompt"] {
+    if (this.config.internal === true && this.config.toolAccess === "none") {
+      return this.config.systemPrompt ?? "";
+    }
+    return { type: "preset", preset: "claude_code", append: appendedSystemPrompt };
+  }
+
   private buildAppendedSystemPrompt(): string {
     return (
       composeSystemPromptParts(this.config.systemPrompt, this.config.daemonAppendSystemPrompt) ?? ""
@@ -4526,13 +4538,7 @@ class ClaudeAgentSession implements AgentSession {
       agents: this.defaults?.agents,
       canUseTool: this.handlePermissionRequest,
       pathToClaudeCodeExecutable: claudeBinary,
-      // Use Claude Code preset system prompt and load CLAUDE.md files
-      // Append provider-agnostic system prompts for agents.
-      systemPrompt: {
-        type: "preset",
-        preset: "claude_code",
-        append: appendedSystemPrompt,
-      },
+      systemPrompt: this.buildSystemPromptOption(appendedSystemPrompt),
       settingSources: CLAUDE_SETTING_SOURCES,
       stderr: (data: string) => {
         this.captureStderr(data);

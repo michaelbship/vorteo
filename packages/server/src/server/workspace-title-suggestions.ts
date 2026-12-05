@@ -10,6 +10,7 @@ import {
   resolveStructuredGenerationProviders,
   type StructuredGenerationDaemonConfig,
 } from "./agent/structured-generation-providers.js";
+import type { ThreadNaming } from "./thread-naming.js";
 
 const TitlesSchema = z.object({ titles: z.array(z.string().min(1).max(80)).length(3) });
 
@@ -18,6 +19,8 @@ interface Options {
   providerSnapshotManager: Pick<ProviderSnapshotManager, "getSnapshot" | "listProviders">;
   readDaemonConfig: () => StructuredGenerationDaemonConfig;
   logger: StructuredGenerationLogger;
+  /** When set, offers the names automatic naming already generated for the first message. */
+  threadNaming?: Pick<ThreadNaming, "suggest">;
 }
 interface SuggestInput {
   workspaceId: string;
@@ -60,6 +63,13 @@ export class WorkspaceTitleSuggestions {
       throw new WorkspaceTitleSuggestionError(
         "Send a message before requesting title suggestions.",
       );
+    if (this.options.threadNaming) {
+      return this.options.threadNaming.suggest({
+        text: source.prompt,
+        cwd: input.cwd,
+        regenerate: input.regenerate,
+      });
+    }
     const { sourceId } = source;
     const prompt = source.prompt.slice(0, 16_000);
     const config = readDaemonConfig();

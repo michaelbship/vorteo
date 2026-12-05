@@ -1,5 +1,6 @@
 import type pino from "pino";
 import { WorkspaceTitleSuggestions } from "./workspace-title-suggestions.js";
+import { isSelfNamingMessage, ThreadNaming } from "./thread-naming.js";
 import type { FirstAgentContext } from "@getpaseo/protocol/messages";
 
 import { resolveFirstAgentPromptTitle } from "./agent/create-agent-title.js";
@@ -25,7 +26,7 @@ type CurrentSelection = GenerateBranchNameFromFirstAgentContextOptions["currentS
 
 interface WorkspaceAutoNameOptions {
   agentManager: AgentManager;
-  workspaceRegistry: Pick<WorkspaceRegistry, "update">;
+  workspaceRegistry: Pick<WorkspaceRegistry, "get" | "update">;
   workspaceGitService: WorkspaceGitService;
   providerSnapshotManager: ProviderSnapshotManager;
   readDaemonConfig: () => StructuredGenerationDaemonConfig;
@@ -41,6 +42,7 @@ interface ScheduleContext {
 }
 
 export class WorkspaceAutoName {
+  readonly threadNaming: ThreadNaming;
   readonly titleSuggestions: WorkspaceTitleSuggestions;
   private readonly agentManager: AgentManager;
   private readonly workspaceRegistry: Pick<WorkspaceRegistry, "update">;
@@ -52,9 +54,15 @@ export class WorkspaceAutoName {
   private readonly emitWorkspaceUpdateForWorkspaceId: (workspaceId: string) => Promise<void>;
   private readonly logger: pino.Logger;
   private readonly generateWorkspaceName: WorkspaceNameGenerator;
+  /** Directory workspaces share thread naming's call and cache unless a test injects a generator. */
+  private readonly nameDirectoriesWithThreadNaming: boolean;
 
   constructor(options: WorkspaceAutoNameOptions) {
-    this.titleSuggestions = new WorkspaceTitleSuggestions(options);
+    this.threadNaming = new ThreadNaming(options);
+    this.titleSuggestions = new WorkspaceTitleSuggestions({
+      ...options,
+      threadNaming: this.threadNaming,
+    });
     this.agentManager = options.agentManager;
     this.workspaceRegistry = options.workspaceRegistry;
     this.workspaceGitService = options.workspaceGitService;
@@ -66,6 +74,7 @@ export class WorkspaceAutoName {
     this.logger = options.logger;
     this.generateWorkspaceName =
       options.generateWorkspaceName ?? generateBranchNameFromFirstAgentContext;
+    this.nameDirectoriesWithThreadNaming = options.generateWorkspaceName === undefined;
   }
 
   scheduleForWorktree(
@@ -161,12 +170,7 @@ export class WorkspaceAutoName {
     firstAgentContext: FirstAgentContext;
     currentSelection: CurrentSelection;
   }): Promise<void> {
-    const generated = await this.generateFromContext({
-      cwd: input.cwd,
-      firstAgentContext: input.firstAgentContext,
-      currentSelection: input.currentSelection,
-    });
-    const title = generated?.title ?? null;
+    const title = await this.generateDirectoryTitle(input);
     if (!title) {
       return;
     }
@@ -177,6 +181,27 @@ export class WorkspaceAutoName {
       promptTitle: resolveFirstAgentPromptTitle(input.firstAgentContext),
     });
     await this.emitWorkspaceUpdateForWorkspaceId(input.workspaceId);
+  }
+
+  /** A directory has no branch to name, so the first thread's naming call names it too. */
+  private async generateDirectoryTitle(input: {
+    cwd: string;
+    firstAgentContext: FirstAgentContext;
+    currentSelection: CurrentSelection;
+  }): Promise<string | null> {
+    const prompt = input.firstAgentContext.prompt?.trim();
+    if (!this.nameDirectoriesWithThreadNaming || !prompt) {
+      const generated = await this.generateFromContext(input);
+      return generated?.title ?? null;
+    }
+    // A short message already is the provisional title; there is nothing better to buy.
+    if (isSelfNamingMessage(prompt)) return null;
+    const [first] = await this.threadNaming.suggest({
+      text: prompt,
+      cwd: input.cwd,
+      currentSelection: input.currentSelection ?? undefined,
+    });
+    return first ?? null;
   }
 
   private async applyGeneratedWorkspaceTitle(
