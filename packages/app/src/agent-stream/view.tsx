@@ -75,6 +75,7 @@ import type {
 import type { AgentScreenAgent } from "@/hooks/use-agent-screen-state-machine";
 import { useSessionStore } from "@/stores/session-store";
 import {
+  conversationLanding,
   useConversationTarget,
   useConversationTargetStore,
 } from "@/open-questions/conversation-target";
@@ -848,8 +849,12 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       if (!conversationTarget || timelineEpoch === null) return;
       if (handledConversationTargetRef.current === conversationTarget.requestId) return;
       handledConversationTargetRef.current = conversationTarget.requestId;
-      if (conversationTarget.seq === null) handleJumpOutcome("missing");
-      else jumpToPosition({ epoch: conversationTarget.epoch, seq: conversationTarget.seq });
+      const landing = conversationLanding(conversationTarget);
+      if (landing.kind === "end") {
+        viewportRef.current?.scrollToBottom("jump-to-bottom");
+        useConversationTargetStore.getState().clear(conversationTarget.requestId);
+      } else if (landing.kind === "missing") handleJumpOutcome("missing");
+      else jumpToPosition({ epoch: landing.epoch, seq: landing.seq });
     }, [conversationTarget, handleJumpOutcome, jumpToPosition, timelineEpoch]);
     useEffect(() => {
       if (!conversationTarget) cancelJump();

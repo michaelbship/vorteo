@@ -10943,23 +10943,23 @@ export class AgentManager {
     known?: AgentPermissionRequest,
   ): AgentPermissionRequest {
     const recorded = { ...known?.metadata, ...request.metadata };
-    if (typeof recorded.askedAt === "string") {
-      // Already recorded, by this daemon or by the provider: keep it, never restart the clock.
-      return { ...request, metadata: pickPermissionContext(recorded, request.metadata) };
+    // A time already recorded, by this daemon or by the provider, is kept: never restart the clock.
+    const metadata: Record<string, unknown> =
+      typeof recorded.askedAt === "string"
+        ? pickPermissionContext(recorded, request.metadata)
+        : { ...request.metadata, askedAt: new Date().toISOString() };
+    // The position is this daemon's alone to record. A provider that stamps its own time, as
+    // Claude does, has not recorded one.
+    if (typeof metadata.askedSeq !== "number" || typeof metadata.askedEpoch !== "string") {
+      const askedSeq = this.timelineStore.has(agent.id)
+        ? this.timelineStore.getLatestSeq(agent.id)
+        : null;
+      if (askedSeq !== null) {
+        metadata.askedSeq = askedSeq;
+        metadata.askedEpoch = this.timelineStore.getEpoch(agent.id);
+      }
     }
-    const askedSeq = this.timelineStore.has(agent.id)
-      ? this.timelineStore.getLatestSeq(agent.id)
-      : null;
-    return {
-      ...request,
-      metadata: {
-        ...request.metadata,
-        askedAt: new Date().toISOString(),
-        ...(askedSeq === null
-          ? {}
-          : { askedSeq, askedEpoch: this.timelineStore.getEpoch(agent.id) }),
-      },
-    };
+    return { ...request, metadata: metadata as NonNullable<AgentPermissionRequest["metadata"]> };
   }
 
   /**
