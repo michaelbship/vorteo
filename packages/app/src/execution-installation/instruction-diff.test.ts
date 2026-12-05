@@ -1,7 +1,27 @@
 import { describe, expect, it } from "vitest";
-import { diffInstructionLines } from "./instruction-diff";
+import { reviewInstructionLines } from "./instruction-diff";
 
-describe("diffInstructionLines", () => {
+const diffInstructionLines = (current: string, proposed: string) =>
+  reviewInstructionLines(current, proposed).filter((line) => line.kind !== "same");
+
+describe("reviewInstructionLines", () => {
+  it("keeps unchanged lines in place around each change", () => {
+    expect(reviewInstructionLines("a\nb\nc", "a\nx\nc")).toEqual([
+      { kind: "same", text: "a" },
+      { kind: "removed", text: "b" },
+      { kind: "added", text: "x" },
+      { kind: "same", text: "c" },
+    ]);
+  });
+
+  it("has no current lines when no instructions are set", () => {
+    expect(reviewInstructionLines("", "a\n\nb")).toEqual([
+      { kind: "added", text: "a" },
+      { kind: "added", text: "" },
+      { kind: "added", text: "b" },
+    ]);
+  });
+
   it("reports only removed and added lines in order", () => {
     expect(diffInstructionLines("a\nb\nc\nd", "a\nc\nd\ne")).toEqual([
       { kind: "removed", text: "b" },
