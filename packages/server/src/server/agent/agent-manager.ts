@@ -5654,9 +5654,10 @@ export class AgentManager {
   }
 
   /**
-   * The source account's native session, when the target account can carry it: two different
-   * accounts of one provider family whose clients both support the carry. Null starts a new
-   * session, as does a session id another thread already holds on the target account.
+   * The source's native session, when the target can carry it: the same account under another
+   * profile, or another account of the same provider family, where both clients support the
+   * carry. Null starts a new session, as does a session id another thread already holds on the
+   * target account.
    */
   private async locateNativeSwitchSession(input: {
     agentId: string;
@@ -5669,12 +5670,9 @@ export class AgentManager {
     if (!persistence || !target.carryNativeSession || this.isPrivateFactoryAcceptance(agentId))
       return null;
     const family = this.resolveProviderFamily(sourceProvider);
-    if (
-      sourceProvider === target.provider ||
-      !family ||
-      family !== this.resolveProviderFamily(target.provider)
-    )
-      return null;
+    if (sourceProvider !== target.provider) {
+      if (!family || family !== this.resolveProviderFamily(target.provider)) return null;
+    }
     try {
       // Two threads on one native session would overwrite each other's history.
       const sessionIds = new Set([persistence.sessionId, persistence.nativeHandle]);

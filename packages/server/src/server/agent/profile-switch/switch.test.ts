@@ -1205,14 +1205,23 @@ test("a switch keeps the thread, carries recorded context and replays every segm
   }
 });
 
-type CarryOutcome = "carried" | "declined" | "resume failed" | "held by another thread";
+type CarryOutcome =
+  | "carried"
+  | "same account"
+  | "declined"
+  | "resume failed"
+  | "held by another thread";
 const EARLIER_SWITCH = "This thread moved from A to B, with earlier context.";
 const RECORDED = "recorded: user_message:\nfix the parser\n\nassistant_message:\nparser fixed";
 
-/** A thread with two messages on `codex`, switched to its sibling account `codex-second`. */
+/**
+ * A thread with two messages on `codex`, switched to its sibling account `codex-second`, or
+ * to another profile on `codex` itself.
+ */
 async function switchWithinFamily(outcome: CarryOutcome) {
   const context = await fixture();
-  const { workdir, storage, codex, second, manager } = context;
+  const { workdir, storage, codex, manager } = context;
+  const second = outcome === "same account" ? codex : context.second;
   const agent = await manager.createAgent(
     { provider: "codex", cwd: workdir, systemPrompt: `Profile rules.\n\n${EARLIER_SWITCH}` },
     undefined,
@@ -1233,7 +1242,7 @@ async function switchWithinFamily(outcome: CarryOutcome) {
   const offered: string[] = [];
   second.carryNativeSession = async (source) => {
     offered.push(`${source.home}:${source.handle.sessionId}`);
-    return outcome === "declined" ? null : { ...source.handle, provider: "codex-second" };
+    return outcome === "declined" ? null : { ...source.handle, provider: second.provider };
   };
   if (outcome === "resume failed") second.resumeError = new Error("cannot resume");
   if (outcome === "held by another thread") {
@@ -1246,8 +1255,9 @@ async function switchWithinFamily(outcome: CarryOutcome) {
     if (!held) throw new Error("Missing the other thread");
     await storage.upsert({ ...held, persistence: { provider: "codex-second", sessionId } });
   }
+  const createdBefore = second.created.length;
   const switched = await manager.switchAgentProfile(agent.id, {
-    config: { provider: "codex-second", cwd: workdir },
+    config: { provider: second.provider, cwd: workdir },
     reason: "manual",
     carriedContextChars: 0,
     carryContext: (text) => `recorded: ${text}`,
@@ -1256,14 +1266,28 @@ async function switchWithinFamily(outcome: CarryOutcome) {
   const record = (await storage.get(agent.id))?.profileSwitches?.at(-1);
   if (!record) throw new Error("Missing the switch record");
   const historyDir = join(workdir, "agent-switch-history", agent.id);
-  return { ...context, agent, history, sessionId, offered, switched, record, historyDir };
+  const created = second.created.slice(createdBefore);
+  return {
+    ...context,
+    second,
+    agent,
+    history,
+    sessionId,
+    offered,
+    switched,
+    record,
+    historyDir,
+    created,
+  };
 }
 
 test.each([
   { outcome: "carried", offers: 1, resumes: 1, creates: 0, segments: 0 },
+  // Another profile on the same account keeps its session too.
+  { outcome: "same account", offers: 1, resumes: 1, creates: 0, segments: 0 },
   { outcome: "declined", offers: 1, resumes: 0, creates: 1, segments: 1 },
   { outcome: "resume failed", offers: 1, resumes: 0, creates: 1, segments: 1 },
-  { outcome: "held by another thread", offers: 0, resumes: 0, creates: 2, segments: 1 },
+  { outcome: "held by another thread", offers: 0, resumes: 0, creates: 1, segments: 1 },
 ] as const)(
   "a same-family switch resumes the carried native session or falls back ($outcome)",
   async ({ outcome, offers, resumes, creates, segments }) => {
@@ -1274,8 +1298,8 @@ test.each([
       expect(second.resumed.map((handle) => handle.sessionId)).toEqual(
         Array(resumes).fill(sessionId),
       );
-      expect(second.created).toHaveLength(creates);
-      expect(switched.provider).toBe("codex-second");
+      expect(scenario.created).toHaveLength(creates);
+      expect(switched.provider).toBe(second.provider);
       expect((await manager.getTimelineRows(agent.id)).at(-1)?.item).toEqual(record.marker);
       // A carried session holds its own history, so only a new session retains a segment.
       expect(readdirSync(scenario.historyDir)).toHaveLength(segments);
@@ -1285,7 +1309,7 @@ test.each([
         expect(record.marker).toMatchObject({ nativeSession: true, carriedContextChars: 0 });
         return;
       }
-      expect(second.created.at(-1)?.systemPrompt).toBe(RECORDED);
+      expect(scenario.created.at(-1)?.systemPrompt).toBe(RECORDED);
       expect(record.marker.carriedContextChars).toBe(RECORDED.length - "recorded: ".length);
       expect(record.marker).not.toHaveProperty("nativeSession");
     } finally {

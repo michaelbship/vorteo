@@ -145,6 +145,10 @@ test("an account switch carries a session's transcript, side folder and checkpoi
 
     await expect(carry()).resolves.toBe(true);
     expect(await readFile(carried, "utf8")).toBe('{"type":"user"}\n');
+    // Another profile on the same account: the session is already where it resumes.
+    await expect(
+      carryClaudeSession({ sessionId, cwd, sourceConfigDir: source, targetConfigDir: source }),
+    ).resolves.toBe(true);
     expect(await readFile(join(side, "tool-results", "one.txt"), "utf8")).toBe(
       "stored tool output",
     );
