@@ -1,0 +1,58 @@
+import type { AgentBackgroundWorkItem } from "@getpaseo/protocol/agent-background-work";
+import type { SidebarStateBucket } from "@/utils/sidebar-agent-state";
+
+/** What the app knows how to name. A newer daemon's kind or status falls back to `other`. */
+export type BackgroundWorkKind = "command" | "monitor" | "other";
+export type BackgroundWorkStatus =
+  | "running"
+  | "completed"
+  | "failed"
+  | "stopped"
+  | "lost"
+  | "other";
+
+const KINDS = new Set(["command", "monitor"]);
+const STATUSES = new Set(["running", "completed", "failed", "stopped", "lost"]);
+
+export function backgroundWorkKind(item: AgentBackgroundWorkItem): BackgroundWorkKind {
+  return KINDS.has(item.kind) ? (item.kind as BackgroundWorkKind) : "other";
+}
+
+export function backgroundWorkStatus(item: AgentBackgroundWorkItem): BackgroundWorkStatus {
+  return STATUSES.has(item.status) ? (item.status as BackgroundWorkStatus) : "other";
+}
+
+/**
+ * The status mark, in the vocabulary every other status icon in the app uses: the turning ring
+ * for work in flight, the failed dot, the alert for something the owner should look at, and the
+ * finished dot. A stopped row carries no mark, because nothing is wrong and nothing is moving.
+ */
+export function backgroundWorkStatusBucket(
+  status: BackgroundWorkStatus,
+): SidebarStateBucket | null {
+  switch (status) {
+    case "running":
+      return "running";
+    case "failed":
+      return "failed";
+    case "lost":
+      return "needs_input";
+    case "completed":
+      return "attention";
+    default:
+      return null;
+  }
+}
+
+/** Running work first in the order it started, then what has ended, most recent first. */
+export function orderBackgroundWork(
+  items: readonly AgentBackgroundWorkItem[],
+): AgentBackgroundWorkItem[] {
+  const running = items.filter((item) => item.status === "running");
+  const ended = items.filter((item) => item.status !== "running").toReversed();
+  return [...running, ...ended];
+}
+
+export function countRunningBackgroundWork(items: readonly AgentBackgroundWorkItem[]): number {
+  return items.filter((item) => item.status === "running").length;
+}
