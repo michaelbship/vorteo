@@ -1308,28 +1308,6 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         }),
       [client, pendingPermissionItems, resolvedServerId],
     );
-    const pendingQuestionsNode = useMemo(
-      () =>
-        renderPendingPermissionsNode({
-          pendingPermissions: pendingPermissionItems.filter(
-            (item) => item.request.kind === "question",
-          ),
-          client,
-          serverId: resolvedServerId,
-        }),
-      [client, pendingPermissionItems, resolvedServerId],
-    );
-    const pendingActionPermissionsNode = useMemo(
-      () =>
-        renderPendingPermissionsNode({
-          pendingPermissions: pendingPermissionItems.filter(
-            (item) => item.request.kind !== "question",
-          ),
-          client,
-          serverId: resolvedServerId,
-        }),
-      [client, pendingPermissionItems, resolvedServerId],
-    );
     const turnFooterNode = useMemo(
       () =>
         isTurnActive || bottomTurnFooterHost ? (
@@ -1488,7 +1466,8 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         existingTailSpacing,
       });
       return renderLiveAuxiliaryNode({
-        pendingPermissions: splitColumns ? pendingQuestionsNode : auxiliary.pendingPermissions,
+        // An approval stops the thread, so it stays with the conversation in every layout.
+        pendingPermissions: auxiliary.pendingPermissions,
         turnFooter: auxiliary.turnFooter,
         taskCards: splitColumns ? inlineCards : taskCards,
         queueCards:
@@ -1507,7 +1486,6 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     }, [
       auxiliary.pendingPermissions,
       auxiliary.turnFooter,
-      pendingQuestionsNode,
       bottomOverlayTailClearance,
       splitColumns,
       inlineCardsHost,
@@ -1591,7 +1569,6 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         <ToolCallSheetProvider>
           <WorkspaceCardsPortal key={cardsPortalHost} hostName={cardsPortalHost} agentId={agentId}>
             {taskCards}
-            {pendingActionPermissionsNode}
           </WorkspaceCardsPortal>
           <StreamColumns layout={columns} outline={outline} composer={composer}>
             <AssistantSelectionCopySurface style={stylesheet.container}>
@@ -1639,10 +1616,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
                 </View>
               )}
             </AssistantSelectionCopySurface>
-            <>
-              {taskCards}
-              {pendingActionPermissionsNode}
-            </>
+            {taskCards}
           </StreamColumns>
         </ToolCallSheetProvider>
       </ChatFind>
