@@ -7,6 +7,7 @@ import { mkdir } from "node:fs/promises";
 import type { Logger } from "pino";
 import { spawnProcess } from "../../../../../utils/spawn.js";
 import { terminateWithTreeKill } from "../../../../../utils/tree-kill.js";
+import { trackHelperProcess } from "../../../../../utils/helper-process-tracker.js";
 import {
   createProviderEnvSpec,
   resolveProviderLaunch,
@@ -89,6 +90,8 @@ export class V2Runtime {
     input.signal?.throwIfAborted();
     this.assertBridgePort();
     const selection = await raceProviderRefreshAbort(input.signal, this.selection);
+    // shutdown() can run during that wait; a start after it would never be stopped.
+    if (this.closed) throw new Error("OpenCode runtime is closed");
     let pending: Promise<Generation>;
     if (selection.kind !== "owned") {
       this.assertSharedConfiguration(input, selection);
@@ -291,8 +294,11 @@ export class V2Runtime {
               return null;
             })
         : Promise.resolve(null);
+    // Test teardown stops a helper whose owner never shut it down.
+    const untrack = trackHelperProcess(() => stop());
     const stop = () => {
       stopped ??= (async () => {
+        untrack();
         await terminateWithTreeKill(process, { gracefulTimeoutMs: 5_000, forceTimeoutMs: 1_000 });
         const entry = await record;
         if (entry) await managedProcesses?.remove(entry.id);

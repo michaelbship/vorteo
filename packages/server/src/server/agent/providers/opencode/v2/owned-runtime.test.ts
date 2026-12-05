@@ -1,9 +1,11 @@
+import { existsSync } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "vitest";
 import { createTestLogger } from "../../../../../test-utils/test-logger.js";
+import { stopTrackedHelperProcesses } from "../../../../../utils/helper-process-tracker.js";
 import { OpenCodeBridge } from "../bridge.js";
 import { provisionLocalBridge } from "./bridge-provisioning.js";
 import { V2Runtime } from "./runtime.js";
@@ -55,6 +57,87 @@ test("an owned helper uses an installed bridge once and survives catalog refresh
     await rm(root, { recursive: true, force: true });
   }
 }, 15_000);
+
+test("a runtime shut down while an acquire waits never starts a helper", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "paseo-opencode-closed-"));
+  const script = path.join(root, "server.cjs");
+  const launches = path.join(root, "launches");
+  await writeFile(
+    script,
+    `
+    require('node:fs').appendFileSync(${JSON.stringify(launches)}, process.pid + '\\n');
+    // A failing run must not leave this fake helper behind.
+    setTimeout(() => process.exit(0), 10_000).unref();
+    const http = require('node:http');
+    const server = http.createServer((_request, response) => {
+      response.writeHead(200, { 'content-type': 'application/json' });
+      response.end(JSON.stringify({ version: '2.0.10', pid: process.pid, urls: [], paths: { tmp: '/tmp' } }));
+    });
+    server.listen(0, '127.0.0.1', () => console.log('server listening on http://127.0.0.1:' + server.address().port));
+  `,
+  );
+  const runtime = new V2Runtime({
+    logger: createTestLogger(),
+    selection: { kind: "owned" },
+    settings: { command: { mode: "replace", argv: [process.execPath, script] } },
+  });
+  try {
+    const pending = runtime.acquire();
+    await runtime.shutdown();
+    await expect(pending).rejects.toThrow("OpenCode runtime is closed");
+    expect(existsSync(launches)).toBe(false);
+  } finally {
+    await runtime.shutdown();
+    if (existsSync(launches))
+      for (const pid of (await readFile(launches, "utf8")).split("\n").filter(Boolean))
+        try {
+          process.kill(Number(pid), "SIGTERM");
+        } catch {
+          // Already gone.
+        }
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("test teardown stops a helper whose runtime was never shut down", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "paseo-opencode-tracked-"));
+  const script = path.join(root, "server.cjs");
+  await writeFile(
+    script,
+    `
+    // A failing run must not leave this fake helper behind.
+    setTimeout(() => process.exit(0), 10_000).unref();
+    const http = require('node:http');
+    const server = http.createServer((_request, response) => {
+      response.writeHead(200, { 'content-type': 'application/json' });
+      response.end(JSON.stringify({ version: '2.0.10', pid: process.pid, urls: [], paths: { tmp: '/tmp' } }));
+    });
+    server.listen(0, '127.0.0.1', () => console.log('server listening on http://127.0.0.1:' + server.address().port));
+  `,
+  );
+  const runtime = new V2Runtime({
+    logger: createTestLogger(),
+    selection: { kind: "owned" },
+    settings: { command: { mode: "replace", argv: [process.execPath, script] } },
+  });
+  let pid = 0;
+  try {
+    const connection = await runtime.acquire();
+    pid = (await connection.client.server.info()).pid;
+    expect(await stopTrackedHelperProcesses()).toBe(1);
+    expect(() => process.kill(pid, 0)).toThrow();
+    expect(await stopTrackedHelperProcesses()).toBe(0);
+  } finally {
+    await runtime.shutdown();
+    if (pid)
+      try {
+        process.kill(pid, "SIGTERM");
+      } catch {
+        // Already gone.
+      }
+    await rm(root, { recursive: true, force: true });
+  }
+});
 
 test("reports a bridge port change that has not been applied", async () => {
   const root = await mkdtemp(path.join(tmpdir(), "paseo-opencode-port-"));
