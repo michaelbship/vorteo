@@ -6,6 +6,8 @@ import {
   buildSubagentRowDetails,
   buildSubagentRowPresentationData,
   countFinishedSubagents,
+  foldsFinishedSubagents,
+  groupSubagentRows,
   resolveRowLabel,
 } from "./track-presentation";
 
@@ -28,6 +30,7 @@ function row(
         ? { phase: "open", turnId: null, startedAt: null, cancellationRequestId: null }
         : { phase: "idle", cancellationRequestId: null }),
     requiresAttention: overrides.requiresAttention ?? false,
+    pendingPermissionCount: overrides.pendingPermissionCount,
     createdAt: overrides.createdAt ?? new Date("2026-04-20T00:00:00.000Z"),
   };
 }
@@ -77,6 +80,14 @@ describe("buildSubagentPillPresentation", () => {
       ],
       accessibilityLabel: "2 failed, 1 working",
     });
+  });
+
+  it("reports a child stopped on a permission prompt as needing input, not as working", () => {
+    const { segments } = pill([
+      row({ id: "a", status: "running" }),
+      row({ id: "b", status: "running", pendingPermissionCount: 1 }),
+    ]);
+    expect(segments.map((segment) => segment.bucket)).toEqual(["needs_input", "running"]);
   });
 
   it("names what it opens once every child is done", () => {
@@ -147,6 +158,47 @@ describe("countFinishedSubagents", () => {
         row({ id: "finished", status: "idle" }),
       ]),
     ).toBe(1);
+  });
+});
+
+describe("groupSubagentRows", () => {
+  const ids = (rows: SubagentRow[]) => rows.map((item) => item.id);
+  const provider = (id: string, status: ProviderSubagentRow["status"]): ProviderSubagentRow => ({
+    kind: "provider",
+    id,
+    parentAgentId: "parent",
+    provider: "claude",
+    title: "general-purpose",
+    description: id,
+    subtitle: null,
+    status,
+    requiresAttention: status === "failed",
+    createdAt: new Date("2026-04-20T00:00:00.000Z"),
+  });
+
+  it("orders rows by what the reader would do, and folds finished ones only behind live work", () => {
+    const done = ["d1", "d2", "d3"].map((id) => row({ id }));
+    const groups = groupSubagentRows([
+      ...done,
+      row({ id: "working", status: "running" }),
+      row({ id: "starting", status: "initializing" }),
+      // Stopped on a permission prompt: its turn is still open, but it is waiting on the reader.
+      row({ id: "asking", status: "running", pendingPermissionCount: 1 }),
+      row({ id: "failed", status: "error" }),
+      provider("native-failed", "failed"),
+      provider("native-canceled", "canceled"),
+    ]);
+
+    expect(ids(groups.needsYou)).toEqual(["asking", "failed", "native-failed"]);
+    expect(ids(groups.working)).toEqual(["working", "starting"]);
+    // The heading's count and the fold's label both read this list, so a failed row, which has
+    // stopped but still asks for the reader, is never called finished. A canceled one is.
+    expect(ids(groups.finished)).toEqual(["d1", "d2", "d3", "native-canceled"]);
+    expect(foldsFinishedSubagents(groups)).toBe(true);
+    // A few finished rows take no more room than the fold, and a finished fan-out has nothing
+    // left to fold behind.
+    expect(foldsFinishedSubagents({ ...groups, finished: done })).toBe(false);
+    expect(foldsFinishedSubagents(groupSubagentRows([...done, ...done]))).toBe(false);
   });
 });
 

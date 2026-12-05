@@ -21,7 +21,7 @@ import { Pressable, Text, View } from "react-native";
 import type { AgentAddress } from "@getpaseo/protocol/addresses";
 
 import { useTranslation } from "react-i18next";
-import { BrushCleaning, Archive, Unlink, X } from "lucide-react-native";
+import { BrushCleaning, Archive, ChevronDown, ChevronRight, Unlink, X } from "lucide-react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useProviderIcon } from "@/components/provider-icons";
 import { useHosts } from "@/runtime/host-runtime";
@@ -60,12 +60,18 @@ import {
   buildSubagentRowDetails,
   buildSubagentRowPresentationData,
   countFinishedSubagents,
+  foldsFinishedSubagents,
+  groupSubagentRows,
+  subagentRowGroup,
+  type SubagentRowGroup,
 } from "./track-presentation";
 
 const ThemedX = withUnistyles(X);
 const ThemedArchive = withUnistyles(Archive);
 const ThemedUnlink = withUnistyles(Unlink);
 const ThemedLoadingSpinner = withUnistyles(LoadingSpinner);
+const ThemedChevronDown = withUnistyles(ChevronDown);
+const ThemedChevronRight = withUnistyles(ChevronRight);
 
 const foregroundColorMapping = (theme: Theme) => ({ color: theme.colors.foreground });
 const foregroundMutedColorMapping = (theme: Theme) => ({
@@ -75,6 +81,10 @@ const foregroundMutedColorMapping = (theme: Theme) => ({
 const inheritedIconColorMapping = isWeb
   ? () => ({ color: "currentColor" })
   : foregroundMutedColorMapping;
+// Finished rows sit one step quieter than working ones, and so do their marks and actions.
+const quietIconColorMapping = isWeb
+  ? () => ({ color: "currentColor" })
+  : (theme: Theme) => ({ color: theme.colors.foregroundExtraMuted });
 
 export interface SubagentsTrackProps {
   inline?: boolean;
@@ -199,14 +209,31 @@ function SubagentsGroup({
     }
   }, [kind, onArchiveFinished, rows, serverId]);
   const title = kind === "paseo" ? t("subagents.workersTitle") : t("subagents.providerTitle");
-  const countBadge = useMemo(
-    () => <CountBadge label={String(rows.length)} accessibilityLabel={title} />,
-    [rows.length, title],
-  );
-  const working = rows.some(isActiveSubagent);
+  const groups = useMemo(() => groupSubagentRows(rows), [rows]);
+  const folds = foldsFinishedSubagents(groups);
+  const [finishedOpen, setFinishedOpen] = useState(false);
+  const toggleFinished = useCallback(() => setFinishedOpen((value) => !value), []);
+  // Finished over total, the way the Tasks card counts: a bare total cannot say how many are live.
+  // The same rows the fold names, so a failed worker is never counted as finished.
+  const finishedCount = groups.finished.length;
+  const countBadge = useMemo(() => {
+    const total =
+      rows.length === 1
+        ? t("subagents.pillLabelOne")
+        : t("subagents.pillLabelMany", { count: rows.length });
+    return (
+      <CountBadge
+        count={rows.length}
+        label={`${finishedCount} / ${rows.length}`}
+        accessibilityLabel={`${t("subagents.finishedCount", { count: finishedCount })}, ${total}`}
+        testID={`subagents-group-${kind}-count`}
+      />
+    );
+  }, [finishedCount, kind, rows.length, t]);
+  const activeCount = rows.filter(isActiveSubagent).length;
   const activityIndicator = useMemo(
-    () => (working ? <SubagentActivityRing count={rows.length} label={title} /> : null),
-    [working, rows.length, title],
+    () => (activeCount > 0 ? <SubagentActivityRing count={activeCount} label={title} /> : null),
+    [activeCount, title],
   );
   if (rows.length === 0 && status.kind === "idle") return null;
   const canClear = kind === "provider" || Boolean(onArchiveFinished);
@@ -240,18 +267,30 @@ function SubagentsGroup({
       </TaskCardActions>
     </>
   );
+  const renderRow = (row: SubagentRow) => (
+    <SubagentsTrackRow
+      key={row.kind === "paseo" ? `${row.address.serverId}:${row.id}` : row.id}
+      inline={inline}
+      row={row}
+      serverId={serverId}
+      sheetTabId={inline ? null : (rowActions.sheetTabFor?.(row)?.tab.tabId ?? null)}
+      {...rowActions}
+    />
+  );
+  // Ordered by what the reader would do about a row: act on it, watch it, or ignore it.
   const body = expanded ? (
     <View>
-      {rows.map((row) => (
-        <SubagentsTrackRow
-          key={row.kind === "paseo" ? `${row.address.serverId}:${row.id}` : row.id}
+      {groups.needsYou.map(renderRow)}
+      {groups.working.map(renderRow)}
+      {folds ? (
+        <FinishedFoldRow
           inline={inline}
-          row={row}
-          serverId={serverId}
-          sheetTabId={inline ? null : (rowActions.sheetTabFor?.(row)?.tab.tabId ?? null)}
-          {...rowActions}
+          count={groups.finished.length}
+          expanded={finishedOpen}
+          onPress={toggleFinished}
         />
-      ))}
+      ) : null}
+      {!folds || finishedOpen ? groups.finished.map(renderRow) : null}
     </View>
   ) : null;
   return (
@@ -269,6 +308,50 @@ function SubagentsGroup({
         </>
       )}
     </View>
+  );
+}
+
+/**
+ * The line finished rows fold behind while something is still live. It is a row, not a divider:
+ * it sits on the same rail and opens the rows in place.
+ */
+function FinishedFoldRow({
+  inline,
+  count,
+  expanded,
+  onPress,
+}: {
+  inline?: boolean;
+  count: number;
+  expanded: boolean;
+  onPress: () => void;
+}): ReactElement {
+  const { t } = useTranslation();
+  const label = t("subagents.finishedCount", { count });
+  const Chevron = expanded ? ThemedChevronDown : ThemedChevronRight;
+  const chevron = <Chevron size={ROW_ICON_SIZE} uniProps={quietIconColorMapping} />;
+  return (
+    <ComposerTrackRow
+      accessibilityLabel={label}
+      expanded={expanded}
+      inline={inline}
+      // The rows it reveals land inside the panel, so choosing it keeps the panel open.
+      closeOnSelect={false}
+      testID="subagents-track-finished-fold"
+      onPress={onPress}
+    >
+      {inline ? (
+        <TaskCardRowIcon style={styles.quietIconColor}>{chevron}</TaskCardRowIcon>
+      ) : (
+        <View style={styles.quietIconColor}>{chevron}</View>
+      )}
+      <Text
+        style={[styles.rowLabel, inline && taskCardStyles.rowText, styles.labelFinished]}
+        numberOfLines={1}
+      >
+        {label}
+      </Text>
+    </ComposerTrackRow>
   );
 }
 
@@ -418,6 +501,7 @@ export function SubagentsTrackRow({
   const displayLabel =
     presentation.titleState === "loading" ? t("common.states.loading") : presentation.label;
   const details = buildSubagentRowDetails(t, row);
+  const group = subagentRowGroup(row);
   const [detailsOpen, setDetailsOpen] = useState(false);
   // On touch, the first tap on a row shows its details and the next tap opens it. Native
   // tooltips dismiss through a modal that swallows that next tap, so the reveal outlives it.
@@ -473,6 +557,8 @@ export function SubagentsTrackRow({
       const icon = (
         <WorkspaceTabIcon
           presentation={presentation}
+          active={group === "needsYou"}
+          iconColor={group === "finished" ? styles.finishedTone.color : undefined}
           backdrop={pressed && !inline ? "surface2" : "surface1"}
         />
       );
@@ -499,7 +585,7 @@ export function SubagentsTrackRow({
                   icon
                 )}
                 <Text
-                  style={[styles.rowLabel, inline && taskCardStyles.rowText]}
+                  style={[styles.rowLabel, inline && taskCardStyles.rowText, labelStyleFor(group)]}
                   numberOfLines={1}
                   testID={`subagents-track-label-${row.id}`}
                 >
@@ -527,6 +613,7 @@ export function SubagentsTrackRow({
               rowId={row.id}
               displayLabel={displayLabel}
               revealOnHover={!actionsAlwaysVisible}
+              quiet={group === "finished"}
               onDetachPress={canDetach ? handleDetachPress : undefined}
               onArchivePress={handleArchivePress}
               providerNative={row.kind === "provider"}
@@ -546,6 +633,7 @@ export function SubagentsTrackRow({
       handleDetachPress,
       canArchive,
       canDetach,
+      group,
       presentation,
       remoteHostLabel,
       row.id,
@@ -578,6 +666,7 @@ function SubagentRowActions({
   displayLabel,
   compact,
   revealOnHover,
+  quiet,
   onDetachPress,
   onArchivePress,
   providerNative,
@@ -588,6 +677,8 @@ function SubagentRowActions({
   compact: boolean;
   /** Keep the actions invisible until the row is hovered or focused. */
   revealOnHover: boolean;
+  /** Rest one step dimmer, for a finished row. */
+  quiet: boolean;
   onDetachPress?: () => void;
   onArchivePress: () => void;
   providerNative: boolean;
@@ -605,6 +696,7 @@ function SubagentRowActions({
           accessibilityLabel={t("subagents.detachAction", { label: displayLabel })}
           tooltipLabel={t("subagents.detachTooltip")}
           inline={inline}
+          quiet={quiet}
           icon="detach"
           onPress={onDetachPress}
           testID={`subagents-track-detach-${rowId}`}
@@ -622,6 +714,7 @@ function SubagentRowActions({
           providerNative ? t("subagents.dismissTooltip") : t("subagents.archiveTooltip")
         }
         inline={inline}
+        quiet={quiet}
         icon={providerNative ? "dismiss" : "archive"}
         onPress={onArchivePress}
         testID={`subagents-track-archive-${rowId}`}
@@ -638,9 +731,11 @@ function renderSubagentActionIcon(
   icon: SubagentActionIcon,
   pressed: boolean,
   size: number,
+  quiet: boolean,
 ): ReactElement {
   // Hover brightens through the button's CSS color (`actionButton`); press stays in JS.
-  const uniProps = pressed ? foregroundColorMapping : inheritedIconColorMapping;
+  const restMapping = quiet ? quietIconColorMapping : inheritedIconColorMapping;
+  const uniProps = pressed ? foregroundColorMapping : restMapping;
   if (icon === "dismiss") return <ThemedX size={size} uniProps={uniProps} />;
   if (icon === "detach") {
     return <ThemedUnlink size={size} uniProps={uniProps} />;
@@ -654,11 +749,13 @@ function SubagentActionButton({
   testID,
   tooltipLabel,
   icon,
+  quiet,
   onPress,
 }: {
   accessibilityLabel: string;
   tooltipLabel: string;
   inline?: boolean;
+  quiet: boolean;
   icon: SubagentActionIcon;
   onPress: () => void;
   testID: string;
@@ -674,10 +771,13 @@ function SubagentActionButton({
           accessibilityLabel={accessibilityLabel}
           testID={testID}
           onPress={onPress}
-          style={[styles.actionButton, inline ? rowActionStyle : touch && styles.touchAction]}
+          style={[
+            quiet ? styles.actionButtonQuiet : styles.actionButton,
+            inline ? rowActionStyle : touch && styles.touchAction,
+          ]}
           hitSlop={inline ? undefined : 8}
         >
-          {({ pressed }) => renderSubagentActionIcon(icon, pressed, ROW_ICON_SIZE)}
+          {({ pressed }) => renderSubagentActionIcon(icon, pressed, ROW_ICON_SIZE, quiet)}
         </Pressable>
       </TooltipTrigger>
       <TooltipContent side="top" align="center" offset={8}>
@@ -711,6 +811,20 @@ const styles = StyleSheet.create((theme) => ({
     fontSize: theme.fontSize.base,
     color: theme.colors.foreground,
   },
+  // Three levels, one per group: bright asks for you, normal is working, quiet is finished. A
+  // finished row lifts back to normal under the pointer, because it is still a link.
+  labelNeedsYou: { color: theme.colors.foreground },
+  labelWorking: { color: theme.colors.foregroundMuted },
+  labelFinished: {
+    color: theme.colors.foregroundExtraMuted,
+    ...groupHoverStyle(COMPOSER_TRACK_ROW_HOVER_GROUP, { color: theme.colors.foregroundMuted }),
+  },
+  finishedTone: { color: theme.colors.foregroundExtraMuted },
+  quietIconColor: groupHoverStyle(
+    COMPOSER_TRACK_ROW_HOVER_GROUP,
+    { color: theme.colors.foregroundMuted },
+    { color: theme.colors.foregroundExtraMuted },
+  ),
   // Title over facts. The facts sit under the title rather than beside it, so a long task name
   // keeps the row's full width and neither line truncates the other.
   rowText: {
@@ -754,6 +868,12 @@ const styles = StyleSheet.create((theme) => ({
     justifyContent: "center",
     ...hoverStyle({ color: theme.colors.foreground }, { color: theme.colors.foregroundMuted }),
   },
+  actionButtonQuiet: {
+    padding: theme.spacing[1],
+    alignItems: "center",
+    justifyContent: "center",
+    ...hoverStyle({ color: theme.colors.foreground }, { color: theme.colors.foregroundExtraMuted }),
+  },
   tooltipText: {
     fontSize: theme.fontSize.sm,
     color: theme.colors.foreground,
@@ -770,3 +890,9 @@ const styles = StyleSheet.create((theme) => ({
 }));
 
 const HEADING_ICON = <TaskCardIcon kind="subagents" />;
+
+/** Read during render, so the colour follows the active theme. */
+function labelStyleFor(group: SubagentRowGroup) {
+  if (group === "needsYou") return styles.labelNeedsYou;
+  return group === "working" ? styles.labelWorking : styles.labelFinished;
+}
