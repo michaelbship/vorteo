@@ -16,6 +16,7 @@ import {
   AgentTimelineEntryPayloadSchema,
   WorkspaceScriptPayloadSchema,
   WorkspaceScriptRestartPreviewRequestSchema,
+  ProfileSwitchTimelineItemSchema,
 } from "./messages.js";
 
 test("profile switches retain legacy replies and optional preview results", () => {
@@ -535,6 +536,26 @@ test("profile switch markers parse and stay optional in requests and server feat
   expect(AgentTimelineItemPayloadSchema.parse(item)).toEqual(item);
   const abandoned = { ...item, carryAbandoned: true };
   expect(AgentTimelineItemPayloadSchema.parse(abandoned)).toEqual(abandoned);
+  const counts = {
+    userMessages: 2,
+    assistantMessages: 2,
+    agentMessages: 0,
+    toolCalls: 3,
+    compactionSummaries: 0,
+  };
+  const reported = {
+    ...item,
+    handoff: {
+      budgetChars: 50_000,
+      usedChars: 1200,
+      included: counts,
+      omitted: counts,
+      shortened: 1,
+    },
+  };
+  expect(AgentTimelineItemPayloadSchema.parse(reported)).toEqual(reported);
+  // A reader from before the report drops it and keeps the rest of the marker.
+  expect(ProfileSwitchTimelineItemSchema.omit({ handoff: true }).parse(reported)).toEqual(item);
   const request = {
     type: "agent.profile.switch.request",
     agentId: "agent",

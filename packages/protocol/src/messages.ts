@@ -1030,6 +1030,22 @@ const ProfileSwitchEndpointSchema = z.object({
   profileName: z.string().optional(),
 });
 
+const ProfileSwitchHandoffCountsSchema = z.object({
+  userMessages: z.number().nonnegative(),
+  assistantMessages: z.number().nonnegative(),
+  agentMessages: z.number().nonnegative(),
+  toolCalls: z.number().nonnegative(),
+  compactionSummaries: z.number().nonnegative(),
+});
+
+const ProfileSwitchHandoffReportSchema = z.object({
+  budgetChars: z.number().nonnegative(),
+  usedChars: z.number().nonnegative(),
+  included: ProfileSwitchHandoffCountsSchema,
+  omitted: ProfileSwitchHandoffCountsSchema,
+  shortened: z.number().nonnegative(),
+});
+
 export const ProfileSwitchTimelineItemSchema = z.object({
   type: z.literal("profile_switch"),
   switchId: z.string(),
@@ -1039,6 +1055,8 @@ export const ProfileSwitchTimelineItemSchema = z.object({
   carriedContextChars: z.number().nonnegative(),
   nativeSession: z.boolean().optional(),
   carryAbandoned: z.boolean().optional(),
+  // Optional: older daemons and retained markers have no report.
+  handoff: ProfileSwitchHandoffReportSchema.optional(),
 });
 
 // zod-aot 0.20.4 miscompiles this as a nested discriminated union by omitting

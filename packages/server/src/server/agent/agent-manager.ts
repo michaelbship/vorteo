@@ -202,7 +202,11 @@ import {
   type ProfileSwitchRecord,
 } from "./profile-switch/history.js";
 import { SwitchHistoryTooLargeError } from "./profile-switch/history-store.js";
-import { readCarriedInstructions, readRecordedContext } from "./profile-switch/context.js";
+import {
+  buildHandoff,
+  handoffBudgetChars,
+  readCarriedInstructions,
+} from "./profile-switch/context.js";
 import type {
   AgentToolAccessSetting,
   ProfileSwitchEndpoint,
@@ -349,6 +353,8 @@ export interface AgentProfileSwitchInput {
    * it: start a new session with recorded context, as a switch that cannot carry does.
    */
   recordedContextOnly?: boolean;
+  /** The target model's context size in tokens, when known; it sets the recorded context's budget. */
+  targetContextWindowTokens?: number;
   /** Captured without resuming the unavailable source account. Rechecked under the lifecycle lock. */
   storedSource?: { record: StoredAgentRecord; rows: AgentTimelineRow[] };
 }
@@ -5308,13 +5314,6 @@ export class AgentManager {
     return rows;
   }
 
-  /** Recorded text that a profile switch carries into the next session. */
-  async readSwitchContext(agentId: string): Promise<string> {
-    const agent = this.requireSessionAgent(agentId);
-    await this.hydrateTimelineFromLegacyProviderHistory(agent);
-    return readRecordedContext(this.timelineStore.getItems(agentId));
-  }
-
   /**
    * Moves an idle thread to another account or profile. Native sessions cannot
    * cross accounts, so the current one closes and the target starts a new one.
@@ -5601,13 +5600,19 @@ export class AgentManager {
     // A carried native session keeps its own history, so it needs no recorded context; it keeps
     // the context an earlier switch recorded, which its native history does not hold.
     const planSwitch = (nativeSession: boolean): ProfileSwitchPlan => {
-      const context =
+      // Projection merges each tool call's states, so a call is handed over once.
+      const handoff =
         nativeSession || !input.carryContext
           ? null
-          : readRecordedContext(sourceRows.map((row) => row.item));
+          : buildHandoff(
+              projectTimelineRows({ rows: sourceRows, mode: "projected" }).map(
+                (entry) => entry.item,
+              ),
+              handoffBudgetChars(input.targetContextWindowTokens),
+            );
       let instructions: string | undefined;
       if (nativeSession) instructions = readCarriedInstructions(source.config.systemPrompt);
-      else if (context !== null) instructions = input.carryContext?.(context);
+      else if (handoff !== null) instructions = input.carryContext?.(handoff.text);
       // A worker recovery already keeps the source's whole system prompt.
       const withInstructions = (config: AgentSessionConfig): AgentSessionConfig =>
         instructions && !config.systemPrompt?.includes(instructions)
@@ -5634,9 +5639,10 @@ export class AgentManager {
               source.runtimeInfo?.model ?? source.config.model,
             ),
             to: describeProfileEndpoint(planned, planned.model),
-            carriedContextChars: context === null ? input.carriedContextChars : context.length,
+            carriedContextChars: handoff === null ? input.carriedContextChars : handoff.text.length,
             ...(nativeSession ? { nativeSession: true } : {}),
             ...(input.recordedContextOnly ? { carryAbandoned: true } : {}),
+            ...(handoff ? { handoff: handoff.report } : {}),
           },
           // Another account may still refuse the carried session once it is used. A profile
           // change on one account cannot be refused, so it has nothing to confirm.
