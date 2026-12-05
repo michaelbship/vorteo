@@ -3,11 +3,14 @@ import { readFileSync } from "node:fs";
 import { logoPalette } from "../components/icons/vorteo-logo-palette";
 import { describe, expect, it } from "vitest";
 import {
+  CLASSIC_SHAPE,
   darkTheme,
   FONT_SIZE,
   getNextThemePreference,
   lightTheme,
   THEME_OPTIONS,
+  themeShapeFor,
+  VORTON_SHAPE,
   type Theme,
 } from "./theme";
 import { APPEARANCE_DEFINITIONS } from "./appearance-catalog";
@@ -160,7 +163,7 @@ describe("Theme catalog", () => {
       }
     }
   });
-  it("offers all six reference themes and system selection without retired choices", () => {
+  it("offers the six reference themes, the Classic pair and system selection", () => {
     expect(THEME_OPTIONS.map((option) => option.name)).toEqual([
       "starship-light",
       "starship-dark",
@@ -168,10 +171,29 @@ describe("Theme catalog", () => {
       "midas",
       "ember",
       "neon",
+      "paseo-dark",
+      "paseo-light",
       "auto",
     ]);
-    expect(getNextThemePreference("neon")).toBe("auto");
+    expect(getNextThemePreference("neon")).toBe("paseo-dark");
+    expect(getNextThemePreference("paseo-light")).toBe("auto");
     expect(getNextThemePreference("auto")).toBe("starship-light");
+  });
+
+  it("gives only the Classic pair its own shape and signals, and never on touch", () => {
+    for (const option of THEME_OPTIONS) {
+      if (!("theme" in option)) continue;
+      const { colors, shape, appearance } = option.theme;
+      const classic = appearance.mode === "classic";
+      expect(shape, option.name).toEqual(classic ? CLASSIC_SHAPE : VORTON_SHAPE);
+      expect(colors.footnoteDanger === colors.foregroundExtraMuted, option.name).toBe(!classic);
+      expect(colors.glyphMerged === colors.foregroundMuted, option.name).toBe(!classic);
+      expect(colors.artworkFilter === "none", option.name).toBe(classic);
+      expect(themeShapeFor(option.name, true), option.name).toBe(VORTON_SHAPE);
+      expect(themeShapeFor(option.name, false), option.name).toBe(shape);
+    }
+    expect(themeShapeFor("auto", false)).toBe(VORTON_SHAPE);
+    expect(themeShapeFor("plugin", false)).toBe(VORTON_SHAPE);
   });
 
   it("maps every appearance to a complete semantic theme and authored typography", () => {
@@ -323,6 +345,8 @@ describe("Vorton theme reference", () => {
     const rev = source.commit.slice(0, 7);
     for (const option of THEME_OPTIONS) {
       if (!("theme" in option)) continue;
+      // The Classic pair is upstream Paseo's palette, not a Vorton theme, so it has no reference.
+      if (option.theme.appearance.mode === "classic") continue;
       const roles = vorton.themes[option.name]?.roles;
       if (!roles) {
         problems.push(`${option.name} is missing from Vorton ${rev}.`);
