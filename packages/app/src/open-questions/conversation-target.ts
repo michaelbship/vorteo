@@ -82,6 +82,22 @@ export function openConversationTarget(
   return full;
 }
 
+/** Where the thread scrolls for a target: a recorded position, its end, or nowhere it can find. */
+export type ConversationLanding =
+  | { kind: "position"; epoch: string | null; seq: number }
+  | { kind: "end" }
+  | { kind: "missing" };
+
+export function conversationLanding(
+  target: Pick<ConversationTarget, "kind" | "seq" | "epoch">,
+): ConversationLanding {
+  // A pending approval stops its thread, so it is always the latest thing in it. It needs no
+  // recorded position, which older daemons and some providers never supplied.
+  if (target.kind === "permission") return { kind: "end" };
+  if (target.seq === null) return { kind: "missing" };
+  return { kind: "position", epoch: target.epoch, seq: target.seq };
+}
+
 /** The pending jump for one thread, or null. */
 export function useConversationTarget(serverId: string, agentId: string) {
   return useConversationTargetStore((state) =>
