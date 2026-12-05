@@ -1767,6 +1767,96 @@ test.each([false, true])(
   },
 );
 
+const CODE_WORD = "marigold-417";
+
+/**
+ * A thread on `codex` switched to its sibling account `codex-second` when neither client has a
+ * carry hook, as for Kimi, Cursor, Copilot and every other provider without native carry. The
+ * new session gets only the recorded handoff, so this returns the system prompt it was handed.
+ */
+async function switchWithoutNativeCarry() {
+  const context = await fixture();
+  const { workdir, storage, codex, second, manager } = context;
+  expect([codex.locateNativeSession, second.carryNativeSession]).toEqual([undefined, undefined]);
+  const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+    workspaceId: undefined,
+  });
+  await manager.appendTimelineItem(agent.id, {
+    type: "user_message",
+    text: "What does notes.txt say?",
+  });
+  await manager.appendTimelineItem(agent.id, {
+    type: "tool_call",
+    callId: "call-read-notes",
+    name: "shell",
+    status: "completed",
+    error: null,
+    detail: {
+      type: "shell",
+      command: "cat notes.txt",
+      output: `The code word is ${CODE_WORD}.`,
+      exitCode: 0,
+    },
+  });
+  await manager.appendTimelineItem(agent.id, {
+    type: "assistant_message",
+    text: "notes.txt holds the code word you asked about.",
+  });
+  const result = await switchAgentProfileCommand(
+    {
+      agentManager: manager,
+      agentStorage: storage,
+      logger: createTestLogger(),
+      getAgentProfiles: () => [{ id: "target", name: "Target", provider: "codex-second" }],
+      providerSnapshotManager: {
+        async resolveCreateConfig(
+          input: Parameters<ProviderSnapshotManager["resolveCreateConfig"]>[0],
+        ) {
+          return { modeId: input.requestedMode, featureValues: input.featureValues };
+        },
+        async *readSessionHistory() {},
+      },
+    },
+    { agentId: agent.id, provider: "codex-second", profileId: "target", explanation: "Continue" },
+    { includeResult: true },
+  );
+  await manager.flush();
+  expect(result.outcome).toBe("switched");
+  expect(second.resumed).toEqual([]);
+  expect(second.created).toHaveLength(1);
+  return { ...context, agent, handed: second.created[0]?.systemPrompt ?? "" };
+}
+
+// Today's floor: the handoff carries recorded user and assistant text only, so whatever the
+// thread learned from a tool stays behind.
+test("today's floor: a switch without native carry hands over recorded text but no tool output", async () => {
+  const { manager, agent, handed, cleanup } = await switchWithoutNativeCarry();
+  try {
+    expect(handed).toContain(
+      "<recorded-context>\n" +
+        "user_message:\nWhat does notes.txt say?\n\n" +
+        "assistant_message:\nnotes.txt holds the code word you asked about.\n" +
+        "</recorded-context>",
+    );
+    expect(handed).not.toContain(CODE_WORD);
+  } finally {
+    await manager.closeAgent(agent.id);
+    cleanup();
+  }
+});
+
+// Expected to fail until the handoff includes tool calls and bounded results. That change turns
+// this into a normal passing test and drops the floor's not-contain check.
+test.fails("a switch without native carry hands over the tool output it read", async () => {
+  const { manager, agent, handed, cleanup } = await switchWithoutNativeCarry();
+  try {
+    expect(handed).toContain(CODE_WORD);
+  } finally {
+    await manager.closeAgent(agent.id);
+    cleanup();
+  }
+});
+
 test("carried switch markers fall where their switches happened and drop no history", async () => {
   const at = (second: number | null, text: string): AgentStreamEvent => ({
     type: "timeline",
