@@ -87,6 +87,13 @@ test("an account switch carries a Codex thread without its account-bound reasoni
     await expect(carry(first, second, compacted)).resolves.toBe(false);
     await expect(readFile(join(second, DAY, compactedName), "utf8")).rejects.toThrow();
 
+    // Two accounts whose session folders are one linked folder already share the thread.
+    const pooled = join(root, "account-pooled");
+    await mkdir(pooled, { recursive: true });
+    await symlink(join(first, "sessions"), join(pooled, "sessions"));
+    await expect(carry(first, pooled)).resolves.toBe(true);
+    expect(await readFile(join(first, DAY, name), "utf8")).toBe(whole);
+
     // Nothing to carry, and a target that is a link is never written through.
     await expect(carry(first, second, randomUUID())).resolves.toBe(false);
     const linked = randomUUID();

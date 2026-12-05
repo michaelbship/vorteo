@@ -44,6 +44,8 @@ export async function carryClaudeSession(input: ClaudeSessionCarryInput): Promis
   const project = path.basename(path.dirname(sourceTranscript));
   const targetProject = path.join(targetRoot, "projects", project);
   const targetTranscript = path.join(targetProject, `${sessionId}.jsonl`);
+  // Accounts whose project folders are one linked folder already share the session.
+  if (await sameFile(sourceTranscript, targetTranscript)) return true;
   const targetSize = await regularFileSize(targetTranscript);
   if (targetSize !== null && !(await startsWith(sourceTranscript, targetTranscript, targetSize))) {
     return false;
@@ -71,6 +73,15 @@ export async function carryClaudeSession(input: ClaudeSessionCarryInput): Promis
     await fs.rm(staged, { force: true });
   }
   return true;
+}
+
+/** True when both paths reach one file, as they do through a linked folder. */
+async function sameFile(first: string, second: string): Promise<boolean> {
+  const [a, b] = await Promise.all([
+    fs.realpath(first).catch(() => null),
+    fs.realpath(second).catch(() => null),
+  ]);
+  return a !== null && a === b;
 }
 
 async function resolveRoot(dir: string): Promise<string> {

@@ -40,6 +40,8 @@ export async function carryCodexSession(input: CodexSessionCarryInput): Promise<
 
   const source = path.join(sourceRoot, relative);
   const target = path.join(targetRoot, relative);
+  // Accounts whose session folders are one linked folder already share the thread.
+  if (await sameFile(source, target)) return true;
   const existing = await entryKind(target);
   if (existing === "other" || (existing === "file" && !(await endsWithNewline(target)))) {
     return false;
@@ -182,6 +184,15 @@ async function listDirectories(folder: string): Promise<string[]> {
     .map((entry) => entry.name)
     .toSorted()
     .toReversed();
+}
+
+/** True when both paths reach one file, as they do through a linked folder. */
+async function sameFile(first: string, second: string): Promise<boolean> {
+  const [a, b] = await Promise.all([
+    fs.realpath(first).catch(() => null),
+    fs.realpath(second).catch(() => null),
+  ]);
+  return a !== null && a === b;
 }
 
 async function resolveRoot(dir: string): Promise<string> {

@@ -12,7 +12,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 
 import { getSessionInfo } from "@anthropic-ai/claude-agent-sdk";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
@@ -184,6 +184,20 @@ test("an account switch carries a session's transcript, side folder and checkpoi
         targetConfigDir: target,
       }),
     ).resolves.toBe(false);
+
+    // Two accounts whose project folders are one linked folder already share the session:
+    // nothing is copied onto itself.
+    const pooled = await ensureDir(join(root, "account-pooled"));
+    await ensureDir(join(pooled, "projects"));
+    await symlink(project, join(pooled, "projects", basename(project)));
+    const before = await readFile(transcript, "utf8");
+    await expect(
+      carryClaudeSession({ sessionId, cwd, sourceConfigDir: source, targetConfigDir: pooled }),
+    ).resolves.toBe(true);
+    expect(await readFile(transcript, "utf8")).toBe(before);
+    expect(await readFile(join(project, sessionId, "tool-results", "one.txt"), "utf8")).toBe(
+      "stored tool output",
+    );
 
     // A side folder that is itself a link is not read.
     const linked = randomUUID();
