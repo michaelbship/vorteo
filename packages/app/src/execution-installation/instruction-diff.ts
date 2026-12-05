@@ -66,3 +66,133 @@ export function reviewInstructionLines(current: string, proposed: string): Instr
   lines.push(...tail);
   return lines;
 }
+
+/**
+ * Characters that draw nothing or reorder what is drawn: format characters (zero-width, bidi
+ * controls, Unicode tags), private-use characters and control characters other than newline,
+ * carriage return and tab. The coordinator refuses them in proposed text and reasons; the
+ * review still names any it is given, so the owner never approves text that reads differently
+ * from what it is.
+ */
+const HIDDEN_CHARACTER = /[\p{Cf}\p{Co}]|(?![\n\r\t])\p{Cc}/gu;
+
+/** The text with each hidden character replaced by its visible code point, such as [U+200B]. */
+export function revealHiddenCharacters(text: string): { text: string; hidden: number } {
+  let hidden = 0;
+  const revealed = text.replace(HIDDEN_CHARACTER, (character) => {
+    hidden++;
+    const code = character.codePointAt(0) ?? 0;
+    return `[U+${code.toString(16).toUpperCase().padStart(4, "0")}]`;
+  });
+  return { text: revealed, hidden };
+}
+
+/**
+ * What applying a request does to the shared instructions as a whole. A stale request was
+ * written against text that has since changed, so it is shown as what it proposed, not as a
+ * change to the instructions in effect now. "none" is a proposal equal to the text in effect.
+ */
+export type InstructionEffect = "add" | "change" | "remove" | "none" | "stale";
+
+export interface InstructionRequestReview {
+  effect: InstructionEffect;
+  /**
+   * The lines to show: both texts merged in place, or only the proposal when stale. Hidden
+   * characters are named in the text; lines are compared before that, so a line that differs
+   * only by a hidden character is a change.
+   */
+  lines: InstructionReviewLine[];
+  added: number;
+  removed: number;
+  kept: number;
+  /** Added and removed lines carry marks only where they mix with kept lines. */
+  marked: boolean;
+  /** Anything but the Host credential, so a source this app does not know is never trusted. */
+  untrusted: boolean;
+  /** The agent's name for itself and its reason, with hidden characters named. */
+  requester: string;
+  reason: string;
+  /** Hidden characters in everything the agent wrote: its name, reason and proposed text. */
+  hidden: number;
+}
+
+/** The decisions the owner's review rests on, kept apart from how they are drawn. */
+export function reviewInstructionRequest(
+  request: { environment: string; appendSystemPrompt: string; requester?: string; reason?: string },
+  current: string,
+  stale: boolean,
+): InstructionRequestReview {
+  const lines = reviewInstructionLines(stale ? "" : current, request.appendSystemPrompt).map(
+    (line) => ({ kind: line.kind, text: revealHiddenCharacters(line.text).text }),
+  );
+  let added = 0;
+  let removed = 0;
+  for (const line of lines) {
+    if (line.kind === "added") added++;
+    else if (line.kind === "removed") removed++;
+  }
+  const kept = lines.length - added - removed;
+  let effect: InstructionEffect = "change";
+  if (stale) effect = "stale";
+  else if (added === 0 && removed === 0) effect = "none";
+  else if (kept === 0 && removed === 0) effect = "add";
+  else if (kept === 0 && added === 0) effect = "remove";
+  const requester = revealHiddenCharacters(request.requester ?? "");
+  const reason = revealHiddenCharacters(request.reason ?? "");
+  return {
+    effect,
+    lines,
+    added,
+    removed,
+    kept,
+    marked: effect === "change",
+    untrusted: request.environment !== "host",
+    requester: requester.text,
+    reason: reason.text,
+    hidden:
+      requester.hidden + reason.hidden + revealHiddenCharacters(request.appendSystemPrompt).hidden,
+  };
+}
+
+/** Unchanged lines kept around each change when the rest of a long run folds away. */
+const CONTEXT = 2;
+/** Runs of unchanged lines at least this long fold. */
+const FOLD_FROM = CONTEXT * 2 + 3;
+
+export type InstructionReviewRow =
+  | { line: InstructionReviewLine; key: number }
+  | { folded: number; key: number };
+
+/**
+ * The rows to draw: every changed line, and unchanged lines near one unless all are shown.
+ * A fold states how many lines it stands for, so nothing leaves the count unnoticed.
+ */
+export function foldInstructionLines(
+  lines: InstructionReviewLine[],
+  showAll: boolean,
+): InstructionReviewRow[] {
+  const rows: InstructionReviewRow[] = [];
+  let index = 0;
+  while (index < lines.length) {
+    if (lines[index].kind !== "same") {
+      rows.push({ line: lines[index], key: index });
+      index++;
+      continue;
+    }
+    let end = index;
+    while (end < lines.length && lines[end].kind === "same") end++;
+    const length = end - index;
+    if (showAll || length < FOLD_FROM) {
+      for (let at = index; at < end; at++) rows.push({ line: lines[at], key: at });
+    } else {
+      // A run at either edge of the document has a change on one side only.
+      const before = index === 0 ? 0 : CONTEXT;
+      const after = end === lines.length ? 0 : CONTEXT;
+      for (let at = index; at < index + before; at++) rows.push({ line: lines[at], key: at });
+      rows.push({ folded: length - before - after, key: index + before });
+      for (let at = end - after; at < end; at++) rows.push({ line: lines[at], key: at });
+    }
+    index = end;
+  }
+  return rows;
+}

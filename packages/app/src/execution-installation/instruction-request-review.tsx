@@ -7,43 +7,24 @@ import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { settingsStyles } from "@/styles/settings";
-import { reviewInstructionLines, type InstructionReviewLine } from "./instruction-diff";
+import {
+  foldInstructionLines,
+  reviewInstructionRequest,
+  type InstructionEffect,
+  type InstructionRequestReview,
+  type InstructionReviewLine,
+} from "./instruction-diff";
 
 export type InstructionRequest = InstructionRequestQuery["requests"][number];
 
-/**
- * What applying the request does to the shared instructions as a whole. A stale request was
- * written against text that has since changed, so it is shown as what it proposed, not as a
- * change to the instructions in effect now.
- */
-type Effect = "add" | "change" | "remove" | "stale";
-
-interface Counts {
-  added: number;
-  removed: number;
-  kept: number;
-}
-
-function countLines(lines: InstructionReviewLine[]): Counts {
-  const counts = { added: 0, removed: 0, kept: 0 };
-  for (const line of lines) {
-    if (line.kind === "added") counts.added++;
-    else if (line.kind === "removed") counts.removed++;
-    else counts.kept++;
-  }
-  return counts;
-}
-
-function effectOf(counts: Counts): Effect {
-  if (counts.kept === 0 && counts.removed === 0) return "add";
-  if (counts.kept === 0 && counts.added === 0) return "remove";
-  return "change";
-}
+type Effect = InstructionEffect;
+type Counts = Pick<InstructionRequestReview, "added" | "removed" | "kept">;
 
 const HEADLINE: Record<Effect, string> = {
   add: "wants to add instructions for all agents",
   change: "wants to change the instructions for all agents",
   remove: "wants to remove the instructions for all agents",
+  none: "sent a request that changes nothing",
   stale: "asked to change the instructions for all agents",
 };
 
@@ -56,6 +37,10 @@ function changeSummary(effect: Effect, counts: Counts): string {
     return counts.added
       ? "It was written for instructions that have since changed. This is the text it proposed."
       : "It was written for instructions that have since changed. It asked to remove them all.";
+  if (effect === "none")
+    return counts.kept
+      ? "This text matches the instructions in effect now."
+      : "No shared instructions are in effect, and this request proposes none.";
   if (effect === "add")
     return "No shared instructions are in effect today. Applying this adds the text below.";
   if (effect === "remove")
@@ -64,7 +49,6 @@ function changeSummary(effect: Effect, counts: Counts): string {
     counts.added ? `adds ${plural(counts.added, "line")}` : null,
     counts.removed ? `removes ${plural(counts.removed, "line")}` : null,
   ].filter(Boolean);
-  if (!parts.length) return "This text matches the instructions in effect now.";
   const kept = counts.kept === 1 ? "1 line stays" : `${counts.kept} lines stay`;
   return `Applying this ${parts.join(" and ")}. ${kept} the same.`;
 }
@@ -73,58 +57,18 @@ const DOCUMENT: Record<Effect, { title: string; badge: string; quiet: boolean }>
   add: { title: "Proposed instructions", badge: "Not in effect", quiet: false },
   change: { title: "Instructions after this change", badge: "Not in effect", quiet: false },
   remove: { title: "Current instructions", badge: "In effect now", quiet: true },
+  none: { title: "Current instructions", badge: "In effect now", quiet: true },
   stale: { title: "Proposed instructions", badge: "Cannot be applied", quiet: true },
 };
 
-/** Vorteo's account of applying, in the order an owner asks: who gets it, when, and how to undo. */
-const OUTCOME: Record<Exclude<Effect, "stale">, [string, string]> = {
-  add: [
-    "Every agent in this installation is given exactly the text above.",
-    "You can edit or clear it later in Agent tools, under System prompt.",
-  ],
-  change: [
-    "Every agent in this installation is given the text above, without the removed lines.",
-    "You can edit or clear it later in Agent tools, under System prompt.",
-  ],
-  remove: [
-    "Agents in this installation are no longer given any shared instructions.",
-    "You can add instructions again later in Agent tools, under System prompt.",
-  ],
-};
-
-/** Unchanged lines kept around each change when the rest of a long run folds away. */
-const CONTEXT = 2;
-/** Runs of unchanged lines at least this long fold. */
-const FOLD_FROM = CONTEXT * 2 + 3;
-
-type Row = { line: InstructionReviewLine; key: number } | { folded: number; key: number };
-
-/** The lines to draw: every change, and unchanged lines near one unless all are shown. */
-function documentRows(lines: InstructionReviewLine[], showAll: boolean): Row[] {
-  const rows: Row[] = [];
-  let index = 0;
-  while (index < lines.length) {
-    if (lines[index].kind !== "same") {
-      rows.push({ line: lines[index], key: index });
-      index++;
-      continue;
-    }
-    let end = index;
-    while (end < lines.length && lines[end].kind === "same") end++;
-    const length = end - index;
-    if (showAll || length < FOLD_FROM) {
-      for (let at = index; at < end; at++) rows.push({ line: lines[at], key: at });
-    } else {
-      // A run at either edge of the document has a change on one side only.
-      const before = index === 0 ? 0 : CONTEXT;
-      const after = end === lines.length ? 0 : CONTEXT;
-      for (let at = index; at < index + before; at++) rows.push({ line: lines[at], key: at });
-      rows.push({ folded: length - before - after, key: index + before });
-      for (let at = end - after; at < end; at++) rows.push({ line: lines[at], key: at });
-    }
-    index = end;
-  }
-  return rows;
+/** Who is given what once the request is applied. Removed lines are named only when shown. */
+function outcome(effect: Effect, counts: Counts): string {
+  if (effect === "none") return "Nothing changes for any agent.";
+  if (effect === "remove")
+    return "Agents in this installation are no longer given any shared instructions.";
+  return counts.removed
+    ? "Every agent in this installation is given the text above, without the removed lines."
+    : "Every agent in this installation is given exactly the text above.";
 }
 
 function sentAt(createdAt: string): string | null {
@@ -155,20 +99,23 @@ export function InstructionRequestReview({
   /** The request's actions, which belong to the panel that can decide it. */
   children: ReactNode;
 }) {
-  const lines = useMemo(
-    () => reviewInstructionLines(stale ? "" : current, request.appendSystemPrompt),
-    [current, request.appendSystemPrompt, stale],
+  const review = useMemo(
+    () => reviewInstructionRequest(request, current, stale),
+    [request, current, stale],
   );
-  const counts = useMemo(() => countLines(lines), [lines]);
-  const effect = stale ? "stale" : effectOf(counts);
+  const { effect, lines } = review;
   // The source comes from the submitting credential, never from agent-written text.
-  const fromDev = request.environment === "container";
+  const fromDev = review.untrusted;
   const sent = sentAt(request.createdAt);
   return (
     <View testID={`instruction-${request.id}`} style={[styles.review, divided && styles.divided]}>
       <View style={styles.lead}>
         <View style={styles.headline}>
-          <Text style={[settingsStyles.rowTitle, styles.headlineText]} accessibilityRole="header">
+          <Text
+            style={[settingsStyles.rowTitle, styles.headlineText]}
+            accessibilityRole="header"
+            testID={`instruction-${request.id}-headline`}
+          >
             {`A ${fromDev ? "Dev" : "Host"} agent ${HEADLINE[effect]}`}
           </Text>
           {stale ? <StatusBadge label="Stale" variant="muted" /> : null}
@@ -195,43 +142,72 @@ export function InstructionRequestReview({
         />
       ) : null}
 
+      {review.hidden ? (
+        <Alert
+          size="sm"
+          variant="error"
+          testID={`instruction-${request.id}-hidden`}
+          title="This request contains hidden characters"
+          description={`${plural(review.hidden, "character")} that would not show on screen ${review.hidden === 1 ? "is" : "are"} written out below in brackets, such as [U+200B]. Reject the request unless you expect them.`}
+        />
+      ) : null}
+
       <Section title="Who is asking">
         <Fact
           label="Sent from"
+          testID={`instruction-${request.id}-source`}
           value={fromDev ? "Dev" : "Host"}
           note={fromDev ? "Confirmed by Vorteo. Not trusted." : "Confirmed by Vorteo"}
         />
         <Fact
           label="Calls itself"
-          value={request.requester}
+          value={review.requester}
           note="Typed by the agent. Vorteo cannot confirm it."
+          testID={`instruction-${request.id}-requester`}
         />
         {sent ? <Fact label="Sent" value={sent} /> : null}
       </Section>
 
       <Section title="Why, in the agent's words">
         <View style={styles.quote}>
-          <Text selectable style={styles.quoteText}>
-            {request.reason}
+          <Text selectable style={styles.quoteText} testID={`instruction-${request.id}-reason`}>
+            {review.reason}
           </Text>
         </View>
       </Section>
 
       <Section title={stale ? "What it asked for" : "What it changes"}>
-        <Text style={styles.text}>{changeSummary(effect, counts)}</Text>
+        <Text style={styles.text}>{changeSummary(effect, review)}</Text>
         {lines.length ? (
-          <InstructionDocument requestId={request.id} effect={effect} lines={lines} />
+          <InstructionDocument
+            requestId={request.id}
+            effect={effect}
+            lines={lines}
+            marked={review.marked}
+          />
         ) : null}
       </Section>
 
       {effect === "stale" ? null : (
         <Section title="If you apply it">
-          <Bullet>{OUTCOME[effect][0]}</Bullet>
-          <Bullet>
-            New sessions start with the change. Running Cursor, Copilot, Kimi and Kiro sessions keep
-            the instructions they started with.
-          </Bullet>
-          <Bullet>{OUTCOME[effect][1]}</Bullet>
+          <Bullet>{outcome(effect, review)}</Bullet>
+          {effect === "none" ? null : (
+            <>
+              <Bullet>
+                New sessions start with the change. Running sessions keep the instructions they
+                have; reloading a session or restarting the daemon sends it the new text.
+              </Bullet>
+              <Bullet>
+                Cursor, Copilot, Kimi, Kiro and other ACP sessions always keep the instructions they
+                started with.
+              </Bullet>
+              <Bullet>
+                {effect === "remove"
+                  ? "You can add instructions again later in Agent tools, under System prompt."
+                  : "You can edit or clear it later in Agent tools, under System prompt."}
+              </Bullet>
+            </>
+          )}
         </Section>
       )}
       {children}
@@ -250,12 +226,23 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
   );
 }
 
-function Fact({ label, value, note }: { label: string; value: string; note?: string }) {
+function Fact({
+  label,
+  value,
+  note,
+  testID,
+}: {
+  label: string;
+  value: string;
+  note?: string;
+  /** Names the value alone, so a test can tell it from the label and note beside it. */
+  testID?: string;
+}) {
   return (
     <View style={styles.fact}>
       <Text style={styles.factLabel}>{label}</Text>
       <View style={styles.factBody}>
-        <Text selectable style={styles.factValue}>
+        <Text selectable style={styles.factValue} testID={testID}>
           {value}
         </Text>
         {note ? <Text style={styles.text}>{note}</Text> : null}
@@ -278,17 +265,24 @@ function InstructionDocument({
   requestId,
   effect,
   lines,
+  marked,
 }: {
   requestId: string;
   effect: Effect;
   lines: InstructionReviewLine[];
+  marked: boolean;
 }) {
   const [showAll, setShowAll] = useState(false);
   const toggle = useCallback(() => setShowAll((value) => !value), []);
-  const rows = useMemo(() => documentRows(lines, showAll), [lines, showAll]);
-  const foldable = useMemo(() => showAll || rows.some((row) => "folded" in row), [rows, showAll]);
-  // Marks only help when kept and changed lines mix; alone they read as part of the text.
-  const marked = effect === "change";
+  // Only a marked document folds: elsewhere every line is the change, or none is.
+  const rows = useMemo(
+    () => foldInstructionLines(lines, showAll || !marked),
+    [lines, marked, showAll],
+  );
+  const foldable = useMemo(
+    () => marked && (showAll || rows.some((row) => "folded" in row)),
+    [marked, rows, showAll],
+  );
   return (
     <SettingsExpansion testID={`instruction-${requestId}-proposed`}>
       <View style={styles.document}>
