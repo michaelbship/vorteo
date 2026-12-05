@@ -70,6 +70,11 @@ export function subagentRowGroup(row: SubagentRow): SubagentRowGroup {
   return isFinishedSubagent(row) ? "finished" : "working";
 }
 
+/**
+ * `finished` is the one meaning of "finished" in the card: the heading's count, the fold's label
+ * and the quiet text all read it. A failed row has stopped too, but it is under `needsYou`, so
+ * nothing calls it finished while it still asks for the reader.
+ */
 export type GroupedSubagentRows = Record<SubagentRowGroup, SubagentRow[]>;
 
 /** Splits rows by group. Each group keeps the order it was given, which is creation order. */

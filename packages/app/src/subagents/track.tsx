@@ -214,10 +214,8 @@ function SubagentsGroup({
   const [finishedOpen, setFinishedOpen] = useState(false);
   const toggleFinished = useCallback(() => setFinishedOpen((value) => !value), []);
   // Finished over total, the way the Tasks card counts: a bare total cannot say how many are live.
-  // A worker waiting on the reader has an idle status and an open turn, and is not finished.
-  const finishedCount = rows.filter(
-    (row) => isFinishedSubagent(row) && !isActiveSubagent(row),
-  ).length;
+  // The same rows the fold names, so a failed worker is never counted as finished.
+  const finishedCount = groups.finished.length;
   const countBadge = useMemo(() => {
     const total =
       rows.length === 1

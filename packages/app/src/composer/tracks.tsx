@@ -292,6 +292,11 @@ function TrackRowContent({
     [renderRow],
   );
 
+  // Native reads the state object; web needs the attribute, as on the pill's trigger.
+  const accessibilityState = useMemo(
+    () => (expanded === undefined ? undefined : { expanded }),
+    [expanded],
+  );
   const menuDataSet = useMemo(
     () => (inline ? undefined : { menuItem: "true", menuDisabled: disabled ? "true" : "false" }),
     [inline, disabled],
@@ -307,6 +312,7 @@ function TrackRowContent({
         dataSet={menuDataSet}
         accessibilityLabel={accessibilityLabel}
         accessibilityHint={accessibilityHint}
+        accessibilityState={accessibilityState}
         aria-expanded={expanded}
         testID={testID}
         disabled={disabled}
