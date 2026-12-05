@@ -8,10 +8,12 @@ export type AppearanceId =
   | "neon"
   | "midas"
   | "ember"
-  | "scriptorium";
+  | "scriptorium"
+  | "paseo-dark"
+  | "paseo-light";
 
 export type AppearanceSurface = "dark" | "light";
-export type AppearanceMode = "freed" | "starship";
+export type AppearanceMode = "freed" | "starship" | "classic";
 export type AppearanceEffects = "dramatic" | "restrained";
 export type AtmosphereChannel = "primary" | "secondary" | "tertiary";
 
@@ -151,6 +153,12 @@ const VORTEO_TYPOGRAPHY = {
   previewBodyFont: '"Barlow", sans-serif',
 } as const;
 
+// The Classic appearances keep the platform's own interface font.
+const CLASSIC_TYPOGRAPHY = {
+  previewDisplayFont: 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
+  previewBodyFont: 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
+} as const;
+
 export const APPEARANCE_DEFINITIONS: readonly AppearanceDefinition[] = [
   {
     id: "starship-light",
@@ -259,6 +267,30 @@ export const APPEARANCE_DEFINITIONS: readonly AppearanceDefinition[] = [
       renderer: "legacy",
       overlayEnabled: false,
     },
+  },
+  {
+    id: "paseo-dark",
+    name: "Classic",
+    tagline: "Stock Paseo, dark",
+    description:
+      "Paseo's original dark palette: a deeper canvas, brighter text, status colors and compact desktop controls.",
+    previewGradient: "linear-gradient(135deg, #141716 0%, #1E2120 55%, #20744A 100%)",
+    ...CLASSIC_TYPOGRAPHY,
+    surface: "dark",
+    mode: "classic",
+    effects: "restrained",
+  },
+  {
+    id: "paseo-light",
+    name: "Classic Light",
+    tagline: "Stock Paseo, light",
+    description:
+      "Paseo's original light palette: white surfaces, dark text, status colors and compact desktop controls.",
+    previewGradient: "linear-gradient(135deg, #ffffff 0%, #f4f4f5 55%, #239956 100%)",
+    ...CLASSIC_TYPOGRAPHY,
+    surface: "light",
+    mode: "classic",
+    effects: "restrained",
   },
 ] as const;
 
