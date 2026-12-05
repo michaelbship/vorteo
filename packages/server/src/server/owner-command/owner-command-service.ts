@@ -1,0 +1,279 @@
+import { randomUUID } from "node:crypto";
+import { userInfo } from "node:os";
+import type { Logger } from "pino";
+
+import {
+  formatAgentMessage,
+  formatOwnerCommandBody,
+  ownerCommandCallId,
+  projectAgentMessages,
+  type OwnerCommandSource,
+} from "../agent/agent-messages/index.js";
+import type { AgentPromptInput, AgentTimelineItem } from "../agent/agent-sdk-types.js";
+import type { SessionCredentialKind } from "../authorization/index.js";
+import { createExternalProcessEnv } from "../paseo-env.js";
+import {
+  runOwnerCommand,
+  type OwnerCommandResult,
+  type OwnerCommandRunner,
+} from "./run-owner-command.js";
+
+const OWNER_COMMAND_MAX_LENGTH = 10_000;
+/** Output arrives in bursts; clients get at most one live update per interval. */
+const LIVE_UPDATE_INTERVAL_MS = 150;
+
+export type OwnerCommandRefusalCode =
+  | "owner_app_only"
+  | "direct_connection_only"
+  | "invalid_command"
+  | "busy";
+
+export class OwnerCommandRefusal extends Error {
+  constructor(
+    public readonly code: OwnerCommandRefusalCode,
+    message: string,
+  ) {
+    super(message);
+    this.name = "OwnerCommandRefusal";
+  }
+}
+
+/**
+ * An owner command runs as the daemon's OS user and its record tells the agent "the owner ran
+ * this". Only a socket that proved it knows the daemon password may ask: the local credential
+ * file is readable by every agent process, and service, plugin and hub sessions are not the
+ * owner's app.
+ *
+ * A session routed through a host link is refused too. It carries the credential another
+ * daemon saved for this one, and any session on that daemon, an agent's shell included, can
+ * open such a route. The owner's app must be connected to this daemon directly.
+ */
+export function admitOwnerCommand(caller: {
+  principalId: string | null | undefined;
+  credential: SessionCredentialKind | null;
+  routed: boolean;
+}): OwnerCommandRefusal | null {
+  if (caller.principalId !== "owner" || caller.credential !== "password") {
+    return new OwnerCommandRefusal(
+      "owner_app_only",
+      "Only the owner's app, signed in with the daemon password, can run a command here",
+    );
+  }
+  if (caller.routed) {
+    return new OwnerCommandRefusal(
+      "direct_connection_only",
+      "A command can only be run from a direct connection to this server, not through another server",
+    );
+  }
+  return null;
+}
+
+/**
+ * A daemon started with a redirected HOME, as an installation that isolates its agents' home
+ * may be, can give owner commands the owner's real home with VORTEO_OWNER_COMMAND_HOME.
+ */
+export function ownerCommandEnvOverrides(env: NodeJS.ProcessEnv): Record<string, string> {
+  const home = env.VORTEO_OWNER_COMMAND_HOME?.trim();
+  return home ? { HOME: home } : {};
+}
+
+/** The OS account owner commands run as, for the composer to show before one is sent. */
+export function ownerCommandAccount(): string {
+  try {
+    return userInfo().username;
+  } catch {
+    return process.env.USER ?? process.env.USERNAME ?? "unknown";
+  }
+}
+
+/** The command to run, or null when it is empty or too long. */
+export function readOwnerCommand(command: string): string | null {
+  const trimmed = command.trim();
+  if (trimmed.length === 0 || trimmed.length > OWNER_COMMAND_MAX_LENGTH) return null;
+  return trimmed;
+}
+
+interface OwnerCommandDelivery {
+  recipientId: string;
+  messageId: string;
+  source: OwnerCommandSource;
+  prompt: AgentPromptInput;
+}
+
+export interface OwnerCommandServiceDependencies {
+  /** Loads the thread if needed and returns its working folder. */
+  resolveCwd(agentId: string): Promise<string>;
+  appendTimelineItem(agentId: string, item: AgentTimelineItem): Promise<unknown>;
+  emitLiveTimelineItem(agentId: string, item: AgentTimelineItem): Promise<unknown>;
+  /** Hands the finished command to the thread's agent; resolves once the provider has it. */
+  deliver(message: OwnerCommandDelivery): Promise<unknown>;
+  logger: Logger;
+  /** Variables added to the daemon's environment for owner commands only. */
+  envOverrides?: Record<string, string>;
+  run?: OwnerCommandRunner;
+}
+
+interface RunningOwnerCommand {
+  id: string;
+  abort: AbortController;
+  finished: Promise<void>;
+}
+
+export class OwnerCommandService {
+  private readonly running = new Map<string, RunningOwnerCommand>();
+  private closed = false;
+
+  constructor(private readonly dependencies: OwnerCommandServiceDependencies) {}
+
+  /** Starts the command and returns once its entry is in the thread. */
+  async start(input: { agentId: string; command: string }): Promise<{ commandId: string }> {
+    const command = readOwnerCommand(input.command);
+    if (!command || this.closed) {
+      throw new OwnerCommandRefusal("invalid_command", "The command is empty or too long");
+    }
+    const { agentId } = input;
+    if (this.running.has(agentId)) {
+      throw new OwnerCommandRefusal("busy", "Another command is still running in this thread");
+    }
+    const id = randomUUID();
+    const abort = new AbortController();
+    const entry: RunningOwnerCommand = { id, abort, finished: Promise.resolve() };
+    // Claimed before the first await, so two requests cannot both start.
+    this.running.set(agentId, entry);
+    try {
+      const cwd = await this.dependencies.resolveCwd(agentId);
+      await this.dependencies.appendTimelineItem(agentId, runningItem({ id, command, cwd }));
+      entry.finished = this.run({ agentId, id, command, cwd, signal: abort.signal }).finally(() => {
+        if (this.running.get(agentId) === entry) this.running.delete(agentId);
+      });
+    } catch (error) {
+      this.running.delete(agentId);
+      throw error;
+    }
+    return { commandId: id };
+  }
+
+  cancel(input: { agentId: string; commandId: string }): boolean {
+    const entry = this.running.get(input.agentId);
+    if (!entry || entry.id !== input.commandId) return false;
+    entry.abort.abort();
+    return true;
+  }
+
+  /** Stops every running command; none outlives the daemon. */
+  async close(): Promise<void> {
+    this.closed = true;
+    const entries = [...this.running.values()];
+    for (const entry of entries) entry.abort.abort();
+    await Promise.all(entries.map((entry) => entry.finished));
+  }
+
+  private async run(input: {
+    agentId: string;
+    id: string;
+    command: string;
+    cwd: string;
+    signal: AbortSignal;
+  }): Promise<void> {
+    const { agentId, id, command, cwd } = input;
+    const { logger } = this.dependencies;
+    let latest = "";
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const emitLive = () => {
+      timer = null;
+      void this.dependencies
+        .emitLiveTimelineItem(agentId, runningItem({ id, command, cwd, output: latest }))
+        .catch((err: unknown) => logger.debug({ err, agentId }, "Owner command update dropped"));
+    };
+
+    let result: OwnerCommandResult;
+    try {
+      result = await (this.dependencies.run ?? runOwnerCommand)({
+        command,
+        cwd,
+        env: createExternalProcessEnv(process.env, this.dependencies.envOverrides ?? {}),
+        signal: input.signal,
+        onOutput: (output) => {
+          latest = output;
+          timer ??= setTimeout(emitLive, LIVE_UPDATE_INTERVAL_MS);
+        },
+      });
+    } catch (error) {
+      result = {
+        outcome: "failed",
+        output: error instanceof Error ? error.message : String(error),
+      };
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+
+    try {
+      if (result.outcome === "canceled") {
+        // The owner stopped it, so the thread keeps the entry and the agent is not prompted.
+        await this.dependencies.appendTimelineItem(agentId, {
+          ...runningItem({ id, command, cwd, output: result.output }),
+          status: "canceled",
+        });
+        return;
+      }
+      const source: OwnerCommandSource = {
+        kind: "owner-command",
+        command,
+        outcome: result.outcome,
+        ...(result.exitCode !== undefined ? { exitCode: result.exitCode } : {}),
+        cwd,
+      };
+      const body = formatOwnerCommandBody(result.output);
+      // The entry the owner sees is the projection of what the agent receives, so both agree
+      // and a timeline rebuilt from provider history shows the same entry.
+      const envelope = formatAgentMessage({ id, source, text: body });
+      for (const item of projectAgentMessages({ type: "user_message", text: envelope })) {
+        await this.dependencies.appendTimelineItem(agentId, item);
+      }
+      // Not awaited: a busy agent takes the record at its next turn boundary, and the owner
+      // can run another command meanwhile.
+      void this.dependencies
+        .deliver({ recipientId: agentId, messageId: id, source, prompt: body })
+        .catch((err: unknown) => this.reportUndelivered(agentId, id, err));
+    } catch (err) {
+      await this.reportUndelivered(agentId, id, err);
+    }
+  }
+
+  private async reportUndelivered(agentId: string, commandId: string, err: unknown): Promise<void> {
+    this.dependencies.logger.warn(
+      { err, agentId, commandId },
+      "Owner command result was not delivered",
+    );
+    await this.dependencies
+      .appendTimelineItem(agentId, {
+        type: "notification",
+        level: "warning",
+        message: "The command's output could not be given to the agent",
+        details: err instanceof Error ? err.message : String(err),
+      })
+      .catch(() => undefined);
+  }
+}
+
+function runningItem(input: {
+  id: string;
+  command: string;
+  cwd: string;
+  output?: string;
+}): Extract<AgentTimelineItem, { type: "tool_call"; status: "running" }> {
+  return {
+    type: "tool_call",
+    callId: ownerCommandCallId(input.id),
+    name: "owner_command",
+    status: "running",
+    error: null,
+    detail: {
+      type: "shell",
+      command: input.command,
+      cwd: input.cwd,
+      ...(input.output ? { output: input.output } : {}),
+    },
+    metadata: { ownerCommand: true },
+  };
+}

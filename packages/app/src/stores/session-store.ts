@@ -304,6 +304,8 @@ export interface DaemonServerInfo {
   desktopManaged?: boolean;
   // COMPAT(projectsRoot): absent on daemons without a Projects folder.
   projectsRoot?: string;
+  // COMPAT(ownerCommand): absent on daemons that offer no owner commands.
+  ownerCommandAccount?: string;
   capabilities?: ServerCapabilities;
   features?: ServerInfoStatusPayload["features"];
   permissions?: ServerInfoStatusPayload["permissions"];
@@ -318,6 +320,9 @@ export function toDaemonServerInfo(serverInfo: ServerInfoStatusPayload): DaemonS
       ? { desktopManaged: serverInfo.desktopManaged }
       : {}),
     ...(serverInfo.projectsRoot ? { projectsRoot: serverInfo.projectsRoot } : {}),
+    ...(serverInfo.ownerCommandAccount
+      ? { ownerCommandAccount: serverInfo.ownerCommandAccount }
+      : {}),
     ...(serverInfo.capabilities ? { capabilities: serverInfo.capabilities } : {}),
     ...(serverInfo.features ? { features: serverInfo.features } : {}),
   };

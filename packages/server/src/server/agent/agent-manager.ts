@@ -204,7 +204,11 @@ import type {
   ProfileSwitchEndpoint,
   ProfileSwitchTimelineItem,
 } from "@getpaseo/protocol/agent-types";
-import { parseAgentMessage, projectAgentMessages } from "./agent-messages/index.js";
+import {
+  isOwnerCommandCallId,
+  parseAgentMessage,
+  projectAgentMessages,
+} from "./agent-messages/index.js";
 import { isStaleProviderSessionError } from "./stale-provider-session-error.js";
 import { isSessionHostFrameTooLargeError } from "../session-host/client.js";
 import {
@@ -10672,6 +10676,9 @@ export class AgentManager {
     turnId?: string,
     options?: { providerMessageId?: string },
   ): AgentStreamEvent {
+    // The daemon starts an owner command's entry outside any turn. Recording its delivery
+    // under a turn would give clients a second identity for the same entry.
+    if (item.type === "tool_call" && isOwnerCommandCallId(item.callId)) turnId = undefined;
     const row = this.recordTimeline(agentId, item, { ...options, turnId });
     const event: AgentStreamEvent = {
       type: "timeline",

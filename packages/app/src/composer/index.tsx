@@ -179,6 +179,8 @@ import { readClipboardImage } from "./clipboard-image";
 import { normalizeNativePastedImages, type NativePastedFile } from "./native-pasted-image";
 import { PluginResourceAttachmentPill, usePluginAttachmentPicker } from "@/plugins";
 import { resolveClientSlashCommand, type ClientSlashCommand } from "@/client-slash-commands";
+import { resolveOwnerCommand } from "./owner-command";
+import { ComposerOwnerCommandNotice } from "./owner-command-notice";
 import {
   appendWorkspaceFileAttachment,
   getWorkspaceFileAttachmentKey,
@@ -1285,6 +1287,9 @@ function ComposerContentImpl({
   const supportsMessageQueue = useSessionStore(
     (state) => state.sessions[serverId]?.serverInfo?.features?.durableMessageQueue === true,
   );
+  const supportsOwnerCommand = useSessionStore(
+    (state) => state.sessions[serverId]?.serverInfo?.features?.ownerCommand === true,
+  );
   const forgeAutoAttachRef = useRef<ReturnType<typeof useComposerForgeAutoAttach>>(null);
   const [isForgeResolving, setIsForgeResolving] = useState(false);
   const forgeConfiguration = useMemo(
@@ -1421,6 +1426,36 @@ function ComposerContentImpl({
       setSelectedAttachments,
       replaceUserInput,
     ],
+  );
+
+  const runOwnerCommand = useCallback(
+    (command: string, submittedText: string): boolean => {
+      if (!client || !agentId) return false;
+      if (blurOnSubmit) messageInputRef.current?.blur();
+      clearDraft("sent");
+      replaceUserInput("");
+      resetSuppression();
+      setSendError(null);
+      setIsProcessing(true);
+      // A refused command returns to the input, so the owner can send it another way.
+      const refuse = (message: string) => {
+        if (textSource.getSnapshot() === "") replaceUserInput(submittedText);
+        setSendError(message);
+      };
+      const run = async () => {
+        try {
+          const result = await client.runOwnerCommand(agentId, command);
+          if (!result.accepted) refuse(result.error ?? "The command could not be run.");
+        } catch (error) {
+          refuse(error instanceof Error ? toErrorMessage(error) : "The command could not be run.");
+        } finally {
+          setIsProcessing(false);
+        }
+      };
+      void run();
+      return true;
+    },
+    [agentId, blurOnSubmit, clearDraft, client, replaceUserInput, resetSuppression, textSource],
   );
 
   const runPluginClientSlashCommand = useCallback(
@@ -1746,6 +1781,12 @@ function ComposerContentImpl({
         commands: pluginClientSlashCommands,
       });
       if (pluginSlashCommand && runPluginClientSlashCommand(pluginSlashCommand)) return;
+      const ownerCommand = resolveOwnerCommand({
+        text: payload.text,
+        hasAttachments: outgoingAttachments.length > 0,
+        supported: supportsOwnerCommand && hasAgent,
+      });
+      if (ownerCommand && runOwnerCommand(ownerCommand, payload.text)) return;
 
       if (blurOnSubmit) {
         messageInputRef.current?.blur();
@@ -1759,7 +1800,10 @@ function ComposerContentImpl({
       runClientSlashCommand,
       pluginClientSlashCommands,
       runPluginClientSlashCommand,
+      hasAgent,
+      runOwnerCommand,
       sendMessageWithContent,
+      supportsOwnerCommand,
     ],
   );
 
@@ -1966,6 +2010,13 @@ function ComposerContentImpl({
         commands: pluginClientSlashCommands,
       });
       if (pluginSlashCommand && runPluginClientSlashCommand(pluginSlashCommand)) return;
+      // A command runs now, even while the agent works; its output reaches the agent after.
+      const ownerCommand = resolveOwnerCommand({
+        text: payload.text,
+        hasAttachments: outgoingAttachments.length > 0,
+        supported: supportsOwnerCommand && hasAgent,
+      });
+      if (ownerCommand && runOwnerCommand(ownerCommand, payload.text)) return;
       setSendError(null);
       setIsProcessing(true);
       try {
@@ -1984,7 +2035,10 @@ function ComposerContentImpl({
       pluginClientSlashCommands,
       queueMessage,
       runClientSlashCommand,
+      hasAgent,
+      runOwnerCommand,
       runPluginClientSlashCommand,
+      supportsOwnerCommand,
     ],
   );
 
@@ -2407,9 +2461,17 @@ function ComposerContentImpl({
       sendError ? (
         <ComposerSendError serverId={serverId} message={sendError} style={styles.sendErrorText} />
       ) : (
-        <ComposerQueuedNotice queuedAt={queuedAt} />
+        <>
+          <ComposerQueuedNotice queuedAt={queuedAt} />
+          <ComposerOwnerCommandNotice
+            serverId={serverId}
+            agentId={hasAgent ? agentId : undefined}
+            textSource={textSource}
+            hasAttachments={selectedAttachments.length > 0}
+          />
+        </>
       ),
-    [queuedAt, sendError, serverId],
+    [agentId, hasAgent, queuedAt, selectedAttachments.length, sendError, serverId, textSource],
   );
   const githubEmptyText = githubSearchResultsQuery.isFetching
     ? t("composer.github.searching")

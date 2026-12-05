@@ -24,6 +24,12 @@ import {
   sendPreparedPromptToAgent,
   waitForAgentRunStartWithTimeout,
 } from "./agent/agent-prompt.js";
+import { ensureAgentLoaded } from "./agent/agent-loading.js";
+import {
+  OwnerCommandService,
+  ownerCommandAccount,
+  ownerCommandEnvOverrides,
+} from "./owner-command/owner-command-service.js";
 import { createToolHosts } from "./agent/host-operations/index.js";
 import { HOST_ROUTE_OPCODE } from "@getpaseo/protocol/binary-frames/index";
 import { DaemonLinkEndpoint, VirtualHostSocket } from "./connected-hosts/index.js";
@@ -642,6 +648,7 @@ export class VoiceAssistantWebSocketServer {
   private readonly agentStorage: AgentStorage;
   private readonly messageReceipts: MessageReceipts;
   readonly agentMessages: AgentMessageDelivery;
+  readonly ownerCommands: OwnerCommandService;
   private readonly creationService: CreationService;
   private readonly projectRegistry: ProjectRegistry;
   private readonly workspaceRegistry: WorkspaceRegistry;
@@ -853,6 +860,17 @@ export class VoiceAssistantWebSocketServer {
               { err, agentId: batch.recipientId, messageIds: batch.messageIds },
               "Agent message batch dispatch failed",
             ),
+    });
+    this.ownerCommands = new OwnerCommandService({
+      resolveCwd: async (agentId) =>
+        (await ensureAgentLoaded(agentId, { agentManager, agentStorage, logger: this.logger })).cwd,
+      appendTimelineItem: (agentId, item) => agentManager.appendTimelineItem(agentId, item),
+      emitLiveTimelineItem: (agentId, item) => agentManager.emitLiveTimelineItem(agentId, item),
+      // A steer: the record joins a running turn, or starts one when the thread is idle.
+      deliver: (message) =>
+        this.agentMessages.enqueue({ ...message, activeTurnBehavior: "steer" }).dispatched,
+      logger: this.logger.child({ module: "owner-command" }),
+      envOverrides: ownerCommandEnvOverrides(process.env),
     });
     this.messageReceipts = new MessageReceipts(join(paseoHome, "agent-requests"));
     this.creationService = new CreationService(
@@ -1440,9 +1458,15 @@ export class VoiceAssistantWebSocketServer {
     }
   }
 
+  /** Owner commands stop first, so none finishes into a delivery queue that is closing. */
+  public async closeAgentDeliveries(): Promise<void> {
+    await this.ownerCommands.close();
+    await this.agentMessages.close();
+  }
+
   public async close(): Promise<void> {
     this.prepareForShutdown();
-    await this.agentMessages.close();
+    await this.closeAgentDeliveries();
     await this.connectedHosts.close();
     this.unsubscribeSpeechReadiness?.();
     this.unsubscribeSpeechReadiness = null;
@@ -2044,6 +2068,7 @@ export class VoiceAssistantWebSocketServer {
       agentStorage: this.agentStorage,
       messageReceipts: this.messageReceipts,
       agentMessages: this.agentMessages,
+      ownerCommands: this.ownerCommands,
       creationService: this.creationService,
       projectRegistry: this.projectRegistry,
       workspaceRegistry: this.workspaceRegistry,
@@ -2418,6 +2443,7 @@ export class VoiceAssistantWebSocketServer {
         ? { projectsRoot: this.daemonRuntimeConfig.projectsFolder.root }
         : {}),
       ...(this.serverCapabilities ? { capabilities: this.serverCapabilities } : {}),
+      ...(this.passwordHash ? { ownerCommandAccount: ownerCommandAccount() } : {}),
       features: {
         // COMPAT(workspaceTitleSuggestions): added in v0.7.2, remove gate after 2027-03-10.
         // Advertise RPC support independently of catalog freshness.
@@ -2459,8 +2485,15 @@ export class VoiceAssistantWebSocketServer {
         // has no session that could use it.
         // COMPAT(previewStopOutcome): added in Vorteo 2026-11, remove gate after 2027-05-23.
         // Outcomes name their mode, so a client can word a failed stop as a stop.
+        // COMPAT(ownerCommand): added in Vorteo 2026-12, remove gate after 2027-06-05.
+        // Owner commands accept only password-admitted sessions, as preview restart does.
         ...(this.passwordHash
-          ? { previewRestart: true, previewStop: true, previewStopOutcome: true }
+          ? {
+              previewRestart: true,
+              previewStop: true,
+              previewStopOutcome: true,
+              ownerCommand: true,
+            }
           : {}),
         workspaceSetupObservation: true,
         workspaceSortTimes: true,

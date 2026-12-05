@@ -3229,7 +3229,7 @@ export async function createPaseoDaemon(
     wsServer?.agentMessages.refuseReplayable(new RestartHoldError());
     await new Promise<void>((resolve) => setImmediate(resolve));
     await finishSubscriptions.close();
-    await wsServer?.agentMessages.close();
+    await wsServer?.closeAgentDeliveries();
     agentManager.prepareForShutdown();
     await restartRecovery.captureRunningAgents();
     await closeAllAgents(logger, agentManager);
