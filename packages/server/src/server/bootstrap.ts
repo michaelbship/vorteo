@@ -2223,6 +2223,7 @@ export async function createPaseoDaemon(
   await scheduleService.start();
 
   agentManager.setAgentArchivedCallback(async (agentId) => {
+    void wsServer?.ownerCommands.stopThread(agentId);
     try {
       await scheduleService.completeForAgent(agentId);
     } catch (error) {

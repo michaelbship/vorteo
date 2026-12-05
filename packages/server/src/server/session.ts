@@ -625,7 +625,7 @@ export interface SessionOptions {
   agentStorage: AgentStorage;
   messageReceipts: Pick<MessageReceipts, "send">;
   agentMessages: AgentMessageDelivery;
-  ownerCommands?: Pick<OwnerCommandService, "start" | "cancel">;
+  ownerCommands?: Pick<OwnerCommandService, "start" | "cancel" | "stopThread" | "forgetThread">;
   creationService: Pick<CreationService, "create" | "subscribe">;
   projectRegistry: ProjectRegistry;
   workspaceRegistry: WorkspaceRegistry;
@@ -1056,7 +1056,9 @@ export class Session {
   private readonly workspaceScripts: WorkspaceScriptsService;
   private readonly messageReceipts: Pick<MessageReceipts, "send">;
   private readonly agentMessages: AgentMessageDelivery;
-  private readonly ownerCommands: Pick<OwnerCommandService, "start" | "cancel"> | undefined;
+  private readonly ownerCommands:
+    | Pick<OwnerCommandService, "start" | "cancel" | "stopThread" | "forgetThread">
+    | undefined;
   private readonly createAgentLifecycleDispatch: CreateAgentLifecycleDispatch;
   private readonly creationService: Pick<CreationService, "create" | "subscribe">;
 
@@ -4509,6 +4511,9 @@ export class Session {
       if (workspace) assertWorkspaceNotSystemManaged(workspace);
     }
 
+    // Stopped before the thread closes, so its last entry is written while the thread exists.
+    await this.ownerCommands?.stopThread(agentId);
+
     // File-backed storage still needs an early delete fence before closeAgent().
     beginAgentDeleteIfSupported(this.agentStorage, agentId);
 
@@ -4528,6 +4533,7 @@ export class Session {
     try {
       await this.agentStorage.remove(agentId);
       await this.agentManager.deleteAgentState(agentId);
+      await this.ownerCommands?.forgetThread(agentId);
       // Directory removal is daemon-wide; agent_deleted below stays a source-scoped RPC reply.
       if (knownAgent) this.agentManager.notifyAgentRemoved(knownAgent);
     } catch (error) {
@@ -9780,6 +9786,20 @@ export class Session {
     }
   }
 
+  /**
+   * Null when this socket may run an owner command. Every input is the socket's own: the
+   * credential its hello proved and whether it is a channel another daemon opened. The
+   * session-wide routed flag comes from a hello, which any socket resuming this client's
+   * session can send, so it is not consulted.
+   */
+  ownerCommandRefusal(source: object | undefined): OwnerCommandRefusal | null {
+    return admitOwnerCommand({
+      principalId: this.principalId,
+      credential: this.credentialFor(source),
+      routed: this.hostLinkFor(source) !== null,
+    });
+  }
+
   private async handleOwnerCommandRunRequest(
     request: AgentOwnerCommandRunRequest,
     source?: object,
@@ -9800,12 +9820,7 @@ export class Session {
       });
     };
     // Checked before the thread is looked up, so a refused caller learns nothing about it.
-    const refusal = admitOwnerCommand({
-      principalId: this.principalId,
-      credential: this.credentialFor(source),
-      // The socket's own kind, not the hello's client-declared flag.
-      routed: this.isRouted() || this.hostLinkFor(source) !== null,
-    });
+    const refusal = this.ownerCommandRefusal(source);
     if (refusal || !this.ownerCommands) {
       respond(request.agentId, null, refusal ?? new Error("Owner commands are not available"));
       return;
@@ -9847,12 +9862,7 @@ export class Session {
         type: "agent.owner_command.cancel.response",
         payload: { requestId, agentId, commandId, canceled, error },
       });
-    const refusal = admitOwnerCommand({
-      principalId: this.principalId,
-      credential: this.credentialFor(source),
-      // The socket's own kind, not the hello's client-declared flag.
-      routed: this.isRouted() || this.hostLinkFor(source) !== null,
-    });
+    const refusal = this.ownerCommandRefusal(source);
     if (refusal || !this.ownerCommands) {
       respond(request.agentId, false, refusal?.message ?? "Owner commands are not available");
       return;

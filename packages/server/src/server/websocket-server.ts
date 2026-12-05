@@ -876,9 +876,11 @@ export class VoiceAssistantWebSocketServer {
         (await ensureAgentLoaded(agentId, { agentManager, agentStorage, logger: this.logger })).cwd,
       appendTimelineItem: (agentId, item) => agentManager.appendTimelineItem(agentId, item),
       emitLiveTimelineItem: (agentId, item) => agentManager.emitLiveTimelineItem(agentId, item),
-      // A steer: the record joins a running turn, or starts one when the thread is idle.
+      // A steer: the record joins a running turn, or starts one when the thread is idle. It
+      // never brings back a thread the owner archived while the command ran.
       deliver: (message) =>
-        this.agentMessages.enqueue({ ...message, activeTurnBehavior: "steer" }).dispatched,
+        this.agentMessages.enqueue({ ...message, activeTurnBehavior: "steer", unarchive: false })
+          .dispatched,
       logger: this.logger.child({ module: "owner-command" }),
       envOverrides: ownerCommandEnvOverrides(process.env),
     });
@@ -1619,7 +1621,7 @@ export class VoiceAssistantWebSocketServer {
 
   private sendHelloResponse(ws: WebSocketLike, session: Session, hello: WSHelloMessage): void {
     // The peer learns our support from this ordinary response before receiving chunks.
-    this.sendToClient(ws, this.createServerInfoMessage(session));
+    this.sendToClient(ws, this.createServerInfoMessage(session, [ws]));
     this.chunkedSocket(ws).enabled = hello.capabilities?.[CLIENT_CAPS.binaryChunkingV1] === true;
   }
 
@@ -2436,8 +2438,30 @@ export class VoiceAssistantWebSocketServer {
     connection.session.setHostSource(sourceId);
   }
 
-  private buildServerInfoStatusPayload(session: Session): ServerInfoStatusPayload {
+  /**
+   * Offered, with the account's name, only to a connection that could run a command: the
+   * owner's app, signed in with the daemon password, connected directly.
+   */
+  private ownerCommandOffer(
+    session: Session,
+    sockets: Iterable<WebSocketLike>,
+  ): { account: { ownerCommandAccount?: string }; feature: { ownerCommand?: true } } {
+    const offered =
+      !!this.passwordHash &&
+      [...sockets].some((socket) => session.ownerCommandRefusal(socket) === null);
+    if (!offered) return { account: {}, feature: {} };
+    return {
+      account: { ownerCommandAccount: ownerCommandAccount() },
+      feature: { ownerCommand: true },
+    };
+  }
+
+  private buildServerInfoStatusPayload(
+    session: Session,
+    sockets: Iterable<WebSocketLike>,
+  ): ServerInfoStatusPayload {
     const leanAvailable = this.pluginRuntime?.supportsLeanFactoryReads?.() === true;
+    const ownerCommand = this.ownerCommandOffer(session, sockets);
     return {
       status: "server_info",
       protocolVersion: WS_PROTOCOL_VERSION,
@@ -2453,7 +2477,7 @@ export class VoiceAssistantWebSocketServer {
         ? { projectsRoot: this.daemonRuntimeConfig.projectsFolder.root }
         : {}),
       ...(this.serverCapabilities ? { capabilities: this.serverCapabilities } : {}),
-      ...(this.passwordHash ? { ownerCommandAccount: ownerCommandAccount() } : {}),
+      ...ownerCommand.account,
       features: {
         // COMPAT(workspaceTitleSuggestions): added in v0.7.2, remove gate after 2027-03-10.
         // Advertise RPC support independently of catalog freshness.
@@ -2495,16 +2519,11 @@ export class VoiceAssistantWebSocketServer {
         // has no session that could use it.
         // COMPAT(previewStopOutcome): added in Vorteo 2026-11, remove gate after 2027-05-23.
         // Outcomes name their mode, so a client can word a failed stop as a stop.
-        // COMPAT(ownerCommand): added in Vorteo 2026-12, remove gate after 2027-06-05.
-        // Owner commands accept only password-admitted sessions, as preview restart does.
         ...(this.passwordHash
-          ? {
-              previewRestart: true,
-              previewStop: true,
-              previewStopOutcome: true,
-              ownerCommand: true,
-            }
+          ? { previewRestart: true, previewStop: true, previewStopOutcome: true }
           : {}),
+        // COMPAT(ownerCommand): added in Vorteo 2026-12, remove gate after 2027-06-05.
+        ...ownerCommand.feature,
         workspaceSetupObservation: true,
         workspaceSortTimes: true,
         // COMPAT(providersSnapshot): keep optional until all clients rely on snapshot flow.
@@ -2795,12 +2814,15 @@ export class VoiceAssistantWebSocketServer {
     };
   }
 
-  private createServerInfoMessage(session: Session): WSOutboundMessage {
+  private createServerInfoMessage(
+    session: Session,
+    sockets: Iterable<WebSocketLike>,
+  ): WSOutboundMessage {
     return {
       type: "session",
       message: {
         type: "status",
-        payload: this.buildServerInfoStatusPayload(session),
+        payload: this.buildServerInfoStatusPayload(session, sockets),
       },
     };
   }
@@ -2836,7 +2858,7 @@ export class VoiceAssistantWebSocketServer {
         continue;
       connection.session.publish({
         type: "status",
-        payload: this.buildServerInfoStatusPayload(connection.session),
+        payload: this.buildServerInfoStatusPayload(connection.session, connection.sockets),
       });
     }
   }

@@ -101,7 +101,7 @@ interface OwnerCommandDelivery {
 
 export interface OwnerCommandServiceDependencies {
   /** The daemon's own record of what it ran; the only source of the owner mark. */
-  ledger: Pick<OwnerCommandLedger, "begin" | "finish">;
+  ledger: Pick<OwnerCommandLedger, "begin" | "finish" | "forget">;
   /** Loads the thread if needed and returns its working folder. */
   resolveCwd(agentId: string): Promise<string>;
   appendTimelineItem(agentId: string, item: AgentTimelineItem): Promise<unknown>;
@@ -170,6 +170,21 @@ export class OwnerCommandService {
     if (!entry || entry.id !== input.commandId) return false;
     entry.abort.abort();
     return true;
+  }
+
+  /**
+   * An archived or deleted thread runs nothing: its command stops and is not given to the
+   * agent. Resolves once the command has ended and its entry is written.
+   */
+  async stopThread(agentId: string): Promise<void> {
+    const entry = this.running.get(agentId);
+    entry?.abort.abort();
+    await entry?.finished;
+  }
+
+  /** The daemon keeps no record of a deleted thread's commands. */
+  async forgetThread(agentId: string): Promise<void> {
+    await this.dependencies.ledger.forget(agentId);
   }
 
   /** Stops every running command; none outlives the daemon. */

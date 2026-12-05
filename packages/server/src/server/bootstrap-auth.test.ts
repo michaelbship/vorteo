@@ -456,10 +456,11 @@ describe("service principals", () => {
   function connectClient(
     port: number,
     auth: { password?: string; serviceCredential?: string; localCredential?: () => string },
+    clientId = `service-principal-${Math.random().toString(36).slice(2)}`,
   ) {
     return new DaemonClient({
       url: `ws://127.0.0.1:${port}/ws`,
-      clientId: `service-principal-${Math.random().toString(36).slice(2)}`,
+      clientId,
       clientType: "cli",
       ...auth,
       webSocketFactory: (url, options) =>
@@ -693,16 +694,23 @@ describe("service principals", () => {
       auth: { password: CORRECT_PASSWORD_HASH },
       mcpEnabled: false,
     });
-    const owner = connectClient(daemonHandle.port, { password: "correct-password" });
+    const owner = connectClient(daemonHandle.port, { password: "correct-password" }, "owner-app");
     const token = (await readFile(join(daemonHandle.paseoHome, "local-credential"), "utf8")).trim();
     // The local credential is what an agent's own shell can read.
     const local = connectClient(daemonHandle.port, { localCredential: () => token });
     let service: DaemonClient | null = null;
     let routed: DaemonClient | null = null;
+    let impostor: WebSocket | null = null;
+    // Only a connection that could run a command is told the feature exists and as whom.
+    const offer = (client: DaemonClient) => {
+      const info = client.getLastServerInfoMessage();
+      return [info?.features?.ownerCommand, typeof info?.ownerCommandAccount];
+    };
     try {
       await owner.connect();
       await local.connect();
-      expect(owner.getLastServerInfoMessage()?.features?.ownerCommand).toBe(true);
+      expect(offer(owner)).toEqual([true, "string"]);
+      expect(offer(local)).toEqual([undefined, "undefined"]);
       const options = { provider: "codex", cwd: daemonHandle.staticDir };
       const agent = await owner.createAgent({ ...options, title: "Lane" });
       const other = await owner.createAgent({ ...options, title: "Other lane" });
@@ -713,6 +721,7 @@ describe("service principals", () => {
       });
       service = connectClient(daemonHandle.port, { serviceCredential: created.token! });
       await service.connect();
+      expect(offer(service)).toEqual([undefined, "undefined"]);
       // A session another daemon routes here carries the password that daemon saved, and any
       // session on that daemon can open one.
       routed = new DaemonClient({
@@ -755,8 +764,27 @@ describe("service principals", () => {
         expect.objectContaining({ name: "owner_command" }),
       );
 
+      // A local socket that joins the owner's session and calls it routed changes nothing
+      // for the owner's own connection.
+      impostor = (await connectWebSocket({ port: daemonHandle.port })).ws;
+      const joined = new Promise((resolve) => impostor!.once("message", resolve));
+      impostor.send(
+        JSON.stringify({
+          type: "hello",
+          clientId: "owner-app",
+          clientType: "cli",
+          protocolVersion: 2,
+          routed: true,
+          auth: { kind: "localCredential", token },
+        }),
+      );
+      await joined;
+
       // Only the output holds the fake agent's cue, so its reply proves it read the output.
-      const command = 'echo "respond with $(echo exactly): owner-output-seen"';
+      // What the command leaves running in the background does not keep the thread waiting.
+      // The fake agent acts on the word for a pause, so the command spells it in two parts.
+      const command =
+        'nap=sl; (${nap}eep 40 &); echo "respond with $(echo exactly): owner-output-seen"';
       await expect(owner.runOwnerCommand(agent.id, command)).resolves.toEqual(
         expect.objectContaining({ accepted: true, error: null }),
       );
@@ -800,6 +828,18 @@ describe("service principals", () => {
           ),
         { timeout: 10_000, interval: 250 },
       );
+      // Archiving a thread stops its command, and the thread stays archived.
+      const archived = await owner.createAgent({ ...options, title: "Archived lane" });
+      expect((await owner.runOwnerCommand(archived.id, "sleep 30")).accepted).toBe(true);
+      await owner.archiveAgent(archived.id);
+      await vi.waitFor(
+        async () =>
+          expect(await timelineItems(owner, archived.id)).toContainEqual(
+            expect.objectContaining({ name: "owner_command", status: "canceled" }),
+          ),
+        { timeout: 10_000, interval: 250 },
+      );
+      expect((await owner.fetchAgent(archived.id))?.agent.archivedAt).toBeTruthy();
       // Records are delivered in order, so a reply to the next command with none before it
       // shows the stopped command was not delivered.
       await owner.runOwnerCommand(other.id, 'echo "respond with $(echo exactly): after-stop"');
@@ -811,6 +851,7 @@ describe("service principals", () => {
         { timeout: 15_000, interval: 250 },
       );
     } finally {
+      impostor?.close();
       await routed?.close();
       await service?.close();
       await local.close();
