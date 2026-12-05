@@ -143,7 +143,7 @@ import {
 } from "./rewind.js";
 import { normalizeProviderReplayTimestamp } from "../../provider-history-timestamps.js";
 import { claudeConfigDir, claudeProjectDirSync, claudeTranscriptPath } from "./project-dir.js";
-import { carryClaudeSession } from "./session-carry.js";
+import { carryClaudeSession, readClaudeSettingsEnv } from "./session-carry.js";
 import {
   acquireClaudeStartSlot,
   claudeDebugLogFile,
@@ -1181,10 +1181,25 @@ function isPermissionMode(value: string | undefined): value is PermissionMode {
 function claudeBackend(env: NodeJS.ProcessEnv): string {
   const endpoint =
     env.ANTHROPIC_BASE_URL?.trim().replace(/\/+$/, "") || "https://api.anthropic.com";
-  const transports = ["BEDROCK", "VERTEX", "FOUNDRY"].filter((name) =>
+  const transports = CLAUDE_TRANSPORTS.filter((name) =>
     isTruthyEnvValue(env[`CLAUDE_CODE_USE_${name}`]),
   );
   return [endpoint, ...transports].join(" ");
+}
+
+const CLAUDE_TRANSPORTS = ["BEDROCK", "VERTEX", "FOUNDRY"];
+const CLAUDE_BACKEND_KEYS = [
+  "ANTHROPIC_BASE_URL",
+  ...CLAUDE_TRANSPORTS.map((name) => `CLAUDE_CODE_USE_${name}`),
+];
+
+/**
+ * `claudeBackend` for an account, counting what its own `settings.json` declares: Claude Code
+ * applies that file's `env` over the launch environment. Null when the file cannot be read.
+ */
+async function claudeAccountBackend(env: NodeJS.ProcessEnv): Promise<string | null> {
+  const declared = await readClaudeSettingsEnv(claudeConfigDir(env), CLAUDE_BACKEND_KEYS);
+  return declared && claudeBackend({ ...env, ...declared });
 }
 
 function isTruthyEnvValue(value: string | undefined): boolean {
@@ -2165,7 +2180,8 @@ export class ClaudeAgentClient implements AgentClient {
   ): Promise<NativeSessionLocation | null> {
     if (!(handle.nativeHandle ?? handle.sessionId)) return null;
     const env = this.buildProviderEnv(launchEnv);
-    return { handle, home: claudeConfigDir(env), backend: claudeBackend(env) };
+    const backend = await claudeAccountBackend(env);
+    return backend === null ? null : { handle, home: claudeConfigDir(env), backend };
   }
 
   /** Copies another Claude account's session into this account's config directory. */
@@ -2176,7 +2192,7 @@ export class ClaudeAgentClient implements AgentClient {
     const sessionId = source.handle.nativeHandle ?? source.handle.sessionId;
     if (!sessionId || (await isPrivateAcceptanceNativeSession("claude", sessionId))) return null;
     const env = this.buildProviderEnv(launchEnv);
-    if (source.backend !== claudeBackend(env)) return null;
+    if (source.backend !== (await claudeAccountBackend(env))) return null;
     const { cwd } = coerceSessionMetadata(source.handle.metadata);
     const carried = await carryClaudeSession({
       sessionId,

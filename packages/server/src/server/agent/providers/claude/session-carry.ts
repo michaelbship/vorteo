@@ -154,3 +154,32 @@ async function copyTree(source: string, target: string): Promise<void> {
     else if (entry.isFile() && (await entryKind(to)) !== "other") await copyFile(from, to);
   }
 }
+
+/**
+ * The given variables from the `env` block of the `settings.json` in an account's config
+ * directory, which Claude Code applies over its launch environment. No other key is read. A
+ * missing file declares nothing; null means the file cannot be read with certainty.
+ */
+export async function readClaudeSettingsEnv(
+  configDir: string,
+  keys: readonly string[],
+): Promise<Record<string, string> | null> {
+  let settings: unknown;
+  try {
+    settings = JSON.parse(await fs.readFile(path.join(configDir, "settings.json"), "utf8"));
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ENOENT" ? {} : null;
+  }
+  if (typeof settings !== "object" || settings === null || Array.isArray(settings)) return null;
+  const env: unknown = (settings as Record<string, unknown>).env;
+  if (env === undefined) return {};
+  if (typeof env !== "object" || env === null || Array.isArray(env)) return null;
+  const declared: Record<string, string> = {};
+  for (const key of keys) {
+    const value: unknown = (env as Record<string, unknown>)[key];
+    if (value === undefined) continue;
+    if (typeof value !== "string") return null;
+    declared[key] = value;
+  }
+  return declared;
+}

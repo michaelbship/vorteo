@@ -154,7 +154,7 @@ import {
   type CodexAppServerTraceContext,
 } from "./codex/app-server-transport.js";
 import { type CodexUserMessageTurnIndex, revertCodexConversation } from "./codex/rewind.js";
-import { carryCodexSession } from "./codex/session-carry.js";
+import { carryCodexSession, readCodexDeclaredProvider } from "./codex/session-carry.js";
 import {
   type CodexHistoryRow,
   CodexThreadHistoryTooLargeError,
@@ -9000,7 +9000,8 @@ export class CodexAppServerAgentClient implements AgentClient {
   ): Promise<NativeSessionLocation | null> {
     if (!(handle.nativeHandle ?? handle.sessionId)) return null;
     const env = buildCodexAppServerEnv(this.runtimeSettings, launchEnv);
-    return { handle, home: resolveCodexHomeDir(env), backend: this.nativeSessionBackend(env) };
+    const backend = await this.nativeSessionBackend(env);
+    return backend === null ? null : { handle, home: resolveCodexHomeDir(env), backend };
   }
 
   /** Copies another Codex account's thread into this account's `CODEX_HOME`. */
@@ -9011,7 +9012,7 @@ export class CodexAppServerAgentClient implements AgentClient {
     const threadId = source.handle.nativeHandle ?? source.handle.sessionId;
     if (!threadId || (await isPrivateAcceptanceNativeSession("codex", threadId))) return null;
     const env = buildCodexAppServerEnv(this.runtimeSettings, launchEnv);
-    if (source.backend !== this.nativeSessionBackend(env)) return null;
+    if (source.backend !== (await this.nativeSessionBackend(env))) return null;
     const carried = await carryCodexSession({
       threadId,
       sourceHome: source.home,
@@ -9028,10 +9029,19 @@ export class CodexAppServerAgentClient implements AgentClient {
     };
   }
 
-  /** The model provider and endpoint this account's threads were produced by. */
-  private nativeSessionBackend(env: NodeJS.ProcessEnv): string {
-    const provider = this.customProviderConfig()?.model_provider ?? "openai";
-    return [provider, env.OPENAI_BASE_URL?.trim().replace(/\/+$/, "") ?? ""].join(" ").trim();
+  /**
+   * The model provider and endpoint this account's threads were produced by. Without a Paseo
+   * custom provider, the account's own `config.toml` chooses them. Null when that file cannot
+   * be read with certainty.
+   */
+  private async nativeSessionBackend(env: NodeJS.ProcessEnv): Promise<string | null> {
+    const endpoint = env.OPENAI_BASE_URL?.trim().replace(/\/+$/, "") ?? "";
+    const custom = this.customProviderConfig();
+    if (custom) return [custom.model_provider, endpoint].join(" ").trim();
+    const declared = await readCodexDeclaredProvider(resolveCodexHomeDir(env));
+    if (!declared) return null;
+    const declaredEndpoint = declared.baseUrl?.trim().replace(/\/+$/, "") ?? "";
+    return [declared.provider ?? "openai", endpoint, declaredEndpoint].join(" ").trim();
   }
 
   async importSession(input: ImportProviderSessionInput, context: ImportProviderSessionContext) {

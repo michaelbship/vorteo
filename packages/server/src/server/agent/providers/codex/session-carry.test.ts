@@ -1,8 +1,12 @@
+import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { existsSync, readdirSync, readlinkSync } from "node:fs";
+import { mkdir, mkdtemp, open, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import { expect, test } from "vitest";
+import { createTestLogger } from "../../../../test-utils/test-logger.js";
+import { CodexAppServerAgentClient } from "../codex-app-server-agent.js";
 import { carryCodexSession } from "./session-carry.js";
 
 const DAY = join("sessions", "2026", "12", "04");
@@ -15,8 +19,31 @@ const message = (ordinal: number, text: string) =>
 const reasoning = (ordinal: number, org: string) =>
   record(ordinal, "response_item", { type: "reasoning", summary: [], encrypted_content: org });
 
+/** Files under `folder` that this process holds open, read from the operating system. */
+function openFilesUnder(folder: string): string[] {
+  let paths: string[];
+  if (process.platform === "linux") {
+    paths = readdirSync("/proc/self/fd").flatMap((fd) => {
+      try {
+        return [readlinkSync(`/proc/self/fd/${fd}`)];
+      } catch {
+        return [];
+      }
+    });
+  } else {
+    const listed = spawnSync("lsof", ["-n", "-P", "-p", String(process.pid), "-Fn"], {
+      encoding: "utf8",
+    });
+    paths = listed.stdout
+      .split("\n")
+      .filter((line) => line.startsWith("n"))
+      .map((line) => line.slice(1));
+  }
+  return paths.filter((file) => file.startsWith(folder + sep));
+}
+
 test("an account switch carries a Codex thread without its account-bound reasoning", async () => {
-  const root = await mkdtemp(join(tmpdir(), "paseo-codex-carry-"));
+  const root = await realpath(await mkdtemp(join(tmpdir(), "paseo-codex-carry-")));
   try {
     const threadId = randomUUID();
     const name = `rollout-2026-12-04T00-00-00-${threadId}.jsonl`;
@@ -35,6 +62,10 @@ test("an account switch carries a Codex thread without its account-bound reasoni
     );
     const carry = (sourceHome: string, targetHome: string, id = threadId) =>
       carryCodexSession({ threadId: id, sourceHome, targetHome });
+    // The open-file reading sees a file this process holds open.
+    const probe = await open(join(first, DAY, name), "r");
+    expect(openFilesUnder(root)).toEqual([join(first, DAY, name)]);
+    await probe.close();
 
     // A new copy keeps the conversation and tool output, and drops the reasoning record.
     await expect(carry(first, second)).resolves.toBe(true);
@@ -69,12 +100,19 @@ test("an account switch carries a Codex thread without its account-bound reasoni
     const whole = await readFile(join(first, DAY, name), "utf8");
     await expect(carry(shorter, first)).resolves.toBe(false);
     expect(await readFile(join(first, DAY, name), "utf8")).toBe(whole);
+    // A declined carry leaves neither rollout open.
+    expect(openFilesUnder(root)).toEqual([]);
 
     // A target whose records the source does not continue is another conversation: keep it.
-    const elsewhere = meta + message(1, "something else");
+    // It is long enough that the target is still being read when the carry is declined.
+    const elsewhere =
+      meta +
+      message(1, "something else") +
+      Array.from({ length: 5000 }, (_, index) => message(index + 2, "more")).join("");
     await writeFile(join(second, DAY, name), elsewhere);
     await expect(carry(first, second)).resolves.toBe(false);
     expect(await readFile(join(second, DAY, name), "utf8")).toBe(elsewhere);
+    expect(openFilesUnder(root)).toEqual([]);
 
     // Encrypted content outside reasoning may be account-bound too, so the thread stays put.
     const compacted = randomUUID();
@@ -86,6 +124,7 @@ test("an account switch carries a Codex thread without its account-bound reasoni
     );
     await expect(carry(first, second, compacted)).resolves.toBe(false);
     await expect(readFile(join(second, DAY, compactedName), "utf8")).rejects.toThrow();
+    expect(openFilesUnder(root)).toEqual([]);
 
     // Two accounts whose session folders are one linked folder already share the thread.
     const pooled = join(root, "account-pooled");
@@ -104,6 +143,74 @@ test("an account switch carries a Codex thread without its account-bound reasoni
     await symlink(outside, join(second, DAY, linkedName));
     await expect(carry(first, second, linked)).resolves.toBe(false);
     expect(await readFile(outside, "utf8")).toBe("");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("an account whose own config.toml names another service does not take a thread", async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "paseo-codex-backend-")));
+  try {
+    const threadId = randomUUID();
+    const name = `rollout-2026-12-04T00-00-00-${threadId}.jsonl`;
+    // Accounts that differ only in the config.toml of their own CODEX_HOME.
+    const account = async (folder: string, config?: string) => {
+      const home = join(root, folder);
+      await mkdir(join(home, DAY), { recursive: true });
+      if (config !== undefined) await writeFile(join(home, "config.toml"), config);
+      const client = new CodexAppServerAgentClient(createTestLogger(), {
+        env: { CODEX_HOME: home },
+      });
+      return { client, rollout: join(home, DAY, name) };
+    };
+    const handle = {
+      provider: "codex",
+      sessionId: threadId,
+      nativeHandle: threadId,
+      metadata: { provider: "codex", threadId },
+    };
+    const provider = '[model_providers.azure]\nbase_url = "https://example.azure.com/openai"\n';
+    const azure = `model_provider = "azure" # its own service\n\n${provider}`;
+    // The same provider, chosen through a profile, after a value that spans several lines.
+    const profiled = `profile = "work"\nwritable = [\n  [1],\n]\n[profiles.work]\nmodel_provider = "azure"\n${provider}`;
+    const stock = await account("account-a", 'model = "gpt-5"\nnotify = [\n  "say",\n]\n');
+    await writeFile(stock.rollout, record(0, "session_meta", { id: threadId }));
+    const located = await stock.client.locateNativeSession(handle);
+    if (!located) throw new Error("Missing the source thread");
+
+    // Another stock account talks to the same service and takes the thread.
+    const sibling = await account("account-b");
+    await expect(sibling.client.carryNativeSession(located)).resolves.toMatchObject({
+      sessionId: threadId,
+    });
+    expect(existsSync(sibling.rollout)).toBe(true);
+
+    // These accounts' threads go to another provider, or the file cannot be read with certainty.
+    for (const [folder, config] of [
+      ["account-azure", azure],
+      ["account-profile", profiled],
+      [
+        "account-inline",
+        'model_provider = "azure"\nmodel_providers = { azure = { base_url = "x" } }\n',
+      ],
+    ] as const) {
+      const target = await account(folder, config);
+      await expect(target.client.carryNativeSession(located)).resolves.toBeNull();
+      expect(existsSync(target.rollout)).toBe(false);
+    }
+
+    // In the other direction too; an account declaring the same provider shares its service.
+    const elsewhere = await account("account-elsewhere", azure);
+    await writeFile(elsewhere.rollout, record(0, "session_meta", { id: threadId }));
+    const fromAzure = await elsewhere.client.locateNativeSession(handle);
+    if (!fromAzure) throw new Error("Missing the source thread");
+    const back = await account("account-back");
+    await expect(back.client.carryNativeSession(fromAzure)).resolves.toBeNull();
+    expect(existsSync(back.rollout)).toBe(false);
+    const twin = await account("account-twin", profiled);
+    await expect(twin.client.carryNativeSession(fromAzure)).resolves.toMatchObject({
+      sessionId: threadId,
+    });
   } finally {
     await rm(root, { recursive: true, force: true });
   }

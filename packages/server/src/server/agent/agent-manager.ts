@@ -5835,17 +5835,33 @@ export class AgentManager {
     previousSwitches: ProfileSwitchRecord[] | undefined,
   ): Promise<void> {
     await this.appendTimelineItem(agentId, record.marker);
-    // Only switches that started a new native session retain a segment.
-    await this.requireRegistry()
-      .switchHistory.pruneUnreferenced(
-        agentId,
-        [...(previousSwitches ?? []), record]
-          .filter((entry) => !entry.marker.nativeSession)
-          .map((entry) => entry.marker.switchId),
-      )
-      .catch((error: unknown) => {
-        this.logger.warn({ err: error, agentId }, "Failed to prune superseded switch history");
-      });
+    const switches = [...(previousSwitches ?? []), record];
+    const { switchHistory } = this.requireRegistry();
+    // Only switches that started a new native session retain history.
+    const kept = switches
+      .filter((entry) => !entry.marker.nativeSession)
+      .map((entry) => entry.marker.switchId);
+    if (record.marker.nativeSession) {
+      // An older daemon replays only the chain ending at the latest switch's segment. This one
+      // holds just the carried markers and links to the retained chain, so earlier history
+      // still shows there; this daemon reads the retained chain directly.
+      const { retained, carried } = splitCarriedSwitches(switches);
+      await switchHistory
+        .writeSegment(agentId, {
+          switchId: record.marker.switchId,
+          previousSwitchId: retained?.marker.switchId ?? null,
+          events: carried.map((entry) => ({ timestamp: entry.switchedAt, item: entry.marker })),
+        })
+        .then(
+          () => kept.push(record.marker.switchId),
+          (error: unknown) => {
+            this.logger.warn({ err: error, agentId }, "Failed to link a carried switch's history");
+          },
+        );
+    }
+    await switchHistory.pruneUnreferenced(agentId, kept).catch((error: unknown) => {
+      this.logger.warn({ err: error, agentId }, "Failed to prune superseded switch history");
+    });
     this.accountQuotaGate?.clearWaitingAgent(agentId);
     this.messageQueueControl?.wake(agentId);
     this.logger.info(

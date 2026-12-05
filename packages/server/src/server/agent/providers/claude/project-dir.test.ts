@@ -17,6 +17,8 @@ import { basename, dirname, join } from "node:path";
 import { getSessionInfo } from "@anthropic-ai/claude-agent-sdk";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 
+import { createTestLogger } from "../../../../test-utils/test-logger.js";
+import { ClaudeAgentClient } from "./agent.js";
 import { claudeProjectDir, claudeProjectDirSync } from "./project-dir.js";
 import { carryClaudeSession } from "./session-carry.js";
 
@@ -212,6 +214,63 @@ test("an account switch carries a session's transcript, side folder and checkpoi
       }),
     ).resolves.toBe(true);
     expect(existsSync(join(dirname(carried), linked))).toBe(false);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("an account whose own settings name another service does not take a session", async () => {
+  const root = await mkdtemp(join(tmpdir(), "paseo-claude-backend-"));
+  try {
+    const sessionId = randomUUID();
+    const cwd = await ensureDir(join(root, "work"));
+    // Accounts that differ only in the settings.json of their own config directory.
+    const account = async (name: string, settings?: string) => {
+      const configDir = await ensureDir(join(root, name));
+      if (settings !== undefined) await writeFile(join(configDir, "settings.json"), settings);
+      const project = await ensureDir(await claudeProjectDir(cwd, { configDir }));
+      const client = new ClaudeAgentClient({
+        logger: createTestLogger(),
+        runtimeSettings: { env: { CLAUDE_CONFIG_DIR: configDir } },
+      });
+      return { client, transcript: join(project, `${sessionId}.jsonl`) };
+    };
+    const gateway = JSON.stringify({ env: { ANTHROPIC_BASE_URL: "https://gateway.example/" } });
+    const handle = {
+      provider: "claude",
+      sessionId,
+      nativeHandle: sessionId,
+      metadata: { provider: "claude", cwd },
+    };
+    const stock = await account("account-a");
+    await writeFile(stock.transcript, '{"type":"user"}\n');
+    const located = await stock.client.locateNativeSession(handle);
+    if (!located) throw new Error("Missing the source session");
+
+    // Another stock account talks to the same service and takes the session.
+    const sibling = await account("account-b");
+    await expect(sibling.client.carryNativeSession(located)).resolves.toMatchObject({ sessionId });
+    expect(existsSync(sibling.transcript)).toBe(true);
+
+    // Claude Code applies its settings' env over the launch environment, so these accounts
+    // talk to another service, or cannot be told; neither takes the session.
+    for (const [name, settings] of [
+      ["account-gateway", gateway],
+      ["account-bedrock", JSON.stringify({ env: { CLAUDE_CODE_USE_BEDROCK: "1" } })],
+      ["account-unreadable", "{ not json"],
+    ] as const) {
+      const target = await account(name, settings);
+      await expect(target.client.carryNativeSession(located)).resolves.toBeNull();
+      expect(existsSync(target.transcript)).toBe(false);
+    }
+
+    // The same holds in the other direction.
+    const elsewhere = await account("account-elsewhere", gateway);
+    await writeFile(elsewhere.transcript, '{"type":"user"}\n');
+    const fromGateway = await elsewhere.client.locateNativeSession(handle);
+    const back = await account("account-back");
+    if (fromGateway) await expect(back.client.carryNativeSession(fromGateway)).resolves.toBeNull();
+    expect(existsSync(back.transcript)).toBe(false);
   } finally {
     await rm(root, { recursive: true, force: true });
   }

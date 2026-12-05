@@ -52,8 +52,13 @@ export async function carryCodexSession(input: CodexSessionCarryInput): Promise<
   try {
     if (existing === "file") await fs.copyFile(target, staged, constants.COPYFILE_FICLONE);
     else await fs.writeFile(staged, "", { mode: 0o600 });
-    const held = existing === "file" ? portableLines(target, false)[Symbol.asyncIterator]() : null;
-    if (!(await appendMissingRecords(source, held, staged))) return false;
+    const held = existing === "file" ? portableLines(target, false) : null;
+    try {
+      if (!(await appendMissingRecords(source, held, staged))) return false;
+    } finally {
+      // A declined carry stops reading the target early; returning the reader closes the file.
+      await held?.return(undefined);
+    }
     await fs.chmod(staged, 0o600);
     await fs.rename(staged, target);
     return true;
@@ -103,7 +108,8 @@ async function appendMissingRecords(
  * encrypted content anywhere else is reported as null.
  */
 async function* portableLines(file: string, strict: boolean): AsyncGenerator<string | null> {
-  const lines = createInterface({ input: createReadStream(file), crlfDelay: Infinity });
+  const input = createReadStream(file);
+  const lines = createInterface({ input, crlfDelay: Infinity });
   try {
     for await (const line of lines) {
       if (line.length === 0) continue;
@@ -113,6 +119,8 @@ async function* portableLines(file: string, strict: boolean): AsyncGenerator<str
     }
   } finally {
     lines.close();
+    // Closing the line reader leaves a file that was not read to its end open.
+    await new Promise<void>((resolve) => input.close(() => resolve()));
   }
 }
 
@@ -219,4 +227,115 @@ async function endsWithNewline(file: string): Promise<boolean> {
   } finally {
     await handle.close();
   }
+}
+
+export interface CodexDeclaredProvider {
+  provider: string | null;
+  baseUrl: string | null;
+}
+
+const TOML_KEY = String.raw`(?:[\w-]+|"[^"\\]*"|'[^']*')`;
+const TOML_DOTTED = String.raw`${TOML_KEY}(?:\s*\.\s*${TOML_KEY})*`;
+const TOML_PAIR = new RegExp(String.raw`^(${TOML_DOTTED})\s*=\s*(.*)$`);
+const TOML_HEADER = new RegExp(String.raw`^\[(\[?)\s*(${TOML_DOTTED})\s*\]\]?$`);
+const TOML_STRING = /"(?:[^"\\]|\\.)*"|'[^']*'/g;
+const TOML_COMMENT = /("(?:[^"\\]|\\.)*"|'[^']*')|#.*/g;
+const TOML_TEXT = /^(?:"([^"\\]*)"|'([^']*)')$/;
+
+/**
+ * Where `config.toml` in a Codex home sends its threads: the `model_provider` it selects,
+ * directly or through its `profile`, and that provider's `base_url`. No other value is kept. A
+ * missing file declares nothing; null means the file cannot be read with certainty.
+ */
+export async function readCodexDeclaredProvider(
+  home: string,
+): Promise<CodexDeclaredProvider | null> {
+  let text: string;
+  try {
+    text = await fs.readFile(path.join(home, "config.toml"), "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") return null;
+    return { provider: null, baseUrl: null };
+  }
+  const values = readCodexRouting(text);
+  if (!values) return null;
+  const profile = values.get("profile");
+  const provider =
+    (profile === undefined ? undefined : values.get(`profiles\0${profile}\0model_provider`)) ??
+    values.get("model_provider") ??
+    null;
+  const baseUrl =
+    provider === null ? null : (values.get(`model_providers\0${provider}\0base_url`) ?? null);
+  return { provider, baseUrl };
+}
+
+/** The routing values a `config.toml` sets, keyed by their dotted path; null when unsure. */
+function readCodexRouting(text: string): Map<string, string> | null {
+  // A multi-line string may hold lines that look like settings.
+  if (text.includes('"""') || text.includes("'''")) return null;
+  const values = new Map<string, string>();
+  let table: string[] | "skip" = [];
+  let depth = 0;
+  for (const raw of text.split(/\r?\n/)) {
+    const code = raw.replace(TOML_COMMENT, (_match, literal?: string) => literal ?? "").trim();
+    const brackets = code.replace(TOML_STRING, "");
+    const opened = (brackets.match(/[[{]/g)?.length ?? 0) - (brackets.match(/[\]}]/g)?.length ?? 0);
+    // Lines inside a value that spans several lines, such as an array, are not settings.
+    if (depth > 0 || code === "") {
+      depth += opened;
+      continue;
+    }
+    const header = TOML_HEADER.exec(code);
+    if (header) {
+      const next = tomlTable(header[1] === "[", header[2]);
+      if (next === "unsure") return null;
+      table = next;
+      continue;
+    }
+    const pair = TOML_PAIR.exec(code);
+    const key = pair && tomlKeyParts(pair[1]);
+    if (!pair || !key) return null;
+    depth += opened;
+    if (table === "skip") continue;
+    const route = [...table, ...key];
+    const kind = routingKey(route);
+    if (kind === "unsure") return null;
+    if (!kind) continue;
+    const value = TOML_TEXT.exec(pair[2]);
+    if (!value) return null;
+    values.set(route.join("\0"), value[1] ?? value[2]);
+  }
+  return values;
+}
+
+/** The keys a table header opens; an array of tables never holds provider routing. */
+function tomlTable(arrayOfTables: boolean, name: string): string[] | "skip" | "unsure" {
+  const parts = tomlKeyParts(name);
+  if (!parts) return "unsure";
+  if (!arrayOfTables) return parts;
+  return ROUTING_TABLES.has(parts[0]) ? "unsure" : "skip";
+}
+
+const ROUTING_TABLES = new Set(["profiles", "model_providers"]);
+
+/** Whether a dotted path is one of the routing values read here. */
+function routingKey(route: string[]): boolean | "unsure" {
+  const [head, , field] = route;
+  if (!ROUTING_TABLES.has(head)) {
+    return route.length === 1 && (head === "profile" || head === "model_provider");
+  }
+  // A whole profile or provider written inline is not followed here.
+  if (route.length < 3) return "unsure";
+  return route.length === 3 && field === (head === "profiles" ? "model_provider" : "base_url");
+}
+
+/** A TOML key's dotted parts, unquoted; null for syntax this reader does not follow. */
+function tomlKeyParts(key: string): string[] | null {
+  const parts: string[] = [];
+  const part = new RegExp(String.raw`\s*(?:([\w-]+)|"([^"\\]*)"|'([^']*)')\s*(\.|$)`, "y");
+  for (let match = part.exec(key); match; match = part.exec(key)) {
+    parts.push(match[1] ?? match[2] ?? match[3]);
+    if (match[4] === "") return parts;
+  }
+  return null;
 }

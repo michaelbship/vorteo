@@ -1282,9 +1282,9 @@ async function switchWithinFamily(outcome: CarryOutcome) {
 }
 
 test.each([
-  { outcome: "carried", offers: 1, resumes: 1, creates: 0, segments: 0 },
+  { outcome: "carried", offers: 1, resumes: 1, creates: 0, segments: 1 },
   // Another profile on the same account keeps its session too.
-  { outcome: "same account", offers: 1, resumes: 1, creates: 0, segments: 0 },
+  { outcome: "same account", offers: 1, resumes: 1, creates: 0, segments: 1 },
   { outcome: "declined", offers: 1, resumes: 0, creates: 1, segments: 1 },
   { outcome: "resume failed", offers: 1, resumes: 0, creates: 1, segments: 1 },
   { outcome: "held by another thread", offers: 0, resumes: 0, creates: 1, segments: 1 },
@@ -1301,7 +1301,8 @@ test.each([
       expect(scenario.created).toHaveLength(creates);
       expect(switched.provider).toBe(second.provider);
       expect((await manager.getTimelineRows(agent.id)).at(-1)?.item).toEqual(record.marker);
-      // A carried session holds its own history, so only a new session retains a segment.
+      // A carried session holds its own history: its segment holds only its marker, for
+      // older daemons. A new session retains the rows before it.
       expect(readdirSync(scenario.historyDir)).toHaveLength(segments);
       if (resumes) {
         // The native session moves whole and keeps the context an earlier switch recorded.
@@ -1375,6 +1376,66 @@ test.each(["carried", "declined"] as const)(
     }
   },
 );
+
+test("an older daemon still finds the history before a carried switch", async () => {
+  const { workdir, storage, codex, second, manager, cleanup } = await fixture();
+  try {
+    const agent = await manager.createAgent({ provider: "claude", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    const onClaude: AgentTimelineItem = { type: "user_message", text: "on claude" };
+    const onCodex: AgentTimelineItem = { type: "assistant_message", text: "on codex" };
+    const switchTo = async (provider: AgentProvider) => {
+      await manager.switchAgentProfile(agent.id, {
+        config: { provider, cwd: workdir },
+        reason: "manual",
+        carriedContextChars: 0,
+      });
+      await manager.flush();
+      const latest = (await storage.get(agent.id))?.profileSwitches?.at(-1);
+      if (!latest) throw new Error("Missing the switch record");
+      return latest;
+    };
+    // Another family starts a new session and retains what came before; a sibling account
+    // then carries that session.
+    await manager.appendTimelineItem(agent.id, onClaude);
+    const retained = await switchTo("codex");
+    await manager.appendTimelineItem(agent.id, onCodex);
+    codex.locateNativeSession = async (handle) => ({
+      handle,
+      home: "/accounts/codex",
+      backend: "",
+    });
+    second.carryNativeSession = async (source) => ({ ...source.handle, provider: second.provider });
+    const carried = await switchTo("codex-second");
+    expect(carried.marker.nativeSession).toBe(true);
+
+    // This daemon replays the retained history, then the carried session with its marker.
+    second.history = [onCodex];
+    await manager.reloadAgentSession(agent.id, undefined, { rehydrateFromDisk: true });
+    await manager.hydrateTimelineFromProvider(agent.id);
+    expect((await manager.getTimelineRows(agent.id)).map((row) => row.item)).toEqual([
+      onClaude,
+      retained.marker,
+      onCodex,
+      carried.marker,
+    ]);
+
+    // An older daemon, or this one after an older daemon saved the record without
+    // `nativeSession`, replays the chain ending at the latest switch's segment.
+    const olderDaemonRetained = async (latest: typeof carried) => {
+      const events = await storage.switchHistory.read(agent.id, latest.marker.switchId);
+      if (!events) return [latest.marker];
+      const items: AgentTimelineItem[] = [];
+      for await (const event of events) items.push(event.item);
+      return items;
+    };
+    expect(await olderDaemonRetained(carried)).toEqual([onClaude, retained.marker, carried.marker]);
+  } finally {
+    await manager.flush();
+    cleanup();
+  }
+});
 
 test("carried switch markers fall where their switches happened and drop no history", async () => {
   const at = (second: number | null, text: string): AgentStreamEvent => ({
