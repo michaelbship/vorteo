@@ -44,12 +44,18 @@ export function backgroundWorkStatusBucket(
   }
 }
 
-/** Running work first in the order it started, then what has ended, most recent first. */
+/**
+ * Running work first in the order it started, then what has ended, most recently ended first: a
+ * long-running task that has just failed belongs at the top of the ended rows, not the bottom.
+ */
 export function orderBackgroundWork(
   items: readonly AgentBackgroundWorkItem[],
 ): AgentBackgroundWorkItem[] {
   const running = items.filter((item) => item.status === "running");
-  const ended = items.filter((item) => item.status !== "running").toReversed();
+  const endedAt = (item: AgentBackgroundWorkItem) => item.endedAt ?? item.startedAt;
+  const ended = items
+    .filter((item) => item.status !== "running")
+    .toSorted((a, b) => endedAt(b).localeCompare(endedAt(a)));
   return [...running, ...ended];
 }
 

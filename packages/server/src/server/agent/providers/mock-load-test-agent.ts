@@ -288,7 +288,8 @@ function syntheticBackgroundWork(prompt: AgentPromptInput): AgentBackgroundWorkI
     detail,
     summary: null,
     startedAt: started(minutesAgo),
-    endedAt: status === "running" ? null : started(0),
+    // Each ended a minute after it started, so the order they ended in is unambiguous.
+    endedAt: status === "running" ? null : started(minutesAgo - 1),
     toolCallId: null,
     ownerSubagentId: null,
   });

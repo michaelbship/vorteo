@@ -1,4 +1,5 @@
 import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
+import { BACKGROUND_WORK_LIMITS, clipBackgroundWorkText } from "../../background-work.js";
 import type {
   AgentBackgroundWorkItem,
   AgentBackgroundWorkKind,
@@ -25,8 +26,10 @@ import type {
 
 const CLAUDE_COMMAND_TASK_TYPE = "local_bash";
 const CLAUDE_MONITOR_TOOL_NAME = "Monitor";
-/** Ended rows kept for the owner to read; the oldest go first. */
+/** Ended rows kept for the owner to read; the ones that ended longest ago go first. */
 const MAX_ENDED_ITEMS = 10;
+/** Foreground tasks remembered in case they move to the background. Most never announce an end. */
+const MAX_FOREGROUND_ITEMS = 50;
 
 interface ClaudeBackgroundWorkOptions {
   /** The tool call behind a tool_use id, while the provider still remembers it. */
@@ -43,6 +46,11 @@ interface TrackedItem extends AgentBackgroundWorkItem {
   outcomePending: boolean;
 }
 
+/**
+ * Read field by field as unknown values rather than through the SDK's message types. This is a
+ * display feature fed from the same pump that drives the turn, so a shape the types do not
+ * promise must cost a row at most, never an exception.
+ */
 interface TaskAnnouncement {
   task_id?: unknown;
   tool_use_id?: unknown;
@@ -57,12 +65,19 @@ interface TaskAnnouncement {
     description?: unknown;
     end_time?: unknown;
     is_backgrounded?: unknown;
-  };
-  tasks?: Array<{ task_id?: unknown; task_type?: unknown; description?: unknown }>;
+  } | null;
+  tasks?: Array<{ task_id?: unknown; task_type?: unknown; description?: unknown } | null>;
 }
 
-function text(value: unknown): string | null {
-  return typeof value === "string" && value.trim() ? value : null;
+function text(value: unknown, limit = Number.POSITIVE_INFINITY): string | null {
+  return typeof value === "string" && value.trim() ? clipBackgroundWorkText(value, limit) : null;
+}
+
+/** An ISO timestamp for a provider's epoch milliseconds, or null when it is not a real time. */
+function isoTime(value: unknown): string | null {
+  if (typeof value !== "number") return null;
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? null : date.toISOString();
 }
 
 function endedStatus(status: unknown): AgentBackgroundWorkStatus | null {
@@ -138,8 +153,8 @@ export class ClaudeBackgroundWork {
     const live = new Set<string>();
     let changed = false;
     for (const task of tasks) {
-      const id = text(task.task_id);
-      if (!id) continue;
+      const id = text(task?.task_id);
+      if (!task || !id) continue;
       live.add(id);
       if (task.task_type !== CLAUDE_COMMAND_TASK_TYPE) continue;
       const moved = this.foreground.get(id);
@@ -151,7 +166,10 @@ export class ClaudeBackgroundWork {
       }
       const known = this.items.get(id);
       if (!known) {
-        this.items.set(id, this.createItem(id, { title: text(task.description) }));
+        this.items.set(
+          id,
+          this.createItem(id, { title: text(task.description, BACKGROUND_WORK_LIMITS.title) }),
+        );
         changed = true;
       } else if (known.outcomePending) {
         // It left the live set and came back, so it never ended.
@@ -181,9 +199,12 @@ export class ClaudeBackgroundWork {
     if (!this.isCommandTask(announcement, tool?.name)) return false;
 
     const facts = {
-      title: text(announcement.description),
+      title: text(announcement.description, BACKGROUND_WORK_LIMITS.title),
       toolCallId,
-      detail: text((tool?.input as { command?: unknown } | undefined)?.command),
+      detail: text(
+        (tool?.input as { command?: unknown } | null | undefined)?.command,
+        BACKGROUND_WORK_LIMITS.detail,
+      ),
       kind: tool?.name === CLAUDE_MONITOR_TOOL_NAME ? ("monitor" as const) : undefined,
       ownerSubagentId: this.options.resolveOwnerSubagentId?.(id, toolCallId ?? undefined) ?? null,
     };
@@ -193,6 +214,9 @@ export class ClaudeBackgroundWork {
     const item = this.createItem(id, facts);
     if (announcement.is_backgrounded === false) {
       this.foreground.set(id, item);
+      // A foreground task that ends with its tool call announces nothing more, so cap the wait.
+      const oldest = this.foreground.keys().next().value;
+      if (this.foreground.size > MAX_FOREGROUND_ITEMS && oldest) this.foreground.delete(oldest);
       return false;
     }
     this.items.set(id, item);
@@ -217,7 +241,7 @@ export class ClaudeBackgroundWork {
     const item = this.items.get(id);
     if (!item) return false;
     let changed = false;
-    const title = text(patch.description);
+    const title = text(patch.description, BACKGROUND_WORK_LIMITS.title);
     if (title && title !== item.title) {
       item.title = title;
       changed = true;
@@ -226,10 +250,7 @@ export class ClaudeBackgroundWork {
     // outranks it, so an update never overturns an outcome already reported.
     if (status && (item.status === "running" || item.outcomePending)) {
       item.status = status;
-      item.endedAt =
-        typeof patch.end_time === "number"
-          ? new Date(patch.end_time).toISOString()
-          : (item.endedAt ?? this.timestamp());
+      item.endedAt = isoTime(patch.end_time) ?? item.endedAt ?? this.timestamp();
       item.outcomePending = false;
       changed = true;
     }
@@ -243,7 +264,7 @@ export class ClaudeBackgroundWork {
     this.foreground.delete(id);
     const item = this.items.get(id);
     if (!item || item.status === "lost") return false;
-    const summary = text(announcement.summary);
+    const summary = text(announcement.summary, BACKGROUND_WORK_LIMITS.summary);
     if (item.status === status && item.summary === summary && !item.outcomePending) return false;
     item.status = status;
     item.summary = summary;
@@ -306,8 +327,14 @@ export class ClaudeBackgroundWork {
     return changed;
   }
 
+  /**
+   * By when each row ended, not when it started: a long-running task that has just failed is the
+   * newest outcome on the list, however early it was announced.
+   */
   private dropOldestEnded(): void {
-    const ended = [...this.items.values()].filter((item) => item.status !== "running");
+    const ended = [...this.items.values()]
+      .filter((item) => item.status !== "running")
+      .toSorted((a, b) => (a.endedAt ?? "").localeCompare(b.endedAt ?? ""));
     for (const item of ended.slice(0, Math.max(0, ended.length - MAX_ENDED_ITEMS))) {
       this.items.delete(item.id);
     }

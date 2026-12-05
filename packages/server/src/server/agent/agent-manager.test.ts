@@ -10287,6 +10287,16 @@ test("carries a provider's background work on the agent snapshot and marks it lo
   const finished = { ...running, id: "task-0", status: "completed" };
 
   try {
+    // The list rides on every snapshot, so whatever a provider reports is bounded before it is kept.
+    capturedSession!.pushEvent({
+      type: "background_work",
+      provider: "codex",
+      items: [{ ...running, detail: "x".repeat(50_000) }],
+    });
+    await vi.waitFor(() => {
+      expect(snapshots.at(-1)?.backgroundWork?.[0]?.detail?.length).toBeLessThan(2_100);
+    });
+
     capturedSession!.pushEvent({
       type: "background_work",
       provider: "codex",

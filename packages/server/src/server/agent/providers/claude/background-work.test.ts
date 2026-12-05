@@ -32,11 +32,11 @@ function replay(source: ClaudeBackgroundWork, tools: Map<string, unknown>, messa
   return latest;
 }
 
-function createSource() {
+function createSource(now: () => Date = () => NOW) {
   const tools = new Map<string, unknown>();
   const source = new ClaudeBackgroundWork({
     getToolCall: (id) => (tools.get(id) as { name?: string; input?: unknown }) ?? null,
-    now: () => NOW,
+    now,
   });
   return { source, tools };
 }
@@ -213,5 +213,76 @@ describe("ClaudeBackgroundWork", () => {
     expect(
       source.observe(system("task_updated", { task_id: "fg", patch: { status: "killed" } }))?.[0],
     ).toMatchObject({ id: "fg", status: "stopped" });
+  });
+  it("keeps the rows that ended most recently, however long ago they started", () => {
+    let tick = 0;
+    const { source } = createSource(() => new Date(NOW.getTime() + 1000 * tick++));
+    const started = (id: string) =>
+      system("task_started", {
+        task_id: id,
+        description: id,
+        task_type: "local_bash",
+        is_backgrounded: true,
+      });
+    const ended = (id: string, status: string) =>
+      system("task_notification", { task_id: id, status, summary: `${id} ${status}` });
+
+    // A dev server starts first and outlives eleven short commands, then fails.
+    source.observe(started("dev-server"));
+    for (let index = 0; index < 11; index += 1) {
+      source.observe(started(`short-${index}`));
+      source.observe(ended(`short-${index}`, "completed"));
+    }
+    const items = source.observe(ended("dev-server", "failed"));
+
+    // The row that just failed is the one the owner needs; the oldest outcomes make room.
+    expect(items?.find((item) => item.id === "dev-server")).toMatchObject({ status: "failed" });
+    expect(items).toHaveLength(10);
+    expect(items?.map((item) => item.id)).not.toContain("short-0");
+    expect(items?.map((item) => item.id)).not.toContain("short-1");
+
+    // The same holds when the runtime goes away under a long-running task.
+    source.observe(started("watcher"));
+    for (let index = 11; index < 22; index += 1) {
+      source.observe(started(`short-${index}`));
+      source.observe(ended(`short-${index}`, "completed"));
+    }
+    expect(source.loseRunning()?.find((item) => item.id === "watcher")).toMatchObject({
+      status: "lost",
+    });
+  });
+
+  it("clips a very long command and survives malformed announcements", () => {
+    const { source, tools } = createSource();
+    const heredoc = `cat <<'EOF'\n${"x".repeat(50_000)}\nEOF`;
+    tools.set("toolu_big", { name: "Bash", input: { command: heredoc } });
+
+    const [item] = source.observe(
+      system("task_started", {
+        task_id: "big",
+        tool_use_id: "toolu_big",
+        description: "d".repeat(5_000),
+        task_type: "local_bash",
+        is_backgrounded: true,
+      }),
+    )!;
+    expect(item.detail!.length).toBeLessThanOrEqual(2_100);
+    expect(item.detail).toContain("[+");
+    expect(item.title!.length).toBeLessThanOrEqual(400);
+
+    // A display feature must never be able to fail the turn it is watching.
+    expect(() =>
+      source.observe(system("background_tasks_changed", { tasks: [null, 7, { task_id: "big" }] })),
+    ).not.toThrow();
+    const settled = source.observe(
+      system("task_updated", {
+        task_id: "big",
+        patch: { status: "completed", end_time: Number.NaN },
+      }),
+    );
+    expect(settled?.[0]).toMatchObject({ status: "completed", endedAt: NOW.toISOString() });
+    expect(() =>
+      source.observe(system("task_updated", { task_id: "big", patch: null })),
+    ).not.toThrow();
   });
 });

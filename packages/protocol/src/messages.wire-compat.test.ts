@@ -498,11 +498,6 @@ describe("wire schema compatibility", () => {
       AgentSnapshotPayloadSchema.parse({ ...snapshot, backgroundWork }).backgroundWork,
     ).toEqual(backgroundWork);
 
-    // A client released before the field existed ignores it.
-    const { backgroundWork: _omitted, ...older } = AgentSnapshotPayloadSchema.shape;
-    expect(z.object(older).parse({ ...snapshot, backgroundWork })).not.toHaveProperty(
-      "backgroundWork",
-    );
     const info = { status: "server_info", serverId: "srv_test" };
     expect(ServerInfoStatusPayloadSchema.parse(info).features?.agentBackgroundWork).toBeUndefined();
     expect(

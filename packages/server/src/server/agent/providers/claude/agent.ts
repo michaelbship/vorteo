@@ -4292,6 +4292,9 @@ class ClaudeAgentSession implements AgentSession {
     this.input = input;
     this.queryCredentialDigest = credentialDigest;
     this.runtimeSafety.reset();
+    // A fresh process owns none of the previous one's background work. The exit handlers say so
+    // only when they saw the old process end, which a query that was never tracked never shows.
+    this.reportLostBackgroundWork();
     // A fresh Claude process has no turn of its own in flight.
     this.mainTurnInFlight = false;
     let startedQuery: Query;
@@ -5042,11 +5045,24 @@ class ClaudeAgentSession implements AgentSession {
     ]);
   }
 
-  private appendBackgroundWorkEvent(
-    items: AgentBackgroundWorkItem[] | null,
-    events: AgentStreamEvent[],
-  ): void {
-    if (items) events.push({ type: "background_work", provider: "claude", items });
+  /**
+   * The list is for display. Reading it shares the pump that drives the turn, so a failure here
+   * is logged and dropped; it must never surface as a failed stream.
+   */
+  private readBackgroundWork(
+    read: (source: ClaudeBackgroundWork) => AgentBackgroundWorkItem[] | null,
+  ): AgentStreamEvent[] {
+    try {
+      const items = read(this.backgroundWork);
+      return items ? [{ type: "background_work", provider: "claude", items }] : [];
+    } catch (error) {
+      this.logger.warn({ err: error }, "Could not read Claude background work");
+      return [];
+    }
+  }
+
+  private reportLostBackgroundWork(): void {
+    this.dispatchEvents(this.readBackgroundWork((source) => source.loseRunning()));
   }
 
   private failRunningRuntimeTasks(): void {
@@ -5055,9 +5071,7 @@ class ClaudeAgentSession implements AgentSession {
         (event): AgentStreamEvent => ({ type: "provider_subagent", provider: "claude", event }),
       ),
     );
-    const lost: AgentStreamEvent[] = [];
-    this.appendBackgroundWorkEvent(this.backgroundWork.loseRunning(), lost);
-    this.dispatchEvents(lost);
+    this.reportLostBackgroundWork();
   }
 
   private startQueryPump(): void {
@@ -5531,7 +5545,7 @@ class ClaudeAgentSession implements AgentSession {
     }
     this.releaseFinishedSubagentToolCalls(subagentObservations);
     // After the task protocol, which is what knows a subagent started the work.
-    this.appendBackgroundWorkEvent(this.backgroundWork.observe(message), events);
+    events.push(...this.readBackgroundWork((source) => source.observe(message)));
     for (const observation of subagentObservations) {
       if (observation.kind !== "declared") continue;
       if (!this.taskProtocolSource.needsSyntheticParentToolCard(observation.id)) continue;

@@ -15,6 +15,7 @@ import { StatusIcon } from "@/components/status-icon";
 import { CountBadge } from "@/components/ui/count-badge";
 import { Tooltip, TooltipContent, TooltipText, TooltipTrigger } from "@/components/ui/tooltip";
 import { useSessionStore } from "@/stores/session-store";
+import { CODE_SURFACE_DATASET } from "@/styles/code-surface";
 import type { Theme } from "@/styles/theme";
 import { formatDuration } from "@/utils/duration";
 import {
@@ -137,7 +138,6 @@ const BackgroundWorkRow = memo(function BackgroundWorkRow({
   const explanation = [
     t(`backgroundWork.explain.${status === "running" ? `${kind}Running` : status}`),
     item.summary,
-    item.detail,
   ]
     .filter(Boolean)
     .join("\n\n");
@@ -166,6 +166,12 @@ const BackgroundWorkRow = memo(function BackgroundWorkRow({
         </TooltipTrigger>
         <TooltipContent maxWidth={440} testID={`background-work-tooltip-${item.id}`}>
           <TooltipText label={`${kindLabel} · ${statusLabel}`} description={explanation} />
+          {/* Marked as a code surface so the interface font, which draws `--` as a dash, stays off. */}
+          {item.detail ? (
+            <Text dataSet={CODE_SURFACE_DATASET} style={styles.command} numberOfLines={6}>
+              {item.detail}
+            </Text>
+          ) : null}
         </TooltipContent>
       </Tooltip>
       <Text style={styles.trailing} numberOfLines={1} testID={`background-work-status-${item.id}`}>
@@ -194,6 +200,15 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.spacing[1],
   },
   title: { flexGrow: 1, flexShrink: 1, flexBasis: "auto", minWidth: 0 },
+  command: {
+    marginTop: theme.spacing[2],
+    color: theme.colors.foregroundMuted,
+    fontFamily: theme.fontFamily.mono,
+    fontSize: theme.fontSize.code,
+    // A command is read character by character: `--port` must not be joined into a dash.
+    fontVariant: ["no-common-ligatures", "no-contextual"],
+    textAlign: "center",
+  },
   trailing: {
     flexShrink: 0,
     color: theme.colors.foregroundMuted,

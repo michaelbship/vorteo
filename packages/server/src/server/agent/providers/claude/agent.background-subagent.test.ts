@@ -885,6 +885,32 @@ describe("background Claude commands and monitors", () => {
       is_backgrounded: true,
       task_type: "local_bash",
     },
+    // The real order: the tool result follows the announcement, and the provider forgets the
+    // tool call once it arrives. The kind must already have been read by then.
+    {
+      type: "user",
+      message: {
+        role: "user",
+        content: [
+          {
+            type: "tool_result",
+            tool_use_id: "toolu_01MwxQuLmRmtCFvWGa15CWho",
+            content: "Monitor started (task bi823s5m0).",
+          },
+        ],
+      },
+      parent_tool_use_id: null,
+    },
+    // Claude repeats the live set; by now the tool call is gone and the row must stay a monitor.
+    {
+      type: "system",
+      subtype: "task_started",
+      task_id: "bi823s5m0",
+      tool_use_id: "toolu_01MwxQuLmRmtCFvWGa15CWho",
+      description: "Tick counter over 3 iterations",
+      is_backgrounded: true,
+      task_type: "local_bash",
+    },
     {
       type: "result",
       subtype: "success",
@@ -915,5 +941,35 @@ describe("background Claude commands and monitors", () => {
       },
     ]);
     expect(events.some((event) => event.type === "provider_subagent")).toBe(false);
+  });
+
+  test("marks what was running as lost when a new Claude process starts", async () => {
+    // No child process is ever observed here, so nothing announces that the first runtime ended.
+    const plainTurn = [MONITOR_STREAM[0], MONITOR_STREAM.at(-1)];
+    queryFactory
+      .mockImplementationOnce(() => buildQueryMock(MONITOR_STREAM))
+      .mockImplementation(() => buildQueryMock(plainTurn));
+    const session = await new ClaudeAgentClient({
+      logger: createTestLogger(),
+      queryFactory,
+      resolveBinary: async () => "/test/claude/bin",
+    }).createSession({ provider: "claude", cwd: process.cwd() });
+    const reports: AgentStreamEvent[] = [];
+    const unsubscribe = session.subscribe((event) => {
+      if (event.type === "background_work") reports.push(event);
+    });
+    try {
+      await collectUntilTerminal(streamSession(session, "watch the ticks"));
+      await collectUntilTerminal(streamSession(session, "carry on"));
+    } finally {
+      unsubscribe();
+      await session.close();
+    }
+
+    expect(queryFactory.mock.calls.length).toBeGreaterThan(1);
+    const last = reports.at(-1);
+    expect(last?.type === "background_work" ? last.items : null).toMatchObject([
+      { id: "bi823s5m0", status: "lost" },
+    ]);
   });
 });

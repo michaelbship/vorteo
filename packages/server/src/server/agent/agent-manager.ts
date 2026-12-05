@@ -154,7 +154,7 @@ import {
 import { usageLimitContinuationText } from "./usage-limit/resume-service.js";
 import { buildArchivedAgentRecord, type ArchivedStoredAgentRecord } from "./agent-archive.js";
 import { restoreStoredUsage, toStoredAgentRecord } from "./agent-projections.js";
-import { loseRunningBackgroundWork } from "./background-work.js";
+import { boundBackgroundWork, loseRunningBackgroundWork } from "./background-work.js";
 import type {
   StoredAgentRecord,
   AgentStorage,
@@ -9695,7 +9695,7 @@ export class AgentManager {
     agent: ManagedAgent,
     items: import("./agent-sdk-types.js").AgentBackgroundWorkItem[],
   ): void {
-    agent.backgroundWork = items;
+    agent.backgroundWork = boundBackgroundWork(items);
     this.emitState(agent, { persist: false });
   }
 

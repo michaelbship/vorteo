@@ -1352,6 +1352,8 @@ test("background work card lists what the agent left running at desktop and comp
         );
       }
 
+      await page.screenshot({ path: info.outputPath(`background-work-${width}.png`) });
+
       // The row explains itself: its command is one hover or tap away.
       const details = card.getByTestId("background-work-details-mock-dev");
       if (width > 600) await details.hover();
@@ -1359,7 +1361,7 @@ test("background work card lists what the agent left running at desktop and comp
       await expect(page.getByTestId("background-work-tooltip-mock-dev")).toContainText(
         "npm run dev -- --port 4100",
       );
-      await page.screenshot({ path: info.outputPath(`background-work-${width}.png`) });
+      await page.screenshot({ path: info.outputPath(`background-work-details-${width}.png`) });
       await page.mouse.move(0, 0);
       await page.keyboard.press("Escape");
 
