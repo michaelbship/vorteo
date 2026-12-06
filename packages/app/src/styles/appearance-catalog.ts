@@ -59,6 +59,8 @@ export interface AppearanceBackgroundRecipe {
   overlayEnabled?: boolean;
 }
 
+// On web every string here becomes a CSS custom property in one shared stylesheet, so a stray
+// quote or apostrophe breaks the themes registered after it. Keep quotes balanced.
 export interface AppearanceDefinition {
   id: AppearanceId;
   name: string;
@@ -273,7 +275,7 @@ export const APPEARANCE_DEFINITIONS: readonly AppearanceDefinition[] = [
     name: "Classic",
     tagline: "Stock Paseo, dark",
     description:
-      "Paseo's original dark palette: a deeper canvas, brighter text, status colors and compact desktop controls.",
+      "The original Paseo dark palette: a deeper canvas, brighter text, status colors and compact desktop controls.",
     previewGradient: "linear-gradient(135deg, #141716 0%, #1E2120 55%, #20744A 100%)",
     ...CLASSIC_TYPOGRAPHY,
     surface: "dark",
@@ -285,7 +287,7 @@ export const APPEARANCE_DEFINITIONS: readonly AppearanceDefinition[] = [
     name: "Classic Light",
     tagline: "Stock Paseo, light",
     description:
-      "Paseo's original light palette: white surfaces, dark text, status colors and compact desktop controls.",
+      "The original Paseo light palette: white surfaces, dark text, status colors and compact desktop controls.",
     previewGradient: "linear-gradient(135deg, #ffffff 0%, #f4f4f5 55%, #239956 100%)",
     ...CLASSIC_TYPOGRAPHY,
     surface: "light",
