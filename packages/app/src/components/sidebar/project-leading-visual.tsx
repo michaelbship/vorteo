@@ -25,6 +25,7 @@ import { StatusRing } from "@/components/status-ring";
 import { getStatusRingOffset } from "@/components/status-ring/geometry";
 import type { SidebarSurfaceBackdrop } from "@/styles/surface-backdrop";
 import { MarkHint } from "@/components/ui/mark-hint";
+import { StatusHint } from "./status-key";
 import { STATUS_EXPLANATION, foldExplanation } from "./explanations";
 import { followRowSurface } from "@/styles/hover";
 
@@ -175,14 +176,22 @@ export function ProjectStatusIndicator({
     </View>
   );
   if (!explain) return visual;
+  if (!badgeBucket) {
+    return (
+      <MarkHint asChild label={displayName}>
+        {visual}
+      </MarkHint>
+    );
+  }
   return (
-    <MarkHint
+    <StatusHint
       asChild
-      label={badgeBucket ? `${getStatusBucketLabel(badgeBucket, t)} · ${displayName}` : displayName}
-      description={badgeBucket ? STATUS_EXPLANATION[badgeBucket] : undefined}
+      state={badgeBucket}
+      label={`${getStatusBucketLabel(badgeBucket, t)} · ${displayName}`}
+      description={STATUS_EXPLANATION[badgeBucket]}
     >
       {visual}
-    </MarkHint>
+    </StatusHint>
   );
 }
 

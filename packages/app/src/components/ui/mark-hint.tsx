@@ -9,7 +9,7 @@ export interface MarkExplanation {
 }
 
 /** Long enough that a pointer crossing a dense list does not flash a label on every mark. */
-const HINT_DELAY_MS = 300;
+export const MARK_HINT_DELAY_MS = 300;
 
 /**
  * Explains a passive mark (a status dot, a count, a small glyph) on hover. With `asChild` the
@@ -29,7 +29,7 @@ export function MarkHint({
   children: ReactElement;
 }) {
   return (
-    <Tooltip delayDuration={HINT_DELAY_MS}>
+    <Tooltip delayDuration={MARK_HINT_DELAY_MS}>
       <TooltipTrigger asChild passive>
         {asChild ? children : <View style={style}>{children}</View>}
       </TooltipTrigger>
