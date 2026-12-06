@@ -148,6 +148,8 @@ export interface MessageInputProps {
   submissionError?: React.ReactNode;
   value: string;
   onChangeText: (text: string) => void;
+  /** An edit the owner made in the box itself, reported before onChangeText; never a replaceText. */
+  onUserEdit?: (text: string) => void;
   onSubmit: (payload: MessagePayload) => void;
   /** When true, the submit button is enabled even without text or images (e.g. external attachment selected). */
   hasExternalContent?: boolean;
@@ -1451,6 +1453,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       textReplacement,
       submitLabel,
     } = resolveMessageInputProps(props);
+    const { onUserEdit } = props;
     const { isPaneFocused } = useComposerKeyboardScope();
     const mode = resolveComposerInputMode(inputMode);
     const { t } = useTranslation();
@@ -2190,9 +2193,10 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         updateComposerHeightForText?.(valueRef.current, nextValue);
         valueRef.current = nextValue;
         updateLiveTextPresence(nextValue);
+        onUserEdit?.(nextValue);
         onChangeText(nextValue);
       },
-      [onChangeText, updateComposerHeightForText, updateLiveTextPresence],
+      [onChangeText, onUserEdit, updateComposerHeightForText, updateLiveTextPresence],
     );
 
     const handleInputFocus = useCallback(() => {

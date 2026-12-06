@@ -55,6 +55,8 @@ export type AgentMessageDispatchResult = PromptDispatchDisposition | "deferred" 
 interface DispatchRequest {
   recipientId: string;
   messageIds: readonly string[];
+  /** The batch's finished owner commands: their source is set only by the daemon's own service. */
+  ownerCommandIds: readonly string[];
   prompt: AgentPromptInput;
   activeTurnBehavior: "steer" | "interrupt";
   sessionMode?: string;
@@ -296,6 +298,9 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     const request: DispatchRequest = {
       recipientId,
       messageIds: messages.map((message) => message.receipt.messageId),
+      ownerCommandIds: messages
+        .filter((message) => message.source.kind === "owner-command")
+        .map((message) => message.receipt.messageId),
       prompt,
       activeTurnBehavior: messages[0]!.activeTurnBehavior ?? "steer",
       sessionMode: messages.find((message) => message.sessionMode)?.sessionMode,
