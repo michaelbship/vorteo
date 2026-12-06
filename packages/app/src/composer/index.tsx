@@ -1779,10 +1779,19 @@ function ComposerContentImpl({
     },
     [runOwnerCommand],
   );
-  const { ask: askBeforeOwnerCommand, sheet: ownerCommandSheet } = useOwnerCommandConfirmation(
-    ownerCommandTarget,
-    runConfirmedOwnerCommand,
+  // The queue gesture clears the box before the question is answered.
+  const restoreDeclinedOwnerCommand = useCallback(
+    (text: string) => {
+      if (textSource.getSnapshot() === "") replaceUserInput(text);
+    },
+    [replaceUserInput, textSource],
   );
+  const { ask: askBeforeOwnerCommand, sheet: ownerCommandSheet } = useOwnerCommandConfirmation({
+    target: ownerCommandTarget,
+    thread: hasAgent ? agentId : undefined,
+    run: runConfirmedOwnerCommand,
+    declined: restoreDeclinedOwnerCommand,
+  });
   const submitOwnerCommand = useCallback(
     (submitted: string, hasAttachments: boolean, gesture: "send" | "queue"): boolean => {
       const text = ownerCommandSubmission(textSource.getSnapshot(), submitted);

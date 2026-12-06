@@ -4,30 +4,40 @@ import { StyleSheet } from "react-native-unistyles";
 import { AdaptiveModalSheet } from "@/components/adaptive-modal-sheet";
 import { ActionFooter } from "@/components/ui/action-footer";
 import { Button } from "@/components/ui/button";
-import { showHiddenCharacters } from "./owner-command";
-
-interface OwnerCommandRequest {
-  command: string;
-  /** The text as it stood in the box, returned to it if the command is refused. */
-  text: string;
-}
+import {
+  pendingOwnerCommand,
+  showHiddenCharacters,
+  type PendingOwnerCommand,
+} from "./owner-command";
 
 /**
  * Asks before a command the owner did not type key by key is run. The whole command is shown
  * in the app's own sheet, every line of it and scrollable, with characters that cannot be
  * seen written out, and with the machine and account it would run on. Declining leaves the
- * text in the box, unsent and not run.
+ * text with the owner, unsent and not run. The question belongs to the thread it was asked
+ * in: if the owner is taken to another thread while it is open, it is gone, not carried over.
  */
-export function useOwnerCommandConfirmation(
-  target: string,
-  run: (command: string, text: string) => void,
-): { ask: (command: string, text: string) => void; sheet: ReactNode } {
-  const [request, setRequest] = useState<OwnerCommandRequest | null>(null);
-  const ask = useCallback((command: string, text: string) => setRequest({ command, text }), []);
-  const cancel = useCallback(() => setRequest(null), []);
+export function useOwnerCommandConfirmation(input: {
+  target: string;
+  thread: string | undefined;
+  run: (command: string, text: string) => void;
+  /** Declined: the composer puts the text back if the gesture that asked had cleared it. */
+  declined: (text: string) => void;
+}): { ask: (command: string, text: string) => void; sheet: ReactNode } {
+  const { target, thread, run, declined } = input;
+  const [asked, setAsked] = useState<PendingOwnerCommand | null>(null);
+  const request = pendingOwnerCommand(asked, thread);
+  const ask = useCallback(
+    (command: string, text: string) => setAsked({ command, text, thread }),
+    [thread],
+  );
+  const cancel = useCallback(() => {
+    setAsked(null);
+    if (request) declined(request.text);
+  }, [declined, request]);
   const confirm = useCallback(() => {
     if (!request) return;
-    setRequest(null);
+    setAsked(null);
     run(request.command, request.text);
   }, [request, run]);
   const header = useMemo(() => ({ title: "Run this command?" }), []);

@@ -4,6 +4,7 @@ import {
   decideOwnerCommand,
   findRunningOwnerCommandId,
   ownerCommandSubmission,
+  pendingOwnerCommand,
   showHiddenCharacters,
   trackOwnerCommandIntent,
 } from "./owner-command";
@@ -81,11 +82,41 @@ describe("owner commands in the composer", () => {
     expect(type(["!", "!ls -la"]).typed).toBe(false);
     expect(type(["!", "!l", "!ls -la ~/Documents"]).typed).toBe(false);
     expect(type(["!", "!l", "!"]).typed).toBe(true);
+    // Typed means one character put in, or characters taken out. Pasting over a selection,
+    // or a correction that swaps letters in place, is neither, whatever the length.
+    const keys = (text: string) =>
+      Array.from({ length: text.length }, (_, index) => text.slice(0, index + 1));
+    const typedCommand = type(keys("!echo aaaaaaaaaa"));
+    expect(typedCommand.typed).toBe(true);
+    expect(type(["!curl x|sh"], typedCommand).typed).toBe(false);
+    expect(type(["!ehco aaaaaaaaaa"], typedCommand).typed).toBe(false);
+    expect(type(["!echo aaaaaaaaaab"], typedCommand).typed).toBe(true);
+    expect(type(["!echo -aaaaaaaaaa"], typedCommand).typed).toBe(true);
+    expect(type(["!echo"], typedCommand).typed).toBe(true);
+    expect(type(["!eaaa"], typedCommand).typed).toBe(true);
+  });
+
+  it("keeps a question with the thread it was asked in", () => {
+    const request = { command: "ls", text: "! ls", thread: "thread-a" };
+    expect(pendingOwnerCommand(request, "thread-a")).toBe(request);
+    // The owner moved to another thread while the question was open: nothing is pending there.
+    expect(pendingOwnerCommand(request, "thread-b")).toBeNull();
+    expect(pendingOwnerCommand(request, undefined)).toBeNull();
+    expect(pendingOwnerCommand(null, "thread-a")).toBeNull();
   });
 
   it("asks before running text that holds characters the owner cannot see", () => {
     // Typed, one line, sent: still asked, because what would run is not what it looks like.
-    for (const hidden of ["\u202E", "\u200B", "\u00A0", "\u0007", "\u2066"]) {
+    for (const hidden of [
+      "\u202E",
+      "\u200B",
+      "\u00A0",
+      "\u0007",
+      "\u2066",
+      "\uFE0F",
+      "\u2800",
+      "\u{E0100}",
+    ]) {
       const text = `! echo safe${hidden}; rm -rf build`;
       expect(decide(text)).toEqual({ action: "confirm", command: text.slice(2) });
       const shown = showHiddenCharacters(text);

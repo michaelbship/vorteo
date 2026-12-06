@@ -63,13 +63,16 @@ const HIDDEN_CHARACTER_RANGES: readonly (readonly [number, number])[] = [
   [0x180b, 0x180f],
   [0x2000, 0x200f],
   [0x2028, 0x202f],
+  [0x2800, 0x2800],
   [0x205f, 0x206f],
   [0x3000, 0x3000],
   [0x3164, 0x3164],
+  [0xfe00, 0xfe0f],
   [0xfeff, 0xfeff],
   [0xffa0, 0xffa0],
   [0xfff9, 0xfffb],
   [0xe0000, 0xe007f],
+  [0xe0100, 0xe01ef],
 ];
 
 /**
@@ -106,9 +109,48 @@ export function trackOwnerCommandIntent(
   if (text === previous.text) return previous;
   if (source !== "typed") return { text, typed: false };
   if (text === "!") return { text, typed: true };
-  // A key adds one character. An edit that adds more at once was pasted or completed.
-  const keyed = text.length <= previous.text.length + 1;
-  return { text, typed: previous.typed && keyed && text.startsWith("!") };
+  return {
+    text,
+    typed: previous.typed && isKeystroke(previous.text, text) && text.startsWith("!"),
+  };
+}
+
+/**
+ * A key puts one character in, or takes characters out. Anything else was pasted, completed
+ * or corrected for the owner: several characters at once, a selection replaced, or letters
+ * swapped in place, whatever the length comes to.
+ */
+function isKeystroke(previous: string, next: string): boolean {
+  const grown = next.length - previous.length;
+  if (grown > 1 || grown === 0) return false;
+  const [shorter, longer] = grown === 1 ? [previous, next] : [next, previous];
+  let head = 0;
+  while (head < shorter.length && shorter[head] === longer[head]) head += 1;
+  let tail = 0;
+  while (
+    tail < shorter.length - head &&
+    shorter[shorter.length - 1 - tail] === longer[longer.length - 1 - tail]
+  ) {
+    tail += 1;
+  }
+  // The shorter text is the longer one with a single run of characters left out.
+  return head + tail === shorter.length;
+}
+
+export interface PendingOwnerCommand {
+  command: string;
+  /** The text as it stood in the box, returned to it if the command is not run. */
+  text: string;
+  /** The thread the question was asked in. */
+  thread: string | undefined;
+}
+
+/** A question belongs to the thread it was asked in; in any other thread nothing is pending. */
+export function pendingOwnerCommand(
+  request: PendingOwnerCommand | null,
+  thread: string | undefined,
+): PendingOwnerCommand | null {
+  return request && thread !== undefined && request.thread === thread ? request : null;
 }
 
 /** The owner command still running in a thread, by the ID the daemon stops it with. */

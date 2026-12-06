@@ -553,6 +553,11 @@ test("the daemon's owner command record survives a restart and answers for its t
     await expect(starting).rejects.toThrow();
     await stopping;
     expect(spawned).toBe(0);
+    // Deleting a thread closes it to new commands first: none can start while the delete
+    // is still under way.
+    await service.closeThread("thread-d");
+    await expect(service.start({ agentId: "thread-d", command: "ls" })).rejects.toThrow();
+    expect(spawned).toBe(0);
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
