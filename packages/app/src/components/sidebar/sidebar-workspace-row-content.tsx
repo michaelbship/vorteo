@@ -1,6 +1,7 @@
 import { WorkspaceStatusLine } from "./factory-status";
 import { useTranslation } from "react-i18next";
 import { MarkHint } from "@/components/ui/mark-hint";
+import { StatusHint } from "./status-key";
 import { getStatusBucketLabel } from "@/hooks/sidebar-status-view-model";
 import { PINNED_EXPLANATION, STATUS_EXPLANATION, WORKSPACE_BUSY_EXPLANATION } from "./explanations";
 import { useProjectFactory } from "./factory-instructions";
@@ -315,12 +316,13 @@ export function WorkspaceStatusIndicator({
   // The review-wait hourglass explains itself; every other mark gets its status's name.
   const named = (mark: ReactElement) =>
     explain ? (
-      <MarkHint
-        label={loading ? WORKSPACE_BUSY_EXPLANATION.label : getStatusBucketLabel(bucket, t)}
-        description={loading ? WORKSPACE_BUSY_EXPLANATION.description : STATUS_EXPLANATION[bucket]}
+      <StatusHint
+        state={loading ? "running" : bucket}
+        label={getStatusBucketLabel(loading ? "running" : bucket, t)}
+        description={loading ? WORKSPACE_BUSY_EXPLANATION : STATUS_EXPLANATION[bucket]}
       >
         {mark}
-      </MarkHint>
+      </StatusHint>
     ) : (
       mark
     );

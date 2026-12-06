@@ -13,10 +13,8 @@ export const STATUS_EXPLANATION: Record<SidebarStateBucket, string> = {
   done: "No agent is running and nothing is waiting for you.",
 };
 
-export const WORKSPACE_BUSY_EXPLANATION: MarkExplanation = {
-  label: "Getting ready",
-  description: "This workspace is being created or archived.",
-};
+/** A workspace being created or archived shows the working mark, so it takes that state's name. */
+export const WORKSPACE_BUSY_EXPLANATION = "This workspace is being created or archived.";
 
 export const PINNED_EXPLANATION: MarkExplanation = {
   label: "Pinned",
