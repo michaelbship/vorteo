@@ -20,7 +20,7 @@ export interface AgentProviderRuntime {
 interface CreateAgentProviderRuntimeOptions {
   paseoHome: string;
   logger: Logger;
-  snapshotManager: Omit<ProviderSnapshotManagerOptions, "logger" | "openCodeBridge">;
+  snapshotManager: Omit<ProviderSnapshotManagerOptions, "logger" | "openCodeBridge" | "paseoHome">;
 }
 
 export function factoryAccountRouting(
@@ -52,6 +52,7 @@ export async function createAgentProviderRuntime(
       ...options.snapshotManager,
       logger: options.logger.child({ module: "provider-snapshot-manager" }),
       openCodeBridge: bridge,
+      paseoHome: options.paseoHome,
     });
     let shutdownPromise: Promise<void> | null = null;
     return {
