@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import {
@@ -5,6 +6,7 @@ import {
   mkdir,
   mkdtemp,
   readFile,
+  realpath,
   rm,
   stat,
   symlink,
@@ -12,14 +14,15 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, relative } from "node:path";
 
 import { getSessionInfo } from "@anthropic-ai/claude-agent-sdk";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 
 import { createTestLogger } from "../../../../test-utils/test-logger.js";
 import { ClaudeAgentClient } from "./agent.js";
-import { claudeProjectDir, claudeProjectDirSync } from "./project-dir.js";
+import { ClaudeMemoryPoolError, claudeMemoryPoolDirectory } from "./memory-pool.js";
+import { claudeProjectDir, claudeProjectDirName, claudeProjectDirSync } from "./project-dir.js";
 import { carryClaudeSession } from "./session-carry.js";
 
 // Parity oracle: the Claude SDK's getSessionInfo({ dir }) canonicalizes the
@@ -291,6 +294,154 @@ test("an account whose own settings name another service does not take a session
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("a memory pool gives one folder per project, named as Claude Code names the project", async () => {
+  const root = await mkdtemp(join(tmpdir(), "paseo-claude-memory-pool-"));
+  try {
+    const paseoHome = join(root, "paseo-home");
+    const pools = join(paseoHome, "memory-pools", "claude");
+    const project = await ensureDir(join(root, "work project"));
+    const other = await ensureDir(join(root, "other"));
+    const linked = join(root, "linked");
+    await symlink(project, linked);
+    const directory = (pool: string, cwd: string) =>
+      claudeMemoryPoolDirectory({ paseoHome, pool, cwd });
+    const claudeName = async (cwd: string, account: string) =>
+      basename(await claudeProjectDir(cwd, { configDir: join(root, account) }));
+
+    // Two accounts name the project alike, so both reach the pool's one folder for it.
+    const shared = await directory("team", project);
+    expect(shared).toBe(join(pools, "team", await claudeName(project, "account-a")));
+    expect(shared).toBe(join(pools, "team", await claudeName(project, "account-b")));
+    // Claude Code resolves a linked working folder to its target, and so does the pool.
+    expect(await directory("team", linked)).toBe(shared);
+    expect(await directory("team", other)).toBe(
+      join(pools, "team", await claudeName(other, "account-a")),
+    );
+    expect(await directory("solo", project)).toBe(
+      join(pools, "solo", await claudeName(project, "account-a")),
+    );
+
+    for (const pool of [
+      "",
+      ".",
+      "..",
+      "../team",
+      "team/..",
+      "a/b",
+      "/tmp",
+      "a b",
+      "x".repeat(65),
+    ]) {
+      await expect(directory(pool, project)).rejects.toThrow(ClaudeMemoryPoolError);
+    }
+    // Claude Code's name never holds a separator or a dot; an empty one would be the pool itself.
+    await expect(directory("team", "")).rejects.toThrow(ClaudeMemoryPoolError);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+// Claude Code 2.1.330 names a project's memory folder after the repository that holds the working
+// folder: the main checkout for a linked worktree, the folder holding `.git` otherwise, and the
+// working folder outside git. The pool follows the same rule; each row was measured on the binary.
+test("a memory pool keys a project by its repository's main checkout, or by the folder outside git", async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "paseo-claude-memory-keys-")));
+  try {
+    const repo = await ensureDir(join(root, "repo"));
+    await ensureDir(join(repo, "sub", "deep"));
+    git(repo, "init", "-q");
+    git(repo, "commit", "-q", "--allow-empty", "-m", "init");
+    const worktree = join(root, "worktree");
+    git(repo, "worktree", "add", "-q", "-b", "feature", worktree);
+    await ensureDir(join(worktree, "nested"));
+    // A submodule's `.git` file points at its own git folder, which has no `commondir`.
+    const submodule = await ensureDir(join(repo, "vendor", "lib"));
+    await ensureDir(join(repo, ".git", "modules", "lib"));
+    await writeFile(join(submodule, ".git"), "gitdir: ../../.git/modules/lib\n");
+    await ensureDir(join(submodule, "src"));
+    const plain = await ensureDir(join(root, "plain", "sub"));
+    // A `.git` file that is no worktree's still marks its folder as the project.
+    const dangling = await ensureDir(join(root, "dangling", "sub"));
+    await writeFile(join(root, "dangling", ".git"), "gitdir: /nonexistent/gitdir\n");
+    const garbled = await ensureDir(join(root, "garbled", "sub"));
+    await writeFile(join(root, "garbled", ".git"), "not a pointer\n");
+    // A worktree of a bare repository belongs to the bare repository's folder.
+    const bare = join(root, "bare.git");
+    git(root, "clone", "-q", "--bare", repo, bare);
+    const bareWorktree = join(root, "bare-worktree");
+    git(bare, "worktree", "add", "-q", "-b", "other", bareWorktree);
+    // A worktree whose record of its repository names a folder that is gone.
+    const stale = join(root, "stale");
+    git(repo, "worktree", "add", "-q", "-b", "stale", stale);
+    await writeFile(join(repo, ".git", "worktrees", "stale", "commondir"), "../../gone\n");
+    // An extracted archive can hold any `.git` file. One that names another repository as its
+    // own, or points into that repository's worktree records, must not reach its memory: git's
+    // layout has to confirm the worktree from the repository's side as well.
+    const planted = await ensureDir(join(root, "planted", "sub"));
+    await ensureDir(join(root, "planted", "x"));
+    await writeFile(join(root, "planted", ".git"), "gitdir: ./x\n");
+    await writeFile(join(root, "planted", "x", "commondir"), `${join(repo, ".git")}\n`);
+    await writeFile(join(root, "planted", "x", "gitdir"), `${join(root, "planted", ".git")}\n`);
+    const hijack = await ensureDir(join(root, "hijack"));
+    await writeFile(
+      join(hijack, ".git"),
+      `gitdir: ${join(repo, ".git", "worktrees", "worktree")}\n`,
+    );
+    const linked = join(root, "linked");
+    await symlink(join(repo, "sub"), linked);
+    // A `.git` that is a link to a genuine worktree's `.git` file carries that worktree's whole
+    // confirmation with it, so a link is never read as a worktree's file.
+    const linkedMarker = await ensureDir(join(root, "linked-marker", "sub"));
+    await symlink(join(worktree, ".git"), join(root, "linked-marker", ".git"));
+    const linkedGitFolder = await ensureDir(join(root, "linked-git-folder", "sub"));
+    await symlink(join(repo, ".git"), join(root, "linked-git-folder", ".git"));
+    const keyOf = async (cwd: string) =>
+      basename(
+        await claudeMemoryPoolDirectory({ paseoHome: join(root, "home"), pool: "team", cwd }),
+      );
+    const nameOf = (folder: string) => claudeProjectDirName(folder);
+
+    const keyings: Array<[cwd: string, keyedBy: string]> = [
+      [repo, repo],
+      [join(repo, "sub", "deep"), repo],
+      [linked, repo],
+      [worktree, repo],
+      [join(worktree, "nested"), repo],
+      [join(submodule, "src"), submodule],
+      [join(root, "plain"), join(root, "plain")],
+      [plain, plain],
+      [dangling, join(root, "dangling")],
+      [garbled, join(root, "garbled")],
+      [bareWorktree, bare],
+      [stale, stale],
+      [planted, join(root, "planted")],
+      [hijack, hijack],
+      [linkedMarker, join(root, "linked-marker")],
+      [linkedGitFolder, join(root, "linked-git-folder")],
+    ];
+    // Compared in one piece, so a failure shows every row that differs.
+    const keyed: string[] = [];
+    const expected: string[] = [];
+    for (const [cwd, keyedBy] of keyings) {
+      const key = await keyOf(cwd).catch((error: unknown) => `failed: ${String(error)}`);
+      keyed.push(`${relative(root, cwd)} -> ${key}`);
+      expected.push(`${relative(root, cwd)} -> ${await nameOf(keyedBy)}`);
+    }
+    expect(keyed).toEqual(expected);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+/** Runs git with its own identity, so a commit works on a machine that has none configured. */
+function git(cwd: string, ...args: string[]): void {
+  const identity = ["user.name=Test", "user.email=test@example.invalid", "commit.gpgsign=false"];
+  execFileSync("git", [...identity.flatMap((setting) => ["-c", setting]), ...args], {
+    cwd,
+    stdio: "ignore",
+  });
+}
 
 async function ensureDir(path: string): Promise<string> {
   await mkdir(path, { recursive: true });
