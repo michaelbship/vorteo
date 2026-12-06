@@ -625,7 +625,7 @@ export interface SessionOptions {
   agentStorage: AgentStorage;
   messageReceipts: Pick<MessageReceipts, "send">;
   agentMessages: AgentMessageDelivery;
-  ownerCommands?: Pick<OwnerCommandService, "start" | "cancel" | "stopThread" | "forgetThread">;
+  ownerCommands?: Pick<OwnerCommandService, "start" | "cancel" | "closeThread" | "forgetThread">;
   creationService: Pick<CreationService, "create" | "subscribe">;
   projectRegistry: ProjectRegistry;
   workspaceRegistry: WorkspaceRegistry;
@@ -1057,7 +1057,7 @@ export class Session {
   private readonly messageReceipts: Pick<MessageReceipts, "send">;
   private readonly agentMessages: AgentMessageDelivery;
   private readonly ownerCommands:
-    | Pick<OwnerCommandService, "start" | "cancel" | "stopThread" | "forgetThread">
+    | Pick<OwnerCommandService, "start" | "cancel" | "closeThread" | "forgetThread">
     | undefined;
   private readonly createAgentLifecycleDispatch: CreateAgentLifecycleDispatch;
   private readonly creationService: Pick<CreationService, "create" | "subscribe">;
@@ -4511,8 +4511,9 @@ export class Session {
       if (workspace) assertWorkspaceNotSystemManaged(workspace);
     }
 
-    // Stopped before the thread closes, so its last entry is written while the thread exists.
-    await this.ownerCommands?.stopThread(agentId);
+    // Closed to new commands, then stopped, before the thread closes: its last entry is
+    // written while the thread exists, and nothing can start in it from here on.
+    await this.ownerCommands?.closeThread(agentId);
 
     // File-backed storage still needs an early delete fence before closeAgent().
     beginAgentDeleteIfSupported(this.agentStorage, agentId);

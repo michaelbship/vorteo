@@ -7771,6 +7771,7 @@ export class AgentManager {
     options?: AgentRunOptions;
   }): Promise<{ turnId: string; ownerCommands: ReadonlySet<string> }> {
     const { agent, agentId, pendingRun, prompt, options } = params;
+    let handOff: OwnerCommandHandOff<AgentRunOptions> | undefined;
     try {
       const factoryRunner = this.factoryProjects.has(agentId)
         ? await this.factoryHostRunner(agentId, agent.workspaceId)
@@ -7785,7 +7786,7 @@ export class AgentManager {
         this.privateAcceptanceOutput.delete(agentId);
         await this.requireRegistry().recordFactoryAcceptanceReply(agentId, undefined);
       }
-      const handOff = this.handOff(agentId, prompt, options);
+      handOff = this.handOff(agentId, prompt, options);
       const result = await agent.session.startTurn(handOff.prompt, handOff.options);
       if (pendingRun.settled) {
         throw new Error(`Agent ${agentId} run was canceled before its turn started`);
@@ -7793,6 +7794,9 @@ export class AgentManager {
       return { turnId: result.turnId, ownerCommands: handOff.delivered };
     } catch (error) {
       const visibleError = this.acceptanceStartError(agentId, error);
+      // A stale session never took the prompt, and the caller starts the same run again on
+      // a fresh session: the delivery is still to be made.
+      if (isStaleProviderSessionError(error)) handOff?.declined();
       if (pendingRun.settled) {
         throw visibleError;
       }

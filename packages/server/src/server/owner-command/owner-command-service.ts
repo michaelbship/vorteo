@@ -230,10 +230,18 @@ export class OwnerCommandService {
     await entry.finished;
   }
 
-  /** The daemon keeps no record of a deleted thread's commands, and runs no more in it. */
-  async forgetThread(agentId: string): Promise<void> {
+  /**
+   * The first step of deleting a thread. It is closed to new commands before the running
+   * one is stopped, so none can start in between and outlive the thread.
+   */
+  async closeThread(agentId: string): Promise<void> {
     this.deleted.add(agentId);
     await this.stopThread(agentId);
+  }
+
+  /** The last step: the daemon keeps no record of a deleted thread's commands. */
+  async forgetThread(agentId: string): Promise<void> {
+    await this.closeThread(agentId);
     await this.dependencies.ledger.forget(agentId);
   }
 

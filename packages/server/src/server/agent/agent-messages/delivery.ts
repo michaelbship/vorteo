@@ -403,7 +403,9 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       sequence += 1;
       const receipt: Receipt = {
         status: "queued",
-        messageId: message.messageId ?? randomUUID(),
+        // A sender's empty identifier would make its envelope unreadable, and with it every
+        // message that shares the batch.
+        messageId: message.messageId || randomUUID(),
         dispatched,
       };
       const admitted: Admitted = { ...message, receipt, resolve, reject, sequence };
