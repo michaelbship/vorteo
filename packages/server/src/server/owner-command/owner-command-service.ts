@@ -25,7 +25,8 @@ export type OwnerCommandRefusalCode =
   | "owner_app_only"
   | "direct_connection_only"
   | "invalid_command"
-  | "busy";
+  | "busy"
+  | "stopped";
 
 export class OwnerCommandRefusal extends Error {
   constructor(
@@ -117,11 +118,15 @@ export interface OwnerCommandServiceDependencies {
 interface RunningOwnerCommand {
   id: string;
   abort: AbortController;
+  /** Settles when the request to start it has either launched the command or given up. */
+  starting: Promise<void>;
   finished: Promise<void>;
 }
 
 export class OwnerCommandService {
   private readonly running = new Map<string, RunningOwnerCommand>();
+  /** Deleted threads: nothing runs in one again. */
+  private readonly deleted = new Set<string>();
   private closed = false;
 
   constructor(private readonly dependencies: OwnerCommandServiceDependencies) {}
@@ -145,24 +150,64 @@ export class OwnerCommandService {
     if (this.running.has(agentId)) {
       throw new OwnerCommandRefusal("busy", "Another command is still running in this thread");
     }
+    const stopped = () =>
+      new OwnerCommandRefusal(
+        "stopped",
+        "The thread was archived or deleted, so the command was not started",
+      );
+    if (this.deleted.has(agentId)) throw stopped();
     const id = randomUUID();
     const abort = new AbortController();
-    const entry: RunningOwnerCommand = { id, abort, finished: Promise.resolve() };
+    let started = () => {};
+    const entry: RunningOwnerCommand = {
+      id,
+      abort,
+      starting: new Promise<void>((resolve) => {
+        started = resolve;
+      }),
+      finished: Promise.resolve(),
+    };
     // Claimed before the first await, so two requests cannot both start.
     this.running.set(agentId, entry);
     try {
       const cwd = await this.dependencies.resolveCwd(agentId);
+      // The thread may have been archived or deleted while it loaded. Nothing is recorded
+      // or launched for it then.
+      if (abort.signal.aborted) throw stopped();
       await this.dependencies.ledger.begin({ id, agentId, command, cwd, ...input.caller });
       await input.recordReceipt?.(id, command);
       await this.dependencies.appendTimelineItem(agentId, runningItem({ id, command, cwd }));
+      if (abort.signal.aborted) {
+        // Stopped after its entry was written: the entry is closed, and no process starts.
+        await this.closeUnstarted({ agentId, id, command, cwd });
+        throw stopped();
+      }
       entry.finished = this.run({ agentId, id, command, cwd, signal: abort.signal }).finally(() => {
         if (this.running.get(agentId) === entry) this.running.delete(agentId);
       });
     } catch (error) {
-      this.running.delete(agentId);
+      if (this.running.get(agentId) === entry) this.running.delete(agentId);
       throw error;
+    } finally {
+      started();
     }
     return { commandId: id };
+  }
+
+  private async closeUnstarted(input: {
+    agentId: string;
+    id: string;
+    command: string;
+    cwd: string;
+  }): Promise<void> {
+    const { agentId, id, command, cwd } = input;
+    const result = { outcome: "canceled" as const, output: "" };
+    await this.dependencies.ledger
+      .finish(agentId, id, { ...result, command, cwd })
+      .catch(() => undefined);
+    await this.dependencies
+      .appendTimelineItem(agentId, ownerCommandTimelineItem({ id, command, cwd, ...result }))
+      .catch(() => undefined);
   }
 
   cancel(input: { agentId: string; commandId: string }): boolean {
@@ -178,12 +223,17 @@ export class OwnerCommandService {
    */
   async stopThread(agentId: string): Promise<void> {
     const entry = this.running.get(agentId);
-    entry?.abort.abort();
-    await entry?.finished;
+    if (!entry) return;
+    entry.abort.abort();
+    // A command still being started sees the stop before it launches anything.
+    await entry.starting;
+    await entry.finished;
   }
 
-  /** The daemon keeps no record of a deleted thread's commands. */
+  /** The daemon keeps no record of a deleted thread's commands, and runs no more in it. */
   async forgetThread(agentId: string): Promise<void> {
+    this.deleted.add(agentId);
+    await this.stopThread(agentId);
     await this.dependencies.ledger.forget(agentId);
   }
 

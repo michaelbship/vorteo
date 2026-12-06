@@ -179,13 +179,13 @@ import { readClipboardImage } from "./clipboard-image";
 import { normalizeNativePastedImages, type NativePastedFile } from "./native-pasted-image";
 import { PluginResourceAttachmentPill, usePluginAttachmentPicker } from "@/plugins";
 import { resolveClientSlashCommand, type ClientSlashCommand } from "@/client-slash-commands";
-import { decideOwnerCommand } from "./owner-command";
+import { decideOwnerCommand, ownerCommandSubmission } from "./owner-command";
+import { useOwnerCommandConfirmation } from "./owner-command-confirm";
 import {
   ComposerOwnerCommandNotice,
   useOwnerCommandIntent,
   useOwnerCommandTarget,
 } from "./owner-command-notice";
-import { confirmDialog } from "@/utils/confirm-dialog";
 import {
   appendWorkspaceFileAttachment,
   getWorkspaceFileAttachmentKey,
@@ -1773,8 +1773,19 @@ function ComposerContentImpl({
   );
 
   /** True when the text was a command and is handled: run, or waiting on the owner's answer. */
+  const runConfirmedOwnerCommand = useCallback(
+    (command: string, text: string) => {
+      if (!runOwnerCommand(command, text)) setSendError("The command could not be run.");
+    },
+    [runOwnerCommand],
+  );
+  const { ask: askBeforeOwnerCommand, sheet: ownerCommandSheet } = useOwnerCommandConfirmation(
+    ownerCommandTarget,
+    runConfirmedOwnerCommand,
+  );
   const submitOwnerCommand = useCallback(
-    (text: string, hasAttachments: boolean, gesture: "send" | "queue"): boolean => {
+    (submitted: string, hasAttachments: boolean, gesture: "send" | "queue"): boolean => {
+      const text = ownerCommandSubmission(textSource.getSnapshot(), submitted);
       const decision = decideOwnerCommand({
         text,
         hasAttachments,
@@ -1784,21 +1795,17 @@ function ComposerContentImpl({
       });
       if (decision.action === "message") return false;
       if (decision.action === "run") return runOwnerCommand(decision.command, text);
-      const { command } = decision;
-      const ask = async () => {
-        const confirmed = await confirmDialog({
-          title: "Run this command?",
-          message: `${command}\n\nIt runs ${ownerCommandTarget}, not on this device. Its output goes to the agent.`,
-          confirmLabel: "Run command",
-        });
-        // Declined: the text stays in the box, unsent and not run.
-        if (!confirmed) return;
-        if (!runOwnerCommand(command, text)) setSendError("The command could not be run.");
-      };
-      void ask();
+      askBeforeOwnerCommand(decision.command, text);
       return true;
     },
-    [hasAgent, ownerCommandIntent, ownerCommandTarget, runOwnerCommand, supportsOwnerCommand],
+    [
+      askBeforeOwnerCommand,
+      hasAgent,
+      ownerCommandIntent,
+      runOwnerCommand,
+      supportsOwnerCommand,
+      textSource,
+    ],
   );
 
   const handleSubmit = useCallback(
@@ -2580,6 +2587,7 @@ function ComposerContentImpl({
                 ref={forgeAutoAttachRef}
                 onResolvingChange={setIsForgeResolving}
               />
+              {ownerCommandSheet}
 
               {/* MessageInput handles everything: text, dictation, attachments, all buttons */}
               <RenderProfile id="MessageInput">

@@ -6,6 +6,7 @@ import { z } from "zod";
 import {
   formatAgentMessage,
   formatOwnerCommandBody,
+  OwnerCommandDelivery,
   type OwnerCommandRecords,
 } from "../agent/agent-messages/index.js";
 
@@ -58,6 +59,8 @@ export class OwnerCommandLedger implements OwnerCommandRecords {
   private readonly root: string;
   /** Thread, then command: the digest of its issued record, or null while none was issued. */
   private readonly issued = new Map<string, Map<string, string | null>>();
+  /** Deleted threads. A command that was still on its way must not start their record again. */
+  private readonly forgotten = new Set<string>();
 
   constructor(
     paseoHome: string,
@@ -97,6 +100,7 @@ export class OwnerCommandLedger implements OwnerCommandRecords {
   }
 
   private async append(line: Line): Promise<void> {
+    if (this.forgotten.has(line.agentId)) throw new Error("The thread was deleted");
     await mkdir(this.root, { recursive: true, mode: 0o700 });
     await appendFile(this.file(line.agentId), `${JSON.stringify(line)}\n`, { mode: 0o600 });
     this.remember(line);
@@ -157,8 +161,22 @@ export class OwnerCommandLedger implements OwnerCommandRecords {
     return typeof issued === "string" && issued === digest(record);
   }
 
+  /** For the daemon's own delivery of these finished commands to their thread, and no one else. */
+  permitDelivery(agentId: string, ids: readonly string[]): OwnerCommandDelivery {
+    return new OwnerCommandDelivery(agentId, ids);
+  }
+
+  takeDelivery(permit: unknown, agentId: string, messageId: string, record: string): boolean {
+    return (
+      permit instanceof OwnerCommandDelivery &&
+      this.isIssuedRecord(agentId, messageId, record) &&
+      permit.take(agentId, messageId)
+    );
+  }
+
   /** A deleted thread keeps no record behind. */
   async forget(agentId: string): Promise<void> {
+    this.forgotten.add(agentId);
     this.issued.delete(agentId);
     await rm(this.file(agentId), { force: true });
   }

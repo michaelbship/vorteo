@@ -825,6 +825,8 @@ export class VoiceAssistantWebSocketServer {
       this.queueAttachments,
     );
     this.agentStorage = agentStorage;
+    const ownerCommandLedger = ownerCommandLedgerFor(wsConfig, paseoHome);
+    agentManager.setOwnerCommandRecords(ownerCommandLedger);
     this.agentMessages = createAgentMessageDelivery({
       dispatch: async (batch) => {
         // Owner messages go first at a turn boundary. Without this, a coordinator with busy
@@ -847,7 +849,19 @@ export class VoiceAssistantWebSocketServer {
           clearPendingPermissions: batch.clearPendingPermissions,
           unarchive: batch.unarchive,
           deferWhenBusy: batch.deferWhenBusy,
-          runOptions: { clientMessageId: batch.messageIds[0] },
+          runOptions: {
+            clientMessageId: batch.messageIds[0],
+            // The only place a delivery permit is made: this batch came from the daemon's
+            // own queue, and its owner command sources were set by the daemon's own service.
+            ...(batch.ownerCommandIds.length > 0
+              ? {
+                  ownerCommandDelivery: ownerCommandLedger.permitDelivery(
+                    batch.recipientId,
+                    batch.ownerCommandIds,
+                  ),
+                }
+              : {}),
+          },
           onDispatch: batch.onDispatch,
           logger: this.logger,
         });
@@ -868,8 +882,6 @@ export class VoiceAssistantWebSocketServer {
               "Agent message batch dispatch failed",
             ),
     });
-    const ownerCommandLedger = ownerCommandLedgerFor(wsConfig, paseoHome);
-    agentManager.setOwnerCommandRecords(ownerCommandLedger);
     this.ownerCommands = new OwnerCommandService({
       ledger: ownerCommandLedger,
       resolveCwd: async (agentId) =>

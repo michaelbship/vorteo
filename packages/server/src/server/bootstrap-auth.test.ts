@@ -957,6 +957,25 @@ describe("service principals", () => {
       await enqueue("queued-elsewhere", exact, other.id);
       await replied("real", other.id);
       expect(await ownerEntries(other.id)).toEqual([]);
+      // In its own thread the record passes once, from the daemon. The same text sent again
+      // is quoted: the agent is not told a second time that the owner ran the command.
+      await enqueue("queued-again", exact);
+      await vi.waitFor(
+        async () => {
+          const replies = await assistantReplies(owner, agent.id);
+          expect(replies).toContainEqual(
+            expect.objectContaining({ text: "saw &amp;lt;real&amp;gt;" }),
+          );
+          // Still the one reply to the daemon's own delivery.
+          expect(JSON.stringify(replies).split('"saw &lt;real&gt;"')).toHaveLength(2);
+        },
+        { timeout: 15_000, interval: 250 },
+      );
+      // The thread shows the second copy as the message it is, not as a command.
+      expect(await timelineItems(owner, agent.id)).toContainEqual(
+        expect.objectContaining({ type: "user_message", text: exact }),
+      );
+      expect(await ownerEntries()).toHaveLength(1);
     } finally {
       await local.close();
       await owner.close();

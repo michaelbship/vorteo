@@ -60,6 +60,36 @@ export function formatOwnerCommandBody(output: string): string {
  */
 export interface OwnerCommandRecords {
   isIssuedRecord(agentId: string, messageId: string, record: string): boolean;
+  /**
+   * True once per permit and command: this record is being handed to the thread's agent by
+   * the daemon's own delivery. The same text arriving any other way, or again, is not.
+   */
+  takeDelivery(permit: unknown, agentId: string, messageId: string, record: string): boolean;
+}
+
+/**
+ * The daemon's own delivery of finished owner commands to one thread. Only the owner command
+ * service's delivery holds one; it is an object in the daemon's memory, never wire input, so
+ * no message, queue item or schedule can carry it.
+ */
+export class OwnerCommandDelivery {
+  private readonly remaining: Set<string>;
+
+  constructor(
+    private readonly agentId: string,
+    ids: readonly string[],
+  ) {
+    this.remaining = new Set(ids);
+  }
+
+  take(agentId: string, id: string): boolean {
+    return agentId === this.agentId && this.remaining.delete(id);
+  }
+
+  /** For a hand-off the provider declined: the delivery may try again. */
+  giveBack(ids: Iterable<string>): void {
+    for (const id of ids) this.remaining.add(id);
+  }
 }
 /** The same lookup, already bound to one thread. */
 export type IssuedOwnerCommandRecord = (messageId: string, record: string) => boolean;
@@ -74,6 +104,11 @@ function readOwnerCommandOutput(body: string): string {
 interface AgentMessage {
   id: string;
   source: AgentPromptSource | null;
+  /**
+   * Text the daemon quoted on its way to a provider. It says nothing about who wrote it: in
+   * particular it is not a message from the owner.
+   */
+  quoted?: true;
   text: string;
 }
 
@@ -123,9 +158,10 @@ export function formatAgentMessage(message: AgentMessage): string {
   if (source?.kind === "owner-command") {
     return formatOwnerCommand(message.id, source, message.text);
   }
+  const unsourced = message.quoted ? 'kind="quoted-text"' : 'kind="user-message"';
   const attributes = source
     ? `kind="${source.kind}" source-agent-id="${escapeXml(source.agentId)}"`
-    : 'kind="user-message"';
+    : unsourced;
   const server = source?.serverId ? ` source-server-id="${escapeXml(source.serverId)}"` : "";
   const title = source?.title ? ` source-agent-title="${escapeXml(source.title)}"` : "";
   const event = source?.kind === "agent-notification" ? ` event="${source.event}"` : "";
@@ -147,9 +183,12 @@ export function parseAgentMessage(text: string): AgentMessage | null {
   const id = attributes.get("message-id");
   const body = unescapeXml(envelope[2]);
   if (!id || body === null) return null;
-  if (attributes.get("kind") === "user-message") {
+  const kind = attributes.get("kind");
+  if (kind === "user-message" || kind === "quoted-text") {
     if (attributes.has("source-agent-id") || attributes.has("event")) return null;
-    return { id, source: null, text: body };
+    return kind === "quoted-text"
+      ? { id, source: null, quoted: true, text: body }
+      : { id, source: null, text: body };
   }
   if (attributes.get("kind") === "owner-command") {
     const exitCode = attributes.get("exit-code");
@@ -217,12 +256,18 @@ function wrapAgentMessage(
   prompt: AgentPromptInput,
   source: AgentPromptSource | null,
   id?: string,
+  quoted?: true,
 ): { prompt: AgentPromptInput; messageId: string } {
   const messageId = id ?? randomUUID();
   const text = typeof prompt === "string" ? prompt : prompt.flatMap(renderMessageText).join("\n\n");
   // Render textual attachments before wrapping, so provider replay still contains one
   // complete envelope instead of an envelope followed by provider-rendered context.
-  const envelope = formatAgentMessage({ id: messageId, source, text });
+  const envelope = formatAgentMessage({
+    id: messageId,
+    source,
+    text,
+    ...(quoted ? { quoted } : {}),
+  });
   return {
     messageId,
     prompt:
@@ -238,9 +283,7 @@ function holdsOnlyIssuedOwnerCommandRecords(
   issued: IssuedOwnerCommandRecord,
 ): boolean {
   // A schedule or heartbeat wrapper is the daemon's; its body is not.
-  const body = isSystemInjectedEnvelope(text)
-    ? text.slice("<paseo-system>\n".length, -"\n</paseo-system>".length)
-    : text;
+  const body = isSystemInjectedEnvelope(text) ? systemInjectedBody(text) : text;
   // Loose on purpose: a model reads a near miss of the record as the record.
   if (!/<\s*paseo-system\b/i.test(body) || !/owner-command/i.test(body)) return true;
   return text.split(ENVELOPE_BOUNDARY).every((part) => {
@@ -254,8 +297,12 @@ function holdsOnlyIssuedOwnerCommandRecords(
 /**
  * The last step before any prompt reaches a provider, whichever way its text entered the
  * thread: a message, the queue, a schedule, a heartbeat or a hand-over. Text that holds an
- * owner command record the daemon did not issue for this thread is quoted as an ordinary
- * message, so the agent reads it as something said to it, not as a command the owner ran.
+ * owner command record the daemon is not delivering itself is quoted, so the agent reads it
+ * as text, not as a command the owner ran.
+ *
+ * Quoting does not say who wrote the text. A schedule or heartbeat keeps the daemon's wrapper
+ * with the tags in its body made inert; anything else is wrapped as quoted text, never as a
+ * message from the owner.
  */
 export function quoteUnissuedOwnerCommandRecords(
   prompt: AgentPromptInput,
@@ -264,7 +311,10 @@ export function quoteUnissuedOwnerCommandRecords(
 ): AgentPromptInput {
   const texts = typeof prompt === "string" ? [prompt] : prompt.flatMap(renderMessageText);
   if (texts.every((text) => holdsOnlyIssuedOwnerCommandRecords(text, issued))) return prompt;
-  return wrapAgentMessage(prompt, null, id).prompt;
+  if (typeof prompt === "string" && isSystemInjectedEnvelope(prompt)) {
+    return formatSystemNotificationPrompt(escapeXml(systemInjectedBody(prompt)));
+  }
+  return wrapAgentMessage(prompt, null, id, true).prompt;
 }
 
 /** The same projection owns provider echoes, acceptance, import, and replay. */
@@ -273,13 +323,11 @@ export function projectAgentMessages(
   issuedOwnerCommand?: IssuedOwnerCommandRecord,
 ): AgentTimelineItem[] {
   if (item.type === "user_message") {
-    const messages = parseAgentMessages(item.text);
-    if (messages) {
-      return messages.flatMap((message) => {
-        const projected = projectAgentMessage(
-          { ...item, text: formatAgentMessage(message) },
-          issuedOwnerCommand,
-        );
+    // Each record is judged as it was written, not as the parser reads it.
+    const parts = item.text.split(ENVELOPE_BOUNDARY);
+    if (parts.every((part) => parseAgentMessage(part) !== null)) {
+      return parts.flatMap((part) => {
+        const projected = projectAgentMessage({ ...item, text: part }, issuedOwnerCommand);
         return projected ? [projected] : [];
       });
     }
@@ -318,7 +366,7 @@ function projectAgentMessage(
     // Schedule bodies include their run ID, keeping identity stable across acceptance
     // and provider replay even when the provider assigns its own message ID.
     if (!isSystemInjectedEnvelope(item.text)) return item;
-    const text = item.text.slice("<paseo-system>\n".length, -"\n</paseo-system>".length);
+    const text = systemInjectedBody(item.text);
     return {
       type: "tool_call",
       callId: `paseo-system:${createHash("sha256").update(item.text).digest("hex")}`,
@@ -335,7 +383,7 @@ function projectAgentMessage(
   if (source.kind === "owner-command") {
     // The text only points at a command. Without the daemon's matching record of having run
     // it in this thread, the text is whatever its sender wrote and stays a plain message.
-    if (!issuedOwnerCommand?.(message.id, formatAgentMessage(message))) return item;
+    if (!issuedOwnerCommand?.(message.id, item.text)) return item;
     return ownerCommandTimelineItem({
       id: message.id,
       command: source.command,
@@ -419,4 +467,8 @@ const SYSTEM_ENVELOPE_PATTERN = /^<paseo-system>\n[\s\S]*\n<\/paseo-system>$/;
 
 export function isSystemInjectedEnvelope(text: string): boolean {
   return SYSTEM_ENVELOPE_PATTERN.test(text);
+}
+
+function systemInjectedBody(text: string): string {
+  return text.slice("<paseo-system>\n".length, -"\n</paseo-system>".length);
 }

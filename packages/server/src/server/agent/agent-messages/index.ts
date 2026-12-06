@@ -10,6 +10,7 @@ export {
   isOwnerCommandCallId,
   ownerCommandCallId,
   ownerCommandTimelineItem,
+  OwnerCommandDelivery,
   quoteUnissuedOwnerCommandRecords,
   OWNER_COMMAND_NOTE,
   type AgentPromptSource,
