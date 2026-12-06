@@ -482,6 +482,21 @@ function serializeAgentToolCall(data: AgentToolCallData): StoredToolCall {
   }
 }
 
+// Its own function so each optional field added to a reply does not count against the
+// serializer's branch limit.
+function serializeAssistantMessage(
+  base: ReturnType<typeof timelineBase>,
+  item: Extract<StreamItem, { kind: "assistant_message" }>,
+): StoredTimelineItem {
+  return {
+    ...base,
+    kind: item.kind,
+    ...(item.messageId ? { messageId: item.messageId } : {}),
+    ...(item.model ? { model: item.model } : {}),
+    text: item.text,
+  };
+}
+
 function serializeTimelineItem(item: StreamItem): StoredTimelineItem | null {
   const base = timelineBase(item);
   switch (item.kind) {
@@ -495,13 +510,7 @@ function serializeTimelineItem(item: StreamItem): StoredTimelineItem | null {
         text: item.text,
       };
     case "assistant_message":
-      return {
-        ...base,
-        kind: item.kind,
-        ...(item.messageId ? { messageId: item.messageId } : {}),
-        ...(item.model ? { model: item.model } : {}),
-        text: item.text,
-      };
+      return serializeAssistantMessage(base, item);
     case "thought":
       return { ...base, kind: item.kind, text: item.text, status: item.status };
     case "todo_list":
