@@ -6,6 +6,7 @@ import {
   type ToolCallItem,
 } from "@/types/stream";
 import { summarizeToolCalls, type OverviewSummary } from "@/tool-calls/detail-level/overview/model";
+import { publishedArtifactOfToolCall } from "@/previews/model";
 
 export interface TurnSummary {
   tools: OverviewSummary;
@@ -79,6 +80,8 @@ function isYieldedAssistantReply(
 
 function staysVisibleWhenCollapsed(item: StreamItem, next: StreamItem | undefined): boolean {
   if (isTurnTrigger(item) || item.kind === "compaction") return true;
+  // A published artifact is drawn as a tile the owner opens from the conversation.
+  if (item.kind === "tool_call" && publishedArtifactOfToolCall(item) !== null) return true;
   if (item.kind === "assistant_message") {
     return isYieldedAssistantReply(item, next);
   }

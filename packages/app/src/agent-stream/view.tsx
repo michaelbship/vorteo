@@ -80,6 +80,8 @@ import {
   useConversationTargetStore,
 } from "@/open-questions/conversation-target";
 import { InlineTimelineQuestion } from "@/open-questions/inline-question";
+import { InlineArtifactTile } from "@/previews/inline-artifact";
+import { publishedArtifactOfToolCall } from "@/previews/model";
 import { useJumpToPosition, type JumpOutcome } from "./use-jump-to-position";
 import { useRevealedText } from "@/hooks/use-revealed-text";
 import { useFileExplorerActions } from "@/hooks/use-file-explorer-actions";
@@ -1170,6 +1172,10 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
               </InlineTimelineQuestion>
             );
           }
+          const artifactVersionId = publishedArtifactOfToolCall(item);
+          if (artifactVersionId) {
+            return <InlineArtifactTile versionId={artifactVersionId}>{slot}</InlineArtifactTile>;
+          }
 
           return slot;
         }
@@ -1199,6 +1205,14 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
             >
               {legacySlot}
             </InlineTimelineQuestion>
+          );
+        }
+        const legacyArtifactVersionId = publishedArtifactOfToolCall(item);
+        if (legacyArtifactVersionId) {
+          return (
+            <InlineArtifactTile versionId={legacyArtifactVersionId}>
+              {legacySlot}
+            </InlineArtifactTile>
           );
         }
         return legacySlot;

@@ -35,6 +35,29 @@ function shell(id: string): ToolCallItem {
   };
 }
 
+function publish(id: string): ToolCallItem {
+  return {
+    kind: "tool_call",
+    id,
+    timestamp: at,
+    payload: {
+      source: "agent",
+      data: {
+        provider: "claude",
+        callId: id,
+        name: "mcp__paseo__publish_artifact",
+        status: "completed",
+        error: null,
+        detail: {
+          type: "unknown",
+          input: { title: "Mock", kind: "web", lineage: "mock" },
+          output: { output: { versionId: "IzTshOU_TTdNxsO0xgY3rABC", lineage: "mock" } },
+        },
+      },
+    },
+  };
+}
+
 function collapse(tail: StreamItem[], options: Partial<CollapseTurnsInput> = {}) {
   return collapseTurns({
     tail,
@@ -171,6 +194,11 @@ describe("collapseTurns", () => {
     const result = collapse([...first, next], { isLatestTurnOpen: true });
     expect(ids(result.tail)).toEqual(["u1", "r1", "heartbeat"]);
     expect(result.turnsByHostId.has("u1")).toBe(true);
+  });
+
+  it("keeps a published artifact's tile visible when the turn folds", () => {
+    const result = collapse([user("u1"), shell("c1"), publish("p1"), shell("c2"), reply("final")]);
+    expect(ids(result.tail)).toEqual(["u1", "p1", "final"]);
   });
 
   it("keeps mid-turn messages visible when work is folded", () => {
