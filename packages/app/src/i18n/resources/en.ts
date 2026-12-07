@@ -953,6 +953,19 @@ export const en = {
         stopping: "Stopping turn...",
         busy: "This thread is still working. Stop turn and switch works like Stop: it cancels the current turn, declines any open permission requests and pauses an active goal, then switches. Resume the goal after switching if you want it to continue.",
         newTask: "New task instead",
+        historyLookups:
+          "Let the new session look up this thread's earlier tool results, such as files it read and command output, with its history tool. They may come from another provider, so this sends them to the new one when it asks. Turning it off stops the history tool only: a session that can run commands on this computer could still read them.",
+        historyLookupsDeclined: "You did not allow this on an earlier switch of this thread.",
+      },
+      historyLookup: {
+        all: "The new session can look up this thread's earlier tool results.",
+        thisProvider:
+          "The new session can look up only what ran on this provider. Earlier tool results from the other provider stay out: they were not allowed when the thread moved.",
+        off: "History lookups are off for this thread.",
+        turnOff: "Turn off lookups",
+        confirm: "Turn off for good? Nothing can turn lookups back on for this thread.",
+        confirmAction: "Turn off",
+        cancel: "Keep on",
       },
       recordedContext: {
         message:

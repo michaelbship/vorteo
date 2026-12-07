@@ -25,9 +25,17 @@ export interface RecordedMessagesRequest extends MessagesRequest {
   readonly outcome: "replied" | "refused";
 }
 
+/** A reply that asks Claude Code to run one tool, as the service does with a `tool_use` block. */
+export interface FixtureToolUse {
+  readonly toolUse: { readonly name: string; readonly input: Record<string, unknown> };
+}
+
 export interface ClaudeMessagesFixtureOptions {
-  /** The assistant text for each request; `index` is its position in `requests`. */
-  readonly reply?: (request: MessagesRequest, index: number) => string;
+  /**
+   * The assistant text for each request, or one tool call; `index` is its position in
+   * `requests`.
+   */
+  readonly reply?: (request: MessagesRequest, index: number) => string | FixtureToolUse;
 }
 
 export interface Refusal {
@@ -92,7 +100,7 @@ export async function startClaudeMessagesFixture(
     streamReply(response, {
       id: `msg_fixture_${index + 1}`,
       model: parsed.data.model,
-      text: reply(received, index),
+      reply: reply(received, index),
     });
   }
 
@@ -143,10 +151,34 @@ function sendError(response: ServerResponse, status: number, error: ServiceError
 interface StreamedReply {
   readonly id: string;
   readonly model: string;
-  readonly text: string;
+  readonly reply: string | FixtureToolUse;
 }
 
-function streamReply(response: ServerResponse, { id, model, text }: StreamedReply): void {
+function contentEvents(id: string, reply: string | FixtureToolUse): object[] {
+  if (typeof reply === "string") {
+    return [
+      { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
+      { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: reply } },
+      { type: "content_block_stop", index: 0 },
+    ];
+  }
+  const { name, input } = reply.toolUse;
+  return [
+    {
+      type: "content_block_start",
+      index: 0,
+      content_block: { type: "tool_use", id: `toolu_${id}`, name, input: {} },
+    },
+    {
+      type: "content_block_delta",
+      index: 0,
+      delta: { type: "input_json_delta", partial_json: JSON.stringify(input) },
+    },
+    { type: "content_block_stop", index: 0 },
+  ];
+}
+
+function streamReply(response: ServerResponse, { id, model, reply }: StreamedReply): void {
   response.writeHead(200, { "content-type": "text/event-stream" });
   const events = [
     {
@@ -167,12 +199,13 @@ function streamReply(response: ServerResponse, { id, model, text }: StreamedRepl
         },
       },
     },
-    { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
-    { type: "content_block_delta", index: 0, delta: { type: "text_delta", text } },
-    { type: "content_block_stop", index: 0 },
+    ...contentEvents(id, reply),
     {
       type: "message_delta",
-      delta: { stop_reason: "end_turn", stop_sequence: null },
+      delta: {
+        stop_reason: typeof reply === "string" ? "end_turn" : "tool_use",
+        stop_sequence: null,
+      },
       usage: { output_tokens: 64 },
     },
     { type: "message_stop" },

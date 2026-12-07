@@ -202,6 +202,8 @@ import {
   type ProfileSwitchRecord,
 } from "./profile-switch/history.js";
 import { SwitchHistoryTooLargeError } from "./profile-switch/history-store.js";
+import { resolveHistoryLookupAccess, turnOffHistoryLookups } from "./history/access.js";
+import { pageThreadHistory, type HistoryPage, type HistoryQuery } from "./history/page.js";
 import {
   buildHandoff,
   handoffBudgetChars,
@@ -353,6 +355,12 @@ export interface AgentProfileSwitchInput {
    * it: start a new session with recorded context, as a switch that cannot carry does.
    */
   recordedContextOnly?: boolean;
+  /**
+   * The owner's answer, in the app's switch confirmation, to whether the new session may look up
+   * the thread's earlier history from another vendor. Set only from the owner's own connection;
+   * absent when an agent, a tool or the daemon makes the move, which counts as not allowed.
+   */
+  ownerHistoryLookups?: boolean;
   /** The target model's context size in tokens, when known; it sets the recorded context's budget. */
   targetContextWindowTokens?: number;
   /** Captured without resuming the unavailable source account. Rechecked under the lifecycle lock. */
@@ -5597,9 +5605,23 @@ export class AgentManager {
       },
     );
     const switchedAt = new Date().toISOString();
+    const sameService = await this.sharesServiceVendor({
+      source: {
+        provider: source.config.provider,
+        model: source.runtimeInfo?.model ?? source.config.model,
+      },
+      target: client,
+      targetModel: storedConfig.model,
+      // Each side as the native carry judges it: the source with its thread's launch environment,
+      // the target with the one the new session launches with.
+      sourceLaunchEnv: existing?.launchEnv,
+      targetLaunchEnv: launchContext.env,
+    });
     // A carried native session keeps its own history, so it needs no recorded context; it keeps
     // the context an earlier switch recorded, which its native history does not hold.
     const planSwitch = (nativeSession: boolean): ProfileSwitchPlan => {
+      // Carrying the native session needs both accounts on one service.
+      const sameVendor = nativeSession || sameService;
       // Projection merges each tool call's states, so a call is handed over once.
       const handoff =
         nativeSession || !input.carryContext
@@ -5649,6 +5671,13 @@ export class AgentManager {
           ...(nativeSession && planned.provider !== source.config.provider
             ? { unconfirmedCarry: {} }
             : {}),
+          historyLookup: {
+            sameVendor,
+            // The owner's answer matters only for a move to another vendor.
+            ...(!sameVendor && input.ownerHistoryLookups !== undefined
+              ? { ownerAllowed: input.ownerHistoryLookups }
+              : {}),
+          },
         },
       };
     };
@@ -5679,6 +5708,77 @@ export class AgentManager {
     });
     await this.finalizeProfileSwitch(agentId, record, source.profileSwitches);
     return this.requireAgent(agentId);
+  }
+
+  /**
+   * Whether two accounts reach the same vendor's service, so the target may see what the source
+   * produced without exposing anything new. Accounts of one provider family do only when both
+   * clients name their service and the names match: a derived account can point the same program
+   * at another company's service. On one account, a program that names its service reaches one
+   * vendor; one that does not, such as OpenCode or Copilot, may serve several companies' models,
+   * so only the same model counts.
+   */
+  private async sharesServiceVendor(input: {
+    source: { provider: AgentProvider; model: string | null | undefined };
+    target: AgentClient;
+    targetModel: string | null | undefined;
+    sourceLaunchEnv: Record<string, string> | undefined;
+    targetLaunchEnv: Record<string, string> | undefined;
+  }): Promise<boolean> {
+    const { target } = input;
+    const sourceProvider = input.source.provider;
+    if (sourceProvider === target.provider) {
+      return Boolean(target.describeServiceBackend) || input.source.model === input.targetModel;
+    }
+    const family = this.resolveProviderFamily(sourceProvider);
+    if (!family || family !== this.resolveProviderFamily(target.provider)) return false;
+    const source = this.clients.get(sourceProvider);
+    try {
+      const [from, to] = await Promise.all([
+        source?.describeServiceBackend?.(input.sourceLaunchEnv),
+        target.describeServiceBackend?.(input.targetLaunchEnv),
+      ]);
+      return Boolean(from && to && !from.unsure && !to.unsure && from.backend === to.backend);
+    } catch (error) {
+      this.logger.warn({ err: error }, "Could not compare the services of two accounts");
+      return false;
+    }
+  }
+
+  /**
+   * A page of the thread's recorded history for its own session, within the access the daemon
+   * recorded at its switches. Only the thread itself calls this, through its agent tools.
+   */
+  async readThreadHistory(agentId: string, query: HistoryQuery): Promise<HistoryPage> {
+    const agent = this.requireAgent(agentId);
+    await this.hydrateTimelineFromLegacyProviderHistory(agent);
+    return pageThreadHistory({
+      rows: this.timelineStore.getRows(agentId),
+      epoch: this.timelineStore.getEpoch(agentId),
+      access: resolveHistoryLookupAccess(agent.profileSwitches),
+      query,
+    });
+  }
+
+  /**
+   * Turns off history lookups for a thread, for good: no request turns them back on. Recorded on
+   * the latest switch, whose marker offers it.
+   */
+  async disableHistoryLookups(
+    agentId: string,
+  ): Promise<{ live: true } | { live: false; record: StoredAgentRecord }> {
+    return this.runLifecycleMutation(agentId, async () => {
+      const at = new Date().toISOString();
+      const live = this.agents.get(agentId);
+      if (live) {
+        live.profileSwitches = turnOffHistoryLookups(live.profileSwitches ?? [], at);
+        await this.persistSnapshot(live);
+        this.emitState(live, { persist: false });
+        return { live: true as const };
+      }
+      const record = await this.requireRegistry().turnOffHistoryLookups(agentId, at);
+      return { live: false as const, record };
+    });
   }
 
   /**

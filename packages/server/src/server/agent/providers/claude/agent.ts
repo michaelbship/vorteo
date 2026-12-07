@@ -2191,6 +2191,12 @@ export class ClaudeAgentClient implements AgentClient {
     };
   }
 
+  async describeServiceBackend(
+    launchEnv?: Record<string, string>,
+  ): Promise<{ backend: string; unsure: boolean }> {
+    return claudeAccountBackend(this.buildProviderEnv(launchEnv));
+  }
+
   /** Copies another Claude account's session into this account's config directory. */
   async carryNativeSession(
     source: NativeSessionLocation,

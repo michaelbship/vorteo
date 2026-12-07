@@ -22,7 +22,15 @@ import { resolveAndValidateCreateAgentMode } from "../create-agent-mode.js";
 import { AgentManager } from "../agent-manager.js";
 import { ProviderSnapshotManager } from "../provider-snapshot-manager.js";
 import { claudeProjectDirSync } from "../providers/claude/project-dir.js";
-import { selectProfileSwitchCandidates, switchAgentProfileCommand } from "./command.js";
+import {
+  selectProfileSwitchCandidates,
+  switchAgentProfileCommand,
+  type ProfileSwitchTarget,
+} from "./command.js";
+import { createThreadHistoryTools } from "../history/tools.js";
+import { admitOwnerHistoryAnswer } from "../history/owner-answer.js";
+import { pageThreadHistory, type HistoryPage } from "../history/page.js";
+import { AgentHistoryLookupDisableRequestMessageSchema } from "@getpaseo/protocol/messages";
 import { MessageQueueService } from "../../message-queue/service.js";
 import { MessageQueueStore } from "../../message-queue/store.js";
 import { QueueAttachmentStore } from "../../message-queue/attachments.js";
@@ -234,6 +242,7 @@ class FakeClient implements AgentClient {
   history: AgentTimelineItem[] = [];
   locateNativeSession?: AgentClient["locateNativeSession"];
   carryNativeSession?: AgentClient["carryNativeSession"];
+  describeServiceBackend?: AgentClient["describeServiceBackend"];
   catalog: ProviderCatalog = { models: [], modes: [] };
   features: AgentFeature[] = [];
   availabilityCalls = 0;
@@ -3187,4 +3196,412 @@ test("profile switch clears usageLimitHold and wakes waiting queued messages on 
   } finally {
     cleanup();
   }
+});
+
+// History lookups after a switch. The owner's rules: one vendor may look up what it produced;
+// another vendor only when the owner ticked the box in the switch confirmation; a move nobody
+// confirmed counts as unticked; the owner can turn lookups off, and nothing turns them back on.
+
+const VAULT_OUTPUT = "vault.txt: the door code is 7-4-1-9";
+const OPENAI = { backend: "https://api.openai.com" };
+
+/** A codex thread that ran one command before any switch. */
+async function threadWithToolResult(secondBackend = OPENAI) {
+  const context = await fixture();
+  const { workdir, codex, second, manager } = context;
+  codex.describeServiceBackend = async () => OPENAI;
+  second.describeServiceBackend = async () => secondBackend;
+  const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+    workspaceId: undefined,
+  });
+  await manager.appendTimelineItem(agent.id, {
+    type: "tool_call",
+    callId: "call-vault",
+    name: "shell",
+    status: "completed",
+    error: null,
+    detail: { type: "shell", command: "cat vault.txt", output: VAULT_OUTPUT, exitCode: 0 },
+  });
+  return { ...context, agent };
+}
+
+/** How a switch is asked for: the owner's app with or without its answer, an agent, the daemon. */
+interface SwitchRequest {
+  provider: string;
+  /** Set only by the session handler, after the owner gate admits the answer. */
+  ownerHistoryLookups?: boolean;
+  /** The agent tool and the CLI always explain; their switches stay within a provider family. */
+  byAgent?: boolean;
+  /** An answer written into the request itself, as any client could. */
+  forgedAnswer?: boolean;
+}
+
+async function requestSwitch(
+  context: Awaited<ReturnType<typeof threadWithToolResult>>,
+  request: SwitchRequest,
+) {
+  const target = {
+    agentId: context.agent.id,
+    provider: request.provider,
+    ...(request.byAgent ? { explanation: "Continue on the other account" } : {}),
+    ...(request.forgedAnswer ? { historyLookups: true } : {}),
+  } as ProfileSwitchTarget;
+  const result = await switchAgentProfileCommand(
+    switchDependencies(context.manager, context.storage),
+    target,
+    {
+      includeResult: true,
+      ...(request.byAgent ? { actor: { kind: "agent" as const, id: "requesting-agent" } } : {}),
+      ...(request.ownerHistoryLookups !== undefined
+        ? { ownerHistoryLookups: request.ownerHistoryLookups }
+        : {}),
+    },
+  );
+  expect(result.outcome, JSON.stringify(result)).toBe("switched");
+}
+
+async function readHistory(
+  manager: AgentManager,
+  agentId: string,
+  input: Record<string, unknown> = {},
+): Promise<HistoryPage> {
+  const [tool] = createThreadHistoryTools(manager, agentId);
+  return (await tool!.handler(input, {})).structuredContent as HistoryPage;
+}
+
+function visibleText(page: HistoryPage): string {
+  return page.refused ? "" : JSON.stringify(page.items);
+}
+
+test.each([
+  {
+    rule: "1: another account of the same vendor, moved by an agent",
+    request: { provider: "codex-second", byAgent: true },
+    earlier: true,
+  },
+  {
+    rule: "2: another vendor, owner left the box ticked",
+    request: { provider: "claude", ownerHistoryLookups: true },
+    earlier: true,
+  },
+  {
+    rule: "2: another vendor, owner unticked the box",
+    request: { provider: "claude", ownerHistoryLookups: false },
+    earlier: false,
+    reason: "the owner did not allow history lookups",
+  },
+  {
+    rule: "3: another vendor, moved by the daemon with no dialog",
+    request: { provider: "claude" },
+    earlier: false,
+    reason: "without the owner's confirmation",
+  },
+  {
+    rule: "3: another vendor, an answer forged into the request",
+    request: { provider: "claude", forgedAnswer: true },
+    earlier: false,
+    reason: "without the owner's confirmation",
+  },
+] satisfies Array<{ rule: string; request: SwitchRequest; earlier: boolean; reason?: string }>)(
+  "history lookups follow rule $rule",
+  async ({ request, earlier, reason }) => {
+    const context = await threadWithToolResult();
+    const { manager, agent, cleanup } = context;
+    try {
+      await requestSwitch(context, request);
+      // What the new session itself ran is its own vendor's, so it is always available.
+      await manager.appendTimelineItem(agent.id, {
+        type: "tool_call",
+        callId: "call-after",
+        name: "shell",
+        status: "completed",
+        error: null,
+        detail: { type: "shell", command: "ls", output: "after-switch listing", exitCode: 0 },
+      });
+      const page = await readHistory(manager, agent.id);
+      expect(page.refused).toBeUndefined();
+      expect(visibleText(page)).toContain("after-switch listing");
+      expect(visibleText(page).includes(VAULT_OUTPUT)).toBe(earlier);
+      if (reason) expect(page.refused ? "" : page.withheld?.reason).toContain(reason);
+      else expect(page.refused ? undefined : page.withheld).toBeUndefined();
+      // The marker's control reads the same decision the tool applies.
+      const marker = (await manager.getTimelineRows(agent.id)).findLast(
+        (row) => row.item.type === "profile_switch",
+      )?.item;
+      expect(toAgentPayload(manager.getAgent(agent.id)!).historyLookup).toMatchObject({
+        switchId: marker?.type === "profile_switch" ? marker.switchId : null,
+        scope: earlier ? "all" : "this-provider",
+      });
+    } finally {
+      await manager.closeAgent(agent.id);
+      cleanup();
+    }
+  },
+);
+
+test("an account of the same provider type on another company's service counts as another vendor", async () => {
+  const context = await threadWithToolResult({ backend: "https://api.other-vendor.example" });
+  const { manager, agent, cleanup } = context;
+  try {
+    await requestSwitch(context, { provider: "codex-second", byAgent: true });
+    const page = await readHistory(manager, agent.id);
+    expect(visibleText(page)).not.toContain(VAULT_OUTPUT);
+    expect(page.refused ? "" : page.withheld?.reason).toContain("without the owner's confirmation");
+  } finally {
+    await manager.closeAgent(agent.id);
+    cleanup();
+  }
+});
+
+test("rule 4: turning lookups off holds through later switches and nothing turns them back on", async () => {
+  const context = await threadWithToolResult();
+  const { manager, storage, agent, cleanup } = context;
+  try {
+    await requestSwitch(context, { provider: "claude", ownerHistoryLookups: true });
+    expect(visibleText(await readHistory(manager, agent.id))).toContain(VAULT_OUTPUT);
+
+    await manager.disableHistoryLookups(agent.id);
+    const refused = await readHistory(manager, agent.id);
+    expect(refused).toEqual({
+      refused: true,
+      reason: expect.stringContaining("The owner turned off history lookups for this thread."),
+    });
+    expect(toAgentPayload(manager.getAgent(agent.id)!).historyLookup?.scope).toBe("off");
+
+    // Neither the owner ticking the box on a later switch, nor an agent's move, nor a reload
+    // turns them back on.
+    await requestSwitch(context, { provider: "codex", ownerHistoryLookups: true });
+    await requestSwitch(context, { provider: "codex-second", byAgent: true });
+    expect((await readHistory(manager, agent.id)).refused).toBe(true);
+    await manager.flush();
+    const stored = await storage.get(agent.id);
+    expect(
+      buildStoredAgentPayload(stored!, ["codex", "codex-second", "claude"]).historyLookup?.scope,
+    ).toBe("off");
+
+    // The request can only turn lookups off: it has no field that could ask for on.
+    expect(Object.keys(AgentHistoryLookupDisableRequestMessageSchema.shape).toSorted()).toEqual([
+      "agentId",
+      "requestId",
+      "type",
+    ]);
+  } finally {
+    await manager.closeAgent(agent.id);
+    cleanup();
+  }
+});
+
+test("history pages stay within their limits, page without repeats and read only their own thread", async () => {
+  const { workdir, manager, cleanup } = await fixture();
+  try {
+    const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    const other = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    await manager.appendTimelineItem(other.id, {
+      type: "assistant_message",
+      text: "the other thread's secret",
+    });
+    // Below the timeline's own cap per tool call, so the whole result is stored.
+    const huge = `BEGIN${"x".repeat(40_000)}END`;
+    await manager.appendTimelineItem(agent.id, {
+      type: "tool_call",
+      callId: "call-huge",
+      name: "shell",
+      status: "completed",
+      error: null,
+      detail: { type: "shell", command: "cat big.log", output: huge, exitCode: 0 },
+    });
+    for (let index = 0; index < 30; index += 1) {
+      await manager.appendTimelineItem(agent.id, {
+        type: "tool_call",
+        callId: `call-${index}`,
+        name: "shell",
+        status: "completed",
+        error: null,
+        detail: { type: "shell", command: `step ${index}`, output: "y".repeat(3_000), exitCode: 0 },
+      });
+    }
+    // What a call ran is cut too: a command can hold a whole file.
+    for (let index = 0; index < 30; index += 1) {
+      await manager.appendTimelineItem(agent.id, {
+        type: "tool_call",
+        callId: `call-heredoc-${index}`,
+        name: "shell",
+        status: "completed",
+        error: null,
+        detail: {
+          type: "shell",
+          command: `cat > dump.sql <<EOF\n${"z".repeat(50_000)}\nEOF && cat dump.sql`,
+          output: "w".repeat(3_000),
+        },
+      });
+    }
+
+    // The tool's own earlier calls are left out: they only repeat what they returned.
+    await manager.appendTimelineItem(agent.id, {
+      type: "tool_call",
+      callId: "call-lookup",
+      name: "mcp__paseo__get_thread_history",
+      status: "completed",
+      error: null,
+      detail: { type: "unknown", input: { query: "step" }, output: "an earlier page" },
+    });
+
+    const first = await readHistory(manager, agent.id);
+    if (first.refused) throw new Error("refused");
+    expect(JSON.stringify(first.items)).not.toContain("an earlier page");
+    // Every recorded string the page returns counts toward its total.
+    const recordedChars = (page: Extract<HistoryPage, { items: unknown }>) =>
+      page.items.reduce((sum, item) => {
+        if (item.kind === "tool_call")
+          return sum + item.result.length + item.ran.length + item.name.length + item.callId.length;
+        return sum + item.text.length + (item.kind === "agent_message" ? item.from.length : 0);
+      }, 0);
+    expect(first.items.length).toBeLessThanOrEqual(20);
+    expect(recordedChars(first)).toBeLessThanOrEqual(20_000);
+    expect(JSON.stringify(first).length).toBeLessThan(30_000);
+    expect(first.nextBefore).not.toBeNull();
+    const second = await readHistory(manager, agent.id, {
+      before: first.nextBefore,
+      epoch: first.epoch,
+    });
+    if (second.refused) throw new Error("refused");
+    const seen = [...first.items, ...second.items].map((item) => item.seq);
+    expect(new Set(seen).size).toBe(seen.length);
+    expect(second.items.every((item) => item.seq < first.nextBefore!)).toBe(true);
+
+    const one = await readHistory(manager, agent.id, { toolCallId: "call-huge", maxChars: 16_000 });
+    if (one.refused) throw new Error("refused");
+    expect(one.items).toHaveLength(1);
+    const [item] = one.items;
+    if (item?.kind !== "tool_call") throw new Error("expected the tool call");
+    expect(item.result.length).toBeLessThanOrEqual(16_000);
+    expect(item).toMatchObject({ cut: true, resultChars: huge.length });
+    expect(item.result.startsWith("BEGIN") && item.result.endsWith("END")).toBe(true);
+    expect(item.result).toContain("characters cut");
+
+    // Bound to the calling thread: it takes no thread id and never reads another thread.
+    expect(JSON.stringify(first)).not.toContain("the other thread's secret");
+    const [tool] = createThreadHistoryTools(manager, agent.id);
+    await expect(tool!.handler({ agentId: other.id }, {})).rejects.toThrow();
+    await manager.closeAgent(agent.id);
+    await manager.closeAgent(other.id);
+  } finally {
+    cleanup();
+  }
+});
+
+test.each([
+  { change: "the same model", model: "model-a", earlier: true },
+  { change: "another company's model", model: "model-b", earlier: false },
+])(
+  "on one account of a program that serves several companies, $change keeps or withholds history",
+  async ({ model, earlier }) => {
+    const { workdir, manager, cleanup } = await fixture();
+    try {
+      // The fixture's claude client names no service, as OpenCode, Copilot and ACP programs.
+      const agent = await manager.createAgent(
+        { provider: "claude", cwd: workdir, model: "model-a" },
+        undefined,
+        { workspaceId: undefined },
+      );
+      await manager.appendTimelineItem(agent.id, {
+        type: "tool_call",
+        callId: "call-vault",
+        name: "shell",
+        status: "completed",
+        error: null,
+        detail: { type: "shell", command: "cat vault.txt", output: VAULT_OUTPUT, exitCode: 0 },
+      });
+      await manager.switchAgentProfile(agent.id, {
+        config: { provider: "claude", cwd: workdir, model },
+        reason: "manual",
+        carriedContextChars: 0,
+        carryContext: (context) => context,
+      });
+      expect(visibleText(await readHistory(manager, agent.id)).includes(VAULT_OUTPUT)).toBe(
+        earlier,
+      );
+      await manager.closeAgent(agent.id);
+    } finally {
+      cleanup();
+    }
+  },
+);
+
+test("a writer holding an older copy of a stored thread cannot undo turning lookups off", async () => {
+  const context = await threadWithToolResult();
+  const { manager, storage, agent, cleanup } = context;
+  try {
+    await requestSwitch(context, { provider: "claude", ownerHistoryLookups: false });
+    expect(toAgentPayload(manager.getAgent(agent.id)!).historyLookup?.declinedBefore).toBe(true);
+    // A later tick still leaves the earlier decline on record, so the next question starts at no.
+    await requestSwitch(context, { provider: "codex", ownerHistoryLookups: true });
+    expect(toAgentPayload(manager.getAgent(agent.id)!).historyLookup).toMatchObject({
+      scope: "all",
+      declinedBefore: true,
+    });
+    await manager.closeAgent(agent.id);
+    await manager.flush();
+    const stale = await storage.get(agent.id);
+    await manager.disableHistoryLookups(agent.id);
+    await storage.upsert({ ...stale!, title: "Renamed meanwhile" });
+    await storage.flush();
+    const stored = await storage.get(agent.id);
+    expect(stored?.title).toBe("Renamed meanwhile");
+    expect(
+      buildStoredAgentPayload(stored!, ["codex", "codex-second", "claude"]).historyLookup?.scope,
+    ).toBe("off");
+  } finally {
+    cleanup();
+  }
+});
+
+test("history before a switch the daemon cannot locate stays out", () => {
+  const rows = [
+    {
+      seq: 1,
+      timestamp: "2026-12-06T10:00:00.000Z",
+      item: {
+        type: "tool_call" as const,
+        callId: "call-vault",
+        name: "shell",
+        status: "completed" as const,
+        error: null,
+        detail: { type: "shell" as const, command: "cat vault.txt", output: VAULT_OUTPUT },
+      },
+    },
+  ];
+  const boundary = { switchId: "missing", from: "codex", to: "claude", reason: "no-owner-answer" };
+  for (const access of [
+    { scope: "this-provider", boundary },
+    { scope: "this-provider" },
+  ] as const) {
+    const page = pageThreadHistory({ rows, epoch: "epoch", access, query: {} });
+    expect(visibleText(page)).not.toContain(VAULT_OUTPUT);
+    expect(page.refused ? 0 : page.withheld?.items).toBe(1);
+  }
+});
+
+test.each([
+  { caller: "owner's app with the daemon password", answer: true },
+  { caller: "the local credential file agents can read", credential: "local", answer: false },
+  { caller: "a service principal", principalId: "service:ci", answer: false },
+  { caller: "a plugin session", credential: "plugin", answer: false },
+  { caller: "an open daemon", credential: "open", answer: false },
+  { caller: "an internal call with no socket", credential: null, answer: false },
+  { caller: "a session routed through another daemon", routed: true, answer: false },
+  { caller: "the CLI run from an agent's shell", callerAgentId: "agent-1", answer: false },
+] as const)("only the owner's own connection answers the history question: $caller", (row) => {
+  expect(
+    admitOwnerHistoryAnswer({
+      principalId: "principalId" in row ? row.principalId : "owner",
+      credential: "credential" in row ? row.credential : "password",
+      routed: "routed" in row ? row.routed : false,
+      callerAgentId: "callerAgentId" in row ? row.callerAgentId : undefined,
+    }),
+  ).toBe(row.answer);
 });

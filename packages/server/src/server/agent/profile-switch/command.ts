@@ -100,6 +100,12 @@ export interface ProfileSwitchOptions {
   validateScope?: AgentProfileSwitchInput["validateScope"];
   /** A worker recovery keeps the source tool restrictions and rejects an active reserve. */
   workerRecovery?: boolean;
+  /**
+   * The owner's answer in the app's switch confirmation to whether the new session may look up
+   * earlier history from another vendor. Only the session handler sets it, and only after
+   * `admitOwnerHistoryAnswer`; never read from the request.
+   */
+  ownerHistoryLookups?: boolean;
 }
 
 export function switchAgentProfileCommand(
@@ -374,6 +380,9 @@ async function prepareCommand(
     reason: target.reason ?? ("manual" as const),
     carriedContextChars: 0,
     recordedContextOnly: target.recordedContext === true,
+    ...(options.ownerHistoryLookups !== undefined
+      ? { ownerHistoryLookups: options.ownerHistoryLookups }
+      : {}),
     carryContext: (context: string) =>
       formatWithFreshBoundary({
         from: describeAccount(settings, from.provider, from.model),

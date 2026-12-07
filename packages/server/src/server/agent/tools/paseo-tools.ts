@@ -168,6 +168,7 @@ import {
 } from "../access-ceiling/admit.js";
 import { createPauseGoalTool } from "./pause-goal.js";
 import { createJournalTools } from "../journal/tools.js";
+import { createThreadHistoryTools } from "../history/tools.js";
 import { createChecklistTools } from "../task-checklist/tools.js";
 import { createQuestionTools } from "../questions/tools.js";
 import { createPreviewTools } from "../../previews/tools.js";
@@ -1732,6 +1733,7 @@ function createToolCatalog(
     }
     for (const tool of [
       ...createJournalTools(agentManager, callerAgentId),
+      ...createThreadHistoryTools(agentManager, callerAgentId),
       ...createChecklistTools(agentManager, callerAgentId),
       ...createQuestionTools(agentManager, callerAgentId),
       ...(agentManager.previews ? createPreviewTools(agentManager.previews, callerAgentId) : []),

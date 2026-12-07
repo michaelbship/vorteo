@@ -3658,6 +3658,22 @@ export class DaemonClient {
     }
   }
 
+  /**
+   * Turns off history lookups for a thread for good; nothing turns them back on. Gated on
+   * `server_info.features.agentHistoryLookup`.
+   */
+  async disableHistoryLookups(agentId: string): Promise<void> {
+    if (this.lastServerInfoMessage?.features?.agentHistoryLookup !== true)
+      throw new Error("Update the host to turn off history lookups.");
+    const payload =
+      await this.sendNamespacedCorrelatedSessionRequest<"agent.history_lookup.disable.response">({
+        message: { type: "agent.history_lookup.disable.request", agentId },
+      });
+    if (!payload.accepted) {
+      throw new Error(payload.error ?? "disableHistoryLookups rejected");
+    }
+  }
+
   async updateAgent(
     agentId: string,
     updates: { name?: string; labels?: Record<string, string> },
@@ -5149,11 +5165,18 @@ export class DaemonClient {
       // An older host would ignore the field and carry the session again.
       throw new Error("Update the host to continue a carried thread with recorded context.");
     }
+    // An older host has no history lookups to allow, so the owner's answer is only sent where
+    // it means something.
+    const { historyLookups, ...rest } = target;
+    const answered =
+      historyLookups !== undefined &&
+      this.lastServerInfoMessage?.features?.agentHistoryLookup === true;
     const requestId = this.createRequestId();
     const message = SessionInboundMessageSchema.parse({
       type: "agent.profile.switch.request",
       agentId,
-      ...target,
+      ...rest,
+      ...(answered ? { historyLookups } : {}),
       requestId,
     });
     const payload = await this.sendRequest({
