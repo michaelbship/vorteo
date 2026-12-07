@@ -1,18 +1,47 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import {
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
+import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import type {
+import {
   AgentManager,
-  ManagedAgent,
-  ManagedImportableProviderSession,
+  type ManagedAgent,
+  type ManagedImportableProviderSession,
 } from "./agent-manager.js";
 import { AgentStorage, type StoredAgentRecord } from "./agent-storage.js";
 import type { FetchRecentProviderSessionsRequestMessage } from "@getpaseo/protocol/messages";
 import { PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
 import type { AgentTimelineItem } from "./agent-sdk-types.js";
-import { createPersistedWorkspaceRecord } from "../workspace-registry.js";
-import type { WorkspaceProvisioningService } from "../session/workspace-provisioning/workspace-provisioning-service.js";
+import {
+  createPersistedWorkspaceRecord,
+  FileBackedProjectRegistry,
+  FileBackedWorkspaceRegistry,
+} from "../workspace-registry.js";
+import {
+  createWorkspaceProvisioningService,
+  type WorkspaceProvisioningService,
+} from "../session/workspace-provisioning/workspace-provisioning-service.js";
+import { createNoopWorkspaceGitService } from "../test-utils/workspace-git-service-stub.js";
+import { buildProviderRegistry, createClientsFromRegistry } from "./provider-registry.js";
+import { claudeProjectDirSync } from "./providers/claude/project-dir.js";
+import {
+  type ConversationImportDeps,
+  findImportableConversations,
+  importConversations,
+  toConversationPayload,
+} from "./import-conversations.js";
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import {
   type ImportSessionAgentManager,
@@ -909,4 +938,557 @@ test("importProviderSession requires cwd from the selected provider row", async 
   await expect(harness.import({ providerHandleId: "thread-imported" })).rejects.toThrow(
     "Import requires cwd from the selected provider session",
   );
+});
+
+// Batch import of conversations already on this machine. Everything below runs the
+// real Claude provider against invented conversations written in Claude Code's own
+// transcript format, in two account folders, with file-backed Vorteo registries.
+
+const IMPORT_DAY_MS = 24 * 60 * 60 * 1000;
+
+interface InventedConversation {
+  home: string;
+  sessionId: string;
+  cwd: string;
+  prompt: string;
+  reply?: string;
+  ageMs: number;
+}
+
+function writeInventedClaudeConversation(conversation: InventedConversation): string {
+  const projectDir = claudeProjectDirSync(conversation.cwd, { configDir: conversation.home });
+  mkdirSync(projectDir, { recursive: true });
+  const at = new Date(Date.now() - conversation.ageMs);
+  const common = {
+    sessionId: conversation.sessionId,
+    cwd: conversation.cwd,
+    isSidechain: false,
+    userType: "external",
+    version: "2.0.31",
+    gitBranch: "main",
+  };
+  const records: Record<string, unknown>[] = [
+    {
+      ...common,
+      type: "user",
+      uuid: `${conversation.sessionId.slice(0, 8)}-0000-4000-8000-000000000001`,
+      parentUuid: null,
+      timestamp: at.toISOString(),
+      message: { role: "user", content: conversation.prompt },
+    },
+  ];
+  if (conversation.reply !== undefined) {
+    records.push({
+      ...common,
+      type: "assistant",
+      uuid: `${conversation.sessionId.slice(0, 8)}-0000-4000-8000-000000000002`,
+      parentUuid: `${conversation.sessionId.slice(0, 8)}-0000-4000-8000-000000000001`,
+      timestamp: at.toISOString(),
+      message: {
+        id: "msg_invented",
+        type: "message",
+        role: "assistant",
+        model: "claude-sonnet-4-5",
+        content: [{ type: "text", text: conversation.reply }],
+        stop_reason: "end_turn",
+      },
+    });
+  }
+  const file = path.join(projectDir, `${conversation.sessionId}.jsonl`);
+  writeFileSync(file, `${records.map((record) => JSON.stringify(record)).join("\n")}\n`);
+  utimesSync(file, at, at);
+  return file;
+}
+
+/** Every file under a folder, with its bytes and modification time, to prove nothing was written. */
+function fingerprintTree(root: string): Record<string, string> {
+  const entries: Record<string, string> = {};
+  const walk = (dir: string) => {
+    for (const name of readdirSync(dir).sort()) {
+      const full = path.join(dir, name);
+      const stat = lstatSync(full);
+      if (stat.isDirectory()) {
+        entries[path.relative(root, full) + "/"] = `dir ${stat.mtimeMs}`;
+        walk(full);
+      } else {
+        const digest = createHash("sha256").update(readFileSync(full)).digest("hex");
+        entries[path.relative(root, full)] = `${stat.size} ${stat.mtimeMs} ${digest}`;
+      }
+    }
+  };
+  walk(root);
+  return entries;
+}
+
+const SESSION = {
+  retries: "11111111-1111-4111-8111-111111111111",
+  keys: "22222222-2222-4222-8222-222222222222",
+  invoice: "33333333-3333-4333-8333-333333333333",
+  rounding: "44444444-4444-4444-8444-444444444444",
+  quickStart: "55555555-5555-4555-8555-555555555555",
+  sketch: "66666666-6666-4666-8666-666666666666",
+  gone: "77777777-7777-4777-8777-777777777777",
+  live: "88888888-8888-4888-8888-888888888888",
+  webhook: "99999999-9999-4999-8999-999999999999",
+  empty: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+};
+
+class ConversationImportHarness {
+  private constructor(
+    readonly root: string,
+    readonly homeA: string,
+    readonly homeB: string,
+    readonly folders: Record<"billing" | "docs" | "cli" | "gone", string>,
+    readonly storage: AgentStorage,
+    readonly workspaces: FileBackedWorkspaceRegistry,
+    readonly projects: FileBackedProjectRegistry,
+    readonly manager: AgentManager,
+    readonly deps: ConversationImportDeps,
+  ) {}
+
+  static async create(): Promise<ConversationImportHarness> {
+    const root = realpathSync(mkdtempSync(path.join(tmpdir(), "conversation-import-")));
+    importTestDirectories.push(root);
+    const homeA = path.join(root, "claude-main");
+    const homeB = path.join(root, "claude-second");
+    const folders = {
+      billing: path.join(root, "work", "billing-service"),
+      docs: path.join(root, "work", "docs-site"),
+      cli: path.join(root, "work", "cli-prototype"),
+      gone: path.join(root, "work", "removed-experiment"),
+    };
+    for (const folder of [folders.billing, folders.docs, folders.cli]) {
+      mkdirSync(folder, { recursive: true });
+    }
+    const logger = createTestLogger();
+    const storage = new AgentStorage(path.join(root, "paseo", "agents"), logger);
+    const workspaces = new FileBackedWorkspaceRegistry(
+      path.join(root, "paseo", "projects", "workspaces.json"),
+      logger,
+    );
+    const projects = new FileBackedProjectRegistry(
+      path.join(root, "paseo", "projects", "projects.json"),
+      logger,
+    );
+    await workspaces.initialize();
+    await projects.initialize();
+    const isDirectory = async (target: string) => {
+      try {
+        return statSync(target).isDirectory();
+      } catch {
+        return false;
+      }
+    };
+    const workspaceProvisioning = createWorkspaceProvisioningService({
+      workspaceRegistry: workspaces,
+      projectRegistry: projects,
+      workspaceGitService: createNoopWorkspaceGitService(),
+      isDirectory,
+      logger,
+    });
+    // Accounts are built the way the daemon builds them, so the second account's threads
+    // carry their own provider id. Listing and import replay transcripts from disk. The
+    // command names no real Claude Code, so nothing but Vorteo's own code can touch the
+    // folders; with a real binary, the daemon's model probe lets Claude Code update its
+    // own settings files there, as it does for every new thread.
+    const registry = buildProviderRegistry(logger, {
+      providerOverrides: {
+        claude: {
+          command: [path.join(root, "no-claude-code-here")],
+          env: { CLAUDE_CONFIG_DIR: homeA },
+        },
+        "claude-account-second": {
+          extends: "claude",
+          label: "Claude (second)",
+          env: { CLAUDE_CONFIG_DIR: homeB },
+        },
+      },
+    });
+    const clients = createClientsFromRegistry(registry, logger);
+    const accountClients = {
+      claude: clients.claude!,
+      "claude-account-second": clients["claude-account-second"]!,
+    };
+    for (const client of Object.values(accountClients)) client.isAvailable = async () => true;
+    const manager = new AgentManager({
+      clients: accountClients,
+      providerDefinitions: {
+        claude: { enabled: true, derivedFromProviderId: null },
+        "claude-account-second": { enabled: true, derivedFromProviderId: "claude" },
+      },
+      registry: storage,
+      logger,
+    });
+    const deps: ConversationImportDeps = {
+      agentManager: manager,
+      agentStorage: storage,
+      workspaceProvisioning,
+      workspaceRegistry: workspaces,
+      providerLabel: (provider) => (provider === "claude" ? "Claude Code" : `Claude (${provider})`),
+      isDirectory,
+      logger,
+    };
+    return new ConversationImportHarness(
+      root,
+      homeA,
+      homeB,
+      folders,
+      storage,
+      workspaces,
+      projects,
+      manager,
+      deps,
+    );
+  }
+
+  /** The invented machine: two Claude accounts, one project already in Vorteo. */
+  async seed(): Promise<void> {
+    const { homeA, homeB, folders } = this;
+    const day = IMPORT_DAY_MS;
+    const conversations: InventedConversation[] = [
+      {
+        home: homeA,
+        sessionId: SESSION.retries,
+        cwd: folders.billing,
+        prompt: "Refactor billing retries",
+        reply: "Retries now back off.",
+        ageMs: 2 * day,
+      },
+      {
+        home: homeA,
+        sessionId: SESSION.keys,
+        cwd: folders.billing,
+        prompt: "Add idempotency keys to the invoice API",
+        reply: "Keys are checked.",
+        ageMs: 6 * day,
+      },
+      {
+        home: homeA,
+        sessionId: SESSION.invoice,
+        cwd: folders.billing,
+        prompt: "Invoice PDF layout",
+        reply: "Layout fixed.",
+        ageMs: 15 * day,
+      },
+      {
+        home: homeA,
+        sessionId: SESSION.rounding,
+        cwd: folders.billing,
+        prompt: "Fix rounding in tax totals",
+        reply: "Rounded half even.",
+        ageMs: 62 * day,
+      },
+      {
+        home: homeA,
+        sessionId: SESSION.quickStart,
+        cwd: folders.docs,
+        prompt: "Rewrite the quick start",
+        reply: "Rewritten.",
+        ageMs: 9 * day,
+      },
+      // The same conversation, carried earlier to the second account and continued there.
+      {
+        home: homeB,
+        sessionId: SESSION.quickStart,
+        cwd: folders.docs,
+        prompt: "Rewrite the quick start",
+        reply: "Rewritten, then shortened.",
+        ageMs: 1 * day,
+      },
+      {
+        home: homeB,
+        sessionId: SESSION.webhook,
+        cwd: folders.billing,
+        prompt: "Webhook signature check",
+        reply: "Signatures verified.",
+        ageMs: 3 * day,
+      },
+      {
+        home: homeA,
+        sessionId: SESSION.sketch,
+        cwd: folders.cli,
+        prompt: "Sketch the import command",
+        reply: "Sketched.",
+        ageMs: 4 * day,
+      },
+      {
+        home: homeA,
+        sessionId: SESSION.gone,
+        cwd: folders.gone,
+        prompt: "Try a throwaway idea",
+        reply: "Tried.",
+        ageMs: 20 * day,
+      },
+      {
+        home: homeA,
+        sessionId: SESSION.live,
+        cwd: folders.docs,
+        prompt: "Search index build",
+        reply: "Building.",
+        ageMs: 10_000,
+      },
+    ];
+    for (const conversation of conversations) writeInventedClaudeConversation(conversation);
+
+    // Vorteo already has billing-service, with one of its conversations, and one it archived.
+    await importConversations(this.deps, {
+      conversations: [
+        { providerId: "claude", providerHandleId: SESSION.invoice },
+        { providerId: "claude", providerHandleId: SESSION.rounding },
+      ],
+    });
+    const rounding = (await this.storage.list()).find(
+      (record) => record.persistence?.sessionId === SESSION.rounding,
+    )!;
+    await this.manager.archiveAgent(rounding.id);
+  }
+
+  fingerprintHomes() {
+    return { main: fingerprintTree(this.homeA), second: fingerprintTree(this.homeB) };
+  }
+
+  async vorteoState() {
+    return {
+      agents: (await this.storage.list()).map((record) => ({
+        id: record.id,
+        archivedAt: record.archivedAt ?? null,
+        workspaceId: record.workspaceId,
+        sessionId: record.persistence?.sessionId,
+        updatedAt: record.updatedAt,
+      })),
+      workspaces: await this.workspaces.list(),
+      projects: await this.projects.list(),
+    };
+  }
+}
+
+const everySeededConversation = [
+  { providerId: "claude", providerHandleId: SESSION.retries },
+  { providerId: "claude", providerHandleId: SESSION.keys },
+  { providerId: "claude", providerHandleId: SESSION.invoice },
+  { providerId: "claude", providerHandleId: SESSION.rounding },
+  { providerId: "claude", providerHandleId: SESSION.quickStart },
+  { providerId: "claude-account-second", providerHandleId: SESSION.webhook },
+  { providerId: "claude", providerHandleId: SESSION.sketch },
+  { providerId: "claude", providerHandleId: SESSION.gone },
+  { providerId: "claude", providerHandleId: SESSION.live },
+];
+
+test("finds every account's conversations with what each would become", async () => {
+  const harness = await ConversationImportHarness.create();
+  await harness.seed();
+
+  const found = await findImportableConversations(harness.deps);
+
+  const rows = found.conversations.map((conversation) =>
+    [
+      conversation.session.title,
+      conversation.session.provider,
+      conversation.programId,
+      conversation.status,
+      conversation.placement.kind,
+      toConversationPayload(harness.deps, conversation).placement.projectName,
+    ].join(" | "),
+  );
+  expect(rows).toEqual([
+    "Search index build | claude | claude | in_use | new_project | docs-site",
+    "Rewrite the quick start | claude-account-second | claude | available | new_project | docs-site",
+    "Refactor billing retries | claude | claude | available | existing_workspace | billing-service",
+    "Webhook signature check | claude-account-second | claude | available | existing_workspace | billing-service",
+    "Sketch the import command | claude | claude | available | new_project | cli-prototype",
+    "Add idempotency keys to the invoice API | claude | claude | available | existing_workspace | billing-service",
+    "Invoice PDF layout | claude | claude | in_vorteo | existing_workspace | billing-service",
+    "Try a throwaway idea | claude | claude | folder_missing | new_project | removed-experiment",
+    "Fix rounding in tax totals | claude | claude | archived_in_vorteo | existing_workspace | billing-service",
+  ]);
+  expect(found.limitedProviders).toEqual([]);
+  expect(found.providerErrors).toEqual([]);
+});
+
+test("a dry run describes the Check screen and changes nothing anywhere", async () => {
+  const harness = await ConversationImportHarness.create();
+  await harness.seed();
+  const homesBefore = harness.fingerprintHomes();
+  const vorteoBefore = await harness.vorteoState();
+
+  const plan = await importConversations(harness.deps, {
+    dryRun: true,
+    conversations: everySeededConversation,
+  });
+
+  expect(plan.items.map((item) => `${item.title}: ${item.outcome} ${item.reason ?? ""}`)).toEqual([
+    "Refactor billing retries: will_import ",
+    "Add idempotency keys to the invoice API: will_import ",
+    "Invoice PDF layout: skipped in_vorteo",
+    "Fix rounding in tax totals: skipped archived_in_vorteo",
+    "Rewrite the quick start: will_import ",
+    "Webhook signature check: will_import ",
+    "Sketch the import command: will_import ",
+    "Try a throwaway idea: skipped folder_missing",
+    "Search index build: skipped in_use",
+  ]);
+  expect(plan.projects).toEqual([
+    expect.objectContaining({
+      projectName: "billing-service",
+      isNew: false,
+      threadsNow: 1,
+      threadsAdded: 3,
+    }),
+    expect.objectContaining({
+      projectName: "docs-site",
+      isNew: true,
+      threadsNow: 0,
+      threadsAdded: 1,
+    }),
+    expect.objectContaining({
+      projectName: "cli-prototype",
+      isNew: true,
+      threadsNow: 0,
+      threadsAdded: 1,
+    }),
+  ]);
+  expect(plan.sources).toEqual([{ programId: "claude", programLabel: "Claude Code", count: 9 }]);
+
+  const leavingOutNewProjects = await importConversations(harness.deps, {
+    dryRun: true,
+    newProjects: "skip",
+    conversations: everySeededConversation,
+  });
+  expect(
+    leavingOutNewProjects.items
+      .filter((item) => item.reason === "new_project_skipped")
+      .map((item) => item.title),
+  ).toEqual(["Rewrite the quick start", "Sketch the import command"]);
+
+  expect(await harness.vorteoState()).toEqual(vorteoBefore);
+  expect(harness.fingerprintHomes()).toEqual(homesBefore);
+});
+
+test("imports the chosen conversations, verifies each, and never repeats or touches existing threads", async () => {
+  const harness = await ConversationImportHarness.create();
+  await harness.seed();
+  const homesBefore = harness.fingerprintHomes();
+  const existingBefore = (await harness.vorteoState()).agents;
+  const progress: string[] = [];
+
+  const result = await importConversations(
+    harness.deps,
+    { conversations: everySeededConversation },
+    { onItem: (item, completed, total) => progress.push(`${completed}/${total} ${item.title}`) },
+  );
+
+  expect(
+    result.items.map(
+      (item) =>
+        `${item.title}: ${item.outcome} ${item.reason ?? ""}${item.verified ? "verified" : ""}${item.failedChecks ? ` ${item.failedChecks.join(",")}` : ""}`,
+    ),
+  ).toEqual([
+    "Refactor billing retries: imported verified",
+    "Add idempotency keys to the invoice API: imported verified",
+    "Invoice PDF layout: skipped in_vorteo",
+    "Fix rounding in tax totals: skipped archived_in_vorteo",
+    "Rewrite the quick start: imported verified",
+    "Webhook signature check: imported verified",
+    "Sketch the import command: imported verified",
+    "Try a throwaway idea: skipped folder_missing",
+    "Search index build: skipped in_use",
+  ]);
+  expect(progress).toEqual([
+    "1/5 Refactor billing retries",
+    "2/5 Add idempotency keys to the invoice API",
+    "3/5 Rewrite the quick start",
+    "4/5 Webhook signature check",
+    "5/5 Sketch the import command",
+  ]);
+  expect(result.projects).toEqual([
+    expect.objectContaining({ projectName: "billing-service", threadsNow: 1, threadsAdded: 3 }),
+    expect.objectContaining({ projectName: "docs-site", isNew: true, threadsAdded: 1 }),
+    expect.objectContaining({ projectName: "cli-prototype", isNew: true, threadsAdded: 1 }),
+  ]);
+
+  // Each new thread is the conversation it came from, on the account whose folder held it.
+  const records = await harness.storage.list();
+  const quickStart = records.find(
+    (record) => record.persistence?.sessionId === SESSION.quickStart,
+  )!;
+  expect(quickStart.provider).toBe("claude-account-second");
+  expect(harness.manager.getTimeline(quickStart.id)).toContainEqual(
+    expect.objectContaining({ type: "assistant_message", text: "Rewritten, then shortened." }),
+  );
+
+  // Existing threads are untouched, and the archived one stays archived.
+  const after = (await harness.vorteoState()).agents;
+  for (const before of existingBefore) {
+    expect(after.find((record) => record.id === before.id)).toEqual(before);
+  }
+
+  // A second run of the same choice adds nothing.
+  const again = await importConversations(harness.deps, { conversations: everySeededConversation });
+  expect(again.items.filter((item) => item.outcome === "imported")).toEqual([]);
+  expect((await harness.storage.list()).length).toBe(records.length);
+
+  expect(harness.fingerprintHomes()).toEqual(homesBefore);
+});
+
+test("reports what it verified, and one failure does not stop the rest", async () => {
+  const harness = await ConversationImportHarness.create();
+  await harness.seed();
+  // A transcript with no messages imports as an empty thread, which is not a verified result.
+  const projectDir = claudeProjectDirSync(harness.folders.docs, { configDir: harness.homeA });
+  mkdirSync(projectDir, { recursive: true });
+  const emptyFile = path.join(projectDir, `${SESSION.empty}.jsonl`);
+  writeFileSync(
+    emptyFile,
+    `${JSON.stringify({ type: "summary", summary: "Nothing said", sessionId: SESSION.empty, cwd: harness.folders.docs })}\n`,
+  );
+  const old = new Date(Date.now() - 5 * IMPORT_DAY_MS);
+  utimesSync(emptyFile, old, old);
+  const importOriginal = harness.manager.importProviderSession.bind(harness.manager);
+  vi.spyOn(harness.manager, "importProviderSession").mockImplementation(async (input) => {
+    if (input.providerHandleId === SESSION.keys) throw new Error("Invented provider failure");
+    return importOriginal(input);
+  });
+
+  const result = await importConversations(harness.deps, {
+    conversations: [
+      { providerId: "claude", providerHandleId: SESSION.keys },
+      { providerId: "claude", providerHandleId: SESSION.empty },
+      { providerId: "claude", providerHandleId: SESSION.retries },
+    ],
+  });
+
+  expect(
+    result.items.map((item) => ({
+      session: item.providerHandleId,
+      outcome: item.outcome,
+      reason: item.reason,
+      failedChecks: item.failedChecks,
+      verified: item.verified,
+    })),
+  ).toEqual([
+    {
+      session: SESSION.keys,
+      outcome: "failed",
+      reason: "import_failed",
+      failedChecks: undefined,
+      verified: undefined,
+    },
+    {
+      session: SESSION.empty,
+      outcome: "failed",
+      reason: "not_verified",
+      failedChecks: ["history_loaded"],
+      verified: false,
+    },
+    {
+      session: SESSION.retries,
+      outcome: "imported",
+      reason: undefined,
+      failedChecks: undefined,
+      verified: true,
+    },
+  ]);
+  expect(result.projects).toEqual([
+    expect.objectContaining({ projectName: "billing-service", threadsAdded: 1 }),
+  ]);
 });

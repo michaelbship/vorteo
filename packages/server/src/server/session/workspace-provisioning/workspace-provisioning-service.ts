@@ -51,6 +51,19 @@ export interface ImportWorkspaceResult<T> {
   createdWorkspace: PersistedWorkspaceRecord | null;
 }
 
+/**
+ * Where an import without a requested workspace would place a conversation, read
+ * without writing anything. It follows `findOrCreateWorkspaceForDirectory`.
+ */
+export type ImportPlacement =
+  | {
+      kind: "existing_workspace" | "reopen_workspace";
+      workspace: PersistedWorkspaceRecord;
+      project: PersistedProjectRecord | null;
+    }
+  | { kind: "existing_project"; project: PersistedProjectRecord }
+  | { kind: "new_project"; rootPath: string; displayName: string };
+
 export interface CreateWorktreeWorkspaceInput {
   sourceCwd: string;
   projectId?: string;
@@ -74,6 +87,7 @@ export interface WorkspaceProvisioningService {
     operation: (workspace: PersistedWorkspaceRecord) => Promise<T>,
   ): Promise<ImportWorkspaceResult<T>>;
   findOrCreateWorkspaceForDirectory(cwd: string): Promise<PersistedWorkspaceRecord>;
+  describeImportPlacement(cwd: string): Promise<ImportPlacement>;
   resolveOrCreateWorkspaceIdForCreateAgent(input: ResolveOrCreateWorkspaceIdInput): Promise<string>;
   createWorkspaceForDirectory(
     cwd: string,
@@ -392,10 +406,9 @@ export function createWorkspaceProvisioningService(deps: {
     return refreshProjectKind(project);
   }
 
-  async function findOrCreateWorkspaceForDirectory(cwd: string): Promise<PersistedWorkspaceRecord> {
-    const normalizedCwd = logicalPath(cwd);
+  async function listPublicWorkspacesAt(normalizedCwd: string) {
     // Path-based discovery selects public work; explicit-ID recovery bypasses this selector.
-    const workspaces = (await workspaceRegistry.list())
+    return (await workspaceRegistry.list())
       .filter(
         (workspace) => !workspace.background && areEquivalentPaths(workspace.cwd, normalizedCwd),
       )
@@ -404,6 +417,40 @@ export function createWorkspaceProvisioningService(deps: {
           Date.parse(left.createdAt) - Date.parse(right.createdAt) ||
           left.workspaceId.localeCompare(right.workspaceId),
       );
+  }
+
+  async function describeImportPlacement(cwd: string): Promise<ImportPlacement> {
+    const normalizedCwd = logicalPath(cwd);
+    const workspaces = await listPublicWorkspacesAt(normalizedCwd);
+    const projects = await projectRegistry.list();
+    const projectOf = (workspace: PersistedWorkspaceRecord) =>
+      projects.find((project) => project.projectId === workspace.projectId) ?? null;
+    const active = workspaces.find((workspace) => !workspace.archivedAt);
+    if (active)
+      return { kind: "existing_workspace", workspace: active, project: projectOf(active) };
+    const archived = workspaces.find((workspace) => workspace.archivedAt);
+    const archivedProject = archived ? projectOf(archived) : null;
+    if (archived && archivedProject && !archivedProject.archivedAt) {
+      return { kind: "reopen_workspace", workspace: archived, project: archivedProject };
+    }
+    // As the project registry allocates by root: the oldest active project at this folder.
+    const rootPath = logicalProjectsPath(normalizedCwd);
+    const project = projects
+      .filter(
+        (candidate) => !candidate.archivedAt && areEquivalentPaths(candidate.rootPath, rootPath),
+      )
+      .sort(
+        (left, right) =>
+          Date.parse(left.createdAt) - Date.parse(right.createdAt) ||
+          left.projectId.localeCompare(right.projectId),
+      )[0];
+    if (project) return { kind: "existing_project", project };
+    return { kind: "new_project", rootPath, displayName: basename(rootPath) || rootPath };
+  }
+
+  async function findOrCreateWorkspaceForDirectory(cwd: string): Promise<PersistedWorkspaceRecord> {
+    const normalizedCwd = logicalPath(cwd);
+    const workspaces = await listPublicWorkspacesAt(normalizedCwd);
     const active = workspaces.find((workspace) => !workspace.archivedAt);
     if (active) return refreshWorkspaceRecord(active);
     const archived = workspaces.find((workspace) => workspace.archivedAt);
@@ -550,6 +597,7 @@ export function createWorkspaceProvisioningService(deps: {
   return {
     runInImportWorkspace,
     findOrCreateWorkspaceForDirectory,
+    describeImportPlacement,
     resolveOrCreateWorkspaceIdForCreateAgent,
     createWorkspaceForDirectory,
     createWorkspaceForWorktree,

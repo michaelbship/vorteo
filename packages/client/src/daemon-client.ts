@@ -959,6 +959,24 @@ export type FetchRecentProviderSessionsOptions = Omit<
   requestId?: string;
 };
 export type FetchRecentProviderSessionEntry = FetchRecentProviderSessionsPayload["entries"][number];
+export type ImportConversationsFound = Extract<
+  SessionOutboundMessage,
+  { type: "agent.import.find_conversations.response" }
+>["payload"];
+export type ImportConversationEntry = ImportConversationsFound["conversations"][number];
+export type ImportConversationsResult = Extract<
+  SessionOutboundMessage,
+  { type: "agent.import.import_conversations.response" }
+>["payload"];
+export type ImportConversationResultItem = ImportConversationsResult["items"][number];
+export type ImportConversationsInput = Omit<
+  Extract<SessionInboundMessage, { type: "agent.import.import_conversations.request" }>,
+  "type" | "requestId"
+>;
+export interface ImportConversationsOptions {
+  /** Called as each conversation of a real run finishes, before the final result. */
+  onItem?: (item: ImportConversationResultItem, completed: number, total: number) => void;
+}
 type FetchWorkspacesPayload = Extract<
   SessionOutboundMessage,
   { type: "fetch_workspaces_response" }
@@ -1317,6 +1335,8 @@ export type AgentProfileSwitchTarget = Omit<
 >;
 
 const DEFAULT_SESSION_RPC_TIMEOUT_MS = 60_000;
+// A batch imports one conversation after another and streams each result, so it may run long.
+const IMPORT_CONVERSATIONS_TIMEOUT_MS = 60 * 60_000;
 const PUSH_TOKEN_REVOCATION_TIMEOUT_MS = 2_000;
 const DEFAULT_CONNECT_TIMEOUT_MS = 15_000;
 const DEFAULT_LIVENESS_TIMEOUT_MS = 5000;
@@ -3068,6 +3088,78 @@ export class DaemonClient {
         return msg.payload;
       },
     });
+  }
+
+  /** Whether the host can find and import conversations from its provider folders. */
+  supportsConversationImport(): boolean {
+    return this.lastServerInfoMessage?.features?.conversationImport === true;
+  }
+
+  private requireConversationImport(): void {
+    if (!this.supportsConversationImport()) {
+      throw new Error("Update the host to bring in conversations from its folders.");
+    }
+  }
+
+  /** Lists every conversation the host's providers can see, with what each would become. */
+  async findImportConversations(): Promise<ImportConversationsFound> {
+    this.requireConversationImport();
+    const requestId = this.createRequestId();
+    const payload = await this.sendRequest({
+      requestId,
+      message: SessionInboundMessageSchema.parse({
+        type: "agent.import.find_conversations.request",
+        requestId,
+      }),
+      options: { skipQueue: true },
+      select: (msg) =>
+        msg.type === "agent.import.find_conversations.response" &&
+        msg.payload.requestId === requestId
+          ? msg.payload
+          : null,
+    });
+    if (payload.error !== null) throw new Error(payload.error);
+    return payload;
+  }
+
+  /**
+   * Plans (`dryRun`) or runs a batch import. The host re-reads its folders, so the
+   * result reflects what it found now; a real run reports each conversation as it ends.
+   */
+  async importConversations(
+    input: ImportConversationsInput,
+    options: ImportConversationsOptions = {},
+  ): Promise<ImportConversationsResult> {
+    this.requireConversationImport();
+    const requestId = this.createRequestId();
+    let active = true;
+    const unsubscribe = this.subscribeRawMessages((message) => {
+      if (!active || message.type !== "agent.import.import_conversations.update") return;
+      if (message.payload.requestId !== requestId) return;
+      options.onItem?.(message.payload.item, message.payload.completed, message.payload.total);
+    });
+    try {
+      const payload = await this.sendRequest({
+        requestId,
+        message: SessionInboundMessageSchema.parse({
+          type: "agent.import.import_conversations.request",
+          requestId,
+          ...input,
+        }),
+        timeout: input.dryRun ? DEFAULT_SESSION_RPC_TIMEOUT_MS : IMPORT_CONVERSATIONS_TIMEOUT_MS,
+        options: { skipQueue: true },
+        select: (msg) =>
+          msg.type === "agent.import.import_conversations.response" &&
+          msg.payload.requestId === requestId
+            ? msg.payload
+            : null,
+      });
+      if (payload.error !== null) throw new Error(payload.error);
+      return payload;
+    } finally {
+      active = false;
+      unsubscribe();
+    }
   }
 
   fetchWorkspaces(

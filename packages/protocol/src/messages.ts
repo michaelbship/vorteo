@@ -2577,6 +2577,30 @@ export const ImportAgentRequestMessageSchema = z.object({
   requestId: z.string(),
 });
 
+// COMPAT(conversationImport): added 2026-12-07; gate on server_info.features.conversationImport
+// through 2027-06-07. Finds conversations in the provider folders the daemon reads.
+export const AgentImportFindConversationsRequestMessageSchema = z.object({
+  type: z.literal("agent.import.find_conversations.request"),
+  requestId: z.string(),
+});
+
+export const AgentImportConversationSelectionSchema = z.object({
+  providerId: z.string(),
+  providerHandleId: z.string(),
+});
+
+// COMPAT(conversationImport): added 2026-12-07; gate on server_info.features.conversationImport
+// through 2027-06-07. A dry run changes nothing; a real run streams one
+// `agent.import.import_conversations.update` per conversation before its response.
+export const AgentImportConversationsRequestMessageSchema = z.object({
+  type: z.literal("agent.import.import_conversations.request"),
+  requestId: z.string(),
+  dryRun: z.boolean().optional(),
+  conversations: z.array(AgentImportConversationSelectionSchema),
+  /** What to do with conversations whose folder has no project yet. Defaults to "create". */
+  newProjects: z.enum(["create", "skip"]).optional(),
+});
+
 export const RefreshAgentRequestMessageSchema = z.object({
   type: z.literal("refresh_agent_request"),
   agentId: z.string(),
@@ -4179,6 +4203,8 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   UsageListReportsRequestMessageSchema,
   ResumeAgentRequestMessageSchema,
   ImportAgentRequestMessageSchema,
+  AgentImportFindConversationsRequestMessageSchema,
+  AgentImportConversationsRequestMessageSchema,
   RefreshAgentRequestMessageSchema,
   CancelAgentRequestMessageSchema,
   ShutdownServerRequestMessageSchema,
@@ -4903,6 +4929,9 @@ export const ServerInfoStatusPayloadSchema = z
         agentProfileSwitch: z.boolean().optional(),
         // COMPAT(agentProfileSwitchPreview): added 2026-11-17; retain gate through 2027-05-17.
         agentProfileSwitchPreview: z.boolean().optional(),
+        // COMPAT(conversationImport): added 2026-12-07; retain gate through 2027-06-07.
+        // The daemon finds conversations in its provider folders and imports a batch.
+        conversationImport: z.boolean().optional(),
         // COMPAT(workerTeams): gate worker team editing on daemon support.
         workerTeams: z.boolean().optional(),
         // COMPAT(agentProviderRecovery): added in Vorteo 2026-10, remove gate after 2027-04-28.
@@ -5462,6 +5491,103 @@ export const FetchRecentProviderSessionsResponseMessageSchema = z.object({
         }),
       )
       .optional(),
+  }),
+});
+
+// Where an imported conversation lands. `placement` is a plain string so later
+// placements parse on older clients: existing_workspace, reopen_workspace,
+// existing_project or new_project.
+export const AgentImportPlacementPayloadSchema = z.object({
+  projectId: z.string().nullable(),
+  projectName: z.string(),
+  placement: z.string(),
+});
+
+// `status` is a plain string so later states parse on older clients: available,
+// in_vorteo, archived_in_vorteo, in_use or folder_missing.
+export const AgentImportConversationPayloadSchema = z.object({
+  providerId: z.string(),
+  providerLabel: z.string(),
+  /** The provider family, such as "claude" for every Claude account. */
+  programId: z.string(),
+  programLabel: z.string(),
+  providerHandleId: z.string(),
+  cwd: z.string(),
+  title: z.string().nullable(),
+  lastActivityAt: z.string(),
+  status: z.string(),
+  /** The existing Vorteo thread when the status says it is already there. */
+  agentId: z.string().optional(),
+  placement: AgentImportPlacementPayloadSchema,
+});
+
+export const AgentImportFindConversationsResponseMessageSchema = z.object({
+  type: z.literal("agent.import.find_conversations.response"),
+  payload: z.object({
+    requestId: z.string(),
+    conversations: z.array(AgentImportConversationPayloadSchema),
+    /** Providers whose listing reached the daemon's limit, so more may exist. */
+    limitedProviders: z.array(z.string()),
+    providerErrors: z.array(z.object({ provider: z.string(), message: z.string() })),
+    error: z.string().nullable(),
+  }),
+});
+
+// `outcome` is will_import (dry run), imported, skipped or failed; `reason` names why
+// a conversation was skipped or failed. Both are plain strings for the same reason.
+export const AgentImportConversationResultPayloadSchema = z.object({
+  providerId: z.string(),
+  providerHandleId: z.string(),
+  programId: z.string(),
+  title: z.string().nullable(),
+  outcome: z.string(),
+  reason: z.string().optional(),
+  message: z.string().optional(),
+  agentId: z.string().optional(),
+  placement: AgentImportPlacementPayloadSchema.optional(),
+  /** True only when the daemon re-read the thread it created and every check passed. */
+  verified: z.boolean().optional(),
+  failedChecks: z.array(z.string()).optional(),
+  timelineItems: z.number().int().nonnegative().optional(),
+});
+
+export const AgentImportProjectChangePayloadSchema = z.object({
+  projectId: z.string().nullable(),
+  projectName: z.string(),
+  isNew: z.boolean(),
+  threadsNow: z.number().int().nonnegative(),
+  threadsAdded: z.number().int().nonnegative(),
+});
+
+export const AgentImportConversationsUpdateMessageSchema = z.object({
+  type: z.literal("agent.import.import_conversations.update"),
+  payload: z.object({
+    requestId: z.string(),
+    item: AgentImportConversationResultPayloadSchema,
+    completed: z.number().int().nonnegative(),
+    total: z.number().int().nonnegative(),
+  }),
+});
+
+export const AgentImportConversationsResponseMessageSchema = z.object({
+  type: z.literal("agent.import.import_conversations.response"),
+  payload: z.object({
+    requestId: z.string(),
+    dryRun: z.boolean(),
+    items: z.array(AgentImportConversationResultPayloadSchema),
+    /** Projects that gain threads, with their thread counts now and added. */
+    projects: z.array(AgentImportProjectChangePayloadSchema),
+    /** Projects with threads that this import leaves alone. */
+    otherProjectCount: z.number().int().nonnegative(),
+    /** Conversations found per program; the import never changes these. */
+    sources: z.array(
+      z.object({
+        programId: z.string(),
+        programLabel: z.string(),
+        count: z.number().int().nonnegative(),
+      }),
+    ),
+    error: z.string().nullable(),
   }),
 });
 
@@ -8414,6 +8540,9 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   FetchAgentsResponseMessageSchema,
   FetchAgentHistoryResponseMessageSchema,
   FetchRecentProviderSessionsResponseMessageSchema,
+  AgentImportFindConversationsResponseMessageSchema,
+  AgentImportConversationsUpdateMessageSchema,
+  AgentImportConversationsResponseMessageSchema,
   FetchWorkspacesResponseMessageSchema,
   ProjectAddResponseSchema,
   ProjectCreateDirectoryResponseSchema,
@@ -8681,6 +8810,21 @@ export type FetchAgentHistoryResponseMessage = z.infer<
 export type FetchRecentProviderSessionsResponseMessage = z.infer<
   typeof FetchRecentProviderSessionsResponseMessageSchema
 >;
+export type AgentImportConversationPayload = z.infer<typeof AgentImportConversationPayloadSchema>;
+export type AgentImportPlacementPayload = z.infer<typeof AgentImportPlacementPayloadSchema>;
+export type AgentImportConversationResultPayload = z.infer<
+  typeof AgentImportConversationResultPayloadSchema
+>;
+export type AgentImportProjectChangePayload = z.infer<typeof AgentImportProjectChangePayloadSchema>;
+export type AgentImportFindConversationsResponseMessage = z.infer<
+  typeof AgentImportFindConversationsResponseMessageSchema
+>;
+export type AgentImportConversationsUpdateMessage = z.infer<
+  typeof AgentImportConversationsUpdateMessageSchema
+>;
+export type AgentImportConversationsResponseMessage = z.infer<
+  typeof AgentImportConversationsResponseMessageSchema
+>;
 export type FetchWorkspacesResponseMessage = z.infer<typeof FetchWorkspacesResponseMessageSchema>;
 export type ProjectAddResponse = z.infer<typeof ProjectAddResponseSchema>;
 export type ProjectCreateDirectoryResponse = z.infer<typeof ProjectCreateDirectoryResponseSchema>;
@@ -8853,6 +8997,12 @@ export type FetchAgentsRequestMessage = z.infer<typeof FetchAgentsRequestMessage
 export type FetchAgentHistoryRequestMessage = z.infer<typeof FetchAgentHistoryRequestMessageSchema>;
 export type FetchRecentProviderSessionsRequestMessage = z.infer<
   typeof FetchRecentProviderSessionsRequestMessageSchema
+>;
+export type AgentImportFindConversationsRequestMessage = z.infer<
+  typeof AgentImportFindConversationsRequestMessageSchema
+>;
+export type AgentImportConversationsRequestMessage = z.infer<
+  typeof AgentImportConversationsRequestMessageSchema
 >;
 export type FetchWorkspacesRequestMessage = z.infer<typeof FetchWorkspacesRequestMessageSchema>;
 export type ProjectListRequestMessage = z.infer<typeof ProjectListRequestMessageSchema>;
