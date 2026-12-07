@@ -3,6 +3,7 @@ import {
   type CoordinatorFollowStatus,
   SNAPSHOT_PART_LABELS,
   UPGRADE_STEP_LABELS,
+  UpgradeStepNameSchema,
   type InstallationSnapshot,
   type InstallationUpgrade,
   type ReleaseNotes,
@@ -109,14 +110,15 @@ export function latestFinishedUpgrade(
 }
 
 /**
- * The finished upgrade the Updates card shows. One the owner dismissed stays in the journal but
- * no longer sits beside the current status.
+ * The finished upgrade the Updates card shows. One the owner dismissed, or a failure the Host
+ * was installed past since, stays in the journal but no longer sits beside the current status.
  */
 export function shownFinishedUpgrade(
   status: UpgradeStatus | null | undefined,
 ): InstallationUpgrade | null {
   const finished = latestFinishedUpgrade(status);
-  return finished && !finished.acknowledgedAt ? finished : null;
+  if (!finished || finished.acknowledgedAt) return null;
+  return installedSinceFailure(finished, status?.current) ? null : finished;
 }
 
 /** Failed upgrades that still need the owner: not dismissed and not followed by a success. */
@@ -147,15 +149,61 @@ export function compareReleases(left: string, right: string): number | null {
   return (a[4] ? 0 : 1) - (b[4] ? 0 : 1);
 }
 
+const STEP_ORDER = UpgradeStepNameSchema.options;
+
+/**
+ * Where an upgrade failed relative to the Host step: negative before it, when nothing on the
+ * installation changed, zero at it, positive after the Host took the release. Null without a
+ * failed step.
+ */
+function failedStepPosition(upgrade: InstallationUpgrade): number | null {
+  const failed = upgrade.steps.find(
+    (step) => step.status === "failed" || step.status === "rolled-back",
+  );
+  return failed ? STEP_ORDER.indexOf(failed.name) - STEP_ORDER.indexOf("host") : null;
+}
+
+/**
+ * The Host commits a failed upgrade can have left behind: the one it started from when it failed
+ * before the Host step, the release's own once the Host took it, and either one when the Host step
+ * itself failed. Null when one of them is unknown.
+ */
+function hostCommitsLeftByFailure(upgrade: InstallationUpgrade): string[] | null {
+  const order = failedStepPosition(upgrade);
+  if (order === null) return null;
+  let left: (string | null)[] = [upgrade.previousCommit, upgrade.sourceCommit];
+  if (order < 0) left = [upgrade.previousCommit];
+  else if (order > 0) left = [upgrade.sourceCommit];
+  return left.every((commit) => commit !== null) ? (left as string[]) : null;
+}
+
+/**
+ * The Host was installed again after this upgrade failed, at its release or newer, by any route:
+ * the installer, a source update or another upgrade. The installed version is the one the
+ * coordinator's update check compares releases against, so this and the update check agree.
+ * Coordinators that do not report the version never resolve a failure this way.
+ */
+export function installedSinceFailure(
+  upgrade: InstallationUpgrade,
+  current: UpgradeStatus["current"] | undefined,
+): boolean {
+  if (upgrade.status !== "failed" || !current?.version) return false;
+  const order = compareReleases(`release-${current.version}`, upgrade.release);
+  if (order === null || order < 0) return false;
+  const left = hostCommitsLeftByFailure(upgrade);
+  return left !== null && !left.includes(current.sourceCommit);
+}
+
 /**
  * The status's upgrades without failures the installation has already moved past (#639). A
- * failed upgrade is dropped only when it was a forward upgrade and the installed release is
- * strictly newer than its target. Update-check and automatic upgrades only ever offer a newer
- * release, so they are forward. An owner-requested upgrade records no from-release and can be a
- * downgrade, so it stays visible: a failed rollback is exactly what the owner must see. A
- * failure to the installed release itself also stays: Host may have reached it while Dev failed.
- * The existing supersede rule still drops a failure that a later success replaced. Dropped
- * records stay in the journal.
+ * failure the Host was installed past since, by any route, is dropped (`installedSinceFailure`).
+ * Otherwise a failed upgrade is dropped only when it was a forward upgrade and the installed
+ * release is strictly newer than its target. Update-check and automatic upgrades only ever offer
+ * a newer release, so they are forward. An owner-requested upgrade records no from-release and
+ * can be a downgrade, so it stays visible: a failed rollback is exactly what the owner must see.
+ * A failure to the installed release itself also stays: Host may have reached it while Dev
+ * failed. The existing supersede rule still drops a failure that a later success replaced.
+ * Dropped records stay in the journal.
  */
 export function upgradesStillOpen(status: UpgradeStatus | null | undefined): InstallationUpgrade[] {
   if (!status) return [];
@@ -163,9 +211,10 @@ export function upgradesStillOpen(status: UpgradeStatus | null | undefined): Ins
   // A source update ahead of a release reports that release in `aheadOf`, and is past it.
   const aheadOf = release ? null : (status.current?.aheadOf ?? null);
   const installed = release ?? aheadOf;
-  if (!installed) return status.upgrades;
   return status.upgrades.filter((upgrade) => {
     if (upgrade.status !== "failed" || !upgrade.release) return true;
+    if (installedSinceFailure(upgrade, status.current)) return false;
+    if (!installed) return true;
     const forward = upgrade.origin === "update-check" || upgrade.automatic === true;
     if (!forward) return true;
     const order = compareReleases(upgrade.release, installed);
@@ -337,7 +386,8 @@ export function installationUpdateEntry(
   if (
     finished?.automatic &&
     (finished.status === "succeeded" || finished.status === "failed") &&
-    !finished.acknowledgedAt
+    !finished.acknowledgedAt &&
+    !installedSinceFailure(finished, status.current)
   )
     return { kind: "notice", upgrade: finished };
   return null;
@@ -351,6 +401,33 @@ export function upgradeNotes(
   if (upgrade.notes) return upgrade.notes;
   const latest = status?.check?.latest;
   return latest?.release === upgrade.release ? latest.notes : null;
+}
+
+/** "Update to 26.12.700 beta failed", naming the release the way the owner reads it. */
+export function failedUpgradeTitle(upgrade: InstallationUpgrade): string {
+  return `Update to ${releaseVersionLabel(upgrade.release)} failed`;
+}
+
+/**
+ * What a failed upgrade left and what clears it, in plain words. A coordinator that reports the
+ * installed version clears it by itself once the release or a newer one is installed by any
+ * route; otherwise only Dismiss or a later successful upgrade clears it.
+ */
+export function failedUpgradeResolution(
+  upgrade: InstallationUpgrade,
+  status: UpgradeStatus | null | undefined,
+): string {
+  const release = releaseVersionLabel(upgrade.release);
+  const position = failedStepPosition(upgrade);
+  const parts: string[] = [];
+  if (position !== null && position < 0) parts.push("Nothing on this installation changed.");
+  if (status?.current?.version)
+    parts.push(
+      `This clears by itself once ${release} or newer is installed, from here or another way.`,
+    );
+  else parts.push("This clears once a later update succeeds here.");
+  if (upgradeCanBeDismissed(upgrade, status)) parts.push("Dismiss it if you will not install it.");
+  return parts.join(" ");
 }
 
 /** Why a finished upgrade failed: its own detail, or the step that failed. */

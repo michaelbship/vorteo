@@ -294,6 +294,12 @@ export const UpgradeStatusSchema = z.object({
       release: ReleaseTagSchema.nullable(),
       /** Set when a source upgrade installed a commit ahead of this release. */
       aheadOf: ReleaseTagSchema.optional(),
+      /**
+       * The installed Host's version, such as 26.12.700, read for each reply from the manifest
+       * the update check compares releases against. Older coordinators omit it; without it a
+       * failed upgrade cannot resolve itself when the Host is installed again another way.
+       */
+      version: z.string().optional(),
     })
     .nullable(),
   container: z.boolean(),

@@ -292,7 +292,18 @@ it.each([
     [record("failed", "1", { automatic: true, acknowledgedAt: "2" })],
     [],
   ],
-  ["latest upgrade failed", {}, [record("succeeded", "1"), record("failed", "2")], ["upgrades"]],
+  [
+    "latest upgrade failed",
+    {},
+    [
+      record("succeeded", "1"),
+      record("failed", "2", {
+        release: "release-26.12.700",
+        steps: [{ name: "snapshot", status: "failed", detail: "" }],
+      }),
+    ],
+    ["upgrades"],
+  ],
   [
     "stale instruction request",
     {

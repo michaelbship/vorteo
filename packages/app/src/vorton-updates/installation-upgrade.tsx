@@ -25,6 +25,8 @@ import { healthCardAnchorProps } from "@/execution-installation/health-cards";
 import type { InstallationUpgrade } from "@getpaseo/protocol/installation-upgrades";
 import {
   activeUpgrade,
+  failedUpgradeResolution,
+  failedUpgradeTitle,
   failedUpgradesNeedingReview,
   shownFinishedUpgrade,
   supportsUpdatePolicy,
@@ -76,15 +78,20 @@ export function InstallationUpgradeSection({ update }: { update: VortonUpdate | 
   }, [create, offer]);
   if (!client || !status.data?.available) return null;
   const shown = activeUpgrade(status.data) ?? shownFinishedUpgrade(status.data);
-  const failures = failedUpgradesNeedingReview(status.data).filter(
-    (upgrade) => upgrade.id !== shown?.id,
-  );
+  const open = failedUpgradesNeedingReview(status.data);
+  const failures = open.filter((upgrade) => upgrade.id !== shown?.id);
+  // The newest failure is the installation status; it still counts, so it keeps its way out.
+  const shownFailure = open.some((upgrade) => upgrade.id === shown?.id);
+  // Fix lands on the first failure that counts, or on the whole section when none does.
+  let anchor: "failures" | "status" | "section" = "section";
+  if (failures.length) anchor = "failures";
+  else if (shownFailure) anchor = "status";
   const policy = supportsUpdatePolicy(status.data);
   return (
     <View
       style={[styles.body, settingsStyles.rowBorder]}
       testID="installation-upgrade-section"
-      {...(failures.length ? null : healthCardAnchorProps("updates", "upgrades"))}
+      {...(anchor === "section" ? healthCardAnchorProps("updates", "upgrades") : null)}
     >
       {failures.length ? (
         <View
@@ -127,7 +134,12 @@ export function InstallationUpgradeSection({ update }: { update: VortonUpdate | 
       <View ref={statusRef} collapsable={false}>
         <SettingsSection title="Installation status" flush>
           {shown ? (
-            <InstallationUpgradeDetails client={client} upgrade={shown} status={status.data} />
+            <View {...(anchor === "status" ? healthCardAnchorProps("updates", "upgrades") : null)}>
+              <InstallationUpgradeDetails client={client} upgrade={shown} status={status.data} />
+              {shownFailure ? (
+                <FailureResolution client={client} upgrade={shown} status={status.data} />
+              ) : null}
+            </View>
           ) : (
             <Text style={styles.hint}>No installation in progress</Text>
           )}
@@ -150,20 +162,36 @@ function FailedUpgrade({
 }) {
   return (
     <View style={styles.failure} testID={`installation-upgrade-failure-${upgrade.id}`}>
-      <Text style={settingsStyles.rowTitle}>
-        {upgrade.release ? `Upgrade to ${upgrade.release} failed` : "Upgrade failed"}
-      </Text>
+      <Text style={settingsStyles.rowTitle}>{failedUpgradeTitle(upgrade)}</Text>
       <Text selectable style={styles.hint}>
         {`${formatTimeAgo(new Date(upgrade.createdAt))}: ${upgradeFailureDetail(upgrade)}`}
       </Text>
+      <FailureResolution client={client} upgrade={upgrade} status={status} />
+    </View>
+  );
+}
+
+/** What clears a failed upgrade that still counts, and its Dismiss when the coordinator takes it. */
+function FailureResolution({
+  client,
+  upgrade,
+  status,
+}: {
+  client: InstallationClient;
+  upgrade: InstallationUpgrade;
+  status: UpgradeStatus | null | undefined;
+}) {
+  return (
+    <>
+      <Text style={styles.hint}>{failedUpgradeResolution(upgrade, status)}</Text>
       {upgradeCanBeDismissed(upgrade, status) ? (
         <UpgradeAcknowledgeButton
           client={client}
           upgrade={upgrade}
-          accessibilityLabel="Dismiss failed Vorteo upgrade"
+          accessibilityLabel="Dismiss failed Vorteo update"
         />
       ) : null}
-    </View>
+    </>
   );
 }
 
