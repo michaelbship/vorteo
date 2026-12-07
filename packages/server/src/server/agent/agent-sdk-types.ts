@@ -1,3 +1,4 @@
+import type { ClaudeModelFamily } from "@getpaseo/protocol/usage-limit";
 import type { CompactionInspection } from "@getpaseo/protocol/messages";
 import type { SkillSnapshot } from "@getpaseo/protocol/skill-library";
 import type { AgentContextBreakdown } from "@getpaseo/protocol/agent-context";
@@ -246,6 +247,8 @@ export type AgentPromptInput = string | AgentPromptContentBlock[];
 export interface UsageLimitReport {
   resetsAt?: string;
   window?: string;
+  /** The Claude model family the limit named, such as Fable, when it named one. */
+  claudeModelFamily?: ClaudeModelFamily;
   /** True when the turn failed before running tools or producing substantive work. */
   unproductive?: boolean;
 }

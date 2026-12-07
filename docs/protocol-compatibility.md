@@ -499,6 +499,10 @@ A provider definition accepts optional `memoryPool`, a name of 1 to 64 letters, 
 
 The session host builds Claude clients from the runtime settings the daemon sends as plain JSON. A session host older than the field ignores it, so a session it hosts runs without the pool until the host restarts on the installed release.
 
+## Claude model-family limits
+
+`server_info.features.claudeModelFamilyLimits` means the daemon scopes a Claude usage limit to the model family it names. The optional `UsageLimitHold.claudeModelFamily` names that family, using the values of `ClaudeModelFamilySchema`, which `ProviderUsageWindow.claudeModelFamily` also uses. The daemon sets it only when the limit named the stopped thread's own family. Its account gate then holds only threads of that family on the account. A hold without the field covers the whole account, which is how every hold stored before this change reads. Older clients ignore the field. An older daemon strips it on its next write, so a rolled-back daemon holds the whole account again; nothing needs clearing first. Clients should gate wording such as "other models on this account still work" on the feature, not on the field alone. `COMPAT(claudeModelFamilyLimits)` marks the field and the feature.
+
 ## Managed preview state and restart
 
 `server_info.features.previewStatus` means workspace script payloads may carry an optional `preview` object for a service the preview broker has reserved. It is absent when no broker publishes `preview-status.json`. Its `state`, `stopReason` and `restart.status` are strings, not enums, so a value added later cannot fail an older client's validation; clients treat an unknown value as having no detail. Show `stoppedAt` and `restartedAt` to the minute, never to the second: `restartedAt` can be up to one broker cycle (30 seconds) after the restart that stopped the preview.

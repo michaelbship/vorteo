@@ -3780,3 +3780,81 @@ test.each([
     }
   },
 );
+
+test.each([
+  ["a held Claude thread to a free Codex account", "claude", "codex", "model", true],
+  [
+    "a held Claude thread to a Codex account at its own limit",
+    "claude",
+    "codex-second",
+    "model",
+    false,
+  ],
+  ["a held Codex thread to a free Codex account", "codex-second", "codex", "model", true],
+  [
+    "a held Codex thread to Opus where only Fable is spent",
+    "codex-second",
+    "claude",
+    "claude-opus-5-5",
+    true,
+  ],
+] as const)(
+  "%s: a move between providers follows the target's own allowance",
+  async (_, sourceProvider, targetProvider, targetModel, released) => {
+    const { workdir, manager, claude, cleanup } = await fixture();
+    claude.catalog.models = ["claude-fable-5-2", "claude-opus-5-5"].map((id) => ({
+      provider: "claude",
+      id,
+      label: id,
+    }));
+    manager.setMessageQueueControl({
+      queueRestartContinuation: async () => {},
+      wake() {},
+      pause: async () => {},
+      acceptedHistory: async () => [],
+      reconcileHistory: async () => {},
+      recordProviderMessageId: async () => {},
+      suppressHistoryRestoration: async () => {},
+    });
+    const gate = new AccountQuotaGate({
+      readCachedUsage: async () => ({ fetchedAt: new Date().toISOString(), providers: [] }),
+      readHeldThreads: (provider) => manager.readHeldThreadsForProvider(provider),
+      resolveProviderType: (provider) => manager.resolveProviderType(provider),
+    });
+    manager.setAccountQuotaGate(gate);
+    const resetsAt = new Date(Date.now() + 5 * 24 * 60 * 60_000).toISOString();
+    /** A thread stopped at a limit, as the daemon records it: a hold and a live stop. */
+    const stopAtLimit = async (provider: string, model: string, family?: "fable") => {
+      const agent = await manager.createAgent({ provider, cwd: workdir, model }, undefined, {
+        workspaceId: undefined,
+      });
+      const limit = { resetsAt, ...(family ? { claudeModelFamily: family } : {}) };
+      await manager.updateUsageLimitHold(agent.id, () => ({
+        stoppedAt: new Date().toISOString(),
+        attempts: 0,
+        ...limit,
+      }));
+      gate.recordLiveStop(provider, { usageLimit: limit }, model);
+      return agent;
+    };
+    try {
+      // Fable is spent on the Claude account, and the second Codex account is at its limit.
+      const fable = await stopAtLimit("claude", "claude-fable-5-2", "fable");
+      const codexHeld = await stopAtLimit("codex-second", "model");
+      await stopAtLimit("codex-second", "model");
+      const moved = sourceProvider === "claude" ? fable : codexHeld;
+      expect(await manager.admitQueuedMessageQuota(moved.id)).toBe(false);
+
+      await manager.switchAgentProfile(moved.id, {
+        config: { provider: targetProvider, cwd: workdir, model: targetModel },
+        reason: "quota",
+      });
+      // The moved thread's queued messages go when the allowance it moved onto has room, and
+      // wait when that allowance is itself spent. No provider needs a rule of its own.
+      expect(await manager.admitQueuedMessageQuota(moved.id)).toBe(released);
+      await manager.closeAgent(moved.id);
+    } finally {
+      cleanup();
+    }
+  },
+);

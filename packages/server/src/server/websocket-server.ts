@@ -2612,6 +2612,9 @@ export class VoiceAssistantWebSocketServer {
         blockedWorkReviewSetting: true,
         // COMPAT(accountQuotaPolicy): added 2026-11-20, retain until 2027-05-20. Storage only.
         accountQuotaPolicy: true,
+        // COMPAT(claudeModelFamilyLimits): added 2026-12-07, retain until 2027-06-07. Holds and
+        // the account gate scope a Claude limit to the model family it names.
+        claudeModelFamilyLimits: true,
         // COMPAT(presetFenceSetting): added 2026-11-23, retain until 2027-05-23. The daemon reads
         // `presetFence` and accepts changes only from the owner's app.
         presetFenceSetting: true,
