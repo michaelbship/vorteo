@@ -48,6 +48,8 @@ export const PreviewVersionSchema = z.object({
   lineage: z.string().min(1).max(120),
   number: z.number().int().positive(),
   title: z.string().min(1).max(200),
+  // COMPAT(artifactsV2): added December 2026; optional short summary for artifacts and live preview rows.
+  description: z.string().max(500).optional(),
   kind: PreviewKindSchema,
   createdAt: z.string().datetime(),
   note: z.string().max(2000).optional(),
@@ -91,6 +93,12 @@ export type PreviewGallery = z.infer<typeof PreviewGallerySchema>;
 export const PublishPreviewSchema = z
   .object({
     title: z.string().trim().min(1).max(200).describe("Short name the owner will recognize."),
+    description: z
+      .string()
+      .trim()
+      .max(500)
+      .optional()
+      .describe("Short summary shown alongside the artifact or live preview link."),
     kind: PreviewKindSchema.describe(
       "web: an HTML page or site. deck: HTML slides. image: one image file. pdf: one PDF file. url: a live page that is not frozen, such as a running preview.",
     ),
@@ -119,6 +127,13 @@ export const PublishPreviewSchema = z
       .max(2000)
       .optional()
       .describe("Required when kind is url: the https preview link the owner can open."),
+    thumbnailPath: z
+      .string()
+      .max(4000)
+      .optional()
+      .describe(
+        "Optional absolute path to a preview image file (PNG, JPEG, WebP, GIF, AVIF, or SVG) shown as a compact thumbnail tile on kind: url live preview rows.",
+      ),
     note: z
       .string()
       .max(2000)
@@ -157,6 +172,45 @@ export const GetPreviewFeedbackSchema = z
   .strict();
 export type GetPreviewFeedbackInput = z.infer<typeof GetPreviewFeedbackSchema>;
 
+export const RemoveArtifactSchema = z
+  .object({
+    versionId: PreviewVersionIdSchema.optional().describe("Remove one specific version."),
+    lineage: z
+      .string()
+      .trim()
+      .min(1)
+      .max(120)
+      .optional()
+      .describe("Remove every version of an artifact by its lineage key."),
+    url: z
+      .string()
+      .trim()
+      .max(2000)
+      .optional()
+      .describe("Remove a live preview entry matching this URL or origin."),
+  })
+  .strict();
+export type RemoveArtifactInput = z.infer<typeof RemoveArtifactSchema>;
+
+export const ClearArtifactsSchema = z
+  .object({
+    scope: z
+      .enum(["thread", "workspace"])
+      .optional()
+      .describe("Whether to clear artifacts from this thread (default) or the whole workspace."),
+    olderThanHours: z
+      .number()
+      .nonnegative()
+      .optional()
+      .describe("Only remove artifacts older than this many hours."),
+    includeLiveUrls: z
+      .boolean()
+      .optional()
+      .describe("Also remove live preview URL entries (default false)."),
+  })
+  .strict();
+export type ClearArtifactsInput = z.infer<typeof ClearArtifactsSchema>;
+
 // ---- Client requests -------------------------------------------------------------------
 
 export const PreviewsListRequestSchema = z.object({
@@ -164,10 +218,11 @@ export const PreviewsListRequestSchema = z.object({
   requestId: z.string(),
   /**
    * The thread whose card is asking. The daemon returns only previews published in that
-   * thread's workspace. Without it the daemon returns nothing: previews are never shown
-   * across workspaces.
+   * thread's workspace. Without it the daemon returns nothing unless scope is "globalLiveUrls".
    */
   agentId: z.string().optional(),
+  // COMPAT(artifactsV2): added December 2026; sent only when server advertises artifactsV2.
+  scope: z.enum(["workspace", "globalLiveUrls"]).optional(),
 });
 
 export const PreviewsListResponseSchema = z.object({
@@ -197,6 +252,14 @@ export const PreviewsActionSchema = z.discriminatedUnion("kind", [
     reason: z.string().max(2000).optional(),
   }),
   z.object({ kind: z.literal("remove"), versionId: PreviewVersionIdSchema }),
+  // COMPAT(artifactsV2): added December 2026; sent only when server advertises artifactsV2.
+  z.object({ kind: z.literal("removeLineage"), lineage: z.string().min(1).max(120) }),
+  z.object({
+    kind: z.literal("clear"),
+    scope: z.enum(["thread", "workspace"]),
+    olderThanHours: z.number().nonnegative().optional(),
+    includeLiveUrls: z.boolean().optional(),
+  }),
   /** Mint a one-time ticket that pairs the owner's browser with the review frame. */
   z.object({ kind: z.literal("ticket") }),
 ]);

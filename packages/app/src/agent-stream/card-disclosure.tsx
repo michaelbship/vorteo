@@ -66,6 +66,29 @@ function disclosureLayout(
   };
 }
 
+function triggerStyle({
+  sidebarRow,
+  touch,
+  compactTile,
+  stacked,
+}: {
+  sidebarRow?: boolean;
+  touch: boolean;
+  compactTile: boolean;
+  stacked: boolean;
+}) {
+  return [
+    taskCardStyles.accordionTrigger,
+    styles.trigger,
+    sidebarRow && !touch && styles.sidebarRowTrigger,
+    styles.hoverable,
+    touch && taskCardStyles.touchAccordionTrigger,
+    touch && styles.touchTrigger,
+    compactTile && styles.compactTrigger,
+    stacked && styles.stackedTrigger,
+  ];
+}
+
 /** Counts stay at the trailing edge inside the complete heading hover target, highlighted by CSS hover. */
 export function CardDisclosure({
   title,
@@ -77,6 +100,7 @@ export function CardDisclosure({
   icon,
   trailing,
   compactIndicator,
+  sidebarRow,
 }: {
   title: string;
   status?: string;
@@ -88,6 +112,8 @@ export function CardDisclosure({
   trailing?: ReactNode;
   /** Replaces the icon and count in a collapsed tile, for example to show live activity. */
   compactIndicator?: ReactNode;
+  /** Uses sidebar row hover margins and height inside a 44px footer accordion band. */
+  sidebarRow?: boolean;
 }) {
   const touch = useVortonTouch();
   const tile = useContext(CardTileContext);
@@ -116,15 +142,7 @@ export function CardDisclosure({
     <View style={styles.hoverTarget} onLayout={measure}>
       <CardDisclosureHint enabled={!expanded} label={label}>
         <Pressable
-          style={[
-            taskCardStyles.accordionTrigger,
-            styles.trigger,
-            styles.hoverable,
-            touch && taskCardStyles.touchAccordionTrigger,
-            touch && styles.touchTrigger,
-            compactTile && styles.compactTrigger,
-            stacked && styles.stackedTrigger,
-          ]}
+          style={triggerStyle({ sidebarRow, touch, compactTile, stacked })}
           accessibilityRole="button"
           accessibilityLabel={label}
           aria-expanded={expanded}
@@ -192,6 +210,13 @@ const styles = StyleSheet.create((theme) => ({
     // Card headers hover like sidebar rows: the same quiet fill and row radius.
     borderRadius: theme.borderRadius.lg,
     paddingLeft: TASK_CARD_ICON_CENTER - 10,
+    paddingRight: theme.spacing[2],
+  },
+  // Fits inside a 44px accordion band with 4px top/bottom margin so the rounded hover pill
+  // matches the sidebar rows above without growing the space between section rules.
+  sidebarRowTrigger: {
+    height: 36,
+    paddingLeft: theme.spacing[2],
     paddingRight: theme.spacing[2],
   },
   touchTrigger: { paddingLeft: TASK_CARD_TOUCH_ICON_CENTER - 10 },

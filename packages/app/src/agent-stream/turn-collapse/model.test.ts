@@ -201,4 +201,116 @@ describe("collapseTurns", () => {
       tools: { commandCount: 3 },
     });
   });
+
+  it("keeps every assistant reply readable across daemon-stamped task_notification wakeups with or without shared turnId", () => {
+    const stampedTaskNotif = (id: string, turnId?: string): ToolCallItem => ({
+      kind: "tool_call",
+      id,
+      timestamp: at,
+      ...(turnId ? { turnId } : {}),
+      payload: {
+        source: "agent",
+        data: {
+          provider: "claude",
+          callId: id,
+          name: "task_notification",
+          status: "completed",
+          error: null,
+          detail: { type: "plain_text", text: "Background task finished" },
+          metadata: { synthetic: true, source: "claude_task_notification" },
+        },
+      },
+    });
+
+    for (const sharedTurnId of [undefined, "same-run"]) {
+      const tag = <T extends StreamItem>(item: T): T =>
+        sharedTurnId ? { ...item, turnId: sharedTurnId } : item;
+      const items: StreamItem[] = [
+        tag(user("u1")),
+        tag(shell("c1")),
+        tag(reply("reply-a")),
+        stampedTaskNotif("wake-1", sharedTurnId),
+        tag(shell("c2")),
+        tag(reply("reply-b")),
+        stampedTaskNotif("wake-2", sharedTurnId),
+        tag(reply("Posted comment, standing by.")),
+      ];
+
+      const result = collapse(items);
+      expect(ids(result.tail)).toEqual([
+        "u1",
+        "reply-a",
+        "wake-1",
+        "reply-b",
+        "wake-2",
+        "Posted comment, standing by.",
+      ]);
+      expect(result.turnsByHostId.get("u1")?.summary.tools).toMatchObject({ commandCount: 1 });
+      expect(result.turnsByHostId.get("wake-1")?.summary.tools).toMatchObject({ commandCount: 1 });
+      expect(result.turnsByHostId.has("wake-2")).toBe(false);
+    }
+  });
+
+  it("preserves substantive and yielded replies when Antigravity wakes without trigger rows while folding 50 tool calls into one strip", () => {
+    const atSec = (seconds: number) => new Date(at.getTime() + seconds * 1000);
+    const timedShell = (id: string, seconds: number): ToolCallItem => ({
+      ...shell(id),
+      timestamp: atSec(seconds),
+      turnId: "single-acp-run",
+    });
+    const timedReply = (id: string, text: string, seconds: number): StreamItem => ({
+      kind: "assistant_message",
+      id,
+      text,
+      timestamp: atSec(seconds),
+      turnId: "single-acp-run",
+    });
+
+    const initialTools = Array.from({ length: 50 }, (_, index) =>
+      timedShell(`c-${index + 1}`, index + 1),
+    );
+    const items: StreamItem[] = [
+      { ...user("u1"), timestamp: atSec(0), turnId: "single-acp-run" },
+      ...initialTools,
+      timedReply(
+        "reply-a",
+        "Opened PR #841 and kicked off CI.\n\n- Lint passed\n- Tests running",
+        55,
+      ),
+      timedShell("c-51", 180),
+      timedReply("reply-b", "Subagent finished verifying the build.", 185),
+      timedShell("c-52", 260),
+      timedReply("reply-c", "Posted comment, standing by.", 262),
+    ];
+
+    const collapsed = collapse(items);
+    expect(ids(collapsed.tail)).toEqual(["u1", "reply-a", "reply-b", "reply-c"]);
+    expect(collapsed.turnsByHostId.get("u1")?.summary.tools).toMatchObject({ commandCount: 52 });
+    expect(collapsed.hostIdByFoldedMessageId.has("reply-a")).toBe(false);
+    expect(collapsed.hostIdByFoldedMessageId.has("reply-b")).toBe(false);
+
+    const expanded = collapse(items, { expandedHostIds: new Set(["u1"]) });
+    expect(expanded.tail).toHaveLength(items.length);
+    expect(expanded.nestedItemIds.has("c-1")).toBe(true);
+    expect(expanded.nestedItemIds.has("c-52")).toBe(true);
+    expect(expanded.nestedItemIds.has("reply-a")).toBe(false);
+    expect(expanded.nestedItemIds.has("reply-b")).toBe(false);
+  });
+
+  it("does not emit an empty turn summary when substantive replies have no tools between them", () => {
+    const items: StreamItem[] = [
+      { ...user("u1"), turnId: "run" },
+      {
+        kind: "assistant_message",
+        id: "reply-a",
+        text: "First substantive report.\n\nDetails below.",
+        timestamp: at,
+        turnId: "run",
+      },
+      { ...reply("reply-b"), turnId: "run" },
+    ];
+    const result = collapse(items);
+    expect(result.tail).toBe(items);
+    expect(result.turnsByHostId.size).toBe(0);
+  });
 });

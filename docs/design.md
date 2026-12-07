@@ -156,11 +156,11 @@ Destructive is a color, not a click. Restart-daemon and remove-host are `<Button
 
 The button is `<Button>` (`packages/app/src/components/ui/button.tsx`). It has five variants. Each has one job.
 
-`default` is the one primary action on a surface — filled with `accent`. At most one per page. The primary slot inside an `<AdaptiveModalSheet>` and the highlighted action on the welcome screen are the canonical uses.
+`default` is the one primary action on a surface — a solid borderless `accent` fill (`accentBright` on hover). At most one per page. The primary slot inside an `<AdaptiveModalSheet>` and the highlighted action on the welcome screen are the canonical uses.
 
-`secondary` is the paired action when two actions carry equal weight — filled with `surface3`. The component default is `secondary`, which matches its frequency in the codebase.
+`secondary` is the paired action when two actions carry equal weight — a solid borderless `surface3` fill (`surface4` on hover), keeping visual noise low without bold contrast outlines. The component default is `secondary`, which matches its frequency in the codebase.
 
-`outline` is the low-frequency action that lives on a row — transparent with `borderAccent`. Restart, Remove, Update on host detail (`packages/app/src/screens/settings/host-page.tsx:585-594`).
+`outline` is the quieter low-frequency action that lives on a row — a solid borderless `surface2` fill (`surface3` on hover) rather than a hard-bordered transparent outline. Restart, Remove, Update on host detail (`packages/app/src/screens/settings/host-page.tsx:585-594`).
 
 `ghost` is structural and non-committal — no border, no fill. Back arrows, header toggles, "Load more" footers (`packages/app/src/screens/sessions-screen.tsx:54-63`), more-affordances. Ghost is used when the affordance is part of the chrome, not a decision.
 

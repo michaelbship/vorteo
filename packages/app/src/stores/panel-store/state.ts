@@ -24,6 +24,7 @@ export const SUPPORTING_CARD_DEFAULTS = {
   // Collapsed by default: the gallery is reference material, not something waiting on the owner.
   previews: false,
   /** Left-sidebar cards that span every thread and account. */
+  globalPreviews: true,
   globalQuestions: true,
   globalQuota: true,
 } as const;
@@ -44,6 +45,7 @@ const SupportingCardStateSchema = z
     changes: z.boolean(),
     context: z.boolean(),
     previews: z.boolean(),
+    globalPreviews: z.boolean(),
     globalQuestions: z.boolean(),
     globalQuota: z.boolean(),
   })

@@ -79,6 +79,7 @@ import {
   useConversationTarget,
   useConversationTargetStore,
 } from "@/open-questions/conversation-target";
+import { InlineTimelineQuestion } from "@/open-questions/inline-question";
 import { useJumpToPosition, type JumpOutcome } from "./use-jump-to-position";
 import { useRevealedText } from "@/hooks/use-revealed-text";
 import { useFileExplorerActions } from "@/hooks/use-file-explorer-actions";
@@ -142,6 +143,26 @@ import { recordRenderProfileReasons } from "@/utils/render-profiler";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import { useStreamHistoryWindow } from "./use-stream-history-window";
 import { PluginTimelineItemView, useInstalledTimelineTransform } from "@/plugins/timeline";
+
+const UPDATE_QUESTIONS_NAME_PATTERN = /(?:^|[_.:/])update_questions$/i;
+
+function extractAskedQuestionId(toolName: string, rawInput: unknown): string | null {
+  if (!UPDATE_QUESTIONS_NAME_PATTERN.test(toolName.trim())) return null;
+  let parsed: unknown = rawInput;
+  if (typeof parsed === "string") {
+    try {
+      parsed = JSON.parse(parsed);
+    } catch {
+      return null;
+    }
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+  const mutation = (parsed as Record<string, unknown>).mutation;
+  if (!mutation || typeof mutation !== "object" || Array.isArray(mutation)) return null;
+  const record = mutation as Record<string, unknown>;
+  if (record.operation !== "ask" || typeof record.id !== "string" || !record.id.trim()) return null;
+  return record.id;
+}
 
 function StreamJumpButton({
   serverId,
@@ -1116,7 +1137,11 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
             );
           }
 
-          return (
+          const askedQuestionId = extractAskedQuestionId(
+            data.name,
+            data.detail.type === "unknown" ? data.detail.input : null,
+          );
+          const slot = (
             <ToolCallSlot
               itemId={item.id}
               onInlineDetailsExpandedChangeByItemId={setInlineDetailsExpanded}
@@ -1134,10 +1159,24 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
               maxDetailHeight={options.maxDetailHeight}
             />
           );
+          if (askedQuestionId && resolvedServerId) {
+            return (
+              <InlineTimelineQuestion
+                serverId={resolvedServerId}
+                agentId={agentId}
+                questionId={askedQuestionId}
+              >
+                {slot}
+              </InlineTimelineQuestion>
+            );
+          }
+
+          return slot;
         }
 
         const data = payload.data;
-        return (
+        const legacyAskedQuestionId = extractAskedQuestionId(data.toolName, data.arguments);
+        const legacySlot = (
           <ToolCallSlot
             itemId={item.id}
             onInlineDetailsExpandedChangeByItemId={setInlineDetailsExpanded}
@@ -1151,8 +1190,20 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
             maxDetailHeight={options.maxDetailHeight}
           />
         );
+        if (legacyAskedQuestionId && resolvedServerId) {
+          return (
+            <InlineTimelineQuestion
+              serverId={resolvedServerId}
+              agentId={agentId}
+              questionId={legacyAskedQuestionId}
+            >
+              {legacySlot}
+            </InlineTimelineQuestion>
+          );
+        }
+        return legacySlot;
       },
-      [context.cwd, resolvedServerId, setInlineDetailsExpanded, handleToolCallOpenFile],
+      [agentId, context.cwd, resolvedServerId, setInlineDetailsExpanded, handleToolCallOpenFile],
     );
 
     // Read through a stable event so live group updates do not change the renderer identity

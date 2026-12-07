@@ -373,10 +373,16 @@ const BoundedTaskCard = withUnistyles(TaskCardView, (theme) => ({
 type TaskCardProps = ComponentProps<typeof BoundedTaskCard> & {
   /** Question forms scroll with the conversation, without a nested viewport. */
   scrollBody?: boolean;
+  /** A flush sidebar section spans its navigation card edge-to-edge without extra frame padding. */
+  flushFrame?: boolean;
 };
 
-export function TaskCard({ scrollBody = true, ...props }: TaskCardProps) {
-  return scrollBody ? <BoundedTaskCard {...props} /> : <ContentTaskCard {...props} />;
+export function TaskCard({ scrollBody = true, flushFrame = false, ...props }: TaskCardProps) {
+  return scrollBody ? (
+    <BoundedTaskCard {...props} />
+  ) : (
+    <ContentTaskCard {...props} flushFrame={flushFrame} />
+  );
 }
 
 /** The width-adaptive horizontal inset around a content card's body, for full-bleed dividers. */
@@ -387,9 +393,11 @@ function ContentTaskCard({
   testID,
   style,
   flushBody,
+  flushFrame,
   bodyVisible = true,
 }: TaskCardProps) {
   const { inset, onLayout } = usePanelSpacing();
+  const bodyInset = flushFrame ? 0 : (flushBody ? 0 : TASK_CARD_BODY_INSET) + inset;
   const parts = Children.toArray(children);
   const isHeader = (part: ReactNode) => isValidElement(part) && part.type === TaskCardHeader;
   return (
@@ -400,8 +408,8 @@ function ContentTaskCard({
           style={[
             taskCardStyles.fixedHeader,
             inlineUnistylesStyle({
-              paddingHorizontal: inset,
-              paddingVertical: panelHeaderInset(inset),
+              paddingHorizontal: flushFrame ? 0 : inset,
+              paddingVertical: flushFrame ? 0 : panelHeaderInset(inset),
             }),
           ]}
         >
@@ -412,17 +420,15 @@ function ContentTaskCard({
           style={[
             taskCardStyles.bodyContent,
             inlineUnistylesStyle({
-              paddingHorizontal: (flushBody ? 0 : TASK_CARD_BODY_INSET) + inset,
-              paddingTop: 2,
-              paddingBottom: TASK_CARD_BOTTOM_INSET,
+              paddingHorizontal: bodyInset,
+              paddingTop: flushFrame ? 0 : 2,
+              paddingBottom: flushFrame ? 0 : TASK_CARD_BOTTOM_INSET,
             }),
             !bodyVisible && taskCardStyles.hiddenBody,
           ]}
         >
           <CardColumnContext.Provider value={null}>
-            <TaskCardBodyInsetContext.Provider
-              value={(flushBody ? 0 : TASK_CARD_BODY_INSET) + inset}
-            >
+            <TaskCardBodyInsetContext.Provider value={bodyInset}>
               {parts.filter((part) => !isHeader(part))}
             </TaskCardBodyInsetContext.Provider>
           </CardColumnContext.Provider>

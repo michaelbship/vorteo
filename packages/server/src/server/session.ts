@@ -4228,7 +4228,8 @@ export class Session {
       case "agent.checklist.mutate.request":
         return this.handleChecklistRequest(msg);
       case "agent.questions.answer.request":
-        return this.handleQuestionAnswerRequest(msg);
+      case "agent.questions.withdraw.request":
+        return this.handleQuestionRequest(msg);
       case "previews.list.request":
       case "previews.action.request":
         return this.handlePreviewsRequest(msg);
@@ -4247,18 +4248,24 @@ export class Session {
         this.handleRegisterPushToken(msg.token);
         return;
       case "push.unregister.request":
-        this.pushNotifications.revoke(msg.token);
-        if (this.currentClientMetadata().pushToken?.trim() === msg.token.trim()) {
-          this.currentClientMetadata().pushToken = null;
-        }
-        this.emit({
-          type: "push.unregister.response",
-          payload: { requestId: msg.requestId },
-        });
+        this.handlePushUnregisterRequest(msg);
         return;
       default:
         return this.dispatchBootstrapMessage(msg);
     }
+  }
+
+  private handlePushUnregisterRequest(
+    msg: Extract<SessionInboundMessage, { type: "push.unregister.request" }>,
+  ): void {
+    this.pushNotifications.revoke(msg.token);
+    if (this.currentClientMetadata().pushToken?.trim() === msg.token.trim()) {
+      this.currentClientMetadata().pushToken = null;
+    }
+    this.emit({
+      type: "push.unregister.response",
+      payload: { requestId: msg.requestId },
+    });
   }
 
   public resetPeakInflight(): void {
@@ -7151,14 +7158,19 @@ export class Session {
     try {
       if (!previews) throw new Error("Previews are not available on this daemon.");
       if (msg.type === "previews.list.request") {
+        let gallery: Awaited<ReturnType<typeof previews.galleryFor>>;
+        if (msg.scope === "globalLiveUrls") {
+          gallery = await previews.globalLiveUrls();
+        } else if (msg.agentId) {
+          gallery = await previews.galleryFor(msg.agentId);
+        } else {
+          gallery = { revision: 0, versions: [], variantSets: [] };
+        }
         this.emit({
           type: "previews.list.response",
           payload: {
             requestId: msg.requestId,
-            // Previews belong to a workspace. A request that names no thread sees none.
-            gallery: msg.agentId
-              ? await previews.galleryFor(msg.agentId)
-              : { revision: 0, versions: [], variantSets: [] },
+            gallery,
             error: null,
           },
         });
@@ -7188,6 +7200,18 @@ export class Session {
             },
       );
     }
+  }
+
+  private async handleQuestionRequest(
+    msg: Extract<
+      SessionInboundMessage,
+      { type: "agent.questions.answer.request" | "agent.questions.withdraw.request" }
+    >,
+  ): Promise<void> {
+    if (msg.type === "agent.questions.withdraw.request") {
+      return this.handleQuestionWithdrawRequest(msg);
+    }
+    return this.handleQuestionAnswerRequest(msg);
   }
 
   private async handleQuestionAnswerRequest(
@@ -7222,6 +7246,29 @@ export class Session {
       );
     } catch (error) {
       reply(null, error instanceof Error ? error.message : "The answer could not be saved.");
+    }
+  }
+
+  private async handleQuestionWithdrawRequest(
+    msg: Extract<SessionInboundMessage, { type: "agent.questions.withdraw.request" }>,
+  ): Promise<void> {
+    const reply = (questions: AgentQuestion[] | null, error: string | null) =>
+      this.emit({
+        type: "agent.questions.withdraw.response",
+        payload: { agentId: msg.agentId, requestId: msg.requestId, questions, error },
+      });
+    try {
+      // Agent bridges, tools and hubs share the daemon credential but never speak for the owner.
+      if (this.clientType !== "mobile" && this.clientType !== "browser")
+        throw new Error("Delete open questions from the Vorteo app.");
+      await ensureUnarchivedAgentLoaded(msg.agentId, {
+        agentManager: this.agentManager,
+        agentStorage: this.agentStorage,
+        logger: this.sessionLogger,
+      });
+      reply(await this.agentManager.dismissQuestion(msg.agentId, msg.questionId), null);
+    } catch (error) {
+      reply(null, error instanceof Error ? error.message : "The question could not be deleted.");
     }
   }
 

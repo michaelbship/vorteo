@@ -11,6 +11,7 @@ import {
   GitCompareArrows,
   GitPullRequest,
   ChartPie,
+  Globe,
   Images,
 } from "lucide-react-native";
 import { View } from "react-native";
@@ -34,6 +35,7 @@ const icons = {
   permission: withUnistyles(ShieldCheck),
   context: withUnistyles(ChartPie),
   previews: withUnistyles(Images),
+  livePreviews: withUnistyles(Globe),
 };
 
 /** Decorative heading marks share the task progress chart's footprint. */
