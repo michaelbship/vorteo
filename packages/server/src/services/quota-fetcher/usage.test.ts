@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   balanceToneFromRemaining,
+  paceForecast,
   paceProjection,
   toneFromUsedPct,
   usedPctOf,
@@ -100,5 +101,134 @@ describe("paceProjection", () => {
     });
     expect(window).toMatchObject({ remainingPct: 40, shortfallPct: 50 });
     expect(window.runsOutAt).toBe(new Date(now + 80 * 60_000).toISOString());
+  });
+});
+
+describe("paceForecast", () => {
+  const HOUR = 60 * 60_000;
+  const WEEK = 168 * HOUR;
+  const now = Date.parse("2026-12-01T12:00:00.000Z");
+  const iso = (hours: number) => new Date(now + hours * HOUR).toISOString();
+  /** Hourly readings from `hoursAgo` ago up to now, oldest first. */
+  const hourly = (hoursAgo: number, used: (hour: number) => number): [number, number][] =>
+    Array.from({ length: hoursAgo + 1 }, (_, index) => {
+      const hour = index - hoursAgo;
+      return [now + hour * HOUR, used(hour)];
+    });
+
+  it("keeps a steady pace and says when it runs out", () => {
+    // 30% an hour since a five-hour window opened two hours ago: the last 40% lasts 80
+    // minutes, as the average since the window opened also says.
+    const history: [number, number][] = Array.from({ length: 25 }, (_, index) => {
+      const minute = index * 5 - 120;
+      return [now + minute * 60_000, (minute + 120) / 2];
+    });
+    const forecast = paceForecast({
+      usedPct: 60,
+      resetsAt: iso(3),
+      lengthMs: 5 * HOUR,
+      history,
+      now,
+    });
+    expect(forecast).toEqual({
+      pctPerHour: 30,
+      runsOutAt: new Date(now + 80 * 60_000).toISOString(),
+      shortfallPct: 50,
+    });
+  });
+
+  it("lasts to the reset at a steady pace that leaves some over", () => {
+    const history = hourly(168, (hour) => (hour < -100 ? (hour + 168) / 2 : (hour + 100) / 2));
+    const forecast = paceForecast({ usedPct: 50, resetsAt: iso(68), lengthMs: WEEK, history, now });
+    expect(forecast?.pctPerHour).toBeCloseTo(0.5, 2);
+    expect(forecast).toMatchObject({ runsOutAt: null, shortfallPct: null });
+  });
+
+  it("warns of a burst after a quiet stretch that the week's average hides", () => {
+    // Last week ended at 30%. This week used 20% early, nothing for days, then 60% in five hours.
+    const used = (hour: number) => {
+      if (hour < -144) return 30;
+      if (hour < -136) return ((hour + 144) * 20) / 8;
+      if (hour < -5) return 20;
+      return 20 + (hour + 5) * 12;
+    };
+    const input = {
+      usedPct: 80,
+      resetsAt: iso(24),
+      lengthMs: WEEK,
+      history: hourly(168, used),
+      now,
+    };
+    // The average since the window opened lasts to the reset.
+    expect(paceProjection({ ...input, windowMs: WEEK })).toBeNull();
+    // The last 42 hours, a quarter of the week, burned 60 points: the last 20 last 14 hours.
+    const forecast = paceForecast(input);
+    expect(forecast?.pctPerHour).toBeCloseTo(60 / 42, 3);
+    expect(forecast?.runsOutAt).toBe(iso(14));
+  });
+
+  it("does not let a recording gap with a reset inside it hide the pace", () => {
+    // 60% to 90% in the hour before recording stopped four hours ago. The window reset while
+    // nothing was recorded and reads 25% now, four hours before its next reset.
+    const history: [number, number][] = [
+      ...Array.from({ length: 13 }, (_, index): [number, number] => [
+        now - 5 * HOUR + index * 5 * 60_000,
+        60 + index * 2.5,
+      ]),
+      [now, 25],
+    ];
+    const forecast = paceForecast({
+      usedPct: 25,
+      resetsAt: iso(4),
+      lengthMs: 5 * HOUR,
+      history,
+      now,
+    });
+    // Too little is recorded since, so it reads the window's average since it opened an hour ago.
+    expect(forecast).toMatchObject({ pctPerHour: 25, runsOutAt: iso(3), shortfallPct: 25 });
+  });
+
+  it("carries the usual pace into a window that has just opened", () => {
+    // Half a percent an hour all last week; the window reset ten minutes ago.
+    const history: [number, number][] = [
+      ...hourly(168, (hour) => (hour + 168) / 2).slice(0, -1),
+      [now - 10 * 60_000, 0],
+      [now, 0],
+    ];
+    const input = { usedPct: 0, resetsAt: iso(168 - 1 / 6), lengthMs: WEEK, history, now };
+    expect(paceProjection({ ...input, windowMs: WEEK })).toBeNull();
+    const forecast = paceForecast(input);
+    expect(forecast?.pctPerHour).toBeGreaterThan(0.45);
+    expect(forecast?.pctPerHour).toBeLessThan(0.55);
+    expect(forecast?.runsOutAt).toBeNull();
+  });
+
+  it("falls back to the average since the window opened until enough is recorded", () => {
+    // Two hours into a five-hour window with 60% used, as paceProjection reads it.
+    const forecast = paceForecast({
+      usedPct: 60,
+      resetsAt: iso(3),
+      lengthMs: 5 * HOUR,
+      history: [[now, 60]],
+      now,
+    });
+    expect(forecast).toEqual({
+      pctPerHour: 30,
+      runsOutAt: new Date(now + 80 * 60_000).toISOString(),
+      shortfallPct: 50,
+    });
+    // Ten minutes into a window with nothing recorded is too early for any pace.
+    expect(
+      paceForecast({ usedPct: 5, resetsAt: iso(5 - 1 / 6), lengthMs: 5 * HOUR, history: [], now }),
+    ).toBeNull();
+  });
+
+  it("has nothing to say without a reading, a reset or a known length", () => {
+    const history = hourly(48, () => 10);
+    const known = { usedPct: 10, resetsAt: iso(24), lengthMs: WEEK, history, now };
+    expect(paceForecast(known)).toMatchObject({ pctPerHour: 0, runsOutAt: null });
+    expect(paceForecast({ ...known, usedPct: null })).toBeNull();
+    expect(paceForecast({ ...known, resetsAt: null })).toBeNull();
+    expect(paceForecast({ ...known, lengthMs: null })).toBeNull();
   });
 });

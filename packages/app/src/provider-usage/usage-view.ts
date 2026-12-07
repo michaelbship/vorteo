@@ -9,6 +9,8 @@ interface UsageViewInput {
   data: ProviderUsageListPayload | undefined;
   fetching: boolean;
   error: unknown;
+  /** The host advertises `providerUsageForecast`. */
+  paceForecast?: boolean;
 }
 
 export function providerUsageView(input: UsageViewInput): ProviderUsageView {
@@ -17,7 +19,13 @@ export function providerUsageView(input: UsageViewInput): ProviderUsageView {
   else if (!input.supported) refreshError = providerUsageCopy.hostUpgradeRequired;
   else if (input.error) refreshError = toErrorMessage(input.error);
   if (input.hasHost && input.data) {
-    return { kind: "ready", payload: input.data, isRefreshing: input.fetching, refreshError };
+    return {
+      kind: "ready",
+      payload: input.data,
+      isRefreshing: input.fetching,
+      refreshError,
+      ...(input.paceForecast ? { paceForecast: true } : {}),
+    };
   }
   if (!input.hasHost || refreshError) {
     return { kind: "error", message: refreshError ?? providerUsageCopy.hostUnavailable };

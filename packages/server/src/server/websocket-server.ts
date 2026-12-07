@@ -2625,6 +2625,8 @@ export class VoiceAssistantWebSocketServer {
         agentGoals: true,
         agentContextBreakdown: true,
         usageLimitResume: true,
+        // COMPAT(providerUsageForecast): added 2026-12-06, remove gate after 2027-06-06.
+        providerUsageForecast: true,
         ...bootstrapReviewFeatures(this.coordinatorBootstrap),
         durableMessageQueue: true,
         // COMPAT(messageQueueEditHold): added 2026-11-27, remove gate after 2027-05-27.

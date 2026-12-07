@@ -22,6 +22,7 @@ import { KimiQuotaProvider } from "./providers/kimi.js";
 import { MiniMaxQuotaProvider } from "./providers/minimax.js";
 import { ZaiQuotaProvider } from "./providers/zai.js";
 import { ProviderUsageService } from "./service.js";
+import { windowFromUsedPct } from "./usage.js";
 import { createProviderUsageFetchers } from "./manifest.js";
 import { ClaudeLimitObservations } from "../../server/agent/providers/claude/limit-observation.js";
 
@@ -387,6 +388,85 @@ describe("ProviderUsageService", () => {
     }
     // Three minutes of half-minute polls span four one-minute buckets.
     expect(latest.providers[0]?.windows[0]?.history?.length).toBe(4);
+  });
+
+  // Every client reads one forecast, and older clients read the same run-out from the old fields.
+  it("forecasts each window from its recorded use and keeps the older run-out fields in step", async () => {
+    const HOUR = 60 * 60_000;
+    const opened = Date.parse("2026-06-19T00:00:00.000Z");
+    const resetsAt = new Date(opened + 5 * HOUR).toISOString();
+    let now = opened + 1.5 * HOUR;
+    let used = 20;
+    const service = new ProviderUsageService({
+      logger: createLogger(),
+      now: () => now,
+      historyFile: null,
+      fetchers: [
+        {
+          providerId: "claude",
+          displayName: "Claude",
+          // Between polls the service serves the last reading again, as it does for Antigravity.
+          minPollIntervalMs: 5 * 60_000,
+          fetchUsage: async () => ({
+            providerId: "claude",
+            displayName: "Claude",
+            status: "available",
+            planLabel: null,
+            windows: [
+              windowFromUsedPct({
+                id: "five_hour",
+                label: "Session",
+                utilizationPct: used,
+                resetsAt,
+                windowMs: 5 * HOUR,
+                now,
+              }),
+              // Grok and Kimi state no length; the daemon knows a weekly window by its name.
+              windowFromUsedPct({
+                id: "weekly",
+                label: "Weekly",
+                utilizationPct: 50,
+                resetsAt: new Date(opened + 5 * 24 * HOUR).toISOString(),
+                now,
+              }),
+            ],
+          }),
+        },
+      ],
+    });
+    // 20% in the first 90 minutes, then 36% in the next 90: the average since opening lasts.
+    let latest = await service.listUsage({ forceRefresh: true });
+    for (let step = 1; step <= 18; step += 1) {
+      now += 5 * 60_000;
+      used += 2;
+      latest = await service.listUsage({ forceRefresh: true });
+    }
+    const window = latest.providers[0]!.windows[0]!;
+    expect(
+      windowFromUsedPct({
+        id: "s",
+        label: "Session",
+        utilizationPct: 56,
+        resetsAt,
+        windowMs: 5 * HOUR,
+        now,
+      }).runsOutAt,
+    ).toBeUndefined();
+    expect(window.lengthMs).toBe(5 * HOUR);
+    // The last 75 minutes, a quarter of the window, used 30%: 24% an hour, so the last 44%
+    // runs out in 110 minutes, ten minutes before the reset.
+    expect(window.forecast?.pctPerHour).toBeCloseTo(24, 6);
+    expect(window.forecast?.runsOutAt).toBe(new Date(now + 110 * 60_000).toISOString());
+    expect(window.runsOutAt).toBe(window.forecast?.runsOutAt);
+    expect(window.shortfallPct).toBe(4);
+    // Two days into the week with half used: the average since it opened, until 42 hours are recorded.
+    expect(latest.providers[0]!.windows[1]!.forecast?.pctPerHour).toBeCloseTo(50 / 51, 4);
+
+    // A reading served again minutes later still runs out when it did.
+    now += 4 * 60_000;
+    const reused = (await service.listUsage({ forceRefresh: true })).providers[0]!.windows[0]!;
+    expect(reused.usedPct).toBe(56);
+    expect(reused.forecast?.runsOutAt).toBe(window.forecast?.runsOutAt);
   });
 
   // Usage logging is daemon-owned and must never hammer a provider that refuses it.

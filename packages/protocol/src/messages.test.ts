@@ -206,6 +206,14 @@ describe("provider usage list message contract", () => {
                 resetsAt: "2026-07-03T00:00:00.000Z",
                 tone: "ok",
               },
+              {
+                id: "weekly",
+                label: "Weekly",
+                usedPct: 60,
+                resetsAt: "2026-06-22T00:00:00.000Z",
+                lengthMs: 604_800_000,
+                forecast: { pctPerHour: 1.25, runsOutAt: "2026-06-20T08:00:00.000Z" },
+              },
             ],
             balances: [
               {
@@ -228,6 +236,12 @@ describe("provider usage list message contract", () => {
     }
     expect(parsed.payload.providers[0]?.providerId).toBe("glm");
     expect(parsed.payload.providers[0]?.windows[0]?.label).toBe("Biweekly");
+    // Daemons that forecast pace send it beside the reading; older ones leave it out.
+    expect(parsed.payload.providers[0]?.windows[0]?.forecast).toBeUndefined();
+    expect(parsed.payload.providers[0]?.windows[1]?.forecast).toEqual({
+      pctPerHour: 1.25,
+      runsOutAt: "2026-06-20T08:00:00.000Z",
+    });
   });
 
   test("keeps protocol numbers strict after API boundary normalization", () => {

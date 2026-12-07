@@ -3,6 +3,7 @@ import { dirname } from "node:path";
 import type { Logger } from "pino";
 import { z } from "zod";
 import type { ProviderUsage, ProviderUsageWindow } from "../../server/messages.js";
+import { paceForecast, windowLengthFromName, type PaceForecast } from "./usage.js";
 
 /** Long enough for a weekly window plus a day of the previous one. */
 const RETENTION_MS = 8 * 24 * 60 * 60 * 1000;
@@ -57,6 +58,25 @@ function coarsen(points: [number, number][], fineCutoff: number): [number, numbe
     }
   }
   return kept;
+}
+
+/**
+ * The forecast on the wire, with the older `runsOutAt` and `shortfallPct` set from it so clients
+ * that predate the forecast show the same moment. Without a forecast no pace is known, so no
+ * client may show a run-out either.
+ */
+function paceFields(
+  window: ProviderUsageWindow,
+  forecast: PaceForecast | null,
+): Partial<ProviderUsageWindow> {
+  if (forecast) {
+    return {
+      forecast: { pctPerHour: forecast.pctPerHour, runsOutAt: forecast.runsOutAt },
+      runsOutAt: forecast.runsOutAt,
+      shortfallPct: forecast.shortfallPct,
+    };
+  }
+  return window.runsOutAt ? { runsOutAt: null, shortfallPct: null } : {};
 }
 
 /** Evenly thins a series to at most `max` points, always keeping the newest. */
@@ -121,20 +141,38 @@ export class ProviderUsageHistory {
     if (changed) this.scheduleWrite();
   }
 
-  /** The providers with each window's recent history attached, thinned for the wire. */
-  attach(providers: readonly ProviderUsage[]): ProviderUsage[] {
+  /**
+   * The providers with each window's recent history, thinned for the wire, and its pace
+   * forecast from the full history, as of the reading. The forecast's run-out also fills the older `runsOutAt` and
+   * `shortfallPct`, so clients that predate the forecast show the same moment.
+   */
+  attach(providers: readonly ProviderUsage[], now = this.now()): ProviderUsage[] {
     return providers.map((provider) => ({
       ...provider,
       windows: provider.windows.map((window) => {
-        const points = this.series.get(`${provider.providerId}\u0000${window.id}`);
-        // One reading is a position, not a history; clients fall back to the average pace.
-        if (!points || points.length < 2) return window;
+        const points = this.series.get(`${provider.providerId}\u0000${window.id}`) ?? [];
+        // A reading served again while its provider backs off or waits between polls is as old
+        // as its last recorded sample, so its run-out stays where it was.
+        const readAt = Math.min(now, points[points.length - 1]?.[0] ?? now);
+        const forecast = paceForecast({
+          usedPct: windowUsed(window),
+          resetsAt: window.resetsAt,
+          lengthMs: window.lengthMs ?? windowLengthFromName(window),
+          history: points,
+          now: readAt,
+        });
         return {
           ...window,
-          history: thin(points, MAX_SENT_POINTS).map(([time, usedPct]) => ({
-            at: new Date(time).toISOString(),
-            usedPct,
-          })),
+          // One reading is a position, not a history.
+          ...(points.length < 2
+            ? {}
+            : {
+                history: thin(points, MAX_SENT_POINTS).map(([time, usedPct]) => ({
+                  at: new Date(time).toISOString(),
+                  usedPct,
+                })),
+              }),
+          ...paceFields(window, forecast),
         };
       }),
     }));

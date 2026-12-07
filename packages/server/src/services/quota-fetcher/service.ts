@@ -255,7 +255,7 @@ export class ProviderUsageService {
     }
     const result = {
       fetchedAt: new Date(nowMs).toISOString(),
-      providers: this.history.attach(providers),
+      providers: this.history.attach(providers, nowMs),
     };
     if (generation === this.generation) this.cached = { fetchedAtMs: nowMs, result };
     return result;

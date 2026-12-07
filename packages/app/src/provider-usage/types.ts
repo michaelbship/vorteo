@@ -31,4 +31,6 @@ export type ProviderUsageView =
       payload: ProviderUsageListPayload;
       isRefreshing: boolean;
       refreshError?: string;
+      /** The host forecasts each window's pace; its forecast is then the only pace shown. */
+      paceForecast?: boolean;
     };

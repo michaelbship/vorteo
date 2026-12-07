@@ -4720,6 +4720,8 @@ export const ServerInfoStatusPayloadSchema = z
         agentContextBreakdown: z.boolean().optional(),
         // COMPAT(usageLimitResume): added 2026-10-22; gate the usage-limit resume controls.
         usageLimitResume: z.boolean().optional(),
+        // COMPAT(providerUsageForecast): added 2026-12-06, remove gate after 2027-06-06; usage windows may carry `forecast`.
+        providerUsageForecast: z.boolean().optional(),
         coordinatorBootstrapReview: z.boolean().optional(),
         // COMPAT(claimedRecovery): added 2026-10-14; keep gates until the daemon floor includes claimed recovery after 2027-04-14.
         coordinatorBootstrapClaimedRecovery: z.boolean().optional(),
@@ -7640,6 +7642,17 @@ export const ProviderDiagnosticResponseMessageSchema = z.object({
 export const ProviderUsageToneSchema = z.enum(["default", "ok", "warning", "danger"]);
 export const ProviderUsageStatusSchema = z.enum(["available", "unavailable", "error"]);
 
+/**
+ * The daemon's pace for one usage window: the last stretch of use weighed against the usual rate,
+ * from the usage it records. Sent with `features.providerUsageForecast`.
+ */
+export const ProviderUsageForecastSchema = z.object({
+  /** Percent of the window used per hour at the forecast pace; 0 when nothing is being used. */
+  pctPerHour: z.number(),
+  /** When that pace spends what is left, if that comes before the reset; null when it lasts. */
+  runsOutAt: z.string().nullable(),
+});
+
 export const ProviderUsageWindowSchema = z.object({
   /** Exact, unambiguous family from a Claude model-scoped limit. Absent for older or ambiguous reports. */
   claudeModelFamily: z.enum(["opus", "sonnet", "haiku", "fable", "mythos"]).optional(),
@@ -7665,6 +7678,13 @@ export const ProviderUsageWindowSchema = z.object({
    * Sent by daemons that record usage history; absent from older daemons.
    */
   history: z.array(z.object({ at: z.string(), usedPct: z.number() })).optional(),
+  /** The window's full length in milliseconds, when the provider states it. */
+  lengthMs: z.number().optional(),
+  /**
+   * Absent from daemons without `features.providerUsageForecast`, and for windows whose pace is
+   * not known. A daemon that sends it also sets `runsOutAt` and `shortfallPct` from it.
+   */
+  forecast: ProviderUsageForecastSchema.optional(),
 });
 
 export const ProviderUsageBalanceSchema = z.object({
@@ -8807,6 +8827,7 @@ export type UsageListReportsResponseMessage = z.infer<typeof UsageListReportsRes
 export type ProviderUsageStatus = z.infer<typeof ProviderUsageStatusSchema>;
 export type ProviderUsage = z.infer<typeof ProviderUsageSchema>;
 export type ProviderUsageWindow = z.infer<typeof ProviderUsageWindowSchema>;
+export type ProviderUsageForecast = z.infer<typeof ProviderUsageForecastSchema>;
 export type ProviderUsageBalance = z.infer<typeof ProviderUsageBalanceSchema>;
 export type ProviderUsageDetail = z.infer<typeof ProviderUsageDetailSchema>;
 export type ProviderUsageListResponseMessage = z.infer<
