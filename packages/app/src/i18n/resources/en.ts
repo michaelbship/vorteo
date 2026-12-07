@@ -975,11 +975,6 @@ export const en = {
           "A turn failed on the carried conversation before any turn completed on it. If this account cannot use that conversation, you can continue here in a new session from recorded context. Nothing is sent again.",
         action: "Continue with recorded context instead",
       },
-      quota: {
-        message:
-          "Account usage limit reached. Switch to another account to continue in this thread, or open the preset picker to reset utilization and send your next message here.",
-        action: "Switch account",
-      },
     },
   },
   importSession: {

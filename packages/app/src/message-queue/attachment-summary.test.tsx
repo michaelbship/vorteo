@@ -571,7 +571,7 @@ it("offers to send an edit as a new message after its original was delivered", a
   }
 });
 
-it("shows Waiting for quota in the queue header while usageLimitHold is active and keeps Paused priority", async () => {
+it("shows Held in the queue header while usageLimitHold is active and keeps Paused priority", async () => {
   useSessionStore.setState({
     sessions: {
       host: {
@@ -592,7 +592,7 @@ it("shows Waiting for quota in the queue header while usageLimitHold is active a
     await render();
     expect(
       container.querySelector('[data-testid="message-queue-header-status"]')?.textContent,
-    ).toBe("Waiting for quota");
+    ).toBe("Held");
 
     state.paused = true;
     await render();

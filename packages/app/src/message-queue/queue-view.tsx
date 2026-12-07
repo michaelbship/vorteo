@@ -48,6 +48,7 @@ const QueueEditEditor = lazy(() =>
 import { type MessageQueueControl } from "./use-message-queue";
 import { canKeepRejectedChange, isSupersededEdit, type OutboxRecord } from "./outbox-record";
 import { useSessionStore } from "@/stores/session-store";
+import { isUsageLimitHeld } from "@/usage-limit/model";
 import { formatMessageTimestamp } from "@/utils/time";
 
 function describePendingChange(record: OutboxRecord): string {
@@ -113,8 +114,7 @@ function QueueViewContent({
   const quotaHeld = useSessionStore((state) => {
     const session = state.sessions?.[serverId];
     const agent = session?.agentDetails?.get?.(agentId) ?? session?.agents?.get?.(agentId);
-    const hold = agent?.usageLimitHold;
-    return Boolean(hold && !hold.releasedAt);
+    return isUsageLimitHeld(agent?.usageLimitHold);
   });
   // Queued messages start a new turn, so they wait while the agent works.
   const agentWorking = useSessionStore((state) => {
@@ -199,7 +199,8 @@ function QueueHeader({
   let status: string | null = null;
   if (agentWorking && snapshot?.items.some((item) => item.delivery.status === "queued"))
     status = "Sends when this turn ends";
-  if (quotaHeld) status = "Waiting for quota";
+  // The usage-limit card above the queue gives the reason and the reset time.
+  if (quotaHeld) status = "Held";
   if (snapshot?.paused) status = "Paused";
   if (!control.connected) status = "Offline";
   const toggle = useCallback(() => {
