@@ -1,6 +1,15 @@
 import type { PreviewGallery, PreviewVersion } from "@getpaseo/protocol/previews";
 import { ExternalLink, Maximize2 } from "lucide-react-native";
-import { createContext, useCallback, useContext, useMemo, useState, type ReactNode } from "react";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { Button } from "@/components/ui/button";
@@ -8,7 +17,13 @@ import { PressHighlight } from "@/components/ui/press-highlight";
 import { useReportActionError } from "@/hooks/use-action-error";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import { ArtifactLinkContext } from "./artifact-link-context";
-import { groupByLineage, type PreviewLineage } from "./model";
+import {
+  findArtifactVersion,
+  groupByLineage,
+  resolveArtifactVersion,
+  type PreviewLineage,
+} from "./model";
+import { openBrowserLater } from "./open-browser";
 import { kindLabel, PreviewThumb } from "./parts";
 import {
   usePreviewsActions,
@@ -25,6 +40,8 @@ interface ThreadArtifacts {
   canAct: boolean;
   openInBrowser: (version: PreviewVersion) => void;
   enlarge: (versionId: string) => void;
+  /** Asks the daemon once for a version this thread's copy of the gallery does not have yet. */
+  lookUp: (versionId: string) => void;
 }
 
 const ThreadArtifactsContext = createContext<ThreadArtifacts | null>(null);
@@ -76,7 +93,8 @@ function ThreadArtifactsProvider({
   children: ReactNode;
 }) {
   const supported = usePreviewsSupported(serverId);
-  const gallery = usePreviewsGallery(serverId, agentId, supported).data;
+  const galleryQuery = usePreviewsGallery(serverId, agentId, supported);
+  const gallery = galleryQuery.data;
   const httpBase = usePreviewsHttpBase(serverId);
   const actions = usePreviewsActions(serverId, agentId, httpBase);
   const reportError = useReportActionError();
@@ -86,28 +104,58 @@ function ThreadArtifactsProvider({
     [gallery, zoom],
   );
   const openInBrowser = useStableEvent((version: PreviewVersion) => actions.openInBrowser(version));
+  const zoomInto = useCallback(
+    (version: PreviewVersion) =>
+      setZoom({
+        lineage: version.lineage,
+        workspaceId: version.workspaceId,
+        versionId: version.id,
+      }),
+    [],
+  );
   const enlarge = useStableEvent((versionId: string) => {
-    const version = gallery?.versions.find((candidate) => candidate.id === versionId);
-    if (version) setZoom({ lineage: version.lineage, workspaceId: version.workspaceId, versionId });
+    const version = findArtifactVersion(gallery, versionId);
+    if (version) zoomInto(version);
+  });
+  // The daemon's change notice does not reach this app, so the copy is refreshed on demand.
+  // Concurrent asks share one request.
+  const refresh = useStableEvent(
+    async () => (await galleryQuery.refetch({ cancelRefetch: false, throwOnError: true })).data,
+  );
+  const lookedUp = useRef(new Set<string>());
+  const lookUp = useStableEvent((versionId: string) => {
+    if (lookedUp.current.has(versionId)) return;
+    lookedUp.current.add(versionId);
+    void refresh().catch(() => undefined);
   });
   // Stable, so messages that render links do not re-render when connection status changes.
   const openLink = useStableEvent((versionId: string) => {
-    if (!gallery) {
-      reportError(new Error("Artifacts are still loading. Try the link again in a moment."));
+    const cached = findArtifactVersion(gallery, versionId);
+    if (cached) {
+      if (httpBase) actions.openInBrowser(cached);
+      else zoomInto(cached);
       return;
     }
-    const version = gallery.versions.find((candidate) => candidate.id === versionId);
-    if (!version) {
-      reportError(new Error("This artifact is not in this workspace, or it has been removed."));
-      return;
-    }
-    if (httpBase) actions.openInBrowser(version);
-    else enlarge(versionId);
+    // Open the tab during the click, before the lookup spends the user activation.
+    const target = httpBase ? openBrowserLater() : undefined;
+    void (async () => {
+      try {
+        const version = await resolveArtifactVersion(gallery, versionId, refresh);
+        if (!version) {
+          target?.cancel();
+          reportError(new Error("This artifact is not in this workspace, or it has been removed."));
+        } else if (target) actions.openInBrowser(version, target);
+        else zoomInto(version);
+      } catch (error) {
+        target?.cancel();
+        reportError(error);
+      }
+    })();
   });
   const closeZoom = useCallback(() => setZoom(null), []);
   const value = useMemo<ThreadArtifacts>(
-    () => ({ gallery, httpBase, canAct: actions.canAct, openInBrowser, enlarge }),
-    [actions.canAct, enlarge, gallery, httpBase, openInBrowser],
+    () => ({ gallery, httpBase, canAct: actions.canAct, openInBrowser, enlarge, lookUp }),
+    [actions.canAct, enlarge, gallery, httpBase, lookUp, openInBrowser],
   );
   return (
     <ArtifactLinkContext.Provider value={openLink}>
@@ -141,7 +189,12 @@ export function InlineArtifactTile({
   children?: ReactNode;
 }) {
   const artifacts = useContext(ThreadArtifactsContext);
-  const version = artifacts?.gallery?.versions.find((candidate) => candidate.id === versionId);
+  const version = findArtifactVersion(artifacts?.gallery, versionId);
+  const lookUp = artifacts?.lookUp;
+  // The tile is drawn from the publish result, so the version exists unless it was removed since.
+  useEffect(() => {
+    if (lookUp && !version) lookUp(versionId);
+  }, [lookUp, version, versionId]);
   if (!artifacts || !version) return children ?? null;
   return <ArtifactTileView version={version} artifacts={artifacts} />;
 }

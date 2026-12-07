@@ -5,6 +5,7 @@ import {
   groupByLineage,
   matchLivePreview,
   publishedArtifactVersionId,
+  resolveArtifactVersion,
   scopeVersions,
   sortLineages,
 } from "./model";
@@ -160,3 +161,31 @@ test.each<[string, string, unknown, string | null]>([
 ])("the published version is read from %s", (_label, toolName, output, expected) => {
   expect(publishedArtifactVersionId(toolName, output)).toBe(expected);
 });
+
+// The daemon's change notice does not reach current clients, so the app's copy of the gallery can
+// predate a publish. A link or tile must ask the daemon once before saying the version is gone.
+test.each<[string, string[] | undefined, string[], string | null, number]>([
+  ["in the app's copy", ["a", "b"], ["a", "b"], "b", 0],
+  ["published after the app's copy", ["a"], ["a", "b"], "b", 1],
+  ["before the app has a copy", undefined, ["b"], "b", 1],
+  ["removed", ["a"], ["a"], null, 1],
+])(
+  "a link or tile finds a version %s, asking the daemon when the copy lacks it",
+  async (_label, cached, daemon, expected, asks) => {
+    const gallery = (ids: string[]) => ({
+      revision: 1,
+      versions: ids.map((id) => version(id)),
+      variantSets: [],
+    });
+    let requests = 0;
+    const found = await resolveArtifactVersion(
+      cached && gallery(cached),
+      version("b").id,
+      async () => {
+        requests += 1;
+        return gallery(daemon);
+      },
+    );
+    expect([found ? found.id.slice(0, 1) : null, requests]).toEqual([expected, asks]);
+  },
+);

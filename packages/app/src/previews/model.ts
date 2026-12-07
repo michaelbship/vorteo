@@ -262,3 +262,24 @@ export function publishedArtifactOfToolCall(item: Pick<ToolCallItem, "payload">)
   }
   return publishedArtifactVersionId(payload.data.toolName, payload.data.result);
 }
+
+/** The version with this id in the app's copy of a gallery, if the copy has it. */
+export function findArtifactVersion(
+  gallery: PreviewGallery | undefined,
+  versionId: string,
+): PreviewVersion | null {
+  return gallery?.versions.find((version) => version.id === versionId) ?? null;
+}
+
+/**
+ * The version a link or tile names. The app's copy of the gallery can predate a publish, because
+ * the daemon's change notice does not reach current clients, so a version missing from the copy is
+ * looked up once on the daemon before it counts as removed or out of this workspace.
+ */
+export async function resolveArtifactVersion(
+  cached: PreviewGallery | undefined,
+  versionId: string,
+  refresh: () => Promise<PreviewGallery | undefined>,
+): Promise<PreviewVersion | null> {
+  return findArtifactVersion(cached, versionId) ?? findArtifactVersion(await refresh(), versionId);
+}

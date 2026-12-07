@@ -10,7 +10,12 @@ import { openExternalUrl } from "@/utils/open-external-url";
  * cleared first: the page it ends on is agent-authored and must not reach this window. Electron
  * and native hand the URL to the system browser, which has no popup blocker to dodge.
  */
-export function openBrowserLater(): { go: (url: string) => Promise<void>; cancel: () => void } {
+export interface BrowserTarget {
+  go: (url: string) => Promise<void>;
+  cancel: () => void;
+}
+
+export function openBrowserLater(): BrowserTarget {
   const tab =
     isWeb && typeof getDesktopHost()?.opener?.openUrl !== "function"
       ? window.open("", "_blank")
