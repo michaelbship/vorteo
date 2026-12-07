@@ -59,27 +59,28 @@ function hasWork(summary: TurnSummary): boolean {
   return Object.keys(paseoActions).length > 0 || Object.values(counts).some((count) => count > 0);
 }
 
-const YIELDED_REPLY_GAP_MS = 5_000;
-const SUBSTANTIVE_REPLY_CHARS = 160;
+/**
+ * An assistant reply followed by an idle pause before the next event indicates the agent yielded
+ * to the user and later woke up without an explicit trigger row (e.g. a session reusing one
+ * turnId across background wakeups). Continuous in-turn commentary before a tool call fires
+ * immediately and folds behind the turn summary.
+ */
+const YIELDED_REPLY_GAP_MS = 15_000;
 
-function isSubstantiveOrYieldedAssistantReply(
+function isYieldedAssistantReply(
   item: Extract<StreamItem, { kind: "assistant_message" }>,
   next: StreamItem | undefined,
 ): boolean {
-  const trimmed = item.text.trim();
-  if (trimmed.includes("\n") || trimmed.length >= SUBSTANTIVE_REPLY_CHARS) {
-    return true;
-  }
-  if (next && next.timestamp.getTime() - item.timestamp.getTime() >= YIELDED_REPLY_GAP_MS) {
-    return true;
-  }
-  return false;
+  return (
+    next !== undefined &&
+    next.timestamp.getTime() - item.timestamp.getTime() >= YIELDED_REPLY_GAP_MS
+  );
 }
 
 function staysVisibleWhenCollapsed(item: StreamItem, next: StreamItem | undefined): boolean {
   if (isTurnTrigger(item) || item.kind === "compaction") return true;
   if (item.kind === "assistant_message") {
-    return isSubstantiveOrYieldedAssistantReply(item, next);
+    return isYieldedAssistantReply(item, next);
   }
   return false;
 }
@@ -92,11 +93,11 @@ function findLastAssistantIndex(tail: StreamItem[], start: number, end: number):
 }
 
 /**
- * Folds each answered turn into its user message: tool calls and reasoning before the reply
- * collapse into one summary line, while wakeup-separated segments and substantive or yielded
+ * Folds each answered turn into its user message: tool calls, reasoning and in-turn commentary
+ * before the reply collapse into one summary line, while wakeup-separated segments and yielded
  * assistant replies stay readable in chronological order. A turn folds only once it is complete,
- * its host message is loaded, and it has foldable work or brief pre-tool narration before its
- * reply. Reasoning is revealed only when the turn opens.
+ * its host message is loaded, and it has foldable work or folded commentary before its reply.
+ * Reasoning is revealed only when the turn opens.
  */
 export function collapseTurns(input: CollapseTurnsInput): TurnCollapse {
   const { tail } = input;

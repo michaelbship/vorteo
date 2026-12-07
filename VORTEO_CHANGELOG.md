@@ -2,6 +2,14 @@
 
 The initial baseline is cumulative; older entries do not cover every maintenance commit. Historical version labels are preserved. Paseo release history remains in the [upstream changelog](CHANGELOG.md); the [customizations inventory](docs/vorteo-customizations.md) describes current fork capabilities and limitations.
 
+## 26.12.601 - 2026-12-06
+
+Release preparation for 26.12.601: 26.12.600 plus the turn-collapse fix. 26.12.600 was not tagged.
+
+### Fixes
+
+- Fold continuous multi-line and long in-turn assistant commentary behind the turn summary while keeping wakeup-triggered and idle-yielded replies visible across multi-wakeup turns.
+
 ## 26.12.600 - 2026-12-06
 
 Release preparation for 26.12.600: owner question deletion, live preview thumbnails, Lean Factory triage, provider policy, Scout and Floor Board, and live console fixes.

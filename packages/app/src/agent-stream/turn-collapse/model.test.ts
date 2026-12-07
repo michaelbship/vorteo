@@ -297,9 +297,42 @@ describe("collapseTurns", () => {
     expect(expanded.nestedItemIds.has("reply-b")).toBe(false);
   });
 
-  it("does not emit an empty turn summary when substantive replies have no tools between them", () => {
+  it("folds multi-line and long in-turn commentary before tool calls behind the turn summary", () => {
+    const atMs = (ms: number) => new Date(at.getTime() + ms);
+    const commentary =
+      "Inspecting the scroll container and layout effect.\n\nChecking how rows settle across rapid updates before applying the fix to the scroll anchor hook in packages/app/src/hooks/use-scroll-anchor.ts.";
     const items: StreamItem[] = [
-      { ...user("u1"), turnId: "run" },
+      { ...user("u1"), timestamp: atMs(0), turnId: "active-turn" },
+      {
+        kind: "assistant_message",
+        id: "intro",
+        text: commentary,
+        timestamp: atMs(100),
+        turnId: "active-turn",
+      },
+      { ...thought("t1"), timestamp: atMs(250), turnId: "active-turn" },
+      { ...shell("c1"), timestamp: atMs(400), turnId: "active-turn" },
+      {
+        kind: "assistant_message",
+        id: "mid",
+        text: "Now updating the scroll threshold.\nRunning the burst script next.",
+        timestamp: atMs(1200),
+        turnId: "active-turn",
+      },
+      { ...shell("c2"), timestamp: atMs(1400), turnId: "active-turn" },
+      { ...reply("final"), timestamp: atMs(2200), turnId: "active-turn" },
+    ];
+
+    const result = collapse(items);
+    expect(ids(result.tail)).toEqual(["u1", "final"]);
+    expect(result.hostIdByFoldedMessageId.get("intro")).toBe("u1");
+    expect(result.hostIdByFoldedMessageId.get("mid")).toBe("u1");
+    expect(result.turnsByHostId.get("u1")?.summary.tools).toMatchObject({ commandCount: 2 });
+  });
+
+  it("does not emit an empty turn summary when yielded replies have no tools between them", () => {
+    const items: StreamItem[] = [
+      { ...user("u1"), timestamp: at, turnId: "run" },
       {
         kind: "assistant_message",
         id: "reply-a",
@@ -307,7 +340,11 @@ describe("collapseTurns", () => {
         timestamp: at,
         turnId: "run",
       },
-      { ...reply("reply-b"), turnId: "run" },
+      {
+        ...reply("reply-b"),
+        timestamp: new Date(at.getTime() + 20_000),
+        turnId: "run",
+      },
     ];
     const result = collapse(items);
     expect(result.tail).toBe(items);
