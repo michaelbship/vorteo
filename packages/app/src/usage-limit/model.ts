@@ -260,5 +260,7 @@ export function usageLimitLineLabel(run: UsageLimitStopRun, clock: UsageLimitClo
   if (run.count <= 1) return `Usage limit reached · ${first}`;
   const lastIncludesDate = !isSameDay(run.lastAt, run.firstAt, clock.timeZone);
   const last = formatClockTime(run.lastAt, clock, lastIncludesDate);
-  return `Usage limit reached ${run.count} times · ${first} to ${last}`;
+  // Stops that fall in the same minute read as one time, not "1:46 PM to 1:46 PM".
+  const when = last === first ? first : `${first} to ${last}`;
+  return `Usage limit reached ${run.count} times · ${when}`;
 }
