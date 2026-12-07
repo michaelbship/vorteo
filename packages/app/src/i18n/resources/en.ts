@@ -951,11 +951,6 @@ export const en = {
         busy: "This thread is still working. Stop turn and switch works like Stop: it cancels the current turn, declines any open permission requests and pauses an active goal, then switches. Resume the goal after switching if you want it to continue.",
         newTask: "New task instead",
       },
-      quota: {
-        message:
-          "Account usage limit reached. Switch to another account to continue in this thread, or open the preset picker to reset utilization and send your next message here.",
-        action: "Switch account",
-      },
     },
   },
   importSession: {

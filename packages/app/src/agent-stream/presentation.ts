@@ -10,6 +10,7 @@ import {
   type ToolCallDetailProjection,
 } from "@/tool-calls/detail-level/projection";
 import type { StreamItem, UserMessageItem } from "@/types/stream";
+import { foldUsageLimitStops, type UsageLimitStopRun } from "@/usage-limit/model";
 import {
   collapseMachineTurns,
   joinMachineTurns,
@@ -38,7 +39,13 @@ interface PresentationInput {
 export interface StreamPresentation extends ToolCallDetailProjection {
   turns: Omit<TurnCollapse, "tail">;
   machineTurns: MachineTurnLookups;
+  /** Each run of usage-limit stops is one line on its first stop. */
+  usageLimitStops: { runsByHostId: Lookup<UsageLimitStopRun> };
   readingRowReplacements: ReadingRowReplacements;
+}
+
+interface Lookup<Value> {
+  get(id: string): Value | undefined;
 }
 
 function groupedRowHosts(
@@ -88,6 +95,7 @@ export function createStreamPresentation() {
   let historySource: StreamItem[] | undefined;
   let historyTransform: TimelineItemTransform | undefined;
   let historyRows: StreamItem[] = [];
+  let historyStops = foldUsageLimitStops([]);
   let preparedTail: StreamItem[] | undefined;
   let preparedAutoExpandReasoning: boolean | undefined;
   let preparedLevel: ToolCallDetailLevel | undefined;
@@ -128,7 +136,7 @@ export function createStreamPresentation() {
   function collapse(
     projection: ToolCallDetailProjection,
     input: PresentationInput,
-  ): Omit<StreamPresentation, "readingRowReplacements" | "machineTurns"> {
+  ): Omit<StreamPresentation, "readingRowReplacements" | "machineTurns" | "usageLimitStops"> {
     if (input.display !== "collapseTurns") {
       return { ...projection, turns: NO_COLLAPSED_TURNS };
     }
@@ -178,9 +186,13 @@ export function createStreamPresentation() {
   }
 
   function collapseMachineRows(
-    result: Omit<StreamPresentation, "readingRowReplacements" | "machineTurns">,
+    result: Omit<StreamPresentation, "readingRowReplacements" | "machineTurns" | "usageLimitStops">,
     input: PresentationInput,
-  ): { tail: StreamItem[]; head: StreamItem[]; machineTurns: MachineTurnLookups } {
+  ): {
+    tail: StreamItem[];
+    head: StreamItem[];
+    machineTurns: MachineTurnLookups;
+  } {
     const expandedIds = input.expandedMachineRowIds ?? NO_EXPANDED_MACHINE_ROWS;
     // The Full display shows every row as it is. A thread's first row is its brief, so it keeps
     // full weight once the start of the timeline is known to be loaded.
@@ -233,17 +245,23 @@ export function createStreamPresentation() {
     const level: ToolCallDetailLevel = input.display === "full" ? "detailed" : "overview";
     // Retained history is not reprojected or regrouped on each live text update.
     if (historySource !== input.tail || historyTransform !== input.transform) {
-      historyRows = projectPluginTimelineItems(input.tail, input.transform).flatMap<StreamItem>(
-        (item) => presentRows(item),
+      historyStops = foldUsageLimitStops(
+        projectPluginTimelineItems(input.tail, input.transform).flatMap<StreamItem>((item) =>
+          presentRows(item),
+        ),
       );
+      historyRows = historyStops.rows;
       historySource = input.tail;
       historyTransform = input.transform;
     }
-    const head: StreamItem[] = [];
+    const presentedHead: StreamItem[] = [];
     for (const item of projectPluginTimelineItems(input.head, input.transform, "streaming")) {
       const blocks = presentRows(item);
-      head.push(...blocks);
+      presentedHead.push(...blocks);
     }
+    // A run that reaches the live head folds there once its rows move into retained history.
+    const headStops = foldUsageLimitStops(presentedHead);
+    const head = headStops.rows;
     if (
       preparedTail !== historyRows ||
       preparedLevel !== level ||
@@ -274,13 +292,23 @@ export function createStreamPresentation() {
     );
     const retainedGroupHosts = historyGroupHosts;
     const { tail, head: machineHeadRows, machineTurns } = collapseMachineRows(result, input);
+    // This pass's folds; the retained one is replaced when history changes.
+    const retainedStops = historyStops;
     return {
       ...result,
       tail,
       head: machineHeadRows,
       machineTurns,
+      usageLimitStops: {
+        runsByHostId: {
+          get: (id) => retainedStops.runsByHostId.get(id) ?? headStops.runsByHostId.get(id),
+        },
+      },
       readingRowReplacements: {
         get(id) {
+          const stopHost =
+            retainedStops.hostIdByHiddenRowId.get(id) ?? headStops.hostIdByHiddenRowId.get(id);
+          if (stopHost) return stopHost;
           const machineHost = machineTurns.hostIdByHiddenRowId.get(id);
           if (machineHost) return machineHost;
           if (result.turns.nestedItemIds.has(id)) return undefined;

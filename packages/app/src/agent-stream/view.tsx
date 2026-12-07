@@ -1050,10 +1050,15 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       ],
     );
 
+    // A run's line is revised as a new row when the run grows, so reading it here stays current.
+    const getUsageLimitRun = useStableEvent((hostId: string) =>
+      presentation.usageLimitStops.runsByHostId.get(hostId),
+    );
+
     const renderAssistantMessageItem = useCallback(
       (layoutItem: StreamLayoutItem, item: Extract<StreamItem, { kind: "assistant_message" }>) => {
         if (isQuotaExhaustionMessage(item.text)) {
-          return <QuotaNotice serverId={resolvedServerId} agentId={agentId} />;
+          return <QuotaNotice run={getUsageLimitRun(item.id)} at={item.timestamp} />;
         }
         return (
           <AssistantFileLinkResolverProvider
@@ -1084,7 +1089,15 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
           </AssistantFileLinkResolverProvider>
         );
       },
-      [agentId, client, handleInlinePathPress, resolvedServerId, toast, workspaceRoot],
+      [
+        agentId,
+        client,
+        getUsageLimitRun,
+        handleInlinePathPress,
+        resolvedServerId,
+        toast,
+        workspaceRoot,
+      ],
     );
 
     const renderThoughtItem = useCallback(

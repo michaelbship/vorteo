@@ -1,40 +1,48 @@
-import { useCallback, useMemo } from "react";
-import { useTranslation } from "react-i18next";
-import { Notification } from "@/components/message";
-import { Button } from "@/components/ui/button";
-import { useHostFeature } from "@/runtime/host-features";
-import { requestProfilePicker } from "./picker-request";
-
-const LEGACY_QUOTA_MESSAGE =
-  "Account usage limit reached. Open the preset picker to reset utilization, then send your next message here. You can also choose another preset to continue in a new task.";
+import { memo, useMemo } from "react";
+import { Text, View } from "react-native";
+import { StyleSheet } from "react-native-unistyles";
+import { usageLimitLineLabel, type UsageLimitStopRun } from "@/usage-limit/model";
 
 interface QuotaNoticeProps {
-  serverId: string;
-  agentId: string;
+  /** The run of stops this line stands for; a lone stop when the presentation has none. */
+  run?: UsageLimitStopRun;
+  /** When the stop was recorded. */
+  at: Date;
 }
 
-/** Replaces a provider's quota exhaustion error with a recovery path. */
-export function QuotaNotice({ serverId, agentId }: QuotaNoticeProps) {
-  const { t } = useTranslation();
-  const canSwitch = useHostFeature(serverId, "agentProfileSwitch");
-  const openPicker = useCallback(
-    () => requestProfilePicker({ serverId, agentId }),
-    [serverId, agentId],
+/**
+ * The conversation's record that the thread stopped at its account's usage limit: one plain line
+ * per run of stops. What to do about it lives in the card above the message box, which shows only
+ * while the limit holds, so this line never offers an action that no longer applies.
+ */
+export const QuotaNotice = memo(function QuotaNotice({ run, at }: QuotaNoticeProps) {
+  const label = useMemo(
+    () => usageLimitLineLabel(run ?? { count: 1, firstAt: at, lastAt: at }, { now: new Date() }),
+    [run, at],
   );
-  const action = useMemo(
-    () => (
-      <Button variant="outline" size="md" onPress={openPicker} testID="quota-switch-account">
-        {t("message.profileSwitch.quota.action")}
-      </Button>
-    ),
-    [openPicker, t],
-  );
-  if (!canSwitch) return <Notification level="warning" message={LEGACY_QUOTA_MESSAGE} />;
   return (
-    <Notification
-      level="warning"
-      message={t("message.profileSwitch.quota.message")}
-      action={action}
-    />
+    <View style={styles.container} testID="usage-limit-marker">
+      <View style={styles.line} />
+      <Text style={styles.text}>{label}</Text>
+      <View style={styles.line} />
+    </View>
   );
-}
+});
+
+// Matches the compaction and account-switch markers, the conversation's other boundaries.
+const styles = StyleSheet.create((theme) => ({
+  container: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[2],
+    paddingVertical: theme.spacing[3],
+    paddingHorizontal: theme.spacing[4],
+  },
+  line: { flex: 1, height: 1, backgroundColor: theme.colors.border },
+  text: {
+    flexShrink: 1,
+    fontFamily: theme.fontFamily.ui,
+    fontSize: theme.fontSize.sm,
+    color: theme.colors.foregroundMuted,
+  },
+}));
