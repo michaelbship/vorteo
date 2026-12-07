@@ -1281,21 +1281,56 @@ describe("usage-limit stop lines", () => {
     return { ...userMessage(id, seed), clientMessageId: queueId, messageId: queueId };
   };
 
-  it("draws stops that automatic resumes hit again as one line on the first stop", () => {
-    const tail: StreamItem[] = [
-      userMessage("owner", 1),
-      assistantMessage("reply", 2),
-      stop("stop-1", 3),
-      resume("resume-1", 4, 0),
-      stop("stop-2", 5),
-      resume("resume-2", 6, 1),
-      stop("stop-3", 7),
-      stop("stop-4", 8),
-    ];
-    const result = createStreamPresentation()({ ...input, tail });
-    expect(ids(result.tail)).toEqual(["owner", "reply", "stop-1"]);
-    expect(result.usageLimitStops.runsByHostId.get("stop-1")?.count).toBe(4);
-    expect(result.readingRowReplacements.get("resume-2")).toBe("stop-1");
+  const run: StreamItem[] = [
+    userMessage("owner", 1),
+    assistantMessage("reply", 2),
+    stop("stop-1", 3),
+    resume("resume-1", 4, 0),
+    stop("stop-2", 5),
+    resume("resume-2", 6, 1),
+    stop("stop-3", 7),
+    stop("stop-4", 8),
+  ];
+
+  it.each(["collapseToolCalls", "collapseTurns"] as const)(
+    "draws stops that resumes hit again as one line on the first stop (%s)",
+    (display) => {
+      const result = createStreamPresentation()({ ...input, display, tail: run });
+      const shown = ids(result.tail);
+      expect(shown).toContain("stop-1");
+      for (const folded of ["resume-1", "stop-2", "resume-2", "stop-3", "stop-4"])
+        expect(shown).not.toContain(folded);
+      expect(result.usageLimitStops.runsByHostId.get("stop-1")?.count).toBe(4);
+      expect(result.readingRowReplacements.get("resume-2")).toBe("stop-1");
+      // Find and the outline reach a folded message by opening its line.
+      expect(result.usageLimitStops.hostIdByFoldedMessageId.get("resume-1")).toBe("stop-1");
+    },
+  );
+
+  it("shows every folded row once the line is opened, and in the Full display", () => {
+    const opened = createStreamPresentation()({
+      ...input,
+      tail: run,
+      expandedUsageLimitHostIds: new Set(["stop-1"]),
+    });
+    expect(ids(opened.tail)).toEqual(ids(run));
+    expect(opened.usageLimitStops.runsByHostId.get("stop-1")).toMatchObject({
+      count: 4,
+      expanded: true,
+    });
+    const full = createStreamPresentation()({ ...input, display: "full", tail: run });
+    expect(ids(full.tail)).toEqual(ids(run));
+  });
+
+  it("redraws the line when another stop joins its run", () => {
+    const present = createStreamPresentation();
+    const first = present({ ...input, tail: run.slice(0, 5) });
+    const host = first.tail.find((row) => row.id === "stop-1");
+    const grown = present({ ...input, tail: run });
+    expect(grown.tail.find((row) => row.id === "stop-1")).not.toBe(host);
+    expect(present({ ...input, tail: [...run] }).tail.find((row) => row.id === "stop-1")).toBe(
+      grown.tail.find((row) => row.id === "stop-1"),
+    );
   });
 
   it("keeps owner messages and the attempt in progress outside a run", () => {

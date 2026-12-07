@@ -1,7 +1,7 @@
 ### Improvements
 
 - A thread stopped at its account's usage limit now shows the limit in one place: a card above the message box that names the account, shows when the thread resumes and holds Switch account, Resume now and Don't resume. The queue header says Held.
-- The conversation keeps one plain line per run of stops, such as "Usage limit reached 4 times · 1:30 AM to 6:05 AM", instead of a yellow notice with its own Switch account button for every failed attempt. The automatic resume messages inside a run fold into that line.
+- The conversation keeps one plain line per run of stops, such as "Usage limit reached 4 times · 1:30 AM to 6:05 AM", instead of a yellow notice with its own Switch account button for every failed attempt. The resume messages inside a run fold into that line, which opens to show them; find, the outline and the Full display still reach them.
 
 ## Maintenance review
 

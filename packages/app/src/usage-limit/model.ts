@@ -1,6 +1,6 @@
 import type { UsageLimitHold } from "@getpaseo/protocol/usage-limit";
 import { isQuotaExhaustionMessage } from "@/agent-stream/quota-notice";
-import type { StreamItem } from "@/types/stream";
+import { getStreamItemMessageId, type StreamItem } from "@/types/stream";
 
 /**
  * A stop at an account's usage limit shows in two places. While the thread is held, one live card
@@ -126,18 +126,29 @@ export function formatUsageLimitReset(
 
 /** One run of stops in the conversation, drawn as one line on its first stop. */
 export interface UsageLimitStopRun {
-  /** Stops in the run: the first, and every automatic resume that hit the limit again. */
+  /** Stops in the run: the first, and every resume that hit the limit again. */
   count: number;
   firstAt: Date;
   lastAt: Date;
+  /** The reader opened the line, so the rows it stands for are shown beneath it. */
+  expanded?: boolean;
 }
 
 export interface UsageLimitStopFold {
   rows: StreamItem[];
   /** Each run's line, by the id of its first stop. */
   runsByHostId: ReadonlyMap<string, UsageLimitStopRun>;
-  /** Rows folded into a line, for preserving the reading position. */
+  /** Rows folded into a closed line, for preserving the reading position. */
   hostIdByHiddenRowId: ReadonlyMap<string, string>;
+  /** The line each folded message belongs to, open or closed, so find and the outline can open it. */
+  hostIdByFoldedMessageId: ReadonlyMap<string, string>;
+}
+
+export interface UsageLimitFoldOptions {
+  /** Lines the reader opened, by the id of their first stop. */
+  expandedHostIds?: ReadonlySet<string>;
+  /** False for the Full display, which shows every row as it is. */
+  foldRuns?: boolean;
 }
 
 /** A turn stopped at the account's usage limit. */
@@ -145,8 +156,9 @@ export function isUsageLimitStop(item: StreamItem): boolean {
   return item.kind === "assistant_message" && isQuotaExhaustionMessage(item.text);
 }
 
-// The daemon queues its continuation under this id (`queueUsageLimitContinuation`), and a retry
-// keeps it. Structure, not message text, marks it as the daemon's, as with other machine rows.
+// The daemon queues every continuation after a usage limit under this id, whether automatic or
+// from Resume now (`queueUsageLimitContinuation`), and a retry keeps it. Structure, not message
+// text, marks it as the daemon's, as with other machine rows.
 const CONTINUATION_ID_PREFIX = "usage-limit-";
 
 /** The message the daemon sent to continue a thread after a usage limit, not the owner's. */
@@ -158,24 +170,57 @@ export function isUsageLimitContinuation(item: StreamItem): boolean {
 }
 
 const EMPTY_RUNS: ReadonlyMap<string, UsageLimitStopRun> = new Map();
-const EMPTY_HIDDEN: ReadonlyMap<string, string> = new Map();
-// A host row is revised when its run grows, so its mounted line redraws with the new count.
-const revisedHosts = new WeakMap<StreamItem, { count: number; row: StreamItem }>();
+const EMPTY_IDS: ReadonlyMap<string, string> = new Map();
+const NO_EXPANDED: ReadonlySet<string> = new Set();
+// A host row is revised when its run grows or opens, so its mounted line redraws.
+const revisedHosts = new WeakMap<StreamItem, { key: string; row: StreamItem }>();
+
+function unfolded(rows: StreamItem[]): UsageLimitStopFold {
+  return {
+    rows,
+    runsByHostId: EMPTY_RUNS,
+    hostIdByHiddenRowId: EMPTY_IDS,
+    hostIdByFoldedMessageId: EMPTY_IDS,
+  };
+}
+
+/** The index of a run's last stop: later stops count while only resume messages come between. */
+function lastStopOfRun(rows: StreamItem[], first: number): number {
+  let lastStop = first;
+  for (let next = first + 1; next < rows.length; next += 1) {
+    const row = rows[next]!;
+    if (isUsageLimitStop(row)) lastStop = next;
+    else if (!isUsageLimitContinuation(row)) break;
+  }
+  return lastStop;
+}
+
+/** The row that draws a run's line, given a new identity whenever its count or state changes. */
+function lineRow(host: StreamItem, count: number, expanded: boolean): StreamItem {
+  if (count <= 1) return host;
+  const key = `${count}:${expanded}`;
+  const revised = revisedHosts.get(host);
+  const row = revised?.key === key ? revised.row : { ...host };
+  revisedHosts.set(host, { key, row });
+  return row;
+}
 
 /**
  * Folds each run of usage-limit stops into its first stop. A run continues across the daemon's
  * own continuation messages while each one hits the limit again; any other row ends it, so an
  * owner message, a reply or a switch marker always stays. Continuations after a run's last stop
- * stay too: they are the attempt still in progress or the one that got through. Returns the same
- * rows when there is nothing to fold.
+ * stay too: they are the attempt still in progress or the one that got through. An opened line
+ * keeps its rows beneath it. Returns the same rows when nothing is folded.
  */
-export function foldUsageLimitStops(rows: StreamItem[]): UsageLimitStopFold {
-  if (!rows.some(isUsageLimitStop)) {
-    return { rows, runsByHostId: EMPTY_RUNS, hostIdByHiddenRowId: EMPTY_HIDDEN };
-  }
+export function foldUsageLimitStops(
+  rows: StreamItem[],
+  { expandedHostIds = NO_EXPANDED, foldRuns = true }: UsageLimitFoldOptions = {},
+): UsageLimitStopFold {
+  if (!foldRuns || !rows.some(isUsageLimitStop)) return unfolded(rows);
   const output: StreamItem[] = [];
   const runsByHostId = new Map<string, UsageLimitStopRun>();
   const hostIdByHiddenRowId = new Map<string, string>();
+  const hostIdByFoldedMessageId = new Map<string, string>();
   let index = 0;
   while (index < rows.length) {
     const host = rows[index]!;
@@ -184,29 +229,28 @@ export function foldUsageLimitStops(rows: StreamItem[]): UsageLimitStopFold {
       index += 1;
       continue;
     }
-    let lastStop = index;
-    for (let next = index + 1; next < rows.length; next += 1) {
-      const row = rows[next]!;
-      if (isUsageLimitStop(row)) lastStop = next;
-      else if (!isUsageLimitContinuation(row)) break;
-    }
-    const members = rows.slice(index, lastStop + 1);
-    const count = members.filter(isUsageLimitStop).length;
-    let row = host;
-    if (count > 1) {
-      const revised = revisedHosts.get(host);
-      row = revised?.count === count ? revised.row : { ...host };
-      revisedHosts.set(host, { count, row });
-    }
+    const lastStop = lastStopOfRun(rows, index);
+    const folded = rows.slice(index + 1, lastStop + 1);
+    const count = 1 + folded.filter(isUsageLimitStop).length;
+    const expanded = count > 1 && expandedHostIds.has(host.id);
     const lastAt = rows[lastStop]!.timestamp;
-    runsByHostId.set(host.id, { count, firstAt: host.timestamp, lastAt });
-    for (const member of members.slice(1)) hostIdByHiddenRowId.set(member.id, host.id);
-    output.push(row);
+    runsByHostId.set(host.id, {
+      count,
+      firstAt: host.timestamp,
+      lastAt,
+      ...(expanded ? { expanded } : {}),
+    });
+    for (const member of folded) {
+      hostIdByFoldedMessageId.set(getStreamItemMessageId(member), host.id);
+      if (!expanded) hostIdByHiddenRowId.set(member.id, host.id);
+    }
+    output.push(lineRow(host, count, expanded), ...(expanded ? folded : []));
     index = lastStop + 1;
   }
+  const fold = { runsByHostId, hostIdByHiddenRowId, hostIdByFoldedMessageId };
   return output.length === rows.length && output.every((row, at) => row === rows[at])
-    ? { rows, runsByHostId, hostIdByHiddenRowId }
-    : { rows: output, runsByHostId, hostIdByHiddenRowId };
+    ? { rows, ...fold }
+    : { rows: output, ...fold };
 }
 
 /** The conversation line for a run of stops: when it was hit, and how often when it repeated. */

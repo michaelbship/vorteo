@@ -10,7 +10,7 @@ import { requestProfilePicker } from "@/profile-switch/picker-request";
 import { useHostFeature } from "@/runtime/host-features";
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
-import { usageLimitNotice, type UsageLimitActionKind } from "./model";
+import { isUsageLimitHeld, usageLimitNotice, type UsageLimitActionKind } from "./model";
 
 /** Shown above the composer while the thread waits for its account's usage limit to reset. */
 export function UsageLimitNotice({
@@ -36,7 +36,8 @@ export function UsageLimitNotice({
   );
   const canSwitch = useHostFeature(serverId, "agentProfileSwitch");
   // The card is the one place that says which account ran out: the thread's current account.
-  const { entries } = useProvidersSnapshot(serverId, { cwd: null });
+  const held = supported && !archived && isUsageLimitHeld(hold);
+  const { entries } = useProvidersSnapshot(serverId, { cwd: null, enabled: held });
   const account = entries?.find((entry) => entry.provider === provider)?.label;
   const client = useHostRuntimeClient(serverId);
   const connected = useHostRuntimeIsConnected(serverId);

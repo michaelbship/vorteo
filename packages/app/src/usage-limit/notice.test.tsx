@@ -212,14 +212,31 @@ it("names the thread's account on the card", async () => {
 });
 
 const stoppedAt = new Date("2026-10-22T17:00:00.000Z");
-const REPEATED_STOP = { count: 4, firstAt: stoppedAt, lastAt: stoppedAt };
+const ONE_STOP = { count: 1, firstAt: stoppedAt, lastAt: stoppedAt };
+const REPEATED_STOPS = { count: 4, firstAt: stoppedAt, lastAt: stoppedAt };
 
 it.each([true, false])(
   "records a stop in the conversation as one plain line with no buttons (host can switch: %s)",
   async (canSwitch) => {
     state.canSwitchProfile = canSwitch;
-    await render(<QuotaNotice run={REPEATED_STOP} at={REPEATED_STOP.firstAt} />);
+    await render(<QuotaNotice hostId="stop-1" run={ONE_STOP} at={stoppedAt} />);
     expect(find("usage-limit-marker")).not.toBeNull();
     expect(container.querySelector("button, [role=button]")).toBeNull();
   },
 );
+
+it("opens a line for repeated stops without offering an account action", async () => {
+  const onExpandedChange = vi.fn();
+  await render(
+    <QuotaNotice
+      hostId="stop-1"
+      run={REPEATED_STOPS}
+      at={stoppedAt}
+      onExpandedChange={onExpandedChange}
+    />,
+  );
+  expect(container.querySelectorAll("button, [role=button]")).toHaveLength(1);
+  expect(find("quota-switch-account")).toBeNull();
+  await act(async () => find("usage-limit-marker-toggle")?.click());
+  expect(onExpandedChange).toHaveBeenCalledWith("stop-1", true);
+});
