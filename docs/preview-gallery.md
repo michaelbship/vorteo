@@ -11,6 +11,12 @@ Every agent has two tools when the daemon advertises `features.previews`:
 
 Publish built output, not a project directory. A directory is copied up to 300 MB or 10,000 files by a separate short-lived process that walks the tree one directory at a time and never follows a link, so a tree that changes during the copy cannot redirect it elsewhere on disk. Symlinks, hard-linked files, `node_modules` and `.git` are left out, along with the most common credential files (`.env*`, `.npmrc`, `.netrc`, `.ssh`, key and certificate files). That list is a convenience, not a secret scanner: anyone with a snapshot's link can read it, so publish only output meant to be seen.
 
+## Open an artifact from the conversation
+
+Where an agent publishes, the conversation shows a tile with the thumbnail, title and kind. **Open** opens the browser viewer in one click; **Enlarge** shows it in place with its versions. Publishing also returns a `link` such as `vorteo-artifact:<version id>` and a ready-made `markdown` link, and the agent's instructions ask it to write that link in its reply. The link names the version, never an address: the app looks it up in the thread's own gallery when you click and works out the daemon's address from the connection it has, so the same message opens on the Mac, on a phone and after the daemon moves. A link to a version outside the thread's workspace, or one that was removed, opens nothing and says so.
+
+Opening the browser viewer needs a direct connection to the daemon. Over a relay the tile says so, and Enlarge and links show what that connection can: the title, kind and versions. An app without this support treats the link as one it cannot open and ignores the click.
+
 ## Previews belong to a workspace
 
 A preview is visible only in the workspace it was published in. The Previews card opens on **This thread**, the previews this thread published; **This workspace** shows every thread's previews in the same workspace. The daemon applies this, not only the card: it sends a card nothing from another workspace, the owner's actions from one workspace cannot reach another's preview, and `get_preview_feedback` returns only the calling agent's workspace. A thread with no workspace sees only its own previews. The same lineage key in two workspaces is two separate entries with their own version numbers.

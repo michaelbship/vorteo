@@ -4,6 +4,8 @@ import type {
   PreviewVariantSet,
   PreviewVersion,
 } from "@getpaseo/protocol/previews";
+import { getPaseoToolLeafName } from "@getpaseo/protocol/tool-name-normalization";
+import type { ToolCallItem } from "@/types/stream";
 
 /** Pure gallery shaping for the Previews card. Nothing here talks to the daemon. */
 
@@ -200,4 +202,63 @@ export function pairTarget(version: PreviewVersion): string {
 export function buildPairUrl(base: string, ticket: string, version: PreviewVersion): string {
   const fragment = `ticket=${encodeURIComponent(ticket)}&next=${encodeURIComponent(pairTarget(version))}`;
   return `${route(base, "/api/previews/pair")}#${fragment}`;
+}
+
+const PUBLISH_TOOL_NAMES = new Set(["publish_artifact", "publish_preview"]);
+const VERSION_ID = /^[A-Za-z0-9_-]{16,64}$/;
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+function parsedText(value: unknown): unknown {
+  if (typeof value !== "string") return value;
+  try {
+    return JSON.parse(value);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The version a publish_artifact call created, read from its tool output. Claude wraps the
+ * parsed result as `{ output }`; Codex keeps the MCP result, with `structuredContent` or only
+ * a JSON text block. Anything else, including a failed call, yields null.
+ */
+/** True for publish_artifact and its alias, as Claude or Codex names them. */
+export function isPublishArtifactToolName(toolName: string): boolean {
+  const leaf = getPaseoToolLeafName(toolName);
+  return leaf !== null && PUBLISH_TOOL_NAMES.has(leaf);
+}
+
+export function publishedArtifactVersionId(toolName: string, output: unknown): string | null {
+  if (!isPublishArtifactToolName(toolName)) return null;
+  const wrapper = asRecord(parsedText(output));
+  if (!wrapper) return null;
+  const firstText = Array.isArray(wrapper.content)
+    ? asRecord(wrapper.content.find((block) => asRecord(block)?.type === "text"))?.text
+    : undefined;
+  const candidates = [
+    asRecord(parsedText(wrapper.output)),
+    asRecord(wrapper.structuredContent),
+    asRecord(parsedText(firstText)),
+    wrapper,
+  ];
+  for (const candidate of candidates) {
+    const versionId = candidate?.versionId;
+    if (typeof versionId === "string" && VERSION_ID.test(versionId)) return versionId;
+  }
+  return null;
+}
+
+/** The artifact version a timeline tool call published, or null for any other row. */
+export function publishedArtifactOfToolCall(item: Pick<ToolCallItem, "payload">): string | null {
+  const { payload } = item;
+  if (payload.source === "agent") {
+    const { name, detail } = payload.data;
+    return publishedArtifactVersionId(name, detail.type === "unknown" ? detail.output : null);
+  }
+  return publishedArtifactVersionId(payload.data.toolName, payload.data.result);
 }
