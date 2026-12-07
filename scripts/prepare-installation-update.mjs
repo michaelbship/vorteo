@@ -90,7 +90,12 @@ try {
   run("npm", ["rebuild", "--foreground-scripts"], root);
   run("npm", ["run", "postinstall"], root);
   run("npm", ["run", "build:server"], root);
-  run("npm", ["run", "build:app-deps"], root);
+  // build:server has compiled the shared packages. Source from before the after-server
+  // script has only build:app-deps, which compiles them a second time.
+  const manifest = JSON.parse(await fs.readFile(path.join(root, "package.json"), "utf8"));
+  const afterServer = "build:app-deps:after-server";
+  const appDependencies = manifest.scripts[afterServer] ? afterServer : "build:app-deps";
+  run("npm", ["run", appDependencies], root);
   const exported = path.join(root, "web-export");
   run(
     "npx",
@@ -105,7 +110,7 @@ try {
     indexPath,
     preloadWebEntry(await fs.readFile(indexPath, "utf8"), {
       sourceCommit: fetched,
-      version: JSON.parse(await fs.readFile(path.join(root, "package.json"), "utf8")).version,
+      version: manifest.version,
     }),
   );
   await sealArtifact(exported, {
