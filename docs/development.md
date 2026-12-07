@@ -685,6 +685,8 @@ npm run build:app-deps     # highlight -> protocol -> client -> expo-two-way-aud
 
 Use `npm run build:server` whenever you have changed any daemon/server-facing package and need clean cross-package types or runtime behavior.
 
+The installer's Host release build runs `build:server` and then two targets that skip what it has already compiled: `build:app-deps:after-server` and `build:daemon-web-ui:after-app-deps`. Do not use them on their own. When you add a package to `build:app-deps`, add it to `build:app-deps:after-server` too unless `build:server` builds it; when you change the export command in the app's `build:web`, change `build:web:export` with it. The release build test in `scripts/installer/apply.test.mjs` fails otherwise.
+
 The app Metro config disables Watchman and uses Metro's node crawler for exports. Keep that invariant unless you have verified production app exports on machines with and without Watchman installed; distro Watchman builds can differ in capabilities and change Metro's crawl behavior.
 
 For tighter loops, you can rebuild a single workspace:

@@ -36,6 +36,29 @@ export function pruneBundledClaudeSdkBinaries(release) {
   }
 }
 
+const STANDALONE_APP_BUILD = {
+  appDependencies: "build:app-deps",
+  webInterface: "build:daemon-web-ui",
+};
+const AFTER_SERVER_APP_BUILD = {
+  appDependencies: "build:app-deps:after-server",
+  webInterface: "build:daemon-web-ui:after-app-deps",
+};
+
+/**
+ * `build:server` compiles every shared package the app imports. A release that has the
+ * scripts for building after it runs those, so the shared packages compile once instead of
+ * three times. The installer also builds releases older than itself, which have only the
+ * standalone scripts.
+ */
+function appBuildScripts(release) {
+  const manifest = path.join(release, "package.json");
+  if (!existsSync(manifest)) return STANDALONE_APP_BUILD;
+  const { scripts = {} } = JSON.parse(readFileSync(manifest, "utf8"));
+  const buildsAfterServer = Object.values(AFTER_SERVER_APP_BUILD).every((name) => scripts[name]);
+  return buildsAfterServer ? AFTER_SERVER_APP_BUILD : STANDALONE_APP_BUILD;
+}
+
 export async function buildRelease({
   release,
   revision,
@@ -74,12 +97,13 @@ export async function buildRelease({
       {},
       runCommand,
     );
+  const { appDependencies, webInterface } = appBuildScripts(release);
   const steps = [
     // Builds native addons such as node-pty.
     [["rebuild", "--foreground-scripts"], "dependency-rebuild.log"],
     [["run", "postinstall"], "dependency-patches.log"],
     [["run", "build:server"], "server-build.log"],
-    [["run", "build:app-deps"], "app-deps.log"],
+    [["run", appDependencies], "app-deps.log"],
   ];
   // The server compiler exceeds Node's 2 GiB default on smaller macOS machines.
   // Keep an explicit owner setting last so it can override this build-only default.
@@ -91,7 +115,7 @@ export async function buildRelease({
   pruneBundledClaudeSdkBinaries(release);
   await build(
     "npm",
-    ["run", "build:daemon-web-ui"],
+    ["run", webInterface],
     release,
     path.join(logDir, "web-build.log"),
     { PASEO_BUILD_COMMIT: revision },

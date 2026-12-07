@@ -471,6 +471,70 @@ describe("release build", () => {
       ["run", "postinstall"],
     ]);
   });
+
+  function scriptsOf(file) {
+    return JSON.parse(readFileSync(path.join(REPOSITORY, file), "utf8")).scripts;
+  }
+
+  // build:server, build:app-deps and build:web each compiled protocol, relay, client,
+  // highlight and plugin: three times per release, about a minute of every install.
+  test.each([
+    {
+      name: "this release",
+      scripts: scriptsOf("package.json"),
+      built: ["build:server", "build:app-deps:after-server", "build:daemon-web-ui:after-app-deps"],
+    },
+    {
+      name: "a release from before the after-server scripts",
+      scripts: { "build:server": "", "build:app-deps": "", "build:daemon-web-ui": "" },
+      built: ["build:server", "build:app-deps", "build:daemon-web-ui"],
+    },
+  ])("compiles the shared packages once for $name", async ({ scripts, built }) => {
+    const root = mkdtempSync(path.join(os.tmpdir(), "vorteo-release-build-"));
+    const release = path.join(root, "releases", "abc");
+    const run = fakeRunner();
+    try {
+      mkdirSync(release, { recursive: true });
+      writeFileSync(path.join(release, "package.json"), JSON.stringify({ scripts }));
+      await buildRelease({
+        release,
+        revision: "abc",
+        sourceDirectory: root,
+        logDir: path.join(root, "logs"),
+        runCommand: run,
+      });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+    expect(
+      run
+        .commands()
+        .filter((line) => line.startsWith("npm run build"))
+        .map((line) => line.slice(8)),
+    ).toEqual(built);
+  });
+
+  // The after-server scripts skip work the standalone ones do. A package added to
+  // build:app-deps, or a changed export command, must reach the release build too.
+  test("the after-server scripts leave out only what build:server has built", () => {
+    const root = scriptsOf("package.json");
+    const app = scriptsOf("packages/app/package.json");
+    function workspaceBuilds(script, seen = new Set()) {
+      for (const [, name] of root[script].matchAll(/npm run build --workspace=(\S+)/g))
+        seen.add(name);
+      for (const [, name] of root[script].matchAll(/npm run (build:[\w:-]+)/g))
+        workspaceBuilds(name, seen);
+      return seen;
+    }
+    const once = new Set([
+      ...workspaceBuilds("build:server"),
+      ...workspaceBuilds("build:app-deps:after-server"),
+    ]);
+    expect([...workspaceBuilds("build:app-deps")].filter((name) => !once.has(name))).toEqual([]);
+    expect(app["build:web"]).toBe(
+      `npm --prefix ../.. run build:app-deps && ${app["build:web:export"]}`,
+    );
+  });
 });
 
 describe("lifecycle", () => {
