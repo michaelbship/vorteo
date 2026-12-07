@@ -3260,6 +3260,56 @@ test("blocked-work reviews follow a three-step ladder that only a real prompt re
   expect(blockedReviewDue({ ...conditioned, tasks: [] }, at(5).getTime(), available)).toBe(true);
 });
 
+test("a Claude limit on the thread's own model family is held for that family only", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "paseo-usage-limit-family-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const sessions: SteeringTestSession[] = [];
+  class LimitClient extends TestAgentClient {
+    override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+      const session = new SteeringTestSession(config);
+      sessions.push(session);
+      return session;
+    }
+  }
+  const manager = new AgentManager({
+    clients: { claude: new LimitClient() },
+    registry: storage,
+    logger,
+  });
+  manager.setMessageQueueControl(usageLimitQueue([]));
+  try {
+    const create = (model: string) =>
+      manager.createAgent({ provider: "claude", cwd: workdir, model }, undefined, {
+        workspaceId: undefined,
+      });
+    const fable = await create("claude-fable-5-2");
+    const opus = await create("claude-opus-5-5");
+    // The same Fable limit reaches a Fable thread and, oddly, an Opus thread.
+    for (const session of sessions) {
+      session.pushEvent({
+        type: "turn_failed",
+        provider: "claude",
+        code: "quota_exhausted",
+        error: "You've hit your Fable limit",
+        usageLimit: { window: "seven_day_overage_included", claudeModelFamily: "fable" },
+      });
+    }
+    await vi.waitFor(() => {
+      expect(manager.getAgent(fable.id)?.config.usageLimitHold).toBeDefined();
+      expect(manager.getAgent(opus.id)?.config.usageLimitHold).toBeDefined();
+    });
+    // The Fable thread's hold covers Fable; the Opus thread's covers the whole account.
+    await manager.flush();
+    expect((await storage.get(fable.id))?.config?.usageLimitHold?.claudeModelFamily).toBe("fable");
+    expect(manager.getAgent(opus.id)?.config.usageLimitHold).not.toHaveProperty(
+      "claudeModelFamily",
+    );
+  } finally {
+    await manager.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
 test("a usage limit holds a standalone thread for its reset without pausing it", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "paseo-usage-limit-hold-"));
   const storage = new AgentStorage(join(workdir, "agents"), logger);

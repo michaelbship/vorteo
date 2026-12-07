@@ -1607,13 +1607,21 @@ export class AgentManager {
   /** Records a provider-reported usage stop so the thread can continue after the reset. */
   private holdForUsageLimit(
     agent: ManagedAgent,
-    report: Pick<UsageLimitReport, "resetsAt" | "window"> | undefined,
+    report: Pick<UsageLimitReport, "resetsAt" | "window" | "claudeModelFamily"> | undefined,
   ): void {
     const previous = agent.config.usageLimitHold;
+    // A Claude limit on the thread's own model family leaves the account's other families free.
+    const family =
+      report?.claudeModelFamily &&
+      this.resolveProviderType(agent.provider) === "claude" &&
+      claudeModelFamily(agent.runtimeInfo?.model ?? agent.config.model) === report.claudeModelFamily
+        ? report.claudeModelFamily
+        : undefined;
     agent.config.usageLimitHold = {
       stoppedAt: new Date(this.now()).toISOString(),
       ...(report?.resetsAt ? { resetsAt: report.resetsAt } : {}),
       ...(report?.window ? { window: report.window } : {}),
+      ...(family ? { claudeModelFamily: family } : {}),
       // A stop right after an automatic continuation counts against the retry limit.
       attempts: previous?.releasedAt ? previous.attempts : 0,
       ...(previous?.optOut ? { optOut: true } : {}),

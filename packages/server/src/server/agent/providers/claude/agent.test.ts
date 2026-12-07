@@ -4834,6 +4834,34 @@ describe("ClaudeAgentSession context window usage", () => {
     );
   });
 
+  test("a usage limit that names a model family reports the family", async () => {
+    const session = await createSessionForTest();
+    const text = "You've hit your Fable limit · resets Dec 10 at 6am (America/Los_Angeles)";
+    // Recorded shape of a real Fable stop: the window names no family, the message does.
+    await session.translateMessageToEvents({
+      type: "rate_limit_event",
+      rate_limit_info: {
+        status: "rejected",
+        resetsAt: 1_792_000_000,
+        rateLimitType: "seven_day_overage_included",
+      },
+      uuid: "rate-limit-fable",
+      session_id: "session-1",
+    } as unknown as SDKMessage);
+    const events = await session.translateMessageToEvents(limitResult({ result: text }));
+
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        type: "turn_failed",
+        code: "quota_exhausted",
+        usageLimit: expect.objectContaining({
+          window: "seven_day_overage_included",
+          claudeModelFamily: "fable",
+        }),
+      }),
+    );
+  });
+
   test("an assistant rate-limit error alone stops the turn even when the result reports success", async () => {
     const session = await createSessionForTest();
 

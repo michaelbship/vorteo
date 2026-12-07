@@ -177,6 +177,7 @@ import {
 import {
   AgentUsageLimitSetResumeRequestSchema,
   AgentUsageLimitSetResumeResponseSchema,
+  ClaudeModelFamilySchema,
   UsageLimitHoldSchema,
 } from "./usage-limit.js";
 import {
@@ -4780,6 +4781,9 @@ export const ServerInfoStatusPayloadSchema = z
         // COMPAT(accountQuotaPolicy): added 2026-11-20, retain until 2027-05-20. The daemon
         // stores and returns `accountQuotaPolicy`; it does not enforce floors or pool membership.
         accountQuotaPolicy: z.boolean().optional(),
+        // COMPAT(claudeModelFamilyLimits): added 2026-12-07, retain until 2027-06-07. The daemon
+        // records the Claude model family a usage limit names and holds only that family.
+        claudeModelFamilyLimits: z.boolean().optional(),
         presetFenceSetting: z.boolean().optional(),
         // COMPAT(forwardedGovernance): added 2026-11-23, retain until 2027-05-23. This daemon
         // stores governance forwarded on a host-link create (#360 C2).
@@ -7961,7 +7965,7 @@ export const ProviderUsageForecastSchema = z.object({
 
 export const ProviderUsageWindowSchema = z.object({
   /** Exact, unambiguous family from a Claude model-scoped limit. Absent for older or ambiguous reports. */
-  claudeModelFamily: z.enum(["opus", "sonnet", "haiku", "fable", "mythos"]).optional(),
+  claudeModelFamily: ClaudeModelFamilySchema.optional(),
   /** Exact, unambiguous model group from an Antigravity quota report. Absent when unknown or older daemon. */
   antigravityModelGroup: z.enum(["gemini", "third_party"]).optional(),
   id: z.string(),

@@ -1,5 +1,9 @@
 import { z } from "zod";
 
+/** A Claude model family, whose usage Claude may limit on its own. */
+export const ClaudeModelFamilySchema = z.enum(["opus", "sonnet", "haiku", "fable", "mythos"]);
+export type ClaudeModelFamily = z.infer<typeof ClaudeModelFamilySchema>;
+
 /**
  * A thread that stopped at a provider usage limit and waits for the limit to reset.
  *
@@ -13,6 +17,13 @@ export const UsageLimitHoldSchema = z.object({
   resetsAt: z.string().optional(),
   /** The provider's name for the rejected window, such as `five_hour` or `seven_day`. */
   window: z.string().optional(),
+  /**
+   * COMPAT(claudeModelFamilyLimits): added 2026-12-07. The Claude model family the limit named,
+   * when it was the thread's own family, such as Fable; the account's other families stay free.
+   * Absent means the limit covers the whole account, as every hold did before. A family this
+   * build does not know reads as absent, the cautious meaning, rather than failing the thread.
+   */
+  claudeModelFamily: ClaudeModelFamilySchema.optional().catch(undefined),
   /** Automatic continuations already sent for this stop. */
   attempts: z.number().int().nonnegative(),
   /** When a continuation was queued; the hold clears when a later turn completes. */

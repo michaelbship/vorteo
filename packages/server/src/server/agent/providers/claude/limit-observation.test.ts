@@ -53,6 +53,19 @@ describe("parseClaudeLimitMessage", () => {
     });
   });
 
+  test("reads the model family a limit names", () => {
+    expect(
+      parseClaudeLimitMessage(
+        "You've hit your Fable limit · resets Dec 10 at 6am (America/Los_Angeles)",
+        NOW,
+      ),
+    ).toEqual({ window: null, resetsAt: "2026-12-10T14:00:00.000Z", claudeModelFamily: "fable" });
+    expect(parseClaudeLimitMessage("You've hit your weekly limit", NOW)).not.toHaveProperty(
+      "claudeModelFamily",
+      expect.anything(),
+    );
+  });
+
   test("ignores messages that are not limit stops", () => {
     expect(parseClaudeLimitMessage("Claude run failed: code 1", NOW)).toBeNull();
   });
@@ -85,6 +98,24 @@ describe("ClaudeLimitObservations", () => {
       usageLimit: { resetsAt, window: "five_hour" },
     });
     expect(observations.read("claude-two")).toMatchObject({ window: "session", resetsAt });
+  });
+
+  test("keeps the model family from the message or the reported window", () => {
+    const observations = new ClaudeLimitObservations({ now: () => NOW });
+    // A real Fable stop reported this window, which names no family.
+    observations.record("claude-two", {
+      error: "You've hit your Fable limit · resets Dec 10 at 6am (America/Los_Angeles)",
+      usageLimit: { window: "seven_day_overage_included" },
+    });
+    expect(observations.read("claude-two")).toMatchObject({ claudeModelFamily: "fable" });
+    observations.record("claude-three", {
+      error: "Claude usage limit reached",
+      usageLimit: { window: "seven_day_opus" },
+    });
+    expect(observations.read("claude-three")).toMatchObject({
+      window: "weekly",
+      claudeModelFamily: "opus",
+    });
   });
 
   test("expires an observation without a reset time after seven days", () => {

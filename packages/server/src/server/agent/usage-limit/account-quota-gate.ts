@@ -1,7 +1,11 @@
 import type { ProviderUsage } from "@getpaseo/protocol/messages";
-import type { UsageLimitHold } from "@getpaseo/protocol/usage-limit";
+import type { ClaudeModelFamily, UsageLimitHold } from "@getpaseo/protocol/usage-limit";
 import type { ProviderUsageListResult } from "../../../services/quota-fetcher/service.js";
-import { antigravityTargetGroup, usageForLaunchModel } from "../account-pool/model-windows.js";
+import {
+  antigravityTargetGroup,
+  claudeModelFamily,
+  usageForLaunchModel,
+} from "../account-pool/model-windows.js";
 
 /** Fallback hold duration when a usage stop reports no reset timestamp. */
 export const USAGE_LIMIT_UNKNOWN_RESET_MS = 60 * 60 * 1000;
@@ -10,7 +14,7 @@ export const USAGE_LIMIT_GRACE_MS = 2 * 60 * 1000;
 /** Minimum cooldown between forced usage polls per provider while a waiter stays at 0%. */
 export const FORCE_REFRESH_COOLDOWN_MS = 5 * 60 * 1000;
 
-export type QuotaBucketKey = "gemini" | "third_party" | "*";
+export type QuotaBucketKey = "gemini" | "third_party" | `claude:${string}` | "*";
 
 export type AccountQuotaCheck =
   | { allowed: true }
@@ -45,15 +49,31 @@ interface WaitingAgentEntry {
 }
 
 /**
- * Maps a `(providerType, model)` pair to an Antigravity quota bucket, or `"*"` when the
- * provider shares one pool or the model cannot be narrowed safely (for example orchestrator).
+ * The quota bucket a `(providerType, model)` pair draws on: an Antigravity model group, a
+ * Claude model family, or `"*"` when the provider shares one pool or the model cannot be
+ * narrowed safely (for example orchestrator, or a model id the Claude manifest does not know).
  */
 export function quotaBucketKey(
   providerType: string,
   model: string | null | undefined,
 ): QuotaBucketKey {
-  if (providerType !== "antigravity") return "*";
-  return antigravityTargetGroup(model) ?? "*";
+  if (providerType === "antigravity") return antigravityTargetGroup(model) ?? "*";
+  if (providerType !== "claude") return "*";
+  const family = claudeModelFamily(model);
+  return family ? `claude:${family}` : "*";
+}
+
+/**
+ * The bucket a stop or hold covers. A Claude limit covers only the model family it named, and
+ * only when that is the stopped thread's own family; any other Claude limit covers the account.
+ */
+function stopBucketKey(
+  providerType: string,
+  model: string | null | undefined,
+  family: ClaudeModelFamily | undefined,
+): QuotaBucketKey {
+  if (providerType !== "claude") return quotaBucketKey(providerType, model);
+  return family && claudeModelFamily(model) === family ? `claude:${family}` : "*";
 }
 
 function bucketsOverlap(a: QuotaBucketKey, b: QuotaBucketKey): boolean {
@@ -112,7 +132,7 @@ export class AccountQuotaGate {
 
   recordLiveStop(
     provider: string,
-    stop: { usageLimit?: { resetsAt?: string } },
+    stop: { usageLimit?: { resetsAt?: string; claudeModelFamily?: ClaudeModelFamily } },
     model?: string | null,
   ): void {
     const now = this.now();
@@ -121,7 +141,11 @@ export class AccountQuotaGate {
     if (resetsAt && Number.isFinite(parsedReset) && parsedReset + this.graceMs <= now) {
       return;
     }
-    const bucket = quotaBucketKey(this.options.resolveProviderType(provider), model);
+    const bucket = stopBucketKey(
+      this.options.resolveProviderType(provider),
+      model,
+      stop.usageLimit?.claudeModelFamily,
+    );
     this.invalidateCompletionMarkers(provider, bucket);
     const key = liveStopKey(provider, bucket);
     const hasValidReset = Boolean(resetsAt && Number.isFinite(parsedReset));
@@ -297,7 +321,7 @@ export class AccountQuotaGate {
     let latestHoldEnd: string | undefined;
     for (const entry of heldThreads) {
       if (entry.hold.releasedAt) continue;
-      const holdBucket = quotaBucketKey(providerType, entry.model);
+      const holdBucket = stopBucketKey(providerType, entry.model, entry.hold.claudeModelFamily);
       if (!bucketsOverlap(targetBucket, holdBucket)) continue;
       if (this.isSupersededByCompletion(provider, holdBucket, Date.parse(entry.hold.stoppedAt))) {
         continue;
