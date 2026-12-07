@@ -157,6 +157,7 @@ export interface ProviderSnapshotEntry {
   enabled: boolean;
   source?: "builtin" | "custom";
   error?: string;
+  hostCredentialUnavailable?: true;
   models?: AgentModelDefinition[];
   modes?: AgentMode[];
   fetchedAt?: string;
