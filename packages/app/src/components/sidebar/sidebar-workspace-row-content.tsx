@@ -5,7 +5,6 @@ import { getStatusBucketLabel } from "@/hooks/sidebar-status-view-model";
 import { PINNED_EXPLANATION, STATUS_EXPLANATION, WORKSPACE_BUSY_EXPLANATION } from "./explanations";
 import { useProjectFactory } from "./factory-instructions";
 import { useSidebarWidth } from "./sidebar-width";
-import { TrailingActionScrim } from "@/components/ui/trailing-action-scrim";
 import { WorkspaceLifecycleIndicators } from "@/workspace/lifecycle/indicators";
 import {
   ExecutionEnvironmentIcon,
@@ -18,9 +17,7 @@ import { showsReviewWait } from "@/task-checklist/review-wait";
 import { WorkspaceQueueCount } from "@/message-queue/workspace-queue-count";
 import { WorkspaceOpenQuestionCount } from "@/open-questions/workspace-count";
 import { WorkspaceSubagentCount } from "@/subagents/workspace-count";
-import { useVortonTouch } from "@/vorton-touch";
 
-import { useSidebarActionSize } from "./use-sidebar-action-size";
 import { memo, useMemo, useState, type ReactElement, type ReactNode } from "react";
 import { Text, View, type ViewStyle } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
@@ -57,7 +54,6 @@ import { resolveSidebarWorkspacePrimaryLabel } from "@/components/sidebar/sideba
 import { WorkspaceLabelChip } from "@/workspace-labels/chip";
 import { useWorkspaceLabelDefinitions } from "@/workspace-labels";
 import { SIDEBAR_TRAILING_ICON_SLOT } from "./trailing-icon-slot";
-import { revealOnGroupHover } from "@/styles/hover";
 import {
   SIDEBAR_LIT_OPACITY,
   SidebarRowToneContext,
@@ -65,12 +61,11 @@ import {
   useSidebarRowTone,
 } from "./row-tone";
 
-/**
- * CSS hover group for a workspace row. Mark the row's outer hover target with
- * `hoverGroup(SIDEBAR_WORKSPACE_HOVER_GROUP)`; the title and the kebab follow it in CSS, so they
- * settle when the list reflows under a resting cursor. See docs/hover.md.
- */
-export const SIDEBAR_WORKSPACE_HOVER_GROUP = "sidebar-workspace";
+export {
+  SIDEBAR_WORKSPACE_HOVER_GROUP,
+  SidebarWorkspaceMenuReveal,
+  SidebarWorkspaceTrailingActionSlot,
+} from "./workspace-menu-reveal";
 
 /** Rows stay at full strength only when they want the owner's eye. */
 const ATTENTION_BUCKETS = new Set<SidebarWorkspaceEntry["statusBucket"]>([
@@ -541,25 +536,21 @@ export function resolveTrailingActionVisibility({
 }): {
   trailingPresentation: SidebarWorkspaceTrailingPresentation;
   showKebab: boolean;
+  /** The row keeps the kebab's place at its edge, so its marks never move or sit under it. */
+  reserveMenuSpace: boolean;
   renderSlot: boolean;
 } {
   const hasTrailing = hasSidebarWorkspaceTrailing({ workspace, trailing });
-  const showKebab = hasArchiveAction && !isTouchPlatform && !showShortcut;
+  const reserveMenuSpace = hasArchiveAction && !isTouchPlatform;
+  const showKebab = reserveMenuSpace && !showShortcut;
   let trailingPresentation: SidebarWorkspaceTrailingPresentation = "absent";
   if (hasTrailing) trailingPresentation = showShortcut ? "hidden" : "visible";
   return {
     trailingPresentation,
     showKebab,
+    reserveMenuSpace,
     renderSlot: true,
   };
-}
-
-export function SidebarWorkspaceTrailingActionSlot({ children }: { children: ReactNode }) {
-  return (
-    <View style={styles.trailingRail} testID="sidebar-trailing-rail">
-      {children}
-    </View>
-  );
 }
 
 export function SidebarWorkspaceTrailingDetails({
@@ -659,45 +650,6 @@ export function sidebarMenuBackdrop(
   return "surfaceSidebarHover";
 }
 
-export function SidebarWorkspaceMenuReveal({
-  visible,
-  pinned = false,
-  backdrop,
-  children,
-}: {
-  /** The row offers the kebab. On hover-capable layouts CSS shows it while the row is hovered. */
-  visible: boolean;
-  /** The kebab's menu is open, so the kebab stays shown after the pointer leaves the row. */
-  pinned?: boolean;
-  backdrop: SidebarSurfaceBackdrop;
-  children: ReactNode;
-}) {
-  const actionSize = useSidebarActionSize();
-  const touch = useVortonTouch();
-  // Overlay the trailing content without changing the row's layout.
-  return (
-    <>
-      {touch && visible ? (
-        <View pointerEvents="none" style={[styles.touchMenuSpace, actionSize]} />
-      ) : null}
-      {visible ? (
-        <View
-          testID="sidebar-menu-backdrop"
-          style={[
-            styles.menuEdge,
-            styles.menuBackdrop(backdrop),
-            !touch && !pinned && styles.menuReveal,
-            actionSize,
-          ]}
-        >
-          {!touch ? <TrailingActionScrim backdrop={backdrop} testID="sidebar-menu-fade" /> : null}
-          {children}
-        </View>
-      ) : null}
-    </>
-  );
-}
-
 function FactoryReviewBadge({ workspace }: { workspace: SidebarWorkspaceEntry }) {
   const { t } = useTranslation();
   const state = useProjectFactory(
@@ -720,13 +672,6 @@ function FactoryReviewBadge({ workspace }: { workspace: SidebarWorkspaceEntry })
 const TITLE_LINE_HEIGHT = 20;
 
 const styles = StyleSheet.create((theme) => ({
-  trailingRail: {
-    position: "relative",
-    flexDirection: "row",
-    alignItems: "center",
-    flexShrink: 1,
-    minWidth: 0,
-  },
   trailingDetails: {
     flexDirection: "row",
     alignItems: "center",
@@ -742,19 +687,6 @@ const styles = StyleSheet.create((theme) => ({
     flexShrink: 1000,
     minWidth: 0,
     overflow: "hidden",
-  },
-  menuBackdrop: (backdrop: SidebarSurfaceBackdrop) => ({
-    backgroundColor: theme.colors[backdrop],
-  }),
-  // Stays mounted so CSS can reveal it on row hover and hide it again when the list moves.
-  menuReveal: revealOnGroupHover(SIDEBAR_WORKSPACE_HOVER_GROUP),
-  touchMenuSpace: { flexShrink: 0, marginLeft: 4 },
-  menuEdge: {
-    position: "absolute",
-    right: 0,
-    alignItems: "flex-end",
-    justifyContent: "center",
-    borderRadius: 0,
   },
   alignedRow: { alignItems: "center" },
   alignedActions: { alignItems: "center", gap: 4 },

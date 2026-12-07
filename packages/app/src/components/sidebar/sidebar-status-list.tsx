@@ -904,6 +904,7 @@ function StatusWorkspaceRowInnerContent({
         const {
           trailingPresentation,
           showKebab: showKebabInSlot,
+          reserveMenuSpace,
           renderSlot,
         } = resolveTrailingActionVisibility({
           workspace,
@@ -978,6 +979,7 @@ function StatusWorkspaceRowInnerContent({
                     trailing={trailing}
                     trailingPresentation={trailingPresentation}
                     showKebab={showKebabInSlot}
+                    reserveMenuSpace={reserveMenuSpace}
                     showPinMarker={Boolean(isPinned) && inStatusGroup}
                     isPinned={isPinned}
                     onTogglePin={onTogglePin}
@@ -1008,6 +1010,7 @@ function StatusWorkspaceActionSlot({
   trailing,
   trailingPresentation,
   showKebab,
+  reserveMenuSpace,
   showPinMarker,
   isPinned,
   onTogglePin,
@@ -1027,6 +1030,7 @@ function StatusWorkspaceActionSlot({
   trailing: SidebarWorkspaceTrailing;
   trailingPresentation: SidebarWorkspaceTrailingPresentation;
   showKebab: boolean;
+  reserveMenuSpace: boolean;
   showPinMarker: boolean;
   isPinned?: boolean;
   onTogglePin?: () => void;
@@ -1053,6 +1057,7 @@ function StatusWorkspaceActionSlot({
       <SidebarWorkspaceTrailingDetails workspace={workspace} showPinMarker={showPinMarker} />
       <SidebarWorkspaceMenuReveal
         visible={kebab.showKebab}
+        reserved={reserveMenuSpace}
         pinned={kebab.menuProps.open}
         backdrop={menuBackdrop}
       >

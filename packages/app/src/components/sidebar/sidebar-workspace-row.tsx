@@ -410,6 +410,7 @@ function WorkspaceRowTrailingActions({
   const {
     trailingPresentation,
     showKebab: showKebabInSlot,
+    reserveMenuSpace,
     renderSlot,
   } = resolveTrailingActionVisibility({
     workspace,
@@ -436,6 +437,7 @@ function WorkspaceRowTrailingActions({
           <SidebarWorkspaceTrailingDetails workspace={workspace} />
           <SidebarWorkspaceMenuReveal
             visible={kebab.showKebab}
+            reserved={reserveMenuSpace}
             pinned={kebab.menuProps.open}
             backdrop={menuBackdrop}
           >
