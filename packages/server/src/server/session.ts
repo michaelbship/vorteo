@@ -253,6 +253,12 @@ import {
   listImportableProviderSessions,
   normalizeImportAgentRequest,
 } from "./agent/import-sessions.js";
+import {
+  type ConversationImportDeps,
+  findImportableConversations,
+  importConversations,
+  toConversationPayload,
+} from "./agent/import-conversations.js";
 import { listProjectSuggestions, ProjectSuggestionsRequestError } from "./project-suggestions.js";
 import {
   checkoutLiteFromGitSnapshot,
@@ -3045,8 +3051,20 @@ export class Session {
     return (
       this.dispatchAgentRewindMessage(msg, source) ??
       this.dispatchAgentRelationshipMessage(msg, source) ??
-      this.dispatchAgentTimelineMessage(msg, source)
+      this.dispatchAgentTimelineMessage(msg, source) ??
+      this.dispatchConversationImportMessage(msg)
     );
+  }
+
+  private dispatchConversationImportMessage(msg: SessionInboundMessage): Promise<void> | undefined {
+    switch (msg.type) {
+      case "agent.import.find_conversations.request":
+        return this.handleFindImportConversationsRequest(msg);
+      case "agent.import.import_conversations.request":
+        return this.handleImportConversationsRequest(msg);
+      default:
+        return undefined;
+    }
   }
 
   private dispatchHostServiceMessage(
@@ -6711,6 +6729,85 @@ export class Session {
           timestamp: new Date(),
           type: "error",
           content: `Failed to import agent: ${message}`,
+        },
+      });
+    }
+  }
+
+  private conversationImportDeps(): ConversationImportDeps {
+    return {
+      agentManager: this.agentManager,
+      agentStorage: this.agentStorage,
+      workspaceProvisioning: this.workspaceProvisioning,
+      workspaceRegistry: this.workspaceRegistry,
+      projectRegistry: this.projectRegistry,
+      providerLabel: (provider) => this.providerSnapshotManager.getProviderLabel(provider),
+      isDirectory: (path) => this.filesystem.isDirectory(path),
+      logger: this.sessionLogger,
+    };
+  }
+
+  private async handleFindImportConversationsRequest(
+    msg: Extract<SessionInboundMessage, { type: "agent.import.find_conversations.request" }>,
+  ): Promise<void> {
+    const deps = this.conversationImportDeps();
+    try {
+      const found = await findImportableConversations(deps);
+      this.emit({
+        type: "agent.import.find_conversations.response",
+        payload: {
+          requestId: msg.requestId,
+          conversations: found.conversations.map((conversation) =>
+            toConversationPayload(deps, conversation),
+          ),
+          limitedProviders: found.limitedProviders,
+          providerErrors: found.providerErrors,
+          error: null,
+        },
+      });
+    } catch (error) {
+      this.sessionLogger.error({ err: error }, "Failed to find conversations to import");
+      this.emit({
+        type: "agent.import.find_conversations.response",
+        payload: {
+          requestId: msg.requestId,
+          conversations: [],
+          limitedProviders: [],
+          providerErrors: [],
+          error: error instanceof Error ? error.message : String(error),
+        },
+      });
+    }
+  }
+
+  private async handleImportConversationsRequest(
+    msg: Extract<SessionInboundMessage, { type: "agent.import.import_conversations.request" }>,
+  ): Promise<void> {
+    try {
+      const result = await importConversations(this.conversationImportDeps(), msg, {
+        onItem: (item, completed, total) =>
+          this.emit({
+            type: "agent.import.import_conversations.update",
+            payload: { requestId: msg.requestId, item, completed, total },
+          }),
+        onWorkspaceCreated: (workspace) => this.registerWorkspaceForImportedAgent(workspace),
+      });
+      this.emit({
+        type: "agent.import.import_conversations.response",
+        payload: { requestId: msg.requestId, ...result, error: null },
+      });
+    } catch (error) {
+      this.sessionLogger.error({ err: error }, "Failed to import conversations");
+      this.emit({
+        type: "agent.import.import_conversations.response",
+        payload: {
+          requestId: msg.requestId,
+          dryRun: msg.dryRun === true,
+          items: [],
+          projects: [],
+          otherProjectCount: 0,
+          sources: [],
+          error: error instanceof Error ? error.message : String(error),
         },
       });
     }

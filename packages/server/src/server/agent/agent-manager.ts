@@ -654,6 +654,11 @@ export type ImportablePersistedAgentQueryOptions = ListImportableSessionsOptions
    * built-in importable allowlist + enabled + non-derived rules.
    */
   providerFilter?: Set<string>;
+  /**
+   * Asks each provider for up to this many sessions and keeps all of them, instead of
+   * cutting the merged list at `limit`. A batch import lists every account in full.
+   */
+  limitPerProvider?: number;
 };
 
 export interface ManagedImportableProviderSession extends ImportableProviderSession {
@@ -4309,7 +4314,7 @@ export class AgentManager {
         try {
           const sessions = await withTimeout(
             client.listImportableSessions!({
-              limit: options?.limit,
+              limit: options?.limitPerProvider ?? options?.limit,
               query: options?.query,
               scanLimit: options?.scanLimit,
               cwd: options?.cwd,
@@ -4341,7 +4346,8 @@ export class AgentManager {
     );
     const sessions = providerResults.flatMap((result) => result.sessions);
 
-    const limit = options?.limit ?? 20;
+    const limit =
+      options?.limitPerProvider !== undefined ? sessions.length : (options?.limit ?? 20);
     return {
       sessions: sessions
         .sort((a, b) => b.lastActivityAt.getTime() - a.lastActivityAt.getTime())
