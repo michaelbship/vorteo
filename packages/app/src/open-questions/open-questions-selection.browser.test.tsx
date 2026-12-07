@@ -1,0 +1,201 @@
+import type { AgentQuestion } from "@getpaseo/protocol/agent-questions";
+import React, { act } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { OpenQuestion } from "./card";
+
+vi.mock("expo-router", () => ({
+  usePathname: () => "/",
+  useLocalSearchParams: () => ({}),
+  useGlobalSearchParams: () => ({}),
+  router: { push: vi.fn(), replace: vi.fn(), navigate: vi.fn() },
+  useRouter: () => ({ push: vi.fn(), replace: vi.fn(), navigate: vi.fn() }),
+}));
+vi.mock("@/previews/use-previews", () => ({
+  usePreviewsHttpBase: () => null,
+}));
+vi.mock("@/hooks/use-action-error", () => ({
+  useReportActionError: () => vi.fn(),
+}));
+vi.mock("@/components/toast-host", () => ({
+  ToastHost: () => null,
+}));
+vi.mock("./expanded-modal", () => ({
+  ExpandedOpenQuestionsModal: () => null,
+}));
+vi.mock("@/agent-stream/use-card-disclosure", () => ({
+  CardDisclosureLayoutContext: React.createContext(null),
+  useCardDisclosure: () => [true, vi.fn()],
+}));
+
+const PREVIEW_URL = "https://preview.example.com:32799/vehicle-lab.html?vehicle=jet-headlights";
+
+const CHOICE_QUESTION: AgentQuestion = {
+  id: "q-choice-1",
+  question: "Hexring Mk2 Jet recessed headlights (#380): which design should replace bolt-on pods?",
+  why: `All 5 headlight designs are rendered at ${PREVIEW_URL}. Pick one so we can update src/vehicles/.`,
+  recommendedDefault: "1. Flush cheek chin bays",
+  recommendedOptionIds: ["flush"],
+  status: "open",
+  askedBy: "agent-1",
+  askedAt: "2026-12-06T20:00:00.000Z",
+  blocks: ["task-380"],
+  input: {
+    kind: "choice",
+    allowOther: true,
+    options: [
+      {
+        id: "flush",
+        label: "1. Flush cheek chin bays",
+        description: "Deeply recessed optics tucked cleanly under the cheek chines.",
+      },
+      {
+        id: "boom",
+        label: "2. Boom-nose embedded optics",
+        description: "Dual projector pods integrated along the leading nose cone.",
+      },
+    ],
+  },
+};
+
+const MULTI_QUESTION: AgentQuestion = {
+  id: "q-multi-1",
+  question: "Which lighting passes should ship in the next beta?",
+  why: "Select all passes to include in the shader sweep.",
+  recommendedDefault: "Headlights",
+  recommendedOptionIds: ["headlights"],
+  status: "open",
+  askedBy: "agent-1",
+  askedAt: "2026-12-06T20:05:00.000Z",
+  input: {
+    kind: "multi",
+    allowOther: false,
+    options: [
+      {
+        id: "headlights",
+        label: "Headlights pass",
+        description: "Inspect at https://preview.example.com:32799/headlights.html",
+      },
+    ],
+  },
+};
+
+const TASKS = [
+  {
+    id: "task-380",
+    source: "vorteo" as const,
+    text: "Jet recessed streamlined headlights (#380)",
+    completed: false,
+  },
+];
+const NON_SELECTABLE_HOST_STYLE: React.CSSProperties = { userSelect: "none" };
+const NOOP = () => {};
+const NOOP_DISMISS = async () => {};
+
+function findElementContainingText(root: HTMLElement, needle: string): HTMLElement | null {
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  let node = walker.nextNode();
+  while (node) {
+    if (node.textContent?.includes(needle) && node.parentElement) {
+      return node.parentElement;
+    }
+    node = walker.nextNode();
+  }
+  return null;
+}
+
+beforeEach(() => {
+  vi.stubGlobal("React", React);
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+});
+
+afterEach(() => {
+  window.getSelection()?.removeAllRanges();
+  document.body.innerHTML = "";
+});
+
+describe("OpenQuestion text selection inside primary content region", () => {
+  it("allows selecting question text, rationale URLs, and option descriptions while keeping controls non-selectable", () => {
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    try {
+      act(() => {
+        root.render(
+          <div style={NON_SELECTABLE_HOST_STYLE} data-testid="primary-content-host">
+            <OpenQuestion
+              serverId="srv-1"
+              question={CHOICE_QUESTION}
+              tasks={TASKS}
+              first
+              canAnswer
+              pending={false}
+              onAnswer={NOOP}
+              canDismiss
+              onDismiss={NOOP_DISMISS}
+            />
+            <OpenQuestion
+              serverId="srv-1"
+              question={MULTI_QUESTION}
+              tasks={TASKS}
+              first={false}
+              canAnswer
+              pending={false}
+              onAnswer={NOOP}
+            />
+          </div>,
+        );
+      });
+
+      const titleEl = findElementContainingText(container, "Hexring Mk2 Jet recessed headlights");
+      const whyEl = findElementContainingText(container, PREVIEW_URL);
+      const choiceDescEl = findElementContainingText(container, "Deeply recessed optics");
+      const multiDescEl = findElementContainingText(container, "headlights.html");
+      const metaEl = findElementContainingText(container, "Asked ");
+
+      expect(titleEl).not.toBeNull();
+      expect(whyEl).not.toBeNull();
+      expect(choiceDescEl).not.toBeNull();
+      expect(multiDescEl).not.toBeNull();
+      expect(metaEl).not.toBeNull();
+
+      expect(getComputedStyle(titleEl!).userSelect).toBe("text");
+      expect(getComputedStyle(whyEl!).userSelect).toBe("text");
+      expect(getComputedStyle(choiceDescEl!).userSelect).toBe("text");
+      expect(getComputedStyle(multiDescEl!).userSelect).toBe("text");
+      expect(getComputedStyle(metaEl!).userSelect).toBe("text");
+
+      // Verify a real browser DOM selection extracts the exact preview URL from the rationale text.
+      const textNode = whyEl!.firstChild;
+      expect(textNode?.nodeType).toBe(Node.TEXT_NODE);
+      const fullText = textNode!.textContent ?? "";
+      const start = fullText.indexOf(PREVIEW_URL);
+      expect(start).toBeGreaterThanOrEqual(0);
+      const range = document.createRange();
+      range.setStart(textNode!, start);
+      range.setEnd(textNode!, start + PREVIEW_URL.length);
+      const selection = window.getSelection();
+      selection?.removeAllRanges();
+      selection?.addRange(range);
+      expect(selection?.toString()).toBe(PREVIEW_URL);
+
+      // Verify interactive controls remain non-selectable for clean clicking/dragging usability.
+      const controlIds = [
+        "open-question-task-task-380",
+        "open-question-option-q-choice-1-flush",
+        "open-question-add-note-q-choice-1",
+        "open-question-other-q-choice-1",
+        "open-question-delete-q-choice-1",
+        "open-question-option-q-multi-1-headlights",
+      ];
+      for (const testId of controlIds) {
+        const el = container.querySelector(`[data-testid="${testId}"]`) as HTMLElement | null;
+        expect(el, testId).not.toBeNull();
+        expect(getComputedStyle(el!).userSelect, testId).toBe("none");
+      }
+    } finally {
+      act(() => root.unmount());
+    }
+  });
+});

@@ -2,6 +2,22 @@
 
 The initial baseline is cumulative; older entries do not cover every maintenance commit. Historical version labels are preserved. Paseo release history remains in the [upstream changelog](CHANGELOG.md); the [customizations inventory](docs/vorteo-customizations.md) describes current fork capabilities and limitations.
 
+## 26.12.700 - 2026-12-07
+
+Release preparation for 26.12.700: 26.12.602 plus the multi-segment reply fix. 26.12.600, 26.12.601 and 26.12.602 were not tagged.
+
+### Fixes
+
+- Preserve unique row IDs for multi-segment streaming assistant messages across page reload, cached timeline paint, canonical replacement, and forward catch-up so live updates neither trigger duplicate React keys nor get dropped on flush.
+
+## 26.12.602 - 2026-12-06
+
+Release preparation for 26.12.602: 26.12.601 plus text selection in Open Questions cards.
+
+### Live tweaks
+
+- Allow selecting text and preview URLs inside Open Questions cards, option descriptions, answered summaries, and approval details while keeping interactive buttons and checkboxes non-selectable.
+
 ## 26.12.601 - 2026-12-06
 
 Release preparation for 26.12.601: 26.12.600 plus the turn-collapse fix. 26.12.600 was not tagged.

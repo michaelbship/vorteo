@@ -12,7 +12,7 @@ import { Button } from "@/components/ui/button";
 import { FormTextInput } from "@/components/ui/form-field";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { Tooltip, TooltipContent, TooltipText, TooltipTrigger } from "@/components/ui/tooltip";
-import { isWeb } from "@/constants/platform";
+import { isNative, isWeb } from "@/constants/platform";
 import { usePreviewsHttpBase } from "@/previews/use-previews";
 import { hoverStyle } from "@/styles/hover";
 import { useIsOnSidebarSurface } from "@/styles/surface-backdrop";
@@ -476,7 +476,9 @@ function OptionList({
               />
             </View>
             {option.description ? (
-              <Text style={styles.description}>{option.description}</Text>
+              <Text selectable={isNative || undefined} style={styles.description}>
+                {option.description}
+              </Text>
             ) : null}
           </View>
         ))}
@@ -499,6 +501,14 @@ function OptionList({
               onToggle={onToggle}
               testID={`${testIDPrefix}-option-${question.id}-${option.id}`}
             />
+            {option.description ? (
+              <Text
+                selectable={isNative || undefined}
+                style={[styles.description, styles.checkDescription]}
+              >
+                {option.description}
+              </Text>
+            ) : null}
           </View>
           <OptionMediaTile
             option={option}
@@ -576,7 +586,6 @@ function CheckRow({
           {option.label}
           {recommended ? <Text style={styles.recommendedTag}> · Recommended</Text> : null}
         </Text>
-        {option.description ? <Text style={styles.description}>{option.description}</Text> : null}
       </View>
     </PressHighlight>
   );
@@ -618,6 +627,7 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "center",
     justifyContent: "center",
     flexShrink: 0,
+    ...(isWeb ? { userSelect: "none" as const } : {}),
     _web: { color: theme.colors.foregroundMuted },
   },
   deleteButtonDesktop: { width: 32, height: 32 },
@@ -661,17 +671,20 @@ const styles = StyleSheet.create((theme) => ({
   optionRowSidebarHoverable: hoverStyle({ backgroundColor: theme.colors.surfaceSidebarHover }),
   optionRowRaisedHoverable: hoverStyle({ backgroundColor: theme.colors.surface2 }),
   optionButtonWrap: { flexShrink: 1, alignItems: "flex-start" },
-  optionCheckWrap: { flex: 1, minWidth: 0 },
+  optionCheckWrap: { flex: 1, minWidth: 0, gap: theme.spacing[0.5] },
   checkRow: {
     flexDirection: "row",
     alignItems: "flex-start",
     gap: theme.spacing[2],
+    ...(isWeb ? { userSelect: "none" as const } : {}),
   },
+  checkDescription: { paddingLeft: 18 + theme.spacing[2] },
   checkText: { flex: 1, minWidth: 0, gap: theme.spacing[0.5] },
   label: { color: theme.colors.foreground, fontSize: theme.fontSize.base },
   recommendedTag: { color: theme.colors.foregroundMuted },
   description: {
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.base,
+    ...(isWeb ? { userSelect: "text" as const } : {}),
   },
 }));

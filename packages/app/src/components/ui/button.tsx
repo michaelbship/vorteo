@@ -109,6 +109,7 @@ const styles = StyleSheet.create((theme) => {
       borderRadius: theme.borderRadius.lg,
       borderWidth: 1,
       borderColor: "transparent",
+      ...(isWeb ? { userSelect: "none" as const } : {}),
     },
     md: {
       ...geometry.buttonMd,

@@ -5,7 +5,7 @@ import { Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useShallow } from "zustand/shallow";
 import { PressHighlight } from "@/components/ui/press-highlight";
-import { isWeb } from "@/constants/platform";
+import { isNative, isWeb } from "@/constants/platform";
 import { useSessionStore } from "@/stores/session-store";
 import type { Theme } from "@/styles/theme";
 import type { TodoEntry } from "@/types/stream";
@@ -152,7 +152,9 @@ export const InlineTimelineQuestion = memo(function InlineTimelineQuestion({
             <ThemedChevronDown size={16} uniProps={mutedIcon} />
             <Text style={styles.answeredQuestion}>{question.question}</Text>
           </PressHighlight>
-          <Text style={styles.answeredAnswer}>{`Answer: ${question.answer ?? ""}`}</Text>
+          <Text selectable={isNative || undefined} style={styles.answeredAnswerSelectable}>
+            {`Answer: ${question.answer ?? ""}`}
+          </Text>
         </View>
       ) : (
         <OpenQuestion
@@ -216,6 +218,11 @@ const styles = StyleSheet.create((theme) => ({
   answeredAnswer: {
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.sm,
+  },
+  answeredAnswerSelectable: {
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.sm,
+    ...(isWeb ? { userSelect: "text" as const } : {}),
   },
   answeredExpanded: {
     padding: theme.spacing[3],

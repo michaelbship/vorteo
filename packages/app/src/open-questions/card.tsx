@@ -15,6 +15,7 @@ import { CardDisclosureLayoutContext, useCardDisclosure } from "@/agent-stream/u
 import { AdaptiveModalSheet } from "@/components/adaptive-modal-sheet";
 import { Button } from "@/components/ui/button";
 import { CountBadge } from "@/components/ui/count-badge";
+import { isNative, isWeb } from "@/constants/platform";
 import { useReportActionError } from "@/hooks/use-action-error";
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
@@ -332,8 +333,10 @@ function DeleteQuestionModal({
       testID={`${testIDPrefix}-delete-modal-${question.id}`}
     >
       <View style={styles.confirmContent}>
-        <Text style={styles.confirmQuestion}>{question.question}</Text>
-        <Text style={styles.confirmBody}>
+        <Text selectable={isNative || undefined} style={styles.confirmQuestion}>
+          {question.question}
+        </Text>
+        <Text selectable={isNative || undefined} style={styles.confirmBody}>
           Delete this open question without answering? The thread will not receive a response.
         </Text>
       </View>
@@ -409,12 +412,16 @@ export function OpenQuestion({
       accessibilityState={highlighted ? HIGHLIGHTED_STATE : undefined}
     >
       {context}
-      <Text style={styles.title}>{question.question}</Text>
-      <Text style={styles.muted}>{question.why}</Text>
+      <Text selectable={isNative || undefined} style={styles.title}>
+        {question.question}
+      </Text>
+      <Text selectable={isNative || undefined} style={styles.muted}>
+        {question.why}
+      </Text>
       {blocks.length > 0 ? (
         <BlockedTasks blocks={blocks} onShowTasks={onShowTasks} testIDPrefix={testIDPrefix} />
       ) : null}
-      <Text style={styles.meta}>
+      <Text selectable={isNative || undefined} style={styles.meta}>
         {`Asked ${formatTimeAgo(askedAt)}`}
         {defaultAt ? ` · Recommended default applies after ${defaultAt}` : ""}
       </Text>
@@ -458,7 +465,7 @@ function BlockedTasks({
   const showTasks = onShowTasks ?? expandTasks;
   return (
     <View style={styles.blocks}>
-      <Text style={styles.meta}>Blocks</Text>
+      <Text style={styles.blocksLabel}>Blocks</Text>
       {blocks.map((task) => (
         <Button
           key={task.id}
@@ -505,13 +512,17 @@ export function AnsweredQuestions({
               style={[styles.question, taskCardStyles.proseInset]}
               testID={`answered-question-${question.id}`}
             >
-              <Text style={styles.answeredTitle}>{question.question}</Text>
-              <Text style={styles.muted}>
+              <Text selectable={isNative || undefined} style={styles.answeredTitle}>
+                {question.question}
+              </Text>
+              <Text selectable={isNative || undefined} style={styles.muted}>
                 <Text style={styles.label}>Answer: </Text>
                 {question.answer}
               </Text>
               {question.answeredAt ? (
-                <Text style={styles.meta}>{answeredMeta(question)}</Text>
+                <Text selectable={isNative || undefined} style={styles.meta}>
+                  {answeredMeta(question)}
+                </Text>
               ) : null}
             </View>
           ))
@@ -537,11 +548,25 @@ const styles = StyleSheet.create((theme) => ({
     color: theme.colors.foreground,
     fontSize: theme.fontSize.base,
     fontWeight: theme.fontWeight.medium,
+    ...(isWeb ? { userSelect: "text" as const } : {}),
   },
   // Every line in this card is something the owner needs to read, so none of it is small print.
-  answeredTitle: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.base },
-  muted: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.base },
-  meta: { color: theme.colors.foregroundExtraMuted, fontSize: theme.fontSize.base },
+  answeredTitle: {
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.base,
+    ...(isWeb ? { userSelect: "text" as const } : {}),
+  },
+  muted: {
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.base,
+    ...(isWeb ? { userSelect: "text" as const } : {}),
+  },
+  meta: {
+    color: theme.colors.foregroundExtraMuted,
+    fontSize: theme.fontSize.base,
+    ...(isWeb ? { userSelect: "text" as const } : {}),
+  },
+  blocksLabel: { color: theme.colors.foregroundExtraMuted, fontSize: theme.fontSize.base },
   label: { color: theme.colors.foregroundMuted, fontWeight: theme.fontWeight.medium },
   empty: { paddingVertical: theme.spacing[2] },
   blocks: {
@@ -557,10 +582,12 @@ const styles = StyleSheet.create((theme) => ({
     color: theme.colors.foreground,
     fontSize: theme.fontSize.base,
     fontWeight: theme.fontWeight.medium,
+    ...(isWeb ? { userSelect: "text" as const } : {}),
   },
   confirmBody: {
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.base,
     lineHeight: 20,
+    ...(isWeb ? { userSelect: "text" as const } : {}),
   },
 }));

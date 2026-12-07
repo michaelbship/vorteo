@@ -13,7 +13,7 @@ import { useSidebarActionSize } from "@/components/sidebar/use-sidebar-action-si
 import { Button } from "@/components/ui/button";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { Tooltip, TooltipContent, TooltipText, TooltipTrigger } from "@/components/ui/tooltip";
-import { isWeb } from "@/constants/platform";
+import { isNative, isWeb } from "@/constants/platform";
 import { selectPendingArchiveAgentIds, usePendingArchiveState } from "@/hooks/use-archive-agent";
 import { useHosts } from "@/runtime/host-runtime";
 import { useShallow } from "zustand/shallow";
@@ -419,11 +419,11 @@ function QuestionContext({
   return (
     <View style={styles.origin}>
       <View style={styles.originText}>
-        <Text style={styles.thread} numberOfLines={1}>
+        <Text selectable={isNative || undefined} style={styles.thread} numberOfLines={1}>
           {threadTitle}
         </Text>
         {origin ? (
-          <Text style={styles.project} numberOfLines={1}>
+          <Text selectable={isNative || undefined} style={styles.project} numberOfLines={1}>
             {origin}
           </Text>
         ) : null}
@@ -449,8 +449,13 @@ const styles = StyleSheet.create((theme) => ({
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.base,
     fontWeight: theme.fontWeight.medium,
+    ...(isWeb ? { userSelect: "text" as const } : {}),
   },
-  project: { color: theme.colors.foregroundExtraMuted, fontSize: theme.fontSize.base },
+  project: {
+    color: theme.colors.foregroundExtraMuted,
+    fontSize: theme.fontSize.base,
+    ...(isWeb ? { userSelect: "text" as const } : {}),
+  },
   modalApprovals: {
     borderRadius: theme.borderRadius.lg,
     borderWidth: 1,
