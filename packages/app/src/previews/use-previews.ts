@@ -12,7 +12,7 @@ import {
 import { useSessionStore } from "@/stores/session-store";
 import { resolveDaemonDownloadTarget } from "@/stores/download-store";
 import { buildPairUrl, withRating } from "./model";
-import { openBrowserLater } from "./open-browser";
+import { openBrowserLater, type BrowserTarget } from "./open-browser";
 
 export function previewsQueryKey(serverId: string, agentId: string) {
   return ["previews", serverId, agentId] as const;
@@ -49,8 +49,10 @@ export function usePreviewsHttpBase(serverId: string): string | null {
 
 /**
  * The previews of one thread's workspace. The daemon scopes the list to the workspace of
- * the thread that asks, so nothing from another workspace reaches the app. A `previews.changed` push
- * or a reconnect refetches it, and each action's response replaces it.
+ * the thread that asks, so nothing from another workspace reaches the app. It is fetched on mount,
+ * each action's response replaces it, and conversation tiles and links refetch it on demand. The
+ * daemon's `previews.changed` broadcast would refetch it, but clients that use owned
+ * subscriptions refuse that broadcast.
  */
 export function usePreviewsGallery(serverId: string, agentId: string, enabled: boolean) {
   const client = useHostRuntimeClient(serverId);
@@ -153,13 +155,15 @@ export function usePreviewsActions(serverId: string, agentId: string, httpBase: 
 
   const { mutate } = mutation;
   const openInBrowser = useCallback(
-    (version: PreviewVersion) => {
+    (version: PreviewVersion, openedTarget?: BrowserTarget) => {
       if (!client || !connected || !httpBase) {
+        openedTarget?.cancel();
         reportError(new Error("Opening previews needs a direct connection to this host."));
         return;
       }
-      // Open the tab during the tap, before the ticket round trip spends the user activation.
-      const target = openBrowserLater();
+      // Open the tab during the tap, before the ticket round trip spends the user activation. A
+      // caller that had to look the version up first opened it already.
+      const target = openedTarget ?? openBrowserLater();
       client
         .previewsAction({ kind: "ticket" }, agentId)
         .then(({ ticket }) => {
