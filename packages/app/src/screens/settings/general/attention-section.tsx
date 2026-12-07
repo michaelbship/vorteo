@@ -37,7 +37,7 @@ function useInstallationItems() {
   );
   const upgrades = useInstallationUpgradeStatus(useInstallationOwnerClient());
   return {
-    items: systemHealthItems(state, upgradesStillOpen(upgrades.data)),
+    items: systemHealthItems(state, upgradesStillOpen(upgrades.data), upgrades.data),
     unlocked: state?.unlocked === true,
   };
 }

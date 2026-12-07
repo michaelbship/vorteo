@@ -10,6 +10,7 @@ import type {
 import {
   activeUpgrade,
   coordinatorFollowView,
+  failedUpgradesNeedingReview,
   DELEGATION_VISIBLE_POLL_MS,
   installationChangesPollMs,
   sourceUpgradesPollMs,
@@ -18,6 +19,7 @@ import {
   pendingUpgradeDecisions,
   upgradeDecisions,
   restoreProgress,
+  shownFinishedUpgrade,
   snapshotPartsSummary,
   snapshotReasonLabel,
   snapshotRestorePlan,
@@ -196,6 +198,71 @@ describe("release upgrades", () => {
     };
     expect(upgradesStillOpen(status)).toHaveLength(0);
     expect(upgradesStillOpen(upgrades([failed], null))).toHaveLength(1);
+  });
+
+  // 7 December 2026: an update-check offer of 26.12.700 failed at its snapshot step, then the
+  // installer put a build of 26.12.700 on the Host another way, which writes no upgrade record.
+  // The coordinator reports the installed version, the same one its update check reads, so the
+  // failure resolves itself once the Host was installed again at that release or newer.
+  describe("a failed upgrade the installation was installed past another way", () => {
+    const before = "1".repeat(40);
+    const release = "a".repeat(40);
+    const other = "c".repeat(40);
+    const steps = ["snapshot", "fetch", "host", "coordinator", "dev"] as const;
+    function failedAt(step: (typeof steps)[number], origin: "owner" | "update-check") {
+      const failed = steps.indexOf(step);
+      return {
+        ...upgrade("failed", "2026-12-07T18:53:25.000Z", "release-26.12.700"),
+        origin,
+        sourceCommit: release,
+        previousCommit: before,
+        steps: steps.map((name, index) => {
+          let state = index < failed ? "succeeded" : "skipped";
+          if (index === failed) state = "failed";
+          return { name, status: state, detail: "" };
+        }),
+      } as InstallationUpgrade;
+    }
+    function installed(
+      sourceCommit: string,
+      version: string | undefined,
+    ): UpgradeStatus["current"] {
+      return { sourceCommit, release: null, ...(version ? { version } : {}) };
+    }
+
+    // Where the Host is now: still on the commit the upgrade started from, on the release's own
+    // commit, or on another commit installed since.
+    const hosts = { "its start": before, "the release": release, "another build": other };
+    it.each([
+      ["snapshot", "update-check", "another build", "26.12.700", 0],
+      ["fetch", "update-check", "the release", "26.12.700", 0],
+      ["snapshot", "update-check", "another build", "26.12.800", 0],
+      ["snapshot", "owner", "another build", "26.12.700", 0],
+      ["snapshot", "update-check", "its start", "26.12.600", 1],
+      ["snapshot", "update-check", "another build", "26.12.600", 1],
+      ["snapshot", "update-check", "another build", undefined, 1],
+      ["host", "update-check", "the release", "26.12.700", 1],
+      ["host", "update-check", "another build", "26.12.700", 0],
+      ["dev", "update-check", "the release", "26.12.700", 1],
+      ["dev", "update-check", "another build", "26.12.700", 0],
+    ] as const)(
+      "failed at %s (%s), Host now on %s at version %s: %i still open",
+      (step, origin, host, version, open) => {
+        const failed = failedAt(step, origin);
+        const status = { ...upgrades([failed], null), current: installed(hosts[host], version) };
+        expect(upgradesStillOpen(status)).toHaveLength(open);
+        expect(failedUpgradesNeedingReview(status)).toHaveLength(open);
+        // Resolved, it no longer sits beside the Updates status or in Open questions.
+        expect(shownFinishedUpgrade(status) === null).toBe(open === 0);
+        const automatic = { ...status, upgrades: [{ ...failed, automatic: true }] };
+        expect(
+          installationUpdateEntry({
+            ...automatic,
+            policy: { mode: "automatic", channel: "stable" },
+          })?.kind ?? null,
+        ).toBe(open ? "notice" : null);
+      },
+    );
   });
 
   it("finds the active and the latest finished upgrade", () => {
