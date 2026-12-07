@@ -49,9 +49,10 @@ export type Installation = string;
 export type Lane = "intake" | "merge" | "delivery" | "releaseBuild" | "mechanic";
 /**
  * Runners are agents the daemon opens for one job and closes. `foreman-op` is an operational
- * Foreman session (1.12, 1.18); `mechanic` is a Mechanic session opened on an event.
+ * Foreman session (1.12, 1.18); `mechanic` is a Mechanic session opened on an event; `scout`
+ * is a lightweight, read-only forensic investigator decoupled from Builder worktrees and claims.
  */
-export type RunnerRole = "lead" | "reviewer" | "delivery" | "foreman-op" | "mechanic";
+export type RunnerRole = "lead" | "reviewer" | "delivery" | "foreman-op" | "mechanic" | "scout";
 
 /** Bumped on any change a peer must understand; carried by leases and presence. */
 export const LEAN_PROTOCOL_MAJOR = 1;
@@ -367,6 +368,8 @@ export interface LeanLedger {
   } | null;
   /** This machine's settings, never written to the repository. */
   local: { runners: number; heavyQueueLimit: number };
+  /** Optional owner-controlled issue queue order; listed issues claim ahead of default sorting. */
+  priorityOrder?: number[];
   /** Last completed reconcile pass; read by the watchdog's own timer. */
   loopBeat: string | null;
 }

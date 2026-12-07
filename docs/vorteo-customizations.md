@@ -1,5 +1,125 @@
 # Vorteo customizations beyond Paseo
 
+Release preparation review: assembled 26.12.600 from main after pull requests 841 through 844 and their 59 change fragments. Preparation changes no product behavior, README overview or onboarding. Public notes cover the release since stable 26.11.2800 and beta 26.12.200.
+
+Maintenance review (2026-12-06): Live tweak by ce9e32f3-429e-43ee-adcb-77f8cc8c00d2: Add the read-only Scout forensics role and charter, enforce non-blocking factory-floor foreman discipline in the Lean Lead charter, add owner-only factory.lean.reprioritize queue ordering, and upgrade Lean overview to the shared kanban Floor Board with machine badges, clickable runner chips, and unified open project questions.
+
+Maintenance review (2026-12-06): Live tweak by Open Questions modal & Artifacts: Keep Artifacts gallery mode at two columns at narrow sidebar widths
+
+Maintenance review (2026-12-06): Live tweak by Open Questions modal & Artifacts: feat(previews): add optional live preview row thumbnails and open-workspace arrow
+
+Maintenance review (2026-12-06): Live tweak by Open Questions modal & Artifacts: ui(open-questions): match media gallery modal size to expanded open questions sheet
+
+Maintenance review (2026-12-06): Live tweak by Open Questions modal & Artifacts: ui(sidebar): use surfaceSidebarHover for sidebar ghost buttons and option rows via SidebarSurfaceContext
+
+Maintenance review (2026-12-06): Live tweak by Open Questions modal & Artifacts: Use BrushCleaning icon for Clear artifacts toolbar button
+
+Maintenance review (2026-12-06): Live tweak by Open Questions modal & Artifacts: feat(open-questions): add lower-right delete button with confirmation modal
+
+Maintenance review (2026-12-06): Live tweak by Open Questions modal & Artifacts: Add non-clickable full-row hover highlight to question option rows
+
+Maintenance review (2026-12-06): Live tweak by Open Questions modal & Artifacts: fix(sidebar): keep top workspace section at >=25% height across dragged global cards
+
+Maintenance review (2026-12-06): Live tweak by Open Questions modal & Artifacts: Overlay artifact title and type on a full-width shaded bottom bar and move stars to upper left
+
+Maintenance review (2026-12-06): Live tweak by Open Questions modal & Artifacts: ui(sidebar): add vertical padding to All Factories hover block and document multi-line hover padding
+
+Maintenance review (2026-12-06): Live tweak by ce9e32f3-429e-43ee-adcb-77f8cc8c00d2: Preserve substantive and wakeup-separated assistant replies across background task notifications and multi-wakeup continuations in live streaming and post-reload hydration.
+
+Maintenance review (2026-12-06): Live tweak by Open Questions modal & Artifacts: Use BrushCleaning sweep icon to clear individual artifacts
+
+Maintenance review (2026-12-06): Live tweak by Open Questions and Artifacts UI: Fix web notification click handler fallback for missing addEventListener, un-nest open-file button in ExpandableBadge, fix DOM prop and string subtitle warnings, forward uncaught browser errors to Metro live-dev logs, add live-dev console-errors CLI and status summary, and document automatic Lab console self-healing.
+
+Maintenance review (2026-12-06): Live tweak by Open Questions modal & Artifacts: ui(sidebar): align row hover fills on surfaceSidebarHover and document token contract
+
+Maintenance review (2026-12-06): Live tweak by Open Questions modal & Artifacts: Use trash icon for per-artifact remove button
+
+Maintenance review (2026-12-06): Live tweak by Open Questions modal & Artifacts: ui(previews): redesign live preview rows as borderless 2-line sidebar rows (Option A)
+
+Maintenance review (2026-12-06): Live tweak by Open Questions modal & Artifacts: Match sidebar accordion hover margins and expand button to workspace rows, and wire Live Previews start/stop/delete buttons
+
+Maintenance review (2026-12-06): Live tweak by Open Questions modal & Artifacts: ui(previews): confirm before deleting a live preview from the sidebar
+
+Maintenance review (2026-12-06): Live tweak by ce9e32f3-429e-43ee-adcb-77f8cc8c00d2: Honor configured providers.reviewer and providers.acceptance across Host issue gates, delivery Host gate, dedicated security review, and macOS Codex confinement, and fail fast with actionable diagnostics when issueGates declare an unprovisioned boundary.
+
+Maintenance review (2026-12-06): Live tweak by Open Questions modal & Artifacts: ui(button): use solid borderless primary and secondary button fills across app and Factory overview
+
+Maintenance review (2026-12-05): Live tweak by e4d4f58f-dd9a-4c28-aff1-eb34e78e5980: Add embedded multi-image option previews and full-screen gallery lightbox with direct option selection to Open Questions (plus inline conversation rendering with bottom-dock deduplication); rename Previews to Artifacts keeping 5-star ratings and adding quick/agent clearing plus pinned live-preview recovery rows; add global Live Previews accordion above Open Questions in the left sidebar.
+
+Maintenance review (2026-12-05): Live tweak by Open Questions modal & Artifacts: Keep sidebar footer sections edge-to-edge when collapsed and expanded
+
+Maintenance review (2026-12-05): Live tweak by Open Questions modal & Artifacts: Add expanded Open Questions focus modal with search, filters, outline rail, and stacked gallery support
+
+Maintenance review (2026-12-05): Live tweak by e4d4f58f-dd9a-4c28-aff1-eb34e78e5980: Fix question-media ask-retry conflict detection using SHA-256 content hashes and roll back newly frozen question-media directories when an ask or update fails (plus remove retired media on updates).
+
+Maintenance review (2026-12-05): Live tweak by e4d4f58f-dd9a-4c28-aff1-eb34e78e5980: Pin the Artifacts filter input, compact Thread/Workspace and Newest/Rated pills, small-thumbnails vs full-width-cards layout toggle, and Clear control inside TaskCard's fixed header so it stays on top while scrolling.
+
+Maintenance review (2026-12-05): Live tweak by Open Questions modal & Artifacts: Condense Artifacts toolbar into one line with filter menu, tooltips, clear modal, and Live Preview icon controls
+
+Maintenance review (2026-12-05): Live tweak by e4d4f58f-dd9a-4c28-aff1-eb34e78e5980: Replace bulky double-row SegmentedControl pills in Artifacts with a compact single-row pill rail (Thread/Workspace and Newest/Top rated), preserve distinct live-preview URL lineages on the same origin, and include standalone shared live preview URLs in the global Live previews sidebar accordion.
+
+Maintenance review (2026-12-05): Live tweak by Open Questions modal & Artifacts: Scope live preview row matching by lineage and workspace to preserve same-origin siblings
+
+Maintenance review (2026-12-05): Live tweak by e4d4f58f-dd9a-4c28-aff1-eb34e78e5980: Clone foreign question-media IDs into independent per-question directories so updating one question never deletes assets referenced by another, and serialize option media freezing so failed siblings never race with rollback cleanup.
+
+Maintenance review (2026-12-05): The preview disclosure uses the existing button height and removes the outer header and body padding while folded.
+
+Maintenance review (2026-12-05): The attachment-summary test fixture supplies the globe icon used by the task card.
+
+Maintenance review (2026-12-04): Live tweak by Fix short questions card: Let resized right-hand column cards expand into unused space when other cards fit or are collapsed, size a lone open card automatically without a resize handle, and require the 6px drag threshold on web card-height handles so slight clicks do not lock card heights.
+
+Maintenance review (2026-12-03): Restores upstream's three-argument `steerOrReplaceActiveTurn` call for non-deferring prompts, which the upstream schedule service test asserts. Behavior is unchanged. README overview and onboarding are unchanged.
+
+Maintenance review (2026-12-03): Added pending restart-steer retry (retrying only explicit unavailable responses, preserving one stable delivery ID per drain/agent/turn, and identity-checking pending entry removal on cancellation/replacement) in `AgentManager`, synchronous empty-text flush in `useAgentInputDraft` plus live editor snapshot fallback in `Composer`, fresh `activeTurnId` lookup in `useMessageQueue`, and unpaused `send_now` turn-transition handling in `QueueDeliveryWorker`/`AgentManager`, with focused tests for all paths.
+
+Maintenance review (2026-12-03): Added both icons to the browser test fixture after the app job failed during dependency scanning.
+
+Maintenance review (2026-12-03): Workspace and Settings navigation use the same status controls. On phones, the settings header continues to show running maintenance.
+
+Maintenance review (2026-12-03): Shared settings disclosures preserve search reveals, health jumps and nested row layouts. The README and installation guide describe the independent sidebar install row.
+
+Maintenance review (2026-12-03): Removed the notice and the browser test steps that dismissed it. Project Settings and worktree execution are unchanged.
+
+Maintenance review (2026-12-03): The daemon records the retry time across restarts. Review admission still checks owner pauses, account quota, competing work and review budgets.
+
+Maintenance review (2026-12-03): Agent messages sent with the default steer behavior no longer replace a running turn that refuses the steer. They wait for the turn boundary, retry every 30 seconds in case the turn becomes steerable, and fall back to the original replacement after 15 minutes. At a turn boundary with deliverable owner-queued messages, a waiting batch yields once so the owner's message starts first, then goes next. Explicit interrupt sends and owner sends are unchanged; an interrupt may overtake deferred steers. Shutdown delivers deferred messages in admission order, except finish notifications, which are refused because their saved subscription replays them after restart. Completion waits include deferred messages. A deferred message requesting a session mode no longer switches the running turn's mode, so it waits for the turn boundary even on providers that steer. Deferred agent messages live in daemon memory, so a crash can lose them for longer than the previous two-second batch. Reading queued messages through owner evidence does not count as delivery and leaves them queued. Tests: the agent message delivery suite drains twelve owner messages under continuous child traffic with no replaced turn and exact child order (it fails without the change), and covers the deferral limit, shutdown order, replayable refusal and completion waits. No wire change. README overview and onboarding are unchanged. Not installed: delivery needs a Host daemon update.
+
+Maintenance review (2026-12-03): A live check on an Antigravity coordinator showed the 15-minute fallback replacing a 16-minute working turn, with two owner messages still queued, so the worker message went first. Steer messages now defer without a time limit; explicit interrupts still replace the turn, and the owner can stop a stuck turn. The delivery test that asserted the fallback now asserts an hour-long turn is never replaced and the message goes at the boundary. README overview and onboarding are unchanged. Needs a Host daemon update.
+
+Maintenance review (2026-12-03): Adds docs/model-roles.md, linked from the docs index. Its first findings cover how each provider handles a message during a running turn, the 2026-12-03 Antigravity coordinator incident, an owner report on Neon orchestration and a cross-provider review observation. Documentation only; no behavior change. README overview and onboarding are unchanged.
+
+Maintenance review (2026-12-03): At the owner's choice, docs/model-roles.md drops its directives and describes observed fit by role; the pointer telling agents to use it moves to the delivery guide change. This branch no longer edits docs/task-delivery.md. The first finding notes the 15-minute limit a live check caught, and the review finding now covers two pull requests. README overview and onboarding are unchanged.
+
+Maintenance review (2026-12-03): Wording only in docs/model-roles.md. README overview and onboarding are unchanged.
+
+Maintenance review (2026-12-03): Independent review of the mode exemption found that the owner-priority check keyed on deferral, so a batch with a session mode, or a deferred report merged into one, could start the next turn ahead of queued owner messages. Owner priority now has its own flag for every non-interrupt batch; the mode exemption only stops a batch from waiting out a busy turn. The exemption's delivery case now also checks the yield. README overview and onboarding are unchanged.
+
+Maintenance review (2026-12-03): Independent review of the no-replacement change found that a deferred message with a session mode could wait forever on a coordinator that needed it, and that checking the live mode before steering races a concurrent mode change. Messages with a session mode now skip deferral and keep the upstream path: switch the mode, then steer or replace. Finish notifications and ordinary reports carry no mode and still wait for the turn boundary. The interim same-mode shortcut and its fragment are removed. One delivery case covers the exemption. README overview and onboarding are unchanged.
+
+Maintenance review (2026-12-03): Adds fail-closed reconciliation in `pause.ts` serialized through a shared `ProjectFactoryStateStore` lifecycle lock across `beforeCommit` and the ledger rename, pinned released leases, pinned `held` claims, and pinned event/deadline IDs with `{ status: 200, body }` GitHub verification, plus a budgeted scanner with strict ASCII-whitespace CommonMark fence-delimiter tracking and direct offset validation in `operation-runtime.ts` and contiguous same-turn `getLastAssistantMessageReceipt` / `factoryAcceptanceReplySeq` tracking in `agent-manager.ts`, `agent-storage.ts`, and `runner-adapters.ts`. README overview and onboarding are unchanged.
+
+Maintenance review (2026-12-03): Live tweak by development-console-capture: Workspace rows expose separate navigation and action controls on web. During web development sessions, console errors offer an editable troubleshooting workspace draft.
+
+Maintenance review (2026-12-03): Added optional `triage` settings to `.github/vorteo-factory.json`, deterministic trusted-author-only verification (`isTrustedAuthorOnly`), per-issue isolated zero-tool-effects evaluation bound to authoritative intake policy revisions (preserving stable rehearsal intake fencing while invalidating live passes across unseen authority bounces) with pre-POST admission fencing, two-phase GitHub-shared plus local revision-bound approval markers keyed by fingerprint-bound `operationId` with exact marker-snapshot recovery checks and primary-fenced rollback, GitHub-driven cross-Host pending finalization recovery that treats same-second edit/label equality (including after rollback) and single post-edit pending labels as ambiguous (refusing dispatch, preserving labels, requesting pinned owner confirmation, deferring leased or fenced declines without consuming them, and only removing preserved labels on decline when identity matches), fail-closed backward comment-history pagination, read-only dispatch and Builder brief verification with primary-fenced stale-label cleanup, crash-safe owner question persistence, and unit and security tests.
+
+Maintenance review (2026-12-03): The static web export includes the browser bootstrap and preserves the current route after owner sign-in. Explicit safe mode stays on the published interface.
+
+Maintenance review (2026-12-03): Host threads use the served Lab checkout for immediate interface edits. Builds handles subsequent GitHub integration and tracked lifecycle operations. The startup guide links to the detailed delivery rules.
+
+Maintenance review (2026-12-03): After a deferral, the lane worker takes ready interrupts from anywhere in the lane in order, instead of only from its head. Completion waits await only the receipts admitted before the wait, not the lane worker. One delivery case covers both and fails without the change. Found by independent Codex review of the lane rewrite. README overview and onboarding are unchanged.
+
+Maintenance review (2026-12-03): At shutdown the daemon refuses replayable agent messages not yet dispatched as a restart hold before finish subscriptions stop. The existing restart-hold path stores the captured outcome, and the restarted daemon delivers it without observing the child again. Other agent messages are still delivered in order at shutdown. A finish-subscriptions case covers delivery of the stored outcome after a hold refusal; the shutdown ordering in the daemon itself has no dedicated test. No wire change. README overview and onboarding are unchanged.
+
+Maintenance review (2026-12-03): Project sections discover enabled and paused Factories from the host's Factory list. README overview and onboarding are unchanged.
+
+Maintenance review (2026-12-03): Deferral is tracked per message instead of per waiting batch, so merging a deferred message into a batch of fresh ones no longer drops its retry or its priority. Later steers join without resetting the timer, wakes flush any batch holding a deferred message, and a dispatch step takes every pending steer in admission order. A delivery case with a delayed steer attempt reproduces the review scenario and fails without the change. README overview and onboarding are unchanged.
+
+Maintenance review (2026-12-03): New steer messages join a waiting batch without resetting its retry timer; interrupts keep the two-second batch. Deferred steers are regrouped with later steers in admission order, and once a group waits, later steer groups wait behind it. The turn-boundary wake marker is cleared when a recipient's dispatch chain ends. One delivery case covers both orderings; it fails without the change. Independent Codex review of the previous head found these. README overview and onboarding are unchanged.
+
+Maintenance review (2026-12-03): Capacity refusals preserve the diagnostic and leave account quota alone. If a stall review itself encounters the refusal, the existing retry delays and review caps still apply.
+
+Maintenance review (2026-12-03): Agent message delivery now keeps one ordered lane per recipient with a single delivery worker that always takes the oldest ready batch. A batch that waits for the turn boundary goes back to the head of its lane, so later steers wait behind it; ready interrupts may overtake. Debounce, retry timing, owner-queue yielding, the 15-minute fallback and shutdown refusal of replayable notifications are unchanged. A deferral that happens after shutdown refusal began now refuses replayable messages instead of re-queueing them, which closes the second race in issue 792. Two delivery cases reproduce the independent review's reordering scenarios and fail without the change. README overview and onboarding are unchanged.
+
 Settings detail editors use adaptive dialogs. Provider profiles and project configuration keep their save actions outside the scrolling fields. Direct links open over the relevant settings section. Browser checks cover dismissing these dialogs and returning to the project or plugin list.
 
 Maintenance review (2026-12-03): Host threads use the served Lab checkout for immediate interface edits. Builds handles subsequent GitHub integration and tracked lifecycle operations. The startup guide links to the detailed delivery rules.

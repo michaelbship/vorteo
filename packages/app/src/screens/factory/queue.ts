@@ -28,6 +28,8 @@ const QueueSchema = z.object({
         z.object({
           role: z.enum(["lead", "worker", "reviewer"]),
           agentId: z.string(),
+          /** Optional host ID when the runner lives on a secondary installation. */
+          serverId: z.string().nullable().optional(),
           status: z.string(),
         }),
       ),

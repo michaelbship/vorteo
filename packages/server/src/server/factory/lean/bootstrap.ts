@@ -2691,6 +2691,26 @@ function isGitHubRead(method: string, route: string, body: unknown): boolean {
 
 const rehearsalRef = z.strictObject({ ref: z.string(), sha: gitSha });
 
+function roleSelection(
+  role: RunnerRole,
+  record: ProjectRecord,
+  configured: NonNullable<Config["providers"]> | undefined,
+): [string | undefined, string | null | undefined] {
+  switch (role) {
+    case "lead":
+      return [configured?.builder, record.workers.workerProfileId];
+    case "reviewer":
+    case "scout":
+      return [configured?.reviewer, record.workers.reviewerProfileId];
+    case "foreman-op":
+      return [configured?.acceptance, record.roles["factory-intake"]?.launch.profileId];
+    case "delivery":
+      return [undefined, record.roles["factory-releases"]?.launch.profileId];
+    case "mechanic":
+      return [undefined, record.roles["factory-mechanic"]?.launch.profileId];
+  }
+}
+
 function roleAccounts(
   role: RunnerRole,
   record: ProjectRecord,
@@ -2701,21 +2721,13 @@ function roleAccounts(
   if (scratchProvider) {
     return { providerType: "codex", profileId: null, allowedDefinitions: null };
   }
-  const configured = config?.providers;
-  const selection = {
-    lead: [configured?.builder, record.workers.workerProfileId],
-    reviewer: [configured?.reviewer, record.workers.reviewerProfileId],
-    "foreman-op": [configured?.acceptance, record.roles["factory-intake"]?.launch.profileId],
-    delivery: [undefined, record.roles["factory-releases"]?.launch.profileId],
-    mechanic: [undefined, record.roles["factory-mechanic"]?.launch.profileId],
-  }[role];
-  const [provider, profileId] = selection;
+  const [provider, profileId] = roleSelection(role, record, config?.providers);
   const fromProvider = provider ? accounts.providerType({ provider }) : null;
   const fromProfile = profileId ? accounts.providerType({ profileId }) : null;
   if (fromProvider && fromProfile && fromProvider !== fromProfile) {
     throw new Error("The configured Factory account and profile use different providers.");
   }
-  const toolLess = role === "foreman-op" || role === "delivery";
+  const toolLess = role === "foreman-op" || role === "delivery" || role === "scout";
   const providerType = fromProvider ?? fromProfile ?? (toolLess ? "claude" : null);
   if (!providerType) throw new Error("Configure a provider or profile for this Factory role.");
   return { providerType, profileId: profileId ?? null, allowedDefinitions: null };

@@ -4,6 +4,7 @@ import type { LeanAccountTable, ReviewAccountSelection, ReviewBuilder } from "./
 import { foremanCharter } from "./charters/foreman.js";
 import { leadCharter } from "./charters/lead.js";
 import { mechanicCharter } from "./charters/mechanic.js";
+import { scoutCharter } from "./charters/scout.js";
 import { reviewerCharter } from "./charters/reviewer.js";
 import type { ForeignReviewLaunchEvidence, ForeignReviewOpenEvidence } from "./review-evidence.js";
 import type {
@@ -163,6 +164,7 @@ export function createRunnerPort(deps: RunnerDependencies): LeanRunnerPort {
     reviewer: reviewerCharter,
     "foreman-op": foremanCharter,
     mechanic: mechanicCharter,
+    scout: scoutCharter,
     delivery: deps.deliveryCharter,
   };
   const listeners = new Set<Parameters<RunnerPort["onStatus"]>[0]>();

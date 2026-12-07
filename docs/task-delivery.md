@@ -178,7 +178,7 @@ On an installation whose Delivery mode is Live dev, the owner's browser runs the
 - **Task branches.** Validate in your task worktree as usual, then `promote <branch> --by <thread>`. It refuses while the live checkout has uncommitted edits and aborts on conflicts without changing anything.
 - **Main.** Builds publishes `live/main` to `main` through the usual pull request the same day, then runs `sync` to merge `main` back. A live checkout that runs ahead of `main` overnight is the same problem as a Host that runs ahead of GitHub.
 - **Daemon and protocol changes** still use the tracked lifecycle workflow; live mode only changes how the interface is served. Gate interface work on daemon capabilities as usual, because the live interface may run ahead of the installed daemon.
-- **Status.** `status` shows the branch, how far it is ahead of `main`, claims and uncommitted edits. Check it before you edit.
+- **Status and self-healing.** `status` shows the branch, how far it is ahead of `main`, claims, uncommitted edits and unread browser `consoleErrors` from Metro's live-dev log. Check it before and after you edit. Whenever `consoleErrors.unreadCount > 0`, run `node scripts/live-dev.mjs console-errors`, claim and fix every reproducible error, verify tests and Fast Refresh, and acknowledge with `--ack`; see [live console errors and self-healing](live-dev-mode.md#live-console-errors-and-self-healing).
 
 ## Archive a task
 
