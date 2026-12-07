@@ -118,6 +118,7 @@ it.each([
       remainingPct: 9,
       resetsAt: null,
       tone: "danger",
+      ...(seconds === undefined ? {} : { lengthMs: seconds * 1000 }),
     },
   ]);
 });

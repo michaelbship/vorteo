@@ -5,11 +5,6 @@ import { deriveTone } from "./tone";
 export const RUNWAY_HORIZON_MS = 7 * 24 * 60 * 60 * 1000;
 
 const HOUR_MS = 60 * 60 * 1000;
-const DAY_MS = 24 * HOUR_MS;
-const WEEK_MS = 7 * DAY_MS;
-/** The daemon's guard in `paceProjection`: earlier in a window a few requests swing the rate. */
-const PACE_MIN_ELAPSED_SHARE = 0.1;
-const PACE_MIN_ELAPSED_MS = 15 * 60_000;
 /** Windows that reset together report moments a few seconds apart. */
 const RESET_CLUSTER_MS = 60_000;
 
@@ -65,36 +60,10 @@ interface Allowance {
 }
 
 /**
- * A window's length from its label, which the daemon derives from the provider's own duration,
- * then from its ID. Codex keeps stable primary/secondary IDs even when their durations change,
- * so the label wins. Null when neither says: a guessed length would draw a made-up pace.
- */
-export function quotaWindowLengthMs(window: Pick<QuotaWindowRow, "id" | "label">): number | null {
-  if (window.label.startsWith("Weekly")) return WEEK_MS;
-  if (window.label === "Daily") return DAY_MS;
-  if (window.label === "Session") return 5 * HOUR_MS;
-  const duration = /^(\d+)-(day|hour|minute|second)$/.exec(window.label);
-  if (duration) {
-    const units: Record<string, number> = {
-      day: DAY_MS,
-      hour: HOUR_MS,
-      minute: 60_000,
-      second: 1000,
-    };
-    const length = Number(duration[1]) * units[duration[2]!]!;
-    if (length > 0 && Number.isFinite(length)) return length;
-  }
-  if (window.id === "five_hour" || window.id === "session") return 5 * HOUR_MS;
-  if (window.id === "weekly" || window.id.startsWith("seven_day")) return WEEK_MS;
-  return null;
-}
-
-/**
  * Projects each account's next week from its windows. A window falls from its current remaining
- * percent at the rate it has been used, until its reset, then counts as full. The daemon's
- * run-out projection sets the rate when there is one; otherwise it is the window's average
- * since it opened, under the daemon's own early-window guard. Only the windows that stop
- * ordinary work count; code review is separate. A reading observed from the account's last
+ * percent at its pace until its reset, then counts as full. The pace is the host's forecast, or
+ * on hosts that do not forecast the run-out or average the quota model derives (see
+ * `QuotaWindowRow.pace`). Only the windows that stop ordinary work count; code review is separate. A reading observed from the account's last
  * limit message becomes unknown after its reset, because nothing says what the other windows
  * hold.
  */
@@ -212,30 +181,9 @@ function windowAllowance(window: QuotaWindowRow & { remaining: number }, now: nu
   const base = { label: window.label, remaining: window.remaining, resetsAt };
   if (window.remaining <= 0) return { ...base, rate: 0, runsOutAt: null };
   const runsOutAt = parseTime(window.runsOutAt);
-  if (runsOutAt !== null && runsOutAt > now && (resetsAt === null || runsOutAt < resetsAt)) {
-    return { ...base, rate: window.remaining / (runsOutAt - now), runsOutAt };
-  }
-  return { ...base, rate: averageRate(window, resetsAt, now), runsOutAt: null };
-}
-
-/**
- * The window's average burn since it opened, as the daemon computes it. Zero when the daemon
- * would not project yet, and when this rate would spend the window before its reset although
- * the daemon reported no run-out: the two disagree, so the length assumed here is wrong.
- */
-function averageRate(
-  window: QuotaWindowRow & { remaining: number },
-  resetsAt: number | null,
-  now: number,
-): number {
-  const length = quotaWindowLengthMs(window);
-  if (length === null || resetsAt === null) return 0;
-  const untilReset = resetsAt - now;
-  if (untilReset <= 0 || untilReset > length) return 0;
-  const elapsed = length - untilReset;
-  if (elapsed < Math.max(length * PACE_MIN_ELAPSED_SHARE, PACE_MIN_ELAPSED_MS)) return 0;
-  const rate = (100 - window.remaining) / elapsed;
-  return rate * untilReset >= window.remaining ? 0 : rate;
+  const spends =
+    runsOutAt !== null && runsOutAt > now && (resetsAt === null || runsOutAt < resetsAt);
+  return { ...base, rate: window.pace, runsOutAt: spends ? runsOutAt : null };
 }
 
 function allowanceLevel(entry: Allowance, t: number, now: number): number {
@@ -496,8 +444,10 @@ export function runwaySummary(
     case "capacity":
     case "low":
     case "critical": {
-      const resets = formatShortMoment(account.resetsAt, now, timeZone);
       const left = `${Math.round(account.remaining!)}% left`;
+      const runsOut = runway.events.find((event) => event.kind === "runsOut");
+      if (runsOut) return runOutSummary(left, runsOut, runway, now, timeZone);
+      const resets = formatShortMoment(account.resetsAt, now, timeZone);
       return resets ? `${left} · resets ${resets}` : left;
     }
     case "credits": {
@@ -509,6 +459,31 @@ export function runwaySummary(
     default:
       return account.status ?? "Usage unavailable";
   }
+}
+
+/** "54% left · runs out ~Wed 9 AM · back Sun 8:00 AM": the run-out the lane marks, in words. */
+function runOutSummary(
+  left: string,
+  runsOut: RunwayEvent,
+  runway: Runway,
+  now: number,
+  timeZone?: string,
+): string {
+  const parts = [
+    left,
+    `${runsOut.after === "credits" ? "on credits" : "runs out"} ~${formatShortMoment(runsOut.time, now, timeZone, { approximate: true })}`,
+  ];
+  const back = runway.events.find(
+    (event) =>
+      event.kind === "reset" &&
+      event.at >= runsOut.at &&
+      (event.before === "out" || event.before === "credits"),
+  );
+  if (back) {
+    const verb = back.before === "credits" ? "plan back" : "back";
+    parts.push(`${verb} ${formatShortMoment(back.time, now, timeZone)}`);
+  }
+  return parts.join(" · ");
 }
 
 /** What the row's heading says about now: "56% left", "On credits · 4,639.78" or "Out". */

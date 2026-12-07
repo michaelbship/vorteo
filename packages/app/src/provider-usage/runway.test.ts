@@ -74,17 +74,24 @@ const installation: ProviderUsage[] = [
   }),
 ];
 
-function view(providers: ProviderUsage[]): ProviderUsageView {
+function view(providers: ProviderUsage[], paceForecast?: boolean): ProviderUsageView {
   return {
     kind: "ready",
     isRefreshing: false,
     payload: { requestId: "test", fetchedAt, providers },
+    ...(paceForecast === undefined ? {} : { paceForecast }),
   };
 }
 
-function accountsOf(providers: ProviderUsage[]): Record<string, QuotaAccount> {
+function accountsOf(
+  providers: ProviderUsage[],
+  { paceForecast }: { paceForecast?: boolean } = {},
+): Record<string, QuotaAccount> {
   return Object.fromEntries(
-    quotaAccounts(view(providers), now).map((account) => [account.providerId, account]),
+    quotaAccounts(view(providers, paceForecast), now).map((account) => [
+      account.providerId,
+      account,
+    ]),
   );
 }
 
@@ -186,6 +193,122 @@ describe("accountRunway", () => {
       { at: runway.events[0]!.at, parts: [{ text: "runs out ~Wed 9 AM", tone: "danger" }] },
       { at: fraction(sunday8am), parts: [{ text: "back Sun 8:00 AM" }] },
     ]);
+  });
+
+  it("burns down at the daemon's forecast and marks its run-out", () => {
+    const runsOutAt = hours(43.5);
+    const { claude: account } = accountsOf(
+      [
+        usage("claude", {
+          windows: [
+            {
+              id: "seven_day",
+              label: "Weekly",
+              remainingPct: 54,
+              resetsAt: sunday8am,
+              forecast: { pctPerHour: 54 / 43.5, runsOutAt },
+            },
+          ],
+        }),
+      ],
+      { paceForecast: true },
+    );
+    expect(account!.windows[0]!.runsOutAt).toBe(runsOutAt);
+    expect(account!.attention).toBe(true);
+    const runway = accountRunway(account!, now);
+    expect(spans(runway).map((span) => span.state)).toEqual([
+      "capacity",
+      "low",
+      "critical",
+      "out",
+      "capacity",
+    ]);
+    expect(runway.events[0]).toMatchObject({ kind: "runsOut", time: runsOutAt });
+    expect(runwayLabels(account!, runway, now, zone)[0]!.parts[0]!.text).toBe("runs out ~Wed 9 AM");
+    // What the row says aloud, and Best now's reason, name the same run-out as the lane.
+    expect(runwaySummary(account!, runway, now, zone)).toBe(
+      "54% left · runs out ~Wed 9 AM · back Sun 8:00 AM",
+    );
+  });
+
+  it("follows the forecast's slope when it lasts, whatever the older run-out field says", () => {
+    const { claude: account } = accountsOf(
+      [
+        usage("claude", {
+          windows: [
+            {
+              id: "seven_day",
+              label: "Weekly",
+              remainingPct: 54,
+              resetsAt: sunday8am,
+              runsOutAt: hours(43.5),
+              forecast: { pctPerHour: 0.1, runsOutAt: null },
+            },
+          ],
+        }),
+      ],
+      { paceForecast: true },
+    );
+    expect(account!.windows[0]!.runsOutAt).toBeNull();
+    expect(account!.attention).toBe(false);
+    const runway = accountRunway(account!, now);
+    const untilReset = (Date.parse(sunday8am) - now) / 3_600_000;
+    expect(runway.segments[0]!.from).toBe(54);
+    expect(runway.segments[0]!.to).toBeCloseTo(54 - 0.1 * untilReset, 6);
+    expect(runway.events.map((event) => event.kind)).toEqual(["reset"]);
+    expect(runwaySummary(account!, runway, now, zone)).toBe("54% left · resets Sun 8:00 AM");
+  });
+
+  it("never draws a run-out for a forecast that lasts, even with little left at the reset", () => {
+    const { claude: account } = accountsOf(
+      [
+        usage("claude", {
+          windows: [
+            {
+              id: "seven_day",
+              label: "Weekly",
+              remainingPct: 54,
+              resetsAt: hours(100),
+              forecast: { pctPerHour: 0.537, runsOutAt: null },
+            },
+          ],
+        }),
+      ],
+      { paceForecast: true },
+    );
+    const runway = accountRunway(account!, now);
+    expect(spans(runway).map((span) => span.state)).not.toContain("out");
+    expect(runway.events.map((event) => event.kind)).toEqual(["reset"]);
+  });
+
+  it("stays level for a window the forecasting daemon has no pace for", () => {
+    const { codex: account } = accountsOf(
+      [
+        usage("codex", {
+          windows: [{ id: "weekly", label: "Weekly", remainingPct: 23, resetsAt: tuesday1040pm }],
+        }),
+      ],
+      { paceForecast: true },
+    );
+    // Without the capability this window falls at its average since opening.
+    expect(accountRunway(account!, now).segments[0]).toMatchObject({ from: 23, to: 23 });
+  });
+
+  it("keeps its own pace for a daemon that does not advertise forecasts", () => {
+    const { codex: account } = accountsOf([
+      usage("codex", {
+        windows: [
+          {
+            id: "weekly",
+            label: "Weekly",
+            remainingPct: 23,
+            resetsAt: tuesday1040pm,
+            forecast: { pctPerHour: 0, runsOutAt: null },
+          },
+        ],
+      }),
+    ]);
+    expect(accountRunway(account!, now).segments[0]).toMatchObject({ from: 23, to: 10 });
   });
 
   it("stays level when the daemon reports no run-out but the window's average would", () => {

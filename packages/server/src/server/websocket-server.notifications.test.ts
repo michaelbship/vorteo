@@ -379,6 +379,22 @@ describe("VoiceAssistantWebSocketServer notification payloads", () => {
   });
 });
 
+// Clients draw the daemon's pace forecast only when the daemon says it sends one.
+it("advertises the quota pace forecast", async () => {
+  const { server } = createServer();
+  const internals = asInternals<WebSocketServerInternals>(server);
+  const session = {
+    getPermissions: () => ({}),
+    getHostSourceId: () => "owner",
+    wantsSourceEvent: () => true,
+    publish: vi.fn(),
+  };
+  expect(internals.buildServerInfoStatusPayload(session).features).toMatchObject({
+    providerUsageForecast: true,
+  });
+  await server.close();
+});
+
 it.each(["ready", "failed", "absent"] as const)(
   "broadcasts tooling capability only after validated bootstrap readiness: %s",
   async (outcome) => {

@@ -22,8 +22,10 @@ export interface QuotaWindowRow {
   /** Percent left, or null when the provider omitted it. */
   remaining: number | null;
   resetsAt: string | null;
-  /** When the current pace exhausts the window before it resets; null when on track. */
+  /** When the window's pace exhausts it before it resets; null when on track. */
   runsOutAt: string | null;
+  /** Percent of the window used per millisecond at its pace; 0 when no pace is known. */
+  pace: number;
   /** Code review has its own allowance and never stops ordinary agent work. */
   separate: boolean;
   /** The window that will stop work first, marked only when there is a choice. */
@@ -99,7 +101,7 @@ function quotaAccount(
   const reading = quotaReading(view, provider.providerId, now);
   const disconnected = Boolean(reading.authRecovery);
   const failing = disconnected || provider.status === "error";
-  const windows = windowRows(provider, now);
+  const windows = windowRows(provider, now, view.kind === "ready" && view.paceForecast === true);
   const balances = balanceRows(provider);
   if (!failing && provider.status === "unavailable" && !windows.length && !balances.length)
     return null;
@@ -162,16 +164,18 @@ function windowRemaining(window: ProviderUsageWindow): number | null {
   return value !== null && Number.isFinite(value) ? clampPct(value) : null;
 }
 
-function windowRows(usage: ProviderUsage, now: number): QuotaWindowRow[] {
+function windowRows(usage: ProviderUsage, now: number, forecasts: boolean): QuotaWindowRow[] {
   const rows = usage.windows.map((window): QuotaWindowRow => {
-    const runsOutAt = window.runsOutAt ?? null;
+    const remaining = windowRemaining(window);
     return {
       id: window.id,
       label: window.label,
-      remaining: windowRemaining(window),
+      remaining,
       resetsAt: window.resetsAt ?? null,
-      // A projection that has already passed is stale, not a warning.
-      runsOutAt: runsOutAt && Date.parse(runsOutAt) > now ? runsOutAt : null,
+      ...(forecasts
+        ? forecastPace(window, remaining, now)
+        : // COMPAT(providerUsageForecast): hosts that do not forecast; remove after 2027-06-06.
+          legacyPace(window, remaining, now)),
       separate: window.id === "code_review",
       limiting: false,
       tone: window.tone ?? null,
@@ -187,6 +191,120 @@ function windowRows(usage: ProviderUsage, now: number): QuotaWindowRow[] {
     lowest.limiting = true;
   }
   return rows;
+}
+
+const HOUR_MS = 60 * 60 * 1000;
+const DAY_MS = 24 * HOUR_MS;
+const WEEK_MS = 7 * DAY_MS;
+
+function parseTime(iso: string | null | undefined): number | null {
+  const parsed = iso ? Date.parse(iso) : NaN;
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+type WindowPace = Pick<QuotaWindowRow, "runsOutAt" | "pace">;
+
+/** The lane reads a level below this as empty; see `runwayState`. */
+const EMPTY_BELOW_PCT = 0.5;
+
+/**
+ * The host's forecast is the only pace: its run-out is the one the lane marks and the row names,
+ * and a window it has no pace for stays level. A forecast that lasts never draws a run-out: the
+ * slope stops short of the level the lane reads as empty at the reset.
+ */
+function forecastPace(
+  window: ProviderUsageWindow,
+  remaining: number | null,
+  now: number,
+): WindowPace {
+  const forecast = window.forecast;
+  if (!forecast || remaining === null || remaining <= 0) return { runsOutAt: null, pace: 0 };
+  const resetsAt = parseTime(window.resetsAt);
+  const runsOutAt = parseTime(forecast.runsOutAt);
+  if (runsOutAt !== null && runsOutAt > now && (resetsAt === null || runsOutAt < resetsAt)) {
+    return { runsOutAt: forecast.runsOutAt, pace: remaining / (runsOutAt - now) };
+  }
+  const pace = Math.max(0, forecast.pctPerHour) / HOUR_MS;
+  if (resetsAt === null || resetsAt <= now) return { runsOutAt: null, pace };
+  const lasts = Math.max(0, remaining - EMPTY_BELOW_PCT) / (resetsAt - now);
+  return { runsOutAt: null, pace: Math.min(pace, lasts) };
+}
+
+/** A projection that has already passed is stale, not a warning. */
+function upcoming(iso: string | null | undefined, now: number): string | null {
+  const at = parseTime(iso);
+  return at !== null && at > now ? iso! : null;
+}
+
+/** The daemon's guard in `paceProjection`: earlier in a window a few requests swing the rate. */
+const PACE_MIN_ELAPSED_SHARE = 0.1;
+const PACE_MIN_ELAPSED_MS = 15 * 60_000;
+
+/**
+ * Before hosts forecast: the daemon's run-out sets the pace when there is one; otherwise it is
+ * the window's average since it opened, under the daemon's own early-window guard.
+ */
+function legacyPace(
+  window: ProviderUsageWindow,
+  remaining: number | null,
+  now: number,
+): WindowPace {
+  const runsOutAt = upcoming(window.runsOutAt, now);
+  if (remaining === null || remaining <= 0) return { runsOutAt, pace: 0 };
+  const resetsAt = parseTime(window.resetsAt);
+  const runsOut = parseTime(runsOutAt);
+  if (runsOut !== null && (resetsAt === null || runsOut < resetsAt)) {
+    return { runsOutAt, pace: remaining / (runsOut - now) };
+  }
+  return { runsOutAt, pace: averagePace(window, remaining, resetsAt, now) };
+}
+
+/**
+ * The window's average burn since it opened, as the daemon computes it. Zero when the daemon
+ * would not project yet, and when this rate would spend the window before its reset although
+ * the daemon reported no run-out: the two disagree, so the length assumed here is wrong.
+ */
+function averagePace(
+  window: ProviderUsageWindow,
+  remaining: number,
+  resetsAt: number | null,
+  now: number,
+): number {
+  const length = quotaWindowLengthMs(window);
+  if (length === null || resetsAt === null) return 0;
+  const untilReset = resetsAt - now;
+  if (untilReset <= 0 || untilReset > length) return 0;
+  const elapsed = length - untilReset;
+  if (elapsed < Math.max(length * PACE_MIN_ELAPSED_SHARE, PACE_MIN_ELAPSED_MS)) return 0;
+  const rate = (100 - remaining) / elapsed;
+  return rate * untilReset >= remaining ? 0 : rate;
+}
+
+/**
+ * A window's length from its label, which the daemon derives from the provider's own duration,
+ * then from its ID. Codex keeps stable primary/secondary IDs even when their durations change,
+ * so the label wins. Null when neither says: a guessed length would draw a made-up pace.
+ */
+export function quotaWindowLengthMs(
+  window: Pick<ProviderUsageWindow, "id" | "label">,
+): number | null {
+  if (window.label.startsWith("Weekly")) return WEEK_MS;
+  if (window.label === "Daily") return DAY_MS;
+  if (window.label === "Session") return 5 * HOUR_MS;
+  const duration = /^(\d+)-(day|hour|minute|second)$/.exec(window.label);
+  if (duration) {
+    const units: Record<string, number> = {
+      day: DAY_MS,
+      hour: HOUR_MS,
+      minute: 60_000,
+      second: 1000,
+    };
+    const length = Number(duration[1]) * units[duration[2]!]!;
+    if (length > 0 && Number.isFinite(length)) return length;
+  }
+  if (window.id === "five_hour" || window.id === "session") return 5 * HOUR_MS;
+  if (window.id === "weekly" || window.id.startsWith("seven_day")) return WEEK_MS;
+  return null;
 }
 
 function balanceRows(usage: ProviderUsage): QuotaBalanceRow[] {
