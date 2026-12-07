@@ -35,11 +35,15 @@ function run(command, args, options) {
   });
 }
 
+// A caller that has just built the app dependencies passes --app-deps-built, so the export
+// does not compile the shared packages again. Without it `build:web` builds them first.
+const APP_SCRIPT = process.argv.includes("--app-deps-built") ? "build:web:export" : "build:web";
+
 async function exportBrowserWebApp() {
   console.log("Exporting browser web app...");
   // The same export heap as Host installs: the Docker image build runs this through the
   // server's prepack, where Metro's workers hit V8's default ~4 GB limit.
-  await run("npm", ["run", "build:web", "--workspace=@getpaseo/app"], {
+  await run("npm", ["run", APP_SCRIPT, "--workspace=@getpaseo/app"], {
     cwd: REPO_ROOT,
     env: { ...process.env, ...webExportEnvironment() },
   });
