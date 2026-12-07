@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vitest";
 import { z } from "zod";
+import { UsageLimitHoldSchema } from "./usage-limit.js";
 import {
   CreateAgentRequestMessageSchema,
   MutableDaemonConfigSchema,
@@ -767,6 +768,23 @@ test("speech config reads remain compatible with clients before features and fut
       features: { voiceMode: { stt: { provider: "future", region: "eu" } } },
     }).features?.voiceMode?.stt,
   ).toEqual({ provider: "future", region: "eu" });
+});
+
+test("a usage-limit hold's model family is optional, and an unknown one reads as account-wide", () => {
+  const hold = { stoppedAt: "2026-12-07T20:00:00.000Z", attempts: 0 };
+  // Holds stored before the field, and holds for a limit on the whole account.
+  expect(UsageLimitHoldSchema.parse(hold)).toEqual(hold);
+  expect(UsageLimitHoldSchema.parse({ ...hold, claudeModelFamily: "fable" })).toEqual({
+    ...hold,
+    claudeModelFamily: "fable",
+  });
+  // A later daemon may name a family this client does not know; the thread still loads.
+  expect(
+    UsageLimitHoldSchema.parse({ ...hold, claudeModelFamily: "saga" }).claudeModelFamily,
+  ).toBeUndefined();
+  // An older client or daemon without the field drops it and holds the whole account.
+  const oldSchema = UsageLimitHoldSchema.omit({ claudeModelFamily: true });
+  expect(oldSchema.parse({ ...hold, claudeModelFamily: "fable" })).toEqual(hold);
 });
 
 test("account quota policy is optional and later shapes stay readable", () => {

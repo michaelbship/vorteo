@@ -133,6 +133,13 @@ test("a setup-token account shows its last limit stop as an exhausted window unt
     ],
     error: null,
   });
+  // A limit on one model family marks only that family exhausted.
+  observations.record("claude-two", {
+    error: "You've hit your Fable limit · resets 11pm (America/Los_Angeles)",
+  });
+  expect((await provider.fetchUsage()).windows).toEqual([
+    expect.objectContaining({ remainingPct: 0, claudeModelFamily: "fable" }),
+  ]);
   now = Date.parse("2026-11-03T07:00:00.000Z");
   expect(await provider.fetchUsage()).toMatchObject({
     status: "unavailable",

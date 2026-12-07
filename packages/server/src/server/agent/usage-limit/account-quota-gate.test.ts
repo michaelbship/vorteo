@@ -172,7 +172,6 @@ describe("AccountQuotaGate", () => {
     expect(quotaBucketKey("antigravity", "o3-mini")).toBe("third_party");
     expect(quotaBucketKey("antigravity", "o4-mini")).toBe("third_party");
     expect(quotaBucketKey("antigravity", "gemini-pro-orchestrator-neon")).toBe("*");
-    expect(quotaBucketKey("claude", "claude-opus-4-6")).toBe("*");
 
     // Gemini model passes even when third_party is exhausted.
     expect(await gate.check("antigravity", "gemini-2.5-pro")).toEqual({ allowed: true });
@@ -208,6 +207,46 @@ describe("AccountQuotaGate", () => {
       source: "live_stop",
       resetsAt: futureReset,
     });
+  });
+
+  it("scopes a Claude stop or hold that names its thread's model family to that family", async () => {
+    const reset = new Date(T0 + 60 * MINUTE).toISOString();
+    const holds: Array<{ model?: string; hold: UsageLimitHold }> = [];
+    const gate = new AccountQuotaGate({
+      readCachedUsage: async () => ({ fetchedAt: new Date(T0).toISOString(), providers: [] }),
+      readHeldThreads: async () => holds,
+      resolveProviderType: () => "claude",
+      now: () => T0,
+    });
+    const blocked = (source: "live_stop" | "usage_hold") => ({
+      allowed: false,
+      source,
+      resetsAt: reset,
+    });
+    const fableLimit = { usageLimit: { resetsAt: reset, claudeModelFamily: "fable" as const } };
+
+    // A Fable limit leaves Opus free; another Fable model, or an unknown model, stays held.
+    gate.recordLiveStop("claude-personal", fableLimit, "claude-fable-5-2");
+    expect(await gate.check("claude-personal", "claude-opus-5-5")).toEqual({ allowed: true });
+    expect(await gate.check("claude-personal", "claude-fable-5-1")).toEqual(blocked("live_stop"));
+    expect(await gate.check("claude-personal", undefined)).toEqual(blocked("live_stop"));
+    // A completed Opus turn says nothing about Fable.
+    gate.clearLiveStop("claude-personal", "claude-opus-5-5", { recordCompletion: true });
+    expect(await gate.check("claude-personal", "claude-fable-5-2")).toEqual(blocked("live_stop"));
+
+    // A family the thread does not run, or no family at all, is a limit on the whole account.
+    gate.recordLiveStop("claude-other", fableLimit, "claude-opus-5-5");
+    expect(await gate.check("claude-other", "claude-opus-5-5")).toEqual(blocked("live_stop"));
+    gate.recordLiveStop("claude-plain", { usageLimit: { resetsAt: reset } }, "claude-fable-5-2");
+    expect(await gate.check("claude-plain", "claude-opus-5-5")).toEqual(blocked("live_stop"));
+
+    // Stored holds follow the same rule.
+    const hold = { stoppedAt: new Date(T0 - MINUTE).toISOString(), resetsAt: reset, attempts: 0 };
+    holds.push({ model: "claude-fable-5-2", hold: { ...hold, claudeModelFamily: "fable" } });
+    expect(await gate.check("claude-held", "claude-opus-5-5")).toEqual({ allowed: true });
+    expect(await gate.check("claude-held", "claude-fable-5-2")).toEqual(blocked("usage_hold"));
+    holds.push({ model: "claude-fable-5-2", hold });
+    expect(await gate.check("claude-held", "claude-opus-5-5")).toEqual(blocked("usage_hold"));
   });
 
   it("fails open when usage telemetry is unavailable, errored, or throws", async () => {
