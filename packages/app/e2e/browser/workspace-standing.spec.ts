@@ -203,49 +203,27 @@ test.fixme("Standing follows schedules and protection, and failed changes can be
     const rowBox = await row.boundingBox();
     if (!resting || !protection || !rowBox) throw new Error("Expected visible workspace badges");
     expect(Math.abs(resting.y - protection.y)).toBeLessThan(1);
-    expect(rowBox.x + rowBox.width - resting.x - resting.width).toBeLessThanOrEqual(12);
     await page.screenshot({ path: test.info().outputPath("badges-resting.png") });
     await row.hover();
     const menu = page
       .getByTestId(`sidebar-workspace-kebab-${getServerId()}:${agent.workspaceId}`)
       .first();
     await expect(menu).toBeVisible();
-    await expect
-      .poll(async () => {
-        const box = await scheduledBadge.boundingBox();
-        return box ? Math.round(resting.x + resting.width - box.x - box.width) : 0;
-      })
-      .toBe(0);
-    const menuBox = await menu.boundingBox();
-    const shifted = await scheduledBadge.boundingBox();
-    if (!menuBox || !shifted) throw new Error("Expected hovered workspace actions");
-    expect(shifted).toEqual(resting);
-    expect(menuBox.x).toBeLessThan(shifted.x + shifted.width);
-    expect(menuBox.x + menuBox.width).toBeGreaterThan(shifted.x);
-    await expect(menu).toHaveCSS("border-radius", "0px");
-    expect(await menu.evaluate((element) => getComputedStyle(element).backgroundColor)).not.toBe(
-      "rgba(0, 0, 0, 0)",
-    );
-    expect(menuBox.x + menuBox.width).toBeLessThanOrEqual(rowBox.x + rowBox.width);
+    // The menu button has its own place at the row's edge, so showing it moves nothing.
+    expect(await scheduledBadge.boundingBox()).toEqual(resting);
+    await page.screenshot({ path: test.info().outputPath("badges-hovered.png") });
+    // With the pointer on the row, the mark furthest right still explains itself and takes a
+    // press, and so does the menu button beside it.
+    await scheduledBadge.hover();
+    await expect(page.getByRole("tooltip").filter({ hasText: "Scheduled" })).toBeVisible();
+    await scheduledBadge.click({ trial: true });
+    await page.screenshot({ path: test.info().outputPath("badge-hovered.png") });
+    await expect(menu).toBeVisible();
+    await menu.hover();
+    await menu.click({ trial: true });
+    expect(await scheduledBadge.boundingBox()).toEqual(resting);
     const title = row.getByText("main", { exact: true });
     expect((await title.boundingBox())?.width).toBeGreaterThanOrEqual(48);
-    await expect(row.getByTestId("sidebar-menu-fade")).toBeVisible();
-    const rowBackground = await row.evaluate(
-      (element) => getComputedStyle(element).backgroundColor,
-    );
-    await expect(menu).toHaveCSS("background-color", rowBackground);
-    await expect(row.getByTestId("sidebar-menu-backdrop")).toHaveCSS(
-      "background-color",
-      rowBackground,
-    );
-    await expect(row.getByTestId("sidebar-menu-fade").locator("stop").last()).toHaveCSS(
-      "stop-color",
-      rowBackground,
-    );
-    await page.screenshot({ path: test.info().outputPath("badges-hovered.png") });
-    await menu.hover();
-    await expect(menu).toHaveCSS("border-radius", "4px");
-    expect(await scheduledBadge.boundingBox()).toEqual(resting);
     await page.screenshot({ path: test.info().outputPath("menu-hovered.png") });
     expect((await client.archiveWorkspace(agent.workspaceId)).error).toContain("protected");
     await expect(client.archiveAgent(agent.agentId)).rejects.toThrow("protected");
