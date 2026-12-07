@@ -154,6 +154,7 @@ import {
   type AccountQuotaCheck,
 } from "./usage-limit/account-quota-gate.js";
 import { usageLimitContinuationText } from "./usage-limit/resume-service.js";
+import { claudeModelFamily } from "./account-pool/model-windows.js";
 import { buildArchivedAgentRecord, type ArchivedStoredAgentRecord } from "./agent-archive.js";
 import { restoreStoredUsage, toStoredAgentRecord } from "./agent-projections.js";
 import { boundBackgroundWork, loseRunningBackgroundWork } from "./background-work.js";
@@ -5834,7 +5835,13 @@ export class AgentManager {
       includeStoredRows: Boolean(input.storedSource),
       earlierSwitches,
     });
-    await this.finalizeProfileSwitch(agentId, record, earlierSwitches);
+    await this.finalizeProfileSwitch(agentId, record, earlierSwitches, {
+      releaseHeldMessages: this.switchMovesToAnotherClaudeAllowance(
+        source.config,
+        source.runtimeInfo?.model ?? source.config.model,
+        storedConfig,
+      ),
+    });
     return this.requireAgent(agentId);
   }
 
@@ -6139,10 +6146,30 @@ export class AgentManager {
     }
   }
 
+  /**
+   * True when a switch moves a thread onto another Claude allowance: another account, or another
+   * model family on the same account. Claude limits some model families on their own (a spent
+   * Fable allowance leaves Opus free), but the account gate keys every Claude stop and hold to
+   * the whole account, so it cannot tell whether the thread's new allowance is free. The owner
+   * chose to continue there, so the thread tries once, as after Resume now.
+   */
+  private switchMovesToAnotherClaudeAllowance(
+    from: AgentSessionConfig,
+    fromModel: string | null | undefined,
+    to: AgentSessionConfig,
+  ): boolean {
+    if (this.resolveProviderType(to.provider) !== "claude") return false;
+    if (from.provider !== to.provider) return true;
+    const before = claudeModelFamily(fromModel);
+    const after = claudeModelFamily(to.model);
+    return before !== null && after !== null && before !== after;
+  }
+
   private async finalizeProfileSwitch(
     agentId: string,
     record: ProfileSwitchRecord,
     previousSwitches: ProfileSwitchRecord[] | undefined,
+    options: { releaseHeldMessages: boolean },
   ): Promise<void> {
     await this.appendTimelineItem(agentId, record.marker);
     const switches = [...(previousSwitches ?? []), record];
@@ -6173,6 +6200,8 @@ export class AgentManager {
       this.logger.warn({ err: error, agentId }, "Failed to prune superseded switch history");
     });
     this.accountQuotaGate?.clearWaitingAgent(agentId);
+    // As after Resume now: the next queued message goes, and a stop it meets holds it again.
+    if (options.releaseHeldMessages) this.manualQuotaOverrideAgents.add(agentId);
     this.messageQueueControl?.wake(agentId);
     this.logger.info(
       { agentId, from: record.marker.from.provider, to: record.marker.to.provider },
