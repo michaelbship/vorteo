@@ -15,7 +15,8 @@ vi.mock("react-i18next", () => ({
       options?.number ? `#${options.number} ${options.title}` : key,
   }),
 }));
-vi.mock("lucide-react-native", () => ({ CircleAlert: () => null }));
+// The row draws the shared status mark; its icons and ring are not under test here.
+vi.mock("@/components/status-mark", () => ({ StatusMark: () => null }));
 vi.mock("@/components/ui/press-highlight", () => ({
   PressHighlight: ({
     children,
