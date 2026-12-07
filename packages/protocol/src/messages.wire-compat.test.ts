@@ -621,7 +621,14 @@ test("history lookup fields stay optional in both directions", () => {
   expect(AgentSnapshotPayloadSchema.parse(snapshot).historyLookup).toBeUndefined();
   const later = {
     ...snapshot,
-    historyLookup: { switchId: "switch", scope: "a-later-scope", declinedBefore: true },
+    historyLookup: {
+      switchId: "switch",
+      scope: "a-later-scope",
+      declinedBefore: true,
+      crossedVendor: true,
+      boundarySwitchId: "earlier-switch",
+      withheldReason: "a-later-reason",
+    },
   };
   expect(AgentSnapshotPayloadSchema.parse(later).historyLookup).toEqual(later.historyLookup);
   // Turning lookups off is its own request; it carries no value that could ask for on.

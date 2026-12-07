@@ -3560,6 +3560,84 @@ test("a writer holding an older copy of a stored thread cannot undo turning look
   }
 });
 
+// A switch recorded before lookups existed carries no decision. Reported live: two accounts of one
+// service, then a same-account model change that carried the session, showed history from "the
+// other provider" withheld.
+test.each([
+  { earlier: "codex-second", judgedBy: "the next switch", visible: true },
+  { earlier: "codex-second", judgedBy: "loading the thread", visible: true },
+  { earlier: "claude", judgedBy: "loading the thread", visible: false },
+] as const)(
+  "an older switch to $earlier is judged by $judgedBy",
+  async ({ earlier, judgedBy, visible }) => {
+    const context = await threadWithToolResult();
+    const { manager, storage, second, agent, cleanup } = context;
+    try {
+      await requestSwitch(context, {
+        provider: earlier,
+        ...(earlier === "claude" ? { ownerHistoryLookups: true } : { byAgent: true }),
+      });
+      // As an older daemon stored it: no decision.
+      await manager.closeAgent(agent.id);
+      await manager.flush();
+      const stored = await storage.get(agent.id);
+      const undecided = stored!.profileSwitches!.map(
+        ({ historyLookup: _decision, ...record }) => record,
+      );
+      await storage.upsert({ ...stored!, profileSwitches: undecided });
+      await storage.flush();
+      expect(
+        buildStoredAgentPayload((await storage.get(agent.id))!, ["codex", "codex-second", "claude"])
+          .historyLookup?.scope,
+      ).toBe("this-provider");
+      if (judgedBy === "the next switch") {
+        // The owner moves to another model on the same account, which carries the session.
+        second.locateNativeSession = async (handle) => ({
+          handle,
+          home: "/accounts/second",
+          backend: "openai",
+        });
+        second.carryNativeSession = async (source) => ({
+          ...source.handle,
+          provider: second.provider,
+        });
+        const result = await switchAgentProfileCommand(
+          switchDependencies(manager, storage),
+          { agentId: agent.id, provider: "codex-second", model: "another-model", reason: "quota" },
+          { includeResult: true },
+        );
+        expect(result.outcome, JSON.stringify(result)).toBe("switched");
+        const latest = manager.getAgent(agent.id)!.profileSwitches!.at(-1)!;
+        expect(latest.marker.nativeSession).toBe(true);
+        // Nothing crossed a vendor, so no marker has anything to say about another provider.
+        expect(toAgentPayload(manager.getAgent(agent.id)!).historyLookup).toEqual({
+          switchId: latest.marker.switchId,
+          scope: "all",
+        });
+      } else {
+        await manager.resumeAgentFromPersistence(stored!.persistence!, {}, agent.id);
+      }
+      const page = await readHistory(manager, agent.id);
+      expect(visibleText(page).includes(VAULT_OUTPUT)).toBe(visible);
+      const lookup = toAgentPayload(manager.getAgent(agent.id)!).historyLookup;
+      if (visible) {
+        expect(lookup).toMatchObject({ scope: "all" });
+        expect(lookup?.crossedVendor).toBeUndefined();
+      } else {
+        expect(page.refused ? "" : page.withheld?.reason).toContain("before Vorteo recorded");
+        expect(lookup).toMatchObject({
+          scope: "this-provider",
+          crossedVendor: true,
+          withheldReason: "unrecorded",
+        });
+      }
+    } finally {
+      await manager.closeAgent(agent.id).catch(() => undefined);
+      cleanup();
+    }
+  },
+);
+
 test("history before a switch the daemon cannot locate stays out", () => {
   const rows = [
     {

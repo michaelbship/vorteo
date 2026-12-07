@@ -31,6 +31,11 @@ export const ProfileSwitchRecordSchema = z.object({
       ownerAllowed: z.boolean().optional(),
       /** The owner turned lookups off for the thread. Nothing turns them back on. */
       turnedOffAt: z.string().optional(),
+      /**
+       * Judged after the fact for a switch recorded before lookups existed, from the accounts it
+       * names; nobody could have answered it.
+       */
+      inferred: z.boolean().optional(),
     })
     .optional(),
 });
