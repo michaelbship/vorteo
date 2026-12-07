@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { darkHighlightColors, resolveSyntaxColors } from "@getpaseo/highlight";
 import { REGISTERED_THEMES } from "@/styles/theme";
-import { applyAppearance, type AppearanceInput } from "./apply";
+import { applyAppearance, applyContributedTheme, type AppearanceInput } from "./apply";
 
 // Override the global react-native-unistyles mock (vitest.setup.ts) so that
 // UnistylesRuntime.updateTheme is a spy that records (themeName, updater) calls.
@@ -12,6 +12,8 @@ const { runtime, updateTheme } = vi.hoisted(() => {
       themeName: undefined as string | undefined,
       updateTheme: updateThemeSpy,
       getTheme: vi.fn(),
+      setTheme: vi.fn(),
+      setAdaptiveThemes: vi.fn(),
     },
     updateTheme: updateThemeSpy,
   };
@@ -234,6 +236,31 @@ describe("applyAppearance", () => {
     // makeFakeTheme().colorScheme === "dark" -> github resolves to the dark palette.
     expect(runCapturedUpdater().colors.syntax).toEqual(darkHighlightColors);
     expect(runCapturedUpdater().colors.syntax).toEqual(resolveSyntaxColors("github", "dark"));
+  });
+});
+
+describe("applyContributedTheme", () => {
+  beforeEach(() => {
+    updateTheme.mockReset();
+    runtime.setTheme.mockReset();
+  });
+
+  // A plugin theme arrives with the authored sizes. Writing it raw and patching it after it became
+  // active left mounted text at the authored content size on web.
+  it("writes a plugin theme with the user's sizes before selecting its slot", () => {
+    const steps: string[] = [];
+    updateTheme.mockImplementation((key: string) => steps.push(`write ${key}`));
+    runtime.setTheme.mockImplementation((key: string) => steps.push(`select ${key}`));
+
+    applyContributedTheme(
+      REGISTERED_THEMES.pluginDark,
+      makeInput({ contentFontSize: 19, contentMaxWidth: 1000 }),
+    );
+
+    expect(steps).toEqual(["write pluginDark", "select pluginDark"]);
+    const written = runCapturedUpdater();
+    expect(written.fontSize.content).toBe(19);
+    expect(written.contentMaxWidth).toBe(1000);
   });
 });
 
