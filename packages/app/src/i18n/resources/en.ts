@@ -3473,6 +3473,19 @@ export const en = {
         contentWidthAccessibility: "Content width in pixels",
         reset: "Reset",
         resetAccessibility: "Reset content width to default",
+        browserTitleBar: "Browser title bar",
+        browserTitleBarHidden: "Hidden",
+        browserTitleBarShown: "Shown",
+        browserTitleBarUnavailable: "Not available",
+        browserTitleBarHiddenHint:
+          "Vorteo's top row is the top of this window. To show the title bar again, click the arrow at the top right (Show title bar).",
+        browserTitleBarShownHint:
+          "To hide it, click the arrow at the right of the title bar (Hide title bar). No arrow? Close this window and open Vorteo again.",
+        browserTitleBarTabHint:
+          "Available when Vorteo is installed as an app from Chrome, Edge or Brave and opened in its own window.",
+        browserTitleBarUnsupportedHint:
+          "Available in Chrome, Edge and Brave on a computer, with Vorteo installed as an app.",
+        browserTitleBarDesktopAppHint: "The Vorteo desktop app draws its own title bar.",
       },
       syntax: {
         title: "Syntax",

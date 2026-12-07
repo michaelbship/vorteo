@@ -121,7 +121,11 @@ import { type SidebarGroupMode, useSidebarViewStore } from "@/stores/sidebar-vie
 
 import { PluginSidebarItem } from "@/plugins/sidebar-items";
 import { usePanelStore } from "@/stores/panel-store";
-import { useOwnsWindowChromeCorner, WindowChromeSafeArea } from "@/utils/desktop-window";
+import {
+  useOwnsWindowChromeCorner,
+  useWindowChromeSource,
+  WindowChromeSafeArea,
+} from "@/utils/desktop-window";
 import { useCloseAgentListGesture } from "@/mobile-panels/gestures";
 import { MobilePanelOverlay } from "@/mobile-panels/presentation";
 import { buildSchedulesRoute, buildSessionsRoute, buildSettingsRoute } from "@/utils/host-routes";
@@ -1053,6 +1057,33 @@ function SidebarPresentation({
   );
 }
 
+/**
+ * The sidebar toolbar and room for the window's traffic lights when the sidebar owns that corner.
+ * The desktop app reserves a row above the toolbar; a browser app window with its title bar hidden
+ * keeps the toolbar at the top of the window, beside them. Children are the development badge.
+ */
+function DesktopSidebarTopRow({ toolbar, children }: { toolbar: ReactNode; children: ReactNode }) {
+  const ownsTopLeft = useOwnsWindowChromeCorner("top-left");
+  const besideWindowButtons = useWindowChromeSource() === "browser" && ownsTopLeft;
+  return (
+    <>
+      {(ownsTopLeft && !besideWindowButtons) || children ? (
+        <View style={styles.desktopChromeRow}>
+          <TitlebarDragRegion />
+          {children}
+        </View>
+      ) : (
+        <TitlebarDragRegion />
+      )}
+      {besideWindowButtons ? (
+        <WindowChromeSafeArea placement="inline">{toolbar}</WindowChromeSafeArea>
+      ) : (
+        toolbar
+      )}
+    </>
+  );
+}
+
 function DesktopSidebar({
   theme,
   workspaceGroups,
@@ -1334,15 +1365,7 @@ function DesktopSidebar({
           ) : (
             <>
               <View style={styles.sidebarDragArea}>
-                {ownsTopLeft || DEV_BUILD_LABEL ? (
-                  <View style={styles.desktopChromeRow}>
-                    <TitlebarDragRegion />
-                    {devBadge}
-                  </View>
-                ) : (
-                  <TitlebarDragRegion />
-                )}
-                {toolbar}
+                <DesktopSidebarTopRow toolbar={toolbar}>{devBadge}</DesktopSidebarTopRow>
                 {hasActiveProjectFilter ? (
                   <View style={styles.sidebarModeRow}>
                     <Button variant="ghost" size="sm" onPress={showAllProjects}>

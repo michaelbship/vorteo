@@ -953,6 +953,15 @@ export const SETTINGS_ENTRIES: readonly SettingsEntryDefinition[] = [
     scope: device,
   },
   {
+    id: "appearance.browserTitleBar",
+    pane: "appearance.appearance",
+    label: "Browser title bar",
+    labelKey: "settings.appearance.layout.browserTitleBar",
+    keywords: ["window controls", "traffic lights", "installed app", "hide title bar", "Brave"],
+    scope: device,
+    webOnly: true,
+  },
+  {
     id: "appearance.workspaceStatusLine",
     pane: "appearance.appearance",
     label: "Workspace status line",

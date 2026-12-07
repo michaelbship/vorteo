@@ -132,6 +132,7 @@ import { installWebScrollbarStyles } from "@/styles/install-web-scrollbar-styles
 import type { HostProfile } from "@/types/host-connection";
 import {
   useHasWindowChromeObstruction,
+  useWindowChromeSource,
   WindowChromeProvider,
   WindowChromeRegion,
   WindowChromeSafeArea,
@@ -422,8 +423,11 @@ function AppContainer({ children, chromeEnabled: chromeEnabledOverride }: AppCon
   });
   const desktopSidebarMounted = hasMountedDesktopSidebar;
   const hasTopLeftObstruction = useHasWindowChromeObstruction("top-left");
-  // Reserve window chrome once above the columns so every toolbar shares a baseline.
-  const sharedWindowChrome = chromeEnabled && !isCompactLayout;
+  // Reserve window chrome once above the columns so every toolbar shares a baseline. A browser
+  // app window with its title bar hidden is the exception: its top row is the top of the window,
+  // so each column's toolbar makes room for the browser's buttons in its own corner.
+  const windowChromeSource = useWindowChromeSource();
+  const sharedWindowChrome = chromeEnabled && !isCompactLayout && windowChromeSource !== "browser";
   const compactGesturesEnabled = chromeEnabled && isCompactLayout;
   const hasTopLeftWindowControls = hasTopLeftObstruction && !sharedWindowChrome;
   const desktopSidebarVisible = resolveDesktopSidebarVisibility({
