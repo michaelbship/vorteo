@@ -1,3 +1,4 @@
+import { resolveHistoryLookupAccess } from "./history/access.js";
 import { pendingCodexAsyncQuestions } from "./providers/codex/async-questions.js";
 import { projectQueueGoalState } from "../message-queue/goal-hold.js";
 import { snapshotQuestions } from "./questions/model.js";
@@ -173,6 +174,21 @@ function projectFailedCarry(
   return latest?.unconfirmedCarry?.failed ? { failedCarrySwitchId: latest.marker.switchId } : {};
 }
 
+/** What the session started by the latest switch may look up, for that switch's marker. */
+function projectHistoryLookup(
+  switches: StoredAgentRecord["profileSwitches"],
+): Pick<AgentSnapshotPayload, "historyLookup"> {
+  const { latestSwitchId, scope, declinedBefore } = resolveHistoryLookupAccess(switches);
+  if (!latestSwitchId) return {};
+  return {
+    historyLookup: {
+      switchId: latestSwitchId,
+      scope,
+      ...(declinedBefore ? { declinedBefore } : {}),
+    },
+  };
+}
+
 export function toAgentPayload(
   agent: ManagedAgent,
   options?: ProjectionOptions,
@@ -192,6 +208,7 @@ export function toAgentPayload(
     id: agent.id,
     ...projectLaunchMetadata(agent.config),
     ...projectFailedCarry(agent.profileSwitches),
+    ...projectHistoryLookup(agent.profileSwitches),
     provider: agent.provider,
     cwd: agent.cwd,
     ...(agent.workspaceId ? { workspaceId: agent.workspaceId } : {}),
@@ -316,6 +333,7 @@ export function buildStoredAgentPayload(
     id: record.id,
     ...projectLaunchMetadata(record.config),
     ...projectFailedCarry(record.profileSwitches),
+    ...projectHistoryLookup(record.profileSwitches),
     provider: record.provider,
     cwd: record.cwd,
     ...(record.workspaceId ? { workspaceId: record.workspaceId } : {}),

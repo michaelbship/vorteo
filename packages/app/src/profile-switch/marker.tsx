@@ -8,6 +8,7 @@ import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
 import type { ProfileSwitchItem } from "@/types/stream";
 import { profileSwitchEndpointLabel } from "./label";
 import { RecordedContextOffer } from "./recorded-context-offer";
+import { HistoryLookupControl } from "./history-lookup-control";
 
 interface ProfileSwitchMarkerProps {
   item: ProfileSwitchItem;
@@ -56,6 +57,9 @@ export const ProfileSwitchMarker = memo(function ProfileSwitchMarker({
       {expanded ? <ProfileSwitchDetail item={item} /> : null}
       {agentId && item.nativeSession ? (
         <RecordedContextOffer serverId={serverId} agentId={agentId} switchId={item.switchId} />
+      ) : null}
+      {agentId ? (
+        <HistoryLookupControl serverId={serverId} agentId={agentId} switchId={item.switchId} />
       ) : null}
     </View>
   );

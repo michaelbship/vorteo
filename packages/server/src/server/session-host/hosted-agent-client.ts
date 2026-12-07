@@ -745,10 +745,11 @@ export function createHostedAgentClient(input: {
 
 /** An account switch carries a native session between account homes, outside the session host. */
 function nativeSessionCarry(inner: AgentClient): {
-  [K in "locateNativeSession" | "carryNativeSession"]: AgentClient[K];
+  [K in "locateNativeSession" | "carryNativeSession" | "describeServiceBackend"]: AgentClient[K];
 } {
   return {
     locateNativeSession: inner.locateNativeSession?.bind(inner),
+    describeServiceBackend: inner.describeServiceBackend?.bind(inner),
     carryNativeSession: inner.carryNativeSession?.bind(inner),
   };
 }

@@ -17,6 +17,7 @@ import {
   WorkspaceScriptPayloadSchema,
   WorkspaceScriptRestartPreviewRequestSchema,
   ProfileSwitchTimelineItemSchema,
+  AgentProfileSwitchRequestMessageSchema,
 } from "./messages.js";
 
 test("profile switches retain legacy replies and optional preview results", () => {
@@ -691,6 +692,68 @@ test("profile switch markers parse and stay optional in requests and server feat
       capabilities: { profile_switch_timeline: true },
     }).capabilities,
   ).toEqual({ profile_switch_timeline: true });
+});
+
+test("history lookup fields stay optional in both directions", () => {
+  // The owner's answer: a new daemon keeps it; an older daemon's schema drops it.
+  const request = {
+    type: "agent.profile.switch.request",
+    agentId: "agent",
+    provider: "claude",
+    historyLookups: false,
+    requestId: "request",
+  };
+  expect(SessionInboundMessageSchema.parse(request)).toEqual(request);
+  const { historyLookups: _answer, ...older } = request;
+  expect(
+    AgentProfileSwitchRequestMessageSchema.omit({ historyLookups: true }).parse(request),
+  ).toEqual(older);
+  // A snapshot from an older daemon has no field; a later scope value does not break a reader.
+  const snapshot = {
+    id: "agent-1",
+    provider: "claude",
+    cwd: "/tmp/project",
+    model: null,
+    thinkingOptionId: null,
+    effectiveThinkingOptionId: null,
+    createdAt: "2026-05-23T00:00:00.000Z",
+    updatedAt: "2026-05-23T00:00:00.000Z",
+    lastUserMessageAt: null,
+    status: "idle",
+    capabilities: {
+      supportsStreaming: true,
+      supportsSessionPersistence: true,
+      supportsDynamicModes: true,
+      supportsMcpServers: true,
+      supportsReasoningStream: true,
+      supportsToolInvocations: true,
+    },
+    currentModeId: null,
+    availableModes: [],
+    pendingPermissions: [],
+    persistence: null,
+    title: null,
+    labels: {},
+  };
+  expect(AgentSnapshotPayloadSchema.parse(snapshot).historyLookup).toBeUndefined();
+  const later = {
+    ...snapshot,
+    historyLookup: { switchId: "switch", scope: "a-later-scope", declinedBefore: true },
+  };
+  expect(AgentSnapshotPayloadSchema.parse(later).historyLookup).toEqual(later.historyLookup);
+  // Turning lookups off is its own request; it carries no value that could ask for on.
+  const disable = {
+    type: "agent.history_lookup.disable.request",
+    agentId: "agent",
+    requestId: "request",
+  };
+  expect(SessionInboundMessageSchema.parse(disable)).toEqual(disable);
+  expect(SessionInboundMessageSchema.parse({ ...disable, enabled: true })).toEqual(disable);
+  const response = {
+    type: "agent.history_lookup.disable.response",
+    payload: { requestId: "request", agentId: "agent", accepted: true, error: null },
+  };
+  expect(SessionOutboundMessageSchema.parse(response)).toEqual(response);
 });
 
 test("blocked setup preserves the legacy failed shape and optional provenance", () => {

@@ -27,7 +27,7 @@ const CUT_TAIL_PARTS = 1;
 /** The reserved compaction summary never takes more than this fraction of the budget. */
 const RESERVED_BUDGET_DIVISOR = 4;
 /** What a tool call ran stays one short line. */
-const TOOL_INPUT_MAX_CHARS = 400;
+export const TOOL_INPUT_MAX_CHARS = 400;
 /** An item cut at the budget's edge keeps at least this much of its text, or is left out. */
 const MIN_CUT_KEPT_CHARS = 200;
 const ENTRY_SEPARATOR = "\n\n";
@@ -108,7 +108,7 @@ function splitsPair(text: string, at: number): boolean {
  * A lone surrogate can make a provider reject the prompt, so each cut moves off a pair's middle,
  * dropping that character rather than keeping more than `keep`.
  */
-function cutMiddle(text: string, keep: number, joiner: string): string {
+export function cutMiddle(text: string, keep: number, joiner: string): string {
   if (text.length <= keep) return text;
   const headTarget = Math.floor((keep * CUT_HEAD_PARTS) / (CUT_HEAD_PARTS + CUT_TAIL_PARTS));
   const head = splitsPair(text, headTarget) ? headTarget - 1 : headTarget;
@@ -127,7 +127,7 @@ function indentBody(text: string): string {
 }
 
 /** Recorded text on one line, for a label or a tool call. */
-function oneLine(text: string): string {
+export function oneLine(text: string): string {
   return text.replace(/[\s\u0085]+/g, " ").trim();
 }
 
@@ -149,7 +149,7 @@ function formatValue(value: unknown): string {
 }
 
 /** What a tool call ran: its command, file path, query or URL. Never what it returned. */
-function toolInput(detail: ToolCallDetail): string {
+export function toolInput(detail: ToolCallDetail): string {
   switch (detail.type) {
     case "shell":
       return detail.command;
@@ -447,6 +447,7 @@ export function formatSwitchInstructions({
   const intro =
     `${INSTRUCTIONS_OPENING}${from} to ${to}, and you are continuing it in a new session. ` +
     `Tool results, attachments and provider-private state from the earlier session were not carried over. ` +
+    `The get_thread_history tool looks up earlier tool results where the owner allows it, and says when a lookup is not allowed. ` +
     `The thread's goal, checklist, journal and open questions remain available through Vorteo tools. ` +
     `Review the working tree before changing anything, and ask for missing context when necessary.`;
   if (!context) return intro;
