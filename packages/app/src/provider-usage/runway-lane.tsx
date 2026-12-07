@@ -185,31 +185,19 @@ function LaneArt({
       );
     }
     if (state === "out") {
-      // An outage happening now is louder than one the pace only projects.
+      // A stretch with nothing left is a solid red bar along the floor, nothing above it. An outage
+      // happening now is drawn at full strength, one the pace only projects at a lighter one.
       const live = run[0]!.start === 0;
       return (
         <G key={key} testID={id("out")}>
           <Rect
             x={x0}
-            y={0}
+            y={height - 2}
             width={x1 - x0}
-            height={height}
+            height={2}
             fill={colors.bad}
-            fillOpacity={live ? 0.12 : 0.06}
+            fillOpacity={live ? 1 : 0.55}
           />
-          {hatchLines(x0, x1, height, step, true).map((line) => (
-            <Line
-              key={line.key}
-              x1={line.x1}
-              y1={line.y1}
-              x2={line.x2}
-              y2={line.y2}
-              stroke={colors.bad}
-              strokeOpacity={live ? 0.5 : 0.32}
-              strokeWidth={mini ? 0.95 : 1.2}
-            />
-          ))}
-          <Rect x={x0} y={height - 2} width={x1 - x0} height={2} fill={colors.bad} />
         </G>
       );
     }
