@@ -178,13 +178,16 @@ function projectFailedCarry(
 function projectHistoryLookup(
   switches: StoredAgentRecord["profileSwitches"],
 ): Pick<AgentSnapshotPayload, "historyLookup"> {
-  const { latestSwitchId, scope, declinedBefore } = resolveHistoryLookupAccess(switches);
+  const access = resolveHistoryLookupAccess(switches);
+  const { latestSwitchId, scope, declinedBefore, crossedVendor, boundary } = access;
   if (!latestSwitchId) return {};
   return {
     historyLookup: {
       switchId: latestSwitchId,
       scope,
       ...(declinedBefore ? { declinedBefore } : {}),
+      ...(crossedVendor ? { crossedVendor } : {}),
+      ...(boundary ? { boundarySwitchId: boundary.switchId, withheldReason: boundary.reason } : {}),
     },
   };
 }

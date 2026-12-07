@@ -3,7 +3,7 @@ import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
-import { useSessionStore } from "@/stores/session-store";
+import { useSessionStore, type Agent } from "@/stores/session-store";
 import { toErrorMessage } from "@/utils/error-messages";
 
 interface HistoryLookupControlProps {
@@ -12,22 +12,56 @@ interface HistoryLookupControlProps {
   switchId: string;
 }
 
-const SCOPE_TEXT = {
-  all: "message.profileSwitch.historyLookup.all",
-  "this-provider": "message.profileSwitch.historyLookup.thisProvider",
-  off: "message.profileSwitch.historyLookup.off",
-} as const;
+type HistoryLookupState = NonNullable<Agent["historyLookup"]>;
+
+const WITHHELD_TEXT: Record<string, string> = {
+  "owner-declined": "message.profileSwitch.historyLookup.withheld.ownerDeclined",
+  "no-owner-answer": "message.profileSwitch.historyLookup.withheld.noOwnerAnswer",
+  unrecorded: "message.profileSwitch.historyLookup.withheld.unrecorded",
+};
 
 /**
- * Under the thread's latest switch: what the new session may look up of earlier history, and a
- * way to turn lookups off for good. There is no way to turn them back on.
+ * What one switch marker says about history lookups, if anything. A thread that never moved to
+ * another vendor shows nothing: its new sessions see only what that vendor already had. The
+ * switch before which history stays out says so, and why. The latest switch offers to turn
+ * lookups off and, when the boundary is an earlier switch, says lookups reach back to it.
+ */
+export function historyLookupNote(
+  lookup: HistoryLookupState | undefined,
+  switchId: string,
+): { text: string; turnOff: boolean } | null {
+  if (!lookup) return null;
+  const latest = lookup.switchId === switchId;
+  if (lookup.scope === "off") {
+    return latest ? { text: "message.profileSwitch.historyLookup.off", turnOff: false } : null;
+  }
+  if (lookup.scope === "this-provider") {
+    if (lookup.boundarySwitchId === switchId) {
+      const text =
+        WITHHELD_TEXT[lookup.withheldReason ?? ""] ??
+        "message.profileSwitch.historyLookup.withheld.noOwnerAnswer";
+      return { text, turnOff: latest };
+    }
+    return latest
+      ? { text: "message.profileSwitch.historyLookup.sinceEarlier", turnOff: true }
+      : null;
+  }
+  if (lookup.scope === "all" && lookup.crossedVendor && latest) {
+    return { text: "message.profileSwitch.historyLookup.all", turnOff: true };
+  }
+  return null;
+}
+
+/**
+ * Under a switch marker: what later sessions may look up of earlier history, and on the latest
+ * switch a way to turn lookups off for good. There is no way to turn them back on.
  */
 export function HistoryLookupControl({ serverId, agentId, switchId }: HistoryLookupControlProps) {
   const { t } = useTranslation();
-  const scope = useSessionStore((state) => {
-    const lookup = state.sessions[serverId]?.agents.get(agentId)?.historyLookup;
-    return lookup?.switchId === switchId ? lookup.scope : null;
-  });
+  const lookup = useSessionStore(
+    (state) => state.sessions[serverId]?.agents.get(agentId)?.historyLookup,
+  );
+  const note = historyLookupNote(lookup, switchId);
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -47,13 +81,13 @@ export function HistoryLookupControl({ serverId, agentId, switchId }: HistoryLoo
   }, [serverId, agentId]);
   const ask = useCallback(() => setConfirming(true), []);
   const cancel = useCallback(() => setConfirming(false), []);
-  if (scope !== "all" && scope !== "this-provider" && scope !== "off") return null;
-  let message: string = t(SCOPE_TEXT[scope]);
+  if (!note) return null;
+  let message: string = t(note.text);
   if (confirming) message = t("message.profileSwitch.historyLookup.confirm");
   return (
     <View style={styles.control} testID="history-lookup-control">
       <Text style={styles.message}>{error ?? message}</Text>
-      {scope === "off" ? null : (
+      {note.turnOff ? (
         <View style={styles.actions}>
           {confirming ? (
             <>
@@ -76,7 +110,7 @@ export function HistoryLookupControl({ serverId, agentId, switchId }: HistoryLoo
             </Button>
           )}
         </View>
-      )}
+      ) : null}
     </View>
   );
 }

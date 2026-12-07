@@ -19,6 +19,8 @@ export interface HistoryLookupAccess {
   declinedBefore?: true;
   /** With `this-provider`: the switch between vendors; everything before its marker stays out. */
   boundary?: { switchId: string; from: string; to: string; reason: HistoryLookupWithheldReason };
+  /** Some switch moved the thread to another vendor, so the question of lookups across matters. */
+  crossedVendor?: true;
 }
 
 /**
@@ -34,8 +36,16 @@ function changedVendor(record: ProfileSwitchRecord): boolean {
   return !(nativeSession || kept);
 }
 
+/**
+ * A switch recorded before lookups existed that the rule above counts as a move to another
+ * vendor. The daemon can judge it from the accounts it names, as it judges a new switch.
+ */
+export function needsVendorJudgement(record: ProfileSwitchRecord): boolean {
+  return !record.historyLookup && changedVendor(record);
+}
+
 function withheldReason(record: ProfileSwitchRecord): HistoryLookupWithheldReason {
-  if (!record.historyLookup) return "unrecorded";
+  if (!record.historyLookup || record.historyLookup.inferred) return "unrecorded";
   return record.historyLookup.ownerAllowed === false ? "owner-declined" : "no-owner-answer";
 }
 
@@ -59,10 +69,14 @@ export function resolveHistoryLookupAccess(
     return { ...base, scope: "off" };
   }
   const crossing = all.findLast(changedVendor);
-  if (!crossing || crossing.historyLookup?.ownerAllowed === true) return { ...base, scope: "all" };
+  if (!crossing) return { ...base, scope: "all" };
+  if (crossing.historyLookup?.ownerAllowed === true) {
+    return { ...base, scope: "all", crossedVendor: true };
+  }
   return {
     ...base,
     scope: "this-provider",
+    crossedVendor: true,
     boundary: {
       switchId: crossing.marker.switchId,
       from: crossing.marker.from.provider,

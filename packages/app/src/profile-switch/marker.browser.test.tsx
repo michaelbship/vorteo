@@ -121,3 +121,66 @@ test("a carried switch offers recorded context only while the host reports a fai
     act(() => useSessionStore.setState({ sessions: previous }));
   }
 });
+
+// History lookups: a thread that never left its vendor says nothing about other providers; the
+// switch before which history stays out says so; only the latest switch can turn lookups off.
+test.each([
+  {
+    case: "same vendor only, on the latest switch",
+    lookup: { switchId: "switch-1", scope: "all" },
+    shows: { note: false, turnOff: false },
+  },
+  {
+    case: "an allowed move to another vendor, on the latest switch",
+    lookup: { switchId: "switch-1", scope: "all", crossedVendor: true },
+    shows: { note: true, turnOff: true },
+  },
+  {
+    case: "history withheld before this switch, a later switch being the latest",
+    lookup: {
+      switchId: "switch-2",
+      scope: "this-provider",
+      crossedVendor: true,
+      boundarySwitchId: "switch-1",
+      withheldReason: "unrecorded",
+    },
+    shows: { note: true, turnOff: false },
+  },
+  {
+    case: "history withheld before an earlier switch, on the latest switch",
+    lookup: {
+      switchId: "switch-1",
+      scope: "this-provider",
+      crossedVendor: true,
+      boundarySwitchId: "switch-0",
+      withheldReason: "owner-declined",
+    },
+    shows: { note: true, turnOff: true },
+  },
+  {
+    case: "turned off, on an earlier switch",
+    lookup: { switchId: "switch-2", scope: "off", crossedVendor: true },
+    shows: { note: false, turnOff: false },
+  },
+])("history lookup note: $case", ({ lookup, shows }) => {
+  const previous = useSessionStore.getState().sessions;
+  const session = {
+    agents: new Map([["agent-1", { provider: "codex-account-2", historyLookup: lookup }]]),
+  };
+  try {
+    act(() =>
+      useSessionStore.setState({
+        sessions: { ...previous, "server-1": session } as unknown as typeof previous,
+      }),
+    );
+    act(() =>
+      root.render(<ProfileSwitchMarker item={item} serverId="server-1" agentId="agent-1" />),
+    );
+    const present = (testId: string) =>
+      container.querySelector(`[data-testid="${testId}"]`) !== null;
+    expect(present("history-lookup-control")).toBe(shows.note);
+    expect(present("history-lookup-turn-off")).toBe(shows.turnOff);
+  } finally {
+    act(() => useSessionStore.setState({ sessions: previous }));
+  }
+});

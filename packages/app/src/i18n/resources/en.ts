@@ -953,9 +953,17 @@ export const en = {
         historyLookupsDeclined: "You did not allow this on an earlier switch of this thread.",
       },
       historyLookup: {
-        all: "The new session can look up this thread's earlier tool results.",
-        thisProvider:
-          "The new session can look up only what ran on this provider. Earlier tool results from the other provider stay out: they were not allowed when the thread moved.",
+        all: "The new session can look up this thread's earlier tool results, including those from another provider.",
+        sinceEarlier:
+          "The new session can look up what ran since an earlier switch. Tool results from before that switch stay out; its marker says why.",
+        withheld: {
+          ownerDeclined:
+            "Tool results from before this switch stay out of history lookups: you did not allow them to go to the other provider.",
+          noOwnerAnswer:
+            "Tool results from before this switch stay out of history lookups: the move to another provider was not confirmed in the switch dialog.",
+          unrecorded:
+            "Tool results from before this switch stay out of history lookups: the switch happened before Vorteo asked, and Vorteo cannot confirm that both accounts reach the same company.",
+        },
         off: "History lookups are off for this thread.",
         turnOff: "Turn off lookups",
         confirm: "Turn off for good? Nothing can turn lookups back on for this thread.",

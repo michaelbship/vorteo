@@ -1243,12 +1243,17 @@ export const AgentSnapshotPayloadSchema = z.object({
   // by the thread's latest switch may look up: `all`, `this-provider` (history from another vendor
   // stays out) or `off`. A string, so later values do not break older clients; treat unknown
   // values as unknown. `declinedBefore`: the owner declined lookups on an earlier switch.
-  // Retain the gate through 2027-06-06.
+  // `crossedVendor`: some switch moved the thread to another vendor. `boundarySwitchId` names the
+  // switch before which history stays out, and `withheldReason` why (`owner-declined`,
+  // `no-owner-answer`, `unrecorded`; a string, as `scope` is). Retain the gate through 2027-06-06.
   historyLookup: z
     .object({
       switchId: z.string(),
       scope: z.string(),
       declinedBefore: z.boolean().optional(),
+      crossedVendor: z.boolean().optional(),
+      boundarySwitchId: z.string().optional(),
+      withheldReason: z.string().optional(),
     })
     .optional(),
   // COMPAT(usageLimitResume): added 2026-10-22; older daemons omit it.

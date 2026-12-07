@@ -204,7 +204,11 @@ import {
   type ProfileSwitchRecord,
 } from "./profile-switch/history.js";
 import { SwitchHistoryTooLargeError } from "./profile-switch/history-store.js";
-import { resolveHistoryLookupAccess, turnOffHistoryLookups } from "./history/access.js";
+import {
+  needsVendorJudgement,
+  resolveHistoryLookupAccess,
+  turnOffHistoryLookups,
+} from "./history/access.js";
 import { pageThreadHistory, type HistoryPage, type HistoryQuery } from "./history/page.js";
 import {
   buildHandoff,
@@ -5733,6 +5737,7 @@ export class AgentManager {
       sourceLaunchEnv: existing?.launchEnv,
       targetLaunchEnv: launchContext.env,
     });
+    const earlierSwitches = await this.judgeEarlierSwitchVendors(source.profileSwitches);
     // A carried native session keeps its own history, so it needs no recorded context; it keeps
     // the context an earlier switch recorded, which its native history does not hold.
     const planSwitch = (nativeSession: boolean): ProfileSwitchPlan => {
@@ -5821,8 +5826,9 @@ export class AgentManager {
       launchContext,
       paseoToolPolicy,
       includeStoredRows: Boolean(input.storedSource),
+      earlierSwitches,
     });
-    await this.finalizeProfileSwitch(agentId, record, source.profileSwitches);
+    await this.finalizeProfileSwitch(agentId, record, earlierSwitches);
     return this.requireAgent(agentId);
   }
 
@@ -5862,12 +5868,64 @@ export class AgentManager {
   }
 
   /**
+   * Switch records from before lookups existed, judged as a new switch is: from the accounts and
+   * models each names. An account no longer configured counts as another vendor.
+   */
+  private async judgeEarlierSwitchVendors(
+    switches: ProfileSwitchRecord[] | undefined,
+  ): Promise<ProfileSwitchRecord[] | undefined> {
+    if (!switches?.some(needsVendorJudgement)) return switches;
+    const judged: ProfileSwitchRecord[] = [];
+    for (const record of switches) {
+      if (!needsVendorJudgement(record)) {
+        judged.push(record);
+        continue;
+      }
+      const { from, to } = record.marker;
+      const target = this.clients.get(to.provider);
+      const sameVendor = target
+        ? await this.sharesServiceVendor({
+            source: { provider: from.provider, model: from.model },
+            target,
+            targetModel: to.model,
+            sourceLaunchEnv: undefined,
+            targetLaunchEnv: undefined,
+          })
+        : false;
+      judged.push({ ...record, historyLookup: { sameVendor, inferred: true } });
+    }
+    return judged;
+  }
+
+  /**
+   * Judges a loaded thread's switch records from before lookups existed, keeping any decision
+   * recorded meanwhile, so its marker and its history tool agree.
+   */
+  private async judgeLoadedSwitchVendors(agentId: string): Promise<void> {
+    const before = this.agents.get(agentId)?.profileSwitches;
+    if (!before?.some(needsVendorJudgement)) return;
+    const judged = await this.judgeEarlierSwitchVendors(before);
+    const agent = this.agents.get(agentId);
+    if (!agent?.profileSwitches || !judged) return;
+    const decisions = new Map(
+      judged.map((record) => [record.marker.switchId, record.historyLookup]),
+    );
+    agent.profileSwitches = agent.profileSwitches.map((record) => {
+      const decision = decisions.get(record.marker.switchId);
+      return record.historyLookup || !decision ? record : { ...record, historyLookup: decision };
+    });
+    this.enqueueBackgroundPersist(agent);
+    this.emitState(agent, { persist: false });
+  }
+
+  /**
    * A page of the thread's recorded history for its own session, within the access the daemon
    * recorded at its switches. Only the thread itself calls this, through its agent tools.
    */
   async readThreadHistory(agentId: string, query: HistoryQuery): Promise<HistoryPage> {
     const agent = this.requireAgent(agentId);
     await this.hydrateTimelineFromLegacyProviderHistory(agent);
+    await this.judgeLoadedSwitchVendors(agentId);
     return pageThreadHistory({
       rows: this.timelineStore.getRows(agentId),
       epoch: this.timelineStore.getEpoch(agentId),
@@ -5988,6 +6046,8 @@ export class AgentManager {
     launchContext: AgentLaunchContext;
     paseoToolPolicy: ProviderPaseoToolsPolicy | undefined;
     includeStoredRows: boolean;
+    /** The source's switch records, with those from before lookups existed judged. */
+    earlierSwitches: ProfileSwitchRecord[] | undefined;
   }): Promise<ProfileSwitchPlan> {
     const {
       agentId,
@@ -6051,7 +6111,7 @@ export class AgentManager {
         ...(includeStoredRows ? { timelineRows: sourceRows } : {}),
         attention: source.attention,
         restoring: true,
-        profileSwitches: [...(source.profileSwitches ?? []).map(withoutUnconfirmedCarry), record],
+        profileSwitches: [...(params.earlierSwitches ?? []).map(withoutUnconfirmedCarry), record],
       });
       return plan;
     } catch (error) {
@@ -9702,6 +9762,14 @@ export class AgentManager {
     }
     managed.goalSubmissions = record?.goalSubmissions;
     managed.profileSwitches = registration?.profileSwitches ?? record?.profileSwitches;
+    if (managed.profileSwitches?.some(needsVendorJudgement)) {
+      // After registration finishes: the judgement asks the account clients, and emits the result.
+      void this.runLifecycleMutation(managed.id, () =>
+        this.judgeLoadedSwitchVendors(managed.id),
+      ).catch((error: unknown) =>
+        this.logger.warn({ err: error, agentId: managed.id }, "Could not judge earlier switches"),
+      );
+    }
     managed.blockedGoalReviewNeeded = record?.blockedGoalReviewNeeded;
     managed.queueGoalHold = record?.queueGoalHold;
   }
