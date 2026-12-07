@@ -1126,10 +1126,19 @@ export async function createPaseoDaemon(
     },
     describeAgent: (agentId) => {
       const agent = agentManager.getAgent(agentId);
-      if (!agent) return null;
+      if (agent) {
+        return {
+          ...(agent.config.title ? { title: agent.config.title } : {}),
+          ...(agent.workspaceId ? { workspaceId: agent.workspaceId } : {}),
+        };
+      }
+      // After a restart a thread stays unloaded until something opens it. Its saved record
+      // names the same workspace, so its card shows the same artifacts before and after.
+      const record = agentStorage.getLoadedRecord(agentId);
+      if (!record) return null;
       return {
-        ...(agent.config.title ? { title: agent.config.title } : {}),
-        ...(agent.workspaceId ? { workspaceId: agent.workspaceId } : {}),
+        ...(record.title ? { title: record.title } : {}),
+        ...(record.workspaceId ? { workspaceId: record.workspaceId } : {}),
       };
     },
     onChanged: (revision) =>
