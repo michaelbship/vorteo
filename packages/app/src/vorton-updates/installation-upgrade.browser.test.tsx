@@ -10,6 +10,7 @@ const actions = vi.hoisted(() => ({
   status: null as UpgradeStatus | null,
   decide: vi.fn(),
 }));
+// Only the hooks this section and its upgrade card import; the real panel is not loaded.
 vi.mock("@/execution-installation/panel", () => ({ useInstallationOwnerClient: () => ({}) }));
 vi.mock("@/execution-installation/use-installation-upgrades", () => {
   const idle = { mutate: vi.fn(), isPending: false, error: null };
@@ -20,6 +21,8 @@ vi.mock("@/execution-installation/use-installation-upgrades", () => {
       changePolicy: idle,
       decide: { ...idle, mutate: actions.decide },
     }),
+    useCoordinatorFollowStatus: () => ({ data: null }),
+    useCoordinatorFollowActions: () => ({ request: idle, decide: idle }),
   };
 });
 
