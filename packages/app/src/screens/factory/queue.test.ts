@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   factoryQueueRefreshInterval,
   loadFactoryQueue,
+  factoryAgentMarkState,
   factoryAgentStatusKey,
   type FactoryInvoke,
 } from "./queue";
@@ -134,6 +135,11 @@ it("describes a role's agent in the words every thread uses and hides unknown wi
   expect(factoryAgentStatusKey("future_internal_status")).toBe(
     "projectFactory.agentStatuses.unknown",
   );
+  // It wears the same marks: an ended role that completed went well; a stopped one asks nothing.
+  expect(factoryAgentMarkState("initializing")).toBe("running");
+  expect(factoryAgentMarkState("error")).toBe("failed");
+  expect(factoryAgentMarkState("completed")).toBe("attention");
+  expect(factoryAgentMarkState("canceled")).toBe("done");
 });
 
 it("places repair work in the Review lane and maps each stage onto the five-box track", () => {

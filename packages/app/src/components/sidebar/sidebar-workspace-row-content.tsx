@@ -23,9 +23,9 @@ import { useVortonTouch } from "@/vorton-touch";
 
 import { useSidebarActionSize } from "./use-sidebar-action-size";
 import { memo, useMemo, useState, type ReactElement, type ReactNode } from "react";
-import { Text, View, type ViewStyle } from "react-native";
+import { Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { CircleAlert, Folder, FolderGit2, Monitor, Pin } from "lucide-react-native";
+import { Pin } from "lucide-react-native";
 import { sidebarIndent } from "@/components/sidebar/indent";
 import { ProjectStatusIndicator } from "@/components/sidebar/project-leading-visual";
 import type { SidebarSurfaceBackdrop } from "@/styles/surface-backdrop";
@@ -45,26 +45,14 @@ import {
 import { useAppSettings } from "@/hooks/use-settings";
 import { densityIconBox } from "@/styles/density";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
-import type { SidebarStateBucket } from "@/utils/sidebar-agent-state";
-import { getStatusDotColor } from "@/utils/status-dot-color";
-import {
-  STATUS_INDICATOR_ALERT_SIZE,
-  STATUS_INDICATOR_DOT_SIZE,
-  STATUS_INDICATOR_FILLED_DOT_SIZE,
-} from "@/utils/status-indicator-geometry";
 import { shouldRenderSyncedStatusLoader } from "@/utils/status-loader";
-import { StatusRing } from "@/components/status-ring";
+import { StatusMark } from "@/components/status-mark";
 import { resolveSidebarWorkspacePrimaryLabel } from "@/components/sidebar/sidebar-workspace-title";
 import { WorkspaceLabelChip } from "@/workspace-labels/chip";
 import { useWorkspaceLabelDefinitions } from "@/workspace-labels";
 import { SIDEBAR_TRAILING_ICON_SLOT } from "./trailing-icon-slot";
 import { revealOnGroupHover } from "@/styles/hover";
-import {
-  SIDEBAR_LIT_OPACITY,
-  SidebarRowToneContext,
-  litToneColor,
-  useSidebarRowTone,
-} from "./row-tone";
+import { SIDEBAR_LIT_OPACITY, SidebarRowToneContext, useSidebarRowTone } from "./row-tone";
 
 /**
  * CSS hover group for a workspace row. Mark the row's outer hover target with
@@ -102,20 +90,6 @@ export const SIDEBAR_CALM_OPACITY = 0.55;
 const foregroundMutedColorMapping = (theme: Theme) => ({
   color: theme.colors.foregroundMuted,
 });
-const managedColorMapping = (theme: Theme) => ({
-  color: theme.colors.foregroundExtraMuted,
-});
-const managedAlertMapping = (theme: Theme) => ({
-  color: theme.colors.surface0,
-  fill: theme.colors.foregroundExtraMuted,
-});
-
-const needsInputColorMapping = (theme: Theme) => ({
-  color: theme.colors.surface0,
-  fill: getStatusDotColor({ theme, bucket: "needs_input" }) ?? undefined,
-});
-
-const ThemedCircleAlert = withUnistyles(CircleAlert);
 const ThemedPin = withUnistyles(Pin);
 
 /**
@@ -244,7 +218,6 @@ export const SidebarWorkspaceRowContent = memo(function SidebarWorkspaceRowConte
               serverId={workspace.serverId}
               workspaceId={workspace.workspaceId}
               bucket={workspace.statusBucket}
-              workspaceKind={workspace.workspaceKind}
               loading={isLoading}
               reserveIdleSpace={reserveIdleStatusIndicatorSpace}
               muted={calm}
@@ -291,7 +264,6 @@ export function WorkspaceStatusIndicator({
   serverId,
   workspaceId,
   bucket,
-  workspaceKind,
   loading = false,
   reserveIdleSpace = true,
   muted = false,
@@ -303,7 +275,6 @@ export function WorkspaceStatusIndicator({
   serverId: string;
   workspaceId: string;
   bucket: SidebarWorkspaceEntry["statusBucket"];
-  workspaceKind: SidebarWorkspaceEntry["workspaceKind"];
   loading?: boolean;
   reserveIdleSpace?: boolean;
   muted?: boolean;
@@ -347,16 +318,13 @@ export function WorkspaceStatusIndicator({
     );
   }
 
-  if (bucket === "needs_input") {
-    return named(
-      <View style={styles.workspaceStatusDot} testID="workspace-status-indicator-needs_input">
-        <ThemedCircleAlert
-          size={STATUS_INDICATOR_ALERT_SIZE}
-          uniProps={muted ? managedAlertMapping : needsInputColorMapping}
-        />
-      </View>,
-    );
-  }
+  const mark = (
+    <View style={styles.workspaceStatusDot} testID={`workspace-status-indicator-${bucket}`}>
+      <StatusMark state={bucket} tone={muted ? "calm" : undefined} />
+    </View>
+  );
+
+  if (bucket === "needs_input") return named(mark);
 
   // An idle thread waiting on a Review item, such as a Builds delivery, is not ready yet.
   if (showsReviewWait(bucket, reviewTasks.length)) {
@@ -372,31 +340,13 @@ export function WorkspaceStatusIndicator({
     );
   }
 
-  if (bucket === "attention") {
-    return named(
-      <View style={styles.workspaceStatusDot} testID="workspace-status-indicator-attention">
-        <View style={[styles.standaloneStatusDot, muted && styles.managedStatusDot]} />
-      </View>,
-    );
-  }
+  // An idle row still gets its faint dot rather than an empty slot. Nested rows are marked as
+  // workspaces by indentation alone, and with nothing in the leading slot the rail has no edge to
+  // read against — a workspace carrying its own glyph starts looking like a project header.
+  if (bucket === "done" && !reserveIdleSpace) return null;
 
-  if (bucket === "done") {
-    // An idle row still gets a dot rather than an empty slot. Nested rows are marked as
-    // workspaces by indentation alone, and with nothing in the leading slot the rail has no
-    // edge to read against — a workspace carrying its own glyph starts looking like a project
-    // header. The dot is muted to half opacity so it holds the rail without reporting status.
-    return reserveIdleSpace
-      ? named(
-          <View style={styles.workspaceStatusDot} testID="workspace-status-indicator-done">
-            <View style={styles.idleStatusDot} />
-          </View>,
-        )
-      : null;
-  }
-
-  return named(
-    <KindStatusIcon bucket={bucket} workspaceKind={workspaceKind} muted={muted} lit={lit} />,
-  );
+  // Ready to review, Failed and Idle: the shared mark, as every other surface draws it.
+  return named(mark);
 }
 
 /**
@@ -418,57 +368,10 @@ function WorkspaceStatusRing({
   return (
     <View style={styles.workspaceStatusDot} testID={testID}>
       <View style={[styles.workspaceStatusRing, takesLitStrength && lit && styles.litIcon]}>
-        <StatusRing variant="task" tone={muted ? "calm" : undefined} tempo="calm" />
+        <StatusMark state="running" tone={muted ? "calm" : "lit"} />
       </View>
     </View>
   );
-}
-
-/** A workspace's kind glyph with its status dot, for buckets without a glyph of their own. */
-function KindStatusIcon({
-  bucket,
-  workspaceKind,
-  muted,
-  lit,
-}: {
-  bucket: SidebarWorkspaceEntry["statusBucket"];
-  workspaceKind: SidebarWorkspaceEntry["workspaceKind"];
-  muted: boolean;
-  lit: boolean;
-}) {
-  let KindIcon = ThemedFolder;
-  if (workspaceKind === "local_checkout") KindIcon = ThemedMonitor;
-  else if (workspaceKind === "worktree") KindIcon = ThemedFolderGit2;
-  const dotColorStyle = getStatusDotColorStyle(bucket);
-  return (
-    <View style={styles.workspaceStatusDot} testID={`workspace-status-indicator-${bucket}`}>
-      <View style={lit ? styles.litIcon : undefined}>
-        <KindIcon size={14} uniProps={muted ? managedColorMapping : litToneColor} />
-      </View>
-      {dotColorStyle ? (
-        <StatusDotOverlay dotColorStyle={muted ? styles.managedStatusDot : dotColorStyle} />
-      ) : null}
-    </View>
-  );
-}
-
-function StatusDotOverlay({ dotColorStyle }: { dotColorStyle: ViewStyle }) {
-  return <View style={[styles.statusDotOverlay, dotColorStyle]} />;
-}
-
-function getStatusDotColorStyle(bucket: SidebarStateBucket) {
-  switch (bucket) {
-    case "needs_input":
-      return styles.statusDotNeedsInput;
-    case "failed":
-      return styles.statusDotFailed;
-    case "running":
-      return styles.statusDotRunning;
-    case "attention":
-      return styles.statusDotAttention;
-    case "done":
-      return null;
-  }
 }
 
 export const sidebarWorkspaceRowStyles = StyleSheet.create((theme) => ({
@@ -803,28 +706,6 @@ const styles = StyleSheet.create((theme) => ({
   workspaceStatusRing: {
     transform: [{ scale: 0.8 }],
   },
-  statusDotOverlay: {
-    position: "absolute",
-    right: 0,
-    bottom: 0,
-    width: STATUS_INDICATOR_DOT_SIZE,
-    height: STATUS_INDICATOR_DOT_SIZE,
-    borderRadius: theme.borderRadius.full,
-    borderWidth: 1,
-  },
-  standaloneStatusDot: {
-    width: STATUS_INDICATOR_FILLED_DOT_SIZE,
-    height: STATUS_INDICATOR_FILLED_DOT_SIZE,
-    borderRadius: theme.borderRadius.full,
-    backgroundColor: getStatusDotColor({ theme, bucket: "attention" }) ?? undefined,
-  },
-  idleStatusDot: {
-    width: STATUS_INDICATOR_FILLED_DOT_SIZE,
-    height: STATUS_INDICATOR_FILLED_DOT_SIZE,
-    borderRadius: theme.borderRadius.full,
-    backgroundColor: theme.colors.foregroundExtraMuted,
-    opacity: 0.3,
-  },
   workspaceBranchText: {
     color: theme.colors.foreground,
     fontSize: theme.fontSize.base,
@@ -848,31 +729,4 @@ const styles = StyleSheet.create((theme) => ({
   calmIconColor: { _web: { color: theme.colors.foregroundExtraMuted } },
   // Keeps the trailing cluster's spacing when its multi-color marks are grouped for dimming.
   trailingGroup: { flexDirection: "row", alignItems: "center", gap: theme.spacing[1] },
-
-  managedStatusDot: {
-    width: STATUS_INDICATOR_FILLED_DOT_SIZE,
-    height: STATUS_INDICATOR_FILLED_DOT_SIZE,
-    borderRadius: theme.borderRadius.full,
-    backgroundColor: theme.colors.foregroundExtraMuted,
-  },
-  statusDotNeedsInput: {
-    backgroundColor: getStatusDotColor({ theme, bucket: "needs_input" }) ?? undefined,
-    borderColor: theme.colors.surface0,
-  },
-  statusDotFailed: {
-    backgroundColor: getStatusDotColor({ theme, bucket: "failed" }) ?? undefined,
-    borderColor: theme.colors.surface0,
-  },
-  statusDotRunning: {
-    backgroundColor: getStatusDotColor({ theme, bucket: "running" }) ?? undefined,
-    borderColor: theme.colors.surface0,
-  },
-  statusDotAttention: {
-    backgroundColor: getStatusDotColor({ theme, bucket: "attention" }) ?? undefined,
-    borderColor: theme.colors.surface0,
-  },
 }));
-
-const ThemedMonitor = withUnistyles(Monitor);
-const ThemedFolderGit2 = withUnistyles(FolderGit2);
-const ThemedFolder = withUnistyles(Folder);

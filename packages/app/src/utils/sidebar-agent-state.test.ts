@@ -2,11 +2,14 @@ import { describe, expect, it } from "vitest";
 import {
   AGENT_STATE_WORD_KEYS,
   agentStateFromStatus,
+  agentStateMark,
   aggregateSidebarStateBuckets,
+  cornerStateMark,
   describedAgentState,
   deriveSidebarStateBucket,
   type SidebarStateBucket,
   STATUS_BUCKET_ORDER,
+  STATUS_KEY_ORDER,
   statusKeyEntries,
 } from "./sidebar-agent-state";
 
@@ -150,5 +153,34 @@ describe("statusKeyEntries", () => {
   it("keeps the states a mark can show in the order the status groups use", () => {
     const shown = statusKeyEntries("waiting").map((entry) => entry.state);
     expect(shown.filter((state) => state !== "waiting")).toEqual(STATUS_BUCKET_ORDER);
+  });
+});
+
+describe("agentStateMark", () => {
+  it("gives every state a mark of its own", () => {
+    const marks = STATUS_KEY_ORDER.map((state) => agentStateMark(state));
+    expect(new Set(marks.map((mark) => `${mark.shape} ${mark.tone}`)).size).toBe(
+      STATUS_KEY_ORDER.length,
+    );
+  });
+
+  it("tells the states that want the owner apart by shape, not by colour alone", () => {
+    const wantsOwner = ["needs_input", "failed", "attention"] as const;
+    const shapes = wantsOwner.map((state) => agentStateMark(state).shape);
+    expect(new Set(shapes).size).toBe(wantsOwner.length);
+  });
+
+  it("turns only for live work", () => {
+    expect(STATUS_KEY_ORDER.filter((state) => agentStateMark(state).live)).toEqual(["running"]);
+  });
+});
+
+describe("cornerStateMark", () => {
+  it("puts the shared mark on an icon's corner and leaves a quiet icon unmarked", () => {
+    for (const state of STATUS_KEY_ORDER.filter((candidate) => candidate !== "done")) {
+      expect(cornerStateMark(state)).toEqual(agentStateMark(state));
+    }
+    expect(cornerStateMark("done")).toBeNull();
+    expect(cornerStateMark(null)).toBeNull();
   });
 });

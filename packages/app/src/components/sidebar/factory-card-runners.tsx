@@ -5,7 +5,7 @@ import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { CircleAlert } from "lucide-react-native";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { Tooltip, TooltipContent, TooltipText, TooltipTrigger } from "@/components/ui/tooltip";
-import { StatusRing } from "@/components/status-ring";
+import { StatusMark } from "@/components/status-mark";
 import { factoryAgentStatusKey } from "@/screens/factory/queue";
 import { hoverStyle } from "@/styles/hover";
 import {
@@ -215,7 +215,6 @@ const IdleRow = memo(function IdleRow({
             serverId={workspace.serverId}
             workspaceId={workspace.workspaceId}
             bucket={workspace.statusBucket}
-            workspaceKind={workspace.workspaceKind}
             muted
           />
         </View>
@@ -279,7 +278,7 @@ const RunnerRow = memo(function RunnerRow({
                 <ThemedCircleAlert size={14} uniProps={dangerColor} />
               ) : (
                 <View style={styles.ring}>
-                  <StatusRing variant="task" tempo="calm" />
+                  <StatusMark state="running" tone="lit" />
                 </View>
               )}
             </View>

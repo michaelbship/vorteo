@@ -1,6 +1,10 @@
 import { z } from "zod";
 import type { ProjectFactoryState } from "@/components/sidebar/factory-state";
-import { AGENT_STATE_WORD_KEYS, agentStateFromStatus } from "@/utils/sidebar-agent-state";
+import {
+  AGENT_STATE_WORD_KEYS,
+  agentStateFromStatus,
+  type SidebarStateBucket,
+} from "@/utils/sidebar-agent-state";
 
 const QueueSchema = z.object({
   degraded: z.string().optional(),
@@ -82,6 +86,14 @@ export function factoryAgentStatusKey(status: string) {
   if (state) return AGENT_STATE_WORD_KEYS[state];
   const ended = endedAgentStatuses.find((candidate) => candidate === status);
   return `projectFactory.agentStatuses.${ended ?? "unknown"}` as const;
+}
+
+/**
+ * The state whose mark a role's agent wears. An ended role keeps its own word but still needs a
+ * mark: one that completed went well, and one that was stopped or cancelled asks nothing.
+ */
+export function factoryAgentMarkState(status: string): SidebarStateBucket {
+  return agentStateFromStatus(status) ?? (status === "completed" ? "attention" : "done");
 }
 
 export type FactoryAssignedRole = "triage" | "releases";

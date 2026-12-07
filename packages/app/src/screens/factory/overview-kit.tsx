@@ -4,6 +4,7 @@ import Svg, { Circle, Line, Path, Rect, Text as SvgText } from "react-native-svg
 import { useTranslation } from "react-i18next";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { PressHighlight } from "@/components/ui/press-highlight";
+import { StatusMark } from "@/components/status-mark";
 import { ScrollView } from "@/components/ui/scroll-view";
 import { SegmentedControl, type SegmentedControlOption } from "@/components/ui/segmented-control";
 import { StatusBadge, type StatusBadgeVariant } from "@/components/ui/status-badge";
@@ -30,7 +31,7 @@ import {
   type FactoryTrackState,
   type UsageTotals,
 } from "./overview-model";
-import { factoryAgentStatusKey } from "./queue";
+import { factoryAgentMarkState, factoryAgentStatusKey } from "./queue";
 
 // ---------------------------------------------------------------------------------------------
 // Color. Categorical slots follow the validated reference order (adjacent CVD ΔE ≥ 8 in both
@@ -877,21 +878,6 @@ function AgentChips({
   );
 }
 
-function statusDotStyle(status: string) {
-  switch (status) {
-    case "running":
-    case "initializing":
-      return styles.dotRunning;
-    case "completed":
-      return styles.dotDone;
-    case "error":
-    case "failed":
-      return styles.dotFailed;
-    default:
-      return styles.dotIdle;
-  }
-}
-
 function AgentChip({
   agentId,
   role,
@@ -921,7 +907,7 @@ function AgentChip({
       style={[styles.chip, openAgent ? styles.chipHover : null]}
       hitSlop={6}
     >
-      <View style={[styles.dot, statusDotStyle(status)]} />
+      <StatusMark state={factoryAgentMarkState(status)} surface="surface2" />
       <Text style={styles.chipRole}>{roleLabel}</Text>
       <Text style={styles.chipStatus}>{statusLabel}</Text>
     </PressHighlight>
@@ -1239,11 +1225,6 @@ const styles = StyleSheet.create((theme) => ({
   chipHover: hoverStyle({ backgroundColor: theme.colors.interactionHighlight }),
   chipRole: { color: theme.colors.foreground, fontSize: theme.fontSize.sm },
   chipStatus: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm },
-  dot: { width: 6, height: 6, borderRadius: 3 },
-  dotRunning: { backgroundColor: theme.colors.statusDotRunning },
-  dotDone: { backgroundColor: theme.colors.statusDotSuccess },
-  dotFailed: { backgroundColor: theme.colors.statusDotDanger },
-  dotIdle: { backgroundColor: theme.colors.foregroundExtraMuted },
   cardFooter: {
     flexDirection: "row",
     alignItems: "center",

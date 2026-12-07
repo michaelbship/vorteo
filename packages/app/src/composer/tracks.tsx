@@ -13,13 +13,11 @@ import {
   type MenuPageDefinition,
   type MenuTriggerState,
 } from "@/components/ui/menu";
-import { StatusRing } from "@/components/status-ring";
+import { STATUS_MARK_GLYPH_INSET, StatusMark } from "@/components/status-mark";
 import { STATUS_RING_HALO_INSET } from "@/components/status-ring/geometry";
 import { isWeb } from "@/constants/platform";
 import { hoverGroup, hoverStyle, hoverSurface, rowSurface } from "@/styles/hover";
-import { getStatusDotColor } from "@/utils/status-dot-color";
-import { STATUS_INDICATOR_FILLED_DOT_SIZE } from "@/utils/status-indicator-geometry";
-import type { SidebarStateBucket } from "@/utils/sidebar-agent-state";
+import { agentStateMark, type SidebarStateBucket } from "@/utils/sidebar-agent-state";
 import { COMPOSER_PILL_CLEARANCE, composerPillStyles } from "./pill-styles";
 
 /**
@@ -315,8 +313,7 @@ function TrackRowContent({
 }
 
 /**
- * A segment's state mark. Running is the ring every other running indicator in the app uses; the
- * rest are the dot it grows from.
+ * A segment's state mark: the shared mark for its state, as the sidebar and tabs draw it.
  *
  * Each one is sized to the glyph you can see rather than to a slot wide enough for the largest of
  * them. The mark leads the pill, so a box wider than its glyph is padding on both sides at once:
@@ -333,39 +330,15 @@ export function ComposerTrackMark({
   if (!bucket) {
     return null;
   }
-  if (bucket === "running") {
-    return (
-      <View style={styles.ringMark}>
-        <StatusRing />
-      </View>
-    );
-  }
-  return <View style={dotColorStyle(bucket)} />;
-}
-
-function dotColorStyle(bucket: Exclude<SidebarStateBucket, "running">) {
-  switch (bucket) {
-    case "needs_input":
-      return styles.dotNeedsInput;
-    case "failed":
-      return styles.dotFailed;
-    case "attention":
-      return styles.dotAttention;
-    case "done":
-      return styles.dotDone;
-  }
+  // The pill sits on surface1; the alert and the cross cut their strokes through to it.
+  const mark = <StatusMark state={bucket} surface="surface1" />;
+  const { shape } = agentStateMark(bucket);
+  if (shape === "ring") return <View style={styles.ringMark}>{mark}</View>;
+  if (shape === "alert" || shape === "cross") return <View style={styles.glyphMark}>{mark}</View>;
+  return mark;
 }
 
 const styles = StyleSheet.create((theme) => {
-  // Colours come from the one bucket-to-colour map so the pill cannot drift from the status dots
-  // everywhere else, and are baked into each variant so the style prop stays a stable object.
-  const statusDot = (bucket: Exclude<SidebarStateBucket, "running">) => ({
-    width: STATUS_INDICATOR_FILLED_DOT_SIZE,
-    height: STATUS_INDICATOR_FILLED_DOT_SIZE,
-    borderRadius: theme.borderRadius.full,
-    backgroundColor: getStatusDotColor({ theme, bucket, showDoneAsInactive: true }) ?? undefined,
-  });
-
   // The rail every panel row sits on: inset from the panel edge so the fill is a rounded block
   // inside it, and tall enough that revealing an action button cannot resize the row.
   //
@@ -430,9 +403,9 @@ const styles = StyleSheet.create((theme) => {
     ringMark: {
       margin: -STATUS_RING_HALO_INSET,
     },
-    dotNeedsInput: statusDot("needs_input"),
-    dotFailed: statusDot("failed"),
-    dotAttention: statusDot("attention"),
-    dotDone: statusDot("done"),
+    // Likewise trims the alert's and the cross's knockout ring, which nothing here needs.
+    glyphMark: {
+      margin: -STATUS_MARK_GLYPH_INSET,
+    },
   };
 });
