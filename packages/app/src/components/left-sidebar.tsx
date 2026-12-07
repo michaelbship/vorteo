@@ -51,8 +51,10 @@ import { type LucideIcon } from "lucide-react-native";
 import { useTranslation } from "react-i18next";
 import {
   cloneElement,
+  createContext,
   memo,
   useCallback,
+  useContext,
   useEffect,
   useMemo,
   useRef,
@@ -122,6 +124,7 @@ import { type SidebarGroupMode, useSidebarViewStore } from "@/stores/sidebar-vie
 import { PluginSidebarItem } from "@/plugins/sidebar-items";
 import { usePanelStore } from "@/stores/panel-store";
 import {
+  useOwnedWindowChromeInset,
   useOwnsWindowChromeCorner,
   useWindowChromeSource,
   WindowChromeSafeArea,
@@ -513,6 +516,9 @@ function sidebarNavigationVisibility(fit: number, rail: boolean) {
   };
 }
 
+/** Room the toolbar leaves for the window's traffic lights when it sits beside them. */
+const SidebarToolbarWindowInset = createContext(0);
+
 function SidebarToolbar({
   handleAddHost,
   rail = false,
@@ -544,6 +550,7 @@ function SidebarToolbar({
   onBeforeNavigate?: () => void;
 }) {
   const handleNewWorkspace = useOpenNewWorkspace(onBeforeNavigate);
+  const windowInset = useContext(SidebarToolbarWindowInset);
   const handleNewFolder = useCreateSidebarFolderAction(ROOT_FOLDER_SCOPE, null);
   const setCommandCenterOpen = useKeyboardShortcutsStore((state) => state.setCommandCenterOpen);
   // Search opens above the compact sidebar and leaves it in place, so canceling returns to it
@@ -785,7 +792,12 @@ function SidebarToolbar({
         style={
           rail
             ? styles.railToolbar
-            : [styles.sidebarFooter, styles.sidebarToolbar, touch && styles.touchToolbar]
+            : [
+                styles.sidebarFooter,
+                styles.sidebarToolbar,
+                touch && styles.touchToolbar,
+                inlineUnistylesStyle({ paddingLeft: windowInset }),
+              ]
         }
         testID="sidebar-toolbar"
         onLayout={rail ? undefined : measureToolbar}
@@ -1064,7 +1076,8 @@ function SidebarPresentation({
  */
 function DesktopSidebarTopRow({ toolbar, children }: { toolbar: ReactNode; children: ReactNode }) {
   const ownsTopLeft = useOwnsWindowChromeCorner("top-left");
-  const besideWindowButtons = useWindowChromeSource() === "browser" && ownsTopLeft;
+  const windowInset = useOwnedWindowChromeInset("top-left");
+  const besideWindowButtons = useWindowChromeSource() === "browser" && windowInset > 0;
   return (
     <>
       {(ownsTopLeft && !besideWindowButtons) || children ? (
@@ -1076,7 +1089,9 @@ function DesktopSidebarTopRow({ toolbar, children }: { toolbar: ReactNode; child
         <TitlebarDragRegion />
       )}
       {besideWindowButtons ? (
-        <WindowChromeSafeArea placement="inline">{toolbar}</WindowChromeSafeArea>
+        <SidebarToolbarWindowInset.Provider value={windowInset}>
+          {toolbar}
+        </SidebarToolbarWindowInset.Provider>
       ) : (
         toolbar
       )}

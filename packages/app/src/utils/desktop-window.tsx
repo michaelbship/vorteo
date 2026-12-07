@@ -336,6 +336,14 @@ export function useOwnsWindowChromeCorner(corner: WindowChromeCorner): boolean {
   return windowChromeCornersInclude(corners, corner);
 }
 
+/** How far the window's buttons reach into a corner this surface owns, or 0. */
+export function useOwnedWindowChromeInset(corner: WindowChromeCorner): number {
+  const obstruction = useContext(WindowChromeContext);
+  const corners = useContext(WindowChromeCornersContext);
+  if (!windowChromeCornersInclude(corners, corner)) return 0;
+  return (corner === "top-left" ? obstruction.topLeft : obstruction.topRight)?.width ?? 0;
+}
+
 export function useHasOwnedWindowChromeObstruction(corner: WindowChromeCorner): boolean {
   const obstruction = useContext(WindowChromeContext);
   const corners = useContext(WindowChromeCornersContext);

@@ -34,6 +34,7 @@ import { shouldFocusPaneFromEventTarget } from "@/components/split-container-pan
 import {
   WindowChromeRegion,
   WindowChromeSafeArea,
+  useOwnedWindowChromeInset,
   useWindowChromeCorners,
   removeWindowChromeCorner,
   type WindowChromeCorners,
@@ -188,6 +189,8 @@ export function SplitContainer({
   onReorderTabsInPane,
 }: SplitContainerProps) {
   const inheritedWindowChromeCorners = useWindowChromeCorners();
+  // The browser's own buttons, when its title bar is hidden; the desktop app reserves a strip.
+  const topRightWindowInset = useOwnedWindowChromeInset("top-right");
   const windowChromeCorners = "none";
   const { activeDragTabId, dropPreview, tabDropPreview } = useWorkspaceTabDrag();
   const [maximizedPane, setMaximizedPane] = useState<{
@@ -304,6 +307,7 @@ export function SplitContainer({
       workspaceShellWidth,
       renderedRoot,
       maximizedPaneId,
+      topRightWindowInset,
     );
   const mainColumnWindowChromeCorners = renderExplorerSidebarDock
     ? removeWindowChromeCorner(inheritedWindowChromeCorners, "top-right")
@@ -997,6 +1001,7 @@ function useSharedToolbarGeometry(
   workspaceShellWidth: number,
   root: SplitNode | null,
   maximizedPaneId: string | null,
+  windowInset: number,
 ) {
   const paneId = maximizedPaneId ?? topRightToolbarPane(root);
   const toolbarMenuHost = `workspace-toolbar-${useId()}`;
@@ -1011,21 +1016,30 @@ function useSharedToolbarGeometry(
       reservedWidth: Math.max(
         0,
         toolbarWidth +
-          FLOATING_PANEL_INSET -
+          FLOATING_PANEL_INSET +
+          windowInset -
           (renderExplorerSidebarDock ? explorerSidebarWidth : 0),
       ),
     }),
-    [toolbarMenuHost, toolbarWidth, renderExplorerSidebarDock, explorerSidebarWidth, paneId],
+    [
+      toolbarMenuHost,
+      toolbarWidth,
+      windowInset,
+      renderExplorerSidebarDock,
+      explorerSidebarWidth,
+      paneId,
+    ],
   );
   const sharedToolbarStyle = useMemo(
     () => [
       styles.sharedToolbar,
       {
-        maxWidth: Math.max(80, workspaceShellWidth - 120),
+        right: FLOATING_PANEL_INSET + windowInset,
+        maxWidth: Math.max(80, workspaceShellWidth - 120 - windowInset),
         opacity: toolbarWidth > 0 ? 1 : 0,
       },
     ],
-    [workspaceShellWidth, toolbarWidth],
+    [workspaceShellWidth, toolbarWidth, windowInset],
   );
   return { toolbarMenuHost, toolbarContext, sharedToolbarStyle, measureToolbar };
 }
