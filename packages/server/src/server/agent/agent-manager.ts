@@ -7204,6 +7204,41 @@ export class AgentManager {
     return true;
   }
 
+  /**
+   * Moves a thread whose native session another program writes onto a copy of that session,
+   * forked with its whole history. The thread keeps its id, timeline and settings; its next
+   * load resumes the copy, and the other program keeps the original. A request naming a session
+   * the thread no longer uses changes nothing, so pressing twice forks once.
+   */
+  continueInNativeCopy(agentId: string, input: { expectedSessionId: string }): Promise<void> {
+    return this.runLifecycleMutation(agentId, async () => {
+      // A loaded thread is already written by this daemon; there is nothing to copy.
+      if (this.agents.has(agentId)) return;
+      const registry = this.requireRegistry();
+      const record = await registry.get(agentId);
+      if (!record) throw new Error(`Agent not found: ${agentId}`);
+      if (record.archivedAt) throw new Error("Restore this thread before continuing it.");
+      const original = record.persistence;
+      if (!original || original.sessionId !== input.expectedSessionId) return;
+      const client = this.requireClient(record.provider);
+      if (!client.forkNativeSession)
+        throw new Error("This provider cannot continue a conversation in a copy.");
+      const copy = await client.forkNativeSession(original, {
+        cwd: record.cwd,
+        env: record.launchEnv,
+      });
+      await registry.upsert({
+        ...record,
+        persistence: { ...original, ...copy },
+        updatedAt: new Date().toISOString(),
+      });
+      this.logger.info(
+        { agentId, from: input.expectedSessionId, to: copy.sessionId },
+        "Continued a thread held by another program in a native copy",
+      );
+    });
+  }
+
   async unarchiveSnapshotByHandle(handle: AgentPersistenceHandle): Promise<void> {
     const registry = this.requireRegistry();
     const records = await registry.list();

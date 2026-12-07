@@ -116,6 +116,8 @@ import {
 } from "./codex/factory-boundary.js";
 
 import { QuotaConstructionCleanupError } from "../agent-sdk-types.js";
+import { NativeSessionBusyError } from "../native-session-busy.js";
+import type { CodexThreadWriterLookup } from "./codex/writer-lock.js";
 
 import { LinuxQuotaProcessCustody } from "../quota-reserve/linux-custody.js";
 
@@ -373,10 +375,12 @@ function createProviderWithFakeAppServer(
   options?: {
     runtimeSettings?: ConstructorParameters<typeof CodexAppServerAgentClient>[1];
     customProvider?: { id: string; label: string; extends: string };
+    findThreadWriter?: CodexThreadWriterLookup;
   },
 ): CodexAppServerAgentClient {
   const provider = new CodexAppServerAgentClient(createTestLogger(), options?.runtimeSettings, {
     customProvider: options?.customProvider,
+    ...(options?.findThreadWriter ? { findThreadWriter: options.findThreadWriter } : {}),
   });
   const internals = castInternals<{
     goalsEnabledPromise: Promise<boolean> | null;
@@ -3784,6 +3788,62 @@ describe("Codex app-server provider", () => {
       "thread/resume",
     ]);
     await session.close();
+    appServer.assertNoErrors();
+  });
+
+  test("reports a Codex thread held by another program as busy, naming the holder", async () => {
+    const appServer = createFakeCodexAppServer({
+      "thread/loaded/list": () => ({ data: [] }),
+      // Codex 0.174's exact refusal: a generic invalid-request code and no data.
+      "thread/resume": () => ({
+        __jsonRpcError: {
+          code: -32600,
+          message: "thread held-thread already has an active writer",
+        },
+      }),
+    });
+    const lookups: Array<{ codexHome: string; threadId: string }> = [];
+    const provider = createProviderWithFakeAppServer(appServer, {
+      runtimeSettings: { env: { CODEX_HOME: "/scratch/codex-home" } },
+      findThreadWriter: async (input) => {
+        lookups.push(input);
+        return { kind: "chatgpt_desktop" };
+      },
+    });
+
+    const refusal = await provider.resumeSession({ sessionId: "held-thread" }).catch((e) => e);
+
+    expect(refusal).toBeInstanceOf(NativeSessionBusyError);
+    expect(refusal).toMatchObject({
+      provider: "codex",
+      sessionId: "held-thread",
+      holder: { kind: "chatgpt_desktop" },
+      canContinueInCopy: true,
+    });
+    expect(lookups).toEqual([{ codexHome: "/scratch/codex-home", threadId: "held-thread" }]);
+    appServer.assertNoErrors();
+  });
+
+  test("forks a Codex thread into a copy without resuming the original", async () => {
+    const appServer = createFakeCodexAppServer();
+    const provider = createProviderWithFakeAppServer(appServer);
+
+    const copy = await provider.forkNativeSession(
+      { provider: "codex", sessionId: "held-thread", nativeHandle: "held-thread" },
+      { cwd: "/scratch/cwd" },
+    );
+
+    expect(copy).toMatchObject({ provider: "codex", sessionId: "forked-thread" });
+    const threadRequests = appServer
+      .requests()
+      .filter((request) => String(request.method).startsWith("thread/"))
+      .map(({ method, params }) => ({ method, params }));
+    expect(threadRequests).toEqual([
+      {
+        method: "thread/fork",
+        params: { threadId: "held-thread", cwd: "/scratch/cwd", excludeTurns: true },
+      },
+    ]);
     appServer.assertNoErrors();
   });
 

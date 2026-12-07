@@ -738,6 +738,7 @@ export function createHostedAgentClient(input: {
     openAccountLoginSession: inner.openAccountLoginSession?.bind(inner),
     archiveNativeSession: inner.archiveNativeSession?.bind(inner),
     unarchiveNativeSession: inner.unarchiveNativeSession?.bind(inner),
+    forkNativeSession: inner.forkNativeSession?.bind(inner),
     shutdown: inner.shutdown?.bind(inner),
   } satisfies { [K in keyof Required<AgentClient>]: AgentClient[K] };
 }

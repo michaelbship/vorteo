@@ -130,6 +130,28 @@ export const ru: TranslationResources = {
     },
   },
   composer: {
+    nativeSessionBusy: {
+      message:
+        "Этот разговор открыт в другой программе ({{holder}}), поэтому Vorteo не может в него писать. Сообщение не отправлено и осталось в поле ввода.",
+      quitApp:
+        "Полностью закройте это приложение (⌘Q или пункт меню «Выйти»); закрыть окно недостаточно. Затем повторите попытку.",
+      closeThere: "Закройте разговор там и повторите попытку.",
+      tryAgain: "Повторить",
+      continueInCopy: "Продолжить в копии",
+      copyHint:
+        "Копирует весь разговор в новую ветку здесь и отправляет ваше сообщение. Оригинал остаётся в другой программе.",
+      holders: {
+        chatgpt_desktop: "Приложение ChatGPT для компьютера",
+        codex_desktop: "Приложение Codex для компьютера",
+        vscode_extension: "Расширение Codex в VS Code",
+        cursor_extension: "Расширение Codex в Cursor",
+        codex_daemon: "Фоновый сервер приложений Codex",
+        codex_cli: "Сеанс Codex в терминале",
+        vorteo: "Другой сеанс Vorteo",
+        other: "Другая программа: {{program}}",
+        unknown: "Другая программа Codex",
+      },
+    },
     placeholders: {
       desktop: "Напишите агенту сообщение, отметьте @files или используйте /commands и /skills.",
       mobile: "Сообщение,@files,/commands",

@@ -154,6 +154,12 @@ import {
 } from "./codex/app-server-transport.js";
 import { type CodexUserMessageTurnIndex, revertCodexConversation } from "./codex/rewind.js";
 import {
+  type CodexThreadWriterLookup,
+  findCodexThreadWriter,
+  isCodexWriterConflict,
+} from "./codex/writer-lock.js";
+import { NativeSessionBusyError, type NativeSessionHolder } from "../native-session-busy.js";
+import {
   type CodexHistoryRow,
   CodexThreadHistoryTooLargeError,
   readCodexThreadHistory,
@@ -386,6 +392,8 @@ interface CodexAppServerAgentDeps {
   customCodexConfig?: CodexCustomProviderConfig | null;
   // The CODEX_HOME the session's app-server runs with; prompts and skills are read from it.
   codexHome?: string;
+  /** Names the program holding a thread's writer lock; tests replace the process lookup. */
+  findThreadWriter?: CodexThreadWriterLookup;
   /**
    * Observes each app-server child this client spawns outside protected custody. The durable
    * session host records the pid so an app-server orphaned by a host crash can be stopped later;
@@ -4712,8 +4720,29 @@ export class CodexAppServerAgentSession implements AgentSession {
         return;
       }
       this.logger.warn({ error, threadId }, "Failed to resume persisted Codex thread");
-      throw new Error(`Failed to resume Codex thread ${threadId}: ${message}`, { cause: error });
+      throw await this.resumeFailure(error, threadId, message);
     }
+  }
+
+  /** A refused resume, naming the program that holds the thread when that is the reason. */
+  private async resumeFailure(error: unknown, threadId: string, message: string): Promise<Error> {
+    if (!isCodexWriterConflict(error))
+      return new Error(`Failed to resume Codex thread ${threadId}: ${message}`, { cause: error });
+    const findWriter = this.deps.findThreadWriter ?? findCodexThreadWriter;
+    let holder: NativeSessionHolder | null = null;
+    try {
+      holder = await findWriter({ codexHome: this.codexHome, threadId });
+    } catch {
+      // Naming the holder is best effort; the refusal stands without it.
+    }
+    return new NativeSessionBusyError({
+      provider: CODEX_PROVIDER,
+      sessionId: threadId,
+      holder,
+      // Factory threads stay on their governed thread; a copy would leave that boundary.
+      canContinueInCopy: !this.config.factoryCodexBoundary,
+      cause: error,
+    });
   }
 
   private parseSlashCommandInput(text: string): { commandName: string; args?: string } | null {
@@ -9130,6 +9159,39 @@ export class CodexAppServerAgentClient implements AgentClient {
 
   async unarchiveNativeSession(handle: AgentPersistenceHandle): Promise<void> {
     await this.updateNativeThreadArchiveState(handle, "restore");
+  }
+
+  /**
+   * Copies a thread another program writes into a new thread with its whole history. A fork
+   * reads the original without taking its writer lock; this short-lived app-server holds the
+   * copy's lock only until it exits, so the caller then resumes the copy as usual.
+   */
+  async forkNativeSession(
+    handle: AgentPersistenceHandle,
+    options: { cwd: string; env?: Record<string, string> },
+  ): Promise<AgentPersistenceHandle> {
+    const threadId = handle.nativeHandle ?? handle.sessionId;
+    if (await isPrivateAcceptanceNativeSession("codex", threadId))
+      throw new Error("Private Factory Acceptance sessions cannot be copied.");
+    const params: CodexThreadForkParams = { threadId, cwd: options.cwd, excludeTurns: true };
+    const custom = this.customProviderConfig();
+    if (custom) params.modelProvider = custom.model_provider;
+    // The thread's own launch environment selects its account's CODEX_HOME.
+    const child = await this.spawnAppServer(options.env);
+    const client = new CodexAppServerClient(child, this.logger);
+    try {
+      await client.request("initialize", buildCodexAppServerInitializeParams());
+      client.notify("initialized", {});
+      const copy = await forkCodexThread(client, params);
+      return {
+        provider: handle.provider,
+        sessionId: copy.thread.id,
+        nativeHandle: copy.thread.id,
+        metadata: { ...handle.metadata, threadId: copy.thread.id },
+      };
+    } finally {
+      await client.dispose();
+    }
   }
 
   private async updateNativeThreadArchiveState(

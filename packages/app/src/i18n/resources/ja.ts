@@ -131,6 +131,28 @@ export const ja: TranslationResources = {
     },
   },
   composer: {
+    nativeSessionBusy: {
+      message:
+        "{{holder}}がこの会話を開いているため、Vorteo から書き込めません。メッセージは送信されず、入力欄に残っています。",
+      quitApp:
+        "そのアプリを完全に終了してください（⌘Q または「終了」メニュー）。ウインドウを閉じるだけでは不十分です。その後、もう一度お試しください。",
+      closeThere: "そちらで会話を閉じてから、もう一度お試しください。",
+      tryAgain: "もう一度試す",
+      continueInCopy: "コピーで続ける",
+      copyHint:
+        "会話全体をここの新しいスレッドにコピーし、メッセージを送信します。元の会話はもう一方のプログラムに残ります。",
+      holders: {
+        chatgpt_desktop: "ChatGPT デスクトップアプリ",
+        codex_desktop: "Codex デスクトップアプリ",
+        vscode_extension: "VS Code の Codex 拡張機能",
+        cursor_extension: "Cursor の Codex 拡張機能",
+        codex_daemon: "Codex のバックグラウンドアプリサーバー",
+        codex_cli: "ターミナルの Codex セッション",
+        vorteo: "別の Vorteo セッション",
+        other: "別のプログラム（{{program}}）",
+        unknown: "別の Codex プログラム",
+      },
+    },
     placeholders: {
       desktop: "エージェントにメッセージ、@ファイル、/コマンドや/スキルを入力",
       mobile: "メッセージ、@ファイル、/コマンド",

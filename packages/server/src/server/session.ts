@@ -395,6 +395,7 @@ import {
   ProjectDirectoryRequestError,
 } from "./project-directory-service.js";
 import { runGitCommand } from "../utils/run-git-command.js";
+import { findNativeSessionBusyError } from "./agent/native-session-busy.js";
 import { CreateAgentLifecycleDispatch } from "./agent/create-agent-lifecycle-dispatch.js";
 import { resolveWorktreeSourceCwd } from "./workspace-source.js";
 
@@ -3563,6 +3564,8 @@ export class Session {
     switch (msg.type) {
       case "agent.detach.request":
         return this.handleDetachAgentRequest(msg.agentId, msg.requestId);
+      case "agent.native_session.continue_in_copy.request":
+        return this.handleContinueInNativeCopyRequest(msg);
       case "agent.profile.switch.request":
         return this.handleAgentProfileSwitchRequest(msg);
       default:
@@ -4571,6 +4574,49 @@ export class Session {
     }
 
     return { agentId, archivedAt };
+  }
+
+  /**
+   * The owner's answer to a native session another program writes: copy it and continue here.
+   * The copy is loaded before answering, so a failure shows on the button that asked for it.
+   */
+  private async handleContinueInNativeCopyRequest(
+    msg: Extract<SessionInboundMessage, { type: "agent.native_session.continue_in_copy.request" }>,
+  ): Promise<void> {
+    const respond = (agentId: string, error: string | null) =>
+      this.emit({
+        type: "agent.native_session.continue_in_copy.response",
+        payload: { requestId: msg.requestId, agentId, accepted: error === null, error },
+      });
+    if (this.isServicePrincipal()) {
+      respond(msg.agentId, "Only the owner can continue a thread in a copy.");
+      return;
+    }
+    const resolved = await this.resolveAgentIdentifier(msg.agentId);
+    if (!resolved.ok) {
+      respond(msg.agentId, resolved.error);
+      return;
+    }
+    try {
+      await this.agentManager.continueInNativeCopy(resolved.agentId, {
+        expectedSessionId: msg.expectedSessionId,
+      });
+      await ensureAgentLoaded(resolved.agentId, {
+        agentManager: this.agentManager,
+        agentStorage: this.agentStorage,
+        logger: this.sessionLogger,
+      });
+      respond(resolved.agentId, null);
+    } catch (error) {
+      this.sessionLogger.error(
+        { err: error, agentId: resolved.agentId },
+        "Failed to continue a thread in a native copy",
+      );
+      respond(
+        resolved.agentId,
+        findNativeSessionBusyError(error)?.message ?? errorToFriendlyMessage(error),
+      );
+    }
   }
 
   private async handleDetachAgentRequest(agentId: string, requestId: string): Promise<void> {
@@ -11001,15 +11047,26 @@ export class Session {
     } catch (error) {
       if (this.delivery.requestSignal.aborted) return;
       this.handleAgentRunError(resolved.agentId, error, "Failed to send agent message");
+      const busy = findNativeSessionBusyError(error);
       this.emit({
         type: "send_agent_message_response",
         payload: {
           requestId: msg.requestId,
           agentId: resolved.agentId,
           accepted: false,
-          error: errorToFriendlyMessage(error),
+          error: busy?.message ?? errorToFriendlyMessage(error),
           // Additive: older apps read only `error` and keep showing the generic failure.
           ...(isRestartHoldError(error) ? { errorCode: "restart_hold" as const } : {}),
+          ...(busy
+            ? {
+                refusal: {
+                  kind: "native_session_busy",
+                  sessionId: busy.sessionId,
+                  holder: busy.holder,
+                  canContinueInCopy: busy.canContinueInCopy,
+                },
+              }
+            : {}),
         },
       });
     }

@@ -158,6 +158,26 @@ export const ar: TranslationResources = {
     },
   },
   composer: {
+    nativeSessionBusy: {
+      message:
+        "{{holder}} يفتح هذه المحادثة، لذا لا يستطيع Vorteo الكتابة فيها. لم تُرسَل رسالتك وما زالت في مربع الكتابة.",
+      quitApp: "أغلق ذلك التطبيق تمامًا (⌘Q أو قائمة الإنهاء)، فإغلاق نافذته لا يكفي. ثم أعد المحاولة.",
+      closeThere: "أغلق المحادثة هناك، ثم أعد المحاولة.",
+      tryAgain: "إعادة المحاولة",
+      continueInCopy: "المتابعة في نسخة",
+      copyHint: "ينسخ المحادثة كاملة إلى سلسلة جديدة هنا ويرسل رسالتك. يحتفظ البرنامج الآخر بالأصل.",
+      holders: {
+        chatgpt_desktop: "تطبيق ChatGPT لسطح المكتب",
+        codex_desktop: "تطبيق Codex لسطح المكتب",
+        vscode_extension: "إضافة Codex في VS Code",
+        cursor_extension: "إضافة Codex في Cursor",
+        codex_daemon: "خادم تطبيقات Codex في الخلفية",
+        codex_cli: "جلسة Codex في الطرفية",
+        vorteo: "جلسة Vorteo أخرى",
+        other: "برنامج آخر ({{program}})",
+        unknown: "برنامج Codex آخر",
+      },
+    },
     placeholders: {
       desktop: "أرسل رسالة إلى الوكيل أو ضع علامة على @files أو استخدم /commands و /skills",
       mobile: "الرسالة، @files ، /commands",

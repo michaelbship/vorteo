@@ -225,6 +225,25 @@ export const zhCN: TranslationResources = {
     },
   },
   composer: {
+    nativeSessionBusy: {
+      message: "{{holder}}正在打开此对话，因此 Vorteo 无法写入。你的消息未发送，仍在输入框中。",
+      quitApp: "请完全退出该应用（⌘Q 或其“退出”菜单），仅关闭窗口是不够的。然后重试。",
+      closeThere: "请在那里关闭对话，然后重试。",
+      tryAgain: "重试",
+      continueInCopy: "在副本中继续",
+      copyHint: "将整个对话复制到此处的新线程并发送你的消息。原对话保留在另一个程序中。",
+      holders: {
+        chatgpt_desktop: "ChatGPT 桌面应用",
+        codex_desktop: "Codex 桌面应用",
+        vscode_extension: "VS Code 中的 Codex 扩展",
+        cursor_extension: "Cursor 中的 Codex 扩展",
+        codex_daemon: "Codex 后台应用服务器",
+        codex_cli: "终端中的 Codex 会话",
+        vorteo: "另一个 Vorteo 会话",
+        other: "另一个程序（{{program}}）",
+        unknown: "另一个 Codex 程序",
+      },
+    },
     placeholders: {
       desktop: "给 Agent 发消息，标记 @files，或使用 /commands 和 /skills",
       mobile: "发消息，@files，/commands",
