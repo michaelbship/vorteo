@@ -2776,6 +2776,19 @@ export const ko: TranslationResources = {
         contentWidthAccessibility: "콘텐츠 너비(픽셀)",
         reset: "재설정",
         resetAccessibility: "콘텐츠 너비를 기본값으로 재설정",
+        browserTitleBar: "브라우저 제목 표시줄",
+        browserTitleBarHidden: "숨김",
+        browserTitleBarShown: "표시",
+        browserTitleBarUnavailable: "사용할 수 없음",
+        browserTitleBarHiddenHint:
+          "Vorteo의 상단 행이 이 창의 맨 위입니다. 제목 표시줄을 다시 표시하려면 오른쪽 위의 화살표를 클릭하세요.",
+        browserTitleBarShownHint:
+          "숨기려면 제목 표시줄 오른쪽의 화살표를 클릭하세요. 화살표가 없나요? 이 창을 닫고 Vorteo를 다시 여세요.",
+        browserTitleBarTabHint:
+          "Chrome, Edge 또는 Brave에서 Vorteo를 앱으로 설치하고 자체 창에서 열면 사용할 수 있습니다.",
+        browserTitleBarUnsupportedHint:
+          "컴퓨터의 Chrome, Edge, Brave에서 Vorteo를 앱으로 설치하면 사용할 수 있습니다.",
+        browserTitleBarDesktopAppHint: "Vorteo 데스크톱 앱은 자체 제목 표시줄을 그립니다.",
       },
       syntax: {
         title: "구문",

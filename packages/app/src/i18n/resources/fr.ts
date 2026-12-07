@@ -2825,6 +2825,20 @@ export const fr: TranslationResources = {
         contentWidthAccessibility: "Largeur du contenu en pixels",
         reset: "Réinitialiser",
         resetAccessibility: "Réinitialiser la largeur du contenu",
+        browserTitleBar: "Barre de titre du navigateur",
+        browserTitleBarHidden: "Masquée",
+        browserTitleBarShown: "Affichée",
+        browserTitleBarUnavailable: "Non disponible",
+        browserTitleBarHiddenHint:
+          "La rangée supérieure de Vorteo est le haut de cette fenêtre. Pour réafficher la barre de titre, cliquez sur la flèche en haut à droite.",
+        browserTitleBarShownHint:
+          "Pour la masquer, cliquez sur la flèche à droite de la barre de titre. Pas de flèche ? Fermez cette fenêtre et rouvrez Vorteo.",
+        browserTitleBarTabHint:
+          "Disponible quand Vorteo est installé comme application depuis Chrome, Edge ou Brave et ouvert dans sa propre fenêtre.",
+        browserTitleBarUnsupportedHint:
+          "Disponible dans Chrome, Edge et Brave sur ordinateur, avec Vorteo installé comme application.",
+        browserTitleBarDesktopAppHint:
+          "L'application de bureau Vorteo dessine sa propre barre de titre.",
       },
       syntax: {
         title: "Syntaxe",

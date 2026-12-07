@@ -1,10 +1,103 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
+import {
+  resolveBrowserTitleBarState,
+  type BrowserTitleBarState,
+} from "@/desktop/window-controls-overlay";
 import {
   intersectWindowChromeCorners,
   resolveHasOwnedWindowChromeObstruction,
   resolveWindowChromeObstruction,
   resolveWindowChromeSafeArea,
 } from "@/utils/desktop-window";
+
+// Brave on macOS with the title bar hidden: traffic lights on the left, its buttons on the right.
+const HIDDEN_TITLE_BAR: BrowserTitleBarState = {
+  kind: "hidden",
+  titlebar: { x: 80, y: 0, width: 1000, height: 36 },
+  viewportWidth: 1200,
+};
+
+describe("browser title bar", () => {
+  it("keeps the top row clear of the browser's window buttons while its title bar is hidden", () => {
+    expect(
+      resolveWindowChromeObstruction({
+        mode: null,
+        isFullscreen: false,
+        browserTitleBar: HIDDEN_TITLE_BAR,
+      }),
+    ).toEqual({ topLeft: { width: 80, height: 36 }, topRight: { width: 120, height: 36 } });
+    // Windows and Linux draw every window button on the right.
+    expect(
+      resolveWindowChromeObstruction({
+        mode: null,
+        isFullscreen: false,
+        browserTitleBar: { ...HIDDEN_TITLE_BAR, titlebar: { x: 0, y: 0, width: 1050, height: 33 } },
+      }),
+    ).toEqual({ topLeft: null, topRight: { width: 150, height: 33 } });
+    // Interface zoom shrinks layout pixels; the buttons keep their size on screen.
+    expect(
+      resolveWindowChromeObstruction({
+        mode: null,
+        isFullscreen: false,
+        browserTitleBar: HIDDEN_TITLE_BAR,
+        interfaceScale: 2,
+      }),
+    ).toEqual({ topLeft: { width: 40, height: 18 }, topRight: { width: 60, height: 18 } });
+    // A shown title bar sits above the page, and the desktop app keeps its own chrome.
+    expect(
+      resolveWindowChromeObstruction({
+        mode: null,
+        isFullscreen: false,
+        browserTitleBar: { kind: "shown" },
+      }),
+    ).toEqual({ topLeft: null, topRight: null });
+    expect(
+      resolveWindowChromeObstruction({
+        mode: "native-mac",
+        isFullscreen: false,
+        browserTitleBar: HIDDEN_TITLE_BAR,
+      }),
+    ).toEqual({ topLeft: { width: 78, height: 45 }, topRight: null });
+  });
+
+  it("reads the title bar only where the browser offers it", () => {
+    const overlay = (visible: boolean, height = 36) => ({
+      visible,
+      getTitlebarAreaRect: () => ({ x: 80, y: 0, width: 1000, height }),
+    });
+    const read = (input: Partial<Parameters<typeof resolveBrowserTitleBarState>[0]>) =>
+      resolveBrowserTitleBarState({
+        isNative: false,
+        isElectron: false,
+        overlay: overlay(true),
+        installedWindow: true,
+        viewportWidth: 1200,
+        ...input,
+      }).kind;
+    expect(read({})).toBe("hidden");
+    expect(read({ overlay: overlay(false) })).toBe("shown");
+    expect(read({ installedWindow: false, overlay: overlay(false) })).toBe("browser-tab");
+    expect(read({ overlay: undefined })).toBe("unsupported");
+    // Electron's own title bar overlay reports through the same API.
+    expect(read({ isElectron: true })).toBe("desktop-app");
+    expect(read({ isNative: true, overlay: undefined })).toBe("native-app");
+    // Visible without a title bar height yet: wait for the geometry instead of guessing.
+    expect(read({ overlay: overlay(true, 0) })).toBe("shown");
+  });
+
+  it("offers the hideable title bar to installed desktop windows and keeps phone installs unchanged", () => {
+    const publicDir = path.resolve(__dirname, "../../public");
+    const html = readFileSync(path.join(publicDir, "index.html"), "utf8");
+    const href = /<link rel="manifest" href="\/([^"]+)"/.exec(html)?.[1];
+    expect(href).toBeTruthy();
+    const manifest = JSON.parse(readFileSync(path.join(publicDir, href!), "utf8"));
+    expect(manifest.display_override).toEqual(["window-controls-overlay"]);
+    // Browsers without the overlay, including phones, fall back to these.
+    expect(manifest).toMatchObject({ id: "/", display: "standalone", orientation: "portrait" });
+  });
+});
 
 describe("window chrome", () => {
   it("has no corner obstruction outside Electron or in fullscreen", () => {

@@ -2816,6 +2816,19 @@ export const zhCN: TranslationResources = {
         contentWidthAccessibility: "内容宽度（像素）",
         reset: "重置",
         resetAccessibility: "将内容宽度重置为默认值",
+        browserTitleBar: "浏览器标题栏",
+        browserTitleBarHidden: "已隐藏",
+        browserTitleBarShown: "已显示",
+        browserTitleBarUnavailable: "不可用",
+        browserTitleBarHiddenHint:
+          "Vorteo 的顶部行位于此窗口的最上方。要重新显示标题栏，请点击右上角的箭头。",
+        browserTitleBarShownHint:
+          "要隐藏它，请点击标题栏右侧的箭头。没有箭头？请关闭此窗口并重新打开 Vorteo。",
+        browserTitleBarTabHint:
+          "从 Chrome、Edge 或 Brave 将 Vorteo 安装为应用并在其独立窗口中打开时可用。",
+        browserTitleBarUnsupportedHint:
+          "在电脑上的 Chrome、Edge 和 Brave 中，将 Vorteo 安装为应用后可用。",
+        browserTitleBarDesktopAppHint: "Vorteo 桌面应用会绘制自己的标题栏。",
       },
       syntax: {
         title: "语法",

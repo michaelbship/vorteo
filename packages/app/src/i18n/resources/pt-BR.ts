@@ -2829,6 +2829,20 @@ export const ptBR: TranslationResources = {
         contentWidthAccessibility: "Largura do conteúdo em pixels",
         reset: "Redefinir",
         resetAccessibility: "Redefinir a largura do conteúdo",
+        browserTitleBar: "Barra de título do navegador",
+        browserTitleBarHidden: "Oculta",
+        browserTitleBarShown: "Visível",
+        browserTitleBarUnavailable: "Indisponível",
+        browserTitleBarHiddenHint:
+          "A linha superior do Vorteo é o topo desta janela. Para mostrar a barra de título de novo, clique na seta no canto superior direito.",
+        browserTitleBarShownHint:
+          "Para ocultá-la, clique na seta à direita da barra de título. Sem seta? Feche esta janela e abra o Vorteo de novo.",
+        browserTitleBarTabHint:
+          "Disponível quando o Vorteo está instalado como app pelo Chrome, Edge ou Brave e aberto na própria janela.",
+        browserTitleBarUnsupportedHint:
+          "Disponível no Chrome, Edge e Brave em um computador, com o Vorteo instalado como app.",
+        browserTitleBarDesktopAppHint:
+          "O app de desktop do Vorteo desenha a própria barra de título.",
       },
       syntax: {
         title: "Sintaxe",

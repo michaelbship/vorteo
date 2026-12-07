@@ -2787,6 +2787,20 @@ export const ja: TranslationResources = {
         contentWidthAccessibility: "コンテンツ幅 (ピクセル)",
         reset: "リセット",
         resetAccessibility: "コンテンツ幅をデフォルトに戻す",
+        browserTitleBar: "ブラウザのタイトルバー",
+        browserTitleBarHidden: "非表示",
+        browserTitleBarShown: "表示",
+        browserTitleBarUnavailable: "利用不可",
+        browserTitleBarHiddenHint:
+          "Vorteo の上部の行がこのウィンドウの最上部になっています。タイトルバーを再表示するには、右上の矢印をクリックしてください。",
+        browserTitleBarShownHint:
+          "非表示にするには、タイトルバー右側の矢印をクリックしてください。矢印がない場合は、このウィンドウを閉じて Vorteo を開き直してください。",
+        browserTitleBarTabHint:
+          "Chrome、Edge、Brave から Vorteo をアプリとしてインストールし、専用のウィンドウで開いたときに利用できます。",
+        browserTitleBarUnsupportedHint:
+          "パソコンの Chrome、Edge、Brave で、Vorteo をアプリとしてインストールすると利用できます。",
+        browserTitleBarDesktopAppHint:
+          "Vorteo デスクトップアプリは独自のタイトルバーを表示します。",
       },
       syntax: {
         title: "構文ハイライト",

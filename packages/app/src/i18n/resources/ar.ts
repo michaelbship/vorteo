@@ -2820,6 +2820,19 @@ export const ar: TranslationResources = {
         contentWidthAccessibility: "عرض المحتوى بالبكسل",
         reset: "إعادة تعيين",
         resetAccessibility: "إعادة عرض المحتوى إلى الافتراضي",
+        browserTitleBar: "شريط عنوان المتصفح",
+        browserTitleBarHidden: "مخفي",
+        browserTitleBarShown: "ظاهر",
+        browserTitleBarUnavailable: "غير متاح",
+        browserTitleBarHiddenHint:
+          "الصف العلوي في Vorteo هو أعلى هذه النافذة. لإظهار شريط العنوان مرة أخرى، انقر على السهم في أعلى اليمين.",
+        browserTitleBarShownHint:
+          "لإخفائه، انقر على السهم في يمين شريط العنوان. لا يوجد سهم؟ أغلق هذه النافذة وافتح Vorteo مرة أخرى.",
+        browserTitleBarTabHint:
+          "متاح عند تثبيت Vorteo كتطبيق من Chrome أو Edge أو Brave وفتحه في نافذته الخاصة.",
+        browserTitleBarUnsupportedHint:
+          "متاح في Chrome وEdge وBrave على الكمبيوتر، عند تثبيت Vorteo كتطبيق.",
+        browserTitleBarDesktopAppHint: "يرسم تطبيق Vorteo لسطح المكتب شريط العنوان الخاص به.",
       },
       syntax: {
         title: "بناء الجملة",

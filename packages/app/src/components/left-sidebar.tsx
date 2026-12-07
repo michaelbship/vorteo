@@ -52,8 +52,10 @@ import { type LucideIcon } from "lucide-react-native";
 import { useTranslation } from "react-i18next";
 import {
   cloneElement,
+  createContext,
   memo,
   useCallback,
+  useContext,
   useEffect,
   useMemo,
   useRef,
@@ -118,7 +120,12 @@ import { type SidebarGroupMode, useSidebarViewStore } from "@/stores/sidebar-vie
 
 import { PluginSidebarItem } from "@/plugins/sidebar-items";
 import { usePanelStore } from "@/stores/panel-store";
-import { useOwnsWindowChromeCorner, WindowChromeSafeArea } from "@/utils/desktop-window";
+import {
+  useOwnedWindowChromeInset,
+  useOwnsWindowChromeCorner,
+  useWindowChromeSource,
+  WindowChromeSafeArea,
+} from "@/utils/desktop-window";
 import { useCloseAgentListGesture } from "@/mobile-panels/gestures";
 import { MobilePanelOverlay } from "@/mobile-panels/presentation";
 import { buildSchedulesRoute, buildSessionsRoute, buildSettingsRoute } from "@/utils/host-routes";
@@ -506,6 +513,9 @@ function sidebarNavigationVisibility(fit: number, rail: boolean) {
   };
 }
 
+/** Room the toolbar leaves for the window's traffic lights when it sits beside them. */
+const SidebarToolbarWindowInset = createContext(0);
+
 function SidebarToolbar({
   handleAddHost,
   rail = false,
@@ -537,6 +547,7 @@ function SidebarToolbar({
   onBeforeNavigate?: () => void;
 }) {
   const handleNewWorkspace = useOpenNewWorkspace(onBeforeNavigate);
+  const windowInset = useContext(SidebarToolbarWindowInset);
   const handleNewFolder = useCreateSidebarFolderAction(ROOT_FOLDER_SCOPE, null);
   const setCommandCenterOpen = useKeyboardShortcutsStore((state) => state.setCommandCenterOpen);
   // Search opens above the compact sidebar and leaves it in place, so canceling returns to it
@@ -788,7 +799,12 @@ function SidebarToolbar({
         style={
           rail
             ? styles.railToolbar
-            : [styles.sidebarFooter, styles.sidebarToolbar, touch && styles.touchToolbar]
+            : [
+                styles.sidebarFooter,
+                styles.sidebarToolbar,
+                touch && styles.touchToolbar,
+                inlineUnistylesStyle({ paddingLeft: windowInset }),
+              ]
         }
         testID="sidebar-toolbar"
         onLayout={rail ? undefined : measureToolbar}
@@ -1054,6 +1070,36 @@ function SidebarPresentation({
         <SidebarInsetContext.Provider value={inset}>{children}</SidebarInsetContext.Provider>
       </SidebarHeightContext.Provider>
     </SidebarWidthContext.Provider>
+  );
+}
+
+/**
+ * The sidebar toolbar and room for the window's traffic lights when the sidebar owns that corner.
+ * The desktop app reserves a row above the toolbar; a browser app window with its title bar hidden
+ * keeps the toolbar at the top of the window, beside them. Children are the development badge.
+ */
+function DesktopSidebarTopRow({ toolbar, children }: { toolbar: ReactNode; children: ReactNode }) {
+  const ownsTopLeft = useOwnsWindowChromeCorner("top-left");
+  const windowInset = useOwnedWindowChromeInset("top-left");
+  const besideWindowButtons = useWindowChromeSource() === "browser" && windowInset > 0;
+  return (
+    <>
+      {(ownsTopLeft && !besideWindowButtons) || children ? (
+        <View style={styles.desktopChromeRow}>
+          <TitlebarDragRegion />
+          {children}
+        </View>
+      ) : (
+        <TitlebarDragRegion />
+      )}
+      {besideWindowButtons ? (
+        <SidebarToolbarWindowInset.Provider value={windowInset}>
+          {toolbar}
+        </SidebarToolbarWindowInset.Provider>
+      ) : (
+        toolbar
+      )}
+    </>
   );
 }
 
@@ -1338,15 +1384,7 @@ function DesktopSidebar({
           ) : (
             <>
               <View style={styles.sidebarDragArea}>
-                {ownsTopLeft || DEV_BUILD_LABEL ? (
-                  <View style={styles.desktopChromeRow}>
-                    <TitlebarDragRegion />
-                    {devBadge}
-                  </View>
-                ) : (
-                  <TitlebarDragRegion />
-                )}
-                {toolbar}
+                <DesktopSidebarTopRow toolbar={toolbar}>{devBadge}</DesktopSidebarTopRow>
                 {hasActiveProjectFilter ? (
                   <View style={styles.sidebarModeRow}>
                     <Button variant="ghost" size="sm" onPress={showAllProjects}>

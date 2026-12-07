@@ -12,6 +12,11 @@ import {
   getDesktopWindowControlsWidth,
 } from "@/desktop/window-chrome-presentation";
 import { isNative } from "@/constants/platform";
+import { useInterfaceZoom } from "@/appearance/interface-zoom";
+import {
+  useBrowserTitleBarState,
+  type BrowserTitleBarState,
+} from "@/desktop/window-controls-overlay";
 
 export type WindowChromeCorners = "none" | "top-left" | "top-right" | "both";
 type WindowChromeSafeAreaPlacement = "inline" | "below";
@@ -28,6 +33,9 @@ interface WindowChromeObstruction {
 
 export type WindowChromeCorner = "top-left" | "top-right";
 
+/** Who draws window buttons over the page: the desktop app, or a browser with its title bar hidden. */
+export type WindowChromeSource = "desktop-app" | "browser" | null;
+
 type WindowChromeSafeAreaStyle = { height: number } | { paddingLeft: number; paddingRight: number };
 
 const EMPTY_OBSTRUCTION: WindowChromeObstruction = { topLeft: null, topRight: null };
@@ -38,6 +46,7 @@ const DesktopWindowChromeContext = createContext<{
   isFullscreen: boolean;
   isMaximized: boolean;
 }>({ mode: null, isFullscreen: false, isMaximized: false });
+const WindowChromeSourceContext = createContext<WindowChromeSource>(null);
 
 function windowChromeCornersFromFlags(topLeft: boolean, topRight: boolean): WindowChromeCorners {
   if (topLeft && topRight) return "both";
@@ -92,11 +101,36 @@ export function removeWindowChromeCorner(
   return corner === "top-left" ? "top-right" : "top-left";
 }
 
+function resolveBrowserTitleBarObstruction(
+  state: BrowserTitleBarState | undefined,
+  scale: number,
+): WindowChromeObstruction {
+  if (state?.kind !== "hidden") return EMPTY_OBSTRUCTION;
+  const { titlebar, viewportWidth } = state;
+  // Page pixels become layout pixels under interface zoom; round up so no control slips under.
+  const toLayout = (value: number) => Math.ceil(value / scale);
+  const height = toLayout(titlebar.y + titlebar.height);
+  const left = toLayout(titlebar.x);
+  const right = toLayout(viewportWidth - titlebar.x - titlebar.width);
+  return {
+    topLeft: left > 0 ? { width: left, height } : null,
+    topRight: right > 0 ? { width: right, height } : null,
+  };
+}
+
 export function resolveWindowChromeObstruction(input: {
   mode: DesktopWindowChromeMode | null;
   isFullscreen: boolean;
+  /** Vorteo installed from a browser; only a hidden title bar draws over the page. */
+  browserTitleBar?: BrowserTitleBarState;
+  /** Interface zoom as page pixels per layout pixel. */
+  interfaceScale?: number;
 }): WindowChromeObstruction {
-  if (!input.mode || input.isFullscreen) return EMPTY_OBSTRUCTION;
+  // The browser reports full screen itself: its title bar is no longer hidden there.
+  if (!input.mode) {
+    return resolveBrowserTitleBarObstruction(input.browserTitleBar, input.interfaceScale ?? 1);
+  }
+  if (input.isFullscreen) return EMPTY_OBSTRUCTION;
   if (input.mode === "native-mac") {
     return {
       topLeft: { width: DESKTOP_TRAFFIC_LIGHT_WIDTH, height: DESKTOP_TRAFFIC_LIGHT_HEIGHT },
@@ -204,14 +238,22 @@ export function WindowChromeProvider({ children }: { children: ReactNode }) {
     };
   }, []);
 
+  const browserTitleBar = useBrowserTitleBarState();
+  const [interfaceZoom] = useInterfaceZoom();
+  const electronMode = isElectronReady ? getDesktopWindowChromeMode() : null;
   const obstruction = useMemo(
     () =>
       resolveWindowChromeObstruction({
-        mode: isElectronReady ? getDesktopWindowChromeMode() : null,
+        mode: electronMode,
         isFullscreen: windowState.isFullscreen,
+        browserTitleBar,
+        interfaceScale: interfaceZoom / 100,
       }),
-    [isElectronReady, windowState.isFullscreen],
+    [browserTitleBar, electronMode, interfaceZoom, windowState.isFullscreen],
   );
+  let source: WindowChromeSource = null;
+  if (electronMode) source = "desktop-app";
+  else if (browserTitleBar.kind === "hidden") source = "browser";
   const desktopWindowChrome = useMemo(
     () => ({
       mode: isElectronReady ? getDesktopWindowChromeMode() : null,
@@ -222,11 +264,13 @@ export function WindowChromeProvider({ children }: { children: ReactNode }) {
   );
   return (
     <DesktopWindowChromeContext.Provider value={desktopWindowChrome}>
-      <WindowChromeContext.Provider value={obstruction}>
-        <WindowChromeCornersContext.Provider value="both">
-          {children}
-        </WindowChromeCornersContext.Provider>
-      </WindowChromeContext.Provider>
+      <WindowChromeSourceContext.Provider value={source}>
+        <WindowChromeContext.Provider value={obstruction}>
+          <WindowChromeCornersContext.Provider value="both">
+            {children}
+          </WindowChromeCornersContext.Provider>
+        </WindowChromeContext.Provider>
+      </WindowChromeSourceContext.Provider>
     </DesktopWindowChromeContext.Provider>
   );
 }
@@ -278,6 +322,11 @@ export function WindowChromeRootRegion({
   );
 }
 
+/** The desktop app, or a browser app window with its title bar hidden; null otherwise. */
+export function useWindowChromeSource(): WindowChromeSource {
+  return useContext(WindowChromeSourceContext);
+}
+
 export function useWindowChromeCorners(): WindowChromeCorners {
   return useContext(WindowChromeCornersContext);
 }
@@ -285,6 +334,14 @@ export function useWindowChromeCorners(): WindowChromeCorners {
 export function useOwnsWindowChromeCorner(corner: WindowChromeCorner): boolean {
   const corners = useContext(WindowChromeCornersContext);
   return windowChromeCornersInclude(corners, corner);
+}
+
+/** How far the window's buttons reach into a corner this surface owns, or 0. */
+export function useOwnedWindowChromeInset(corner: WindowChromeCorner): number {
+  const obstruction = useContext(WindowChromeContext);
+  const corners = useContext(WindowChromeCornersContext);
+  if (!windowChromeCornersInclude(corners, corner)) return 0;
+  return (corner === "top-left" ? obstruction.topLeft : obstruction.topRight)?.width ?? 0;
 }
 
 export function useHasOwnedWindowChromeObstruction(corner: WindowChromeCorner): boolean {
