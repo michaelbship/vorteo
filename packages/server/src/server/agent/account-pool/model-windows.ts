@@ -1,6 +1,11 @@
 import type { ProviderUsage } from "@getpaseo/protocol/messages";
 import { normalizeClaudeManifestModelId } from "../providers/claude/model-manifest.js";
 
+/** The family of a Claude model ("opus", "fable", ...), whose usage Claude may limit on its own. */
+export function claudeModelFamily(model: string | null | undefined): string | null {
+  return normalizeClaudeManifestModelId(model)?.split("-")[1] ?? null;
+}
+
 /** Classifies an Antigravity model ID into its quota bucket when unambiguous. */
 export function antigravityTargetGroup(
   model: string | null | undefined,
@@ -27,11 +32,10 @@ export function usageForLaunchModel(
     return windows.length === reading.windows.length ? reading : { ...reading, windows };
   }
   if (providerType !== "claude") return reading;
-  const canonical = normalizeClaudeManifestModelId(model);
-  if (!canonical) return reading;
-  const family = canonical.split("-")[1];
+  const family = claudeModelFamily(model);
+  if (!family) return reading;
   const windows = reading.windows.filter(
-    ({ claudeModelFamily }) => !claudeModelFamily || claudeModelFamily === family,
+    (window) => !window.claudeModelFamily || window.claudeModelFamily === family,
   );
   return windows.length === reading.windows.length ? reading : { ...reading, windows };
 }

@@ -25,6 +25,7 @@ import { MessageQueueService } from "../../message-queue/service.js";
 import { MessageQueueStore } from "../../message-queue/store.js";
 import { QueueAttachmentStore } from "../../message-queue/attachments.js";
 import { AgentStorage } from "../agent-storage.js";
+import { AccountQuotaGate } from "../usage-limit/account-quota-gate.js";
 import type {
   AgentClient,
   AgentPromptInput,
@@ -266,16 +267,19 @@ async function fixture() {
   const codex = new FakeClient("codex");
   const claude = new FakeClient("claude");
   const second = new FakeClient("codex-second");
+  const claudeSecond = new FakeClient("claude-second");
   for (const client of [codex, second]) {
     client.catalog.models = [
       { provider: client.provider, id: "model", label: "Model", isDefault: true },
     ];
   }
   const manager = new AgentManager({
-    clients: { codex, claude, "codex-second": second },
+    clients: { codex, claude, "codex-second": second, "claude-second": claudeSecond },
     providerDefinitions: {
       codex: { enabled: true },
       "codex-second": { enabled: true, derivedFromProviderId: "codex" },
+      claude: { enabled: true },
+      "claude-second": { enabled: true, derivedFromProviderId: "claude" },
     },
     registry: storage,
     logger,
@@ -285,6 +289,7 @@ async function fixture() {
     storage,
     codex,
     claude,
+    claudeSecond,
     second,
     manager,
     cleanup: () => rmSync(workdir, { recursive: true, force: true }),
@@ -2354,3 +2359,95 @@ test("profile switch clears usageLimitHold and wakes waiting queued messages on 
     cleanup();
   }
 });
+
+test.each([
+  ["a held Fable thread to Opus on its own account", "claude", true, "fable", "opus", true],
+  [
+    "a held Fable thread to another Fable on its own account",
+    "claude",
+    true,
+    "fable",
+    "fable-5-1",
+    false,
+  ],
+  ["an Opus thread from another account to Opus", "claude-second", false, "opus", "opus", true],
+] as const)(
+  "%s: queued messages go only off the limited allowance",
+  async (_, sourceProvider, held, sourceName, targetName, released) => {
+    const { workdir, storage, manager, claude, claudeSecond, cleanup } = await fixture();
+    const models = {
+      fable: "claude-fable-5-2",
+      "fable-5-1": "claude-fable-5-1",
+      opus: "claude-opus-5-5",
+    } as const;
+    const fable = models.fable;
+    const target = models[targetName];
+    for (const client of [claude, claudeSecond]) {
+      client.catalog.models = Object.values(models).map((id) => ({
+        provider: client.provider,
+        id,
+        label: id,
+      }));
+    }
+    manager.setMessageQueueControl({
+      queueRestartContinuation: async () => {},
+      wake() {},
+      pause: async () => {},
+      acceptedHistory: async () => [],
+      reconcileHistory: async () => {},
+      recordProviderMessageId: async () => {},
+      suppressHistoryRestoration: async () => {},
+    });
+    const gate = new AccountQuotaGate({
+      readCachedUsage: async () => ({ fetchedAt: new Date().toISOString(), providers: [] }),
+      readHeldThreads: (provider) => manager.readHeldThreadsForProvider(provider),
+      resolveProviderType: (provider) => manager.resolveProviderType(provider),
+    });
+    manager.setAccountQuotaGate(gate);
+    const resetsAt = new Date(Date.now() + 5 * 24 * 60 * 60_000).toISOString();
+    const holdAtFableLimit = async (agentId: string) => {
+      await manager.updateUsageLimitHold(agentId, () => ({
+        stoppedAt: new Date().toISOString(),
+        resetsAt,
+        attempts: 0,
+      }));
+    };
+    const create = (provider: string, model: string) =>
+      manager.createAgent({ provider, cwd: workdir, model }, undefined, {
+        workspaceId: undefined,
+      });
+    try {
+      // A thread on the "claude" account reached its Fable limit: the account is stopped on Fable.
+      const stays = await create("claude", fable);
+      await holdAtFableLimit(stays.id);
+      gate.recordLiveStop("claude", { usageLimit: { resetsAt } }, fable);
+      const moved = await create(sourceProvider, models[sourceName]);
+      if (held) {
+        await holdAtFableLimit(moved.id);
+        expect(await manager.admitQueuedMessageQuota(moved.id)).toBe(false);
+      }
+
+      const result = await switchAgentProfileCommand(
+        switchDependencies(manager, storage),
+        {
+          agentId: moved.id,
+          provider: "claude",
+          model: target,
+          reason: "quota",
+          explanation: "Continue on another allowance",
+        },
+        { includeResult: true },
+      );
+      expect(result).toMatchObject({ outcome: "switched" });
+      // Off the limited allowance the moved thread's queued messages go, as after Resume now; a
+      // stop they meet holds them again. On the same model family the limit still applies.
+      expect(await manager.admitQueuedMessageQuota(moved.id)).toBe(released);
+      // The thread still on Fable stays held.
+      expect(await manager.admitQueuedMessageQuota(stays.id)).toBe(false);
+      await manager.closeAgent(moved.id);
+      await manager.closeAgent(stays.id);
+    } finally {
+      cleanup();
+    }
+  },
+);
