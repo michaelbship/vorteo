@@ -172,6 +172,26 @@ const broker = (status: string, createdAt: string, extra?: Record<string, unknow
   record(status, createdAt, { target: "preview-broker", ...extra });
 const host = (status: string, createdAt: string, extra?: Record<string, unknown>) =>
   record(status, createdAt, { target: "session-host", ...extra });
+/** What the coordinator observed about the session host: installed and answering, or not. */
+const sessionHostStatus = (
+  installed: boolean,
+  plist: "absent" | "matching" | "different",
+  observedAt: string,
+) => ({
+  supported: true,
+  installed,
+  detail: {
+    label: "fixture.session-host",
+    plist,
+    loaded: installed,
+    pid: installed ? 4242 : null,
+    lastExitStatus: null,
+    runs: null,
+    host: installed ? { pid: 4242, sessions: 0 } : null,
+    settingEnabled: true,
+    observedAt,
+  },
+});
 it.each([
   [
     "broker failure superseded by a later success",
@@ -224,6 +244,83 @@ it.each([
     },
     [],
     [],
+  ],
+  // A failure whose cause went away without a new record: the coordinator already holds the
+  // evidence, so it stops counting without a click.
+  [
+    "helper failure the owner verified as recovered",
+    {
+      helperJobs: [
+        record("failed", "1", {
+          target: "native-helper",
+          stage: "recovered",
+          recoveryVerifiedAt: "2026-12-07T00:00:00Z",
+        }),
+      ],
+    },
+    [],
+    [],
+  ],
+  [
+    "helper failure that still needs review",
+    { helperJobs: [record("failed", "1", { target: "native-helper", stage: "prepared" })] },
+    [],
+    ["helper"],
+  ],
+  [
+    "failed session host install, now observed installed and answering",
+    {
+      sessionHost: {
+        jobs: [host("failed", "2026-12-07T00:00:00Z", { operation: "session-host-install" })],
+        status: sessionHostStatus(true, "matching", "2026-12-07T00:05:00Z"),
+      },
+    },
+    [],
+    [],
+  ],
+  [
+    "failed session host install, observed before the failure",
+    {
+      sessionHost: {
+        jobs: [host("failed", "2026-12-07T00:00:00Z", { operation: "session-host-install" })],
+        status: sessionHostStatus(true, "matching", "2026-12-06T23:59:00Z"),
+      },
+    },
+    [],
+    ["session-host"],
+  ],
+  [
+    "failed session host install, still not installed",
+    {
+      sessionHost: {
+        jobs: [host("failed", "2026-12-07T00:00:00Z", { operation: "session-host-install" })],
+        status: sessionHostStatus(false, "absent", "2026-12-07T00:05:00Z"),
+      },
+    },
+    [],
+    ["session-host"],
+  ],
+  [
+    "failed session host removal, now observed removed",
+    {
+      sessionHost: {
+        jobs: [host("failed", "2026-12-07T00:00:00Z", { operation: "session-host-remove" })],
+        status: sessionHostStatus(false, "absent", "2026-12-07T00:05:00Z"),
+      },
+    },
+    [],
+    [],
+  ],
+  [
+    "failed session host restart, which the live status cannot prove",
+    {
+      sessionHost: {
+        jobs: [host("failed", "2026-12-07T00:00:00Z", { operation: "session-host-restart" })],
+        status: sessionHostStatus(true, "matching", "2026-12-07T00:05:00Z"),
+      },
+    },
+    [],
+    ["session-host"],
   ],
   [
     "broker failure the owner dismissed on the coordinator",
