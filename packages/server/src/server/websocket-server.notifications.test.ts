@@ -99,6 +99,7 @@ function createServer(
     supportsChecklistWakeConditions: vi.fn(() => false),
     subscribe: vi.fn(() => () => {}),
     setAgentAttentionCallback: vi.fn(),
+    setOwnerCommandRecords: vi.fn(),
     getAgent: vi.fn(() => ({ workspaceId: WORKSPACE_ID, pendingPermissions: new Map() })),
     getLastAssistantMessage: vi.fn(async () => null),
     getMetricsSnapshot: vi.fn(() => ({

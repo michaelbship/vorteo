@@ -157,6 +157,7 @@ export const PASEO_TOOL_CATALOG = {
     completedLabel: "Read artifact feedback",
   },
   get_thread_goal: { label: "Read thread goal", completedLabel: "Read thread goal" },
+  get_thread_history: { label: "Read earlier history", completedLabel: "Read earlier history" },
   update_thread_goal: { label: "Update thread goal", completedLabel: "Updated thread goal" },
   pause_goal: { label: "Pause goal", completedLabel: "Paused goal" },
   // Agents
