@@ -1337,6 +1337,8 @@ export type AgentProfileSwitchTarget = Omit<
 const DEFAULT_SESSION_RPC_TIMEOUT_MS = 60_000;
 // A batch imports one conversation after another and streams each result, so it may run long.
 const IMPORT_CONVERSATIONS_TIMEOUT_MS = 60 * 60_000;
+// The host may take 90 seconds to list one provider, and finding lists them all.
+const FIND_IMPORT_CONVERSATIONS_TIMEOUT_MS = 150_000;
 const PUSH_TOKEN_REVOCATION_TIMEOUT_MS = 2_000;
 const DEFAULT_CONNECT_TIMEOUT_MS = 15_000;
 const DEFAULT_LIVENESS_TIMEOUT_MS = 5000;
@@ -3111,6 +3113,7 @@ export class DaemonClient {
         type: "agent.import.find_conversations.request",
         requestId,
       }),
+      timeout: FIND_IMPORT_CONVERSATIONS_TIMEOUT_MS,
       options: { skipQueue: true },
       select: (msg) =>
         msg.type === "agent.import.find_conversations.response" &&
@@ -3146,7 +3149,9 @@ export class DaemonClient {
           requestId,
           ...input,
         }),
-        timeout: input.dryRun ? DEFAULT_SESSION_RPC_TIMEOUT_MS : IMPORT_CONVERSATIONS_TIMEOUT_MS,
+        timeout: input.dryRun
+          ? FIND_IMPORT_CONVERSATIONS_TIMEOUT_MS
+          : IMPORT_CONVERSATIONS_TIMEOUT_MS,
         options: { skipQueue: true },
         select: (msg) =>
           msg.type === "agent.import.import_conversations.response" &&

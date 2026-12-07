@@ -6608,6 +6608,7 @@ export class Session {
       agentStorage: this.agentStorage,
       workspaceProvisioning: this.workspaceProvisioning,
       workspaceRegistry: this.workspaceRegistry,
+      projectRegistry: this.projectRegistry,
       providerLabel: (provider) => this.providerSnapshotManager.getProviderLabel(provider),
       isDirectory: (path) => this.filesystem.isDirectory(path),
       logger: this.sessionLogger,

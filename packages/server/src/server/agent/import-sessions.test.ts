@@ -35,6 +35,7 @@ import {
 } from "../session/workspace-provisioning/workspace-provisioning-service.js";
 import { createNoopWorkspaceGitService } from "../test-utils/workspace-git-service-stub.js";
 import { buildProviderRegistry, createClientsFromRegistry } from "./provider-registry.js";
+import { ensureAgentLoaded } from "./agent-loading.js";
 import { claudeProjectDirSync } from "./providers/claude/project-dir.js";
 import {
   type ConversationImportDeps,
@@ -1124,6 +1125,7 @@ class ConversationImportHarness {
       agentStorage: storage,
       workspaceProvisioning,
       workspaceRegistry: workspaces,
+      projectRegistry: projects,
       providerLabel: (provider) => (provider === "claude" ? "Claude Code" : `Claude (${provider})`),
       isDirectory,
       logger,
@@ -1240,7 +1242,24 @@ class ConversationImportHarness {
     const rounding = (await this.storage.list()).find(
       (record) => record.persistence?.sessionId === SESSION.rounding,
     )!;
-    await this.manager.archiveAgent(rounding.id);
+    // Imported threads are unloaded, as after a restart, so archive the saved thread.
+    await this.manager.archiveSnapshot(rounding.id, "2026-12-01T00:00:00.000Z");
+  }
+
+  async threadsHolding(sessionId: string): Promise<string[]> {
+    return (await this.storage.list())
+      .filter((record) => record.persistence?.sessionId === sessionId)
+      .map((record) => record.id);
+  }
+
+  singleImport(provider: string, sessionId: string, cwd: string) {
+    return importProviderSession({
+      request: { provider, providerHandleId: sessionId, cwd, requestId: `single-${sessionId}` },
+      workspaceProvisioning: this.deps.workspaceProvisioning,
+      agentManager: this.manager,
+      agentStorage: this.storage,
+      logger: this.deps.logger,
+    });
   }
 
   fingerprintHomes() {
@@ -1412,6 +1431,12 @@ test("imports the chosen conversations, verifies each, and never repeats or touc
     (record) => record.persistence?.sessionId === SESSION.quickStart,
   )!;
   expect(quickStart.provider).toBe("claude-account-second");
+  // The batch unloads each thread it verified; opening one brings back its history.
+  await ensureAgentLoaded(quickStart.id, {
+    agentManager: harness.manager,
+    agentStorage: harness.storage,
+    logger: harness.deps.logger,
+  });
   expect(harness.manager.getTimeline(quickStart.id)).toContainEqual(
     expect.objectContaining({ type: "assistant_message", text: "Rewritten, then shortened." }),
   );
@@ -1488,7 +1513,87 @@ test("reports what it verified, and one failure does not stop the rest", async (
       verified: true,
     },
   ]);
+  // The unverified thread exists, so the summary counts it where it landed.
   expect(result.projects).toEqual([
+    expect.objectContaining({ projectName: "docs-site", isNew: true, threadsAdded: 1 }),
     expect.objectContaining({ projectName: "billing-service", threadsAdded: 1 }),
   ]);
+
+  // A failed import into an archived workspace leaves that workspace archived.
+  const billing = (await harness.workspaces.list()).find(
+    (workspace) => workspace.cwd === harness.folders.billing,
+  )!;
+  await harness.workspaces.archive(billing.workspaceId, "2026-12-02T00:00:00.000Z");
+  const failedReopen = await importConversations(harness.deps, {
+    conversations: [{ providerId: "claude", providerHandleId: SESSION.keys }],
+  });
+  expect(failedReopen.items[0]).toMatchObject({ outcome: "failed", reason: "import_failed" });
+  expect((await harness.workspaces.get(billing.workspaceId))?.archivedAt).toBe(
+    "2026-12-02T00:00:00.000Z",
+  );
+});
+
+test("a conversation any account's thread holds is never brought in twice, by either import", async () => {
+  const harness = await ConversationImportHarness.create();
+  await harness.seed();
+  // The older copy, in the main account's folder, comes in through the single import.
+  await harness.singleImport("claude", SESSION.quickStart, harness.folders.docs);
+
+  const found = await findImportableConversations(harness.deps);
+  const quickStart = found.conversations.find(
+    (conversation) => conversation.session.providerHandleId === SESSION.quickStart,
+  );
+  expect(quickStart).toMatchObject({ status: "in_vorteo" });
+  const batch = await importConversations(harness.deps, {
+    conversations: [{ providerId: "claude-account-second", providerHandleId: SESSION.quickStart }],
+  });
+  expect(batch.items[0]).toMatchObject({ outcome: "skipped", reason: "in_vorteo" });
+  // The single-import list hides it under the second account too, and refuses it there.
+  const listing = await listImportableProviderSessions({
+    request: makeRequest({ limit: 50 }),
+    agentManager: harness.manager,
+    agentStorage: harness.storage,
+    providerSnapshotManager: { getProviderLabel: (provider) => provider },
+  });
+  expect(listing.entries.map((entry) => entry.providerHandleId)).not.toContain(SESSION.quickStart);
+  await expect(
+    harness.singleImport("claude-account-second", SESSION.quickStart, harness.folders.docs),
+  ).rejects.toThrow("Provider session is already imported");
+  expect(await harness.threadsHolding(SESSION.quickStart)).toHaveLength(1);
+
+  // A thread archived on an account that has since been removed still holds its conversation.
+  const rounding = (await harness.storage.list()).find(
+    (record) => record.persistence?.sessionId === SESSION.rounding,
+  )!;
+  await harness.storage.upsert({
+    ...rounding,
+    provider: "claude-account-removed",
+    persistence: { ...rounding.persistence!, provider: "claude-account-removed" },
+  });
+  const again = await findImportableConversations(harness.deps);
+  expect(
+    again.conversations.find(
+      (conversation) => conversation.session.providerHandleId === SESSION.rounding,
+    ),
+  ).toMatchObject({ status: "archived_in_vorteo" });
+});
+
+test("batches and a single import running at once give each conversation one thread", async () => {
+  const harness = await ConversationImportHarness.create();
+  await harness.seed();
+  // The batch takes the second account's copy of the quick start; the single import
+  // races it with the main account's older copy of the same conversation.
+  const choice = [
+    { providerId: "claude-account-second", providerHandleId: SESSION.quickStart },
+    { providerId: "claude", providerHandleId: SESSION.retries },
+  ];
+
+  await Promise.all([
+    importConversations(harness.deps, { conversations: choice }),
+    importConversations(harness.deps, { conversations: choice }),
+    harness.singleImport("claude", SESSION.quickStart, harness.folders.docs).catch(() => null),
+  ]);
+
+  expect(await harness.threadsHolding(SESSION.quickStart)).toHaveLength(1);
+  expect(await harness.threadsHolding(SESSION.retries)).toHaveLength(1);
 });

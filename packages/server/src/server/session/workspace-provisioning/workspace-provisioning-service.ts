@@ -187,6 +187,10 @@ export function createWorkspaceProvisioningService(deps: {
     const previousProject =
       projectsBeforeImport.find((project) => project.projectId === workspace.projectId) ?? null;
 
+    // An archived workspace the import reopened goes back to how it was if the import fails.
+    const reopened = workspacesBeforeImport.find(
+      (candidate) => candidate.workspaceId === workspace.workspaceId && candidate.archivedAt,
+    );
     try {
       return {
         value: await operation(workspace),
@@ -195,8 +199,21 @@ export function createWorkspaceProvisioningService(deps: {
     } catch (error) {
       if (createdWorkspace) {
         await rollbackFailedImportWorkspace(createdWorkspace, previousProject);
+      } else if (reopened) {
+        await restoreArchivedImportWorkspace(reopened);
       }
       throw error;
+    }
+  }
+
+  async function restoreArchivedImportWorkspace(previous: PersistedWorkspaceRecord): Promise<void> {
+    try {
+      await workspaceRegistry.upsert(previous);
+    } catch (error) {
+      logger.error(
+        { err: error, workspaceId: previous.workspaceId },
+        "Failed to re-archive a workspace after a failed import",
+      );
     }
   }
 

@@ -2591,7 +2591,7 @@ export const AgentImportConversationSelectionSchema = z.object({
 
 // COMPAT(conversationImport): added 2026-12-07; gate on server_info.features.conversationImport
 // through 2027-06-07. A dry run changes nothing; a real run streams one
-// `agent.import.import_conversations.update` per conversation before its response.
+// `agent.import.import_conversations.update` per conversation it imports before its response.
 export const AgentImportConversationsRequestMessageSchema = z.object({
   type: z.literal("agent.import.import_conversations.request"),
   requestId: z.string(),

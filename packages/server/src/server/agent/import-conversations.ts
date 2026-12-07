@@ -3,13 +3,19 @@ import type {
   AgentImportConversationPayload,
   AgentImportConversationResultPayload,
   AgentImportConversationsRequestMessage,
+  AgentImportConversationsResponseMessage,
   AgentImportPlacementPayload,
   AgentImportProjectChangePayload,
 } from "@getpaseo/protocol/messages";
 import { getParentAgentIdFromLabels } from "@getpaseo/protocol/agent-labels";
-import type { AgentManager, ManagedImportableProviderSession } from "./agent-manager.js";
-import type { AgentStorage, StoredAgentRecord } from "./agent-storage.js";
+import type {
+  AgentManager,
+  ImportableSessionProviderError,
+  ManagedImportableProviderSession,
+} from "./agent-manager.js";
+import type { AgentStorage } from "./agent-storage.js";
 import {
+  holdsProviderSession,
   importProviderSession,
   isMetadataGenerationSession,
   type ImportSessionAgentManager,
@@ -18,8 +24,14 @@ import type {
   ImportPlacement,
   WorkspaceProvisioningService,
 } from "../session/workspace-provisioning/workspace-provisioning-service.js";
-import type { PersistedWorkspaceRecord, WorkspaceRegistry } from "../workspace-registry.js";
-import { createRealpathAwarePathMatcher } from "../../utils/path.js";
+import type {
+  PersistedProjectRecord,
+  PersistedWorkspaceRecord,
+  ProjectRegistry,
+  WorkspaceRegistry,
+} from "../workspace-registry.js";
+import { areEquivalentPaths, createRealpathAwarePathMatcher } from "../../utils/path.js";
+import { logicalProjectsPath } from "../projects-folder.js";
 
 /**
  * Batch import of conversations the daemon's providers can already see on this
@@ -28,8 +40,15 @@ import { createRealpathAwarePathMatcher } from "../../utils/path.js";
  * import takes, and then re-reads each thread it created before calling it verified.
  */
 
-/** Each listing provider caps its own scan at 500 sessions; reaching it means more may exist. */
+/** Each listing provider caps its own scan at 500 sessions. */
 export const CONVERSATION_IMPORT_PROVIDER_CAP = 500;
+/**
+ * Unreadable or private sessions are dropped after a provider's scan, so an account
+ * that returns this many may have reached the cap; the screen then says "or more".
+ */
+const CONVERSATION_IMPORT_LIMIT_HINT = CONVERSATION_IMPORT_PROVIDER_CAP * 0.9;
+/** One request imports at most this many conversations, so a batch stays bounded. */
+export const CONVERSATION_IMPORT_BATCH_LIMIT = 2000;
 /** A conversation written this recently may still be open in Claude Code or Codex. */
 export const CONVERSATION_IN_USE_WINDOW_MS = 2 * 60 * 1000;
 
@@ -51,6 +70,7 @@ export interface ConversationImportDeps {
     "runInImportWorkspace" | "describeImportPlacement"
   >;
   workspaceRegistry: Pick<WorkspaceRegistry, "list" | "get">;
+  projectRegistry: Pick<ProjectRegistry, "list" | "get">;
   providerLabel: (provider: string) => string;
   isDirectory: (path: string) => Promise<boolean>;
   logger: Logger;
@@ -68,16 +88,19 @@ export interface FoundConversation {
 export interface FoundConversations {
   conversations: FoundConversation[];
   limitedProviders: string[];
-  providerErrors: Array<{ provider: string; message: string }>;
+  providerErrors: ImportableSessionProviderError[];
 }
 
-export interface ConversationImportRunResult {
-  dryRun: boolean;
-  items: AgentImportConversationResultPayload[];
-  projects: AgentImportProjectChangePayload[];
-  otherProjectCount: number;
-  sources: Array<{ programId: string; programLabel: string; count: number }>;
-}
+type ImportConversationsResponsePayload = AgentImportConversationsResponseMessage["payload"];
+export type ConversationImportRunResult = Omit<
+  ImportConversationsResponsePayload,
+  "requestId" | "error"
+>;
+type ConversationImportRequest = Pick<
+  AgentImportConversationsRequestMessage,
+  "conversations" | "dryRun" | "newProjects"
+>;
+type ConversationSelection = ConversationImportRequest["conversations"][number];
 
 export interface ConversationImportRunHooks {
   onItem?: (item: AgentImportConversationResultPayload, completed: number, total: number) => void;
@@ -87,6 +110,18 @@ export interface ConversationImportRunHooks {
 interface ExistingThread {
   agentId: string;
   archived: boolean;
+  /** Internal threads count as held but are never named to a client. */
+  hidden: boolean;
+}
+
+interface PlannedImport {
+  index: number;
+  conversation: FoundConversation;
+}
+
+interface AddedThread {
+  item: AgentImportConversationResultPayload;
+  conversation: FoundConversation;
 }
 
 const runningBatches = new WeakMap<ConversationImportAgentManager, Promise<unknown>>();
@@ -103,7 +138,7 @@ export async function findImportableConversations(
     perProvider.set(session.provider, (perProvider.get(session.provider) ?? 0) + 1);
   }
   const limitedProviders = [...perProvider]
-    .filter(([, count]) => count >= CONVERSATION_IMPORT_PROVIDER_CAP)
+    .filter(([, count]) => count >= CONVERSATION_IMPORT_LIMIT_HINT)
     .map(([provider]) => provider);
 
   const existing = await collectExistingThreads(deps);
@@ -122,12 +157,11 @@ export async function findImportableConversations(
   const placements = new Map<string, Promise<ImportPlacement>>();
   const directories = new Map<string, Promise<boolean>>();
   const conversations = await Promise.all(
-    [...newest].map(async ([key, session]): Promise<FoundConversation> => {
-      const programId = programOf(deps, session.provider);
+    [...newest.values()].map(async (session): Promise<FoundConversation> => {
       const placement = memo(placements, session.cwd, () =>
         deps.workspaceProvisioning.describeImportPlacement(session.cwd),
       );
-      const thread = existing.get(key);
+      const thread = existing.get(session.providerHandleId);
       let status: ConversationImportStatus;
       if (thread) status = thread.archived ? "archived_in_vorteo" : "in_vorteo";
       else if (!(await memo(directories, session.cwd, () => deps.isDirectory(session.cwd))))
@@ -135,8 +169,13 @@ export async function findImportableConversations(
       else if (now - session.lastActivityAt.getTime() < CONVERSATION_IN_USE_WINDOW_MS)
         status = "in_use";
       else status = "available";
-      const found: FoundConversation = { session, programId, status, placement: await placement };
-      if (thread) found.agentId = thread.agentId;
+      const found: FoundConversation = {
+        session,
+        programId: programOf(deps, session.provider),
+        status,
+        placement: await placement,
+      };
+      if (thread && !thread.hidden) found.agentId = thread.agentId;
       return found;
     }),
   );
@@ -171,9 +210,14 @@ export function toConversationPayload(
  */
 export async function importConversations(
   deps: ConversationImportDeps,
-  request: Pick<AgentImportConversationsRequestMessage, "conversations" | "dryRun" | "newProjects">,
+  request: ConversationImportRequest,
   hooks: ConversationImportRunHooks = {},
 ): Promise<ConversationImportRunResult> {
+  if (request.conversations.length > CONVERSATION_IMPORT_BATCH_LIMIT) {
+    throw new Error(
+      `Choose at most ${CONVERSATION_IMPORT_BATCH_LIMIT} conversations to bring in at a time.`,
+    );
+  }
   if (request.dryRun) return planAndRun(deps, request, hooks);
   // One batch at a time, so two runs cannot both decide a conversation is new.
   const previous = runningBatches.get(deps.agentManager) ?? Promise.resolve();
@@ -188,7 +232,7 @@ export async function importConversations(
 
 async function planAndRun(
   deps: ConversationImportDeps,
-  request: Pick<AgentImportConversationsRequestMessage, "conversations" | "dryRun" | "newProjects">,
+  request: ConversationImportRequest,
   hooks: ConversationImportRunHooks,
 ): Promise<ConversationImportRunResult> {
   const dryRun = request.dryRun === true;
@@ -202,47 +246,36 @@ async function planAndRun(
   );
   const threadsBefore = await countThreadsByProject(deps);
 
-  const chosen: Array<{ key: string; providerId: string; providerHandleId: string }> = [];
+  const items: AgentImportConversationResultPayload[] = [];
+  const planned: PlannedImport[] = [];
   const seen = new Set<string>();
   for (const selection of request.conversations) {
     const key = conversationKey(programOf(deps, selection.providerId), selection.providerHandleId);
     if (seen.has(key)) continue;
     seen.add(key);
-    chosen.push({ key, ...selection });
-  }
-
-  const items: AgentImportConversationResultPayload[] = [];
-  const planned: Array<{ index: number; conversation: FoundConversation }> = [];
-  for (const selection of chosen) {
-    const conversation = byKey.get(selection.key);
+    const conversation = byKey.get(key);
     if (!conversation) {
-      items.push({
-        providerId: selection.providerId,
-        providerHandleId: selection.providerHandleId,
-        programId: programOf(deps, selection.providerId),
-        title: null,
-        outcome: "skipped",
-        reason: "not_found",
-      });
+      items.push(notFoundResult(deps, selection));
       continue;
     }
     const base = baseResult(conversation);
     if (conversation.status !== "available") {
       items.push({ ...base, outcome: "skipped", reason: conversation.status });
-      continue;
-    }
-    if (conversation.placement.kind === "new_project" && !createProjects) {
+    } else if (conversation.placement.kind === "new_project" && !createProjects) {
       items.push({ ...base, outcome: "skipped", reason: "new_project_skipped" });
-      continue;
+    } else {
+      planned.push({ index: items.length, conversation });
+      items.push({ ...base, outcome: "will_import" });
     }
-    planned.push({ index: items.length, conversation });
-    items.push({ ...base, outcome: "will_import" });
   }
 
   if (!dryRun) {
+    // Threads that hold a conversation, updated as the batch goes; a single import
+    // racing the batch is caught by the import's own check under its lock.
+    const held = await collectExistingThreads(deps);
     let completed = 0;
     for (const { index, conversation } of planned) {
-      items[index] = await importOne(deps, conversation, hooks);
+      items[index] = await importOneSafely(deps, conversation, held, createProjects, hooks);
       completed += 1;
       hooks.onItem?.(items[index]!, completed, planned.length);
     }
@@ -250,7 +283,7 @@ async function planAndRun(
 
   const added = planned
     .map(({ index, conversation }) => ({ item: items[index]!, conversation }))
-    .filter(({ item }) => (dryRun ? item.outcome === "will_import" : item.outcome === "imported"));
+    .filter(({ item }) => (dryRun ? item.outcome === "will_import" : item.agentId !== undefined));
   const projects = summarizeProjects(added, threadsBefore);
   const touched = new Set(projects.map((project) => project.projectId).filter(Boolean));
   const otherProjectCount = [...threadsBefore.keys()].filter((id) => !touched.has(id)).length;
@@ -263,112 +296,142 @@ async function planAndRun(
   };
 }
 
-async function importOne(
+/** Any failure for one conversation becomes its own result; the batch carries on. */
+async function importOneSafely(
   deps: ConversationImportDeps,
   conversation: FoundConversation,
+  held: Map<string, ExistingThread>,
+  createProjects: boolean,
   hooks: ConversationImportRunHooks,
 ): Promise<AgentImportConversationResultPayload> {
-  const base = baseResult(conversation);
-  const { session, programId } = conversation;
-  // An earlier conversation in this batch, or a single import, may have taken it since.
-  const thread = (await collectExistingThreads(deps)).get(
-    conversationKey(programId, session.providerHandleId),
-  );
-  if (thread) {
-    return {
-      ...base,
-      outcome: "skipped",
-      reason: thread.archived ? "archived_in_vorteo" : "in_vorteo",
-      agentId: thread.agentId,
-    };
-  }
-  let agentId: string;
-  let timelineItems: number;
-  let workspaceId: string | undefined;
   try {
-    const imported = await importProviderSession({
-      request: {
-        provider: session.provider,
-        providerHandleId: session.providerHandleId,
-        cwd: session.cwd,
-        requestId: `conversation-import:${session.provider}:${session.providerHandleId}`,
-      },
-      workspaceProvisioning: deps.workspaceProvisioning,
-      agentManager: deps.agentManager,
-      agentStorage: deps.agentStorage,
-      logger: deps.logger,
-    });
-    agentId = imported.snapshot.id;
-    timelineItems = imported.timelineSize;
-    workspaceId = imported.snapshot.workspaceId;
-    if (imported.createdWorkspace) await hooks.onWorkspaceCreated?.(imported.createdWorkspace);
+    return await importOne(deps, conversation, held, createProjects, hooks);
   } catch (error) {
     deps.logger.warn(
-      { err: error, provider: session.provider, providerHandleId: session.providerHandleId },
+      { err: error, providerHandleId: conversation.session.providerHandleId },
       "Conversation import failed",
     );
     return {
-      ...base,
+      ...baseResult(conversation),
       outcome: "failed",
       reason: "import_failed",
       message: error instanceof Error ? error.message : String(error),
     };
   }
+}
 
-  const failedChecks = await verifyImportedThread(deps, conversation, agentId, workspaceId);
-  const workspace = workspaceId ? await deps.workspaceRegistry.get(workspaceId) : null;
-  const placement: AgentImportPlacementPayload = {
-    ...base.placement!,
-    ...(workspace ? { projectId: workspace.projectId } : {}),
-  };
+async function importOne(
+  deps: ConversationImportDeps,
+  conversation: FoundConversation,
+  held: Map<string, ExistingThread>,
+  createProjects: boolean,
+  hooks: ConversationImportRunHooks,
+): Promise<AgentImportConversationResultPayload> {
+  const base = baseResult(conversation);
+  const { session } = conversation;
+  const thread = held.get(session.providerHandleId);
+  if (thread) {
+    return {
+      ...base,
+      outcome: "skipped",
+      reason: thread.archived ? "archived_in_vorteo" : "in_vorteo",
+      ...(thread.hidden ? {} : { agentId: thread.agentId }),
+    };
+  }
+  // A project archived during a long run would otherwise be made anew.
+  const placement = await deps.workspaceProvisioning.describeImportPlacement(session.cwd);
+  if (placement.kind === "new_project" && !createProjects) {
+    return { ...base, outcome: "skipped", reason: "new_project_skipped" };
+  }
+  const imported = await importProviderSession({
+    request: {
+      provider: session.provider,
+      providerHandleId: session.providerHandleId,
+      cwd: session.cwd,
+      requestId: `conversation-import:${session.provider}:${session.providerHandleId}`,
+    },
+    workspaceProvisioning: deps.workspaceProvisioning,
+    agentManager: deps.agentManager,
+    agentStorage: deps.agentStorage,
+    logger: deps.logger,
+  });
+  const agentId = imported.snapshot.id;
+  held.set(session.providerHandleId, { agentId, archived: false, hidden: false });
+  if (imported.createdWorkspace) await hooks.onWorkspaceCreated?.(imported.createdWorkspace);
+
+  const verification = await verifyImportedThread(deps, conversation, placement, agentId);
+  // The thread stays; only its runtime is unloaded, as after a restart, so a large
+  // batch does not leave one provider process running per conversation.
+  await deps.agentManager.closeAgent(agentId).catch((error: unknown) => {
+    deps.logger.warn({ err: error, agentId }, "Could not unload an imported thread");
+  });
   return {
     ...base,
-    placement,
+    placement: verification.placement ?? base.placement,
     agentId,
-    timelineItems,
-    verified: failedChecks.length === 0,
-    ...(failedChecks.length > 0
-      ? { outcome: "failed", reason: "not_verified", failedChecks }
+    timelineItems: imported.timelineSize,
+    verified: verification.failed.length === 0,
+    ...(verification.failed.length > 0
+      ? { outcome: "failed", reason: "not_verified", failedChecks: verification.failed }
       : { outcome: "imported" }),
   };
 }
 
-/** Re-reads what the import created. Returns the checks that did not pass. */
+interface Verification {
+  failed: string[];
+  /** Where the thread really is, read back from the registries. */
+  placement: AgentImportPlacementPayload | null;
+}
+
+/** Re-reads what the import created and returns the checks that did not pass. */
 async function verifyImportedThread(
   deps: ConversationImportDeps,
   conversation: FoundConversation,
+  placement: ImportPlacement,
   agentId: string,
-  workspaceId: string | undefined,
-): Promise<string[]> {
+): Promise<Verification> {
   const { session } = conversation;
   const failed: string[] = [];
   const record = await deps.agentStorage.get(agentId);
   if (!record || record.archivedAt) failed.push("thread_saved");
-  const handle = record?.persistence;
   if (
     !record ||
     record.provider !== session.provider ||
-    !handle ||
-    (handle.sessionId !== session.providerHandleId &&
-      handle.nativeHandle !== session.providerHandleId)
+    !holdsProviderSession(record.persistence, session.providerHandleId)
   ) {
     failed.push("same_conversation");
   }
   if (!record || !createRealpathAwarePathMatcher(session.cwd)(record.cwd)) {
     failed.push("same_folder");
   }
-  const savedWorkspaceId = record?.workspaceId ?? workspaceId;
-  const workspace = savedWorkspaceId ? await deps.workspaceRegistry.get(savedWorkspaceId) : null;
-  const plannedProjectId = placementProjectId(conversation.placement);
-  if (
-    !workspace ||
-    workspace.archivedAt ||
-    (plannedProjectId !== null && workspace.projectId !== plannedProjectId)
-  ) {
+  const workspace = record?.workspaceId
+    ? await deps.workspaceRegistry.get(record.workspaceId)
+    : null;
+  const project = workspace ? await deps.projectRegistry.get(workspace.projectId) : null;
+  if (!workspace || workspace.archivedAt || !project || project.archivedAt) {
+    failed.push("planned_project");
+  } else if (!isPlannedProject(placement, project)) {
     failed.push("planned_project");
   }
-  if (deps.agentManager.getTimeline(agentId).length === 0) failed.push("history_loaded");
-  return failed;
+  const live = deps.agentManager.getAgent(agentId);
+  if (!live || deps.agentManager.getTimeline(agentId).length === 0) failed.push("history_loaded");
+  return {
+    failed,
+    placement: project
+      ? {
+          projectId: project.projectId,
+          projectName: project.displayName,
+          placement: placement.kind,
+        }
+      : null,
+  };
+}
+
+function isPlannedProject(placement: ImportPlacement, project: PersistedProjectRecord): boolean {
+  if (placement.kind === "new_project") {
+    return areEquivalentPaths(logicalProjectsPath(project.rootPath), placement.rootPath);
+  }
+  return project.projectId === placementProjectId(placement);
 }
 
 function baseResult(conversation: FoundConversation): AgentImportConversationResultPayload {
@@ -383,8 +446,23 @@ function baseResult(conversation: FoundConversation): AgentImportConversationRes
   };
 }
 
+function notFoundResult(
+  deps: ConversationImportDeps,
+  selection: ConversationSelection,
+): AgentImportConversationResultPayload {
+  return {
+    providerId: selection.providerId,
+    providerHandleId: selection.providerHandleId,
+    programId: programOf(deps, selection.providerId),
+    title: null,
+    outcome: "skipped",
+    reason: "not_found",
+  };
+}
+
+/** Projects that gain threads: in a dry run as planned, after a run as created. */
 function summarizeProjects(
-  added: Array<{ item: AgentImportConversationResultPayload; conversation: FoundConversation }>,
+  added: AddedThread[],
   threadsBefore: Map<string, number>,
 ): AgentImportProjectChangePayload[] {
   const projects = new Map<string, AgentImportProjectChangePayload>();
@@ -425,11 +503,22 @@ function countSources(
   }));
 }
 
-/** Top-level, unarchived threads per project, as the sidebar counts them. */
+/**
+ * Threads per project as the sidebar shows them: top-level, unarchived, outside
+ * background workspaces, in projects that are not archived.
+ */
 async function countThreadsByProject(deps: ConversationImportDeps): Promise<Map<string, number>> {
+  const activeProjects = new Set(
+    (await deps.projectRegistry.list())
+      .filter((project) => !project.archivedAt)
+      .map((project) => project.projectId),
+  );
   const workspaces = new Map(
     (await deps.workspaceRegistry.list())
-      .filter((workspace) => !workspace.archivedAt)
+      .filter(
+        (workspace) =>
+          !workspace.archivedAt && !workspace.background && activeProjects.has(workspace.projectId),
+      )
       .map((workspace) => [workspace.workspaceId, workspace.projectId]),
   );
   const counts = new Map<string, number>();
@@ -443,39 +532,37 @@ async function countThreadsByProject(deps: ConversationImportDeps): Promise<Map<
 }
 
 /**
- * Vorteo threads by provider family and session, active ones first. A conversation
- * carried to another account keeps its session id, so one program counts once.
+ * Threads that hold a provider session, by session id, active ones first. The id
+ * alone decides: a conversation carried between accounts keeps its id in each
+ * folder, and a deleted account's archived threads keep theirs.
  */
 async function collectExistingThreads(
   deps: Pick<ConversationImportDeps, "agentManager" | "agentStorage">,
 ): Promise<Map<string, ExistingThread>> {
   const threads = new Map<string, ExistingThread>();
   const add = (
-    provider: string,
-    record: Pick<StoredAgentRecord, "id" | "persistence"> & { archived: boolean },
+    persistence: { sessionId: string; nativeHandle?: string } | null | undefined,
+    thread: ExistingThread,
   ) => {
-    const handle = record.persistence;
-    if (!handle) return;
-    const programId = deps.agentManager.resolveProviderType(provider);
-    for (const id of [handle.sessionId, handle.nativeHandle]) {
+    if (!persistence) return;
+    for (const id of [persistence.sessionId, persistence.nativeHandle]) {
       if (!id) continue;
-      const key = conversationKey(programId, id);
-      const current = threads.get(key);
+      const current = threads.get(id);
       if (current && !current.archived) continue;
-      threads.set(key, { agentId: record.id, archived: record.archived });
+      threads.set(id, thread);
     }
   };
   const records = await deps.agentStorage.list();
-  const archivedIds = new Set(records.filter((record) => record.archivedAt).map((r) => r.id));
+  const storedById = new Map(records.map((record) => [record.id, record]));
   for (const agent of deps.agentManager.listAgents()) {
-    if (archivedIds.has(agent.id)) continue;
-    add(agent.provider, { id: agent.id, persistence: agent.persistence, archived: false });
+    if (storedById.get(agent.id)?.archivedAt) continue;
+    add(agent.persistence, { agentId: agent.id, archived: false, hidden: agent.internal === true });
   }
   for (const record of records) {
-    add(record.provider, {
-      id: record.id,
-      persistence: record.persistence,
+    add(record.persistence, {
+      agentId: record.id,
       archived: Boolean(record.archivedAt),
+      hidden: Boolean(record.internal || record.factoryPrivateAcceptance),
     });
   }
   return threads;
