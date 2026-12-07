@@ -1,27 +1,16 @@
 import { ICON_SIZE } from "@/styles/theme";
-import { View, type ViewStyle } from "react-native";
+import { View } from "react-native";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { CircleAlert } from "lucide-react-native";
 import { SidebarLeadingSlot, type SidebarDisclosure } from "./leading-slot";
 import { useTranslation } from "react-i18next";
 import { ProjectIconView } from "@/components/project-icon-view";
 import { getStatusBucketLabel } from "@/hooks/sidebar-status-view-model";
 import { densityIconBox } from "@/styles/density";
 import type { Theme } from "@/styles/theme";
-import type { SidebarStateBucket } from "@/utils/sidebar-agent-state";
-import {
-  getProjectStatusBadgeContent,
-  type ProjectStatusBadgeContent,
-  type ProjectStatusBadgeDotBucket,
-} from "@/utils/project-status-badge-content";
+import { cornerStateMark, type SidebarStateBucket } from "@/utils/sidebar-agent-state";
 import { projectIconPlaceholderLabelFromDisplayName } from "@/utils/project-display-name";
-import { getStatusDotColor } from "@/utils/status-dot-color";
-import {
-  STATUS_INDICATOR_ALERT_SIZE,
-  STATUS_INDICATOR_FILLED_DOT_SIZE,
-} from "@/utils/status-indicator-geometry";
-import { StatusRing } from "@/components/status-ring";
+import { StatusMark } from "@/components/status-mark";
 import { getStatusRingOffset } from "@/components/status-ring/geometry";
 import type { SidebarSurfaceBackdrop } from "@/styles/surface-backdrop";
 import { MarkHint } from "@/components/ui/mark-hint";
@@ -39,23 +28,18 @@ const STATUS_BADGE_SIZE = 12;
 // centered on the corner it reads as hanging off the icon rather than sitting on it, and the
 // sidebar row has no padding there to absorb the overhang.
 const STATUS_BADGE_OFFSET = -4;
-// Both glyphs must be EVEN. A centered glyph of size N sits at a (12 - N) / 2 offset — fractional
+// Every glyph must be EVEN. A centered glyph of size N sits at a (12 - N) / 2 offset — fractional
 // for odd N, which the browser snaps to a device-pixel boundary and renders visibly off-center (an
 // odd size measured 1.5 device px right and down at 3x, ~3px of asymmetry between opposite gaps).
 // Even sizes divide the shell into whole pixels and land dead center with no correction.
 //
-// The filled alert occupies the full badge shell so needs-input remains more prominent than
-// the passive status dots.
+// The filled alert and the failed cross occupy the full badge shell, so the states that want the
+// owner stand out from the passive dot.
 
 const ThemedActivityIndicator = withUnistyles(LoadingSpinner);
-const ThemedCircleAlert = withUnistyles(CircleAlert);
 
 const foregroundMutedColorMapping = (theme: Theme) => ({
   color: theme.colors.foregroundMuted,
-});
-const needsInputColorMapping = (theme: Theme) => ({
-  color: theme.colors.surface0,
-  fill: getStatusDotColor({ theme, bucket: "needs_input" }) ?? undefined,
 });
 
 /**
@@ -115,9 +99,8 @@ export function ProjectLeadingVisual({
 
 // The project icon (the lettered box) is what marks a row as a *project* rather than a
 // workspace, so it always stays and status annotates it instead of replacing it. Every
-// surfaced bucket lands in the identical corner badge — an amber alert glyph for needs_input,
-// a colored disc for the rest, nothing for done — so the badge reads as one fixed shell and
-// only its contents change.
+// surfaced bucket lands in the identical corner badge, holding the state's shared mark (nothing
+// for done), so the badge reads as one fixed shell and only its contents change.
 export function ProjectStatusIndicator({
   iconDataUri,
   displayName,
@@ -146,7 +129,7 @@ export function ProjectStatusIndicator({
   // there's no room to draw the difference — so `loading` just resolves to the running bucket
   // and they share one badge.
   const badgeBucket = loading ? "running" : statusBucket;
-  const badgeContent = getProjectStatusBadgeContent(badgeBucket);
+  const badgeMark = cornerStateMark(badgeBucket);
   const { t } = useTranslation();
 
   const visual = (
@@ -165,9 +148,9 @@ export function ProjectStatusIndicator({
           placeholderInitial={placeholderInitial}
           projectViewKey={projectViewKey}
         />
-        {badgeContent === null || badgeBucket === null ? null : (
+        {badgeMark === null || badgeBucket === null ? null : (
           <ProjectStatusBadge
-            content={badgeContent}
+            ring={badgeMark.shape === "ring"}
             statusBucket={badgeBucket}
             backdrop={backdrop}
           />
@@ -196,11 +179,11 @@ export function ProjectStatusIndicator({
 }
 
 function ProjectStatusBadge({
-  content,
+  ring,
   statusBucket,
   backdrop,
 }: {
-  content: ProjectStatusBadgeContent;
+  ring: boolean;
   statusBucket: SidebarStateBucket;
   backdrop: SidebarSurfaceBackdrop;
 }) {
@@ -208,7 +191,7 @@ function ProjectStatusBadge({
   // Running skips the shell. The ring is wider than the 12pt shell and carries its own knockout,
   // so nesting it inside would clip it against the very thing that was meant to separate it from
   // the icon. It anchors to the same corner instead, growing around the centre the dot had.
-  if (content.kind === "dot" && content.bucket === "running") {
+  if (ring) {
     return (
       <View
         role="status"
@@ -216,7 +199,7 @@ function ProjectStatusBadge({
         style={styles.statusRingAnchor}
         testID="project-status-badge"
       >
-        <StatusRing backdrop={backdrop} />
+        <StatusMark state={statusBucket} surface={backdrop} halo />
       </View>
     );
   }
@@ -227,11 +210,7 @@ function ProjectStatusBadge({
       style={[styles.statusBadge, getStatusBadgeBackdropStyle(backdrop)]}
       testID="project-status-badge"
     >
-      {content.kind === "alert" ? (
-        <ThemedCircleAlert size={STATUS_INDICATOR_ALERT_SIZE} uniProps={needsInputColorMapping} />
-      ) : (
-        <ProjectStatusDot bucket={content.bucket} />
-      )}
+      <StatusMark state={statusBucket} surface={backdrop} />
     </View>
   );
 }
@@ -247,10 +226,6 @@ function getStatusBadgeBackdropStyle(backdrop: SidebarSurfaceBackdrop) {
     case "surface2":
       return styles.statusBadgeOnSurface2;
   }
-}
-
-function ProjectStatusDot({ bucket }: { bucket: ProjectStatusBadgeDotBucket }) {
-  return <View testID="project-status-dot" style={getStatusDotColorStyle(bucket)} />;
 }
 
 function ProjectIcon({
@@ -275,25 +250,7 @@ function ProjectIcon({
   );
 }
 
-function getStatusDotColorStyle(bucket: ProjectStatusBadgeDotBucket): ViewStyle {
-  if (bucket === "failed") return styles.statusDotFailed;
-  if (bucket === "running") return styles.statusDotRunning;
-  return styles.statusDotAttention;
-}
-
 const styles = StyleSheet.create((theme) => {
-  // Dot statuses sit *inside* the shell rather than replacing it, so they carry the same ring
-  // the alert does. The geometry is shared here and baked into each colored variant so the
-  // style prop stays a single stable object; the colors come from the one bucket-to-color map
-  // so this badge can't drift from the status dots everywhere else.
-  const statusDot = (bucket: ProjectStatusBadgeDotBucket) =>
-    ({
-      width: STATUS_INDICATOR_FILLED_DOT_SIZE,
-      height: STATUS_INDICATOR_FILLED_DOT_SIZE,
-      borderRadius: theme.borderRadius.full,
-      backgroundColor: getStatusDotColor({ theme, bucket }) ?? undefined,
-    }) as const;
-
   return {
     // The slot is as tall as the title's line box, not as tall as the icon, and centers the
     // icon inside it. Rows lay their leading visual out with alignItems:flex-start, so a slot
@@ -344,8 +301,5 @@ const styles = StyleSheet.create((theme) => {
     statusBadgeOnSidebarHover: followRowSurface(theme.colors.surfaceSidebarHover),
     statusBadgeOnSidebarSelected: followRowSurface(theme.colors.surfaceSidebarSelected),
     statusBadgeOnSurface2: followRowSurface(theme.colors.surface2),
-    statusDotRunning: statusDot("running"),
-    statusDotFailed: statusDot("failed"),
-    statusDotAttention: statusDot("attention"),
   };
 });

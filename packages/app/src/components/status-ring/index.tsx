@@ -24,6 +24,7 @@ export const StatusRing = memo(function StatusRing({
   variant,
   tone,
   tempo,
+  testID,
 }: StatusRingProps) {
   const rotation = useStatusRingRotation();
   const calmTempo = tempo === "calm";
@@ -36,7 +37,7 @@ export const StatusRing = memo(function StatusRing({
   });
 
   return (
-    <StatusRingFrame backdrop={backdrop} variant={variant}>
+    <StatusRingFrame backdrop={backdrop} variant={variant} testID={testID}>
       <Animated.View style={[rotatorStyles.rotator, rotatorStyle]}>
         <StatusRingArc variant={variant} tone={tone} />
       </Animated.View>

@@ -1,0 +1,10 @@
+### Improvements
+
+- One set of status marks: each state now looks the same wherever it appears, in sidebar rows and status headings, the compact sidebar, tabs, the tab switcher, the command palette, sub-agent rows and pill, project icons and Factory role chips.
+- Working is a grey turning ring everywhere, in place of the blue ring with a dot on tabs, project icons and sub-agents. It takes the muted text grey, or a sidebar row's own tone. Colour now reports only an outcome or a request: green went well, amber needs you, red failed.
+- Failed is a red circle with a cross, so it no longer differs from Ready to review by colour alone. Needs input is the amber alert in the sub-agent pill, the compact sidebar and the Factory card's Needs you row too, and Ready to review is green in the compact sidebar.
+- The hover key shows each state's real mark.
+
+## Maintenance review
+
+Revised the One set of status words entry under Projects, devices and interface into One status language: words and marks. Interface only; no server or protocol changes. `agentStateMark` maps each state to one mark beside its word, and `StatusMark` draws it; `getStatusDotColor`, `getProjectStatusBadgeContent` and the unused `AgentStatusDot` are removed with the per-surface colour maps they fed. Unit tests cover the mapping, and one browser test checks that tabs, project icons, the sub-agent pill and the hover key draw the shared mark for every state; both failed before the change. The sidebar, tabs, Subagents card, status headings, compact sidebar and hover key were photographed before and after in a temporary browser scenario against an isolated test daemon that is not committed. The design guide's status mark section now describes this. Left alone, each for its owner: a starting agent's mark (the client and daemon both rank it idle), the "Agent running" accessible name that end-to-end helpers rely on, Factory runner rows' repair-or-blocked alert, the quota ring and Factory track's blue accent, and the marks for runs such as commands, checks, updates and host connections. README overview and onboarding are unchanged.

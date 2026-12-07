@@ -5,6 +5,8 @@ import { ScrollView } from "@/components/ui/scroll-view";
 import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
 import { SidebarInsetContext } from "./sidebar-separator";
 import { StyleSheet } from "react-native-unistyles";
+import { StatusMark } from "@/components/status-mark";
+import { cornerStateMark } from "@/utils/sidebar-agent-state";
 import { COMPACT_RAIL_MARGIN } from "@/stores/panel-store/state";
 import {
   useSidebarProjectStatusBucket,
@@ -51,11 +53,10 @@ const ProjectRailItem = memo(function ProjectRailItem({
         onSelect={onSelect}
         onFocused={onFocused}
       />
-      {bucket && bucket !== "done" ? (
-        <View
-          pointerEvents="none"
-          style={[styles.dot, initials.length > 1 && styles.dotWide, statusDotStyle(bucket)]}
-        />
+      {bucket && cornerStateMark(bucket) ? (
+        <View pointerEvents="none" style={[styles.mark, initials.length > 1 && styles.markWide]}>
+          <StatusMark state={bucket} surface="surfaceSidebar" />
+        </View>
       ) : null}
     </View>
   );
@@ -164,22 +165,22 @@ const styles = StyleSheet.create((theme) => ({
   },
   description: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm },
   // Tucked against the initials' top-right rather than the button's corner, so it reads as theirs.
-  dot: { position: "absolute", right: 9, top: 11, width: 7, height: 7, borderRadius: 4 },
-  // Two initials are wider, so the dot sits a little further out to clear the second letter.
-  dotWide: { right: 5 },
+  // A box as wide as the widest mark, on whole pixels so every mark inside lands on them too.
+  mark: {
+    position: "absolute",
+    right: 5,
+    top: 7,
+    width: 14,
+    height: 14,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  // Two initials are wider, so the mark sits a little further out to clear the second letter.
+  markWide: { right: 1 },
   rule: {
     alignSelf: "stretch",
     height: theme.borderWidth[1],
     backgroundColor: theme.colors.divider,
   },
   ruleHidden: { backgroundColor: "transparent" },
-  failed: { backgroundColor: theme.colors.statusDotDanger },
-  running: { backgroundColor: theme.colors.statusDotRunning },
-  attention: { backgroundColor: theme.colors.statusDotWarning },
 }));
-
-function statusDotStyle(bucket: string) {
-  if (bucket === "failed") return styles.failed;
-  if (bucket === "running") return styles.running;
-  return styles.attention;
-}

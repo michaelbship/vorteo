@@ -164,3 +164,5 @@ export const LockOpen = StubIcon;
 export const Columns2 = StubIcon;
 export const Images = StubIcon;
 export const Presentation = StubIcon;
+export const Factory = StubIcon;
+export const LayoutDashboard = StubIcon;

@@ -18,11 +18,12 @@ export const StatusRing = memo(function StatusRing({
   variant,
   tone,
   tempo,
+  testID,
 }: StatusRingProps) {
   const rotatorRef = useStatusRingAnimationRef(tempo);
 
   return (
-    <StatusRingFrame backdrop={backdrop} variant={variant}>
+    <StatusRingFrame backdrop={backdrop} variant={variant} testID={testID}>
       <View ref={rotatorRef} style={rotatorStyles.rotator}>
         <StatusRingArc variant={variant} tone={tone} />
       </View>

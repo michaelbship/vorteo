@@ -112,6 +112,51 @@ export function describedAgentState(
   return agentStateFromStatus(status) ?? "done";
 }
 
+/** What a status mark looks like, without the colours a theme gives it. */
+export type StatusMarkShape = "alert" | "cross" | "dot" | "ring" | "hourglass";
+
+/**
+ * What a mark's colour says. Colour reports an outcome or a request: amber needs the owner, red
+ * failed, green went well. Everything that asks nothing of the owner is grey, and the accent is
+ * never a status.
+ */
+export type StatusMarkTone = "needs_you" | "failed" | "went_well" | "quiet" | "faint";
+
+export interface StatusMark {
+  shape: StatusMarkShape;
+  tone: StatusMarkTone;
+  /** A turning ring: live work right now. No other mark turns. */
+  live: boolean;
+}
+
+const STATUS_MARKS = {
+  needs_input: { shape: "alert", tone: "needs_you", live: false },
+  // Its own shape, so it never differs from Ready to review by colour alone.
+  failed: { shape: "cross", tone: "failed", live: false },
+  attention: { shape: "dot", tone: "went_well", live: false },
+  running: { shape: "ring", tone: "quiet", live: true },
+  waiting: { shape: "hourglass", tone: "quiet", live: false },
+  done: { shape: "dot", tone: "faint", live: false },
+} as const satisfies Record<SidebarStatusKeyState, StatusMark>;
+
+/**
+ * The one mark each state has, beside its one word. Every surface that draws how a thread, a
+ * workspace, a sub-agent or a Factory role is doing takes the mark from here, through
+ * `StatusMark`, so the same state never looks two ways.
+ */
+export function agentStateMark(state: SidebarStatusKeyState): StatusMark {
+  return STATUS_MARKS[state];
+}
+
+/**
+ * The mark on an icon's corner: a tab, a palette entry, a sub-agent row, a project. Idle leaves
+ * the icon unmarked, because the icon already holds the place the idle dot would keep.
+ */
+export function cornerStateMark(state: SidebarStatusKeyState | null): StatusMark | null {
+  if (!state || state === "done") return null;
+  return agentStateMark(state);
+}
+
 /** The hover key's entries: every state once, with the one being pointed at marked current. */
 export function statusKeyEntries(
   current: SidebarStatusKeyState,
