@@ -27,6 +27,8 @@ export interface PaseoSubagentRow {
   /** Permission prompts the worker is stopped on; its turn stays open while it waits. */
   pendingPermissionCount?: number;
   createdAt: Agent["createdAt"];
+  /** When the worker last did something: for a stopped worker, when it entered its state. */
+  lastActivityAt?: Agent["lastActivityAt"] | null;
 }
 
 export interface ProviderSubagentRow {
@@ -44,6 +46,8 @@ export interface ProviderSubagentRow {
   status: ProviderSubagentDescriptorPayload["status"];
   requiresAttention: boolean;
   createdAt: Date;
+  /** When the provider last reported a change to it. */
+  updatedAt?: Date;
 }
 
 export type SubagentRow = PaseoSubagentRow | ProviderSubagentRow;
@@ -88,6 +92,7 @@ function toSubagentRow(agent: Agent, profiles: readonly AgentProfile[]): Subagen
     requiresAttention: agent.requiresAttention,
     pendingPermissionCount: agent.pendingPermissions.length,
     createdAt: agent.createdAt,
+    lastActivityAt: agent.lastActivityAt,
   };
 }
 
@@ -184,6 +189,7 @@ export function selectProviderSubagentsForParent(
       status: subagent.status,
       requiresAttention: subagent.status === "failed",
       createdAt: new Date(subagent.createdAt),
+      updatedAt: new Date(subagent.updatedAt),
     });
   }
   rows.sort((left, right) => left.createdAt.getTime() - right.createdAt.getTime());
