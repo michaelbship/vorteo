@@ -204,12 +204,13 @@ test.fixme("Standing follows schedules and protection, and failed changes can be
     if (!resting || !protection || !rowBox) throw new Error("Expected visible workspace badges");
     expect(Math.abs(resting.y - protection.y)).toBeLessThan(1);
     await page.screenshot({ path: test.info().outputPath("badges-resting.png") });
-    await row.hover();
     const menu = page
       .getByTestId(`sidebar-workspace-kebab-${getServerId()}:${agent.workspaceId}`)
       .first();
+    // The menu button is shown at rest, in its own place after the marks.
     await expect(menu).toBeVisible();
-    // The menu button has its own place at the row's edge, so showing it moves nothing.
+    await row.hover();
+    // Hovering the row moves nothing.
     expect(await scheduledBadge.boundingBox()).toEqual(resting);
     await page.screenshot({ path: test.info().outputPath("badges-hovered.png") });
     // With the pointer on the row, the mark furthest right still explains itself and takes a
@@ -217,8 +218,6 @@ test.fixme("Standing follows schedules and protection, and failed changes can be
     await scheduledBadge.hover();
     await expect(page.getByRole("tooltip").filter({ hasText: "Scheduled" })).toBeVisible();
     await scheduledBadge.click({ trial: true });
-    await page.screenshot({ path: test.info().outputPath("badge-hovered.png") });
-    await expect(menu).toBeVisible();
     await menu.hover();
     await menu.click({ trial: true });
     expect(await scheduledBadge.boundingBox()).toEqual(resting);

@@ -444,7 +444,7 @@ export function resolveTrailingActionVisibility({
 }): {
   trailingPresentation: SidebarWorkspaceTrailingPresentation;
   showKebab: boolean;
-  /** The row keeps the kebab's place at its edge, so its marks never move or sit under it. */
+  /** The row keeps the kebab's place at its edge, so its marks never move. */
   reserveMenuSpace: boolean;
   renderSlot: boolean;
 } {
