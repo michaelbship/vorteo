@@ -1,6 +1,7 @@
 import type { PreviewVersion } from "@getpaseo/protocol/previews";
 import { expect, test } from "vitest";
 import {
+  awaitsReview,
   buildPairUrl,
   groupByLineage,
   matchLivePreview,
@@ -189,3 +190,15 @@ test.each<[string, string[] | undefined, string[], string | null, number]>([
     expect([found ? found.id.slice(0, 1) : null, requests]).toEqual([expected, asks]);
   },
 );
+
+// A version waits for review until it is opened on this device. Versions published before the
+// device started keeping track count as seen, so the first launch does not mark every artifact.
+test.each<[string, Partial<PreviewVersion>, string[], string | null, boolean]>([
+  ["published after tracking began and not opened", {}, [], "2026-11-10T09:00:00.000Z", true],
+  ["opened on this device", {}, ["a1-version-token-0000"], "2026-11-10T09:00:00.000Z", false],
+  ["published before tracking began", {}, [], "2026-11-10T11:00:00.000Z", false],
+  ["while tracking is still loading", {}, [], null, false],
+  ["with an unreadable time", { createdAt: "not a time" }, [], "2026-11-10T09:00:00.000Z", false],
+])("a version %s", (_name, overrides, seen, since, expected) => {
+  expect(awaitsReview(version("a1", overrides), new Set(seen), since)).toBe(expected);
+});

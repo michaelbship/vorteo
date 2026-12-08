@@ -23,6 +23,10 @@ A preview is visible only in the workspace it was published in. The Previews car
 
 An open card updates when any thread in its workspace publishes, rates or removes a preview. The daemon sends a `previews.changed` notice; an app that uses owned subscriptions receives it only after subscribing to that session event, which it does while a card is open and only on daemons that advertise `previewsChangedEvents`. Older daemons broadcast the notice, which only apps without owned subscriptions accept; against them a current app updates a card when it opens and after the card's own actions.
 
+## New versions wait for review
+
+A tile whose newest version has not been opened on this device shows a green Ready to review dot before its title, the mark a finished thread shows in the sidebar. Opening the artifact clears it, in every thread of the workspace, including a version the agent publishes while it is open. Like the journal's unread Spark, this is remembered per device, not on the daemon. Versions published before a device first showed the card count as seen, so an update does not mark every existing artifact.
+
 ## Versions are frozen
 
 Each published version is copied into `$PASEO_HOME/previews/versions/<id>/` and never changes, so a rating always refers to what you saw. A `url` version is the exception: it points at a live page, such as a running preview, and is labeled live.

@@ -1,6 +1,6 @@
-import type { PreviewGallery } from "@getpaseo/protocol/previews";
+import type { PreviewGallery, PreviewVersion } from "@getpaseo/protocol/previews";
 import { BrushCleaning, LayoutGrid, ListFilter, Rows2, Search, X } from "lucide-react-native";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { CardDisclosure } from "@/agent-stream/card-disclosure";
@@ -26,6 +26,7 @@ import { Tooltip, TooltipContent, TooltipText, TooltipTrigger } from "@/componen
 import { useSessionStore } from "@/stores/session-store";
 import { CAN_HOVER, hoverGroup, revealOnGroupHover } from "@/styles/hover";
 import type { Theme } from "@/styles/theme";
+import { STATUS_INDICATOR_DOT_SIZE } from "@/utils/status-indicator-geometry";
 import { formatTimeAgo } from "@/utils/time";
 import {
   collectWorkspaceLivePreviews,
@@ -52,6 +53,7 @@ import {
   usePreviewsSupported,
   type PreviewsActions,
 } from "./use-previews";
+import { useThreadArtifactReview } from "./use-artifact-review";
 import { PreviewZoom } from "./zoom";
 
 type ArtifactViewMode = "cards" | "grid";
@@ -195,6 +197,14 @@ function ArtifactsContent({
     sortedLineages.find((item) => item.lineage === zoomLineage) ??
     groupByLineage(nonUrlVersions).find((item) => item.lineage === zoomLineage);
   const closeZoom = useCallback(() => setZoomLineage(null), []);
+  // Opening an artifact is reviewing it: its newest version stops waiting, including one the
+  // agent publishes while it is open.
+  const review = useThreadArtifactReview(serverId, agentId);
+  const { markSeen } = review;
+  const zoomedNewestId = zoomed?.newest.id;
+  useEffect(() => {
+    if (zoomedNewestId) markSeen(zoomedNewestId);
+  }, [markSeen, zoomedNewestId]);
   const clearFilter = useCallback(() => {
     setFilterQuery("");
     setFilterResetKey((n) => n + 1);
@@ -327,6 +337,7 @@ function ArtifactsContent({
               artifactsV2={artifactsV2}
               viewMode={viewMode}
               actions={actions}
+              awaitsReview={review.awaitsReview}
               onOpen={setZoomLineage}
             />
           ) : null}
@@ -369,6 +380,7 @@ function ArtifactsGridSection({
   artifactsV2,
   viewMode,
   actions,
+  awaitsReview,
   onOpen,
 }: {
   lineages: readonly PreviewLineage[];
@@ -378,6 +390,7 @@ function ArtifactsGridSection({
   artifactsV2: boolean;
   viewMode: ArtifactViewMode;
   actions: PreviewsActions;
+  awaitsReview: (version: PreviewVersion) => boolean;
   onOpen: (lineage: string) => void;
 }) {
   if (lineages.length === 0) {
@@ -404,6 +417,7 @@ function ArtifactsGridSection({
           artifactsV2={artifactsV2}
           compact={viewMode === "grid"}
           actions={actions}
+          awaitingReview={awaitsReview(lineage.newest)}
           onOpen={onOpen}
         />
       ))}
@@ -740,6 +754,7 @@ function ArtifactTile({
   artifactsV2,
   compact,
   actions,
+  awaitingReview,
   onOpen,
 }: {
   lineage: PreviewLineage;
@@ -748,6 +763,8 @@ function ArtifactTile({
   artifactsV2: boolean;
   compact: boolean;
   actions: PreviewsActions;
+  /** Its newest version has not been opened on this device yet. */
+  awaitingReview: boolean;
   onOpen: (lineage: string) => void;
 }) {
   const version = lineage.newest;
@@ -783,17 +800,25 @@ function ArtifactTile({
         <PressHighlight
           onPress={open}
           accessibilityRole="button"
-          accessibilityLabel={`Open ${version.title}`}
+          accessibilityLabel={
+            awaitingReview ? `Open ${version.title}, ready to review` : `Open ${version.title}`
+          }
           style={styles.thumbButton}
         >
           <PreviewThumb version={version} httpBase={httpBase} />
           <View style={compact ? styles.captionBarCompact : styles.captionBar} pointerEvents="none">
-            <Text
-              style={compact ? styles.captionTitleCompact : styles.captionTitle}
-              numberOfLines={1}
-            >
-              {version.title}
-            </Text>
+            <View style={styles.captionTitleRow}>
+              {/* Ready to review, in the mark every thread uses, until it is opened here. */}
+              {awaitingReview ? (
+                <View style={styles.reviewDot} testID={`preview-tile-review-${lineage.lineage}`} />
+              ) : null}
+              <Text
+                style={[compact ? styles.captionTitleCompact : styles.captionTitle, styles.shrink]}
+                numberOfLines={1}
+              >
+                {version.title}
+              </Text>
+            </View>
             <Text
               style={compact ? styles.captionMetaCompact : styles.captionMeta}
               numberOfLines={1}
@@ -993,6 +1018,14 @@ const styles = StyleSheet.create((theme) => ({
     paddingVertical: theme.spacing[1],
     gap: 1,
   },
+  captionTitleRow: { flexDirection: "row", alignItems: "center", gap: theme.spacing[1.5] },
+  reviewDot: {
+    width: STATUS_INDICATOR_DOT_SIZE,
+    height: STATUS_INDICATOR_DOT_SIZE,
+    borderRadius: STATUS_INDICATOR_DOT_SIZE / 2,
+    backgroundColor: theme.colors.statusDotSuccess,
+  },
+  shrink: { flexShrink: 1, minWidth: 0 },
   captionTitle: {
     color: "#FFFFFF",
     fontSize: theme.fontSize.sm,
