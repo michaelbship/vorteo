@@ -146,6 +146,47 @@ describe("convertClaudeHistoryEntry", () => {
     );
   });
 
+  test("rebuilds a usage-limit stop from Claude's stored limit reply", async () => {
+    const text =
+      "You've hit your Fable limit · resets Dec 10 at 6am (America/Los_Angeles). Switch to another model, or manage usage credits at https://claude.ai/settings/usage to continue.";
+    // The stored shape of a real stop in Claude Code's transcript.
+    const entry = {
+      type: "assistant",
+      uuid: "limit-reply-1",
+      isApiErrorMessage: true,
+      error: "rate_limit",
+      message: {
+        id: "msg-limit-1",
+        role: "assistant",
+        model: "<synthetic>",
+        content: [{ type: "text", text }],
+        usage: { input_tokens: 0, output_tokens: 0 },
+      },
+    };
+    const mapBlocks = vi.fn().mockReturnValue([{ type: "assistant_message", text }]);
+
+    expect(await convertClaudeHistoryEntry(entry, mapBlocks)).toEqual([
+      {
+        type: "assistant_message",
+        text: `[System Error] ${text}\n\ncode: quota_exhausted`,
+        messageId: "limit-reply-1",
+      },
+    ]);
+  });
+
+  test("keeps a reply that only quotes a limit message as an ordinary reply", async () => {
+    const text = "Claude told the other thread: You've hit your Fable limit · resets 6am";
+    const entry = {
+      type: "assistant",
+      uuid: "reply-quoting-limit",
+      message: { role: "assistant", model: "claude-opus-5-5", content: [{ type: "text", text }] },
+    };
+    const mapBlocks = vi.fn().mockReturnValue([{ type: "assistant_message", text }]);
+
+    const [row] = await convertClaudeHistoryEntry(entry, mapBlocks);
+    expect(row).toMatchObject({ type: "assistant_message", text });
+  });
+
   test("returns user messages when no tool blocks exist", async () => {
     const entry = {
       type: "user",
