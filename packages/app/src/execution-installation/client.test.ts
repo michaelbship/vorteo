@@ -511,7 +511,11 @@ test("maintenance queue binds installation identity and cancellation uses the re
             password: "fixture",
           })),
         };
-      if (path === `maintenance-services/query${OPERATION_PROGRESS ? "?operationProgress=1" : ""}`)
+      // The client also asks for the link to a later recovery that resolved a failure.
+      if (
+        path ===
+        `maintenance-services/query${OPERATION_PROGRESS ? "?operationProgress=1&" : "?"}recoveryLink=1`
+      )
         return {
           installationId: wrongInstallation
             ? "00000000-0000-4000-8000-000000000099"

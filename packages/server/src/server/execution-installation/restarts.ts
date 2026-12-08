@@ -491,6 +491,8 @@ export class InstallationRestarts {
   private readonly brokerObservationAfter = new Map<string, number>();
   /** The last error each service request's check met in this process, for the withdrawal log. */
   private readonly serviceCheckErrors = new Map<string, string>();
+  /** When each service request's current run of failed or deferred checks began, in this process. */
+  private readonly serviceCheckingSince = new Map<string, number>();
   private refreshingImpacts = false;
   private preparing = false;
   private readonly impactCache = new Map<RestartJob["target"], RestartImpact>();
@@ -4511,6 +4513,10 @@ export class InstallationRestarts {
   private recordServiceCheckFailure(id: string, error: unknown): void {
     this.serviceCheckErrors.set(id, error instanceof Error ? error.message : String(error));
     const current = this.listServices().find((item) => item.id === id);
+    // The first failed or deferred check of this wait starts the ceiling; approval clears the
+    // checks, so a wait that began before approval does not count.
+    if (current && (!current.reconciliation || !this.serviceCheckingSince.has(id)))
+      this.serviceCheckingSince.set(id, this.now());
     if (
       current &&
       ["pending", "approved", "running"].includes(current.status) &&
@@ -4532,7 +4538,7 @@ export class InstallationRestarts {
   private withdrawExhaustedServices(): void {
     if (!this.journal.mutate) return;
     for (const job of this.listServices().filter((item) =>
-      serviceChecksExhausted(item, this.now()),
+      serviceChecksExhausted(item, this.now(), this.serviceCheckingSince.get(item.id)),
     )) {
       try {
         this.replaceService(job, withdrawExhaustedServiceJob(job));
@@ -4543,6 +4549,7 @@ export class InstallationRestarts {
           lastError: this.serviceCheckErrors.get(job.id) ?? null,
         });
         this.serviceCheckErrors.delete(job.id);
+        this.serviceCheckingSince.delete(job.id);
       } catch (error) {
         this.progress("Could not withdraw service maintenance that could not be checked", {
           requestId: job.id,
