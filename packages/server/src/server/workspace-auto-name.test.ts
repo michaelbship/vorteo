@@ -64,3 +64,66 @@ test("auto-name preserves workspace archival that lands during its metadata writ
     archivedAt,
   });
 });
+
+test("a workspace created with its first message is named only on that thread's own account", async () => {
+  const records = new Map(
+    ["created-with-thread", "created-without-thread"].map((workspaceId) => [
+      workspaceId,
+      createPersistedWorkspaceRecord({
+        workspaceId,
+        projectId: "project",
+        cwd: `/${workspaceId}`,
+        kind: "directory",
+        displayName: workspaceId,
+        createdAt: "2026-12-08T00:00:00.000Z",
+        updatedAt: "2026-12-08T00:00:00.000Z",
+      }),
+    ]),
+  );
+  const candidates = new Map<string, unknown>();
+  const emitted = [deferred(), deferred()];
+  const autoName = new WorkspaceAutoName({
+    agentManager: { supportsToolLessLaunch: () => true } as unknown as AgentManager,
+    workspaceRegistry: {
+      get: async (workspaceId) => records.get(workspaceId) ?? null,
+      update: async (workspaceId, updater) => updater(records.get(workspaceId)!),
+    },
+    workspaceGitService: {} as WorkspaceGitService,
+    // Two Claude accounts offer Haiku; the Automatic list alone would pick the first.
+    providerSnapshotManager: {
+      listProviders: async () =>
+        ["claude-account-1", "claude-account-2"].map((provider) => ({
+          provider,
+          enabled: true,
+          status: "ready",
+          models: [{ id: "claude-haiku", label: "Haiku" }],
+        })),
+    } as unknown as ProviderSnapshotManager,
+    readDaemonConfig: () => ({}),
+    gitMutation: { notifyGitMutation: async () => {} },
+    emitWorkspaceUpdateForCwd: async () => {},
+    emitWorkspaceUpdateForWorkspaceId: async (workspaceId) =>
+      emitted[workspaceId === "created-with-thread" ? 0 : 1]!.resolve(),
+    logger: pino({ level: "silent" }),
+    generateWorkspaceName: async (options) => {
+      candidates.set(options.cwd, options.providers);
+      return { title: "generated", branch: null };
+    },
+  });
+
+  autoName.rememberFirstThread("created-with-thread", { provider: "claude-account-2" });
+  for (const workspaceId of records.keys()) {
+    autoName.scheduleForDirectory({
+      workspaceId,
+      cwd: `/${workspaceId}`,
+      firstAgentContext: { prompt: "Name this workspace" },
+    });
+  }
+  await Promise.all(emitted.map((signal) => signal.promise));
+
+  const own = candidates.get("/created-with-thread") as Array<{ provider: string; model?: string }>;
+  expect(own[0]).toEqual({ provider: "claude-account-2", model: "claude-haiku" });
+  expect(own.every((candidate) => candidate.provider === "claude-account-2")).toBe(true);
+  // Without a known thread, no account reads the message.
+  expect(candidates.get("/created-without-thread")).toEqual([]);
+});

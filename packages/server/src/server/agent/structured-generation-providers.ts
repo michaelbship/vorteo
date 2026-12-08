@@ -249,6 +249,20 @@ export function resolveOwnAccountNamingProvider(
   return entry ? resolveByModelSubstring([entry], { modelSubstring: "haiku" }) : null;
 }
 
+/**
+ * The Automatic list limited to one account, then that account's own selection: a workspace
+ * created with its first thread is named without involving another account.
+ */
+export function resolveOwnAccountProviders(
+  entries: readonly ProviderSnapshotEntry[],
+  selection: { provider: AgentProvider; model?: string | null },
+): StructuredGenerationProvider[] {
+  return resolveStructuredGenerationProvidersFromEntries({
+    providerEntries: entries.filter((entry) => entry.provider === selection.provider),
+    currentSelection: selection,
+  });
+}
+
 function resolveByModelSubstring(
   entries: readonly ProviderSnapshotEntry[],
   identifier: StructuredGenerationProviderIdentifier,
