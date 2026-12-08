@@ -4135,17 +4135,22 @@ function serviceQueueFixture() {
       };
     },
   };
-  const create = () =>
+  const create = (
+    startup?: ConstructorParameters<typeof InstallationRestarts>[4],
+    services: MaintenanceServiceExecutor | null = native,
+    journal = f.adapter.journal,
+  ) =>
     new InstallationRestarts(
-      f.adapter.journal,
+      journal,
       {
         restart: async () => {
           throw new Error("Daemon dispatch is outside this test");
         },
-        maintenanceServices: native,
+        ...(services ? { maintenanceServices: services } : {}),
       },
       f.now,
       { serviceAuthority: f.adapter.serviceAuthority },
+      startup,
     );
   return {
     ...f,
@@ -4241,9 +4246,11 @@ test("service queue submission preserves requester origin and exact retry identi
 
 // An approved request whose inspections all failed was never started, yet it waited forever:
 // nothing checked it again, it blocked every restart, and only a revoked grant or Cancel ended it.
-test("service queue withdraws an approved request whose inspection checks ran out, without starting it", async () => {
-  const f = serviceQueueFixture(),
-    queue = f.create();
+/** An approved request whose three inspections failed, with the third just recorded. */
+async function exhaustedApproval(
+  f: ReturnType<typeof serviceQueueFixture>,
+  queue: InstallationRestarts,
+) {
   await queue.drain();
   let inspected = 0;
   f.setNative({
@@ -4256,12 +4263,33 @@ test("service queue withdraws an approved request whose inspection checks ran ou
     f.advance(delay);
     await queue.drain();
   }
+  return () => inspected;
+}
+// An approved request whose inspections all failed was never started, yet it waited forever:
+// nothing checked it again, it blocked every restart, and only a revoked grant or Cancel ended it.
+test("service queue withdraws an approved request whose inspection checks ran out, without starting it", async () => {
+  const f = serviceQueueFixture();
+  const progress = vi.fn();
+  const queue = f.create({ fenced: false, progress });
+  const inspected = await exhaustedApproval(f, queue);
+  // The last check's wait is used before anything is withdrawn.
+  await queue.drain();
+  expect(queue.listServices()[0].status).toBe("approved");
+  f.advance(45_000);
   await queue.drain();
   const [job] = queue.listServices();
   expect(job.status).toBe("rejected");
-  expect(job.detail).toContain("Nothing was started");
   expect(job.reservation).toBeUndefined();
   expect(unresolvedMaintenanceService(job)).toBe(false);
+  // The operator log names the request, its target and the last error.
+  expect(progress).toHaveBeenCalledWith(
+    expect.any(String),
+    expect.objectContaining({
+      requestId: job.id,
+      target: job.target,
+      lastError: "Native inspection unavailable",
+    }),
+  );
   // A later revocation leaves the withdrawal as it is.
   changeStandingGrant(f.journal, {
     expectedRevision: f.state.grant.revision,
@@ -4270,8 +4298,53 @@ test("service queue withdraws an approved request whose inspection checks ran ou
     revoke: true,
   });
   await queue.drain();
-  expect(queue.listServices()[0].detail).toBe(job.detail);
-  expect(inspected).toBe(3);
+  expect(queue.listServices()[0]).toEqual(job);
+  expect(inspected()).toBe(3);
+  expect(f.counts()).toEqual({ executed: 0, observed: 0 });
+});
+// A coordinator that cannot reach service maintenance any more is the likeliest to hold one.
+test("service queue withdraws an exhausted approval while service maintenance is unavailable", async () => {
+  const f = serviceQueueFixture();
+  await exhaustedApproval(f, f.create());
+  f.advance(45_000);
+  const queue = f.create(undefined, null);
+  await queue.drain();
+  expect(queue.listServices()[0].status).toBe("rejected");
+});
+test("service queue continues its drain when a withdrawal cannot be written", async () => {
+  const f = serviceQueueFixture();
+  await exhaustedApproval(f, f.create());
+  f.advance(45_000);
+  const journal = {
+    ...f.adapter.journal,
+    mutate: () => {
+      throw new Error("Journal unavailable");
+    },
+  } as typeof f.adapter.journal;
+  await expect(f.create(undefined, undefined, journal).drain()).resolves.toBeUndefined();
+});
+// The routing executor refuses with "; defer" while a slow native read is still active. Those
+// refusals are not failed checks: on a busy Host they used up all three in about 20 seconds.
+test("service queue keeps checking an approval while native inspection defers", async () => {
+  const f = serviceQueueFixture(),
+    queue = f.create();
+  await queue.drain();
+  f.setNative({
+    inspect: async () => {
+      throw new Error("Native service reader or dispatch is still active; defer");
+    },
+  });
+  f.advance(30_000);
+  for (let minute = 0; minute < 10; minute++) {
+    await queue.drain();
+    f.advance(60_000);
+  }
+  expect(queue.listServices()[0].status).toBe("approved");
+  expect(queue.listServices()[0].reconciliation?.attempts ?? 0).toBe(0);
+  // A reader that never finishes still ends: half an hour after approval it is withdrawn.
+  f.advance(25 * 60_000);
+  await queue.drain();
+  expect(queue.listServices()[0].status).toBe("rejected");
   expect(f.counts()).toEqual({ executed: 0, observed: 0 });
 });
 test("service queue withdraws a requested job whose inspection checks ran out", async () => {

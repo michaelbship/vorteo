@@ -86,6 +86,8 @@ import {
   serviceCheckDue,
   serviceChecksExhausted,
   withdrawExhaustedServiceJob,
+  isServiceDeferral,
+  deferredServiceCheck,
   failedServiceCheck,
 } from "./maintenance/service-progress.js";
 import type { MaintenanceServiceNativeObservation } from "./maintenance/service-execution.js";
@@ -487,6 +489,8 @@ export class InstallationRestarts {
   private running = false;
   private readonly candidateChecks = new Map<string, AbortController>();
   private readonly brokerObservationAfter = new Map<string, number>();
+  /** The last error each service request's check met in this process, for the withdrawal log. */
+  private readonly serviceCheckErrors = new Map<string, string>();
   private refreshingImpacts = false;
   private preparing = false;
   private readonly impactCache = new Map<RestartJob["target"], RestartImpact>();
@@ -3253,6 +3257,7 @@ export class InstallationRestarts {
     this.pruneHolds();
     this.running = true;
     try {
+      this.withdrawExhaustedServices();
       await this.releaseFinishedHolds();
       await this.reconcileBrokerOutcomes();
       await this.reconcileBrokerDeploymentOutcomes();
@@ -4334,11 +4339,6 @@ export class InstallationRestarts {
   }
 
   private async drainServices(): Promise<void> {
-    // Requests never started whose checks ran out are withdrawn, so none waits forever or holds
-    // restarts, including ones an older coordinator left behind.
-    if (this.journal.mutate)
-      for (const stalled of this.listServices().filter(serviceChecksExhausted))
-        this.replaceService(stalled, withdrawExhaustedServiceJob(stalled));
     if (!this.serviceMaintenanceAvailable()) return;
     const jobs = this.listServices();
     const job = selectMaintenanceServiceWork(
@@ -4385,8 +4385,8 @@ export class InstallationRestarts {
       const reserved = reserveServiceJob(job, proof, this.now());
       this.replaceService(job, reserved, proof);
       await this.executeService(reserved);
-    } catch {
-      this.recordServiceCheckFailure(job.id);
+    } catch (error) {
+      this.recordServiceCheckFailure(job.id, error);
     }
   }
 
@@ -4471,8 +4471,8 @@ export class InstallationRestarts {
         ),
       );
       this.retainServiceObservation(job, result);
-    } catch {
-      this.recordServiceCheckFailure(job.id);
+    } catch (error) {
+      this.recordServiceCheckFailure(job.id, error);
     }
   }
 
@@ -4485,8 +4485,8 @@ export class InstallationRestarts {
         ),
       );
       this.retainServiceObservation(job, result);
-    } catch {
-      this.recordServiceCheckFailure(job.id);
+    } catch (error) {
+      this.recordServiceCheckFailure(job.id, error);
     }
   }
 
@@ -4508,14 +4508,49 @@ export class InstallationRestarts {
     );
   }
 
-  private recordServiceCheckFailure(id: string): void {
+  private recordServiceCheckFailure(id: string, error: unknown): void {
+    this.serviceCheckErrors.set(id, error instanceof Error ? error.message : String(error));
     const current = this.listServices().find((item) => item.id === id);
     if (
       current &&
       ["pending", "approved", "running"].includes(current.status) &&
       serviceCheckDue(current, this.now())
     )
-      this.replaceService(current, failedServiceCheck(current, this.now()));
+      this.replaceService(
+        current,
+        isServiceDeferral(error)
+          ? deferredServiceCheck(current, this.now())
+          : failedServiceCheck(current, this.now()),
+      );
+  }
+
+  /**
+   * Withdraws requests that were never started and can no longer be checked, including ones an
+   * older coordinator left, whether or not service maintenance is reachable: an approved one holds
+   * every restart either way. Each runs alone, so one failed write cannot stop the drain.
+   */
+  private withdrawExhaustedServices(): void {
+    if (!this.journal.mutate) return;
+    for (const job of this.listServices().filter((item) =>
+      serviceChecksExhausted(item, this.now()),
+    )) {
+      try {
+        this.replaceService(job, withdrawExhaustedServiceJob(job));
+        this.progress("Withdrew service maintenance that could not be checked", {
+          requestId: job.id,
+          target: job.target,
+          operation: job.operation,
+          lastError: this.serviceCheckErrors.get(job.id) ?? null,
+        });
+        this.serviceCheckErrors.delete(job.id);
+      } catch (error) {
+        this.progress("Could not withdraw service maintenance that could not be checked", {
+          requestId: job.id,
+          target: job.target,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
   }
 
   listServices(): MaintenanceServiceJob[] {

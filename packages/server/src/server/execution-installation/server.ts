@@ -1715,8 +1715,9 @@ export function createInstallationServer(
               requested: services.filter((job) => job.status === "pending").length,
               queued: services.filter((job) => job.status === "approved").length,
               unverified: services.filter((job) => job.status === "running").length,
-              // Only a stalled approved request, which nothing else here counts; a pending one
-              // is already counted as requested, and a running one keeps being checked.
+              // Only a stalled approved request, which the locked count would otherwise miss; a
+              // pending one is already counted as requested, and a running one keeps being
+              // observed, with no owner action, and is not counted once unlocked either.
               attention: services.filter(
                 (job) =>
                   job.status === "approved" &&

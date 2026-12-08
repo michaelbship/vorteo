@@ -456,14 +456,33 @@ test("service maintenance status and cancellation require owner access", async (
     ...job,
     id: randomUUID(),
     proposal: { ...job.proposal },
-    reconciliation: { attempts: 3, nextCheckAt: new Date().toISOString() },
+    reconciliation: { attempts: 3, nextCheckAt: new Date(Date.now() + 3_600_000).toISOString() },
   };
   stalled.proposal.id = stalled.id;
-  new FileBootstrapRequestJournal(f.root).writeLifecycle([
-    MaintenanceServiceJobSchema.parse(stalled),
-  ]);
+  // An approved one is not counted as requested, so it is the one that needs attention.
+  const stalledApproval = {
+    ...stalled,
+    id: randomUUID(),
+    proposal: { ...stalled.proposal },
+    status: "approved" as const,
+    approval: {
+      grantId: randomUUID(),
+      grantRevision: randomUUID(),
+      manifestSha256: "e".repeat(64),
+      proposalSha256: "f".repeat(64),
+      reviewedRevision: randomUUID(),
+      requestRevision: randomUUID(),
+      nativeEvidenceSha256: "0".repeat(64),
+      approvedAt: new Date().toISOString(),
+      dispatchAfter: new Date().toISOString(),
+    },
+  };
+  stalledApproval.proposal.id = stalledApproval.id;
+  new FileBootstrapRequestJournal(f.root).writeLifecycle(
+    [stalled, stalledApproval].map((record) => MaintenanceServiceJobSchema.parse(record)),
+  );
   expect(await (await f.request("/api/installation/restart-summary")).json()).toMatchObject({
-    serviceMaintenance: { requested: 1, attention: 0 },
+    serviceMaintenance: { requested: 1, queued: 1, attention: 1 },
   });
   new FileBootstrapRequestJournal(f.root).writeLifecycle([job]);
   expect(JSON.stringify(summary)).not.toContain("Private operator reason");
