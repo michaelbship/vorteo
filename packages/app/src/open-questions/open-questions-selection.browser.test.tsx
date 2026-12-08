@@ -2,6 +2,7 @@ import type { AgentQuestion } from "@getpaseo/protocol/agent-questions";
 import React, { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { page } from "vitest/browser";
 import { OpenQuestion } from "./card";
 
 vi.mock("expo-router", () => ({
@@ -184,7 +185,7 @@ describe("OpenQuestion text selection inside primary content region", () => {
       const controlIds = [
         "open-question-task-task-380",
         "open-question-option-q-choice-1-flush",
-        "open-question-add-note-q-choice-1",
+        "open-question-add-note-q-choice-1-flush",
         "open-question-other-q-choice-1",
         "open-question-delete-q-choice-1",
         "open-question-option-q-multi-1-headlights",
@@ -194,6 +195,82 @@ describe("OpenQuestion text selection inside primary content region", () => {
         expect(el, testId).not.toBeNull();
         expect(getComputedStyle(el!).userSelect, testId).toBe("none");
       }
+    } finally {
+      act(() => root.unmount());
+    }
+  });
+});
+
+// 7 December: the owner tapped Change on a review question; it sent at once with no words, and the
+// only note box sat under every answer with no tie to the one he meant.
+const REVIEW_QUESTION: AgentQuestion = {
+  id: "q-review-3",
+  question: "3 · One set of six status words, with a key. Keep?",
+  why: "Point at any status dot in the sidebar.",
+  recommendedDefault: "Keep",
+  recommendedOptionIds: ["keep"],
+  status: "open",
+  askedBy: "agent-1",
+  askedAt: "2026-12-07T20:00:00.000Z",
+  input: {
+    kind: "choice",
+    options: [
+      { id: "keep", label: "Keep" },
+      { id: "change", label: "Change", needsNote: true },
+      { id: "drop", label: "Drop" },
+    ],
+  },
+};
+
+describe("OpenQuestion answers carry their own words", () => {
+  it("opens a box under the answer that needs words or gets a note, and sends both together", async () => {
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const onAnswer = vi.fn();
+    try {
+      act(() => {
+        root.render(
+          <OpenQuestion
+            serverId="srv-1"
+            question={REVIEW_QUESTION}
+            tasks={TASKS}
+            first
+            canAnswer
+            pending={false}
+            onAnswer={onAnswer}
+          />,
+        );
+      });
+
+      await page.getByRole("button", { name: "Change…" }).click();
+      expect(onAnswer).not.toHaveBeenCalled();
+      await page
+        .getByRole("textbox", { name: "Note for Change" })
+        .fill("Say Done, but keep the key");
+      await page.getByRole("button", { name: "Send Change" }).click();
+      expect(onAnswer).toHaveBeenLastCalledWith({
+        questionId: "q-review-3",
+        answer: "Change. Note: Say Done, but keep the key",
+        optionIds: ["change"],
+        note: "Say Done, but keep the key",
+        source: "option",
+      });
+
+      await page.getByRole("button", { name: "Add a note to Keep" }).click();
+      await page.getByRole("textbox", { name: "Note for Keep" }).fill("Looks right");
+      await page.getByRole("button", { name: "Send Keep" }).click();
+      expect(onAnswer).toHaveBeenLastCalledWith(
+        expect.objectContaining({ optionIds: ["keep"], note: "Looks right" }),
+      );
+
+      await page.getByRole("button", { name: "Drop", exact: true }).click();
+      expect(onAnswer).toHaveBeenLastCalledWith({
+        questionId: "q-review-3",
+        answer: "Drop",
+        optionIds: ["drop"],
+        source: "option",
+      });
     } finally {
       act(() => root.unmount());
     }

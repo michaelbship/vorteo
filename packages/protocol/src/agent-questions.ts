@@ -33,6 +33,12 @@ export const QuestionOptionSchema = z.object({
     .describe(
       "Optional preview images attached to this choice (pass absolute file paths in path).",
     ),
+  // COMPAT(agentQuestionNeedsNote): added December 2026; older apps ignore it and send the
+  // answer without words, which the daemon tells the agent.
+  needsNote: z
+    .boolean()
+    .optional()
+    .describe("Choice only: picking this answer opens a box for the owner's words, as for Change."),
 });
 export type QuestionOption = z.infer<typeof QuestionOptionSchema>;
 

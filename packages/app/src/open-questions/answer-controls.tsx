@@ -20,16 +20,25 @@ import { hoverStyle } from "@/styles/hover";
 import { useIsOnSidebarSurface } from "@/styles/surface-backdrop";
 import type { Theme } from "@/styles/theme";
 import { useVortonTouch } from "@/vorton-touch";
-import { EVERY_CARD, useQuestionDraft, type DraftExtra } from "./drafts";
+import { EVERY_CARD, sameComposer, useQuestionDraft, type DraftComposer } from "./drafts";
 import {
   collectQuestionGallerySlides,
   OptionMediaTile,
   QuestionMediaGalleryModal,
 } from "./media-gallery";
-import { composeOptionAnswer, composeTextAnswer, type ComposedAnswer } from "./model";
+import {
+  composeOptionAnswer,
+  composeTextAnswer,
+  optionButtonLabel,
+  type ComposedAnswer,
+} from "./model";
+import { NoteButton } from "./note-button";
 
 /** Long recommendations get a taller field so the owner can read what they are accepting. */
 const MULTILINE_THRESHOLD = 60;
+/** The daemon's limits for a note and for a written answer. */
+const NOTE_MAX_LENGTH = 2000;
+const ANSWER_MAX_LENGTH = 4000;
 const ThemedTrash = withUnistyles(Trash2);
 const mutedIcon = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 const DISABLED_STATE = { disabled: true };
@@ -99,8 +108,9 @@ function DeleteQuestionButton({
 
 /**
  * Answer controls for one question. Free-text questions get one editable field pre-filled with the
- * recommendation. Button questions answer in one click, with an optional note and, unless the agent
- * turned it off, an Other answer for when none of the options fit.
+ * recommendation. Button questions answer in one click; each answer has its own note button, an
+ * answer the agent marked as needing words opens its box first, and unless the agent turned it off
+ * an Other answer covers the case where none of the options fit.
  */
 export function QuestionAnswerControls(props: ControlsProps) {
   const kind = props.question.input?.kind ?? "text";
@@ -141,7 +151,7 @@ function TextAnswer({
         editable={canAnswer}
         multiline={multiline}
         selectTextOnFocus
-        maxLength={4000}
+        maxLength={ANSWER_MAX_LENGTH}
         accessibilityLabel={`Answer: ${question.question}`}
         testID={`${testIDPrefix}-answer-${question.id}`}
       />
@@ -179,101 +189,89 @@ function TextAnswer({
   );
 }
 
-type Extra = DraftExtra;
-
-function OptionExtraControls({
-  question,
-  extra,
-  text,
-  extraResetKey,
-  multi,
+/**
+ * The one answer box, opened under whatever it belongs to: an option's note, the Other answer, or
+ * a tick-box selection's note. Its Send names the answer it sends.
+ */
+function AnswerComposer({
+  label,
+  placeholder,
+  sendLabel,
+  value,
+  resetKey,
+  required,
+  maxLength = NOTE_MAX_LENGTH,
   canAnswer,
-  disabled,
-  canDismiss,
-  dismissing,
+  pending,
   onChangeText,
-  onOpenNote,
-  onOpenOther,
-  onSendOther,
-  onRequestDismiss,
-  testIDPrefix,
+  onSend,
+  onCancel,
+  testID,
 }: {
-  question: AgentQuestion;
-  extra: Extra;
-  text: string;
-  extraResetKey: string;
-  multi: boolean;
+  label: string;
+  placeholder: string;
+  sendLabel?: string;
+  value: string;
+  resetKey: string;
+  required: boolean;
+  maxLength?: number;
   canAnswer: boolean;
-  disabled: boolean;
-  canDismiss: boolean;
-  dismissing: boolean;
+  pending: boolean;
   onChangeText: (value: string) => void;
-  onOpenNote: () => void;
-  onOpenOther: () => void;
-  onSendOther: () => void;
-  onRequestDismiss?: () => void;
-  shorthand?: ForgeShorthand | null;
-  testIDPrefix: string;
+  onSend?: () => void;
+  onCancel?: () => void;
+  testID: string;
 }) {
+  const ready = canAnswer && !pending && (!required || value.trim().length > 0);
+  const submit = useCallback(() => {
+    if (ready) onSend?.();
+  }, [onSend, ready]);
   return (
-    <>
-      {extra ? (
-        <FormTextInput
-          size="md"
-          initialValue={text}
-          resetKey={extraResetKey}
-          onChangeText={onChangeText}
-          onSubmitEditing={extra === "other" ? onSendOther : undefined}
-          editable={canAnswer}
-          maxLength={extra === "note" ? 2000 : 4000}
-          placeholder={extraPlaceholder(extra, multi)}
-          accessibilityLabel={extra === "note" ? "Note" : `Other answer: ${question.question}`}
-          testID={`${testIDPrefix}-${extra}-${question.id}`}
-        />
+    <View style={styles.composer}>
+      <FormTextInput
+        size="md"
+        initialValue={value}
+        resetKey={resetKey}
+        onChangeText={onChangeText}
+        onSubmitEditing={onSend ? submit : undefined}
+        editable={canAnswer}
+        autoFocus
+        maxLength={maxLength}
+        placeholder={placeholder}
+        accessibilityLabel={label}
+        testID={testID}
+      />
+      {onSend ? (
+        <View style={styles.composerActions}>
+          {onCancel ? (
+            <Button variant="ghost" size="md" onPress={onCancel} testID={`${testID}-cancel`}>
+              Cancel
+            </Button>
+          ) : null}
+          <Button
+            variant="default"
+            size="md"
+            disabled={!ready}
+            loading={pending}
+            onPress={submit}
+            testID={`${testID}-send`}
+          >
+            {sendLabel ?? "Send"}
+          </Button>
+        </View>
       ) : null}
-      <View style={styles.footerActions}>
-        <Button
-          variant="ghost"
-          size="md"
-          onPress={onOpenNote}
-          disabled={!canAnswer}
-          testID={`${testIDPrefix}-add-note-${question.id}`}
-        >
-          {extra === "note" ? "Remove note" : "Add note"}
-        </Button>
-        {questionAllowsOther(question.input) ? (
-          <Button
-            variant="ghost"
-            size="md"
-            onPress={onOpenOther}
-            disabled={!canAnswer}
-            testID={`${testIDPrefix}-other-${question.id}`}
-          >
-            {extra === "other" ? "Cancel" : "Other answer"}
-          </Button>
-        ) : null}
-        {extra === "other" ? (
-          <Button
-            variant="secondary"
-            size="md"
-            disabled={disabled || !text.trim()}
-            onPress={onSendOther}
-            testID={`${testIDPrefix}-send-other-${question.id}`}
-          >
-            Send
-          </Button>
-        ) : null}
-        {onRequestDismiss ? (
-          <DeleteQuestionButton
-            questionId={question.id}
-            disabled={!canDismiss || disabled || dismissing}
-            onPress={onRequestDismiss}
-            testIDPrefix={testIDPrefix}
-          />
-        ) : null}
-      </View>
-    </>
+    </View>
   );
+}
+
+interface ComposerState {
+  composer: DraftComposer;
+  text: string;
+  resetKey: string;
+  canAnswer: boolean;
+  pending: boolean;
+  onChangeText: (value: string) => void;
+  onClose: () => void;
 }
 
 function OptionAnswer({
@@ -307,15 +305,35 @@ function OptionAnswer({
   );
   const multi = input?.kind === "multi";
   const draft = useQuestionDraft(question.id, question.recommendedDefault);
-  const { setSelected, extra, setExtra, setExtraText } = draft;
+  const { setSelected, composer, setComposer, setComposerText } = draft;
   const selected = useMemo(() => draft.selected ?? [...recommended], [draft.selected, recommended]);
-  const text = draft.extraText;
-  const note = extra === "note" ? text : "";
+  const text = draft.composerText;
 
-  const choose = useCallback(
-    (id: string) => onAnswer(composeOptionAnswer(question, [id], note)),
-    [note, onAnswer, question],
+  const toggleComposer = useCallback(
+    (next: Exclude<DraftComposer, null>) =>
+      setComposer((current) => (sameComposer(current, next) ? null : next)),
+    [setComposer],
   );
+  const closeComposer = useCallback(() => setComposer(() => null), [setComposer]);
+  const openNote = useCallback(
+    (optionId: string) => toggleComposer({ kind: "note", optionId }),
+    [toggleComposer],
+  );
+  // An answer that needs words opens its box; every other answer still sends in one tap.
+  const choose = useCallback(
+    (id: string) => {
+      if (options.find((option) => option.id === id)?.needsNote) {
+        setComposer(() => ({ kind: "note", optionId: id }));
+        return;
+      }
+      onAnswer(composeOptionAnswer(question, [id], ""));
+    },
+    [onAnswer, options, question, setComposer],
+  );
+  const sendNote = useCallback(() => {
+    if (composer?.kind !== "note") return;
+    onAnswer(composeOptionAnswer(question, [composer.optionId], text));
+  }, [composer, onAnswer, question, text]);
   const toggle = useCallback(
     (id: string) =>
       setSelected((current) => {
@@ -325,25 +343,33 @@ function OptionAnswer({
     [recommended, setSelected],
   );
   const submitMulti = useCallback(
-    () => onAnswer(composeOptionAnswer(question, selected, note)),
-    [note, onAnswer, question, selected],
+    () =>
+      onAnswer(composeOptionAnswer(question, selected, composer?.kind === "selection" ? text : "")),
+    [composer, onAnswer, question, selected, text],
   );
   const sendOther = useCallback(() => {
     const composed = composeTextAnswer(question, text);
     if (composed.answer) onAnswer(composed);
   }, [onAnswer, question, text]);
-  const openNote = useCallback(
-    () => setExtra((value) => (value === "note" ? null : "note")),
-    [setExtra],
-  );
-  const openOther = useCallback(
-    () => setExtra((value) => (value === "other" ? null : "other")),
-    [setExtra],
+  const openOther = useCallback(() => toggleComposer({ kind: "other" }), [toggleComposer]);
+  const openSelectionNote = useCallback(
+    () => toggleComposer({ kind: "selection" }),
+    [toggleComposer],
   );
 
-  const range = multi ? multiRange(input, options.length) : null;
-  const selectionFits = range ? selected.length >= range.min && selected.length <= range.max : true;
   const disabled = !canAnswer || pending;
+  const composerState = useMemo<ComposerState>(
+    () => ({
+      composer,
+      text,
+      resetKey: draft.composerResetKey,
+      canAnswer,
+      pending,
+      onChangeText: setComposerText,
+      onClose: closeComposer,
+    }),
+    [canAnswer, closeComposer, composer, draft.composerResetKey, pending, setComposerText, text],
+  );
 
   return (
     <View style={styles.stack}>
@@ -354,7 +380,10 @@ function OptionAnswer({
         selected={selected}
         disabled={disabled}
         httpBase={httpBase}
+        composerState={composerState}
         onChoose={choose}
+        onOpenNote={openNote}
+        onSendNote={sendNote}
         onToggle={toggle}
         onOpenMedia={openOptionMedia}
         shorthand={shorthand}
@@ -375,40 +404,238 @@ function OptionAnswer({
         />
       ) : null}
       {multi ? (
-        <View style={styles.actions}>
-          <Button
-            variant="default"
-            size="md"
-            disabled={disabled || !selectionFits}
-            loading={pending}
-            onPress={submitMulti}
-            testID={`${testIDPrefix}-submit-${question.id}`}
-          >
-            Send selection
-          </Button>
-          {range && !selectionFits ? (
-            <Text style={styles.description}>{rangeHint(range)}</Text>
-          ) : null}
-        </View>
+        <SelectionActions
+          question={question}
+          optionCount={options.length}
+          selected={selected}
+          disabled={disabled}
+          composerState={composerState}
+          onSubmit={submitMulti}
+          onOpenNote={openSelectionNote}
+          testIDPrefix={testIDPrefix}
+        />
       ) : null}
-      <OptionExtraControls
+      <OtherAnswerFooter
         question={question}
-        extra={extra}
-        text={text}
-        extraResetKey={draft.extraResetKey}
-        multi={multi}
-        canAnswer={canAnswer}
         disabled={disabled}
         canDismiss={canDismiss}
         dismissing={dismissing}
-        onChangeText={setExtraText}
-        onOpenNote={openNote}
+        onRequestDismiss={onRequestDismiss}
+        composerState={composerState}
         onOpenOther={openOther}
         onSendOther={sendOther}
-        onRequestDismiss={onRequestDismiss}
         testIDPrefix={testIDPrefix}
       />
     </View>
+  );
+}
+
+/** A tick-box question's Send, with the one note that goes with the whole selection beside it. */
+function SelectionActions({
+  question,
+  optionCount,
+  selected,
+  disabled,
+  composerState,
+  onSubmit,
+  onOpenNote,
+  testIDPrefix,
+}: {
+  question: AgentQuestion;
+  optionCount: number;
+  selected: readonly string[];
+  disabled: boolean;
+  composerState: ComposerState;
+  onSubmit: () => void;
+  onOpenNote: () => void;
+  testIDPrefix: string;
+}) {
+  const range = multiRange(question.input, optionCount);
+  const fits = selected.length >= range.min && selected.length <= range.max;
+  const open = composerState.composer?.kind === "selection";
+  return (
+    <>
+      <View style={styles.actions}>
+        <Button
+          variant="default"
+          size="md"
+          disabled={disabled || !fits}
+          loading={composerState.pending}
+          onPress={onSubmit}
+          testID={`${testIDPrefix}-submit-${question.id}`}
+        >
+          Send selection
+        </Button>
+        <NoteButton
+          label="your selection"
+          open={open}
+          disabled={!composerState.canAnswer}
+          onPress={onOpenNote}
+          testID={`${testIDPrefix}-add-note-${question.id}`}
+        />
+        {fits ? null : <Text style={styles.description}>{rangeHint(range)}</Text>}
+      </View>
+      {open ? (
+        <AnswerComposer
+          label="Note on your selection"
+          placeholder="Sent with your selection"
+          value={composerState.text}
+          resetKey={composerState.resetKey}
+          required={false}
+          canAnswer={composerState.canAnswer}
+          pending={composerState.pending}
+          onChangeText={composerState.onChangeText}
+          testID={`${testIDPrefix}-note-${question.id}`}
+        />
+      ) : null}
+    </>
+  );
+}
+
+/** Other answer opens its own box in place; the delete control sits at the far end. */
+function OtherAnswerFooter({
+  question,
+  disabled,
+  canDismiss,
+  dismissing,
+  onRequestDismiss,
+  composerState,
+  onOpenOther,
+  onSendOther,
+  testIDPrefix,
+}: {
+  question: AgentQuestion;
+  disabled: boolean;
+  canDismiss: boolean;
+  dismissing: boolean;
+  onRequestDismiss?: () => void;
+  composerState: ComposerState;
+  onOpenOther: () => void;
+  onSendOther: () => void;
+  testIDPrefix: string;
+}) {
+  return (
+    <>
+      <View style={styles.footerActions}>
+        {questionAllowsOther(question.input) ? (
+          <Button
+            variant="ghost"
+            size="md"
+            onPress={onOpenOther}
+            disabled={!composerState.canAnswer}
+            testID={`${testIDPrefix}-other-${question.id}`}
+          >
+            Other answer
+          </Button>
+        ) : null}
+        {onRequestDismiss ? (
+          <DeleteQuestionButton
+            questionId={question.id}
+            disabled={!canDismiss || disabled || dismissing}
+            onPress={onRequestDismiss}
+            testIDPrefix={testIDPrefix}
+          />
+        ) : null}
+      </View>
+      {composerState.composer?.kind === "other" ? (
+        <AnswerComposer
+          label={`Other answer: ${question.question}`}
+          placeholder="Your own answer"
+          value={composerState.text}
+          resetKey={composerState.resetKey}
+          required
+          maxLength={ANSWER_MAX_LENGTH}
+          canAnswer={composerState.canAnswer}
+          pending={composerState.pending}
+          onChangeText={composerState.onChangeText}
+          onSend={onSendOther}
+          onCancel={composerState.onClose}
+          testID={`${testIDPrefix}-other-answer-${question.id}`}
+        />
+      ) : null}
+    </>
+  );
+}
+
+/** One answer button with its note button, and its box when open. */
+function OptionWithNote({
+  question,
+  option,
+  recommended,
+  disabled,
+  composerState,
+  onChoose,
+  onOpenNote,
+  testIDPrefix,
+}: {
+  question: AgentQuestion;
+  option: QuestionOption;
+  recommended: boolean;
+  disabled: boolean;
+  composerState: ComposerState;
+  onChoose: (id: string) => void;
+  onOpenNote: (id: string) => void;
+  testIDPrefix: string;
+}) {
+  const { composer } = composerState;
+  const open = composer?.kind === "note" && composer.optionId === option.id;
+  const anyOpen = composer?.kind === "note";
+  const openNote = useCallback(() => onOpenNote(option.id), [onOpenNote, option.id]);
+  return (
+    <View style={styles.optionWithNote}>
+      <OptionButton
+        option={option}
+        // One filled button per card: an open box's Send takes over from the recommendation.
+        recommended={recommended}
+        filled={recommended && !anyOpen}
+        chosen={open}
+        disabled={disabled}
+        onChoose={onChoose}
+        testID={`${testIDPrefix}-option-${question.id}-${option.id}`}
+      />
+      {option.needsNote ? null : (
+        <NoteButton
+          label={option.label}
+          open={open}
+          disabled={!composerState.canAnswer}
+          onPress={openNote}
+          testID={`${testIDPrefix}-add-note-${question.id}-${option.id}`}
+        />
+      )}
+    </View>
+  );
+}
+
+function OptionNoteBox({
+  question,
+  option,
+  composerState,
+  onSendNote,
+  testIDPrefix,
+}: {
+  question: AgentQuestion;
+  option: QuestionOption;
+  composerState: ComposerState;
+  onSendNote: () => void;
+  testIDPrefix: string;
+}) {
+  const { composer } = composerState;
+  if (composer?.kind !== "note" || composer.optionId !== option.id) return null;
+  return (
+    <AnswerComposer
+      label={`Note for ${option.label}`}
+      placeholder={option.needsNote ? `Say what ${option.label} means here` : "Optional words"}
+      sendLabel={`Send ${option.label}`}
+      value={composerState.text}
+      resetKey={composerState.resetKey}
+      required={option.needsNote === true}
+      canAnswer={composerState.canAnswer}
+      pending={composerState.pending}
+      onChangeText={composerState.onChangeText}
+      onSend={onSendNote}
+      onCancel={composerState.onClose}
+      testID={`${testIDPrefix}-note-${question.id}-${option.id}`}
+    />
   );
 }
 
@@ -419,7 +646,10 @@ function OptionList({
   selected,
   disabled,
   httpBase,
+  composerState,
   onChoose,
+  onOpenNote,
+  onSendNote,
   onToggle,
   onOpenMedia,
   shorthand,
@@ -431,7 +661,10 @@ function OptionList({
   selected: readonly string[];
   disabled: boolean;
   httpBase: string | null;
+  composerState: ComposerState;
   onChoose: (id: string) => void;
+  onOpenNote: (id: string) => void;
+  onSendNote: () => void;
   onToggle: (id: string) => void;
   onOpenMedia: (optionId: string) => void;
   shorthand?: ForgeShorthand | null;
@@ -444,15 +677,30 @@ function OptionList({
     : styles.optionRowRaisedHoverable;
   if (kind === "confirm")
     return (
-      <View style={styles.actions}>
+      <View style={styles.stack}>
+        <View style={styles.actions}>
+          {options.map((option) => (
+            <OptionWithNote
+              key={option.id}
+              question={question}
+              option={option}
+              recommended={recommended.has(option.id)}
+              disabled={disabled}
+              composerState={composerState}
+              onChoose={onChoose}
+              onOpenNote={onOpenNote}
+              testIDPrefix={testIDPrefix}
+            />
+          ))}
+        </View>
         {options.map((option) => (
-          <OptionButton
+          <OptionNoteBox
             key={option.id}
+            question={question}
             option={option}
-            recommended={recommended.has(option.id)}
-            disabled={disabled}
-            onChoose={onChoose}
-            testID={`${testIDPrefix}-option-${question.id}-${option.id}`}
+            composerState={composerState}
+            onSendNote={onSendNote}
+            testIDPrefix={testIDPrefix}
           />
         ))}
       </View>
@@ -467,15 +715,16 @@ function OptionList({
             testID={`${testIDPrefix}-choice-row-${question.id}-${option.id}`}
           >
             <View style={styles.optionRow}>
-              <View style={styles.optionButtonWrap}>
-                <OptionButton
-                  option={option}
-                  recommended={recommended.has(option.id)}
-                  disabled={disabled}
-                  onChoose={onChoose}
-                  testID={`${testIDPrefix}-option-${question.id}-${option.id}`}
-                />
-              </View>
+              <OptionWithNote
+                question={question}
+                option={option}
+                recommended={recommended.has(option.id)}
+                disabled={disabled}
+                composerState={composerState}
+                onChoose={onChoose}
+                onOpenNote={onOpenNote}
+                testIDPrefix={testIDPrefix}
+              />
               <OptionMediaTile
                 option={option}
                 httpBase={httpBase}
@@ -492,6 +741,13 @@ function OptionList({
                 {option.description}
               </LinkedText>
             ) : null}
+            <OptionNoteBox
+              question={question}
+              option={option}
+              composerState={composerState}
+              onSendNote={onSendNote}
+              testIDPrefix={testIDPrefix}
+            />
           </View>
         ))}
       </View>
@@ -538,28 +794,35 @@ function OptionList({
 function OptionButton({
   option,
   recommended,
+  filled,
+  chosen,
   disabled,
   onChoose,
   testID,
 }: {
   option: QuestionOption;
   recommended: boolean;
+  filled: boolean;
+  chosen: boolean;
   disabled: boolean;
   onChoose: (id: string) => void;
   testID: string;
 }) {
   const press = useCallback(() => onChoose(option.id), [onChoose, option.id]);
+  const label = optionButtonLabel(option);
+  const accessibilityState = useMemo(() => ({ disabled, selected: chosen }), [chosen, disabled]);
   return (
     <Button
-      variant={recommended ? "default" : "secondary"}
+      variant={filled ? "default" : "secondary"}
       size="md"
       leftIcon={recommended ? Sparkles : undefined}
       disabled={disabled}
       onPress={press}
-      accessibilityLabel={recommended ? `${option.label}, recommended` : option.label}
+      accessibilityLabel={recommended ? `${label}, recommended` : label}
+      accessibilityState={accessibilityState}
       testID={testID}
     >
-      {option.label}
+      {label}
     </Button>
   );
 }
@@ -602,11 +865,6 @@ function CheckRow({
       </View>
     </PressHighlight>
   );
-}
-
-function extraPlaceholder(extra: Exclude<Extra, null>, multi: boolean): string {
-  if (extra === "other") return "Your own answer";
-  return multi ? "Note sent with your selection" : "Note sent with the option you choose";
 }
 
 function multiRange(input: AgentQuestion["input"], total: number): { min: number; max: number } {
@@ -683,7 +941,20 @@ const styles = StyleSheet.create((theme) => ({
   },
   optionRowSidebarHoverable: hoverStyle({ backgroundColor: theme.colors.surfaceSidebarHover }),
   optionRowRaisedHoverable: hoverStyle({ backgroundColor: theme.colors.surface2 }),
-  optionButtonWrap: { flexShrink: 1, alignItems: "flex-start" },
+  optionWithNote: {
+    flexDirection: "row",
+    alignItems: "center",
+    flexShrink: 1,
+    gap: theme.spacing[1],
+  },
+  composer: { gap: theme.spacing[2], width: "100%" },
+  composerActions: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    alignItems: "center",
+    justifyContent: "flex-end",
+    gap: theme.spacing[2],
+  },
   optionCheckWrap: { flex: 1, minWidth: 0, gap: theme.spacing[0.5] },
   checkRow: {
     flexDirection: "row",

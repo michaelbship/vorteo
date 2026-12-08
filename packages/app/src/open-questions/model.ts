@@ -2,6 +2,7 @@ import {
   questionOptions,
   type AgentQuestion,
   type QuestionAnswerSource,
+  type QuestionOption,
 } from "@getpaseo/protocol/agent-questions";
 import type { Agent } from "@/stores/session-store";
 import type { TodoEntry } from "@/types/stream";
@@ -100,6 +101,12 @@ export function composeOptionAnswer(
         ? "recommended"
         : "option",
   };
+}
+
+/** An answer that needs the owner's words ends in an ellipsis, the usual sign that more input follows. */
+export function optionButtonLabel(option: Pick<QuestionOption, "label" | "needsNote">): string {
+  if (!option.needsNote || /(…|\.\.\.)$/.test(option.label)) return option.label;
+  return `${option.label}…`;
 }
 
 export function composeTextAnswer(question: AgentQuestion, text: string): ComposedAnswer {
