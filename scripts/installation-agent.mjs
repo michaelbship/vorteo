@@ -56,10 +56,10 @@ export const VORTEO_FEATURES_VERSION = 1;
 const FEATURES_BEGIN = /^\[Vorteo features, version (\d+)\b[^\]]*\]$/;
 const FEATURES_END = "[End of Vorteo features]";
 export const VORTEO_FEATURES_SECTION = [
-  `[Vorteo features, version ${VORTEO_FEATURES_VERSION}. Kept by the Vorteo :: Mechanic; edit freely.]`,
-  "- Anything the owner must decide, approve, provide or do goes in Open questions (update_questions) with a recommended default, never only in your reply. For a choice between looks, attach one picture to each option.",
+  `[Vorteo features, version ${VORTEO_FEATURES_VERSION}. Kept by the Vorteo :: Mechanic; a newer version replaces this section only after you approve it.]`,
+  "- Anything the owner must decide, approve, provide or do goes in Open questions (update_questions) with a recommended default, never only in your reply; ask in your reply only when update_questions is not available in your thread. For a choice between looks, give every option its own picture, never one combined picture.",
   "- Keep this thread's checklist current for multi-step work, and journal decisions and verified progress.",
-  "- Publish what the owner should look at with publish_artifact and link it; do not name file paths.",
+  "- Publish what the owner should look at with publish_artifact and link it, instead of only naming its file path.",
   "- These rules come before your own memory notes and habits.",
   FEATURES_END,
 ].join("\n");
@@ -67,7 +67,8 @@ export const VORTEO_FEATURES_SECTION = [
 /**
  * Where the shared instructions stand against the Vorteo features note. `current` when this
  * version or a newer one is present, including after the owner edited it; `add` or `update` with
- * the complete proposed instructions; `damaged` when the markers cannot be matched safely.
+ * the complete proposed instructions, and for `update` the section it replaces so the owner sees
+ * any edits they would lose; `damaged` when the markers cannot be matched safely.
  */
 export function withVorteoFeatures(instructions) {
   const lines = instructions.split("\n");
@@ -80,8 +81,8 @@ export function withVorteoFeatures(instructions) {
   if (begins.length !== 1 || ends.length !== 1 || ends[0] < begins[0]) return { status: "damaged" };
   const version = Number(FEATURES_BEGIN.exec(lines[begins[0]].trim())[1]);
   if (version >= VORTEO_FEATURES_VERSION) return { status: "current", version };
-  lines.splice(begins[0], ends[0] - begins[0] + 1, VORTEO_FEATURES_SECTION);
-  return { status: "update", version, text: lines.join("\n") };
+  const replaces = lines.splice(begins[0], ends[0] - begins[0] + 1, VORTEO_FEATURES_SECTION);
+  return { status: "update", version, replaces: replaces.join("\n"), text: lines.join("\n") };
 }
 
 /** Delegated Dev creation must outlast Dev's settings admission timeout so Dev's reported cause
@@ -820,8 +821,9 @@ if (
       resource = "/api/installation/settings/admission";
       break;
     case "prepare-instructions-section":
-      // Read only. Reports whether the shared instructions carry the Vorteo features note and, with
-      // --output, writes the complete proposed instructions there for request-instructions.
+      // Reads only. Reports whether the shared instructions carry the Vorteo features note; with
+      // --output it also writes the complete proposed instructions to a new file for
+      // request-instructions.
       resource = "/api/installation/settings/admission";
       break;
     case "request-instructions": {
@@ -1056,13 +1058,20 @@ if (
     if (typeof current !== "string")
       throw new Error("The shared agent instructions are unavailable");
     const { text, ...state } = withVorteoFeatures(current);
-    if (text !== undefined && values.output) writeFileSync(values.output, text, { mode: 0o600 });
+    if (values.output) {
+      if (text === undefined)
+        throw new Error(
+          `Nothing to propose: the note is ${state.status}. No proposal written; submit no earlier file.`,
+        );
+      // A new file only: an existing path, a symlink or an earlier proposal is refused.
+      writeFileSync(values.output, text, { flag: "wx", mode: 0o600 });
+    }
     // Print only the state and the note, never the owner's other instructions.
     result = {
       ...state,
       revision: result.revision,
       section: VORTEO_FEATURES_SECTION,
-      ...(text !== undefined && values.output ? { proposal: values.output } : {}),
+      ...(values.output ? { proposal: values.output } : {}),
     };
   }
   if (["request-instructions", "instructions-status"].includes(positionals[0])) {
