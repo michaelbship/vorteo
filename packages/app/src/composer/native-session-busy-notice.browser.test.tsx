@@ -3,12 +3,17 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { page } from "vitest/browser";
 import { i18n } from "@/i18n/i18next";
-import { NativeSessionBusyNotice } from "./native-session-busy-notice";
+import { NativeSessionBusyNotice, NativeSessionMissingNotice } from "./native-session-busy-notice";
 
 const continueAgentInNativeCopy = vi.fn(async (_agentId: string, _sessionId: string) => {});
+const startAgentNativeSessionFresh = vi.fn(async (_agentId: string, _sessionId: string) => {});
 vi.mock("@/stores/session-store", () => ({
   useSessionStore: {
-    getState: () => ({ sessions: { "server-1": { client: { continueAgentInNativeCopy } } } }),
+    getState: () => ({
+      sessions: {
+        "server-1": { client: { continueAgentInNativeCopy, startAgentNativeSessionFresh } },
+      },
+    }),
   },
 }));
 vi.mock("@/runtime/host-features", () => ({ useHostFeature: () => true }));
@@ -67,4 +72,24 @@ test("try again sends the draft, and a refusal that allows no copy offers none",
 
   expect(onSend).toHaveBeenCalledTimes(1);
   expect(continueAgentInNativeCopy).not.toHaveBeenCalled();
+});
+
+test("starting a new session where the conversation is gone, then sending the draft", async () => {
+  const sent: string[] = [];
+  startAgentNativeSessionFresh.mockImplementationOnce(async () => {
+    sent.push("started");
+  });
+  const props = {
+    serverId: "server-1",
+    agentId: "agent-1",
+    sending: false,
+    refusal: { kind: "native_session_missing", sessionId: "claude-1", canStartFresh: true },
+    onSend: () => sent.push("sent"),
+  };
+  act(() => root.render(<NativeSessionMissingNotice {...props} />));
+
+  await page.getByTestId("composer-native-session-missing-start").click();
+
+  await expect.poll(() => sent).toEqual(["started", "sent"]);
+  expect(startAgentNativeSessionFresh).toHaveBeenCalledWith("agent-1", "claude-1");
 });

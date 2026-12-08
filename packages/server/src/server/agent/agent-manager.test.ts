@@ -72,10 +72,15 @@ import { projectTimelineRows } from "./timeline-projection.js";
 
 import { getOpenAgentTabLabel, PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
 
-import { startAgentRun, setupFinishNotification } from "./agent-prompt.js";
+import { sendPromptToAgent, startAgentRun, setupFinishNotification } from "./agent-prompt.js";
 
 import { StaleProviderSessionError } from "./stale-provider-session-error.js";
-import { findNativeSessionBusyError, NativeSessionBusyError } from "./native-session-busy.js";
+import {
+  findNativeSessionBusyError,
+  findNativeSessionMissingError,
+  NativeSessionBusyError,
+  NativeSessionMissingError,
+} from "./native-session-busy.js";
 
 import { ensureAgentLoaded, ensureUnarchivedAgentLoaded } from "./agent-loading.js";
 
@@ -4973,6 +4978,183 @@ test("a thread another program writes continues in a native copy, forked once", 
     });
   } finally {
     for (const agent of manager.listAgents()) await manager.closeAgent(agent.id);
+    await storage.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test("a thread whose saved conversation is gone starts a new session here, marked for good", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-fresh-session-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  let created = 0;
+  class FreshSessionClient extends TestAgentClient {
+    constructor() {
+      super("claude");
+    }
+    override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+      const session = new TestAgentSession(config);
+      // Like Claude, a new session has no id until its first turn; the first one has had turns.
+      const n = ++created;
+      let sessionId: string | null = n === 1 ? "claude-session-1" : null;
+      session.describePersistence = () => (sessionId ? { provider: "claude", sessionId } : null);
+      const runtimeInfo = session.getRuntimeInfo.bind(session);
+      session.getRuntimeInfo = async () => ({ ...(await runtimeInfo()), sessionId });
+      const startTurn = session.startTurn.bind(session);
+      session.startTurn = async (...args: Parameters<AgentSession["startTurn"]>) => {
+        sessionId ??= `claude-session-${n}`;
+        return startTurn(...args);
+      };
+      return session;
+    }
+  }
+  const client = new FreshSessionClient();
+  const manager = new AgentManager({ clients: { claude: client }, registry: storage, logger });
+  let reloaded: AgentManager | undefined;
+  try {
+    const agent = await manager.createAgent({ provider: "claude", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    await manager.closeAgent(agent.id);
+    await storage.flush();
+
+    await manager.startFreshNativeSession(agent.id, { expectedSessionId: "claude-session-1" });
+    // A second press, or the same notice on another device, finds the thread already on a new
+    // session and quietly does nothing.
+    await manager.startFreshNativeSession(agent.id, { expectedSessionId: "claude-session-1" });
+    expect(created).toBe(2);
+    const record = await storage.get(agent.id);
+    expect(record?.persistence?.sessionId).not.toBe("claude-session-1");
+    expect(record?.profileSwitches?.at(-1)?.marker).toMatchObject({
+      type: "profile_switch",
+      reason: "manual",
+      carriedContextChars: 0,
+      nativeSessionLost: true,
+    });
+    // The app then sends the kept message, the new session's first turn.
+    await manager.runAgent(agent.id, "the kept message");
+    await storage.flush();
+    expect((await storage.get(agent.id))?.persistence?.sessionId).toBe("claude-session-2");
+
+    // The note stays in the thread after the daemon reloads it.
+    for (const live of manager.listAgents()) await manager.closeAgent(live.id);
+    await storage.flush();
+    reloaded = new AgentManager({ clients: { claude: client }, registry: storage, logger });
+    await ensureAgentLoaded(agent.id, { agentManager: reloaded, agentStorage: storage, logger });
+    expect(reloaded.getTimeline(agent.id)).toContainEqual(
+      expect.objectContaining({ type: "profile_switch", nativeSessionLost: true }),
+    );
+  } finally {
+    for (const live of reloaded?.listAgents() ?? []) await reloaded?.closeAgent(live.id);
+    for (const live of manager.listAgents()) await manager.closeAgent(live.id);
+    await storage.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test("starting fresh is refused while the provider still has the conversation", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-fresh-recheck-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  let gone = false;
+  let created = 0;
+  class CheckedSession extends TestAgentSession {
+    async verifyResumableConversation(): Promise<void> {
+      if (gone) throw new NativeSessionMissingError({ provider: "claude", sessionId: "kept" });
+    }
+  }
+  class CheckedClient extends TestAgentClient {
+    constructor() {
+      super("claude");
+    }
+    override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+      const session = new CheckedSession(config);
+      const sessionId = ++created === 1 ? "kept" : null;
+      session.describePersistence = () => (sessionId ? { provider: "claude", sessionId } : null);
+      const runtimeInfo = session.getRuntimeInfo.bind(session);
+      session.getRuntimeInfo = async () => ({ ...(await runtimeInfo()), sessionId });
+      return session;
+    }
+  }
+  const manager = new AgentManager({
+    clients: { claude: new CheckedClient() },
+    registry: storage,
+    logger,
+  });
+  try {
+    const agent = await manager.createAgent({ provider: "claude", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    await storage.flush();
+    // The transcript is back, or the request names a healthy thread: nothing is replaced.
+    await expect(
+      manager.startFreshNativeSession(agent.id, { expectedSessionId: "kept" }),
+    ).rejects.toThrow("still available");
+    expect(created).toBe(1);
+    gone = true;
+    await manager.startFreshNativeSession(agent.id, { expectedSessionId: "kept" });
+    expect(created).toBe(2);
+  } finally {
+    for (const live of manager.listAgents()) await manager.closeAgent(live.id);
+    await storage.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test("a send to a lost saved conversation is refused before anything is recorded", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-lost-conversation-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  let started = 0;
+  class LostConversationSession extends TestAgentSession {
+    async verifyResumableConversation(): Promise<void> {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      throw new NativeSessionMissingError({ provider: "claude", sessionId: "gone-session" });
+    }
+    override async startTurn(): Promise<{ turnId: string }> {
+      started += 1;
+      return { turnId: "never" };
+    }
+  }
+  class LostConversationClient extends TestAgentClient {
+    constructor() {
+      super("claude");
+    }
+    override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+      return new LostConversationSession(config);
+    }
+  }
+  const manager = new AgentManager({
+    clients: { claude: new LostConversationClient() },
+    registry: storage,
+    logger,
+  });
+  try {
+    const agent = await manager.createAgent({ provider: "claude", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    // The owner's send: refused before the message is recorded, so it is not shown as sent.
+    await expect(
+      sendPromptToAgent({
+        agentManager: manager,
+        agentStorage: storage,
+        agentId: agent.id,
+        prompt: "continue",
+        logger,
+      }),
+    ).rejects.toBeInstanceOf(NativeSessionMissingError);
+    expect(manager.getTimeline(agent.id).filter((item) => item.type === "user_message")).toEqual(
+      [],
+    );
+    // A run started directly is refused as its turn starts.
+    await expect(startAgentRun(manager, agent.id, "continue", logger)).resolves.toEqual({
+      disposition: "turn_started",
+    });
+    const startError = await manager.waitForAgentRunStart(agent.id).then(
+      () => null,
+      (error: unknown) => error,
+    );
+    expect(findNativeSessionMissingError(startError)).not.toBeNull();
+    expect(started).toBe(0);
+  } finally {
+    for (const live of manager.listAgents()) await manager.closeAgent(live.id);
     await storage.flush();
     rmSync(workdir, { recursive: true, force: true });
   }

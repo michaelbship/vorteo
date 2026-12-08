@@ -191,6 +191,43 @@ async function readSources(home: string, signal: AbortSignal, unavailable: strin
   return { config, named };
 }
 
+/** The optional sources the private settings can name; each is set up by hand. */
+const OPTIONAL_SOURCES = [
+  "repositories",
+  "factories",
+  "newsletter",
+  "newsletterCampaign",
+  "syn3h",
+] as const;
+
+/**
+ * Which optional sources the private settings name, so the Dashboard can tell an owner who set
+ * up none what sources are. No file names none. An unreadable file names nothing we can know, so
+ * the answer is unknown rather than none. An empty list names nothing.
+ */
+export async function readNamedDashboardSources(
+  home: string,
+  signal: AbortSignal,
+): Promise<string[] | undefined> {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(
+      await readFile(path.join(home, "dashboard", "sources.json"), { encoding: "utf8", signal }),
+    );
+  } catch (error) {
+    signal.throwIfAborted();
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") return [];
+    return undefined;
+  }
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return undefined;
+  const settings = raw as Record<string, unknown>;
+  return OPTIONAL_SOURCES.filter((key) => {
+    const value = settings[key];
+    if (value === undefined || value === null) return false;
+    return !Array.isArray(value) || value.length > 0;
+  });
+}
+
 export async function collectDashboardSources(
   home: string,
   now: Date,

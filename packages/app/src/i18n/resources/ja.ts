@@ -131,6 +131,14 @@ export const ja: TranslationResources = {
     },
   },
   composer: {
+    nativeSessionMissing: {
+      message:
+        "Claude はこの会話を保持していません。保存された記録が消えています。メッセージは送信されず、入力欄に残っています。",
+      why: "Claude は、長く保持する設定がない限り、保存された会話を 30 日後に削除します。",
+      startFresh: "ここで新しい Claude セッションを開始",
+      startFreshHint:
+        "Claude は以前の会話を参照できません。新しいセッションの開始位置はこのスレッド内のメモで示されます。",
+    },
     nativeSessionBusy: {
       message:
         "{{holder}}がこの会話を開いているため、Vorteo から書き込めません。メッセージは送信されず、入力欄に残っています。",

@@ -1,5 +1,5 @@
 import { EventEmitter } from "node:events";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ChildProcess } from "node:child_process";
@@ -14,6 +14,8 @@ import { createTestLogger } from "../../../../test-utils/test-logger.js";
 import * as spawnUtils from "../../../../utils/spawn.js";
 import type { AgentStreamEvent } from "../../agent-sdk-types.js";
 import { ClaudeAgentClient } from "./agent.js";
+import { claudeProjectDir } from "./project-dir.js";
+import { NativeSessionMissingError } from "../../native-session-busy.js";
 import type { ClaudeQueryInput } from "./query.js";
 
 interface QueryMockOptions {
@@ -492,6 +494,48 @@ describe("Claude runtime exit", () => {
         provider: "claude",
         event: { type: "upsert", id: "toolu_workflow", status: "failed" },
       });
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("refuses a turn when a saved conversation's transcript is gone", async () => {
+    const queryFactory = vi.fn(() => createQueryMock(COMPLETED_TURN_EVENTS));
+    vi.spyOn(spawnUtils, "spawnProcess").mockReturnValue(createChildProcessStub());
+    const client = new ClaudeAgentClient({
+      logger: createTestLogger(),
+      queryFactory,
+      resolveBinary: async () => "/test/claude/bin",
+    });
+    const goneId = "6f1e2d3c-4b5a-4987-8a6b-5c4d3e2f1a0b";
+    const session = await client.resumeSession(
+      { provider: "claude", sessionId: goneId, nativeHandle: goneId },
+      { cwd: process.cwd() },
+    );
+    try {
+      // No projects folder at all more likely means Claude keeps them elsewhere than that it
+      // deleted this conversation: the check cannot tell, and the send goes ahead.
+      await expect(session.verifyResumableConversation?.()).resolves.toBeUndefined();
+
+      // Claude deleted the transcript (its 30-day cleanup, by default): the daemon's check
+      // before the turn refuses, and no Claude process is started.
+      mkdirSync(join(configDirectory, "projects"), { recursive: true });
+      await expect(session.verifyResumableConversation?.()).rejects.toSatisfy(
+        (error) => error instanceof NativeSessionMissingError && error.sessionId === goneId,
+      );
+      // Opening the thread lists its commands, and a setting may change before a send: neither
+      // starts a Claude process that would exit with an error in the thread.
+      await expect(session.listCommands?.()).rejects.toBeInstanceOf(NativeSessionMissingError);
+      await expect(session.setModel?.("claude-sonnet-4-6")).rejects.toBeInstanceOf(
+        NativeSessionMissingError,
+      );
+      expect(queryFactory).not.toHaveBeenCalled();
+
+      // With the transcript in place the same thread passes the check.
+      const projectDir = await claudeProjectDir(process.cwd(), { configDir: configDirectory });
+      mkdirSync(projectDir, { recursive: true });
+      writeFileSync(join(projectDir, `${goneId}.jsonl`), "");
+      await expect(session.verifyResumableConversation?.()).resolves.toBeUndefined();
     } finally {
       await session.close();
     }

@@ -129,6 +129,14 @@ export const ko: TranslationResources = {
     },
   },
   composer: {
+    nativeSessionMissing: {
+      message:
+        "Claude에 이 대화가 더 이상 없습니다. 저장된 기록이 사라졌습니다. 메시지는 전송되지 않았으며 입력란에 그대로 있습니다.",
+      why: "Claude는 더 오래 보관하도록 설정하지 않으면 저장된 대화를 30일 후에 삭제합니다.",
+      startFresh: "여기서 새 Claude 세션 시작",
+      startFreshHint:
+        "Claude는 이전 대화를 볼 수 없습니다. 이 스레드의 메모가 새 세션의 시작 위치를 표시합니다.",
+    },
     nativeSessionBusy: {
       message:
         "{{holder}}에서 이 대화를 열고 있어 Vorteo가 쓸 수 없습니다. 메시지는 전송되지 않았으며 입력란에 그대로 있습니다.",

@@ -20,6 +20,10 @@ import { readCarriedInstructions } from "./context.js";
 import { createTestLogger } from "../../../test-utils/test-logger.js";
 import { resolveAndValidateCreateAgentMode } from "../create-agent-mode.js";
 import { AgentManager } from "../agent-manager.js";
+import {
+  NativeSessionMissingError,
+  findNativeSessionMissingError,
+} from "../native-session-busy.js";
 import { ProviderSnapshotManager } from "../provider-snapshot-manager.js";
 import { claudeProjectDirSync } from "../providers/claude/project-dir.js";
 import {
@@ -1724,6 +1728,50 @@ test.each([
       }
     } finally {
       owner.queue.close();
+      await manager.flush();
+      cleanup();
+    }
+  },
+);
+
+test.each([
+  { outcome: "carried", checked: false },
+  { outcome: "same account", checked: true },
+  { outcome: "declined", checked: true },
+] as const)(
+  "the saved-conversation check is left to a carried session only until it is confirmed ($outcome)",
+  async ({ outcome, checked }) => {
+    let checks = 0;
+    const scenario = await switchWithinFamily(outcome, async (context) => {
+      // Every session the switch can open would refuse if asked.
+      for (const client of [context.codex, context.second]) {
+        const refuseWhenAsked = (session: AgentSession) =>
+          Object.assign(session, {
+            verifyResumableConversation: async () => {
+              checks += 1;
+              throw new NativeSessionMissingError({ provider: client.provider, sessionId: "gone" });
+            },
+          });
+        const create = client.createSession.bind(client);
+        const resume = client.resumeSession.bind(client);
+        client.createSession = async (config) => refuseWhenAsked(await create(config));
+        client.resumeSession = async (handle) => refuseWhenAsked(await resume(handle));
+      }
+    });
+    const { second, agent, manager, record, cleanup } = scenario;
+    try {
+      // A carry to another account waits for its first turn; a profile change on the same
+      // account carries its session with nothing to confirm, so it is checked as usual.
+      expect(Boolean(record.unconfirmedCarry)).toBe(!checked);
+      second.script.outcomes.push({ reply: "tests added" });
+      const failure = await manager.runAgent(agent.id, "add tests").then(
+        () => null,
+        (error: unknown) => error,
+      );
+      // A failed unconfirmed carry has its own recovery (#833); everything else is checked.
+      expect(findNativeSessionMissingError(failure) !== null).toBe(checked);
+      expect(checks).toBe(checked ? 1 : 0);
+    } finally {
       await manager.flush();
       cleanup();
     }

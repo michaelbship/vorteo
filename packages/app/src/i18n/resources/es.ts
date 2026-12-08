@@ -235,6 +235,14 @@ export const es: TranslationResources = {
     },
   },
   composer: {
+    nativeSessionMissing: {
+      message:
+        "Claude ya no tiene esta conversación: su transcripción guardada ya no existe. Tu mensaje no se envió y sigue en el cuadro.",
+      why: "Claude elimina las conversaciones guardadas después de 30 días, salvo que esté configurado para conservarlas más tiempo.",
+      startFresh: "Iniciar aquí una sesión nueva de Claude",
+      startFreshHint:
+        "Claude no verá la conversación anterior. Una nota en este hilo marca dónde empieza la sesión nueva.",
+    },
     nativeSessionBusy: {
       message:
         "{{holder}} tiene esta conversación abierta, así que Vorteo no puede escribir en ella. Tu mensaje no se envió y sigue en el cuadro.",

@@ -5,7 +5,7 @@ import type { Logger } from "pino";
 import { z } from "zod";
 import { DashboardSampleSchema, type DashboardSample } from "@getpaseo/protocol/messages";
 import { writeJsonFileAtomic } from "./atomic-file.js";
-import { collectDashboardSources } from "./dashboard-sources.js";
+import { collectDashboardSources, readNamedDashboardSources } from "./dashboard-sources.js";
 import {
   dashboardScopedHistoryAvailable,
   writeDashboardScopeHistory,
@@ -144,7 +144,13 @@ export function createDashboardCollector(
       const { values } = observation;
       signal.throwIfAborted();
       const unavailable = await collectSources(home, new Date(now), values, signal);
-      history.push({ at: new Date(now).toISOString(), values, unavailable });
+      const namedSources = await readNamedDashboardSources(home, signal);
+      history.push({
+        at: new Date(now).toISOString(),
+        values,
+        unavailable,
+        ...(namedSources ? { namedSources } : {}),
+      });
     }
     signal.throwIfAborted();
     const file = historyFile(home);

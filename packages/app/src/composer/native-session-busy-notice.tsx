@@ -110,6 +110,69 @@ export function NativeSessionBusyNotice({
   );
 }
 
+/**
+ * A send refused because the provider no longer has the thread's saved conversation (Claude
+ * deletes transcripts after its retention period). Nothing was sent and the draft stays in the
+ * composer. The owner can start a new session in the same thread, which then carries the draft.
+ */
+export function NativeSessionMissingNotice({
+  serverId,
+  agentId,
+  refusal,
+  onSend,
+  sending,
+}: NativeSessionBusyNoticeProps) {
+  const { t } = useTranslation();
+  const hostCanStart = useHostFeature(serverId, "agentNativeSessionStartFresh");
+  const canStart = hostCanStart && refusal.canStartFresh === true;
+  const [starting, setStarting] = useState(false);
+  const [startError, setStartError] = useState<string | null>(null);
+  const startFresh = useCallback(async () => {
+    const client = useSessionStore.getState().sessions[serverId]?.client;
+    if (!client) {
+      setStartError(t("composer.nativeSessionBusy.reconnect"));
+      return;
+    }
+    setStarting(true);
+    setStartError(null);
+    try {
+      await client.startAgentNativeSessionFresh(agentId, refusal.sessionId);
+      onSend();
+    } catch (error) {
+      setStartError(toErrorMessage(error));
+    } finally {
+      setStarting(false);
+    }
+  }, [serverId, agentId, refusal.sessionId, onSend, t]);
+  return (
+    <View style={styles.notice} testID="composer-native-session-missing">
+      <Text accessibilityRole="alert" style={styles.message}>
+        {t("composer.nativeSessionMissing.message")}
+      </Text>
+      <Text style={styles.hint}>{t("composer.nativeSessionMissing.why")}</Text>
+      {canStart ? (
+        <>
+          <View style={styles.actions}>
+            <Button
+              variant="outline"
+              size="sm"
+              loading={starting}
+              disabled={sending}
+              onPress={startFresh}
+              testID="composer-native-session-missing-start"
+            >
+              {t("composer.nativeSessionMissing.startFresh")}
+            </Button>
+          </View>
+          <Text style={startError ? styles.message : styles.hint}>
+            {startError ?? t("composer.nativeSessionMissing.startFreshHint")}
+          </Text>
+        </>
+      ) : null}
+    </View>
+  );
+}
+
 const styles = StyleSheet.create((theme) => ({
   notice: { gap: theme.spacing[2], paddingBottom: theme.spacing[2] },
   message: { color: theme.colors.palette.red[500], fontSize: theme.fontSize.base },
