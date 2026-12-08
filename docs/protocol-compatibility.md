@@ -356,7 +356,7 @@ Enable readiness and the capability only when all accepted condition kinds have 
 
 ## Moving a thread
 
-Daemons advertise optional `features.agentMove` when they accept `agent.move.request`, which moves a thread to another workspace on the same daemon, and answer with `agent.move.response`. Both are new namespaced messages; a client sends the request only after it saw the capability, so older daemons never receive it. The response reuses the common action payload and adds an optional `refusal` string, kept open so newer daemons can add reasons; clients show `error` and treat an unknown `refusal` as a plain failure. No snapshot field changes: a moved thread's existing `workspaceId` and labels carry the result, and older clients regroup it from the ordinary thread and workspace updates.
+Daemons advertise optional `features.agentMove` when they accept `agent.move.request`, which moves a thread to another workspace on the same daemon, and answer with `agent.move.response`. Both are new namespaced messages; a client sends the request only after it saw the capability, so older daemons never receive it. The request may carry an optional `callerAgentId` naming the thread on whose behalf a client asks, which applies that thread's project limit; a client that omits it asks as the owner. The response reuses the common action payload and adds an optional `refusal` string, kept open so newer daemons can add reasons; clients show `error` and treat an unknown `refusal` as a plain failure. No snapshot field changes: a moved thread's existing `workspaceId` and labels carry the result, and older clients regroup it from the ordinary thread and workspace updates.
 
 ## Thread journals
 

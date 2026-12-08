@@ -372,20 +372,36 @@ function moveEachForTool(
 interface MoveAgentToolResult {
   agentId: string;
   moved: boolean;
+  /** Why the daemon refused, when it did. */
+  refusal?: string;
   error?: string;
+  /** How many artifact versions went with the thread, and how many stayed in the old workspace. */
+  artifacts?: { moved: number; stayed: number };
+  /** The thread moved but its artifacts did not; calling again for the same thread retries them. */
+  artifactsError?: string;
 }
 
-/** A refused move is a result the caller reads, so one refusal does not fail the whole call. */
+/**
+ * Every outcome of one thread's move is a result. A call that threw part-way would not say
+ * which of the earlier threads had already moved.
+ */
 async function moveForTool(
   dependencies: AgentMoveDependencies,
   request: AgentMoveRequest,
 ): Promise<MoveAgentToolResult> {
+  const { agentId } = request;
   try {
-    await moveAgentCommand(dependencies, request);
-    return { agentId: request.agentId, moved: true };
+    const { artifacts } = await moveAgentCommand(dependencies, request);
+    return "failed" in artifacts
+      ? { agentId, moved: true, artifactsError: artifacts.failed }
+      : { agentId, moved: true, artifacts };
   } catch (error) {
-    if (!(error instanceof AgentMoveRefusal)) throw error;
-    return { agentId: request.agentId, moved: false, error: error.message };
+    return {
+      agentId,
+      moved: false,
+      ...(error instanceof AgentMoveRefusal ? { refusal: error.code } : {}),
+      error: error instanceof Error ? error.message : String(error),
+    };
   }
 }
 
@@ -3398,14 +3414,21 @@ function createToolCatalog(
     {
       title: "Move threads",
       description:
-        "Move threads to another workspace of your project that uses the same folder. Each stays the same thread: its conversation, checklist, questions, journal and artifacts go with it, and a running turn is not interrupted. Files, terminals and scripts stay with the folder.",
+        "Move threads to another workspace of your project that uses the same folder. Each stays the same thread: its conversation, checklist, questions, journal and artifacts go with it, and a running turn is not interrupted. Nothing else follows: its sub-agents, the terminals and scripts it started and its browser tabs stay with the OLD workspace, and archiving that workspace later archives or stops them. Check each result: artifacts.stayed counts versions left in the old workspace, and artifactsError means the thread moved but its artifacts did not (call again for that thread to retry).",
       inputSchema: {
         agentIds: z.array(z.string()).min(1).max(50).describe("Threads to move."),
         workspaceId: z.string().min(1).describe("Workspace the threads should live in."),
       },
       outputSchema: {
         results: z.array(
-          z.object({ agentId: z.string(), moved: z.boolean(), error: z.string().optional() }),
+          z.object({
+            agentId: z.string(),
+            moved: z.boolean(),
+            refusal: z.string().optional(),
+            error: z.string().optional(),
+            artifacts: z.object({ moved: z.number(), stayed: z.number() }).optional(),
+            artifactsError: z.string().optional(),
+          }),
         ),
       },
     },

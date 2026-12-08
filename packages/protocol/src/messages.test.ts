@@ -353,6 +353,13 @@ describe("agent detach RPC", () => {
       workspaceId: "wks_destination",
       requestId: "req-move",
     });
+    const onBehalf = SessionInboundMessageSchema.parse({
+      type: "agent.move.request",
+      agentId: "thread-1",
+      workspaceId: "wks_destination",
+      callerAgentId: "thread-that-asked",
+      requestId: "req-move-2",
+    });
     const response = SessionOutboundMessageSchema.parse({
       type: "agent.move.response",
       payload: {
@@ -380,6 +387,7 @@ describe("agent detach RPC", () => {
       payload: { accepted: false, refusal: "a-reason-added-by-a-newer-daemon" },
     });
     expect(info?.features?.agentMove).toBe(true);
+    expect(onBehalf).toMatchObject({ callerAgentId: "thread-that-asked" });
   });
 
   test("parses the workspace-targeted session import feature gate", () => {

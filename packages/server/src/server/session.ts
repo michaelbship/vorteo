@@ -3629,7 +3629,7 @@ export class Session {
       case "agent.native_session.start_fresh.request":
         return this.handleStartFreshNativeSessionRequest(msg);
       case "agent.move.request":
-        return this.handleMoveAgentRequest(msg.agentId, msg.workspaceId, msg.requestId);
+        return this.handleMoveAgentRequest(msg);
       case "agent.profile.switch.request":
         return this.handleAgentProfileSwitchRequest(msg, source);
       case "agent.history_lookup.disable.request":
@@ -4791,20 +4791,30 @@ export class Session {
   }
 
   private async handleMoveAgentRequest(
-    agentId: string,
-    workspaceId: string,
-    requestId: string,
+    msg: Extract<SessionInboundMessage, { type: "agent.move.request" }>,
   ): Promise<void> {
+    const { agentId, workspaceId, requestId } = msg;
     try {
-      await moveAgentCommand(
+      const moved = await moveAgentCommand(
         {
           agentManager: this.agentManager,
           agentStorage: this.agentStorage,
           workspaceRegistry: this.workspaceRegistry,
           artifacts: this.agentManager.previews,
         },
-        { agentId, workspaceId, requester: { kind: "owner" } },
+        {
+          agentId,
+          workspaceId,
+          requester: msg.callerAgentId
+            ? { kind: "agent", agentId: msg.callerAgentId }
+            : { kind: "owner" },
+        },
       );
+      if ("failed" in moved.artifacts)
+        this.sessionLogger.warn(
+          { agentId, requestId, reason: moved.artifacts.failed },
+          "Thread moved but its artifacts did not",
+        );
       this.emit({
         type: "agent.move.response",
         payload: { requestId, agentId, accepted: true, error: null },

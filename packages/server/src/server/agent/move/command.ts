@@ -16,8 +16,11 @@ export interface AgentMoveDependencies {
   now?: () => Date;
 }
 
+/** The artifact step runs after the move and can fail on its own; the move still stands. */
+export type ArtifactsOutcome = PreviewsMoved | { failed: string };
+
 export interface AgentMoveOutcome extends AgentMoveResult {
-  artifacts: PreviewsMoved;
+  artifacts: ArtifactsOutcome;
 }
 
 /** The owner, or a thread acting through its tools. */
@@ -43,7 +46,7 @@ export async function moveAgentCommand(
   const source = await findThread(dependencies, request.agentId);
   if (!source) throw new AgentMoveRefusal("not-found", "This thread no longer exists.");
   if (source.workspaceId === request.workspaceId)
-    throw new AgentMoveRefusal("same-workspace", "This thread already lives in that workspace.");
+    return repeatArtifactStep(dependencies, source, request.workspaceId);
 
   const destination = await workspaceRegistry.get(request.workspaceId);
   if (!destination || destination.archivedAt)
@@ -67,11 +70,42 @@ export async function moveAgentCommand(
     at: (dependencies.now?.() ?? new Date()).toISOString(),
     by: request.requester.kind === "agent" ? request.requester.agentId : null,
   });
-  const artifacts = (await dependencies.artifacts?.moveThread(
-    request.agentId,
-    destination.workspaceId,
-  )) ?? { moved: 0, stayed: 0 };
-  return { ...moved, artifacts };
+  return {
+    ...moved,
+    artifacts: await moveArtifacts(dependencies, request.agentId, destination.workspaceId),
+  };
+}
+
+async function moveArtifacts(
+  dependencies: AgentMoveDependencies,
+  agentId: string,
+  workspaceId: string,
+): Promise<ArtifactsOutcome> {
+  if (!dependencies.artifacts) return { moved: 0, stayed: 0 };
+  try {
+    return await dependencies.artifacts.moveThread(agentId, workspaceId);
+  } catch (error) {
+    // The thread has already moved, so the failure is reported with the move, not instead of it.
+    return { failed: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+/**
+ * A thread already in the destination may have left artifacts behind: an earlier move's
+ * artifact step failed. Asking again repeats that step, which changes nothing when there is
+ * nothing left to bring.
+ */
+async function repeatArtifactStep(
+  dependencies: AgentMoveDependencies,
+  thread: { id: string; cwd: string },
+  workspaceId: string,
+): Promise<AgentMoveOutcome> {
+  const artifacts = await moveArtifacts(dependencies, thread.id, workspaceId);
+  const nothingToBring = !("failed" in artifacts) && artifacts.moved === 0;
+  if (nothingToBring)
+    throw new AgentMoveRefusal("same-workspace", "This thread already lives in that workspace.");
+  const placement = { workspaceId, cwd: thread.cwd };
+  return { agentId: thread.id, from: placement, to: placement, artifacts };
 }
 
 async function findThread(dependencies: AgentMoveDependencies, agentId: string) {

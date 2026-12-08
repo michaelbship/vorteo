@@ -149,6 +149,16 @@ class FakeClient implements AgentClient {
   }
 }
 
+/** Fails to read one thread's record, as a damaged file would. */
+class TestStorage extends AgentStorage {
+  unreadableId: string | null = null;
+
+  override async get(agentId: string) {
+    if (agentId === this.unreadableId) throw new Error("record unreadable");
+    return super.get(agentId);
+  }
+}
+
 class FakeWorkspaces {
   private readonly records = new Map<string, PersistedWorkspaceRecord>();
 
@@ -185,7 +195,7 @@ async function fixture() {
   mkdirSync(alpha);
   mkdirSync(beta);
   const logger = createTestLogger();
-  const storage = new AgentStorage(join(root, "agents"), logger);
+  const storage = new TestStorage(join(root, "agents"), logger);
   await storage.initialize();
   const codex = new FakeClient("codex");
   const manager = new AgentManager({ clients: { codex }, registry: storage, logger });
@@ -197,6 +207,8 @@ async function fixture() {
   workspaces.add(workspace("ws-alpha-elsewhere", alpha, { projectId: "project-two" }));
   workspaces.add(workspace("ws-beta", beta));
   const artifactMoves: string[] = [];
+  // What the artifact step does on its next calls; it moves two versions when nothing is queued.
+  const artifactSteps: Array<Error | { moved: number; stayed: number }> = [];
   const dependencies = {
     agentManager: manager,
     agentStorage: storage,
@@ -204,7 +216,9 @@ async function fixture() {
     artifacts: {
       moveThread: async (agentId: string, workspaceId: string) => {
         artifactMoves.push(`${agentId} to ${workspaceId}`);
-        return { moved: 2, stayed: 0 };
+        const step = artifactSteps.shift() ?? { moved: 2, stayed: 0 };
+        if (step instanceof Error) throw step;
+        return step;
       },
     },
     now: () => new Date(MOVED_AT),
@@ -226,6 +240,7 @@ async function fixture() {
     workspaces,
     dependencies,
     artifactMoves,
+    artifactSteps,
     moves,
     logger,
     createIn,
@@ -455,11 +470,21 @@ interface RefusalCase {
   destination?: string;
   /** The workspace of a thread that asks for the move; the owner asks when absent. */
   requesterIn?: string;
+  /** How often the artifact step runs; a refusal normally comes before it. */
+  artifactStepRuns?: number;
   arrange?: (context: Awaited<ReturnType<typeof fixture>>, agentId: string) => Promise<void> | void;
 }
 
 const REFUSALS: RefusalCase[] = [
-  { name: "the thread already lives there", code: "same-workspace", destination: "ws-alpha" },
+  {
+    name: "the thread already lives there and left no artifacts behind",
+    code: "same-workspace",
+    destination: "ws-alpha",
+    artifactStepRuns: 1,
+    arrange: ({ artifactSteps }) => {
+      artifactSteps.push({ moved: 0, stayed: 0 });
+    },
+  },
   { name: "the destination does not exist", code: "destination-unavailable", destination: "gone" },
   {
     name: "the destination is archived",
@@ -575,8 +600,42 @@ test.each(REFUSALS)("a move is refused when $name", async (refusal) => {
     await manager.flush();
 
     expect(code).toBe(refusal.code);
-    expect({ resumed: codex.resumed, artifactMoves }).toEqual({ resumed: [], artifactMoves: [] });
+    expect({ resumed: codex.resumed, artifactStepRuns: artifactMoves.length }).toEqual({
+      resumed: [],
+      artifactStepRuns: refusal.artifactStepRuns ?? 0,
+    });
     expect(await storage.get(agent.id)).toEqual(before);
+  } finally {
+    cleanup();
+  }
+});
+
+test("a move whose artifact step fails is reported as moved, and asking again repeats only that step", async () => {
+  const { storage, manager, dependencies, artifactSteps, createIn, cleanup } = await fixture();
+  try {
+    const agent = await createIn("ws-alpha");
+    const request = { agentId: agent.id, workspaceId: "ws-alpha-twin", requester: OWNER };
+    artifactSteps.push(
+      new Error("artifact index unreadable"),
+      { moved: 3, stayed: 1 },
+      {
+        moved: 0,
+        stayed: 1,
+      },
+    );
+
+    const first = await moveAgentCommand(dependencies, request);
+    await manager.flush();
+    const workspaceAfterFirst = (await storage.get(agent.id))?.workspaceId;
+    const again = await moveAgentCommand(dependencies, request);
+    const third = await refusalCode(moveAgentCommand(dependencies, request));
+
+    expect({ artifacts: first.artifacts, workspaceAfterFirst }).toEqual({
+      artifacts: { failed: "artifact index unreadable" },
+      workspaceAfterFirst: "ws-alpha-twin",
+    });
+    expect(again.artifacts).toEqual({ moved: 3, stayed: 1 });
+    expect(third).toBe("same-workspace");
   } finally {
     cleanup();
   }
@@ -589,6 +648,9 @@ test("the move_agent tool moves a list for a thread and applies that thread's pr
     const first = await createIn("ws-alpha");
     const second = await createIn("ws-alpha");
     const outsider = await createIn("ws-alpha-elsewhere");
+    const damaged = await createIn("ws-alpha");
+    await manager.closeAgent(damaged.id);
+    storage.unreadableId = damaged.id;
     const catalog = createPaseoToolCatalog({
       agentManager: manager,
       agentStorage: storage,
@@ -603,21 +665,23 @@ test("the move_agent tool moves a list for a thread and applies that thread's pr
     });
 
     const result = await catalog.executeTool("move_agent", {
-      agentIds: [first.id, outsider.id, second.id],
+      agentIds: [first.id, outsider.id, damaged.id, second.id],
       workspaceId: "ws-alpha-twin",
     });
     await manager.flush();
 
     expect(result.structuredContent).toEqual({
       results: [
-        { agentId: first.id, moved: true },
+        { agentId: first.id, moved: true, artifacts: { moved: 0, stayed: 0 } },
         {
           agentId: outsider.id,
           moved: false,
+          refusal: "other-project",
           error:
             "A thread can move threads only between workspaces of its own project. Ask the owner to move this one.",
         },
-        { agentId: second.id, moved: true },
+        { agentId: damaged.id, moved: false, error: "record unreadable" },
+        { agentId: second.id, moved: true, artifacts: { moved: 0, stayed: 0 } },
       ],
     });
     expect(

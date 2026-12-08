@@ -3063,6 +3063,8 @@ export const AgentMoveRequestMessageSchema = z.object({
   type: z.literal("agent.move.request"),
   agentId: z.string(),
   workspaceId: z.string(),
+  /** The thread on whose behalf a client asks; its project limit then applies. */
+  callerAgentId: z.string().optional(),
   requestId: z.string(),
 });
 
