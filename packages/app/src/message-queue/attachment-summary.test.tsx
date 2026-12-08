@@ -201,6 +201,7 @@ vi.mock("@/components/ui/dropdown-menu", () => ({
 }));
 vi.mock("lucide-react-native", () => ({
   Activity: () => null,
+  TriangleAlert: () => null,
   Info: () => null,
   Files: () => null,
   GitCompareArrows: () => null,
