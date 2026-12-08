@@ -22,6 +22,12 @@ export interface AlertProps {
   children?: ReactNode;
   testID?: string;
   tinted?: boolean;
+  /**
+   * Announce the alert when it appears (the default). A notice that frames a long, lasting body,
+   * such as a request waiting for a decision, turns this off so screen readers do not read the
+   * whole body out on arrival.
+   */
+  announce?: boolean;
 }
 
 const VARIANT_ICON: Record<Exclude<AlertVariant, "default">, LucideIcon> = {
@@ -39,6 +45,7 @@ export function Alert({
   children,
   testID,
   tinted = false,
+  announce = true,
 }: AlertProps) {
   const { theme } = useUnistyles();
   const accentColor = resolveAccentColor(variant, theme);
@@ -66,20 +73,13 @@ export function Alert({
     return <Icon size={iconSize} color={accentColor ?? theme.colors.foreground} />;
   }, [variant, theme, accentColor, iconSize]);
 
-  let descriptionContent: ReactNode = null;
-  if (typeof description === "string" && description !== "") {
-    descriptionContent = (
-      <LinkedText style={[styles.description, sized.text]}>{description}</LinkedText>
-    );
-  } else if (description != null && description !== "") {
-    descriptionContent = <View style={styles.descriptionSlot}>{description}</View>;
-  }
+  const descriptionContent = alertDescription(description, sized.text);
   const leadContent = title ? <Text style={titleStyle}>{title}</Text> : descriptionContent;
   const belowLead = title ? descriptionContent : null;
   const hasBody = belowLead !== null || Boolean(children);
 
   return (
-    <View style={containerStyle} testID={testID} accessibilityRole="alert">
+    <View style={containerStyle} testID={testID} accessibilityRole={announce ? "alert" : undefined}>
       <View style={[styles.lead, sized.lead]}>
         {resolvedIcon ? (
           <View style={[styles.iconSlot, sized.iconSlot]}>{resolvedIcon}</View>
@@ -94,6 +94,17 @@ export function Alert({
       ) : null}
     </View>
   );
+}
+
+/** The description as text, or a slot for custom content. Empty descriptions render nothing. */
+function alertDescription(
+  description: ReactNode,
+  textStyle: ReturnType<typeof resolveSizeStyles>["text"],
+): ReactNode {
+  if (description == null || description === "") return null;
+  if (typeof description === "string")
+    return <LinkedText style={[styles.description, textStyle]}>{description}</LinkedText>;
+  return <View style={styles.descriptionSlot}>{description}</View>;
 }
 
 function resolveSizeStyles(size: AlertSize) {

@@ -9,7 +9,9 @@ import {
   systemServicesState,
   type InstallationSystemState,
 } from "./system-adapter-model";
-import { systemHealthItems } from "./health-model";
+import { sidebarAttentionItems, systemHealthItems } from "./health-model";
+import { waitingInstructionRequests } from "@/execution-installation/failure-review";
+import type { InstructionRequestQuery } from "@getpaseo/protocol/instruction-requests";
 const empty = new InstallationPanelModel({} as InstallationClient).getState();
 const job = (id: string, status: RestartJob["status"], createdAt = id): RestartJob => ({
   id,
@@ -464,3 +466,31 @@ it.each([
       );
   },
 );
+
+it("asks pending instruction changes in Open questions instead of System needs attention", () => {
+  const overview = {
+    revision: 2,
+    appendSystemPrompt: "",
+    requests: [
+      record("pending", "1", { id: "current", baseRevision: 2 }),
+      record("pending", "2", { id: "stale", baseRevision: 1 }),
+      record("applied", "3", { id: "applied", baseRevision: 2 }),
+    ],
+  };
+  // Only a request that can still apply is asked.
+  expect(
+    waitingInstructionRequests(overview as unknown as InstructionRequestQuery).map(
+      (request) => request.id,
+    ),
+  ).toEqual(["current"]);
+  expect(waitingInstructionRequests(null)).toEqual([]);
+  const state = {
+    ...empty,
+    unlocked: true,
+    instructionRequests: overview,
+  } as unknown as InstallationSystemState;
+  const items = systemHealthItems(state, []);
+  // Settings' Health list still names it; the sidebar does not count it a second time.
+  expect(items.map((item) => item.id)).toEqual(["instructions"]);
+  expect(sidebarAttentionItems(items)).toEqual([]);
+});
