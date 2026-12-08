@@ -160,6 +160,29 @@ export const ptBR: TranslationResources = {
     },
   },
   composer: {
+    nativeSessionBusy: {
+      message:
+        "{{holder}} está com esta conversa aberta, então o Vorteo não pode escrever nela. Sua mensagem não foi enviada e continua na caixa.",
+      quitApp:
+        "Encerre esse aplicativo no computador em que ele é executado; fechar só a janela pode não liberar a conversa. Depois, tente novamente.",
+      closeThere: "Feche a conversa lá e tente novamente.",
+      tryAgain: "Tentar novamente",
+      continueInCopy: "Continuar em uma cópia",
+      copyHint:
+        "Copia a conversa inteira, continua por aqui na cópia e envia sua mensagem. O outro programa mantém o original.",
+      reconnect: "Reconecte-se ao host e tente novamente.",
+      holders: {
+        chatgpt_desktop: "O aplicativo ChatGPT para desktop",
+        codex_desktop: "O aplicativo Codex para desktop",
+        vscode_extension: "A extensão do Codex no VS Code",
+        cursor_extension: "A extensão do Codex no Cursor",
+        codex_daemon: "O servidor de apps do Codex em segundo plano",
+        codex_cli: "Uma sessão do Codex em um terminal",
+        vorteo: "Outra sessão do Vorteo",
+        other: "Outro programa ({{program}})",
+        unknown: "Outro programa do Codex",
+      },
+    },
     placeholders: {
       desktop: "Envie uma mensagem ao agente, marque @files ou use /commands e /skills",
       mobile: "Mensagem, @files, /commands",

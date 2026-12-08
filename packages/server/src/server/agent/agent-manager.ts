@@ -69,6 +69,7 @@ import type {
 import type { AgentToolResult } from "@getpaseo/plugin/server";
 import type { RuntimeCleanupCandidate } from "./idle-runtime-cleanup/index.js";
 import { ensureAgentLoaded } from "./agent-loading.js";
+import { nativeCopyRefusal } from "./native-session-busy.js";
 import { projectTimelineRows, type ProjectedTimelineRow } from "./timeline-projection.js";
 import type { PluginLifecycle } from "../plugins/lifecycle/index.js";
 import { describeHookAgent, publishAgentStream } from "../plugins/lifecycle/index.js";
@@ -5098,6 +5099,7 @@ export class AgentManager {
       agentId ?? this.idFactory(),
       "resumeAgentFromPersistence",
     );
+    handle = await this.followNativeCopy(handle, resolvedAgentId);
     const metadata = (handle.metadata ?? {}) as Partial<AgentSessionConfig>;
     await this.assertOrdinaryResume(handle, resolvedAgentId, [metadata, overrides]);
     const mergedConfig = {
@@ -7727,6 +7729,72 @@ export class AgentManager {
     return true;
   }
 
+  /**
+   * Moves a thread whose native session another program writes onto a copy of that session,
+   * forked with its whole history. The thread keeps its id, timeline and settings; its next
+   * load resumes the copy, and the other program keeps the original. A request naming a session
+   * the thread no longer uses changes nothing, so pressing twice forks once.
+   */
+  continueInNativeCopy(agentId: string, input: { expectedSessionId: string }): Promise<void> {
+    return this.runLifecycleMutation(agentId, async () => {
+      const registry = this.requireRegistry();
+      const record = await registry.get(agentId);
+      if (!record) throw new Error(`Agent not found: ${agentId}`);
+      const refusal = nativeCopyRefusal(record);
+      if (refusal) throw new Error(refusal);
+      const original = record.persistence!;
+      // Already moved off the refused session, by an earlier press: nothing more to do.
+      if (original.sessionId !== input.expectedSessionId) return;
+      if (this.agents.has(agentId)) {
+        // A loaded thread is refused only while it may still write: its native process can have
+        // lost the thread to another program while it stayed loaded, so close it and copy.
+        const live = this.agents.get(agentId)!;
+        if (this.hasInFlightRun(agentId) || live.pendingPermissions.size > 0)
+          throw new Error("Wait for the current turn to finish, then continue in a copy.");
+        await this.closeAgentRuntime(agentId);
+      }
+      const client = this.requireClient(record.provider);
+      if (!client.forkNativeSession)
+        throw new Error("This provider cannot continue a conversation in a copy.");
+      // As resume does: the coordinator's sign-in refresh comes first.
+      await this.awaitProviderStart(record.provider);
+      const copy = await client.forkNativeSession(original, {
+        cwd: record.cwd,
+        // As on resume: the account's configured home outranks the thread's saved launch env,
+        // so the copy lands in the Codex home the next load reads.
+        env: {
+          ...record.launchEnv,
+          ...this.providerDefinitions.get(record.provider)?.configuredEnv,
+        },
+      });
+      // The fork takes seconds: change only the saved session, and only if nothing moved it.
+      // The copy names the conversation it came from, the way back if it is ever needed.
+      const replaced = await registry.replaceNativeSession(agentId, input.expectedSessionId, {
+        ...original,
+        ...copy,
+        metadata: { ...copy.metadata, forkedFrom: input.expectedSessionId },
+      });
+      if (!replaced) throw new Error("This thread changed while it was being copied. Try again.");
+      this.logger.info(
+        { agentId, from: input.expectedSessionId, to: copy.sessionId },
+        "Continued a thread held by another program in a native copy",
+      );
+    });
+  }
+
+  /** A load that read the record before a native copy replaced its session resumes the copy. */
+  private async followNativeCopy(
+    handle: AgentPersistenceHandle,
+    agentId: string,
+  ): Promise<AgentPersistenceHandle> {
+    const current = (await this.registry?.get(agentId))?.persistence;
+    return current &&
+      current.sessionId !== handle.sessionId &&
+      current.metadata?.forkedFrom === handle.sessionId
+      ? current
+      : handle;
+  }
+
   async unarchiveSnapshotByHandle(handle: AgentPersistenceHandle): Promise<void> {
     const registry = this.requireRegistry();
     const records = await registry.list();
@@ -8439,7 +8507,12 @@ export class AgentManager {
       }
       const errorMsg =
         visibleError instanceof Error ? visibleError.message : "Failed to start turn";
-      this.runs.settleForegroundStart(pendingRun, { status: "failed", error: errorMsg });
+      // The original error travels as the cause, so a typed refusal reaches the send reply.
+      this.runs.settleForegroundStart(pendingRun, {
+        status: "failed",
+        error: errorMsg,
+        cause: visibleError,
+      });
       try {
         // A terminal rejection belongs after the submitted prompt even though no provider turn exists.
         if (options?.clientMessageId) {
@@ -9076,7 +9149,9 @@ export class AgentManager {
         }
 
         if (currentPendingRun?.start.status === "failed") {
-          finishErr(new Error(currentPendingRun.start.error));
+          finishErr(
+            new Error(currentPendingRun.start.error, { cause: currentPendingRun.start.cause }),
+          );
           return true;
         }
 

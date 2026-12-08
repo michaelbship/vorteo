@@ -74,6 +74,7 @@ import { getOpenAgentTabLabel, PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/
 import { startAgentRun, setupFinishNotification } from "./agent-prompt.js";
 
 import { StaleProviderSessionError } from "./stale-provider-session-error.js";
+import { findNativeSessionBusyError, NativeSessionBusyError } from "./native-session-busy.js";
 
 import { ensureAgentLoaded, ensureUnarchivedAgentLoaded } from "./agent-loading.js";
 
@@ -4833,6 +4834,172 @@ test("setAgentMode persists the selected mode across session reload", async () =
   const reloaded = await manager.reloadAgentSession(snapshot.id);
   expect(reloaded.config.modeId).toBe("full-access");
   expect(reloaded.currentModeId).toBe("full-access");
+});
+
+test("a thread another program writes continues in a native copy, forked once", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-native-copy-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  let editDuringFork: (() => Promise<void>) | undefined;
+  class HeldElsewhereClient extends TestAgentClient {
+    readonly forked: string[] = [];
+    override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+      const session = new TestAgentSession(config);
+      session.describePersistence = () => ({ provider: "codex", sessionId: "held-thread" });
+      return session;
+    }
+    override async resumeSession(
+      handle: AgentPersistenceHandle,
+      config?: Partial<AgentSessionConfig>,
+    ): Promise<AgentSession> {
+      if (handle.sessionId === "held-thread") {
+        throw new NativeSessionBusyError({
+          provider: "codex",
+          sessionId: handle.sessionId,
+          holder: { kind: "chatgpt_desktop" },
+          canContinueInCopy: true,
+        });
+      }
+      const session = new TestAgentSession({ provider: "codex", cwd: config?.cwd ?? workdir });
+      session.describePersistence = () => ({ provider: "codex", sessionId: handle.sessionId });
+      return session;
+    }
+    readonly forkEnvs: Array<Record<string, string> | undefined> = [];
+    async forkNativeSession(
+      handle: AgentPersistenceHandle,
+      options: { cwd: string; env?: Record<string, string> },
+    ): Promise<AgentPersistenceHandle> {
+      this.forked.push(handle.sessionId);
+      this.forkEnvs.push(options.env);
+      // A fork takes seconds; the owner may rename the thread meanwhile.
+      await editDuringFork?.();
+      return { provider: "codex", sessionId: "copy-thread", nativeHandle: "copy-thread" };
+    }
+  }
+  const client = new HeldElsewhereClient();
+  const manager = new AgentManager({
+    clients: { codex: client },
+    // The account's configured home outranks a thread's saved launch environment, as on resume.
+    providerDefinitions: {
+      codex: { enabled: true, configuredEnv: { CODEX_HOME: "/selected-account" } },
+    },
+    registry: storage,
+    logger,
+  });
+  const deps = { agentManager: manager, agentStorage: storage, logger };
+  try {
+    // A loaded, idle thread whose Codex process lost the thread (it restarted while another
+    // program opened it): its runtime is closed under the same lock, then it is copied.
+    const loadedIdle = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    await manager.continueInNativeCopy(loadedIdle.id, { expectedSessionId: "held-thread" });
+    expect(manager.getAgent(loadedIdle.id)).toBeNull();
+    expect((await storage.get(loadedIdle.id))?.persistence?.sessionId).toBe("copy-thread");
+    expect(client.forked).toEqual(["held-thread"]);
+    client.forked.length = 0;
+    client.forkEnvs.length = 0;
+
+    const created = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    await manager.closeAgent(created.id);
+    await storage.flush();
+
+    // A Factory thread stays on its governed native thread: refused, nothing copied.
+    const factory = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    await manager.closeAgent(factory.id);
+    await storage.flush();
+    const factoryRecord = (await storage.get(factory.id))!;
+    await storage.upsert({
+      ...factoryRecord,
+      config: { ...factoryRecord.config, factoryCodexBoundary: "no-tool-effects" },
+    });
+    await expect(
+      manager.continueInNativeCopy(factory.id, { expectedSessionId: "held-thread" }),
+    ).rejects.toThrow();
+    expect(client.forked).toEqual([]);
+
+    const createdRecord = (await storage.get(created.id))!;
+    await storage.upsert({ ...createdRecord, launchEnv: { CODEX_HOME: "/stale-home" } });
+    await expect(ensureAgentLoaded(created.id, deps)).rejects.toBeInstanceOf(
+      NativeSessionBusyError,
+    );
+    editDuringFork = async () => {
+      const current = (await storage.get(created.id))!;
+      await storage.upsert({ ...current, title: "Renamed during the copy" });
+    };
+    await manager.continueInNativeCopy(created.id, { expectedSessionId: "held-thread" });
+    editDuringFork = undefined;
+    // A second press for the same refusal finds the thread already moved and forks nothing.
+    await manager.continueInNativeCopy(created.id, { expectedSessionId: "held-thread" });
+    expect(client.forked).toEqual(["held-thread"]);
+    // The copy is made in the Codex home the resume will read.
+    expect(client.forkEnvs[0]?.CODEX_HOME).toBe("/selected-account");
+    // Only the saved session changed; the rename made during the fork is kept, and the copy
+    // remembers the conversation it came from.
+    expect(await storage.get(created.id)).toMatchObject({
+      title: "Renamed during the copy",
+      persistence: { sessionId: "copy-thread", metadata: { forkedFrom: "held-thread" } },
+    });
+
+    // A send that read the old pointer before the copy resumes the copy, not the original.
+    const loaded = await manager.resumeAgentFromPersistence(
+      { provider: "codex", sessionId: "held-thread", nativeHandle: "held-thread" },
+      { cwd: workdir },
+      created.id,
+    );
+    expect(loaded.id).toBe(created.id);
+    expect(loaded.persistence?.sessionId).toBe("copy-thread");
+    await expect(startAgentRun(manager, created.id, "sent on the copy", logger)).resolves.toEqual({
+      disposition: "turn_started",
+    });
+  } finally {
+    for (const agent of manager.listAgents()) await manager.closeAgent(agent.id);
+    await storage.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test("a busy refusal raised as a loaded thread starts its turn keeps its type", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-busy-start-"));
+  class HeldAtStartSession extends TestAgentSession {
+    override async startTurn(): Promise<{ turnId: string }> {
+      // A loaded thread whose Codex process restarted finds the thread held on reconnect, after
+      // the time a reconnect takes; the caller is already waiting for the turn to start.
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      throw new NativeSessionBusyError({
+        provider: "codex",
+        sessionId: "held-thread",
+        holder: null,
+        canContinueInCopy: true,
+      });
+    }
+  }
+  class HeldAtStartClient extends TestAgentClient {
+    override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+      return new HeldAtStartSession(config);
+    }
+  }
+  const manager = new AgentManager({ clients: { codex: new HeldAtStartClient() }, logger });
+  try {
+    const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    // As the send handler does: wait for the turn once the run has been dispatched.
+    await expect(startAgentRun(manager, agent.id, "continue", logger)).resolves.toEqual({
+      disposition: "turn_started",
+    });
+    const startError = await manager.waitForAgentRunStart(agent.id).then(
+      () => null,
+      (error: unknown) => error,
+    );
+    expect(findNativeSessionBusyError(startError)).not.toBeNull();
+  } finally {
+    for (const agent of manager.listAgents()) await manager.closeAgent(agent.id);
+    rmSync(workdir, { recursive: true, force: true });
+  }
 });
 
 test("reload releases the original writer before resuming the same session", async () => {

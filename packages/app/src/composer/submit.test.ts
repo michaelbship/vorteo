@@ -220,6 +220,47 @@ describe("submitAgentInput", () => {
     expect(clearDraft).not.toHaveBeenCalled();
   });
 
+  it("keeps the draft and hands over the refusal when another program holds the thread", async () => {
+    const refusal = {
+      kind: "native_session_busy",
+      sessionId: "native-1",
+      holder: { kind: "chatgpt_desktop" },
+      canContinueInCopy: true,
+    };
+    const refused = Object.assign(
+      new Error("The ChatGPT desktop app has this conversation open."),
+      {
+        refusal,
+      },
+    );
+    const setUserInput = vi.fn();
+    const setSendError = vi.fn();
+    const clearDraft = vi.fn();
+
+    await expect(
+      submitAgentInput({
+        message: "continue the lockdown",
+        attachments: [],
+        isAgentRunning: false,
+        canSubmit: true,
+        queueMessage: vi.fn(),
+        submitMessage: vi.fn(async () => {
+          throw refused;
+        }),
+        clearDraft,
+        setUserInput,
+        setAttachments: vi.fn(),
+        setSendError,
+        reportConnectionError: vi.fn(),
+        setIsProcessing: vi.fn(),
+      }),
+    ).resolves.toBe("failed");
+
+    expect(setUserInput).toHaveBeenLastCalledWith("continue the lockdown");
+    expect(setSendError).toHaveBeenLastCalledWith(refused.message, refusal);
+    expect(clearDraft).not.toHaveBeenCalled();
+  });
+
   it("restores a steered active-turn draft and toasts an ambiguous connection drop", async () => {
     const error = new Error("Connection lost while sending.", {
       cause: new Error("Transport closed (code 1006)"),

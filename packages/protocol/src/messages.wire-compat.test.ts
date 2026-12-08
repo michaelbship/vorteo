@@ -67,6 +67,51 @@ test("profile switches retain legacy replies and optional preview results", () =
   expect(legacy.parse(modern)).toEqual(response);
 });
 
+test("a send refused for a busy native session stays readable by older clients", () => {
+  const refused = {
+    type: "send_agent_message_response",
+    payload: {
+      requestId: "send",
+      agentId: "thread",
+      accepted: false,
+      error: "The ChatGPT desktop app has this conversation open, so Vorteo cannot write to it.",
+      refusal: {
+        kind: "native_session_busy",
+        sessionId: "native-1",
+        holder: { kind: "a-holder-added-later" },
+        canContinueInCopy: true,
+      },
+    },
+  };
+  expect(SessionOutboundMessageSchema.parse(refused)).toEqual(refused);
+  // The shape released clients validate: `errorCode` is one literal, so the refusal travels in
+  // its own field, which they strip, and they show `error`.
+  const released = z.object({
+    type: z.literal("send_agent_message_response"),
+    payload: z.object({
+      requestId: z.string(),
+      agentId: z.string(),
+      accepted: z.boolean(),
+      error: z.string().nullable(),
+      errorCode: z.literal("restart_hold").optional(),
+    }),
+  });
+  const { refusal: _refusal, ...legacyPayload } = refused.payload;
+  expect(released.parse(refused)).toEqual({ ...refused, payload: legacyPayload });
+  const copy = {
+    type: "agent.native_session.continue_in_copy.request",
+    requestId: "copy",
+    agentId: "thread",
+    expectedSessionId: "native-1",
+  };
+  expect(SessionInboundMessageSchema.parse(copy)).toEqual(copy);
+  const copied = {
+    type: "agent.native_session.continue_in_copy.response",
+    payload: { requestId: "copy", agentId: "thread", accepted: true, error: null },
+  };
+  expect(SessionOutboundMessageSchema.parse(copied)).toEqual(copied);
+});
+
 test("terminal listings accept older rows and retain new per-terminal directories", () => {
   const response = {
     type: "list_terminals_response",

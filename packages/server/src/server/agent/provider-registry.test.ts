@@ -56,7 +56,10 @@ const mockState = vi.hoisted(() => {
     isCommandAvailable: vi.fn(async (_command: string) => false),
     runtimeModels: new Map<string, AgentModelDefinition[]>(),
     cursorListFeaturesConfigs: [] as AgentSessionConfig[],
-    codexNativeArchiveCalls: [] as Array<{ state: "archive" | "restore"; handle: unknown }>,
+    codexNativeArchiveCalls: [] as Array<{
+      state: "archive" | "restore" | "copy";
+      handle: unknown;
+    }>,
     reset() {
       this.constructorArgs.claude = [];
       this.constructorArgs.codex = [];
@@ -175,6 +178,11 @@ vi.mock("./providers/codex-app-server-agent.js", () => ({
 
     async unarchiveNativeSession(handle: unknown): Promise<void> {
       mockState.codexNativeArchiveCalls.push({ state: "restore", handle });
+    }
+
+    async forkNativeSession(handle: { sessionId: string }) {
+      mockState.codexNativeArchiveCalls.push({ state: "copy", handle });
+      return { provider: "codex", sessionId: `${handle.sessionId}-copy` };
     }
 
     async isAvailable(): Promise<boolean> {
@@ -626,7 +634,7 @@ test("new provider extending claude appears in registry", () => {
   expect(registry.zai.createClient(logger).provider).toBe("zai");
 });
 
-test("new provider extending codex archives and unarchives its native sessions", async () => {
+test("new provider extending codex archives, unarchives and copies its native sessions", async () => {
   const registry = buildProviderRegistry(logger, {
     providerOverrides: { "my-codex": { extends: "codex", label: "My Codex" } },
   });
@@ -635,11 +643,15 @@ test("new provider extending codex archives and unarchives its native sessions",
 
   await client.archiveNativeSession?.(handle);
   await client.unarchiveNativeSession?.(handle);
+  // A thread another program holds continues in a copy; the wrapper must not drop the operation.
+  const copy = await client.forkNativeSession?.(handle, { cwd: "/work" });
 
   expect(mockState.codexNativeArchiveCalls).toEqual([
     { state: "archive", handle: { ...handle, provider: "codex" } },
     { state: "restore", handle: { ...handle, provider: "codex" } },
+    { state: "copy", handle: { ...handle, provider: "codex" } },
   ]);
+  expect(copy).toEqual({ provider: "my-codex", sessionId: "thread-1-copy" });
 });
 
 test("built-in OMP override keeps the real OMP adapter enabled and launchable", async () => {
