@@ -22,7 +22,10 @@ interface OpenTurn {
   turnId: string | undefined;
   /** When the owner switched account or model after this turn's last working row. */
   switchedAt: Date | null;
+  /** The last row of any kind; turn boundaries follow the layout's, which counts every row. */
   previousItem: StreamItem | null;
+  /** The last row that was this turn's work. */
+  lastWorkItem: StreamItem | null;
 }
 
 interface HeadTurnTiming {
@@ -44,6 +47,7 @@ const EMPTY_OPEN_TURN: OpenTurn = {
   turnId: undefined,
   switchedAt: null,
   previousItem: null,
+  lastWorkItem: null,
 };
 
 function closeTurn(turn: OpenTurn, into: Map<string, TurnTiming>): void {
@@ -56,8 +60,8 @@ function closeTurn(turn: OpenTurn, into: Map<string, TurnTiming>): void {
     ...(turn.model ? { model: turn.model } : {}),
   };
   let footerIds = turn.assistantIds;
-  if (footerIds.length === 0 && turn.previousItem?.kind === "tool_call") {
-    footerIds = [turn.previousItem.id];
+  if (footerIds.length === 0 && turn.lastWorkItem?.kind === "tool_call") {
+    footerIds = [turn.lastWorkItem.id];
   }
   for (const id of footerIds) {
     into.set(id, timing);
@@ -87,9 +91,14 @@ function walkTurns(
   for (const item of items) {
     if (!isTurnWork(item, turn.turnId)) {
       if (item.kind === "profile_switch") turn.switchedAt = item.timestamp;
+      turn.previousItem = item;
       continue;
     }
-    if (startsNewTurn(item, turn.previousItem)) {
+    // A new run identity also ends the turn's timing, even where a switch marker keeps the rows
+    // together on screen, so the new run never inherits the stopped run's start.
+    const changesRun =
+      turn.turnId !== undefined && item.turnId !== undefined && item.turnId !== turn.turnId;
+    if (startsNewTurn(item, turn.previousItem) || changesRun) {
       closeTurn(turn, into);
       // A turn with no visible prompt after a switch began with the owner's switch.
       turn.userAt = isTurnTrigger(item) ? item.timestamp : turn.switchedAt;
@@ -97,6 +106,7 @@ function walkTurns(
       turn.assistantIds = [];
       turn.model = undefined;
       turn.turnId = undefined;
+      turn.lastWorkItem = null;
     }
     turn.turnId ??= item.turnId;
     turn.switchedAt = null;
@@ -106,6 +116,7 @@ function walkTurns(
       turn.model = item.model ?? turn.model;
     }
     turn.previousItem = item;
+    turn.lastWorkItem = item;
   }
   return turn;
 }

@@ -342,6 +342,22 @@ describe("turn timing counts only time spent working", () => {
       },
     },
     {
+      // Seen end to end: the prompt after a switch can carry the stopped run's identity. The
+      // switch still separates the turns on screen, so their times must stay separate too.
+      name: "a prompt after a switch that is filed under the stopped run",
+      items: [
+        stoppedPrompt,
+        { ...assistant("limit", at("2026-12-06T09:39:04Z")), turnId: "stopped" },
+        switchMarker(at("2026-12-09T00:34:00Z")),
+        { ...user("question", at("2026-12-09T00:35:00Z")), turnId: "stopped" },
+        { ...assistant("answer", at("2026-12-09T00:35:20Z")), turnId: "stopped" },
+      ],
+      expected: {
+        limit: { completedAt: at("2026-12-06T09:39:04Z"), durationMs: 4000 },
+        answer: { completedAt: at("2026-12-09T00:35:20Z"), durationMs: 20_000 },
+      },
+    },
+    {
       name: "a row the owner or daemon adds hours later without a turn",
       items: [
         stoppedPrompt,
