@@ -3,7 +3,7 @@
 // suites, dependency installs) through one machine-wide slot.
 //
 //   node scripts/heavy-job.mjs run [--label <text>] [--priority low|normal|high] -- <command> [args...]
-//   node scripts/heavy-job.mjs status
+//   node scripts/heavy-job.mjs status [--json]
 //   node scripts/heavy-job.mjs recover --confirm <record> --docker <path> --socket <path>
 //
 // Foreground commands only: the slot follows the original job process group.
@@ -246,7 +246,14 @@ function writeTicket(file, ticket) {
 /** Adds a ticket and returns its path. Ticket order is advisory, not a lock. */
 export function enqueue(
   dir,
-  { label, pid = process.pid, now = Date.now(), identity, priority = "normal" } = {},
+  {
+    label,
+    pid = process.pid,
+    now = Date.now(),
+    identity,
+    priority = "normal",
+    agentId = process.env.PASEO_AGENT_ID || undefined,
+  } = {},
 ) {
   fs.mkdirSync(dir, { recursive: true });
   const file = path.join(dir, ticketName(now, pid, priority));
@@ -255,6 +262,8 @@ export function enqueue(
     label: label || "heavy job",
     cwd: process.cwd(),
     queuedAt: now,
+    // The Vorteo thread that started the job, so the Build queue card can name and open it.
+    agentId,
     identity,
     // What the caller asked for. The filename holds the class it currently waits in.
     priority,
@@ -672,6 +681,9 @@ export async function tryReserveHeavyJob({
     } finally {
       nativeReservations.delete(dir);
       if (ticket) fs.rmSync(ticket, { force: true });
+      // The gate runs inside the long-lived daemon, whose pid never ends, so only this rewrite
+      // takes it off the Build queue card.
+      if (ticket) refreshQueueStatus(dir, { gateMarker });
     }
   };
   try {
@@ -684,6 +696,7 @@ export async function tryReserveHeavyJob({
     if (!release || read().some((entry) => entry.gate || (entry.startedAt && !entry.identity)))
       return null;
     writeTicket(ticket, { ...readJson(ticket), startedAt: Date.now() });
+    refreshQueueStatus(dir, { gateMarker });
     granted = true;
     const finish = () => {
       if (!granted) return;
@@ -823,6 +836,98 @@ function describePriority(entry) {
   return ` [priority ${current}${current === declared ? "" : moved[declared]}, declared]`;
 }
 
+/** One row per job: compatibility guards and child claims fold into the ticket they came from. */
+function liveJobs(entries) {
+  const jobs = new Map();
+  for (const entry of entries) {
+    const key = entry.originTicket || entry.file;
+    const previous = jobs.get(key);
+    // Prefer the live wrapper ticket; if it died, show its surviving child.
+    const primary = entry.file === key;
+    const survivingChild = previous?.slotGuard && entry.identity?.group;
+    if (!previous || primary || survivingChild) {
+      jobs.set(key, { ...entry, startedAt: entry.startedAt || previous?.startedAt });
+    }
+  }
+  return [...jobs.values()];
+}
+
+/**
+ * The status file this queue keeps current for the Vorteo daemon: a "heavy-job status v1"
+ * document (packages/protocol/src/heavy-jobs.ts). Not a .json name, so no copy of this script
+ * mistakes it for a ticket.
+ */
+export const STATUS_FILE = "heavy-job-status.v1";
+
+/** The queue in `entries` (from readQueue) as a heavy-job status v1 document. */
+export function queueStatus(entries, now = Date.now()) {
+  const live = liveJobs(entries);
+  const deferrals = new Map(
+    live.map((entry) => [path.basename(entry.originTicket || entry.file), entry.deferredBy]),
+  );
+  const jobs = live.map((entry) => ({
+    id: path.basename(entry.originTicket || entry.file),
+    label: entry.label,
+    state: entry.startedAt || entry.gate ? "running" : "waiting",
+    arrivedAt: entry.queuedAt ?? null,
+    startedAt: entry.startedAt ?? null,
+    pid: entry.pid ?? null,
+    agentId: entry.agentId ?? null,
+  }));
+  const running = jobs.filter((job) => job.state === "running");
+  const waiting = jobs.filter((job) => job.state === "waiting");
+  for (const [index, job] of waiting.entries()) {
+    if (index > 0) job.wait = { reason: "slot", text: `Behind "${waiting[0].label}".` };
+    else if (running.length > 0) {
+      job.wait = { reason: "slot", text: `Waiting for "${running[0].label}" to finish.` };
+    } else if (deferrals.get(job.id)) {
+      job.wait = { reason: "memory", text: deferrals.get(job.id) };
+    } else job.wait = { reason: "starting", text: "First in line; starting." };
+  }
+  return { version: 1, kind: "slot", observedAt: now, jobs: [...running, ...waiting] };
+}
+
+/** Rewrites the status file atomically. It is a courtesy to the interface: never fail a job for it. */
+export function writeQueueStatus(dir, entries, now = Date.now()) {
+  const file = path.join(dir, STATUS_FILE);
+  const temp = `${file}.${process.pid}.tmp`;
+  try {
+    fs.writeFileSync(temp, JSON.stringify(queueStatus(entries, now)));
+    fs.renameSync(temp, file);
+  } catch {
+    try {
+      fs.rmSync(temp, { force: true });
+    } catch {
+      // A temporary file left behind is not a ticket and nothing reads it.
+    }
+  }
+}
+
+function refreshQueueStatus(dir, options) {
+  try {
+    writeQueueStatus(dir, readQueue(dir, options));
+  } catch {
+    // The next waiter's poll rewrites it.
+  }
+}
+
+/**
+ * Records on a waiter's own ticket why the memory guard holds its start back, or clears it with
+ * null, so the status file can say so. Only the waiter's process writes its ticket. A courtesy
+ * like the status file: a failed write never fails the job.
+ */
+export function noteDeferral(file, reason) {
+  try {
+    const ticket = readJson(file);
+    if (!ticket) return;
+    if (reason) ticket.deferredBy = reason;
+    else delete ticket.deferredBy;
+    writeTicket(file, ticket);
+  } catch {
+    // The card shows no reason until a later note succeeds.
+  }
+}
+
 /** Waits for the slot. `waiter.file` follows the ticket through its promotions. */
 async function waitForSlot(dir, waiter, log) {
   let last = "";
@@ -830,6 +935,7 @@ async function waitForSlot(dir, waiter, log) {
     if (message !== last) log(message);
     last = message;
   };
+  let deferred = null;
   for (;;) {
     const queue = readQueue(dir);
     // Rename and bookkeeping share one synchronous step, so a signal handler
@@ -843,6 +949,7 @@ async function waitForSlot(dir, waiter, log) {
       else log("An older-format waiter arrived first; waiting behind it in arrival order.");
       continue;
     }
+    writeQueueStatus(dir, queue);
     const ticket = waiter.file;
     const position = queue.findIndex((entry) => entry.file === ticket);
     if (position === -1) throw new Error("heavy-job ticket disappeared from the queue");
@@ -852,6 +959,12 @@ async function waitForSlot(dir, waiter, log) {
       continue;
     }
     const reason = memoryDeferral(await sampleMemory());
+    if (reason !== deferred) {
+      // Status only: the Build queue card shows why the first job waits. Admission is unchanged.
+      deferred = reason;
+      noteDeferral(waiter.file, reason);
+      refreshQueueStatus(dir);
+    }
     // The memory sample takes a poll interval. A waiter that arrived or moved
     // ahead meanwhile goes first; one that lands after this check loses the
     // atomic claim below or waits for this job, like any arrival after a start.
@@ -901,9 +1014,13 @@ async function runQueuedCommand(args) {
     priority,
   };
   let releaseSlot;
+  let released = false;
   const release = () => {
+    if (released) return;
+    released = true;
     releaseSlot?.();
     fs.rmSync(waiter.file, { force: true });
+    refreshQueueStatus(dir);
   };
   process.on("exit", release);
   const log = (message) => console.error(`[heavy-job] ${message}`);
@@ -947,6 +1064,8 @@ async function runQueuedCommand(args) {
   } else {
     child.stdio[3]?.destroy();
   }
+  // After the job is on its way, so reading the queue does not delay its start.
+  refreshQueueStatus(dir);
   process.removeListener("SIGINT", stop);
   process.removeListener("SIGTERM", stop);
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
@@ -965,19 +1084,13 @@ async function runQueuedCommand(args) {
   return code;
 }
 
-function status() {
-  const jobs = new Map();
-  for (const entry of readQueue(defaultQueueDir())) {
-    const key = entry.originTicket || entry.file;
-    const previous = jobs.get(key);
-    // Prefer the live wrapper ticket; if it died, show its surviving child.
-    const primary = entry.file === key;
-    const survivingChild = previous?.slotGuard && entry.identity?.group;
-    if (!previous || primary || survivingChild) {
-      jobs.set(key, { ...entry, startedAt: entry.startedAt || previous?.startedAt });
-    }
+function status(args = []) {
+  const entries = readQueue(defaultQueueDir());
+  if (args.includes("--json")) {
+    console.log(JSON.stringify(queueStatus(entries), null, 2));
+    return 0;
   }
-  const queue = [...jobs.values()];
+  const queue = liveJobs(entries);
   if (queue.length === 0) {
     console.log("The heavy slot is free.");
     return 0;
@@ -994,7 +1107,7 @@ function status() {
 if (isMainModule(import.meta.url)) {
   const [subcommand, ...rest] = process.argv.slice(2);
   if (subcommand === "run") process.exit(await runQueuedCommand(rest));
-  if (subcommand === "status") process.exit(status());
+  if (subcommand === "status") process.exit(status(rest));
   if (subcommand === "recover") {
     try {
       process.exit(await recoverCommand(rest));

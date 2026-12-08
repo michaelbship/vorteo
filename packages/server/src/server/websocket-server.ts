@@ -2703,6 +2703,7 @@ export class VoiceAssistantWebSocketServer {
         agentDetach: true,
         agentGoals: true,
         agentContextBreakdown: true,
+        heavyJobStatus: true,
         usageLimitResume: true,
         // COMPAT(providerUsageForecast): added 2026-12-06, remove gate after 2027-06-06.
         providerUsageForecast: true,

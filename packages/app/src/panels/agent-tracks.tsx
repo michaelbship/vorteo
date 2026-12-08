@@ -11,6 +11,7 @@ import { OpenQuestionsCard } from "@/open-questions/card";
 import { PreviewsCard } from "@/previews/card";
 import { ContextCard } from "@/components/context-breakdown/card";
 import { BackgroundWorkCard } from "@/background-work/card";
+import { BuildQueueCard } from "@/build-queue/card";
 
 import { useIsCompactFormFactor } from "@/constants/layout";
 import type { AgentAddress } from "@getpaseo/protocol/addresses";
@@ -124,6 +125,7 @@ export const AgentTracks = memo(function AgentTracks({
         tasks={tasks}
       />
       <JournalCard key={agentId} serverId={serverId} agentId={agentId} />
+      <BuildQueueCard key={`build-queue:${agentId}`} serverId={serverId} agentId={agentId} />
       <ContextCard key={`context:${agentId}`} serverId={serverId} agentId={agentId} />
       <SubagentsTrack
         inline

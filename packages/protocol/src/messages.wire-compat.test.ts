@@ -1114,3 +1114,48 @@ test("forwarded governance on a create is optional, and an older Dev drops it (#
   ).toBe(true);
   expect(ServerInfoStatusPayloadSchema.parse(info).features?.forwardedGovernance).toBeUndefined();
 });
+
+test("heavy-job status reads documents from queues that know more than this schema", () => {
+  // A newer queue's document, with a kind, a state, a reason and fields this version does not know.
+  const status = {
+    version: 1,
+    kind: "pool",
+    observedAt: 1_796_680_415_658,
+    slots: 2,
+    jobs: [
+      { id: "a", label: "app tests", state: "running", pid: 9, lane: "fast" },
+      {
+        id: "b",
+        label: "server build",
+        state: "paused",
+        wait: { reason: "cooling", text: "A reason added later.", until: 1_796_680_475_658 },
+        attempts: 2,
+      },
+    ],
+  };
+  const response = {
+    type: "heavy_jobs.get_status.response",
+    payload: { requestId: "r1", status, source: "file", error: null, readAt: 1_796_680_416_000 },
+  };
+  const parsed = SessionOutboundMessageSchema.parse(response);
+  expect(parsed).toMatchObject({
+    payload: { status: { jobs: [{ id: "a" }, { id: "b", state: "paused" }] } },
+  });
+  // An environment without a status file answers with no status, which every app accepts.
+  expect(
+    SessionOutboundMessageSchema.parse({
+      ...response,
+      payload: { requestId: "r2", status: null, source: "none", error: null },
+    }).type,
+  ).toBe("heavy_jobs.get_status.response");
+  expect(
+    SessionInboundMessageSchema.parse({ type: "heavy_jobs.get_status.request", requestId: "r3" }),
+  ).toEqual({ type: "heavy_jobs.get_status.request", requestId: "r3" });
+  // Older daemons do not advertise the request; the app reads the missing flag as unsupported.
+  const info = { status: "server_info", serverId: "srv_host", features: {} };
+  expect(ServerInfoStatusPayloadSchema.parse(info).features?.heavyJobStatus).toBeUndefined();
+  expect(
+    ServerInfoStatusPayloadSchema.parse({ ...info, features: { heavyJobStatus: true } }).features
+      ?.heavyJobStatus,
+  ).toBe(true);
+});
