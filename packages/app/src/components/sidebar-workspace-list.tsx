@@ -974,13 +974,14 @@ function WorkspaceRowRightGroup({
       {isCreating ? (
         <Text style={styles.workspaceCreatingText}>{t("sidebar.workspace.status.creating")}</Text>
       ) : null}
+      {/* Outside the trailing rail, so the kebab revealed on hover never covers the count. */}
+      <WorkspaceThreadFoldToggle workspace={workspace} />
       {renderSlot ? (
         <SidebarWorkspaceTrailingActionSlot>
           <SidebarWorkspaceTrailingActionBase presentation={trailingPresentation}>
             <SidebarWorkspaceTrailingContent workspace={workspace} trailing={trailing} />
           </SidebarWorkspaceTrailingActionBase>
           <SidebarWorkspaceTrailingDetails workspace={workspace} showPinMarker={showPinMarker} />
-          <WorkspaceThreadFoldToggle workspace={workspace} />
           <SidebarWorkspaceMenuReveal
             visible={kebab.showKebab}
             pinned={kebab.menuProps.open}
