@@ -3,7 +3,6 @@ import {
   constants,
   closeSync,
   fstatSync,
-  fsyncSync,
   openSync,
   readFileSync,
   renameSync,
@@ -32,6 +31,7 @@ import {
   type StandingMaintenanceProposal,
 } from "@getpaseo/protocol/installation-enrollment";
 import { FileBootstrapRequestJournal } from "../coordinator-bootstrap-journal.js";
+import { journalKernel } from "../journal-kernel.js";
 import { BootstrapRequestConflict } from "../coordinator-bootstrap.js";
 import { BootstrapProcessIdentitySchema } from "@getpaseo/protocol/coordinator-bootstrap";
 import {
@@ -58,7 +58,9 @@ export interface EnrollmentWriteFiles {
 export const enrollmentWriteFiles: EnrollmentWriteFiles = {
   open: openSync,
   write: writeFileSync,
-  sync: fsyncSync,
+  sync(descriptor) {
+    journalKernel().sync(descriptor);
+  },
   close: closeSync,
   rename: renameSync,
   remove: unlinkSync,

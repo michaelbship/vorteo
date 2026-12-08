@@ -14,7 +14,6 @@ import {
 import {
   closeSync,
   constants,
-  fsyncSync,
   fstatSync,
   lstatSync,
   openSync,
@@ -27,7 +26,6 @@ import {
 } from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import { execFileSync } from "node:child_process";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import {
@@ -36,6 +34,7 @@ import {
 } from "@getpaseo/protocol/coordinator-bootstrap";
 import { writePrivateFileAtomicSync } from "../private-files.js";
 import { parseLifecycleJournal, type LifecycleJob } from "./lifecycle-journal.js";
+import { journalKernel } from "./journal-kernel.js";
 import {
   BootstrapRequestConflict,
   assertRecoveredBootstrapBase,
@@ -180,21 +179,6 @@ function bootstrapStorageBusy(): BootstrapRequestConflict {
     "Bootstrap storage is busy. Refresh after its writer settles.",
   );
 }
-
-const BOUNDED_FLOCK = [
-  "import fcntl, sys, time",
-  "deadline = time.monotonic() + float(sys.argv[1])",
-  "delay = 0.01",
-  "while True:",
-  "    try:",
-  "        fcntl.flock(3, fcntl.LOCK_EX | fcntl.LOCK_NB)",
-  "        break",
-  "    except BlockingIOError:",
-  "        if time.monotonic() >= deadline:",
-  "            sys.exit(75)",
-  "        time.sleep(delay)",
-  "        delay = min(delay * 2, 0.25)",
-].join("\n");
 
 /** Serializes bootstrap claims and lifecycle admission through one protected lock. */
 export class FileBootstrapRequestJournal implements BootstrapRequestJournal {
@@ -362,7 +346,7 @@ export class FileBootstrapRequestJournal implements BootstrapRequestJournal {
     for (const target of [file, this.directory]) {
       const fd = openSync(target, constants.O_RDONLY | constants.O_NOFOLLOW);
       try {
-        fsyncSync(fd);
+        journalKernel().sync(fd);
       } finally {
         closeSync(fd);
       }
@@ -904,7 +888,7 @@ export class FileBootstrapRequestJournal implements BootstrapRequestJournal {
         throw new BootstrapRequestConflict("Bootstrap lock has unexpected links");
       const directory = openSync(this.directory, constants.O_RDONLY | constants.O_NOFOLLOW);
       try {
-        fsyncSync(directory);
+        journalKernel().sync(directory);
       } finally {
         closeSync(directory);
       }
@@ -912,21 +896,13 @@ export class FileBootstrapRequestJournal implements BootstrapRequestJournal {
     } finally {
       // flock belongs to this inherited open file description. Closing the
       // parent's descriptor, including process death, releases it automatically.
-      closeSync(lock);
+      journalKernel().close(lock);
     }
   }
 
   private acquireLock(descriptor: number): void {
     try {
-      // Python is already a native bootstrap dependency. Passing descriptor 3
-      // shares its open file description, so the parent retains flock after the
-      // helper exits. No service operation or credential enters this helper.
-      // The helper polls with backoff up to the wait budget, then exits 75.
-      execFileSync(
-        "/usr/bin/python3",
-        ["-I", "-B", "-c", BOUNDED_FLOCK, String(this.lockWaitMs / 1000)],
-        { stdio: ["ignore", "ignore", "pipe", descriptor], timeout: this.lockWaitMs + 5000 },
-      );
+      journalKernel().lock(descriptor, this.lockWaitMs);
     } catch {
       throw bootstrapStorageBusy();
     }
@@ -951,7 +927,7 @@ export class FileBootstrapRequestJournal implements BootstrapRequestJournal {
     let published = false;
     try {
       writeFileSync(descriptor, JSON.stringify({ version: 1, temporary: basename }));
-      fsyncSync(descriptor);
+      journalKernel().sync(descriptor);
       this.acquireLock(descriptor);
       try {
         linkSync(temporary, this.lock);
@@ -962,7 +938,7 @@ export class FileBootstrapRequestJournal implements BootstrapRequestJournal {
       if (published) return descriptor;
     } finally {
       if (!published) {
-        closeSync(descriptor);
+        journalKernel().close(descriptor);
         unlinkSync(temporary);
       }
     }
