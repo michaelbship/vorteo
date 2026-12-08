@@ -70,11 +70,21 @@ it("reads frontmatter Claude accepts and names the skill it cannot verify", asyn
   config.profileLaunch!.profile.skillPolicy = { mode: "selected", skills: [skill.identity] };
   await captureSkillPolicy(config, "claude", { home });
   expect(await verifySkillSnapshot(config)).toEqual(["example"]);
+  // Claude splits lines on "\n" only, so with CRLF endings it quotes nothing, reads no
+  // frontmatter and answers to the folder name. Reading "notes" here would hide that package.
+  await writeFile(
+    path.join(directory, "SKILL.md"),
+    "---\r\nname: notes\r\ndescription: Notes. NOTE: x\r\n---\r\nTest",
+  );
+  expect((await inventorySkills({ home })).skills[0]).toMatchObject({
+    name: "example",
+    issues: [expect.any(String)],
+  });
   await writeFile(path.join(directory, "SKILL.md"), "---\ndescription: no name\n---\nTest");
   const unnamed = (await inventorySkills({ home })).skills[0];
   config.profileLaunch!.profile.skillPolicy = { mode: "selected", skills: [unnamed.identity] };
   await expect(captureSkillPolicy(config, "claude", { home })).rejects.toThrow(
-    `example at ${directory}: `,
+    `example at ${directory}: SKILL.md frontmatter needs a name`,
   );
 });
 it("refuses unsupported providers and missing selected identities", async () => {
