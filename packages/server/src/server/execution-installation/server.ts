@@ -2588,7 +2588,9 @@ export function createInstallationServer(
     res.json({
       revision: snapshot.revision,
       appendSystemPrompt: snapshot.settings?.appendSystemPrompt ?? null,
-      requests: instructionRequests.list(),
+      // COMPAT(instructionStaleFlag): added 2026-12-07. Each request carries `stale`; apps that
+      // predate it strip the field and keep comparing revisions.
+      requests: instructionRequests.ownerView(),
     });
   });
   app.post("/api/installation/owner/instruction-requests/decision", (req, res, next) => {

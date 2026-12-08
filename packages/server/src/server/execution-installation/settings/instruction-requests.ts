@@ -14,9 +14,10 @@ import { ensurePrivateDirectory, writePrivateFileAtomicSync } from "../../privat
 
 /**
  * Agents propose shared agent instructions; only the owner applies them. A request stores the
- * full proposed text and the settings revision it was written against. Approval applies that
- * exact text through the owner settings update, which refuses a stale revision, so an approval
- * can never overwrite instructions the owner has not seen.
+ * full proposed text and a hash of the instructions it was written against. Approval applies
+ * that exact text only while the instructions still match that hash, through the owner settings
+ * update guarded by the revision that was checked, so an approval can never overwrite
+ * instructions the owner has not seen. Changes to other shared settings do not affect it.
  */
 
 // Per environment, so untrusted Dev agents cannot crowd out Host requests.
@@ -106,6 +107,28 @@ export class InstructionRequests {
     return structuredClone(this.requests);
   }
 
+  /**
+   * Whether a pending request can no longer apply: the instructions it was written against
+   * changed. Only the instructions count, so another shared setting moving the revision leaves
+   * it current. A record without the hash keeps the older revision rule.
+   */
+  private isStale(request: InstructionRequest, snapshot: InstallationSettingsSnapshot): boolean {
+    if (request.status !== "pending") return false;
+    const current = snapshot.settings?.appendSystemPrompt;
+    if (current === undefined) return true;
+    if (!request.baseSha256) return snapshot.revision !== request.baseRevision;
+    return sha256(current) !== request.baseSha256;
+  }
+
+  /** The owner's view: every request, each pending one marked with whether it can still apply. */
+  ownerView(): Array<InstructionRequest & { stale: boolean }> {
+    const snapshot = this.settings.snapshot();
+    return this.requests.map((request) => ({
+      ...structuredClone(request),
+      stale: this.isStale(request, snapshot),
+    }));
+  }
+
   get(id: string, environment: InstructionRequestEnvironment): InstructionRequest | null {
     const request = this.requests.find(
       (item) => item.id === id && item.environment === environment,
@@ -174,13 +197,10 @@ export class InstructionRequests {
       this.save();
       return structuredClone(request);
     }
+    // The check and the write use one snapshot with nothing awaited between them, and the write
+    // is guarded by that snapshot's revision, so a change landing after the check fails closed.
     const snapshot = this.settings.snapshot();
-    const current = snapshot.settings?.appendSystemPrompt;
-    if (
-      snapshot.revision !== request.baseRevision ||
-      current === undefined ||
-      sha256(current) !== request.baseSha256
-    ) {
+    if (this.isStale(request, snapshot)) {
       Object.assign(request, {
         status: "stale",
         decidedAt,
@@ -192,7 +212,7 @@ export class InstructionRequests {
     // The settings service rejects a concurrent change through expectedRevision. An agent cancel
     // that lands while this update is in flight loses: the approved text is applied.
     const applied = await this.settings.update({
-      expectedRevision: request.baseRevision,
+      expectedRevision: snapshot.revision,
       settings: { appendSystemPrompt: request.appendSystemPrompt },
     });
     Object.assign(request, { status: "applied", decidedAt, appliedRevision: applied.revision });
