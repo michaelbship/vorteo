@@ -340,7 +340,7 @@ describe("resolveSelectedPluginTheme", () => {
     };
     const [live] = collectPluginThemes([installed("host-a", [shaped])], new Set(["host-a"]));
     const snapshot = pluginThemeSnapshot(live);
-    const input = { pluginThemeId: live.id, snapshot };
+    const input = { pluginThemeId: live.id, snapshot, configuredHosts: new Set(["host-a"]) };
 
     const loading = resolveSelectedPluginTheme({
       ...input,
@@ -357,6 +357,24 @@ describe("resolveSelectedPluginTheme", () => {
     expect(
       resolveSelectedPluginTheme({ ...input, options: [], snapshotHostStatus: "ready" }),
     ).toBeNull();
+    // A host removed from this device, or one that came back with a new id, never answers.
+    expect(
+      resolveSelectedPluginTheme({
+        ...input,
+        configuredHosts: new Set(["host-b"]),
+        options: [],
+        snapshotHostStatus: "loading",
+      }),
+    ).toBeNull();
+    // Until the host list itself has loaded, the remembered theme still paints.
+    expect(
+      resolveSelectedPluginTheme({
+        ...input,
+        configuredHosts: null,
+        options: [],
+        snapshotHostStatus: "loading",
+      })?.id,
+    ).toBe(live.id);
     expect(
       resolveSelectedPluginTheme({
         ...input,

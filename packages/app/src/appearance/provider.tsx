@@ -32,6 +32,7 @@ import {
   type PluginThemeOption,
 } from "@/plugins/themes";
 import { usePluginCatalogStatus } from "@/plugins/registry";
+import { useHostRegistryLoaded, useHosts } from "@/runtime/host-runtime";
 import {
   PLUGIN_THEME_PREFERENCE,
   THEME_TO_UNISTYLES,
@@ -121,6 +122,12 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
 
   const options = usePluginThemeCatalog();
   const snapshotHostStatus = usePluginCatalogStatus(settings.pluginThemeSnapshot?.serverId ?? "");
+  const hosts = useHosts();
+  const hostsLoaded = useHostRegistryLoaded();
+  const configuredHosts = useMemo(
+    () => (hostsLoaded ? new Set(hosts.map((host) => host.serverId)) : null),
+    [hosts, hostsLoaded],
+  );
   const selected = useMemo(() => {
     if (settings.theme !== PLUGIN_THEME_PREFERENCE) return null;
     return resolveSelectedPluginTheme({
@@ -128,8 +135,10 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
       snapshot: settings.pluginThemeSnapshot,
       options,
       snapshotHostStatus,
+      configuredHosts,
     });
   }, [
+    configuredHosts,
     options,
     settings.pluginThemeId,
     settings.pluginThemeSnapshot,

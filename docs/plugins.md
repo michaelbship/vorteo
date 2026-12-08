@@ -867,8 +867,11 @@ Plugins load only after their host connects, so the app also remembers the live 
 `pluginThemeSnapshot`: its id, host, resolved name and contribution. At startup, while that host's
 plugin catalog is still loading, `resolveSelectedPluginTheme` paints the remembered copy, validated
 again, so a reload keeps the theme instead of flashing the default. The live theme replaces it as
-soon as it arrives; if the host answers without it, or the copy no longer validates, the app falls
-back as above. A plugin update that changes the theme refreshes the copy.
+soon as it arrives; if the host answers without it, is no longer configured on this device (removed,
+or back with a new server id), or the copy no longer validates, the app falls back as above. A
+configured host that never connects keeps its catalog loading, so its remembered theme stays until
+the host answers or the user picks another theme. A plugin update that changes the theme refreshes
+the copy.
 
 Existing plugin authors should follow the standalone [v0.8 runtime-entry migration guide](../public-docs/plugins/migration.md).
 

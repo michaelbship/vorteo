@@ -317,24 +317,27 @@ export function resolveSelectedPluginTheme(input: {
   snapshot: PluginThemeSnapshot | null;
   options: readonly PluginThemeOption[];
   snapshotHostStatus: PluginCatalogStatus;
+  /** The hosts configured on this device, or null while that list is still loading. */
+  configuredHosts: ReadonlySet<string> | null;
 }): PluginThemeOption | null {
-  const { pluginThemeId, snapshot, options, snapshotHostStatus } = input;
+  const { pluginThemeId, snapshot, options, snapshotHostStatus, configuredHosts } = input;
   const live = options.find((option) => option.id === pluginThemeId);
   if (live) return live;
   if (!snapshot || snapshot.id !== pluginThemeId || snapshotHostStatus !== "loading") return null;
-  let contribution: PluginThemeContribution;
-  try {
-    contribution = parsePluginThemeContribution(snapshot.contribution);
-  } catch {
-    return null;
-  }
+  // A host that is no longer configured never answers, so its catalog would read as loading
+  // forever.
+  if (configuredHosts && !configuredHosts.has(snapshot.serverId)) return null;
+  const parsed = contributionSchema.safeParse(snapshot.contribution);
+  if (!parsed.success) return null;
+  const theme = buildPluginThemeOrSkip(snapshot.id, parsed.data);
+  if (!theme) return null;
   return {
     id: snapshot.id,
     serverId: snapshot.serverId,
     name: snapshot.name,
-    swatch: contribution.colors.background,
-    theme: buildPluginTheme(contribution),
-    contribution,
+    swatch: parsed.data.colors.background,
+    theme,
+    contribution: parsed.data,
   };
 }
 
