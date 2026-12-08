@@ -32,20 +32,20 @@ import {
   type DayTick,
 } from "./runway";
 import { DayAxis, LaneLabels, ModelGaps, RunwayLane } from "./runway-lane";
-import { deriveTone } from "./tone";
+import { usageTone } from "./tone";
 import type { ProviderUsageTone, ProviderUsageView } from "./types";
 
 const OBSERVED_NOTE = "From last limit message";
 
 type Tone = "ok" | "warning" | "danger" | "stale";
 
-/** Matches the usage tiles: a provider's own tone wins, else tone.ts thresholds. */
+/** Matches the usage bars: amber when low or nearly out, red only when nothing is left. */
 function toneOf(
   remaining: number | null,
   { stale = false, tone = null }: { stale?: boolean; tone?: ProviderUsageTone | null } = {},
 ): Tone {
   if (stale) return "stale";
-  const derived = tone ?? deriveTone(remaining === null ? null : 100 - remaining);
+  const derived = usageTone(remaining === null ? null : 100 - remaining, tone);
   if (derived === "danger" || derived === "warning") return derived;
   return "ok";
 }
