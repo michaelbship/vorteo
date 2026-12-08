@@ -8733,6 +8733,12 @@ test("a generated title replaces only the provisional title, so a rename made me
   const snapshot = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
     workspaceId: undefined,
   });
+  // The first message's placeholder title also waits behind a rename queued before it.
+  const typed = manager.updateAgentMetadata(snapshot.id, { title: "typed first" });
+  const placeholder = manager.setTitleIfUnset(snapshot.id, "Please rename the workspaces");
+  await typed;
+  expect(await placeholder).toBe(false);
+  expect((await storage.get(snapshot.id))?.title).toBe("typed first");
   await manager.setTitle(snapshot.id, "Please rename the workspaces automatically and");
 
   // A rename and the generated name race; the rename is queued first.

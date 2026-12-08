@@ -1,9 +1,10 @@
 import type pino from "pino";
-import { ThreadNaming } from "./thread-naming.js";
+import { WorkspaceTitleSuggestions } from "./workspace-title-suggestions.js";
 import type { FirstAgentContext } from "@getpaseo/protocol/messages";
 
 import { resolveFirstAgentPromptTitle } from "./agent/create-agent-title.js";
 import type { AgentManager } from "./agent/agent-manager.js";
+import type { AgentProvider } from "./agent/agent-sdk-types.js";
 import type { ProviderSnapshotManager } from "./agent/provider-snapshot-manager.js";
 import type { StructuredGenerationDaemonConfig } from "./agent/structured-generation-providers.js";
 import {
@@ -40,9 +41,16 @@ interface ScheduleContext {
   currentSelection?: CurrentSelection;
 }
 
+/** The thread a workspace is created with, which decides who may read its first message. */
+export interface FirstThread {
+  provider: AgentProvider;
+  model?: string | null;
+}
+
+const MAX_REMEMBERED_FIRST_THREADS = 100;
+
 export class WorkspaceAutoName {
-  /** Names threads, and workspaces with no named thread yet, from a first message. */
-  readonly threadNaming: ThreadNaming;
+  readonly titleSuggestions: WorkspaceTitleSuggestions;
   private readonly agentManager: AgentManager;
   private readonly workspaceRegistry: Pick<WorkspaceRegistry, "update">;
   private readonly workspaceGitService: WorkspaceGitService;
@@ -53,9 +61,10 @@ export class WorkspaceAutoName {
   private readonly emitWorkspaceUpdateForWorkspaceId: (workspaceId: string) => Promise<void>;
   private readonly logger: pino.Logger;
   private readonly generateWorkspaceName: WorkspaceNameGenerator;
+  private readonly firstThreads = new Map<string, FirstThread>();
 
   constructor(options: WorkspaceAutoNameOptions) {
-    this.threadNaming = new ThreadNaming(options);
+    this.titleSuggestions = new WorkspaceTitleSuggestions(options);
     this.agentManager = options.agentManager;
     this.workspaceRegistry = options.workspaceRegistry;
     this.workspaceGitService = options.workspaceGitService;
@@ -67,6 +76,16 @@ export class WorkspaceAutoName {
     this.logger = options.logger;
     this.generateWorkspaceName =
       options.generateWorkspaceName ?? generateBranchNameFromFirstAgentContext;
+  }
+
+  /** Called before a workspace is created together with its first thread. */
+  rememberFirstThread(workspaceId: string, thread: FirstThread): void {
+    this.firstThreads.delete(workspaceId);
+    this.firstThreads.set(workspaceId, thread);
+    if (this.firstThreads.size > MAX_REMEMBERED_FIRST_THREADS) {
+      const oldest = this.firstThreads.keys().next().value;
+      if (oldest !== undefined) this.firstThreads.delete(oldest);
+    }
   }
 
   scheduleForWorktree(
@@ -119,6 +138,7 @@ export class WorkspaceAutoName {
       firstAgentContext: input.firstAgentContext,
       generateBranchNameFromContext: ({ firstAgentContext }) => {
         return this.generateFromContext({
+          workspaceId: input.workspace.workspaceId,
           cwd: input.workspace.cwd,
           firstAgentContext,
           currentSelection: input.currentSelection,
@@ -131,6 +151,7 @@ export class WorkspaceAutoName {
 
     if (!generated) {
       generated = await this.generateFromContext({
+        workspaceId: input.workspace.workspaceId,
         cwd: input.workspace.cwd,
         firstAgentContext: input.firstAgentContext,
         currentSelection: input.currentSelection,
@@ -163,6 +184,7 @@ export class WorkspaceAutoName {
     currentSelection: CurrentSelection;
   }): Promise<void> {
     const generated = await this.generateFromContext({
+      workspaceId: input.workspaceId,
       cwd: input.cwd,
       firstAgentContext: input.firstAgentContext,
       currentSelection: input.currentSelection,
@@ -198,12 +220,18 @@ export class WorkspaceAutoName {
     });
   }
 
-  private generateFromContext(input: {
+  private async generateFromContext(input: {
+    workspaceId: string;
     cwd: string;
     firstAgentContext: FirstAgentContext;
     currentSelection: CurrentSelection;
   }): Promise<GeneratedWorkspaceName | null> {
+    const providers = await this.titleSuggestions.providersForWorkspaceCreation(
+      input.cwd,
+      this.firstThreads.get(input.workspaceId) ?? null,
+    );
     return this.generateWorkspaceName({
+      ...(providers ? { providers } : {}),
       agentManager: this.agentManager,
       cwd: input.cwd,
       workspaceGitService: this.workspaceGitService,

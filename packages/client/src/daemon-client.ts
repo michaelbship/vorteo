@@ -4032,10 +4032,6 @@ export class DaemonClient {
     return { titles: payload.titles, writer: payload.writer ?? null };
   }
 
-  async suggestAgentTitles(agentId: string, regenerate = false): Promise<string[]> {
-    return (await this.fetchAgentTitleSuggestions(agentId, regenerate)).titles;
-  }
-
   /** Names for an agent's tab from its first message; requires `agentTitleSuggestions`. */
   async fetchAgentTitleSuggestions(agentId: string, regenerate = false): Promise<TitleSuggestions> {
     const payload = await this.sendCorrelatedSessionRequest({

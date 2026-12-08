@@ -29,7 +29,7 @@ Naming sends only the opening 1,500 characters of your first message, and only t
 - In **Automatic** mode, the thread's own Claude account names it with that account's Haiku model. No other account sees the message. A thread on Codex or another provider keeps its first-line title.
 - In **Manual** mode, only your configured models are used, in your order.
 
-The Rename dialogs follow the same rule through the account of the thread that received the first message. Under the suggested names, Rename says which account and model wrote them; **Change** opens this setting. Workspace titles for a workspace created together with its prompt still use the Automatic list below, so that prompt can go to another connected account.
+The Rename dialogs follow the same rule through the account of the thread that received the first message. Under the suggested names, Rename says which account and model wrote them; **Change** opens this setting. In Automatic mode, a workspace created together with its first thread gets its title and branch name from that thread's own account too: the list below, limited to that account. A workspace created with a first message but no thread keeps its first-line title and branch name.
 
 On a Claude account the naming call runs without tools, project instructions or Claude Code's own system prompt. Measured with Haiku, it reads about 850 input tokens for a short message and about 1,250 for a 1,000-character one; Haiku also spends a few hundred output tokens reasoning before it answers.
 
@@ -54,7 +54,7 @@ Every failure is written to `$PASEO_HOME/daemon.log` (`~/.paseo/daemon.log` by d
 
 ## Choose a model
 
-Open **Settings → Agents**, press **Show advanced**, and find **Metadata generation**, or press **Change** under the suggested names in any Rename dialog. Select **Automatic** or **Manual**. In Manual mode, pick the model Vorteo uses. Choosing a model replaces the first entry in `agents.metadataGeneration.providers` and preserves the rest of the list. Switching back to Automatic clears the list.
+Open **Settings → Agents** and find **Metadata generation**, or press **Change** under the suggested names in any Rename dialog. Select **Automatic** or **Manual**. In Manual mode, pick the model Vorteo uses. Choosing a model replaces the first entry in `agents.metadataGeneration.providers` and preserves the rest of the list. Switching back to Automatic clears the list.
 
 ## Configure a custom fallback order
 
