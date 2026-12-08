@@ -952,6 +952,7 @@ function WorkspaceRowRightGroup({
   const {
     trailingPresentation,
     showKebab: showKebabInSlot,
+    reserveMenuSpace,
     renderSlot,
   } = resolveTrailingActionVisibility({
     workspace,
@@ -977,6 +978,7 @@ function WorkspaceRowRightGroup({
           <SidebarWorkspaceTrailingDetails workspace={workspace} showPinMarker={showPinMarker} />
           <SidebarWorkspaceMenuReveal
             visible={kebab.showKebab}
+            reserved={reserveMenuSpace}
             pinned={kebab.menuProps.open}
             backdrop={menuBackdrop}
           >
