@@ -245,6 +245,9 @@ describe("OpenQuestion answers carry their own words", () => {
 
       await page.getByRole("button", { name: "Change…" }).click();
       expect(onAnswer).not.toHaveBeenCalled();
+      await expect
+        .element(page.getByRole("button", { name: "Send Change" }))
+        .toHaveAttribute("aria-disabled", "true");
       await page
         .getByRole("textbox", { name: "Note for Change" })
         .fill("Say Done, but keep the key");
@@ -257,9 +260,10 @@ describe("OpenQuestion answers carry their own words", () => {
         source: "option",
       });
 
+      // Review H1: tapping the answer itself, the habit the old Add note taught, keeps the words.
       await page.getByRole("button", { name: "Add a note to Keep" }).click();
       await page.getByRole("textbox", { name: "Note for Keep" }).fill("Looks right");
-      await page.getByRole("button", { name: "Send Keep" }).click();
+      await page.getByRole("button", { name: "Keep, recommended", exact: true }).click();
       expect(onAnswer).toHaveBeenLastCalledWith(
         expect.objectContaining({ optionIds: ["keep"], note: "Looks right" }),
       );
@@ -271,6 +275,46 @@ describe("OpenQuestion answers carry their own words", () => {
         optionIds: ["drop"],
         source: "option",
       });
+    } finally {
+      act(() => root.unmount());
+    }
+  });
+
+  // Review M2: the sidebar and the thread show the same question; only the tapped copy takes the cursor.
+  it("puts the cursor in the card whose answer was tapped", async () => {
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    try {
+      act(() => {
+        root.render(
+          <>
+            <OpenQuestion
+              serverId="srv-1"
+              question={REVIEW_QUESTION}
+              tasks={TASKS}
+              first
+              canAnswer
+              pending={false}
+              onAnswer={NOOP}
+            />
+            <OpenQuestion
+              serverId="srv-1"
+              question={REVIEW_QUESTION}
+              tasks={TASKS}
+              first
+              canAnswer
+              pending={false}
+              onAnswer={NOOP}
+              testIDPrefix="global-open-question"
+            />
+          </>,
+        );
+      });
+      await page.getByTestId("open-question-add-note-q-review-3-drop").click();
+      await expect
+        .poll(() => document.activeElement?.getAttribute("data-testid"))
+        .toBe("open-question-note-q-review-3-drop");
     } finally {
       act(() => root.unmount());
     }

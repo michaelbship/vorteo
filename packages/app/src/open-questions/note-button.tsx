@@ -1,7 +1,9 @@
 import { MessageSquarePlus } from "lucide-react-native";
 import { useMemo } from "react";
+import { StyleSheet } from "react-native-unistyles";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipText, TooltipTrigger } from "@/components/ui/tooltip";
+import { useVortonTouch } from "@/vorton-touch";
 
 /** Sits right beside its answer, so a note visibly belongs to that answer and no other. */
 export function NoteButton({
@@ -17,6 +19,7 @@ export function NoteButton({
   onPress: () => void;
   testID: string;
 }) {
+  const isTouch = useVortonTouch();
   const accessibilityState = useMemo(() => ({ disabled, expanded: open }), [disabled, open]);
   return (
     <Tooltip enabledOnDesktop enabledOnMobile={false}>
@@ -27,6 +30,8 @@ export function NoteButton({
           leftIcon={MessageSquarePlus}
           disabled={disabled}
           onPress={onPress}
+          // A full touch target on any touch device, as the question's delete button has.
+          style={isTouch ? styles.touch : undefined}
           accessibilityLabel={`Add a note to ${label}`}
           accessibilityState={accessibilityState}
           testID={testID}
@@ -38,3 +43,7 @@ export function NoteButton({
     </Tooltip>
   );
 }
+
+const styles = StyleSheet.create({
+  touch: { width: 44, height: 44 },
+});

@@ -33,8 +33,8 @@ export const QuestionOptionSchema = z.object({
     .describe(
       "Optional preview images attached to this choice (pass absolute file paths in path).",
     ),
-  // COMPAT(agentQuestionNeedsNote): added December 2026; older apps ignore it and send the
-  // answer without words, which the daemon tells the agent.
+  // Added December 2026. Older apps ignore it and send the answer without words; the daemon's
+  // COMPAT(agentQuestionNeedsNote) shim in questions/model.ts tells the agent.
   needsNote: z
     .boolean()
     .optional()

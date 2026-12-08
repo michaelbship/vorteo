@@ -136,7 +136,7 @@ function requireInput(
   if (input.kind === "multi" && input.options.some((option) => option.needsNote))
     throw new QuestionError(
       "invalid",
-      "needsNote applies to choice options; tick boxes share one note for the whole selection.",
+      "needsNote is only allowed on choice options, not multi: a multi selection shares one note.",
     );
   if (!recommendedOptionIds?.length)
     throw new QuestionError(
@@ -404,7 +404,11 @@ const SOURCE_TEXT: Record<QuestionAnswerSource, string> = {
   other: "The owner rejected your options and wrote their own answer.",
 };
 
-/** An answer the agent marked as needing words that arrived without them, as older apps send it. */
+/**
+ * An answer the agent marked as needing words that arrived without them, as older apps send it.
+ * COMPAT(agentQuestionNeedsNote): added December 2026 (26.12.7xx); remove once the oldest
+ * supported app renders needsNote and so never sends such an answer bare.
+ */
 function answerMissingNote(question: AgentQuestion): string | null {
   if (question.answerNote || question.answerSource === "other") return null;
   const [id, ...rest] = question.answerOptionIds ?? [];

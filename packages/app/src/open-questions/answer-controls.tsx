@@ -29,6 +29,7 @@ import {
 import {
   composeOptionAnswer,
   composeTextAnswer,
+  answerName,
   optionButtonLabel,
   type ComposedAnswer,
 } from "./model";
@@ -201,6 +202,7 @@ function AnswerComposer({
   resetKey,
   required,
   maxLength = NOTE_MAX_LENGTH,
+  autoFocus,
   canAnswer,
   pending,
   onChangeText,
@@ -215,6 +217,7 @@ function AnswerComposer({
   resetKey: string;
   required: boolean;
   maxLength?: number;
+  autoFocus: boolean;
   canAnswer: boolean;
   pending: boolean;
   onChangeText: (value: string) => void;
@@ -226,6 +229,12 @@ function AnswerComposer({
   const submit = useCallback(() => {
     if (ready) onSend?.();
   }, [onSend, ready]);
+  const cancelOnEscape = useCallback(
+    (event: { nativeEvent: { key: string } }) => {
+      if (event.nativeEvent.key === "Escape") onCancel?.();
+    },
+    [onCancel],
+  );
   return (
     <View style={styles.composer}>
       <FormTextInput
@@ -235,7 +244,8 @@ function AnswerComposer({
         onChangeText={onChangeText}
         onSubmitEditing={onSend ? submit : undefined}
         editable={canAnswer}
-        autoFocus
+        autoFocus={autoFocus}
+        onKeyPress={onCancel ? cancelOnEscape : undefined}
         maxLength={maxLength}
         placeholder={placeholder}
         accessibilityLabel={label}
@@ -266,6 +276,8 @@ function AnswerComposer({
 
 interface ComposerState {
   composer: DraftComposer;
+  /** True only in the card that opened the box. */
+  autoFocus: boolean;
   text: string;
   resetKey: string;
   canAnswer: boolean;
@@ -305,7 +317,14 @@ function OptionAnswer({
   );
   const multi = input?.kind === "multi";
   const draft = useQuestionDraft(question.id, question.recommendedDefault);
-  const { setSelected, composer, setComposer, setComposerText } = draft;
+  const { setSelected, setComposer, setComposerText } = draft;
+  // A box for an option the agent has since removed is treated as closed.
+  const composer = useMemo<DraftComposer>(() => {
+    const open = draft.composer;
+    if (open?.kind === "note" && !options.some((option) => option.id === open.optionId))
+      return null;
+    return open;
+  }, [draft.composer, options]);
   const selected = useMemo(() => draft.selected ?? [...recommended], [draft.selected, recommended]);
   const text = draft.composerText;
 
@@ -319,21 +338,24 @@ function OptionAnswer({
     (optionId: string) => toggleComposer({ kind: "note", optionId }),
     [toggleComposer],
   );
-  // An answer that needs words opens its box; every other answer still sends in one tap.
+  // Words typed in an answer's own box go with it however it is sent: its Send, the answer
+  // button itself, or Select in the picture view. An answer that needs words opens its box.
   const choose = useCallback(
     (id: string) => {
-      if (options.find((option) => option.id === id)?.needsNote) {
+      const option = options.find((item) => item.id === id);
+      if (!option) return;
+      const note = composer?.kind === "note" && composer.optionId === id ? text : "";
+      if (option.needsNote && !note.trim()) {
         setComposer(() => ({ kind: "note", optionId: id }));
         return;
       }
-      onAnswer(composeOptionAnswer(question, [id], ""));
+      onAnswer(composeOptionAnswer(question, [id], note));
     },
-    [onAnswer, options, question, setComposer],
+    [composer, onAnswer, options, question, setComposer, text],
   );
   const sendNote = useCallback(() => {
-    if (composer?.kind !== "note") return;
-    onAnswer(composeOptionAnswer(question, [composer.optionId], text));
-  }, [composer, onAnswer, question, text]);
+    if (composer?.kind === "note") choose(composer.optionId);
+  }, [choose, composer]);
   const toggle = useCallback(
     (id: string) =>
       setSelected((current) => {
@@ -361,6 +383,7 @@ function OptionAnswer({
   const composerState = useMemo<ComposerState>(
     () => ({
       composer,
+      autoFocus: draft.composerOpenedHere,
       text,
       resetKey: draft.composerResetKey,
       canAnswer,
@@ -368,7 +391,16 @@ function OptionAnswer({
       onChangeText: setComposerText,
       onClose: closeComposer,
     }),
-    [canAnswer, closeComposer, composer, draft.composerResetKey, pending, setComposerText, text],
+    [
+      canAnswer,
+      closeComposer,
+      composer,
+      draft.composerOpenedHere,
+      draft.composerResetKey,
+      pending,
+      setComposerText,
+      text,
+    ],
   );
 
   return (
@@ -482,6 +514,7 @@ function SelectionActions({
           value={composerState.text}
           resetKey={composerState.resetKey}
           required={false}
+          autoFocus={composerState.autoFocus}
           canAnswer={composerState.canAnswer}
           pending={composerState.pending}
           onChangeText={composerState.onChangeText}
@@ -514,6 +547,11 @@ function OtherAnswerFooter({
   onSendOther: () => void;
   testIDPrefix: string;
 }) {
+  const otherOpen = composerState.composer?.kind === "other";
+  const otherState = useMemo(
+    () => ({ disabled: !composerState.canAnswer, expanded: otherOpen }),
+    [composerState.canAnswer, otherOpen],
+  );
   return (
     <>
       <View style={styles.footerActions}>
@@ -523,6 +561,7 @@ function OtherAnswerFooter({
             size="md"
             onPress={onOpenOther}
             disabled={!composerState.canAnswer}
+            accessibilityState={otherState}
             testID={`${testIDPrefix}-other-${question.id}`}
           >
             Other answer
@@ -545,6 +584,7 @@ function OtherAnswerFooter({
           resetKey={composerState.resetKey}
           required
           maxLength={ANSWER_MAX_LENGTH}
+          autoFocus={composerState.autoFocus}
           canAnswer={composerState.canAnswer}
           pending={composerState.pending}
           onChangeText={composerState.onChangeText}
@@ -579,7 +619,7 @@ function OptionWithNote({
 }) {
   const { composer } = composerState;
   const open = composer?.kind === "note" && composer.optionId === option.id;
-  const anyOpen = composer?.kind === "note";
+  const anyOpen = composer !== null;
   const openNote = useCallback(() => onOpenNote(option.id), [onOpenNote, option.id]);
   return (
     <View style={styles.optionWithNote}>
@@ -595,7 +635,7 @@ function OptionWithNote({
       />
       {option.needsNote ? null : (
         <NoteButton
-          label={option.label}
+          label={answerName(option)}
           open={open}
           disabled={!composerState.canAnswer}
           onPress={openNote}
@@ -623,12 +663,15 @@ function OptionNoteBox({
   if (composer?.kind !== "note" || composer.optionId !== option.id) return null;
   return (
     <AnswerComposer
-      label={`Note for ${option.label}`}
-      placeholder={option.needsNote ? `Say what ${option.label} means here` : "Optional words"}
-      sendLabel={`Send ${option.label}`}
+      label={`Note for ${answerName(option)}`}
+      placeholder={
+        option.needsNote ? `Say what ${answerName(option)} means here` : "Optional words"
+      }
+      sendLabel={`Send ${answerName(option)}`}
       value={composerState.text}
       resetKey={composerState.resetKey}
       required={option.needsNote === true}
+      autoFocus={composerState.autoFocus}
       canAnswer={composerState.canAnswer}
       pending={composerState.pending}
       onChangeText={composerState.onChangeText}
@@ -810,7 +853,10 @@ function OptionButton({
 }) {
   const press = useCallback(() => onChoose(option.id), [onChoose, option.id]);
   const label = optionButtonLabel(option);
-  const accessibilityState = useMemo(() => ({ disabled, selected: chosen }), [chosen, disabled]);
+  const accessibilityState = useMemo(
+    () => ({ disabled, ...(option.needsNote ? { expanded: chosen } : {}) }),
+    [chosen, disabled, option.needsNote],
+  );
   return (
     <Button
       variant={filled ? "default" : "secondary"}
@@ -818,6 +864,8 @@ function OptionButton({
       leftIcon={recommended ? Sparkles : undefined}
       disabled={disabled}
       onPress={press}
+      // Long labels wrap instead of pushing the note button off the card.
+      style={styles.optionButton}
       accessibilityLabel={recommended ? `${label}, recommended` : label}
       accessibilityState={accessibilityState}
       testID={testID}
@@ -945,8 +993,11 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: "row",
     alignItems: "center",
     flexShrink: 1,
-    gap: theme.spacing[1],
+    minWidth: 0,
+    // Room between a one-tap answer and its note button, so a near miss does not send.
+    gap: theme.spacing[3],
   },
+  optionButton: { flexShrink: 1 },
   composer: { gap: theme.spacing[2], width: "100%" },
   composerActions: {
     flexDirection: "row",

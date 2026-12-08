@@ -20,8 +20,8 @@ export type DraftComposer =
 
 export function sameComposer(left: DraftComposer, right: DraftComposer): boolean {
   if (left === null || right === null) return left === right;
-  if (left.kind !== right.kind) return false;
-  return left.kind !== "note" || left.optionId === (right as { optionId: string }).optionId;
+  if (left.kind === "note" && right.kind === "note") return left.optionId === right.optionId;
+  return left.kind === right.kind;
 }
 
 interface TextField {
@@ -37,6 +37,8 @@ export interface QuestionDraft {
   selected?: string[];
   composer?: DraftComposer;
   composerText?: TextField;
+  /** The card that opened the box; only it takes the cursor. */
+  composerOpener?: string;
 }
 
 interface DraftStore {
@@ -95,15 +97,18 @@ export function useQuestionDraft(questionId: string, recommended: string) {
     (change: (current: DraftComposer) => DraftComposer) =>
       update(questionId, (current) => {
         const composer = change(current.composer ?? null);
-        // Opening another box starts it empty in every card.
         if (sameComposer(composer, current.composer ?? null)) return current;
+        // Moving to another box keeps the words typed so far; closing a box clears them everywhere.
         return {
           ...current,
           composer,
-          composerText: nextField(current.composerText, "", EVERY_CARD),
+          composerOpener: me,
+          ...(composer === null
+            ? { composerText: nextField(current.composerText, "", EVERY_CARD) }
+            : {}),
         };
       }),
-    [questionId, update],
+    [me, questionId, update],
   );
   const setComposerText = useCallback(
     (value: string) =>
@@ -125,6 +130,7 @@ export function useQuestionDraft(questionId: string, recommended: string) {
     composer,
     setComposer,
     composerText: draft.composerText?.value ?? "",
+    composerOpenedHere: draft.composerOpener === me,
     composerResetKey: `${composerKey(composer)}:${composerVersion}`,
     setComposerText,
   };
