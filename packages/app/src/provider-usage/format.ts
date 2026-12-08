@@ -21,11 +21,6 @@ function relativeDuration(iso: string): string | null {
   return `${diffMinutes}m`;
 }
 
-/** "2d", "9h", "12m" or "now"; null when the time is unreadable. */
-export function formatResetShort(iso: string | null | undefined): string | null {
-  return iso ? relativeDuration(iso) : null;
-}
-
 export function formatResetLabel(iso: string | null | undefined): string | null {
   if (!iso) return null;
   const rel = relativeDuration(iso);

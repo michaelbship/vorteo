@@ -1,4 +1,4 @@
-import { formatResetIn, formatResetShort } from "./format";
+import { formatResetIn } from "./format";
 
 /** One limit the ring shows: the account's own, or the thread's model's own. */
 export interface RingLimit {
@@ -9,84 +9,76 @@ export interface RingLimit {
 }
 
 export interface RingReading {
-  /** The account's own limit: the thick ring, or the left half. */
+  /** The account's own limit: the left half, drawn thick. */
   account: RingLimit | null;
-  /** The thread's model's own limit, when it has one: the thin ring, or the right half. */
+  /** The thread's model's own limit, when it has one: the right half, drawn thin. */
   model: RingLimit | null;
   /** The percent in the middle, or null without a reading. */
   value: number | null;
-  /** With nothing left to use, the middle says when the account is back instead, such as "2d". */
-  backIn: string | null;
 }
 
-const isOut = (limit: RingLimit | null) => limit !== null && limit.remaining <= 0;
+const isOut = (limit: RingLimit) => limit.remaining <= 0;
 
 /**
- * The number in the middle is the account's room, the thing to watch. When the account is out
- * but the model's own limit is not, it is the model's room instead, so the ring never shows a
- * zero while one of the two still has room.
+ * The number in the middle is what the thread can still use: the lower of the two while both
+ * have room, and the account's once only the model is used up. Once the account is used up it is
+ * zero, since no model can run, whatever the model's own limit has left.
  */
 function middleValue(account: RingLimit | null, model: RingLimit | null): number | null {
-  if (!account) return model?.remaining ?? null;
-  if (model && isOut(account) && !isOut(model)) return model.remaining;
-  return account.remaining;
-}
-
-/** Every limit shown is used up: both, or the only one. */
-function nothingLeft(account: RingLimit | null, model: RingLimit | null): boolean {
-  const shown = [account, model].filter((limit) => limit !== null);
-  return shown.length > 0 && shown.every(isOut);
+  if (!account || !model) return (account ?? model)?.remaining ?? null;
+  if (isOut(account)) return 0;
+  if (isOut(model)) return account.remaining;
+  return Math.min(account.remaining, model.remaining);
 }
 
 export function ringReading(account: RingLimit | null, model: RingLimit | null): RingReading {
-  const backAt = account?.resetsAt ?? model?.resetsAt;
-  return {
-    account,
-    model,
-    value: middleValue(account, model),
-    backIn: nothingLeft(account, model) ? formatResetShort(backAt) : null,
-  };
+  return { account, model, value: middleValue(account, model) };
 }
 
-function spokenLimit(limit: RingLimit, name: string): string {
-  return isOut(limit) ? `${name} used up` : `${name} ${Math.round(limit.remaining)} percent left`;
+/** "back in 2 days" for a used-up limit with a known reset. */
+function backLine(limit: RingLimit): string | null {
+  const back = formatResetIn(limit.resetsAt);
+  return back ? `back ${back}` : null;
+}
+
+function spokenLimit(limit: RingLimit, name: string): string[] {
+  if (!isOut(limit)) return [`${name} ${Math.round(limit.remaining)} percent left`];
+  return [`${name} used up`, backLine(limit)].filter((part) => part !== null);
+}
+
+function spokenParts(ring: RingReading): string[] {
+  const { account, model } = ring;
+  if (account && model)
+    return [...spokenLimit(account, "account"), ...spokenLimit(model, model.name)];
+  if (ring.value === null) return ["usage unavailable"];
+  const only = account ?? model;
+  const back = only && isOut(only) ? backLine(only) : null;
+  return [`${Math.round(ring.value)} percent remaining`, back].filter((part) => part !== null);
 }
 
 /**
- * ", account 82 percent left, Fable used up": the spoken ring names both limits, then why the
- * reading may not be current, such as "Last known usage".
+ * ", account 82 percent left, Fable used up, back in 3 days": the spoken ring names both limits,
+ * when a used-up one is back, then why the reading may not be current, such as "Last known usage".
  */
 export function ringSpokenLabel(ring: RingReading, status?: string | null): string {
-  const { account, model } = ring;
-  const parts =
-    account && model
-      ? [spokenLimit(account, "account"), spokenLimit(model, model.name)]
-      : [ring.value === null ? "usage unavailable" : `${Math.round(ring.value)} percent remaining`];
-  const back = nothingLeft(account, model)
-    ? formatResetIn(account?.resetsAt ?? model?.resetsAt)
-    : null;
-  if (back) parts.push(`back ${back}`);
+  const parts = spokenParts(ring);
   if (status) parts.push(status);
   return `, ${parts.join(", ")}`;
 }
 
 function shownLimit(limit: RingLimit): string {
-  return isOut(limit)
-    ? `${limit.name} used up`
-    : `${limit.name} ${Math.round(limit.remaining)}% left`;
+  if (!isOut(limit)) return `${limit.name} ${Math.round(limit.remaining)}% left`;
+  return [`${limit.name} used up`, backLine(limit)].filter((part) => part !== null).join(" · ");
 }
 
-/** The hover text that says which ring is which, for example "Thick ring · Personal 82% left". */
-export function ringLegend(
-  ring: RingReading,
-  places: { account: string; model: string },
-): string[] {
+/**
+ * The detail shown on hover, or a held press on a phone: each limit's room, and when a used-up
+ * one is back, such as "Left · Personal 82% left" and "Right · Fable used up · back in 3 days".
+ */
+export function ringDetail(ring: RingReading): string[] {
   if (!ring.account || !ring.model) {
     const only = ring.account ?? ring.model;
     return only ? [shownLimit(only)] : [];
   }
-  return [
-    `${places.account} · ${shownLimit(ring.account)}`,
-    `${places.model} · ${shownLimit(ring.model)}`,
-  ];
+  return [`Left · ${shownLimit(ring.account)}`, `Right · ${shownLimit(ring.model)}`];
 }

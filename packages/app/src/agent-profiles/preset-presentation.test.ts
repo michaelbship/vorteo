@@ -87,10 +87,23 @@ function claudeView(account: number | null, fable: number | null) {
 }
 
 it.each<[string, number | null, number | null, number | null, RegExp]>([
-  ["neither is out", 82, 9, 82, /account 82 percent left, Fable 9 percent left/],
-  ["the model is out", 82, 0, 82, /account 82 percent left, Fable used up/],
-  ["the account is out", 0, 40, 40, /account used up, Fable 40 percent left/],
-  ["both are out", 0, 0, 0, /account used up, Fable used up, back in 2 days/],
+  [
+    "neither is out and the model is lower",
+    82,
+    9,
+    9,
+    /account 82 percent left, Fable 9 percent left/,
+  ],
+  [
+    "neither is out and the account is lower",
+    60,
+    85,
+    60,
+    /account 60 percent left, Fable 85 percent left/,
+  ],
+  ["the model is out", 82, 0, 82, /account 82 percent left, Fable used up, back in 2 days/],
+  ["the account is out", 0, 40, 0, /account used up, back in 2 days, Fable 40 percent left/],
+  ["both are out", 0, 0, 0, /account used up, back in 2 days, Fable used up, back in 2 days/],
   ["the model has no limit of its own", 82, null, 82, /, 82 percent remaining/],
   ["the account alone is out", 0, null, 0, /, 0 percent remaining, back in 2 days/],
   ["there is no reading", null, null, null, /^Profile \([^)]*\)$/],
@@ -105,7 +118,8 @@ it.each<[string, number | null, number | null, number | null, RegExp]>([
       now: 100,
       view: claudeView(account, fable),
     });
-    // Never a zero while the other limit still has room.
+    // The lower of the two while both have room, the account's when only the model is out, and
+    // zero once the account is out, since nothing can run.
     expect(result.remaining).toBe(number);
     expect(result.accessibilityLabel).toMatch(spoken);
   },

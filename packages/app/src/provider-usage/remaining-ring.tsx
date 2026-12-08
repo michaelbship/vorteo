@@ -4,30 +4,20 @@ import Svg, { Circle, Path } from "react-native-svg";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import type { Theme } from "@/styles/theme";
-import { ringLegend, type RingLimit, type RingReading } from "./ring-reading";
-
-/**
- * Which of two designs the ring draws until the owner picks one; the other is then deleted.
- * "rings": two circles, the account's thick and the model's thin around it.
- * "halves": one circle split in two, the account's on the left and the model's on the right.
- */
-const RING_DESIGN = "rings" as "rings" | "halves";
+import { ringDetail, type RingLimit, type RingReading } from "./ring-reading";
 
 const SIZE = 28;
 const CENTER = SIZE / 2;
-// Thick is the account and thin is the model in both designs. The rings keep 1.5 px apart and
-// leave the number at least a pixel clear of the inner edge at 1x.
-const THICK = 2.25;
+// One circle split in two: the account's half on the left, drawn thick, and the model's on the
+// right, drawn thin, both flush with the outer edge so the number stays clear of them at 1x.
+const THICK = 2.5;
 const THIN = 1;
-const RINGS = {
-  model: { radius: CENTER - THIN / 2, width: THIN },
-  account: { radius: CENTER - THIN - 1.5 - THICK / 2, width: THICK },
-  single: { radius: CENTER - 1.25, width: 2.5 },
-};
 const HALVES = {
-  account: { radius: CENTER - 2.5 / 2, width: 2.5 },
+  account: { radius: CENTER - THICK / 2, width: THICK },
   model: { radius: CENTER - THIN / 2, width: THIN },
 };
+/** A model without a limit of its own: one whole ring, the account's. */
+const SINGLE = { radius: CENTER - THICK / 2, width: THICK };
 /** The gap at the top and bottom between the two halves, in degrees. */
 const HALF_GAP = 10;
 /** An empty track stays faint so the filled part reads first; a used-up one is solid red. */
@@ -54,17 +44,8 @@ function arcPath(radius: number, from: number, to: number) {
 }
 
 /** A whole circle, its track red when the limit is used up, filled clockwise from twelve. */
-function Circular({
-  limit,
-  radius,
-  width,
-  colors,
-}: {
-  limit: RingLimit | null;
-  radius: number;
-  width: number;
-  colors: Colors;
-}) {
+function Circular({ limit, colors }: { limit: RingLimit | null; colors: Colors }) {
+  const { radius, width } = SINGLE;
   const out = limit !== null && isOut(limit);
   const circumference = 2 * Math.PI * radius;
   const filled = limit ? circumference * share(limit) : 0;
@@ -134,32 +115,22 @@ function Half({
 
 function Shapes({ ring, colors }: { ring: RingReading; colors: Colors }) {
   const { account, model } = ring;
-  if (!account || !model) {
-    const { radius, width } = RINGS.single;
-    return <Circular limit={account ?? model} radius={radius} width={width} colors={colors} />;
-  }
-  if (RING_DESIGN === "halves")
-    return (
-      <>
-        <Half limit={account} side="left" {...HALVES.account} colors={colors} />
-        <Half limit={model} side="right" {...HALVES.model} colors={colors} />
-      </>
-    );
+  if (!account || !model) return <Circular limit={account ?? model} colors={colors} />;
   return (
     <>
-      <Circular limit={model} {...RINGS.model} colors={colors} />
-      <Circular limit={account} {...RINGS.account} colors={colors} />
+      <Half limit={account} side="left" {...HALVES.account} colors={colors} />
+      <Half limit={model} side="right" {...HALVES.model} colors={colors} />
     </>
   );
 }
 
 function Middle({ ring, outColor }: { ring: RingReading; outColor: string }) {
-  if (ring.backIn) return <Text style={[styles.value, { color: outColor }]}>{ring.backIn}</Text>;
   if (ring.value === null) return <Text style={styles.value}>?</Text>;
   const value = Math.round(ring.value);
-  // A smaller percent sign keeps three characters clear of the ring.
+  // Nothing can run at zero, so it reads in red. A smaller percent sign keeps three characters
+  // clear of the ring.
   return (
-    <Text style={styles.value}>
+    <Text style={[styles.value, value <= 0 ? { color: outColor } : null]}>
       {value}
       {value === 100 ? null : <Text style={styles.percent}>%</Text>}
     </Text>
@@ -203,27 +174,40 @@ const palette = (theme: Theme) => ({
   out: theme.colors.statusDotDanger,
 });
 
-const PLACES =
-  RING_DESIGN === "halves"
-    ? { account: "Left", model: "Right" }
-    : { account: "Thick ring", model: "Thin ring" };
-
 /**
  * What the thread can still use. With a model that has its own limit (Claude's per-model weekly
- * limits), the account's limit is drawn thick and the model's thin. The number is the account's
- * room, or the model's when only the account is used up; hovering names each.
+ * limits), the account's limit is the thick left half and the model's the thin right half. The
+ * number is the lower of the two, the account's once only the model is used up, and zero once the
+ * account is used up. Hovering, or holding a press on a phone, shows both and when each is back.
  */
-export function RemainingRing({ ring, stale }: { ring: RingReading; stale: boolean }) {
-  const legend = ringLegend(ring, PLACES);
+export function RemainingRing({
+  ring,
+  stale,
+  detailOpen,
+  onDetailOpenChange,
+}: {
+  ring: RingReading;
+  stale: boolean;
+  /** A held press on the control opens the detail on a touch screen, where there is no hover. */
+  detailOpen?: boolean;
+  onDetailOpenChange?: (open: boolean) => void;
+}) {
+  const detail = ringDetail(ring);
   const themed = <ThemedRing ring={ring} stale={stale} uniProps={palette} />;
-  if (legend.length === 0) return themed;
+  if (detail.length === 0) return themed;
   return (
-    <Tooltip delayDuration={0} enabledOnDesktop enabledOnMobile={false}>
+    <Tooltip
+      delayDuration={0}
+      enabledOnDesktop
+      enabledOnMobile
+      open={detailOpen}
+      onOpenChange={onDetailOpenChange}
+    >
       <TooltipTrigger asChild passive>
         <View testID="preset-remaining-ring-hover">{themed}</View>
       </TooltipTrigger>
       <TooltipContent side="top" align="start" offset={8} testID="preset-remaining-ring-legend">
-        {legend.map((line) => (
+        {detail.map((line) => (
           <Text key={line} style={styles.legend}>
             {line}
           </Text>

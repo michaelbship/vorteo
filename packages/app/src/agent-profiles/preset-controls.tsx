@@ -31,25 +31,42 @@ const PendingSpinner = withUnistyles(LoadingSpinner, (theme) => ({
 }));
 const EMPTY_OPTIONS: { id: string; label: string }[] = [];
 
+/**
+ * The ring's detail: opened by hovering on a desktop, or by a held press on a phone. Without a
+ * ring there is nothing to hold for, so a held press does nothing.
+ */
+function useRingDetail(showRing: boolean) {
+  const [open, setOpen] = useState(false);
+  const show = useCallback(() => setOpen(true), []);
+  return { open, setOpen, hold: showRing ? show : undefined };
+}
+
 function PresetStatusIcon({
   waiting,
   showWarning,
   showRing,
   ring,
   stale,
+  detail,
 }: {
   waiting: boolean;
   showWarning: boolean;
   showRing: boolean;
   ring: RingReading;
   stale: boolean;
+  detail: ReturnType<typeof useRingDetail>;
 }) {
   if (waiting) return <PendingSpinner size="small" style={styles.pendingRing} />;
   if (showWarning) return <AccountDisconnectedIcon />;
   if (showRing)
     return (
       <View style={styles.ring}>
-        <RemainingRing ring={ring} stale={stale} />
+        <RemainingRing
+          ring={ring}
+          stale={stale}
+          detailOpen={detail.open}
+          onDetailOpenChange={detail.setOpen}
+        />
       </View>
     );
   return null;
@@ -249,6 +266,7 @@ export function PresetControls({
       reasoningLabel: reasoning?.label,
       currentModel,
     });
+  const ringDetail = useRingDetail(showRing);
   const fit = usePickerFit(desktopPlacement, anchorRef, setOpen);
   const show = fit.show;
   const select = useCallback(
@@ -293,6 +311,8 @@ export function PresetControls({
           accessibilityRole="button"
           accessibilityState={triggerAccessibilityState}
           onPress={show}
+          // A held press shows the ring's detail instead of opening the menu; a tap still opens it.
+          onLongPress={ringDetail.hold}
           disabled={selectionDisabled}
           accessibilityLabel={accessibilityLabel}
           testID="agent-preset-selector"
@@ -303,6 +323,7 @@ export function PresetControls({
             showRing={showRing}
             ring={ring}
             stale={Boolean(statusLabel)}
+            detail={ringDetail}
           />
           <ExecutionEnvironmentIcon serverId={serverId} />
           <Text style={styles.toolbarText} numberOfLines={1}>
