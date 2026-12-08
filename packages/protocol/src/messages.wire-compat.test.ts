@@ -647,6 +647,25 @@ test("owner commands add only optional fields and reuse the shell tool call", ()
       command: "echo hi",
     }),
   ).toMatchObject({ command: "echo hi" });
+  // A command run from a reply says so in an optional field, sent only to a daemon that
+  // advertises it; any other value is refused rather than read as something else.
+  const fromReply = {
+    type: "agent.owner_command.run.request",
+    requestId: "r2",
+    agentId: "a1",
+    command: "echo hi",
+    origin: "reply",
+  };
+  expect(SessionInboundMessageSchema.parse(fromReply)).toMatchObject({ origin: "reply" });
+  expect(SessionInboundMessageSchema.safeParse({ ...fromReply, origin: "owner" }).success).toBe(
+    false,
+  );
+  expect(
+    ServerInfoStatusPayloadSchema.parse({
+      ...legacy,
+      features: { ownerCommand: true, ownerCommandOrigin: true },
+    }).features,
+  ).toMatchObject({ ownerCommandOrigin: true });
   expect(
     SessionOutboundMessageSchema.parse({
       type: "agent.owner_command.run.response",

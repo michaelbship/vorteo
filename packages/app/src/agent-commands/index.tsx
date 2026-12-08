@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useMemo, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import type { ComposerEditingSession } from "@/composer/editing-session";
+import { ThreadReplyCommands } from "@/composer/reply-command";
 import { agentCommandsQueryKey } from "./cache";
 import {
   useAgentCommandsQuery,
@@ -93,7 +94,16 @@ export function AgentCommandsProvider({
   const hints = useMemo(() => ({ names, insert }), [names, insert]);
   return (
     <QueryContext.Provider value={enabled ? query : null}>
-      <HintsContext.Provider value={enabled ? hints : null}>{children}</HintsContext.Provider>
+      <HintsContext.Provider value={enabled ? hints : null}>
+        <ThreadReplyCommands
+          serverId={serverId}
+          agentId={agentId}
+          editingSession={editingSession}
+          enabled={enabled}
+        >
+          {children}
+        </ThreadReplyCommands>
+      </HintsContext.Provider>
     </QueryContext.Provider>
   );
 }

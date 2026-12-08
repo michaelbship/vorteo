@@ -7,11 +7,12 @@ import { useSessionStore } from "@/stores/session-store";
 import { toErrorMessage } from "@/utils/error-messages";
 import {
   decideOwnerCommand,
-  findRunningOwnerCommandId,
+  followEditFirst,
   trackOwnerCommandIntent,
   type OwnerCommandDecision,
   type OwnerCommandIntent,
 } from "./owner-command";
+import { useRunningOwnerCommandId } from "./reply-command";
 import type { ComposerTextSource } from "./text-source";
 
 export interface OwnerCommandIntentReader {
@@ -19,6 +20,10 @@ export interface OwnerCommandIntentReader {
   noteTyped(text: string): void;
   /** True when this exact text is what the owner typed as a command. */
   typedAsCommand(text: string): boolean;
+  /** Edit first just put a reply's command in the box, or it was put back after a refusal. */
+  noteEditFirst(): void;
+  /** The box still holds what Edit first put there, however the owner has changed it. */
+  fromEditFirst(): boolean;
 }
 
 /** One per composer: the send path and the notice must agree on what was typed. */
@@ -27,14 +32,20 @@ export function useOwnerCommandIntent(
   agentId: string | undefined,
 ): OwnerCommandIntentReader {
   const state = useRef<OwnerCommandIntent>({ text: "", typed: false });
+  const editFirst = useRef(false);
   const reader = useMemo<OwnerCommandIntentReader>(() => {
-    // Another thread's text, or a restored draft, was never typed here.
+    // Another thread's text, or a restored draft, was never typed here, nor put by Edit first.
     state.current = { text: textSource.getSnapshot(), typed: false };
+    editFirst.current = false;
     return {
       noteTyped: (text) => {
         state.current = trackOwnerCommandIntent(state.current, text, "typed");
       },
       typedAsCommand: (text) => state.current.typed && state.current.text === text,
+      noteEditFirst: () => {
+        editFirst.current = true;
+      },
+      fromEditFirst: () => editFirst.current,
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- a thread switch resets it
   }, [agentId, textSource]);
@@ -47,6 +58,7 @@ export function useOwnerCommandIntent(
           textSource.getSnapshot(),
           "replaced",
         );
+        editFirst.current = followEditFirst(editFirst.current, textSource.getSnapshot());
       }),
     [reader, textSource],
   );
@@ -85,14 +97,7 @@ export function ComposerOwnerCommandNotice({
     (state) => state.sessions[serverId]?.serverInfo?.features?.ownerCommand === true,
   );
   const target = useOwnerCommandTarget(serverId);
-  const runningId = useSessionStore((state) => {
-    const session = state.sessions[serverId];
-    if (!session || !agentId) return null;
-    return (
-      findRunningOwnerCommandId(session.agentStreamHead.get(agentId) ?? []) ??
-      findRunningOwnerCommandId(session.agentStreamTail.get(agentId) ?? [])
-    );
-  });
+  const runningId = useRunningOwnerCommandId(serverId, agentId);
   const readAction = useCallback((): OwnerCommandDecision["action"] => {
     const text = textSource.getSnapshot();
     return decideOwnerCommand({
