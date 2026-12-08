@@ -39,6 +39,7 @@ vi.mock("@/hooks/use-archive-agent", () => ({
 }));
 vi.mock("@/execution-installation/panel", () => ({
   useInstallationOwnerClient: () => ({}),
+  useInstallationSystemModel: () => null,
   InstallationRestartBanner: () => null,
 }));
 vi.mock("@/execution-installation/maintenance-status", () => ({

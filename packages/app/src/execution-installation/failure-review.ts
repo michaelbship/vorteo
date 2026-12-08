@@ -86,6 +86,20 @@ export function instructionRequestIsStale(
 }
 
 /**
+ * Pending instruction requests that can still apply: the ones the owner is asked to decide, in
+ * Open questions and in the waiting card. Decided and stale requests are not asked.
+ */
+export function waitingInstructionRequests<
+  T extends { status: string; baseRevision: number; stale?: boolean },
+>(overview: { revision: number; requests: readonly T[] } | null | undefined): T[] {
+  if (!overview) return [];
+  return overview.requests.filter(
+    (request) =>
+      request.status === "pending" && !instructionRequestIsStale(request, overview.revision),
+  );
+}
+
+/**
  * Records with the owner's dismissal applied as `acknowledgedAt`, so the counting rule above
  * treats them like any other dismissed record. Dismissals live beside the records because the
  * job schemas are strict (issue #639).
