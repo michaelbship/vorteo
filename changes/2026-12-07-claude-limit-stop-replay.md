@@ -4,4 +4,4 @@
 
 ## Maintenance review
 
-Revised "Automatic resume after usage limits" in the customizations inventory to say stops rebuilt from a Claude transcript show as stop rows. Daemon only: the Claude history converter turns Claude Code's stored rate-limit reply back into the stop row the live path records. No protocol change. README overview and onboarding are unchanged.
+Revised "Automatic resume after usage limits" in the customizations inventory to say stops rebuilt from a Claude transcript show as stop rows. Daemon only: the Claude history converter turns Claude Code's stored rate-limit reply back into the stop row the live path records. A test pins the replayed row's text to the row the live path records, so the two cannot drift. No protocol change. README overview and onboarding are unchanged.
