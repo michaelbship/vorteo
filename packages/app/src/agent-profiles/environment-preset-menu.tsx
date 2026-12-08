@@ -50,6 +50,7 @@ interface EnvironmentPresetMenuProps {
   currentThinkingOptionId?: string | null;
   onApply: (id: string, choices?: LaunchChoices) => void;
   onClose: () => void;
+  onSaveOwnSettings?: () => void;
 }
 function supportsEnvironmentSelection(profiles: AgentProfilePicker): boolean {
   return Boolean(profiles.selectEnvironment || profiles.applyDestinationProfile);
@@ -397,6 +398,7 @@ export function EnvironmentPresetMenu(props: EnvironmentPresetMenuProps) {
       onInspect={inspectProfile}
       onApply={apply}
       onManage={manage}
+      onSaveOwnSettings={props.onSaveOwnSettings}
       onRetry={retry}
       retrying={isRefreshing}
       renderRail={renderRail}

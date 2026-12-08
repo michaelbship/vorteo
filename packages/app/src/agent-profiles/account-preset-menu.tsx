@@ -75,6 +75,8 @@ interface AccountPresetMenuProps {
   onInspect: (id: string) => void;
   onApply: (id: string, choices?: LaunchChoices) => void;
   onManage: () => void;
+  /** Present when the conversation runs on its own settings: saves them as a new profile. */
+  onSaveOwnSettings?: () => void;
   onRetry: () => void;
   retrying: boolean;
   renderRail: (row: AgentProfilePickerRow) => ReactNode;
@@ -212,6 +214,21 @@ export function AccountPresetMenu(props: AccountPresetMenuProps) {
               Manage profiles
             </Button>
           ) : null}
+        </View>
+      ) : null}
+      {props.onSaveOwnSettings && !props.inline ? (
+        <View style={styles.ownSettings} testID="preset-own-settings">
+          <Text style={styles.ownSettingsText}>
+            This conversation runs on its own settings, not a saved profile.
+          </Text>
+          <Button
+            variant="ghost"
+            size={headerSize}
+            onPress={props.onSaveOwnSettings}
+            testID="preset-save-own-settings"
+          >
+            Save these settings as a profile
+          </Button>
         </View>
       ) : null}
       {compact ? (
@@ -940,6 +957,19 @@ const styles = StyleSheet.create((theme) => ({
     fontSize: theme.fontSize.base,
     fontWeight: theme.fontWeight.medium,
     color: theme.colors.foreground,
+  },
+  ownSettings: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    alignItems: "center",
+    gap: theme.spacing[2],
+    paddingHorizontal: theme.spacing[2],
+    paddingLeft: theme.spacing[6],
+  },
+  ownSettingsText: {
+    flexShrink: 1,
+    fontSize: theme.fontSize.sm,
+    color: theme.colors.foregroundMuted,
   },
   split: {
     flex: 1,
