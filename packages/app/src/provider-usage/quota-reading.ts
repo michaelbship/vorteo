@@ -92,6 +92,8 @@ export interface ModelAwareLimits {
   modelLimit: ReadableWindow | null;
   /** Every model whose own limit is below the account's, least left first. */
   modelLimits: ReadableWindow[];
+  /** The model's own limit at any level, for showing it beside the account's. */
+  modelWindow: ReadableWindow | null;
 }
 
 /**
@@ -105,24 +107,39 @@ export function modelAwareLimits(
   model?: string | null,
 ): ModelAwareLimits {
   const windows = readableWindows(usage);
+  const family = claudeModelFamilyOf(model);
+  const modelWindow = family
+    ? leastLeft(windows.filter((window) => window.claudeModelFamily === family))
+    : null;
   const accountWide = windows.filter((window) => !window.claudeModelFamily);
   // A reading made only of per-model windows has no account-wide number to stand on.
   if (accountWide.length === 0) {
-    return { window: leastLeft(windows), accountWindow: null, modelLimit: null, modelLimits: [] };
+    return {
+      window: leastLeft(windows),
+      accountWindow: null,
+      modelLimit: null,
+      modelLimits: [],
+      modelWindow,
+    };
   }
   const accountWindow = leastLeft(accountWide);
   const accountLeft = accountWindow?.remainingPct ?? 100;
   const modelLimits = windows
     .filter((window) => window.claudeModelFamily && window.remainingPct < accountLeft)
     .sort((left, right) => left.remainingPct - right.remainingPct || compareResets(left, right));
-  const family = claudeModelFamilyOf(model);
   const modelLimit = family
     ? (modelLimits.find((window) => window.claudeModelFamily === family) ?? null)
     : null;
-  return { window: modelLimit ?? accountWindow, accountWindow, modelLimit, modelLimits };
+  return {
+    window: modelLimit ?? accountWindow,
+    accountWindow,
+    modelLimit,
+    modelLimits,
+    modelWindow,
+  };
 }
 
-function familyName(family: ClaudeModelFamily): string {
+export function familyName(family: ClaudeModelFamily): string {
   return family.charAt(0).toUpperCase() + family.slice(1);
 }
 
@@ -209,8 +226,10 @@ export function quotaReading(
     window,
     remaining,
     accountRemaining: limits.accountWindow?.remainingPct ?? remaining,
+    accountWindow: limits.accountWindow,
     modelLimit: limits.modelLimit,
     modelLimits: limits.modelLimits,
+    modelWindow: limits.modelWindow,
     statusLabel,
   };
 }

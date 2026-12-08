@@ -46,8 +46,28 @@ it("generates nicknames and preserves separately editable overrides", () => {
   expect(presetNickname({ name: "Codex 2 Astra Medium", nickname: " " })).toBe("C2-AM");
 });
 
-it("reads the ring for the thread's model and keeps the account beside it", () => {
-  const view = {
+const DAY = 86_400_000;
+
+/** A Claude account's reading: its own weekly limit, and Fable's own when it has one. */
+function claudeView(account: number | null, fable: number | null) {
+  const resetsAt = new Date(Date.now() + 2 * DAY + 3_600_000).toISOString();
+  const windows = [
+    ...(account === null
+      ? []
+      : [{ id: "weekly", label: "Weekly", remainingPct: account, resetsAt }]),
+    ...(fable === null
+      ? []
+      : [
+          {
+            id: "weekly_model_fable",
+            label: "Weekly · Fable",
+            remainingPct: fable,
+            resetsAt,
+            claudeModelFamily: "fable" as const,
+          },
+        ]),
+  ];
+  return {
     kind: "ready" as const,
     isRefreshing: false,
     payload: {
@@ -59,35 +79,34 @@ it("reads the ring for the thread's model and keeps the account beside it", () =
           displayName: "Claude Two",
           status: "available" as const,
           planLabel: null,
-          windows: [
-            { id: "weekly", label: "Weekly", remainingPct: 60 },
-            {
-              id: "weekly_model_fable",
-              label: "Weekly · Fable",
-              remainingPct: 0,
-              claudeModelFamily: "fable" as const,
-            },
-          ],
+          windows,
         },
       ],
     },
   };
-  const ring = (currentModel: string) =>
-    selectedPresetPresentation({
+}
+
+it.each<[string, number | null, number | null, number | null, RegExp]>([
+  ["neither is out", 82, 9, 82, /account 82 percent left, Fable 9 percent left/],
+  ["the model is out", 82, 0, 82, /account 82 percent left, Fable used up/],
+  ["the account is out", 0, 40, 40, /account used up, Fable 40 percent left/],
+  ["both are out", 0, 0, 0, /account used up, Fable used up, back in 2 days/],
+  ["the model has no limit of its own", 82, null, 82, /, 82 percent remaining/],
+  ["the account alone is out", 0, null, 0, /, 0 percent remaining, back in 2 days/],
+  ["there is no reading", null, null, null, /^Profile \([^)]*\)$/],
+])(
+  "reads the ring's number and spoken label for a Fable thread when %s",
+  (_, account, fable, number, spoken) => {
+    const result = selectedPresetPresentation({
       selectedProfileId: "claude",
       currentProvider: "claude-two",
-      currentModel,
+      currentModel: "claude-fable-5-2",
       definitions: [{ id: "claude", name: "Claude Two", provider: "claude-two" }],
       now: 100,
-      view,
+      view: claudeView(account, fable),
     });
-  const opus = ring("claude-opus-5-5");
-  expect(opus.remaining).toBe(60);
-  expect(opus.accountRemaining).toBe(null);
-  const fable = ring("claude-fable-5-2");
-  expect(fable.remaining).toBe(0);
-  // The outer arc: the account's other models still have room.
-  expect(fable.accountRemaining).toBe(60);
-  expect(fable.accessibilityLabel).toContain("Fable");
-  expect(fable.accessibilityLabel).toContain("60 percent");
-});
+    // Never a zero while the other limit still has room.
+    expect(result.remaining).toBe(number);
+    expect(result.accessibilityLabel).toMatch(spoken);
+  },
+);
