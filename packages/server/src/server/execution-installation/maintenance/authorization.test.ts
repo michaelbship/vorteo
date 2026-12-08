@@ -74,6 +74,7 @@ import { inspectStandingSourceProvenance } from "./source-provenance.js";
 import {
   maintenanceServiceEvidenceDigest,
   maintenanceServiceProposalDigest,
+  unresolvedMaintenanceService,
   type MaintenanceServiceAdmissionEvidence,
 } from "./service-admission.js";
 import {
@@ -4238,7 +4239,9 @@ test("service queue submission preserves requester origin and exact retry identi
   expect(f.adapter.journal.read()).toEqual([f.pending]);
 });
 
-test("service queue cancels revoked approval after exhausting inspection checks", async () => {
+// An approved request whose inspections all failed was never started, yet it waited forever:
+// nothing checked it again, it blocked every restart, and only a revoked grant or Cancel ended it.
+test("service queue withdraws an approved request whose inspection checks ran out, without starting it", async () => {
   const f = serviceQueueFixture(),
     queue = f.create();
   await queue.drain();
@@ -4253,7 +4256,13 @@ test("service queue cancels revoked approval after exhausting inspection checks"
     f.advance(delay);
     await queue.drain();
   }
-  expect(queue.listServices()[0].reconciliation?.attempts).toBe(3);
+  await queue.drain();
+  const [job] = queue.listServices();
+  expect(job.status).toBe("rejected");
+  expect(job.detail).toContain("Nothing was started");
+  expect(job.reservation).toBeUndefined();
+  expect(unresolvedMaintenanceService(job)).toBe(false);
+  // A later revocation leaves the withdrawal as it is.
   changeStandingGrant(f.journal, {
     expectedRevision: f.state.grant.revision,
     paused: false,
@@ -4261,8 +4270,25 @@ test("service queue cancels revoked approval after exhausting inspection checks"
     revoke: true,
   });
   await queue.drain();
-  expect(queue.listServices()[0].status).toBe("rejected");
+  expect(queue.listServices()[0].detail).toBe(job.detail);
   expect(inspected).toBe(3);
+  expect(f.counts()).toEqual({ executed: 0, observed: 0 });
+});
+test("service queue withdraws a requested job whose inspection checks ran out", async () => {
+  const f = serviceQueueFixture(),
+    queue = f.create();
+  f.setNative({
+    inspect: async () => {
+      throw new Error("Native inspection unavailable");
+    },
+  });
+  for (const delay of [0, 5_000, 15_000, 45_000]) {
+    f.advance(delay);
+    await queue.drain();
+  }
+  const [job] = queue.listServices();
+  expect(job.reconciliation?.attempts).toBe(3);
+  expect(job.status).toBe("rejected");
   expect(f.counts()).toEqual({ executed: 0, observed: 0 });
 });
 test("service queue bounds a hung inspection and permits later drain cycles", async () => {

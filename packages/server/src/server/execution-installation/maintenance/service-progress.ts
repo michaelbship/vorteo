@@ -142,6 +142,28 @@ export function observeServiceJob(
   if (status === "running") next = failedServiceCheck(next, now);
   return { job: next, proof };
 }
+/**
+ * A request that was never started and whose inspection checks ran out. Nothing checks it again,
+ * so it would wait forever and, once approved, hold every restart behind it.
+ */
+export function serviceChecksExhausted(job: MaintenanceServiceJob): boolean {
+  return (
+    (job.status === "pending" || job.status === "approved") &&
+    !job.reservation &&
+    !job.effectIntent &&
+    job.reconciliation?.attempts === 3
+  );
+}
+/** Withdraws an exhausted request the way Cancel would: nothing was started or changed. */
+export function withdrawExhaustedServiceJob(job: MaintenanceServiceJob): MaintenanceServiceJob {
+  return MaintenanceServiceJobSchema.parse({
+    ...job,
+    revision: randomUUID(),
+    status: "rejected",
+    detail:
+      "Native maintenance could not be checked after three attempts. Nothing was started or changed, so the request was withdrawn. Ask for it again once the service can be checked.",
+  });
+}
 export function serviceCheckDue(job: MaintenanceServiceJob, now: number): boolean {
   if (!job.reconciliation) return true;
   const retainedObservation = job.status === "running" && job.reservation !== undefined;

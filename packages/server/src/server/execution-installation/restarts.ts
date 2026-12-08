@@ -84,6 +84,8 @@ import {
   observeServiceJob,
   serviceInspectionProof,
   serviceCheckDue,
+  serviceChecksExhausted,
+  withdrawExhaustedServiceJob,
   failedServiceCheck,
 } from "./maintenance/service-progress.js";
 import type { MaintenanceServiceNativeObservation } from "./maintenance/service-execution.js";
@@ -4332,6 +4334,11 @@ export class InstallationRestarts {
   }
 
   private async drainServices(): Promise<void> {
+    // Requests never started whose checks ran out are withdrawn, so none waits forever or holds
+    // restarts, including ones an older coordinator left behind.
+    if (this.journal.mutate)
+      for (const stalled of this.listServices().filter(serviceChecksExhausted))
+        this.replaceService(stalled, withdrawExhaustedServiceJob(stalled));
     if (!this.serviceMaintenanceAvailable()) return;
     const jobs = this.listServices();
     const job = selectMaintenanceServiceWork(

@@ -450,6 +450,22 @@ test("service maintenance status and cancellation require owner access", async (
   expect(summary).toMatchObject({
     serviceMaintenance: { requested: 1, queued: 0, unverified: 0, attention: 0 },
   });
+  // A request an older coordinator left waiting after three failed checks is counted once
+  // while locked, as it is once unlocked, not as both requested and needing attention.
+  const stalled = {
+    ...job,
+    id: randomUUID(),
+    proposal: { ...job.proposal },
+    reconciliation: { attempts: 3, nextCheckAt: new Date().toISOString() },
+  };
+  stalled.proposal.id = stalled.id;
+  new FileBootstrapRequestJournal(f.root).writeLifecycle([
+    MaintenanceServiceJobSchema.parse(stalled),
+  ]);
+  expect(await (await f.request("/api/installation/restart-summary")).json()).toMatchObject({
+    serviceMaintenance: { requested: 1, attention: 0 },
+  });
+  new FileBootstrapRequestJournal(f.root).writeLifecycle([job]);
   expect(JSON.stringify(summary)).not.toContain("Private operator reason");
   const listing = await (await f.request(query, "owner-test-password", {})).json();
   expect(listing.jobs[0]).toMatchObject({ id: job.id, revision: job.revision, cancelable: true });

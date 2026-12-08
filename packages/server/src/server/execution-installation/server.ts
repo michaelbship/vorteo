@@ -1715,9 +1715,12 @@ export function createInstallationServer(
               requested: services.filter((job) => job.status === "pending").length,
               queued: services.filter((job) => job.status === "approved").length,
               unverified: services.filter((job) => job.status === "running").length,
+              // Only a stalled approved request, which nothing else here counts; a pending one
+              // is already counted as requested, and a running one keeps being checked.
               attention: services.filter(
                 (job) =>
-                  ["pending", "approved", "running"].includes(job.status) &&
+                  job.status === "approved" &&
+                  !job.reservation &&
                   job.reconciliation?.attempts === 3,
               ).length,
             },
