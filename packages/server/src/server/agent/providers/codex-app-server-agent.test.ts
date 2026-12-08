@@ -9703,6 +9703,80 @@ describe("Codex app-server provider", () => {
 });
 
 describe("Codex importable sessions", () => {
+  test("reads the conversation's last model and level from its session file", async () => {
+    // Invented session records in Codex's rollout shape. Only the turn settings are read.
+    const home = await mkdtemp(path.join(tmpdir(), "codex-settings-"));
+    // A UUIDv7 id created 2026-11-03 17:00 UTC, so it dates to the folder its rollout is in.
+    const threadId = "01a1a25a-7680-7860-b9ee-000000000001";
+    const folder = (...parts: string[]) => {
+      const dir = path.join(home, "sessions", ...parts);
+      mkdirSync(dir, { recursive: true });
+      return dir;
+    };
+    const day = folder("2026", "11", "03");
+    const line = (record: Record<string, unknown>) => JSON.stringify(record);
+    const rollout = (dir: string, id: string, records: Record<string, unknown>[]) =>
+      writeFileSync(
+        path.join(dir, `rollout-2026-11-03T09-00-00-${id}.jsonl`),
+        `${records.map(line).join("\n")}\n`,
+      );
+    const write = (records: Record<string, unknown>[]) => rollout(day, threadId, records);
+    const meta = { type: "session_meta", timestamp: "2026-11-03T09:00:00.000Z", payload: {} };
+    const turn = (timestamp: string, payload: Record<string, unknown>) => ({
+      type: "turn_context",
+      timestamp,
+      payload: { cwd: "/fixture", approval_policy: "on-request", ...payload },
+    });
+    const reply = {
+      type: "response_item",
+      timestamp: "2026-11-03T09:06:00.000Z",
+      payload: { type: "message", role: "assistant", content: [] },
+    };
+    const client = new CodexAppServerAgentClient(createTestLogger(), { env: { CODEX_HOME: home } });
+    const read = () =>
+      client.readConversationSettings({ providerHandleId: threadId, cwd: "/fixture" });
+    try {
+      write([
+        meta,
+        turn("2026-11-03T09:01:00.000Z", { model: "gpt-5.1-codex", effort: "low" }),
+        turn("2026-11-03T09:05:00.000Z", { model: "gpt-5.2", effort: "high" }),
+        reply,
+      ]);
+      await expect(read()).resolves.toEqual({ modelIds: ["gpt-5.2"], thinkingOptionId: "high" });
+      // A last turn without an effort leaves the level unknown rather than reusing an older one.
+      write([
+        meta,
+        turn("2026-11-03T09:01:00.000Z", { effort: "low", model: "gpt-5.1" }),
+        turn("2026-11-03T09:05:00.000Z", { model: "gpt-5.2" }),
+      ]);
+      await expect(read()).resolves.toEqual({ modelIds: ["gpt-5.2"] });
+      // A copy with the same id in a newer folder, which a walk of every folder reaches first:
+      // the id's own date is looked at first, so the conversation's file still answers.
+      rollout(folder("2026", "12", "01"), threadId, [
+        turn("2026-12-01T09:00:00.000Z", { model: "gpt-decoy" }),
+      ]);
+      await expect(read()).resolves.toEqual({ modelIds: ["gpt-5.2"] });
+      // A UUIDv4 id names no date, so its rollout is found by walking the folders.
+      const walked = "5b0c8a52-0d3e-4f61-9a1e-1c0f6d2a7b05";
+      rollout(folder("2026", "10", "15"), walked, [
+        turn("2026-10-15T09:00:00.000Z", { model: "gpt-5.1", effort: "low" }),
+      ]);
+      await expect(
+        client.readConversationSettings({ providerHandleId: walked, cwd: "/fixture" }),
+      ).resolves.toEqual({ modelIds: ["gpt-5.1"], thinkingOptionId: "low" });
+      // Only a thread id names a rollout, even when a file's name would end with other text.
+      writeFileSync(
+        path.join(day, "rollout-2026-11-03T09-00-00-not-a-thread.jsonl"),
+        `${line(turn("2026-11-03T09:01:00.000Z", { model: "gpt-5.1" }))}\n`,
+      );
+      await expect(
+        client.readConversationSettings({ providerHandleId: "not-a-thread", cwd: "/fixture" }),
+      ).resolves.toBeNull();
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
   test("reports listing permission failures without exposing a mixed provider payload", async () => {
     const sentinel = "private-acceptance-listing-sentinel";
     async function failure(includePrivatePayload: boolean) {
