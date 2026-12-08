@@ -320,6 +320,7 @@ export function EnvironmentPresetMenu(props: EnvironmentPresetMenuProps) {
         serverId={serverId}
         providerId={row.provider}
         name={row.name}
+        model={row.modelId || null}
       />
     ),
     [view, serverId, props.now],

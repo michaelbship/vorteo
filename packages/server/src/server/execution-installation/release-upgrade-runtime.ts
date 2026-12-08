@@ -58,6 +58,7 @@ import {
   type ReleaseUpdatePorts,
 } from "./release-updates.js";
 import { RestartRequestError, type InstallationRestarts } from "./restarts.js";
+import { createReleaseBookkeeping } from "./release-bookkeeping.js";
 import { managedServices, runCommand, type CommandRunner } from "./service-control.js";
 import {
   createInstallationSnapshots,
@@ -705,7 +706,8 @@ export function createReleaseUpgradeRuntime(input: {
   }
 
   async function git(args: string[], timeoutMs = 300_000) {
-    return (await run("git", args, { timeoutMs })).trim();
+    // Release checks read whole manifests; package-lock.json alone exceeds 1 MiB.
+    return (await run("git", args, { timeoutMs, maxBuffer: 64 * 1024 * 1024 })).trim();
   }
 
   /** Stage base..release as a bundle with the integration ref, exactly as Host agents upload. */
@@ -1484,17 +1486,57 @@ async function releaseContainedTree(
     // equals the release proves that installing it preserves all installed changes.
   }
   const tree = await git([...args, "rev-parse", `${release}^{tree}`]);
-  let merged: string;
   try {
-    merged = await git([...args, "merge-tree", "--write-tree", base, release]);
+    if ((await git([...args, "merge-tree", "--write-tree", base, release])) === tree) return tree;
   } catch {
+    // Conflicts are classified below.
+  }
+  // Tracked source batches reach main as rebased pull requests, so the installed side
+  // carries its own changelog entries, note fragments and manifest rewrites. Those
+  // conflict with, or are absent from, the release even when it holds every installed
+  // code change. Resolving each side's way exposes exactly the conflicting paths
+  // (ours differs from theirs) and the installed changes the release lacks (theirs
+  // differs from the release). Only release bookkeeping may appear in either set.
+  let ours: string;
+  let theirs: string;
+  try {
+    ours = await git([...args, "merge-tree", "--write-tree", "-X", "ours", base, release]);
+    theirs = await git([...args, "merge-tree", "--write-tree", "-X", "theirs", base, release]);
+  } catch {
+    // Structural conflicts, such as one side deleting a file the other edits.
     throw new Error(
       `Release ${release} lacks installed changes from ${base}: the histories conflict.`,
     );
   }
-  if (merged !== tree)
+  const changed = async (left: string, right: string) =>
+    (await git([...args, "diff-tree", "-r", "-z", "--name-only", "--no-renames", left, right]))
+      .split("\0")
+      .filter(Boolean);
+  const conflicted = await changed(ours, theirs);
+  const missing = await changed(theirs, tree);
+  const read = async (commit: string, file: string) => {
+    try {
+      return await git([...args, "cat-file", "blob", `${commit}:${file}`]);
+    } catch {
+      return undefined;
+    }
+  };
+  const mode = async (commit: string, file: string) =>
+    (await git([...args, "ls-tree", commit, "--", file])).split(/\s/)[0] || undefined;
+  const mergeBases = (await git([...args, "merge-base", "--all", base, release]))
+    .split("\n")
+    .filter(Boolean);
+  const substantive = (files: string[]) =>
+    createReleaseBookkeeping({ files, base, release, mergeBases, read, mode }).unpreserved();
+  const conflicts = await substantive(conflicted);
+  if (conflicts.length > 0)
     throw new Error(
-      `Release ${release} lacks installed changes from ${base}: merging changes the release tree.`,
+      `Release ${release} lacks installed changes from ${base}: the histories conflict in ${conflicts.join(", ")}.`,
+    );
+  const lost = await substantive(missing);
+  if (lost.length > 0)
+    throw new Error(
+      `Release ${release} lacks installed changes from ${base}: merging changes the release tree in ${lost.join(", ")}.`,
     );
   return tree;
 }

@@ -5,6 +5,7 @@ import {
   factoryLeanAnswer,
   factoryLeanAsk,
   factoryLeanConfigRead,
+  factoryLeanReprioritize,
   factoryLeanConfigPropose,
   factoryLeanDecide,
   factoryLeanDeliveryResolve,
@@ -325,6 +326,44 @@ export function createLeanHandlers(
   now: () => Date = () => new Date(),
   ports: LeanHandlerPorts = {},
 ) {
+  function applyIssuePriorityOrder(
+    current: readonly number[] | undefined,
+    issue: number,
+    position: "top" | "up" | "down" | "bottom",
+  ): number[] {
+    const order = (current ?? []).filter((entry) => Number.isSafeInteger(entry) && entry > 0);
+    const existingIndex = order.indexOf(issue);
+    const without = order.filter((entry) => entry !== issue);
+    if (position === "top") return [issue, ...without];
+    if (position === "bottom") return [...without, issue];
+    if (existingIndex === -1) {
+      return position === "up" ? [issue, ...without] : [...without, issue];
+    }
+    const targetIndex =
+      position === "up"
+        ? Math.max(0, existingIndex - 1)
+        : Math.min(without.length, existingIndex + 1);
+    without.splice(targetIndex, 0, issue);
+    return without;
+  }
+
+  async function reprioritizeIssue(raw: unknown, verifySession?: () => Promise<boolean>) {
+    const { projectId, issue, position } = factoryLeanReprioritize.input.parse(raw);
+    await requireOwnerIngress(projectId);
+    const runtime = registry(projectId);
+    if (!runtime) throw new Error("Lean Factory is unavailable in that project.");
+    if (!(await verifySession?.()))
+      throw new FactoryRefusal(
+        "Unlock installation owner controls to reprioritize Factory issues.",
+        FACTORY_OWNER_ONLY_CODE,
+      );
+    const priorityOrder = await runtime.state.mutate(projectId, (ledger) => {
+      const next = applyIssuePriorityOrder(ledger.priorityOrder, issue, position);
+      ledger.priorityOrder = next;
+      return next;
+    });
+    return factoryLeanReprioritize.output.parse({ priorityOrder });
+  }
   async function ingressReady(projectId: string): Promise<boolean> {
     try {
       return (await ports.ownerIngressReady?.(projectId)) === true;
@@ -412,6 +451,7 @@ export function createLeanHandlers(
         ownerAnswerRevision: ownerActions,
         ...(ingress && { ownerPrivateFollowUps: true }),
         ...(ingress && ports.recipeGrantSupported?.() && { ownerRecipeGrant: true }),
+        ...(ingress && { ownerReprioritize: true }),
       },
       details: recipe ? { ...details, recipe } : details,
       deliverySnapshot: snapshot,
@@ -811,6 +851,11 @@ export function createLeanHandlers(
           "Unlock installation owner controls to review delivery recipes.",
           FACTORY_OWNER_ONLY_CODE,
         );
+      if (method === factoryLeanReprioritize.name)
+        throw new FactoryRefusal(
+          "Unlock installation owner controls to reprioritize Factory issues.",
+          FACTORY_OWNER_ONLY_CODE,
+        );
       if (method === factoryLeanConfigPropose.name)
         throw new FactoryRefusal(
           "Unlock installation owner controls to propose Factory policy.",
@@ -843,6 +888,7 @@ export function createLeanHandlers(
       verifySession?: () => Promise<boolean>,
     ): Promise<unknown> {
       if (recipeGrantMethod(method)) return invokeRecipeGrant(method, raw, verifySession);
+      if (method === factoryLeanReprioritize.name) return reprioritizeIssue(raw, verifySession);
       if (method === factoryLeanPrivateFollowUps.name) {
         const { projectId, before } = factoryLeanPrivateFollowUps.input.parse(raw);
         await requireOwnerIngress(projectId);
@@ -902,6 +948,7 @@ function recipeGrantMethod(method: string): boolean {
 
 export function isLeanFactoryMethod(method: string): boolean {
   return (
+    method === factoryLeanReprioritize.name ||
     method === factoryLeanConfigRead.name ||
     method === factoryLeanConfigPropose.name ||
     recipeGrantMethod(method) ||

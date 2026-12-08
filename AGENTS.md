@@ -65,7 +65,7 @@ Release notes never contain AI-generated prefixes or authorship disclaimers. Thi
 
 ## Builds coordinator
 
-At Level 4 on a Lab, Host threads [claim and edit the live checkout or promote a local branch](docs/task-delivery.md#deliver-in-live-dev-mode) immediately. Coordinate overlapping files and respect snapshot locks. Verify the live interface. Builds handles GitHub integration separately.
+At Level 4 on a Lab, Host threads [claim and edit the live checkout or promote a local branch](docs/task-delivery.md#deliver-in-live-dev-mode) immediately. Coordinate overlapping files and respect snapshot locks. Verify the live interface and self-heal any active browser console errors reported by `node scripts/live-dev.mjs console-errors` ([live console errors and self-healing](docs/live-dev-mode.md#live-console-errors-and-self-healing)). Builds handles GitHub integration separately.
 
 Vorteo :: Builds owns build and release validation, GitHub integration, static publication, installation lifecycle operations and installation recovery. It serializes writes to GitHub `main`, static web publication and installation lifecycle state, including coordinator maintenance and approval decisions within its recorded grant. Published source, served interface and installed daemon can differ; record and verify each separately.
 

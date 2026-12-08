@@ -1,7 +1,7 @@
-import { ArrowUpRight } from "lucide-react-native";
-import { useCallback, useMemo } from "react";
-import { Text, View } from "react-native";
-import { StyleSheet } from "react-native-unistyles";
+import { ArrowUpRight, Maximize2 } from "lucide-react-native";
+import { useCallback, useMemo, useState } from "react";
+import { Text, View, type GestureResponderEvent } from "react-native";
+import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { TaskCardIcon } from "@/agent-stream/task-card-icon";
 import { taskCardStyles } from "@/agent-stream/task-card-styles";
 import {
@@ -9,15 +9,22 @@ import {
   sectionDividerBleedStyle,
   useSectionDividerBleed,
 } from "@/components/sidebar/global-card-shell";
+import { useSidebarActionSize } from "@/components/sidebar/use-sidebar-action-size";
 import { Button } from "@/components/ui/button";
+import { PressHighlight } from "@/components/ui/press-highlight";
+import { Tooltip, TooltipContent, TooltipText, TooltipTrigger } from "@/components/ui/tooltip";
+import { isNative, isWeb } from "@/constants/platform";
 import { selectPendingArchiveAgentIds, usePendingArchiveState } from "@/hooks/use-archive-agent";
 import { useHosts } from "@/runtime/host-runtime";
 import { useShallow } from "zustand/shallow";
 import { useSessionStore } from "@/stores/session-store";
+import { hoverStyle } from "@/styles/hover";
+import type { Theme } from "@/styles/theme";
 import { navigateToAgent } from "@/utils/navigate-to-agent";
 import type { AgentQuestion } from "@getpaseo/protocol/agent-questions";
 import { openConversationTarget } from "./conversation-target";
-import { OpenQuestion, useQuestionAnswer } from "./card";
+import { OpenQuestion, useQuestionAnswer, useQuestionDismiss } from "./card";
+import { ExpandedOpenQuestionsModal, type ExpandedQuestionEntry } from "./expanded-modal";
 import { ApprovalItem } from "./approval-item";
 import {
   collectThreadApprovals,
@@ -30,6 +37,49 @@ import {
 import { InstallationUpdateItem, useInstallationUpdate } from "./installation-update";
 
 const HEADING_ICON = <TaskCardIcon kind="question" />;
+const ThemedMaximize = withUnistyles(Maximize2);
+const mutedIcon = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
+
+/** Compact sidebar-row icon action matching the New Workspace / Focus buttons above. */
+function SidebarExpandQuestionsButton({ onPress }: { onPress: () => void }) {
+  const actionSize = useSidebarActionSize();
+  const handlePress = useCallback(
+    (event: GestureResponderEvent) => {
+      event.stopPropagation?.();
+      onPress();
+    },
+    [onPress],
+  );
+  const buttonStyle = useMemo(
+    () => [styles.expandActionButton, actionSize, styles.expandActionButtonHoverable],
+    [actionSize],
+  );
+  return (
+    <Tooltip enabledOnDesktop enabledOnMobile={false}>
+      <TooltipTrigger asChild>
+        <PressHighlight
+          onPress={handlePress}
+          style={buttonStyle}
+          accessibilityRole="button"
+          accessibilityLabel="Expand all open questions"
+          testID="global-open-questions-expand"
+        >
+          {isWeb ? (
+            <Maximize2 size={14} color="currentColor" />
+          ) : (
+            <ThemedMaximize size={14} uniProps={mutedIcon} />
+          )}
+        </PressHighlight>
+      </TooltipTrigger>
+      <TooltipContent side="top" offset={6}>
+        <TooltipText
+          label="Expand all open questions"
+          description="Open in full-screen focus view"
+        />
+      </TooltipContent>
+    </Tooltip>
+  );
+}
 
 type SessionState = ReturnType<typeof useSessionStore.getState>;
 type HostSession = NonNullable<SessionState["sessions"][string]>;
@@ -102,44 +152,154 @@ function useThreadApprovals(): ThreadApproval[] {
   }, [hosts, pending, sources]);
 }
 
+function ModalQuestionContext({
+  thread,
+  question,
+  origin,
+  onBeforeNavigate,
+}: {
+  thread: ThreadQuestions;
+  question: AgentQuestion;
+  origin: string;
+  onBeforeNavigate: () => void;
+}) {
+  const openInThread = useCallback(
+    (target: AgentQuestion) => {
+      onBeforeNavigate();
+      openConversationTarget(
+        {
+          serverId: thread.serverId,
+          agentId: thread.agentId,
+          kind: "question",
+          id: target.id,
+          seq: target.askedSeq ?? null,
+          epoch: target.askedEpoch ?? null,
+        },
+        navigateToAgent,
+      );
+    },
+    [onBeforeNavigate, thread.agentId, thread.serverId],
+  );
+  return (
+    <QuestionContext
+      question={question}
+      threadTitle={thread.threadTitle}
+      origin={origin}
+      onOpen={openInThread}
+    />
+  );
+}
+
 export function GlobalOpenQuestionsCard({ onBeforeNavigate }: { onBeforeNavigate?: () => void }) {
   const threads = useThreadQuestions();
   const approvals = useThreadApprovals();
   const update = useInstallationUpdate();
   const count = globalOpenQuestionCount(threads, approvals);
-  if (count === 0 && !update) return null;
-  return (
-    <>
-      {count > 0 ? (
-        <GlobalCard
-          kind="globalQuestions"
-          title="Open questions"
-          icon={HEADING_ICON}
-          count={count}
-          countLabel={
-            approvals.length > 0
-              ? `${count} open questions and approvals across all threads`
-              : `${count} open ${count === 1 ? "question" : "questions"} across all threads`
-          }
-          testID="global-open-questions-card"
-        >
+  const [modalOpen, setModalOpen] = useState(false);
+  const openModal = useCallback(() => setModalOpen(true), []);
+  const closeModal = useCallback(() => setModalOpen(false), []);
+  const beforeModalNavigate = useCallback(() => {
+    setModalOpen(false);
+    onBeforeNavigate?.();
+  }, [onBeforeNavigate]);
+  const modalEntries = useMemo<ExpandedQuestionEntry[]>(() => {
+    const items: ExpandedQuestionEntry[] = [];
+    for (const thread of threads) {
+      const origin = [thread.projectLabel, thread.hostLabel].filter(Boolean).join(" · ");
+      const railSubtitle = [thread.threadTitle, thread.projectLabel].filter(Boolean).join(" · ");
+      const showTasks = () => {
+        beforeModalNavigate();
+        navigateToAgent({ serverId: thread.serverId, agentId: thread.agentId });
+      };
+      for (const question of thread.questions) {
+        items.push({
+          key: `${thread.key}:${question.id}`,
+          serverId: thread.serverId,
+          agentId: thread.agentId,
+          question,
+          tasks: thread.tasks,
+          readOnly: false,
+          onShowTasks: showTasks,
+          context: (
+            <ModalQuestionContext
+              thread={thread}
+              question={question}
+              origin={origin}
+              onBeforeNavigate={beforeModalNavigate}
+            />
+          ),
+          searchContext: `${thread.threadTitle} ${origin}`,
+          railSubtitle,
+        });
+      }
+    }
+    return items;
+  }, [beforeModalNavigate, threads]);
+  const modalApprovals = useMemo(
+    () =>
+      approvals.length > 0 ? (
+        <View style={styles.modalApprovals}>
           {approvals.map((approval, index) => (
             <ApprovalItem
               key={approval.key}
               approval={approval}
               first={index === 0}
-              onBeforeNavigate={onBeforeNavigate}
+              onBeforeNavigate={beforeModalNavigate}
             />
           ))}
-          {threads.map((thread, index) => (
-            <ThreadQuestionGroup
-              key={thread.key}
-              thread={thread}
-              first={index === 0 && approvals.length === 0}
-              onBeforeNavigate={onBeforeNavigate}
-            />
-          ))}
-        </GlobalCard>
+        </View>
+      ) : null,
+    [approvals, beforeModalNavigate],
+  );
+  const headerActions = useMemo(
+    () => <SidebarExpandQuestionsButton onPress={openModal} />,
+    [openModal],
+  );
+  if (count === 0 && !update) return null;
+  return (
+    <>
+      {count > 0 ? (
+        <>
+          <GlobalCard
+            kind="globalQuestions"
+            title="Open questions"
+            icon={HEADING_ICON}
+            count={count}
+            countLabel={
+              approvals.length > 0
+                ? `${count} open questions and approvals across all threads`
+                : `${count} open ${count === 1 ? "question" : "questions"} across all threads`
+            }
+            actions={headerActions}
+            testID="global-open-questions-card"
+          >
+            {approvals.map((approval, index) => (
+              <ApprovalItem
+                key={approval.key}
+                approval={approval}
+                first={index === 0}
+                onBeforeNavigate={onBeforeNavigate}
+              />
+            ))}
+            {threads.map((thread, index) => (
+              <ThreadQuestionGroup
+                key={thread.key}
+                thread={thread}
+                first={index === 0 && approvals.length === 0}
+                onBeforeNavigate={onBeforeNavigate}
+              />
+            ))}
+          </GlobalCard>
+          <ExpandedOpenQuestionsModal
+            visible={modalOpen}
+            onClose={closeModal}
+            title="All open questions"
+            entries={modalEntries}
+            leadingContent={modalApprovals}
+            leadingCount={approvals.length}
+            testID="global-open-questions-modal"
+          />
+        </>
       ) : null}
       {update ? <InstallationUpdateItem {...update} onBeforeNavigate={onBeforeNavigate} /> : null}
     </>
@@ -161,6 +321,12 @@ function ThreadQuestionGroup({
     thread.agentId,
     false,
   );
+  const {
+    supported: dismissSupported,
+    canDismiss,
+    pendingId: dismissingId,
+    dismiss,
+  } = useQuestionDismiss(thread.serverId, thread.agentId, false);
   const showTasks = useCallback(() => {
     onBeforeNavigate?.();
     navigateToAgent({ serverId: thread.serverId, agentId: thread.agentId });
@@ -192,12 +358,16 @@ function ThreadQuestionGroup({
       {thread.questions.map((question, index) => (
         <GlobalQuestion
           key={question.id}
+          serverId={thread.serverId}
           question={question}
           tasks={thread.tasks}
           first={index === 0}
           canAnswer={canAnswer}
           pending={pendingId === question.id}
           onAnswer={answer}
+          canDismiss={canDismiss}
+          dismissing={dismissingId === question.id}
+          onDismiss={dismissSupported ? dismiss : undefined}
           onShowTasks={showTasks}
           threadTitle={thread.threadTitle}
           origin={index === 0 ? origin : ""}
@@ -249,11 +419,11 @@ function QuestionContext({
   return (
     <View style={styles.origin}>
       <View style={styles.originText}>
-        <Text style={styles.thread} numberOfLines={1}>
+        <Text selectable={isNative || undefined} style={styles.thread} numberOfLines={1}>
           {threadTitle}
         </Text>
         {origin ? (
-          <Text style={styles.project} numberOfLines={1}>
+          <Text selectable={isNative || undefined} style={styles.project} numberOfLines={1}>
             {origin}
           </Text>
         ) : null}
@@ -279,6 +449,32 @@ const styles = StyleSheet.create((theme) => ({
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.base,
     fontWeight: theme.fontWeight.medium,
+    ...(isWeb ? { userSelect: "text" as const } : {}),
   },
-  project: { color: theme.colors.foregroundExtraMuted, fontSize: theme.fontSize.base },
+  project: {
+    color: theme.colors.foregroundExtraMuted,
+    fontSize: theme.fontSize.base,
+    ...(isWeb ? { userSelect: "text" as const } : {}),
+  },
+  modalApprovals: {
+    borderRadius: theme.borderRadius.lg,
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+    backgroundColor: theme.colors.surface1,
+    overflow: "hidden",
+  },
+  // Matches `projectIconActionButton` in sidebar-workspace-list.tsx (24x24 desktop, 44x44 touch).
+  expandActionButton: {
+    marginLeft: theme.spacing[1],
+    marginRight: 2,
+    borderRadius: theme.borderRadius.md,
+    alignItems: "center",
+    justifyContent: "center",
+    flexShrink: 0,
+    _web: { color: theme.colors.foregroundMuted },
+  },
+  expandActionButtonHoverable: hoverStyle({
+    backgroundColor: theme.colors.surfaceSidebarHover,
+    color: theme.colors.foreground,
+  }),
 }));

@@ -4699,4 +4699,122 @@ describe("createAgentStreamReducerQueue", () => {
     expect(commits).toEqual(["agent-1:queued"]);
     expect(scheduler.size).toBe(0);
   });
+
+  it("reserves tail IDs when canonical forward catch-up starts a new assistant segment after a head thought", () => {
+    const sharedMessageId = "7383009d-833e-49a7-8342-d5fe381a85dc";
+    const currentTail = hydrateStreamState(
+      [
+        {
+          event: {
+            type: "timeline",
+            provider: "claude",
+            item: { type: "assistant_message", messageId: sharedMessageId, text: "Cycle 1" },
+          },
+          timestamp: new Date(1000),
+          timelineCursor: { epoch: "epoch-1", seq: 1 },
+        },
+      ],
+      { source: "canonical" },
+    );
+    const currentHead = hydrateStreamState(
+      [
+        {
+          event: {
+            type: "timeline",
+            provider: "claude",
+            item: { type: "reasoning", text: "Thinking before Cycle 2" },
+          },
+          timestamp: new Date(2000),
+          timelineCursor: { epoch: "epoch-1", seq: 2 },
+        },
+      ],
+      { source: "live" },
+    );
+
+    const result = processTimelineResponse({
+      ...baseTimelineInput,
+      currentTail,
+      currentHead,
+      currentCursor: { epoch: "epoch-1", startSeq: 1, endSeq: 2 },
+      payload: {
+        ...baseTimelineInput.payload,
+        direction: "after",
+        epoch: "epoch-1",
+        startCursor: { seq: 3 },
+        endCursor: { seq: 3 },
+        entries: [
+          {
+            seqStart: 3,
+            seqEnd: 3,
+            timestamp: new Date(3000).toISOString(),
+            provider: "claude",
+            item: {
+              type: "assistant_message",
+              messageId: sharedMessageId,
+              text: "Cycle 2 after thought",
+            },
+          },
+        ],
+      },
+    });
+
+    const combinedIds = [...result.tail, ...result.head].map((item) => item.id);
+    expect(new Set(combinedIds).size).toBe(combinedIds.length);
+    expect(result.tail[0]?.id).toBe(sharedMessageId);
+    expect(result.head[0]?.id).toMatch(new RegExp(`^${sharedMessageId}:segment:`));
+  });
+
+  it("reserves painted tail IDs for live assistant deltas arriving before the authoritative baseline", () => {
+    const sharedMessageId = "7383009d-833e-49a7-8342-d5fe381a85dc";
+    const paintedTail = hydrateStreamState(
+      [
+        {
+          event: {
+            type: "timeline",
+            provider: "claude",
+            item: { type: "assistant_message", messageId: sharedMessageId, text: "Cycle 1" },
+          },
+          timestamp: new Date(1000),
+          timelineCursor: { epoch: "epoch-1", seq: 1 },
+        },
+        {
+          event: {
+            type: "timeline",
+            provider: "claude",
+            item: {
+              type: "tool_call",
+              callId: "tool-1",
+              name: "read_file",
+              status: "completed",
+              error: null,
+              detail: { type: "unknown", input: {}, output: null },
+            },
+          },
+          timestamp: new Date(2000),
+          timelineCursor: { epoch: "epoch-1", seq: 2 },
+        },
+      ],
+      { source: "canonical" },
+    );
+
+    const result = processAgentStreamEvent({
+      event: {
+        type: "timeline",
+        provider: "claude",
+        item: { type: "assistant_message", messageId: sharedMessageId, text: "Cycle 2 live" },
+      },
+      seq: 3,
+      epoch: "epoch-1",
+      currentTail: paintedTail,
+      currentHead: [],
+      currentCursor: { epoch: "epoch-1", startSeq: 1, endSeq: 2 },
+      timestamp: new Date(3000),
+      hasAuthoritativeBaseline: false,
+    });
+
+    const combinedIds = [...result.tail, ...result.head].map((item) => item.id);
+    expect(new Set(combinedIds).size).toBe(combinedIds.length);
+    expect(result.tail[0]?.id).toBe(sharedMessageId);
+    expect(result.head[0]?.id).toMatch(new RegExp(`^${sharedMessageId}:segment:`));
+  });
 });

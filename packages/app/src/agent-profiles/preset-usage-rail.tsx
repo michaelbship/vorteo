@@ -4,7 +4,7 @@ import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { formatProviderUsageSummary } from "@/provider-usage/compact-summary";
 import { clampPct, formatPct } from "@/provider-usage/format";
-import { quotaReading, resetDescription } from "@/provider-usage/quota-reading";
+import { quotaReading, resetDescription, withModelNote } from "@/provider-usage/quota-reading";
 import type { ProviderUsageView } from "@/provider-usage/types";
 import { ProviderResetControl } from "@/provider-usage/reset-control";
 import { providerConnectionAction } from "@/provider-usage/connection-action";
@@ -20,6 +20,7 @@ export function PresetUsageRail({
   name,
   showConnectionActions = true,
   showResetControl,
+  model,
 }: {
   view: ProviderUsageView;
   now: number;
@@ -29,8 +30,11 @@ export function PresetUsageRail({
   name: string;
   showConnectionActions?: boolean;
   showResetControl?: boolean;
+  /** The profile's model, so its own limit (Claude's "Weekly · Fable") is what the rail shows. */
+  model?: string | null;
 }) {
-  const { window, usage, statusLabel } = quotaReading(view, providerId, now);
+  const reading = quotaReading(view, providerId, now, { model });
+  const { window, usage, statusLabel } = reading;
   const { config } = useDaemonConfig(serverId);
   const { entries } = useProvidersSnapshot(serverId);
   const connectionAction = providerConnectionAction({
@@ -77,13 +81,13 @@ export function PresetUsageRail({
           </View>
           {!showStatusBelow ? (
             <Text style={[styles.meta, critical && styles.critical]} numberOfLines={1}>
-              {statusLabel ?? resetDescription(usage, window)}
+              {statusLabel ?? withModelNote(reading, resetDescription(usage, window))}
             </Text>
           ) : null}
         </>
       ) : (
         <Text style={styles.meta} numberOfLines={1}>
-          {formatProviderUsageSummary(usage) ?? statusLabel}
+          {formatProviderUsageSummary(usage, model) ?? statusLabel}
         </Text>
       )}
       <UsageControlSlot visible={showResetControl}>

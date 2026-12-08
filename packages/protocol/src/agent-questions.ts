@@ -2,6 +2,20 @@ import { z } from "zod";
 
 export const AgentQuestionStatusSchema = z.enum(["open", "answered", "withdrawn"]);
 
+/** Unguessable token for an image attached to a question option. */
+export const QuestionMediaIdSchema = z.string().regex(/^[A-Za-z0-9_-]{16,64}$/);
+
+export const QuestionMediaItemSchema = z.object({
+  /** Frozen media token served from `/api/previews/question-media/:id`. Present on saved questions. */
+  id: QuestionMediaIdSchema.optional(),
+  /** Input only: absolute path to an image file on disk that the daemon freezes privately. Omitted from snapshots. */
+  path: z.string().trim().min(1).max(4000).optional(),
+  /** Optional short caption shown in the gallery (for example, "Obsidian day · desktop"). */
+  caption: z.string().trim().max(200).optional(),
+  mimeType: z.string().max(100).optional(),
+});
+export type QuestionMediaItem = z.infer<typeof QuestionMediaItemSchema>;
+
 /**
  * Typed question inputs. A question without `input` is a free-text question, which is how every
  * question before typed inputs behaved. Clients that do not understand `input` still show
@@ -11,6 +25,14 @@ export const QuestionOptionSchema = z.object({
   id: z.string().trim().min(1).max(64).describe("Stable option ID returned with the answer."),
   label: z.string().trim().min(1).max(80).describe("Button text."),
   description: z.string().trim().max(200).optional().describe("Optional one-line detail."),
+  // COMPAT(agentQuestionMedia): added December 2026; older clients ignore option media.
+  media: z
+    .array(QuestionMediaItemSchema)
+    .max(12)
+    .optional()
+    .describe(
+      "Optional preview images attached to this choice (pass absolute file paths in path).",
+    ),
 });
 export type QuestionOption = z.infer<typeof QuestionOptionSchema>;
 
@@ -182,6 +204,23 @@ export const QuestionAnswerRequestSchema = z.object({
 });
 export const QuestionAnswerResponseSchema = z.object({
   type: z.literal("agent.questions.answer.response"),
+  payload: z.object({
+    agentId: z.string(),
+    requestId: z.string(),
+    questions: z.array(AgentQuestionSchema).nullable(),
+    error: z.string().nullable(),
+  }),
+});
+
+// COMPAT(agentQuestionDismiss): added December 2026; sent only when daemon advertises agentQuestionDismiss.
+export const QuestionWithdrawRequestSchema = z.object({
+  type: z.literal("agent.questions.withdraw.request"),
+  agentId: z.string(),
+  requestId: z.string(),
+  questionId: z.string().uuid(),
+});
+export const QuestionWithdrawResponseSchema = z.object({
+  type: z.literal("agent.questions.withdraw.response"),
   payload: z.object({
     agentId: z.string(),
     requestId: z.string(),

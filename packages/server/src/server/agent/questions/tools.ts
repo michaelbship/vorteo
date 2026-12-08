@@ -13,10 +13,25 @@ const UpdateQuestionsSchema = z.object({ mutation: QuestionMutationSchema }).str
 // Flat MCP input schema without discriminated unions so providers such as Antigravity
 // (Gemini function declarations) register the tool with typed parameters instead of dropping
 // nested oneOf schemas. The handler still validates every call with UpdateQuestionsSchema.
+const QuestionMediaToolSchema = z.object({
+  id: z.string().optional().describe("Existing frozen media ID when updating an option."),
+  path: z
+    .string()
+    .optional()
+    .describe("Absolute path to an image file on disk to attach to this choice."),
+  caption: z.string().optional().describe("Optional short caption shown in the gallery."),
+});
+
 const QuestionOptionToolSchema = z.object({
   id: z.string().describe("Stable option ID returned with the answer."),
   label: z.string().describe("Button text."),
   description: z.string().optional().describe("Optional one-line detail."),
+  media: z
+    .array(QuestionMediaToolSchema)
+    .optional()
+    .describe(
+      "Optional preview images attached directly to this choice (1 or more image file paths). Stored privately with the question so they never clutter Artifacts.",
+    ),
 });
 
 const QUESTION_INPUT_VARIANT_KEYS: Record<string, readonly string[]> = {
@@ -129,7 +144,7 @@ export function createQuestionTools(
       name: "update_questions",
       title: "Ask or revise a question for the owner",
       description:
-        "Ask the owner a blocking question, revise an open question, or withdraw one. ask requires fresh UUID id, question, why, and recommendedDefault; optional blocks (checklist task IDs), input (confirm/choice/multi/text; pass recommendedOptionIds for non-text), and defaultAppliesAfter (ISO UTC >=15m ahead; null on update clears). Continue independent work while waiting; never answer your own question.",
+        "Ask the owner a blocking question, revise an open question, or withdraw one. ask requires fresh UUID id, question, why, and recommendedDefault; optional blocks (checklist task IDs), input (confirm/choice/multi/text; pass recommendedOptionIds for non-text; attach 1+ preview images directly to choice/multi options via media: [{ path, caption? }] instead of publishing them to Artifacts), and defaultAppliesAfter (ISO UTC >=15m ahead; null on update clears). Continue independent work while waiting; never answer your own question.",
       inputSchema: UpdateQuestionsToolSchema,
       handler: async (input) => {
         if (!callerAgentId?.trim()) {

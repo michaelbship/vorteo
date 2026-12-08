@@ -4,25 +4,94 @@ import {
   type AgentQuestion,
   type QuestionOption,
 } from "@getpaseo/protocol/agent-questions";
-import { CheckSquare, Sparkles, Square } from "lucide-react-native";
-import { useCallback, useMemo } from "react";
+import { CheckSquare, Sparkles, Square, Trash2 } from "lucide-react-native";
+import { useCallback, useMemo, useState } from "react";
 import { Text, View } from "react-native";
-import { StyleSheet } from "react-native-unistyles";
+import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { Button } from "@/components/ui/button";
 import { FormTextInput } from "@/components/ui/form-field";
 import { PressHighlight } from "@/components/ui/press-highlight";
+import { Tooltip, TooltipContent, TooltipText, TooltipTrigger } from "@/components/ui/tooltip";
+import { isNative, isWeb } from "@/constants/platform";
+import { usePreviewsHttpBase } from "@/previews/use-previews";
+import { hoverStyle } from "@/styles/hover";
+import { useIsOnSidebarSurface } from "@/styles/surface-backdrop";
+import type { Theme } from "@/styles/theme";
+import { useVortonTouch } from "@/vorton-touch";
 import { EVERY_CARD, useQuestionDraft, type DraftExtra } from "./drafts";
+import {
+  collectQuestionGallerySlides,
+  OptionMediaTile,
+  QuestionMediaGalleryModal,
+} from "./media-gallery";
 import { composeOptionAnswer, composeTextAnswer, type ComposedAnswer } from "./model";
 
 /** Long recommendations get a taller field so the owner can read what they are accepting. */
 const MULTILINE_THRESHOLD = 60;
+const ThemedTrash = withUnistyles(Trash2);
+const mutedIcon = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
+const DISABLED_STATE = { disabled: true };
+const ENABLED_STATE = { disabled: false };
 
 interface ControlsProps {
+  serverId?: string;
   question: AgentQuestion;
   canAnswer: boolean;
   pending: boolean;
   onAnswer: (answer: ComposedAnswer) => void;
+  canDismiss?: boolean;
+  dismissing?: boolean;
+  onRequestDismiss?: () => void;
   testIDPrefix: string;
+}
+
+function DeleteQuestionButton({
+  questionId,
+  disabled,
+  onPress,
+  testIDPrefix,
+}: {
+  questionId: string;
+  disabled: boolean;
+  onPress: () => void;
+  testIDPrefix: string;
+}) {
+  const isTouch = useVortonTouch();
+  const onSidebarSurface = useIsOnSidebarSurface();
+  const buttonStyle = useMemo(
+    () => [
+      styles.deleteButton,
+      isTouch ? styles.deleteButtonTouch : styles.deleteButtonDesktop,
+      !disabled &&
+        (onSidebarSurface ? styles.deleteButtonSidebarHoverable : styles.deleteButtonHoverable),
+      disabled && styles.deleteButtonDisabled,
+    ],
+    [disabled, isTouch, onSidebarSurface],
+  );
+  return (
+    <Tooltip enabledOnDesktop enabledOnMobile={false}>
+      <TooltipTrigger asChild>
+        <PressHighlight
+          onPress={onPress}
+          disabled={disabled}
+          style={buttonStyle}
+          accessibilityRole="button"
+          accessibilityLabel="Delete question"
+          accessibilityState={disabled ? DISABLED_STATE : ENABLED_STATE}
+          testID={`${testIDPrefix}-delete-${questionId}`}
+        >
+          {isWeb ? (
+            <Trash2 size={15} color="currentColor" />
+          ) : (
+            <ThemedTrash size={15} uniProps={mutedIcon} />
+          )}
+        </PressHighlight>
+      </TooltipTrigger>
+      <TooltipContent side="top" offset={6}>
+        <TooltipText label="Delete question" description="Remove without answering" />
+      </TooltipContent>
+    </Tooltip>
+  );
 }
 
 /**
@@ -35,7 +104,16 @@ export function QuestionAnswerControls(props: ControlsProps) {
   return kind === "text" ? <TextAnswer {...props} /> : <OptionAnswer {...props} />;
 }
 
-function TextAnswer({ question, canAnswer, pending, onAnswer, testIDPrefix }: ControlsProps) {
+function TextAnswer({
+  question,
+  canAnswer,
+  pending,
+  onAnswer,
+  canDismiss = false,
+  dismissing = false,
+  onRequestDismiss,
+  testIDPrefix,
+}: ControlsProps) {
   const recommended = question.recommendedDefault;
   // Shared with every other card showing this question, such as the left sidebar's.
   const { text: draft, textResetKey, setText } = useQuestionDraft(question.id, recommended);
@@ -64,7 +142,7 @@ function TextAnswer({ question, canAnswer, pending, onAnswer, testIDPrefix }: Co
         accessibilityLabel={`Answer: ${question.question}`}
         testID={`${testIDPrefix}-answer-${question.id}`}
       />
-      <View style={styles.actions}>
+      <View style={styles.footerActions}>
         <Button
           variant="default"
           size="md"
@@ -85,6 +163,14 @@ function TextAnswer({ question, canAnswer, pending, onAnswer, testIDPrefix }: Co
             Reset
           </Button>
         ) : null}
+        {onRequestDismiss ? (
+          <DeleteQuestionButton
+            questionId={question.id}
+            disabled={!canDismiss || pending || dismissing}
+            onPress={onRequestDismiss}
+            testIDPrefix={testIDPrefix}
+          />
+        ) : null}
       </View>
     </View>
   );
@@ -92,9 +178,124 @@ function TextAnswer({ question, canAnswer, pending, onAnswer, testIDPrefix }: Co
 
 type Extra = DraftExtra;
 
-function OptionAnswer({ question, canAnswer, pending, onAnswer, testIDPrefix }: ControlsProps) {
+function OptionExtraControls({
+  question,
+  extra,
+  text,
+  extraResetKey,
+  multi,
+  canAnswer,
+  disabled,
+  canDismiss,
+  dismissing,
+  onChangeText,
+  onOpenNote,
+  onOpenOther,
+  onSendOther,
+  onRequestDismiss,
+  testIDPrefix,
+}: {
+  question: AgentQuestion;
+  extra: Extra;
+  text: string;
+  extraResetKey: string;
+  multi: boolean;
+  canAnswer: boolean;
+  disabled: boolean;
+  canDismiss: boolean;
+  dismissing: boolean;
+  onChangeText: (value: string) => void;
+  onOpenNote: () => void;
+  onOpenOther: () => void;
+  onSendOther: () => void;
+  onRequestDismiss?: () => void;
+  testIDPrefix: string;
+}) {
+  return (
+    <>
+      {extra ? (
+        <FormTextInput
+          size="md"
+          initialValue={text}
+          resetKey={extraResetKey}
+          onChangeText={onChangeText}
+          onSubmitEditing={extra === "other" ? onSendOther : undefined}
+          editable={canAnswer}
+          maxLength={extra === "note" ? 2000 : 4000}
+          placeholder={extraPlaceholder(extra, multi)}
+          accessibilityLabel={extra === "note" ? "Note" : `Other answer: ${question.question}`}
+          testID={`${testIDPrefix}-${extra}-${question.id}`}
+        />
+      ) : null}
+      <View style={styles.footerActions}>
+        <Button
+          variant="ghost"
+          size="md"
+          onPress={onOpenNote}
+          disabled={!canAnswer}
+          testID={`${testIDPrefix}-add-note-${question.id}`}
+        >
+          {extra === "note" ? "Remove note" : "Add note"}
+        </Button>
+        {questionAllowsOther(question.input) ? (
+          <Button
+            variant="ghost"
+            size="md"
+            onPress={onOpenOther}
+            disabled={!canAnswer}
+            testID={`${testIDPrefix}-other-${question.id}`}
+          >
+            {extra === "other" ? "Cancel" : "Other answer"}
+          </Button>
+        ) : null}
+        {extra === "other" ? (
+          <Button
+            variant="secondary"
+            size="md"
+            disabled={disabled || !text.trim()}
+            onPress={onSendOther}
+            testID={`${testIDPrefix}-send-other-${question.id}`}
+          >
+            Send
+          </Button>
+        ) : null}
+        {onRequestDismiss ? (
+          <DeleteQuestionButton
+            questionId={question.id}
+            disabled={!canDismiss || disabled || dismissing}
+            onPress={onRequestDismiss}
+            testIDPrefix={testIDPrefix}
+          />
+        ) : null}
+      </View>
+    </>
+  );
+}
+
+function OptionAnswer({
+  serverId,
+  question,
+  canAnswer,
+  pending,
+  onAnswer,
+  canDismiss = false,
+  dismissing = false,
+  onRequestDismiss,
+  testIDPrefix,
+}: ControlsProps) {
   const input = question.input;
   const options = useMemo(() => questionOptions(input), [input]);
+  const slides = useMemo(() => collectQuestionGallerySlides(question), [question]);
+  const httpBase = usePreviewsHttpBase(serverId ?? "");
+  const [galleryIndex, setGalleryIndex] = useState<number | null>(null);
+  const openOptionMedia = useCallback(
+    (optionId: string) => {
+      const idx = slides.findIndex((slide) => slide.optionId === optionId);
+      setGalleryIndex(idx >= 0 ? idx : 0);
+    },
+    [slides],
+  );
+  const closeGallery = useCallback(() => setGalleryIndex(null), []);
   const recommended = useMemo(
     () => new Set(question.recommendedOptionIds ?? []),
     [question.recommendedOptionIds],
@@ -147,10 +348,26 @@ function OptionAnswer({ question, canAnswer, pending, onAnswer, testIDPrefix }: 
         recommended={recommended}
         selected={selected}
         disabled={disabled}
+        httpBase={httpBase}
         onChoose={choose}
         onToggle={toggle}
+        onOpenMedia={openOptionMedia}
         testIDPrefix={testIDPrefix}
       />
+      {galleryIndex !== null && slides.length > 0 ? (
+        <QuestionMediaGalleryModal
+          question={question}
+          slides={slides}
+          initialIndex={galleryIndex}
+          httpBase={httpBase}
+          canAnswer={canAnswer}
+          pending={pending}
+          selectedOptionIds={selected}
+          onSelectOption={choose}
+          onToggleMultiOption={toggle}
+          onClose={closeGallery}
+        />
+      ) : null}
       {multi ? (
         <View style={styles.actions}>
           <Button
@@ -168,53 +385,23 @@ function OptionAnswer({ question, canAnswer, pending, onAnswer, testIDPrefix }: 
           ) : null}
         </View>
       ) : null}
-      {extra ? (
-        <FormTextInput
-          size="md"
-          initialValue={text}
-          resetKey={draft.extraResetKey}
-          onChangeText={setExtraText}
-          onSubmitEditing={extra === "other" ? sendOther : undefined}
-          editable={canAnswer}
-          maxLength={extra === "note" ? 2000 : 4000}
-          placeholder={extraPlaceholder(extra, multi)}
-          accessibilityLabel={extra === "note" ? "Note" : `Other answer: ${question.question}`}
-          testID={`${testIDPrefix}-${extra}-${question.id}`}
-        />
-      ) : null}
-      <View style={styles.actions}>
-        <Button
-          variant="ghost"
-          size="md"
-          onPress={openNote}
-          disabled={!canAnswer}
-          testID={`${testIDPrefix}-add-note-${question.id}`}
-        >
-          {extra === "note" ? "Remove note" : "Add note"}
-        </Button>
-        {questionAllowsOther(input) ? (
-          <Button
-            variant="ghost"
-            size="md"
-            onPress={openOther}
-            disabled={!canAnswer}
-            testID={`${testIDPrefix}-other-${question.id}`}
-          >
-            {extra === "other" ? "Cancel" : "Other answer"}
-          </Button>
-        ) : null}
-        {extra === "other" ? (
-          <Button
-            variant="secondary"
-            size="md"
-            disabled={disabled || !text.trim()}
-            onPress={sendOther}
-            testID={`${testIDPrefix}-send-other-${question.id}`}
-          >
-            Send
-          </Button>
-        ) : null}
-      </View>
+      <OptionExtraControls
+        question={question}
+        extra={extra}
+        text={text}
+        extraResetKey={draft.extraResetKey}
+        multi={multi}
+        canAnswer={canAnswer}
+        disabled={disabled}
+        canDismiss={canDismiss}
+        dismissing={dismissing}
+        onChangeText={setExtraText}
+        onOpenNote={openNote}
+        onOpenOther={openOther}
+        onSendOther={sendOther}
+        onRequestDismiss={onRequestDismiss}
+        testIDPrefix={testIDPrefix}
+      />
     </View>
   );
 }
@@ -225,8 +412,10 @@ function OptionList({
   recommended,
   selected,
   disabled,
+  httpBase,
   onChoose,
   onToggle,
+  onOpenMedia,
   testIDPrefix,
 }: {
   question: AgentQuestion;
@@ -234,11 +423,17 @@ function OptionList({
   recommended: ReadonlySet<string>;
   selected: readonly string[];
   disabled: boolean;
+  httpBase: string | null;
   onChoose: (id: string) => void;
   onToggle: (id: string) => void;
+  onOpenMedia: (optionId: string) => void;
   testIDPrefix: string;
 }) {
   const kind = question.input?.kind;
+  const onSidebarSurface = useIsOnSidebarSurface();
+  const optionHoverStyle = onSidebarSurface
+    ? styles.optionRowSidebarHoverable
+    : styles.optionRowRaisedHoverable;
   if (kind === "confirm")
     return (
       <View style={styles.actions}>
@@ -256,37 +451,74 @@ function OptionList({
     );
   if (kind === "choice")
     return (
-      <>
+      <View style={styles.optionList}>
         {options.map((option) => (
-          <View key={option.id} style={styles.choice}>
-            <OptionButton
-              option={option}
-              recommended={recommended.has(option.id)}
-              disabled={disabled}
-              onChoose={onChoose}
-              testID={`${testIDPrefix}-option-${question.id}-${option.id}`}
-            />
+          <View
+            key={option.id}
+            style={[styles.choice, optionHoverStyle]}
+            testID={`${testIDPrefix}-choice-row-${question.id}-${option.id}`}
+          >
+            <View style={styles.optionRow}>
+              <View style={styles.optionButtonWrap}>
+                <OptionButton
+                  option={option}
+                  recommended={recommended.has(option.id)}
+                  disabled={disabled}
+                  onChoose={onChoose}
+                  testID={`${testIDPrefix}-option-${question.id}-${option.id}`}
+                />
+              </View>
+              <OptionMediaTile
+                option={option}
+                httpBase={httpBase}
+                onOpen={onOpenMedia}
+                testID={`${testIDPrefix}-option-media-${question.id}-${option.id}`}
+              />
+            </View>
             {option.description ? (
-              <Text style={styles.description}>{option.description}</Text>
+              <Text selectable={isNative || undefined} style={styles.description}>
+                {option.description}
+              </Text>
             ) : null}
           </View>
         ))}
-      </>
+      </View>
     );
   return (
-    <>
+    <View style={styles.optionList}>
       {options.map((option) => (
-        <CheckRow
+        <View
           key={option.id}
-          option={option}
-          checked={selected.includes(option.id)}
-          recommended={recommended.has(option.id)}
-          disabled={disabled}
-          onToggle={onToggle}
-          testID={`${testIDPrefix}-option-${question.id}-${option.id}`}
-        />
+          style={[styles.multiOptionRow, optionHoverStyle]}
+          testID={`${testIDPrefix}-multi-row-${question.id}-${option.id}`}
+        >
+          <View style={styles.optionCheckWrap}>
+            <CheckRow
+              option={option}
+              checked={selected.includes(option.id)}
+              recommended={recommended.has(option.id)}
+              disabled={disabled}
+              onToggle={onToggle}
+              testID={`${testIDPrefix}-option-${question.id}-${option.id}`}
+            />
+            {option.description ? (
+              <Text
+                selectable={isNative || undefined}
+                style={[styles.description, styles.checkDescription]}
+              >
+                {option.description}
+              </Text>
+            ) : null}
+          </View>
+          <OptionMediaTile
+            option={option}
+            httpBase={httpBase}
+            onOpen={onOpenMedia}
+            testID={`${testIDPrefix}-option-media-${question.id}-${option.id}`}
+          />
+        </View>
       ))}
-    </>
+    </View>
   );
 }
 
@@ -354,7 +586,6 @@ function CheckRow({
           {option.label}
           {recommended ? <Text style={styles.recommendedTag}> · Recommended</Text> : null}
         </Text>
-        {option.description ? <Text style={styles.description}>{option.description}</Text> : null}
       </View>
     </PressHighlight>
   );
@@ -383,17 +614,77 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "center",
     gap: theme.spacing[2],
   },
-  choice: { gap: theme.spacing[1], alignItems: "flex-start" },
+  footerActions: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    alignItems: "center",
+    gap: theme.spacing[2],
+    width: "100%",
+  },
+  deleteButton: {
+    marginLeft: "auto",
+    borderRadius: theme.borderRadius.md,
+    alignItems: "center",
+    justifyContent: "center",
+    flexShrink: 0,
+    ...(isWeb ? { userSelect: "none" as const } : {}),
+    _web: { color: theme.colors.foregroundMuted },
+  },
+  deleteButtonDesktop: { width: 32, height: 32 },
+  deleteButtonTouch: { width: 44, height: 44 },
+  deleteButtonHoverable: hoverStyle({
+    backgroundColor: theme.colors.surface2,
+    color: theme.colors.statusDanger,
+  }),
+  deleteButtonSidebarHoverable: hoverStyle({
+    backgroundColor: theme.colors.surfaceSidebarHover,
+    color: theme.colors.statusDanger,
+  }),
+  deleteButtonDisabled: { opacity: 0.45 },
+  optionList: { gap: theme.spacing[0.5] },
+  // Non-clickable hover container that visually groups each option button, its preview thumbnail,
+  // and its description as one clear row without making empty space a click target.
+  choice: {
+    gap: theme.spacing[1.5],
+    marginHorizontal: -theme.spacing[2],
+    paddingHorizontal: theme.spacing[2],
+    paddingVertical: theme.spacing[2],
+    borderRadius: theme.borderRadius.lg,
+  },
+  optionRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: theme.spacing[2],
+    width: "100%",
+  },
+  multiOptionRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: theme.spacing[2],
+    marginHorizontal: -theme.spacing[2],
+    paddingHorizontal: theme.spacing[2],
+    paddingVertical: theme.spacing[2],
+    borderRadius: theme.borderRadius.lg,
+  },
+  optionRowSidebarHoverable: hoverStyle({ backgroundColor: theme.colors.surfaceSidebarHover }),
+  optionRowRaisedHoverable: hoverStyle({ backgroundColor: theme.colors.surface2 }),
+  optionButtonWrap: { flexShrink: 1, alignItems: "flex-start" },
+  optionCheckWrap: { flex: 1, minWidth: 0, gap: theme.spacing[0.5] },
   checkRow: {
     flexDirection: "row",
     alignItems: "flex-start",
     gap: theme.spacing[2],
+    ...(isWeb ? { userSelect: "none" as const } : {}),
   },
+  checkDescription: { paddingLeft: 18 + theme.spacing[2] },
   checkText: { flex: 1, minWidth: 0, gap: theme.spacing[0.5] },
   label: { color: theme.colors.foreground, fontSize: theme.fontSize.base },
   recommendedTag: { color: theme.colors.foregroundMuted },
   description: {
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.base,
+    ...(isWeb ? { userSelect: "text" as const } : {}),
   },
 }));
