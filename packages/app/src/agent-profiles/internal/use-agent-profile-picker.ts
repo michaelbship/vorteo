@@ -23,7 +23,7 @@ import { ProfileHandoffModal } from "../handoff-modal";
 import { ProfileSwitchSheet, type ProfileSwitchRequest } from "@/profile-switch/confirm-sheet";
 import { offersStopTurn, switchThreadProfile } from "@/profile-switch/switch-thread";
 import { profileSwitchReason } from "@/profile-switch/reason";
-import { useHistoryLookupQuestion } from "@/profile-switch/history-lookup-question";
+import { useHistoryLookupQuestion, useSwitchCarry } from "@/profile-switch/history-lookup-question";
 import { useHostFeature } from "@/runtime/host-features";
 import { agentProfileApplyAction } from "./apply-action";
 import type {
@@ -234,6 +234,7 @@ export function useAgentProfilePicker(
       : false,
   );
   const historyQuestion = useHistoryLookupQuestion(serverId, target, pendingSwitch, daemonConfig);
+  const switchCarry = useSwitchCarry(serverId, target, pendingSwitch, daemonConfig);
   const closeSwitch = useCallback(() => setPendingSwitch(null), []);
   const confirmSwitch = useCallback(
     async ({ stopTurn, onStage, historyLookups }: ProfileSwitchRequest) => {
@@ -295,6 +296,7 @@ export function useAgentProfilePicker(
       profileName: pendingSwitch.name,
       busy: switchTargetBusy,
       historyQuestion,
+      carries: switchCarry,
       onSwitch: confirmSwitch,
       onNewTask: recovery ? undefined : startSuccessorInstead,
       onClose: closeSwitch,

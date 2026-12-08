@@ -504,7 +504,60 @@ export const ptBR: TranslationResources = {
       withTokens: "Contexto compactado ({{tokens}}K tokens)",
       completed: "Contexto compactado",
     },
-    profileSwitch: en.message.profileSwitch,
+    // The switch marker and lookup notes stay draft English; the dialog has its own wording.
+    profileSwitch: {
+      ...en.message.profileSwitch,
+      confirm: {
+        title: "Trocar para {{name}}",
+        lead: {
+          session: "Esta thread passa para {{name}} com toda a conversa",
+          record: "Esta thread continua em {{name}} em uma nova sessão",
+        },
+        goes: {
+          label: "Vai com a thread",
+          session: "A sessão inteira: cada mensagem, resultado de ferramenta e contexto anterior",
+          sessionFallback:
+            "Se o provedor não puder movê-la, uma nova sessão começa lá com as mensagens recentes",
+          messages: "Mensagens recentes, tantas quantas couberem no novo modelo",
+          ran: "Uma lista do que a thread executou, com cada comando como foi escrito",
+          thread: "Lista de tarefas, diário e perguntas em aberto",
+        },
+        stays: {
+          label: "Fica para trás",
+          toolResults: "Resultados de ferramentas, como arquivos lidos e saídas de comandos",
+          toolResultsLookup: "A nova sessão pode consultá-los se você permitir abaixo",
+          attachments: "Anexos",
+          providerState: "O estado privado de sessão do provedor anterior",
+        },
+        lookups: {
+          label: "Permitir que a nova sessão consulte resultados de ferramentas anteriores",
+          onRequest:
+            "Eles são enviados ao novo provedor quando ele os pede com a ferramenta de histórico",
+          offOnly:
+            "Desativar interrompe apenas a ferramenta de histórico: uma sessão que pode executar comandos neste computador ainda poderia lê-los",
+          declined: "Você não permitiu isso em uma troca anterior desta thread",
+        },
+        mind: {
+          label: "Tenha em mente",
+          tokens: "A nova conta lê a conversa de novo, o que consome tokens extras",
+          when: "Vale a pena quando uma conta atinge o limite, não como rotina",
+          goal: "Se a thread tiver um objetivo, confira-o depois da troca: ele pode chegar pausado ou precisar ser definido de novo",
+        },
+        busy: {
+          title: "Esta thread ainda está trabalhando",
+          lead: "Parar turno e trocar funciona como Parar",
+          cancels: "Cancela o turno atual",
+          declines: "Recusa as solicitações de permissão em aberto",
+          pauses: "Pausa um objetivo ativo",
+          resume: "Retome-o depois da troca se quiser que continue",
+        },
+        switch: "Trocar nesta thread",
+        switching: "Trocando...",
+        stopAndSwitch: "Parar turno e trocar",
+        stopping: "Parando turno...",
+        newTask: "Nova tarefa em vez disso",
+      },
+    },
   },
   importSession: {
     chooseHostTitle: en.importSession.chooseHostTitle,

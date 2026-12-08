@@ -1,17 +1,11 @@
-import { resolveProviderType } from "@getpaseo/protocol/provider-preferences";
 import { useHostFeature } from "@/runtime/host-features";
 import { useSessionStore, type Agent } from "@/stores/session-store";
-
-type Providers = Parameters<typeof resolveProviderType>[1];
-
-/** The provider family an account belongs to; an unreadable ancestry counts as its own. */
-function providerVendor(provider: string, providers: Providers | undefined): string {
-  try {
-    return resolveProviderType(provider, providers ?? {});
-  } catch {
-    return provider;
-  }
-}
+import {
+  providerVendor,
+  SINGLE_SERVICE_FAMILIES,
+  switchCarry,
+  type Providers,
+} from "./switch-carry";
 
 /** One plain value of the thread, so the selector returns the same thing until it changes. */
 function useAgentValue<T extends string | boolean | null>(
@@ -25,9 +19,6 @@ function useAgentValue<T extends string | boolean | null>(
     return agent ? read(agent) : fallback;
   });
 }
-
-/** Programs whose one account reaches one company's service, whatever model it runs. */
-const SINGLE_SERVICE_FAMILIES = new Set(["claude", "codex"]);
 
 /**
  * Whether the switch confirmation asks if the new session may look up the thread's earlier tool
@@ -69,4 +60,16 @@ export function useHistoryLookupQuestion(
   const otherModel =
     !SINGLE_SERVICE_FAMILIES.has(to) && (pendingSwitch.model ?? null) !== sourceModel;
   return { asks: from !== to || otherModel, startsOn };
+}
+
+/** What the switch confirmation says the thread keeps; see `switchCarry`. */
+export function useSwitchCarry(
+  serverId: string | null,
+  thread: { kind: "agent"; agentId: string } | { kind: string },
+  pendingSwitch: { provider: string } | null,
+  daemonConfig: { providers?: Providers } | null | undefined,
+): "session" | "record" {
+  const agentId = thread.kind === "agent" && "agentId" in thread ? thread.agentId : null;
+  const sourceProvider = useAgentValue(serverId, agentId, (agent) => agent.provider, null);
+  return switchCarry(sourceProvider, pendingSwitch?.provider ?? null, daemonConfig?.providers);
 }

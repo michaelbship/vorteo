@@ -475,7 +475,59 @@ export const ja: TranslationResources = {
       withTokens: "コンテキストを圧縮しました（{{tokens}}Kトークン）",
       completed: "コンテキストを圧縮しました",
     },
-    profileSwitch: en.message.profileSwitch,
+    // The switch marker and lookup notes stay draft English; the dialog has its own wording.
+    profileSwitch: {
+      ...en.message.profileSwitch,
+      confirm: {
+        title: "{{name}} に切り替え",
+        lead: {
+          session: "このスレッドは会話全体とともに {{name}} に移ります",
+          record: "このスレッドは {{name}} の新しいセッションで続きます",
+        },
+        goes: {
+          label: "スレッドと一緒に移るもの",
+          session: "セッション全体：すべてのメッセージ、ツール結果、以前のコンテキスト",
+          sessionFallback:
+            "プロバイダーが移せない場合は、最近のメッセージを持つ新しいセッションが始まります",
+          messages: "最近のメッセージ（新しいモデルに収まる分）",
+          ran: "スレッドが実行したものの一覧（各コマンドは書かれたとおり）",
+          thread: "チェックリスト、ジャーナル、未回答の質問",
+        },
+        stays: {
+          label: "残るもの",
+          toolResults: "ツール結果（読み込んだファイルやコマンド出力など）",
+          toolResultsLookup: "下で許可すれば、新しいセッションから参照できます",
+          attachments: "添付ファイル",
+          providerState: "以前のプロバイダーの非公開セッション状態",
+        },
+        lookups: {
+          label: "新しいセッションに以前のツール結果の参照を許可",
+          onRequest: "新しいプロバイダーが履歴ツールで要求したときに送られます",
+          offOnly:
+            "オフにしても止まるのは履歴ツールだけです。このコンピューターでコマンドを実行できるセッションは読める可能性があります",
+          declined: "このスレッドの以前の切り替えで許可しませんでした",
+        },
+        mind: {
+          label: "注意点",
+          tokens: "新しいアカウントが会話を読み直すため、追加のトークンを消費します",
+          when: "日常的にではなく、アカウントが上限に達したときに向いています",
+          goal: "スレッドにゴールがある場合は切り替え後に確認してください。一時停止の状態で届くか、再設定が必要なことがあります",
+        },
+        busy: {
+          title: "このスレッドはまだ作業中です",
+          lead: "「ターンを停止して切り替え」は「停止」と同じように動作します",
+          cancels: "現在のターンをキャンセルします",
+          declines: "未処理の権限リクエストを拒否します",
+          pauses: "アクティブなゴールを一時停止します",
+          resume: "続けたい場合は切り替え後に再開してください",
+        },
+        switch: "このスレッドで切り替え",
+        switching: "切り替え中...",
+        stopAndSwitch: "ターンを停止して切り替え",
+        stopping: "ターンを停止中...",
+        newTask: "代わりに新しいタスク",
+      },
+    },
   },
   importSession: {
     chooseHostTitle: en.importSession.chooseHostTitle,
