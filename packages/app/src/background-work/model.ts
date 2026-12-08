@@ -24,8 +24,10 @@ export function backgroundWorkStatus(item: AgentBackgroundWorkItem): BackgroundW
 
 /**
  * The status mark, in the vocabulary every other status icon in the app uses: the turning ring
- * for work in flight, the failed dot, the alert for something the owner should look at, and the
- * finished dot. A stopped row carries no mark, because nothing is wrong and nothing is moving.
+ * for work in flight, the failed mark for work that did not finish, and the finished dot. Lost
+ * work was cut off when the thread's runtime closed; it asks nothing of the owner, so it takes
+ * the failed mark, not the needs-input alert. A stopped row carries no mark, because nothing is
+ * wrong and nothing is moving.
  */
 export function backgroundWorkStatusBucket(
   status: BackgroundWorkStatus,
@@ -34,9 +36,8 @@ export function backgroundWorkStatusBucket(
     case "running":
       return "running";
     case "failed":
-      return "failed";
     case "lost":
-      return "needs_input";
+      return "failed";
     case "completed":
       return "attention";
     default:
