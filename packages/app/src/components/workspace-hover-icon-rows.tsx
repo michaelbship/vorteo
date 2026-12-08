@@ -3,6 +3,7 @@ import { Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import {
+  ChevronRight,
   CirclePause,
   Factory,
   Globe,
@@ -18,6 +19,10 @@ import {
 } from "@/execution-installation/environment-icon";
 import { useHosts } from "@/runtime/host-runtime";
 import type { SidebarWorkspaceEntry } from "@/hooks/use-sidebar-workspaces-list";
+import {
+  MIN_FOLDABLE_THREADS,
+  useWorkspaceThreadRows,
+} from "@/components/sidebar/workspace-thread-rows";
 import { useAppSettings } from "@/hooks/use-settings";
 import { useSidebarWidth } from "@/components/sidebar/sidebar-width";
 import {
@@ -49,6 +54,7 @@ import {
 import type { Theme } from "@/styles/theme";
 
 const ThemedCirclePause = withUnistyles(CirclePause);
+const ThemedChevronRight = withUnistyles(ChevronRight);
 const ThemedFactory = withUnistyles(Factory);
 const ThemedGlobe = withUnistyles(Globe);
 const ThemedLock = withUnistyles(LockKeyhole);
@@ -136,6 +142,24 @@ function StatusIconRow({ workspace }: { workspace: SidebarWorkspaceEntry }) {
     );
   }
   return null;
+}
+
+/** Explains the row's thread count ("3 ⌄"), drawn as on the row: the count and a caret. */
+function ThreadFoldIconRow({ workspace }: { workspace: SidebarWorkspaceEntry }) {
+  const { t } = useTranslation();
+  const rows = useWorkspaceThreadRows(workspace.serverId, workspace.workspaceId);
+  if (rows.length < MIN_FOLDABLE_THREADS) return null;
+  return (
+    <IconLegendRow
+      label={t("sidebar.threads.foldHint", { count: rows.length })}
+      testID="hover-card-icon-threads"
+    >
+      <View style={styles.threadCount}>
+        <Text style={styles.threadCountText}>{rows.length}</Text>
+        <ThemedChevronRight size={10} uniProps={mutedColor} />
+      </View>
+    </IconLegendRow>
+  );
 }
 
 function LifecycleIconRows({ workspace }: { workspace: SidebarWorkspaceEntry }) {
@@ -302,6 +326,7 @@ export function WorkspaceHoverIconRows({
   return (
     <>
       <StatusIconRow workspace={workspace} />
+      <ThreadFoldIconRow workspace={workspace} />
       {showPinMarker ? (
         <IconLegendRow label="Pinned" testID="hover-card-icon-pinned">
           <ThemedPin size={12} uniProps={mutedColor} />
@@ -343,6 +368,14 @@ const styles = StyleSheet.create((theme) => ({
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.sm,
     fontWeight: theme.fontWeight.normal,
+  },
+  threadCount: {
+    flexDirection: "row",
+    alignItems: "center",
+  },
+  threadCountText: {
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.sm,
   },
   codeBadge: {
     backgroundColor: theme.colors.surface2,
