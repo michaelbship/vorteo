@@ -37,6 +37,8 @@ export function asAgentManager(stub: {
   return createStub<SessionOptions["agentManager"]>({
     listProviderSubagentActivity: () => [],
     getRetiredInternalAgent: () => null,
+    // Every session listens for thread moves once it subscribes to thread events.
+    onAgentMoved: () => () => {},
     ...stub,
   });
 }

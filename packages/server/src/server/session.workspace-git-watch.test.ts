@@ -203,6 +203,7 @@ function createSessionForWorkspaceGitWatchTests(options?: {
     paseoHome: "/tmp/paseo-test",
     agentManager: createStub<SessionOptions["agentManager"]>({
       subscribe: () => () => {},
+      onAgentMoved: () => () => {},
       listAgents: () => [],
       listProviderSubagentActivity: () => [],
       getAgent: () => null,
