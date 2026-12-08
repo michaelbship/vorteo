@@ -1043,8 +1043,9 @@ export const ProfileSwitchTimelineItemSchema = z.object({
   // the thread's goal, or cannot vouch for it. `reason` is "carried" (the goal lives inside the
   // carried session and the provider decides whether it is active there), "unsupported" (the
   // daemon cannot set a goal on the new provider), "failed" (the goal could not be set again),
-  // "spent" (its budget was used up, so it was not set again) or "unchecked" (the goal could
-  // not be read when the thread moved). `command` names what
+  // "spent" (its budget was used up, so it was not set again), "stale" (the new account still
+  // held an older goal for the thread, now paused) or "unchecked" (the goal could not be read
+  // when the thread moved). `command` names what
   // the owner can type on the new provider to see or set a goal, such as Claude Code's /goal.
   // A later reason stays readable. Older clients show a plain switch.
   goalNotice: z
