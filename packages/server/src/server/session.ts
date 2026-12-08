@@ -11444,6 +11444,7 @@ function sessionEventCategory(message: SessionOutboundMessage): SessionEventSubs
     case "activity_log":
     case "hub.execution.agent.update":
     case "hub.execution.agent.stream":
+    case "previews.changed":
       return message.type;
     case "status":
       switch (message.payload.status) {

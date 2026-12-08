@@ -15,6 +15,8 @@ Publish built output, not a project directory. A directory is copied up to 300 M
 
 A preview is visible only in the workspace it was published in. The Previews card opens on **This thread**, the previews this thread published; **This workspace** shows every thread's previews in the same workspace. The daemon applies this, not only the card: it sends a card nothing from another workspace, the owner's actions from one workspace cannot reach another's preview, and `get_preview_feedback` returns only the calling agent's workspace. A thread with no workspace sees only its own previews. The same lineage key in two workspaces is two separate entries with their own version numbers.
 
+An open card updates when any thread in its workspace publishes, rates or removes a preview. The daemon sends a `previews.changed` notice; an app that uses owned subscriptions receives it only after subscribing to that session event, which it does while a card is open and only on daemons that advertise `previewsChangedEvents`. Older daemons broadcast the notice, which only apps without owned subscriptions accept; against them a current app updates a card when it opens and after the card's own actions.
+
 ## Versions are frozen
 
 Each published version is copied into `$PASEO_HOME/previews/versions/<id>/` and never changes, so a rating always refers to what you saw. A `url` version is the exception: it points at a live page, such as a running preview, and is labeled live.

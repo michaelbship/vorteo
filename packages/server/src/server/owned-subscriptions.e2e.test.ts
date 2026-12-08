@@ -985,6 +985,47 @@ test("config changes require their own event demand and cannot escape to an idle
   }
 });
 
+// The daemon once broadcast artifact changes, which modern sockets refuse without a delivery
+// proof, so no current app learned that another thread had published.
+test("artifact changes reach subscribed and legacy sockets but not an idle modern one", async () => {
+  const daemon = await createTestPaseoDaemon({ mcpEnabled: false });
+  const peers: SubscriptionPeer[] = [];
+  try {
+    const idle = await SubscriptionPeer.connect(daemon.port, "artifacts-session");
+    const observer = await SubscriptionPeer.connect(daemon.port, "artifacts-session");
+    const legacy = await SubscriptionPeer.connect(daemon.port, "artifacts-legacy", {
+      owned_subscriptions: false,
+    });
+    peers.push(idle, observer, legacy);
+    await observer.request({
+      type: "session.events.set_subscription.request",
+      requestId: "artifacts-feed",
+      events: ["previews.changed"],
+    });
+    const image = path.join(daemon.paseoHome, "artifact.png");
+    await writeFile(image, Buffer.from("89504e470d0a1a0a", "hex"));
+    await daemon.daemon.agentManager.previews!.publish(
+      { title: "Mock", kind: "image", lineage: "mock", path: image },
+      "agent-publishing",
+    );
+    const changes = (peer: SubscriptionPeer) =>
+      peer.frames.flatMap((frame) =>
+        frame.type === "session" && frame.message.type === "previews.changed"
+          ? [frame.message.payload]
+          : [],
+      );
+    await expect.poll(() => changes(observer).length).toBeGreaterThan(0);
+    await expect.poll(() => changes(legacy).length).toBeGreaterThan(0);
+    expect(changes(observer).every((change) => typeof change.subscriptionId === "string")).toBe(
+      true,
+    );
+    expect(changes(idle)).toEqual([]);
+  } finally {
+    for (const peer of peers) peer.close();
+    await daemon.close();
+  }
+});
+
 test("status-shaped operation replies use actual source request provenance", async () => {
   const daemon = await createTestPaseoDaemon({ mcpEnabled: false });
   const peers: SubscriptionPeer[] = [];

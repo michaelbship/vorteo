@@ -4532,6 +4532,22 @@ export class DaemonClient {
     return result.gallery;
   }
 
+  /**
+   * Holds demand for artifact change notices; read them with `on("previews.changed")`. Null when
+   * the host has no such subscription: hosts without owned subscriptions broadcast the notice to
+   * every socket, and owned-subscription hosts without the capability would reject the event name
+   * together with the rest of the request.
+   */
+  observePreviewChanges(options?: {
+    signal?: AbortSignal;
+  }): OwnedSubscription<
+    CorrelatedResponsePayload<"session.events.set_subscription.response">
+  > | null {
+    // COMPAT(previewsChangedEvents): added December 2026; drop the null result after 2027-06-08 once the daemon floor advertises it.
+    if (this.lastServerInfoMessage?.features?.previewsChangedEvents !== true) return null;
+    return this.observeEvents(["previews.changed"], options);
+  }
+
   /** Rate, remove, clear, or mint a one-time browser pairing ticket. */
   async previewsAction(
     action: import("@getpaseo/protocol/previews").PreviewsAction,

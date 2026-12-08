@@ -1,0 +1,7 @@
+### Fixes
+
+- An open Artifacts card now shows a page as soon as any thread in its workspace publishes it, without reloading, and the sidebar's Live previews list updates the same way.
+
+## Maintenance review
+
+The daemon broadcast `previews.changed` to every session, and sockets that use owned subscriptions refuse any message without a delivery proof, so no current app received it; on the owner's Host each publish counted one refused delivery per connected socket. The notice is now a session event category (`SessionEventSubscriptionSchema`, `sessionEventCategory`) with an optional `subscriptionId` on its payload, advertised as `features.previewsChangedEvents`. The client's `observePreviewChanges()` subscribes only when the daemon advertises it, and the app's gallery and live preview hooks hold that subscription while shown and refetch when it is restored after a reconnect. Clients without owned subscriptions keep implicit delivery. Every other session-wide push in the server was checked: daemon config and server info are event categories, and the remaining broadcasts are replies to agent tool calls that no window requested or workspace updates also delivered through directory observations. Tests: an end-to-end case with subscribed, idle and legacy sockets, and a client case table for capable, incapable and broadcast-only hosts. The previews gallery guide, protocol compatibility guide and the Previews gallery inventory entry describe the event. README unaffected.
