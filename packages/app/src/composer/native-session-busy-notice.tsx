@@ -53,7 +53,10 @@ export function NativeSessionBusyNotice({
   const [copyError, setCopyError] = useState<string | null>(null);
   const continueInCopy = useCallback(async () => {
     const client = useSessionStore.getState().sessions[serverId]?.client;
-    if (!client) return;
+    if (!client) {
+      setCopyError(t("composer.nativeSessionBusy.reconnect"));
+      return;
+    }
     setCopying(true);
     setCopyError(null);
     try {
@@ -64,7 +67,7 @@ export function NativeSessionBusyNotice({
     } finally {
       setCopying(false);
     }
-  }, [serverId, agentId, refusal.sessionId, onSend]);
+  }, [serverId, agentId, refusal.sessionId, onSend, t]);
   const isApp = refusal.holder ? APP_HOLDERS.has(refusal.holder.kind) : false;
   return (
     <View style={styles.notice} testID="composer-native-session-busy">

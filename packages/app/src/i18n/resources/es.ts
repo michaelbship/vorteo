@@ -239,12 +239,13 @@ export const es: TranslationResources = {
       message:
         "{{holder}} tiene esta conversación abierta, así que Vorteo no puede escribir en ella. Tu mensaje no se envió y sigue en el cuadro.",
       quitApp:
-        "Cierra esa aplicación por completo (⌘Q o su menú Salir); cerrar su ventana no basta. Después, vuelve a intentarlo.",
+        "Cierra esa aplicación en el ordenador donde se ejecuta; cerrar solo su ventana puede no liberar la conversación. Después, vuelve a intentarlo.",
       closeThere: "Cierra la conversación allí y vuelve a intentarlo.",
       tryAgain: "Volver a intentar",
       continueInCopy: "Continuar en una copia",
       copyHint:
-        "Copia toda la conversación en un hilo nuevo aquí y envía tu mensaje. El otro programa conserva el original.",
+        "Copia toda la conversación, continúa este hilo en la copia y envía tu mensaje. El otro programa conserva el original.",
+      reconnect: "Vuelve a conectarte al host y vuelve a intentarlo.",
       holders: {
         chatgpt_desktop: "La aplicación de escritorio de ChatGPT",
         codex_desktop: "La aplicación de escritorio de Codex",

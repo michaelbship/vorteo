@@ -7,7 +7,10 @@ import type { NativeSessionHolder } from "../../native-session-busy.js";
 // Codex refuses `thread/resume` with JSON-RPC -32600 and only this text when another process
 // holds the thread's writer lock (`thread-writer-locks/<id>.lock`, flock'ed while loaded).
 const WRITER_CONFLICT = /already has an active (?:writer|live local writer)/;
-const LOOKUP_TIMEOUT_MS = 2_000;
+/** The whole lookup, however many processes it reads, answers within this. */
+const LOOKUP_DEADLINE_MS = 3_000;
+const PROGRAM_NAME_LIMIT = 64;
+const ANCESTOR_LIMIT = 4;
 
 export function isCodexWriterConflict(error: unknown): boolean {
   for (let current = error, depth = 0; current && depth < 8; depth++) {
@@ -23,75 +26,102 @@ export type CodexThreadWriterLookup = (input: {
   threadId: string;
 }) => Promise<NativeSessionHolder | null>;
 
-type CommandRunner = (command: string, args: string[]) => Promise<string>;
+type CommandRunner = (command: string, args: string[], timeoutMs: number) => Promise<string>;
 
 const execFileAsync = promisify(execFile);
-const runCommand: CommandRunner = async (command, args) =>
-  (await execFileAsync(command, args, { timeout: LOOKUP_TIMEOUT_MS, encoding: "utf8" })).stdout;
+const runCommand: CommandRunner = async (command, args, timeoutMs) =>
+  (await execFileAsync(command, args, { timeout: timeoutMs, encoding: "utf8" })).stdout;
+
+interface ProcessInfo {
+  ppid: number;
+  /** The executable's full path, spaces included. */
+  executable: string;
+  args: string;
+}
 
 /**
  * Names the program holding a Codex thread's writer lock, or null when none can be told: no
- * `lsof`, no holder, or a process that exited meanwhile. The lock file holds no owner, so this
- * asks the operating system which process has it open. Only the program's kind and executable
- * name leave this function, never its arguments.
+ * `lsof`, no holder, a process that exited meanwhile, or the deadline passed. The lock file
+ * holds no owner, so this asks the operating system which process has it open. Only the
+ * program's kind and a short executable name leave this function, never its arguments.
  */
 export async function findCodexThreadWriter(
   input: { codexHome: string; threadId: string },
-  options: { run?: CommandRunner; daemonPid?: number } = {},
+  options: { run?: CommandRunner; daemonPid?: number; deadlineMs?: number } = {},
 ): Promise<NativeSessionHolder | null> {
   const run = options.run ?? runCommand;
-  const daemonPid = options.daemonPid ?? process.pid;
-  const lock = path.join(input.codexHome, "thread-writer-locks", `${input.threadId}.lock`);
-  let pids: number[];
-  try {
-    pids = (await run("lsof", ["-t", "--", lock]))
-      .split(/\s+/)
-      .map(Number)
-      .filter((pid) => Number.isInteger(pid) && pid > 0);
-  } catch {
-    return null;
-  }
-  for (const pid of pids) {
-    const holder = await readProcess(run, pid);
-    if (!holder) continue;
-    // This daemon's own app-servers may sit under a session host rather than directly below it.
-    let parent = holder.ppid;
-    for (let depth = 0; parent > 1 && depth < 3; depth++) {
-      if (parent === daemonPid) return { kind: "vorteo" };
-      parent = (await readProcess(run, parent))?.ppid ?? 0;
+  const deadline = Date.now() + (options.deadlineMs ?? LOOKUP_DEADLINE_MS);
+  const ask = async (command: string, args: string[]): Promise<string | null> => {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) return null;
+    try {
+      return await run(command, args, remaining);
+    } catch {
+      // No such tool or process, or nothing holds the lock: nothing to name.
+      return null;
     }
-    return describeCodexWriterProgram(holder.args);
+  };
+  const lock = path.join(input.codexHome, "thread-writer-locks", `${input.threadId}.lock`);
+  const listed = await ask("lsof", ["-t", "--", lock]);
+  const pids = (listed ?? "")
+    .split(/\s+/)
+    .map(Number)
+    .filter((pid) => Number.isInteger(pid) && pid > 0);
+  for (const pid of pids) {
+    const holder = await readProcess(ask, pid);
+    if (!holder) continue;
+    const kind = describeCodexWriterProgram(holder);
+    if (kind.kind === "other" && kind.program === "codex app-server") {
+      // An app-server this daemon runs, directly or under its durable session host, is ours.
+      if (await startedByVorteo(ask, holder.ppid, options.daemonPid ?? process.pid))
+        return { kind: "vorteo" };
+    }
+    return kind;
   }
   return null;
 }
 
 async function readProcess(
-  run: CommandRunner,
+  ask: (command: string, args: string[]) => Promise<string | null>,
   pid: number,
-): Promise<{ ppid: number; args: string } | null> {
-  try {
-    const line = (await run("ps", ["-o", "ppid=,args=", "-p", String(pid)])).trim();
-    const match = /^(\d+)\s+(.*)$/s.exec(line);
-    return match ? { ppid: Number(match[1]), args: match[2]! } : null;
-  } catch {
-    return null;
-  }
+): Promise<ProcessInfo | null> {
+  // `comm` last keeps a path with spaces whole; arguments come from a separate read.
+  const head = (await ask("ps", ["-o", "ppid=,comm=", "-p", String(pid)]))?.trim();
+  const match = head ? /^(\d+)\s+(.*)$/s.exec(head) : null;
+  if (!match) return null;
+  const args = (await ask("ps", ["-o", "args=", "-p", String(pid)]))?.trim() ?? "";
+  return { ppid: Number(match[1]), executable: match[2]!, args };
 }
 
-function describeCodexWriterProgram(commandLine: string): NativeSessionHolder {
-  if (commandLine.includes("/ChatGPT.app/")) return { kind: "chatgpt_desktop" };
-  if (commandLine.includes("/Codex.app/")) return { kind: "codex_desktop" };
-  if (/[/\\]\.vscode[^/\\]*[/\\]extensions[/\\]|\/Visual Studio Code[^/]*\.app\//.test(commandLine))
+async function startedByVorteo(
+  ask: (command: string, args: string[]) => Promise<string | null>,
+  parent: number,
+  daemonPid: number,
+): Promise<boolean> {
+  for (let depth = 0; parent > 1 && depth < ANCESTOR_LIMIT; depth++) {
+    if (parent === daemonPid) return true;
+    const info = await readProcess(ask, parent);
+    if (!info) return false;
+    if (/session-host-entrypoint|supervisor-entrypoint/.test(info.args)) return true;
+    parent = info.ppid;
+  }
+  return false;
+}
+
+function describeCodexWriterProgram({ executable, args }: ProcessInfo): NativeSessionHolder {
+  if (executable.includes("/ChatGPT.app/")) return { kind: "chatgpt_desktop" };
+  if (executable.includes("/Codex.app/")) return { kind: "codex_desktop" };
+  if (/[/\\]\.vscode[^/\\]*[/\\]extensions[/\\]|\/Visual Studio Code[^/]*\.app\//.test(executable))
     return { kind: "vscode_extension" };
-  if (/[/\\]\.cursor[/\\]extensions[/\\]|\/Cursor\.app\//.test(commandLine))
+  if (/[/\\]\.cursor[/\\]extensions[/\\]|\/Cursor\.app\//.test(executable))
     return { kind: "cursor_extension" };
-  const [executable = "", ...args] = commandLine.split(/\s+/);
-  const program = path.basename(executable);
+  const program = path.basename(executable).slice(0, PROGRAM_NAME_LIMIT);
+  const words = args.split(/\s+/);
   if (program === "codex") {
-    if (args.includes("--managed-daemon") || commandLine.includes("/app-server-daemon/"))
+    if (words.includes("--managed-daemon") || executable.includes("/app-server-daemon/"))
       return { kind: "codex_daemon" };
-    // Some other tool's app server; only an interactive `codex` is a terminal session.
-    if (args[0] === "app-server") return { kind: "other", program: "codex app-server" };
+    // Some app's server rather than an interactive session, wherever `-c` options put it.
+    if (words.includes("app-server")) return { kind: "other", program: "codex app-server" };
     return { kind: "codex_cli" };
   }
   return { kind: "other", program };

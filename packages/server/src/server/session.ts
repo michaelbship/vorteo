@@ -4589,7 +4589,8 @@ export class Session {
         payload: { requestId: msg.requestId, agentId, accepted: error === null, error },
       });
     if (this.isServicePrincipal()) {
-      respond(msg.agentId, "Only the owner can continue a thread in a copy.");
+      // The same scope as an account switch or archive: refused to service principals only.
+      respond(msg.agentId, "A service principal cannot continue a thread in a copy.");
       return;
     }
     const resolved = await this.resolveAgentIdentifier(msg.agentId);

@@ -227,11 +227,12 @@ export const zhCN: TranslationResources = {
   composer: {
     nativeSessionBusy: {
       message: "{{holder}}正在打开此对话，因此 Vorteo 无法写入。你的消息未发送，仍在输入框中。",
-      quitApp: "请完全退出该应用（⌘Q 或其“退出”菜单），仅关闭窗口是不够的。然后重试。",
+      quitApp: "请在运行该应用的电脑上退出它；只关闭窗口可能不会释放此对话。然后重试。",
       closeThere: "请在那里关闭对话，然后重试。",
       tryAgain: "重试",
       continueInCopy: "在副本中继续",
-      copyHint: "将整个对话复制到此处的新线程并发送你的消息。原对话保留在另一个程序中。",
+      copyHint: "复制整个对话，在副本上继续此线程并发送你的消息。原对话保留在另一个程序中。",
+      reconnect: "请重新连接主机，然后重试。",
       holders: {
         chatgpt_desktop: "ChatGPT 桌面应用",
         codex_desktop: "Codex 桌面应用",

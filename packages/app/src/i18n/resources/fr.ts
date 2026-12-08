@@ -135,12 +135,13 @@ export const fr: TranslationResources = {
       message:
         "{{holder}} a cette conversation ouverte, donc Vorteo ne peut pas y écrire. Votre message n’a pas été envoyé et reste dans la zone de saisie.",
       quitApp:
-        "Quittez complètement cette application (⌘Q ou son menu Quitter), car fermer sa fenêtre ne suffit pas. Réessayez ensuite.",
+        "Quittez cette application sur l’ordinateur où elle s’exécute, car fermer seulement sa fenêtre peut ne pas libérer la conversation. Réessayez ensuite.",
       closeThere: "Fermez la conversation dans ce programme, puis réessayez.",
       tryAgain: "Réessayer",
       continueInCopy: "Continuer dans une copie",
       copyHint:
-        "Copie toute la conversation dans un nouveau fil ici et envoie votre message. L’autre programme garde l’original.",
+        "Copie toute la conversation, poursuit ce fil sur la copie et envoie votre message. L’autre programme garde l’original.",
+      reconnect: "Reconnectez-vous à l’hôte, puis réessayez.",
       holders: {
         chatgpt_desktop: "L’application de bureau ChatGPT",
         codex_desktop: "L’application de bureau Codex",

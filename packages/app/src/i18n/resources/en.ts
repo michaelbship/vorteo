@@ -579,12 +579,13 @@ export const en = {
       message:
         "{{holder}} has this conversation open, so Vorteo can't write to it. Your message was not sent and is still in the box.",
       quitApp:
-        "Quit that app completely (⌘Q or its Quit menu); closing its window is not enough. Then try again.",
+        "Quit that app on the computer it runs on; closing only its window may not let go of the conversation. Then try again.",
       closeThere: "Close the conversation there, then try again.",
       tryAgain: "Try again",
       continueInCopy: "Continue in a copy",
       copyHint:
-        "Copies the whole conversation into a new thread here and sends your message. The other program keeps the original.",
+        "Copies the whole conversation, continues this thread on the copy and sends your message. The other program keeps the original.",
+      reconnect: "Reconnect to the host, then try again.",
       holders: {
         chatgpt_desktop: "The ChatGPT desktop app",
         codex_desktop: "The Codex desktop app",

@@ -1,4 +1,4 @@
-import type { NativeSessionRefusal } from "@getpaseo/protocol/messages";
+import { NativeSessionRefusalSchema, type NativeSessionRefusal } from "@getpaseo/protocol/messages";
 import { i18n } from "@/i18n/i18next";
 import { isConnectionError, toErrorMessage } from "@/utils/error-messages";
 
@@ -130,10 +130,9 @@ function reportSendFailure<TAttachment>(
 
 /** The structured refusal a host attached to a rejected send, if any. */
 export function readSendRefusal(error: unknown): NativeSessionRefusal | undefined {
-  const refusal = (error as { refusal?: Partial<NativeSessionRefusal> } | null)?.refusal;
-  return typeof refusal?.kind === "string" && typeof refusal.sessionId === "string"
-    ? (refusal as NativeSessionRefusal)
-    : undefined;
+  if (!error || typeof error !== "object" || !("refusal" in error)) return undefined;
+  const parsed = NativeSessionRefusalSchema.safeParse(error.refusal);
+  return parsed.success ? parsed.data : undefined;
 }
 
 /**
