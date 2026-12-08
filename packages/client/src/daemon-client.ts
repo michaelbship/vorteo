@@ -3186,7 +3186,9 @@ export class DaemonClient {
       if (!active || message.type !== "agent.import.import_conversations.update") return;
       if (message.payload.requestId !== requestId) return;
       heardFromHost();
-      options.onItem?.(message.payload.item, message.payload.completed, message.payload.total);
+      // An update without an item is a keep-alive: the host is still working on this run.
+      const { item, completed, total } = message.payload;
+      if (item) options.onItem?.(item, completed, total);
     });
     heardFromHost();
     try {

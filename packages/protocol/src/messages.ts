@@ -5578,7 +5578,10 @@ export const AgentImportConversationsUpdateMessageSchema = z.object({
   type: z.literal("agent.import.import_conversations.update"),
   payload: z.object({
     requestId: z.string(),
-    item: AgentImportConversationResultPayloadSchema,
+    // COMPAT(conversationImportKeepAlive): added 2026-12-07; retain through 2027-06-07. Absent
+    // only in a keep-alive, which the daemon sends only to clients advertising
+    // conversation_import_keep_alive.
+    item: AgentImportConversationResultPayloadSchema.optional(),
     completed: z.number().int().nonnegative(),
     total: z.number().int().nonnegative(),
   }),
@@ -9356,6 +9359,7 @@ export const WSHelloMessageSchema = z.object({
       [CLIENT_CAPS.timelineReplacementInvalidation]: z.boolean().optional(),
       [CLIENT_CAPS.timelineNotifications]: z.boolean().optional(),
       [CLIENT_CAPS.browserHost]: BrowserAutomationHostCapabilitySchema.optional(),
+      [CLIENT_CAPS.conversationImportKeepAlive]: z.boolean().optional(),
     })
     .passthrough()
     .optional(),
