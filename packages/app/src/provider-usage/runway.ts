@@ -526,7 +526,8 @@ export function runwayValue(account: QuotaAccount, runway: Runway): RunwayValue 
     case "capacity":
     case "low":
     case "critical": {
-      const tones = { capacity: "default", low: "warning", critical: "danger" } as const;
+      // Nearly out is still a warning: red is kept for out, when nothing is left.
+      const tones = { capacity: "default", low: "warning", critical: "warning" } as const;
       return {
         strong: `${Math.round(account.remaining!)}%`,
         after: " left",
@@ -550,7 +551,7 @@ export function runwayValue(account: QuotaAccount, runway: Runway): RunwayValue 
 export interface LaneLabel {
   /** Fraction of the horizon the label is anchored to. */
   at: number;
-  parts: { text: string; tone?: "danger" | "muted" }[];
+  parts: { text: string; tone?: "warning" | "muted" }[];
 }
 
 /**
@@ -580,7 +581,7 @@ export function runwayLabels(
       const when = formatShortMoment(event.time, now, timeZone, { approximate: true });
       return event.after === "credits"
         ? { at: event.at, parts: [{ text: `on credits ~${when}` }] }
-        : { at: event.at, parts: [{ text: `runs out ~${when}`, tone: "danger" }] };
+        : { at: event.at, parts: [{ text: `runs out ~${when}`, tone: "warning" }] };
     }
     const when = formatShortMoment(event.time, now, timeZone);
     if (event.after === "unknown") {

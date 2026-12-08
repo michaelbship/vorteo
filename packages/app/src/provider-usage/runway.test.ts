@@ -157,6 +157,16 @@ describe("accountRunway", () => {
       strong: "23%",
       tone: "warning",
     });
+
+    // Nearly out reads in the warning colour as well: red is kept for out.
+    const { nearly } = accountsOf([
+      usage("nearly", {
+        windows: [{ id: "weekly", label: "Weekly", remainingPct: 6, resetsAt: tuesday1040pm }],
+      }),
+    ]);
+    const level = accountRunway(nearly!, now);
+    expect(level.state).toBe("critical");
+    expect(runwayValue(nearly!, level)).toMatchObject({ strong: "6%", tone: "warning" });
   });
 
   it("burns down to the daemon's run-out, then is out until the reset", () => {
@@ -183,7 +193,7 @@ describe("accountRunway", () => {
     ]);
     expect(runway.events[0]!.at).toBeCloseTo(fraction(runsOutAt), 9);
     expect(runwayLabels(account!, runway, now, zone)).toEqual([
-      { at: runway.events[0]!.at, parts: [{ text: "runs out ~Wed 9 AM", tone: "danger" }] },
+      { at: runway.events[0]!.at, parts: [{ text: "runs out ~Wed 9 AM", tone: "warning" }] },
       { at: fraction(sunday8am), parts: [{ text: "back Sun 8:00 AM" }] },
     ]);
   });

@@ -139,10 +139,8 @@ function LaneArt({
   const x = (fraction: number) => Math.max(0, Math.min(1, fraction)) * width;
   // A sliver stays visible however little is left.
   const y = (level: number) => Math.min(1 + (1 - level / 100) * (height - 1), height - 2);
-  const tone = (state: Drawn) => {
-    if (state === "critical") return colors.bad;
-    return state === "low" ? colors.low : colors.ok;
-  };
+  // Low and nearly out share the warning amber at their true height; red is kept for out.
+  const tone = (state: Drawn) => (state === "capacity" ? colors.ok : colors.low);
   const first = runway.segments[0];
   const id = (suffix: string) => (testID ? `${testID}-${suffix}` : undefined);
 
@@ -277,7 +275,8 @@ function LaneArt({
         </G>
       );
     }
-    const color = event.after === "credits" ? colors.ok : colors.bad;
+    // A projected run-out is a warning about what is coming, so its mark is amber, not red.
+    const color = event.after === "credits" ? colors.ok : colors.low;
     return (
       <G key={`out-${event.at}`} testID={id("runs-out")}>
         {mini ? null : <Rect x={at - 0.5} y={height} width={1} height={leader} fill={color} />}
@@ -476,7 +475,7 @@ export function LaneLabels({ labels, testID }: { labels: readonly LaneLabel[]; t
                 <Text
                   key={part.text}
                   style={[
-                    part.tone === "danger" && styles.labelDanger,
+                    part.tone === "warning" && styles.labelWarning,
                     part.tone === "muted" && styles.labelMuted,
                   ]}
                 >
@@ -637,7 +636,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   // Spans the row, so a measured label is bounded by the lane like a placed one.
   measuring: { position: "absolute", top: 0, left: 0, right: 0, height: LABEL_LINE, opacity: 0 },
-  labelDanger: { color: theme.colors.destructive },
+  labelWarning: { color: theme.colors.statusWarning },
   labelMuted: { color: theme.colors.foregroundExtraMuted },
   axis: { height: 16, marginBottom: 1 },
   axisText: {
