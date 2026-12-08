@@ -2848,6 +2848,8 @@ export class VoiceAssistantWebSocketServer {
         conversationImport: true,
         // COMPAT(conversationImportCancel): added 2026-12-07; retain gate through 2027-06-07.
         conversationImportCancel: true,
+        // COMPAT(agentProfileSwitchGoal): added 2026-12-07, retain until 2027-06-07.
+        agentProfileSwitchGoal: true,
         // COMPAT(agentProviderRecovery): added in Vorteo 2026-10, remove gate after 2027-04-28.
         agentProviderRecovery: true,
         // COMPAT(agentNativeSessionCopy): added 2026-12-07, remove gate after 2027-06-07.

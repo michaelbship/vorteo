@@ -38,6 +38,11 @@ interface ProfileSwitchSheetProps {
    * an earlier switch of the thread.
    */
   historyQuestion?: { asks: boolean; startsOn: boolean };
+  /**
+   * The daemon carries a goal across the switch where it can and marks the switch where it
+   * cannot. Older daemons leave the goal behind without saying so.
+   */
+  goalFollows?: boolean;
   /** Resolves once the daemon accepts the switch; the owner then closes the sheet. */
   onSwitch: (request: ProfileSwitchRequest) => Promise<void>;
   onNewTask?: () => void;
@@ -54,6 +59,7 @@ export function ProfileSwitchSheet({
   profileName,
   busy,
   historyQuestion,
+  goalFollows,
   onSwitch,
   onNewTask,
   onClose,
@@ -153,7 +159,11 @@ export function ProfileSwitchSheet({
         {busy && !pending ? (
           <Alert
             variant="warning"
-            description={t("message.profileSwitch.confirm.busy")}
+            description={t(
+              goalFollows
+                ? "message.profileSwitch.confirm.busyGoalFollows"
+                : "message.profileSwitch.confirm.busy",
+            )}
             testID="profile-switch-busy"
           />
         ) : null}

@@ -37,6 +37,10 @@ const uncataloguedItem: ProfileSwitchItem = {
 };
 
 const carried: ProfileSwitchItem = { ...item, reason: "manual", nativeSession: true };
+const noticed: ProfileSwitchItem = {
+  ...item,
+  goalNotice: { reason: "unsupported", objective: "Ship the parser", command: "/goal" },
+};
 
 beforeEach(async () => {
   vi.stubGlobal("React", React);
@@ -64,6 +68,16 @@ test("names both accounts and explains the carried context", async () => {
   expect(detail?.textContent).toContain(
     `Carried ${(12345).toLocaleString()} characters of recent conversation as context.`,
   );
+});
+
+test("a switch that could not keep the thread's goal shows the goal and what to type", () => {
+  act(() => root.render(<ProfileSwitchMarker item={noticed} serverId="server-1" />));
+  const notice = container.querySelector('[data-testid="profile-switch-goal-notice"]');
+  expect(notice?.textContent).toContain("Ship the parser");
+  expect(notice?.textContent).toContain("/goal");
+  // A switch with nothing to say about a goal stays a plain marker.
+  act(() => root.render(<ProfileSwitchMarker item={item} serverId="server-1" />));
+  expect(container.querySelector('[data-testid="profile-switch-goal-notice"]')).toBeNull();
 });
 
 test("falls back to provider ids for accounts the catalog does not list", async () => {

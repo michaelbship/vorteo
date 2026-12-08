@@ -961,6 +961,21 @@ export const en = {
       toProfile: "New profile: {{name}}",
       carriedContext: "Carried {{chars}} characters of recent conversation as context.",
       carriedSession: "Carried the whole session, including tool results and earlier context.",
+      goalCarried:
+        "This thread's goal came with the conversation. Type {{command}} to check it is still active.",
+      goalCarriedPlain: "This thread's goal came with the conversation.",
+      goalRetype: "This thread's goal did not come with it. Type {{command}} here to set it again.",
+      goalUnsupported:
+        "This thread's goal did not come with it, and Vorteo cannot set one on {{to}}.",
+      goalFailed:
+        "This thread's goal could not be set again on {{to}}. Set it again from the goal menu.",
+      goalSpent: "This thread's goal had used up its budget, so it was not set again.",
+      goalUnchecked:
+        "Vorteo could not check this thread's goal when it moved. Look at the goal menu to see whether one is set.",
+      goalUncheckedCommand:
+        "Vorteo could not check this thread's goal when it moved. Type {{command}} to see whether one is set.",
+      goalOther: "Check this thread's goal after this move.",
+      goalObjective: "Goal: {{objective}}",
       confirm: {
         title: "Switch to {{name}}",
         warning:
@@ -970,6 +985,8 @@ export const en = {
         stopAndSwitch: "Stop turn and switch",
         stopping: "Stopping turn...",
         busy: "This thread is still working. Stop turn and switch works like Stop: it cancels the current turn, declines any open permission requests and pauses an active goal, then switches. Resume the goal after switching if you want it to continue.",
+        busyGoalFollows:
+          "This thread is still working. Stop turn and switch works like Stop: it cancels the current turn, declines any open permission requests and pauses an active goal, then switches. The goal comes with the thread where Vorteo can carry it, and stays paused; resume it there if you want it to continue. Where it cannot, the switch line says so and how to set it again.",
         newTask: "New task instead",
         historyLookups:
           "Let the new session look up this thread's earlier tool results, such as files it read and command output, with its history tool. They may come from another provider, so this sends them to the new one when it asks. Turning it off stops the history tool only: a session that can run commands on this computer could still read them.",

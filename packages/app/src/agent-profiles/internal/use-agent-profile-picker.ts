@@ -157,6 +157,11 @@ export function useAgentProfilePicker(
   const supportsLaunch = hostSupportsLaunch;
   const supportsSwitch = useHostFeature(serverId, "agentProfileSwitch");
   const client = useSessionStore((state) => state.sessions[serverId ?? ""]?.client ?? null);
+  // COMPAT(agentProfileSwitchGoal): older daemons leave a goal behind on a switch.
+  const goalFollows = useSessionStore(
+    (state) =>
+      state.sessions[serverId ?? ""]?.serverInfo?.features?.agentProfileSwitchGoal === true,
+  );
   const agentCwd = useSessionStore((state) =>
     target.kind === "agent"
       ? (state.sessions[serverId ?? ""]?.agents.get(target.agentId)?.cwd ?? null)
@@ -295,6 +300,7 @@ export function useAgentProfilePicker(
       profileName: pendingSwitch.name,
       busy: switchTargetBusy,
       historyQuestion,
+      goalFollows,
       onSwitch: confirmSwitch,
       onNewTask: recovery ? undefined : startSuccessorInstead,
       onClose: closeSwitch,
