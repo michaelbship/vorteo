@@ -57,9 +57,9 @@ it("labels the model and permissions from the catalog", () => {
   });
 });
 
-it("falls back to the IDs without a catalog and claims no match", () => {
+it("falls back to shortened IDs without a catalog and claims no match", () => {
   expect(activeConfiguration({ settings, entry: undefined, definitions, providers })).toEqual({
-    model: "claude-fable-5-2",
+    model: "Fable 5.2",
     mode: "bypassPermissions",
     matchingProfileName: null,
   });
@@ -106,4 +106,18 @@ it("requires the feature values a profile sets", () => {
   const on = { ...settings, features: [{ id: "fast", value: true }] };
   expect(matchingProfile({ ...input, settings: on })?.name).toBe("Fable fast");
   expect(match({ features: on.features })).toBe("Fable fast");
+});
+
+it.each([
+  ["claude-opus-4-1-20250805", "Opus 4.1"],
+  ["claude-3-5-sonnet-20241022", "Sonnet 3.5"],
+  ["claude-haiku-5-5", "Haiku 5.5"],
+  ["gpt-5.1-codex-max", "GPT-5.1 Codex Max"],
+  ["gpt-5.2", "GPT-5.2"],
+  ["unfamiliar-model-v2", "unfamiliar-model-v2"],
+])("shortens the model id %s, which the catalog does not list, to %s", (model, label) => {
+  const unlisted = { ...settings, model };
+  expect(activeConfiguration({ settings: unlisted, entry, definitions, providers }).model).toBe(
+    label,
+  );
 });

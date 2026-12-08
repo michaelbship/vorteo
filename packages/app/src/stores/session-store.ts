@@ -105,6 +105,8 @@ export interface Agent {
   cwd: string;
   workspaceId?: string;
   model: string | null;
+  /** The model an import was given because its conversation recorded none (agentDefaultModel). */
+  defaultModelId?: string;
   features?: AgentFeature[];
   thinkingOptionId?: string | null;
   requiresAttention?: boolean;

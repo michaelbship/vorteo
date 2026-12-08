@@ -65,6 +65,9 @@ interface PresetControlsProps {
   currentProvider?: string;
   currentModel?: string | null;
   currentThinkingOptionId?: string | null;
+  /** The running thread's model or level is a default nothing recorded. */
+  currentModelIsDefault?: boolean;
+  currentThinkingIsDefault?: boolean;
   /** A running conversation's permissions and feature values, for its caption without a profile. */
   currentModeId?: string | null;
   currentFeatures?: readonly AgentFeature[];
@@ -160,6 +163,8 @@ export function PresetControls({
   currentProvider,
   currentModel,
   currentThinkingOptionId,
+  currentModelIsDefault,
+  currentThinkingIsDefault,
   currentModeId,
   currentFeatures,
   disabled,
@@ -285,6 +290,8 @@ export function PresetControls({
     resetCounts,
     reasoningLabel: reasoning?.label,
     configuration,
+    modelIsDefault: currentModelIsDefault,
+    reasoningIsDefault: currentThinkingIsDefault,
   });
   const fit = usePickerFit(desktopPlacement, anchorRef, setOpen);
   const show = fit.show;
