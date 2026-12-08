@@ -5,6 +5,7 @@ import type { ComposerTrackPillSegment } from "@/composer/tracks";
 import type { SidebarStateBucket } from "@/utils/sidebar-agent-state";
 import { deriveSidebarStateBucket, STATUS_BUCKET_ORDER } from "@/utils/sidebar-agent-state";
 import type { SubagentRow } from "./select";
+import { orderCardRows } from "@/card-list/order";
 import { isFinishedSubagent } from "./archive-finished";
 import { providerSubagentLifecycleStatus } from "./provider-store";
 
@@ -77,11 +78,45 @@ export function subagentRowGroup(row: SubagentRow): SubagentRowGroup {
  */
 export type GroupedSubagentRows = Record<SubagentRowGroup, SubagentRow[]>;
 
-/** Splits rows by group. Each group keeps the order it was given, which is creation order. */
+/**
+ * When a row entered the state it is in. A working row uses its turn's start, which holds still
+ * while it works; a stopped one its last activity, which is when it stopped, asked or failed. A
+ * provider row uses the provider's last reported change.
+ */
+export function subagentEnteredStateAt(
+  row: SubagentRow,
+  bucket: SidebarStateBucket | null,
+): Date | null {
+  if (row.kind === "provider") return row.updatedAt ?? null;
+  if (bucket === "running" && row.turn.phase === "open") {
+    return row.turn.startedAt ?? row.lastActivityAt ?? null;
+  }
+  return row.lastActivityAt ?? null;
+}
+
+function subagentRowOrder(row: SubagentRow) {
+  const bucket = buildSubagentRowPresentationData(row).statusBucket;
+  return { bucket, enteredAt: subagentEnteredStateAt(row, bucket) };
+}
+
+/**
+ * Splits rows by group, then orders each the way every card list is ordered: a request before a
+ * failure, and inside each state the newest first, by when the row entered it. A row therefore
+ * moves only when its state changes.
+ */
 export function groupSubagentRows(rows: readonly SubagentRow[]): GroupedSubagentRows {
   const groups: GroupedSubagentRows = { needsYou: [], working: [], finished: [] };
   for (const row of rows) groups[subagentRowGroup(row)].push(row);
-  return groups;
+  return {
+    needsYou: orderCardRows(groups.needsYou, subagentRowOrder),
+    working: orderCardRows(groups.working, subagentRowOrder),
+    finished: orderCardRows(groups.finished, subagentRowOrder),
+  };
+}
+
+/** The key a row is known by across renders, the same one its list item uses. */
+export function subagentRowKey(row: SubagentRow): string {
+  return row.kind === "paseo" ? `${row.address.serverId}:${row.id}` : row.id;
 }
 
 /**
