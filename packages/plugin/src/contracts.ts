@@ -93,6 +93,34 @@ export interface PluginThemeStatusColors {
   merged: string;
 }
 
+/**
+ * Desktop chrome sizes in CSS pixels. Each field is optional and may only shrink its default:
+ * heights stay between 24 and the default, the header stays at least 28 and as tall as the
+ * controls and tabs inside it, and radii and tab spacing stay between 0 and the default. Touch and
+ * narrow windows ignore the shape. On pointer layouts the heights grow with the interface text
+ * size, never past the default.
+ */
+export interface PluginThemeShape {
+  /** Corner radius of the floating panels (sidebar, card column) and conversation task cards. Default 16. */
+  panelRadius?: number;
+  /** Corner radius of icon buttons, toolbar and sidebar footer buttons, split buttons and the settings search field. Default 16. */
+  controlRadius?: number;
+  /** Height of the sidebar toolbar and footer buttons and the settings search field. Default 44. */
+  sidebarControlHeight?: number;
+  /** Height of the top toolbar: the workspace tab row, the settings sidebar header and the card column header. Default 48. */
+  headerHeight?: number;
+  /** Height of the split buttons in the top toolbar and the workspace menu target. Default 40. */
+  splitButtonHeight?: number;
+  /** Height of a workspace tab. Default 44. */
+  tabHeight?: number;
+  /** Corner radius of a workspace tab. Default fully rounded. */
+  tabRadius?: number;
+  /** Horizontal padding inside a workspace tab. Default 12. */
+  tabPaddingHorizontal?: number;
+  /** Gap between a workspace tab's icon and its label. The gap between tabs is fixed. Default 10. */
+  tabContentGap?: number;
+}
+
 export interface PluginThemeContribution<Text extends PluginText = string> {
   id: string;
   name: Text;
@@ -106,6 +134,7 @@ export interface PluginThemeContribution<Text extends PluginText = string> {
   projectIcons?: "monochrome" | "color";
   /** Vorteo's own typeface or the platform's interface font. Default `app`. */
   font?: "app" | "system";
+  shape?: PluginThemeShape;
 }
 
 export interface PluginAttachmentSourceContribution<Text extends PluginText = string> {

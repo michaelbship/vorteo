@@ -1322,6 +1322,7 @@ Further optional fields change more than color:
 | `statusMarks`  | `"muted"` (default) or `"colored"`           | Colors diff stats, CI and service footnotes, the merged pull-request glyph and the context meter with the status family. |
 | `projectIcons` | `"monochrome"` (default) or `"color"`        | Shows project icon artwork in its own colors.                                                                            |
 | `font`         | `"app"` (default) or `"system"`              | Uses the platform's interface font instead of Vorteo's.                                                                  |
+| `shape`        | Pixel sizes, each optional                   | Desktop chrome sizes; see the table below.                                                                               |
 
 ```ts
 client.addTheme({
@@ -1331,6 +1332,37 @@ client.addTheme({
   colors: { ...mocha, sidebar: "#181825", accentForeground: "#1e1e2e" },
   statusMarks: "colored",
   font: "system",
+});
+```
+
+`shape` sets desktop chrome sizes. Each field moves exactly what it names; other controls keep their
+own sizes.
+
+| Field                  | Moves                                                                                                          | Default       |
+| ---------------------- | -------------------------------------------------------------------------------------------------------------- | ------------- |
+| `panelRadius`          | Corner radius of the floating panels (sidebar, card column) and conversation task cards                        | 16            |
+| `controlRadius`        | Corner radius of icon buttons, toolbar and sidebar footer buttons, split buttons and the settings search field | 16            |
+| `sidebarControlHeight` | Height of the sidebar toolbar and footer buttons and the settings search field                                 | 44            |
+| `headerHeight`         | Height of the top toolbar: the workspace tab row, the settings sidebar header and the card column header       | 48            |
+| `splitButtonHeight`    | Height of the split buttons in the top toolbar and the workspace menu target                                   | 40            |
+| `tabHeight`            | Height of a workspace tab                                                                                      | 44            |
+| `tabRadius`            | Corner radius of a workspace tab                                                                               | fully rounded |
+| `tabPaddingHorizontal` | Horizontal padding inside a workspace tab                                                                      | 12            |
+| `tabContentGap`        | Gap between a workspace tab's icon and its label; the gap between tabs is fixed                                | 10            |
+
+A shape may only shrink the defaults: heights stay between 24 and their default, `headerHeight` stays
+at least 28 and as tall as the sidebar controls, split buttons and tabs inside it, and radii and
+tab spacing stay between 0 and their default. On pointer layouts the heights grow with the
+interface text size, never past the default, so larger labels still fit. Touch and narrow windows
+ignore `shape` and keep the default sizes, so touch targets stay 44 pixels.
+
+```ts
+client.addTheme({
+  id: "compact",
+  name: "Compact Mocha",
+  appearance: "dark",
+  colors: mocha,
+  shape: { sidebarControlHeight: 28, headerHeight: 36, splitButtonHeight: 26, tabHeight: 28 },
 });
 ```
 

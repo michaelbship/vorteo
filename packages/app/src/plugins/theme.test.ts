@@ -197,6 +197,38 @@ describe("plugin theme palettes", () => {
     }
   });
 
+  it("takes a compact shape within bounds and fills what it leaves out", () => {
+    const compact = {
+      sidebarControlHeight: 24,
+      headerHeight: 36,
+      splitButtonHeight: 26,
+      tabHeight: 28,
+    };
+    expect(parsePluginThemeContribution({ ...MOCHA, shape: compact }).shape).toEqual(compact);
+    for (const shape of [
+      { sidebarControlHeight: 10 },
+      { sidebarControlHeight: 60 },
+      { headerHeight: 26 },
+      { headerHeight: 30, sidebarControlHeight: 32 },
+    ]) {
+      expect(
+        () => parsePluginThemeContribution({ ...MOCHA, shape }),
+        JSON.stringify(shape),
+      ).toThrow();
+    }
+
+    // A field present but undefined keeps its default instead of reaching the tab layout as NaN.
+    const { shape: sparseShape } = parsePluginThemeContribution({
+      ...MOCHA,
+      shape: { tabHeight: 28, tabContentGap: undefined },
+    });
+    const sparse = { ...MOCHA, shape: sparseShape };
+    const theme = collectPluginThemes([installed("host-a", [sparse])], new Set(["host-a"]))[0]
+      .theme;
+    expect(theme.shape.tabHeight).toBe(28);
+    expect(theme.shape.tabContentGap).toBe(darkTheme.shape.tabContentGap);
+  });
+
   it("loads a theme written for a newer Vorteo, dropping the fields it does not know", () => {
     const parsed = parsePluginThemeContribution({
       ...MOCHA,

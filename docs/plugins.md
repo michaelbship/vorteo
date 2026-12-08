@@ -834,13 +834,18 @@ Optional fields refine the expansion. Extra `colors` set derived tones the small
 infers, `status` replaces the status family (badge tints derive from it), `statusMarks: "colored"`
 maps the [signal tokens](design.md#1-character) to that status family, `projectIcons: "color"`
 drops the grayscale filter, and `font: "system"` uses the platform's interface font instead of the
-app's. Every field defaults to the value the palette derived before, so existing plugins render
-unchanged. The parser drops fields it does not know at every level, so a theme that only adds
-fields still loads with the fields this version supports; a new option for an existing field or a
-value outside this version's bounds still fails it. Every installed theme is built while the app
-renders, so `collectPluginThemes` leaves out, with a warning, a theme whose colors cannot be built
-rather than letting it take the interface down. `applyContributedTheme` writes the
-selected theme into its slot with the user's typography applied over the theme's own typeface. The
+app's. `shape` sets the desktop [shape tokens](design.md#1-character): each field may only shrink its
+default, within 24px and the default height, with a header of at least 28px that fits its controls;
+undefined fields keep their defaults. Every field defaults to the value the palette derived before,
+so existing plugins render unchanged. The parser drops fields it does not know at every level, so a
+theme that only adds fields still loads with the fields this version supports; a new option for an
+existing field or a value outside this version's bounds still fails it. Every installed theme is
+built while the app renders, so `collectPluginThemes` leaves out, with a warning, a theme whose
+colors cannot be built rather than letting it take the interface down. `applyContributedTheme` writes the
+selected theme into its slot with the user's typography applied over the theme's own typeface, and
+`resolveThemeShape` gives both the slot and `useThemeShape()` the same shape: the default on touch
+and compact layouts, and on pointer layouts the theme's shape with its heights grown by the
+interface text size, never past the default. The
 theme carries no plugin-supplied free text: on web, Unistyles writes every theme string into one
 shared stylesheet, where an unbalanced quote would break the rules after it.
 

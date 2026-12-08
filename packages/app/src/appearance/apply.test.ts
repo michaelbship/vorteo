@@ -44,6 +44,7 @@ interface FakeTheme {
   };
   lineHeight: { diff: number };
   contentMaxWidth: number;
+  shape?: Record<string, number>;
   colors: { foreground: string; syntax: Record<string, string> };
 }
 
@@ -163,6 +164,26 @@ describe("applyAppearance", () => {
     expect(runCapturedUpdater(ALL_THEME_KEYS.indexOf("pluginDark")).fontFamily.ui).toBe(
       "contributed-ui",
     );
+  });
+
+  it("keeps a plugin theme's shape, the default on touch, and grows it with the text size", () => {
+    const authored = REGISTERED_THEMES.pluginDark;
+    const contributedTheme = {
+      ...authored,
+      shape: { ...authored.shape, headerHeight: 36, splitButtonHeight: 26, tabHeight: 28 },
+    };
+    const slot = ALL_THEME_KEYS.indexOf("pluginDark");
+
+    applyAppearance(makeInput({ contributedTheme }));
+    expect(runCapturedUpdater(slot).shape).toEqual(contributedTheme.shape);
+
+    updateTheme.mockClear();
+    applyAppearance(makeInput({ contributedTheme, touch: true }));
+    expect(runCapturedUpdater(slot).shape).toEqual(authored.shape);
+
+    updateTheme.mockClear();
+    applyAppearance(makeInput({ contributedTheme, uiBaseFontSize: 21 }));
+    expect(runCapturedUpdater(slot).shape).toMatchObject({ tabHeight: 42, headerHeight: 48 });
   });
 
   it("passes a non-empty UI font family through trimmed", () => {

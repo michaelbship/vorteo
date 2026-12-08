@@ -626,6 +626,33 @@ export const VORTON_SHAPE: ThemeShape = {
   tabContentGap: 10,
 };
 
+/**
+ * The shape a theme renders with. Touch and compact layouts keep `VORTON_SHAPE`, whatever the theme
+ * authors, so primary targets stay 44px. On pointer layouts a compact shape's heights grow with the
+ * interface text size, never past the default, so enlarged labels still fit.
+ */
+export function resolveThemeShape({
+  shape,
+  touch,
+  uiBaseFontSize,
+}: {
+  shape: ThemeShape;
+  touch: boolean;
+  uiBaseFontSize: number;
+}): ThemeShape {
+  if (touch) return VORTON_SHAPE;
+  const scale = uiBaseFontSize / FONT_SIZE.base;
+  if (scale <= 1) return shape;
+  const grow = (value: number, max: number) => Math.min(max, Math.round(value * scale));
+  return {
+    ...shape,
+    sidebarControlHeight: grow(shape.sidebarControlHeight, VORTON_SHAPE.sidebarControlHeight),
+    headerHeight: grow(shape.headerHeight, VORTON_SHAPE.headerHeight),
+    splitButtonHeight: grow(shape.splitButtonHeight, VORTON_SHAPE.splitButtonHeight),
+    tabHeight: grow(shape.tabHeight, VORTON_SHAPE.tabHeight),
+  };
+}
+
 // Chat and markdown content column; the appearance updater patches the user's width in.
 export const DEFAULT_CONTENT_MAX_WIDTH = 820;
 

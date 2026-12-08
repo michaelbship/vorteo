@@ -29,7 +29,14 @@ import {
   usePluginThemeCatalog,
   type PluginThemeOption,
 } from "@/plugins/themes";
-import { PLUGIN_THEME_PREFERENCE, THEME_TO_UNISTYLES, REGISTERED_THEMES } from "@/styles/theme";
+import {
+  PLUGIN_THEME_PREFERENCE,
+  THEME_TO_UNISTYLES,
+  REGISTERED_THEMES,
+  VORTON_SHAPE,
+  resolveThemeShape,
+} from "@/styles/theme";
+import { ThemeShapeContext } from "./shape";
 import { isWeb } from "@/constants/platform";
 import { useColorScheme } from "react-native";
 import { applyShellAppearance, applyShellTopChrome } from "./apply-shell";
@@ -119,6 +126,7 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
     if (isLoading) return;
     const appearance = {
       contributedTheme: preview ? undefined : selected?.theme,
+      touch,
       ...vortonAppearance(
         {
           dataSaver,
@@ -172,6 +180,14 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
     [updateSettings],
   );
   const value = useMemo(() => ({ options, selected, select }), [options, selected, select]);
+  // The same shape the appearance updater writes, for layout math outside stylesheets. Built-in
+  // themes and previews use the default shape.
+  const authoredShape = preview || !selected ? VORTON_SHAPE : selected.theme.shape;
+  const shape = useMemo(
+    () =>
+      resolveThemeShape({ shape: authoredShape, touch, uiBaseFontSize: settings.uiBaseFontSize }),
+    [authoredShape, touch, settings.uiBaseFontSize],
+  );
 
   // The first settings load changes appearance keys. Mount screens only after applying it
   // so startup does not destroy and recreate an already-visible workspace.
@@ -181,9 +197,11 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
     <ThemePreviewActiveContext.Provider value={preview !== null || previewApplied}>
       <ThemePreviewContext.Provider value={setPreview}>
         <ContributedThemesContext.Provider value={value}>
-          <AppearanceSystemBars />
-          {children}
-          <BootHandoff />
+          <ThemeShapeContext.Provider value={shape}>
+            <AppearanceSystemBars />
+            {children}
+            <BootHandoff />
+          </ThemeShapeContext.Provider>
         </ContributedThemesContext.Provider>
       </ThemePreviewContext.Provider>
     </ThemePreviewActiveContext.Provider>

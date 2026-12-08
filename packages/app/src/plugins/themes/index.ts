@@ -14,7 +14,9 @@ import {
   darkTheme,
   lightTheme,
   statusFamilyColors,
+  VORTON_SHAPE,
   type Theme,
+  type ThemeShape,
 } from "@/styles/theme";
 import {
   getPreferredPluginContributionHost,
@@ -26,6 +28,38 @@ import type { InstalledPlugin } from "../types";
 const hexColorSchema = z
   .string()
   .regex(/^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/, "Must be a hex color");
+
+// Shapes may only shrink the default chrome: heights stay between 24px, the smallest pointer
+// target, and the default; the header stays at least 28px, so the fixed 26px header controls fit,
+// and at least as tall as the sidebar controls, split buttons and tabs inside it.
+const MIN_HEADER_HEIGHT = 28;
+
+function shapeSize(min: number, max: number) {
+  return z.number().int().min(min).max(max).optional();
+}
+
+const shapeSchema = z
+  .object({
+    panelRadius: shapeSize(0, VORTON_SHAPE.panelRadius),
+    controlRadius: shapeSize(0, VORTON_SHAPE.controlRadius),
+    sidebarControlHeight: shapeSize(24, VORTON_SHAPE.sidebarControlHeight),
+    headerHeight: shapeSize(MIN_HEADER_HEIGHT, VORTON_SHAPE.headerHeight),
+    splitButtonHeight: shapeSize(24, VORTON_SHAPE.splitButtonHeight),
+    tabHeight: shapeSize(24, VORTON_SHAPE.tabHeight),
+    tabRadius: shapeSize(0, VORTON_SHAPE.tabRadius),
+    tabPaddingHorizontal: shapeSize(0, VORTON_SHAPE.tabPaddingHorizontal),
+    tabContentGap: shapeSize(0, VORTON_SHAPE.tabContentGap),
+  })
+  .refine(
+    (shape) => {
+      const resolved = resolveShape(shape);
+      return (
+        resolved.headerHeight >=
+        Math.max(resolved.sidebarControlHeight, resolved.splitButtonHeight, resolved.tabHeight)
+      );
+    },
+    { message: "headerHeight must fit the sidebar controls, split buttons and tabs" },
+  );
 
 // Unknown fields are dropped rather than rejected at every level, so a theme that only adds fields
 // still loads here with the fields this version knows. New options for an existing field, or
@@ -65,6 +99,7 @@ const contributionSchema: z.ZodType<PluginThemeContribution> = z.object({
   statusMarks: z.enum(["muted", "colored"]).optional(),
   projectIcons: z.enum(["monochrome", "color"]).optional(),
   font: z.enum(["app", "system"]).optional(),
+  shape: shapeSchema.optional(),
 });
 
 export interface PluginThemeOption {
@@ -83,6 +118,14 @@ interface PluginThemeTarget {
 
 export function parsePluginThemeContribution(value: unknown): PluginThemeContribution {
   return contributionSchema.parse(value);
+}
+
+/** The default shape with a theme's own sizes over it. A field given as undefined keeps its default. */
+function resolveShape(shape: PluginThemeContribution["shape"]): ThemeShape {
+  const authored = Object.fromEntries(
+    Object.entries(shape ?? {}).filter(([, value]) => value !== undefined),
+  );
+  return { ...VORTON_SHAPE, ...authored };
 }
 
 function buildDarkPluginTheme(contribution: PluginThemeContribution): Theme {
@@ -153,7 +196,7 @@ function buildLightPluginTheme(contribution: PluginThemeContribution): Theme {
 
 /**
  * The optional refinements over the expanded palette: a status family, colored status marks,
- * project icon color and typeface. Each defaults to what the palette had before.
+ * project icon color, typeface and desktop sizes. Each defaults to what the palette had before.
  */
 function refinePluginTheme(base: Theme, contribution: PluginThemeContribution): Theme {
   const light = contribution.appearance === "light";
@@ -185,6 +228,7 @@ function refinePluginTheme(base: Theme, contribution: PluginThemeContribution): 
       contribution.font === "system"
         ? base.fontFamily
         : { ...base.fontFamily, ui: appFont.ui, display: appFont.display },
+    shape: resolveShape(contribution.shape),
   };
 }
 
