@@ -542,6 +542,25 @@ export function wrapSessionProvider(provider: AgentProvider, inner: AgentSession
   } satisfies ForwardedAgentSession;
 }
 
+/** What a draft asks of a client before any session exists, under the inner client's provider. */
+function draftClientOperations(inner: AgentClient, providerOptions: ProviderOptions | undefined) {
+  const listCommands = inner.listCommands?.bind(inner);
+  const listFeatures = inner.listFeatures?.bind(inner);
+  const forInner = (config: AgentSessionConfig): AgentSessionConfig => ({
+    ...config,
+    provider: inner.provider,
+    providerOptions: mergeProviderOptions(providerOptions, config.providerOptions),
+  });
+  return {
+    listCommands: listCommands
+      ? async (config: AgentSessionConfig) => await listCommands(forInner(config))
+      : undefined,
+    listFeatures: listFeatures
+      ? async (config: AgentSessionConfig) => await listFeatures(forInner(config))
+      : undefined,
+  };
+}
+
 function accountClientOperations(inner: AgentClient) {
   return {
     openResetCreditSession: inner.openResetCreditSession?.bind(inner),
@@ -574,11 +593,11 @@ function wrapClientProvider(
 ): AgentClient {
   const listImportableSessions = inner.listImportableSessions?.bind(inner);
   const importSession = inner.importSession?.bind(inner);
-  const listFeatures = inner.listFeatures?.bind(inner);
   const configuredModelIds = [...profileModels, ...additionalModels].map((model) => model.id);
 
   return {
     provider,
+    supportsHostedPrivateAcceptance: inner.supportsHostedPrivateAcceptance,
     get capabilities() {
       return inner.capabilities;
     },
@@ -661,14 +680,7 @@ function wrapClientProvider(
       : undefined,
     resolveConfiguredModel: inner.resolveConfiguredModel?.bind(inner),
     isCreateConfigUnattended: inner.isCreateConfigUnattended?.bind(inner),
-    listFeatures: listFeatures
-      ? async (config) =>
-          await listFeatures({
-            ...config,
-            provider: inner.provider,
-            providerOptions: mergeProviderOptions(providerOptions, config.providerOptions),
-          })
-      : undefined,
+    ...draftClientOperations(inner, providerOptions),
     listImportableSessions: listImportableSessions
       ? async (options) => await listImportableSessions({ ...options, providerOptions })
       : undefined,
@@ -709,7 +721,9 @@ function wrapClientProvider(
     getCatalogCacheKey: inner.getCatalogCacheKey?.bind(inner),
     isAvailable: (signal, options) => inner.isAvailable(signal, options),
     getDiagnostic: inner.getDiagnostic?.bind(inner),
-  };
+    // The daemon reaches every provider through this wrapper, so a client member it does not
+    // name is lost. The check makes the compiler say so for any new member.
+  } satisfies { [K in keyof Required<AgentClient>]: AgentClient[K] };
 }
 
 function createRegistryEntry(
