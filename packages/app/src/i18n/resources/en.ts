@@ -1795,6 +1795,13 @@ export const en = {
       done: "Idle",
       waiting: "Waiting",
     },
+    threads: {
+      show: "Show {{count}} threads",
+      hide: "Hide threads",
+      untitled: "Untitled thread",
+      foldHint: "{{count}} threads. Press the count to fold them out under this workspace.",
+      openQuestions: "{{count}} open questions",
+    },
     display: {
       showBackground: "Show background",
       trigger: "Display preferences",

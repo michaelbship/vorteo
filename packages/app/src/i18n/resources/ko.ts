@@ -1249,6 +1249,13 @@ export const ko: TranslationResources = {
       done: "대기 중",
       waiting: "보류 중",
     },
+    threads: {
+      show: "스레드 {{count}}개 보기",
+      hide: "스레드 숨기기",
+      untitled: "제목 없는 스레드",
+      foldHint: "스레드 {{count}}개. 숫자를 누르면 이 워크스페이스 아래에 펼쳐집니다.",
+      openQuestions: "열린 질문 {{count}}개",
+    },
     display: {
       showBackground: "백그라운드 표시",
       trigger: "표시 설정",

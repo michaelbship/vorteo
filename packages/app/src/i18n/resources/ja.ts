@@ -1257,6 +1257,13 @@ export const ja: TranslationResources = {
       done: "アイドル",
       waiting: "待機中",
     },
+    threads: {
+      show: "{{count}} 件のスレッドを表示",
+      hide: "スレッドを隠す",
+      untitled: "無題のスレッド",
+      foldHint: "{{count}} 件のスレッド。数字を押すとこのワークスペースの下に展開します。",
+      openQuestions: "未回答の質問 {{count}} 件",
+    },
     display: {
       showBackground: "バックグラウンドを表示",
       trigger: "表示設定",

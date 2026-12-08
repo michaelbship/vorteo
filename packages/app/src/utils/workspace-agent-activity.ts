@@ -1,6 +1,13 @@
 import type { Agent, WorkspaceDescriptor } from "@/stores/session-store";
 import { isWorkspaceRootAgent } from "@/subagents/policies";
-import { deriveSidebarStateBucket } from "./sidebar-agent-state";
+import { openQuestionCount } from "@/open-questions/model";
+import { showsReviewWait } from "@/task-checklist/review-wait";
+import {
+  STATUS_KEY_ORDER,
+  deriveSidebarStateBucket,
+  type SidebarStateBucket,
+  type SidebarStatusKeyState,
+} from "./sidebar-agent-state";
 
 export interface WorkspaceAgentActivity {
   agentId: string;
@@ -47,6 +54,68 @@ function workspaceAgentStatus(agent: Agent): Agent["status"] {
   return agent.status === "running" ? "idle" : agent.status;
 }
 
+/**
+ * The state one thread is shown in by itself: its tab, and its line when a workspace's threads are
+ * folded out in the sidebar. Every per-thread rule belongs here, so the two never disagree.
+ */
+export function deriveThreadStateBucket(agent: Agent): SidebarStateBucket {
+  return deriveSidebarStateBucket({
+    status: workspaceAgentStatus(agent),
+    pendingPermissionCount: agent.pendingPermissions.length,
+    requiresAttention: agent.requiresAttention,
+    attentionReason: agent.attentionReason,
+  });
+}
+
+/** One of a workspace's threads, as a line under its sidebar row. */
+export interface WorkspaceThreadRow {
+  agentId: string;
+  title: string | null;
+  state: SidebarStatusKeyState;
+  openQuestions: number;
+  /** When it entered its state, as far as the app knows: newest first within a state. */
+  enteredAt: Date;
+}
+
+const NO_PENDING_ARCHIVE: ReadonlySet<string> = new Set();
+
+/**
+ * A workspace's own threads (unarchived, not subagents of a thread in the same workspace), each in
+ * its own state. Need decides the order (the hover key's order), then the newest first, the same
+ * rule every status list follows.
+ */
+export function buildWorkspaceThreadRows(
+  agents: ReadonlyMap<string, Agent>,
+  workspaceId: string,
+  pendingArchive: ReadonlySet<string> = NO_PENDING_ARCHIVE,
+): WorkspaceThreadRow[] {
+  const rows: WorkspaceThreadRow[] = [];
+  for (const agent of agents.values()) {
+    if (agent.workspaceId !== workspaceId || agent.archivedAt || pendingArchive.has(agent.id)) {
+      continue;
+    }
+    const parentAgent = agent.parentAgentId ? agents.get(agent.parentAgentId) : undefined;
+    if (!isWorkspaceRootAgent(agent, parentAgent)) continue;
+    const bucket = deriveThreadStateBucket(agent);
+    const reviewSteps = (agent.tasks ?? []).filter(
+      (task) => task.status === "review" && !task.completed,
+    ).length;
+    rows.push({
+      agentId: agent.id,
+      title: agent.title ?? null,
+      state: showsReviewWait(bucket, reviewSteps) ? "waiting" : bucket,
+      openQuestions: openQuestionCount(agent.questions),
+      enteredAt: agent.attentionTimestamp ?? agent.updatedAt,
+    });
+  }
+  return rows.sort(
+    (left, right) =>
+      STATUS_KEY_ORDER.indexOf(left.state) - STATUS_KEY_ORDER.indexOf(right.state) ||
+      right.enteredAt.getTime() - left.enteredAt.getTime() ||
+      left.agentId.localeCompare(right.agentId),
+  );
+}
+
 export function buildWorkspaceAgentActivityIndex(
   agents: ReadonlyMap<string, Agent>,
   previous?: ReadonlyMap<string, WorkspaceAgentActivity>,
@@ -68,12 +137,7 @@ export function buildWorkspaceAgentActivityIndex(
     }
     latestActivityAtByWorkspaceId.set(agent.workspaceId, enteredAt);
 
-    const status = deriveSidebarStateBucket({
-      status: workspaceAgentStatus(agent),
-      pendingPermissionCount: agent.pendingPermissions.length,
-      requiresAttention: agent.requiresAttention,
-      attentionReason: agent.attentionReason,
-    });
+    const status = deriveThreadStateBucket(agent);
     const factoryIssue = factoryIssues.get(agent.workspaceId) ?? undefined;
     activityByWorkspaceId.set(agent.workspaceId, {
       agentId: agent.id,

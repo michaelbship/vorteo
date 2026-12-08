@@ -334,6 +334,8 @@ Status pills use the status token for text on the shared `surface3` and `border`
 
 Status marks say how a thread, a workspace, a sub-agent or a Factory role is doing, and each state has exactly one. `agentStateMark` (`packages/app/src/utils/sidebar-agent-state.ts`) gives each state its mark beside the word `agentStateWord` gives it, and `<StatusMark>` (`packages/app/src/components/status-mark.tsx`) draws it. Sidebar rows (including the review-wait hourglass) and status headings, the compact sidebar strip, tabs, the tab switcher, the command palette, sub-agent rows and the sub-agent pill, project icons, Factory role chips and the Factory card's Needs you row, and the hover key all render `<StatusMark>` rather than drawing their own.
 
+A workspace with two or more threads shows its thread count with a caret in the row's trailing area. Pressing it folds the workspace's own threads out under the row, one sidebar level in: each line draws `<StatusMark>`, the thread's title, its open-question badge and its state word, most urgent first in the hover key's order and the newest first within a state, and pressing a line opens that thread. Lines are 28px on desktop and 44px on touch. Workspaces start folded and the choice is remembered on the device. Each line's tooltip explains its mark with the same mark, and the workspace hover card explains the count (`packages/app/src/components/sidebar/workspace-thread-rows.tsx`).
+
 | State           | Mark                         |
 | --------------- | ---------------------------- |
 | Needs input     | Amber filled circle with a ! |

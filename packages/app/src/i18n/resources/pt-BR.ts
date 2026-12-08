@@ -1297,6 +1297,13 @@ export const ptBR: TranslationResources = {
       done: "Ocioso",
       waiting: "Aguardando",
     },
+    threads: {
+      show: "Mostrar {{count}} conversas",
+      hide: "Ocultar conversas",
+      untitled: "Conversa sem título",
+      foldHint: "{{count}} conversas. Toque no número para abri-las sob este espaço de trabalho.",
+      openQuestions: "{{count}} perguntas abertas",
+    },
     display: {
       showBackground: "Mostrar espaços em segundo plano",
       trigger: "Preferências de exibição",

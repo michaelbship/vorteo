@@ -1271,6 +1271,14 @@ export const fr: TranslationResources = {
       done: "Inactif",
       waiting: "En attente",
     },
+    threads: {
+      show: "Afficher {{count}} fils",
+      hide: "Masquer les fils",
+      untitled: "Fil sans titre",
+      foldHint:
+        "{{count}} fils. Appuyez sur le nombre pour les déplier sous cet espace de travail.",
+      openQuestions: "{{count}} questions ouvertes",
+    },
     display: {
       showBackground: "Afficher les espaces en arrière-plan",
       trigger: "Préférences d’affichage",

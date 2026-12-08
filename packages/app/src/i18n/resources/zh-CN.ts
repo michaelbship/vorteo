@@ -1322,6 +1322,13 @@ export const zhCN: TranslationResources = {
       done: "空闲",
       waiting: "等待中",
     },
+    threads: {
+      show: "显示 {{count}} 个线程",
+      hide: "隐藏线程",
+      untitled: "未命名线程",
+      foldHint: "{{count}} 个线程。点按数字可在此工作区下展开。",
+      openQuestions: "{{count}} 个待回答问题",
+    },
     display: {
       showBackground: "显示后台工作区",
       trigger: "显示偏好",

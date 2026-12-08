@@ -19,6 +19,7 @@ const state = vi.hoisted(() => ({
   openQuestions: 0,
   queuedMessages: 0,
   activeSubagents: 0,
+  threadCount: 0,
   checklistProgress: null as {
     completed: number;
     active: number;
@@ -100,6 +101,11 @@ vi.mock("@/message-queue/workspace-queue-count", () => ({
 vi.mock("@/subagents/workspace-count", () => ({
   useWorkspaceSubagentCount: () => state.activeSubagents,
 }));
+vi.mock("@/components/sidebar/workspace-thread-rows", () => ({
+  MIN_FOLDABLE_THREADS: 2,
+  useWorkspaceThreadRows: () =>
+    Array.from({ length: state.threadCount }, (_, index) => ({ agentId: `t${index}` })),
+}));
 vi.mock("@/task-checklist/workspace-progress", () => ({
   useWorkspaceChecklistProgress: () => state.checklistProgress,
 }));
@@ -121,6 +127,7 @@ vi.mock("react-i18next", () => ({
         "message.todo.tasksProgress": `${String(params?.completed ?? 0)}/${String(params?.total ?? 0)} tasks`,
         "message.todo.activeCount": `${String(params?.count ?? 0)} active`,
         "message.todo.blockedCount": `${String(params?.count ?? 0)} blocked`,
+        "sidebar.threads.foldHint": `${String(params?.count ?? 0)} threads. Press the count to fold them out under this workspace.`,
       };
       return map[key] ?? key;
     },
@@ -164,6 +171,7 @@ describe("WorkspaceHoverCardContent sidebar icon parity", () => {
     state.openQuestions = 0;
     state.queuedMessages = 0;
     state.activeSubagents = 0;
+    state.threadCount = 0;
     state.checklistProgress = null;
     state.reviewTasks = [];
   });
@@ -208,6 +216,7 @@ describe("WorkspaceHoverCardContent sidebar icon parity", () => {
     state.openQuestions = 1;
     state.queuedMessages = 2;
     state.activeSubagents = 8;
+    state.threadCount = 3;
     state.checklistProgress = { completed: 3, active: 1, blocked: 0, credit: 3, total: 5 };
 
     const container = document.createElement("div");
@@ -249,6 +258,10 @@ describe("WorkspaceHoverCardContent sidebar icon parity", () => {
       expect(
         container.querySelector('[data-testid="hover-card-icon-open-questions"]')?.textContent,
       ).toBe("1 open question");
+      // The row's thread count ("3 ⌄") is explained with the same count and caret.
+      expect(
+        container.querySelector('[data-testid="hover-card-icon-threads"]')?.textContent,
+      ).toContain("3 threads. Press the count to fold them out under this workspace.");
       expect(
         container.querySelector('[data-testid="hover-card-icon-queue"]')?.textContent,
       ).toContain("2 queued messages");

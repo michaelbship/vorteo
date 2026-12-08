@@ -1266,6 +1266,13 @@ export const ar: TranslationResources = {
       done: "عاطل",
       waiting: "في الانتظار",
     },
+    threads: {
+      show: "عرض {{count}} من المحادثات",
+      hide: "إخفاء المحادثات",
+      untitled: "محادثة بلا عنوان",
+      foldHint: "{{count}} من المحادثات. اضغط على العدد لعرضها تحت مساحة العمل هذه.",
+      openQuestions: "{{count}} من الأسئلة المفتوحة",
+    },
     display: {
       showBackground: "إظهار مساحات العمل في الخلفية",
       trigger: "تفضيلات العرض",

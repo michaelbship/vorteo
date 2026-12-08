@@ -1,0 +1,267 @@
+import { useCallback, useMemo } from "react";
+import { Text, View } from "react-native";
+import { useTranslation } from "react-i18next";
+import { StyleSheet, withUnistyles } from "react-native-unistyles";
+import { ChevronDown, ChevronRight, MessageCircleQuestion } from "lucide-react-native";
+import { StatusMark } from "@/components/status-mark";
+import { PressHighlight } from "@/components/ui/press-highlight";
+import { Tooltip, TooltipContent, TooltipText, TooltipTrigger } from "@/components/ui/tooltip";
+import { resolveAgentLabel } from "@/agent-presentation";
+import { usePendingArchiveAgentIds } from "@/hooks/use-archive-agent";
+import type { SidebarWorkspaceEntry } from "@/hooks/use-sidebar-workspaces-list";
+import { useSessionStore } from "@/stores/session-store";
+import { useSidebarThreadFoldStore } from "@/stores/sidebar-thread-fold-store";
+import type { Theme } from "@/styles/theme";
+import { navigateToAgent } from "@/utils/navigate-to-agent";
+import { agentStateWord } from "@/utils/sidebar-agent-state";
+import {
+  buildWorkspaceThreadRows,
+  type WorkspaceThreadRow,
+} from "@/utils/workspace-agent-activity";
+import { useVortonTouch } from "@/vorton-touch";
+import { SidebarDisclosureBody } from "./disclosure-body";
+import { sidebarIndentStyle } from "./indent";
+
+/** A workspace folds its threads out only when it has more than one; one thread is its own row. */
+export const MIN_FOLDABLE_THREADS = 2;
+
+const NO_ROWS: readonly WorkspaceThreadRow[] = [];
+
+/**
+ * A workspace's own threads, each in its own state, most urgent first. Selects the agent map, which
+ * keeps its identity through streamed updates, so rows rebuild only when an agent changes.
+ */
+export function useWorkspaceThreadRows(
+  serverId: string,
+  workspaceId: string,
+): readonly WorkspaceThreadRow[] {
+  const agents = useSessionStore((state) => state.sessions[serverId]?.agents ?? null);
+  const pending = usePendingArchiveAgentIds(serverId);
+  return useMemo(
+    () => (agents ? buildWorkspaceThreadRows(agents, workspaceId, pending) : NO_ROWS),
+    [agents, pending, workspaceId],
+  );
+}
+
+const ThemedChevronDown = withUnistyles(ChevronDown);
+const ThemedChevronRight = withUnistyles(ChevronRight);
+const ThemedQuestion = withUnistyles(MessageCircleQuestion);
+const mutedColor = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
+const warningColor = (theme: Theme) => ({ color: theme.colors.statusWarning });
+
+/**
+ * The thread count with a caret on a workspace row ("3 ⌄"). Pressing it folds the threads out
+ * under the row or back in. Absent for a workspace with one thread.
+ */
+export function WorkspaceThreadFoldToggle({ workspace }: { workspace: SidebarWorkspaceEntry }) {
+  const { t } = useTranslation();
+  const rows = useWorkspaceThreadRows(workspace.serverId, workspace.workspaceId);
+  const open = useSidebarThreadFoldStore((state) =>
+    state.openWorkspaceKeys.has(workspace.workspaceKey),
+  );
+  const toggle = useSidebarThreadFoldStore((state) => state.toggleWorkspaceThreads);
+  const touch = useVortonTouch();
+  const handlePress = useCallback(
+    () => toggle(workspace.workspaceKey),
+    [toggle, workspace.workspaceKey],
+  );
+  const accessibilityState = useMemo(() => ({ expanded: open }), [open]);
+  if (rows.length < MIN_FOLDABLE_THREADS) return null;
+  const label = open
+    ? t("sidebar.threads.hide")
+    : t("sidebar.threads.show", { count: rows.length });
+  const Caret = open ? ThemedChevronDown : ThemedChevronRight;
+  return (
+    <Tooltip enabledOnMobile={false}>
+      <TooltipTrigger asChild>
+        <PressHighlight
+          accessibilityRole="button"
+          accessibilityLabel={label}
+          accessibilityState={accessibilityState}
+          onPress={handlePress}
+          style={[styles.toggle, touch && styles.toggleTouch]}
+          highlightStyle={styles.togglePressed}
+          testID={`sidebar-workspace-threads-toggle-${workspace.workspaceKey}`}
+        >
+          <Text style={styles.toggleCount}>{rows.length}</Text>
+          <Caret size={12} uniProps={mutedColor} />
+        </PressHighlight>
+      </TooltipTrigger>
+      <TooltipContent>
+        <TooltipText label={label} />
+      </TooltipContent>
+    </Tooltip>
+  );
+}
+
+/** The threads folded out under a workspace row, one line each. */
+export function WorkspaceThreadLines({
+  workspace,
+  indentLevel = 0,
+}: {
+  workspace: SidebarWorkspaceEntry;
+  /** The workspace row's level; thread lines sit one level in. */
+  indentLevel?: number;
+}) {
+  const rows = useWorkspaceThreadRows(workspace.serverId, workspace.workspaceId);
+  const open = useSidebarThreadFoldStore((state) =>
+    state.openWorkspaceKeys.has(workspace.workspaceKey),
+  );
+  if (rows.length < MIN_FOLDABLE_THREADS) return null;
+  return (
+    <SidebarDisclosureBody expanded={open}>
+      <View testID={`sidebar-workspace-threads-${workspace.workspaceKey}`}>
+        {rows.map((row) => (
+          <WorkspaceThreadLine
+            key={row.agentId}
+            serverId={workspace.serverId}
+            row={row}
+            indentLevel={indentLevel + 1}
+          />
+        ))}
+      </View>
+    </SidebarDisclosureBody>
+  );
+}
+
+function WorkspaceThreadLine({
+  serverId,
+  row,
+  indentLevel,
+}: {
+  serverId: string;
+  row: WorkspaceThreadRow;
+  indentLevel: number;
+}) {
+  const { t } = useTranslation();
+  const touch = useVortonTouch();
+  const word = agentStateWord(row.state, t);
+  const title = resolveAgentLabel(row.title) ?? t("sidebar.threads.untitled");
+  const wantsYou =
+    row.state === "needs_input" || row.state === "failed" || row.state === "attention";
+  const handlePress = useCallback(
+    () => navigateToAgent({ serverId, agentId: row.agentId }),
+    [row.agentId, serverId],
+  );
+  return (
+    <Tooltip enabledOnMobile={false}>
+      <TooltipTrigger asChild>
+        <PressHighlight
+          accessibilityRole="button"
+          accessibilityLabel={`${title}, ${word}`}
+          onPress={handlePress}
+          style={[styles.line, touch && styles.lineTouch, sidebarIndentStyle(indentLevel)]}
+          highlightStyle={styles.linePressed}
+          testID={`sidebar-workspace-thread-${row.agentId}`}
+        >
+          <View style={styles.markSlot}>
+            <StatusMark
+              state={row.state}
+              surface="surfaceSidebar"
+              tone={wantsYou ? "lit" : "calm"}
+              testID={`sidebar-workspace-thread-mark-${row.state}`}
+            />
+          </View>
+          <Text style={[styles.title, wantsYou && styles.titleLit]} numberOfLines={1}>
+            {title}
+          </Text>
+          {row.openQuestions > 0 ? (
+            <View style={styles.questionBadge}>
+              <ThemedQuestion size={12} uniProps={warningColor} />
+              <Text style={styles.questionText}>{row.openQuestions}</Text>
+            </View>
+          ) : null}
+          <Text style={styles.word} numberOfLines={1}>
+            {word}
+          </Text>
+        </PressHighlight>
+      </TooltipTrigger>
+      {/* Explains the line's mark with the same mark, as every sidebar icon is explained. */}
+      <TooltipContent>
+        <View style={styles.tip}>
+          <StatusMark state={row.state} surface="popover" />
+          <TooltipText
+            label={word}
+            description={
+              row.openQuestions > 0
+                ? t("sidebar.threads.openQuestions", { count: row.openQuestions })
+                : undefined
+            }
+          />
+        </View>
+      </TooltipContent>
+    </Tooltip>
+  );
+}
+
+const styles = StyleSheet.create((theme) => ({
+  toggle: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 1,
+    paddingHorizontal: theme.spacing[1],
+    minHeight: 20,
+    borderRadius: theme.borderRadius.md,
+  },
+  toggleTouch: {
+    minHeight: 44,
+    minWidth: 44,
+    justifyContent: "center",
+  },
+  togglePressed: {
+    backgroundColor: theme.colors.surfaceSidebarHover,
+  },
+  toggleCount: {
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.sm,
+  },
+  line: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[2],
+    minHeight: 28,
+    paddingRight: theme.spacing[2],
+    borderRadius: theme.borderRadius.lg,
+  },
+  lineTouch: {
+    minHeight: 44,
+  },
+  linePressed: {
+    backgroundColor: theme.colors.surfaceSidebarHover,
+  },
+  markSlot: {
+    width: 16,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  title: {
+    flex: 1,
+    minWidth: 0,
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.sm,
+  },
+  titleLit: {
+    color: theme.colors.foreground,
+  },
+  questionBadge: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 2,
+    paddingHorizontal: theme.spacing[1],
+    borderRadius: theme.borderRadius.md,
+    backgroundColor: theme.colors.statusWarningTint,
+  },
+  questionText: {
+    color: theme.colors.statusWarning,
+    fontSize: theme.fontSize.sm,
+  },
+  word: {
+    color: theme.colors.foregroundExtraMuted,
+    fontSize: theme.fontSize.sm,
+  },
+  tip: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[2],
+  },
+}));
