@@ -364,12 +364,10 @@ function TimelineRow({
       onPress={thread ? open : undefined}
       accessibilityLabel={rowLabel(t, row, threadName)}
       accessibilityHint={thread ? t("buildQueue.spoken.opens") : undefined}
-      testID={`build-queue-row-${row.id}`}
+      testID={`build-queue-open-${row.id}`}
     >
-      <View
-        style={[styles.row, row.mine && styles.rowMine]}
-        testID={row.mine ? `build-queue-mine-${row.id}` : undefined}
-      >
+      {/* The shared row passes its test id only when it is pressable, so the row carries its own. */}
+      <View style={[styles.row, row.mine && styles.rowMine]} testID={`build-queue-row-${row.id}`}>
         <TaskCardRowIcon>
           {row.state === "running" ? (
             <ComposerTrackMark bucket="running" />
@@ -403,6 +401,7 @@ function TimelineRow({
               row.position === 1 && !row.mine && styles.firstPosition,
             ]}
             numberOfLines={1}
+            testID={row.mine ? `build-queue-mine-${row.id}` : undefined}
           >
             {rowTag(t, row)}
           </Text>

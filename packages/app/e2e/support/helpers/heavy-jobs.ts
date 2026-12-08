@@ -28,7 +28,7 @@ export function heavyQueueLabels(): { running: string[]; waiting: string[] } | n
  * Queues a real job through scripts/heavy-job.mjs in the worker daemon's queue folder, as a
  * thread's shell would, so the Build queue card reads exactly what the script writes.
  */
-export function startHeavyJob(input: { label: string; agentId: string }): {
+export function startHeavyJob(input: { label: string; agentId?: string }): {
   stop(): Promise<void>;
 } {
   const child: ChildProcess = spawn(
@@ -40,7 +40,8 @@ export function startHeavyJob(input: { label: string; agentId: string }): {
         VORTEO_HEAVY_QUEUE_DIR: heavyQueueDir(),
         VORTEO_BUILDS_GATE_MARKER: path.join(heavyQueueDir(), "no-builds-gate.json"),
         VORTEO_HEAVY_POLL_MS: "200",
-        PASEO_AGENT_ID: input.agentId,
+        // A job started outside any thread has no PASEO_AGENT_ID.
+        PASEO_AGENT_ID: input.agentId ?? "",
       },
       stdio: "ignore",
     },

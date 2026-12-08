@@ -1426,6 +1426,11 @@ for (const width of [1400, 390]) {
       await expect.poll(() => heavyQueueLabels()?.running ?? []).toEqual(["server build"]);
       jobs.push(startHeavyJob({ label: "app tests", agentId: viewer.agentId }));
       await expect.poll(() => heavyQueueLabels()?.waiting ?? []).toEqual(["app tests"]);
+      // And one started outside any thread, which has no thread to open.
+      jobs.push(startHeavyJob({ label: "typecheck" }));
+      await expect
+        .poll(() => heavyQueueLabels()?.waiting ?? [])
+        .toEqual(["app tests", "typecheck"]);
       // A host without a status file is read rarely; reloading reads it now.
       await page.reload();
       await revealSupportingCards(page, width);
@@ -1439,7 +1444,7 @@ for (const width of [1400, 390]) {
       const waiting = card.getByTestId("build-queue-waiting");
       const rows = "[data-testid^='build-queue-row-']";
       await expect(running.locator(rows)).toHaveCount(1);
-      await expect(waiting.locator(rows)).toHaveCount(1);
+      await expect(waiting.locator(rows)).toHaveCount(2);
       // The viewer's own job is marked, the first in line says why it waits, and the line
       // reports the thread it holds up.
       await expect(waiting.locator("[data-testid^='build-queue-mine-']")).toHaveCount(1);
