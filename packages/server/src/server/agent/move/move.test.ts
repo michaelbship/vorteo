@@ -692,6 +692,32 @@ test("the move_agent tool moves a list for a thread and applies that thread's pr
   }
 });
 
+test("archive_workspace with onlyIfEmpty refuses while a thread still lives there", async () => {
+  const { storage, manager, workspaces, logger, createIn, cleanup } = await fixture();
+  try {
+    const caller = await createIn("ws-alpha-twin");
+    const leftBehind = await createIn("ws-alpha");
+    const catalog = createPaseoToolCatalog({
+      agentManager: manager,
+      agentStorage: storage,
+      providerSnapshotManager: new ProviderSnapshotManager({ logger }),
+      listActiveWorkspaces: async () => [(await workspaces.get("ws-alpha"))!],
+      callerAgentId: caller.id,
+      logger,
+    });
+
+    await expect(
+      catalog.executeTool("archive_workspace", { workspaceId: "ws-alpha", onlyIfEmpty: true }),
+    ).rejects.toThrow(
+      `Workspace ws-alpha is not empty, so nothing was archived. Threads still in it: ${leftBehind.id}. Terminals still in it: 0.`,
+    );
+    await manager.flush();
+    expect((await storage.get(leftBehind.id))?.archivedAt ?? null).toBeNull();
+  } finally {
+    cleanup();
+  }
+});
+
 test("an agent cannot write a thread's history labels", () => {
   expect(() => assertNoReservedLabels({ [MOVED_FROM_WORKSPACE_LABEL]: "ws-forged" })).toThrow(
     `The label ${MOVED_FROM_WORKSPACE_LABEL} is set only by the daemon. Leave it out.`,

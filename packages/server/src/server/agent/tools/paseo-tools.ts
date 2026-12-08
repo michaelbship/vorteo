@@ -50,6 +50,7 @@ import { isStoredAgentProviderAvailable } from "../../persistence-hooks.js";
 import {
   archiveByScope,
   killTerminalsForWorkspace,
+  listWorkspaceContents,
   requireActiveWorkspaceForArchive,
   type ArchiveDependencies,
 } from "../../workspace-archive-service.js";
@@ -2133,15 +2134,22 @@ function createToolCatalog(
     "archive_workspace",
     {
       title: "Archive workspace",
-      description: "Archive a workspace and everything it owns.",
-      inputSchema: { workspaceId: z.string().min(1) },
+      description:
+        "Archive a workspace and everything it owns: its threads are archived and its terminals stopped. Pass onlyIfEmpty to archive it only when no thread or terminal is left in it.",
+      inputSchema: {
+        workspaceId: z.string().min(1),
+        onlyIfEmpty: z
+          .boolean()
+          .optional()
+          .describe("Refuse, naming what is left, when a thread or terminal is still in it."),
+      },
       outputSchema: {
         workspaceId: z.string(),
         archivedAgentIds: z.array(z.string()),
         removedDirectory: z.boolean(),
       },
     },
-    async ({ workspaceId }) => {
+    async ({ workspaceId, onlyIfEmpty }) => {
       if (!options.listActiveWorkspaces) {
         throw new Error("Active workspace lister is required to archive workspaces");
       }
@@ -2149,6 +2157,16 @@ function createToolCatalog(
         { listActiveWorkspaces: options.listActiveWorkspaces },
         workspaceId,
       );
+      if (onlyIfEmpty) {
+        const contents = await listWorkspaceContents(
+          { agentManager, agentStorage, terminalManager: terminalManager ?? null },
+          workspace.workspaceId,
+        );
+        if (contents.agentIds.length > 0 || contents.terminalIds.length > 0)
+          throw new PaseoToolInputError(
+            `Workspace ${workspaceId} is not empty, so nothing was archived. Threads still in it: ${contents.agentIds.join(", ") || "none"}. Terminals still in it: ${contents.terminalIds.length}.`,
+          );
+      }
       const result = await archiveByScope(
         archiveWorktreeDependencies(options, {
           agentManager,
