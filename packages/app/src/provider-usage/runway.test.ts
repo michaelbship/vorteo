@@ -6,7 +6,7 @@ import {
   accountRunway,
   dayTicks,
   formatShortMoment,
-  modelLanes,
+  modelLimits,
   RUNWAY_HORIZON_MS,
   layoutLaneLabels,
   runwayDescription,
@@ -339,7 +339,7 @@ describe("accountRunway", () => {
     expect(accountRunway(quiet!, now).events.map((event) => event.window)).toEqual(["Weekly"]);
   });
 
-  it("keeps the account's lane when one model runs out, and gives each lower model its own", () => {
+  it("keeps the account's lane when one model runs out", () => {
     const { claude: account } = accountsOf([
       usage("claude", {
         windows: [
@@ -351,57 +351,98 @@ describe("accountRunway", () => {
             resetsAt: tuesday1040pm,
             claudeModelFamily: "fable",
           },
-          {
-            id: "weekly_model_opus",
-            label: "Weekly · Opus",
-            remainingPct: 4,
-            resetsAt: sunday8am,
-            claudeModelFamily: "opus",
-          },
-          {
-            id: "weekly_model_sonnet",
-            label: "Weekly · Sonnet",
-            remainingPct: 80,
-            resetsAt: sunday8am,
-            claudeModelFamily: "sonnet",
-          },
         ],
       }),
     ]);
     const runway = accountRunway(account!, now);
     expect(runway.state).toBe("capacity");
     expect(runwayValue(account!, runway)).toMatchObject({ strong: "54%", tone: "default" });
-    // Least left first; a model above the account's own level has nothing to add.
-    const models = modelLanes(account!, now, zone);
-    expect(models.map((model) => [model.name, model.runway.state])).toEqual([
-      ["Fable", "out"],
-      ["Opus", "critical"],
-    ]);
-    expect(models[0]!.labels.map((label) => label.parts[0]!.text)).toEqual([
-      "Fable out · back Tue 10:40 PM",
-    ]);
+  });
 
-    // Only the first label names the model, so a thin lane's words fit on one line.
-    const { pacing } = accountsOf([
-      usage("pacing", {
-        windows: [
-          { id: "seven_day", label: "Weekly", remainingPct: 80, resetsAt: sunday8am },
-          {
-            id: "weekly_model_fable",
-            label: "Weekly · Fable",
-            remainingPct: 6,
-            resetsAt: tuesday1040pm,
-            runsOutAt: tonight11pm,
-            claudeModelFamily: "fable",
-          },
-        ],
-      }),
+  it("names a model's own lower limit in a chip and marks when it cannot be used", () => {
+    const fable = (overrides: Record<string, unknown>) => ({
+      id: "weekly_model_fable",
+      label: "Weekly · Fable",
+      claudeModelFamily: "fable" as const,
+      ...overrides,
+    });
+    const weekly = (remainingPct: number, extra: Record<string, unknown> = {}) => ({
+      id: "seven_day",
+      label: "Weekly",
+      remainingPct,
+      resetsAt: sunday8am,
+      ...extra,
+    });
+    const limitsOf = (windows: ProviderUsage["windows"]) => {
+      const { claude } = accountsOf([usage("claude", { windows })]);
+      return modelLimits(claude!, accountRunway(claude!, now), now, zone);
+    };
+    const gapText = (limits: ReturnType<typeof modelLimits>) => limits.gaps.map((gap) => gap.label);
+
+    // Out now with a known reset: the account keeps its lane; the chip and the stretch say when.
+    const out = limitsOf([weekly(54), fable({ remainingPct: 0, resetsAt: tuesday1040pm })]);
+    expect(out.chips).toEqual([
+      { family: "fable", text: "Fable out · back Tue 10:40 PM", tone: "danger" },
     ]);
-    const [fable] = modelLanes(pacing!, now, zone);
-    expect(fable!.labels.map((label) => label.parts[0]!.text)).toEqual([
-      "Fable runs out ~11 PM",
-      "back Tue 10:40 PM",
+    expect(out.gaps).toMatchObject([{ start: 0, end: fraction(tuesday1040pm), names: ["Fable"] }]);
+    expect(gapText(out)).toEqual(["no Fable until Tue 10:40 PM"]);
+
+    // Low with a forecast run-out: amber chip, and the stretch starts where the pace runs out.
+    const low = limitsOf([
+      weekly(80),
+      fable({ remainingPct: 6, resetsAt: tuesday1040pm, runsOutAt: tonight11pm }),
     ]);
+    expect(low.chips).toEqual([
+      { family: "fable", text: "Fable 6% · out ~11 PM", tone: "warning" },
+    ]);
+    expect(low.gaps).toMatchObject([
+      { start: fraction(tonight11pm), end: fraction(tuesday1040pm) },
+    ]);
+    expect(gapText(low)).toEqual(["no Fable from ~11 PM to Tue 10:40 PM"]);
+
+    // Out with no reset from Claude: the stretch runs to the end and says so.
+    const unknown = limitsOf([weekly(54), fable({ remainingPct: 0, resetsAt: null })]);
+    expect(unknown.chips[0]!.text).toBe("Fable out · back not known");
+    expect(unknown.gaps).toMatchObject([{ start: 0, end: 1 }]);
+    expect(gapText(unknown)).toEqual(["no Fable, back not known"]);
+
+    // When the account runs out next to the model's stretch, Fable comes back only with it.
+    const joined = limitsOf([
+      weekly(30, { runsOutAt: tuesday145pm }),
+      fable({ remainingPct: 0, resetsAt: tuesday1040pm }),
+    ]);
+    expect(joined.gaps).toMatchObject([{ start: 0, end: fraction(sunday8am) }]);
+
+    // Two models out over the same stretch share one bracket.
+    const both = limitsOf([
+      weekly(54),
+      fable({ remainingPct: 0, resetsAt: tuesday1040pm }),
+      {
+        id: "weekly_model_opus",
+        label: "Weekly · Opus",
+        remainingPct: 0,
+        resetsAt: tuesday1036pm,
+        claudeModelFamily: "opus",
+      },
+    ]);
+    expect(both.gaps).toMatchObject([
+      { start: 0, end: fraction(tuesday1040pm), names: ["Opus", "Fable"] },
+    ]);
+    // Least left first, ties by the earlier reset, as the shared rule orders them.
+    expect(both.chips.map((chip) => chip.family)).toEqual(["opus", "fable"]);
+    expect(gapText(both)).toEqual(["no Opus or Fable until Tue 10:40 PM"]);
+
+    // Account out while the model is fine, and nothing limited: no chips, no stretch.
+    expect(
+      limitsOf([
+        weekly(0, { resetsAt: tuesday1040pm }),
+        fable({ remainingPct: 80, resetsAt: sunday8am }),
+      ]),
+    ).toMatchObject({ chips: [], gaps: [] });
+    expect(limitsOf([weekly(54), fable({ remainingPct: 90, resetsAt: sunday8am })])).toMatchObject({
+      chips: [],
+      gaps: [],
+    });
   });
 
   it("leaves a disconnected account's lane unknown", () => {

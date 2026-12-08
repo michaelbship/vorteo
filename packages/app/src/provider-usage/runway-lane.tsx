@@ -8,6 +8,7 @@ import {
   layoutLaneLabels,
   type DayTick,
   type LaneLabel,
+  type ModelGap,
   type LaneLabelBox,
   type Runway,
   type RunwaySegment,
@@ -16,8 +17,7 @@ import {
 
 export const LANE_HEIGHT = 24;
 export const MINI_LANE_HEIGHT = 15;
-/** A model's own lane under its account's, and its strip under a footer cell. */
-export const MODEL_LANE_HEIGHT = 8;
+/** A model's own limit as a strip under its account's footer cell. */
 export const MODEL_STRIP_HEIGHT = 4;
 /** Room above the lane for a reset pin's head, and below it for the tick that meets its label. */
 const PIN_HEAD = 2;
@@ -387,43 +387,67 @@ export const MiniLane = memo(function MiniLane({
   return <ThemedLaneArt runway={runway} width={width} height={height} mini />;
 });
 
-/**
- * One model's own limit as a thin lane under its account's, on the same seven days. The account
- * keeps working on its other models while this one is out.
- */
-export const ModelLane = memo(function ModelLane({
-  runway,
-  label,
-  testID,
+/** The bracket under a model stretch's words, ending in ticks that meet the lane. */
+const BRACKET_HEIGHT = 5;
+
+function BracketArt({
+  gaps,
+  width,
+  colors,
 }: {
-  runway: Runway;
-  label: string;
-  testID?: string;
+  gaps: readonly ModelGap[];
+  width: number;
+  colors?: LaneColors;
 }) {
+  if (!colors) return null;
+  const x = (fraction: number) => Math.max(0.75, Math.min(width - 0.75, fraction * width));
+  return (
+    <Svg width={width} height={BRACKET_HEIGHT} {...decorativeSvgProps}>
+      {gaps.map((gap) => (
+        <Path
+          key={`${gap.start}-${gap.end}`}
+          d={`M${x(gap.start)},${BRACKET_HEIGHT} L${x(gap.start)},1 L${x(gap.end)},1 L${x(gap.end)},${BRACKET_HEIGHT}`}
+          stroke={colors.bad}
+          // One the pace only projects is lighter, as a projected outage is on the lane.
+          strokeOpacity={gap.start <= 0 ? 1 : 0.6}
+          strokeWidth={1.2}
+          fill="none"
+        />
+      ))}
+    </Svg>
+  );
+}
+
+const ThemedBracketArt = withUnistyles(BracketArt, palette);
+
+/**
+ * Each stretch when a model cannot be used on this account, marked over the account's lane: its
+ * words, then a bracket from where it starts to where the model comes back.
+ */
+export function ModelGaps({ gaps, testID }: { gaps: readonly ModelGap[]; testID?: string }) {
   const [width, setWidth] = useState(0);
   const measure = useCallback((event: LayoutChangeEvent) => {
     setWidth(Math.round(event.nativeEvent.layout.width));
   }, []);
+  const labels = useMemo(
+    () =>
+      gaps.map(
+        (gap): LaneLabel => ({
+          at: (gap.start + gap.end) / 2,
+          parts: [{ text: gap.label, tone: "danger" }],
+        }),
+      ),
+    [gaps],
+  );
   return (
-    <View
-      style={styles.modelLane}
-      onLayout={measure}
-      accessibilityRole="image"
-      accessibilityLabel={label}
-      testID={testID}
-    >
-      {width > 0 ? (
-        <ThemedLaneArt
-          runway={runway}
-          width={width}
-          height={MODEL_LANE_HEIGHT}
-          mini
-          testID={testID}
-        />
-      ) : null}
+    <View testID={testID}>
+      <LaneLabels labels={labels} testID={testID ? `${testID}-text` : undefined} />
+      <View style={styles.bracket} onLayout={measure}>
+        {width > 0 ? <ThemedBracketArt gaps={gaps} width={width} /> : null}
+      </View>
     </View>
   );
-});
+}
 
 // Non-breaking spaces, so the copy measured on its own keeps the spaces it has between labels.
 const SEPARATOR = "\u00a0·\u00a0";
@@ -519,6 +543,7 @@ export function LaneLabels({ labels, testID }: { labels: readonly LaneLabel[]; t
                   key={part.text}
                   style={[
                     part.tone === "warning" && styles.labelWarning,
+                    part.tone === "danger" && styles.labelDanger,
                     part.tone === "muted" && styles.labelMuted,
                   ]}
                 >
@@ -668,7 +693,7 @@ export function LaneSwatch({ sample }: { sample: LaneSample }) {
 
 const styles = StyleSheet.create((theme) => ({
   lane: { height: LANE_HEIGHT + PIN_HEAD + LEADER },
-  modelLane: { height: MODEL_LANE_HEIGHT, marginTop: 4 },
+  bracket: { height: BRACKET_HEIGHT, marginTop: 1 },
   labels: { height: LABEL_LINE, marginTop: 1 },
   label: {
     position: "absolute",
@@ -681,6 +706,7 @@ const styles = StyleSheet.create((theme) => ({
   // Spans the row, so a measured label is bounded by the lane like a placed one.
   measuring: { position: "absolute", top: 0, left: 0, right: 0, height: LABEL_LINE, opacity: 0 },
   labelWarning: { color: theme.colors.statusWarning },
+  labelDanger: { color: theme.colors.destructive },
   labelMuted: { color: theme.colors.foregroundExtraMuted },
   axis: { height: 16, marginBottom: 1 },
   axisText: {

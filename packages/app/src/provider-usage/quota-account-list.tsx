@@ -24,14 +24,14 @@ import { ProviderResetControl } from "./reset-control";
 import { formatCountdown, formatResetMoment, formatUtcMoment } from "./reset-time";
 import {
   dayTicks,
-  modelLanes,
+  modelLimits,
   runwayDescription,
   runwayLabels,
   runwaySummary,
   runwayValue,
   type DayTick,
 } from "./runway";
-import { DayAxis, LaneLabels, ModelLane, RunwayLane } from "./runway-lane";
+import { DayAxis, LaneLabels, ModelGaps, RunwayLane } from "./runway-lane";
 import { deriveTone } from "./tone";
 import type { ProviderUsageTone, ProviderUsageView } from "./types";
 
@@ -161,10 +161,14 @@ function AccountRow({
   const bleed = useSectionDividerBleed();
 
   const value = runwayValue(account, runway);
-  const models = useMemo(() => modelLanes(account, now), [account, now]);
+  const limits = useMemo(() => modelLimits(account, runway, now), [account, runway, now]);
   const labels = useMemo(() => runwayLabels(account, runway, now), [account, runway, now]);
   const summary = runwaySummary(account, runway, now);
-  const description = `${account.name}, next 7 days: ${runwayDescription(runway, now)}`;
+  const description = [
+    `${account.name}, next 7 days: ${runwayDescription(runway, now)}`,
+    ...limits.gaps.map((gap) => gap.label),
+    ...limits.chips.map((chip) => chip.text),
+  ].join(". ");
   return (
     <View
       style={[
@@ -224,6 +228,10 @@ function AccountRow({
         ) : null}
       </View>
       <Pressable onPress={toggle} focusable={false} style={styles.indent}>
+        {/* When a model this account limits on its own cannot be used, marked on the one lane. */}
+        {limits.gaps.length > 0 ? (
+          <ModelGaps gaps={limits.gaps} testID={`global-quota-model-gaps-${account.providerId}`} />
+        ) : null}
         <RunwayLane
           runway={runway}
           ticks={ticks}
@@ -231,20 +239,25 @@ function AccountRow({
           testID={`global-quota-lane-${account.providerId}`}
         />
         <LaneLabels labels={labels} testID={`global-quota-summary-${account.providerId}`} />
-        {/* Each model whose own limit is below the account's gets a thin lane of its own. */}
-        {models.map((model) => (
-          <View key={model.family}>
-            <ModelLane
-              runway={model.runway}
-              label={`${model.name} only, next 7 days: ${runwayDescription(model.runway, now)}`}
-              testID={`global-quota-model-${account.providerId}-${model.family}`}
-            />
-            <LaneLabels
-              labels={model.labels}
-              testID={`global-quota-model-summary-${account.providerId}-${model.family}`}
-            />
+        {/* Each such model's own number, beside the account's lane that stays the reading. */}
+        {limits.chips.length > 0 ? (
+          <View style={styles.chips} testID={`global-quota-models-${account.providerId}`}>
+            {limits.chips.map((chip) => (
+              <Text
+                key={chip.family}
+                style={[
+                  styles.chip,
+                  chip.tone === "warning" && styles.chipWarning,
+                  chip.tone === "danger" && styles.chipDanger,
+                ]}
+                numberOfLines={1}
+                testID={`global-quota-model-${account.providerId}-${chip.family}`}
+              >
+                {chip.text}
+              </Text>
+            ))}
           </View>
-        ))}
+        ) : null}
       </Pressable>
       {expanded ? (
         <AccountDetail account={account} now={now} serverId={serverId} canReset={!action} />
@@ -593,6 +606,19 @@ const styles = StyleSheet.create((theme) => ({
     fontVariant: ["tabular-nums"],
   },
   indent: { marginLeft: INDENT },
+  chips: { flexDirection: "row", flexWrap: "wrap", gap: 6, marginTop: 4 },
+  chip: {
+    borderWidth: 1,
+    borderRadius: 999,
+    borderColor: theme.colors.foregroundExtraMuted,
+    paddingHorizontal: 7,
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.sm - 1,
+    lineHeight: 16,
+    fontVariant: ["tabular-nums"],
+  },
+  chipWarning: { color: theme.colors.statusWarning, borderColor: theme.colors.statusWarning },
+  chipDanger: { color: theme.colors.destructive, borderColor: theme.colors.destructive },
   detail: { gap: theme.spacing[3], paddingTop: theme.spacing[2] },
   status: { color: theme.colors.statusWarning, fontSize: theme.fontSize.sm - 1 },
   windowTop: { flexDirection: "row", alignItems: "baseline", gap: theme.spacing[1] },
