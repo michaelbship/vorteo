@@ -1531,6 +1531,14 @@ export const ru: TranslationResources = {
       done: "Простаивает",
       waiting: "Ждёт других",
     },
+    threads: {
+      show: "Показать потоки: {{count}}",
+      hide: "Скрыть потоки",
+      untitled: "Поток без названия",
+      foldHint:
+        "Потоков: {{count}}. Нажмите на число, чтобы развернуть их под этим рабочим пространством.",
+      openQuestions: "Открытых вопросов: {{count}}",
+    },
     display: {
       showBackground: "Показать фоновые пространства",
       trigger: "Настройки отображения",

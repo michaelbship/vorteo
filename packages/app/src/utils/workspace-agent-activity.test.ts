@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import type { Agent } from "@/stores/session-store";
-import { buildWorkspaceAgentActivityIndex } from "./workspace-agent-activity";
+import {
+  buildWorkspaceAgentActivityIndex,
+  buildWorkspaceThreadRows,
+} from "./workspace-agent-activity";
 
 function agent(input: {
   id: string;
@@ -14,6 +17,9 @@ function agent(input: {
   pendingPermissionCount?: number;
   archivedAt?: string | null;
   parentAgentId?: string | null;
+  title?: string | null;
+  tasks?: Agent["tasks"];
+  questions?: Agent["questions"];
 }): Agent {
   return {
     serverId: "host-a",
@@ -62,6 +68,9 @@ function agent(input: {
     archivedAt: input.archivedAt ? new Date(input.archivedAt) : null,
     parentAgentId: input.parentAgentId ?? null,
     labels: {},
+    ...(input.title !== undefined ? { title: input.title } : {}),
+    ...(input.tasks ? { tasks: input.tasks } : {}),
+    ...(input.questions ? { questions: input.questions } : {}),
   };
 }
 
@@ -318,5 +327,92 @@ describe("workspace agent activity index", () => {
       status: "needs_input",
       enteredAt: new Date("2026-06-01T10:05:00.000Z"),
     });
+  });
+});
+
+describe("workspace thread rows", () => {
+  it("lists a workspace's own threads, each in its own state, most urgent first", () => {
+    const at = (minute: number) => `2026-01-01T00:${String(minute).padStart(2, "0")}:00.000Z`;
+    const open = {
+      phase: "open",
+      turnId: "t",
+      startedAt: null,
+      cancellationRequestId: null,
+    } as const;
+    const agents = new Map(
+      [
+        agent({ id: "working", workspaceId: "w", status: "running", turn: open, updatedAt: at(5) }),
+        agent({
+          id: "approval",
+          workspaceId: "w",
+          status: "running",
+          turn: open,
+          updatedAt: at(1),
+          pendingPermissionCount: 1,
+        }),
+        agent({ id: "seen", workspaceId: "w", updatedAt: at(9) }),
+        agent({
+          id: "finished",
+          workspaceId: "w",
+          updatedAt: at(2),
+          requiresAttention: true,
+          attentionReason: "finished",
+        }),
+        agent({
+          id: "on-review",
+          workspaceId: "w",
+          updatedAt: at(3),
+          tasks: [{ id: "t1", text: "Ship", status: "review", completed: false }] as Agent["tasks"],
+        }),
+        agent({ id: "archived", workspaceId: "w", updatedAt: at(8), archivedAt: at(8) }),
+        agent({
+          id: "child",
+          workspaceId: "w",
+          status: "running",
+          turn: open,
+          updatedAt: at(7),
+          parentAgentId: "working",
+        }),
+        agent({ id: "elsewhere", workspaceId: "x", updatedAt: at(6) }),
+      ].map((entry) => [entry.id, entry]),
+    );
+    const rows = buildWorkspaceThreadRows(agents, "w");
+    expect(rows.map((row) => [row.agentId, row.state])).toEqual([
+      ["approval", "needs_input"],
+      ["finished", "attention"],
+      ["working", "running"],
+      ["on-review", "waiting"],
+      ["seen", "done"],
+    ]);
+  });
+
+  it("puts the newest first within a state and counts each thread's open questions", () => {
+    const agents = new Map(
+      [
+        agent({ id: "older", workspaceId: "w", updatedAt: "2026-01-01T00:01:00.000Z" }),
+        agent({
+          id: "newer",
+          workspaceId: "w",
+          updatedAt: "2026-01-01T00:02:00.000Z",
+          questions: [
+            {
+              id: "00000000-0000-4000-8000-000000000001",
+              question: "Which?",
+              why: "It decides.",
+              recommendedDefault: "A",
+              askedAt: "2026-01-01T00:02:00.000Z",
+              askedBy: "newer",
+              status: "open",
+            },
+          ],
+        }),
+      ].map((entry) => [entry.id, entry]),
+    );
+    expect(
+      buildWorkspaceThreadRows(agents, "w").map((row) => [row.agentId, row.openQuestions]),
+    ).toEqual([
+      ["newer", 1],
+      ["older", 0],
+    ]);
   });
 });

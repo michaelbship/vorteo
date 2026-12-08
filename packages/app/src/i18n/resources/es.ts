@@ -1654,6 +1654,13 @@ export const es: TranslationResources = {
       done: "Inactivo",
       waiting: "En espera",
     },
+    threads: {
+      show: "Mostrar {{count}} hilos",
+      hide: "Ocultar hilos",
+      untitled: "Hilo sin título",
+      foldHint: "{{count}} hilos. Pulsa el número para desplegarlos bajo este espacio de trabajo.",
+      openQuestions: "{{count}} preguntas abiertas",
+    },
     display: {
       showBackground: "Mostrar espacios en segundo plano",
       trigger: "Preferencias de visualización",
