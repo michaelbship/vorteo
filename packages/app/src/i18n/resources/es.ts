@@ -609,7 +609,60 @@ export const es: TranslationResources = {
       withTokens: "Contexto compactado (tokens{{tokens}}K)",
       completed: "Contexto compactado",
     },
-    profileSwitch: en.message.profileSwitch,
+    // The switch marker and lookup notes stay draft English; the dialog has its own wording.
+    profileSwitch: {
+      ...en.message.profileSwitch,
+      confirm: {
+        title: "Cambiar a {{name}}",
+        lead: {
+          session: "Este hilo pasa a {{name}} con toda su conversación",
+          record: "Este hilo continúa en {{name}} en una sesión nueva",
+        },
+        goes: {
+          label: "Va con el hilo",
+          session: "La sesión completa: cada mensaje, resultado de herramienta y contexto anterior",
+          sessionFallback:
+            "Si el proveedor no puede moverla, allí empieza una sesión nueva con los mensajes recientes",
+          messages: "Mensajes recientes, tantos como quepan en el nuevo modelo",
+          ran: "Una lista de lo que ejecutó el hilo, con cada comando tal como se escribió",
+          thread: "Lista de tareas, diario y preguntas abiertas",
+        },
+        stays: {
+          label: "Se queda atrás",
+          toolResults: "Resultados de herramientas, como archivos leídos y salidas de comandos",
+          toolResultsLookup: "La nueva sesión puede consultarlos si lo permites abajo",
+          attachments: "Adjuntos",
+          providerState: "El estado privado de sesión del proveedor anterior",
+        },
+        lookups: {
+          label: "Permitir que la nueva sesión consulte resultados de herramientas anteriores",
+          onRequest: "Se envían al nuevo proveedor cuando los pide con su herramienta de historial",
+          offOnly:
+            "Desactivarlo solo detiene la herramienta de historial: una sesión que puede ejecutar comandos en este equipo aún podría leerlos",
+          declined: "No lo permitiste en un cambio anterior de este hilo",
+        },
+        mind: {
+          label: "Ten en cuenta",
+          tokens:
+            "La nueva cuenta vuelve a leer la conversación, lo que consume tokens adicionales",
+          when: "Conviene cuando una cuenta llega a su límite, no como rutina",
+          goal: "Si el hilo tiene un objetivo, revísalo después de cambiar: puede llegar en pausa o haber que definirlo de nuevo",
+        },
+        busy: {
+          title: "Este hilo sigue trabajando",
+          lead: "Detener turno y cambiar funciona como Detener",
+          cancels: "Cancela el turno actual",
+          declines: "Rechaza las solicitudes de permiso abiertas",
+          pauses: "Pone en pausa un objetivo activo",
+          resume: "Reanúdalo después de cambiar si quieres que continúe",
+        },
+        switch: "Cambiar en este hilo",
+        switching: "Cambiando...",
+        stopAndSwitch: "Detener turno y cambiar",
+        stopping: "Deteniendo turno...",
+        newTask: "Mejor una tarea nueva",
+      },
+    },
   },
   importConversations: {
     offline:

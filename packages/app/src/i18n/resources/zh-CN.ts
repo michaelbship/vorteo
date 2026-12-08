@@ -585,7 +585,57 @@ export const zhCN: TranslationResources = {
       withTokens: "上下文已压缩（{{tokens}}K tokens）",
       completed: "上下文已压缩",
     },
-    profileSwitch: en.message.profileSwitch,
+    // The switch marker and lookup notes stay draft English; the dialog has its own wording.
+    profileSwitch: {
+      ...en.message.profileSwitch,
+      confirm: {
+        title: "切换到 {{name}}",
+        lead: {
+          session: "此话题将连同整个对话移到 {{name}}",
+          record: "此话题将在 {{name}} 的新会话中继续",
+        },
+        goes: {
+          label: "随话题一起移动",
+          session: "整个会话：每条消息、工具结果和更早的上下文",
+          sessionFallback: "如果提供方无法移动它，将在那里用最近的消息开始新会话",
+          messages: "最近的消息，数量以新模型能容纳为限",
+          ran: "话题运行过的内容列表，每条命令保持原样",
+          thread: "清单、日志和待答问题",
+        },
+        stays: {
+          label: "留在原处",
+          toolResults: "工具结果，例如读取的文件和命令输出",
+          toolResultsLookup: "如果你在下方允许，新会话可以查阅它们",
+          attachments: "附件",
+          providerState: "原提供方的私有会话状态",
+        },
+        lookups: {
+          label: "允许新会话查阅更早的工具结果",
+          onRequest: "新提供方用历史工具请求时才会发送给它",
+          offOnly: "关闭只会停用历史工具：能在这台电脑上运行命令的会话仍可能读到它们",
+          declined: "你在此话题之前的一次切换中没有允许",
+        },
+        mind: {
+          label: "请注意",
+          tokens: "新账号会重新读取对话，这会消耗额外的 token",
+          when: "适合在账号达到限额时使用，不宜作为常规操作",
+          goal: "如果话题有目标，请在切换后检查：它可能处于暂停状态，或需要重新设置",
+        },
+        busy: {
+          title: "此话题仍在工作",
+          lead: "“停止回合并切换”与“停止”的作用相同",
+          cancels: "取消当前回合",
+          declines: "拒绝所有未处理的权限请求",
+          pauses: "暂停进行中的目标",
+          resume: "如果想让它继续，请在切换后恢复",
+        },
+        switch: "在此话题中切换",
+        switching: "正在切换...",
+        stopAndSwitch: "停止回合并切换",
+        stopping: "正在停止回合...",
+        newTask: "改为新任务",
+      },
+    },
   },
   importConversations: {
     offline: "Vorteo 现在无法连接服务器。连接恢复后会继续。",

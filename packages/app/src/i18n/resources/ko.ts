@@ -500,7 +500,58 @@ export const ko: TranslationResources = {
       withTokens: "컨텍스트가 압축되었습니다 ({{tokens}}K 토큰)",
       completed: "컨텍스트가 압축되었습니다",
     },
-    profileSwitch: en.message.profileSwitch,
+    // The switch marker and lookup notes stay draft English; the dialog has its own wording.
+    profileSwitch: {
+      ...en.message.profileSwitch,
+      confirm: {
+        title: "{{name}}(으)로 전환",
+        lead: {
+          session: "이 스레드는 대화 전체와 함께 {{name}}(으)로 이동합니다",
+          record: "이 스레드는 {{name}}의 새 세션에서 계속됩니다",
+        },
+        goes: {
+          label: "스레드와 함께 이동",
+          session: "세션 전체: 모든 메시지, 도구 결과, 이전 컨텍스트",
+          sessionFallback: "제공자가 옮길 수 없으면 최근 메시지를 가진 새 세션이 시작됩니다",
+          messages: "최근 메시지(새 모델에 들어가는 만큼)",
+          ran: "스레드가 실행한 항목 목록(각 명령은 작성된 그대로)",
+          thread: "체크리스트, 저널, 열린 질문",
+        },
+        stays: {
+          label: "남는 것",
+          toolResults: "도구 결과(읽은 파일, 명령 출력 등)",
+          toolResultsLookup: "아래에서 허용하면 새 세션이 조회할 수 있습니다",
+          attachments: "첨부 파일",
+          providerState: "이전 제공자의 비공개 세션 상태",
+        },
+        lookups: {
+          label: "새 세션이 이전 도구 결과를 조회하도록 허용",
+          onRequest: "새 제공자가 기록 도구로 요청할 때 전송됩니다",
+          offOnly:
+            "끄면 기록 도구만 중지됩니다. 이 컴퓨터에서 명령을 실행할 수 있는 세션은 여전히 읽을 수 있습니다",
+          declined: "이 스레드의 이전 전환에서 허용하지 않았습니다",
+        },
+        mind: {
+          label: "유의할 점",
+          tokens: "새 계정이 대화를 다시 읽으므로 토큰이 추가로 사용됩니다",
+          when: "평소가 아니라 계정이 한도에 도달했을 때 적합합니다",
+          goal: "스레드에 목표가 있으면 전환 후 확인하세요. 일시 중지된 상태로 오거나 다시 설정해야 할 수 있습니다",
+        },
+        busy: {
+          title: "이 스레드는 아직 작업 중입니다",
+          lead: "'턴 중지 후 전환'은 '중지'처럼 동작합니다",
+          cancels: "현재 턴을 취소합니다",
+          declines: "열려 있는 권한 요청을 거부합니다",
+          pauses: "활성 목표를 일시 중지합니다",
+          resume: "계속하려면 전환 후 다시 시작하세요",
+        },
+        switch: "이 스레드에서 전환",
+        switching: "전환 중...",
+        stopAndSwitch: "턴 중지 후 전환",
+        stopping: "턴 중지 중...",
+        newTask: "대신 새 작업",
+      },
+    },
   },
   importConversations: {
     offline: "Vorteo가 지금 서버에 연결할 수 없습니다. 다시 연결되면 이어서 진행합니다.",

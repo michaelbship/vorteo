@@ -989,19 +989,52 @@ export const en = {
       goalObjective: "Goal: {{objective}}",
       confirm: {
         title: "Switch to {{name}}",
-        warning:
-          "Switching moves this thread to the selected account or profile. Where the provider allows it, on the same account or between two accounts of the same provider, the whole session moves with it. Otherwise it starts a new session there and carries recent messages and a list of what the thread ran, with each command as it was written, up to a size that depends on the new model; tool results, attachments and provider-private state are not carried. Either way the new account reads the conversation again, which uses extra tokens, so avoid switching routinely. It is a good option when one of your accounts reaches its limit.",
+        lead: {
+          session: "This thread moves to {{name}} with its whole conversation",
+          record: "This thread continues on {{name}} in a new session",
+        },
+        goes: {
+          label: "Goes with the thread",
+          session: "The whole session: every message, tool result and earlier context",
+          sessionFallback:
+            "If the provider cannot move it, a new session starts there with recent messages instead",
+          messages: "Recent messages, as many as fit the new model",
+          ran: "A list of what the thread ran, with each command as it was written",
+          thread: "Checklist, journal and open questions",
+        },
+        stays: {
+          label: "Stays behind",
+          toolResults: "Tool results, such as files it read and command output",
+          toolResultsLookup: "The new session can look them up if you allow it below",
+          attachments: "Attachments",
+          providerState: "The old provider's private session state",
+        },
+        lookups: {
+          label: "Let the new session look up earlier tool results",
+          onRequest: "They go to the new provider when it asks for them with its history tool",
+          offOnly:
+            "Off stops the history tool only: a session that can run commands on this computer could still read them",
+          declined: "You did not allow this on an earlier switch of this thread",
+        },
+        mind: {
+          label: "Keep in mind",
+          tokens: "The new account reads the conversation again, which uses extra tokens",
+          when: "Best when an account reaches its limit, not as a routine",
+          goal: "If the thread has a goal, check it after switching: it can arrive paused or need setting again",
+        },
+        busy: {
+          title: "This thread is still working",
+          lead: "Stop turn and switch works like Stop",
+          cancels: "Cancels the current turn",
+          declines: "Declines any open permission requests",
+          pauses: "Pauses an active goal",
+          resume: "Resume it after switching if you want it to continue",
+        },
         switch: "Switch in this thread",
         switching: "Switching...",
         stopAndSwitch: "Stop turn and switch",
         stopping: "Stopping turn...",
-        busy: "This thread is still working. Stop turn and switch works like Stop: it cancels the current turn, declines any open permission requests and pauses an active goal, then switches. Resume the goal after switching if you want it to continue.",
-        busyGoalFollows:
-          "This thread is still working. Stop turn and switch works like Stop: it cancels the current turn, declines any open permission requests and pauses an active goal, then switches. The goal comes with the thread where Vorteo can carry it, and stays paused; resume it there if you want it to continue. Where it cannot, the switch line says so and how to set it again.",
         newTask: "New task instead",
-        historyLookups:
-          "Let the new session look up this thread's earlier tool results, such as files it read and command output, with its history tool. They may come from another provider, so this sends them to the new one when it asks. Turning it off stops the history tool only: a session that can run commands on this computer could still read them.",
-        historyLookupsDeclined: "You did not allow this on an earlier switch of this thread.",
       },
       historyLookup: {
         all: "The new session can look up this thread's earlier tool results, including those from another provider.",
