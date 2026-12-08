@@ -147,7 +147,9 @@ const QUEUES: readonly QueueDefinition[] = [
     id: "services",
     dismissalQueue: "maintenance-service",
     noun: "service maintenance request",
-    jobs: (state) => state.serviceQueue?.jobs ?? [],
+    // A failure a later reviewed recovery resolved no longer counts. When that recovery itself
+    // failed, having found the service ready on its previous runtime, nothing else supersedes it.
+    jobs: (state) => (state.serviceQueue?.jobs ?? []).filter((job) => !job.resolvedBy),
     targetKey: byTarget as TargetKey<ReviewableJob>,
     card: "services",
     pane: "system.overview",
