@@ -433,16 +433,18 @@ test.skipIf(process.platform !== "darwin")(
     function fixture(
       effectiveConfig: Record<string, unknown> = safeConfig,
       userAgent = "codex/0.162.1",
+      resumeReply: () => unknown = () => response,
     ) {
       const rpc = createFakeCodexAppServer({
         initialize: () => ({ userAgent }),
         "config/read": () => ({ config: effectiveConfig }),
         "thread/start": () => response,
-        "thread/resume": () => response,
+        "thread/resume": resumeReply,
       });
       const provider = new CodexAppServerAgentClient(createTestLogger(), runtimeSettings, {
         customProvider,
         factoryManagedAccount: authority,
+        findThreadWriter: async () => ({ kind: "chatgpt_desktop" }),
       });
       interface NativeSpawnOptions {
         factoryBoundary: typeof boundary;
@@ -566,6 +568,17 @@ test.skipIf(process.platform !== "darwin")(
       );
       await expect(customCommand.createSession(config)).rejects.toThrow(
         /unverified native command/,
+      );
+
+      // A Factory thread another program holds is named like any other, but never copied.
+      const held = fixture(safeConfig, undefined, () => ({
+        __jsonRpcError: { code: -32600, message: "thread thread-1 already has an active writer" },
+      }));
+      await expect(held.provider.resumeSession(handle, undefined, launchContext)).rejects.toSatisfy(
+        (error) =>
+          error instanceof NativeSessionBusyError &&
+          error.holder?.kind === "chatgpt_desktop" &&
+          !error.canContinueInCopy,
       );
     } finally {
       await Promise.all(sessions.map((session) => session.close()));

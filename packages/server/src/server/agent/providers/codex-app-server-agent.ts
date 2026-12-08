@@ -4701,6 +4701,8 @@ export class CodexAppServerAgentSession implements AgentSession {
       this.verifyGovernedThreadResponse(response, this.currentThreadId);
       this.rememberResolvedSandboxPolicy(response);
     } catch (error) {
+      // Before the Factory and automatic exits below, so a Factory owner is told too.
+      await this.throwIfHeldElsewhere(error, this.currentThreadId, automaticRecoveryPermit);
       // Never unarchive/resume in the automatic path, even after a native lookup error.
       if (!this.mayUnarchive(automaticRecoveryPermit)) throw error;
       const threadId = this.currentThreadId;
@@ -4720,14 +4722,21 @@ export class CodexAppServerAgentSession implements AgentSession {
         return;
       }
       this.logger.warn({ error, threadId }, "Failed to resume persisted Codex thread");
-      throw await this.resumeFailure(error, threadId, message);
+      throw new Error(`Failed to resume Codex thread ${threadId}: ${message}`, { cause: error });
     }
   }
 
-  /** A refused resume, naming the program that holds the thread when that is the reason. */
-  private async resumeFailure(error: unknown, threadId: string, message: string): Promise<Error> {
-    if (!isCodexWriterConflict(error))
-      return new Error(`Failed to resume Codex thread ${threadId}: ${message}`, { cause: error });
+  /**
+   * A resume refused because another program writes the thread becomes a busy refusal naming
+   * that program. The automatic path keeps the native error: no owner reads it there.
+   */
+  private async throwIfHeldElsewhere(
+    error: unknown,
+    threadId: string,
+    automaticRecoveryPermit: QuotaAdmissionPermit | undefined,
+  ): Promise<void> {
+    if (automaticRecoveryPermit || !isCodexWriterConflict(error)) return;
+    this.logger.warn({ error, threadId }, "Codex thread is held by another program");
     const findWriter = this.deps.findThreadWriter ?? findCodexThreadWriter;
     let holder: NativeSessionHolder | null = null;
     try {
@@ -4735,7 +4744,7 @@ export class CodexAppServerAgentSession implements AgentSession {
     } catch {
       // Naming the holder is best effort; the refusal stands without it.
     }
-    return new NativeSessionBusyError({
+    throw new NativeSessionBusyError({
       provider: CODEX_PROVIDER,
       sessionId: threadId,
       holder,
