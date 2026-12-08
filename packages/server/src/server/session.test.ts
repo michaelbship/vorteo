@@ -21,7 +21,7 @@ import {
 import { tmpdir } from "os";
 import { basename, join, resolve as resolvePath } from "path";
 import pino from "pino";
-import { NativeSessionBusyError } from "./agent/native-session-busy.js";
+import { NativeSessionBusyError, NativeSessionMissingError } from "./agent/native-session-busy.js";
 import { afterEach, describe, expect, test, vi } from "vitest";
 
 import {
@@ -261,6 +261,24 @@ test("a send refused for a held native session carries the refusal; a service ca
     }),
   });
   agentStorage.get.mockImplementation(async () => record);
+
+  // A provider that no longer has the conversation is refused the same way, with its own action.
+  agentManager.resumeAgentFromPersistence.mockImplementationOnce(async () => {
+    throw new NativeSessionMissingError({ provider: "claude", sessionId: "held-thread" });
+  });
+  await owner.handleMessage({
+    type: "send_agent_message_request",
+    requestId: "send-missing",
+    agentId,
+    text: "continue the build",
+  });
+  expect(messages).toContainEqual({
+    type: "send_agent_message_response",
+    payload: expect.objectContaining({
+      requestId: "send-missing",
+      refusal: { kind: "native_session_missing", sessionId: "held-thread", canStartFresh: true },
+    }),
+  });
 
   const serviceMessages: SessionOutboundMessage[] = [];
   const service = createSessionForTest({

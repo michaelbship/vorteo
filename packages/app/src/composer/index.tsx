@@ -1,7 +1,7 @@
 import { FLOATING_PANEL_INSET } from "@/styles/floating-panel";
 import { ComposerSendError } from "@/execution-installation/maintenance-status";
 import type { NativeSessionRefusal } from "@getpaseo/protocol/messages";
-import { NativeSessionBusyNotice } from "./native-session-busy-notice";
+import { NativeSessionBusyNotice, NativeSessionMissingNotice } from "./native-session-busy-notice";
 import { ComposerQueuedNotice, requestQueueReview } from "@/message-queue/queue-review";
 import { COLUMN_COMPOSER_INSET } from "@/agent-stream/columns/geometry";
 import { StreamColumnWidthContext } from "@/agent-stream/columns/layout";
@@ -198,6 +198,12 @@ import {
   resolveWorkspaceFileDrop,
   type WorkspaceFileDragPayload,
 } from "@/attachments/workspace-file-drag";
+
+/** The notice for each refusal kind a host may send; kinds added later fall back to the text. */
+const NATIVE_REFUSAL_NOTICES: Record<string, typeof NativeSessionBusyNotice | undefined> = {
+  native_session_busy: NativeSessionBusyNotice,
+  native_session_missing: NativeSessionMissingNotice,
+};
 
 const composerImageAttachmentPersister: Pick<
   AttachmentPersister,
@@ -2541,16 +2547,16 @@ function ComposerContentImpl({
       }),
     [handleSubmit, textSource, cwd],
   );
-  const busyRefusal =
-    sendFailure?.refusal?.kind === "native_session_busy" ? sendFailure.refusal : null;
+  const nativeRefusal = sendFailure?.refusal ?? null;
   const sendErrorNode = useMemo(() => {
-    // Failed, held, busy elsewhere or queued (#720): each renders differently.
-    if (busyRefusal && agentId) {
+    // Failed, held, busy elsewhere, lost or queued (#720): each renders differently.
+    const Notice = nativeRefusal ? NATIVE_REFUSAL_NOTICES[nativeRefusal.kind] : undefined;
+    if (Notice && nativeRefusal && agentId) {
       return (
-        <NativeSessionBusyNotice
+        <Notice
           serverId={serverId}
           agentId={agentId}
-          refusal={busyRefusal}
+          refusal={nativeRefusal}
           onSend={sendDraftAgain}
           sending={isProcessing}
         />
@@ -2572,7 +2578,7 @@ function ComposerContentImpl({
     );
   }, [
     agentId,
-    busyRefusal,
+    nativeRefusal,
     hasAgent,
     isProcessing,
     ownerCommandIntent,

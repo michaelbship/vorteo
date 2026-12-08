@@ -147,7 +147,13 @@ import {
 } from "./rewind.js";
 import { normalizeProviderReplayTimestamp } from "../../provider-history-timestamps.js";
 import { ClaudeMemoryPoolError, claudeMemoryPoolDirectory } from "./memory-pool.js";
-import { claudeConfigDir, claudeProjectDirSync, claudeTranscriptPath } from "./project-dir.js";
+import {
+  claudeConfigDir,
+  claudeProjectDirSync,
+  claudeTranscriptPath,
+  findClaudeTranscript,
+} from "./project-dir.js";
+import { NativeSessionMissingError } from "../../native-session-busy.js";
 import { readClaudeGoal } from "./goal.js";
 import { carryClaudeSession, readClaudeSettingsEnv, sameFile } from "./session-carry.js";
 import {
@@ -772,6 +778,8 @@ interface ClaudeOptionsLogSummary {
 const MAX_RECENT_STDERR_CHARS = 4000;
 const STDERR_FLUSH_WAIT_MS = 150;
 const STDERR_FLUSH_POLL_INTERVAL_MS = 10;
+// A send checks the transcript and its turn checks again a moment later; one lookup serves both.
+const TRANSCRIPT_RECHECK_MS = 60_000;
 
 function summarizeClaudeOptionsForLog(options: ClaudeOptions): ClaudeOptionsLogSummary {
   const systemPromptRaw = options.systemPrompt;
@@ -3078,6 +3086,10 @@ class ClaudeAgentSession implements AgentSession {
   private readonly rewindTurnAnchors: ClaudeRewindTurnAnchor[] = [];
   private readonly rewindSdk: ClaudeRewindSdk;
   private pendingFreshSessionId: string | null = null;
+  /** The saved conversation the last check found gone; no Claude process is started for it. */
+  private lostConversationId: string | null = null;
+  /** The saved conversation whose transcript the last check found, and when. */
+  private transcriptSeen: { sessionId: string; at: number } | null = null;
   private readonly protectedNativeIds = new Set<string>();
   private recentStderr = "";
   private closed = false;
@@ -3884,6 +3896,9 @@ class ClaudeAgentSession implements AgentSession {
   }
 
   async listCommands(): Promise<AgentSlashCommand[]> {
+    // Opening a thread lists its commands, which starts Claude; a lost conversation would make
+    // that process exit with an error in the thread before the owner sends anything.
+    await this.verifyResumableConversation();
     const q = await this.ensureQuery();
     const commands = await q.supportedCommands();
     const commandMap = new Map<string, AgentSlashCommand>();
@@ -4369,8 +4384,58 @@ class ClaudeAgentSession implements AgentSession {
     this.logger.info("Claude account upgraded to full sign-in; the next query uses it");
   }
 
+  /**
+   * Before a new Claude process resumes a saved conversation, refuses when Claude no
+   * longer has its transcript (deleted after its retention period, 30 days by default), so the
+   * message is not sent into a conversation that starts from nothing. One file check on the usual
+   * path, no transcript read; a check that itself fails never blocks the turn. Until a later check
+   * finds the transcript, no Claude process is started to resume the conversation.
+   */
+  async verifyResumableConversation(): Promise<void> {
+    if (this.closed || this.query || !this.claudeSessionId || this.pendingFreshSessionId) return;
+    const sessionId = this.claudeSessionId;
+    // Claude's ids are UUIDs; anything else is not looked up on disk.
+    if (!UUID_PATTERN.test(sessionId)) return;
+    const seen = this.transcriptSeen;
+    if (seen?.sessionId === sessionId && Date.now() - seen.at < TRANSCRIPT_RECHECK_MS) return;
+    const configDir = claudeConfigDir(this.harnessEnvironment);
+    let found: Awaited<ReturnType<typeof findClaudeTranscript>>;
+    try {
+      found = await findClaudeTranscript({ cwd: this.config.cwd, sessionId, configDir });
+    } catch (error) {
+      this.logger.warn({ err: error, sessionId }, "Could not check for the Claude transcript");
+      return;
+    }
+    if (!found.searched) {
+      this.logger.warn(
+        { sessionId, configDir },
+        "Claude's projects folder is missing; not checking for the transcript",
+      );
+      return;
+    }
+    if (!found.path) {
+      // Server log only, so a refusal that should not have happened can be traced.
+      this.logger.info(
+        { sessionId, configDir, expected: found.expected },
+        "Claude no longer has this conversation's transcript",
+      );
+      this.lostConversationId = sessionId;
+      throw new NativeSessionMissingError({ provider: "claude", sessionId });
+    }
+    this.lostConversationId = null;
+    this.transcriptSeen = { sessionId, at: Date.now() };
+  }
+
+  /** Resuming a conversation the check found gone would only start a Claude process that exits. */
+  private assertConversationNotLost(): void {
+    const lost = this.lostConversationId;
+    if (lost && lost === this.claudeSessionId && !this.pendingFreshSessionId)
+      throw new NativeSessionMissingError({ provider: "claude", sessionId: lost });
+  }
+
   private async ensureQuery(launchMode: PermissionMode = this.currentMode): Promise<Query> {
     this.assertOpen();
+    this.assertConversationNotLost();
     await this.ensureHistoryReady();
     this.assertOpen();
     this.adoptUpgradedSignIn();

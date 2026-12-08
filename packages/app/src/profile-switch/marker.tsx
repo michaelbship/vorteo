@@ -36,6 +36,7 @@ export const ProfileSwitchMarker = memo(function ProfileSwitchMarker({
   let label = t("message.profileSwitch.caption", labels);
   if (item.carryAbandoned) label = t("message.profileSwitch.captionCarryAbandoned", labels);
   else if (item.reason === "quota") label = t("message.profileSwitch.captionQuota", labels);
+  if (item.nativeSessionLost) label = t("message.profileSwitch.captionLost", labels);
   return (
     <View style={styles.container} testID="profile-switch-marker">
       <View style={styles.marker}>

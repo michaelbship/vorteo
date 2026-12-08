@@ -69,7 +69,12 @@ import type {
 import type { AgentToolResult } from "@getpaseo/plugin/server";
 import type { RuntimeCleanupCandidate } from "./idle-runtime-cleanup/index.js";
 import { ensureAgentLoaded } from "./agent-loading.js";
-import { nativeCopyRefusal } from "./native-session-busy.js";
+import {
+  findNativeSessionMissingError,
+  nativeCopyRefusal,
+  nativeRestartRefusal,
+  nativeRestartThreadRefusal,
+} from "./native-session-busy.js";
 import { projectTimelineRows, type ProjectedTimelineRow } from "./timeline-projection.js";
 import type { PluginLifecycle } from "../plugins/lifecycle/index.js";
 import { describeHookAgent, publishAgentStream } from "../plugins/lifecycle/index.js";
@@ -380,6 +385,8 @@ export interface AgentProfileSwitchInput {
   targetContextWindowTokens?: number;
   /** Captured without resuming the unavailable source account. Rechecked under the lifecycle lock. */
   storedSource?: { record: StoredAgentRecord; rows: AgentTimelineRow[] };
+  /** The provider lost the earlier conversation; the marker says so instead of a switch. */
+  nativeSessionLost?: boolean;
 }
 
 interface AgentProfileSwitchPreviewInput extends Pick<
@@ -5759,15 +5766,10 @@ export class AgentManager {
         "Recorded context replaces a carried conversation only after a turn failed on it and before any turn completed.",
         "carry-not-failed",
       );
-    const nativeSource = input.recordedContextOnly
-      ? null
-      : await this.locateNativeSwitchSession({
-          agentId,
-          sourceProvider: source.config.provider,
-          target: client,
-          persistence: existing ? existing.persistence : input.storedSource?.record.persistence,
-          launchEnv: existing?.launchEnv,
-        });
+    const nativeSource = await this.locateSwitchCarry(agentId, input, existing, {
+      sourceProvider: source.config.provider,
+      target: client,
+    });
     const launchContext = await this.buildLaunchContext(
       agentId,
       client,
@@ -5842,6 +5844,7 @@ export class AgentManager {
             carriedContextChars: handoff === null ? input.carriedContextChars : handoff.text.length,
             ...(nativeSession ? { nativeSession: true } : {}),
             ...(input.recordedContextOnly ? { carryAbandoned: true } : {}),
+            ...(input.nativeSessionLost ? { nativeSessionLost: true } : {}),
             ...(handoff ? { handoff: handoff.report } : {}),
           },
           // Another account may still refuse the carried session once it is used. A profile
@@ -6243,6 +6246,25 @@ export class AgentManager {
     });
     this.enqueueBackgroundPersist(agent);
     return marked;
+  }
+
+  /**
+   * What a switch could carry. Nothing when the owner chose recorded context, or when the provider
+   * lost the conversation and the switch starts a new session in its place.
+   */
+  private async locateSwitchCarry(
+    agentId: string,
+    input: AgentProfileSwitchInput,
+    existing: ActiveManagedAgent | undefined,
+    endpoints: { sourceProvider: AgentProvider; target: AgentClient },
+  ): Promise<NativeSessionLocation | null> {
+    if (input.recordedContextOnly || input.nativeSessionLost) return null;
+    return this.locateNativeSwitchSession({
+      agentId,
+      ...endpoints,
+      persistence: existing ? existing.persistence : input.storedSource?.record.persistence,
+      launchEnv: existing?.launchEnv,
+    });
   }
 
   /**
@@ -8099,6 +8121,93 @@ export class AgentManager {
     });
   }
 
+  /**
+   * Starts a new native session in the same thread when the provider no longer has the saved
+   * conversation (Claude deletes transcripts after its retention period). It goes through the
+   * account-switch path with nothing carried, so the thread keeps its id, settings, goal and
+   * checklist, and its marker, saved on the record, survives a reload. A request naming a session
+   * the thread no longer uses changes nothing, so a second press, or the same notice on another
+   * device, starts no second session. A loaded thread is checked again first, so a conversation
+   * the provider still has is never replaced.
+   */
+  startFreshNativeSession(agentId: string, input: { expectedSessionId: string }): Promise<void> {
+    return this.trackAgentRegistrationOperation(
+      this.runLifecycleMutation(agentId, async () => {
+        const record = await this.requireRegistry().get(agentId);
+        if (!record) throw new Error(`Agent not found: ${agentId}`);
+        const threadRefusal = nativeRestartThreadRefusal(record);
+        if (threadRefusal) throw new Error(threadRefusal);
+        // A new session has no id until its first turn, so a repeat finds none: nothing to do.
+        if (record.persistence?.sessionId !== input.expectedSessionId) return;
+        const refusal = nativeRestartRefusal(record);
+        if (refusal) throw new Error(refusal);
+        const live = this.agents.get(agentId);
+        if (live && (this.hasInFlightRun(agentId) || live.pendingPermissions.size > 0))
+          throw new Error("Wait for the current turn to finish, then start a new session.");
+        if (live && !(await this.conversationIsGone(live)))
+          throw new Error("This conversation is still available; send your message again.");
+        await this.switchAgentProfileInternal(agentId, {
+          config: { ...buildStoredAgentConfig(record), title: record.title ?? undefined },
+          reason: "manual",
+          carriedContextChars: 0,
+          nativeSessionLost: true,
+          // The lost conversation cannot be read; earlier switches keep their own history.
+          ...(live ? {} : { storedSource: { record, rows: [] } }),
+        });
+      }),
+    );
+  }
+
+  /**
+   * Before a send is recorded: refuses with a typed error when the loaded thread's provider no
+   * longer has the saved conversation, so the message is neither sent nor shown as sent.
+   */
+  assertResumableConversation(agentId: string): Promise<void> | undefined {
+    const agent = this.agents.get(agentId);
+    return agent ? this.resumableConversationCheck(agent)?.() : undefined;
+  }
+
+  /** Whether the provider's check finds the saved conversation gone; true without a check. */
+  private async conversationIsGone(agent: ActiveManagedAgent): Promise<boolean> {
+    const check = this.resumableConversationCheck(agent);
+    if (!check) return true;
+    try {
+      await check();
+      return false;
+    } catch (error) {
+      if (findNativeSessionMissingError(error)) return true;
+      throw error;
+    }
+  }
+
+  /**
+   * Starts the turn. A run started without the send path's check is refused first, before
+   * anything is sent; without a provider check the turn starts exactly as before.
+   */
+  private startCheckedTurn(
+    agent: ActiveManagedAgent,
+    handOff: OwnerCommandHandOff<AgentRunOptions>,
+  ): Promise<{ turnId: string }> {
+    const start = () => agent.session.startTurn(handOff.prompt, handOff.options);
+    const check = this.resumableConversationCheck(agent);
+    if (!check) return start();
+    // A refused check sent nothing, so the owner commands the turn carried are still to deliver.
+    return check().then(start, (error: unknown) => {
+      handOff.declined();
+      throw error;
+    });
+  }
+
+  /** The provider's check, or null when it has none; turn timing is then unchanged. */
+  private resumableConversationCheck(agent: ActiveManagedAgent): (() => Promise<void>) | null {
+    // A carried session whose first turn has not confirmed it is left to that switch's own
+    // failure handling; once confirmed, or after a profile change on one account, it is checked.
+    if (agent.profileSwitches?.at(-1)?.unconfirmedCarry) return null;
+    const session = agent.session;
+    const verify = session.verifyResumableConversation;
+    return verify ? () => verify.call(session) : null;
+  }
+
   /** A load that read the record before a native copy replaced its session resumes the copy. */
   private async followNativeCopy(
     handle: AgentPersistenceHandle,
@@ -8787,7 +8896,7 @@ export class AgentManager {
         await this.requireRegistry().recordFactoryAcceptanceReply(agentId, undefined);
       }
       handOff = this.handOff(agentId, prompt, options);
-      const result = await agent.session.startTurn(handOff.prompt, handOff.options);
+      const result = await this.startCheckedTurn(agent, handOff);
       if (pendingRun.settled) {
         throw new Error(`Agent ${agentId} run was canceled before its turn started`);
       }

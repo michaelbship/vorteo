@@ -395,6 +395,8 @@ export interface ProfileSwitchTimelineItem {
    * switch carried, and the thread continued in a new session. Older clients show a plain switch.
    */
   carryAbandoned?: boolean;
+  /** The provider no longer had the earlier conversation; the owner started a new session. */
+  nativeSessionLost?: boolean;
   /** What the recorded context held and left out. Absent when no recorded context was built. */
   handoff?: ProfileSwitchHandoffReport;
   /**
