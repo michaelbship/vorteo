@@ -64,6 +64,7 @@ import { InMemoryAgentTimelineStore } from "./agent-timeline-store.js";
 import { limitAgentTimelineItemContent } from "./agent-timeline-content.js";
 
 import { toAgentPayload } from "./agent-projections.js";
+import { importSessionFromPersistence } from "./provider-session-import.js";
 
 import { projectTimelineRows } from "./timeline-projection.js";
 
@@ -102,6 +103,7 @@ import type {
   ImportProviderSessionInput,
   ImportProviderSessionContext,
   ResolveAgentDefaultModeInput,
+  ConversationSettingsReading,
 } from "./agent-sdk-types.js";
 
 import type { PaseoToolCatalog } from "./tools/types.js";
@@ -7578,6 +7580,91 @@ test("resumeAgentFromPersistence keeps metadata config, applies overrides, and p
       PASEO_AGENT_ID: resumed.id,
       PASEO_AGENT_CWD: workdir,
     },
+  });
+});
+
+test("importProviderSession continues on the conversation's advertised model and level, else marks the default", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-import-settings-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const readings: Record<string, ConversationSettingsReading | null> = {
+    "thread-known": { modelIds: ["gpt-5.2-codex"], thinkingOptionId: "high" },
+    "thread-dated": { modelIds: ["gpt-5.2-codex-20251201"], thinkingOptionId: "medium" },
+    "thread-retired": { modelIds: ["gpt-4-retired"], thinkingOptionId: "high" },
+    "thread-unknown": null,
+  };
+  const levels = (ids: string[]) => ids.map((id) => ({ id, label: id }));
+  const launches: Array<Partial<AgentSessionConfig> | undefined> = [];
+
+  class SettingsClient extends TestAgentClient {
+    override async fetchCatalog() {
+      return {
+        models: [
+          {
+            provider: this.provider,
+            id: "gpt-5.4",
+            label: "GPT-5.4",
+            isDefault: true,
+            thinkingOptions: levels(["low", "medium", "high"]),
+          },
+          {
+            provider: this.provider,
+            id: "gpt-5.2-codex",
+            label: "GPT-5.2 Codex",
+            thinkingOptions: levels(["low", "high"]),
+          },
+        ],
+        modes: [],
+      };
+    }
+
+    async readConversationSettings(input: { providerHandleId: string }) {
+      return readings[input.providerHandleId] ?? null;
+    }
+
+    async importSession(input: ImportProviderSessionInput, context: ImportProviderSessionContext) {
+      return importSessionFromPersistence({
+        provider: "codex",
+        request: input,
+        context,
+        resumeSession: async (_handle, config) => {
+          launches.push(config);
+          return new TestAgentSession({ provider: "codex", cwd: workdir });
+        },
+        readSettings: () => this.readConversationSettings(input),
+      });
+    }
+  }
+
+  const manager = new AgentManager({
+    clients: { codex: new SettingsClient() },
+    registry: storage,
+    logger,
+  });
+  const imported = async (providerHandleId: string) =>
+    toAgentPayload(
+      await manager.importProviderSession({ provider: "codex", providerHandleId, cwd: workdir }),
+    );
+
+  // Advertised: the resumed session runs the conversation's own model and level.
+  expect(await imported("thread-known")).toMatchObject({
+    model: "gpt-5.2-codex",
+    thinkingOptionId: "high",
+  });
+  expect(launches[0]).toMatchObject({ model: "gpt-5.2-codex", thinkingOptionId: "high" });
+  // A dated id names its catalog model; a level that model does not offer is dropped.
+  const dated = await imported("thread-dated");
+  expect(dated).toMatchObject({ model: "gpt-5.2-codex", thinkingOptionId: null });
+  expect(dated.defaultModelId).toBeUndefined();
+  // A model the catalog no longer offers, or none at all: the default runs, and says so.
+  expect(await imported("thread-retired")).toMatchObject({
+    model: "gpt-5.4",
+    thinkingOptionId: "high",
+    defaultModelId: "gpt-5.4",
+  });
+  expect(await imported("thread-unknown")).toMatchObject({
+    model: "gpt-5.4",
+    thinkingOptionId: null,
+    defaultModelId: "gpt-5.4",
   });
 });
 

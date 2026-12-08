@@ -144,6 +144,9 @@ import {
   type ImportableProviderSession,
   type ListImportableSessionsOptions,
   type UsageLimitReport,
+  type ConversationSettings,
+  type ConversationSettingsReading,
+  type ImportedProviderSession,
 } from "./agent-sdk-types.js";
 import type { AgentUsageLimitResumeAction, UsageLimitHold } from "@getpaseo/protocol/usage-limit";
 import {
@@ -153,6 +156,11 @@ import {
 } from "./usage-limit/account-quota-gate.js";
 import { usageLimitContinuationText } from "./usage-limit/resume-service.js";
 import { buildArchivedAgentRecord, type ArchivedStoredAgentRecord } from "./agent-archive.js";
+import {
+  advertisedConversationSettings,
+  advertisedModel,
+  advertisesLevel,
+} from "./imported-conversation-settings.js";
 import { restoreStoredUsage, toStoredAgentRecord } from "./agent-projections.js";
 import type {
   StoredAgentRecord,
@@ -471,6 +479,17 @@ function formatProviderList(providers: readonly string[]): string {
   return providers.length > 0 ? providers.join(", ") : "none";
 }
 
+/**
+ * An imported thread whose provider reads session files, but whose conversation named no model
+ * the catalog advertises, keeps the default it was given; the note lets clients say so. Other
+ * providers restore their own model, or none, so they get no note.
+ */
+function withDefaultModelNote(imported: ImportedProviderSession): AgentSessionConfig {
+  const { config, conversationSettings } = imported;
+  if (!conversationSettings || conversationSettings.model || !config.model) return config;
+  return { ...config, defaultModelId: config.model };
+}
+
 function buildStoredAgentConfig(record: StoredAgentRecord): AgentSessionConfig {
   const config: AgentSessionConfig = {
     provider: record.provider,
@@ -509,6 +528,7 @@ function buildStoredAgentConfig(record: StoredAgentRecord): AgentSessionConfig {
   if (record.config.toolAccess === "none") config.toolAccess = "none";
   config.factoryCodexBoundary = record.config.factoryCodexBoundary;
   config.factoryReviewHead = record.config.factoryReviewHead;
+  config.defaultModelId = record.config.defaultModelId;
   return stripInternalPaseoMcpServer(config);
 }
 
@@ -5071,13 +5091,21 @@ export class AgentManager {
         providerHandleId: input.providerHandleId,
         cwd: input.cwd,
       },
-      { config: providerLaunchConfig, storedConfig, launchContext },
+      {
+        config: providerLaunchConfig,
+        storedConfig,
+        launchContext,
+        // The provider reads the conversation's own model and level after its private-session
+        // check; only what the catalog advertises is applied.
+        resolveConversationSettings: (reading) =>
+          this.advertisedImportSettings(client, input.cwd, reading),
+      },
     );
     await this.requireExternalMcpSupport(imported.session, providerLaunchConfig, launchContext);
     let handedToRegistration = false;
     try {
       const importedConfig = await this.normalizeConfig(
-        stripInternalPaseoMcpServer(imported.config),
+        stripInternalPaseoMcpServer(withDefaultModelNote(imported)),
       );
       const timelineRows = buildImportedTimelineRows(imported.timeline);
       const initialTitle = resolveImportedAgentTitle(importedConfig, timelineRows);
@@ -5484,20 +5512,14 @@ export class AgentManager {
       );
     }
     const model = target.model
-      ? catalog.models.find(
-          (candidate) =>
-            candidate.id === target.model || candidate.aliases?.includes(target.model!),
-        )
+      ? advertisedModel(catalog.models, target.model)
       : catalog.models.find((candidate) => candidate.isDefault);
     if (target.model && !model)
       throw new ProfileSwitchError(
         "Incompatible target: the model is not advertised.",
         "incompatible-target",
       );
-    if (
-      target.thinkingOptionId &&
-      !model?.thinkingOptions?.some((option) => option.id === target.thinkingOptionId)
-    ) {
+    if (target.thinkingOptionId && !advertisesLevel(model, target.thinkingOptionId)) {
       throw new ProfileSwitchError(
         "Incompatible target: the preserved thinking option is not advertised for this model.",
         "incompatible-target",
@@ -11389,6 +11411,22 @@ export class AgentManager {
         );
       }
     }
+  }
+
+  /** A conversation's recorded settings, kept only where the provider's catalog advertises them. */
+  private async advertisedImportSettings(
+    client: AgentClient,
+    cwd: string,
+    reading: ConversationSettingsReading,
+  ): Promise<ConversationSettings> {
+    let models;
+    try {
+      ({ models } = await client.fetchCatalog({ scope: "workspace", cwd, force: false }));
+    } catch {
+      // Without a catalog nothing can be checked, so the import keeps the default as before.
+      return {};
+    }
+    return advertisedConversationSettings(reading, models);
   }
 
   private async resolveDefaultModelId(config: AgentSessionConfig): Promise<string | undefined> {

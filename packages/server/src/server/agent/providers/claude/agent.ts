@@ -143,6 +143,8 @@ import {
 } from "./rewind.js";
 import { normalizeProviderReplayTimestamp } from "../../provider-history-timestamps.js";
 import { claudeConfigDir, claudeProjectDirSync, claudeTranscriptPath } from "./project-dir.js";
+import { readSessionFileSettings } from "../session-file-settings.js";
+import { CLAUDE_SESSION_ID, lastClaudeReplySettings } from "./transcript-settings.js";
 import {
   acquireClaudeStartSlot,
   claudeDebugLogFile,
@@ -2140,8 +2142,24 @@ export class ClaudeAgentClient implements AgentClient {
       request: input,
       context,
       resumeSession: this.resumeSession.bind(this),
+      // After the public-history check above, so a private transcript is never read for settings.
+      readSettings: () => this.readConversationSettings(input, context.launchContext?.env),
       ...(renamedTitle ? { config: { title: renamedTitle } } : {}),
     });
+  }
+
+  /** The transcript's last main-thread model and effort; null when it holds neither. */
+  async readConversationSettings(
+    input: ImportProviderSessionInput,
+    launchEnv?: Record<string, string>,
+  ) {
+    if (!CLAUDE_SESSION_ID.test(input.providerHandleId)) return null;
+    const transcript = await claudeTranscriptPath({
+      cwd: input.cwd,
+      sessionId: input.providerHandleId,
+      configDir: claudeConfigDir(this.buildProviderEnv(launchEnv)),
+    });
+    return await readSessionFileSettings(transcript, lastClaudeReplySettings);
   }
 
   async assertPublicHistory(
