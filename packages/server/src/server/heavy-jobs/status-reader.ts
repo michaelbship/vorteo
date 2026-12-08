@@ -10,9 +10,12 @@ import {
 /**
  * Reads what this environment's heavy-job queue is doing. The queue keeps a "heavy-job status v1"
  * document current in its own folder; the daemon only reads that file and never runs anything to
- * ask the queue. The folder is the one scripts/heavy-job.mjs uses
- * (`VORTEO_HEAVY_QUEUE_DIR`, else `~/.local/share/vorteo-host/state/heavy-jobs`).
+ * ask the queue. By default the folder is the one scripts/heavy-job.mjs uses
+ * (`VORTEO_HEAVY_QUEUE_DIR`, else `~/.local/share/vorteo-host/state/heavy-jobs`). A machine whose
+ * heavy work goes through another queue writing the same document can name that file in a private
+ * `heavy-jobs.json` in the daemon's home: `{ "statusFile": "/absolute/path" }`.
  */
+export const HEAVY_JOB_SETTINGS_FILE_NAME = "heavy-jobs.json";
 export const HEAVY_JOB_STATUS_MAX_BYTES = 1024 * 1024;
 const MAX_JOBS = 200;
 const MAX_TEXT = 300;
@@ -66,7 +69,11 @@ export function defaultHeavyJobQueueDir(env: NodeJS.ProcessEnv, homedir: string)
  * Reads a regular file without following a symlink, up to `maxBytes`. Returns null when it does
  * not exist. Throws `RefusedFile` for anything else that is not a plain file of an acceptable size.
  */
-async function readPlainFile(file: string, maxBytes: number): Promise<string | null> {
+async function readPlainFile(
+  file: string,
+  maxBytes: number,
+  check?: (stat: Stats) => void,
+): Promise<string | null> {
   // Look before opening: opening a FIFO or a device can block or have side effects.
   let seen: Stats;
   try {
@@ -93,6 +100,7 @@ async function readPlainFile(file: string, maxBytes: number): Promise<string | n
     if (stat.ino !== seen.ino || stat.dev !== seen.dev)
       throw new ReplacedFile("it changed while read");
     if (stat.size > maxBytes) throw new RefusedFile("it is too large");
+    check?.(stat);
     const buffer = Buffer.alloc(Math.min(stat.size, maxBytes) + 1);
     const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
     if (bytesRead > maxBytes) throw new RefusedFile("it is too large");
@@ -123,6 +131,32 @@ function timesInRange(status: HeavyJobStatus, now: number): boolean {
   );
 }
 
+/** The status file named by the private settings file, or null when there is none. */
+async function configuredStatusFile(paseoHome: string): Promise<string | null> {
+  const uid = process.getuid?.();
+  const text = await readPlainFile(
+    path.join(paseoHome, HEAVY_JOB_SETTINGS_FILE_NAME),
+    64 * 1024,
+    (stat) => {
+      // Only the daemon's own user may decide which file it reads.
+      if ((uid !== undefined && stat.uid !== uid) || stat.mode & 0o022) {
+        throw new RefusedFile("others can change it");
+      }
+    },
+  );
+  if (text === null) return null;
+  let statusFile: unknown;
+  try {
+    statusFile = (JSON.parse(text) as { statusFile?: unknown } | null)?.statusFile;
+  } catch {
+    throw new RefusedFile("it is not valid JSON");
+  }
+  if (typeof statusFile !== "string" || !path.isAbsolute(statusFile)) {
+    throw new RefusedFile("it does not name an absolute statusFile path");
+  }
+  return statusFile;
+}
+
 const clip = (value: string) =>
   value.length > MAX_TEXT ? `${value.slice(0, MAX_TEXT - 1)}…` : value;
 
@@ -136,18 +170,28 @@ function trimmed(status: HeavyJobStatus, isAlive: (pid: number) => boolean): Hea
     job.label = clip(job.label);
     if (job.wait?.text) job.wait.text = clip(job.wait.text);
   }
+  if (status.hold?.text) status.hold.text = clip(status.hold.text);
   status.jobs = jobs;
   return status;
 }
 
 export async function readHeavyJobStatus({
+  paseoHome,
   env = process.env,
   homedir = os.homedir(),
   isAlive = processAlive,
   now = Date.now(),
   bootedAt = now - os.uptime() * 1000,
 }: ReadHeavyJobStatusOptions): Promise<HeavyJobStatusRead> {
-  const file = path.join(defaultHeavyJobQueueDir(env, homedir), HEAVY_JOB_STATUS_FILE_NAME);
+  let file: string;
+  try {
+    file =
+      (await configuredStatusFile(paseoHome)) ??
+      path.join(defaultHeavyJobQueueDir(env, homedir), HEAVY_JOB_STATUS_FILE_NAME);
+  } catch (error) {
+    const reason = error instanceof RefusedFile ? error.message : "it cannot be read";
+    return { ...NONE, error: `The heavy-job settings file was not used: ${reason}.` };
+  }
   const refused = (reason: string): HeavyJobStatusRead => ({
     status: null,
     source: "file",
