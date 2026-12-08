@@ -90,6 +90,8 @@ test("lists only open questions from active threads, labeled by project", () => 
   });
   expect(threads.every((thread) => thread.hostLabel === null)).toBe(true);
   expect(globalOpenQuestionCount(threads)).toBe(2);
+  // Agent instruction changes waiting on the owner are asked in the same card.
+  expect(globalOpenQuestionCount(threads, [], 1)).toBe(3);
 });
 
 test("puts threads blocking the most tasks first, then the longest waiting", () => {

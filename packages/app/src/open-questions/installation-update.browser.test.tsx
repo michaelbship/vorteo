@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   push: vi.fn(),
   confirm: vi.fn(async () => false),
   decide: vi.fn(),
+  systemModel: null as unknown,
   upgrade: {
     id: "sample",
     release: "release-26.12.200-beta",
@@ -39,7 +40,7 @@ vi.mock("@/hooks/use-archive-agent", () => ({
 }));
 vi.mock("@/execution-installation/panel", () => ({
   useInstallationOwnerClient: () => ({}),
-  useInstallationSystemModel: () => null,
+  useInstallationSystemModel: () => mocks.systemModel,
   InstallationRestartBanner: () => null,
 }));
 vi.mock("@/execution-installation/maintenance-status", () => ({
@@ -161,6 +162,54 @@ it("keeps View status and Dismiss usable without a spinner on failed automatic u
     });
   } finally {
     unregister();
+    act(() => root.unmount());
+    node.remove();
+  }
+});
+
+it("asks a waiting agent instruction change inside the Open questions card", async () => {
+  const state = {
+    unlocked: true,
+    instructionRequests: {
+      revision: 4,
+      appendSystemPrompt: "",
+      requests: [
+        {
+          id: "3b1a7c1e-0000-4000-8000-000000000001",
+          status: "pending",
+          environment: "host",
+          requester: "Vorteo :: Builds",
+          reason: "Every thread should know the standing rules.",
+          baseRevision: 4,
+          baseSha256: "0".repeat(64),
+          appendSystemPrompt: "Lead every reply with the result.",
+          proposedSha256: "1".repeat(64),
+          createdAt: "2026-12-07T05:12:00.000Z",
+          decidedAt: null,
+          appliedRevision: null,
+          detail: null,
+        },
+      ],
+    },
+  };
+  mocks.systemModel = { subscribe: () => () => {}, getState: () => state };
+  await page.viewport(1280, 800);
+  const node = document.createElement("div");
+  document.body.append(node);
+  const root = createRoot(node);
+  try {
+    act(() => root.render(<SidebarStatusRows />));
+    // No agent question is open, yet the card and its heading show, holding the entry.
+    await expect
+      .element(page.getByRole("button", { name: "Open questions", exact: true }))
+      .toBeVisible();
+    const card = node.querySelector('[data-testid="global-open-questions-card"]');
+    expect(card?.querySelector('[data-testid="global-instruction-request"]')).not.toBeNull();
+    expect(
+      node.querySelector('[data-testid="global-open-questions-card-count"]')?.textContent,
+    ).toBe("1");
+  } finally {
+    mocks.systemModel = null;
     act(() => root.unmount());
     node.remove();
   }

@@ -195,18 +195,27 @@ function ModalQuestionContext({
   );
 }
 
+/** The card's count for screen readers, naming what it holds besides questions. */
+function openQuestionsCountLabel(count: number, approvals: number, instructionChanges: number) {
+  if (instructionChanges > 0)
+    return `${count} waiting for you, including ${instructionChanges} agent instruction ${instructionChanges === 1 ? "change" : "changes"}`;
+  if (approvals > 0) return `${count} open questions and approvals across all threads`;
+  return `${count} open ${count === 1 ? "question" : "questions"} across all threads`;
+}
+
 export function GlobalOpenQuestionsCard({ onBeforeNavigate }: { onBeforeNavigate?: () => void }) {
   const threads = useThreadQuestions();
   const approvals = useThreadApprovals();
   const update = useInstallationUpdate();
   const instructions = useWaitingInstructionRequests();
   const { setTrailingContentShown } = useContext(GlobalCardLayoutContext);
-  const hasTrailing = Boolean(update) || Boolean(instructions);
+  const hasTrailing = Boolean(update);
   useLayoutEffect(() => {
     setTrailingContentShown(hasTrailing);
     return () => setTrailingContentShown(false);
   }, [hasTrailing, setTrailingContentShown]);
-  const count = globalOpenQuestionCount(threads, approvals);
+  const instructionCount = instructions?.requests.length ?? 0;
+  const count = globalOpenQuestionCount(threads, approvals, instructionCount);
   const [modalOpen, setModalOpen] = useState(false);
   const openModal = useCallback(() => setModalOpen(true), []);
   const closeModal = useCallback(() => setModalOpen(false), []);
@@ -250,25 +259,28 @@ export function GlobalOpenQuestionsCard({ onBeforeNavigate }: { onBeforeNavigate
   }, [beforeModalNavigate, threads]);
   const modalApprovals = useMemo(
     () =>
-      approvals.length > 0 ? (
+      approvals.length > 0 || instructions ? (
         <View style={styles.modalApprovals}>
+          {instructions ? (
+            <InstructionRequestEntry {...instructions} onBeforeNavigate={beforeModalNavigate} />
+          ) : null}
           {approvals.map((approval, index) => (
             <ApprovalItem
               key={approval.key}
               approval={approval}
-              first={index === 0}
+              first={index === 0 && !instructions}
               onBeforeNavigate={beforeModalNavigate}
             />
           ))}
         </View>
       ) : null,
-    [approvals, beforeModalNavigate],
+    [approvals, beforeModalNavigate, instructions],
   );
   const headerActions = useMemo(
     () => <SidebarExpandQuestionsButton onPress={openModal} />,
     [openModal],
   );
-  if (count === 0 && !update && !instructions) return null;
+  if (count === 0 && !update) return null;
   return (
     <>
       {count > 0 ? (
@@ -278,19 +290,18 @@ export function GlobalOpenQuestionsCard({ onBeforeNavigate }: { onBeforeNavigate
             title="Open questions"
             icon={HEADING_ICON}
             count={count}
-            countLabel={
-              approvals.length > 0
-                ? `${count} open questions and approvals across all threads`
-                : `${count} open ${count === 1 ? "question" : "questions"} across all threads`
-            }
+            countLabel={openQuestionsCountLabel(count, approvals.length, instructionCount)}
             actions={headerActions}
             testID="global-open-questions-card"
           >
+            {instructions ? (
+              <InstructionRequestEntry {...instructions} onBeforeNavigate={onBeforeNavigate} />
+            ) : null}
             {approvals.map((approval, index) => (
               <ApprovalItem
                 key={approval.key}
                 approval={approval}
-                first={index === 0}
+                first={index === 0 && !instructions}
                 onBeforeNavigate={onBeforeNavigate}
               />
             ))}
@@ -298,7 +309,7 @@ export function GlobalOpenQuestionsCard({ onBeforeNavigate }: { onBeforeNavigate
               <ThreadQuestionGroup
                 key={thread.key}
                 thread={thread}
-                first={index === 0 && approvals.length === 0}
+                first={index === 0 && approvals.length === 0 && !instructions}
                 onBeforeNavigate={onBeforeNavigate}
               />
             ))}
@@ -309,13 +320,10 @@ export function GlobalOpenQuestionsCard({ onBeforeNavigate }: { onBeforeNavigate
             title="All open questions"
             entries={modalEntries}
             leadingContent={modalApprovals}
-            leadingCount={approvals.length}
+            leadingCount={approvals.length + (instructions ? 1 : 0)}
             testID="global-open-questions-modal"
           />
         </>
-      ) : null}
-      {instructions ? (
-        <InstructionRequestEntry {...instructions} onBeforeNavigate={onBeforeNavigate} />
       ) : null}
       {update ? <InstallationUpdateItem {...update} onBeforeNavigate={onBeforeNavigate} /> : null}
     </>
