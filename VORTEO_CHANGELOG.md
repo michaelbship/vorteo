@@ -2,6 +2,42 @@
 
 The initial baseline is cumulative; older entries do not cover every maintenance commit. Historical version labels are preserved. Paseo release history remains in the [upstream changelog](CHANGELOG.md); the [customizations inventory](docs/vorteo-customizations.md) describes current fork capabilities and limitations.
 
+## 26.12.702 - 2026-12-07
+
+Release preparation for 26.12.702: sidebar, Live previews, Open questions links, mobile composer and running command ticker updates, plus the release upgrade fixes prepared as 26.12.701.
+
+### Fixes
+
+- Remove the unused 64 px native bottom-fade clearance on web streams and match the desktop web transcript bottom padding (`16 px`) to the sidebar-to-composer gutter so the Queue card sits cleanly above the messaging card without excess vertical space.
+- Only draw horizontal rules at the bottom of the sidebar where a scrolling region actually overflows adjacent to other content (representing a cut line that content scrolls underneath), eliminating static lines in both the main sidebar and Settings sidebar when nothing is scrolling.
+- Lower sidebar element contrast so Live previews and Open questions headings, Live preview titles, System needs attention, and sidebar action icon buttons all use the standard muted sidebar text color (`foregroundMuted`) at rest.
+
+### Maintenance
+
+- Merge main into the unified sidebar footer branch after the sidebar icon tooltip rules landed.
+
+### Fixed
+
+- Matched bottom-left sidebar section icons (Live previews, Open questions, System needs attention, Maintenance, and Sync) to Dashboard's 14px leading slot size.
+- Extended sidebar section row hover highlights full width across trailing action buttons and count badges.
+
+### Features
+
+- Show a typewriter-style single-line summary of the most recently run command in the running turn activity bar to the right of the elapsed time counter (with matching spacing), rapidly deleting and retyping when each new command runs and respecting reduced-motion preferences.
+- Add direct GitHub pull request and issue link pills with inline GitHub icons to Open Questions cards (including the active workspace PR with title and status when available, plus referenced PRs and issues), make inline `#NNN` and `PR #NNN` mentions clickable in question titles, descriptions, and option copy, and format dense Open Question descriptions into cleaner, spaced paragraphs and bullet lists.
+- Arrange mobile composer action buttons (microphone, queue, and send/stop) horizontally along the bottom-right row with consistent touch button sizing and spacing, start the upper mobile text input at a single line expanding vertically up to a few lines, and hide the Host/Dev environment icon in the profile selector unless horizontal space is wide.
+- Auto-link embedded `http://` and `https://` URLs and Markdown links in user-facing descriptions across Open questions, tool approvals, Journal entries, Goal objectives, Task checklist details, Alerts, Sidebar callouts, and Factory status notes.
+
+### Live tweaks
+
+- Consolidated the bottom footer of desktop and mobile LeftSidebar and SettingsSidebar into one canonical SidebarBottomFooter component with identical spacingInset padding, SidebarInsetContext, SidebarHeightContext, and scroll-cut-line-only horizontal rule behavior.
+- Add a batch cleanup menu button to the Live previews header with options to delete all stopped previews and stop running previews unused for 24+ hours.
+- Tighten Live preview rows to match sidebar workspace density, add a Filter & sort dropdown menu defaulting to newest created, and update agent instructions and skills so live previews always register vivid, human-readable titles.
+- Move header action buttons left of the far-right count badge in GlobalCard headers (Live previews and Open questions), and place Cancel/Back on the far left via ActionFooterLeading across consequential action and destructive confirmation modals.
+- Added icon-matched explanation rows in WorkspaceHoverCard for every sidebar row icon (status, Paused, Scheduled, Protected, Factory, Pinned, open questions, queue, subagents, running services, and task progress), switched Host: full account access hover rows to the monitor-with-key ExecutionEnvironmentIcon, and codified the rule in packages/app/AGENTS.md and docs/design.md.
+- Add a horizontal divider above host update status rows, place a prominent spinner on the right edge of active update rows, and fix the stretched View status button on update notices.
+- Restyled the sidebar System needs attention button as a non-expanding section row matching Live previews and Open questions (left icon, left-aligned muted title, right-aligned count badge, standard hover state) beneath the single scroll cut line.
+
 ## 26.12.701 - 2026-12-07
 
 This beta includes the Host release upgrade repair verified against the failed 26.12.700 update.
