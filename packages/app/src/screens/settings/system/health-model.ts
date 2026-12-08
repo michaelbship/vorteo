@@ -49,8 +49,11 @@ function plural(count: number, noun: string): string {
   return `${count} ${noun}${count === 1 ? "" : "s"}`;
 }
 
-/** "2 waiting for approval, 1 failed", from the jobs that need review. */
-function jobStatus(jobs: readonly ReviewableJob[]): string {
+/**
+ * "2 waiting for approval, 1 failed", from the jobs that need review, followed by what a record
+ * needing recovery waits for when its queue says.
+ */
+function jobStatus(jobs: readonly ReviewableJob[], recovery?: string): string {
   const counts = new Map<string, number>();
   for (const job of jobs) {
     let label = "failed";
@@ -60,7 +63,8 @@ function jobStatus(jobs: readonly ReviewableJob[]): string {
   }
   const parts = [...counts].map(([label, count]) => `${count} ${label}`);
   const text = parts.join(", ");
-  return text.charAt(0).toUpperCase() + text.slice(1);
+  const status = text.charAt(0).toUpperCase() + text.slice(1);
+  return recovery && counts.has("needs recovery") ? `${status}. ${recovery}` : status;
 }
 
 interface QueueDefinition {
@@ -75,6 +79,8 @@ interface QueueDefinition {
   targetKey: TargetKey<ReviewableJob>;
   /** Where the owner's dismissals of this queue's failures are recorded. */
   dismissalQueue?: HealthDismissalQueue;
+  /** What a record needing recovery waits for, and who can act on it. */
+  recovery?: string;
   card: HealthCard;
   pane: string;
 }
@@ -108,6 +114,7 @@ const QUEUES: readonly QueueDefinition[] = [
   {
     id: "helper",
     dismissalQueue: "native-helper",
+    recovery: "Open it and verify the installed helper, or approve the rollback an agent prepares.",
     noun: "native helper request",
     jobs: (state) => state.helperJobs,
     targetKey: byTarget as TargetKey<ReviewableJob>,
@@ -117,6 +124,8 @@ const QUEUES: readonly QueueDefinition[] = [
   {
     id: "broker",
     dismissalQueue: "preview-broker",
+    recovery:
+      "Vorteo checks it every 30 seconds and clears it once the change is confirmed. If it stays held, it needs a reviewed recovery by a Host agent; there is no clearing button by design.",
     noun: "preview broker request",
     jobs: (state) => state.brokerJobs,
     targetKey: byTarget as TargetKey<ReviewableJob>,
@@ -126,6 +135,8 @@ const QUEUES: readonly QueueDefinition[] = [
   {
     id: "monitor",
     dismissalQueue: "preview-monitor",
+    recovery:
+      "An interrupted change needs a reviewed recovery by a Host agent, starting from what it left (monitor-inspect). There is no clearing button by design, and other maintenance waits until then.",
     noun: "preview monitor request",
     jobs: (state) => state.monitorJobs,
     targetKey: byTarget as TargetKey<ReviewableJob>,
@@ -288,7 +299,7 @@ export function systemHealthItems(
     items.push({
       id: queue.id,
       label: plural(jobs.length, queue.noun),
-      status: jobStatus(jobs),
+      status: jobStatus(jobs, queue.recovery),
       count: jobs.length,
       pane: queue.pane,
       card: queue.card,
