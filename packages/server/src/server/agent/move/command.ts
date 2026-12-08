@@ -54,6 +54,7 @@ export async function moveAgentCommand(
   assertThreadsMayMove(destination, "That workspace");
   const origin = source.workspaceId ? await workspaceRegistry.get(source.workspaceId) : null;
   if (origin) assertThreadsMayMove(origin, "This thread's workspace");
+  assertUnprotected([origin, destination]);
   if (request.requester.kind === "agent")
     await assertWithinRequesterProject(dependencies, request.requester.agentId, [
       origin,
@@ -93,6 +94,21 @@ function assertThreadsMayMove(
     throw new AgentMoveRefusal(
       "managed",
       `${subject} is managed by Factory, so threads cannot move in or out of it.`,
+    );
+}
+
+/**
+ * Protection keeps a workspace's threads from being archived. A thread moved out could then be
+ * archived, and one moved in would be shielded, so protection is lifted first, which only the
+ * owner can do. Every requester is refused: a request cannot prove it comes from the owner.
+ */
+function assertUnprotected(
+  workspaces: Array<Pick<PersistedWorkspaceRecord, "protected"> | null>,
+): void {
+  if (workspaces.some((workspace) => workspace?.protected))
+    throw new AgentMoveRefusal(
+      "protected",
+      "One of these workspaces is protected. Turn off its protection before moving this thread.",
     );
 }
 

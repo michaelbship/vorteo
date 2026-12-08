@@ -5492,18 +5492,25 @@ export class AgentManager {
   }
 
   private assertMovable(
-    source: Pick<StoredAgentRecord, "id" | "workspaceId" | "cwd">,
+    source: Pick<StoredAgentRecord, "id" | "workspaceId" | "cwd" | "owner">,
     record: StoredAgentRecord | null,
     move: AgentMove,
   ): void {
     if (record?.archivedAt)
       throw new AgentMoveRefusal("archived", "Restore this thread before moving it.");
-    const boundToItsWorkspace =
-      this.factoryProjects.has(source.id) ||
-      record?.factoryRunnerProjectId !== undefined ||
-      this.agents.get(source.id)?.config.controllerExecutionId !== undefined;
-    if (boundToItsWorkspace)
+    if (this.factoryProjects.has(source.id) || record?.factoryRunnerProjectId !== undefined)
       throw new AgentMoveRefusal("managed", "Factory manages this thread, so it cannot be moved.");
+    // Stopping an execution archives the workspace its thread lives in at that moment.
+    const runByAnExecution =
+      source.owner !== undefined ||
+      record?.owner !== undefined ||
+      record?.config?.controllerExecutionId !== undefined ||
+      this.agents.get(source.id)?.config.controllerExecutionId !== undefined;
+    if (runByAnExecution)
+      throw new AgentMoveRefusal(
+        "managed",
+        "An execution manages this thread and its workspace, so it cannot be moved.",
+      );
     if (source.workspaceId !== move.from)
       throw new AgentMoveRefusal(
         "changed",

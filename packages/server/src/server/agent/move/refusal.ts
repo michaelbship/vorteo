@@ -4,6 +4,7 @@ export type AgentMoveRefusalCode =
   | "same-workspace"
   | "destination-unavailable"
   | "managed"
+  | "protected"
   | "different-folder"
   | "other-project"
   | "changed";

@@ -505,6 +505,42 @@ const REFUSALS: RefusalCase[] = [
     },
   },
   {
+    name: "the thread's own workspace is protected",
+    code: "protected",
+    arrange: ({ workspaces, alpha }) =>
+      workspaces.add(workspace("ws-alpha", alpha, { protected: true })),
+  },
+  {
+    name: "the destination is protected",
+    code: "protected",
+    arrange: ({ workspaces, alpha }) =>
+      workspaces.add(workspace("ws-alpha-twin", alpha, { protected: true })),
+  },
+  {
+    name: "a hub execution owns the thread",
+    code: "managed",
+    arrange: async ({ manager, storage }, agentId) => {
+      await manager.closeAgent(agentId);
+      const record = await storage.get(agentId);
+      await storage.upsert({
+        ...record!,
+        owner: { kind: "daemon", daemonId: "daemon-1", executionId: "execution-1" },
+      });
+    },
+  },
+  {
+    name: "a controller runs the thread and it is not loaded",
+    code: "managed",
+    arrange: async ({ manager, storage }, agentId) => {
+      await manager.closeAgent(agentId);
+      const record = await storage.get(agentId);
+      await storage.upsert({
+        ...record!,
+        config: { ...record!.config, controllerExecutionId: randomUUID() },
+      });
+    },
+  },
+  {
     name: "a thread asks to move one into another project",
     code: "other-project",
     destination: "ws-alpha-elsewhere",
