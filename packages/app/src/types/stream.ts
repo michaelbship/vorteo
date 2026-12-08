@@ -929,6 +929,8 @@ export interface ProfileSwitchItem {
   nativeSession?: boolean;
   carryAbandoned?: boolean;
   goalNotice?: ProfileSwitchTimelineItem["goalNotice"];
+  /** The provider lost the earlier conversation; the owner started a new session here. */
+  nativeSessionLost?: boolean;
 }
 
 export interface PluginTimelineStreamItem {
@@ -1454,6 +1456,7 @@ function appendProfileSwitch(
     ...(item.nativeSession ? { nativeSession: true } : {}),
     ...(item.carryAbandoned ? { carryAbandoned: true } : {}),
     ...(item.goalNotice ? { goalNotice: item.goalNotice } : {}),
+    ...(item.nativeSessionLost ? { nativeSessionLost: true } : {}),
   };
   const index = state.findIndex((existing) => existing.id === entry.id);
   if (index < 0) return [...state, entry];

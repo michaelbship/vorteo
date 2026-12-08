@@ -131,6 +131,14 @@ export const fr: TranslationResources = {
     },
   },
   composer: {
+    nativeSessionMissing: {
+      message:
+        "Claude n’a plus cette conversation, car sa transcription enregistrée a disparu. Votre message n’a pas été envoyé et reste dans la zone de saisie.",
+      why: "Claude supprime les conversations enregistrées après 30 jours, sauf s’il est réglé pour les garder plus longtemps.",
+      startFresh: "Démarrer ici une nouvelle session Claude",
+      startFreshHint:
+        "Claude ne verra pas la conversation précédente. Une note dans ce fil indique où commence la nouvelle session.",
+    },
     nativeSessionBusy: {
       message:
         "{{holder}} a cette conversation ouverte, donc Vorteo ne peut pas y écrire. Votre message n’a pas été envoyé et reste dans la zone de saisie.",

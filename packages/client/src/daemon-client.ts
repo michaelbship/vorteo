@@ -3881,6 +3881,29 @@ export class DaemonClient {
     }
   }
 
+  /**
+   * Starts a new native session in a thread whose saved conversation the provider no longer has.
+   * `expectedSessionId` is the session the send refusal named. Requires the host capability.
+   */
+  async startAgentNativeSessionFresh(agentId: string, expectedSessionId: string): Promise<void> {
+    if (this.lastServerInfoMessage?.features?.agentNativeSessionStartFresh !== true) {
+      throw new Error("Update the host to start a new session in this thread.");
+    }
+    const payload =
+      await this.sendNamespacedCorrelatedSessionRequest<"agent.native_session.start_fresh.response">(
+        {
+          message: {
+            type: "agent.native_session.start_fresh.request",
+            agentId,
+            expectedSessionId,
+          },
+        },
+      );
+    if (!payload.accepted) {
+      throw new Error(payload.error ?? "startAgentNativeSessionFresh rejected");
+    }
+  }
+
   async detachAgent(agentId: string): Promise<void> {
     const payload = await this.sendNamespacedCorrelatedSessionRequest<"agent.detach.response">({
       message: {

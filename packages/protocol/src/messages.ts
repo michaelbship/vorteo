@@ -1079,6 +1079,11 @@ export const ProfileSwitchTimelineItemSchema = z.object({
       command: z.string().optional(),
     })
     .optional(),
+  /**
+   * The provider no longer had the earlier conversation, so the owner started a new session in
+   * the same thread. Optional: older clients show the marker as an ordinary switch.
+   */
+  nativeSessionLost: z.boolean().optional(),
 });
 
 // zod-aot 0.20.4 miscompiles this as a nested discriminated union by omitting
@@ -2997,6 +3002,24 @@ export const AgentNativeSessionContinueInCopyResponseMessageSchema = z.object({
   payload: AgentActionResponsePayloadSchema,
 });
 
+/**
+ * Starts a new native session in the same thread when the provider no longer has the saved
+ * conversation. The thread keeps its identity; a marker that survives reload says where the new
+ * session starts. A thread already moved off `expectedSessionId` is left alone. Gated on
+ * `server_info.features.agentNativeSessionStartFresh`.
+ */
+export const AgentNativeSessionStartFreshRequestMessageSchema = z.object({
+  type: z.literal("agent.native_session.start_fresh.request"),
+  agentId: z.string(),
+  expectedSessionId: z.string(),
+  requestId: z.string(),
+});
+
+export const AgentNativeSessionStartFreshResponseMessageSchema = z.object({
+  type: z.literal("agent.native_session.start_fresh.response"),
+  payload: AgentActionResponsePayloadSchema,
+});
+
 export const AgentDetachRequestMessageSchema = z.object({
   type: z.literal("agent.detach.request"),
   agentId: z.string(),
@@ -4430,6 +4453,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   AgentDetachRequestMessageSchema,
   AgentHistoryLookupDisableRequestMessageSchema,
   AgentNativeSessionContinueInCopyRequestMessageSchema,
+  AgentNativeSessionStartFreshRequestMessageSchema,
   AgentRewindRequestMessageSchema,
   AgentPermissionResponseMessageSchema,
   CheckoutStatusRequestSchema,
@@ -5155,6 +5179,9 @@ export const ServerInfoStatusPayloadSchema = z
         // COMPAT(agentNativeSessionCopy): added 2026-12-07, remove gate after 2027-06-07.
         // The daemon accepts agent.native_session.continue_in_copy.request.
         agentNativeSessionCopy: z.boolean().optional(),
+        // COMPAT(agentNativeSessionStartFresh): added 2026-12-07, remove gate after 2027-06-07.
+        // The daemon accepts agent.native_session.start_fresh.request.
+        agentNativeSessionStartFresh: z.boolean().optional(),
         // COMPAT(localProjectConfig): added in Vorteo 2026-10, remove gate after 2027-04-22.
         // The daemon merges untracked paseo.local.json script entries over paseo.json.
         localProjectConfig: z.boolean().optional(),
@@ -6665,6 +6692,8 @@ export const NativeSessionRefusalSchema = z.object({
   sessionId: z.string(),
   holder: z.object({ kind: z.string(), program: z.string().optional() }).nullable().optional(),
   canContinueInCopy: z.boolean().optional(),
+  /** `native_session_missing`: the owner may start a new session in the same thread. */
+  canStartFresh: z.boolean().optional(),
 });
 export type NativeSessionRefusal = z.infer<typeof NativeSessionRefusalSchema>;
 
@@ -8943,6 +8972,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   AgentDetachResponseMessageSchema,
   AgentHistoryLookupDisableResponseMessageSchema,
   AgentNativeSessionContinueInCopyResponseMessageSchema,
+  AgentNativeSessionStartFreshResponseMessageSchema,
   AgentRewindResponseMessageSchema,
   UpdateAgentResponseMessageSchema,
   ProjectRenameResponseSchema,
@@ -9201,6 +9231,9 @@ export type AgentHistoryLookupDisableResponseMessage = z.infer<
 export type AgentNativeSessionContinueInCopyResponseMessage = z.infer<
   typeof AgentNativeSessionContinueInCopyResponseMessageSchema
 >;
+export type AgentNativeSessionStartFreshResponseMessage = z.infer<
+  typeof AgentNativeSessionStartFreshResponseMessageSchema
+>;
 export type AgentRewindResponseMessage = z.infer<typeof AgentRewindResponseMessageSchema>;
 export type UpdateAgentResponseMessage = z.infer<typeof UpdateAgentResponseMessageSchema>;
 export type ProjectRenameResponse = z.infer<typeof ProjectRenameResponseSchema>;
@@ -9413,6 +9446,9 @@ export type AgentHistoryLookupDisableRequestMessage = z.infer<
 >;
 export type AgentNativeSessionContinueInCopyRequestMessage = z.infer<
   typeof AgentNativeSessionContinueInCopyRequestMessageSchema
+>;
+export type AgentNativeSessionStartFreshRequestMessage = z.infer<
+  typeof AgentNativeSessionStartFreshRequestMessageSchema
 >;
 export type AgentPermissionResponseMessage = z.infer<typeof AgentPermissionResponseMessageSchema>;
 export type CheckoutStatusRequest = z.infer<typeof CheckoutStatusRequestSchema>;

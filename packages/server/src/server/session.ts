@@ -108,6 +108,7 @@ import {
   type ProjectPlacementPayload,
   type WorkspaceSetupSnapshot,
   type WorkspaceDescriptorPayload,
+  type NativeSessionRefusal,
 } from "./messages.js";
 import type {
   TerminalManager,
@@ -414,7 +415,12 @@ import {
   ProjectDirectoryRequestError,
 } from "./project-directory-service.js";
 import { runGitCommand } from "../utils/run-git-command.js";
-import { findNativeSessionBusyError, nativeCopyRefusal } from "./agent/native-session-busy.js";
+import {
+  findNativeSessionBusyError,
+  findNativeSessionMissingError,
+  nativeCopyRefusal,
+  nativeRestartRefusal,
+} from "./agent/native-session-busy.js";
 import { CreateAgentLifecycleDispatch } from "./agent/create-agent-lifecycle-dispatch.js";
 import { resolveWorktreeSourceCwd } from "./workspace-source.js";
 
@@ -3610,6 +3616,8 @@ export class Session {
         return this.handleDetachAgentRequest(msg.agentId, msg.requestId);
       case "agent.native_session.continue_in_copy.request":
         return this.handleContinueInNativeCopyRequest(msg);
+      case "agent.native_session.start_fresh.request":
+        return this.handleStartFreshNativeSessionRequest(msg);
       case "agent.profile.switch.request":
         return this.handleAgentProfileSwitchRequest(msg, source);
       case "agent.history_lookup.disable.request":
@@ -4676,6 +4684,46 @@ export class Session {
         resolved.agentId,
         findNativeSessionBusyError(error)?.message ?? errorToFriendlyMessage(error),
       );
+    }
+  }
+
+  /**
+   * The owner's answer to a provider that no longer has the saved conversation: start a new
+   * session in the same thread. The new session is loaded before answering.
+   */
+  private async handleStartFreshNativeSessionRequest(
+    msg: Extract<SessionInboundMessage, { type: "agent.native_session.start_fresh.request" }>,
+  ): Promise<void> {
+    const respond = (agentId: string, error: string | null) =>
+      this.emit({
+        type: "agent.native_session.start_fresh.response",
+        payload: { requestId: msg.requestId, agentId, accepted: error === null, error },
+      });
+    if (this.isServicePrincipal()) {
+      respond(msg.agentId, "A service principal cannot start a new session in a thread.");
+      return;
+    }
+    const resolved = await this.resolveAgentIdentifier(msg.agentId);
+    if (!resolved.ok) {
+      respond(msg.agentId, resolved.error);
+      return;
+    }
+    try {
+      await this.agentManager.startFreshNativeSession(resolved.agentId, {
+        expectedSessionId: msg.expectedSessionId,
+      });
+      await ensureAgentLoaded(resolved.agentId, {
+        agentManager: this.agentManager,
+        agentStorage: this.agentStorage,
+        logger: this.sessionLogger,
+      });
+      respond(resolved.agentId, null);
+    } catch (error) {
+      this.sessionLogger.error(
+        { err: error, agentId: resolved.agentId },
+        "Failed to start a new native session in a thread",
+      );
+      respond(resolved.agentId, errorToFriendlyMessage(error));
     }
   }
 
@@ -11477,36 +11525,59 @@ export class Session {
     } catch (error) {
       if (this.delivery.requestSignal.aborted) return;
       this.handleAgentRunError(resolved.agentId, error, "Failed to send agent message");
-      const busy = findNativeSessionBusyError(error);
-      // A copy is offered only where the copy request would be accepted.
-      const copyAllowed =
-        busy?.canContinueInCopy === true &&
-        (await this.agentStorage.get(resolved.agentId).then(
-          (record) => (record ? nativeCopyRefusal(record) === null : false),
-          () => false,
-        ));
+      const native = await this.readNativeSessionRefusal(error, resolved.agentId);
       this.emit({
         type: "send_agent_message_response",
         payload: {
           requestId: msg.requestId,
           agentId: resolved.agentId,
           accepted: false,
-          error: busy?.message ?? errorToFriendlyMessage(error),
+          error: native?.message ?? errorToFriendlyMessage(error),
           // Additive: older apps read only `error` and keep showing the generic failure.
           ...(isRestartHoldError(error) ? { errorCode: "restart_hold" as const } : {}),
-          ...(busy
-            ? {
-                refusal: {
-                  kind: "native_session_busy",
-                  sessionId: busy.sessionId,
-                  holder: busy.holder,
-                  canContinueInCopy: copyAllowed,
-                },
-              }
-            : {}),
+          ...(native ? { refusal: native.refusal } : {}),
         },
       });
     }
+  }
+
+  /**
+   * The refusal a failed send carries when the thread's native session could not be resumed. Its
+   * action is offered only where the matching request would be accepted.
+   */
+  private async readNativeSessionRefusal(
+    error: unknown,
+    agentId: string,
+  ): Promise<{ message: string; refusal: NativeSessionRefusal } | null> {
+    const busy = findNativeSessionBusyError(error);
+    const missing = busy ? null : findNativeSessionMissingError(error);
+    if (!busy && !missing) return null;
+    let record: Awaited<ReturnType<AgentStorage["get"]>> = null;
+    try {
+      record = await this.agentStorage.get(agentId);
+    } catch (readError) {
+      // Without the record no action is offered; the refusal's reason still stands.
+      this.sessionLogger.warn({ err: readError, agentId }, "Could not read the refused thread");
+    }
+    if (busy) {
+      return {
+        message: busy.message,
+        refusal: {
+          kind: "native_session_busy",
+          sessionId: busy.sessionId,
+          holder: busy.holder,
+          canContinueInCopy: busy.canContinueInCopy && !!record && !nativeCopyRefusal(record),
+        },
+      };
+    }
+    return {
+      message: missing!.message,
+      refusal: {
+        kind: "native_session_missing",
+        sessionId: missing!.sessionId,
+        canStartFresh: !!record && !nativeRestartRefusal(record),
+      },
+    };
   }
 
   private async handleWaitForFinish(

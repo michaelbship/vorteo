@@ -3,6 +3,7 @@ import type { AgentStreamEvent, AgentPromptInput } from "../agent/agent-sdk-type
 import { MessageQueueStore, activeEditHold, type QueueSettlementOutcome } from "./store.js";
 import { UNCONFIRMED_DELIVERY_BOUND_MS } from "./evidence.js";
 import { isSessionHostFrameTooLargeError } from "../session-host/client.js";
+import { findNativeSessionMissingError } from "../agent/native-session-busy.js";
 
 export { UNCONFIRMED_DELIVERY_BOUND_MS };
 
@@ -48,6 +49,9 @@ function unacceptedOutcome(error: unknown): QueueSettlementOutcome {
   // Refused before it was written, so it certainly did not arrive. Failed waits for the owner,
   // so the same oversized message is never retried unchanged.
   if (isSessionHostFrameTooLargeError(error)) return { status: "failed", reason: error.message };
+  // Refused before the turn started because the provider lost the conversation: nothing was sent.
+  const lost = findNativeSessionMissingError(error);
+  if (lost) return { status: "failed", reason: lost.message };
   const reason =
     error instanceof Error ? error.message : "Provider acceptance could not be confirmed.";
   return { status: "uncertain", reason };

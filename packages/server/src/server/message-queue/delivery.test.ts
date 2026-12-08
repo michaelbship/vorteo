@@ -9,6 +9,7 @@ import type { AgentStorage, StoredAgentRecord } from "../agent/agent-storage.js"
 import type { ProviderSnapshotManager } from "../agent/provider-snapshot-manager.js";
 import { QUEUE_EDIT_HOLD_EXPIRED_CODE } from "@getpaseo/protocol/message-queue";
 import { SessionHostFrameTooLargeError } from "../session-host/client.js";
+import { NativeSessionMissingError } from "../agent/native-session-busy.js";
 import { createAgentQueueDelivery } from "./agent-delivery.js";
 import type { QueueAttachmentStore } from "./attachments.js";
 import {
@@ -371,6 +372,10 @@ it.each([
 );
 
 const oversized = new SessionHostFrameTooLargeError(37 * 1024 * 1024, 32 * 1024 * 1024);
+// Refused as the turn starts, wrapped as the run start's cause, the way the manager reports it.
+const lostConversation = new Error("The turn did not start", {
+  cause: new NativeSessionMissingError({ provider: "claude", sessionId: "gone" }),
+});
 
 it.each([
   {
@@ -382,6 +387,14 @@ it.each([
     outcome: "a prompt refused for size before sending",
     error: oversized,
     delivery: { status: "failed", reason: oversized.message },
+  },
+  {
+    outcome: "a message whose conversation the provider lost",
+    error: lostConversation,
+    delivery: {
+      status: "failed",
+      reason: (lostConversation.cause as NativeSessionMissingError).message,
+    },
   },
 ])("does not retry $outcome or advance to a dependent message", async ({ error, delivery }) => {
   const root = await mkdtemp(join(tmpdir(), "paseo-delivery-uncertain-"));
