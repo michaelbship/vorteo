@@ -517,6 +517,7 @@ export const ja: TranslationResources = {
       done: "完了",
       bringInMore: "さらに取り込む",
       runInBackground: "バックグラウンドで続ける",
+      stop: "この会話の後で止める",
     },
     count: {
       conversations: "{{count}} 件の会話",
@@ -670,6 +671,10 @@ export const ja: TranslationResources = {
       notConfirmedThreads: "未確認のスレッド {{count}} 件",
       notConfirmedThreads_one: "未確認のスレッド {{count}} 件",
       notConfirmedThreads_other: "未確認のスレッド {{count}} 件",
+      stopping: "この会話の後で止めています…",
+      stopped: "止めたため、{{count}} 件は取り込まれませんでした。",
+      stopped_one: "止めたため、{{count}} 件は取り込まれませんでした。",
+      stopped_other: "止めたため、{{count}} 件は取り込まれませんでした。",
       summary: "{{total}} 件中 {{done}} 件を取り込みました",
       reason: {
         afterFailure: "前回の試行でスレッドが残りましたが、Vorteo は確認できませんでした",

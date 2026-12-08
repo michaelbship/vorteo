@@ -165,6 +165,11 @@ export function RunStep({
           {t("importConversations.run.skipped", { count: summary.changed })}
         </Text>
       ) : null}
+      {summary.stopped > 0 ? (
+        <Text style={styles.footnote} testID="import-conversations-stopped">
+          {t("importConversations.run.stopped", { count: summary.stopped })}
+        </Text>
+      ) : null}
       {summary.missing > 0 ? (
         <Text style={styles.footnote} testID="import-conversations-missing">
           {t("importConversations.run.missing", { count: summary.missing })}

@@ -519,6 +519,7 @@ export const fr: TranslationResources = {
       done: "Terminé",
       bringInMore: "En importer d’autres",
       runInBackground: "Continuer en arrière-plan",
+      stop: "Arrêter après celle-ci",
     },
     count: {
       conversations: "{{count}} conversations",
@@ -675,6 +676,10 @@ export const fr: TranslationResources = {
       notConfirmedThreads: "{{count}} fils non confirmés",
       notConfirmedThreads_one: "{{count}} fil non confirmé",
       notConfirmedThreads_other: "{{count}} fils non confirmés",
+      stopping: "Arrêt après cette conversation…",
+      stopped: "{{count}} n'ont pas été importées, car vous avez arrêté l'import.",
+      stopped_one: "{{count}} n'a pas été importée, car vous avez arrêté l'import.",
+      stopped_other: "{{count}} n'ont pas été importées, car vous avez arrêté l'import.",
       summary: "{{done}} sur {{total}} importées",
       reason: {
         afterFailure:

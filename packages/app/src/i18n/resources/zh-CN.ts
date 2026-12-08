@@ -598,6 +598,7 @@ export const zhCN: TranslationResources = {
       done: "完成",
       bringInMore: "继续导入",
       runInBackground: "在后台继续",
+      stop: "完成这一项后停止",
     },
     count: {
       conversations: "{{count}} 个对话",
@@ -749,6 +750,10 @@ export const zhCN: TranslationResources = {
       notConfirmedThreads: "{{count}} 个线程未确认",
       notConfirmedThreads_one: "{{count}} 个线程未确认",
       notConfirmedThreads_other: "{{count}} 个线程未确认",
+      stopping: "将在这段对话之后停止…",
+      stopped: "因为你停止了导入，{{count}} 个未导入。",
+      stopped_one: "因为你停止了导入，{{count}} 个未导入。",
+      stopped_other: "因为你停止了导入，{{count}} 个未导入。",
       summary: "已导入 {{done}} / {{total}}",
       reason: {
         afterFailure: "上一次尝试留下了一个线程，但 Vorteo 无法确认",

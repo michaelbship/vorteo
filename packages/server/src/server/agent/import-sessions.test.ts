@@ -41,7 +41,9 @@ import {
   type ConversationImportDeps,
   findImportableConversations,
   importConversations,
+  stopConversationImportRun,
   toConversationPayload,
+  trackConversationImportRun,
 } from "./import-conversations.js";
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import {
@@ -1452,6 +1454,42 @@ test("imports the chosen conversations, verifies each, and never repeats or touc
   expect(again.items.filter((item) => item.outcome === "imported")).toEqual([]);
   expect((await harness.storage.list()).length).toBe(records.length);
 
+  expect(harness.fingerprintHomes()).toEqual(homesBefore);
+});
+
+test("stops before the next conversation when asked, and reports the rest as cancelled", async () => {
+  const harness = await ConversationImportHarness.create();
+  await harness.seed();
+  const homesBefore = harness.fingerprintHomes();
+  const threadsBefore = (await harness.storage.list()).length;
+  const run = trackConversationImportRun("run-to-stop");
+
+  const result = await importConversations(
+    harness.deps,
+    { conversations: everySeededConversation },
+    {
+      // The owner presses Stop as soon as the first conversation is in.
+      onItem: () => void stopConversationImportRun("run-to-stop"),
+      shouldStop: run.shouldStop,
+    },
+  );
+  run.release();
+
+  expect(
+    result.items.filter((item) => item.outcome === "imported").map((item) => item.title),
+  ).toEqual(["Refactor billing retries"]);
+  expect(
+    result.items.filter((item) => item.reason === "cancelled").map((item) => item.title),
+  ).toEqual([
+    "Add idempotency keys to the invoice API",
+    "Rewrite the quick start",
+    "Webhook signature check",
+    "Sketch the import command",
+  ]);
+  // Nothing was left half done: one new thread, and no project for the conversations it skipped.
+  expect((await harness.storage.list()).length).toBe(threadsBefore + 1);
+  expect(result.projects.map((project) => project.projectName)).toEqual(["billing-service"]);
+  expect(stopConversationImportRun("run-to-stop")).toBe(false);
   expect(harness.fingerprintHomes()).toEqual(homesBefore);
 });
 

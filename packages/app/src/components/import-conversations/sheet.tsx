@@ -62,6 +62,7 @@ import { useIsCompactFormFactor } from "@/constants/layout";
 import { useFetchQuery } from "@/data/query";
 import { useDebouncedValue } from "@/hooks/use-debounced-value";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
+import { useHostFeature } from "@/runtime/host-features";
 import { useHostRuntimeIsConnected, useHosts } from "@/runtime/host-runtime";
 import { toErrorMessage } from "@/utils/error-messages";
 import { runConversationImport } from "@/components/import-conversations/run";
@@ -79,6 +80,7 @@ const EMPTY_SUMMARY: RunSummary = {
   failures: [],
   changed: 0,
   missing: 0,
+  stopped: 0,
   projects: [],
 };
 
@@ -268,6 +270,7 @@ function useRunImport(input: {
   const { client, connected, dispatch, onSettled } = input;
   const runningRef = useRef(false);
   const attemptsRef = useRef(0);
+  const stopperRef = useRef<AbortController | null>(null);
   const runImport = useCallback(
     async (run: {
       toSend: ConversationSelection[];
@@ -279,6 +282,8 @@ function useRunImport(input: {
       if (!client || runningRef.current || !connected || run.toSend.length === 0) return;
       runningRef.current = true;
       attemptsRef.current += 1;
+      const stopper = new AbortController();
+      stopperRef.current = stopper;
       let items: ReadonlyArray<ImportConversationResultItem> = [];
       try {
         items = await runConversationImport({
@@ -287,16 +292,25 @@ function useRunImport(input: {
           toSend: run.toSend,
           sent: run.sent,
           newProjects: run.newProjects,
+          stopSignal: stopper.signal,
           dispatch,
         });
       } finally {
         runningRef.current = false;
+        if (stopperRef.current === stopper) stopperRef.current = null;
       }
       onSettled({ toSend: run.toSend, items, retry: run.retry });
     },
     [client, connected, dispatch, onSettled],
   );
-  return { runImport, runningRef };
+  /** Asks the Host to stop the run in progress before its next conversation. */
+  const stopRun = useCallback(() => {
+    const stopper = stopperRef.current;
+    if (!stopper || stopper.signal.aborted) return;
+    stopper.abort();
+    dispatch({ type: "stopRequested", attempt: attemptsRef.current });
+  }, [dispatch]);
+  return { runImport, runningRef, stopRun };
 }
 
 interface FooterProps {
@@ -413,20 +427,39 @@ function CheckFooter({
 function RunFooter({
   isCompact,
   running,
+  canStop,
+  stopping,
   verified,
   total,
   onClose,
+  onStop,
   onBringInMore,
 }: Pick<FooterProps, "isCompact" | "onClose"> & {
   running: boolean;
+  /** The Host can stop a run between conversations. */
+  canStop: boolean;
+  stopping: boolean;
   verified: number;
   total: number;
+  onStop: () => void;
   onBringInMore: () => void;
 }) {
   const { t } = useTranslation();
   if (running) {
     return (
       <FlowFooter isCompact={isCompact} summary={t("importConversations.run.footnote")}>
+        {canStop ? (
+          <Button
+            variant="outline"
+            disabled={stopping}
+            onPress={onStop}
+            testID="import-conversations-stop"
+          >
+            {stopping
+              ? t("importConversations.run.stopping")
+              : t("importConversations.actions.stop")}
+          </Button>
+        ) : null}
         <Button variant="outline" onPress={onClose} testID="import-conversations-run-in-background">
           {t("importConversations.actions.runInBackground")}
         </Button>
@@ -461,6 +494,9 @@ function SheetFooter(props: {
   connected: boolean;
   onStart: () => void;
   running: boolean;
+  canStop: boolean;
+  stopping: boolean;
+  onStop: () => void;
   verified: number;
   total: number;
   onBringInMore: () => void;
@@ -502,9 +538,12 @@ function SheetFooter(props: {
     <RunFooter
       isCompact={props.isCompact}
       running={props.running}
+      canStop={props.canStop}
+      stopping={props.stopping}
       verified={props.verified}
       total={props.total}
       onClose={props.onClose}
+      onStop={props.onStop}
       onBringInMore={props.onBringInMore}
     />
   );
@@ -660,7 +699,8 @@ export function ImportConversationsSheet({
     },
     [cwdByKey, findKey, onClose, onOpenThread, queryClient],
   );
-  const { runImport, runningRef } = useRunImport({
+  const canStop = useHostFeature(serverId, "conversationImportCancel");
+  const { runImport, runningRef, stopRun } = useRunImport({
     client,
     connected,
     dispatch,
@@ -791,12 +831,16 @@ export function ImportConversationsSheet({
         connected={connected}
         onStart={handleStartRun}
         running={state.run?.running ?? false}
+        canStop={canStop}
+        stopping={state.run?.stopping ?? false}
+        onStop={stopRun}
         verified={summary.verified}
         total={state.run?.results.size ?? 0}
         onBringInMore={handleBringInMore}
       />
     ),
     [
+      canStop,
       check.isError,
       checkReady,
       choice,
@@ -810,6 +854,8 @@ export function ImportConversationsSheet({
       plan,
       state.run?.results.size,
       state.run?.running,
+      state.run?.stopping,
+      stopRun,
       state.step,
       summary.verified,
     ],

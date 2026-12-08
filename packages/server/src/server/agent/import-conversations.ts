@@ -104,6 +104,8 @@ type ConversationSelection = ConversationImportRequest["conversations"][number];
 
 export interface ConversationImportRunHooks {
   onItem?: (item: AgentImportConversationResultPayload, completed: number, total: number) => void;
+  /** Read before each conversation; once true, the rest come back skipped as "cancelled". */
+  shouldStop?: () => boolean;
   onWorkspaceCreated?: (workspace: PersistedWorkspaceRecord) => Promise<void>;
 }
 
@@ -125,6 +127,35 @@ interface AddedThread {
 }
 
 const runningBatches = new WeakMap<ConversationImportAgentManager, Promise<unknown>>();
+
+/**
+ * Batches that can still be asked to stop, by the id of the request that started
+ * them. Daemon-wide, so a connection that replaced a dropped one can stop a batch.
+ */
+const stopFlags = new Map<string, { stop: boolean }>();
+
+/** Registers a real run so a cancel request can find it; release it when the run ends. */
+export function trackConversationImportRun(requestId: string): {
+  shouldStop: () => boolean;
+  release: () => void;
+} {
+  const flag = { stop: false };
+  stopFlags.set(requestId, flag);
+  return {
+    shouldStop: () => flag.stop,
+    release: () => {
+      if (stopFlags.get(requestId) === flag) stopFlags.delete(requestId);
+    },
+  };
+}
+
+/** Asks a running or queued batch to stop before its next conversation. False if none has that id. */
+export function stopConversationImportRun(requestId: string): boolean {
+  const flag = stopFlags.get(requestId);
+  if (!flag) return false;
+  flag.stop = true;
+  return true;
+}
 
 export async function findImportableConversations(
   deps: ConversationImportDeps,
@@ -275,7 +306,10 @@ async function planAndRun(
     const held = await collectExistingThreads(deps);
     let completed = 0;
     for (const { index, conversation } of planned) {
-      items[index] = await importOneSafely(deps, conversation, held, createProjects, hooks);
+      // A stop waits for the conversation in progress, so nothing is left half imported.
+      items[index] = hooks.shouldStop?.()
+        ? { ...baseResult(conversation), outcome: "skipped", reason: "cancelled" }
+        : await importOneSafely(deps, conversation, held, createProjects, hooks);
       completed += 1;
       hooks.onItem?.(items[index]!, completed, planned.length);
     }

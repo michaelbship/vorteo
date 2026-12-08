@@ -982,6 +982,12 @@ export type ImportConversationsInput = Omit<
 export interface ImportConversationsOptions {
   /** Called as each conversation of a real run finishes, before the final result. */
   onItem?: (item: ImportConversationResultItem, completed: number, total: number) => void;
+  /**
+   * Asks the host to stop the run before its next conversation, where the host
+   * supports it. The run still resolves with every result; stopped ones are skipped
+   * with reason "cancelled".
+   */
+  stopSignal?: AbortSignal;
 }
 type FetchWorkspacesPayload = Extract<
   SessionOutboundMessage,
@@ -1342,7 +1348,8 @@ export type AgentProfileSwitchTarget = Omit<
 
 const DEFAULT_SESSION_RPC_TIMEOUT_MS = 60_000;
 // A batch imports one conversation after another and streams each result, so it may run long.
-const IMPORT_CONVERSATIONS_TIMEOUT_MS = 60 * 60_000;
+// It has no overall deadline; it gives up only when the host has said nothing for this long.
+const IMPORT_CONVERSATIONS_IDLE_TIMEOUT_MS = 15 * 60_000;
 // The host may take 90 seconds to list one provider, and finding lists them all.
 const FIND_IMPORT_CONVERSATIONS_TIMEOUT_MS = 150_000;
 const PUSH_TOKEN_REVOCATION_TIMEOUT_MS = 2_000;
@@ -2521,6 +2528,8 @@ export class DaemonClient {
     options?: { skipQueue?: boolean };
     /** Sends the request in another form, such as a binary frame; defaults to `message`. */
     transmit?: () => Promise<void>;
+    /** Stops waiting for the response, rejecting with the signal's reason. */
+    abortSignal?: AbortSignal;
   }): Promise<T> {
     const wire = this.owned.prepareRequest(params.message);
     const timeout = params.timeout ?? DEFAULT_SESSION_RPC_TIMEOUT_MS;
@@ -2550,6 +2559,13 @@ export class DaemonClient {
 
     // The response deadline still applies while the transport waits for drain.
     void promise.catch(() => undefined);
+    const abort = () =>
+      cancel(
+        params.abortSignal?.reason instanceof Error
+          ? params.abortSignal.reason
+          : new Error("Request aborted"),
+      );
+    params.abortSignal?.addEventListener("abort", abort, { once: true });
     try {
       const sent = params.transmit
         ? params.transmit()
@@ -2562,6 +2578,7 @@ export class DaemonClient {
       cancel(err);
       throw err;
     } finally {
+      params.abortSignal?.removeEventListener("abort", abort);
       await wire.finish();
     }
   }
@@ -3103,6 +3120,10 @@ export class DaemonClient {
     return this.lastServerInfoMessage?.features?.conversationImport === true;
   }
 
+  supportsConversationImportCancel(): boolean {
+    return this.lastServerInfoMessage?.features?.conversationImportCancel === true;
+  }
+
   private requireConversationImport(): void {
     if (!this.supportsConversationImport()) {
       throw new Error("Update the host to bring in conversations from its folders.");
@@ -3141,12 +3162,39 @@ export class DaemonClient {
   ): Promise<ImportConversationsResult> {
     this.requireConversationImport();
     const requestId = this.createRequestId();
+    const realRun = input.dryRun !== true;
+    // A real run has no overall deadline. It gives up only after the host has been quiet
+    // for a while, so a long batch that keeps reporting is never cut off.
+    const quiet = new AbortController();
+    let quietTimer: ReturnType<typeof setTimeout> | null = null;
+    const heardFromHost = () => {
+      if (!realRun) return;
+      if (quietTimer) clearTimeout(quietTimer);
+      quietTimer = setTimeout(
+        () =>
+          quiet.abort(
+            new DaemonConnectionError(
+              `The host sent nothing for ${IMPORT_CONVERSATIONS_IDLE_TIMEOUT_MS / 60_000} minutes`,
+              "DAEMON_REQUEST_TIMEOUT",
+            ),
+          ),
+        IMPORT_CONVERSATIONS_IDLE_TIMEOUT_MS,
+      );
+    };
+    const stop = () => {
+      void this.cancelImportConversations(requestId).catch(() => undefined);
+    };
+    const stopSignal =
+      realRun && this.supportsConversationImportCancel() ? options.stopSignal : undefined;
+    stopSignal?.addEventListener("abort", stop, { once: true });
     let active = true;
     const unsubscribe = this.subscribeRawMessages((message) => {
       if (!active || message.type !== "agent.import.import_conversations.update") return;
       if (message.payload.requestId !== requestId) return;
+      heardFromHost();
       options.onItem?.(message.payload.item, message.payload.completed, message.payload.total);
     });
+    heardFromHost();
     try {
       const payload = await this.sendRequest({
         requestId,
@@ -3155,9 +3203,8 @@ export class DaemonClient {
           requestId,
           ...input,
         }),
-        timeout: input.dryRun
-          ? FIND_IMPORT_CONVERSATIONS_TIMEOUT_MS
-          : IMPORT_CONVERSATIONS_TIMEOUT_MS,
+        timeout: realRun ? 0 : FIND_IMPORT_CONVERSATIONS_TIMEOUT_MS,
+        abortSignal: realRun ? quiet.signal : undefined,
         options: { skipQueue: true },
         select: (msg) =>
           msg.type === "agent.import.import_conversations.response" &&
@@ -3170,7 +3217,33 @@ export class DaemonClient {
     } finally {
       active = false;
       unsubscribe();
+      if (quietTimer) clearTimeout(quietTimer);
+      stopSignal?.removeEventListener("abort", stop);
     }
+  }
+
+  /** Asks a running batch to stop before its next conversation. False if the host has no such run. */
+  async cancelImportConversations(importRequestId: string): Promise<boolean> {
+    if (!this.supportsConversationImportCancel()) {
+      throw new Error("Update the host to stop a running import.");
+    }
+    const requestId = this.createRequestId();
+    const payload = await this.sendRequest({
+      requestId,
+      message: SessionInboundMessageSchema.parse({
+        type: "agent.import.cancel_conversations.request",
+        requestId,
+        importRequestId,
+      }),
+      options: { skipQueue: true },
+      select: (msg) =>
+        msg.type === "agent.import.cancel_conversations.response" &&
+        msg.payload.requestId === requestId
+          ? msg.payload
+          : null,
+    });
+    if (payload.error !== null) throw new Error(payload.error);
+    return payload.stopping;
   }
 
   fetchWorkspaces(
