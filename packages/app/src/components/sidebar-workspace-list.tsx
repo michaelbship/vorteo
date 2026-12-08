@@ -35,6 +35,10 @@ import { useSidebarRowDensity } from "@/components/sidebar/use-sidebar-row-densi
 import { useSidebarActionSize } from "./sidebar/use-sidebar-action-size";
 import { DiffStat } from "@/components/diff-stat";
 import { aggregateProjectTasks, type ProjectTaskSummary } from "./sidebar/project-task-summary";
+import {
+  ProjectOpenQuestionCount,
+  type ProjectQuestionWorkspace,
+} from "@/open-questions/workspace-count";
 import { useVortonTouch, VORTON_ACTION_SLOT } from "@/vorton-touch";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import {
@@ -400,8 +404,12 @@ interface SidebarWorkspaceListProps {
   onFocusElsewhere?: () => void;
 }
 
+const NO_QUESTION_WORKSPACES: readonly ProjectQuestionWorkspace[] = [];
+
 interface ProjectHeaderRowProps {
   taskSummary?: ProjectTaskSummary;
+  /** A folded project's workspaces, whose open questions its row adds up. */
+  questionWorkspaces?: readonly ProjectQuestionWorkspace[];
   project: SidebarProjectEntry;
   displayName: string;
   iconDataUri: string | null;
@@ -1202,17 +1210,20 @@ function ProjectTaskSummaryView({
 /** A folded project shows its task summary; the focus button joins it on hover. */
 function ProjectCollapsedTrailing({
   summary,
+  questionWorkspaces,
   projectViewKey,
   displayName,
   focusAction,
 }: {
   summary: ProjectTaskSummary;
+  questionWorkspaces: readonly ProjectQuestionWorkspace[];
   projectViewKey: string;
   displayName: string;
   focusAction: (() => void) | null;
 }) {
   return (
     <>
+      <ProjectOpenQuestionCount projectViewKey={projectViewKey} workspaces={questionWorkspaces} />
       <ProjectTaskSummaryView summary={summary} projectViewKey={projectViewKey} />
       {focusAction ? (
         <SidebarFocusButton
@@ -1236,6 +1247,7 @@ function projectTrailingStyle(calm: boolean) {
 
 function ProjectHeaderRow({
   taskSummary,
+  questionWorkspaces = NO_QUESTION_WORKSPACES,
   project,
   displayName,
   iconDataUri,
@@ -1366,6 +1378,7 @@ function ProjectHeaderRow({
         {taskSummary ? (
           <ProjectCollapsedTrailing
             summary={taskSummary}
+            questionWorkspaces={questionWorkspaces}
             projectViewKey={project.viewKey}
             displayName={displayName}
             focusAction={rowFocus.hoverAction}
@@ -2343,6 +2356,13 @@ function ProjectBlock({
     [project.viewKey, workspaceEntriesByKey],
   );
   const showTaskSummary = collapsed;
+  const questionWorkspaces = useMemo(
+    () =>
+      [...workspaceEntriesByKey.values()]
+        .filter((entry) => entry.projectViewKey === project.viewKey)
+        .map((entry) => ({ serverId: entry.serverId, workspaceId: entry.workspaceId })),
+    [project.viewKey, workspaceEntriesByKey],
+  );
   const factoryHostIds = useMemo(
     () => Array.from(new Set(project.hosts.map((host) => host.serverId))),
     [project.hosts],
@@ -2726,6 +2746,7 @@ function ProjectBlock({
         <ProjectDropTarget projectKey={project.viewKey}>
           <ProjectHeaderRow
             taskSummary={showTaskSummary ? taskSummary : undefined}
+            questionWorkspaces={questionWorkspaces}
             project={project}
             displayName={displayName}
             iconDataUri={iconDataUri}

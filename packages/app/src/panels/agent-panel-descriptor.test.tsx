@@ -111,6 +111,16 @@ describe("shared agent descriptor", () => {
     );
   });
 
+  it("marks a thread that stopped with an open question as needing input, not while it works", () => {
+    const asked = {
+      openQuestionCount: 1,
+      requiresAttention: true,
+      attentionReason: "finished",
+    } as const;
+    expect(describeAgent(asked).statusBucket).toBe("needs_input");
+    expect(describeAgent({ ...asked, isTurnActive: true }).statusBucket).toBe("running");
+  });
+
   it.each([
     ["finished", "attention"],
     ["error", "failed"],

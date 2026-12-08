@@ -9,6 +9,19 @@ export interface AgentStateBucketInput {
   pendingPermissionCount?: number;
   requiresAttention?: boolean;
   attentionReason?: AgentAttentionReason;
+  /**
+   * Questions the thread has asked the owner that are still open. They do not stop a turn, so a
+   * working thread stays working and its question shows only as the sidebar's question badge.
+   * Once the thread has stopped, the next move is the owner's, so it needs input.
+   */
+  openQuestionCount?: number;
+}
+
+/** How many of a thread's owner questions are still open. */
+export function countOpenQuestions(
+  questions: readonly { status: string }[] | null | undefined,
+): number {
+  return questions?.filter((question) => question.status === "open").length ?? 0;
 }
 
 const WORKSPACE_STATE_BUCKET_PRIORITY = {
@@ -28,6 +41,9 @@ export function deriveAgentStateBucket(input: AgentStateBucketInput): WorkspaceS
   }
   if (input.status === "running") {
     return "running";
+  }
+  if ((input.openQuestionCount ?? 0) > 0) {
+    return "needs_input";
   }
   if (input.requiresAttention) {
     return "attention";

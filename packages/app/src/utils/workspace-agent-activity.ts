@@ -1,5 +1,6 @@
 import type { Agent, WorkspaceDescriptor } from "@/stores/session-store";
 import { isWorkspaceRootAgent } from "@/subagents/policies";
+import { countOpenQuestions } from "@getpaseo/protocol/agent-state-bucket";
 import { deriveSidebarStateBucket } from "./sidebar-agent-state";
 
 export interface WorkspaceAgentActivity {
@@ -73,6 +74,7 @@ export function buildWorkspaceAgentActivityIndex(
       pendingPermissionCount: agent.pendingPermissions.length,
       requiresAttention: agent.requiresAttention,
       attentionReason: agent.attentionReason,
+      openQuestionCount: countOpenQuestions(agent.questions),
     });
     const factoryIssue = factoryIssues.get(agent.workspaceId) ?? undefined;
     activityByWorkspaceId.set(agent.workspaceId, {

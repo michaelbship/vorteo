@@ -53,6 +53,21 @@ export function openQuestionCount(questions: readonly AgentQuestion[] | undefine
   return questions?.filter((question) => question.status === "open").length ?? 0;
 }
 
+/** Open questions across several workspaces, such as every workspace in a folded project. */
+export function workspacesOpenQuestionCount(
+  agents: Iterable<Pick<Agent, "id" | "workspaceId" | "archivedAt" | "questions">>,
+  workspaceIds: ReadonlySet<string>,
+  pendingArchive: ReadonlySet<string>,
+): number {
+  let count = 0;
+  for (const agent of agents) {
+    if (!agent.workspaceId || !workspaceIds.has(agent.workspaceId)) continue;
+    if (agent.archivedAt || pendingArchive.has(agent.id)) continue;
+    count += openQuestionCount(agent.questions);
+  }
+  return count;
+}
+
 export function workspaceOpenQuestionCount(
   agents: Iterable<Pick<Agent, "id" | "workspaceId" | "archivedAt" | "questions">>,
   workspaceId: string,

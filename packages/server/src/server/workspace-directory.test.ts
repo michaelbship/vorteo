@@ -262,6 +262,8 @@ interface AgentState {
   pendingPermissionCount?: number;
   requiresAttention?: boolean;
   attentionReason?: AgentSnapshotPayload["attentionReason"];
+  /** Open questions the thread has asked the owner. */
+  openQuestionCount?: number;
 }
 
 function createAgent(
@@ -307,6 +309,19 @@ function createAgent(
     attentionReason: input.attentionReason ?? null,
     attentionTimestamp: null,
     archivedAt: input.archivedAt ?? null,
+    ...(input.openQuestionCount
+      ? {
+          questions: Array.from({ length: input.openQuestionCount }, (_, index) => ({
+            id: `00000000-0000-4000-8000-00000000000${index}`,
+            question: "Which design?",
+            why: "It decides what gets built.",
+            recommendedDefault: "A",
+            askedAt: NOW,
+            askedBy: input.id,
+            status: "open" as const,
+          })),
+        }
+      : {}),
   } satisfies AgentSnapshotPayload;
 }
 
@@ -328,6 +343,22 @@ describe("WorkspaceDirectory", () => {
     });
 
     await expect(workspace.workspaceStatus()).resolves.toBe("running");
+  });
+
+  test("a stopped thread with an open question needs input; a working one stays working", async () => {
+    const stopped = new WorkspaceStatus();
+    stopped.hasRootAgent({
+      id: "asked-then-stopped",
+      status: "idle",
+      requiresAttention: true,
+      attentionReason: "finished",
+      openQuestionCount: 1,
+    });
+    await expect(stopped.workspaceStatus()).resolves.toBe("needs_input");
+
+    const working = new WorkspaceStatus();
+    working.hasRootAgent({ id: "asked-still-working", status: "running", openQuestionCount: 1 });
+    await expect(working.workspaceStatus()).resolves.toBe("running");
   });
 
   test("same-cwd workspaces attribute agent status only to the owner", async () => {
