@@ -946,8 +946,19 @@ const expandableBadgeStylesheet = StyleSheet.create((theme) => ({
     flexDirection: "row",
     alignItems: "center",
   },
-  labelRow: {
+  headerToggle: {
+    flexShrink: 1,
+    minWidth: 0,
+    flexDirection: "row",
+    alignItems: "center",
+  },
+  headerSpacer: {
     flex: 1,
+    alignSelf: "stretch",
+  },
+  labelRow: {
+    flexShrink: 1,
+    minWidth: 0,
     flexDirection: "row",
     alignItems: "center",
     overflow: "hidden",
@@ -1017,10 +1028,6 @@ const expandableBadgeStylesheet = StyleSheet.create((theme) => ({
   openFileReveal: CAN_HOVER
     ? groupHoverStyle("tool-badge", { display: "flex" }, { display: "none" })
     : {},
-  openFileButtonPlaceholderIcon: {
-    width: 14,
-    height: 14,
-  },
   detailWrapper: {
     borderBottomLeftRadius: theme.borderRadius.lg,
     borderBottomRightRadius: theme.borderRadius.lg,
@@ -1084,8 +1091,6 @@ const OPEN_FILE_BUTTON_STYLE = [
   expandableBadgeStylesheet.openFileButton,
   expandableBadgeStylesheet.openFileReveal,
 ];
-// The shimmer overlay mirrors the button's geometry, including when hover hides it.
-const OPEN_FILE_PLACEHOLDER_STYLE = OPEN_FILE_BUTTON_STYLE;
 // On web these icons stroke with their wrapper's CSS color, which brightens on browser hover.
 const inheritedColorMapping = () => ({ color: "currentColor" });
 const restIconColorMapping = isWeb ? inheritedColorMapping : mutedForegroundColorMapping;
@@ -1630,7 +1635,6 @@ interface ExpandableBadgeWebShimmerOverlayProps {
   secondaryLabel?: string;
   shimmerLabelTextStyle: StyleProp<TextStyle>;
   shimmerSecondaryTextStyle: StyleProp<TextStyle>;
-  showOpenFileButton: boolean;
 }
 
 function ExpandableBadgeWebShimmerOverlay({
@@ -1638,7 +1642,6 @@ function ExpandableBadgeWebShimmerOverlay({
   secondaryLabel,
   shimmerLabelTextStyle,
   shimmerSecondaryTextStyle,
-  showOpenFileButton,
 }: ExpandableBadgeWebShimmerOverlayProps) {
   return (
     <View style={expandableBadgeStylesheet.shimmerOverlay} pointerEvents="none">
@@ -1650,14 +1653,7 @@ function ExpandableBadgeWebShimmerOverlay({
           {secondaryLabel}
         </Text>
       ) : null}
-      {showOpenFileButton ? (
-        <View style={OPEN_FILE_PLACEHOLDER_STYLE}>
-          <View style={expandableBadgeStylesheet.openFileButtonPlaceholderIcon} />
-        </View>
-      ) : null}
-      {!secondaryLabel && !showOpenFileButton ? (
-        <View style={expandableBadgeStylesheet.spacer} />
-      ) : null}
+      {!secondaryLabel ? <View style={expandableBadgeStylesheet.spacer} /> : null}
     </View>
   );
 }
@@ -1681,9 +1677,6 @@ interface ExpandableBadgeLabelRowProps {
   onLabelRowLayout: (event: LayoutChangeEvent) => void;
   onLabelLayout: (event: LayoutChangeEvent) => void;
   onSecondaryLayout: (event: LayoutChangeEvent) => void;
-  /** Mounts the open-file button; on hover-capable web it shows only while the header is hovered. */
-  showOpenFileButton: boolean;
-  onOpenFilePress: (event: GestureResponderEvent) => void;
 }
 
 function ExpandableBadgeLabelRow({
@@ -1705,10 +1698,7 @@ function ExpandableBadgeLabelRow({
   onLabelRowLayout,
   onLabelLayout,
   onSecondaryLayout,
-  showOpenFileButton,
-  onOpenFilePress,
 }: ExpandableBadgeLabelRowProps) {
-  const { t } = useTranslation();
   return (
     <View
       style={expandableBadgeStylesheet.labelRow}
@@ -1727,25 +1717,12 @@ function ExpandableBadgeLabelRow({
         shouldMeasureWebShimmer={shouldMeasureWebShimmer}
         onSecondaryLayout={onSecondaryLayout}
       />
-      {showOpenFileButton ? (
-        <Pressable
-          onPress={onOpenFilePress}
-          accessibilityRole="button"
-          accessibilityLabel={t("message.actions.openFile")}
-          testID="tool-call-open-file"
-          style={OPEN_FILE_BUTTON_STYLE}
-          hitSlop={6}
-        >
-          <ThemedFileSymlinkIcon size={14} uniProps={inheritedColorMapping} />
-        </Pressable>
-      ) : null}
       {isWebShimmer ? (
         <ExpandableBadgeWebShimmerOverlay
           label={label}
           secondaryLabel={secondaryLabel}
           shimmerLabelTextStyle={shimmerLabelTextStyle}
           shimmerSecondaryTextStyle={shimmerSecondaryTextStyle}
-          showOpenFileButton={showOpenFileButton}
         />
       ) : null}
       {isNativeShimmer ? (
@@ -1961,6 +1938,7 @@ export const ExpandableBadge = memo(function ExpandableBadge({
   borderlessWhenExpanded = false,
   testID,
 }: ExpandableBadgeProps) {
+  const { t } = useTranslation();
   const resolvedDisableOuterSpacing = useDisableOuterSpacing(disableOuterSpacing);
   const [isPressed, setIsPressed] = useState(false);
   const isInteractive = Boolean(onToggle);
@@ -2121,6 +2099,7 @@ export const ExpandableBadge = memo(function ExpandableBadge({
   const pressableStyle = useMemo(
     () => [
       expandableBadgeStylesheet.pressable,
+      expandableBadgeStylesheet.headerRow,
       expandableBadgeStylesheet.headerHoverGroup,
       isPressed && isInteractive ? expandableBadgeStylesheet.pressablePressed : null,
       isExpanded && expandableBadgeStylesheet.pressableExpanded,
@@ -2210,19 +2189,21 @@ export const ExpandableBadge = memo(function ExpandableBadge({
       }
     : {};
 
+  const showOpenFileButton = Boolean(onOpenFile && isWeb);
+
   return (
     <View
       style={containerStyle}
       testID={testID}
       onPointerLeave={isWeb ? handlePointerLeave : undefined}
     >
-      <Pressable
-        {...pressHandlers}
-        disabled={!isInteractive}
-        accessibilityState={accessibilityState}
-        style={pressableStyle}
-      >
-        <View style={expandableBadgeStylesheet.headerRow}>
+      <View style={pressableStyle}>
+        <Pressable
+          {...pressHandlers}
+          disabled={!isInteractive}
+          accessibilityState={accessibilityState}
+          style={expandableBadgeStylesheet.headerToggle}
+        >
           <View style={expandableBadgeStylesheet.iconBadge}>{iconSlotNode}</View>
           <ExpandableBadgeLabelRow
             label={label}
@@ -2243,11 +2224,31 @@ export const ExpandableBadge = memo(function ExpandableBadge({
             onLabelRowLayout={handleLabelRowLayout}
             onLabelLayout={handleLabelLayout}
             onSecondaryLayout={handleSecondaryLayout}
-            showOpenFileButton={Boolean(onOpenFile && isWeb)}
-            onOpenFilePress={handleOpenFilePress}
           />
-        </View>
-      </Pressable>
+        </Pressable>
+        {showOpenFileButton ? (
+          <Pressable
+            onPress={handleOpenFilePress}
+            accessibilityRole="button"
+            accessibilityLabel={t("message.actions.openFile")}
+            testID="tool-call-open-file"
+            style={OPEN_FILE_BUTTON_STYLE}
+            hitSlop={6}
+          >
+            <ThemedFileSymlinkIcon size={14} uniProps={inheritedColorMapping} />
+          </Pressable>
+        ) : null}
+        {isInteractive ? (
+          <Pressable
+            onPress={onToggle}
+            onPressIn={handlePressIn}
+            onPressOut={handlePressOut}
+            accessible={false}
+            focusable={false}
+            style={expandableBadgeStylesheet.headerSpacer}
+          />
+        ) : null}
+      </View>
       {detailContent ? (
         <Pressable
           ref={detailWrapperRef}

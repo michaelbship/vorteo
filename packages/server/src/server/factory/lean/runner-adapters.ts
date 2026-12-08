@@ -215,6 +215,7 @@ export function createLocalRunnerRuntime(deps: LocalRunnerDependencies) {
     }
     if (providerType !== "claude") return false;
     if (role === "foreman-op") return config?.toolAccess === "none" && config.modeId === "default";
+    if (role === "scout") return config?.modeId === "plan" && config.toolAccess !== "none";
     if (role !== "reviewer") return false;
     return Boolean(
       config?.factoryReviewHead &&
@@ -234,7 +235,7 @@ export function createLocalRunnerRuntime(deps: LocalRunnerDependencies) {
       return deps.builderIngress !== undefined && config.factoryCodexBoundary === "checkout-write";
     if (!deps.allowHostCodexDiffOnly || config.factoryCodexBoundary !== "no-tool-effects")
       return false;
-    if (role === "foreman-op") return true;
+    if (role === "foreman-op" || role === "scout") return true;
     return (
       role === "reviewer" &&
       Boolean(config.factoryReviewHead) &&
@@ -286,14 +287,35 @@ export function createLocalRunnerRuntime(deps: LocalRunnerDependencies) {
 
   type LaunchRequest = Parameters<RunnerDependencies["createAgent"]>[0];
 
-  function selectConfinement(role: RunnerOpenInput["role"], providerType: string | null) {
+  function buildLaunchConfinement(
+    policy: "claude" | "codex-builder" | "codex-decision",
+    role: RunnerOpenInput["role"],
+    reviewHeadSha: string | undefined,
+  ): ConfinementConfig & { modeId: string } {
+    const readOnlyInvestigation = Boolean(reviewHeadSha) || role === "scout";
+    const claudeMode = readOnlyInvestigation ? "plan" : "default";
+    const modeId = policy === "claude" ? claudeMode : "auto";
+    const confinement: ConfinementConfig & { modeId: string } = { modeId };
+    if (reviewHeadSha) confinement.factoryReviewHead = reviewHeadSha;
+    if (policy === "codex-builder") confinement.factoryCodexBoundary = "checkout-write";
+    if (policy === "codex-decision") confinement.factoryCodexBoundary = "no-tool-effects";
+    if (policy === "claude" && !readOnlyInvestigation) confinement.toolAccess = "none";
+    return confinement;
+  }
+
+  function selectConfinement(
+    role: RunnerOpenInput["role"],
+    providerType: string | null,
+  ): "claude" | "codex-builder" | "codex-decision" | null {
     if (providerType === "claude") {
-      return role === "reviewer" || role === "foreman-op" ? "claude" : null;
+      return role === "reviewer" || role === "foreman-op" || role === "scout" ? "claude" : null;
     }
     if (providerType !== "codex" || process.platform !== "darwin") return null;
     if (role === "lead" && deps.builderIngress) return "codex-builder";
     if (!deps.allowHostCodexDiffOnly) return null;
-    return role === "reviewer" || role === "foreman-op" ? "codex-decision" : null;
+    return role === "reviewer" || role === "foreman-op" || role === "scout"
+      ? "codex-decision"
+      : null;
   }
 
   function factoryPrompt(
@@ -410,13 +432,8 @@ export function createLocalRunnerRuntime(deps: LocalRunnerDependencies) {
       diffOnly: policy === "codex-decision",
     });
     const systemPrompt = builderSystemPrompt(launch.systemPrompt, policy === "codex-builder");
-    const claudeMode = review ? "plan" : "default";
-    const modeId = policy === "claude" ? claudeMode : "auto";
-    const confinement: ConfinementConfig = { modeId };
-    if (review) confinement.factoryReviewHead = review.headSha;
-    if (policy === "codex-builder") confinement.factoryCodexBoundary = "checkout-write";
-    if (policy === "codex-decision") confinement.factoryCodexBoundary = "no-tool-effects";
-    if (policy === "claude" && !review) confinement.toolAccess = "none";
+    const confinement = buildLaunchConfinement(policy, input.role, review?.headSha);
+    const modeId = confinement.modeId;
     let createdId: string | null = null;
     try {
       const result = await deps.createAgent({
@@ -660,6 +677,20 @@ export function createLocalRunnerRuntime(deps: LocalRunnerDependencies) {
       return runner.providerType === "codex" && reply?.startsWith(separator)
         ? reply.slice(separator.length)
         : reply;
+    },
+    async lastReplyReceipt(runner) {
+      requireLocal(runner.serverId);
+      if (!(await verifyPersistedRunner(runner))) return null;
+      const receipt = runner.privateAcceptance
+        ? await agentManager.readFactoryAcceptanceReplyReceipt(runner.agentId)
+        : await agentManager.getLastAssistantMessageReceipt(runner.agentId);
+      if (!receipt) return null;
+      const separator = "\n\n---\n\n";
+      const text =
+        runner.providerType === "codex" && receipt.text.startsWith(separator)
+          ? receipt.text.slice(separator.length)
+          : receipt.text;
+      return { text, id: receipt.id };
     },
     async readUsage({ serverId, agentId }) {
       requireLocal(serverId);

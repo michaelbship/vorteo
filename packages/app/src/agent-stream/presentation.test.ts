@@ -943,3 +943,327 @@ describe("machine turn lines", () => {
     expect(split.machineTurns.hostIdByHiddenRowId.get(live[1]!.id)).toBe(live[0]!.id);
   });
 });
+
+describe("multi-wakeup turn collapse preservation", () => {
+  it("keeps replies A, B, and C readable in live streaming and after post-reload hydration", () => {
+    const events: { event: AgentStreamEventPayload; timestamp: Date }[] = [
+      {
+        timestamp: new Date("2026-12-06T12:00:00.000Z"),
+        event: {
+          type: "timeline",
+          provider: "claude",
+          turnId: "turn-multi",
+          item: { type: "user_message", messageId: "user-1", text: "Coordinate the Mira rollout" },
+        },
+      },
+      {
+        timestamp: new Date("2026-12-06T12:00:02.000Z"),
+        event: {
+          type: "timeline",
+          provider: "claude",
+          turnId: "turn-multi",
+          item: {
+            type: "tool_call",
+            callId: "bash-1",
+            name: "Bash",
+            status: "completed",
+            error: null,
+            detail: { type: "shell", command: "git status" },
+          },
+        },
+      },
+      {
+        timestamp: new Date("2026-12-06T12:00:10.000Z"),
+        event: {
+          type: "timeline",
+          provider: "claude",
+          turnId: "turn-multi",
+          item: {
+            type: "assistant_message",
+            messageId: "reply-a",
+            text: "Reply A: audited Mira config and launched background checks.\n\n- Found two gate blockers\n- Started verification subagent",
+          },
+        },
+      },
+      {
+        timestamp: new Date("2026-12-06T12:03:00.000Z"),
+        event: {
+          type: "timeline",
+          provider: "claude",
+          turnId: "turn-multi",
+          item: {
+            type: "tool_call",
+            callId: "task_notification_wake1",
+            name: "task_notification",
+            status: "completed",
+            error: null,
+            detail: { type: "plain_text", text: "Subagent finished checks" },
+            metadata: { synthetic: true, source: "claude_task_notification" },
+          },
+        },
+      },
+      {
+        timestamp: new Date("2026-12-06T12:03:02.000Z"),
+        event: {
+          type: "timeline",
+          provider: "claude",
+          turnId: "turn-multi",
+          item: {
+            type: "tool_call",
+            callId: "bash-2",
+            name: "Bash",
+            status: "completed",
+            error: null,
+            detail: { type: "shell", command: "gh pr comment 275" },
+          },
+        },
+      },
+      {
+        timestamp: new Date("2026-12-06T12:03:15.000Z"),
+        event: {
+          type: "timeline",
+          provider: "claude",
+          turnId: "turn-multi",
+          item: {
+            type: "assistant_message",
+            messageId: "reply-b",
+            text: "Reply B: subagent report verified all 14 tests pass.",
+          },
+        },
+      },
+      {
+        timestamp: new Date("2026-12-06T12:07:00.000Z"),
+        event: {
+          type: "timeline",
+          provider: "claude",
+          turnId: "turn-multi",
+          item: {
+            type: "tool_call",
+            callId: "task_notification_wake2",
+            name: "task_notification",
+            status: "completed",
+            error: null,
+            detail: { type: "plain_text", text: "Follow-up task finished" },
+            metadata: { synthetic: true, source: "claude_task_notification" },
+          },
+        },
+      },
+      {
+        timestamp: new Date("2026-12-06T12:07:05.000Z"),
+        event: {
+          type: "timeline",
+          provider: "claude",
+          turnId: "turn-multi",
+          item: {
+            type: "assistant_message",
+            messageId: "reply-c",
+            text: "Posted comment, standing by.",
+          },
+        },
+      },
+      {
+        timestamp: new Date("2026-12-06T12:07:06.000Z"),
+        event: {
+          type: "turn_completed",
+          provider: "claude",
+          turnId: "turn-multi",
+        },
+      },
+    ];
+
+    // Live streaming pass
+    let liveState: { tail: StreamItem[]; head: StreamItem[] } = { tail: [], head: [] };
+    const livePresent = createStreamPresentation();
+    for (const entry of events) {
+      liveState = applyStreamEvent({
+        ...liveState,
+        event: entry.event,
+        timestamp: entry.timestamp,
+      });
+    }
+    const liveResult = livePresent({
+      ...presentationOptions,
+      display: "collapseTurns",
+      isTurnActive: false,
+      transform: undefined,
+      ...liveState,
+    });
+    const liveReplies = rows(liveResult)
+      .filter((item) => item.kind === "assistant_message")
+      .map((item) => item.text);
+    expect(liveReplies).toEqual([
+      "Reply A: audited Mira config and launched background checks.\n\n- Found two gate blockers\n- Started verification subagent",
+      "Reply B: subagent report verified all 14 tests pass.",
+      "Posted comment, standing by.",
+    ]);
+    expect(liveResult.turns.turnsByHostId.size).toBe(2);
+
+    // Post-reload hydration pass (without turnId, matching legacy/ACP session replay)
+    const replayEvents = events
+      .filter((entry) => entry.event.type === "timeline")
+      .map((entry) => {
+        if (entry.event.type !== "timeline") return entry;
+        const { turnId: _omitted, ...rest } = entry.event;
+        return { timestamp: entry.timestamp, event: rest };
+      });
+    const hydrated = hydrateStreamState(replayEvents);
+    const hydratedResult = createStreamPresentation()({
+      ...presentationOptions,
+      display: "collapseTurns",
+      isTurnActive: false,
+      transform: undefined,
+      tail: hydrated,
+      head: [],
+    });
+    const hydratedReplies = rows(hydratedResult)
+      .filter((item) => item.kind === "assistant_message")
+      .map((item) => item.text);
+    expect(hydratedReplies).toEqual(liveReplies);
+    expect(hydratedResult.turns.turnsByHostId.size).toBe(2);
+  });
+
+  it("keeps replies A, B, and C readable when Antigravity wakes without task_notification rows (live and post-reload)", () => {
+    const events: { event: AgentStreamEventPayload; timestamp: Date }[] = [
+      {
+        timestamp: new Date("2026-12-06T12:00:00.000Z"),
+        event: {
+          type: "timeline",
+          provider: "antigravity",
+          turnId: "acp-turn-1",
+          item: { type: "user_message", messageId: "u-1", text: "Monitor builds and report" },
+        },
+      },
+      {
+        timestamp: new Date("2026-12-06T12:00:05.000Z"),
+        event: {
+          type: "timeline",
+          provider: "antigravity",
+          turnId: "acp-turn-1",
+          item: {
+            type: "tool_call",
+            callId: "cmd-1",
+            name: "Bash",
+            status: "completed",
+            error: null,
+            detail: { type: "shell", command: "gh pr checks 841" },
+          },
+        },
+      },
+      {
+        timestamp: new Date("2026-12-06T12:00:15.000Z"),
+        event: {
+          type: "timeline",
+          provider: "antigravity",
+          turnId: "acp-turn-1",
+          item: {
+            type: "assistant_message",
+            messageId: "ag-reply-a",
+            text: "Reply A: Opened PR #841 and started CI checks.\n\nWaiting for build monitor.",
+          },
+        },
+      },
+      {
+        timestamp: new Date("2026-12-06T12:04:00.000Z"),
+        event: {
+          type: "timeline",
+          provider: "antigravity",
+          turnId: "acp-turn-1",
+          item: {
+            type: "tool_call",
+            callId: "cmd-2",
+            name: "Bash",
+            status: "completed",
+            error: null,
+            detail: { type: "shell", command: "gh pr view 841" },
+          },
+        },
+      },
+      {
+        timestamp: new Date("2026-12-06T12:04:08.000Z"),
+        event: {
+          type: "timeline",
+          provider: "antigravity",
+          turnId: "acp-turn-1",
+          item: {
+            type: "assistant_message",
+            messageId: "ag-reply-b",
+            text: "Reply B: PR checks passed and merge queue started.",
+          },
+        },
+      },
+      {
+        timestamp: new Date("2026-12-06T12:08:00.000Z"),
+        event: {
+          type: "timeline",
+          provider: "antigravity",
+          turnId: "acp-turn-1",
+          item: {
+            type: "assistant_message",
+            messageId: "ag-reply-c",
+            text: "Posted comment, standing by.",
+          },
+        },
+      },
+      {
+        timestamp: new Date("2026-12-06T12:08:01.000Z"),
+        event: {
+          type: "turn_completed",
+          provider: "antigravity",
+          turnId: "acp-turn-1",
+        },
+      },
+    ];
+
+    let liveState: { tail: StreamItem[]; head: StreamItem[] } = { tail: [], head: [] };
+    for (const entry of events) {
+      liveState = applyStreamEvent({
+        ...liveState,
+        event: entry.event,
+        timestamp: entry.timestamp,
+      });
+    }
+    const liveResult = createStreamPresentation()({
+      ...presentationOptions,
+      display: "collapseTurns",
+      isTurnActive: false,
+      transform: undefined,
+      ...liveState,
+    });
+    const expectedReplies = [
+      "Reply A: Opened PR #841 and started CI checks.\n\nWaiting for build monitor.",
+      "Reply B: PR checks passed and merge queue started.",
+      "Posted comment, standing by.",
+    ];
+    expect(
+      rows(liveResult)
+        .filter((item) => item.kind === "assistant_message")
+        .map((item) => item.text),
+    ).toEqual(expectedReplies);
+    expect(liveResult.turns.turnsByHostId.get("u-1")?.summary.tools).toMatchObject({
+      commandCount: 2,
+    });
+
+    const hydrated = hydrateStreamState(
+      events
+        .filter((entry) => entry.event.type === "timeline")
+        .map((entry) => {
+          if (entry.event.type !== "timeline") return entry;
+          const { turnId: _omitted, ...rest } = entry.event;
+          return { timestamp: entry.timestamp, event: rest };
+        }),
+    );
+    const hydratedResult = createStreamPresentation()({
+      ...presentationOptions,
+      display: "collapseTurns",
+      isTurnActive: false,
+      transform: undefined,
+      tail: hydrated,
+      head: [],
+    });
+    expect(
+      rows(hydratedResult)
+        .filter((item) => item.kind === "assistant_message")
+        .map((item) => item.text),
+    ).toEqual(expectedReplies);
+  });
+});

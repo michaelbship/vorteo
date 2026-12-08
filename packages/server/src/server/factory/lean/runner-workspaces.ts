@@ -172,6 +172,7 @@ export function runnerTitle(role: RunnerRole, issue: number | null, issueTitle?:
     reviewer: "Reviewer",
     delivery: "Delivery",
     mechanic: "Mechanic",
+    scout: "Scout",
   }[role];
   if (issue === null) return `Factory ${name}`;
   const title = issueTitle?.replace(/\s+/g, " ").trim().slice(0, 240);
