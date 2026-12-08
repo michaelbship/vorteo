@@ -3298,6 +3298,16 @@ test("a usage limit holds a standalone thread for its reset without pausing it",
       }),
     );
     expect(stops).toEqual([{ provider: "claude", error: "You've hit your session limit" }]);
+    // The stop row has its own id, so a client rebuilding the conversation keeps it apart from
+    // the reply before it; the id is random, so it cannot repeat across sessions or switches.
+    const stopRows = manager
+      .getTimeline(agent.id)
+      .filter(
+        (item) => item.type === "assistant_message" && item.text.startsWith("[System Error]"),
+      );
+    expect(stopRows).toEqual([
+      expect.objectContaining({ messageId: expect.stringMatching(/^system-error-[0-9a-f-]{36}$/) }),
+    ]);
     expect(manager.getAgent(agent.id)?.config.quotaPausedAt).toBeUndefined();
     expect(() => manager.assertQuotaNotPaused(agent.id)).not.toThrow();
     expect(await manager.usageLimitedUntil("claude")).toBe(
@@ -11964,7 +11974,11 @@ test.each([
         clientMessageId: "rejected-prompt",
         messageId: "rejected-prompt",
       },
-      { type: "assistant_message", text: "[System Error] Invalid request: missing field `text`" },
+      {
+        type: "assistant_message",
+        text: "[System Error] Invalid request: missing field `text`",
+        messageId: expect.stringMatching(/^system-error-/),
+      },
     ],
   },
   {

@@ -17,6 +17,7 @@ import type {
 } from "@getpaseo/protocol/messages";
 import type { AttachmentMetadata } from "@/attachments/types";
 import { extractTaskEntriesFromToolCall } from "../utils/tool-call-parsers";
+import { isSystemErrorRow } from "../agent-stream/quota-notice";
 
 /**
  * Simple hash function for deterministic ID generation
@@ -1035,6 +1036,21 @@ function appendUserMessage(
   return upsertUserMessage(state, nextItem);
 }
 
+/**
+ * Rows without an id join the reply before them, as streamed parts of one message do. A daemon's
+ * failed-turn row is its own row even without an id: older daemons and saved switch history
+ * record it with none, and joined to a reply it would no longer read as a stop.
+ */
+function continuesAssistantMessage(
+  last: StreamItem | undefined,
+  chunk: string,
+  messageId: string | undefined,
+): last is AssistantMessageItem {
+  if (!last || last.kind !== "assistant_message") return false;
+  if (messageId !== undefined) return last.messageId === messageId;
+  return !isSystemErrorRow(chunk);
+}
+
 function appendAssistantMessage(
   state: StreamItem[],
   text: string,
@@ -1050,10 +1066,7 @@ function appendAssistantMessage(
   }
 
   const last = state[state.length - 1];
-  const shouldAppendToLast =
-    last &&
-    last.kind === "assistant_message" &&
-    (messageId === undefined || last.messageId === messageId);
+  const shouldAppendToLast = continuesAssistantMessage(last, chunk, messageId);
   if (shouldAppendToLast) {
     const updated: AssistantMessageItem = {
       ...last,
