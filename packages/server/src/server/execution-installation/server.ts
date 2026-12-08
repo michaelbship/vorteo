@@ -2598,7 +2598,9 @@ export function createInstallationServer(
     res.json({
       revision: snapshot.revision,
       appendSystemPrompt: snapshot.settings?.appendSystemPrompt ?? null,
-      requests: instructionRequests.list(),
+      // Each request carries `stale`; apps that predate it strip the field and keep comparing
+      // revisions, which agrees with this coordinator whenever their rule allows Apply.
+      requests: instructionRequests.ownerView(),
     });
   });
   app.post("/api/installation/owner/instruction-requests/decision", (req, res, next) => {
