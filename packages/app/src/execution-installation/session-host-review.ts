@@ -105,6 +105,25 @@ export function sessionHostRequestDisabledReason(
   return null;
 }
 
+/**
+ * A failed install or removal whose wanted result the coordinator observed after the failure:
+ * installed with its plist matching and the host answering, or removed with no plist. The live
+ * status cannot show that a failed restart happened later, so a restart failure stays.
+ */
+export function sessionHostFailureResolved(
+  job: Pick<SessionHostJob, "status" | "operation" | "createdAt">,
+  status: SessionHostStatus | null | undefined,
+): boolean {
+  const detail = status?.detail;
+  if (job.status !== "failed" || !status || !detail) return false;
+  if (Date.parse(detail.observedAt) <= Date.parse(job.createdAt)) return false;
+  if (job.operation === "session-host-install")
+    return status.installed && detail.plist === "matching" && detail.loaded && detail.host !== null;
+  if (job.operation === "session-host-remove")
+    return !status.installed && detail.plist === "absent";
+  return false;
+}
+
 /** What a restart interrupts right now, from the last observation. */
 export function sessionHostRestartWarning(status: SessionHostStatus | null): string {
   const sessions = status?.detail?.host?.sessions;
