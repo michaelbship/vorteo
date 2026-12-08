@@ -37,13 +37,12 @@ describe("a workspace row's menu button", () => {
   it("leaves the mark beside it within reach of the pointer", async () => {
     const pressMark = vi.fn();
     const pressMenu = vi.fn();
-    // `pinned` shows the menu button as a hovered row does, without a real pointer on the row.
     flushSync(() =>
       root.render(
         <View style={rowStyle}>
           <SidebarWorkspaceTrailingActionSlot>
             <Pressable testID="mark" style={markStyle} onPress={pressMark} />
-            <SidebarWorkspaceMenuReveal visible pinned backdrop="surfaceSidebar">
+            <SidebarWorkspaceMenuReveal visible backdrop="surfaceSidebar">
               <Pressable testID="menu" style={menuStyle} onPress={pressMenu} />
             </SidebarWorkspaceMenuReveal>
           </SidebarWorkspaceTrailingActionSlot>

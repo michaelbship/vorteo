@@ -1,8 +1,7 @@
 import type { ReactNode } from "react";
 import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
-import { revealOnGroupHover } from "@/styles/hover";
-import { LIST_ROW_ACTION_SIZE } from "@/styles/list-row-metrics";
+import { groupHoverStyle } from "@/styles/hover";
 import type { SidebarSurfaceBackdrop } from "@/styles/surface-backdrop";
 import { useVortonTouch } from "@/vorton-touch";
 import { useSidebarActionSize } from "./use-sidebar-action-size";
@@ -14,7 +13,10 @@ import { useSidebarActionSize } from "./use-sidebar-action-size";
  */
 export const SIDEBAR_WORKSPACE_HOVER_GROUP = "sidebar-workspace";
 
-/** The row's trailing marks, then the kebab's place at the row's edge. */
+/** How strongly a resting row draws its kebab; it reaches full strength while the row is hovered. */
+const RESTING_MENU_OPACITY = 0.5;
+
+/** The row's trailing marks, then the kebab in a place of its own at the row's edge. */
 export function SidebarWorkspaceTrailingActionSlot({ children }: { children: ReactNode }) {
   return (
     <View style={styles.trailingRail} testID="sidebar-trailing-rail">
@@ -30,44 +32,41 @@ export function SidebarWorkspaceMenuReveal({
   backdrop,
   children,
 }: {
-  /** The row offers the kebab. On hover-capable layouts CSS shows it while the row is hovered. */
+  /** The row offers the kebab. */
   visible: boolean;
   /** Keep the kebab's place while it is not offered, so the row's marks do not move. */
   reserved?: boolean;
-  /** The kebab's menu is open, so the kebab stays shown after the pointer leaves the row. */
+  /** The kebab's menu is open, so it stays at full strength after the pointer leaves the row. */
   pinned?: boolean;
   backdrop: SidebarSurfaceBackdrop;
   children: ReactNode;
 }) {
   const actionSize = useSidebarActionSize();
   const touch = useVortonTouch();
-  // The kebab has its own place at the row's edge on every layout. Laid over the trailing marks
-  // it hid the last one whenever the pointer was on the row, so that mark could be neither read
-  // nor pressed.
-  const keepsPlace = touch ? visible : visible || reserved;
+  // The kebab sits after the trailing marks, never over them, and is always there: laid over
+  // the marks it hid the last one while the pointer was on the row, so that mark could be
+  // neither read nor pressed. A resting row draws it quietly.
+  if (!visible) {
+    return reserved && !touch ? (
+      <View
+        pointerEvents="none"
+        style={[styles.menuSlot, actionSize]}
+        testID="sidebar-menu-space"
+      />
+    ) : null;
+  }
   return (
-    <>
-      {keepsPlace ? (
-        <View
-          pointerEvents="none"
-          style={touch ? [styles.touchMenuSpace, actionSize] : styles.menuSpace}
-          testID="sidebar-menu-space"
-        />
-      ) : null}
-      {visible ? (
-        <View
-          testID="sidebar-menu-backdrop"
-          style={[
-            styles.menuEdge,
-            styles.menuBackdrop(backdrop),
-            !touch && !pinned && styles.menuReveal,
-            actionSize,
-          ]}
-        >
-          {children}
-        </View>
-      ) : null}
-    </>
+    <View
+      testID="sidebar-menu-backdrop"
+      style={[
+        styles.menuSlot,
+        styles.menuBackdrop(backdrop),
+        !touch && !pinned && styles.menuResting,
+        actionSize,
+      ]}
+    >
+      {children}
+    </View>
   );
 }
 
@@ -79,19 +78,17 @@ const styles = StyleSheet.create((theme) => ({
     flexShrink: 1,
     minWidth: 0,
   },
+  menuSlot: {
+    flexShrink: 0,
+    marginLeft: 4,
+    alignItems: "center",
+    justifyContent: "center",
+  },
   menuBackdrop: (backdrop: SidebarSurfaceBackdrop) => ({
     backgroundColor: theme.colors[backdrop],
   }),
-  // Stays mounted so CSS can reveal it on row hover and hide it again when the list moves.
-  menuReveal: revealOnGroupHover(SIDEBAR_WORKSPACE_HOVER_GROUP),
-  touchMenuSpace: { flexShrink: 0, marginLeft: 4 },
-  // The kebab's place on hover layouts: its width only, so the title line keeps its height.
-  menuSpace: { flexShrink: 0, width: LIST_ROW_ACTION_SIZE },
-  menuEdge: {
-    position: "absolute",
-    right: 0,
-    alignItems: "flex-end",
-    justifyContent: "center",
-    borderRadius: 0,
+  menuResting: {
+    opacity: RESTING_MENU_OPACITY,
+    ...groupHoverStyle(SIDEBAR_WORKSPACE_HOVER_GROUP, { opacity: 1 }),
   },
 }));
