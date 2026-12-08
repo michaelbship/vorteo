@@ -1,4 +1,5 @@
 import type { AgentMessage } from "@getpaseo/protocol/agent-message";
+import type { ToolCallDetail } from "@getpaseo/protocol/agent-types";
 import { buildAgentMessageDisplay } from "@getpaseo/protocol/paseo-tool-presentation/index";
 import { getStreamItemMessageId, type StreamItem } from "@/types/stream";
 import { buildToolCallDisplayModel } from "@/utils/tool-call-display";
@@ -121,10 +122,22 @@ export function describeMachineRow(item: StreamItem): MachineRow | null {
     id: item.id,
     label: display.displayName,
     timestamp: item.timestamp,
-    preview: preview(
-      (data.detail.type === "plain_text" ? data.detail.text : display.summary) ?? "",
-    ),
+    preview: preview(previewSource(data.detail, display.summary, isTaskNotification) ?? ""),
   };
+}
+
+/**
+ * A task notification's text is the raw notification the expanded card shows, tags included; its
+ * label is the summary the daemon read from it. Every daemon that writes these rows sets both,
+ * so stored rows of any age preview the summary.
+ */
+function previewSource(
+  detail: ToolCallDetail,
+  summary: string | undefined,
+  isTaskNotification: boolean,
+): string | undefined {
+  if (detail.type !== "plain_text") return summary;
+  return (isTaskNotification ? detail.label : undefined) ?? detail.text;
 }
 
 /** What one pass emitted for a row, so the next pass can keep or revise its identity. */
