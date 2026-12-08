@@ -35,6 +35,7 @@ import { useIsCompactFormFactor } from "@/constants/layout";
 import { FloatingSurface } from "@/components/ui/floating";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import { isNative, isWeb } from "@/constants/platform";
+import { isMousePointer } from "./mouse-pointer";
 import { getOverlayRoot, OVERLAY_Z } from "@/lib/overlay-root";
 
 type Side = "top" | "bottom" | "left" | "right";
@@ -105,16 +106,6 @@ function isHoverPointer(event: unknown): boolean {
   if (pointerType) return pointerType === "mouse" || pointerType === "pen";
   const type = Reflect.get(source, "type");
   return typeof type === "string" && type.startsWith("mouse");
-}
-
-// Browsers replay a tap as mouse events without a pointer type. Only a pointer event that names
-// a mouse or pen proves a hover on a touch-capable screen.
-function isMousePointer(event: unknown): boolean {
-  if (!event || typeof event !== "object") return false;
-  const native = Reflect.get(event, "nativeEvent");
-  const source = native && typeof native === "object" ? native : event;
-  const pointerType = Reflect.get(source, "pointerType");
-  return pointerType === "mouse" || pointerType === "pen";
 }
 
 function isCallable(fn: unknown): fn is (...args: unknown[]) => void {

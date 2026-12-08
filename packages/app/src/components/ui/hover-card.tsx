@@ -31,6 +31,7 @@ import {
   type Rect,
   type Size,
 } from "./anchor";
+import { isMousePointer } from "./mouse-pointer";
 
 const CLOSE_GRACE_MS = 100;
 
@@ -41,7 +42,10 @@ interface HoverCardContextValue {
   triggerRef: RefObject<View | null>;
   contentRef: RefObject<View | null>;
   openNow: () => void;
+  /** Opens for a mouse or pen pointer event only. */
+  openForMouse: (event: unknown) => void;
   scheduleClose: () => void;
+  mouseOnly: boolean;
 }
 
 const HoverCardContext = createContext<HoverCardContextValue | null>(null);
@@ -60,21 +64,33 @@ const HoverCardContext = createContext<HoverCardContextValue | null>(null);
  */
 export function HoverCard({
   disabled = false,
+  mouseOnly = false,
   children,
 }: {
   /** Closes the card and keeps it closed, e.g. while its trigger is dragged. */
   disabled?: boolean;
+  /**
+   * Opens only for a mouse or pen, on a touch-capable screen: a finger, and the mouse events a
+   * browser replays after a tap, leave the card closed so a tap does what it always did.
+   */
+  mouseOnly?: boolean;
   children: ReactNode;
 }): ReactNode {
   if (!isWeb) return children;
-  return <WebHoverCard disabled={disabled}>{children}</WebHoverCard>;
+  return (
+    <WebHoverCard disabled={disabled} mouseOnly={mouseOnly}>
+      {children}
+    </WebHoverCard>
+  );
 }
 
 function WebHoverCard({
   disabled,
+  mouseOnly,
   children,
 }: {
   disabled: boolean;
+  mouseOnly: boolean;
   children: ReactNode;
 }): ReactElement {
   const layer = useOverlayLayer("floating");
@@ -182,6 +198,9 @@ function WebHoverCard({
       const target = event.target as Element;
       keyboardFocusedRef.current = target.matches(":focus-visible");
       if (trigger.contains(target)) {
+        // A finger's tap focuses what it touched; on a touch-capable screen only keyboard focus
+        // opens the card, as only a mouse's hover does.
+        if (mouseOnly && !keyboardFocusedRef.current) return;
         openNow();
       } else if ((contentRef.current as unknown as HTMLElement | null)?.contains(target)) {
         clearGraceTimer();
@@ -224,7 +243,7 @@ function WebHoverCard({
       document.removeEventListener("scroll", scrolled, true);
       window.removeEventListener("resize", close);
     };
-  }, [clearGraceTimer, keyPressed, open, openNow, scheduleClose]);
+  }, [clearGraceTimer, keyPressed, mouseOnly, open, openNow, scheduleClose]);
 
   // While open, the safe zone covers trigger + content + the bridge between
   // them. Close only fires when the pointer leaves the safe zone; re-entering
@@ -246,9 +265,25 @@ function WebHoverCard({
 
   useEffect(() => clearGraceTimer, [clearGraceTimer]);
 
+  const openForMouse = useCallback(
+    (event: unknown) => {
+      if (isMousePointer(event)) openNow();
+    },
+    [openNow],
+  );
   const value = useMemo<HoverCardContextValue>(
-    () => ({ open, layer, setTriggerRef, triggerRef, contentRef, openNow, scheduleClose }),
-    [open, layer, setTriggerRef, openNow, scheduleClose],
+    () => ({
+      open,
+      layer,
+      setTriggerRef,
+      triggerRef,
+      contentRef,
+      openNow,
+      openForMouse,
+      scheduleClose,
+      mouseOnly,
+    }),
+    [open, layer, setTriggerRef, openNow, openForMouse, scheduleClose, mouseOnly],
   );
 
   return (
@@ -276,7 +311,7 @@ export function HoverCardTrigger({
       accessibilityRole={focusable ? "button" : undefined}
       accessibilityLabel={accessibilityLabel}
       collapsable={false}
-      onPointerEnter={ctx.openNow}
+      onPointerEnter={ctx.mouseOnly ? ctx.openForMouse : ctx.openNow}
       onPointerLeave={ctx.scheduleClose}
     >
       {children}
