@@ -43,6 +43,7 @@ import {
 } from "./task-progress-summary";
 import { checklistProgress } from "./progress";
 import { canClearTask, clearCompletedTasks } from "./clear-completed";
+import { confirmDialog } from "@/utils/confirm-dialog";
 import { ChecklistEditor } from "./editor";
 
 interface ChecklistCardProps {
@@ -146,10 +147,22 @@ export function ChecklistCard({
     [allTasks, clearing],
   );
   const clearCompleted = useCallback(() => {
-    setClearing(
-      new Set(allTasks.filter(canClearTask).flatMap((task) => (task.id ? [task.id] : []))),
-    );
-    clearTasks(allTasks, { onSettled: () => setClearing(null) });
+    const ids = allTasks.filter(canClearTask).flatMap((task) => (task.id ? [task.id] : []));
+    if (ids.length === 0) return;
+    // Clearing deletes for good, so it asks first, as deleting one task in the editor does.
+    void (async () => {
+      const confirmed = await confirmDialog({
+        title:
+          ids.length === 1 ? "Delete 1 completed task?" : `Delete ${ids.length} completed tasks?`,
+        message:
+          "They are removed from this checklist for good. Unfinished and provider-managed tasks remain.",
+        confirmLabel: "Delete",
+        destructive: true,
+      });
+      if (!confirmed) return;
+      setClearing(new Set(ids));
+      clearTasks(allTasks, { onSettled: () => setClearing(null) });
+    })();
   }, [clearTasks, allTasks]);
   const canMutate = connected && !readOnly && !mutation.isPending && !clearMutation.isPending;
   const editing = editMode && !readOnly;
