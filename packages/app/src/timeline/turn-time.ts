@@ -18,6 +18,10 @@ interface OpenTurn {
   lastItemAt: Date | null;
   assistantIds: readonly string[];
   model: string | undefined;
+  /** The run this turn belongs to, from its first row that carries one. */
+  turnId: string | undefined;
+  /** When the owner switched account or model after this turn's last working row. */
+  switchedAt: Date | null;
   previousItem: StreamItem | null;
 }
 
@@ -37,6 +41,8 @@ const EMPTY_OPEN_TURN: OpenTurn = {
   lastItemAt: null,
   assistantIds: [],
   model: undefined,
+  turnId: undefined,
+  switchedAt: null,
   previousItem: null,
 };
 
@@ -58,32 +64,50 @@ function closeTurn(turn: OpenTurn, into: Map<string, TurnTiming>): void {
   }
 }
 
+/**
+ * Whether a row is part of the turn's work, so its time can end the turn. A switch marker is the
+ * owner's action between turns. Once a turn has a run identity, a row without one, such as an
+ * owner command, a plugin row or a daemon notice added later, is not that run's work either.
+ * Without this, a turn that stopped days ago would appear to have worked until the row arrived.
+ */
+function isTurnWork(item: StreamItem, turnId: string | undefined): boolean {
+  if (item.kind === "profile_switch") return false;
+  return turnId === undefined || item.turnId !== undefined || isTurnTrigger(item);
+}
+
 function walkTurns(
   items: readonly StreamItem[],
   from: OpenTurn,
   into: Map<string, TurnTiming>,
 ): OpenTurn {
-  let userAt = from.userAt;
-  let lastItemAt = from.lastItemAt;
-  let assistantIds = [...from.assistantIds];
-  let model = from.model;
-  let previousItem = from.previousItem;
+  const turn: OpenTurn & { assistantIds: string[] } = {
+    ...from,
+    assistantIds: [...from.assistantIds],
+  };
   for (const item of items) {
-    if (startsNewTurn(item, previousItem)) {
-      closeTurn({ userAt, lastItemAt, assistantIds, model, previousItem }, into);
-      userAt = isTurnTrigger(item) ? item.timestamp : null;
-      lastItemAt = null;
-      assistantIds = [];
-      model = undefined;
+    if (!isTurnWork(item, turn.turnId)) {
+      if (item.kind === "profile_switch") turn.switchedAt = item.timestamp;
+      continue;
     }
-    lastItemAt = item.timestamp;
+    if (startsNewTurn(item, turn.previousItem)) {
+      closeTurn(turn, into);
+      // A turn with no visible prompt after a switch began with the owner's switch.
+      turn.userAt = isTurnTrigger(item) ? item.timestamp : turn.switchedAt;
+      turn.lastItemAt = null;
+      turn.assistantIds = [];
+      turn.model = undefined;
+      turn.turnId = undefined;
+    }
+    turn.turnId ??= item.turnId;
+    turn.switchedAt = null;
+    turn.lastItemAt = item.timestamp;
     if (item.kind === "assistant_message") {
-      assistantIds.push(item.id);
-      model = item.model ?? model;
+      turn.assistantIds.push(item.id);
+      turn.model = item.model ?? turn.model;
     }
-    previousItem = item;
+    turn.previousItem = item;
   }
-  return { userAt, lastItemAt, assistantIds, model, previousItem };
+  return turn;
 }
 
 function areTimingsEqual(a: Map<string, TurnTiming>, b: Map<string, TurnTiming>): boolean {
