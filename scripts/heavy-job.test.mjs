@@ -11,9 +11,12 @@ import {
   enqueue,
   launchSpec,
   memoryDeferral,
+  noteDeferral,
   placeTicket,
   priorityArgument,
+  queueStatus,
   readQueue,
+  STATUS_FILE,
   recoverNativeHeavyJob,
   processIdentity,
   identityAlive,
@@ -24,6 +27,7 @@ import {
 // Every child below inherits this environment; a caller's own queue settings must not leak in.
 delete process.env.VORTEO_HEAVY_PRIORITY;
 delete process.env.VORTEO_HEAVY_AGE_MS;
+delete process.env.PASEO_AGENT_ID;
 
 const temp = () => fs.mkdtempSync(path.join(os.tmpdir(), "heavy-job-"));
 
@@ -59,9 +63,17 @@ test("native Factory reservation shares the heavy slot and releases it for ordin
     readQueue(dir, { gateMarker }).some((ticket) => ticket.slotGuard),
     true,
   );
+  const status = () => JSON.parse(fs.readFileSync(path.join(dir, STATUS_FILE), "utf8"));
+  assert.deepEqual(
+    status().jobs.map((job) => [job.label, job.state]),
+    [["Factory heavy gate", "running"]],
+    "the gate appears in the status file while it holds the slot",
+  );
   release();
   release();
   assert.deepEqual(readQueue(dir, { gateMarker }), []);
+  // The gate runs inside the long-lived daemon, so its pid never ends: only this rewrite clears it.
+  assert.deepEqual(status().jobs, [], "the gate leaves the status file idle when it ends");
   const after = acquireSlot(dir);
   assert.ok(after);
   after();
@@ -291,6 +303,73 @@ test("the queue grants by priority then arrival, prunes exited holders and puts 
   assert.equal(readQueue(dir, { gateMarker, alive })[0].label, "running");
 });
 
+test("the status document puts the running job first, then the line, with each job's thread and why it waits", () => {
+  const dir = temp();
+  const gateMarker = path.join(dir, "none.json");
+  const running = enqueue(dir, {
+    label: "server build",
+    now: 1_000,
+    pid: 101,
+    agentId: "thread-a",
+  });
+  fs.writeFileSync(
+    running,
+    JSON.stringify({ ...JSON.parse(fs.readFileSync(running, "utf8")), startedAt: 1_500 }),
+  );
+  // A high ticket sorts ahead of the running job's name, but cannot displace it.
+  enqueue(dir, { label: "typecheck", now: 2_000, pid: 102, priority: "high", agentId: "thread-b" });
+  enqueue(dir, { label: "web build", now: 3_000, pid: 103 });
+  const status = queueStatus(readQueue(dir, { gateMarker, alive: () => true }), 9_000);
+  assert.deepEqual([status.version, status.kind, status.observedAt], [1, "slot", 9_000]);
+  assert.deepEqual(
+    status.jobs.map((job) => [job.label, job.state, job.priority, job.agentId, job.wait?.reason]),
+    [
+      ["server build", "running", "normal", "thread-a", undefined],
+      ["typecheck", "waiting", "high", "thread-b", "slot"],
+      ["web build", "waiting", "normal", null, "slot"],
+    ],
+  );
+  assert.match(status.jobs[1].wait.text, /server build/);
+  assert.equal(status.jobs[0].pid, 101);
+
+  // When the memory guard holds the first waiter back, that is the reason it waits.
+  fs.rmSync(running);
+  const first = readQueue(dir, { gateMarker, alive: () => true })[0].file;
+  noteDeferral(first, "only 8% of memory is free (need 10%)");
+  const held = queueStatus(readQueue(dir, { gateMarker, alive: () => true }), 9_500);
+  assert.deepEqual(held.jobs[0].wait, {
+    reason: "memory",
+    text: "only 8% of memory is free (need 10%)",
+  });
+  noteDeferral(first, null);
+  const cleared = queueStatus(readQueue(dir, { gateMarker, alive: () => true }), 9_600);
+  assert.equal(cleared.jobs[0].wait.reason, "starting");
+});
+
+test("a status file that cannot be written never fails the job", async () => {
+  const dir = temp();
+  const queueDir = path.join(dir, "queue");
+  // A non-empty directory where the status file belongs makes every write fail.
+  fs.mkdirSync(path.join(queueDir, STATUS_FILE, "blocker"), { recursive: true });
+  const env = {
+    ...process.env,
+    VORTEO_HEAVY_QUEUE_DIR: queueDir,
+    VORTEO_BUILDS_GATE_MARKER: path.join(dir, "none.json"),
+    VORTEO_HEAVY_POLL_MS: "50",
+  };
+  const marker = path.join(dir, "ran");
+  const code = await new Promise((resolve) => {
+    const child = spawn(
+      process.execPath,
+      [path.resolve("scripts/heavy-job.mjs"), "run", "--", "sh", "-c", `touch "${marker}"`],
+      { env, stdio: "ignore" },
+    );
+    child.on("exit", resolve);
+  });
+  assert.equal(code, 0);
+  assert.ok(fs.existsSync(marker), "the job ran");
+});
+
 test("only a low waiter ages, into normal at its arrival, and a reader never loses it mid-rename", () => {
   const dir = temp();
   const gateMarker = path.join(dir, "none");
@@ -403,15 +482,18 @@ test("heavy jobs run at background priority with capped test workers", () => {
 test("concurrent runs never overlap", async () => {
   const dir = temp();
   const log = path.join(dir, "log.txt");
+  const queueDir = path.join(dir, "queue");
   const env = {
     ...process.env,
-    VORTEO_HEAVY_QUEUE_DIR: path.join(dir, "queue"),
+    VORTEO_HEAVY_QUEUE_DIR: queueDir,
     VORTEO_BUILDS_GATE_MARKER: path.join(dir, "none.json"),
     VORTEO_HEAVY_POLL_MS: "50",
+    PASEO_AGENT_ID: "thread-x",
   };
   const job = (name) =>
     new Promise((resolve) => {
-      const script = `echo start-${name} >> "${log}"; sleep 0.3; echo end-${name} >> "${log}"`;
+      const seen = `cp "${path.join(queueDir, STATUS_FILE)}" "${path.join(dir, `seen-${name}`)}"`;
+      const script = `${seen}; echo start-${name} >> "${log}"; sleep 0.3; echo end-${name} >> "${log}"`;
       const child = spawn(
         process.execPath,
         [path.resolve("scripts/heavy-job.mjs"), "run", "--", "sh", "-c", script],
@@ -424,7 +506,13 @@ test("concurrent runs never overlap", async () => {
   for (let i = 0; i < lines.length; i += 2) {
     assert.equal(lines[i].replace("start-", ""), lines[i + 1].replace("end-", ""), lines.join(" "));
   }
-  assert.deepEqual(fs.readdirSync(path.join(dir, "queue")), [], "finished jobs release the slot");
+  assert.deepEqual(fs.readdirSync(queueDir), [STATUS_FILE], "finished jobs release the slot");
+  const idle = JSON.parse(fs.readFileSync(path.join(queueDir, STATUS_FILE), "utf8"));
+  assert.deepEqual(idle.jobs, [], "the last job to finish leaves the status file idle");
+  // While a job ran, the status file named the thread that started it. A waiter's poll can
+  // briefly rewrite an older view, so this checks the thread, not which state was caught.
+  const seen = JSON.parse(fs.readFileSync(path.join(dir, "seen-a"), "utf8"));
+  assert.ok(seen.jobs.some((entry) => entry.agentId === "thread-x"));
 });
 
 // Reproduce a preempted caller publishing an older timestamp after the holder

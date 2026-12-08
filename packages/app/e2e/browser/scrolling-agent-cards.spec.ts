@@ -14,6 +14,9 @@ import { expect, test, type Page } from "../support/fixtures";
 import { seedMockAgentWorkspace, openAgentRoute } from "../support/helpers/mock-agent";
 import { expectAgentTabActive } from "../support/helpers/launcher";
 import { connectDaemonClient } from "../support/helpers/daemon-client-loader";
+import { getServerId } from "../support/helpers/server-id";
+import { buildHostWorkspaceRoute } from "../../src/utils/host-routes";
+import { heavyQueueLabels, startHeavyJob } from "../support/helpers/heavy-jobs";
 
 async function verifyGoalPauseHelp(page: Page, goalCard: Locator, width: number) {
   const pauseGoal = goalCard.getByRole("button", {
@@ -276,6 +279,7 @@ test("agents, tasks, plugin pills, queue and goals share the scrolling footer", 
     version: "1.0.0",
   });
   const previous = await client.getDaemonConfig();
+  let heavyJob: { stop(): Promise<void> } | null = null;
   try {
     const childIds: string[] = [];
     for (let i = 0; i < 5; i++) {
@@ -331,6 +335,9 @@ test("agents, tasks, plugin pills, queue and goals share the scrolling footer", 
       },
     };
     await mockGoalObservation(page, agent.agentId, goalState);
+    // A real queued job, so the Build queue card takes part in the shared card checks.
+    heavyJob = startHeavyJob({ label: "card layout build", agentId: agent.agentId });
+    await expect.poll(() => heavyQueueLabels()?.running ?? []).toEqual(["card layout build"]);
     await writeFile(
       path.join(pluginDirectory, "paseo-plugin.json"),
       JSON.stringify({ id: pluginId, requirements: pluginRequirements }),
@@ -409,6 +416,7 @@ test("agents, tasks, plugin pills, queue and goals share the scrolling footer", 
       "agent-goal-bar",
       "agent-task-progress-card",
       "agent-journal-card",
+      "build-queue-card",
       "subagents-card",
       "shared-message-queue",
     ];
@@ -589,6 +597,7 @@ test("agents, tasks, plugin pills, queue and goals share the scrolling footer", 
     });
     await client.close();
     await journal.close();
+    await heavyJob?.stop();
     await agent.cleanup();
     await rm(pluginDirectory, { recursive: true, force: true });
   }
@@ -599,6 +608,7 @@ async function checkCollapsedGrid(page: Page) {
     "agent-goal-toggle",
     "checklist-toggle",
     "agent-journal-toggle",
+    "build-queue-toggle",
     "subagents-group-paseo-toggle",
   ];
   for (const width of [1800, 390, 320]) {
@@ -1111,6 +1121,15 @@ async function checkDisclosures(stack: Locator) {
     await expect(disclosure).toHaveAttribute("aria-expanded", "true");
     await expect(body).toBeVisible();
   }
+  // Cards without heading actions fold and unfold the same way.
+  const buildQueue = stack.getByTestId("build-queue-toggle");
+  await buildQueue.scrollIntoViewIfNeeded();
+  await buildQueue.click();
+  await expect(buildQueue).toHaveAttribute("aria-expanded", "false");
+  await expect(stack.getByTestId("build-queue-timeline")).toBeHidden();
+  await buildQueue.click();
+  await expect(buildQueue).toHaveAttribute("aria-expanded", "true");
+  await expect(stack.getByTestId("build-queue-timeline")).toBeVisible();
 }
 
 test("shared card group and thread resize independently and preserve saved widths", async ({
@@ -1370,3 +1389,80 @@ test("blocked task explanation is accessible by hover at 1400px", async ({ page 
     await agent.cleanup();
   }
 });
+
+for (const width of [1400, 390]) {
+  test(`build queue card appears for real queued jobs and opens the thread that started one at ${width}px`, async ({
+    page,
+  }, testInfo) => {
+    test.setTimeout(180_000);
+    await page.setViewportSize({ width, height: 900 });
+    await page.emulateMedia({ colorScheme: "dark" });
+    const viewer = await seedMockAgentWorkspace({
+      repoPrefix: "build-queue-viewer-",
+      title: "Build queue viewer",
+    });
+    const builder = await seedMockAgentWorkspace({
+      repoPrefix: "build-queue-builder-",
+      title: "Build queue builder",
+    });
+    // Count the daemon's answers, so "no card" is checked after one arrived, not after a sleep.
+    let answers = 0;
+    page.on("websocket", (socket) =>
+      socket.on("framereceived", ({ payload }) => {
+        if (String(payload).includes("heavy_jobs.get_status.response")) answers += 1;
+      }),
+    );
+    const jobs: { stop(): Promise<void> }[] = [];
+    try {
+      await openAgentRoute(page, viewer);
+      await revealSupportingCards(page, width);
+      await expect.poll(() => answers, { timeout: 30_000 }).toBeGreaterThan(0);
+      // No queue has written a status file, so the card stays out of the way.
+      await expect(page.getByTestId("build-queue-card")).toHaveCount(0);
+      await page.screenshot({ path: testInfo.outputPath(`build-queue-before-${width}.png`) });
+
+      // The builder's job takes the slot; the viewer's waits behind it.
+      jobs.push(startHeavyJob({ label: "server build", agentId: builder.agentId }));
+      await expect.poll(() => heavyQueueLabels()?.running ?? []).toEqual(["server build"]);
+      jobs.push(startHeavyJob({ label: "app tests", agentId: viewer.agentId }));
+      await expect.poll(() => heavyQueueLabels()?.waiting ?? []).toEqual(["app tests"]);
+      // A host without a status file is read rarely; reloading reads it now.
+      await page.reload();
+      await revealSupportingCards(page, width);
+
+      const card = page.getByTestId("build-queue-card").filter({ visible: true }).first();
+      await expect(async () => {
+        await card.scrollIntoViewIfNeeded();
+        await expect(card).toBeVisible();
+      }).toPass({ timeout: 30_000 });
+      const running = card.getByTestId("build-queue-running");
+      const waiting = card.getByTestId("build-queue-waiting");
+      const rows = "[data-testid^='build-queue-row-']";
+      await expect(running.locator(rows)).toHaveCount(1);
+      await expect(waiting.locator(rows)).toHaveCount(1);
+      // The viewer's own job is marked, the first in line says why it waits, and the line
+      // reports the thread it holds up.
+      await expect(waiting.locator("[data-testid^='build-queue-mine-']")).toHaveCount(1);
+      await expect(running.locator("[data-testid^='build-queue-mine-']")).toHaveCount(0);
+      await expect(card.getByTestId("build-queue-first-reason")).not.toBeEmpty();
+      await expect(card.getByTestId("build-queue-held")).toBeVisible();
+      // Rows fit the card at both widths.
+      for (const row of await card.locator(rows).all()) {
+        expect(await row.evaluate((node) => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
+      }
+      const cardBox = await card.boundingBox();
+      expect(cardBox && cardBox.x + cardBox.width <= width).toBe(true);
+      await page.screenshot({ path: testInfo.outputPath(`build-queue-after-${width}.png`) });
+
+      await running.locator(rows).first().click();
+      const builderWorkspace = buildHostWorkspaceRoute(getServerId(), builder.workspaceId);
+      await page.waitForURL((url) => url.pathname.startsWith(builderWorkspace));
+      // Phones have no tab strip; the route already names the builder's workspace.
+      if (width > 600) await expectAgentTabActive(page, builder.agentId);
+    } finally {
+      await Promise.all(jobs.map((job) => job.stop()));
+      await viewer.cleanup();
+      await builder.cleanup();
+    }
+  });
+}

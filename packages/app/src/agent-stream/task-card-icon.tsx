@@ -9,6 +9,7 @@ import {
   Files,
   GitCompareArrows,
   GitPullRequest,
+  ChartGantt,
   ChartPie,
   Globe,
   Images,
@@ -36,6 +37,7 @@ const icons = {
   previews: withUnistyles(Images),
   livePreviews: withUnistyles(Globe),
   systemAttention: withUnistyles(TriangleAlert),
+  buildQueue: withUnistyles(ChartGantt),
 };
 
 /** Decorative heading marks share the task progress chart's footprint, or the 14px sidebar slot. */

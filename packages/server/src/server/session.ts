@@ -263,6 +263,7 @@ import {
   type WorkspaceRegistry,
 } from "./workspace-registry.js";
 import { wrapSpokenInput } from "./voice-config.js";
+import { sharedHeavyJobStatusReader } from "./heavy-jobs/status-reader.js";
 import { isVoicePermissionAllowed } from "./voice-permission-policy.js";
 import {
   ProjectIconReader,
@@ -951,6 +952,7 @@ export class Session {
   private readonly sessionLogger: pino.Logger;
   private readonly paseoHome: string;
   private readonly projectIcons: ProjectIconReader;
+  private readonly heavyJobStatus: ReturnType<typeof sharedHeavyJobStatusReader>;
   private readonly worktreesRoot: string | undefined;
   private readonly projectsFolder: ProjectsFolderPolicy | null;
   private readonly rewindInitiators = new Map<string, object | undefined>();
@@ -1157,6 +1159,8 @@ export class Session {
     this.agentMessages = options.agentMessages;
     this.creationService = options.creationService;
     this.projectIcons = new ProjectIconReader(paseoHome);
+    // One reader per daemon home, shared by every connection, so a slow disk is read once.
+    this.heavyJobStatus = sharedHeavyJobStatusReader(paseoHome);
     this.worktreesRoot = worktreesRoot;
     this.projectsFolder = projectsFolderPolicyFor(options.projectsFolder);
     this.pluginRuntime = pluginRuntime;
@@ -4220,6 +4224,8 @@ export class Session {
         return this.handleAgentGoalRequest(msg);
       case "agent.context.get_breakdown.request":
         return this.handleAgentContextBreakdownRequest(msg);
+      case "heavy_jobs.get_status.request":
+        return this.handleHeavyJobStatusRequest(msg);
       case "agent.usage_limit.set_resume.request":
         return this.handleAgentUsageLimitResumeRequest(msg);
       case "list_commands_request":
@@ -7217,6 +7223,16 @@ export class Session {
     } catch (error) {
       reply(null, error instanceof Error ? error.message : "The thread could not be updated.");
     }
+  }
+
+  private async handleHeavyJobStatusRequest(
+    msg: Extract<SessionInboundMessage, { type: "heavy_jobs.get_status.request" }>,
+  ): Promise<void> {
+    const result = await this.heavyJobStatus.read();
+    this.emit({
+      type: "heavy_jobs.get_status.response",
+      payload: { requestId: msg.requestId, ...result, readAt: Date.now() },
+    });
   }
 
   private async handleAgentContextBreakdownRequest(

@@ -2624,6 +2624,7 @@ export class VoiceAssistantWebSocketServer {
         agentDetach: true,
         agentGoals: true,
         agentContextBreakdown: true,
+        heavyJobStatus: true,
         usageLimitResume: true,
         ...bootstrapReviewFeatures(this.coordinatorBootstrap),
         durableMessageQueue: true,
