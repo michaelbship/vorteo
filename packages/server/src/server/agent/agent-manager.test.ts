@@ -19690,6 +19690,65 @@ test.each(["paused queue", "active goal", "watched child", "pending permission"]
   },
 );
 
+// Everything that acts on a goal needs to pause it: delivering a queued message, capturing a
+// restart, the stop button. Claude Code's /goal cannot be paused, so the daemon may read it and
+// nothing more. If a later change lets such a goal reach those paths, the "no goal" column of
+// this table stops matching the other one.
+test.each([
+  ["no goal", null],
+  ["a goal its provider keeps for itself", "Ship the parser"],
+] as const)(
+  "a thread with %s is queued, restarted, stopped and released alike",
+  async (_, kept) => {
+    const fixture = await idleReleaseFixture();
+    const client: AgentClient = Reflect.get(fixture.manager, "clients").get("codex");
+    Object.assign(client, { nativeGoalCommand: "/goal", readNativeGoal: async () => kept });
+    const { manager, agent } = fixture;
+    try {
+      // The thread's own agent can read the goal, and is told plainly that it cannot change it.
+      expect(await manager.readThreadGoal(agent.id)).toMatchObject({
+        nativeCommand: "/goal",
+        state: { status: "ready", goal: kept ? { objective: kept, status: "active" } : null },
+      });
+      await expect(manager.setAgentGoal(agent.id, { status: "paused" })).rejects.toThrow("/goal");
+      await expect(manager.clearAgentGoal(agent.id)).rejects.toThrow("/goal");
+      expect(manager.getAgent(agent.id)?.session.goals).toBeUndefined();
+      expect(manager.getAgent(agent.id)?.goalState).toBeUndefined();
+
+      // A queued message starts, and the stop button ends its turn without an error.
+      const item = {
+        id: "queued-1",
+        revision: 0,
+        text: "Queued",
+        attachments: [],
+        createdAt: new Date().toISOString(),
+        delivery: {
+          status: "dispatching" as const,
+          attemptId: "a1",
+          startedAt: new Date().toISOString(),
+        },
+      };
+      const stream = manager.startQueuedMessage(agent.id, "Queued", item);
+      expect(stream).not.toBeNull();
+      const drained = (async () => {
+        for await (const event of stream!) void event;
+      })();
+      await manager.waitForAgentRunStart(agent.id);
+      await manager.cancelAgentRun(agent.id);
+      await drained;
+
+      // A restart is captured without waiting on the goal, and an idle thread is released.
+      const restart = randomUUID();
+      await manager.captureRestartContinuation(restart);
+      await manager.releaseRestartContinuation(restart, "cancelled");
+      await vi.waitFor(() => expect(manager.getAgent(agent.id)?.lifecycle).toBe("idle"));
+      expect(await manager.releaseIdleSession(agent.id)).toBe(true);
+    } finally {
+      await fixture.cleanup();
+    }
+  },
+);
+
 // Automatic recovery uses real manager lanes and durable queues; only the native
 // provider and the asynchronous preparation boundary are deterministic ports.
 class RecoveryTestGoals implements AgentGoals {

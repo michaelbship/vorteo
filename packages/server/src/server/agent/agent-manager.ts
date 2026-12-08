@@ -7053,11 +7053,66 @@ export class AgentManager {
     );
   }
 
+  /**
+   * Why a thread's goal cannot be read through its session or changed. A provider that keeps
+   * its goal for itself, as Claude Code does with `/goal`, gets the plain facts: the daemon can
+   * only read it, it cannot be paused, and the owner changes it by typing the command.
+   */
+  private goalsUnavailable(agent: Pick<ManagedAgent, "provider">): Error {
+    const command = this.clients.get(agent.provider)?.nativeGoalCommand;
+    if (!command) return new Error("This provider does not support goals");
+    return new Error(
+      `This thread's provider keeps its goal itself, and Vorteo can only read it. It cannot be paused or edited from here. The owner changes it by typing ${command} <text>, or ${command} clear to stop it.`,
+    );
+  }
+
+  /**
+   * The goal a thread's own agent can read: the session's, or one the provider keeps for itself
+   * and the daemon can only read, such as Claude Code's `/goal`. Only the agent's read tool
+   * calls this. Everything that acts on a goal reads `session.goals` and must pause the goal
+   * to do its work, so a goal that cannot be paused must never reach the queue, restart, stop
+   * or idle paths: it stays out of `session.goals` and out of `readAgentGoal`.
+   */
+  async readThreadGoal(agentId: string): Promise<{
+    state: import("@getpaseo/protocol/agent-goals").AgentGoalState;
+    /** Set when the provider keeps the goal itself: what the owner types to change it. */
+    nativeCommand?: string;
+  }> {
+    const agent = this.requireSessionAgent(agentId);
+    if (agent.session.goals) return { state: await this.readAgentGoal(agentId) };
+    const client = this.clients.get(agent.provider);
+    const nativeCommand = client?.nativeGoalCommand;
+    if (!client?.readNativeGoal || !nativeCommand) throw this.goalsUnavailable(agent);
+    const handle = agent.persistence;
+    const objective = handle ? await client.readNativeGoal(handle, agent.launchEnv) : null;
+    return {
+      nativeCommand,
+      state: {
+        status: "ready",
+        observedAt: new Date(this.now()).toISOString(),
+        // The provider reports no budget, usage or times for a goal it keeps itself.
+        goal:
+          handle && objective
+            ? {
+                threadId: handle.nativeHandle ?? handle.sessionId,
+                objective: objective.slice(0, GOAL_OBJECTIVE_MAX_CHARS),
+                status: "active",
+                tokenBudget: null,
+                tokensUsed: 0,
+                timeUsedSeconds: 0,
+                createdAt: 0,
+                updatedAt: 0,
+              }
+            : null,
+      },
+    };
+  }
+
   async readAgentGoal(
     agentId: string,
   ): Promise<import("@getpaseo/protocol/agent-goals").AgentGoalState> {
     const agent = this.requireSessionAgent(agentId);
-    if (!agent.session.goals) throw new Error("This provider does not support goals");
+    if (!agent.session.goals) throw this.goalsUnavailable(agent);
     const state = await agent.session.goals.read();
     await this.drainSessionEvents(agentId);
     this.observeGoalState(agent, agent.session.goals.state);
@@ -7096,7 +7151,7 @@ export class AgentManager {
       await this.prepareQuotaReserveAdmission(agentId);
     }
     const agent = this.requireSessionAgent(agentId);
-    if (!agent.session.goals) throw new Error("This provider does not support goals");
+    if (!agent.session.goals) throw this.goalsUnavailable(agent);
     const previousObjective = agent.session.goals.state.goal?.objective;
     const state = await agent.session.goals.set(input);
     this.onStreamThreadStarted(agent);
@@ -7139,7 +7194,7 @@ export class AgentManager {
     return this.withQueueGoalMutation(agentId, async () => {
       await this.persistQueueGoalHold(agentId, undefined);
       const agent = this.requireSessionAgent(agentId);
-      if (!agent.session.goals) throw new Error("This provider does not support goals");
+      if (!agent.session.goals) throw this.goalsUnavailable(agent);
       const state = await agent.session.goals.clear();
       await this.drainSessionEvents(agentId);
       return state;
