@@ -1,11 +1,12 @@
 import { ArrowUpRight, Maximize2 } from "lucide-react-native";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useContext, useLayoutEffect, useMemo, useState } from "react";
 import { Text, View, type GestureResponderEvent } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { TaskCardIcon } from "@/agent-stream/task-card-icon";
 import { taskCardStyles } from "@/agent-stream/task-card-styles";
 import {
   GlobalCard,
+  GlobalCardLayoutContext,
   sectionDividerBleedStyle,
   useSectionDividerBleed,
 } from "@/components/sidebar/global-card-shell";
@@ -194,6 +195,12 @@ export function GlobalOpenQuestionsCard({ onBeforeNavigate }: { onBeforeNavigate
   const threads = useThreadQuestions();
   const approvals = useThreadApprovals();
   const update = useInstallationUpdate();
+  const { setTrailingContentShown } = useContext(GlobalCardLayoutContext);
+  const hasUpdate = Boolean(update);
+  useLayoutEffect(() => {
+    setTrailingContentShown(hasUpdate);
+    return () => setTrailingContentShown(false);
+  }, [hasUpdate, setTrailingContentShown]);
   const count = globalOpenQuestionCount(threads, approvals);
   const [modalOpen, setModalOpen] = useState(false);
   const openModal = useCallback(() => setModalOpen(true), []);

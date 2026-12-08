@@ -3,6 +3,11 @@ import type { WorkspaceDescriptor } from "@/stores/session-store";
 
 export type LivePreviewWorkspaceScript = WorkspaceDescriptor["scripts"][number];
 
+export const LIVE_PREVIEW_STALE_MS = 24 * 60 * 60 * 1000;
+
+export type LivePreviewSortOption = "newest" | "recent" | "alphabetical" | "status";
+export type LivePreviewFilterOption = "all" | "running" | "stopped";
+
 export interface LivePreviewRowItem {
   key: string;
   serverId: string;
@@ -21,12 +26,18 @@ export interface LivePreviewRowItem {
   artifactAgentId?: string;
   /** True when the agent registered a preview image thumbnail for this live preview. */
   hasThumbnail?: boolean;
+  /** Creation timestamp in epoch ms (artifact createdAt or workspace/preview creation fallback). */
+  createdAtMs?: number | null;
+  /** Latest known usage/activity timestamp in epoch ms from workspace, agents, artifact or broker. */
+  lastUsedAtMs?: number | null;
 }
 
 export interface HostPreviewEntry {
   serverId: string;
   workspaces: ReadonlyMap<string, WorkspaceDescriptor>;
   artifactsV2: boolean;
+  /** Latest agent activity epoch ms per workspaceId on this host. */
+  workspaceLastActivity?: ReadonlyMap<string, number>;
 }
 
 export function normalizeOrigin(url: string | null | undefined): string | null {
@@ -162,6 +173,217 @@ function artifactDescription(version: PreviewVersion | undefined): string | null
   return version?.description ?? version?.note ?? null;
 }
 
+function parseIsoMs(value: string | null | undefined): number | null {
+  if (!value) return null;
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function maxTimestampMs(values: readonly (number | null | undefined)[]): number | null {
+  let latest: number | null = null;
+  for (const value of values) {
+    if (
+      typeof value === "number" &&
+      Number.isFinite(value) &&
+      (latest === null || value > latest)
+    ) {
+      latest = value;
+    }
+  }
+  return latest;
+}
+
+function artifactLastUsedMs(version: PreviewVersion | undefined): number | null {
+  if (!version) return null;
+  const candidates: (number | null)[] = [parseIsoMs(version.createdAt)];
+  if (Array.isArray(version.annotations)) {
+    for (const annotation of version.annotations) {
+      candidates.push(parseIsoMs(annotation.createdAt));
+    }
+  }
+  return maxTimestampMs(candidates);
+}
+
+function scriptLastUsedMs(script: LivePreviewWorkspaceScript | null): number | null {
+  const preview = script?.preview;
+  if (!preview) return null;
+  const restartAt = preview.restart?.mode === "stop" ? null : parseIsoMs(preview.restart?.at);
+  return maxTimestampMs([restartAt, parseIsoMs(preview.restartedAt)]);
+}
+
+function workspaceLastUsedMs(
+  workspace: WorkspaceDescriptor | undefined,
+  agentActivityMs: number | null | undefined,
+): number | null {
+  return maxTimestampMs([
+    workspace?.lastUserMessageAt?.getTime(),
+    agentActivityMs,
+    workspace?.createdAt?.getTime(),
+  ]);
+}
+
+/** Stable cleanup key for a broker-managed workspace preview. */
+export function managedPreviewCleanupKey(
+  item: Pick<LivePreviewRowItem, "serverId" | "workspaceId" | "script">,
+): string | null {
+  if (!item.workspaceId || !item.script) return null;
+  return `${item.serverId}:${item.workspaceId}:${item.script.scriptName}`;
+}
+
+/** Signature tying a dismissed stopped preview to its specific stop instance. */
+export function previewStoppedSignature(item: Pick<LivePreviewRowItem, "script">): string {
+  return item.script?.preview?.stoppedAt ?? "";
+}
+
+/** True when a managed preview is currently stopped (shut down or exited) and not transitioning. */
+export function isLivePreviewStopped(item: Pick<LivePreviewRowItem, "script">): boolean {
+  const preview = item.script?.preview;
+  if (!preview) return false;
+  if (preview.restart?.status === "starting" || preview.restart?.status === "stopping") {
+    return false;
+  }
+  return preview.state === "stopped";
+}
+
+/** True when a managed preview is running and can be stopped by batch cleanup. */
+export function isLivePreviewRunning(
+  item: Pick<LivePreviewRowItem, "workspaceId" | "script">,
+): boolean {
+  if (!item.workspaceId || !item.script?.preview) return false;
+  const { preview, lifecycle } = item.script;
+  if (preview.restart?.status === "stopping" || preview.state === "stopped") return false;
+  if (preview.state === "starting") return false;
+  return (
+    lifecycle === "running" && (preview.state === "ready" || preview.state === "not_responding")
+  );
+}
+
+/** True when the owner already deleted this stopped preview occurrence from Live previews. */
+export function isDismissedStoppedPreview(
+  item: Pick<LivePreviewRowItem, "serverId" | "workspaceId" | "script">,
+  dismissedStopped: Readonly<Record<string, string>>,
+): boolean {
+  if (!isLivePreviewStopped(item)) return false;
+  const key = managedPreviewCleanupKey(item);
+  if (!key || !Object.prototype.hasOwnProperty.call(dismissedStopped, key)) return false;
+  return dismissedStopped[key] === previewStoppedSignature(item);
+}
+
+/** Filters out stopped managed previews that the owner already dismissed. */
+export function filterDismissedStoppedPreviews(
+  items: readonly LivePreviewRowItem[],
+  dismissedStopped: Readonly<Record<string, string>>,
+): LivePreviewRowItem[] {
+  return items.filter((item) => !isDismissedStoppedPreview(item, dismissedStopped));
+}
+
+/** Resolves the latest usage timestamp across server metadata and client open/start tracking. */
+export function resolveLivePreviewLastUsedAt(
+  item: LivePreviewRowItem,
+  recordedUsage: Readonly<Record<string, number>>,
+): number | null {
+  const cleanupKey = managedPreviewCleanupKey(item);
+  const originKey = normalizeOrigin(item.url);
+  return maxTimestampMs([
+    item.lastUsedAtMs,
+    cleanupKey ? recordedUsage[cleanupKey] : undefined,
+    originKey ? recordedUsage[originKey] : undefined,
+  ]);
+}
+
+/** Returns all currently stopped live preview rows eligible for batch deletion. */
+export function selectStoppedLivePreviews(
+  items: readonly LivePreviewRowItem[],
+): LivePreviewRowItem[] {
+  return items.filter((item) => isLivePreviewStopped(item));
+}
+
+/**
+ * Returns running managed previews whose latest usage/activity timestamp is at least `maxAgeMs`
+ * old. Previews with no known timestamp are kept running to avoid stopping fresh previews.
+ */
+export function selectStaleRunningLivePreviews(
+  items: readonly LivePreviewRowItem[],
+  recordedUsage: Readonly<Record<string, number>>,
+  nowMs: number,
+  maxAgeMs = LIVE_PREVIEW_STALE_MS,
+): LivePreviewRowItem[] {
+  return items.filter((item) => {
+    if (!isLivePreviewRunning(item)) return false;
+    const lastUsed = resolveLivePreviewLastUsedAt(item, recordedUsage);
+    return lastUsed !== null && nowMs - lastUsed >= maxAgeMs;
+  });
+}
+
+/** Filters live previews by lifecycle bucket (`all`, `running`, or `stopped`). */
+export function filterLivePreviews(
+  items: readonly LivePreviewRowItem[],
+  filter: LivePreviewFilterOption,
+): LivePreviewRowItem[] {
+  if (filter === "all") return [...items];
+  if (filter === "stopped") return items.filter((item) => isLivePreviewStopped(item));
+  return items.filter((item) => !isLivePreviewStopped(item));
+}
+
+function compareNullableDesc(
+  left: number | null | undefined,
+  right: number | null | undefined,
+): number {
+  const hasLeft = typeof left === "number" && Number.isFinite(left);
+  const hasRight = typeof right === "number" && Number.isFinite(right);
+  if (hasLeft && hasRight) return right - left;
+  if (hasLeft) return -1;
+  if (hasRight) return 1;
+  return 0;
+}
+
+function compareTitles(left: LivePreviewRowItem, right: LivePreviewRowItem): number {
+  return left.title.localeCompare(right.title, undefined, { sensitivity: "base" });
+}
+
+/** Sorts live preview rows by newest created (default), recently used, alphabetical, or status. */
+export function sortLivePreviews(
+  items: readonly LivePreviewRowItem[],
+  sort: LivePreviewSortOption,
+  recordedUsage: Readonly<Record<string, number>> = {},
+): LivePreviewRowItem[] {
+  return [...items].sort((left, right) => {
+    if (sort === "alphabetical") {
+      return (
+        compareTitles(left, right) ||
+        compareNullableDesc(left.createdAtMs, right.createdAtMs) ||
+        left.key.localeCompare(right.key)
+      );
+    }
+    if (sort === "recent") {
+      return (
+        compareNullableDesc(
+          resolveLivePreviewLastUsedAt(left, recordedUsage),
+          resolveLivePreviewLastUsedAt(right, recordedUsage),
+        ) ||
+        compareNullableDesc(left.createdAtMs, right.createdAtMs) ||
+        compareTitles(left, right)
+      );
+    }
+    if (sort === "status") {
+      return (
+        previewRank(left) - previewRank(right) ||
+        compareNullableDesc(left.createdAtMs, right.createdAtMs) ||
+        compareTitles(left, right)
+      );
+    }
+    // Default ("newest"): newest created first, breaking ties by recent activity then title.
+    return (
+      compareNullableDesc(left.createdAtMs, right.createdAtMs) ||
+      compareNullableDesc(
+        resolveLivePreviewLastUsedAt(left, recordedUsage),
+        resolveLivePreviewLastUsedAt(right, recordedUsage),
+      ) ||
+      compareTitles(left, right)
+    );
+  });
+}
+
 function buildManagedScriptRow({
   key,
   serverId,
@@ -171,6 +393,7 @@ function buildManagedScriptRow({
   consumedLineageKeys,
   requireExplicitWorkspace,
   hostLabel,
+  workspaceActivityMs,
 }: {
   key: string;
   serverId: string;
@@ -180,6 +403,7 @@ function buildManagedScriptRow({
   consumedLineageKeys: Set<string>;
   requireExplicitWorkspace: boolean;
   hostLabel?: string;
+  workspaceActivityMs?: number | null;
 }): LivePreviewRowItem | null {
   if (script.type !== "service" || !script.preview) return null;
   const url = scriptPublicPreviewUrl(script);
@@ -210,6 +434,16 @@ function buildManagedScriptRow({
     artifactLineage: meta?.lineage,
     artifactAgentId: meta?.agentId,
     hasThumbnail: Boolean(meta?.hasThumbnail),
+    createdAtMs:
+      parseIsoMs(meta?.createdAt) ??
+      workspace.createdAt?.getTime() ??
+      scriptLastUsedMs(script) ??
+      parseIsoMs(script.preview?.stoppedAt),
+    lastUsedAtMs: maxTimestampMs([
+      scriptLastUsedMs(script),
+      artifactLastUsedMs(meta),
+      workspaceLastUsedMs(workspace, workspaceActivityMs),
+    ]),
   };
 }
 
@@ -220,6 +454,7 @@ function buildStandaloneUrlRow({
   version,
   workspace,
   hostLabel,
+  workspaceActivityMs,
 }: {
   key: string;
   serverId: string;
@@ -227,6 +462,7 @@ function buildStandaloneUrlRow({
   version: PreviewVersion;
   workspace?: WorkspaceDescriptor;
   hostLabel?: string;
+  workspaceActivityMs?: number | null;
 }): LivePreviewRowItem | null {
   if (!version.liveUrl) return null;
   return {
@@ -248,6 +484,11 @@ function buildStandaloneUrlRow({
     artifactLineage: version.lineage,
     artifactAgentId: version.agentId,
     hasThumbnail: Boolean(version.hasThumbnail),
+    createdAtMs: parseIsoMs(version.createdAt) ?? workspace?.createdAt?.getTime() ?? null,
+    lastUsedAtMs: maxTimestampMs([
+      artifactLastUsedMs(version),
+      workspaceLastUsedMs(workspace, workspaceActivityMs),
+    ]),
   };
 }
 
@@ -315,6 +556,7 @@ export function collectHostLivePreviews(
   const rows: LivePreviewRowItem[] = [];
 
   for (const workspace of entry.workspaces.values()) {
+    const workspaceActivityMs = entry.workspaceLastActivity?.get(workspace.id) ?? null;
     for (const script of workspace.scripts) {
       const row = buildManagedScriptRow({
         key: `${entry.serverId}:${workspace.id}:${script.scriptName}`,
@@ -325,6 +567,7 @@ export function collectHostLivePreviews(
         consumedLineageKeys,
         requireExplicitWorkspace: true,
         hostLabel,
+        workspaceActivityMs,
       });
       if (row) rows.push(row);
     }
@@ -333,6 +576,9 @@ export function collectHostLivePreviews(
   for (const [lineageKey, version] of latestByLineage.entries()) {
     if (consumedLineageKeys.has(lineageKey)) continue;
     const workspace = version.workspaceId ? entry.workspaces.get(version.workspaceId) : undefined;
+    const workspaceActivityMs = version.workspaceId
+      ? (entry.workspaceLastActivity?.get(version.workspaceId) ?? null)
+      : null;
     const row = buildStandaloneUrlRow({
       key: `${entry.serverId}:url:${version.id}`,
       serverId: entry.serverId,
@@ -340,6 +586,7 @@ export function collectHostLivePreviews(
       version,
       workspace,
       hostLabel,
+      workspaceActivityMs,
     });
     if (row) rows.push(row);
   }
@@ -363,7 +610,5 @@ export function collectGlobalLivePreviews(
   if (hostsWithPreviews.size <= 1) {
     for (const item of collected) item.hostLabel = null;
   }
-  return collected.sort(
-    (a, b) => previewRank(a) - previewRank(b) || a.title.localeCompare(b.title),
-  );
+  return sortLivePreviews(collected, "newest");
 }

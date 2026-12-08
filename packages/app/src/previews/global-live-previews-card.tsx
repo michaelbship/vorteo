@@ -1,65 +1,571 @@
 import type { PreviewVersion } from "@getpaseo/protocol/previews";
-import { useCallback, useMemo } from "react";
-import { View } from "react-native";
-import { StyleSheet } from "react-native-unistyles";
+import { useQueryClient } from "@tanstack/react-query";
+import { BrushCleaning, ListFilter, PowerOff, Trash2 } from "lucide-react-native";
+import { useCallback, useMemo, useState } from "react";
+import { Text, View } from "react-native";
+import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useShallow } from "zustand/shallow";
 import { TaskCardIcon } from "@/agent-stream/task-card-icon";
 import { GlobalCard } from "@/components/sidebar/global-card-shell";
+import { useSidebarActionSize } from "@/components/sidebar/use-sidebar-action-size";
+import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { LoadingSpinner } from "@/components/ui/loading-spinner";
+import { Tooltip, TooltipContent, TooltipText, TooltipTrigger } from "@/components/ui/tooltip";
+import { isWeb } from "@/constants/platform";
+import { useToast } from "@/contexts/toast-context";
 import { useHosts } from "@/runtime/host-runtime";
 import { navigateToWorkspace } from "@/stores/navigation-active-workspace-store";
 import { useSessionStore } from "@/stores/session-store";
+import { hoverStyle } from "@/styles/hover";
+import { LIST_ROW_SPACING } from "@/styles/list-row-metrics";
+import type { Theme } from "@/styles/theme";
+import { confirmDialog } from "@/utils/confirm-dialog";
 import { navigateToAgent } from "@/utils/navigate-to-agent";
 import {
+  useLivePreviewCleanupStore,
+  type DismissedStoppedPreviewEntry,
+} from "./live-preview-cleanup-store";
+import {
   collectGlobalLivePreviews,
+  filterDismissedStoppedPreviews,
+  filterLivePreviews,
+  managedPreviewCleanupKey,
+  previewStoppedSignature,
+  selectStaleRunningLivePreviews,
+  selectStoppedLivePreviews,
+  sortLivePreviews,
   type HostPreviewEntry,
+  type LivePreviewFilterOption,
   type LivePreviewRowItem,
+  type LivePreviewSortOption,
 } from "./live-preview-model";
 import { LivePreviewRow } from "./live-preview-rows";
-import { useGlobalLivePreviews } from "./use-previews";
+import {
+  globalLivePreviewsQueryKey,
+  previewsQueryKey,
+  useGlobalLivePreviews,
+} from "./use-previews";
 
 const HEADING_ICON = <TaskCardIcon kind="livePreviews" />;
+const ThemedBrushCleaning = withUnistyles(BrushCleaning);
+const ThemedListFilter = withUnistyles(ListFilter);
+const ThemedTrash = withUnistyles(Trash2);
+const ThemedPowerOff = withUnistyles(PowerOff);
+const ThemedSpinner = withUnistyles(LoadingSpinner);
+const mutedIcon = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
+const accentIcon = (theme: Theme) => ({ color: theme.colors.accent });
+const dangerIcon = (theme: Theme) => ({ color: theme.colors.statusDanger });
+const STOP_BATCH_CONCURRENCY = 4;
+
+const FILTER_LABELS: Record<LivePreviewFilterOption, string> = {
+  all: "All previews",
+  running: "Running only",
+  stopped: "Stopped only",
+};
+
+const SORT_LABELS: Record<LivePreviewSortOption, string> = {
+  newest: "Newest created",
+  recent: "Recently used",
+  alphabetical: "Alphabetical (A–Z)",
+  status: "Status (running first)",
+};
 
 type SessionState = ReturnType<typeof useSessionStore.getState>;
 type HostSession = NonNullable<SessionState["sessions"][string]>;
-type HostPreviewSources = Array<string | HostSession["workspaces"] | boolean>;
+type HostPreviewSources = Array<
+  string | HostSession["workspaces"] | HostSession["agents"] | boolean
+>;
 
 function selectPreviewHostSources(state: SessionState): HostPreviewSources {
   const sources: HostPreviewSources = [];
   for (const [serverId, session] of Object.entries(state.sessions)) {
     if (!session) continue;
-    sources.push(serverId, session.workspaces, session.serverInfo?.features?.artifactsV2 === true);
+    sources.push(
+      serverId,
+      session.workspaces,
+      session.agents,
+      session.serverInfo?.features?.artifactsV2 === true,
+    );
   }
   return sources;
 }
 
-/**
- * Global accordion in the bottom-left sidebar sitting directly above Open questions.
- * Lists every managed Tailscale live preview across all workspaces and connected hosts so
- * the owner can inspect, open, shut down (to free system resources), or restart any preview
- * with a single click from one place.
- */
-export function GlobalLivePreviewsCard({ onBeforeNavigate }: { onBeforeNavigate?: () => void }) {
-  const sources = useSessionStore(useShallow(selectPreviewHostSources));
-  const hosts = useHosts();
-  const handleOpenWorkspace = useCallback(
-    (item: LivePreviewRowItem) => {
-      onBeforeNavigate?.();
-      if (item.workspaceId) {
-        navigateToWorkspace({ serverId: item.serverId, workspaceId: item.workspaceId });
-      } else if (item.artifactAgentId) {
-        navigateToAgent({ serverId: item.serverId, agentId: item.artifactAgentId });
+function computeWorkspaceLastActivity(agents: HostSession["agents"]): Map<string, number> {
+  const latestByWorkspace = new Map<string, number>();
+  for (const agent of agents.values()) {
+    if (agent.archivedAt || !agent.workspaceId) continue;
+    const activityMs = Math.max(
+      agent.lastActivityAt?.getTime() ?? 0,
+      agent.lastUserMessageAt?.getTime() ?? 0,
+    );
+    if (!Number.isFinite(activityMs) || activityMs <= 0) continue;
+    const current = latestByWorkspace.get(agent.workspaceId);
+    if (current === undefined || activityMs > current) {
+      latestByWorkspace.set(agent.workspaceId, activityMs);
+    }
+  }
+  return latestByWorkspace;
+}
+
+function summarizePreviewNames(items: readonly LivePreviewRowItem[]): string {
+  const previewNames = items.slice(0, 4).map((item) => item.title);
+  const remaining = items.length - previewNames.length;
+  if (remaining <= 0) return previewNames.join(", ");
+  return `${previewNames.join(", ")} and ${remaining} more`;
+}
+
+async function runInChunks<T>(
+  items: readonly T[],
+  chunkSize: number,
+  worker: (item: T) => Promise<void>,
+): Promise<PromiseSettledResult<void>[]> {
+  const results: PromiseSettledResult<void>[] = [];
+  for (let index = 0; index < items.length; index += chunkSize) {
+    const chunk = items.slice(index, index + chunkSize);
+    const settled = await Promise.allSettled(chunk.map(worker));
+    results.push(...settled);
+  }
+  return results;
+}
+
+async function stopPreviewItem(item: LivePreviewRowItem): Promise<void> {
+  const session = useSessionStore.getState().sessions[item.serverId];
+  const client = session?.client;
+  if (!client || !item.workspaceId || !item.script) {
+    throw new Error(`Cannot stop ${item.title}: host is not connected.`);
+  }
+  const features = session?.serverInfo?.features;
+  const previewRestartSupported = features?.previewRestart === true;
+  const previewStopSupported =
+    features?.previewStop === true && features?.previewStopOutcome === true;
+  if (previewRestartSupported && previewStopSupported) {
+    const result = await client.restartWorkspaceScriptPreview(
+      item.workspaceId,
+      item.script.scriptName,
+      "stop",
+    );
+    if (!result.accepted) {
+      throw new Error(result.error ?? `Could not stop ${item.title}.`);
+    }
+    return;
+  }
+  if (item.script.terminalId) {
+    await client.killTerminal(item.script.terminalId);
+    return;
+  }
+  throw new Error(`Could not stop ${item.title}.`);
+}
+
+function SidebarFilterPreviewsButton({
+  filter,
+  sort,
+  onFilterChange,
+  onSortChange,
+}: {
+  filter: LivePreviewFilterOption;
+  sort: LivePreviewSortOption;
+  onFilterChange: (next: LivePreviewFilterOption) => void;
+  onSortChange: (next: LivePreviewSortOption) => void;
+}) {
+  const actionSize = useSidebarActionSize();
+  const [open, setOpen] = useState(false);
+
+  const selectAll = useCallback(() => onFilterChange("all"), [onFilterChange]);
+  const selectRunning = useCallback(() => onFilterChange("running"), [onFilterChange]);
+  const selectStopped = useCallback(() => onFilterChange("stopped"), [onFilterChange]);
+
+  const selectNewest = useCallback(() => onSortChange("newest"), [onSortChange]);
+  const selectRecent = useCallback(() => onSortChange("recent"), [onSortChange]);
+  const selectAlpha = useCallback(() => onSortChange("alphabetical"), [onSortChange]);
+  const selectStatus = useCallback(() => onSortChange("status"), [onSortChange]);
+
+  const nonDefault = filter !== "all" || sort !== "newest";
+  const summary = `${FILTER_LABELS[filter]} · ${SORT_LABELS[sort]}`;
+
+  const buttonStyle = useMemo(
+    () => [
+      styles.headerActionButton,
+      actionSize,
+      nonDefault ? styles.headerActionButtonActive : null,
+      styles.headerActionButtonHoverable,
+    ],
+    [actionSize, nonDefault],
+  );
+  const triggerIcon = useMemo(() => {
+    if (nonDefault) return <ThemedListFilter size={14} uniProps={accentIcon} />;
+    if (isWeb) return <ListFilter size={14} color="currentColor" />;
+    return <ThemedListFilter size={14} uniProps={mutedIcon} />;
+  }, [nonDefault]);
+
+  return (
+    <DropdownMenu open={open} onOpenChange={setOpen}>
+      <Tooltip enabledOnDesktop={!open} enabledOnMobile={false}>
+        <TooltipTrigger asChild>
+          <DropdownMenuTrigger
+            style={buttonStyle}
+            accessibilityRole="button"
+            accessibilityLabel={`Filter and sort live previews (${summary})`}
+            testID="global-live-previews-filter-trigger"
+          >
+            {triggerIcon}
+          </DropdownMenuTrigger>
+        </TooltipTrigger>
+        <TooltipContent side="top" offset={6}>
+          <TooltipText label="Filter & sort" description={summary} />
+        </TooltipContent>
+      </Tooltip>
+      <DropdownMenuContent
+        align="end"
+        width={236}
+        sheetTitle="Filter & sort live previews"
+        testID="global-live-previews-filter-menu"
+      >
+        <DropdownMenuLabel>Filter</DropdownMenuLabel>
+        <DropdownMenuItem
+          selected={filter === "all"}
+          showSelectedCheck
+          onSelect={selectAll}
+          testID="global-live-previews-filter-all"
+        >
+          All previews
+        </DropdownMenuItem>
+        <DropdownMenuItem
+          selected={filter === "running"}
+          showSelectedCheck
+          onSelect={selectRunning}
+          testID="global-live-previews-filter-running"
+        >
+          Running only
+        </DropdownMenuItem>
+        <DropdownMenuItem
+          selected={filter === "stopped"}
+          showSelectedCheck
+          onSelect={selectStopped}
+          testID="global-live-previews-filter-stopped"
+        >
+          Stopped only
+        </DropdownMenuItem>
+        <DropdownMenuSeparator />
+        <DropdownMenuLabel>Sort by</DropdownMenuLabel>
+        <DropdownMenuItem
+          selected={sort === "newest"}
+          showSelectedCheck
+          onSelect={selectNewest}
+          testID="global-live-previews-sort-newest"
+        >
+          Newest created
+        </DropdownMenuItem>
+        <DropdownMenuItem
+          selected={sort === "recent"}
+          showSelectedCheck
+          onSelect={selectRecent}
+          testID="global-live-previews-sort-recent"
+        >
+          Recently used
+        </DropdownMenuItem>
+        <DropdownMenuItem
+          selected={sort === "alphabetical"}
+          showSelectedCheck
+          onSelect={selectAlpha}
+          testID="global-live-previews-sort-alphabetical"
+        >
+          Alphabetical (A–Z)
+        </DropdownMenuItem>
+        <DropdownMenuItem
+          selected={sort === "status"}
+          showSelectedCheck
+          onSelect={selectStatus}
+          testID="global-live-previews-sort-status"
+        >
+          Status (running first)
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+function SidebarCleanupPreviewsButton({
+  items,
+  lastUsedAt,
+  busy,
+  onDeleteStopped,
+  onStopStale,
+}: {
+  items: readonly LivePreviewRowItem[];
+  lastUsedAt: Readonly<Record<string, number>>;
+  busy: boolean;
+  onDeleteStopped: (targets: LivePreviewRowItem[]) => void;
+  onStopStale: (targets: LivePreviewRowItem[]) => void;
+}) {
+  const actionSize = useSidebarActionSize();
+  const [open, setOpen] = useState(false);
+  const [menuOpenedAt, setMenuOpenedAt] = useState(() => Date.now());
+
+  const handleOpenChange = useCallback((nextOpen: boolean) => {
+    if (nextOpen) setMenuOpenedAt(Date.now());
+    setOpen(nextOpen);
+  }, []);
+
+  const stoppedItems = useMemo(() => selectStoppedLivePreviews(items), [items]);
+  const staleRunningItems = useMemo(
+    () => selectStaleRunningLivePreviews(items, lastUsedAt, menuOpenedAt),
+    [items, lastUsedAt, menuOpenedAt],
+  );
+
+  const handleDeleteStopped = useCallback(() => {
+    onDeleteStopped(stoppedItems);
+  }, [onDeleteStopped, stoppedItems]);
+
+  const handleStopStale = useCallback(() => {
+    onStopStale(staleRunningItems);
+  }, [onStopStale, staleRunningItems]);
+
+  const buttonStyle = useMemo(
+    () => [styles.headerActionButton, actionSize, styles.headerActionButtonHoverable],
+    [actionSize],
+  );
+  const trashIcon = useMemo(
+    () => <ThemedTrash size={14} uniProps={stoppedItems.length > 0 ? dangerIcon : mutedIcon} />,
+    [stoppedItems.length],
+  );
+  const powerOffIcon = useMemo(() => <ThemedPowerOff size={14} uniProps={mutedIcon} />, []);
+
+  const triggerIcon = useMemo(() => {
+    if (busy) return <ThemedSpinner size={14} uniProps={mutedIcon} />;
+    if (isWeb) return <BrushCleaning size={14} color="currentColor" />;
+    return <ThemedBrushCleaning size={14} uniProps={mutedIcon} />;
+  }, [busy]);
+
+  const stoppedCount = stoppedItems.length;
+  const staleCount = staleRunningItems.length;
+
+  return (
+    <DropdownMenu open={open} onOpenChange={handleOpenChange}>
+      <Tooltip enabledOnDesktop={!open} enabledOnMobile={false}>
+        <TooltipTrigger asChild>
+          <DropdownMenuTrigger
+            style={buttonStyle}
+            disabled={busy}
+            accessibilityRole="button"
+            accessibilityLabel="Batch clean up live previews"
+            testID="global-live-previews-cleanup-trigger"
+          >
+            {triggerIcon}
+          </DropdownMenuTrigger>
+        </TooltipTrigger>
+        <TooltipContent side="top" offset={6}>
+          <TooltipText
+            label="Clean up previews"
+            description="Delete stopped or stop unused previews"
+          />
+        </TooltipContent>
+      </Tooltip>
+      <DropdownMenuContent
+        align="end"
+        width={272}
+        sheetTitle="Clean up live previews"
+        testID="global-live-previews-cleanup-menu"
+      >
+        <DropdownMenuLabel>Batch cleanup</DropdownMenuLabel>
+        <DropdownMenuItem
+          leading={trashIcon}
+          destructive={stoppedCount > 0}
+          disabled={busy || stoppedCount === 0}
+          description={
+            stoppedCount > 0
+              ? "Remove all shut down and exited previews from this list"
+              : "No stopped previews"
+          }
+          onSelect={handleDeleteStopped}
+          testID="global-live-previews-cleanup-delete-stopped"
+        >
+          {stoppedCount > 0
+            ? `Delete stopped previews (${stoppedCount})`
+            : "Delete stopped previews"}
+        </DropdownMenuItem>
+        <DropdownMenuSeparator />
+        <DropdownMenuItem
+          leading={powerOffIcon}
+          disabled={busy || staleCount === 0}
+          description={
+            staleCount > 0
+              ? "Shut down running previews not used in the past 24 hours"
+              : "All running previews were used within the past day"
+          }
+          onSelect={handleStopStale}
+          testID="global-live-previews-cleanup-stop-stale"
+        >
+          {staleCount > 0
+            ? `Stop previews unused for 1+ day (${staleCount})`
+            : "Stop previews unused for 1+ day"}
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+function useBatchPreviewCleanup() {
+  const toast = useToast();
+  const queryClient = useQueryClient();
+  const [cleanupBusy, setCleanupBusy] = useState(false);
+
+  const handleDeleteStopped = useCallback(
+    async (targets: LivePreviewRowItem[]) => {
+      if (targets.length === 0 || cleanupBusy) return;
+      const count = targets.length;
+      const noun = count === 1 ? "stopped preview" : "stopped previews";
+      const confirmed = await confirmDialog({
+        title: `Delete ${count} ${noun}?`,
+        message: `Remove ${summarizePreviewNames(targets)} from Live previews.`,
+        confirmLabel: count === 1 ? "Delete preview" : "Delete previews",
+        destructive: true,
+      });
+      if (!confirmed) return;
+
+      setCleanupBusy(true);
+      try {
+        const dismissedEntries: DismissedStoppedPreviewEntry[] = [];
+        const invalidatedServers = new Set<string>();
+        const invalidatedAgents = new Set<string>();
+
+        const results = await runInChunks(targets, STOP_BATCH_CONCURRENCY, async (item) => {
+          if (item.artifactVersionId && item.artifactAgentId) {
+            const session = useSessionStore.getState().sessions[item.serverId];
+            const client = session?.client;
+            if (!client) {
+              throw new Error(`Cannot delete ${item.title}: host is not connected.`);
+            }
+            const artifactsV2 = session?.serverInfo?.features?.artifactsV2 === true;
+            const action =
+              artifactsV2 && item.artifactLineage
+                ? ({ kind: "removeLineage", lineage: item.artifactLineage } as const)
+                : ({ kind: "remove", versionId: item.artifactVersionId } as const);
+            await client.previewsAction(action, item.artifactAgentId);
+            invalidatedServers.add(item.serverId);
+            invalidatedAgents.add(`${item.serverId}\n${item.artifactAgentId}`);
+          }
+          const cleanupKey = managedPreviewCleanupKey(item);
+          if (cleanupKey) {
+            dismissedEntries.push({
+              key: cleanupKey,
+              stoppedSignature: previewStoppedSignature(item),
+            });
+          }
+        });
+
+        if (dismissedEntries.length > 0) {
+          useLivePreviewCleanupStore.getState().dismissStoppedPreviews(dismissedEntries);
+        }
+        for (const serverId of invalidatedServers) {
+          void queryClient.invalidateQueries({
+            queryKey: globalLivePreviewsQueryKey(serverId),
+          });
+        }
+        for (const pair of invalidatedAgents) {
+          const [serverId, agentId] = pair.split("\n");
+          if (serverId && agentId) {
+            void queryClient.invalidateQueries({
+              queryKey: previewsQueryKey(serverId, agentId),
+            });
+          }
+        }
+
+        const failed = results.filter((result) => result.status === "rejected").length;
+        const succeeded = results.length - failed;
+        if (failed === 0) {
+          toast.show(
+            `Deleted ${succeeded} ${succeeded === 1 ? "stopped preview" : "stopped previews"}`,
+          );
+        } else if (succeeded > 0) {
+          toast.show(`Deleted ${succeeded} stopped previews; ${failed} failed`, {
+            variant: "error",
+          });
+        } else {
+          toast.show("Could not delete stopped previews.", { variant: "error" });
+        }
+      } finally {
+        setCleanupBusy(false);
       }
     },
-    [onBeforeNavigate],
+    [cleanupBusy, queryClient, toast],
   );
+
+  const handleStopStale = useCallback(
+    async (targets: LivePreviewRowItem[]) => {
+      if (targets.length === 0 || cleanupBusy) return;
+      const count = targets.length;
+      const noun = count === 1 ? "unused preview" : "unused previews";
+      const confirmed = await confirmDialog({
+        title: `Stop ${count} ${noun}?`,
+        message: `Shut down ${summarizePreviewNames(targets)} (not used in the past 24 hours) to free system resources.`,
+        confirmLabel: count === 1 ? "Stop preview" : "Stop previews",
+        destructive: true,
+      });
+      if (!confirmed) return;
+
+      setCleanupBusy(true);
+      try {
+        const results = await runInChunks(targets, STOP_BATCH_CONCURRENCY, stopPreviewItem);
+        const failed = results.filter((result) => result.status === "rejected").length;
+        const succeeded = results.length - failed;
+        if (failed === 0) {
+          toast.show(
+            `Stopping ${succeeded} ${succeeded === 1 ? "unused preview" : "unused previews"}`,
+          );
+        } else if (succeeded > 0) {
+          toast.show(`Stopping ${succeeded} unused previews; ${failed} failed`, {
+            variant: "error",
+          });
+        } else {
+          toast.show("Could not stop unused previews.", { variant: "error" });
+        }
+      } finally {
+        setCleanupBusy(false);
+      }
+    },
+    [cleanupBusy, toast],
+  );
+
+  const onDeleteStoppedTrigger = useCallback(
+    (targets: LivePreviewRowItem[]) => {
+      void handleDeleteStopped(targets);
+    },
+    [handleDeleteStopped],
+  );
+
+  const onStopStaleTrigger = useCallback(
+    (targets: LivePreviewRowItem[]) => {
+      void handleStopStale(targets);
+    },
+    [handleStopStale],
+  );
+
+  return { cleanupBusy, onDeleteStoppedTrigger, onStopStaleTrigger };
+}
+
+function useCollectedGlobalLivePreviews(
+  dismissedStopped: Readonly<Record<string, string>>,
+): LivePreviewRowItem[] {
+  const sources = useSessionStore(useShallow(selectPreviewHostSources));
+  const hosts = useHosts();
 
   const hostEntries = useMemo(() => {
     const list: HostPreviewEntry[] = [];
-    for (let i = 0; i < sources.length; i += 3) {
+    for (let i = 0; i < sources.length; i += 4) {
+      const agents = sources[i + 2] as HostSession["agents"];
       list.push({
         serverId: sources[i] as string,
         workspaces: sources[i + 1] as HostSession["workspaces"],
-        artifactsV2: Boolean(sources[i + 2]),
+        artifactsV2: Boolean(sources[i + 3]),
+        workspaceLastActivity: computeWorkspaceLastActivity(agents),
       });
     }
     return list;
@@ -82,7 +588,7 @@ export function GlobalLivePreviewsCard({ onBeforeNavigate }: { onBeforeNavigate?
     Boolean(hostEntries[3]?.artifactsV2),
   ).data?.versions;
 
-  const items = useMemo<LivePreviewRowItem[]>(() => {
+  return useMemo<LivePreviewRowItem[]>(() => {
     const labels = new Map(hosts.map((host) => [host.serverId, host.label]));
     const metaByHost = new Map<string, readonly PreviewVersion[]>();
     const metaSlots = [meta0, meta1, meta2, meta3];
@@ -90,36 +596,112 @@ export function GlobalLivePreviewsCard({ onBeforeNavigate }: { onBeforeNavigate?
       const entry = hostEntries[idx];
       if (entry && slot) metaByHost.set(entry.serverId, slot);
     });
-    return collectGlobalLivePreviews(hostEntries, labels, metaByHost);
-  }, [hostEntries, hosts, meta0, meta1, meta2, meta3]);
+    const all = collectGlobalLivePreviews(hostEntries, labels, metaByHost);
+    return filterDismissedStoppedPreviews(all, dismissedStopped);
+  }, [dismissedStopped, hostEntries, hosts, meta0, meta1, meta2, meta3]);
+}
+
+/**
+ * Global accordion in the bottom-left sidebar sitting directly above Open questions.
+ * Lists every managed Tailscale live preview across all workspaces and connected hosts so
+ * the owner can inspect, open, shut down (to free system resources), restart, filter, sort,
+ * or batch clean up stopped and stale previews from one place.
+ */
+export function GlobalLivePreviewsCard({ onBeforeNavigate }: { onBeforeNavigate?: () => void }) {
+  const lastUsedAt = useLivePreviewCleanupStore((state) => state.lastUsedAt);
+  const dismissedStopped = useLivePreviewCleanupStore((state) => state.dismissedStopped);
+  const sort = useLivePreviewCleanupStore((state) => state.sort);
+  const setSort = useLivePreviewCleanupStore((state) => state.setSort);
+  const [filter, setFilter] = useState<LivePreviewFilterOption>("all");
+  const resetFilter = useCallback(() => setFilter("all"), []);
+  const { cleanupBusy, onDeleteStoppedTrigger, onStopStaleTrigger } = useBatchPreviewCleanup();
+  const items = useCollectedGlobalLivePreviews(dismissedStopped);
+
+  const handleOpenWorkspace = useCallback(
+    (item: LivePreviewRowItem) => {
+      onBeforeNavigate?.();
+      if (item.workspaceId) {
+        navigateToWorkspace({ serverId: item.serverId, workspaceId: item.workspaceId });
+      } else if (item.artifactAgentId) {
+        navigateToAgent({ serverId: item.serverId, agentId: item.artifactAgentId });
+      }
+    },
+    [onBeforeNavigate],
+  );
+
+  const visibleItems = useMemo(
+    () => sortLivePreviews(filterLivePreviews(items, filter), sort, lastUsedAt),
+    [filter, items, lastUsedAt, sort],
+  );
+
+  const headerActions = useMemo(
+    () => (
+      <View style={styles.headerActions}>
+        <SidebarFilterPreviewsButton
+          filter={filter}
+          sort={sort}
+          onFilterChange={setFilter}
+          onSortChange={setSort}
+        />
+        <SidebarCleanupPreviewsButton
+          items={items}
+          lastUsedAt={lastUsedAt}
+          busy={cleanupBusy}
+          onDeleteStopped={onDeleteStoppedTrigger}
+          onStopStale={onStopStaleTrigger}
+        />
+      </View>
+    ),
+    [
+      cleanupBusy,
+      filter,
+      items,
+      lastUsedAt,
+      onDeleteStoppedTrigger,
+      onStopStaleTrigger,
+      setSort,
+      sort,
+    ],
+  );
 
   if (items.length === 0) return null;
 
   const runningCount = items.filter(
     (item) => item.script?.preview?.state === "ready" && item.script.lifecycle === "running",
   ).length;
+  const emptyFilterLabel = filter === "running" ? "No running previews" : "No stopped previews";
 
   return (
     <GlobalCard
       kind="globalPreviews"
       title="Live previews"
       icon={HEADING_ICON}
-      count={items.length}
+      count={visibleItems.length}
       countLabel={`${runningCount} active of ${items.length} live ${items.length === 1 ? "preview" : "previews"} across all workspaces`}
+      actions={headerActions}
       testID="global-live-previews-card"
     >
       <View style={styles.list}>
-        {items.map((item) => (
-          <LivePreviewRow
-            key={item.key}
-            item={item}
-            compactContext
-            onOpenWorkspace={
-              item.workspaceId || item.artifactAgentId ? handleOpenWorkspace : undefined
-            }
-            testIDPrefix="global-live-preview"
-          />
-        ))}
+        {visibleItems.length === 0 ? (
+          <View style={styles.emptyFilterRow} testID="global-live-previews-empty-filter">
+            <Text style={styles.emptyFilterText}>{emptyFilterLabel}</Text>
+            <Button variant="ghost" size="sm" onPress={resetFilter}>
+              Show all
+            </Button>
+          </View>
+        ) : (
+          visibleItems.map((item) => (
+            <LivePreviewRow
+              key={item.key}
+              item={item}
+              compactContext
+              onOpenWorkspace={
+                item.workspaceId || item.artifactAgentId ? handleOpenWorkspace : undefined
+              }
+              testIDPrefix="global-live-preview"
+            />
+          ))
+        )}
       </View>
     </GlobalCard>
   );
@@ -127,8 +709,43 @@ export function GlobalLivePreviewsCard({ onBeforeNavigate }: { onBeforeNavigate?
 
 const styles = StyleSheet.create((theme) => ({
   list: {
-    gap: 2,
+    gap: LIST_ROW_SPACING,
     paddingHorizontal: theme.spacing[1.5],
-    paddingBottom: theme.spacing[1.5],
+    paddingBottom: theme.spacing[1],
+  },
+  headerActions: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 2,
+    marginLeft: theme.spacing[1],
+    marginRight: 2,
+    flexShrink: 0,
+  },
+  // Matches `SidebarExpandQuestionsButton` in global-card.tsx (24x24 desktop, 44x44 touch).
+  headerActionButton: {
+    borderRadius: theme.borderRadius.md,
+    alignItems: "center",
+    justifyContent: "center",
+    flexShrink: 0,
+    _web: { color: theme.colors.foregroundMuted },
+  },
+  headerActionButtonActive: {
+    backgroundColor: theme.colors.surfaceSidebarHover,
+  },
+  headerActionButtonHoverable: hoverStyle({
+    backgroundColor: theme.colors.surfaceSidebarHover,
+    color: theme.colors.foreground,
+  }),
+  emptyFilterRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    paddingHorizontal: theme.spacing[2],
+    paddingVertical: theme.spacing[1],
+    gap: theme.spacing[2],
+  },
+  emptyFilterText: {
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.sm,
   },
 }));

@@ -499,7 +499,9 @@ export function UpgradeDecisionButtons({
           ))}
         </View>
       </View>
-      <SettingsStatusLine message={decide.error ? toErrorMessage(decide.error) : null} />
+      {!statusButton || decide.error ? (
+        <SettingsStatusLine message={decide.error ? toErrorMessage(decide.error) : null} />
+      ) : null}
     </View>
   );
 }
@@ -542,10 +544,12 @@ export function UpgradeAcknowledgeButton({
   client,
   upgrade,
   accessibilityLabel,
+  statusButton,
 }: {
   client: InstallationClient;
   upgrade: InstallationUpgrade;
   accessibilityLabel?: string;
+  statusButton?: ReactNode;
 }) {
   const controlSize = useVortonTouch() ? "md" : "sm";
   const { decide } = useInstallationUpgradeActions(client);
@@ -556,6 +560,7 @@ export function UpgradeAcknowledgeButton({
   return (
     <View style={styles.decisions}>
       <View style={styles.actions}>
+        {statusButton ? <View style={styles.statusAction}>{statusButton}</View> : null}
         <Button
           variant="outline"
           size={controlSize}
@@ -568,7 +573,9 @@ export function UpgradeAcknowledgeButton({
           Dismiss
         </Button>
       </View>
-      <SettingsStatusLine message={decide.error ? toErrorMessage(decide.error) : null} />
+      {!statusButton || decide.error ? (
+        <SettingsStatusLine message={decide.error ? toErrorMessage(decide.error) : null} />
+      ) : null}
     </View>
   );
 }
@@ -692,13 +699,19 @@ const styles = StyleSheet.create((theme) => ({
   sidebarDecisions: {
     flexDirection: "row",
     flexWrap: "wrap",
+    alignItems: "center",
     justifyContent: "flex-end",
     marginLeft: "auto",
     gap: theme.spacing[2],
   },
   decisions: { gap: theme.spacing[1.5] },
   summary: { color: theme.colors.foreground, fontSize: theme.fontSize.sm },
-  actions: { flexDirection: "row", flexWrap: "wrap", gap: theme.spacing[2] },
+  actions: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    alignItems: "center",
+    gap: theme.spacing[2],
+  },
   text: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm },
   error: { color: theme.colors.destructive, fontSize: theme.fontSize.base },
 }));

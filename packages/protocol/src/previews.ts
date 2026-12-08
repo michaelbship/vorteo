@@ -92,7 +92,14 @@ export type PreviewGallery = z.infer<typeof PreviewGallerySchema>;
 
 export const PublishPreviewSchema = z
   .object({
-    title: z.string().trim().min(1).max(200).describe("Short name the owner will recognize."),
+    title: z
+      .string()
+      .trim()
+      .min(1)
+      .max(200)
+      .describe(
+        "Vivid, memorable Title Case name describing what the owner will see (never a raw lowercase script or branch slug like 'preview', 'web', or 'issue-720').",
+      ),
     description: z
       .string()
       .trim()

@@ -17,6 +17,8 @@ const ROW_ORDER: readonly SidebarFooterRow[] = ["demo", "rows", "maintenance", "
 interface FooterRules {
   sectionsShown: boolean;
   setSectionsShown: (shown: boolean) => void;
+  sectionsEndRuleShown: boolean;
+  setSectionsEndRuleShown: (shown: boolean) => void;
   visible: ReadonlySet<SidebarFooterRow>;
   setVisible: (row: SidebarFooterRow, visible: boolean) => void;
 }
@@ -25,11 +27,13 @@ const FooterRulesContext = createContext<FooterRules | null>(null);
 
 /**
  * Owns the rules between the footer block's sections and the rows below them. The sections draw
- * the rule after themselves only while their last section is open, so the first visible row below
- * them skips its own rule whenever any section is showing.
+ * the rule after themselves while their last section is open or followed by an update row, so the
+ * first visible row below them skips its own rule unless it is a maintenance row without an
+ * adjacent section end rule above it.
  */
 export function SidebarFooterBlock({ children }: { children: ReactNode }) {
   const [sectionsShown, setSectionsShown] = useState(false);
+  const [sectionsEndRuleShown, setSectionsEndRuleShown] = useState(false);
   const [visible, setVisibleState] = useState<ReadonlySet<SidebarFooterRow>>(
     () => new Set(["identity"]),
   );
@@ -43,8 +47,15 @@ export function SidebarFooterBlock({ children }: { children: ReactNode }) {
     });
   }, []);
   const value = useMemo(
-    () => ({ sectionsShown, setSectionsShown, visible, setVisible }),
-    [sectionsShown, setVisible, visible],
+    () => ({
+      sectionsShown,
+      setSectionsShown,
+      sectionsEndRuleShown,
+      setSectionsEndRuleShown,
+      visible,
+      setVisible,
+    }),
+    [sectionsEndRuleShown, sectionsShown, setVisible, visible],
   );
   return (
     <FooterRulesContext.Provider value={value}>
@@ -69,6 +80,9 @@ export function useFooterLeadingRule(row: SidebarFooterRow, shown = true): boole
   if (!rules) return true;
   const first = ROW_ORDER.find((candidate) => rules.visible.has(candidate));
   if (row !== first) return true;
+  // Maintenance status rows always keep a leading divider unless the sections already drew one
+  // directly above them.
+  if (row === "maintenance") return !rules.sectionsEndRuleShown;
   // The block's top rule separates it from the list only where the list reaches it.
   return !rules.sectionsShown && listReaches;
 }
@@ -76,6 +90,11 @@ export function useFooterLeadingRule(row: SidebarFooterRow, shown = true): boole
 /** The global sections report whether any of them is showing. */
 export function useReportSectionsShown(): ((shown: boolean) => void) | null {
   return useContext(FooterRulesContext)?.setSectionsShown ?? null;
+}
+
+/** The global sections report whether they drew a trailing divider directly below themselves. */
+export function useReportSectionsEndRuleShown(): ((shown: boolean) => void) | null {
+  return useContext(FooterRulesContext)?.setSectionsEndRuleShown ?? null;
 }
 
 const footerContainerStyle = { flexShrink: 1, minHeight: 0 };

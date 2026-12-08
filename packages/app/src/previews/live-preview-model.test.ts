@@ -5,7 +5,19 @@ import {
   collectGlobalLivePreviews,
   collectHostLivePreviews,
   collectWorkspaceLivePreviews,
+  filterDismissedStoppedPreviews,
+  filterLivePreviews,
+  isLivePreviewRunning,
+  isLivePreviewStopped,
+  LIVE_PREVIEW_STALE_MS,
+  managedPreviewCleanupKey,
+  previewStoppedSignature,
+  resolveLivePreviewLastUsedAt,
+  selectStaleRunningLivePreviews,
+  selectStoppedLivePreviews,
+  sortLivePreviews,
   type HostPreviewEntry,
+  type LivePreviewRowItem,
 } from "./live-preview-model";
 
 function makeWorkspace({
@@ -353,5 +365,240 @@ describe("live-preview-model", () => {
 
     expect(rows[0]).toMatchObject({ artifactVersionId: "ver_managed", hasThumbnail: true });
     expect(rows[1]).toMatchObject({ artifactVersionId: "ver_standalone", hasThumbnail: true });
+  });
+
+  it("classifies stopped previews, dismisses them by stop signature, and restores them when restarted or re-stopped", () => {
+    const stoppedWorkspace = {
+      id: "wks_stopped",
+      name: "Stopped App",
+      title: "Stopped App",
+      projectDisplayName: "Project Alpha",
+      scripts: [
+        {
+          scriptName: "web",
+          type: "service",
+          lifecycle: "stopped",
+          preview: {
+            state: "stopped",
+            stopReason: "stopped",
+            stoppedAt: "2026-12-07T10:00:00.000Z",
+            origin: "https://lab.example.ts.net:32781",
+          },
+        },
+      ],
+    } as unknown as WorkspaceDescriptor;
+    const shuttingDownWorkspace = {
+      id: "wks_stopping",
+      name: "Stopping App",
+      title: "Stopping App",
+      projectDisplayName: "Project Alpha",
+      scripts: [
+        {
+          scriptName: "web",
+          type: "service",
+          lifecycle: "running",
+          preview: {
+            state: "ready",
+            origin: "https://lab.example.ts.net:32782",
+            restart: { status: "stopping", mode: "stop", at: "2026-12-07T12:00:00.000Z" },
+          },
+        },
+      ],
+    } as unknown as WorkspaceDescriptor;
+
+    const entry: HostPreviewEntry = {
+      serverId: "srv_1",
+      workspaces: new Map([
+        [stoppedWorkspace.id, stoppedWorkspace],
+        [shuttingDownWorkspace.id, shuttingDownWorkspace],
+      ]),
+      artifactsV2: true,
+    };
+
+    const rows = collectHostLivePreviews(entry, "Host", []);
+    const stopped = selectStoppedLivePreviews(rows);
+    expect(stopped.map((item) => item.workspaceId)).toEqual(["wks_stopped"]);
+    expect(isLivePreviewStopped(rows[0]!)).toBe(true);
+    expect(isLivePreviewStopped(rows[1]!)).toBe(false);
+    expect(isLivePreviewRunning(rows[1]!)).toBe(false);
+
+    const dismissedKey = managedPreviewCleanupKey(stopped[0]!)!;
+    const dismissed = { [dismissedKey]: previewStoppedSignature(stopped[0]!) };
+    expect(filterDismissedStoppedPreviews(rows, dismissed).map((r) => r.workspaceId)).toEqual([
+      "wks_stopping",
+    ]);
+
+    // A later stop at a newer timestamp makes the row visible again.
+    const newerStoppedRow: LivePreviewRowItem = {
+      ...stopped[0]!,
+      script: {
+        ...stopped[0]!.script!,
+        preview: {
+          ...stopped[0]!.script!.preview!,
+          stoppedAt: "2026-12-07T14:00:00.000Z",
+        },
+      },
+    };
+    expect(filterDismissedStoppedPreviews([newerStoppedRow], dismissed)).toHaveLength(1);
+  });
+
+  it("selects running previews unused for at least 24 hours while preserving recently used or undated previews", () => {
+    const nowMs = Date.parse("2026-12-07T20:00:00.000Z");
+    const staleDate = new Date(nowMs - LIVE_PREVIEW_STALE_MS - 60_000);
+    const freshDate = new Date(nowMs - LIVE_PREVIEW_STALE_MS + 60_000);
+
+    const staleWorkspace = {
+      ...makeWorkspace({
+        id: "wks_stale",
+        name: "Stale",
+        projectDisplayName: "Proj",
+        origin: "https://lab.example.ts.net:32791",
+      }),
+      lastUserMessageAt: staleDate,
+      createdAt: staleDate,
+    } as unknown as WorkspaceDescriptor;
+    const activeWorkspace = {
+      ...makeWorkspace({
+        id: "wks_active",
+        name: "Active",
+        projectDisplayName: "Proj",
+        origin: "https://lab.example.ts.net:32792",
+      }),
+      lastUserMessageAt: staleDate,
+      createdAt: staleDate,
+    } as unknown as WorkspaceDescriptor;
+    const openedWorkspace = {
+      ...makeWorkspace({
+        id: "wks_opened",
+        name: "Opened",
+        projectDisplayName: "Proj",
+        origin: "https://lab.example.ts.net:32793",
+      }),
+      lastUserMessageAt: staleDate,
+      createdAt: staleDate,
+    } as unknown as WorkspaceDescriptor;
+    const undatedWorkspace = makeWorkspace({
+      id: "wks_undated",
+      name: "Undated",
+      projectDisplayName: "Proj",
+      origin: "https://lab.example.ts.net:32794",
+    });
+
+    const entry: HostPreviewEntry = {
+      serverId: "srv_1",
+      workspaces: new Map([
+        [staleWorkspace.id, staleWorkspace],
+        [activeWorkspace.id, activeWorkspace],
+        [openedWorkspace.id, openedWorkspace],
+        [undatedWorkspace.id, undatedWorkspace],
+      ]),
+      artifactsV2: true,
+      workspaceLastActivity: new Map([[activeWorkspace.id, freshDate.getTime()]]),
+    };
+
+    const rows = collectHostLivePreviews(entry, "Host", []);
+    const recordedUsage = {
+      "https://lab.example.ts.net:32793": freshDate.getTime(),
+    };
+
+    const openedRow = rows.find((item) => item.workspaceId === "wks_opened")!;
+    expect(resolveLivePreviewLastUsedAt(openedRow, recordedUsage)).toBe(freshDate.getTime());
+
+    const staleRunning = selectStaleRunningLivePreviews(rows, recordedUsage, nowMs);
+    expect(staleRunning.map((item) => item.workspaceId)).toEqual(["wks_stale"]);
+  });
+
+  it("defaults global previews to newest created and supports alphabetical, recent, status sorting and status filtering", () => {
+    const oldestWorkspace = {
+      ...makeWorkspace({
+        id: "wks_oldest",
+        name: "Alpha Oldest",
+        projectDisplayName: "Proj",
+        origin: "https://lab.example.ts.net:32801",
+        scriptName: "alpha",
+      }),
+      createdAt: new Date("2026-12-01T10:00:00.000Z"),
+      lastUserMessageAt: new Date("2026-12-07T18:00:00.000Z"),
+    } as unknown as WorkspaceDescriptor;
+    const newestStoppedWorkspace = {
+      id: "wks_newest_stopped",
+      name: "Zeta Newest Stopped",
+      title: "Zeta Newest Stopped",
+      projectDisplayName: "Proj",
+      createdAt: new Date("2026-12-07T15:00:00.000Z"),
+      lastUserMessageAt: new Date("2026-12-07T15:00:00.000Z"),
+      scripts: [
+        {
+          scriptName: "zeta",
+          type: "service",
+          lifecycle: "stopped",
+          preview: {
+            state: "stopped",
+            stopReason: "stopped",
+            stoppedAt: "2026-12-07T15:05:00.000Z",
+            origin: "https://lab.example.ts.net:32802",
+          },
+        },
+      ],
+    } as unknown as WorkspaceDescriptor;
+    const middleWorkspace = {
+      ...makeWorkspace({
+        id: "wks_middle",
+        name: "Middle",
+        projectDisplayName: "Proj",
+        origin: "https://lab.example.ts.net:32803",
+        scriptName: "middle",
+      }),
+      createdAt: new Date("2026-12-05T10:00:00.000Z"),
+      lastUserMessageAt: new Date("2026-12-05T10:00:00.000Z"),
+    } as unknown as WorkspaceDescriptor;
+
+    const entry: HostPreviewEntry = {
+      serverId: "srv_1",
+      workspaces: new Map([
+        [oldestWorkspace.id, oldestWorkspace],
+        [newestStoppedWorkspace.id, newestStoppedWorkspace],
+        [middleWorkspace.id, middleWorkspace],
+      ]),
+      artifactsV2: true,
+    };
+
+    // Default global collection puts newest created first, even if stopped.
+    const defaultOrdered = collectGlobalLivePreviews(
+      [entry],
+      new Map([["srv_1", "Host"]]),
+      new Map(),
+    );
+    expect(defaultOrdered.map((item) => item.title)).toEqual(["zeta", "middle", "alpha"]);
+
+    // Alphabetical (A-Z)
+    expect(sortLivePreviews(defaultOrdered, "alphabetical").map((item) => item.title)).toEqual([
+      "alpha",
+      "middle",
+      "zeta",
+    ]);
+
+    // Recently used (alpha had latest user message)
+    expect(sortLivePreviews(defaultOrdered, "recent").map((item) => item.title)).toEqual([
+      "alpha",
+      "zeta",
+      "middle",
+    ]);
+
+    // Status (running first, then newest created within same status)
+    expect(sortLivePreviews(defaultOrdered, "status").map((item) => item.title)).toEqual([
+      "middle",
+      "alpha",
+      "zeta",
+    ]);
+
+    // Status filtering
+    expect(filterLivePreviews(defaultOrdered, "running").map((item) => item.title)).toEqual([
+      "middle",
+      "alpha",
+    ]);
+    expect(filterLivePreviews(defaultOrdered, "stopped").map((item) => item.title)).toEqual([
+      "zeta",
+    ]);
   });
 });

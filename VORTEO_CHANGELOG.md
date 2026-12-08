@@ -2,6 +2,15 @@
 
 The initial baseline is cumulative; older entries do not cover every maintenance commit. Historical version labels are preserved. Paseo release history remains in the [upstream changelog](CHANGELOG.md); the [customizations inventory](docs/vorteo-customizations.md) describes current fork capabilities and limitations.
 
+## 26.12.701 - 2026-12-07
+
+This beta includes the Host release upgrade repair verified against the failed 26.12.700 update.
+
+### Fixes
+
+- Release updates no longer fail with "the histories conflict" after a Host source update. When the release already holds every installed code change, differences in release notes, note fragments and version fields no longer block it.
+- Combined source updates keep the key order of `package.json` and `package-lock.json`, so they no longer leave a reordered lockfile that conflicts with the next release.
+
 ## 26.12.700 - 2026-12-07
 
 Release preparation for 26.12.700: 26.12.602 plus the multi-segment reply fix. 26.12.600, 26.12.601 and 26.12.602 were not tagged.

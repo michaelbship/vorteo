@@ -12,10 +12,19 @@ import { useToast } from "@/contexts/toast-context";
 import { previewRequestInFlight } from "@/preview-status/use-preview-description";
 import { useSessionStore } from "@/stores/session-store";
 import { hoverStyle } from "@/styles/hover";
+import { LIST_ROW_HEIGHT, LIST_ROW_TOUCH_HEIGHT } from "@/styles/list-row-metrics";
 import type { Theme } from "@/styles/theme";
 import { openExternalUrl } from "@/utils/open-external-url";
 import { useVortonTouch } from "@/vorton-touch";
-import type { LivePreviewRowItem, LivePreviewWorkspaceScript } from "./live-preview-model";
+import {
+  isLivePreviewStopped,
+  managedPreviewCleanupKey,
+  normalizeOrigin,
+  previewStoppedSignature,
+  type LivePreviewRowItem,
+  type LivePreviewWorkspaceScript,
+} from "./live-preview-model";
+import { useLivePreviewCleanupStore } from "./live-preview-cleanup-store";
 import { thumbnailUrl } from "./model";
 import { globalLivePreviewsQueryKey, previewsQueryKey, usePreviewsHttpBase } from "./use-previews";
 
@@ -23,13 +32,27 @@ export {
   collectGlobalLivePreviews,
   collectHostLivePreviews,
   collectWorkspaceLivePreviews,
+  filterDismissedStoppedPreviews,
+  filterLivePreviews,
   indexLatestLiveUrlsByLineage,
+  isDismissedStoppedPreview,
+  isLivePreviewRunning,
+  isLivePreviewStopped,
+  LIVE_PREVIEW_STALE_MS,
   liveUrlLineageKey,
+  managedPreviewCleanupKey,
   normalizeLiveUrl,
   normalizeOrigin,
+  previewStoppedSignature,
+  resolveLivePreviewLastUsedAt,
   scriptPublicPreviewUrl,
+  selectStaleRunningLivePreviews,
+  selectStoppedLivePreviews,
+  sortLivePreviews,
   type HostPreviewEntry,
+  type LivePreviewFilterOption,
   type LivePreviewRowItem,
+  type LivePreviewSortOption,
   type LivePreviewWorkspaceScript,
 } from "./live-preview-model";
 
@@ -133,6 +156,12 @@ function useLivePreviewControl(
   const runPreviewAction = useCallback(
     async (mode: "start" | "restart" | "stop") => {
       if (!client || !item.workspaceId || !item.script) return;
+      if (mode === "start" || mode === "restart") {
+        const cleanupStore = useLivePreviewCleanupStore.getState();
+        const cleanupKey = managedPreviewCleanupKey(item);
+        cleanupStore.clearDismissedPreview(cleanupKey);
+        cleanupStore.touchPreviewUsage([cleanupKey, normalizeOrigin(item.url)]);
+      }
       setOptimistic(mode);
       try {
         if (previewRestartSupported && (mode !== "stop" || previewStopSupported)) {
@@ -163,38 +192,49 @@ function useLivePreviewControl(
         });
       }
     },
-    [client, item.script, item.workspaceId, previewRestartSupported, previewStopSupported, toast],
+    [client, item, previewRestartSupported, previewStopSupported, toast],
   );
 
   const canControl = Boolean(client && item.workspaceId && item.script);
+  const canDismissStopped = isLivePreviewStopped(item) && managedPreviewCleanupKey(item) !== null;
   const canDelete = Boolean(
-    item.artifactVersionId && (onDismissArtifact || (client && item.artifactAgentId)),
+    (item.artifactVersionId && (onDismissArtifact || (client && item.artifactAgentId))) ||
+    canDismissStopped,
   );
 
   const deletePreview = useCallback(
     async (isRunning: boolean) => {
-      if (!item.artifactVersionId || deleting) return;
+      if ((!item.artifactVersionId && !canDismissStopped) || deleting) return;
       setDeleting(true);
       try {
         if (canControl && isRunning) {
           await runPreviewAction("stop");
         }
-        if (onDismissArtifact) {
-          onDismissArtifact(item.artifactVersionId, item.artifactLineage);
-          return;
+        if (item.artifactVersionId) {
+          if (onDismissArtifact) {
+            onDismissArtifact(item.artifactVersionId, item.artifactLineage);
+          } else if (client && item.artifactAgentId) {
+            const action =
+              artifactsV2 && item.artifactLineage
+                ? ({ kind: "removeLineage", lineage: item.artifactLineage } as const)
+                : ({ kind: "remove", versionId: item.artifactVersionId } as const);
+            await client.previewsAction(action, item.artifactAgentId);
+            void queryClient.invalidateQueries({
+              queryKey: globalLivePreviewsQueryKey(item.serverId),
+            });
+            void queryClient.invalidateQueries({
+              queryKey: previewsQueryKey(item.serverId, item.artifactAgentId),
+            });
+          }
         }
-        if (!client || !item.artifactAgentId) return;
-        const action =
-          artifactsV2 && item.artifactLineage
-            ? ({ kind: "removeLineage", lineage: item.artifactLineage } as const)
-            : ({ kind: "remove", versionId: item.artifactVersionId } as const);
-        await client.previewsAction(action, item.artifactAgentId);
-        void queryClient.invalidateQueries({
-          queryKey: globalLivePreviewsQueryKey(item.serverId),
-        });
-        void queryClient.invalidateQueries({
-          queryKey: previewsQueryKey(item.serverId, item.artifactAgentId),
-        });
+        const cleanupKey = managedPreviewCleanupKey(item);
+        if (cleanupKey && isLivePreviewStopped(item)) {
+          useLivePreviewCleanupStore
+            .getState()
+            .dismissStoppedPreviews([
+              { key: cleanupKey, stoppedSignature: previewStoppedSignature(item) },
+            ]);
+        }
       } catch (error) {
         toast.show(error instanceof Error ? error.message : "Could not delete preview.", {
           variant: "error",
@@ -206,12 +246,10 @@ function useLivePreviewControl(
     [
       artifactsV2,
       canControl,
+      canDismissStopped,
       client,
       deleting,
-      item.artifactAgentId,
-      item.artifactLineage,
-      item.artifactVersionId,
-      item.serverId,
+      item,
       onDismissArtifact,
       queryClient,
       runPreviewAction,
@@ -634,6 +672,73 @@ function DeleteLivePreviewModal({
   );
 }
 
+function LivePreviewRowContent({
+  item,
+  thumbSource,
+  disabled,
+  visualState,
+  projectLabel,
+  compactRoute,
+  caption,
+  testIDPrefix,
+}: {
+  item: LivePreviewRowItem;
+  thumbSource: { uri: string } | null;
+  disabled: boolean;
+  visualState: RowVisualState;
+  projectLabel: string | null;
+  compactRoute: string;
+  caption: string | null;
+  testIDPrefix: string;
+}) {
+  if (thumbSource) {
+    return (
+      <>
+        <View style={styles.thumbBox} testID={`${testIDPrefix}-thumb-${item.key}`}>
+          <Image
+            source={thumbSource}
+            style={[styles.thumbImage, disabled && styles.thumbDisabled]}
+            resizeMode="cover"
+            accessibilityIgnoresInvertColors
+          />
+          <View style={[styles.thumbDot, dotStyleForState(visualState)]} pointerEvents="none" />
+        </View>
+        <View style={styles.thumbTextCol}>
+          <Text style={[styles.title, disabled && styles.strikethrough]} numberOfLines={1}>
+            {item.title}
+          </Text>
+          <RowMetadataLine
+            projectLabel={projectLabel}
+            compactRoute={compactRoute}
+            description={item.description ?? null}
+            caption={caption}
+            visualState={visualState}
+          />
+        </View>
+      </>
+    );
+  }
+  return (
+    <>
+      <View style={styles.titleLine}>
+        <View style={[styles.dot, dotStyleForState(visualState)]} />
+        <Text style={[styles.title, disabled && styles.strikethrough]} numberOfLines={1}>
+          {item.title}
+        </Text>
+      </View>
+      <View style={styles.metaIndent}>
+        <RowMetadataLine
+          projectLabel={projectLabel}
+          compactRoute={compactRoute}
+          description={item.description ?? null}
+          caption={caption}
+          visualState={visualState}
+        />
+      </View>
+    </>
+  );
+}
+
 export function LivePreviewRow({
   item,
   compactContext = false,
@@ -649,6 +754,7 @@ export function LivePreviewRow({
 }) {
   const { optimistic, deleting, canControl, canDelete, runPreviewAction, deletePreview } =
     useLivePreviewControl(item, onDismissArtifact);
+  const touch = useVortonTouch();
   const httpBase = usePreviewsHttpBase(item.serverId);
   const visualState = resolveRowVisualState(item.script, optimistic);
   const busy = isPreviewRowBusy(optimistic, visualState, item.script);
@@ -658,9 +764,14 @@ export function LivePreviewRow({
     (event: GestureResponderEvent) => {
       event.preventDefault?.();
       event.stopPropagation?.();
-      if (!disabled) void openExternalUrl(item.url);
+      if (!disabled) {
+        useLivePreviewCleanupStore
+          .getState()
+          .touchPreviewUsage([managedPreviewCleanupKey(item), normalizeOrigin(item.url)]);
+        void openExternalUrl(item.url);
+      }
     },
-    [disabled, item.url],
+    [disabled, item],
   );
 
   const handlePrimaryAction = useCallback(() => {
@@ -704,7 +815,12 @@ export function LivePreviewRow({
 
   return (
     <View
-      style={[styles.row, styles.rowSidebarHoverable, disabled && styles.rowDisabled]}
+      style={[
+        styles.row,
+        touch ? styles.rowTouch : styles.rowDesktop,
+        styles.rowSidebarHoverable,
+        disabled && styles.rowDisabled,
+      ]}
       testID={`${testIDPrefix}-${item.key}`}
     >
       <Tooltip enabledOnDesktop enabledOnMobile={false}>
@@ -717,52 +833,16 @@ export function LivePreviewRow({
             accessibilityLabel={`${item.title}: ${item.url}`}
             style={thumbSource ? styles.rowMainWithThumb : styles.rowMain}
           >
-            {thumbSource ? (
-              <>
-                <View style={styles.thumbBox} testID={`${testIDPrefix}-thumb-${item.key}`}>
-                  <Image
-                    source={thumbSource}
-                    style={[styles.thumbImage, disabled && styles.thumbDisabled]}
-                    resizeMode="cover"
-                    accessibilityIgnoresInvertColors
-                  />
-                  <View
-                    style={[styles.thumbDot, dotStyleForState(visualState)]}
-                    pointerEvents="none"
-                  />
-                </View>
-                <View style={styles.thumbTextCol}>
-                  <Text style={[styles.title, disabled && styles.strikethrough]} numberOfLines={1}>
-                    {item.title}
-                  </Text>
-                  <RowMetadataLine
-                    projectLabel={projectLabel}
-                    compactRoute={compactRoute}
-                    description={item.description ?? null}
-                    caption={caption}
-                    visualState={visualState}
-                  />
-                </View>
-              </>
-            ) : (
-              <>
-                <View style={styles.titleLine}>
-                  <View style={[styles.dot, dotStyleForState(visualState)]} />
-                  <Text style={[styles.title, disabled && styles.strikethrough]} numberOfLines={1}>
-                    {item.title}
-                  </Text>
-                </View>
-                <View style={styles.metaIndent}>
-                  <RowMetadataLine
-                    projectLabel={projectLabel}
-                    compactRoute={compactRoute}
-                    description={item.description ?? null}
-                    caption={caption}
-                    visualState={visualState}
-                  />
-                </View>
-              </>
-            )}
+            <LivePreviewRowContent
+              item={item}
+              thumbSource={thumbSource}
+              disabled={disabled}
+              visualState={visualState}
+              projectLabel={projectLabel}
+              compactRoute={compactRoute}
+              caption={caption}
+              testIDPrefix={testIDPrefix}
+            />
           </PressHighlight>
         </TooltipTrigger>
         <TooltipContent side="top" offset={6}>
@@ -799,14 +879,20 @@ export function LivePreviewRow({
 }
 
 const styles = StyleSheet.create((theme) => ({
-  // Borderless 2-line row matching workspace items directly above with the standard sidebar hover fill.
+  // Tight borderless 2-line row matching the sidebar workspace rhythm directly above.
   row: {
     flexDirection: "row",
-    alignItems: "flex-start",
+    alignItems: "center",
     gap: theme.spacing[1.5],
-    paddingVertical: theme.spacing[2],
+    paddingVertical: 3,
     paddingHorizontal: theme.spacing[2],
     borderRadius: theme.borderRadius.lg,
+  },
+  rowDesktop: {
+    minHeight: LIST_ROW_HEIGHT,
+  },
+  rowTouch: {
+    minHeight: LIST_ROW_TOUCH_HEIGHT,
   },
   rowSidebarHoverable: hoverStyle({ backgroundColor: theme.colors.surfaceSidebarHover }),
   rowDisabled: {
@@ -815,7 +901,7 @@ const styles = StyleSheet.create((theme) => ({
   rowMain: {
     flex: 1,
     minWidth: 0,
-    gap: 2,
+    gap: 0,
     borderRadius: theme.borderRadius.sm,
   },
   rowMainWithThumb: {
@@ -827,8 +913,8 @@ const styles = StyleSheet.create((theme) => ({
     borderRadius: theme.borderRadius.sm,
   },
   thumbBox: {
-    width: 48,
-    height: 34,
+    width: 44,
+    height: 30,
     borderRadius: theme.borderRadius.sm,
     borderWidth: 1,
     borderColor: theme.colors.border,
@@ -857,7 +943,7 @@ const styles = StyleSheet.create((theme) => ({
   thumbTextCol: {
     flex: 1,
     minWidth: 0,
-    gap: 2,
+    gap: 0,
   },
   titleLine: {
     flexDirection: "row",
@@ -877,6 +963,7 @@ const styles = StyleSheet.create((theme) => ({
   title: {
     color: theme.colors.foreground,
     fontSize: theme.fontSize.sm,
+    lineHeight: 16,
     fontWeight: theme.fontWeight.medium,
     flexShrink: 1,
   },
@@ -889,7 +976,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   metaLine: {
     fontSize: theme.fontSize.sm,
-    lineHeight: 16,
+    lineHeight: 15,
   },
   metaText: {
     color: theme.colors.foregroundExtraMuted,
@@ -913,7 +1000,6 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: "row",
     alignItems: "center",
     gap: 2,
-    marginTop: -2,
   },
   iconButton: {
     width: 24,

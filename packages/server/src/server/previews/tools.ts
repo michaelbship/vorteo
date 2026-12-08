@@ -41,7 +41,7 @@ export function createPreviewTools(
       name: "publish_artifact",
       title: "Publish an artifact or live preview for the owner",
       description:
-        "Publish anything made for the owner to look at (web page, report, mock, slide deck, image, PDF) so it appears as a tile in the conversation and in the Artifacts card, or register an active Tailscale live preview URL (kind: url with title, description, and optional thumbnailPath image). Do NOT use Artifacts for visual A/B decisions — attach preview images directly to update_questions choices instead. Reuse lineage for new versions of the same artifact. The result includes a markdown link; write it in your reply when you refer to the artifact. Publishing grants no ship, deploy, or send authority.",
+        "Publish anything made for the owner to look at (web page, report, mock, slide deck, image, PDF) so it appears as a tile in the conversation and in the Artifacts card, or register an active Tailscale live preview URL (kind: url with a vivid, memorable Title Case title—never a raw lowercase slug—plus description and optional thumbnailPath image). Do NOT use Artifacts for visual A/B decisions — attach preview images directly to update_questions choices instead. Reuse lineage for new versions of the same artifact. The result includes a markdown link; write it in your reply when you refer to the artifact. Publishing grants no ship, deploy, or send authority.",
       inputSchema: PublishPreviewSchema,
       handler: publishHandler,
     },

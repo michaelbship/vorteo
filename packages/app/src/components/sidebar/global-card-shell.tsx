@@ -44,6 +44,8 @@ interface GlobalCardLayout {
   /** Cards currently shown; a hidden card never closes a visible one. */
   shown: ReadonlySet<GlobalCardKind>;
   setShown: (kind: GlobalCardKind, shown: boolean) => void;
+  /** Trailing non-collapsible update rows rendered inside the global section stack. */
+  setTrailingContentShown: (shown: boolean) => void;
   /** Per-card allocated height ceiling and drag limit from the shared sidebar budget. */
   allocations: Partial<Record<GlobalCardKind, GlobalCardAllocation>>;
   reportDraggedHeight: (kind: GlobalCardKind, height: number | undefined) => void;
@@ -54,6 +56,7 @@ export const GlobalCardLayoutContext = createContext<GlobalCardLayout>({
   maxBodyHeight: 240,
   shown: new Set(),
   setShown: () => {},
+  setTrailingContentShown: () => {},
   allocations: {},
   reportDraggedHeight: () => {},
   reportContentHeight: () => {},

@@ -5,7 +5,7 @@ import { useShallow } from "zustand/shallow";
 import { GlobalOpenQuestionsCard } from "@/open-questions/global-card";
 import { GlobalLivePreviewsCard } from "@/previews/global-live-previews-card";
 import { usePanelStore } from "@/stores/panel-store";
-import { useReportSectionsShown } from "./footer-rules";
+import { useReportSectionsEndRuleShown, useReportSectionsShown } from "./footer-rules";
 import { allocateGlobalCardHeights, computeGlobalCardBudget } from "./global-card-budget";
 import {
   GLOBAL_CARD_KINDS,
@@ -44,6 +44,7 @@ export function SidebarGlobalCards({ onBeforeNavigate }: { onBeforeNavigate?: ()
   const measuredSidebarHeight = useContext(SidebarHeightContext);
   const sidebarHeight = measuredSidebarHeight ?? windowHeight;
   const [shown, setShownState] = useState<ReadonlySet<GlobalCardKind>>(() => new Set());
+  const [trailingContentShown, setTrailingContentShown] = useState(false);
   const [draggedHeights, setDraggedHeights] = useState<HeightByKind>({});
   const [contentHeights, setContentHeights] = useState<HeightByKind>({});
 
@@ -98,6 +99,7 @@ export function SidebarGlobalCards({ onBeforeNavigate }: { onBeforeNavigate?: ()
       ...baseLayout,
       shown,
       setShown,
+      setTrailingContentShown,
       allocations,
       reportDraggedHeight,
       reportContentHeight,
@@ -107,18 +109,24 @@ export function SidebarGlobalCards({ onBeforeNavigate }: { onBeforeNavigate?: ()
 
   const last = GLOBAL_CARD_KINDS.findLast((kind) => shown.has(kind));
   const lastOpen = last ? expandedKinds.includes(last) : false;
+  const endRuleShown = lastOpen || trailingContentShown;
   const reportShown = useReportSectionsShown();
-  const anyShown = shown.size > 0;
+  const reportEndRuleShown = useReportSectionsEndRuleShown();
+  const anyShown = shown.size > 0 || trailingContentShown;
   useLayoutEffect(() => {
     reportShown?.(anyShown);
   }, [anyShown, reportShown]);
+  useLayoutEffect(() => {
+    reportEndRuleShown?.(endRuleShown);
+  }, [endRuleShown, reportEndRuleShown]);
   useLayoutEffect(() => () => reportShown?.(false), [reportShown]);
+  useLayoutEffect(() => () => reportEndRuleShown?.(false), [reportEndRuleShown]);
   return (
     <GlobalCardLayoutContext.Provider value={layout}>
       <View style={styles.stack} testID="sidebar-global-cards">
         <GlobalLivePreviewsCard onBeforeNavigate={onBeforeNavigate} />
         <GlobalOpenQuestionsCard onBeforeNavigate={onBeforeNavigate} />
-        {lastOpen ? <SidebarSectionRule testID="sidebar-global-cards-end-rule" /> : null}
+        {endRuleShown ? <SidebarSectionRule testID="sidebar-global-cards-end-rule" /> : null}
       </View>
     </GlobalCardLayoutContext.Provider>
   );

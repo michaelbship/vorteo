@@ -28,9 +28,11 @@ import type { Theme } from "@/styles/theme";
 import { formatTimeAgo } from "@/utils/time";
 import {
   collectWorkspaceLivePreviews,
+  filterDismissedStoppedPreviews,
   LivePreviewRow,
   type LivePreviewRowItem,
 } from "./live-preview-rows";
+import { useLivePreviewCleanupStore } from "./live-preview-cleanup-store";
 import {
   groupByLineage,
   scopeVersions,
@@ -115,9 +117,14 @@ export function PreviewsCard({ serverId, agentId }: { serverId: string; agentId:
     () => (gallery?.versions ?? []).filter((version) => version.kind === "url"),
     [gallery?.versions],
   );
+  const dismissedStopped = useLivePreviewCleanupStore((state) => state.dismissedStopped);
   const liveRows = useMemo(
-    () => collectWorkspaceLivePreviews({ serverId, workspace, urlVersions }),
-    [serverId, urlVersions, workspace],
+    () =>
+      filterDismissedStoppedPreviews(
+        collectWorkspaceLivePreviews({ serverId, workspace, urlVersions }),
+        dismissedStopped,
+      ),
+    [dismissedStopped, serverId, urlVersions, workspace],
   );
   const artifactVersions = useMemo(
     () => (gallery?.versions ?? []).filter((version) => version.kind !== "url"),
