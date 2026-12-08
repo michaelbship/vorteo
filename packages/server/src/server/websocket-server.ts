@@ -2457,14 +2457,17 @@ export class VoiceAssistantWebSocketServer {
   private ownerCommandOffer(
     session: Session,
     sockets: Iterable<WebSocketLike>,
-  ): { account: { ownerCommandAccount?: string }; feature: { ownerCommand?: true } } {
+  ): {
+    account: { ownerCommandAccount?: string };
+    feature: { ownerCommand?: true; ownerCommandOrigin?: true };
+  } {
     const offered =
       !!this.passwordHash &&
       [...sockets].some((socket) => session.ownerCommandRefusal(socket) === null);
     if (!offered) return { account: {}, feature: {} };
     return {
       account: { ownerCommandAccount: ownerCommandAccount() },
-      feature: { ownerCommand: true },
+      feature: { ownerCommand: true, ownerCommandOrigin: true },
     };
   }
 

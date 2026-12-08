@@ -36,6 +36,8 @@ export class ComposerEditingSession {
     focus(): void;
   } | null = null;
   private retained: ComposerRetainedEditor | null = null;
+  /** The message box's question for a command from a reply; absent while no box is mounted. */
+  private commandAsker: ((command: string) => void) | null = null;
   private listeners = new Set<() => void>();
   constructor(private readonly onChange?: () => void) {}
   getFullscreen = () => this.fullscreen;
@@ -53,6 +55,21 @@ export class ComposerEditingSession {
     editor.replaceText(nextText, { start: nextText.length, end: nextText.length });
     editor.focus();
   }
+  /** The message box offers its question; replies show Run only while one is attached. */
+  attachCommandAsker(asker: (command: string) => void) {
+    this.commandAsker = asker;
+    this.notify();
+    return () => {
+      if (this.commandAsker !== asker) return;
+      this.commandAsker = null;
+      this.notify();
+    };
+  }
+  canAskToRunCommand = () => this.commandAsker !== null;
+  /** Asks; never runs. The question decides, with the owner. */
+  askToRunCommand = (command: string) => {
+    this.commandAsker?.(command);
+  };
   /** Called by the unmounting editor; the next mount of this session takes it. */
   retainEditor(retained: ComposerRetainedEditor) {
     this.retained = retained;
@@ -71,8 +88,11 @@ export class ComposerEditingSession {
   setFullscreen(fullscreen: boolean) {
     if (fullscreen === this.fullscreen) return;
     this.fullscreen = fullscreen;
-    for (const listener of this.listeners) listener();
+    this.notify();
     this.onChange?.();
+  }
+  private notify() {
+    for (const listener of this.listeners) listener();
   }
 }
 

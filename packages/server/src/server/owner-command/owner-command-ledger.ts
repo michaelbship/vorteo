@@ -39,6 +39,8 @@ export interface OwnerCommandLedgerResult {
   outcome: "exited" | "timed-out" | "failed" | "canceled";
   exitCode?: number;
   output: string;
+  /** Run from a code block in the agent's reply: the record says so. */
+  origin?: "reply";
 }
 
 function digest(value: string): string {
@@ -143,7 +145,7 @@ export class OwnerCommandLedger implements OwnerCommandRecords {
               ...(exitCode !== undefined ? { exitCode } : {}),
               cwd: result.cwd,
             },
-            text: formatOwnerCommandBody(result.output),
+            text: formatOwnerCommandBody(result.output, result.origin),
           });
     await this.append({
       event: "finished",

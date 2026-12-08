@@ -3398,12 +3398,26 @@ export class DaemonClient {
     agentId: string,
     command: string,
     requestId?: string,
+    /** Where the command came from. Sent only to a daemon that can record it. */
+    options?: { origin?: "reply" },
   ): Promise<
     Extract<SessionOutboundMessage, { type: "agent.owner_command.run.response" }>["payload"]
   > {
+    // COMPAT(ownerCommandOrigin): added in Vorteo 2026-12, remove gate after 2027-06-08 once
+    // the oldest supported daemon advertises ownerCommandOrigin. An older daemon would drop
+    // the field and record the command as typed.
+    const origin =
+      this.lastServerInfoMessage?.features?.ownerCommandOrigin === true
+        ? options?.origin
+        : undefined;
     return this.sendCorrelatedSessionRequest({
       requestId,
-      message: { type: "agent.owner_command.run.request", agentId, command },
+      message: {
+        type: "agent.owner_command.run.request",
+        agentId,
+        command,
+        ...(origin ? { origin } : {}),
+      },
       responseType: "agent.owner_command.run.response",
     });
   }
