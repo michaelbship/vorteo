@@ -3,12 +3,14 @@ import { z } from "zod";
 import { QuestionMutationSchema, type AgentQuestion } from "@getpaseo/protocol/agent-questions";
 import {
   answerJournalEntryId,
+  answerMessage,
   answerQuestion,
   markAnswerDelivered,
   mutateQuestions,
   QuestionError,
   snapshotQuestions,
 } from "./model.js";
+import { createQuestionTools } from "./tools.js";
 
 const id = "11111111-1111-4111-8111-111111111111";
 const context = { askedBy: "agent", now: "2026-10-18T10:00:00.000Z", taskIds: new Set(["api"]) };
@@ -221,4 +223,55 @@ test("typed questions need a valid recommendation and answers must fit their opt
   expect(() => answerQuestion(closed, { ...owner, answer: "Neither", source: "other" })).toThrow(
     QuestionError,
   );
+});
+
+// The owner tapped "Change", nothing asked for words, and the agent got a bare "Change" (7 December).
+test("an answer marked as needing words reaches the agent with them, and says so when they are missing", async () => {
+  const mutations: unknown[] = [];
+  const manager = {
+    readQuestions: async () => [],
+    mutateQuestions: async (_agentId: string, mutation: unknown) => {
+      mutations.push(mutation);
+      return [];
+    },
+  };
+  const tool = createQuestionTools(manager, "agent").find(
+    (item) => item.name === "update_questions",
+  )!;
+  const review = {
+    ...ask,
+    recommendedOptionIds: ["keep"],
+    input: {
+      kind: "choice" as const,
+      options: [
+        { id: "keep", label: "Keep" },
+        { id: "change", label: "Change", needsNote: true },
+      ],
+    },
+  };
+  // The tool's own input schema runs first, as in the daemon; it must not strip the mark.
+  await tool.handler(await (tool.inputSchema as z.ZodType).parseAsync({ mutation: review }));
+  expect(mutations[0]).toMatchObject({ input: { options: [{ id: "keep" }, { needsNote: true }] } });
+
+  const questions = mutateQuestions([], review, context);
+  const owner = {
+    questionId: id,
+    answeredBy: "browser:1",
+    now: context.now,
+    source: "option" as const,
+  };
+  const bare = answerQuestion(questions, { ...owner, answer: "Change", optionIds: ["change"] });
+  expect(answerMessage(bare.answered)).toContain("No words came with Change");
+  const said = answerQuestion(questions, {
+    ...owner,
+    answer: "Change. Note: Say Done",
+    optionIds: ["change"],
+    note: "Say Done",
+  });
+  expect(answerMessage(said.answered)).not.toContain("No words came");
+  expect(said.answered).toMatchObject({ answerOptionIds: ["change"], answerNote: "Say Done" });
+
+  // Tick boxes share one note, so the mark means nothing there.
+  const multi = { ...review, input: { ...review.input, kind: "multi" as const } };
+  expect(() => mutateQuestions([], multi, context)).toThrow("needsNote");
 });
