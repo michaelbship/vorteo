@@ -450,6 +450,31 @@ it.each([
     [],
     ["instructions"],
   ],
+  [
+    // The coordinator judges staleness by the instructions text; another setting moved the revision.
+    "instruction request the coordinator reports current",
+    {
+      instructionRequests: {
+        revision: 3,
+        appendSystemPrompt: "",
+        requests: [record("pending", "1", { baseRevision: 2, stale: false })],
+      },
+    },
+    [],
+    ["instructions"],
+  ],
+  [
+    "instruction request the coordinator reports stale",
+    {
+      instructionRequests: {
+        revision: 2,
+        appendSystemPrompt: "",
+        requests: [record("pending", "1", { baseRevision: 2, stale: true })],
+      },
+    },
+    [],
+    [],
+  ],
 ] as [string, object, object[], string[], string?][])(
   "Health counting: %s",
   (_name, fields, upgrades, rows, hostStatus) => {

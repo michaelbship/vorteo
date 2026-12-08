@@ -14,21 +14,54 @@ afterEach(() => {
 function fixture(initial = "Be candid.") {
   const directory = mkdtempSync(path.join(tmpdir(), "instruction-requests-"));
   directories.push(directory);
-  let snapshot = { revision: 7, settings: { appendSystemPrompt: initial } };
+  let snapshot = { revision: 7, settings: { appendSystemPrompt: initial, other: 0 } };
+  // Runs once after the next snapshot read, as an edit landing between a read and a write would.
+  let afterRead: (() => void) | null = null;
   const settings = {
-    snapshot: () => snapshot as unknown as InstallationSettingsSnapshot,
+    snapshot: () => {
+      const read = snapshot;
+      const hook = afterRead;
+      afterRead = null;
+      hook?.();
+      return read as unknown as InstallationSettingsSnapshot;
+    },
     update: vi.fn(
       async (input: { expectedRevision: number; settings: { appendSystemPrompt: string } }) => {
         if (input.expectedRevision !== snapshot.revision) throw new Error("conflict");
-        snapshot = { revision: snapshot.revision + 1, settings: { ...input.settings } };
+        snapshot = {
+          revision: snapshot.revision + 1,
+          settings: { ...snapshot.settings, ...input.settings },
+        };
         return snapshot as unknown as InstallationSettingsSnapshot;
       },
     ),
   };
   const setText = (text: string) => {
-    snapshot = { revision: snapshot.revision + 1, settings: { appendSystemPrompt: text } };
+    snapshot = {
+      revision: snapshot.revision + 1,
+      settings: { ...snapshot.settings, appendSystemPrompt: text },
+    };
   };
-  return { directory, settings, setText, requests: new InstructionRequests(directory, settings) };
+  /** Another shared setting changes; the instructions do not. */
+  const changeOtherSetting = () => {
+    snapshot = {
+      revision: snapshot.revision + 1,
+      settings: { ...snapshot.settings, other: snapshot.settings.other + 1 },
+    };
+  };
+  const text = () => snapshot.settings.appendSystemPrompt;
+  const onNextRead = (hook: () => void) => {
+    afterRead = hook;
+  };
+  return {
+    directory,
+    settings,
+    setText,
+    changeOtherSetting,
+    text,
+    onNextRead,
+    requests: new InstructionRequests(directory, settings),
+  };
 }
 
 const input = (text: string, baseRevision = 7) => ({
@@ -96,6 +129,76 @@ describe("InstructionRequests", () => {
     });
     expect(result.status).toBe("stale");
     expect(settings.update).not.toHaveBeenCalled();
+  });
+
+  it("keeps a request current when only another shared setting changed", async () => {
+    const { requests, settings, changeOtherSetting, text } = fixture();
+    const created = requests.submit(input("Agent text"), "host");
+    changeOtherSetting();
+    const result = await requests.decide({
+      id: created.id,
+      decision: "approve",
+      proposedSha256: created.proposedSha256,
+    });
+    expect(result).toMatchObject({ status: "applied", appliedRevision: 9 });
+    // The write is guarded by the revision whose instructions were checked.
+    expect(settings.update).toHaveBeenCalledWith({
+      expectedRevision: 8,
+      settings: { appendSystemPrompt: "Agent text" },
+    });
+    expect(text()).toBe("Agent text");
+  });
+
+  it("tells the owner which pending requests can still apply", async () => {
+    const { requests, settings, setText, changeOtherSetting } = fixture();
+    const created = requests.submit(input("Agent text"), "host");
+    const stale = (id: string) => requests.ownerView().find((item) => item.id === id)?.stale;
+    changeOtherSetting();
+    expect(stale(created.id)).toBe(false);
+    setText("Owner edited this meanwhile");
+    expect(stale(created.id)).toBe(true);
+    setText("Be candid.");
+    expect(stale(created.id)).toBe(false);
+    // A decided request is never reported stale, whatever happens to the text afterwards.
+    const rejected = requests.submit(input("Other text", settings.snapshot().revision), "host");
+    await requests.decide({
+      id: rejected.id,
+      decision: "reject",
+      proposedSha256: rejected.proposedSha256,
+    });
+    setText("Changed later");
+    expect(requests.ownerView().find((item) => item.id === rejected.id)).toMatchObject({
+      status: "rejected",
+      stale: false,
+    });
+  });
+
+  it("keeps a request current when the instructions changed and changed back", async () => {
+    const { requests, setText } = fixture();
+    const created = requests.submit(input("Agent text"), "host");
+    setText("Briefly different");
+    setText("Be candid.");
+    const result = await requests.decide({
+      id: created.id,
+      decision: "approve",
+      proposedSha256: created.proposedSha256,
+    });
+    expect(result.status).toBe("applied");
+  });
+
+  it("fails closed when the instructions change between the check and the write", async () => {
+    const { requests, setText, onNextRead, text } = fixture();
+    const created = requests.submit(input("Agent text"), "host");
+    onNextRead(() => setText("Owner edit that lands mid-approval"));
+    await expect(
+      requests.decide({
+        id: created.id,
+        decision: "approve",
+        proposedSha256: created.proposedSha256,
+      }),
+    ).rejects.toThrow();
+    expect(text()).toBe("Owner edit that lands mid-approval");
+    expect(requests.list()[0].status).not.toBe("applied");
   });
 
   it("rejects without touching settings and refuses a second decision", async () => {
