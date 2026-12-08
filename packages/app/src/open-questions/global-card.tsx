@@ -36,6 +36,10 @@ import {
   type ThreadQuestions,
 } from "./global-model";
 import { InstallationUpdateItem, useInstallationUpdate } from "./installation-update";
+import {
+  InstructionRequestEntry,
+  useWaitingInstructionRequests,
+} from "./instruction-request-entry";
 
 const HEADING_ICON = <TaskCardIcon kind="question" size={14} />;
 const ThemedMaximize = withUnistyles(Maximize2);
@@ -195,12 +199,13 @@ export function GlobalOpenQuestionsCard({ onBeforeNavigate }: { onBeforeNavigate
   const threads = useThreadQuestions();
   const approvals = useThreadApprovals();
   const update = useInstallationUpdate();
+  const instructions = useWaitingInstructionRequests();
   const { setTrailingContentShown } = useContext(GlobalCardLayoutContext);
-  const hasUpdate = Boolean(update);
+  const hasTrailing = Boolean(update) || Boolean(instructions);
   useLayoutEffect(() => {
-    setTrailingContentShown(hasUpdate);
+    setTrailingContentShown(hasTrailing);
     return () => setTrailingContentShown(false);
-  }, [hasUpdate, setTrailingContentShown]);
+  }, [hasTrailing, setTrailingContentShown]);
   const count = globalOpenQuestionCount(threads, approvals);
   const [modalOpen, setModalOpen] = useState(false);
   const openModal = useCallback(() => setModalOpen(true), []);
@@ -263,7 +268,7 @@ export function GlobalOpenQuestionsCard({ onBeforeNavigate }: { onBeforeNavigate
     () => <SidebarExpandQuestionsButton onPress={openModal} />,
     [openModal],
   );
-  if (count === 0 && !update) return null;
+  if (count === 0 && !update && !instructions) return null;
   return (
     <>
       {count > 0 ? (
@@ -308,6 +313,9 @@ export function GlobalOpenQuestionsCard({ onBeforeNavigate }: { onBeforeNavigate
             testID="global-open-questions-modal"
           />
         </>
+      ) : null}
+      {instructions ? (
+        <InstructionRequestEntry {...instructions} onBeforeNavigate={onBeforeNavigate} />
       ) : null}
       {update ? <InstallationUpdateItem {...update} onBeforeNavigate={onBeforeNavigate} /> : null}
     </>
