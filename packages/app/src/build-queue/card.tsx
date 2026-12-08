@@ -253,10 +253,14 @@ function Timeline({ environment }: { environment: BuildQueueEnvironment }) {
                   : t("buildQueue.holdsUp", { n: environment.heldThreads })}
               </Text>
             ) : null}
-            <Text style={styles.firstReason} numberOfLines={1} testID="build-queue-first-reason">
-              {firstReason(t, first.wait, environment)}
-            </Text>
           </View>
+          <Text
+            style={[styles.firstReason, styles.inset]}
+            numberOfLines={1}
+            testID="build-queue-first-reason"
+          >
+            {firstReason(t, first.wait, environment)}
+          </Text>
           {environment.waiting.map((row) => (
             <TimelineRow key={row.id} row={row} serverId={environment.serverId} window={window} />
           ))}
@@ -456,7 +460,7 @@ const styles = StyleSheet.create((theme) => {
     },
     error: { color: theme.colors.statusDanger, fontSize: theme.fontSize.sm },
     axis: { marginTop: theme.spacing[1], minHeight: theme.spacing[4] },
-    axisTrack: { flex: 1, position: "relative" },
+    axisTrack: { flex: 1, alignSelf: "stretch", position: "relative" },
     tick: {
       position: "absolute",
       top: 0,
@@ -490,12 +494,7 @@ const styles = StyleSheet.create((theme) => {
       fontSize: theme.fontSize.sm,
       fontWeight: theme.fontWeight.medium,
     },
-    firstReason: {
-      flex: 1,
-      textAlign: "right",
-      color: theme.colors.statusWarning,
-      fontSize: theme.fontSize.sm,
-    },
+    firstReason: { color: theme.colors.statusWarning, fontSize: theme.fontSize.sm },
     // Two-line rows keep balanced vertical padding inside the row's hover fill.
     row: {
       flex: 1,
@@ -528,12 +527,14 @@ const styles = StyleSheet.create((theme) => {
       position: "absolute",
       top: "22%",
       height: "56%",
+      minWidth: theme.spacing[1],
       borderRadius: theme.borderRadius.sm,
     },
     waitBar: {
       position: "absolute",
       top: "36%",
       height: "28%",
+      minWidth: theme.spacing[1],
       borderRadius: theme.borderRadius.sm,
       borderWidth: 1,
     },
