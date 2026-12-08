@@ -499,7 +499,62 @@ export const fr: TranslationResources = {
       withTokens: "Contexte compacté ({{tokens}}K tokens)",
       completed: "Contexte compacté",
     },
-    profileSwitch: en.message.profileSwitch,
+    // The switch marker and lookup notes stay draft English; the dialog has its own wording.
+    profileSwitch: {
+      ...en.message.profileSwitch,
+      confirm: {
+        title: "Passer à {{name}}",
+        lead: {
+          session: "Ce fil passe à {{name}} avec toute sa conversation",
+          record: "Ce fil continue sur {{name}} dans une nouvelle session",
+        },
+        goes: {
+          label: "Suit le fil",
+          session: "La session entière : chaque message, résultat d’outil et contexte antérieur",
+          sessionFallback:
+            "Si le fournisseur ne peut pas la déplacer, une nouvelle session y démarre avec les messages récents",
+          messages: "Les messages récents, autant que le nouveau modèle peut en contenir",
+          ran: "La liste de ce que le fil a exécuté, avec chaque commande telle qu’elle a été écrite",
+          thread: "Liste de tâches, journal et questions ouvertes",
+        },
+        stays: {
+          label: "Reste sur place",
+          toolResults: "Les résultats d’outils, comme les fichiers lus et les sorties de commandes",
+          toolResultsLookup:
+            "La nouvelle session peut les consulter si vous l’autorisez ci-dessous",
+          attachments: "Les pièces jointes",
+          providerState: "L’état de session privé de l’ancien fournisseur",
+        },
+        lookups: {
+          label: "Autoriser la nouvelle session à consulter les résultats d’outils antérieurs",
+          onRequest:
+            "Ils sont envoyés au nouveau fournisseur quand il les demande avec son outil d’historique",
+          offOnly:
+            "Désactiver cette option n’arrête que l’outil d’historique : une session qui peut exécuter des commandes sur cet ordinateur pourrait encore les lire",
+          declined: "Vous ne l’avez pas autorisé lors d’un changement précédent de ce fil",
+        },
+        mind: {
+          label: "À garder en tête",
+          tokens:
+            "Le nouveau compte relit la conversation, ce qui consomme des jetons supplémentaires",
+          when: "Utile quand un compte atteint sa limite, pas comme habitude",
+          goal: "Si le fil a un objectif, vérifiez-le après le changement : il peut arriver en pause ou devoir être défini à nouveau",
+        },
+        busy: {
+          title: "Ce fil travaille encore",
+          lead: "Arrêter le tour et changer fonctionne comme Arrêter",
+          cancels: "Annule le tour en cours",
+          declines: "Refuse les demandes d’autorisation ouvertes",
+          pauses: "Met en pause un objectif actif",
+          resume: "Reprenez-le après le changement si vous voulez qu’il continue",
+        },
+        switch: "Changer dans ce fil",
+        switching: "Changement…",
+        stopAndSwitch: "Arrêter le tour et changer",
+        stopping: "Arrêt du tour…",
+        newTask: "Plutôt une nouvelle tâche",
+      },
+    },
   },
   importConversations: {
     offline:

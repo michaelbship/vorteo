@@ -3,7 +3,11 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { page } from "vitest/browser";
 import { i18n } from "@/i18n/i18next";
-import { ProfileSwitchSheet, type ProfileSwitchRequest } from "./confirm-sheet";
+import {
+  ProfileSwitchSheet,
+  type ProfileSwitchCarry,
+  type ProfileSwitchRequest,
+} from "./confirm-sheet";
 
 // The sheet's overlay layers belong to the shared component; this suite covers the
 // switch states rendered inside it.
@@ -77,11 +81,15 @@ function Harness({
   onNewTask,
   busy,
   historyQuestion,
+  carries = "record",
+  goalFollows,
 }: {
   switches: Deferred[];
   onNewTask: () => void;
   busy: boolean;
   historyQuestion?: { asks: boolean; startsOn: boolean };
+  carries?: ProfileSwitchCarry;
+  goalFollows?: boolean;
 }) {
   const [open, setOpen] = useState(true);
   const close = useCallback(() => setOpen(false), []);
@@ -98,6 +106,8 @@ function Harness({
       profileName="Codex 2"
       busy={busy}
       historyQuestion={historyQuestion}
+      carries={carries}
+      goalFollows={goalFollows}
       onSwitch={switchThread}
       onNewTask={onNewTask}
       onClose={close}
@@ -130,9 +140,6 @@ test("shows progress while switching and closes when the daemon accepts", async 
   const switches: Deferred[] = [];
   mount(switches);
   await expect.element(page.getByText("Switch to Codex 2", { exact: true })).toBeVisible();
-  await expect
-    .element(page.getByText("starts a new session there", { exact: false }))
-    .toBeVisible();
   await expect.element(page.getByText("Switch in this thread", { exact: true })).toBeVisible();
   await expect.element(page.getByTestId("profile-switch-busy")).not.toBeInTheDocument();
   await switchButton().click();
@@ -190,6 +197,45 @@ test("keeps the daemon's refusal visible and lets the user retry", async () => {
   await act(async () => switches[1].resolve());
   await expect.element(page.getByText("Sheet closed", { exact: true })).toBeVisible();
 });
+
+const ASKED_AFTER_A_REFUSAL = { asks: true, startsOn: false };
+
+// The body lists only what is true of the move in hand: nothing stays behind when the whole
+// session moves, the lookup pointer needs the lookup question, and a goal needs a host that
+// carries one.
+test.each([
+  { carries: "session" as const, asks: false, goalFollows: false },
+  { carries: "session" as const, asks: false, goalFollows: true },
+  { carries: "record" as const, asks: false, goalFollows: false },
+  { carries: "record" as const, asks: true, goalFollows: true },
+])(
+  "lists what applies to a move that carries the $carries, asks $asks, goal $goalFollows",
+  async (row) => {
+    const present = (testID: string, expected: boolean) =>
+      expected
+        ? expect.element(page.getByTestId(testID)).toBeVisible()
+        : expect.element(page.getByTestId(testID)).not.toBeInTheDocument();
+    act(() =>
+      root.render(
+        <Harness
+          switches={[]}
+          onNewTask={vi.fn()}
+          busy={false}
+          historyQuestion={row.asks ? ASKED_AFTER_A_REFUSAL : undefined}
+          carries={row.carries}
+          goalFollows={row.goalFollows}
+        />,
+      ),
+    );
+    await present("profile-switch-goes", true);
+    await present("profile-switch-goes-session", row.carries === "session");
+    await present("profile-switch-goes-record", row.carries === "record");
+    await present("profile-switch-stays", row.carries === "record");
+    await present("profile-switch-lookup-pointer", row.asks);
+    await present("profile-switch-lookups-declined", row.asks);
+    await present("profile-switch-goal", row.goalFollows);
+  },
+);
 
 test("offers the successor flow instead", async () => {
   const onNewTask = mount([]);
