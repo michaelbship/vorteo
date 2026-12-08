@@ -45,6 +45,17 @@ const NamesSchema = z.object({ titles: z.array(z.string().min(1).max(200)).min(1
 /** A message for the person renaming; anything else is reported generically. */
 export class TitleSuggestionError extends Error {}
 
+/** The account and model that wrote a set of names, shown beside them in Rename. */
+export interface NameWriter {
+  provider: AgentProvider;
+  model: string | null;
+}
+
+export interface NameSuggestions {
+  titles: string[];
+  writer: NameWriter | null;
+}
+
 export interface ThreadNamingOptions {
   agentManager: AgentManager;
   workspaceRegistry: Pick<WorkspaceRegistry, "get" | "update">;
@@ -124,8 +135,8 @@ export function cleanNames(titles: readonly string[]): string[] {
 }
 
 export class ThreadNaming {
-  private readonly cache = new Map<string, string[]>();
-  private readonly pending = new Map<string, Promise<string[]>>();
+  private readonly cache = new Map<string, NameSuggestions>();
+  private readonly pending = new Map<string, Promise<NameSuggestions>>();
   private readonly waiting: Array<() => void> = [];
   private running = 0;
 
@@ -140,7 +151,7 @@ export class ThreadNaming {
     cwd: string;
     provider: AgentProvider | null;
     regenerate?: boolean;
-  }): Promise<string[]> {
+  }): Promise<NameSuggestions> {
     const source = clipNamingSource(input.text);
     if (!source) throw new TitleSuggestionError("Send a message before requesting names.");
     const config = this.options.readDaemonConfig();
@@ -158,7 +169,7 @@ export class ThreadNaming {
     // Registered before any further wait, so automatic naming and a Rename dialog share a call.
     const request = this.request({
       prompt: cached
-        ? `${prompt}\n\nPrefer different names from these earlier ones: ${JSON.stringify(cached)}`
+        ? `${prompt}\n\nPrefer different names from these earlier ones: ${JSON.stringify(cached.titles)}`
         : prompt,
       cwd: input.cwd,
       provider: input.provider,
@@ -166,9 +177,9 @@ export class ThreadNaming {
     });
     this.pending.set(key, request);
     try {
-      const titles = await request;
-      this.remember(key, titles);
-      return titles;
+      const suggestions = await request;
+      this.remember(key, suggestions);
+      return suggestions;
     } finally {
       this.pending.delete(key);
     }
@@ -179,7 +190,7 @@ export class ThreadNaming {
     cwd: string;
     provider: AgentProvider | null;
     config: StructuredGenerationDaemonConfig;
-  }): Promise<string[]> {
+  }): Promise<NameSuggestions> {
     const providers = await this.resolveProviders(input.cwd, input.provider, input.config);
     if (providers.length === 0) {
       throw new TitleSuggestionError(
@@ -195,7 +206,7 @@ export class ThreadNaming {
     provider: AgentProvider;
     cwd: string;
     regenerate: boolean;
-  }): Promise<string[]> {
+  }): Promise<NameSuggestions> {
     const source = await this.options.agentManager.getFirstAgentPrompt(input.agentId);
     if (!source) throw new TitleSuggestionError("Send a message before requesting names.");
     return this.suggest({
@@ -212,7 +223,7 @@ export class ThreadNaming {
     cwd: string;
     regenerate: boolean;
     providerOf: (agentId: string) => Promise<AgentProvider | null>;
-  }): Promise<string[]> {
+  }): Promise<NameSuggestions> {
     const source = await this.options.agentManager.getFirstWorkspacePrompt(input.workspaceId);
     if (!source) {
       throw new TitleSuggestionError("Send a message before requesting title suggestions.");
@@ -248,7 +259,9 @@ export class ThreadNaming {
     const config = this.options.readDaemonConfig();
     // Without an account that may read the message, the first-line title stays.
     if ((await this.resolveProviders(input.cwd, input.provider, config)).length === 0) return;
-    const [first] = await this.suggest({ text, cwd: input.cwd, provider: input.provider });
+    const {
+      titles: [first],
+    } = await this.suggest({ text, cwd: input.cwd, provider: input.provider });
     if (!first) return;
     if (input.provisionalTitle) {
       await agentManager.replaceTitleIfUnchanged(input.agentId, input.provisionalTitle, first);
@@ -327,8 +340,9 @@ export class ThreadNaming {
     prompt: string,
     providers: StructuredGenerationProvider[],
     signal: AbortSignal,
-  ): Promise<string[]> {
+  ): Promise<NameSuggestions> {
     const generate = this.options.generate ?? generateStructuredAgentResponseWithFallback;
+    let writer: NameWriter | null = null;
     const result = await generate({
       manager: this.options.agentManager,
       providers,
@@ -338,6 +352,9 @@ export class ThreadNaming {
       persistSession: false,
       lean: true,
       signal,
+      onSucceeded: (candidate) => {
+        writer = { provider: candidate.provider, model: candidate.model ?? null };
+      },
       agentConfigOverrides: { title: "Thread names", internal: true },
       prompt,
       logger: this.options.logger,
@@ -346,12 +363,12 @@ export class ThreadNaming {
     if (titles.length === 0) {
       throw new TitleSuggestionError("The model returned no usable names. Try again.");
     }
-    return titles;
+    return { titles, writer };
   }
 
-  private remember(key: string, titles: string[]): void {
+  private remember(key: string, suggestions: NameSuggestions): void {
     this.cache.delete(key);
-    this.cache.set(key, titles);
+    this.cache.set(key, suggestions);
     if (this.cache.size > MAX_CACHED_SOURCES) {
       const oldest = this.cache.keys().next().value;
       if (oldest !== undefined) this.cache.delete(oldest);

@@ -200,6 +200,7 @@ describe("generateStructuredAgentResponseWithFallback", () => {
       { supportsToolLessLaunch: (provider: string) => provider.startsWith("claude") },
     );
     const configs: Array<{ provider: string; toolAccess?: string; systemPrompt?: string }> = [];
+    const writers: unknown[] = [];
     const generate = (options: { lean?: boolean; internal?: boolean }) =>
       generateStructuredAgentResponseWithFallback({
         manager,
@@ -208,6 +209,7 @@ describe("generateStructuredAgentResponseWithFallback", () => {
         providers: [{ provider: "claude-account-1", model: "haiku" }, { provider: "codex" }],
         agentConfigOverrides: { title: "Metadata", internal: options.internal },
         lean: options.lean,
+        onSucceeded: (candidate) => writers.push(candidate),
         runner: async (runOptions) => {
           const { provider, toolAccess, systemPrompt } = runOptions.agentConfig;
           configs.push({ provider, toolAccess, systemPrompt });
@@ -219,6 +221,8 @@ describe("generateStructuredAgentResponseWithFallback", () => {
     await generate({ lean: true, internal: true });
     // Commit, branch and pull request text keep the ordinary launch.
     await generate({ internal: true });
+    // The caller learns which provider wrote the response, after the first one failed.
+    expect(writers).toEqual([{ provider: "codex" }, { provider: "codex" }]);
 
     expect(configs).toEqual([
       { provider: "claude-account-1", toolAccess: "none", systemPrompt: METADATA_SYSTEM_PROMPT },

@@ -47,7 +47,13 @@ function fixture(
       return workspace;
     },
   };
-  const generate = vi.fn(async () => ({ titles: [...names] }));
+  // Like the real fallback loop, report which candidate wrote the names.
+  const generate = vi.fn(
+    async (options: { providers: unknown[]; onSucceeded?: (candidate: unknown) => void }) => {
+      options.onSucceeded?.(options.providers[0]);
+      return { titles: [...names] };
+    },
+  );
   const naming = new ThreadNaming({
     agentManager,
     workspaceRegistry,
@@ -104,16 +110,21 @@ describe("thread naming", () => {
     expect(subject.agentTitle()).toBe(names[0]);
     expect(subject.workspaceTitle()).toBe(names[0]);
     const rename = { cwd: "/tmp", regenerate: false };
+    // Rename shows which account and model wrote the names.
+    const suggestions = {
+      titles: names,
+      writer: { provider: OWN_ACCOUNT, model: "claude-haiku" },
+    };
     expect(
       await subject.naming.suggestForAgent({ ...rename, agentId: "agent", provider: OWN_ACCOUNT }),
-    ).toEqual(names);
+    ).toEqual(suggestions);
     expect(
       await subject.naming.suggestForWorkspace({
         ...rename,
         workspaceId: "workspace",
         providerOf: async () => OWN_ACCOUNT,
       }),
-    ).toEqual(names);
+    ).toEqual(suggestions);
     expect(subject.generate).toHaveBeenCalledOnce();
     expect(subject.callArgs()).toMatchObject({
       lean: true,
@@ -182,6 +193,11 @@ describe("thread naming", () => {
       expect.objectContaining({ provider: "claude-account-2" }),
     ]);
     expect(manual.agentTitle()).toBe(names[0]);
+    const rename = { agentId: "agent", provider: "codex", cwd: "/tmp", regenerate: false };
+    expect((await manual.naming.suggestForAgent(rename)).writer).toEqual({
+      provider: "claude-account-2",
+      model: "claude-haiku",
+    });
   });
 
   test("a message of a few words names only its tab, without a model call", async () => {
@@ -240,7 +256,7 @@ describe("thread naming", () => {
     subject.generate.mockResolvedValue({ titles: names });
     await expect(
       subject.naming.suggest({ text: message, cwd: "/tmp", provider: OWN_ACCOUNT }),
-    ).resolves.toEqual(names);
+    ).resolves.toMatchObject({ titles: names });
   });
 
   test("names are single-line, visible, unquoted, at most 40 characters and not repeated", () => {

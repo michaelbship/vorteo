@@ -5102,7 +5102,7 @@ export class Session {
         });
         return;
       }
-      const titles = await this.workspaceAutoName.threadNaming.suggestForWorkspace({
+      const { titles, writer } = await this.workspaceAutoName.threadNaming.suggestForWorkspace({
         workspaceId,
         cwd: workspace.cwd,
         regenerate: request.regenerate === true,
@@ -5117,6 +5117,7 @@ export class Session {
           workspaceId,
           requestId,
           titles,
+          writer,
           error: null,
         },
       });
@@ -5140,10 +5141,14 @@ export class Session {
     request: Extract<SessionInboundMessage, { type: "agent.title.suggest.request" }>,
   ): Promise<void> {
     const { agentId, requestId } = request;
-    const reply = (titles: string[], error: string | null) =>
+    const reply = (
+      titles: string[],
+      error: string | null,
+      writer: { provider: string; model: string | null } | null = null,
+    ) =>
       this.emit({
         type: "agent.title.suggest.response",
-        payload: { requestId, agentId, titles, error },
+        payload: { requestId, agentId, titles, writer, error },
       });
     try {
       const record = await this.agentStorage.get(agentId);
@@ -5151,13 +5156,13 @@ export class Session {
         reply([], "Agent not found");
         return;
       }
-      const titles = await this.workspaceAutoName.threadNaming.suggestForAgent({
+      const { titles, writer } = await this.workspaceAutoName.threadNaming.suggestForAgent({
         agentId,
         provider: record.provider,
         cwd: record.cwd,
         regenerate: request.regenerate === true,
       });
-      reply(titles, null);
+      reply(titles, null, writer);
     } catch (error) {
       if (!(error instanceof TitleSuggestionError)) {
         this.sessionLogger.warn({ err: error, agentId }, "Agent name suggestions failed");

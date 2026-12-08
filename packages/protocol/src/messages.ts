@@ -1428,12 +1428,20 @@ export const WorkspaceTitleSuggestRequestSchema = z.object({
   requestId: z.string(),
 });
 
+// The account and model that wrote suggested names, shown beside them in Rename.
+// COMPAT(titleSuggestionWriter): added 2026-12-07; older daemons omit it.
+export const TitleSuggestionWriterSchema = z.object({
+  provider: z.string(),
+  model: z.string().nullable(),
+});
+
 export const WorkspaceTitleSuggestResponseSchema = z.object({
   type: z.literal("workspace.title.suggest.response"),
   payload: z.object({
     requestId: z.string(),
     workspaceId: z.string(),
     titles: z.array(z.string().min(1).max(80)).max(3),
+    writer: TitleSuggestionWriterSchema.nullable().optional(),
     error: z.string().nullable(),
   }),
 });
@@ -1453,6 +1461,7 @@ export const AgentTitleSuggestResponseSchema = z.object({
     requestId: z.string(),
     agentId: z.string(),
     titles: z.array(z.string().min(1).max(80)).max(3),
+    writer: TitleSuggestionWriterSchema.nullable().optional(),
     error: z.string().nullable(),
   }),
 });

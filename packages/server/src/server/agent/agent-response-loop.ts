@@ -104,6 +104,8 @@ export interface StructuredAgentGenerationWithFallbackOptions<T> {
   lean?: boolean;
   /** Aborting cancels the current provider run and tries no further providers. */
   signal?: AbortSignal;
+  /** Told which candidate wrote the response, so callers can say who wrote it. */
+  onSucceeded?: (candidate: StructuredGenerationProvider) => void;
 }
 
 // Re-export from the legacy module path so existing server consumers keep working.
@@ -459,6 +461,7 @@ export async function generateStructuredAgentResponseWithFallback<T>(
     runner,
     lean,
     signal,
+    onSucceeded,
   } = options;
 
   if (providers.length === 0) {
@@ -516,6 +519,7 @@ export async function generateStructuredAgentResponseWithFallback<T>(
           "Structured generation: succeeded after fallback",
         );
       }
+      onSucceeded?.(candidate);
       return result;
     } catch (error) {
       // An aborted call stops here instead of starting another provider.
