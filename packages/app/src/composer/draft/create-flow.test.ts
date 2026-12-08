@@ -218,9 +218,23 @@ describe("useDraftAgentCreateFlow", () => {
     });
     expect(result.current.isSubmitting).toBe(false);
     expect(result.current.draftAgent).toBeNull();
-    expect(result.current.formErrorMessage).toBe("");
     expect(onCreateError).toHaveBeenCalledWith(new Error("Provider unavailable"));
+    // The reason stays with the draft, even when it reopens, until the next send.
     rerender({ provider: "claude" });
+    expect(result.current.formErrorMessage).toBe("Provider unavailable");
+    const reopened = renderHook(() =>
+      useDraftAgentCreateFlow({
+        draftId: "draft-manual",
+        getPendingServerId: () => "server-1",
+        formInputsKey: "claude",
+        onCreateError,
+        buildDraftAgent: () => ({ provider: "claude" }),
+        createRequest: async () => ({ agentId: "agent-1", result: { id: "agent-1" } }),
+        onCreateSuccess: () => undefined,
+      }),
+    );
+    expect(reopened.result.current.formErrorMessage).toBe("Provider unavailable");
+    reopened.unmount();
     await act(async () => {
       await result.current.handleCreateFromInput({
         text: "try again",

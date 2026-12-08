@@ -367,6 +367,40 @@ test("revised rejected agent draft retries its reserved identity without duplica
   ).rejects.toThrow("agent_request_key_conflict");
 });
 
+test("a new workspace's rejected first agent can be revised without provisioning again", async () => {
+  const f = await fixture();
+  const ids: string[] = [];
+  const original: CreationInput = {
+    ...f.input,
+    request: { source: "/project", agent: { profile: "unavailable", initialPrompt: "Original" } },
+    createAgent: async (id) => {
+      ids.push(id);
+      throw new Error("Cannot verify a unique provider selector for figma-read");
+    },
+  };
+  const failed = await f.service.create(original);
+  expect(failed).toMatchObject({ phase: "failed", failedStage: "agent", outcomeUnknown: false });
+  const revised: CreationInput = {
+    ...original,
+    request: { source: "/project", agent: { profile: "working", initialPrompt: "Corrected" } },
+    createAgent: async (id, _workspace, ready) => {
+      ids.push(id);
+      await ready({ ...agent, id });
+      return { agent: { ...agent, id }, initialPromptStarted: true };
+    },
+  };
+  const restored = new CreationService(f.directory, silentLogger);
+  expect(await restored.create(revised)).toMatchObject({ phase: "completed", workspace });
+  expect(f.calls).toEqual(["workspace"]);
+  expect(ids).toEqual([failed.agentId, failed.agentId]);
+  await expect(
+    new CreationService(f.directory, silentLogger).create({
+      ...original,
+      request: { source: "/elsewhere", agent: { initialPrompt: "Corrected" } },
+    }),
+  ).rejects.toThrow("workspace_request_key_conflict");
+});
+
 test.each(["unknown", "resource-present", "different-workspace"])(
   "changed failed agent request remains blocked when %s",
   async (mode) => {
