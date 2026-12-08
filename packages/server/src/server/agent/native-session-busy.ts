@@ -89,7 +89,12 @@ export function nativeRestartRefusal(record: StoredAgentRecord): string | null {
   return nativeSessionActionRefusal(record, "start a new session");
 }
 
-function nativeSessionActionRefusal(record: StoredAgentRecord, action: string): string | null {
+/** The part of {@link nativeRestartRefusal} that holds whichever session the thread is on. */
+export function nativeRestartThreadRefusal(record: StoredAgentRecord): string | null {
+  return nativeThreadRefusal(record, "start a new session");
+}
+
+function nativeThreadRefusal(record: StoredAgentRecord, action: string): string | null {
   if (record.archivedAt) return "Restore this thread before continuing it.";
   if (
     record.config?.factoryCodexBoundary ||
@@ -98,6 +103,12 @@ function nativeSessionActionRefusal(record: StoredAgentRecord, action: string): 
     record.internal
   )
     return `This thread is managed by Vorteo and cannot ${action}.`;
+  return null;
+}
+
+function nativeSessionActionRefusal(record: StoredAgentRecord, action: string): string | null {
+  const threadRefusal = nativeThreadRefusal(record, action);
+  if (threadRefusal) return threadRefusal;
   if (!record.persistence?.sessionId) return "This thread has no saved conversation.";
   if (record.persistence.provider !== record.provider)
     return "This thread's saved conversation belongs to another provider.";

@@ -507,15 +507,21 @@ describe("Claude runtime exit", () => {
       queryFactory,
       resolveBinary: async () => "/test/claude/bin",
     });
+    const goneId = "6f1e2d3c-4b5a-4987-8a6b-5c4d3e2f1a0b";
     const session = await client.resumeSession(
-      { provider: "claude", sessionId: "gone-session", nativeHandle: "gone-session" },
+      { provider: "claude", sessionId: goneId, nativeHandle: goneId },
       { cwd: process.cwd() },
     );
     try {
+      // No projects folder at all more likely means Claude keeps them elsewhere than that it
+      // deleted this conversation: the check cannot tell, and the send goes ahead.
+      await expect(session.verifyResumableConversation?.()).resolves.toBeUndefined();
+
       // Claude deleted the transcript (its 30-day cleanup, by default): the daemon's check
       // before the turn refuses, and no Claude process is started.
+      mkdirSync(join(configDirectory, "projects"), { recursive: true });
       await expect(session.verifyResumableConversation?.()).rejects.toSatisfy(
-        (error) => error instanceof NativeSessionMissingError && error.sessionId === "gone-session",
+        (error) => error instanceof NativeSessionMissingError && error.sessionId === goneId,
       );
       // Opening the thread lists its commands, and a setting may change before a send: neither
       // starts a Claude process that would exit with an error in the thread.
@@ -528,7 +534,7 @@ describe("Claude runtime exit", () => {
       // With the transcript in place the same thread passes the check.
       const projectDir = await claudeProjectDir(process.cwd(), { configDir: configDirectory });
       mkdirSync(projectDir, { recursive: true });
-      writeFileSync(join(projectDir, "gone-session.jsonl"), "");
+      writeFileSync(join(projectDir, `${goneId}.jsonl`), "");
       await expect(session.verifyResumableConversation?.()).resolves.toBeUndefined();
     } finally {
       await session.close();

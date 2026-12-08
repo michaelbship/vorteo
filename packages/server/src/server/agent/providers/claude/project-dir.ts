@@ -48,12 +48,14 @@ export async function claudeTranscriptPath(input: {
  * Where Claude Code keeps a session's transcript, or a null path when it has none anywhere in the
  * account. The usual case, a transcript in the folder `cwd` encodes to, costs one file check; the
  * other project folders are searched only when that misses. The transcript is never read.
+ * `searched` is false when the account has no projects folder at all: that more likely means the
+ * folder is somewhere else than that Claude deleted the conversation, so nothing can be told.
  */
 export async function findClaudeTranscript(input: {
   cwd?: string;
   sessionId: string;
   configDir?: string;
-}): Promise<{ path: string | null; expected: string }> {
+}): Promise<{ path: string | null; expected: string; searched: boolean }> {
   const options = { configDir: input.configDir };
   const fileName = `${input.sessionId}.jsonl`;
   const projectsRoot = join(resolveConfigDir(options), "projects");
@@ -61,24 +63,24 @@ export async function findClaudeTranscript(input: {
     ? join(await claudeProjectDir(input.cwd, options), fileName)
     : join(projectsRoot, fileName);
   if (input.cwd && (await exists(expected))) {
-    return { path: expected, expected };
+    return { path: expected, expected, searched: true };
   }
   let projectDirs: string[];
   try {
     projectDirs = await readdir(projectsRoot);
   } catch (error) {
     if (isMissingDirectoryError(error)) {
-      return { path: null, expected };
+      return { path: null, expected, searched: false };
     }
     throw error;
   }
   for (const projectDir of projectDirs) {
     const candidate = join(projectsRoot, projectDir, fileName);
     if (await exists(candidate)) {
-      return { path: candidate, expected };
+      return { path: candidate, expected, searched: true };
     }
   }
-  return { path: null, expected };
+  return { path: null, expected, searched: true };
 }
 
 async function exists(file: string): Promise<boolean> {

@@ -69,7 +69,12 @@ import type {
 import type { AgentToolResult } from "@getpaseo/plugin/server";
 import type { RuntimeCleanupCandidate } from "./idle-runtime-cleanup/index.js";
 import { ensureAgentLoaded } from "./agent-loading.js";
-import { nativeCopyRefusal, nativeRestartRefusal } from "./native-session-busy.js";
+import {
+  findNativeSessionMissingError,
+  nativeCopyRefusal,
+  nativeRestartRefusal,
+  nativeRestartThreadRefusal,
+} from "./native-session-busy.js";
 import { projectTimelineRows, type ProjectedTimelineRow } from "./timeline-projection.js";
 import type { PluginLifecycle } from "../plugins/lifecycle/index.js";
 import { describeHookAgent, publishAgentStream } from "../plugins/lifecycle/index.js";
@@ -7267,19 +7272,26 @@ export class AgentManager {
    * conversation (Claude deletes transcripts after its retention period). It goes through the
    * account-switch path with nothing carried, so the thread keeps its id, settings, goal and
    * checklist, and its marker, saved on the record, survives a reload. A request naming a session
-   * the thread no longer uses changes nothing, so pressing twice starts one session.
+   * the thread no longer uses changes nothing, so a second press, or the same notice on another
+   * device, starts no second session. A loaded thread is checked again first, so a conversation
+   * the provider still has is never replaced.
    */
   startFreshNativeSession(agentId: string, input: { expectedSessionId: string }): Promise<void> {
     return this.trackAgentRegistrationOperation(
       this.runLifecycleMutation(agentId, async () => {
         const record = await this.requireRegistry().get(agentId);
         if (!record) throw new Error(`Agent not found: ${agentId}`);
+        const threadRefusal = nativeRestartThreadRefusal(record);
+        if (threadRefusal) throw new Error(threadRefusal);
+        // A new session has no id until its first turn, so a repeat finds none: nothing to do.
+        if (record.persistence?.sessionId !== input.expectedSessionId) return;
         const refusal = nativeRestartRefusal(record);
         if (refusal) throw new Error(refusal);
-        if (record.persistence!.sessionId !== input.expectedSessionId) return;
         const live = this.agents.get(agentId);
         if (live && (this.hasInFlightRun(agentId) || live.pendingPermissions.size > 0))
           throw new Error("Wait for the current turn to finish, then start a new session.");
+        if (live && !(await this.conversationIsGone(live)))
+          throw new Error("This conversation is still available; send your message again.");
         await this.switchAgentProfileInternal(agentId, {
           config: { ...buildStoredAgentConfig(record), title: record.title ?? undefined },
           reason: "manual",
@@ -7299,6 +7311,19 @@ export class AgentManager {
   assertResumableConversation(agentId: string): Promise<void> | undefined {
     const agent = this.agents.get(agentId);
     return agent ? this.resumableConversationCheck(agent)?.() : undefined;
+  }
+
+  /** Whether the provider's check finds the saved conversation gone; true without a check. */
+  private async conversationIsGone(agent: ActiveManagedAgent): Promise<boolean> {
+    const check = this.resumableConversationCheck(agent);
+    if (!check) return true;
+    try {
+      await check();
+      return false;
+    } catch (error) {
+      if (findNativeSessionMissingError(error)) return true;
+      throw error;
+    }
   }
 
   /** The provider's check, or null when it has none; turn timing is then unchanged. */

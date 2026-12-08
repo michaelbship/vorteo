@@ -4245,22 +4245,31 @@ class ClaudeAgentSession implements AgentSession {
   async verifyResumableConversation(): Promise<void> {
     if (this.closed || this.query || !this.claudeSessionId || this.pendingFreshSessionId) return;
     const sessionId = this.claudeSessionId;
+    // Claude's ids are UUIDs; anything else is not looked up on disk.
+    if (!UUID_PATTERN.test(sessionId)) return;
     const seen = this.transcriptSeen;
     if (seen?.sessionId === sessionId && Date.now() - seen.at < TRANSCRIPT_RECHECK_MS) return;
-    let found: string | null;
+    const configDir = claudeConfigDir(this.harnessEnvironment);
+    let found: Awaited<ReturnType<typeof findClaudeTranscript>>;
     try {
-      found = (
-        await findClaudeTranscript({
-          cwd: this.config.cwd,
-          sessionId,
-          configDir: claudeConfigDir(this.harnessEnvironment),
-        })
-      ).path;
+      found = await findClaudeTranscript({ cwd: this.config.cwd, sessionId, configDir });
     } catch (error) {
       this.logger.warn({ err: error, sessionId }, "Could not check for the Claude transcript");
       return;
     }
-    if (!found) {
+    if (!found.searched) {
+      this.logger.warn(
+        { sessionId, configDir },
+        "Claude's projects folder is missing; not checking for the transcript",
+      );
+      return;
+    }
+    if (!found.path) {
+      // Server log only, so a refusal that should not have happened can be traced.
+      this.logger.info(
+        { sessionId, configDir, expected: found.expected },
+        "Claude no longer has this conversation's transcript",
+      );
       this.lostConversationId = sessionId;
       throw new NativeSessionMissingError({ provider: "claude", sessionId });
     }
