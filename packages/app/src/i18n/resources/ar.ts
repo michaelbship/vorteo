@@ -514,6 +514,7 @@ export const ar: TranslationResources = {
       done: "تم",
       bringInMore: "إحضار المزيد",
       runInBackground: "المتابعة في الخلفية",
+      stop: "توقف بعد هذه",
     },
     count: {
       conversations: "المحادثات: {{count}}",
@@ -665,6 +666,10 @@ export const ar: TranslationResources = {
       notConfirmedThreads: "سلاسل غير مؤكدة: {{count}}",
       notConfirmedThreads_one: "سلاسل غير مؤكدة: {{count}}",
       notConfirmedThreads_other: "سلاسل غير مؤكدة: {{count}}",
+      stopping: "سيتوقف بعد هذه المحادثة…",
+      stopped: "لم تُحضَر لأنك أوقفت الاستيراد: {{count}}",
+      stopped_one: "لم تُحضَر لأنك أوقفت الاستيراد: {{count}}",
+      stopped_other: "لم تُحضَر لأنك أوقفت الاستيراد: {{count}}",
       summary: "تم إحضار {{done}} من {{total}}",
       reason: {
         afterFailure: "تركت المحاولة السابقة سلسلة لها، لكن Vorteo لم يتمكن من تأكيدها",

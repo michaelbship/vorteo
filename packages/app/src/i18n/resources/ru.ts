@@ -491,6 +491,7 @@ export const ru: TranslationResources = {
       done: "Готово",
       bringInMore: "Добавить ещё",
       runInBackground: "Продолжить в фоне",
+      stop: "Остановить после этой",
     },
     count: {
       conversations: "Бесед: {{count}}",
@@ -646,6 +647,10 @@ export const ru: TranslationResources = {
       notConfirmedThreads: "Неподтверждённых тредов: {{count}}",
       notConfirmedThreads_one: "Неподтверждённых тредов: {{count}}",
       notConfirmedThreads_other: "Неподтверждённых тредов: {{count}}",
+      stopping: "Остановка после этой беседы…",
+      stopped: "Не добавлено, так как вы остановили импорт: {{count}}",
+      stopped_one: "Не добавлено, так как вы остановили импорт: {{count}}",
+      stopped_other: "Не добавлено, так как вы остановили импорт: {{count}}",
       summary: "Добавлено {{done}} из {{total}}",
       reason: {
         afterFailure: "предыдущая попытка оставила тред, но Vorteo не смог его подтвердить",

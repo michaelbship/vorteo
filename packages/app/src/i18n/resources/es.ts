@@ -598,6 +598,7 @@ export const es: TranslationResources = {
       done: "Listo",
       bringInMore: "Traer más",
       runInBackground: "Seguir en segundo plano",
+      stop: "Detener después de esta",
     },
     count: {
       conversations: "{{count}} conversaciones",
@@ -753,6 +754,10 @@ export const es: TranslationResources = {
       notConfirmedThreads: "{{count}} hilos sin confirmar",
       notConfirmedThreads_one: "{{count}} hilo sin confirmar",
       notConfirmedThreads_other: "{{count}} hilos sin confirmar",
+      stopping: "Deteniendo después de esta conversación…",
+      stopped: "{{count}} no se trajeron porque detuviste la importación.",
+      stopped_one: "{{count}} no se trajo porque detuviste la importación.",
+      stopped_other: "{{count}} no se trajeron porque detuviste la importación.",
       summary: "{{done}} de {{total}} traídas",
       reason: {
         afterFailure: "el intento anterior dejó un hilo, pero Vorteo no pudo confirmarlo",

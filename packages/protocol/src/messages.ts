@@ -2601,6 +2601,17 @@ export const AgentImportConversationsRequestMessageSchema = z.object({
   newProjects: z.enum(["create", "skip"]).optional(),
 });
 
+// COMPAT(conversationImportCancel): added 2026-12-07; gate on
+// server_info.features.conversationImportCancel through 2027-06-07. Asks a running batch to stop
+// before its next conversation. The batch still sends its response; conversations it did not
+// reach come back skipped with reason "cancelled".
+export const AgentImportCancelConversationsRequestMessageSchema = z.object({
+  type: z.literal("agent.import.cancel_conversations.request"),
+  requestId: z.string(),
+  /** The requestId of the running `agent.import.import_conversations.request`. */
+  importRequestId: z.string(),
+});
+
 export const RefreshAgentRequestMessageSchema = z.object({
   type: z.literal("refresh_agent_request"),
   agentId: z.string(),
@@ -4205,6 +4216,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   ImportAgentRequestMessageSchema,
   AgentImportFindConversationsRequestMessageSchema,
   AgentImportConversationsRequestMessageSchema,
+  AgentImportCancelConversationsRequestMessageSchema,
   RefreshAgentRequestMessageSchema,
   CancelAgentRequestMessageSchema,
   ShutdownServerRequestMessageSchema,
@@ -4932,6 +4944,9 @@ export const ServerInfoStatusPayloadSchema = z
         // COMPAT(conversationImport): added 2026-12-07; retain gate through 2027-06-07.
         // The daemon finds conversations in its provider folders and imports a batch.
         conversationImport: z.boolean().optional(),
+        // COMPAT(conversationImportCancel): added 2026-12-07; retain gate through 2027-06-07.
+        // A running batch import can be asked to stop before its next conversation.
+        conversationImportCancel: z.boolean().optional(),
         // COMPAT(workerTeams): gate worker team editing on daemon support.
         workerTeams: z.boolean().optional(),
         // COMPAT(agentProviderRecovery): added in Vorteo 2026-10, remove gate after 2027-04-28.
@@ -5566,6 +5581,16 @@ export const AgentImportConversationsUpdateMessageSchema = z.object({
     item: AgentImportConversationResultPayloadSchema,
     completed: z.number().int().nonnegative(),
     total: z.number().int().nonnegative(),
+  }),
+});
+
+export const AgentImportCancelConversationsResponseMessageSchema = z.object({
+  type: z.literal("agent.import.cancel_conversations.response"),
+  payload: z.object({
+    requestId: z.string(),
+    /** False when no running batch has that id, for example because it already ended. */
+    stopping: z.boolean(),
+    error: z.string().nullable(),
   }),
 });
 
@@ -8543,6 +8568,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   AgentImportFindConversationsResponseMessageSchema,
   AgentImportConversationsUpdateMessageSchema,
   AgentImportConversationsResponseMessageSchema,
+  AgentImportCancelConversationsResponseMessageSchema,
   FetchWorkspacesResponseMessageSchema,
   ProjectAddResponseSchema,
   ProjectCreateDirectoryResponseSchema,
@@ -9000,6 +9026,12 @@ export type FetchRecentProviderSessionsRequestMessage = z.infer<
 >;
 export type AgentImportFindConversationsRequestMessage = z.infer<
   typeof AgentImportFindConversationsRequestMessageSchema
+>;
+export type AgentImportCancelConversationsRequestMessage = z.infer<
+  typeof AgentImportCancelConversationsRequestMessageSchema
+>;
+export type AgentImportCancelConversationsResponseMessage = z.infer<
+  typeof AgentImportCancelConversationsResponseMessageSchema
 >;
 export type AgentImportConversationsRequestMessage = z.infer<
   typeof AgentImportConversationsRequestMessageSchema

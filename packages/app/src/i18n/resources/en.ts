@@ -975,6 +975,7 @@ export const en = {
       done: "Done",
       bringInMore: "Bring in more",
       runInBackground: "Run in the background",
+      stop: "Stop after this one",
     },
     count: {
       conversations: "{{count}} conversations",
@@ -1128,6 +1129,10 @@ export const en = {
       notConfirmedThreads: "{{count}} threads not confirmed",
       notConfirmedThreads_one: "{{count}} thread not confirmed",
       notConfirmedThreads_other: "{{count}} threads not confirmed",
+      stopping: "Stopping after this conversation…",
+      stopped: "{{count}} were not brought in because you stopped the run.",
+      stopped_one: "{{count}} was not brought in because you stopped the run.",
+      stopped_other: "{{count}} were not brought in because you stopped the run.",
       summary: "{{done}} of {{total}} brought in",
       reason: {
         afterFailure: "the earlier attempt left a thread for it, but Vorteo could not confirm it",

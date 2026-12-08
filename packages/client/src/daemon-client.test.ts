@@ -11736,3 +11736,85 @@ test("omitting create_agent_request worktree base-ref fields preserves legacy wi
 
   await expect(createPromise).rejects.toThrow("legacy git shape sentinel");
 });
+
+test("a batch import stays open while results arrive, asks the host to stop, and gives up only after a quiet spell", async () => {
+  useHeartbeatClock();
+  try {
+    const mock = createMockTransport();
+    const client = new DaemonClient({
+      url: "ws://test",
+      clientId: "clsk_conversation_import",
+      reconnect: { enabled: false },
+      transportFactory: () => mock.transport,
+    });
+    clients.push(client);
+    const connecting = client.connect();
+    mock.triggerOpen({
+      features: {
+        ownedSubscriptions: true,
+        conversationImport: true,
+        conversationImportCancel: true,
+      },
+    });
+    await connecting;
+
+    const stop = new AbortController();
+    const run = client.importConversations(
+      { conversations: [{ providerId: "claude", providerHandleId: "a" }] },
+      { stopSignal: stop.signal },
+    );
+    const outcome = run.then(
+      () => null,
+      (error: unknown) => error,
+    );
+    // Heartbeat pings share the wire; only session messages matter here.
+    const sentMessages = () =>
+      mock.sent
+        .filter(
+          (frame) =>
+            typeof frame === "string" &&
+            (JSON.parse(frame) as { type?: string }).type === "session",
+        )
+        .map((frame) => parseSentFrame(frame));
+    const request = sentMessages().find(
+      (message) => message.type === "agent.import.import_conversations.request",
+    );
+    const requestId = String(request?.requestId);
+
+    // A result every ten minutes keeps a run open well past the old one-hour limit.
+    for (let reported = 1; reported <= 9; reported += 1) {
+      await vi.advanceTimersByTimeAsync(10 * 60_000);
+      mock.triggerMessage(
+        wrapSessionMessage({
+          type: "agent.import.import_conversations.update",
+          payload: {
+            requestId,
+            item: {
+              providerId: "claude",
+              providerHandleId: `done-${reported}`,
+              programId: "claude",
+              title: null,
+              outcome: "imported",
+            },
+            completed: reported,
+            total: 20,
+          },
+        }),
+      );
+    }
+
+    stop.abort();
+    expect(sentMessages()).toContainEqual(
+      expect.objectContaining({
+        type: "agent.import.cancel_conversations.request",
+        importRequestId: requestId,
+      }),
+    );
+
+    // Then fifteen quiet minutes: the client stops waiting, and says the outcome is open.
+    await vi.advanceTimersByTimeAsync(15 * 60_000);
+    expect(await outcome).toMatchObject({ code: "DAEMON_REQUEST_TIMEOUT" });
+  } finally {
+    vi.useRealTimers();
+  }
+});

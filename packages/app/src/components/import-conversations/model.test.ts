@@ -280,6 +280,44 @@ describe("bring in conversations: talking to the Host", () => {
     );
   });
 
+  it("passes Stop to the Host and counts what the run did not reach apart", async () => {
+    const stopper = new AbortController();
+    let seenSignal: AbortSignal | undefined;
+    let state: FlowState = initialFlowState;
+    await runConversationImport({
+      client: {
+        importConversations: async (_input, options) => {
+          seenSignal = options?.stopSignal;
+          return {
+            requestId: "run",
+            dryRun: false,
+            items: [
+              item("a", "imported", { verified: true, agentId: "agent-a" }),
+              item("b", "skipped", { reason: "cancelled" }),
+            ],
+            projects: [],
+            otherProjectCount: 0,
+            sources: [],
+            error: null,
+          };
+        },
+      },
+      attempt: 1,
+      toSend: sent,
+      sent,
+      newProjects: "create",
+      stopSignal: stopper.signal,
+      dispatch: (action) => {
+        state = flowReducer(state, action);
+      },
+    });
+    expect(seenSignal).toBe(stopper.signal);
+    const summary = summarizeRun(state.run!.results, state.run!, new Map());
+    expect(summary).toMatchObject({ verified: 1, stopped: 1, changed: 0 });
+    // Stopped ones are not failures: Bring in more offers them again, Try again does not.
+    expect(retrySelection(state.run!.results)).toEqual([]);
+  });
+
   it("opens a single brought-in thread only on a first run, never on a retry", () => {
     const one = [item("a", "imported", { verified: true, agentId: "agent-a" })];
     const toSend = toSelection(one);

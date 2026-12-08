@@ -248,7 +248,9 @@ import {
   type ConversationImportDeps,
   findImportableConversations,
   importConversations,
+  stopConversationImportRun,
   toConversationPayload,
+  trackConversationImportRun,
 } from "./agent/import-conversations.js";
 import { listProjectSuggestions, ProjectSuggestionsRequestError } from "./project-suggestions.js";
 import {
@@ -3048,6 +3050,8 @@ export class Session {
         return this.handleFindImportConversationsRequest(msg);
       case "agent.import.import_conversations.request":
         return this.handleImportConversationsRequest(msg);
+      case "agent.import.cancel_conversations.request":
+        return this.handleCancelImportConversationsRequest(msg);
       default:
         return undefined;
     }
@@ -6651,6 +6655,8 @@ export class Session {
   private async handleImportConversationsRequest(
     msg: Extract<SessionInboundMessage, { type: "agent.import.import_conversations.request" }>,
   ): Promise<void> {
+    // A real run can be stopped, from this connection or one that replaced it.
+    const run = msg.dryRun ? null : trackConversationImportRun(msg.requestId);
     try {
       const result = await importConversations(this.conversationImportDeps(), msg, {
         onItem: (item, completed, total) =>
@@ -6659,6 +6665,7 @@ export class Session {
             payload: { requestId: msg.requestId, item, completed, total },
           }),
         onWorkspaceCreated: (workspace) => this.registerWorkspaceForImportedAgent(workspace),
+        ...(run ? { shouldStop: run.shouldStop } : {}),
       });
       this.emit({
         type: "agent.import.import_conversations.response",
@@ -6678,7 +6685,22 @@ export class Session {
           error: error instanceof Error ? error.message : String(error),
         },
       });
+    } finally {
+      run?.release();
     }
+  }
+
+  private async handleCancelImportConversationsRequest(
+    msg: Extract<SessionInboundMessage, { type: "agent.import.cancel_conversations.request" }>,
+  ): Promise<void> {
+    this.emit({
+      type: "agent.import.cancel_conversations.response",
+      payload: {
+        requestId: msg.requestId,
+        stopping: stopConversationImportRun(msg.importRequestId),
+        error: null,
+      },
+    });
   }
 
   private async handleRefreshAgentRequest(
