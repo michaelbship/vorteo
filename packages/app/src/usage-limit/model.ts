@@ -8,12 +8,21 @@ import { getStreamItemMessageId, type StreamItem } from "@/types/stream";
  * one plain line per run of stops as history; it offers no action, so it never offers a stale one.
  */
 
-export type UsageLimitActionKind = "switch_account" | "dont_resume" | "resume_now";
+export type UsageLimitActionKind =
+  | "switch_account"
+  | "switch_model_or_account"
+  | "dont_resume"
+  | "resume_now";
 
 export interface UsageLimitAction {
   kind: UsageLimitActionKind;
-  /** Don't resume and Resume now need the host; Switch account opens the local account picker. */
+  /** Don't resume and Resume now need the host; a switch opens the local profile picker. */
   enabled: boolean;
+}
+
+/** A switch only opens the local profile picker; it sends nothing to the host. */
+export function opensProfilePicker(kind: UsageLimitActionKind): boolean {
+  return kind === "switch_account" || kind === "switch_model_or_account";
 }
 
 export interface UsageLimitNotice {
@@ -62,13 +71,15 @@ export function usageLimitNotice(
   const connected = options.connected ?? true;
   // Don't resume only makes sense while the daemon still plans to continue the thread.
   const waiting = !hold.gaveUp && !hold.optOut;
+  // A Claude limit on one model family leaves the account's other families working, so another
+  // model is a way out as well as another account.
+  const family = options.familyLimits ? hold.claudeModelFamily : undefined;
+  const switchKind: UsageLimitActionKind = family ? "switch_model_or_account" : "switch_account";
   const actions: UsageLimitAction[] = [
-    ...(options.canSwitch ? [{ kind: "switch_account" as const, enabled: true }] : []),
+    ...(options.canSwitch ? [{ kind: switchKind, enabled: true }] : []),
     ...(waiting ? [{ kind: "dont_resume" as const, enabled: connected }] : []),
     { kind: "resume_now", enabled: connected },
   ];
-  // A Claude limit on one model family leaves the account's other families working.
-  const family = options.familyLimits ? hold.claudeModelFamily : undefined;
   const limit = family ? `its ${familyName(family)} limit` : "its usage limit";
   const others = family ? "; its other models still work" : "";
   if (hold.gaveUp) {
