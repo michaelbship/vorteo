@@ -57,6 +57,7 @@ import { AgentStorage, StoredAgentRecord } from "./agent-storage.js";
 import { cancelAgentRunCommand } from "./lifecycle-command.js";
 
 import { QuotaReservePolling } from "./quota-reserve/polling.js";
+import { usageLimitStopRowText } from "./quota-error.js";
 import { AccountQuotaGate } from "./usage-limit/account-quota-gate.js";
 
 import { ProviderUsageService } from "../../services/quota-fetcher/service.js";
@@ -3351,6 +3352,11 @@ test("a usage limit holds a standalone thread for its reset without pausing it",
       }),
     );
     expect(stops).toEqual([{ provider: "claude", error: "You've hit your session limit" }]);
+    // The row a stop leaves is the one a transcript replay rebuilds, so the two cannot drift.
+    expect(manager.getTimeline(agent.id)).toContainEqual({
+      type: "assistant_message",
+      text: usageLimitStopRowText("You've hit your session limit"),
+    });
     expect(manager.getAgent(agent.id)?.config.quotaPausedAt).toBeUndefined();
     expect(() => manager.assertQuotaNotPaused(agent.id)).not.toThrow();
     expect(await manager.usageLimitedUntil("claude")).toBe(
