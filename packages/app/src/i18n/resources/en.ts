@@ -968,7 +968,8 @@ export const en = {
       goalUnsupported:
         "This thread's goal did not come with it, and Vorteo cannot set one on {{to}}.",
       goalFailed:
-        "This thread's goal could not be set again on {{to}}. Set it again from the goal menu.",
+        "Vorteo could not confirm this thread's goal on {{to}}. If the goal menu shows it, it is paused; otherwise set it again.",
+      goalStale: "{{to}} still held an older goal for this thread. It has been paused.",
       goalSpent: "This thread's goal had used up its budget, so it was not set again.",
       goalUnchecked:
         "Vorteo could not check this thread's goal when it moved. Look at the goal menu to see whether one is set.",

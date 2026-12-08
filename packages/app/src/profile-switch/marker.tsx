@@ -90,6 +90,8 @@ function GoalNotice({
     message = t("message.profileSwitch.goalFailed", { to });
   } else if (notice.reason === "spent") {
     message = t("message.profileSwitch.goalSpent");
+  } else if (notice.reason === "stale") {
+    message = t("message.profileSwitch.goalStale", { to });
   } else if (notice.reason === "unchecked") {
     message = command
       ? t("message.profileSwitch.goalUncheckedCommand", { command })

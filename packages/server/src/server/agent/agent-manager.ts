@@ -1047,7 +1047,7 @@ type SwitchGoalReading =
   | { known: false; objective?: string };
 
 type GoalNotice = NonNullable<ProfileSwitchRecord["marker"]["goalNotice"]>;
-type GoalNoticeReason = "carried" | "unsupported" | "failed" | "unchecked" | "spent";
+type GoalNoticeReason = "carried" | "unsupported" | "failed" | "unchecked" | "spent" | "stale";
 
 /** A goal read or write that ran out of time or failed during a switch. */
 const GOAL_STEP_FAILED = Symbol("goal step failed");
@@ -6022,7 +6022,8 @@ export class AgentManager {
   /**
    * The goal a thread is working toward as its session is about to be replaced: one the provider
    * offers through `AgentSession.goals`, or one it keeps inside the native session for itself.
-   * It never waits on the provider: a switch is often away from a session that stopped working.
+   * It never asks a provider's process, which a switch is often leaving because it stopped
+   * working; reading a session's own files is bounded by the goal step's time limit.
    */
   private async readGoalBeforeSwitch(
     agentId: string,
@@ -6044,7 +6045,9 @@ export class AgentManager {
       };
     }
     const client = this.clients.get(provider);
-    if (client?.readNativeGoal) {
+    // An account that was switched off or removed can no longer say what its sessions hold.
+    if (!client) return { known: false };
+    if (client.readNativeGoal) {
       const handle = existing ? existing.persistence : storedPersistence;
       if (!handle) return { known: true, goal: null };
       const objective = await this.withinGoalStep(
@@ -6060,7 +6063,7 @@ export class AgentManager {
       };
     }
     // A thread that is not loaded has no session to ask, and its provider may hold a goal for it.
-    if (!existing && client?.keepsSessionGoals) return { known: false };
+    if (!existing && client.keepsSessionGoals) return { known: false };
     return { known: true, goal: null };
   }
 
@@ -6134,52 +6137,94 @@ export class AgentManager {
       ...(objective ? { objective: objective.slice(0, GOAL_OBJECTIVE_MAX_CHARS) } : {}),
       ...(command ? { command } : {}),
     });
+    const { from, to, nativeSession } = record.marker;
+    // A session resumed on its own account keeps its goal where it was: the same store, or the
+    // same transcript. Nothing moved, so there is nothing to set and nothing to say.
+    if (nativeSession && from.provider === to.provider) return null;
     const held = supported
       ? await this.withinGoalStep(agentId, "read the goal", this.readAgentGoal(agentId))
       : GOAL_STEP_FAILED;
     const current = held !== GOAL_STEP_FAILED && held.status === "ready" ? held.goal : undefined;
     if (!reading.known) {
-      // A session resumed on its own account still shows its goal; anything else is unknown.
-      return current ? null : notice("unchecked", reading.objective);
+      // A provider of the source's kind with goals switched off could not have held one.
+      const goalsOff =
+        !supported &&
+        this.resolveProviderType(from.provider) === this.resolveProviderType(to.provider);
+      if (goalsOff) return null;
+      // A goal this account holds from an earlier visit may not be the thread's goal any more.
+      await this.pauseStaleGoal(agentId, current);
+      return notice("unchecked", reading.objective);
     }
     const goal = reading.goal;
-    if (!goal || goal.status === "complete") return null;
+    if (!goal || goal.status === "complete") {
+      // The thread has no goal to pursue, so one this account kept from an earlier visit must
+      // not start running again when its session resumes.
+      const paused = await this.pauseStaleGoal(agentId, current);
+      return paused ? notice("stale", current?.objective) : null;
+    }
     if (!supported) {
       // A goal kept inside the session came along with a session that was carried whole. The
       // provider decides whether it is active again there, which the daemon cannot see.
-      const reason = goal.inSession && record.marker.nativeSession ? "carried" : "unsupported";
-      return notice(reason, goal.objective);
+      return notice(goal.inSession && nativeSession ? "carried" : "unsupported", goal.objective);
     }
     if (current === undefined) return notice("failed", goal.objective);
     const outcome = await this.placeGoalOnTarget(agentId, goal, current);
     return outcome === "placed" ? null : notice(outcome, goal.objective);
   }
 
-  /** Sets a thread's goal on its new session, which offers goals and now holds `current`. */
+  /** Pauses an active goal the new account still holds from an earlier visit. True when it did. */
+  private async pauseStaleGoal(
+    agentId: string,
+    current: import("@getpaseo/protocol/agent-goals").AgentGoal | null | undefined,
+  ): Promise<boolean> {
+    if (current?.status !== "active") return false;
+    await this.withinGoalStep(
+      agentId,
+      "pause a goal from an earlier visit",
+      this.setAgentGoal(agentId, { status: "paused" }, { recordSubmission: false }),
+    );
+    return true;
+  }
+
+  /**
+   * Sets a thread's goal on a new account's session, which offers goals and now holds `current`.
+   * A goal the account kept from an earlier visit is cleared first, whatever it says, so the
+   * goal set here starts from zero against exactly the budget that was left. Setting it over
+   * the old one would depend on whether the provider keeps the old usage, and either answer
+   * could hand out budget the owner did not give.
+   */
   private async placeGoalOnTarget(
     agentId: string,
     goal: SwitchGoal,
     current: import("@getpaseo/protocol/agent-goals").AgentGoal | null,
   ): Promise<"placed" | "failed" | "spent"> {
-    const set = async (input: import("@getpaseo/protocol/agent-goals").AgentGoalSetInput) => {
-      const state = await this.withinGoalStep(
+    const remaining =
+      goal.tokenBudget === null ? null : Math.floor(goal.tokenBudget - goal.tokensUsed);
+    // A budget is a limit the owner set. Another account must not give it out again.
+    if (goal.status === "budgetLimited" || (remaining !== null && remaining <= 0)) {
+      await this.pauseStaleGoal(agentId, current);
+      return "spent";
+    }
+    if (current) {
+      const cleared = await this.withinGoalStep(
+        agentId,
+        "clear a goal from an earlier visit",
+        this.clearAgentGoal(agentId),
+      );
+      if (cleared === GOAL_STEP_FAILED) return "failed";
+    }
+    const objective = goal.objective.slice(0, GOAL_OBJECTIVE_MAX_CHARS);
+    const set = (input: import("@getpaseo/protocol/agent-goals").AgentGoalSetInput) =>
+      this.withinGoalStep(
         agentId,
         "set the goal",
         this.setAgentGoal(agentId, input, { recordSubmission: false }),
       );
-      return state !== GOAL_STEP_FAILED && state.goal?.status === "paused" ? "placed" : "failed";
-    };
-    if (current?.objective === goal.objective) {
-      // The goal is already here: the session resumed on its own account, or the thread came
-      // back to an account that still holds it. It must not run there unless it was running.
-      if (current.status !== "active" || goal.status === "active") return "placed";
-      return set({ status: "paused" });
-    }
-    const remaining = goal.tokenBudget === null ? null : goal.tokenBudget - goal.tokensUsed;
-    // A budget is a limit the owner set. Another account must not give it out again.
-    if (goal.status === "budgetLimited" || (remaining !== null && remaining <= 0)) return "spent";
-    const objective = goal.objective.slice(0, GOAL_OBJECTIVE_MAX_CHARS);
-    return set({ objective, status: "paused", tokenBudget: remaining });
+    let state = await set({ objective, status: "paused", tokenBudget: remaining });
+    // A provider that set the goal but left it running gets one plain request to pause it.
+    if (state !== GOAL_STEP_FAILED && state.goal && state.goal.status !== "paused")
+      state = await set({ status: "paused" });
+    return state !== GOAL_STEP_FAILED && state.goal?.status === "paused" ? "placed" : "failed";
   }
 
   /** Records on the switch, before its marker is shown, what became of the thread's goal. */
@@ -6188,11 +6233,14 @@ export class AgentManager {
     record: ProfileSwitchRecord,
     goalNotice: GoalNotice,
   ): ProfileSwitchRecord {
-    const marked = { ...record, marker: { ...record.marker, goalNotice } };
     const agent = this.requireSessionAgent(agentId);
-    agent.profileSwitches = (agent.profileSwitches ?? []).map((entry) =>
-      entry.marker.switchId === record.marker.switchId ? marked : entry,
-    );
+    // Only the marker changes: a turn may have confirmed or failed the carry meanwhile.
+    let marked = { ...record, marker: { ...record.marker, goalNotice } };
+    agent.profileSwitches = (agent.profileSwitches ?? []).map((entry) => {
+      if (entry.marker.switchId !== record.marker.switchId) return entry;
+      marked = Object.assign({}, entry, { marker: { ...entry.marker, goalNotice } });
+      return marked;
+    });
     this.enqueueBackgroundPersist(agent);
     return marked;
   }

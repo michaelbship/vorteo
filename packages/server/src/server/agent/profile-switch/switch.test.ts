@@ -82,6 +82,7 @@ interface ServiceScript {
 class GoalStore extends Map<string, AgentGoal> {
   refusesSet = false;
   neverAnswers = false;
+  neverSets = false;
 }
 
 /** Goals as Codex keeps them: in the account's own store, by native thread. */
@@ -98,6 +99,7 @@ function storedGoals(store: GoalStore, threadId: string): AgentGoals {
     read: () => (store.neverAnswers ? new Promise(() => {}) : Promise.resolve(state())),
     set: async (input) => {
       if (store.refusesSet) throw new Error("The account refused the goal");
+      if (store.neverSets) return new Promise(() => {});
       const current = store.get(threadId);
       const objective = input.objective ?? current?.objective;
       if (!objective) throw new Error("A new goal needs an objective");
@@ -3920,7 +3922,7 @@ const RETYPE = { reason: "unsupported", objective: GOAL, command: "/goal" };
 
 interface GoalMove {
   from: "codex" | "claude";
-  to: "codex" | "codex-second" | "claude";
+  to: "codex" | "codex-second" | "claude" | "claude-second";
   /** The new account takes the whole session; otherwise it starts a new one. */
   carried?: true;
   /** The thread is closed and moved from its stored record. */
@@ -3928,11 +3930,21 @@ interface GoalMove {
   /** What the goal had used of its 5,000-token budget, and its status. */
   used?: number;
   status?: AgentGoal["status"];
-  targetStore?: "refuses" | "silent";
+  /** A goal the new account still holds for the thread from an earlier visit. */
+  targetHolds?: { objective: string; used: number; status: AgentGoal["status"] };
+  targetStore?: "refuses" | "silent" | "never sets";
   unreadable?: true;
-  /** The budget of the goal set again on the new account, or the note on the switch. */
-  expect: { budget: number | null } | { reason: string; objective?: string; command?: string };
+  /**
+   * The goal on the new account afterwards (its budget and status), "nothing said" when the
+   * goal stayed where it was, or the note on the switch.
+   */
+  expect:
+    | { budget: number | null; status?: AgentGoal["status"] }
+    | "nothing said"
+    | { reason: string; objective?: string; command?: string; held?: AgentGoal["status"] };
 }
+
+const HELD = { objective: GOAL, used: 3000, status: "active" } as const;
 
 test.each<[string, GoalMove]>([
   // Codex keeps a goal in the account's own store, so another account starts without it.
@@ -3969,6 +3981,15 @@ test.each<[string, GoalMove]>([
     },
   ],
   [
+    "Codex to an account that never confirms the goal",
+    {
+      from: "codex",
+      to: "codex-second",
+      targetStore: "never sets",
+      expect: { reason: "failed", objective: GOAL },
+    },
+  ],
+  [
     "Codex, not loaded, to another account",
     {
       from: "codex",
@@ -3979,10 +4000,64 @@ test.each<[string, GoalMove]>([
     },
   ],
   ["Codex to Claude", { from: "codex", to: "claude", expect: RETYPE }],
+  // An account the thread comes back to still holds the goal as it was when the thread left.
+  [
+    "Codex back to an account that still holds the goal",
+    {
+      from: "codex",
+      to: "codex-second",
+      carried: true,
+      used: 1000,
+      targetHolds: HELD,
+      expect: { budget: 4000 },
+    },
+  ],
+  [
+    "Codex, budget spent, back to an account that holds the goal",
+    {
+      from: "codex",
+      to: "codex-second",
+      carried: true,
+      used: 5000,
+      targetHolds: HELD,
+      expect: { reason: "spent", objective: GOAL, held: "paused" },
+    },
+  ],
+  [
+    "Codex, goal finished, back to an account that holds it",
+    {
+      from: "codex",
+      to: "codex-second",
+      carried: true,
+      status: "complete",
+      targetHolds: HELD,
+      expect: { reason: "stale", objective: GOAL, held: "paused" },
+    },
+  ],
+  [
+    "Codex to an account that holds another goal",
+    {
+      from: "codex",
+      to: "codex-second",
+      carried: true,
+      used: 1000,
+      targetHolds: { objective: "An older goal", used: 2000, status: "paused" },
+      expect: { budget: 4000 },
+    },
+  ],
   // Claude Code keeps its /goal inside the session, so it travels only with a carried session.
   [
-    "Claude in a carried session",
-    { from: "claude", to: "claude", carried: true, expect: { ...RETYPE, reason: "carried" } },
+    "Claude to another profile on its own account",
+    { from: "claude", to: "claude", carried: true, expect: "nothing said" },
+  ],
+  [
+    "Claude in a session carried to another account",
+    {
+      from: "claude",
+      to: "claude-second",
+      carried: true,
+      expect: { ...RETYPE, reason: "carried" },
+    },
   ],
   [
     "Claude to a new session, not loaded",
@@ -3997,17 +4072,21 @@ test.each<[string, GoalMove]>([
   const { workdir, storage, codex, second, claude, claudeSecond, cleanup } = await fixture();
   codex.goalStore = new GoalStore();
   second.goalStore = new GoalStore();
-  claude.catalog.models = [{ provider: "claude", id: "model", label: "Model", isDefault: true }];
-  claude.nativeGoalCommand = "/goal";
-  claude.readNativeGoal = async () => {
-    if (move.unreadable) throw new Error("EACCES: the transcript cannot be read");
-    return move.from === "claude" ? GOAL : null;
-  };
-  for (const client of [codex, second, claude]) {
+  for (const client of [claude, claudeSecond]) {
+    client.catalog.models = [
+      { provider: client.provider, id: "model", label: "Model", isDefault: true },
+    ];
+    client.nativeGoalCommand = "/goal";
+    client.readNativeGoal = async () => {
+      if (move.unreadable) throw new Error("EACCES: the transcript cannot be read");
+      return move.from === "claude" ? GOAL : null;
+    };
+  }
+  for (const client of [codex, second, claude, claudeSecond]) {
     client.locateNativeSession = async (handle) => ({
       handle,
       home: `/accounts/${client.provider}`,
-      backend: client.provider === "claude" ? "claude" : "codex",
+      backend: client.provider.startsWith("claude") ? "claude" : "codex",
     });
     client.carryNativeSession = async (source) =>
       move.carried ? { ...source.handle, provider: client.provider } : null;
@@ -4033,22 +4112,28 @@ test.each<[string, GoalMove]>([
       undefined,
       { workspaceId: undefined },
     );
+    let threadId = "";
     if (move.from === "codex") {
       await manager.setAgentGoal(agent.id, {
         objective: GOAL,
         status: "paused",
         tokenBudget: 5000,
       });
-      const [threadId, goal] = [...codex.goalStore.entries()][0]!;
-      codex.goalStore.set(threadId, {
+      const [id, goal] = [...codex.goalStore.entries()][0]!;
+      threadId = id;
+      codex.goalStore.set(id, {
         ...goal,
         tokensUsed: move.used ?? 0,
         status: move.status ?? "paused",
       });
-      await manager.readAgentGoal(agent.id);
+      if (move.targetHolds) {
+        const { objective, used, status } = move.targetHolds;
+        second.goalStore.set(id, { ...goal, objective, tokensUsed: used, status });
+      }
     }
     second.goalStore.refusesSet = move.targetStore === "refuses";
     second.goalStore.neverAnswers = move.targetStore === "silent";
+    second.goalStore.neverSets = move.targetStore === "never sets";
     const config = { provider: move.to, cwd: workdir, model: "model" };
     if (move.notLoaded) {
       await manager.closeAgent(agent.id);
@@ -4070,26 +4155,40 @@ test.each<[string, GoalMove]>([
     }
 
     // Whatever became of the goal, the switch itself finished and shows its marker.
-    const marker = () => manager.getTimelineRows(agent.id).then((rows) => rows.at(-1)?.item);
+    // After a reload the goal's own row can sort beside the marker, so find the marker itself.
+    const marker = async () =>
+      (await manager.getTimelineRows(agent.id)).findLast(
+        (row) => row.item.type === "profile_switch",
+      )?.item;
     expect(await marker()).toMatchObject({ type: "profile_switch", to: { provider: move.to } });
-    if ("budget" in move.expect) {
-      // Set again paused, for the owner to resume, with only what was left of its budget.
+    if (move.expect === "nothing said") {
+      expect(await marker()).not.toHaveProperty("goalNotice");
+    } else if ("budget" in move.expect) {
+      // Set again paused, for the owner to resume, counting from zero against only what was
+      // left of its budget, whatever the account held before.
       expect((await manager.readAgentGoal(agent.id)).goal).toMatchObject({
         objective: GOAL,
         status: "paused",
         tokenBudget: move.expect.budget,
+        tokensUsed: 0,
       });
       expect(await marker()).not.toHaveProperty("goalNotice");
     } else {
-      expect(await marker()).toMatchObject({ goalNotice: move.expect });
-      if (move.to !== "claude")
-        expect(second.goalStore.size + (move.to === "codex" ? codex.goalStore.size : 0)).toBe(0);
+      const { held, ...notice } = move.expect;
+      expect(await marker()).toMatchObject({ goalNotice: notice });
+      // Nothing was set on the new account; a goal it already held is no longer running.
+      const kept = second.goalStore.get(threadId);
+      if (move.targetHolds) {
+        const { objective, used } = move.targetHolds;
+        expect(kept).toMatchObject({ objective, tokensUsed: used, status: held });
+      }
+      if (!move.targetHolds && move.to === "codex-second") expect(second.goalStore.size).toBe(0);
       // The note is still there when the thread is loaded again from disk.
       second.goalStore.neverAnswers = false;
       await manager.flush();
       await manager.reloadAgentSession(agent.id, undefined, { rehydrateFromDisk: true });
       await manager.hydrateTimelineFromProvider(agent.id);
-      expect(await marker()).toMatchObject({ goalNotice: move.expect });
+      expect(await marker()).toMatchObject({ goalNotice: notice });
     }
     await manager.closeAgent(agent.id);
   } finally {

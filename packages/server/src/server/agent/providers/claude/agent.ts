@@ -149,9 +149,6 @@ import { normalizeProviderReplayTimestamp } from "../../provider-history-timesta
 import { ClaudeMemoryPoolError, claudeMemoryPoolDirectory } from "./memory-pool.js";
 import { claudeConfigDir, claudeProjectDirSync, claudeTranscriptPath } from "./project-dir.js";
 import { readClaudeGoal } from "./goal.js";
-
-/** How long reading a session's `/goal` from its transcript may take. */
-const CLAUDE_GOAL_READ_TIMEOUT_MS = 10_000;
 import { carryClaudeSession, readClaudeSettingsEnv, sameFile } from "./session-carry.js";
 import {
   acquireClaudeStartSlot,
@@ -226,6 +223,9 @@ import { toContextBreakdown } from "./context-breakdown.js";
 import { terminateWithTreeKill } from "../../../../utils/tree-kill.js";
 import { execCommand } from "../../../../utils/spawn.js";
 import { composeSystemPromptParts } from "../../system-prompt.js";
+
+/** How long reading a session's `/goal` from its transcript may take. */
+const CLAUDE_GOAL_READ_TIMEOUT_MS = 10_000;
 
 const fsPromises = promises;
 const CLAUDE_SETTING_SOURCES: NonNullable<ClaudeOptions["settingSources"]> = [

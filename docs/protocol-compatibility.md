@@ -135,7 +135,7 @@ new account where the daemon can, and otherwise says what became of it. The opti
 Reasons today are `carried` (the goal lives inside the carried session and the provider decides
 whether it is active there), `unsupported` (the daemon cannot set a goal on the new provider),
 `failed` (the goal could not be set again), `spent` (its budget was used up, so it was not set
-again) and `unchecked` (the goal could not be read when the thread moved). `reason` is a plain string, so a later daemon's reason stays readable;
+again), `stale` (the new account still held an older goal for the thread, now paused) and `unchecked` (the goal could not be read when the thread moved). `reason` is a plain string, so a later daemon's reason stays readable;
 clients show an unknown reason as a plain prompt to check the goal. Older clients strip the field and show a plain
 switch marker. An older daemon strips it from a stored switch on its next write, which loses
 only the note. `COMPAT(agentProfileSwitchGoal)` marks the field and the feature.
