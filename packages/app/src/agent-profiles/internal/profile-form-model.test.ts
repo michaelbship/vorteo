@@ -384,6 +384,21 @@ describe("openAgentProfileForm", () => {
     expect(state.catalogResolution).toBe("idle");
   });
 
+  it("seeds a conversation's reasoning and permission mode, so its settings can become a profile", () => {
+    const state = openAgentProfileForm({
+      mode: "create",
+      seed: {
+        provider: "claude",
+        modelId: "claude-opus-5",
+        thinkingOptionId: "high",
+        modeId: "plan",
+      },
+    }).getState();
+
+    expect(state.thinkingOptionId).toBe("high");
+    expect(state.modeId).toBe("plan");
+  });
+
   it("upgrades a seeded model to catalog labels without touching the selection", () => {
     const model = openAgentProfileForm({
       mode: "create",

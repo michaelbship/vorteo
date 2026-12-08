@@ -70,6 +70,8 @@ interface PresetControlsProps {
   currentFeatures?: readonly AgentFeature[];
   quotaPausedAt?: string;
   onEdit?: () => void;
+  /** Opens the profile editor filled with the conversation's own settings. */
+  onSaveOwnSettings?: () => void;
   disabled: boolean;
   /** Opens the picker on behalf of an action outside the composer. */
   openRequested?: boolean;
@@ -150,6 +152,23 @@ function usePickerFit(
   };
 }
 
+/**
+ * The menu's save entry, offered only while the button captions the conversation's own settings
+ * and no saved profile already has them, so it never makes a duplicate.
+ */
+function useSaveOwnSettings(
+  describesConversation: boolean,
+  matchingProfileName: string | null,
+  onSave: (() => void) | undefined,
+  setOpen: (open: boolean) => void,
+) {
+  const save = useCallback(() => {
+    setOpen(false);
+    onSave?.();
+  }, [onSave, setOpen]);
+  return describesConversation && !matchingProfileName && onSave ? save : undefined;
+}
+
 export function PresetControls({
   inline = false,
   serverId,
@@ -166,6 +185,7 @@ export function PresetControls({
   openRequested = false,
   onOpenRequestHandled,
   desktopPlacement = "top-start",
+  onSaveOwnSettings,
 }: PresetControlsProps) {
   const [openedHere, setOpenedHere] = useState(false);
   const open = openedHere || openRequested;
@@ -300,6 +320,12 @@ export function PresetControls({
     [disabled, profiles, setOpen],
   );
   const closeMenu = useCallback(() => setOpen(false), [setOpen]);
+  const saveOwnSettings = useSaveOwnSettings(
+    describesConversation,
+    configuration.matchingProfileName,
+    onSaveOwnSettings,
+    setOpen,
+  );
   if (inline)
     return (
       <View
@@ -387,6 +413,7 @@ export function PresetControls({
           currentProvider={currentProvider}
           currentModel={currentModel}
           currentThinkingOptionId={currentThinkingOptionId}
+          onSaveOwnSettings={saveOwnSettings}
         />
       </Combobox>
     </View>
