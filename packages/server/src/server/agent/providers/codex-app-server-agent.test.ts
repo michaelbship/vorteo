@@ -3857,6 +3857,25 @@ describe("Codex app-server provider", () => {
         params: { threadId: "held-thread", cwd: "/scratch/cwd", excludeTurns: true },
       },
     ]);
+
+    // An account on its own endpoint defines its model provider only in the per-thread config,
+    // so the copy carries that definition as start and resume do.
+    const customServer = createFakeCodexAppServer();
+    const custom = createProviderWithFakeAppServer(customServer, {
+      runtimeSettings: { env: { OPENAI_BASE_URL: "http://127.0.0.1:9/v1" } },
+      customProvider: { id: "my-codex", label: "My Codex", extends: "codex" },
+    });
+    await custom.forkNativeSession(
+      { provider: "my-codex", sessionId: "held-thread" },
+      { cwd: "/scratch/cwd" },
+    );
+    expect(
+      customServer.requests().find((request) => request.method === "thread/fork")?.params,
+    ).toMatchObject({
+      modelProvider: "paseo:my-codex",
+      config: { model_provider: "paseo:my-codex", model_providers: { "paseo:my-codex": {} } },
+    });
+    customServer.assertNoErrors();
     appServer.assertNoErrors();
   });
 

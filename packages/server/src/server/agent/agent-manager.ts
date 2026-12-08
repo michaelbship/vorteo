@@ -7238,7 +7238,12 @@ export class AgentManager {
         throw new Error("This provider cannot continue a conversation in a copy.");
       const copy = await client.forkNativeSession(original, {
         cwd: record.cwd,
-        env: record.launchEnv,
+        // As on resume: the account's configured home outranks the thread's saved launch env,
+        // so the copy lands in the Codex home the next load reads.
+        env: {
+          ...record.launchEnv,
+          ...this.providerDefinitions.get(record.provider)?.configuredEnv,
+        },
       });
       // The fork takes seconds: change only the saved session, and only if nothing moved it.
       const replaced = await registry.replaceNativeSession(agentId, input.expectedSessionId, {
@@ -7960,7 +7965,12 @@ export class AgentManager {
       }
       const errorMsg =
         visibleError instanceof Error ? visibleError.message : "Failed to start turn";
-      this.runs.settleForegroundStart(pendingRun, { status: "failed", error: errorMsg });
+      // The original error travels as the cause, so a typed refusal reaches the send reply.
+      this.runs.settleForegroundStart(pendingRun, {
+        status: "failed",
+        error: errorMsg,
+        cause: visibleError,
+      });
       try {
         // A terminal rejection belongs after the submitted prompt even though no provider turn exists.
         if (options?.clientMessageId) {
@@ -8585,7 +8595,9 @@ export class AgentManager {
         }
 
         if (currentPendingRun?.start.status === "failed") {
-          finishErr(new Error(currentPendingRun.start.error));
+          finishErr(
+            new Error(currentPendingRun.start.error, { cause: currentPendingRun.start.cause }),
+          );
           return true;
         }
 

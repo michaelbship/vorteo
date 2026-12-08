@@ -9184,8 +9184,12 @@ export class CodexAppServerAgentClient implements AgentClient {
       throw new Error("Private Factory Acceptance sessions cannot be copied.");
     const params: CodexThreadForkParams = { threadId, cwd: options.cwd, excludeTurns: true };
     const custom = this.customProviderConfig();
-    if (custom) params.modelProvider = custom.model_provider;
-    // The thread's own launch environment selects its account's CODEX_HOME.
+    if (custom) {
+      // A provider on its own endpoint is defined only in per-thread config, as on start.
+      params.modelProvider = custom.model_provider;
+      params.config = { ...custom };
+    }
+    // The launch environment, account home last, selects the CODEX_HOME the resume will read.
     const child = await this.spawnAppServer(options.env);
     const client = new CodexAppServerClient(child, this.logger);
     try {
