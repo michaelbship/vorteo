@@ -13,6 +13,7 @@ import { selectSettingsHost } from "@/navigation/settings-presentation";
 import { useHardwareKeyboardPresent } from "@/keyboard";
 import { useAddHost } from "@/hosts/add-host";
 import { FilesSection } from "@/screens/settings/files-section";
+import { ImportConversationsSection } from "@/screens/settings/import-conversations-section";
 import { SidebarStatusRows } from "@/components/sidebar/status-rows";
 import { SidebarFooterBlock } from "@/components/sidebar/footer-rules";
 import { SidebarIdentityFooter } from "@/components/sidebar-identity-footer";
@@ -1067,6 +1068,7 @@ const PANE_RENDERERS: Record<string, (context: PaneContext) => ReactNode> = {
   "workspaces.projects": (context) => (
     <SettingsSection title="Projects">{installationPane("projects")(context)}</SettingsSection>
   ),
+  "workspaces.importConversations": () => <ImportConversationsSection />,
   "workspaces.workspaces": installationPane("workspaces"),
   // A group inside System: its heading sits over the environment rows and the Connections
   // pane right after them, spaced like sections so the two read as one group.
