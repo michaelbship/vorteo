@@ -9872,7 +9872,7 @@ describe("thread tool declaration authority", () => {
       method: "mutateQuestions",
       input: { mutation: { operation: "withdraw", id: "e39c780e-99e8-4a0b-8c56-baf92be34efb" } },
     },
-    { name: "get_thread_goal", method: "readAgentGoal", input: {} },
+    { name: "get_thread_goal", method: "readThreadGoal", input: {} },
     {
       name: "update_thread_goal",
       method: "editOwnGoal",
@@ -9905,6 +9905,7 @@ describe("thread tool declaration authority", () => {
       readQuestions: vi.fn(refuse),
       mutateQuestions: vi.fn(refuse),
       readAgentGoal: vi.fn(refuse),
+      readThreadGoal: vi.fn(refuse),
       editOwnGoal: vi.fn(refuse),
       setAgentGoal: vi.fn(refuse),
     };
