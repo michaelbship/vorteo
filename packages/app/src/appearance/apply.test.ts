@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { darkHighlightColors, resolveSyntaxColors } from "@getpaseo/highlight";
 import { REGISTERED_THEMES } from "@/styles/theme";
-import { applyAppearance, type AppearanceInput } from "./apply";
+import { applyAppearance, applyContributedTheme, type AppearanceInput } from "./apply";
 
 // Override the global react-native-unistyles mock (vitest.setup.ts) so that
 // UnistylesRuntime.updateTheme is a spy that records (themeName, updater) calls.
@@ -12,6 +12,8 @@ const { runtime, updateTheme } = vi.hoisted(() => {
       themeName: undefined as string | undefined,
       updateTheme: updateThemeSpy,
       getTheme: vi.fn(),
+      setTheme: vi.fn(),
+      setAdaptiveThemes: vi.fn(),
     },
     updateTheme: updateThemeSpy,
   };
@@ -42,6 +44,7 @@ interface FakeTheme {
   };
   lineHeight: { diff: number };
   contentMaxWidth: number;
+  shape?: Record<string, number>;
   colors: { foreground: string; syntax: Record<string, string> };
 }
 
@@ -149,6 +152,40 @@ describe("applyAppearance", () => {
     }
   });
 
+  it("keeps a selected plugin theme's own typeface in its slot", () => {
+    const authored = REGISTERED_THEMES.pluginDark;
+    const contributedTheme = {
+      ...authored,
+      fontFamily: { ...authored.fontFamily, ui: "contributed-ui" },
+    };
+
+    applyAppearance(makeInput({ contributedTheme }));
+
+    expect(runCapturedUpdater(ALL_THEME_KEYS.indexOf("pluginDark")).fontFamily.ui).toBe(
+      "contributed-ui",
+    );
+  });
+
+  it("keeps a plugin theme's shape, the default on touch, and grows it with the text size", () => {
+    const authored = REGISTERED_THEMES.pluginDark;
+    const contributedTheme = {
+      ...authored,
+      shape: { ...authored.shape, headerHeight: 36, splitButtonHeight: 26, tabHeight: 28 },
+    };
+    const slot = ALL_THEME_KEYS.indexOf("pluginDark");
+
+    applyAppearance(makeInput({ contributedTheme }));
+    expect(runCapturedUpdater(slot).shape).toEqual(contributedTheme.shape);
+
+    updateTheme.mockClear();
+    applyAppearance(makeInput({ contributedTheme, touch: true }));
+    expect(runCapturedUpdater(slot).shape).toEqual(authored.shape);
+
+    updateTheme.mockClear();
+    applyAppearance(makeInput({ contributedTheme, uiBaseFontSize: 21 }));
+    expect(runCapturedUpdater(slot).shape).toMatchObject({ tabHeight: 42, headerHeight: 48 });
+  });
+
   it("passes a non-empty UI font family through trimmed", () => {
     applyAppearance(makeInput({ uiFontFamily: "  Menlo  " }));
 
@@ -234,6 +271,31 @@ describe("applyAppearance", () => {
     // makeFakeTheme().colorScheme === "dark" -> github resolves to the dark palette.
     expect(runCapturedUpdater().colors.syntax).toEqual(darkHighlightColors);
     expect(runCapturedUpdater().colors.syntax).toEqual(resolveSyntaxColors("github", "dark"));
+  });
+});
+
+describe("applyContributedTheme", () => {
+  beforeEach(() => {
+    updateTheme.mockReset();
+    runtime.setTheme.mockReset();
+  });
+
+  // A plugin theme arrives with the authored sizes. Writing it raw and patching it after it became
+  // active left mounted text at the authored content size on web.
+  it("writes a plugin theme with the user's sizes before selecting its slot", () => {
+    const steps: string[] = [];
+    updateTheme.mockImplementation((key: string) => steps.push(`write ${key}`));
+    runtime.setTheme.mockImplementation((key: string) => steps.push(`select ${key}`));
+
+    applyContributedTheme(
+      REGISTERED_THEMES.pluginDark,
+      makeInput({ contentFontSize: 19, contentMaxWidth: 1000 }),
+    );
+
+    expect(steps).toEqual(["write pluginDark", "select pluginDark"]);
+    const written = runCapturedUpdater();
+    expect(written.fontSize.content).toBe(19);
+    expect(written.contentMaxWidth).toBe(1000);
   });
 });
 

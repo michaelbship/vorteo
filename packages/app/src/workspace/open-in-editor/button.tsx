@@ -298,7 +298,7 @@ const styles = StyleSheet.create((theme) => ({
     flexShrink: 0,
   },
   splitButton: {
-    height: theme.shape.headerControlHeight,
+    height: theme.shape.splitButtonHeight,
     flexDirection: "row",
     alignItems: "stretch",
     borderRadius: theme.shape.controlRadius,
@@ -315,7 +315,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   splitButtonPrimaryIconOnly: {
     borderRadius: theme.shape.controlRadius,
-    width: theme.shape.headerControlHeight,
+    width: theme.shape.splitButtonHeight,
     paddingHorizontal: 0,
     justifyContent: "center",
     position: "relative",
@@ -345,7 +345,7 @@ const styles = StyleSheet.create((theme) => ({
     transform: [{ scale: 0.8 }],
   },
   splitButtonCaret: {
-    width: theme.shape.headerControlHeight,
+    width: theme.shape.splitButtonHeight,
     alignItems: "center",
     justifyContent: "center",
     borderRadius: theme.shape.controlRadius,

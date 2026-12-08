@@ -9,7 +9,11 @@ import { DEFAULT_CLIENT_SETTINGS, type AppSettings } from "./storage";
  */
 export const SETTINGS_RESET_GROUPS = {
   // Zoom sits in the Theme card but lives outside app settings, so the dialog says so.
-  theme: { title: "theme", keys: ["theme", "pluginThemeId"], note: "Zoom is not changed." },
+  theme: {
+    title: "theme",
+    keys: ["theme", "pluginThemeId", "pluginThemeSnapshot"],
+    note: "Zoom is not changed.",
+  },
   fonts: {
     title: "fonts",
     keys: ["uiFontFamily", "monoFontFamily", "uiBaseFontSize", "contentFontSize", "codeFontSize"],

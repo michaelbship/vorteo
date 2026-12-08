@@ -830,6 +830,25 @@ contract. Unistyles needs every theme name at `StyleSheet.configure` time, so
 provider rewrites the matching slot when the selection changes. See [unistyles.md](unistyles.md)
 for the runtime-patching rules the appearance settings share.
 
+Optional fields refine the expansion. Extra `colors` set derived tones the small palette otherwise
+infers, `status` replaces the status family (badge tints derive from it), `statusMarks: "colored"`
+maps the [signal tokens](design.md#1-character) to that status family, `projectIcons: "color"`
+drops the grayscale filter, and `font: "system"` uses the platform's interface font instead of the
+app's. `shape` sets the desktop [shape tokens](design.md#1-character): each field may only shrink its
+default, within 24px and the default height, with a header of at least 28px that fits its controls;
+undefined fields keep their defaults. Every field defaults to the value the palette derived before,
+so existing plugins render unchanged. The parser drops fields it does not know at every level, so a
+theme that only adds fields still loads with the fields this version supports; a new option for an
+existing field or a value outside this version's bounds still fails it. Every installed theme is
+built while the app renders, so `collectPluginThemes` leaves out, with a warning, a theme whose
+colors cannot be built rather than letting it take the interface down. `applyContributedTheme` writes the
+selected theme into its slot with the user's typography applied over the theme's own typeface, and
+`resolveThemeShape` gives both the slot and `useThemeShape()` the same shape: the default on touch
+and compact layouts, and on pointer layouts the theme's shape with its heights grown by the
+interface text size, never past the default. The
+theme carries no plugin-supplied free text: on web, Unistyles writes every theme string into one
+shared stylesheet, where an unbalanced quote would break the rules after it.
+
 `addTheme` is a client registration and belongs in `index.client.tsx`. A client that predates it
 cannot evaluate that entry. Daemons advertise
 `features.pluginThemes` in `server_info`; the plugin theme catalog is the one place the app reads it, and
@@ -843,6 +862,16 @@ not repaint the app. Without a preference the sorted registry snapshot decides, 
 stable rather than arrival-ordered. The app resolves that id
 against the installed catalog on every change; an id nothing contributes falls back to the default
 preference instead of painting the reserved slot's placeholder colors.
+
+Plugins load only after their host connects, so the app also remembers the live selected theme as
+`pluginThemeSnapshot`: its id, host, resolved name and contribution. At startup, while that host's
+plugin catalog is still loading, `resolveSelectedPluginTheme` paints the remembered copy, validated
+again, so a reload keeps the theme instead of flashing the default. The live theme replaces it as
+soon as it arrives; if the host answers without it, is no longer configured on this device (removed,
+or back with a new server id), or the copy no longer validates, the app falls back as above. A
+configured host that never connects keeps its catalog loading, so its remembered theme stays until
+the host answers or the user picks another theme. A plugin update that changes the theme refreshes
+the copy.
 
 Existing plugin authors should follow the standalone [v0.8 runtime-entry migration guide](../public-docs/plugins/migration.md).
 

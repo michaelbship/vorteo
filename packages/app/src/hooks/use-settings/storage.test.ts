@@ -868,6 +868,30 @@ describe("saveAppSettings", () => {
     expect(loaded.pluginThemeId).toBe("catppuccin/theme/mocha");
   });
 
+  // Startup paints the remembered plugin theme before plugins load; a damaged copy must load as
+  // nothing rather than reach the theme builder.
+  it("persists the remembered plugin theme and drops a damaged one", async () => {
+    const deps = makeDeps();
+    const queryClient = new QueryClient();
+    const pluginThemeSnapshot = {
+      id: "catppuccin/theme/mocha",
+      serverId: "host-a",
+      name: "Catppuccin Mocha",
+      contribution: { id: "mocha", name: "Catppuccin Mocha", appearance: "dark", colors: {} },
+    };
+
+    await saveAppSettings({ queryClient, updates: { pluginThemeSnapshot }, deps });
+    expect((await loadAppSettingsFromStorage(deps)).pluginThemeSnapshot).toEqual(
+      pluginThemeSnapshot,
+    );
+
+    await deps.storage.setItem(
+      APP_SETTINGS_KEY,
+      JSON.stringify({ theme: "plugin", pluginThemeSnapshot: { id: 3 } }),
+    );
+    expect((await loadAppSettingsFromStorage(deps)).pluginThemeSnapshot).toBeNull();
+  });
+
   // The row items are written as one object through one strict schema, so an item the schema
   // does not know does not just fail to persist itself — it takes every sibling toggle with it.
   it.each(SIDEBAR_ROW_ITEMS)("persists the %s row item being switched off", async (item) => {

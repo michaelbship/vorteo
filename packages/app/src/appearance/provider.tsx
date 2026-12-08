@@ -25,15 +25,19 @@ import {
   type AppSettings,
 } from "@/hooks/use-settings";
 import {
+  pluginThemeSnapshot,
   rememberPluginThemeHost,
+  resolveSelectedPluginTheme,
   usePluginThemeCatalog,
   type PluginThemeOption,
 } from "@/plugins/themes";
+import { usePluginCatalogStatus } from "@/plugins/registry";
+import { useHostRegistryLoaded, useHosts } from "@/runtime/host-runtime";
 import {
-  PLUGIN_THEME_NAMES,
   PLUGIN_THEME_PREFERENCE,
   THEME_TO_UNISTYLES,
   REGISTERED_THEMES,
+  resolveThemeShape,
   themeShapeFor,
 } from "@/styles/theme";
 import { ThemeShapeContext } from "./shape";
@@ -41,7 +45,7 @@ import { isWeb } from "@/constants/platform";
 import { useColorScheme } from "react-native";
 import { applyShellAppearance, applyShellTopChrome } from "./apply-shell";
 import { useIsCompactFormFactor } from "@/constants/layout";
-import { applyAppearance } from "./apply";
+import { applyAppearance, applyContributedTheme } from "./apply";
 import type { AppearanceId } from "@/styles/appearance-catalog";
 import { AppearanceSystemBars } from "./system-bars";
 
@@ -49,11 +53,6 @@ interface ContributedThemes {
   options: PluginThemeOption[];
   selected: PluginThemeOption | null;
   select: (option: PluginThemeOption) => void;
-}
-
-interface ApplyThemeInput {
-  preference: AppSettings["theme"];
-  contributedTheme: PluginThemeOption | null;
 }
 
 const ThemePreviewActiveContext = createContext(false);
@@ -73,15 +72,7 @@ export function useThemePreview() {
 
 const ContributedThemesContext = createContext<ContributedThemes | null>(null);
 
-function applyTheme({ preference, contributedTheme }: ApplyThemeInput): void {
-  if (contributedTheme) {
-    const themeName = PLUGIN_THEME_NAMES[contributedTheme.theme.colorScheme];
-    UnistylesRuntime.updateTheme(themeName, () => contributedTheme.theme);
-    UnistylesRuntime.setAdaptiveThemes(false);
-    UnistylesRuntime.setTheme(themeName);
-    return;
-  }
-
+function applyBuiltInTheme(preference: AppSettings["theme"]): void {
   const builtInPreference =
     preference === PLUGIN_THEME_PREFERENCE ? DEFAULT_THEME_PREFERENCE : preference;
   if (builtInPreference === "auto") {
@@ -130,18 +121,44 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
   }, [isLoading, preview, settings.theme]);
 
   const options = usePluginThemeCatalog();
+  const snapshotHostStatus = usePluginCatalogStatus(settings.pluginThemeSnapshot?.serverId ?? "");
+  const hosts = useHosts();
+  const hostsLoaded = useHostRegistryLoaded();
+  const configuredHosts = useMemo(
+    () => (hostsLoaded ? new Set(hosts.map((host) => host.serverId)) : null),
+    [hosts, hostsLoaded],
+  );
   const selected = useMemo(() => {
     if (settings.theme !== PLUGIN_THEME_PREFERENCE) return null;
-    return options.find((option) => option.id === settings.pluginThemeId) ?? null;
-  }, [options, settings.pluginThemeId, settings.theme]);
+    return resolveSelectedPluginTheme({
+      pluginThemeId: settings.pluginThemeId,
+      snapshot: settings.pluginThemeSnapshot,
+      options,
+      snapshotHostStatus,
+      configuredHosts,
+    });
+  }, [
+    configuredHosts,
+    options,
+    settings.pluginThemeId,
+    settings.pluginThemeSnapshot,
+    settings.theme,
+    snapshotHostStatus,
+  ]);
+
+  // Remember the live selected theme, so the next start paints it before plugins load. A plugin
+  // update that changes the theme refreshes the copy.
+  useEffect(() => {
+    if (isLoading || !selected || !options.includes(selected)) return;
+    const next = pluginThemeSnapshot(selected);
+    if (JSON.stringify(next) === JSON.stringify(settings.pluginThemeSnapshot)) return;
+    void updateSettings({ pluginThemeSnapshot: next });
+  }, [isLoading, options, selected, settings.pluginThemeSnapshot, updateSettings]);
 
   useEffect(() => {
     if (isLoading) return;
-    applyTheme({
-      preference: preview ?? settings.theme,
-      contributedTheme: preview ? null : selected,
-    });
-    applyAppearance({
+    const appearance = {
+      contributedTheme: preview ? undefined : selected?.theme,
       touch,
       ...vortonAppearance(
         {
@@ -156,7 +173,10 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
         },
         touch,
       ),
-    });
+    };
+    if (!preview && selected) applyContributedTheme(selected.theme, appearance);
+    else applyBuiltInTheme(preview ?? settings.theme);
+    applyAppearance(appearance);
     applyShellAppearance(
       preview
         ? REGISTERED_THEMES[UnistylesRuntime.themeName ?? "dark"]
@@ -193,7 +213,15 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
     [updateSettings],
   );
   const value = useMemo(() => ({ options, selected, select }), [options, selected, select]);
-  const shape = themeShapeFor(preview ?? settings.theme, touch);
+  // The same shape the appearance updater writes, for layout math outside stylesheets: the
+  // selected plugin theme's, or the built-in appearance's own.
+  const authoredShape =
+    !preview && selected ? selected.theme.shape : themeShapeFor(preview ?? settings.theme);
+  const shape = useMemo(
+    () =>
+      resolveThemeShape({ shape: authoredShape, touch, uiBaseFontSize: settings.uiBaseFontSize }),
+    [authoredShape, touch, settings.uiBaseFontSize],
+  );
 
   // The first settings load changes appearance keys. Mount screens only after applying it
   // so startup does not destroy and recreate an already-visible workspace.

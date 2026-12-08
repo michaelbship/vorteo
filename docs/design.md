@@ -17,17 +17,21 @@ status signals and terminal output readable.
 
 Two Classic appearances, Classic and Classic Light, carry upstream Paseo's palette and the
 system font for owners who prefer it. They are appearances, not a product mode: every component
-renders the same tree and reads the same tokens. An appearance authors three things beyond its
-palette, all in `packages/app/src/styles/theme.ts`:
+renders the same tree and reads the same tokens. Two token groups beyond the palette describe how
+the chrome looks, in `packages/app/src/styles/theme.ts`:
 
-- **Shape tokens** (`theme.shape`): panel and control radii, toolbar and tab heights, tab padding.
-  The Vorton themes use `VORTON_SHAPE`; the Classic pair uses `CLASSIC_SHAPE`, Paseo's pointer
-  sizes. The appearance updater substitutes `VORTON_SHAPE` on touch and compact layouts, so
-  primary targets stay 44px there in every appearance. Layout math that cannot live in a
+- **Shape tokens** (`theme.shape`): panel and control radii, sidebar control, header, split-button
+  and tab heights, tab padding and the gap inside a tab. Each field in `ThemeShape` names exactly
+  what it moves. The Vorton themes use `VORTON_SHAPE`; the Classic pair uses `CLASSIC_SHAPE`,
+  Paseo's pointer sizes; a plugin theme may author a more compact set for pointer layouts. Touch
+  and compact layouts always use `VORTON_SHAPE`, so primary targets stay 44px, and compact heights
+  grow with the interface text size up to the default. Layout math that cannot live in a
   stylesheet reads the same values from `useThemeShape()`.
 - **Signal tokens** (`footnote*`, `glyph*`, `artworkFilter`): how loudly diff stats, CI and
   service footnotes, the merged pull-request glyph, the context meter and project icons speak.
-  The Vorton themes keep them in the text tones; the Classic pair maps them to status colors.
+  The Vorton themes keep them in the text tones and show project icons in grayscale; the Classic
+  pair, and a [plugin theme](plugins.md#contribute-a-theme) that asks for it, map them to the
+  status family and show project icons in color.
 - **Palette exceptions.** The Classic pair is not part of the Vorton reference. Dark `surface3`
   and light `foregroundMuted` differ from upstream so muted and status text reach 4.5:1 on
   raised surfaces.

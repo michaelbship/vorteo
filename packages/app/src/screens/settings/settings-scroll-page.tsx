@@ -1048,7 +1048,10 @@ function SearchResultRow({
 }
 
 const styles = StyleSheet.create((theme) => ({
-  searchField: { height: theme.shape.controlHeight, borderRadius: theme.shape.controlRadius },
+  searchField: {
+    height: theme.shape.sidebarControlHeight,
+    borderRadius: theme.shape.controlRadius,
+  },
   compactSearchField: {
     flex: 1,
     height: SIDEBAR_CONTROL_HEIGHT,

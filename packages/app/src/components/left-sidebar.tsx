@@ -543,7 +543,9 @@ function SidebarToolbar({
   const panelWidth = useSidebarWidth();
   const besideWindowFit =
     windowInset > 0
-      ? sidebarToolbarFit(panelWidth - SIDEBAR_TOOLBAR_GROUP_GAP * 2 - windowInset)
+      ? sidebarToolbarFit({
+          availableWidth: panelWidth - SIDEBAR_TOOLBAR_GROUP_GAP * 2 - windowInset,
+        })
       : null;
   const handleNewFolder = useCreateSidebarFolderAction(ROOT_FOLDER_SCOPE, null);
   const setCommandCenterOpen = useKeyboardShortcutsStore((state) => state.setCommandCenterOpen);
@@ -591,19 +593,25 @@ function SidebarToolbar({
   const width = useSidebarWidth();
   // Start from the panel width so the first frame is close, then follow the toolbar's real width.
   // Only the fitting button count is stored, so dragging rerenders when a button appears or hides.
-  const { controlHeight: toolbarButtonSize } = useThemeShape();
+  const { sidebarControlHeight: toolbarButtonSize } = useThemeShape();
   const toolbarWidth = useRef(width - SIDEBAR_TOOLBAR_GROUP_GAP * 2);
-  const [fit, setFit] = useState(() => sidebarToolbarFit(toolbarWidth.current, toolbarButtonSize));
+  const [fit, setFit] = useState(() =>
+    sidebarToolbarFit({ availableWidth: toolbarWidth.current, buttonSize: toolbarButtonSize }),
+  );
   const measureToolbar = useCallback(
     (event: LayoutChangeEvent) => {
       toolbarWidth.current = event.nativeEvent.layout.width;
-      setFit(sidebarToolbarFit(toolbarWidth.current, toolbarButtonSize));
+      setFit(
+        sidebarToolbarFit({ availableWidth: toolbarWidth.current, buttonSize: toolbarButtonSize }),
+      );
     },
     [toolbarButtonSize],
   );
   // An appearance change resizes the buttons without resizing the toolbar.
   useEffect(() => {
-    setFit(sidebarToolbarFit(toolbarWidth.current, toolbarButtonSize));
+    setFit(
+      sidebarToolbarFit({ availableWidth: toolbarWidth.current, buttonSize: toolbarButtonSize }),
+    );
   }, [toolbarButtonSize]);
   const {
     showHistory,
@@ -927,10 +935,13 @@ function MobileSidebar({
       styles.mobileToolbarBand,
       inlineUnistylesStyle({
         height:
-          insetsTop + spacingInset + (touch ? 44 : theme.shape.controlHeight) + theme.spacing[1],
+          insetsTop +
+          spacingInset +
+          (touch ? 44 : theme.shape.sidebarControlHeight) +
+          theme.spacing[1],
       }),
     ],
-    [insetsTop, spacingInset, touch, theme.spacing, theme.shape.controlHeight],
+    [insetsTop, spacingInset, touch, theme.spacing, theme.shape.sidebarControlHeight],
   );
 
   const navigation = useMemo(
@@ -1453,7 +1464,7 @@ const styles = StyleSheet.create((theme) => ({
   sidebarToolbar: {
     paddingHorizontal: 0,
     gap: 0,
-    height: theme.shape.controlHeight + theme.spacing[1],
+    height: theme.shape.sidebarControlHeight + theme.spacing[1],
     paddingTop: 0,
     paddingBottom: theme.spacing[1],
     borderTopWidth: 0,
@@ -1496,8 +1507,8 @@ const styles = StyleSheet.create((theme) => ({
   },
   footerIconButton: {
     borderRadius: theme.shape.controlRadius,
-    width: theme.shape.controlHeight,
-    height: theme.shape.controlHeight,
+    width: theme.shape.sidebarControlHeight,
+    height: theme.shape.sidebarControlHeight,
     alignItems: "center",
     justifyContent: "center",
     paddingVertical: theme.spacing[1],

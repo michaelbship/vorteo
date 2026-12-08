@@ -4,8 +4,9 @@ import {
   DEFAULT_UI_FONT_STACK,
   DEFAULT_MONO_FONT_STACK,
   FONT_SIZE,
+  PLUGIN_THEME_NAMES,
   REGISTERED_THEMES,
-  VORTON_SHAPE,
+  resolveThemeShape,
   type Theme,
 } from "@/styles/theme";
 import { applyRootUiFont } from "./apply-root-font";
@@ -29,8 +30,18 @@ export interface AppearanceInput {
   codeFontSize: number; // already clamped
   contentMaxWidth: number; // already clamped, default resolved
   syntaxTheme: SyntaxThemeId;
-  /** Touch and compact layouts keep the Vorton shape, whatever the appearance authors. */
+  /** The selected plugin theme; its slot keeps this theme's own typeface and shape. */
+  contributedTheme?: Theme;
+  /** Touch and compact layouts keep the default shape, whatever the theme authors. */
   touch?: boolean;
+}
+
+type ThemeKey = keyof typeof REGISTERED_THEMES;
+
+/** The theme a slot was authored from: the registry, or the plugin theme written into its slot. */
+function authoredTheme(key: ThemeKey, contributed: Theme | undefined): Theme {
+  if (contributed && key === PLUGIN_THEME_NAMES[contributed.colorScheme]) return contributed;
+  return REGISTERED_THEMES[key];
 }
 
 /**
@@ -61,6 +72,74 @@ function scaleFontSize(
   };
 }
 
+/** The user's appearance values for one theme, resolved against its authored typography and shape. */
+function appearanceValues(input: AppearanceInput, authored: Pick<Theme, "fontFamily" | "shape">) {
+  const uiOverride = input.dataSaver
+    ? "system-ui, -apple-system, BlinkMacSystemFont, sans-serif"
+    : input.uiFontFamily.trim();
+  const mono = input.dataSaver
+    ? "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace"
+    : input.monoFontFamily.trim() || DEFAULT_MONO_FONT_STACK;
+  return {
+    fontFamily: {
+      ui: uiOverride || authored.fontFamily.ui,
+      display: uiOverride || authored.fontFamily.display,
+      mono,
+    },
+    shape: resolveThemeShape({
+      shape: authored.shape,
+      touch: input.touch ?? false,
+      uiBaseFontSize: input.uiBaseFontSize,
+    }),
+    fontSize: scaleFontSize(input.uiBaseFontSize, input.contentFontSize, input.codeFontSize),
+    diffLineHeight: Math.round(input.codeFontSize * 1.5), // couple to code size
+    contentMaxWidth: input.contentMaxWidth,
+    syntaxTheme: input.syntaxTheme,
+  };
+}
+
+type AppearanceValues = ReturnType<typeof appearanceValues>;
+
+function withAppearance(t: Theme, values: AppearanceValues): Theme {
+  // Read authored defaults, not the previously patched runtime theme, so
+  // clearing a custom family restores this theme's own typography.
+  const lineHeight = { ...t.lineHeight, diff: values.diffLineHeight };
+  if (t.colorScheme === "light") {
+    return {
+      ...t,
+      fontFamily: values.fontFamily,
+      fontSize: values.fontSize,
+      shape: values.shape,
+      lineHeight,
+      contentMaxWidth: values.contentMaxWidth,
+      colors: { ...t.colors, syntax: resolveSyntaxColors(values.syntaxTheme, t.colorScheme) },
+    };
+  }
+  return {
+    ...t,
+    fontFamily: values.fontFamily,
+    fontSize: values.fontSize,
+    shape: values.shape,
+    lineHeight,
+    contentMaxWidth: values.contentMaxWidth,
+    colors: { ...t.colors, syntax: resolveSyntaxColors(values.syntaxTheme, t.colorScheme) },
+  };
+}
+
+/**
+ * Write a plugin theme into its reserved slot with the user's appearance already applied, then
+ * select it, so the slot is never active with the theme's authored sizes. On web, numeric tokens
+ * are baked into per-class rules; a raw write followed by a patch after selection left mounted
+ * text at the authored content size.
+ */
+export function applyContributedTheme(theme: Theme, input: AppearanceInput): void {
+  const key = PLUGIN_THEME_NAMES[theme.colorScheme];
+  const values = appearanceValues(input, theme);
+  UnistylesRuntime.updateTheme(key, () => withAppearance(theme, values));
+  UnistylesRuntime.setAdaptiveThemes(false);
+  UnistylesRuntime.setTheme(key);
+}
+
 /**
  * Patch every registered Unistyles theme with the user's appearance choices.
  * All keys in `ALL_THEME_KEYS` are patched because the active theme can change
@@ -68,18 +147,11 @@ function scaleFontSize(
  * always current and makes ordering vs `setTheme`/`setAdaptiveThemes` irrelevant.
  *
  * The updater preserves the active theme wholesale (surfaces, accents,
- * terminal) and only patches the font ramp, content width, and syntax palette.
+ * terminal) and only patches the font ramp, content width, syntax palette and shape.
  * `updateTheme` replaces the stored theme rather than merging, so we spread
  * `...t` first.
  */
 export function applyAppearance(input: AppearanceInput): void {
-  const uiOverride = input.dataSaver
-    ? "system-ui, -apple-system, BlinkMacSystemFont, sans-serif"
-    : input.uiFontFamily.trim();
-  const mono = input.dataSaver
-    ? "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace"
-    : input.monoFontFamily.trim() || DEFAULT_MONO_FONT_STACK;
-  const diffLineHeight = Math.round(input.codeFontSize * 1.5); // couple to code size
   const activeTheme = UnistylesRuntime.themeName;
   // Unistyles web emits after each registry patch. Updating the mounted theme
   // first ensures subscribers receive its new numeric tokens in this render;
@@ -90,23 +162,16 @@ export function applyAppearance(input: AppearanceInput): void {
 
   for (const key of themeKeys) {
     const current = UnistylesRuntime.getTheme(key);
-    const authored = REGISTERED_THEMES[key].fontFamily;
-    const fontFamily = {
-      ui: uiOverride || authored.ui,
-      display: uiOverride || authored.display,
-      mono,
-    };
-    const fontSize = scaleFontSize(input.uiBaseFontSize, input.contentFontSize, input.codeFontSize);
-    const shape = input.touch ? VORTON_SHAPE : REGISTERED_THEMES[key].shape;
+    const values = appearanceValues(input, authoredTheme(key, input.contributedTheme));
     // Even an unchanged updateTheme emits subscriptions and rebuilds web CSS.
     // Compare the live theme, rather than cached inputs, so plugin replacements
     // still receive the user's typography and syntax preferences.
     if (
-      equalValues(current.fontFamily, fontFamily) &&
-      equalValues(current.fontSize, fontSize) &&
-      equalValues(current.shape, shape) &&
-      current.lineHeight.diff === diffLineHeight &&
-      current.contentMaxWidth === input.contentMaxWidth &&
+      equalValues(current.fontFamily, values.fontFamily) &&
+      equalValues(current.fontSize, values.fontSize) &&
+      equalValues(current.shape, values.shape) &&
+      current.lineHeight.diff === values.diffLineHeight &&
+      current.contentMaxWidth === values.contentMaxWidth &&
       equalValues(
         current.colors.syntax,
         resolveSyntaxColors(input.syntaxTheme, current.colorScheme),
@@ -114,38 +179,14 @@ export function applyAppearance(input: AppearanceInput): void {
     ) {
       continue;
     }
-    UnistylesRuntime.updateTheme(key, (t) => {
-      // Read authored defaults, not the previously patched runtime theme, so
-      // clearing a custom family restores this theme's own typography.
-      const lineHeight = { ...t.lineHeight, diff: diffLineHeight };
-      if (t.colorScheme === "light") {
-        return {
-          ...t,
-          fontFamily,
-          fontSize,
-          shape,
-          lineHeight,
-          contentMaxWidth: input.contentMaxWidth,
-          colors: { ...t.colors, syntax: resolveSyntaxColors(input.syntaxTheme, t.colorScheme) },
-        };
-      }
-      return {
-        ...t,
-        fontFamily,
-        fontSize,
-        shape,
-        lineHeight,
-        contentMaxWidth: input.contentMaxWidth,
-        colors: { ...t.colors, syntax: resolveSyntaxColors(input.syntaxTheme, t.colorScheme) },
-      };
-    });
+    UnistylesRuntime.updateTheme(key, (t) => withAppearance(t, values));
   }
 
   // Web: apply the UI font app-wide (RN-web stamps a default font on every text
   // element, so it can't be done through the theme alone). No-op on native.
-  const authored = REGISTERED_THEMES[activeTheme ?? "dark"].fontFamily;
-  applyRootUiFont(
-    uiOverride || authored.ui || DEFAULT_UI_FONT_STACK,
-    uiOverride || authored.display,
+  const { fontFamily } = appearanceValues(
+    input,
+    authoredTheme(activeTheme ?? "dark", input.contributedTheme),
   );
+  applyRootUiFont(fontFamily.ui || DEFAULT_UI_FONT_STACK, fontFamily.display);
 }
