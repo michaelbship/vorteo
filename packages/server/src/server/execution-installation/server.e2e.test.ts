@@ -451,6 +451,41 @@ test("service maintenance status and cancellation require owner access", async (
   expect(summary).toMatchObject({
     serviceMaintenance: { requested: 1, queued: 0, unverified: 0, attention: 0 },
   });
+  // A request an older coordinator left waiting after three failed checks is counted once
+  // while locked, as it is once unlocked, not as both requested and needing attention.
+  const stalled = {
+    ...job,
+    id: randomUUID(),
+    proposal: { ...job.proposal },
+    reconciliation: { attempts: 3, nextCheckAt: new Date(Date.now() + 3_600_000).toISOString() },
+  };
+  stalled.proposal.id = stalled.id;
+  // An approved one is not counted as requested, so it is the one that needs attention.
+  const stalledApproval = {
+    ...stalled,
+    id: randomUUID(),
+    proposal: { ...stalled.proposal },
+    status: "approved" as const,
+    approval: {
+      grantId: randomUUID(),
+      grantRevision: randomUUID(),
+      manifestSha256: "e".repeat(64),
+      proposalSha256: "f".repeat(64),
+      reviewedRevision: randomUUID(),
+      requestRevision: randomUUID(),
+      nativeEvidenceSha256: "0".repeat(64),
+      approvedAt: new Date().toISOString(),
+      dispatchAfter: new Date().toISOString(),
+    },
+  };
+  stalledApproval.proposal.id = stalledApproval.id;
+  new FileBootstrapRequestJournal(f.root).writeLifecycle(
+    [stalled, stalledApproval].map((record) => MaintenanceServiceJobSchema.parse(record)),
+  );
+  expect(await (await f.request("/api/installation/restart-summary")).json()).toMatchObject({
+    serviceMaintenance: { requested: 1, queued: 1, attention: 1 },
+  });
+  new FileBootstrapRequestJournal(f.root).writeLifecycle([job]);
   expect(JSON.stringify(summary)).not.toContain("Private operator reason");
   const listing = await (await f.request(query, "owner-test-password", {})).json();
   expect(listing.jobs[0]).toMatchObject({ id: job.id, revision: job.revision, cancelable: true });

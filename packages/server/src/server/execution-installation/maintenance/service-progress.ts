@@ -142,6 +142,58 @@ export function observeServiceJob(
   if (status === "running") next = failedServiceCheck(next, now);
   return { job: next, proof };
 }
+/** How long an approved request may wait for a completed inspection before it is withdrawn. */
+export const SERVICE_CHECK_CEILING_MS = 30 * 60_000;
+
+/**
+ * A request that was never started and can no longer be: no reservation or consumed intent, and
+ * either its three inspections failed and the wait after the last one has passed, or, approved,
+ * it has gone half an hour without a completed inspection, as while a native read keeps
+ * deferring. Nothing checks it again, so it would wait forever and, approved, hold every restart.
+ */
+export function serviceChecksExhausted(job: MaintenanceServiceJob, now: number): boolean {
+  if (job.status !== "pending" && job.status !== "approved") return false;
+  if (job.reservation || job.effectIntent || !job.reconciliation) return false;
+  if (now < Date.parse(job.reconciliation.nextCheckAt)) return false;
+  if (job.reconciliation.attempts === 3) return true;
+  return (
+    job.status === "approved" &&
+    now - Date.parse(job.approval!.approvedAt) >= SERVICE_CHECK_CEILING_MS
+  );
+}
+/** Withdraws an exhausted request the way Cancel would: nothing was started or changed. */
+export function withdrawExhaustedServiceJob(job: MaintenanceServiceJob): MaintenanceServiceJob {
+  return MaintenanceServiceJobSchema.parse({
+    ...job,
+    revision: randomUUID(),
+    status: "rejected",
+    detail:
+      "Native maintenance could not be checked, so it was not started. Nothing was started or changed, so the request was withdrawn. Ask for it again once the service can be checked.",
+  });
+}
+/**
+ * The routing executor refuses with "; defer" while a native read or dispatch is still active or
+ * construction has not settled (coordinator-bootstrap-maintenance-service-routing.ts). That is a
+ * request to try later, not a failed check.
+ */
+export function isServiceDeferral(error: unknown): boolean {
+  return error instanceof Error && error.message.endsWith("; defer");
+}
+/** Schedules the next inspection after a deferral without using up a check. */
+export function deferredServiceCheck(
+  job: MaintenanceServiceJob,
+  now: number,
+): MaintenanceServiceJob {
+  return MaintenanceServiceJobSchema.parse({
+    ...job,
+    revision: randomUUID(),
+    detail: "Native maintenance is busy. Checking again shortly; nothing has started.",
+    reconciliation: {
+      attempts: job.reconciliation?.attempts ?? 0,
+      nextCheckAt: new Date(now + 45_000).toISOString(),
+    },
+  });
+}
 export function serviceCheckDue(job: MaintenanceServiceJob, now: number): boolean {
   if (!job.reconciliation) return true;
   const retainedObservation = job.status === "running" && job.reservation !== undefined;
