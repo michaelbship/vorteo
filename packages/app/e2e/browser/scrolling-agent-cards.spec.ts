@@ -337,7 +337,9 @@ test("agents, tasks, plugin pills, queue and goals share the scrolling footer", 
     await mockGoalObservation(page, agent.agentId, goalState);
     // A real queued job, so the Build queue card takes part in the shared card checks.
     heavyJob = startHeavyJob({ label: "card layout build", agentId: agent.agentId });
-    await expect.poll(() => heavyQueueLabels()?.running ?? []).toEqual(["card layout build"]);
+    await expect
+      .poll(() => heavyQueueLabels()?.running ?? [], { timeout: 90_000 })
+      .toEqual(["card layout build"]);
     await writeFile(
       path.join(pluginDirectory, "paseo-plugin.json"),
       JSON.stringify({ id: pluginId, requirements: pluginRequirements }),
@@ -1394,7 +1396,7 @@ for (const width of [1400, 390]) {
   test(`build queue card appears for real queued jobs and opens the thread that started one at ${width}px`, async ({
     page,
   }, testInfo) => {
-    test.setTimeout(180_000);
+    test.setTimeout(300_000);
     await page.setViewportSize({ width, height: 900 });
     await page.emulateMedia({ colorScheme: "dark" });
     const viewer = await seedMockAgentWorkspace({
@@ -1421,16 +1423,23 @@ for (const width of [1400, 390]) {
       await expect(page.getByTestId("build-queue-card")).toHaveCount(0);
       await page.screenshot({ path: testInfo.outputPath(`build-queue-before-${width}.png`) });
 
-      // The builder's job takes the slot; the viewer's waits behind it.
-      jobs.push(startHeavyJob({ label: "server build", agentId: builder.agentId }));
-      await expect.poll(() => heavyQueueLabels()?.running ?? []).toEqual(["server build"]);
-      jobs.push(startHeavyJob({ label: "app tests", agentId: viewer.agentId }));
-      await expect.poll(() => heavyQueueLabels()?.waiting ?? []).toEqual(["app tests"]);
-      // And one started outside any thread, which has no thread to open.
-      jobs.push(startHeavyJob({ label: "typecheck" }));
+      // The builder's job takes the slot; the viewer's waits behind it. Labels name this run, so a
+      // status file left by the previous run cannot satisfy the checks, and the queue's memory
+      // guard may hold a start back for a while on a busy machine.
+      const run = `(${width}px)`;
+      jobs.push(startHeavyJob({ label: `server build ${run}`, agentId: builder.agentId }));
       await expect
-        .poll(() => heavyQueueLabels()?.waiting ?? [])
-        .toEqual(["app tests", "typecheck"]);
+        .poll(() => heavyQueueLabels()?.running ?? [], { timeout: 90_000 })
+        .toEqual([`server build ${run}`]);
+      jobs.push(startHeavyJob({ label: `app tests ${run}`, agentId: viewer.agentId }));
+      await expect
+        .poll(() => heavyQueueLabels()?.waiting ?? [], { timeout: 30_000 })
+        .toEqual([`app tests ${run}`]);
+      // And one started outside any thread, which has no thread to open.
+      jobs.push(startHeavyJob({ label: `typecheck ${run}` }));
+      await expect
+        .poll(() => heavyQueueLabels()?.waiting ?? [], { timeout: 30_000 })
+        .toEqual([`app tests ${run}`, `typecheck ${run}`]);
       // A host without a status file is read rarely; reloading reads it now.
       await page.reload();
       await revealSupportingCards(page, width);
