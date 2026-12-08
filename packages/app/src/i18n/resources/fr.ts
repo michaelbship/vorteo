@@ -2444,6 +2444,7 @@ export const fr: TranslationResources = {
   backgroundWork: {
     title: "Travail en arrière-plan",
     runningCount: "{{count}} en cours",
+    endedCount: "{{count}} terminés",
     info: "Commandes et moniteurs que cet agent a laissés tourner après la fin de son tour. Quand l’un d’eux se termine ou signale quelque chose, l’agent est prévenu et ce fil se réveille de lui-même. Ils s’arrêtent si l’environnement d’exécution de l’agent redémarre.",
     kind: {
       command: "Commande en arrière-plan",

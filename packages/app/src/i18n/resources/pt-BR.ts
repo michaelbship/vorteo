@@ -2451,6 +2451,7 @@ export const ptBR: TranslationResources = {
   backgroundWork: {
     title: "Trabalho em segundo plano",
     runningCount: "{{count}} em execução",
+    endedCount: "{{count}} encerrados",
     info: "Comandos e monitores que este agente deixou em execução depois que seu turno terminou. Quando um termina ou relata algo, o agente é avisado e esta conversa acorda sozinha. Eles são encerrados se o ambiente de execução do agente reiniciar.",
     kind: {
       command: "Comando em segundo plano",

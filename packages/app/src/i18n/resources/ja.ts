@@ -2406,6 +2406,7 @@ export const ja: TranslationResources = {
   backgroundWork: {
     title: "バックグラウンド作業",
     runningCount: "{{count}} 件実行中",
+    endedCount: "{{count}} 件終了",
     info: "このエージェントがターン終了後も実行したままにしているコマンドとモニターです。いずれかが終了または報告すると、エージェントに通知され、このスレッドは自動的に再開します。エージェントのランタイムが再起動すると終了します。",
     kind: {
       command: "バックグラウンドコマンド",

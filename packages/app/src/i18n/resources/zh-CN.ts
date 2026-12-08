@@ -2436,6 +2436,7 @@ export const zhCN: TranslationResources = {
   backgroundWork: {
     title: "后台工作",
     runningCount: "{{count}} 个正在运行",
+    endedCount: "{{count}} 个已结束",
     info: "此代理在回合结束后仍保持运行的命令和监视器。其中一个结束或报告内容时，代理会收到通知，此会话会自行唤醒。如果代理的运行时重启，它们会随之结束。",
     kind: {
       command: "后台命令",

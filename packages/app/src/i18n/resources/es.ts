@@ -2542,6 +2542,7 @@ export const es: TranslationResources = {
   backgroundWork: {
     title: "Trabajo en segundo plano",
     runningCount: "{{count}} en ejecución",
+    endedCount: "{{count}} terminados",
     info: "Comandos y monitores que este agente dejó en ejecución al terminar su turno. Cuando uno termina o informa de algo, se avisa al agente y este hilo se reactiva solo. Se detienen si el entorno de ejecución del agente se reinicia.",
     kind: {
       command: "Comando en segundo plano",

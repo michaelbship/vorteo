@@ -2393,6 +2393,7 @@ export const ko: TranslationResources = {
   backgroundWork: {
     title: "백그라운드 작업",
     runningCount: "{{count}}개 실행 중",
+    endedCount: "{{count}}개 종료됨",
     info: "이 에이전트가 턴이 끝난 뒤에도 실행 상태로 둔 명령과 모니터입니다. 하나가 끝나거나 무언가를 보고하면 에이전트에 알림이 가고 이 스레드가 스스로 다시 시작됩니다. 에이전트 런타임이 다시 시작되면 종료됩니다.",
     kind: {
       command: "백그라운드 명령",

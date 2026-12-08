@@ -10,7 +10,7 @@ import {
   STATUS_BUCKET_ORDER,
 } from "@/utils/sidebar-agent-state";
 import type { SubagentRow } from "./select";
-import { orderCardRows } from "@/card-list/order";
+import { foldsEndedRows, orderCardRows } from "@/card-list/order";
 import { isClearableSubagent, isFinishedSubagent } from "./archive-finished";
 import { providerSubagentLifecycleStatus } from "./provider-store";
 
@@ -125,14 +125,11 @@ export function subagentRowKey(row: SubagentRow): string {
 }
 
 /**
- * Finished rows fold behind one line once there are more than this many and something is still
- * live. A few finished rows cost no more room than the line that would hide them.
+ * Finished rows fold behind one line by the rule every card list shares: once there are more
+ * than a few and something is still live. A few cost no more room than the line that hides them.
  */
-export const FINISHED_FOLD_THRESHOLD = 3;
-
 export function foldsFinishedSubagents(groups: GroupedSubagentRows): boolean {
-  const live = groups.needsYou.length + groups.working.length;
-  return live > 0 && groups.finished.length > FINISHED_FOLD_THRESHOLD;
+  return foldsEndedRows(groups.needsYou.length + groups.working.length, groups.finished.length);
 }
 
 /**

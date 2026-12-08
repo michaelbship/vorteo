@@ -2993,6 +2993,7 @@ export const en = {
   backgroundWork: {
     title: "Background work",
     runningCount: "{{count}} running",
+    endedCount: "{{count}} ended",
     info: "Commands and monitors this agent left running after its turn ended. When one finishes or reports something, the agent is told and this thread wakes by itself. They end if the agent’s runtime restarts.",
     kind: {
       command: "Background command",
