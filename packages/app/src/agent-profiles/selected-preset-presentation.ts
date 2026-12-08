@@ -1,7 +1,14 @@
 import type { AgentProfile } from "@getpaseo/protocol/messages";
 import type { ProviderSnapshotEntry } from "@getpaseo/protocol/agent-types";
 import type { ProviderUsageView } from "@/provider-usage/types";
-import { quotaReading } from "@/provider-usage/quota-reading";
+import { familyName, quotaReading } from "@/provider-usage/quota-reading";
+import {
+  ringReading,
+  ringSpokenLabel,
+  type RingLimit,
+  type RingReading,
+} from "@/provider-usage/ring-reading";
+import type { ProviderUsageWindow } from "@/provider-usage/types";
 import { resetCountLabel } from "@/provider-usage/reset-state";
 import { presetNickname } from "./nickname";
 
@@ -52,23 +59,24 @@ export function selectedPresetPresentation(input: SelectionInput) {
   const reading = quotaReading(input.view, providerId, input.now, {
     model: selectedModel(input, definition),
   });
-  const { remaining, statusLabel } = reading;
-  const accountRemaining = ringAccountRemaining(reading);
+  const { statusLabel } = reading;
+  const ring = presetRing(reading, account);
   const showWarning = Boolean(input.selectedProfileId) && Boolean(reading.authRecovery);
   const showRing = Boolean(input.selectedProfileId) && Boolean(reading.window);
   let { accessibilityLabel } = captions;
   if (account) accessibilityLabel += `, account ${account.name}`;
   if (resetLabel) accessibilityLabel += `, ${resetLabel} available`;
   if (showWarning) accessibilityLabel += ", account disconnected, open profiles to reconnect";
-  if (showRing) accessibilityLabel += ringAccessibilityLabel(reading, accountRemaining);
+  if (showRing) accessibilityLabel += ringSpokenLabel(ring, statusLabel);
   return {
     triggerLabel,
     /** The caption lists a conversation's settings, which need more room than a profile name. */
     describesConversation: conversation !== null,
     showWarning,
     showRing,
-    remaining,
-    accountRemaining,
+    /** The number in the ring. */
+    remaining: ring.value,
+    ring,
     statusLabel,
     accessibilityLabel,
   };
@@ -79,9 +87,22 @@ function selectedModel(input: SelectionInput, definition: AgentProfile | undefin
   return input.currentModel ?? input.configuration?.model ?? definition?.model;
 }
 
-/** The ring's outer arc: shown only when the model's own limit is below the account's. */
-function ringAccountRemaining(reading: ReturnType<typeof quotaReading>) {
-  return reading.modelLimit ? reading.accountRemaining : null;
+function ringLimit(window: ProviderUsageWindow | null, name: string): RingLimit | null {
+  if (!window || window.remainingPct === undefined || window.remainingPct === null) return null;
+  return { name, remaining: window.remainingPct, resetsAt: window.resetsAt };
+}
+
+/** The account's own limit and, when the thread's model has one, the model's own limit beside it. */
+function presetRing(
+  reading: ReturnType<typeof quotaReading>,
+  caption: { name: string } | null,
+): RingReading {
+  const name = caption?.name ?? "Account";
+  const family = reading.modelWindow?.claudeModelFamily;
+  const model = ringLimit(reading.modelWindow, family ? familyName(family) : "Model");
+  // Without an account-wide reading, the thread's model shows alone, or "?" without its own
+  // limit; another model's limit is never shown as the account's.
+  return ringReading(ringLimit(reading.accountWindow, name), model);
 }
 
 function selectedAccountCaption(input: SelectionInput, providerId: string | undefined) {
@@ -146,31 +167,4 @@ function selectedResetLabel(input: SelectionInput, providerId: string | undefine
   if (!input.selectedProfileId || !providerId) return null;
   const count = input.resetCounts?.get(providerId);
   return count ? resetCountLabel(count) : null;
-}
-
-function ringAccessibilityLabel(
-  { remaining, statusLabel, modelLimit }: ReturnType<typeof quotaReading>,
-  accountRemaining: number | null,
-) {
-  if (!modelLimit) return usageAccessibilityLabel(remaining, statusLabel);
-  const label = modelLimitAccessibilityLabel(modelLimit.label, remaining, accountRemaining);
-  return statusLabel ? `${label}, ${statusLabel}` : label;
-}
-
-/** ", Weekly · Fable limit 0 percent remaining, other models on this account 60 percent". */
-function modelLimitAccessibilityLabel(
-  label: string,
-  remaining: number | null,
-  accountRemaining: number | null,
-) {
-  const own = `, ${label} limit ${Math.round(remaining ?? 0)} percent remaining`;
-  return accountRemaining === null
-    ? own
-    : `${own}, other models on this account ${Math.round(accountRemaining)} percent`;
-}
-
-function usageAccessibilityLabel(remaining: number | null, statusLabel: string | null) {
-  const remainingLabel =
-    remaining === null ? ", usage unavailable" : `, ${Math.round(remaining)} percent remaining`;
-  return remainingLabel + (statusLabel ? `, ${statusLabel}` : "");
 }

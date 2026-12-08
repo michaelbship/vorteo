@@ -26,6 +26,7 @@ import { useAgentProfiles } from "./internal/use-agent-profiles";
 import { NEW_WORKSPACE_CARD_HEIGHT, useIsCompactFormFactor } from "@/constants/layout";
 import { useVortonTouch } from "@/vorton-touch";
 import { RemainingRing } from "@/provider-usage/remaining-ring";
+import type { RingReading } from "@/provider-usage/ring-reading";
 import { useCompactProfileName } from "./use-compact-profile-name";
 import { canonicalProfileId } from "@getpaseo/protocol/provider-preferences";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
@@ -40,27 +41,56 @@ const PendingSpinner = withUnistyles(LoadingSpinner, (theme) => ({
 }));
 const EMPTY_OPTIONS: { id: string; label: string }[] = [];
 
+/**
+ * The ring's detail: opened by hovering on a computer, or by a held press on a touch screen. The
+ * held press is offered on touch screens only: React Native Web would turn a slow mouse click into
+ * a held press and cancel the menu. The detail closes when the ring hides, so it never reopens by
+ * itself when the ring comes back.
+ */
+function useRingDetail(input: {
+  showRing: boolean;
+  waiting: boolean;
+  showWarning: boolean;
+  touch: boolean;
+}) {
+  const visible = input.showRing && !input.waiting && !input.showWarning;
+  const [open, setOpen] = useState(false);
+  const show = useCallback(() => setOpen(true), []);
+  useEffect(() => {
+    if (!visible) setOpen(false);
+  }, [visible]);
+  return { open: visible && open, setOpen, hold: visible && input.touch ? show : undefined };
+}
+
 function PresetStatusIcon({
   waiting,
   showWarning,
   showRing,
-  remaining,
-  accountRemaining,
+  ring,
   stale,
+  status,
+  detail,
 }: {
   waiting: boolean;
   showWarning: boolean;
   showRing: boolean;
-  remaining: number | null;
-  accountRemaining: number | null;
+  ring: RingReading;
   stale: boolean;
+  status: string | null;
+  detail: ReturnType<typeof useRingDetail>;
 }) {
   if (waiting) return <PendingSpinner size="small" style={styles.pendingRing} />;
   if (showWarning) return <AccountDisconnectedIcon />;
   if (showRing)
     return (
       <View style={styles.ring}>
-        <RemainingRing remaining={remaining} account={accountRemaining} stale={stale} />
+        <RemainingRing
+          ring={ring}
+          stale={stale}
+          status={status}
+          detailOpen={detail.open}
+          onDetailOpenChange={detail.setOpen}
+        />
       </View>
     );
   return null;
@@ -316,8 +346,7 @@ export function PresetControls({
     describesConversation,
     showWarning,
     showRing,
-    remaining,
-    accountRemaining,
+    ring,
     statusLabel,
     accessibilityLabel,
   } = selectedPresetPresentation({
@@ -334,6 +363,12 @@ export function PresetControls({
     reasoningLabel: reasoning?.label,
     configuration,
     currentModel,
+  });
+  const ringDetail = useRingDetail({
+    showRing,
+    waiting: Boolean(profiles.isApplying),
+    showWarning,
+    touch,
   });
   const fit = usePickerFit(desktopPlacement, anchorRef, setOpen);
   const show = fit.show;
@@ -389,6 +424,8 @@ export function PresetControls({
           accessibilityRole="button"
           accessibilityState={triggerAccessibilityState}
           onPress={show}
+          // A held press shows the ring's detail instead of opening the menu; a tap still opens it.
+          onLongPress={ringDetail.hold}
           disabled={selectionDisabled}
           accessibilityLabel={accessibilityLabel}
           testID="agent-preset-selector"
@@ -397,9 +434,10 @@ export function PresetControls({
             waiting={Boolean(profiles.isApplying)}
             showWarning={showWarning}
             showRing={showRing}
-            remaining={remaining}
-            accountRemaining={accountRemaining}
+            ring={ring}
             stale={Boolean(statusLabel)}
+            status={statusLabel}
+            detail={ringDetail}
           />
           <PresetEnvironmentBadge serverId={serverId} compact={isCompact} width={width} />
           <Text style={styles.toolbarText} numberOfLines={1}>
