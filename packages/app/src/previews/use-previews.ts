@@ -50,9 +50,9 @@ export function usePreviewsHttpBase(serverId: string): string | null {
 /**
  * The previews of one thread's workspace. The daemon scopes the list to the workspace of
  * the thread that asks, so nothing from another workspace reaches the app. It is fetched on mount,
- * each action's response replaces it, and conversation tiles and links refetch it on demand. The
- * daemon's `previews.changed` broadcast would refetch it, but clients that use owned
- * subscriptions refuse that broadcast.
+ * a `previews.changed` notice or a resubscription after a reconnect refetches it, each action's
+ * response replaces it, and conversation tiles and links refetch it when a version they name is
+ * missing.
  */
 export function usePreviewsGallery(serverId: string, agentId: string, enabled: boolean) {
   const client = useHostRuntimeClient(serverId);
@@ -71,14 +71,39 @@ export function usePreviewsGallery(serverId: string, agentId: string, enabled: b
   });
   useEffect(() => {
     if (!enabled || !client || !connected) return;
-    return client.on("previews.changed", ({ payload }) => {
-      const key = previewsQueryKey(serverId, agentId);
-      const current = queryClient.getQueryData<PreviewGallery>(key);
-      if (current && current.revision >= payload.revision) return;
-      void queryClient.invalidateQueries({ queryKey: key });
-    });
+    return followPreviewChanges(client, queryClient, previewsQueryKey(serverId, agentId));
   }, [agentId, client, connected, enabled, queryClient, serverId]);
   return query;
+}
+
+/**
+ * Refetches a gallery when the daemon reports a newer revision. The listener reads the notice
+ * however it arrives; the subscription asks hosts that deliver it only to subscribers. When the
+ * subscription is restored after a reconnect, notices sent meanwhile were missed, so it refetches.
+ */
+function followPreviewChanges(
+  client: NonNullable<ReturnType<typeof useHostRuntimeClient>>,
+  queryClient: ReturnType<typeof useQueryClient>,
+  queryKey: readonly unknown[],
+): () => void {
+  const stopListening = client.on("previews.changed", ({ payload }) => {
+    const current = queryClient.getQueryData<PreviewGallery>(queryKey);
+    if (current && current.revision >= payload.revision) return;
+    void queryClient.invalidateQueries({ queryKey });
+  });
+  const observation = client.observePreviewChanges();
+  let attached = false;
+  observation?.subscribe({
+    snapshot: () => {
+      if (attached) void queryClient.invalidateQueries({ queryKey });
+      attached = true;
+    },
+    update: () => {},
+  });
+  return () => {
+    stopListening();
+    void observation?.release().catch(() => undefined);
+  };
 }
 
 /**
@@ -102,12 +127,7 @@ export function useGlobalLivePreviews(serverId: string, enabled: boolean) {
   });
   useEffect(() => {
     if (!enabled || !client || !connected) return;
-    return client.on("previews.changed", ({ payload }) => {
-      const key = globalLivePreviewsQueryKey(serverId);
-      const current = queryClient.getQueryData<PreviewGallery>(key);
-      if (current && current.revision >= payload.revision) return;
-      void queryClient.invalidateQueries({ queryKey: key });
-    });
+    return followPreviewChanges(client, queryClient, globalLivePreviewsQueryKey(serverId));
   }, [client, connected, enabled, queryClient, serverId]);
   return query;
 }

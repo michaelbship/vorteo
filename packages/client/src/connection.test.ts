@@ -12,6 +12,7 @@ function connection(
     browserHost?: { hostKind: string; supportedCommands: string[] };
     acknowledgeTimelineReads?: boolean;
     factoryLean?: boolean;
+    previewsChangedEvents?: boolean;
   } = {},
 ) {
   const sent: Array<{
@@ -49,6 +50,7 @@ function connection(
                   ...(options.factoryLean === undefined
                     ? {}
                     : { factoryLean: options.factoryLean }),
+                  ...(options.previewsChangedEvents ? { previewsChangedEvents: true } : {}),
                   selectiveAgentTimeline: !options.broadcasts,
                   explicitEventSubscriptions: !options.broadcasts,
                 },
@@ -1076,6 +1078,36 @@ test("subscribeFile returns its initial version without calling the change callb
     h.receive({ type: "fs.file.update", payload: { subscriptionId: "file-owner", version } });
     expect(changes).toEqual([version]);
     await file.unsubscribe();
+  } finally {
+    await h.client.close();
+  }
+});
+
+// Hosts before owned subscriptions broadcast artifact changes to every socket; owned-subscription
+// hosts without the capability would reject the unknown event and every other event in the request.
+test.each([
+  ["a host that advertises artifact change events", { previewsChangedEvents: true }, true],
+  ["an owned-subscription host without them", {}, false],
+  ["a broadcast-only host", { ownedSubscriptions: false, broadcasts: true }, false],
+])("artifact change demand on %s", async (_label, options, demanded) => {
+  const h = connection(options);
+  try {
+    const connected = h.client.connect();
+    h.open();
+    await connected;
+    const observation = h.client.observePreviewChanges();
+    await observation?.ready;
+    const requests = h.sent.filter(
+      (frame) => frame.message?.type === "session.events.set_subscription.request",
+    );
+    expect([observation !== null, requests.map((frame) => frame.message?.events)]).toEqual(
+      demanded ? [true, [["previews.changed"]]] : [false, []],
+    );
+    const changes: number[] = [];
+    h.client.on("previews.changed", ({ payload }) => changes.push(payload.revision));
+    h.receive({ type: "previews.changed", payload: { revision: 7 } });
+    expect(changes).toEqual([7]);
+    await observation?.release();
   } finally {
     await h.client.close();
   }

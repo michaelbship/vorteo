@@ -272,9 +272,10 @@ export function findArtifactVersion(
 }
 
 /**
- * The version a link or tile names. The app's copy of the gallery can predate a publish, because
- * the daemon's change notice does not reach current clients, so a version missing from the copy is
- * looked up once on the daemon before it counts as removed or out of this workspace.
+ * The version a link or tile names. The app's copy of the gallery can predate a publish, for
+ * example after a reconnect or against a daemon that cannot deliver change notices, so a version
+ * missing from the copy is looked up once on the daemon before it counts as removed or out of
+ * this workspace.
  */
 export async function resolveArtifactVersion(
   cached: PreviewGallery | undefined,

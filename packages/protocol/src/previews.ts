@@ -291,8 +291,14 @@ export const PreviewsActionResponseSchema = z.object({
   }),
 });
 
-/** Pushed to every connected client when the gallery changes. */
+/**
+ * Sent when the gallery changes: to sockets that subscribed to the `previews.changed` session
+ * event, and implicitly to clients without owned subscriptions.
+ */
 export const PreviewsChangedSchema = z.object({
   type: z.literal("previews.changed"),
-  payload: z.object({ revision: z.number().int().nonnegative() }),
+  payload: z.object({
+    revision: z.number().int().nonnegative(),
+    subscriptionId: z.string().optional(),
+  }),
 });
