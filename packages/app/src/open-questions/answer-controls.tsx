@@ -338,18 +338,20 @@ function OptionAnswer({
     (optionId: string) => toggleComposer({ kind: "note", optionId }),
     [toggleComposer],
   );
-  // Words typed in an answer's own box go with it however it is sent: its Send, the answer
-  // button itself, or Select in the picture view. An answer that needs words opens its box.
+  // Typed words are never dropped by a tap. Words in an open box go with whichever answer is
+  // sent: its Send, the answer button itself, another one-tap answer, or Select in the picture
+  // view. An answer that needs words opens its box instead, taking any typed words with it.
   const choose = useCallback(
     (id: string) => {
       const option = options.find((item) => item.id === id);
       if (!option) return;
-      const note = composer?.kind === "note" && composer.optionId === id ? text : "";
-      if (option.needsNote && !note.trim()) {
+      const words = composer?.kind === "note" || composer?.kind === "other" ? text : "";
+      const ownBox = composer?.kind === "note" && composer.optionId === id;
+      if (option.needsNote && !(ownBox && words.trim())) {
         setComposer(() => ({ kind: "note", optionId: id }));
         return;
       }
-      onAnswer(composeOptionAnswer(question, [id], note));
+      onAnswer(composeOptionAnswer(question, [id], words));
     },
     [composer, onAnswer, options, question, setComposer, text],
   );

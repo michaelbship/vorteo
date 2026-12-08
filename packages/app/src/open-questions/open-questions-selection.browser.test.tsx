@@ -268,6 +268,18 @@ describe("OpenQuestion answers carry their own words", () => {
         expect.objectContaining({ optionIds: ["keep"], note: "Looks right" }),
       );
 
+      // Typed words are never dropped by a tap: tapping another one-tap answer takes them along.
+      await page.getByRole("button", { name: "Drop", exact: true }).click();
+      expect(onAnswer).toHaveBeenLastCalledWith({
+        questionId: "q-review-3",
+        answer: "Drop. Note: Looks right",
+        optionIds: ["drop"],
+        note: "Looks right",
+        source: "option",
+      });
+
+      // With the box closed, a one-tap answer still sends alone.
+      await page.getByRole("button", { name: "Cancel" }).click();
       await page.getByRole("button", { name: "Drop", exact: true }).click();
       expect(onAnswer).toHaveBeenLastCalledWith({
         questionId: "q-review-3",
