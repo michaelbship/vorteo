@@ -100,9 +100,11 @@ export function collectThreadQuestions(hosts: readonly QuestionHostInput[]): Thr
 export function globalOpenQuestionCount(
   threads: readonly ThreadQuestions[],
   approvals: readonly ThreadApproval[] = [],
+  /** Agent instruction changes waiting on the owner, asked in the same card. */
+  instructionChanges = 0,
 ): number {
   const questions = threads.reduce((total, thread) => total + thread.questions.length, 0);
-  return questions + approvals.length;
+  return questions + approvals.length + instructionChanges;
 }
 
 function projectLabel(
