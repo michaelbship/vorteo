@@ -1,11 +1,13 @@
 import type { AgentBackgroundWorkItem } from "@getpaseo/protocol/agent-background-work";
-import { Eye, SquareTerminal, Workflow } from "lucide-react-native";
+import { ChevronDown, ChevronRight, Eye, SquareTerminal, Workflow } from "lucide-react-native";
 import { memo, useCallback, useEffect, useMemo, useState } from "react";
 import { Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useShallow } from "zustand/shallow";
 import { CardDisclosure } from "@/agent-stream/card-disclosure";
+import { useBandChangeTints } from "@/card-list/band-change";
+import { CardRowTint } from "@/card-list/row-tint";
 import { TaskCard, TaskCardActions, TaskCardHeader, TaskCardInfo } from "@/agent-stream/task-card";
 import { TaskCardIcon } from "@/agent-stream/task-card-icon";
 import { TaskCardRow, TaskCardRowIcon } from "@/agent-stream/task-card-row";
@@ -13,17 +15,20 @@ import { taskCardStyles } from "@/agent-stream/task-card-styles";
 import { useCardDisclosure } from "@/agent-stream/use-card-disclosure";
 import { StatusIcon } from "@/components/status-icon";
 import { CountBadge } from "@/components/ui/count-badge";
+import { ComposerTrackRow } from "@/composer/tracks";
 import { Tooltip, TooltipContent, TooltipText, TooltipTrigger } from "@/components/ui/tooltip";
 import { useSessionStore } from "@/stores/session-store";
 import { CODE_SURFACE_DATASET } from "@/styles/code-surface";
 import type { Theme } from "@/styles/theme";
 import { formatDuration } from "@/utils/duration";
 import {
+  backgroundWorkBand,
   backgroundWorkKind,
   backgroundWorkStatus,
   backgroundWorkStatusBucket,
   countRunningBackgroundWork,
-  orderBackgroundWork,
+  foldsEndedBackgroundWork,
+  groupBackgroundWork,
   type BackgroundWorkKind,
 } from "./model";
 
@@ -32,6 +37,8 @@ const KIND_ICONS = {
   monitor: withUnistyles(Eye),
   other: withUnistyles(Workflow),
 } satisfies Record<BackgroundWorkKind, unknown>;
+const ThemedChevronDown = withUnistyles(ChevronDown);
+const ThemedChevronRight = withUnistyles(ChevronRight);
 const mutedIcon = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 /** Elapsed times read in whole minutes once past the first, so a slow tick is enough. */
 const CLOCK_TICK_MS = 10_000;
@@ -71,7 +78,7 @@ function BackgroundWorkContent({ items }: { items: AgentBackgroundWorkItem[] }) 
   const { t } = useTranslation();
   const [expanded, setExpanded] = useCardDisclosure("backgroundWork");
   const toggle = useCallback(() => setExpanded((value) => !value), [setExpanded]);
-  const rows = useMemo(() => orderBackgroundWork(items), [items]);
+  const list = useBackgroundWorkList(items);
   const running = countRunningBackgroundWork(items);
   const now = useClock(expanded && running > 0);
   const title = t("backgroundWork.title");
@@ -104,23 +111,112 @@ function BackgroundWorkContent({ items }: { items: AgentBackgroundWorkItem[] }) 
           </TaskCardInfo>
         </TaskCardActions>
       </TaskCardHeader>
-      {expanded ? (
-        <View>
-          {rows.map((item) => (
-            <BackgroundWorkRow key={item.id} item={item} now={now} />
-          ))}
-        </View>
-      ) : null}
+      {expanded ? <BackgroundWorkRows list={list} now={now} /> : null}
     </TaskCard>
+  );
+}
+
+/**
+ * The rows in the order every card list uses, with ended rows folded behind one line while
+ * something above them still matters. A row that moves to another group is tinted for a moment;
+ * one that moves out of sight into the fold tints the fold line instead.
+ */
+function useBackgroundWorkList(items: readonly AgentBackgroundWorkItem[]) {
+  const groups = useMemo(() => groupBackgroundWork(items), [items]);
+  const folds = foldsEndedBackgroundWork(groups);
+  const [endedOpen, setEndedOpen] = useState(false);
+  const toggleEnded = useCallback(() => setEndedOpen((value) => !value), []);
+  const bands = useMemo(
+    () => new Map(items.map((item) => [item.id, backgroundWorkBand(item)])),
+    [items],
+  );
+  const tinted = useBandChangeTints(bands);
+  const foldTinted = folds && !endedOpen && groups.ended.some((item) => tinted.has(item.id));
+  return { groups, folds, endedOpen, toggleEnded, tinted, foldTinted };
+}
+
+function BackgroundWorkRows({
+  list,
+  now,
+}: {
+  list: ReturnType<typeof useBackgroundWorkList>;
+  now: number;
+}) {
+  const { t } = useTranslation();
+  const { groups, folds, endedOpen, toggleEnded, tinted, foldTinted } = list;
+  const renderRow = (item: AgentBackgroundWorkItem) => (
+    <BackgroundWorkRow key={item.id} item={item} now={now} tinted={tinted.has(item.id)} />
+  );
+  const newest = groups.ended[0];
+  const newestTitle = newest
+    ? (newest.title ?? newest.detail ?? t(`backgroundWork.kind.${backgroundWorkKind(newest)}`))
+    : null;
+  return (
+    <View>
+      {groups.needsYou.map(renderRow)}
+      {groups.running.map(renderRow)}
+      {folds ? (
+        <EndedFoldRow
+          count={groups.ended.length}
+          newestTitle={newestTitle}
+          tinted={foldTinted}
+          expanded={endedOpen}
+          onPress={toggleEnded}
+        />
+      ) : null}
+      {!folds || endedOpen ? groups.ended.map(renderRow) : null}
+    </View>
+  );
+}
+
+/** The line ended rows fold behind. It is a row on the same rail and opens them in place. */
+function EndedFoldRow({
+  count,
+  newestTitle,
+  tinted,
+  expanded,
+  onPress,
+}: {
+  count: number;
+  /** The row that ended last, so the folded line says what just ended. */
+  newestTitle: string | null;
+  tinted: boolean;
+  expanded: boolean;
+  onPress: () => void;
+}) {
+  const { t } = useTranslation();
+  const countLabel = t("backgroundWork.endedCount", { count });
+  const label = newestTitle ? `${countLabel} · ${newestTitle}` : countLabel;
+  const Chevron = expanded ? ThemedChevronDown : ThemedChevronRight;
+  return (
+    <ComposerTrackRow
+      inline
+      accessibilityLabel={label}
+      expanded={expanded}
+      closeOnSelect={false}
+      testID="background-work-ended-fold"
+      onPress={onPress}
+    >
+      {tinted ? <CardRowTint bucket="done" /> : null}
+      <TaskCardRowIcon>
+        <Chevron size={14} uniProps={mutedIcon} />
+      </TaskCardRowIcon>
+      <Text style={[taskCardStyles.rowText, styles.foldLabel]} numberOfLines={1}>
+        {label}
+      </Text>
+    </ComposerTrackRow>
   );
 }
 
 const BackgroundWorkRow = memo(function BackgroundWorkRow({
   item,
   now,
+  tinted,
 }: {
   item: AgentBackgroundWorkItem;
   now: number;
+  /** The row just moved to another group, so it is washed for a moment. */
+  tinted: boolean;
 }) {
   const { t } = useTranslation();
   const kind = backgroundWorkKind(item);
@@ -143,6 +239,7 @@ const BackgroundWorkRow = memo(function BackgroundWorkRow({
     .join("\n\n");
   return (
     <TaskCardRow testID={`background-work-row-${item.id}`}>
+      {tinted ? <CardRowTint bucket={backgroundWorkStatusBucket(status)} /> : null}
       <Tooltip delayDuration={250} enabledOnDesktop enabledOnMobile>
         <TooltipTrigger asChild>
           <View
@@ -200,6 +297,7 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.spacing[1],
   },
   title: { flexGrow: 1, flexShrink: 1, flexBasis: "auto", minWidth: 0 },
+  foldLabel: { flexGrow: 1, flexShrink: 1, minWidth: 0, color: theme.colors.foregroundMuted },
   command: {
     marginTop: theme.spacing[2],
     color: theme.colors.foregroundMuted,
