@@ -116,16 +116,22 @@ describe("readHeavyJobStatus", () => {
     expect(await read()).toMatchObject({ status: null, source: "file", error: expect.any(String) });
   });
 
-  it("reads the file a private settings file names, and ignores a settings file others can change", async () => {
+  it("reads the file a private settings file names, and refuses either file when others can change it", async () => {
     const gate = path.join(root, "gate", "heavy-job-status.v1");
     mkdirSync(path.dirname(gate));
     writeFileSync(gate, document([{ id: "g", label: "gate job", state: "running", pid: 101 }]));
+    chmodSync(gate, 0o644);
     const settings = path.join(paseoHome, "heavy-jobs.json");
     writeFileSync(settings, JSON.stringify({ statusFile: gate }), { mode: 0o600 });
     expect((await read()).status?.jobs.map((job) => job.id)).toEqual(["g"]);
 
+    // Refused, not absent, so the card shows why instead of hiding.
     chmodSync(settings, 0o666);
-    expect(await read()).toMatchObject({ status: null, error: expect.any(String) });
+    expect(await read()).toMatchObject({ status: null, source: "file", error: expect.any(String) });
+
+    chmodSync(settings, 0o600);
+    chmodSync(gate, 0o666);
+    expect(await read()).toMatchObject({ status: null, source: "file", error: expect.any(String) });
   });
 });
 

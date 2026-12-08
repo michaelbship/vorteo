@@ -108,9 +108,9 @@ describe("deriveBuildQueueView", () => {
       kind: "slot",
       observedAt: NOW,
       jobs: [
-        job("server build", { state: "running", priority: "normal", startedAt: NOW - 60_000 }),
-        job("typecheck", { priority: "high", wait: { reason: "slot" } }),
-        job("web build", { priority: "normal", wait: { reason: "slot" } }),
+        job("server build", { state: "running", startedAt: NOW - 60_000 }),
+        job("typecheck", { wait: { reason: "slot" } }),
+        job("web build", { wait: { reason: "slot" } }),
       ],
     };
     const [env] = deriveBuildQueueView([{ serverId: "dev", label: "Dev", status: slot }], {
@@ -156,6 +156,21 @@ describe("deriveBuildQueueView", () => {
     expect(new Set(host.waiting.map((row) => row.wait?.kind))).toEqual(new Set(["restart"]));
     // A busy line written two minutes ago is shown with its time, not as current.
     expect(host.stale).toBe(true);
+  });
+
+  it("draws no capacity bar without cores, and no hold time a clock cannot show", () => {
+    const odd: HeavyJobStatus = {
+      ...budgetLine,
+      budget: { cores: 0, targetPercent: 80, usedPercent: 50 },
+      hold: { reason: "quiet", until: NOW * 1_000_000 },
+    };
+    const [host] = deriveBuildQueueView([{ serverId: "host", label: "Host", status: odd }], {
+      now: NOW,
+      viewerAgentId: null,
+      threadTitle,
+    }).environments;
+    expect(host.capacity).toBeNull();
+    expect(host.hold).toMatchObject({ kind: "restart", until: null });
   });
 
   it("marks a computer stale when its last read failed, as of its last good read", () => {
