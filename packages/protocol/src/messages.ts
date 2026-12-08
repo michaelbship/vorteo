@@ -4079,6 +4079,10 @@ export const AgentOwnerCommandRunRequestSchema = z.object({
   requestId: z.string(),
   agentId: z.string(),
   command: z.string(),
+  // Added in Vorteo 2026-12, optional for good. The owner ran the command from a code block in
+  // the agent's reply, so its text, comments included, is the agent's and not the owner's
+  // words. Clients send it only to a daemon that advertises `features.ownerCommandOrigin`.
+  origin: z.literal("reply").optional(),
 });
 
 /** Stops a running owner command. The agent is not prompted with a stopped command. */
@@ -5202,6 +5206,9 @@ export const ServerInfoStatusPayloadSchema = z
         // The daemon accepts agent.owner_command.run.request from password-admitted sockets.
         // Absent when no daemon password is set.
         ownerCommand: z.boolean().optional(),
+        // COMPAT(ownerCommandOrigin): added in Vorteo 2026-12, remove gate after 2027-06-08.
+        // agent.owner_command.run.request accepts `origin: "reply"`. Offered with ownerCommand.
+        ownerCommandOrigin: z.boolean().optional(),
         // COMPAT(previewStop): added in Vorteo 2026-11, remove gate after 2027-05-23.
         // workspace.script.restart_preview.request accepts mode "stop", and script payloads
         // carry `preview.origin`.

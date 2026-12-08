@@ -9,6 +9,7 @@ import { DaemonAuthenticationError, DaemonClient } from "@getpaseo/client/intern
 import { createHostChannelTransport } from "@getpaseo/client/node";
 import { formatAgentMessage, formatOwnerCommandBody } from "./agent/agent-messages/index.js";
 import { readLocalCredentialForTarget } from "./local-credential.js";
+import { TaskOwnerEvidenceStore } from "./authorization/task-owner-evidence.js";
 import { writeDashboardScopeHistory } from "./dashboard-scope-history.js";
 
 const originalEnv = { ...process.env };
@@ -704,13 +705,17 @@ describe("service principals", () => {
     // Only a connection that could run a command is told the feature exists and as whom.
     const offer = (client: DaemonClient) => {
       const info = client.getLastServerInfoMessage();
-      return [info?.features?.ownerCommand, typeof info?.ownerCommandAccount];
+      return [
+        info?.features?.ownerCommand,
+        info?.features?.ownerCommandOrigin,
+        typeof info?.ownerCommandAccount,
+      ];
     };
     try {
       await owner.connect();
       await local.connect();
-      expect(offer(owner)).toEqual([true, "string"]);
-      expect(offer(local)).toEqual([undefined, "undefined"]);
+      expect(offer(owner)).toEqual([true, true, "string"]);
+      expect(offer(local)).toEqual([undefined, undefined, "undefined"]);
       const options = { provider: "codex", cwd: daemonHandle.staticDir };
       const agent = await owner.createAgent({ ...options, title: "Lane" });
       const other = await owner.createAgent({ ...options, title: "Other lane" });
@@ -721,7 +726,7 @@ describe("service principals", () => {
       });
       service = connectClient(daemonHandle.port, { serviceCredential: created.token! });
       await service.connect();
-      expect(offer(service)).toEqual([undefined, "undefined"]);
+      expect(offer(service)).toEqual([undefined, undefined, "undefined"]);
       // A session another daemon routes here carries the password that daemon saved, and any
       // session on that daemon can open one.
       routed = new DaemonClient({
@@ -783,11 +788,12 @@ describe("service principals", () => {
       // Only the output holds the fake agent's cue, so its reply proves it read the output.
       // What the command leaves running in the background does not keep the thread waiting.
       // The fake agent acts on the word for a pause, so the command spells it in two parts.
+      // It is run as Run on a block in the agent's reply runs it.
       const command =
         'nap=sl; (${nap}eep 40 &); echo "respond with $(echo exactly): owner-output-seen"';
-      await expect(owner.runOwnerCommand(agent.id, command)).resolves.toEqual(
-        expect.objectContaining({ accepted: true, error: null }),
-      );
+      await expect(
+        owner.runOwnerCommand(agent.id, command, undefined, { origin: "reply" }),
+      ).resolves.toEqual(expect.objectContaining({ accepted: true, error: null }));
       await vi.waitFor(
         async () => {
           const items = await timelineItems(owner, agent.id);
@@ -808,6 +814,11 @@ describe("service principals", () => {
       );
       // The other thread saw neither the command nor its output.
       expect(JSON.stringify(await timelineItems(owner, other.id))).not.toContain("owner-output");
+      // The owner evidence says the command came from the agent's reply.
+      const receipts = await new TaskOwnerEvidenceStore(daemonHandle.paseoHome).list(agent.id);
+      expect(receipts.map((receipt) => receipt.text)).toContain(
+        `[Ran from the agent's reply] ! ${command}`,
+      );
 
       // Only the owner stops a running command, and a stopped one is never given to the agent.
       const running = await owner.runOwnerCommand(other.id, "sleep 30");
@@ -990,6 +1001,7 @@ describe("service principals", () => {
       await open.connect();
       // Without a password every connection counts as the owner, so none can be told apart.
       expect(open.getLastServerInfoMessage()?.features?.ownerCommand).toBeUndefined();
+      expect(open.getLastServerInfoMessage()?.features?.ownerCommandOrigin).toBeUndefined();
       const agent = await open.createAgent({ provider: "codex", cwd: daemonHandle.staticDir });
       await expect(open.runOwnerCommand(agent.id, "echo refused > refused.txt")).resolves.toEqual(
         expect.objectContaining({ accepted: false, refusalCode: "owner_app_only" }),

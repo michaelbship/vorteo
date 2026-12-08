@@ -12,6 +12,7 @@ import { Tooltip, TooltipTrigger, TooltipContent } from "@/components/ui/tooltip
 import { HighlightedCodeBlock } from "@/components/highlighted-code-block";
 import { CAN_HOVER } from "@/styles/hover";
 import type { Theme } from "@/styles/theme";
+import { useReplyCommand } from "@/composer/reply-command";
 import { MermaidFence } from "./fence/mermaid";
 import { markdownLinkSource } from "./source";
 
@@ -25,8 +26,10 @@ const codeStyle = (theme: Theme) => ({
   textStyle: { backgroundColor: theme.colors.surface2, padding: 12, borderRadius: 8 },
 });
 function WebCodeBlock({ code, language }: CodeBlockRendererProps) {
+  // The block's own text from the reply, as the parser read it: what Run asks about.
+  const run = useReplyCommand(language, code);
   if (language?.toLowerCase() === "mermaid") return <MermaidFence code={code} />;
-  return <ThemedCodeBlock code={code} language={language} uniProps={codeStyle} />;
+  return <ThemedCodeBlock code={code} language={language} run={run} uniProps={codeStyle} />;
 }
 
 // Browser-owned hover underline, so a link that reflows out from under a resting cursor drops it.

@@ -9,7 +9,9 @@ import {
 } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import * as Clipboard from "expo-clipboard";
-import { Check, Copy } from "lucide-react-native";
+import { Check, Copy, Play } from "lucide-react-native";
+import type { ReplyCommandControl } from "@/composer/reply-command";
+import type { ReplyCommandRefusal } from "@/composer/owner-command";
 import { useTranslation } from "react-i18next";
 import type { HighlightToken } from "@getpaseo/highlight";
 import { isNative, isWeb } from "@/constants/platform";
@@ -29,7 +31,23 @@ interface HighlightedCodeBlockProps {
   language: string | null | undefined;
   inheritedStyles: TextStyle;
   textStyle: TextStyle;
+  /**
+   * Run, for a command block in an agent's reply; pressing it only asks, it never runs. Or the
+   * reason a shell block in a reply has none.
+   */
+  run?: ReplyCommandControl | null;
 }
+
+type CodeBlockRun = Extract<ReplyCommandControl, { kind: "run" }>;
+
+// Said under the block, quietly, so the owner knows why this one has Copy only.
+const CANNOT_RUN: Record<ReplyCommandRefusal, string> = {
+  "too-long": "Too long to run from here. Read all of it before you run it yourself.",
+  "blank-lines":
+    "Has blank lines, so it does not run from here. Read all of it before you run it yourself.",
+  "cut-off": "The reply was cut off here, so this does not run. You can copy it.",
+  transcript: "Shows a prompt, so it does not run as written. You can copy it.",
+};
 
 // Fence info strings ("```ts", "```typescript", "```ts {1,3}") map to the
 // extension-based parser table in @getpaseo/highlight. Aliases here only
@@ -66,6 +84,7 @@ export const HighlightedCodeBlock = React.memo(function HighlightedCodeBlock({
   language,
   inheritedStyles,
   textStyle,
+  run,
 }: HighlightedCodeBlockProps) {
   // Box styles (bg / padding / border / radius / margin) go on the wrapper View
   // so the absolute copy button positions relative to the visible code area,
@@ -93,19 +112,38 @@ export const HighlightedCodeBlock = React.memo(function HighlightedCodeBlock({
   // and ends in more than one when the author left a blank line before the closing
   // fence; pasting any of them into a terminal runs the last line.
   const getCode = useCallback(() => code.replace(TRAILING_CODE_LINE_BREAKS, ""), [code]);
+  // With Run and Copy both shown, the code wraps short of them rather than running underneath.
+  const codeTextStyle = useMemo(
+    () =>
+      run?.kind === "run" ? [innerTextStyle, copyButtonStyles.clearOfActions] : innerTextStyle,
+    [innerTextStyle, run],
+  );
 
   return (
     <View style={wrapperStyle} dataSet={copyDataSet}>
       {keyedLines ? (
-        <Text style={innerTextStyle} dataSet={markdownCopyDataSet.code}>
+        <Text style={codeTextStyle} dataSet={markdownCopyDataSet.code}>
           {renderCodeSegments(keyedLines)}
         </Text>
       ) : (
-        <Text style={innerTextStyle} dataSet={markdownCopyDataSet.code}>
+        <Text style={codeTextStyle} dataSet={markdownCopyDataSet.code}>
           {renderedCode}
         </Text>
       )}
-      <CopyButton getCode={getCode} revealOnHover={revealOnHover} />
+      <View style={copyButtonStyles.actions} dataSet={markdownCopyDataSet.ignore}>
+        {run?.kind === "run" ? <RunButton run={run} revealOnHover={revealOnHover} /> : null}
+        <CopyButton getCode={getCode} revealOnHover={revealOnHover} />
+      </View>
+      {run?.kind === "refused" ? (
+        <Text
+          style={copyButtonStyles.cannotRun}
+          selectable={false}
+          dataSet={markdownCopyDataSet.ignore}
+          testID={`code-block-cannot-run-${run.reason}`}
+        >
+          {CANNOT_RUN[run.reason]}
+        </Text>
+      ) : null}
     </View>
   );
 });
@@ -216,11 +254,58 @@ const CopyButton = React.memo(function CopyButton({ getCode, revealOnHover }: Co
   );
 });
 
+const RunButton = React.memo(function RunButton({
+  run,
+  revealOnHover,
+}: {
+  run: CodeBlockRun;
+  revealOnHover: boolean;
+}) {
+  // The hover reveal owns the button's opacity, so a busy Run dims its icon instead.
+  const wrapperStyle = useMemo(
+    () => [copyButtonStyles.container, revealOnHover && copyButtonStyles.containerReveal],
+    [revealOnHover],
+  );
+  const iconColor = isWeb ? "currentColor" : copyButtonStyles.iconColor.color;
+  return (
+    <Pressable
+      onPress={run.ask}
+      disabled={run.busy}
+      style={wrapperStyle}
+      accessibilityRole="button"
+      accessibilityLabel={run.busy ? "A command is already running here" : "Run command…"}
+      accessibilityState={run.busy ? BUSY_STATE : undefined}
+      hitSlop={RUN_HIT_SLOP}
+      testID="code-block-run"
+    >
+      <View style={run.busy ? copyButtonStyles.busy : undefined}>
+        <Play size={14} color={iconColor} />
+      </View>
+    </Pressable>
+  );
+});
+
+const BUSY_STATE = { disabled: true };
+// A larger touch area that stops where Copy's begins.
+const RUN_HIT_SLOP = { top: 12, bottom: 12, left: 12, right: 4 };
+
 const copyButtonStyles = StyleSheet.create((theme) => ({
-  container: {
+  actions: {
     position: "absolute",
     top: theme.spacing[2],
     right: theme.spacing[2],
+    flexDirection: "row",
+    gap: theme.spacing[3],
+  },
+  busy: { opacity: 0.4 },
+  clearOfActions: { paddingRight: theme.spacing[16] },
+  cannotRun: {
+    marginTop: theme.spacing[2],
+    fontSize: theme.fontSize.sm,
+    color: theme.colors.foregroundMuted,
+    textAlign: "right",
+  },
+  container: {
     padding: theme.spacing[1],
     ...hoverStyle({ color: theme.colors.foreground }, { color: theme.colors.foregroundMuted }),
   },
