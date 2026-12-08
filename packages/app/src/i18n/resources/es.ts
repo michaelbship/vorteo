@@ -581,6 +581,8 @@ export const es: TranslationResources = {
     profileSwitch: en.message.profileSwitch,
   },
   importConversations: {
+    offline:
+      "Vorteo no puede conectar con el servidor ahora mismo. Seguirá cuando vuelva la conexión.",
     title: "Traer conversaciones",
     stepTitle: "Traer conversaciones · paso {{step}} de {{total}}",
     untitled: "Sesión sin título",
@@ -748,8 +750,12 @@ export const es: TranslationResources = {
       newThreads: "{{count}} hilos nuevos",
       newThreads_one: "{{count}} hilo nuevo",
       newThreads_other: "{{count}} hilos nuevos",
+      notConfirmedThreads: "{{count}} hilos sin confirmar",
+      notConfirmedThreads_one: "{{count}} hilo sin confirmar",
+      notConfirmedThreads_other: "{{count}} hilos sin confirmar",
       summary: "{{done}} de {{total}} traídas",
       reason: {
+        afterFailure: "el intento anterior dejó un hilo, pero Vorteo no pudo confirmarlo",
         notVerified: "traída, pero Vorteo no pudo confirmarla",
         importFailed: "{{message}}",
         connectionLost:

@@ -978,6 +978,7 @@ export const en = {
     },
   },
   importConversations: {
+    offline: "Vorteo cannot reach the server right now. This carries on once it reconnects.",
     title: "Bring in conversations",
     stepTitle: "Bring in conversations · step {{step}} of {{total}}",
     untitled: "Untitled session",
@@ -1143,8 +1144,12 @@ export const en = {
       newThreads: "{{count}} new threads",
       newThreads_one: "{{count}} new thread",
       newThreads_other: "{{count}} new threads",
+      notConfirmedThreads: "{{count}} threads not confirmed",
+      notConfirmedThreads_one: "{{count}} thread not confirmed",
+      notConfirmedThreads_other: "{{count}} threads not confirmed",
       summary: "{{done}} of {{total}} brought in",
       reason: {
+        afterFailure: "the earlier attempt left a thread for it, but Vorteo could not confirm it",
         notVerified: "brought in, but Vorteo could not confirm it",
         importFailed: "{{message}}",
         connectionLost:

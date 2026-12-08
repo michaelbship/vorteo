@@ -1,6 +1,7 @@
 import { type ReactNode, useCallback, useMemo } from "react";
 import { Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
+import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { StatusBadge } from "@/components/ui/status-badge";
@@ -14,16 +15,10 @@ import {
   StepHeading,
   ThemedArrowRight,
   ThemedProviderGlyph,
-  ThemedShieldCheck,
   ThemedTriangleAlert,
   Tick,
 } from "@/components/import-conversations/parts";
-import {
-  mutedColor,
-  styles,
-  successColor,
-  warningColor,
-} from "@/components/import-conversations/styles";
+import { mutedColor, styles, warningColor } from "@/components/import-conversations/styles";
 
 /** More squares than this stop telling a count and start being a texture. */
 const METER_SQUARE_LIMIT = 24;
@@ -351,10 +346,7 @@ export function CheckStep({
           onDecide={onDecideNewProjects}
         />
       ) : null}
-      <View style={[styles.note, styles.noteSuccess]}>
-        <ThemedShieldCheck size={18} uniProps={successColor} />
-        <Text style={styles.noteText}>{t("importConversations.check.note")}</Text>
-      </View>
+      <Alert variant="success" description={t("importConversations.check.note")} />
       <Button
         variant="ghost"
         onPress={onOpenWhatToKnow}

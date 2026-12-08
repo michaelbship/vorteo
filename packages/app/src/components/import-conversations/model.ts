@@ -20,7 +20,13 @@ export const PICK_ROWS_LIMIT = 200;
 
 export type SelectionMode = "recent" | "all" | "pick";
 export type TickState = "none" | "some" | "all";
-export type FoundStatus = "connect-host" | "loading" | "failed" | "nothing-found" | "found";
+export type FoundStatus =
+  | "connect-host"
+  | "offline"
+  | "loading"
+  | "failed"
+  | "nothing-found"
+  | "found";
 
 export interface ConversationSelection {
   providerId: string;
@@ -84,10 +90,21 @@ export interface RunFailure {
 export interface RunProject {
   key: string;
   name: string;
+  /** Threads the Host verified in this project. */
   count: number;
-  /** A verified thread in the project, opened to take the owner there. */
+  /** Threads in this project the run could not confirm. */
+  unconfirmed: number;
+  /** A thread in the project, opened to take the owner there. */
   agentId: string;
   cwd: string;
+}
+
+/** What earlier attempts of a run left behind, which colours how later answers read. */
+export interface RunHistory {
+  /** Conversations whose outcome a lost connection hid at some point. */
+  lostBefore: ReadonlySet<string>;
+  /** Conversations that ended an earlier attempt with no thread. */
+  failedBefore: ReadonlySet<string>;
 }
 
 export interface RunSummary {
@@ -282,14 +299,21 @@ function isNewProjectItem(item: Pick<ImportConversationResultItem, "placement">)
 /**
  * Exactly what the Check step said it would bring in: the dry run's planned
  * conversations, without those in new projects when the owner leaves them out.
+ * Only conversations in the current choice count, so an answer that belonged to
+ * an earlier choice can never send one the owner has since taken out.
  */
 export function planSelection(
   dryRun: Pick<ImportConversationsResult, "items">,
   leaveOutNewProjects: boolean,
+  choice: ReadonlyArray<ConversationSelection>,
 ): ConversationSelection[] {
+  const chosen = new Set(choice.map(getSessionKey));
   return toSelection(
     dryRun.items.filter(
-      (item) => item.outcome === "will_import" && !(leaveOutNewProjects && isNewProjectItem(item)),
+      (item) =>
+        item.outcome === "will_import" &&
+        chosen.has(getSessionKey(item)) &&
+        !(leaveOutNewProjects && isNewProjectItem(item)),
     ),
   );
 }
@@ -325,8 +349,18 @@ export function buildImportPlan(
   };
 }
 
-/** Reasons the Host gives for leaving a conversation out of a run. */
-const CHANGED_REASONS = new Set(["in_vorteo", "archived_in_vorteo", "in_use", "folder_missing"]);
+/**
+ * Reasons the Host gives for leaving a conversation out of a run. A run never
+ * sends a conversation the owner left out, so a new project left out at run time
+ * means its project went away after the check.
+ */
+const CHANGED_REASONS = new Set([
+  "in_vorteo",
+  "archived_in_vorteo",
+  "in_use",
+  "folder_missing",
+  "new_project_skipped",
+]);
 
 /**
  * The Done step's account of a run. It counts only what the Host verified as
@@ -336,12 +370,13 @@ const CHANGED_REASONS = new Set(["in_vorteo", "archived_in_vorteo", "in_use", "f
  */
 type RunCategory = "verified" | "unconfirmed" | "changed" | "missing" | "leftOut" | "failed";
 
-function classifyResult(item: ImportConversationResultItem, lostBefore: boolean): RunCategory {
+function classifyResult(item: ImportConversationResultItem, failedBefore: boolean): RunCategory {
   if (item.outcome === "imported" && item.verified === true && item.agentId) return "verified";
   // A thread exists that this run could not confirm, or that came in while the connection was down.
   if (item.agentId && item.outcome !== "skipped") return "unconfirmed";
   if (item.outcome !== "skipped") return "failed";
-  if (item.reason === "in_vorteo" && lostBefore) return "unconfirmed";
+  // In Vorteo now, after an earlier attempt here ended with no thread: that attempt made it.
+  if (item.reason === "in_vorteo" && failedBefore) return "unconfirmed";
   if (item.reason === "not_found") return "missing";
   return item.reason && CHANGED_REASONS.has(item.reason) ? "changed" : "leftOut";
 }
@@ -354,7 +389,7 @@ function classifyResult(item: ImportConversationResultItem, lostBefore: boolean)
  */
 export function summarizeRun(
   results: ReadonlyMap<string, ImportConversationResultItem>,
-  lostBefore: ReadonlySet<string>,
+  history: RunHistory,
   cwdByKey: ReadonlyMap<string, string>,
 ): RunSummary {
   const summary: RunSummary = {
@@ -367,16 +402,17 @@ export function summarizeRun(
   };
   const projects = new Map<string, RunProject>();
   for (const [key, item] of results) {
-    const category = classifyResult(item, lostBefore.has(key));
+    const category = classifyResult(item, history.failedBefore.has(key));
     if (category === "verified") {
       summary.verified += 1;
-      addToProject(projects, key, item, cwdByKey);
+      addToProject(projects, key, item, cwdByKey, "verified");
     } else if (category === "unconfirmed") {
-      const reason =
-        item.outcome === "skipped"
-          ? i18n.t("importConversations.run.reason.broughtInOffline")
-          : describeFailure(item);
-      summary.unconfirmed.push({ key, title: getSessionTitle(item), reason });
+      summary.unconfirmed.push({
+        key,
+        title: getSessionTitle(item),
+        reason: describeUnconfirmed(item, history.lostBefore.has(key)),
+      });
+      addToProject(projects, key, item, cwdByKey, "unconfirmed");
     } else if (category === "failed") {
       summary.failures.push({ key, title: getSessionTitle(item), reason: describeFailure(item) });
     } else if (category === "changed") {
@@ -394,17 +430,51 @@ function addToProject(
   key: string,
   item: ImportConversationResultItem,
   cwdByKey: ReadonlyMap<string, string>,
+  kind: "verified" | "unconfirmed",
 ): void {
+  if (!item.agentId) return;
   const projectKey = item.placement?.projectId ?? item.placement?.projectName ?? key;
   const project = projects.get(projectKey) ?? {
     key: projectKey,
     name: item.placement?.projectName ?? getSessionTitle(item),
     count: 0,
-    agentId: item.agentId ?? "",
+    unconfirmed: 0,
+    agentId: item.agentId,
     cwd: cwdByKey.get(key) ?? "",
   };
-  project.count += 1;
+  if (kind === "verified") {
+    project.count += 1;
+    // A verified thread is the surer place to open the project from.
+    if (project.count === 1) {
+      project.agentId = item.agentId;
+      project.cwd = cwdByKey.get(key) ?? project.cwd;
+    }
+  } else {
+    project.unconfirmed += 1;
+  }
   projects.set(projectKey, project);
+}
+
+function describeUnconfirmed(item: ImportConversationResultItem, lostBefore: boolean): string {
+  if (item.outcome !== "skipped") return describeFailure(item);
+  return lostBefore
+    ? i18n.t("importConversations.run.reason.broughtInOffline")
+    : i18n.t("importConversations.run.reason.afterFailure");
+}
+
+/**
+ * The one thread to open straight away after a run: a first run of a single
+ * conversation that worked, as importing one always has. A retry keeps the
+ * report of the run it belongs to.
+ */
+export function threadToOpenAfterRun(settled: {
+  toSend: ReadonlyArray<ConversationSelection>;
+  items: ReadonlyArray<ImportConversationResultItem>;
+  retry: boolean;
+}): ImportConversationResultItem | null {
+  const [only] = settled.items;
+  if (settled.retry || settled.toSend.length !== 1 || settled.items.length !== 1) return null;
+  return only?.verified && only.agentId ? only : null;
 }
 
 /** Conversations that have no thread yet and may be tried again. */

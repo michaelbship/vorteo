@@ -7,7 +7,6 @@ import {
   ChevronRight,
   Minus,
   Server,
-  ShieldCheck,
   TriangleAlert,
 } from "lucide-react-native";
 import { withUnistyles } from "react-native-unistyles";
@@ -24,7 +23,6 @@ export const ThemedChevronDown = withUnistyles(ChevronDown);
 export const ThemedChevronRight = withUnistyles(ChevronRight);
 export const ThemedMinus = withUnistyles(Minus);
 export const ThemedServer = withUnistyles(Server);
-export const ThemedShieldCheck = withUnistyles(ShieldCheck);
 export const ThemedTriangleAlert = withUnistyles(TriangleAlert);
 export const ThemedSpinner = withUnistyles(LoadingSpinner);
 

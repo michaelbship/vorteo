@@ -479,6 +479,8 @@ export const fr: TranslationResources = {
     profileSwitch: en.message.profileSwitch,
   },
   importConversations: {
+    offline:
+      "Vorteo ne peut pas joindre le serveur pour le moment. Cela reprendra au retour de la connexion.",
     title: "Importer des conversations",
     stepTitle: "Importer des conversations · étape {{step}} sur {{total}}",
     untitled: "Session sans titre",
@@ -647,8 +649,13 @@ export const fr: TranslationResources = {
       newThreads: "{{count}} nouveaux fils",
       newThreads_one: "{{count}} nouveau fil",
       newThreads_other: "{{count}} nouveaux fils",
+      notConfirmedThreads: "{{count}} fils non confirmés",
+      notConfirmedThreads_one: "{{count}} fil non confirmé",
+      notConfirmedThreads_other: "{{count}} fils non confirmés",
       summary: "{{done}} sur {{total}} importées",
       reason: {
+        afterFailure:
+          "la tentative précédente a laissé un fil, mais Vorteo n'a pas pu le confirmer",
         notVerified: "importée, mais Vorteo n’a pas pu la confirmer",
         importFailed: "{{message}}",
         connectionLost:

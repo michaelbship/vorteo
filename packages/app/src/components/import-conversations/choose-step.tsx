@@ -2,6 +2,7 @@ import { useCallback, useMemo } from "react";
 import { Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
 import type { ImportConversationEntry } from "@getpaseo/client/internal/daemon-client";
+import { Alert } from "@/components/ui/alert";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { SearchField } from "@/components/ui/search-field";
 import { SegmentedControl, type SegmentedControlOption } from "@/components/ui/segmented-control";
@@ -29,7 +30,7 @@ import {
   ThemedProviderGlyph,
   Tick,
 } from "@/components/import-conversations/parts";
-import { mutedColor, styles } from "@/components/import-conversations/styles";
+import { mutedColor, mutedSmallIcon, styles } from "@/components/import-conversations/styles";
 
 const STATUS_LABEL_KEYS: Record<string, string> = {
   in_vorteo: "importConversations.choose.status.inVorteo",
@@ -73,7 +74,7 @@ function ModeCard({
     >
       <Tick state={selected ? "all" : "none"} round />
       <View style={styles.cardHeadText}>
-        <Text style={styles.cardTitle}>{title}</Text>
+        <Text style={styles.rowTitle}>{title}</Text>
         <Text style={styles.cardSubtitle}>{detail}</Text>
       </View>
     </PressHighlight>
@@ -212,7 +213,7 @@ function ProjectPickCard({
           testID={`import-conversations-project-open-${group.name}`}
         >
           <View style={styles.cardHeadText}>
-            <Text style={styles.cardTitle} numberOfLines={1}>
+            <Text style={styles.rowTitle} numberOfLines={1}>
               {group.name}
             </Text>
             <Text style={styles.cardSubtitle}>
@@ -223,9 +224,9 @@ function ProjectPickCard({
             </Text>
           </View>
           {open ? (
-            <ThemedChevronDown size={18} uniProps={mutedColor} />
+            <ThemedChevronDown uniProps={mutedSmallIcon} />
           ) : (
-            <ThemedChevronRight size={18} uniProps={mutedColor} />
+            <ThemedChevronRight uniProps={mutedSmallIcon} />
           )}
         </PressHighlight>
       </View>
@@ -420,11 +421,11 @@ export function ChooseStep(props: ChooseStepProps) {
         </View>
       )}
       {props.chosenCount > IMPORT_BATCH_LIMIT ? (
-        <View style={[styles.note, styles.noteWarning]} testID="import-conversations-too-many">
-          <Text style={styles.noteText}>
-            {t("importConversations.choose.tooMany", { limit: IMPORT_BATCH_LIMIT })}
-          </Text>
-        </View>
+        <Alert
+          variant="warning"
+          description={t("importConversations.choose.tooMany", { limit: IMPORT_BATCH_LIMIT })}
+          testID="import-conversations-too-many"
+        />
       ) : null}
       <LeftOutNote counts={props.leftOut} />
     </>

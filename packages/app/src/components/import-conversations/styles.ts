@@ -1,4 +1,5 @@
 import { StyleSheet } from "react-native-unistyles";
+import { CONTROL_HEIGHTS } from "@/components/ui/control-geometry";
 import { TOUCH_ROW_MIN_HEIGHT } from "@/styles/settings";
 import { hoverStyle } from "@/styles/hover";
 import type { Theme } from "@/styles/theme";
@@ -11,8 +12,12 @@ export const mutedColor = (theme: Theme) => ({ color: theme.colors.foregroundMut
 export const accentColor = (theme: Theme) => ({ color: theme.colors.accent });
 export const onAccentColor = (theme: Theme) => ({ color: theme.colors.accentForeground });
 export const successColor = (theme: Theme) => ({ color: theme.colors.statusSuccess });
-export const dangerColor = (theme: Theme) => ({ color: theme.colors.statusDanger });
 export const warningColor = (theme: Theme) => ({ color: theme.colors.statusWarning });
+/** Chevrons and other small row glyphs. */
+export const mutedSmallIcon = (theme: Theme) => ({
+  color: theme.colors.foregroundMuted,
+  size: theme.iconSize.sm,
+});
 
 export const styles = StyleSheet.create((theme) => ({
   heading: {
@@ -145,7 +150,7 @@ export const styles = StyleSheet.create((theme) => ({
     alignItems: "center",
     gap: theme.spacing[3],
     padding: theme.spacing[3],
-    minHeight: TOUCH_ROW_MIN_HEIGHT,
+    minHeight: { xs: TOUCH_ROW_MIN_HEIGHT, md: CONTROL_HEIGHTS.md.md + theme.spacing[2] * 2 },
     flexGrow: 1,
     flexBasis: { xs: "auto", md: 0 },
   },
@@ -155,7 +160,7 @@ export const styles = StyleSheet.create((theme) => ({
     alignItems: "center",
     gap: theme.spacing[3],
     padding: theme.spacing[3],
-    minHeight: TOUCH_ROW_MIN_HEIGHT,
+    minHeight: { xs: TOUCH_ROW_MIN_HEIGHT, md: CONTROL_HEIGHTS.md.md + theme.spacing[2] * 2 },
   },
   summaryCard: {
     padding: theme.spacing[3],
@@ -166,15 +171,15 @@ export const styles = StyleSheet.create((theme) => ({
     alignItems: "stretch",
   },
   projectTick: {
-    minWidth: TOUCH_ROW_MIN_HEIGHT,
-    minHeight: TOUCH_ROW_MIN_HEIGHT,
+    minWidth: { xs: TOUCH_ROW_MIN_HEIGHT, md: CONTROL_HEIGHTS.md.md + theme.spacing[2] * 2 },
+    minHeight: { xs: TOUCH_ROW_MIN_HEIGHT, md: CONTROL_HEIGHTS.md.md + theme.spacing[2] * 2 },
     alignItems: "center",
     justifyContent: "center",
   },
   projectOpen: {
     flex: 1,
     minWidth: 0,
-    minHeight: TOUCH_ROW_MIN_HEIGHT,
+    minHeight: { xs: TOUCH_ROW_MIN_HEIGHT, md: CONTROL_HEIGHTS.md.md + theme.spacing[2] * 2 },
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[2],
@@ -185,7 +190,7 @@ export const styles = StyleSheet.create((theme) => ({
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[3],
-    minHeight: TOUCH_ROW_MIN_HEIGHT,
+    minHeight: { xs: TOUCH_ROW_MIN_HEIGHT, md: CONTROL_HEIGHTS.md.md + theme.spacing[2] * 2 },
     paddingVertical: theme.spacing[2],
     paddingHorizontal: theme.spacing[3],
     borderTopWidth: theme.borderWidth[1],
@@ -308,33 +313,6 @@ export const styles = StyleSheet.create((theme) => ({
   meterSquareNew: {
     backgroundColor: theme.colors.statusSuccess,
   },
-  note: {
-    flexDirection: "row",
-    alignItems: "flex-start",
-    gap: theme.spacing[2],
-    borderWidth: theme.borderWidth[1],
-    borderRadius: theme.borderRadius.lg,
-    paddingVertical: theme.spacing[3],
-    paddingHorizontal: theme.spacing[3],
-  },
-  noteSuccess: {
-    backgroundColor: theme.colors.statusSuccessTint,
-    borderColor: theme.colors.statusSuccess,
-  },
-  noteDanger: {
-    backgroundColor: theme.colors.statusDangerTint,
-    borderColor: theme.colors.statusDanger,
-  },
-  noteWarning: {
-    backgroundColor: theme.colors.statusWarningTint,
-    borderColor: theme.colors.statusWarning,
-  },
-  noteText: {
-    flex: 1,
-    minWidth: 0,
-    color: theme.colors.foreground,
-    fontSize: theme.fontSize.base,
-  },
   linkButton: {
     alignSelf: "flex-start",
   },
@@ -369,13 +347,11 @@ export const styles = StyleSheet.create((theme) => ({
     alignItems: "center",
     justifyContent: "center",
   },
-  failedTitle: {
-    color: theme.colors.foreground,
-    fontSize: theme.fontSize.base,
-    fontWeight: theme.fontWeight.medium,
+  resultList: {
+    gap: theme.spacing[2],
   },
-  failedLine: {
-    color: theme.colors.foreground,
-    fontSize: theme.fontSize.base,
+  resultReason: {
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.sm,
   },
 }));

@@ -475,6 +475,7 @@ export const ru: TranslationResources = {
     profileSwitch: en.message.profileSwitch,
   },
   importConversations: {
+    offline: "Vorteo сейчас не может связаться с сервером. Продолжится, когда связь вернётся.",
     title: "Добавить беседы",
     stepTitle: "Добавление бесед · шаг {{step}} из {{total}}",
     untitled: "Сессия без названия",
@@ -642,8 +643,12 @@ export const ru: TranslationResources = {
       newThreads: "Новых тредов: {{count}}",
       newThreads_one: "Новых тредов: {{count}}",
       newThreads_other: "Новых тредов: {{count}}",
+      notConfirmedThreads: "Неподтверждённых тредов: {{count}}",
+      notConfirmedThreads_one: "Неподтверждённых тредов: {{count}}",
+      notConfirmedThreads_other: "Неподтверждённых тредов: {{count}}",
       summary: "Добавлено {{done}} из {{total}}",
       reason: {
+        afterFailure: "предыдущая попытка оставила тред, но Vorteo не смог его подтвердить",
         notVerified: "добавлена, но Vorteo не смог это подтвердить",
         importFailed: "{{message}}",
         connectionLost: "связь прервалась до ответа сервера; беседа ещё может появиться",

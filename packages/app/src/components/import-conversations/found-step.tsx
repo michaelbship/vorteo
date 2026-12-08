@@ -69,6 +69,7 @@ function ProviderErrorRowView({ row, onRetry }: { row: ProviderErrorRow; onRetry
 
 const STATUS_KEYS: Partial<Record<FoundStatus, string>> = {
   "connect-host": "importConversations.status.connectHost",
+  offline: "importConversations.offline",
   "nothing-found": "importConversations.found.nothingFound",
 };
 
