@@ -106,6 +106,9 @@ interface PresetControlsProps {
   currentProvider?: string;
   currentModel?: string | null;
   currentThinkingOptionId?: string | null;
+  /** The running thread's model or level is a default nothing recorded. */
+  currentModelIsDefault?: boolean;
+  currentThinkingIsDefault?: boolean;
   /** A running conversation's permissions and feature values, for its caption without a profile. */
   currentModeId?: string | null;
   currentFeatures?: readonly AgentFeature[];
@@ -236,6 +239,8 @@ export function PresetControls({
   currentProvider,
   currentModel,
   currentThinkingOptionId,
+  currentModelIsDefault,
+  currentThinkingIsDefault,
   currentModeId,
   currentFeatures,
   disabled,
@@ -363,6 +368,8 @@ export function PresetControls({
     reasoningLabel: reasoning?.label,
     configuration,
     currentModel,
+    modelIsDefault: currentModelIsDefault,
+    reasoningIsDefault: currentThinkingIsDefault,
   });
   const ringDetail = useRingDetail({
     showRing,

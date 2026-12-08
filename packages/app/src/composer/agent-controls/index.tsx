@@ -67,6 +67,7 @@ import {
   getFeatureTooltip,
   getAgentControlHintKey,
   resolveAgentModelSelection,
+  resolveSettingDefaults,
 } from "@/composer/agent-controls/utils";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { readMeasuredWidth } from "@/hooks/use-container-width";
@@ -413,8 +414,21 @@ type AgentControlsSlice = {
   features: AgentFeature[] | undefined;
   runtimeThinkingOptionId: string | null;
   thinkingOptionId: string | null | undefined;
+  defaultModelId: string | undefined;
+  supportsDefaultModel: boolean;
   lastUsage: unknown;
 } | null;
+
+/** Which of the thread's settings the caption marks as defaults. */
+function agentSettingDefaults(
+  agent: AgentControlsSlice,
+  activeModelId: string | null,
+  models: readonly AgentModelDefinition[] | null,
+) {
+  if (!agent) return { modelIsDefault: false, reasoningIsDefault: false };
+  const catalogDefaultModelId = models?.find((model) => model.isDefault)?.id ?? null;
+  return resolveSettingDefaults({ ...agent, activeModelId, catalogDefaultModelId });
+}
 
 function selectAgentControlsSlice(
   state: ReturnType<typeof useSessionStore.getState>,
@@ -433,6 +447,9 @@ function selectAgentControlsSlice(
     features: currentAgent.features,
     runtimeThinkingOptionId: currentAgent.runtimeInfo?.thinkingOptionId ?? null,
     thinkingOptionId: currentAgent.thinkingOptionId,
+    defaultModelId: currentAgent.defaultModelId,
+    supportsDefaultModel:
+      state.sessions[serverId]?.serverInfo?.features?.agentDefaultModel === true,
     lastUsage: currentAgent.lastUsage,
   };
 }
@@ -1657,6 +1674,7 @@ export const AgentControls = memo(function AgentControls({
     runtimeThinkingOptionId: agent?.runtimeThinkingOptionId,
     explicitThinkingOptionId: agent?.thinkingOptionId,
   });
+  const settingDefaults = agentSettingDefaults(agent, modelSelection.activeModelId, models);
 
   const modelOptions = useMemo<AgentControlOption[]>(() => {
     return (models ?? []).map((model) => ({ id: model.id, label: model.label }));
@@ -1890,6 +1908,8 @@ export const AgentControls = memo(function AgentControls({
           currentProvider={agent.provider}
           currentModel={modelSelection.activeModelId}
           currentThinkingOptionId={modelSelection.selectedThinkingId}
+          currentModelIsDefault={settingDefaults.modelIsDefault}
+          currentThinkingIsDefault={settingDefaults.reasoningIsDefault}
           currentModeId={currentModeId}
           currentFeatures={agent.features}
           onEdit={handleEditAgentProfiles}

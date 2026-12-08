@@ -35,8 +35,21 @@ interface SelectionInput {
   };
   /** The thread's model, so a model's own limit (Claude's "Weekly · Fable") reads as that model's. */
   currentModel?: string | null;
+  /** The model or level is a default nothing recorded, so the caption marks it. */
+  modelIsDefault?: boolean;
+  reasoningIsDefault?: boolean;
+  /** Overrides PROFILE_CAPTION, the order of a profile-attached thread's caption. */
+  profileCaption?: ProfileCaptionOrder;
 }
 const emptyLabel = "Choose profile";
+
+/**
+ * A thread with a profile attached leads with its model and level ("Opus 5.5 · High · Deep
+ * work"), or, as before, with the account and profile ("Personal Deep work · High"). One switch,
+ * so the owner can choose between them.
+ */
+export type ProfileCaptionOrder = "model-first" | "profile-first";
+export const PROFILE_CAPTION: ProfileCaptionOrder = "model-first";
 export function selectedPresetPresentation(input: SelectionInput) {
   const fullName = input.selectedProfileName ?? input.selected?.name ?? emptyLabel;
   const definition = input.definitions?.find((row) => row.id === input.selectedProfileId);
@@ -50,11 +63,14 @@ export function selectedPresetPresentation(input: SelectionInput) {
   const conversation = conversationCaptions(input);
   const captions =
     conversation ??
-    profileCaptions(input, fullName, [
-      account ? `${account.caption} ${profileLabel}` : profileLabel,
-      selectedReasoningLabel(input),
-      resetLabel,
-    ]);
+    profileCaptions(
+      input,
+      fullName,
+      profileCaptionParts(input, account ? `${account.caption} ${profileLabel}` : profileLabel, {
+        profileLabel,
+        resetLabel,
+      }),
+    );
   const { triggerLabel } = captions;
   const reading = quotaReading(input.view, providerId, input.now, {
     model: selectedModel(input, definition),
@@ -129,34 +145,56 @@ function profileCaptions(input: SelectionInput, fullName: string, parts: Caption
   return { triggerLabel, accessibilityLabel };
 }
 
+const markDefault = (label: CaptionPart, isDefault: boolean | undefined) =>
+  label && isDefault ? `${label} (default)` : label;
+
 /**
- * A running conversation without a profile still has an account, model, reasoning level and
- * permissions. Captioning them keeps the control from reading as an unset choice. An account
- * alone describes no configuration, so it keeps the empty label.
+ * The profile caption's parts: the thread's model and level first when it reports a model (only
+ * them on a phone), otherwise the account and profile as before.
+ */
+function profileCaptionParts(
+  input: SelectionInput,
+  accountAndProfile: string,
+  { profileLabel, resetLabel }: { profileLabel: string; resetLabel: string | null },
+): CaptionPart[] {
+  const model = input.configuration?.model;
+  const reasoning = selectedReasoningLabel(input);
+  const modelFirst = (input.profileCaption ?? PROFILE_CAPTION) === "model-first";
+  if (!modelFirst || !model || !input.selectedProfileId) {
+    return [accountAndProfile, reasoning, resetLabel];
+  }
+  return input.compactName ? [model, reasoning] : [model, reasoning, profileLabel, resetLabel];
+}
+
+/**
+ * A running conversation without a profile still has a model, reasoning level, permissions and
+ * account. The model and level lead, marked when they are defaults nothing recorded; a phone
+ * keeps only them. Before any of them is known, the account names the control.
  */
 function conversationCaptions(input: SelectionInput) {
   if (input.selectedProfileId || input.selectedProfileName || input.selected) return null;
   const provider = input.currentProvider;
   if (!provider) return null;
   const { model, mode, matchingProfileName: match } = input.configuration ?? {};
-  const reasoning = input.reasoningLabel;
-  if (!model && !reasoning && !mode) return null;
   const account = accountCaption(input, provider) ?? { name: provider, caption: provider };
-  const triggerLabel = joined(
-    [account.caption, model, reasoning, mode, prefixed("matches", match)],
-    " · ",
-  );
+  const lead = [
+    markDefault(model, input.modelIsDefault),
+    markDefault(input.reasoningLabel, input.reasoningIsDefault),
+  ];
+  const rest = [mode, account.caption, prefixed("matches", match)];
+  const short = input.compactName && lead.some(Boolean);
+  const triggerLabel = joined(short ? lead : [...lead, ...rest], " · ");
   const settings = joined(
     [
-      prefixed("account", account.name),
-      prefixed("model", model),
-      prefixed("reasoning", reasoning),
+      prefixed("model", lead[0]),
+      prefixed("reasoning", lead[1]),
       prefixed("permissions", mode),
+      prefixed("account", account.name),
       prefixed("matches profile", match),
     ],
     ", ",
   );
-  return { triggerLabel, accessibilityLabel: `${emptyLabel}, current settings: ${settings}` };
+  return { triggerLabel, accessibilityLabel: `Current settings: ${settings}` };
 }
 
 function selectedReasoningLabel(input: SelectionInput) {

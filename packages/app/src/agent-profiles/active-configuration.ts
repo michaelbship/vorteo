@@ -6,6 +6,7 @@ import {
 } from "@getpaseo/protocol/provider-preferences";
 import { filterSelectableModels, findModelByReference } from "@/provider-selection/model-catalog";
 import { effectiveModel, effectiveReasoning } from "./shared-choices";
+import { shortModelName } from "./model-name";
 
 type CatalogEntry = Pick<ProviderSnapshotEntry, "models" | "modes" | "defaultModeId">;
 
@@ -78,14 +79,14 @@ export function matchingProfile(input: ActiveConfigurationInput): AgentProfile |
   );
 }
 
-/** Catalog labels for the conversation's model and permissions, or the known IDs without them. */
+/** Catalog labels for the conversation's model and permissions, or readable IDs without them. */
 export function activeConfiguration(input: ActiveConfigurationInput) {
   const { settings, entry } = input;
   const modelId = settings.model?.trim();
   const modeId = settings.modeId?.trim();
   // A running conversation can use a model the catalog no longer offers for new ones.
   const model = modelId
-    ? (findModelByReference(entry?.models ?? null, modelId)?.label ?? modelId)
+    ? (findModelByReference(entry?.models ?? null, modelId)?.label ?? shortModelName(modelId))
     : null;
   const mode = modeId
     ? (entry?.modes?.find((candidate) => candidate.id === modeId)?.label ?? modeId)

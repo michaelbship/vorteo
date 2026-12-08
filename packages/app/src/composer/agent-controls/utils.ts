@@ -209,3 +209,34 @@ export function resolveAgentModelSelection(input: {
     displayThinking,
   };
 }
+
+/**
+ * Which of a thread's settings are defaults rather than recorded choices. A model is a default
+ * when the thread records none, when the daemon says an import was given it and the thread still
+ * runs it, or when it is the provider's default model: a thread imported before the daemon noted
+ * defaults runs one without saying so, and the mark must not claim it as the conversation's own.
+ * A level is a default when neither the thread nor its provider names one.
+ */
+export function resolveSettingDefaults(input: {
+  model?: string | null;
+  runtimeModelId?: string | null;
+  defaultModelId?: string;
+  activeModelId: string | null;
+  catalogDefaultModelId?: string | null;
+  thinkingOptionId?: string | null;
+  runtimeThinkingOptionId?: string | null;
+  supportsDefaultModel: boolean;
+}): { modelIsDefault: boolean; reasoningIsDefault: boolean } {
+  const recordedModel = normalizeModelId(input.runtimeModelId) ?? normalizeModelId(input.model);
+  const keptDefault =
+    input.supportsDefaultModel &&
+    Boolean(input.defaultModelId) &&
+    input.activeModelId === input.defaultModelId;
+  const chosenLevel = Boolean(input.thinkingOptionId) && input.thinkingOptionId !== "default";
+  const catalogDefault =
+    Boolean(input.catalogDefaultModelId) && input.activeModelId === input.catalogDefaultModelId;
+  return {
+    modelIsDefault: !recordedModel || keptDefault || catalogDefault,
+    reasoningIsDefault: !input.runtimeThinkingOptionId && !chosenLevel,
+  };
+}
