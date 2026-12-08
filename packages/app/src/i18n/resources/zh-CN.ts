@@ -2501,17 +2501,23 @@ export const zhCN: TranslationResources = {
     plugins: pluginSettings["zh-CN"],
     metadataGeneration: {
       title: "元数据生成",
-      description: "选择 Vorteo 用于工作区标题、分支名称、提交消息和拉取请求草稿的模型",
+      description:
+        "选择 Vorteo 用于线程和标签页名称、工作区标题、分支名称、提交信息和拉取请求草稿的模型",
       selection: "模型选择",
       automatic: "自动",
       preferred: "手动",
-      automaticHint: "Vorteo 会选择一个可用的快速模型",
-      preferredHint: "选择 Vorteo 使用的模型",
+      automaticHint:
+        "每个线程由其自身 Claude 账户的 Haiku 命名，其他账户不会读取。Codex 等其他线程保留第一行。其他元数据使用可用的快速模型",
+      preferredHint: "所选模型为所有账户的线程编写名称和元数据",
       model: "模型",
       fallbackHint: "如果不可用，Vorteo 会改用其他可用模型",
       modelHint: "只使用此模型。如果失败，Vorteo 不会尝试其他模型",
       docs: "文档",
       saveError: "无法更新元数据生成设置",
+      writtenBy: "由 {{account}} 的 {{model}} 生成",
+      writtenByAccount: "由 {{account}} 生成",
+      namesSource: "名称由「元数据生成」中设置的模型生成",
+      change: "更改",
     },
     voice: {
       offline: "连接到此主机以配置语音。",

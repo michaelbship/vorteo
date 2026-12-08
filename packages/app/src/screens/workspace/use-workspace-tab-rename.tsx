@@ -140,9 +140,10 @@ export function WorkspaceTabRenameModal({
           agentId={agentId}
           onSelect={select}
           disabled={disabled}
+          onOpenSettings={onClose}
         />
       ) : null,
-    [agentId, serverId],
+    [agentId, serverId, onClose],
   );
   return (
     <AdaptiveRenameModal

@@ -763,7 +763,15 @@ export const SETTINGS_ENTRIES: readonly SettingsEntryDefinition[] = [
     pane: "agents.metadata",
     label: "Model selection",
     labelKey: "settings.metadataGeneration.selection",
-    keywords: ["titles", "branch names", "commit messages", "pull request drafts"],
+    keywords: [
+      "thread names",
+      "tab names",
+      "rename suggestions",
+      "titles",
+      "branch names",
+      "commit messages",
+      "pull request drafts",
+    ],
     scope: installation,
   },
   {

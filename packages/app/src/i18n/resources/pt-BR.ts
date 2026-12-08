@@ -2503,17 +2503,23 @@ export const ptBR: TranslationResources = {
     metadataGeneration: {
       title: "Geração de metadados",
       description:
-        "Escolha o modelo usado pelo Vorteo para títulos de espaços de trabalho, nomes de branches, mensagens de commit e rascunhos de pull request",
+        "Escolha o modelo que o Vorteo usa para nomes de threads e abas, títulos de espaços de trabalho, nomes de branches, mensagens de commit e rascunhos de pull request",
       selection: "Seleção de modelo",
       automatic: "Automática",
       preferred: "Manual",
-      automaticHint: "O Vorteo escolhe um modelo rápido disponível",
-      preferredHint: "Escolha o modelo que o Vorteo usa",
+      automaticHint:
+        "Cada thread recebe o nome do Haiku na própria conta Claude, então nenhuma outra conta a lê. Threads do Codex e outras mantêm a primeira linha. Os demais metadados usam um modelo rápido disponível",
+      preferredHint:
+        "O modelo escolhido escreve todos os nomes e metadados, para threads de todas as contas",
       model: "Modelo",
       fallbackHint: "Se ele não estiver disponível, o Vorteo usa outro modelo disponível",
       modelHint: "Somente este modelo é usado. Se ele falhar, o Vorteo não tenta outro modelo",
       docs: "Documentação",
       saveError: "Não foi possível atualizar a geração de metadados",
+      writtenBy: "Escrito por {{model}} em {{account}}",
+      writtenByAccount: "Escrito por {{account}}",
+      namesSource: "Os nomes vêm do modelo definido em Geração de metadados",
+      change: "Alterar",
     },
     voice: {
       offline: "Conecte-se a este host para configurar a voz.",
