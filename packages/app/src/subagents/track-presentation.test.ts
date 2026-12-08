@@ -102,7 +102,7 @@ describe("buildSubagentPillPresentation", () => {
 });
 
 describe("countFinishedSubagents", () => {
-  it("counts eligible managed and terminal provider-owned children", () => {
+  it("counts children Clear finished may put away, leaving failed ones for the owner", () => {
     const providerRows: SubagentRow[] = [
       {
         kind: "provider",
@@ -134,9 +134,10 @@ describe("countFinishedSubagents", () => {
       countFinishedSubagents([
         row({ id: "managed-running", status: "running" }),
         row({ id: "managed-idle", status: "idle" }),
+        row({ id: "managed-error", status: "error" }),
         ...providerRows,
       ]),
-    ).toBe(2);
+    ).toBe(1);
   });
 
   it("excludes running and initializing managed children", () => {

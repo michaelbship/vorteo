@@ -52,7 +52,7 @@ import { getPanelManifest } from "@/panels/panel-manifest";
 import { useSheetPanePage } from "@/screens/workspace/sheet-pane";
 import type { SheetTab } from "@/stores/workspace-layout-store";
 import { isActiveSubagent, type SubagentRow } from "./select";
-import { isFinishedSubagent } from "./archive-finished";
+import { isClearableSubagent, isFinishedSubagent } from "./archive-finished";
 import { useProviderSubagentStore } from "./provider-store";
 import type { ArchiveFinishedStatus } from "./use-archive-finished";
 import {
@@ -193,7 +193,7 @@ function SubagentsGroup({
       return;
     }
     for (const row of rows) {
-      if (row.kind === "provider" && isFinishedSubagent(row)) {
+      if (row.kind === "provider" && isClearableSubagent(row)) {
         useProviderSubagentStore.getState().hideFromTrack(serverId, row.parentAgentId, [row.id]);
       }
     }

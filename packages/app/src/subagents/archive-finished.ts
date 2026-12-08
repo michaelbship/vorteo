@@ -40,15 +40,21 @@ export function isFinishedSubagent(row: SubagentRow): boolean {
   return row.status === "completed" || row.status === "failed" || row.status === "canceled";
 }
 
+/**
+ * A child that ended cleanly, which Clear finished may put away. A failed child stays in the
+ * track for the owner to open, then archive or dismiss from its own row.
+ */
+export function isClearableSubagent(row: SubagentRow): boolean {
+  if (row.kind === "paseo") return row.status === "idle";
+  return row.status === "completed" || row.status === "canceled";
+}
+
 function canArchiveManagedSubagent(
   agent: ManagedSubagentSnapshot | undefined,
   parentAgentId: string,
 ): boolean {
   return Boolean(
-    agent &&
-    !agent.archivedAt &&
-    agent.parentAgentId === parentAgentId &&
-    (agent.status === "idle" || agent.status === "error"),
+    agent && !agent.archivedAt && agent.parentAgentId === parentAgentId && agent.status === "idle",
   );
 }
 
@@ -85,7 +91,7 @@ export function createArchiveFinishedSubagents(
   initialRows: readonly SubagentRow[],
   deps: ArchiveFinishedSubagentsDeps,
 ): ArchiveFinishedSubagents {
-  let eligibleRows = initialRows.filter(isFinishedSubagent);
+  let eligibleRows = initialRows.filter(isClearableSubagent);
   let signature = eligibleSignature(eligibleRows);
   let failedSignature: string | null = null;
   let state: ArchiveFinishedState = {
@@ -103,7 +109,7 @@ export function createArchiveFinishedSubagents(
   };
 
   const setRows = (rows: readonly SubagentRow[]) => {
-    const nextEligibleRows = rows.filter(isFinishedSubagent);
+    const nextEligibleRows = rows.filter(isClearableSubagent);
     const nextSignature = eligibleSignature(nextEligibleRows);
     const eligibilityChanged = signature !== nextSignature;
     eligibleRows = nextEligibleRows;
