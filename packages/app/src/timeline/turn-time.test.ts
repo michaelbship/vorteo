@@ -342,6 +342,21 @@ describe("turn timing counts only time spent working", () => {
       },
     },
     {
+      // A switch needs an idle thread and closes its session, so work after it is a new run even
+      // when the new session numbers its turns from the start again and repeats the identity.
+      name: "a reply on the new account with no new prompt and the stopped turn's identity",
+      items: [
+        stoppedPrompt,
+        { ...assistant("limit", at("2026-12-06T09:39:04Z")), turnId: "stopped" },
+        switchMarker(at("2026-12-09T00:34:00Z")),
+        { ...assistant("continued", at("2026-12-09T00:34:30Z")), turnId: "stopped" },
+      ],
+      expected: {
+        limit: { completedAt: at("2026-12-06T09:39:04Z"), durationMs: 4000 },
+        continued: { completedAt: at("2026-12-09T00:34:30Z"), durationMs: 30_000 },
+      },
+    },
+    {
       // Seen end to end: the prompt after a switch can carry the stopped run's identity. The
       // switch still separates the turns on screen, so their times must stay separate too.
       name: "a prompt after a switch that is filed under the stopped run",

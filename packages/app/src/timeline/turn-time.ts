@@ -95,9 +95,12 @@ function walkTurns(
       continue;
     }
     // A new run identity also ends the turn's timing, even where a switch marker keeps the rows
-    // together on screen, so the new run never inherits the stopped run's start.
+    // together on screen, so the new run never inherits the stopped run's start. So does a switch
+    // itself: it needs an idle thread and closes its session, so any work after it is a new run,
+    // even when the new session numbers its turns from the start and repeats the old identity.
     const changesRun =
-      turn.turnId !== undefined && item.turnId !== undefined && item.turnId !== turn.turnId;
+      turn.switchedAt !== null ||
+      (turn.turnId !== undefined && item.turnId !== undefined && item.turnId !== turn.turnId);
     if (startsNewTurn(item, turn.previousItem) || changesRun) {
       closeTurn(turn, into);
       // A turn with no visible prompt after a switch began with the owner's switch.
