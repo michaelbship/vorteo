@@ -2,6 +2,7 @@ import type { AgentQuestion } from "@getpaseo/protocol/agent-questions";
 import React, { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { page } from "vitest/browser";
 import { OpenQuestion } from "./card";
 
 vi.mock("expo-router", () => ({
@@ -184,7 +185,7 @@ describe("OpenQuestion text selection inside primary content region", () => {
       const controlIds = [
         "open-question-task-task-380",
         "open-question-option-q-choice-1-flush",
-        "open-question-add-note-q-choice-1",
+        "open-question-add-note-q-choice-1-flush",
         "open-question-other-q-choice-1",
         "open-question-delete-q-choice-1",
         "open-question-option-q-multi-1-headlights",
@@ -194,6 +195,138 @@ describe("OpenQuestion text selection inside primary content region", () => {
         expect(el, testId).not.toBeNull();
         expect(getComputedStyle(el!).userSelect, testId).toBe("none");
       }
+    } finally {
+      act(() => root.unmount());
+    }
+  });
+});
+
+// 7 December: the owner tapped Change on a review question; it sent at once with no words, and the
+// only note box sat under every answer with no tie to the one he meant.
+const REVIEW_QUESTION: AgentQuestion = {
+  id: "q-review-3",
+  question: "3 · One set of six status words, with a key. Keep?",
+  why: "Point at any status dot in the sidebar.",
+  recommendedDefault: "Keep",
+  recommendedOptionIds: ["keep"],
+  status: "open",
+  askedBy: "agent-1",
+  askedAt: "2026-12-07T20:00:00.000Z",
+  input: {
+    kind: "choice",
+    options: [
+      { id: "keep", label: "Keep" },
+      { id: "change", label: "Change", needsNote: true },
+      { id: "drop", label: "Drop" },
+    ],
+  },
+};
+
+describe("OpenQuestion answers carry their own words", () => {
+  it("opens a box under the answer that needs words or gets a note, and sends both together", async () => {
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const onAnswer = vi.fn();
+    try {
+      act(() => {
+        root.render(
+          <OpenQuestion
+            serverId="srv-1"
+            question={REVIEW_QUESTION}
+            tasks={TASKS}
+            first
+            canAnswer
+            pending={false}
+            onAnswer={onAnswer}
+          />,
+        );
+      });
+
+      await page.getByRole("button", { name: "Change…" }).click();
+      expect(onAnswer).not.toHaveBeenCalled();
+      await expect
+        .element(page.getByRole("button", { name: "Send Change" }))
+        .toHaveAttribute("aria-disabled", "true");
+      await page
+        .getByRole("textbox", { name: "Note for Change" })
+        .fill("Say Done, but keep the key");
+      await page.getByRole("button", { name: "Send Change" }).click();
+      expect(onAnswer).toHaveBeenLastCalledWith({
+        questionId: "q-review-3",
+        answer: "Change. Note: Say Done, but keep the key",
+        optionIds: ["change"],
+        note: "Say Done, but keep the key",
+        source: "option",
+      });
+
+      // Review H1: tapping the answer itself, the habit the old Add note taught, keeps the words.
+      await page.getByRole("button", { name: "Add a note to Keep" }).click();
+      await page.getByRole("textbox", { name: "Note for Keep" }).fill("Looks right");
+      await page.getByRole("button", { name: "Keep, recommended", exact: true }).click();
+      expect(onAnswer).toHaveBeenLastCalledWith(
+        expect.objectContaining({ optionIds: ["keep"], note: "Looks right" }),
+      );
+
+      // Typed words are never dropped by a tap: tapping another one-tap answer takes them along.
+      await page.getByRole("button", { name: "Drop", exact: true }).click();
+      expect(onAnswer).toHaveBeenLastCalledWith({
+        questionId: "q-review-3",
+        answer: "Drop. Note: Looks right",
+        optionIds: ["drop"],
+        note: "Looks right",
+        source: "option",
+      });
+
+      // With the box closed, a one-tap answer still sends alone.
+      await page.getByRole("button", { name: "Cancel" }).click();
+      await page.getByRole("button", { name: "Drop", exact: true }).click();
+      expect(onAnswer).toHaveBeenLastCalledWith({
+        questionId: "q-review-3",
+        answer: "Drop",
+        optionIds: ["drop"],
+        source: "option",
+      });
+    } finally {
+      act(() => root.unmount());
+    }
+  });
+
+  // Review M2: the sidebar and the thread show the same question; only the tapped copy takes the cursor.
+  it("puts the cursor in the card whose answer was tapped", async () => {
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    try {
+      act(() => {
+        root.render(
+          <>
+            <OpenQuestion
+              serverId="srv-1"
+              question={REVIEW_QUESTION}
+              tasks={TASKS}
+              first
+              canAnswer
+              pending={false}
+              onAnswer={NOOP}
+            />
+            <OpenQuestion
+              serverId="srv-1"
+              question={REVIEW_QUESTION}
+              tasks={TASKS}
+              first
+              canAnswer
+              pending={false}
+              onAnswer={NOOP}
+              testIDPrefix="global-open-question"
+            />
+          </>,
+        );
+      });
+      await page.getByTestId("open-question-add-note-q-review-3-drop").click();
+      await expect
+        .poll(() => document.activeElement?.getAttribute("data-testid"))
+        .toBe("open-question-note-q-review-3-drop");
     } finally {
       act(() => root.unmount());
     }

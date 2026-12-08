@@ -26,7 +26,7 @@ export class QuestionError extends Error {
 }
 
 export const QUESTION_GUIDANCE =
-  "Ask the owner with update_questions only when a decision genuinely needs them and cannot be resolved from the request, code, or sensible defaults. Keep the question short, explain why it matters in why, list the checklist task IDs it blocks, and always give recommendedDefault. Prefer input kind confirm for yes or no decisions and choice or multi for named alternatives, with recommendedOptionIds; use free text only for open-ended answers. When asking the owner to choose between visual options (renders, layouts, screenshots, variations), attach one or more preview images directly to each option via media: [{ path, caption? }] rather than publishing them to Artifacts — Vorteo shows them as thumbnails beside each option button and in a full-screen gallery where the owner can select directly. Continue independent work while waiting. The owner's answer arrives as a message in this thread. If defaultAppliesAfter passes without an answer, you may proceed with the recommended default; record that in the journal and leave the question open so the owner can still override it. Withdraw a question as soon as it no longer needs the owner. Never answer your own question.";
+  "Ask the owner with update_questions only when a decision genuinely needs them and cannot be resolved from the request, code, or sensible defaults. Keep the question short, explain why it matters in why, list the checklist task IDs it blocks, and always give recommendedDefault. Prefer input kind confirm for yes or no decisions and choice or multi for named alternatives, with recommendedOptionIds; use free text only for open-ended answers. Mark a choice option needsNote when it only makes sense with the owner's words, such as Change; every answer can carry a note anyway. When asking the owner to choose between visual options (renders, layouts, screenshots, variations), attach one or more preview images directly to each option via media: [{ path, caption? }] rather than publishing them to Artifacts — Vorteo shows them as thumbnails beside each option button and in a full-screen gallery where the owner can select directly. Continue independent work while waiting. The owner's answer arrives as a message in this thread. If defaultAppliesAfter passes without an answer, you may proceed with the recommended default; record that in the journal and leave the question open so the owner can still override it. Withdraw a question as soon as it no longer needs the owner. Never answer your own question.";
 
 interface AskContext {
   askedBy: string;
@@ -133,6 +133,11 @@ function requireInput(
   const options = questionOptions(input);
   if (new Set(options.map((option) => option.id)).size !== options.length)
     throw new QuestionError("invalid", "Option IDs must be unique.");
+  if (input.kind === "multi" && input.options.some((option) => option.needsNote))
+    throw new QuestionError(
+      "invalid",
+      "needsNote is only allowed on choice options, not multi: a multi selection shares one note.",
+    );
   if (!recommendedOptionIds?.length)
     throw new QuestionError(
       "invalid",
@@ -399,12 +404,28 @@ const SOURCE_TEXT: Record<QuestionAnswerSource, string> = {
   other: "The owner rejected your options and wrote their own answer.",
 };
 
+/**
+ * An answer the agent marked as needing words that arrived without them, as older apps send it.
+ * COMPAT(agentQuestionNeedsNote): added December 2026 (26.12.7xx); remove once the oldest
+ * supported app renders needsNote and so never sends such an answer bare.
+ */
+function answerMissingNote(question: AgentQuestion): string | null {
+  if (question.answerNote || question.answerSource === "other") return null;
+  const [id, ...rest] = question.answerOptionIds ?? [];
+  if (id === undefined || rest.length) return null;
+  const option = questionOptions(question.input).find((item) => item.id === id);
+  return option?.needsNote ? option.label : null;
+}
+
 export function answerMessage(question: AgentQuestion): string {
   const lines = [`Question: ${question.question}`, `Answer: ${question.answer}`];
   if (question.answerOptionIds?.length)
     lines.push(`Selected option IDs: ${question.answerOptionIds.join(", ")}`);
   if (question.answerNote && !question.answer?.includes(question.answerNote))
     lines.push(`Note: ${question.answerNote}`);
+  const missing = answerMissingNote(question);
+  if (missing)
+    lines.push(`No words came with ${missing}; ask the owner what they meant before acting on it.`);
   if (question.answerSource) lines.push(SOURCE_TEXT[question.answerSource]);
   return `The owner answered your open question.\n\n${lines.join(
     "\n",

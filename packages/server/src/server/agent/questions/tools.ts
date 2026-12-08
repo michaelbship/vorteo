@@ -32,6 +32,10 @@ const QuestionOptionToolSchema = z.object({
     .describe(
       "Optional preview images attached directly to this choice (1 or more image file paths). Stored privately with the question so they never clutter Artifacts.",
     ),
+  needsNote: z
+    .boolean()
+    .optional()
+    .describe("Choice only: picking it opens a box for the owner's words, as for Change."),
 });
 
 const QUESTION_INPUT_VARIANT_KEYS: Record<string, readonly string[]> = {
