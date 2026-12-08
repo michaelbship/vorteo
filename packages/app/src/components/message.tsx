@@ -27,6 +27,7 @@ import { TaskListRow } from "@/components/task-list-row";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { isNative, isWeb } from "@/constants/platform";
 import { useRevealedText, type MarkdownPhase } from "@/hooks/use-revealed-text";
+import { CODE_SURFACE_DATASET } from "@/styles/code-surface";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
 import { buildToolCallPresentation } from "@/tool-calls/presentation";
@@ -994,6 +995,11 @@ const expandableBadgeStylesheet = StyleSheet.create((theme) => ({
   secondaryLabelActive: {
     color: theme.colors.foreground,
   },
+  // A command, such as the owner's in a "You ran" row. With the code-surface marker, so the
+  // app-wide interface font does not make `--short` read as a dash.
+  secondaryLabelCode: {
+    fontFamily: theme.fontFamily.mono,
+  },
   shimmerText: {
     color: "transparent",
     fontSize: theme.fontSize.base,
@@ -1093,6 +1099,7 @@ const restIconColorMapping = isWeb ? inheritedColorMapping : mutedForegroundColo
 interface NativeExpandableBadgeShimmerProps {
   label: string;
   secondaryLabel?: string;
+  secondaryLabelIsCode?: boolean;
   rowWidth: number;
   rowHeight: number;
   peakWidth: number;
@@ -1103,6 +1110,7 @@ interface NativeExpandableBadgeShimmerProps {
 const NativeExpandableBadgeShimmer = memo(function NativeExpandableBadgeShimmer({
   label,
   secondaryLabel,
+  secondaryLabelIsCode,
   rowWidth,
   rowHeight,
   peakWidth,
@@ -1153,8 +1161,12 @@ const NativeExpandableBadgeShimmer = memo(function NativeExpandableBadgeShimmer(
   );
 
   const nativeSecondaryMaskStyle = useMemo(
-    () => [expandableBadgeStylesheet.secondaryLabel, { color: "#000000", opacity: 1 }],
-    [],
+    () => [
+      expandableBadgeStylesheet.secondaryLabel,
+      secondaryLabelIsCode && expandableBadgeStylesheet.secondaryLabelCode,
+      { color: "#000000", opacity: 1 },
+    ],
+    [secondaryLabelIsCode],
   );
 
   const nativeShimmerPeakCombinedStyle = useMemo(
@@ -1595,11 +1607,14 @@ interface ExpandableBadgeProps {
   isLastInSequence?: boolean;
   disableOuterSpacing?: boolean;
   borderlessWhenExpanded?: boolean;
+  /** The secondary label is a command: draw it in the code font. */
+  secondaryLabelIsCode?: boolean;
   testID?: string;
 }
 
 interface ExpandableBadgeSecondaryLabelProps {
   secondaryLabel?: string;
+  secondaryLabelIsCode?: boolean;
   secondaryLabelStyle: StyleProp<TextStyle>;
   shouldMeasureWebShimmer: boolean;
   onSecondaryLayout: (event: LayoutChangeEvent) => void;
@@ -1607,6 +1622,7 @@ interface ExpandableBadgeSecondaryLabelProps {
 
 function ExpandableBadgeSecondaryLabel({
   secondaryLabel,
+  secondaryLabelIsCode,
   secondaryLabelStyle,
   shouldMeasureWebShimmer,
   onSecondaryLayout,
@@ -1618,6 +1634,7 @@ function ExpandableBadgeSecondaryLabel({
     <Text
       style={secondaryLabelStyle}
       numberOfLines={1}
+      dataSet={secondaryLabelIsCode ? CODE_SURFACE_DATASET : undefined}
       onLayout={shouldMeasureWebShimmer ? onSecondaryLayout : undefined}
     >
       {secondaryLabel}
@@ -1628,6 +1645,7 @@ function ExpandableBadgeSecondaryLabel({
 interface ExpandableBadgeWebShimmerOverlayProps {
   label: string;
   secondaryLabel?: string;
+  secondaryLabelIsCode?: boolean;
   shimmerLabelTextStyle: StyleProp<TextStyle>;
   shimmerSecondaryTextStyle: StyleProp<TextStyle>;
   showOpenFileButton: boolean;
@@ -1636,6 +1654,7 @@ interface ExpandableBadgeWebShimmerOverlayProps {
 function ExpandableBadgeWebShimmerOverlay({
   label,
   secondaryLabel,
+  secondaryLabelIsCode,
   shimmerLabelTextStyle,
   shimmerSecondaryTextStyle,
   showOpenFileButton,
@@ -1646,7 +1665,11 @@ function ExpandableBadgeWebShimmerOverlay({
         {label}
       </Text>
       {secondaryLabel ? (
-        <Text style={shimmerSecondaryTextStyle} numberOfLines={1}>
+        <Text
+          style={shimmerSecondaryTextStyle}
+          numberOfLines={1}
+          dataSet={secondaryLabelIsCode ? CODE_SURFACE_DATASET : undefined}
+        >
           {secondaryLabel}
         </Text>
       ) : null}
@@ -1666,6 +1689,7 @@ interface ExpandableBadgeLabelRowProps {
   label: string;
   labelStyle: StyleProp<TextStyle>;
   secondaryLabel?: string;
+  secondaryLabelIsCode?: boolean;
   secondaryLabelStyle: StyleProp<TextStyle>;
   shouldMeasureWebShimmer: boolean;
   shouldMeasureNativeShimmer: boolean;
@@ -1690,6 +1714,7 @@ function ExpandableBadgeLabelRow({
   label,
   labelStyle,
   secondaryLabel,
+  secondaryLabelIsCode,
   secondaryLabelStyle,
   shouldMeasureWebShimmer,
   shouldMeasureNativeShimmer,
@@ -1723,6 +1748,7 @@ function ExpandableBadgeLabelRow({
       </Text>
       <ExpandableBadgeSecondaryLabel
         secondaryLabel={secondaryLabel}
+        secondaryLabelIsCode={secondaryLabelIsCode}
         secondaryLabelStyle={secondaryLabelStyle}
         shouldMeasureWebShimmer={shouldMeasureWebShimmer}
         onSecondaryLayout={onSecondaryLayout}
@@ -1743,6 +1769,7 @@ function ExpandableBadgeLabelRow({
         <ExpandableBadgeWebShimmerOverlay
           label={label}
           secondaryLabel={secondaryLabel}
+          secondaryLabelIsCode={secondaryLabelIsCode}
           shimmerLabelTextStyle={shimmerLabelTextStyle}
           shimmerSecondaryTextStyle={shimmerSecondaryTextStyle}
           showOpenFileButton={showOpenFileButton}
@@ -1752,6 +1779,7 @@ function ExpandableBadgeLabelRow({
         <NativeExpandableBadgeShimmer
           label={label}
           secondaryLabel={secondaryLabel}
+          secondaryLabelIsCode={secondaryLabelIsCode}
           rowWidth={labelRowWidth}
           rowHeight={labelRowHeight}
           peakWidth={nativeShimmerPeakWidth}
@@ -1959,6 +1987,7 @@ export const ExpandableBadge = memo(function ExpandableBadge({
   isLastInSequence = false,
   disableOuterSpacing,
   borderlessWhenExpanded = false,
+  secondaryLabelIsCode,
   testID,
 }: ExpandableBadgeProps) {
   const resolvedDisableOuterSpacing = useDisableOuterSpacing(disableOuterSpacing);
@@ -2158,10 +2187,11 @@ export const ExpandableBadge = memo(function ExpandableBadge({
   const secondaryLabelStyle = useMemo(
     () => [
       expandableBadgeStylesheet.secondaryLabel,
+      secondaryLabelIsCode && expandableBadgeStylesheet.secondaryLabelCode,
       expandableBadgeStylesheet.labelHover,
       isExpanded && expandableBadgeStylesheet.secondaryLabelActive,
     ],
-    [isExpanded],
+    [isExpanded, secondaryLabelIsCode],
   );
 
   const shimmerLabelTextStyle = useMemo(
@@ -2177,10 +2207,11 @@ export const ExpandableBadge = memo(function ExpandableBadge({
   const shimmerSecondaryTextStyle = useMemo(
     () => [
       expandableBadgeStylesheet.secondaryLabel,
+      secondaryLabelIsCode && expandableBadgeStylesheet.secondaryLabelCode,
       expandableBadgeStylesheet.shimmerText,
       shimmerSecondaryStyle,
     ],
-    [shimmerSecondaryStyle],
+    [secondaryLabelIsCode, shimmerSecondaryStyle],
   );
 
   const chevronStyle = useMemo(
@@ -2228,6 +2259,7 @@ export const ExpandableBadge = memo(function ExpandableBadge({
             label={label}
             labelStyle={labelStyle}
             secondaryLabel={secondaryLabel}
+            secondaryLabelIsCode={secondaryLabelIsCode}
             secondaryLabelStyle={secondaryLabelStyle}
             shouldMeasureWebShimmer={shouldMeasureWebShimmer}
             shouldMeasureNativeShimmer={shouldMeasureNativeShimmer}
@@ -2273,6 +2305,7 @@ function areExpandableBadgePropsEqual(previous: ExpandableBadgeProps, next: Expa
   if (previous.isLastInSequence !== next.isLastInSequence) return false;
   if (previous.disableOuterSpacing !== next.disableOuterSpacing) return false;
   if (previous.borderlessWhenExpanded !== next.borderlessWhenExpanded) return false;
+  if (previous.secondaryLabelIsCode !== next.secondaryLabelIsCode) return false;
   if (previous.testID !== next.testID) return false;
   if (previous.onToggle !== next.onToggle) return false;
   if (previous.onOpenFile !== next.onOpenFile) return false;
@@ -2303,6 +2336,11 @@ interface ToolCallProps {
   itemId: string;
   /** Shown as its own row rather than inside a tool call group. */
   standalone?: boolean;
+}
+
+// The daemon's record of a command the owner ran; tool-call-display names it "You ran".
+function isOwnerCommandRow(toolName: string, metadata: Record<string, unknown> | undefined) {
+  return toolName === "owner_command" && metadata?.ownerCommand === true;
 }
 
 export const ToolCall = memo(function ToolCall({
@@ -2466,6 +2504,7 @@ export const ToolCall = memo(function ToolCall({
       testID="tool-call-badge"
       label={presentation.displayName}
       secondaryLabel={presentation.summary}
+      secondaryLabelIsCode={isOwnerCommandRow(toolName, metadata)}
       icon={presentation.icon}
       isExpanded={shouldRenderInline && isExpanded}
       onToggle={presentation.canOpenDetails ? handleToggle : undefined}
