@@ -36,6 +36,8 @@ export interface UsageLimitNoticeOptions {
   canSwitch?: boolean;
   /** The app can reach the host. */
   connected?: boolean;
+  /** The host holds Claude limits per model family (`claudeModelFamilyLimits`). */
+  familyLimits?: boolean;
 }
 
 function heldQueueSuffix(queuedCount: number | undefined, untilThen: boolean): string {
@@ -65,34 +67,39 @@ export function usageLimitNotice(
     ...(waiting ? [{ kind: "dont_resume" as const, enabled: connected }] : []),
     { kind: "resume_now", enabled: connected },
   ];
+  // A Claude limit on one model family leaves the account's other families working.
+  const family = options.familyLimits ? hold.claudeModelFamily : undefined;
+  const limit = family ? `its ${familyName(family)} limit` : "its usage limit";
+  const others = family ? "; its other models still work" : "";
   if (hold.gaveUp) {
     const resumes =
       hold.attempts === 1 ? "1 automatic resume" : `${hold.attempts} automatic resumes`;
+    const queued = heldQueueSuffix(options.queuedCount, false);
     return {
-      message: `${account} reached its usage limit again after ${resumes}. Continue when you're ready.${heldQueueSuffix(
-        options.queuedCount,
-        false,
-      )}`,
+      message: `${account} reached ${limit} again after ${resumes}${others}. Continue when you're ready.${queued}`,
       actions,
     };
   }
+  const reached = `${account} has reached ${limit}${others}.`;
   if (hold.optOut) {
+    const queued = heldQueueSuffix(options.queuedCount, false);
     return {
-      message: `${account} has reached its usage limit. Automatic resume is off for this thread.${heldQueueSuffix(
-        options.queuedCount,
-        false,
-      )}`,
+      message: `${reached} Automatic resume is off for this thread.${queued}`,
       actions,
     };
   }
   const reset = formatUsageLimitReset(hold.resetsAt, clock);
-  const base = reset
-    ? `${account} has reached its usage limit. This thread resumes after the limit resets at ${reset}.`
-    : `${account} has reached its usage limit. This thread resumes when the account has room again.`;
+  const when = reset
+    ? `This thread resumes after the limit resets at ${reset}.`
+    : `This thread resumes when the ${family ? "limit" : "account"} has room again.`;
   return {
-    message: `${base}${heldQueueSuffix(options.queuedCount, true)}`,
+    message: `${reached} ${when}${heldQueueSuffix(options.queuedCount, true)}`,
     actions,
   };
+}
+
+function familyName(family: string): string {
+  return family.charAt(0).toUpperCase() + family.slice(1);
 }
 
 function formatClockTime(
