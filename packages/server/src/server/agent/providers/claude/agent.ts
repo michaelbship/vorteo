@@ -142,7 +142,13 @@ import {
   type ClaudeRewindSdk,
 } from "./rewind.js";
 import { normalizeProviderReplayTimestamp } from "../../provider-history-timestamps.js";
-import { claudeConfigDir, claudeProjectDirSync, claudeTranscriptPath } from "./project-dir.js";
+import {
+  claudeConfigDir,
+  claudeProjectDirSync,
+  claudeTranscriptPath,
+  findClaudeTranscript,
+} from "./project-dir.js";
+import { NativeSessionMissingError } from "../../native-session-busy.js";
 import {
   acquireClaudeStartSlot,
   claudeDebugLogFile,
@@ -4218,6 +4224,31 @@ class ClaudeAgentSession implements AgentSession {
     };
     this.harnessEnvironment = this.buildSdkEnv();
     this.logger.info("Claude account upgraded to full sign-in; the next query uses it");
+  }
+
+  /**
+   * Before a new Claude process resumes a saved conversation, refuses when Claude no
+   * longer has its transcript (deleted after its retention period, 30 days by default), so the
+   * message is not sent into a conversation that starts from nothing. One file check on the usual
+   * path, no transcript read; a check that itself fails never blocks the turn.
+   */
+  async verifyResumableConversation(): Promise<void> {
+    if (this.query || !this.claudeSessionId || this.pendingFreshSessionId) return;
+    const sessionId = this.claudeSessionId;
+    let found: string | null;
+    try {
+      found = (
+        await findClaudeTranscript({
+          cwd: this.config.cwd,
+          sessionId,
+          configDir: claudeConfigDir(this.harnessEnvironment),
+        })
+      ).path;
+    } catch (error) {
+      this.logger.warn({ err: error, sessionId }, "Could not check for the Claude transcript");
+      return;
+    }
+    if (!found) throw new NativeSessionMissingError({ provider: "claude", sessionId });
   }
 
   private async ensureQuery(launchMode: PermissionMode = this.currentMode): Promise<Query> {

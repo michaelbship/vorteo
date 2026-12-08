@@ -918,6 +918,12 @@ export interface AgentSession {
    */
   assertPromptFits?(prompt: AgentPromptInput, options?: AgentRunOptions): void;
   /**
+   * Before the daemon starts a turn: refuses with a typed error when the provider can no longer
+   * resume the saved conversation, so nothing is sent into one that starts from nothing. Cheap;
+   * a check that cannot tell must resolve.
+   */
+  verifyResumableConversation?(): Promise<void>;
+  /**
    * Runtime-only: release this worker's attachment and leave the provider running, for worker
    * shutdown. A later close() does nothing; the next worker takes the session over.
    */

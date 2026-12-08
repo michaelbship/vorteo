@@ -386,6 +386,8 @@ export interface ProfileSwitchTimelineItem {
   to: ProfileSwitchEndpoint;
   /** Characters of recorded conversation given to the new session as context. */
   carriedContextChars: number;
+  /** The provider no longer had the earlier conversation; the owner started a new session. */
+  nativeSessionLost?: boolean;
 }
 
 export interface PluginTimelineItem {

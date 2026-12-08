@@ -107,6 +107,21 @@ test("a send refused for a busy native session stays readable by older clients",
     payload: { requestId: "copy", agentId: "thread", accepted: true, error: null },
   };
   expect(SessionOutboundMessageSchema.parse(copied)).toEqual(copied);
+  const fresh = {
+    type: "agent.native_session.start_fresh.request",
+    requestId: "fresh",
+    agentId: "thread",
+    expectedSessionId: "native-1",
+  };
+  expect(SessionInboundMessageSchema.parse(fresh)).toEqual(fresh);
+  const missing = {
+    ...refused,
+    payload: {
+      ...refused.payload,
+      refusal: { kind: "native_session_missing", sessionId: "native-1", canStartFresh: true },
+    },
+  };
+  expect(SessionOutboundMessageSchema.parse(missing)).toEqual(missing);
 });
 
 test("terminal listings accept older rows and retain new per-terminal directories", () => {
@@ -578,6 +593,9 @@ test("profile switch markers parse and stay optional in requests and server feat
     carriedContextChars: 1200,
   };
   expect(AgentTimelineItemPayloadSchema.parse(item)).toEqual(item);
+  // A new session after a lost conversation is the same marker with one optional field.
+  const lost = { ...item, reason: "manual", carriedContextChars: 0, nativeSessionLost: true };
+  expect(AgentTimelineItemPayloadSchema.parse(lost)).toEqual(lost);
   const request = {
     type: "agent.profile.switch.request",
     agentId: "agent",

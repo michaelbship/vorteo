@@ -158,6 +158,14 @@ export const ar: TranslationResources = {
     },
   },
   composer: {
+    nativeSessionMissing: {
+      message:
+        "لم تعد هذه المحادثة لدى Claude: فقد حُذف سجلها المحفوظ. لم تُرسَل رسالتك وما زالت في مربع الكتابة.",
+      why: "يحذف Claude المحادثات المحفوظة بعد 30 يومًا ما لم يُضبط على الاحتفاظ بها مدة أطول.",
+      startFresh: "بدء جلسة Claude جديدة هنا",
+      startFreshHint:
+        "لن يرى Claude المحادثة السابقة. توضح ملاحظة في هذه السلسلة أين تبدأ الجلسة الجديدة.",
+    },
     nativeSessionBusy: {
       message:
         "{{holder}} يفتح هذه المحادثة، لذا لا يستطيع Vorteo الكتابة فيها. لم تُرسَل رسالتك وما زالت في مربع الكتابة.",

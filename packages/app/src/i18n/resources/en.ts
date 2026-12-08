@@ -575,6 +575,14 @@ export const en = {
     },
   },
   composer: {
+    nativeSessionMissing: {
+      message:
+        "Claude no longer has this conversation: its saved transcript is gone. Your message was not sent and is still in the box.",
+      why: "Claude deletes saved conversations after 30 days unless it is set to keep them longer.",
+      startFresh: "Start a new Claude session here",
+      startFreshHint:
+        "Claude will not see the earlier conversation. A note in this thread marks where the new session starts.",
+    },
     nativeSessionBusy: {
       message:
         "{{holder}} has this conversation open, so Vorteo can't write to it. Your message was not sent and is still in the box.",
@@ -959,6 +967,8 @@ export const en = {
     },
     profileSwitch: {
       caption: "Switched from {{from}} to {{to}}",
+      captionLost:
+        "Started a new session on {{to}}: the earlier conversation was no longer available",
       captionQuota: "Switched from {{from}} to {{to}} after quota limit",
       fromProfile: "Previous profile: {{name}}",
       toProfile: "New profile: {{name}}",

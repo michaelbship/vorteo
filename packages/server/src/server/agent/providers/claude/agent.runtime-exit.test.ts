@@ -1,5 +1,5 @@
 import { EventEmitter } from "node:events";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ChildProcess } from "node:child_process";
@@ -14,6 +14,8 @@ import { createTestLogger } from "../../../../test-utils/test-logger.js";
 import * as spawnUtils from "../../../../utils/spawn.js";
 import type { AgentStreamEvent } from "../../agent-sdk-types.js";
 import { ClaudeAgentClient } from "./agent.js";
+import { claudeProjectDir } from "./project-dir.js";
+import { NativeSessionMissingError } from "../../native-session-busy.js";
 import type { ClaudeQueryInput } from "./query.js";
 
 interface QueryMockOptions {
@@ -492,6 +494,36 @@ describe("Claude runtime exit", () => {
         provider: "claude",
         event: { type: "upsert", id: "toolu_workflow", status: "failed" },
       });
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("refuses a turn when a saved conversation's transcript is gone", async () => {
+    const queryFactory = vi.fn(() => createQueryMock(COMPLETED_TURN_EVENTS));
+    vi.spyOn(spawnUtils, "spawnProcess").mockReturnValue(createChildProcessStub());
+    const client = new ClaudeAgentClient({
+      logger: createTestLogger(),
+      queryFactory,
+      resolveBinary: async () => "/test/claude/bin",
+    });
+    const session = await client.resumeSession(
+      { provider: "claude", sessionId: "gone-session", nativeHandle: "gone-session" },
+      { cwd: process.cwd() },
+    );
+    try {
+      // Claude deleted the transcript (its 30-day cleanup, by default): the daemon's check
+      // before the turn refuses, and no Claude process is started.
+      await expect(session.verifyResumableConversation?.()).rejects.toSatisfy(
+        (error) => error instanceof NativeSessionMissingError && error.sessionId === "gone-session",
+      );
+      expect(queryFactory).not.toHaveBeenCalled();
+
+      // With the transcript in place the same thread passes the check.
+      const projectDir = await claudeProjectDir(process.cwd(), { configDir: configDirectory });
+      mkdirSync(projectDir, { recursive: true });
+      writeFileSync(join(projectDir, "gone-session.jsonl"), "");
+      await expect(session.verifyResumableConversation?.()).resolves.toBeUndefined();
     } finally {
       await session.close();
     }

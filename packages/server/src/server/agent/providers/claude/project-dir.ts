@@ -40,6 +40,20 @@ export async function claudeTranscriptPath(input: {
   sessionId: string;
   configDir?: string;
 }): Promise<string> {
+  const found = await findClaudeTranscript(input);
+  return found.path ?? found.expected;
+}
+
+/**
+ * Where Claude Code keeps a session's transcript, or a null path when it has none anywhere in the
+ * account. The usual case, a transcript in the folder `cwd` encodes to, costs one file check; the
+ * other project folders are searched only when that misses. The transcript is never read.
+ */
+export async function findClaudeTranscript(input: {
+  cwd?: string;
+  sessionId: string;
+  configDir?: string;
+}): Promise<{ path: string | null; expected: string }> {
   const options = { configDir: input.configDir };
   const fileName = `${input.sessionId}.jsonl`;
   const projectsRoot = join(resolveConfigDir(options), "projects");
@@ -47,24 +61,24 @@ export async function claudeTranscriptPath(input: {
     ? join(await claudeProjectDir(input.cwd, options), fileName)
     : join(projectsRoot, fileName);
   if (input.cwd && (await exists(expected))) {
-    return expected;
+    return { path: expected, expected };
   }
   let projectDirs: string[];
   try {
     projectDirs = await readdir(projectsRoot);
   } catch (error) {
     if (isMissingDirectoryError(error)) {
-      return expected;
+      return { path: null, expected };
     }
     throw error;
   }
   for (const projectDir of projectDirs) {
     const candidate = join(projectsRoot, projectDir, fileName);
     if (await exists(candidate)) {
-      return candidate;
+      return { path: candidate, expected };
     }
   }
-  return expected;
+  return { path: null, expected };
 }
 
 async function exists(file: string): Promise<boolean> {

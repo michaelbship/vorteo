@@ -69,7 +69,7 @@ import type {
 import type { AgentToolResult } from "@getpaseo/plugin/server";
 import type { RuntimeCleanupCandidate } from "./idle-runtime-cleanup/index.js";
 import { ensureAgentLoaded } from "./agent-loading.js";
-import { nativeCopyRefusal } from "./native-session-busy.js";
+import { nativeCopyRefusal, nativeRestartRefusal } from "./native-session-busy.js";
 import { projectTimelineRows, type ProjectedTimelineRow } from "./timeline-projection.js";
 import type { PluginLifecycle } from "../plugins/lifecycle/index.js";
 import { describeHookAgent, publishAgentStream } from "../plugins/lifecycle/index.js";
@@ -336,6 +336,8 @@ export interface AgentProfileSwitchInput {
   carryContext?: (context: string) => string;
   /** Captured without resuming the unavailable source account. Rechecked under the lifecycle lock. */
   storedSource?: { record: StoredAgentRecord; rows: AgentTimelineRow[] };
+  /** The provider lost the earlier conversation; the marker says so instead of a switch. */
+  nativeSessionLost?: boolean;
 }
 
 interface AgentProfileSwitchPreviewInput extends Pick<
@@ -5603,6 +5605,7 @@ export class AgentManager {
         ),
         to: describeProfileEndpoint(storedConfig, storedConfig.model),
         carriedContextChars,
+        ...(input.nativeSessionLost ? { nativeSessionLost: true } : {}),
       },
     };
     // The record only references this history once registration commits the switch.
@@ -7259,6 +7262,36 @@ export class AgentManager {
     });
   }
 
+  /**
+   * Starts a new native session in the same thread when the provider no longer has the saved
+   * conversation (Claude deletes transcripts after its retention period). It goes through the
+   * account-switch path with nothing carried, so the thread keeps its id, settings, goal and
+   * checklist, and its marker, saved on the record, survives a reload. A request naming a session
+   * the thread no longer uses changes nothing, so pressing twice starts one session.
+   */
+  startFreshNativeSession(agentId: string, input: { expectedSessionId: string }): Promise<void> {
+    return this.trackAgentRegistrationOperation(
+      this.runLifecycleMutation(agentId, async () => {
+        const record = await this.requireRegistry().get(agentId);
+        if (!record) throw new Error(`Agent not found: ${agentId}`);
+        const refusal = nativeRestartRefusal(record);
+        if (refusal) throw new Error(refusal);
+        if (record.persistence!.sessionId !== input.expectedSessionId) return;
+        const live = this.agents.get(agentId);
+        if (live && (this.hasInFlightRun(agentId) || live.pendingPermissions.size > 0))
+          throw new Error("Wait for the current turn to finish, then start a new session.");
+        await this.switchAgentProfileInternal(agentId, {
+          config: { ...buildStoredAgentConfig(record), title: record.title ?? undefined },
+          reason: "manual",
+          carriedContextChars: 0,
+          nativeSessionLost: true,
+          // The lost conversation cannot be read; earlier switches keep their own history.
+          ...(live ? {} : { storedSource: { record, rows: [] } }),
+        });
+      }),
+    );
+  }
+
   /** A load that read the record before a native copy replaced its session resumes the copy. */
   private async followNativeCopy(
     handle: AgentPersistenceHandle,
@@ -7945,6 +7978,8 @@ export class AgentManager {
         this.privateAcceptanceOutput.delete(agentId);
         await this.requireRegistry().recordFactoryAcceptanceReply(agentId, undefined);
       }
+      // A provider that lost the saved conversation refuses here, before anything is sent.
+      await agent.session.verifyResumableConversation?.();
       const result = await agent.session.startTurn(prompt, options);
       if (pendingRun.settled) {
         throw new Error(`Agent ${agentId} run was canceled before its turn started`);

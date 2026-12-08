@@ -2756,6 +2756,8 @@ export class VoiceAssistantWebSocketServer {
         agentProviderRecovery: true,
         // COMPAT(agentNativeSessionCopy): added 2026-12-07, remove gate after 2027-06-07.
         agentNativeSessionCopy: true,
+        // COMPAT(agentNativeSessionStartFresh): added 2026-12-07, remove gate after 2027-06-07.
+        agentNativeSessionStartFresh: true,
       },
     };
   }

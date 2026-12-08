@@ -923,6 +923,8 @@ export interface ProfileSwitchItem {
   from: ProfileSwitchEndpoint;
   to: ProfileSwitchEndpoint;
   carriedContextChars: number;
+  /** The provider lost the earlier conversation; the owner started a new session here. */
+  nativeSessionLost?: boolean;
 }
 
 export interface PluginTimelineStreamItem {
@@ -1422,6 +1424,7 @@ function appendProfileSwitch(
     from: item.from,
     to: item.to,
     carriedContextChars: item.carriedContextChars,
+    ...(item.nativeSessionLost ? { nativeSessionLost: true } : {}),
   };
   const index = state.findIndex((existing) => existing.id === entry.id);
   if (index < 0) return [...state, entry];

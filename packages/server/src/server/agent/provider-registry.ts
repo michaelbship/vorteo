@@ -526,6 +526,7 @@ export function wrapSessionProvider(provider: AgentProvider, inner: AgentSession
     closeIfIdle: inner.closeIfIdle?.bind(inner),
     isDurablyHosted: inner.isDurablyHosted?.bind(inner),
     assertPromptFits: forwardPromptFits(inner),
+    verifyResumableConversation: forwardResumeCheck(inner),
     detach: inner.detach?.bind(inner),
     historyApplied: inner.historyApplied?.bind(inner),
     canStopRuntime: inner.canStopRuntime?.bind(inner),
@@ -540,6 +541,10 @@ export function wrapSessionProvider(provider: AgentProvider, inner: AgentSession
     revertBoth: inner.revertBoth?.bind(inner),
     tryHandleOutOfBand: inner.tryHandleOutOfBand?.bind(inner),
   } satisfies ForwardedAgentSession;
+}
+
+function forwardResumeCheck(inner: AgentSession): AgentSession["verifyResumableConversation"] {
+  return inner.verifyResumableConversation?.bind(inner);
 }
 
 function accountClientOperations(inner: AgentClient) {

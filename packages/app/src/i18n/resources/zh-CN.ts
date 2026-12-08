@@ -225,6 +225,12 @@ export const zhCN: TranslationResources = {
     },
   },
   composer: {
+    nativeSessionMissing: {
+      message: "Claude 已不再保留此对话：已保存的记录已被删除。你的消息未发送，仍在输入框中。",
+      why: "除非设置为保留更长时间，Claude 会在 30 天后删除已保存的对话。",
+      startFresh: "在此开始新的 Claude 会话",
+      startFreshHint: "Claude 将看不到之前的对话。此线程中的一条说明会标出新会话的开始位置。",
+    },
     nativeSessionBusy: {
       message: "{{holder}}正在打开此对话，因此 Vorteo 无法写入。你的消息未发送，仍在输入框中。",
       quitApp: "请在运行该应用的电脑上退出它；只关闭窗口可能不会释放此对话。然后重试。",

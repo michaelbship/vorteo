@@ -160,6 +160,14 @@ export const ptBR: TranslationResources = {
     },
   },
   composer: {
+    nativeSessionMissing: {
+      message:
+        "O Claude não tem mais esta conversa: a transcrição salva foi apagada. Sua mensagem não foi enviada e continua na caixa.",
+      why: "O Claude apaga conversas salvas depois de 30 dias, a menos que esteja configurado para guardá-las por mais tempo.",
+      startFresh: "Iniciar aqui uma nova sessão do Claude",
+      startFreshHint:
+        "O Claude não verá a conversa anterior. Uma nota nesta conversa marca onde a nova sessão começa.",
+    },
     nativeSessionBusy: {
       message:
         "{{holder}} está com esta conversa aberta, então o Vorteo não pode escrever nela. Sua mensagem não foi enviada e continua na caixa.",
