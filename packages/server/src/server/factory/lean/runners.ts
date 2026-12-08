@@ -4,6 +4,7 @@ import type { LeanAccountTable, ReviewAccountSelection, ReviewBuilder } from "./
 import { foremanCharter } from "./charters/foreman.js";
 import { leadCharter } from "./charters/lead.js";
 import { mechanicCharter } from "./charters/mechanic.js";
+import { scoutCharter } from "./charters/scout.js";
 import { reviewerCharter } from "./charters/reviewer.js";
 import type { ForeignReviewLaunchEvidence, ForeignReviewOpenEvidence } from "./review-evidence.js";
 import type {
@@ -115,6 +116,7 @@ export interface RunnerDependencies {
   revokeIngress?(target: Destination): void;
   prompt: RunnerPort["prompt"];
   lastReply: RunnerPort["lastReply"];
+  lastReplyReceipt?: RunnerPort["lastReplyReceipt"];
   /** Idempotent for already archived agents. Must preserve the workspace and worktree. */
   archiveAgent(target: Destination): Promise<void>;
   readUsage?(target: Destination): Promise<AgentUsage | null>;
@@ -162,6 +164,7 @@ export function createRunnerPort(deps: RunnerDependencies): LeanRunnerPort {
     reviewer: reviewerCharter,
     "foreman-op": foremanCharter,
     mechanic: mechanicCharter,
+    scout: scoutCharter,
     delivery: deps.deliveryCharter,
   };
   const listeners = new Set<Parameters<RunnerPort["onStatus"]>[0]>();
@@ -607,6 +610,15 @@ export function createRunnerPort(deps: RunnerDependencies): LeanRunnerPort {
       const ledger = await deps.state.read(deps.projectId);
       const record = ledger.runners[runner.agentId];
       return record ? deps.lastReply(runnerRef(record)) : null;
+    },
+    async lastReplyReceipt(runner) {
+      const ledger = await deps.state.read(deps.projectId);
+      const record = ledger.runners[runner.agentId];
+      if (!record) return null;
+      const ref = runnerRef(record);
+      if (deps.lastReplyReceipt) return deps.lastReplyReceipt(ref);
+      const text = await deps.lastReply(ref);
+      return text ? { text, id: "" } : null;
     },
     onStatus(listener) {
       listeners.add(listener);

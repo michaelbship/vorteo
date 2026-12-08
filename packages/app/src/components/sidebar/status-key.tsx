@@ -1,6 +1,7 @@
 import type { ReactElement } from "react";
 import { Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
+import { useInsideWorkspaceHoverCard } from "@/components/workspace-hover-card-scope";
 import { StyleSheet } from "react-native-unistyles";
 import { StatusMark } from "@/components/status-mark";
 import { SidebarRowToneContext } from "@/components/sidebar/row-tone";
@@ -64,6 +65,9 @@ export function StatusHint({
   asChild?: boolean;
   children: ReactElement;
 }) {
+  // A workspace row's hover card already explains its status mark; no second bubble.
+  const insideHoverCard = useInsideWorkspaceHoverCard();
+  if (insideHoverCard) return asChild ? children : <View>{children}</View>;
   return (
     <Tooltip delayDuration={MARK_HINT_DELAY_MS}>
       <TooltipTrigger asChild passive>

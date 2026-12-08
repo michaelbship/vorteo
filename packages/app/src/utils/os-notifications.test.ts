@@ -286,4 +286,75 @@ describe("sendOsNotification", () => {
       data: { serverId: "srv-1" },
     });
   });
+
+  it("falls back to onclick when Notification has no addEventListener", async () => {
+    const created: Array<{ onclick: ((event: Event) => void) | null }> = [];
+
+    class OnClickOnlyNotification {
+      static permission = "granted";
+      static requestPermission = vi.fn(async () => "granted");
+      onclick: ((event: Event) => void) | null = null;
+
+      constructor(
+        public title: string,
+        public options?: MockNotificationOptions,
+      ) {
+        created.push(this);
+      }
+    }
+
+    const dispatchEvent = vi.fn(() => false);
+    (globalThis as { Notification?: unknown }).Notification = OnClickOnlyNotification;
+    (globalThis as { dispatchEvent?: unknown }).dispatchEvent = dispatchEvent;
+
+    const { sendOsNotification } = await loadModuleForPlatform("web");
+    const sent = await sendOsNotification({
+      title: "Agent finished",
+      data: { serverId: "srv-1", agentId: "agent-1" },
+    });
+
+    expect(sent).toBe(true);
+    expect(created).toHaveLength(1);
+    expect(typeof created[0]?.onclick).toBe("function");
+    created[0]?.onclick?.({} as Event);
+    expect(dispatchEvent).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not throw when Notification lacks both addEventListener and onclick", async () => {
+    class MinimalNotification {
+      static permission = "granted";
+      static requestPermission = vi.fn(async () => "granted");
+      constructor(public title: string) {}
+    }
+
+    (globalThis as { Notification?: unknown }).Notification = MinimalNotification;
+    (globalThis as { dispatchEvent?: unknown }).dispatchEvent = vi.fn();
+
+    const { sendOsNotification } = await loadModuleForPlatform("web");
+    await expect(
+      sendOsNotification({
+        title: "Agent finished",
+        data: { serverId: "srv-1", agentId: "agent-1" },
+      }),
+    ).resolves.toBe(true);
+  });
+
+  it("returns false cleanly when Notification constructor throws", async () => {
+    class ThrowingNotification {
+      static permission = "granted";
+      static requestPermission = vi.fn(async () => "granted");
+      constructor() {
+        throw new TypeError("Illegal constructor");
+      }
+    }
+
+    (globalThis as { Notification?: unknown }).Notification = ThrowingNotification;
+    const { sendOsNotification } = await loadModuleForPlatform("web");
+    await expect(
+      sendOsNotification({
+        title: "Agent finished",
+        data: { serverId: "srv-1", agentId: "agent-1" },
+      }),
+    ).resolves.toBe(false);
+  });
 });

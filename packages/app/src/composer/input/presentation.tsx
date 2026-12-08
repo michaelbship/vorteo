@@ -142,7 +142,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   enterButton: {
     position: "absolute",
-    bottom: 6 + (CONTROL_SIZE + CARD_GAP) * 3,
+    top: 6,
     right: 6,
     width: CONTROL_SIZE,
     height: CONTROL_SIZE,

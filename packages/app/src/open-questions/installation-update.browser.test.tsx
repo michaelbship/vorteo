@@ -1,6 +1,6 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import { expect, it, vi } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
 import { SidebarStatusRows } from "@/components/sidebar/status-rows";
 import { registerSettingsJump } from "@/screens/settings/settings-jump";
@@ -9,9 +9,26 @@ const mocks = vi.hoisted(() => ({
   push: vi.fn(),
   confirm: vi.fn(async () => false),
   decide: vi.fn(),
+  upgrade: {
+    id: "sample",
+    release: "release-26.12.200-beta",
+    status: "running",
+    restart: "after-work",
+    createdAt: "2026-12-03T12:00:00Z",
+    steps: [] as Array<{ name: string; status: string; detail?: string }>,
+    detail: undefined as string | undefined,
+    automatic: undefined as boolean | undefined,
+    acknowledgedAt: undefined as string | undefined,
+  },
 }));
 vi.mock("@/utils/navigate-to-agent", () => ({ navigateToAgent: vi.fn() }));
-vi.mock("./card", () => ({ OpenQuestion: () => null, useQuestionAnswer: vi.fn() }));
+vi.mock("./card", () => ({
+  OpenQuestion: () => null,
+  useQuestionAnswer: vi.fn(),
+  useQuestionDismiss: vi.fn(),
+}));
+vi.mock("./expanded-modal", () => ({ ExpandedOpenQuestionsModal: () => null }));
+vi.mock("@/previews/global-live-previews-card", () => ({ GlobalLivePreviewsCard: () => null }));
 vi.mock("./approval-item", () => ({ ApprovalItem: () => null }));
 vi.mock("expo-router", () => ({ useRouter: () => ({ push: mocks.push }) }));
 vi.mock("@/runtime/host-runtime", () => ({ useHosts: () => [] }));
@@ -36,22 +53,31 @@ vi.mock("@/execution-installation/use-installation-upgrades", () => ({
     data: {
       available: true,
       policy: { mode: "automatic", channel: "beta" },
-      upgrades: [
-        {
-          id: "sample",
-          release: "release-26.12.200-beta",
-          status: "running",
-          restart: "after-work",
-          createdAt: "2026-12-03T12:00:00Z",
-          steps: [],
-        },
-      ],
+      upgrades: [mocks.upgrade],
     },
   }),
   useInstallationUpgradeActions: () => ({ decide: { mutate: mocks.decide } }),
 }));
 
-it("keeps a running install accessible with no questions and opens status independently of approval", async () => {
+beforeEach(() => {
+  mocks.push.mockClear();
+  mocks.confirm.mockClear();
+  mocks.decide.mockClear();
+  mocks.upgrade = {
+    id: "sample",
+    release: "release-26.12.200-beta",
+    status: "running",
+    restart: "after-work",
+    createdAt: "2026-12-03T12:00:00Z",
+    steps: [],
+    detail: undefined,
+    automatic: undefined,
+    acknowledgedAt: undefined,
+  };
+});
+
+it("keeps a running install accessible with no questions, shows a spinner without static rules, and opens status independently of approval", async () => {
+  await page.viewport(1280, 800);
   const node = document.createElement("div");
   document.body.append(node);
   const root = createRoot(node);
@@ -62,7 +88,14 @@ it("keeps a running install accessible with no questions and opens status indepe
     await expect
       .element(page.getByRole("button", { name: "Open questions" }))
       .not.toBeInTheDocument();
+    expect(node.querySelector('[data-testid="global-installation-update-rule"]')).toBeNull();
+    expect(
+      node.querySelector('[data-testid="global-installation-update-progress"]'),
+    ).not.toBeNull();
+    expect(node.querySelector('[data-testid="global-installation-update-spinner"]')).not.toBeNull();
+
     const status = page.getByRole("button", { name: "View status" });
+    await expect.element(status).toBeVisible();
     act(() => root.render(<SidebarStatusRows surface="phone-settings" />));
     await status.click();
     expect(jump).toHaveBeenCalledWith({
@@ -77,6 +110,54 @@ it("keeps a running install accessible with no questions and opens status indepe
     await page.getByRole("button", { name: "Install now" }).click();
     expect(mocks.confirm).toHaveBeenCalledOnce();
     expect(mocks.decide).not.toHaveBeenCalled();
+  } finally {
+    unregister();
+    act(() => root.unmount());
+    node.remove();
+  }
+});
+
+it("keeps View status and Dismiss usable without a spinner on failed automatic update notices", async () => {
+  mocks.upgrade = {
+    id: "failed-auto",
+    release: "release-26.12.700",
+    status: "failed",
+    restart: "after-work",
+    automatic: true,
+    createdAt: "2026-12-07T12:00:00Z",
+    detail: "Release conflicts with installed history.",
+    steps: [],
+    acknowledgedAt: undefined,
+  };
+  await page.viewport(1280, 800);
+  const node = document.createElement("div");
+  document.body.append(node);
+  const root = createRoot(node);
+  const jump = vi.fn();
+  const unregister = registerSettingsJump(jump);
+  try {
+    act(() => root.render(<SidebarStatusRows />));
+    expect(node.querySelector('[data-testid="global-installation-update-notice"]')).not.toBeNull();
+    expect(node.querySelector('[data-testid="global-installation-update-rule"]')).toBeNull();
+    expect(node.querySelector('[data-testid="global-installation-update-spinner"]')).toBeNull();
+
+    const status = page.getByRole("button", { name: "View status" });
+    const dismiss = page.getByRole("button", { name: "Dismiss" });
+    await expect.element(status).toBeVisible();
+    await expect.element(dismiss).toBeVisible();
+
+    await status.click();
+    expect(jump).toHaveBeenCalledWith({
+      pane: "system.overview",
+      settingId: "maintenance.updates.status",
+      focus: true,
+    });
+
+    await dismiss.click();
+    expect(mocks.decide).toHaveBeenCalledWith({
+      upgrade: mocks.upgrade,
+      decision: "acknowledge",
+    });
   } finally {
     unregister();
     act(() => root.unmount());

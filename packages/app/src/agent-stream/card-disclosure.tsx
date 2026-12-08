@@ -2,6 +2,7 @@ import { Tooltip, TooltipTrigger, TooltipContent, TooltipText } from "@/componen
 import { CardTileContext } from "./card-grid";
 import { CompactCountBadgeContext } from "@/components/ui/count-badge";
 import { TruncatedText } from "@/components/ui/truncated-text";
+import { SidebarSurfaceContext } from "@/styles/surface-backdrop";
 import { useCallback, useMemo, useState, useContext, useEffect, type ReactNode } from "react";
 import { Pressable, Text, View, type LayoutChangeEvent } from "react-native";
 import { ChevronDown, ChevronRight } from "lucide-react-native";
@@ -66,6 +67,31 @@ function disclosureLayout(
   };
 }
 
+function triggerStyle({
+  sidebarRow,
+  hoverless,
+  touch,
+  compactTile,
+  stacked,
+}: {
+  sidebarRow?: boolean;
+  hoverless?: boolean;
+  touch: boolean;
+  compactTile: boolean;
+  stacked: boolean;
+}) {
+  return [
+    taskCardStyles.accordionTrigger,
+    styles.trigger,
+    sidebarRow && !touch && styles.sidebarRowTrigger,
+    !hoverless && styles.hoverable,
+    touch && taskCardStyles.touchAccordionTrigger,
+    touch && styles.touchTrigger,
+    compactTile && styles.compactTrigger,
+    stacked && styles.stackedTrigger,
+  ];
+}
+
 /** Counts stay at the trailing edge inside the complete heading hover target, highlighted by CSS hover. */
 export function CardDisclosure({
   title,
@@ -77,6 +103,8 @@ export function CardDisclosure({
   icon,
   trailing,
   compactIndicator,
+  sidebarRow,
+  hoverless,
 }: {
   title: string;
   status?: string;
@@ -88,6 +116,10 @@ export function CardDisclosure({
   trailing?: ReactNode;
   /** Replaces the icon and count in a collapsed tile, for example to show live activity. */
   compactIndicator?: ReactNode;
+  /** Uses sidebar row hover margins and height inside a 44px footer accordion band. */
+  sidebarRow?: boolean;
+  /** Suppresses the trigger's own hover fill when a full-width parent row owns the hover pill. */
+  hoverless?: boolean;
 }) {
   const touch = useVortonTouch();
   const tile = useContext(CardTileContext);
@@ -116,15 +148,7 @@ export function CardDisclosure({
     <View style={styles.hoverTarget} onLayout={measure}>
       <CardDisclosureHint enabled={!expanded} label={label}>
         <Pressable
-          style={[
-            taskCardStyles.accordionTrigger,
-            styles.trigger,
-            styles.hoverable,
-            touch && taskCardStyles.touchAccordionTrigger,
-            touch && styles.touchTrigger,
-            compactTile && styles.compactTrigger,
-            stacked && styles.stackedTrigger,
-          ]}
+          style={triggerStyle({ sidebarRow, hoverless, touch, compactTile, stacked })}
           accessibilityRole="button"
           accessibilityLabel={label}
           aria-expanded={expanded}
@@ -135,7 +159,12 @@ export function CardDisclosure({
           {indicator ?? icon}
           <TruncatedText
             tooltipLabel={expanded ? label : ""}
-            style={[taskCardStyles.heading, styles.title, compact && styles.collapsed]}
+            style={[
+              taskCardStyles.heading,
+              sidebarRow && styles.sidebarRowTitle,
+              styles.title,
+              compact && styles.collapsed,
+            ]}
             numberOfLines={1}
             testID={`${testID}-title`}
           >
@@ -170,6 +199,62 @@ export function CardDisclosure({
     </View>
   );
 }
+/**
+ * Non-expanding sidebar footer section row that matches `GlobalCard` / `CardDisclosure`
+ * (`Live previews`, `Open questions`) in leading icon size and alignment, left-aligned muted
+ * title, right-aligned count badge, row height, and hover highlight, without an accordion toggle.
+ */
+export function SidebarSectionButton({
+  title,
+  icon,
+  count,
+  accessibilityLabel,
+  accessibilityHint,
+  onPress,
+  testID,
+}: {
+  title: string;
+  icon: ReactNode;
+  count?: ReactNode;
+  accessibilityLabel: string;
+  accessibilityHint?: string;
+  onPress: () => void;
+  testID: string;
+}) {
+  const touch = useVortonTouch();
+  return (
+    <SidebarSurfaceContext.Provider value>
+      <View style={[taskCardStyles.header, touch && taskCardStyles.touchHeader]}>
+        <View style={styles.hoverTarget}>
+          <Pressable
+            style={triggerStyle({ sidebarRow: true, touch, compactTile: false, stacked: false })}
+            accessibilityRole="button"
+            accessibilityLabel={accessibilityLabel}
+            accessibilityHint={accessibilityHint}
+            onPress={onPress}
+            testID={testID}
+          >
+            {icon}
+            <TruncatedText
+              tooltipLabel={title}
+              style={[taskCardStyles.heading, styles.sidebarRowTitle, styles.title]}
+              numberOfLines={1}
+              testID={`${testID}-title`}
+            >
+              {title}
+            </TruncatedText>
+            {count ? (
+              <View style={styles.metadata} testID={`${testID}-metadata`}>
+                {count}
+              </View>
+            ) : null}
+          </Pressable>
+        </View>
+      </View>
+    </SidebarSurfaceContext.Provider>
+  );
+}
+
 /** Keep local drafts and row state mounted while the card is folded. */
 export function CollapsibleCardBody({
   expanded,
@@ -193,6 +278,17 @@ const styles = StyleSheet.create((theme) => ({
     borderRadius: theme.borderRadius.lg,
     paddingLeft: TASK_CARD_ICON_CENTER - 10,
     paddingRight: theme.spacing[2],
+  },
+  // Fits inside a 44px accordion band with 4px top/bottom margin so the rounded hover pill
+  // matches the sidebar rows above without growing the space between section rules.
+  sidebarRowTrigger: {
+    height: 36,
+    paddingLeft: theme.spacing[2],
+    paddingRight: theme.spacing[2],
+  },
+  sidebarRowTitle: {
+    color: theme.colors.foregroundMuted,
+    fontWeight: theme.fontWeight.normal,
   },
   touchTrigger: { paddingLeft: TASK_CARD_TOUCH_ICON_CENTER - 10 },
   metadata: {

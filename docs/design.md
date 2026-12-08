@@ -137,11 +137,11 @@ Destructive is a color, not a click. Restart-daemon and remove-host are `<Button
 
 The button is `<Button>` (`packages/app/src/components/ui/button.tsx`). It has five variants. Each has one job.
 
-`default` is the one primary action on a surface — filled with `accent`. At most one per page. The primary slot inside an `<AdaptiveModalSheet>` and the highlighted action on the welcome screen are the canonical uses.
+`default` is the one primary action on a surface — a solid borderless `accent` fill (`accentBright` on hover). At most one per page. The primary slot inside an `<AdaptiveModalSheet>` and the highlighted action on the welcome screen are the canonical uses.
 
-`secondary` is the paired action when two actions carry equal weight — filled with `surface3`. The component default is `secondary`, which matches its frequency in the codebase.
+`secondary` is the paired action when two actions carry equal weight — a solid borderless `surface3` fill (`surface4` on hover), keeping visual noise low without bold contrast outlines. The component default is `secondary`, which matches its frequency in the codebase.
 
-`outline` is the low-frequency action that lives on a row — transparent with `borderAccent`. Restart, Remove, Update on host detail (`packages/app/src/screens/settings/host-page.tsx:585-594`).
+`outline` is the quieter low-frequency action that lives on a row — a solid borderless `surface2` fill (`surface3` on hover) rather than a hard-bordered transparent outline. Restart, Remove, Update on host detail (`packages/app/src/screens/settings/host-page.tsx:585-594`).
 
 `ghost` is structural and non-committal — no border, no fill. Back arrows, header toggles, "Load more" footers (`packages/app/src/screens/sessions-screen.tsx:54-63`), more-affordances. Ghost is used when the affordance is part of the chrome, not a decision.
 
@@ -151,7 +151,7 @@ the sidebar. Apply it as `backgroundColor`; setting `opacity` on the control als
 
 `destructive` is filled with `destructive`. Delete buttons use this red treatment, including buttons that open a confirmation. Keep confirmation behavior for destructive operations.
 
-Modal and card bottom actions use `ActionFooter`: leave space above the row and right-align normal actions at their natural width. Place delete actions first inside `ActionFooterLeading`, at the far left, separated from Save and Close. On narrow layouts, actions may wrap while retaining their left or right alignment. Field choices, header controls and toolbars are not footers.
+Modal and card bottom actions use `ActionFooter`: leave space above the row and right-align normal actions at their natural width. In editor modals with a secondary delete action alongside Save/Close, place the delete action first inside `ActionFooterLeading` at the far left. In confirmation or consequential-action modals (such as delete, remove, clear, switch, handoff, move, approve, or spend-credit dialogs) with a Cancel or Back button, place Cancel/Back inside `ActionFooterLeading` on the far left and keep the consequential action on the far right. On narrow layouts, actions may wrap while retaining their left or right alignment. Field choices, header controls and toolbars are not footers.
 
 Controls come in two sizes, defined once in `control-geometry.ts`. The default is the right size almost everywhere — pages, dialogs, forms, settings rows, the setup flow — so don't pass a size. It is 32px tall where a pointer drives it and 44px in the compact layout, so every phone control is a full touch target; the breakpoint, not the caller, makes that choice. `sm` is 28px with `fontSize.sm` labels and is for tight chrome only: toolbars, nested settings rows, dense inline row actions. A `size="sm"` on an ordinary page or dialog is wrong, and so is choosing a size from `useIsCompactFormFactor()`.
 
@@ -320,6 +320,8 @@ Switches and segmented controls also sit in the trailing slot. A row that both n
 
 Selected state on rows in a desktop list+detail uses `surfaceSidebarHover` as the background (`packages/app/src/screens/projects-screen.tsx`). Selected state on rows in the sidebar list uses `surface2` (`packages/app/src/components/agent-list.tsx:563-571`).
 
+Every sidebar bottom (`LeftSidebar` desktop/mobile, `SettingsSidebar` desktop/mobile, and any future sidebar) must render the single canonical `<SidebarBottomFooter>` (`packages/app/src/components/sidebar/sidebar-bottom-footer.tsx`), which owns shared `spacingInset` bottom/horizontal padding, `SidebarInsetContext`, scroll-cut-line-only rules, status rows, and the identity/quota footer so sidebar bottoms cannot diverge.
+
 ---
 
 ## 13. Status pills and badges
@@ -352,6 +354,8 @@ Identity badges — the project icon, the sidebar host badge, and the PR-panel p
 
 New status pills use `<StatusBadge>`. Identity, shortcut, and interactive link badges remain separate because color does not encode status there.
 
+Every icon or compact status badge rendered on a sidebar row (leading status marks, trailing lifecycle/environment/activity badges such as Paused, Scheduled, Protected, Factory, Pinned, open questions, queued messages, active subagents, checklist progress flower, or running service globe) must also appear with the **exact same icon** and a plain-language explanation row in that row's hover card or tooltip (`WorkspaceHoverCard` / `WorkspaceHoverIconRows`, aligned on one shared 16px leading icon rail). Suppress redundant nested per-icon tooltip bubbles while inside an active desktop row hover card so two tooltips never collide. Installed execution environments always use `ExecutionEnvironmentIcon` (`packages/app/src/execution-installation/environment-icon.tsx`: `Monitor` + `KeyRound` for Host: full account access; `Box` for Dev container), never a generic `Server` icon (reserved for non-installation remote hosts or multi-host filters).
+
 ---
 
 ## 14. Forbidden
@@ -374,6 +378,8 @@ New status pills use `<StatusBadge>`. Identity, shortcut, and interactive link b
 - Bespoke status pills. `<StatusBadge>` is the pill primitive.
 - Raw `Modal` for a focused task. `<AdaptiveModalSheet>` is the modal primitive.
 - Importing `ActivityIndicator` directly. `<LoadingSpinner>` is the loading primitive.
+- Assembling `SidebarFooterBlock`, `SidebarStatusRows`, and `SidebarIdentityFooter` separately instead of rendering `<SidebarBottomFooter>`.
+- Sidebar row icons omitted from the row's hover card / tooltip, or substituting a different icon (such as a generic `Server` icon instead of `ExecutionEnvironmentIcon`'s monitor-with-key for Host full account access).
 
 ---
 
