@@ -16,6 +16,7 @@ const MAX_LOG_BYTES = 10 * 1024 * 1024;
 const READY_POLL_MS = 1_000;
 const READY_TIMEOUT_MS = 180_000;
 const READY_RECHECK_MS = 10_000;
+const READY_LATE_MS = 30 * 60_000;
 const STOP_GRACE_MS = 5_000;
 const MAX_FAST_FAILURES = 5;
 const FAST_FAILURE_MS = 60_000;
@@ -65,12 +66,18 @@ export interface LiveDevReadiness {
   pollMs: number;
   /** How often a server still running after the deadline is checked again. */
   recheckMs: number;
+  /**
+   * How long after the deadline it is checked again. Past this, a server that never answered is
+   * left failed, so a later listener on its port is never taken for it.
+   */
+  lateMs: number;
 }
 
 const DEFAULT_READINESS: LiveDevReadiness = {
   timeoutMs: READY_TIMEOUT_MS,
   pollMs: READY_POLL_MS,
   recheckMs: READY_RECHECK_MS,
+  lateMs: READY_LATE_MS,
 };
 
 function freePort(): Promise<number> {
@@ -141,6 +148,11 @@ function signalGroup(pid: number, signal: NodeJS.Signals): void {
 }
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+/** A wait that does not keep the coordinator alive at shutdown. */
+const backgroundSleep = (ms: number) =>
+  new Promise((resolve) => {
+    setTimeout(resolve, ms).unref();
+  });
 const LAUNCHER_MARK = "live-dev-server.mjs";
 
 /** A pid from an old pidfile may have been reused; only signal our own launcher. */
@@ -340,10 +352,21 @@ export class LiveDevSupervisor {
   private async awaitReady(child: ChildProcess, port: number): Promise<void> {
     const readiness = this.options.readiness ?? DEFAULT_READINESS;
     const deadline = Date.now() + readiness.timeoutMs;
+    const lateUntil = deadline + readiness.lateMs;
     let late = false;
     while (this.child === child) {
       if (await packagerRunning(port)) {
         if (this.child === child) this.status = { state: "ready", detail: null, port };
+        return;
+      }
+      if (Date.now() >= lateUntil) {
+        if (this.child === child)
+          this.status = {
+            state: "failed",
+            detail:
+              "The live dev server never became ready and is no longer checked. Switch to Reliable, or restart it from the live checkout. Its log is in the coordinator's live dev folder.",
+            port,
+          };
         return;
       }
       if (!late && Date.now() >= deadline) {
@@ -356,7 +379,8 @@ export class LiveDevSupervisor {
             port,
           };
       }
-      await sleep(late ? readiness.recheckMs : readiness.pollMs);
+      if (late) await backgroundSleep(readiness.recheckMs);
+      else await sleep(readiness.pollMs);
     }
   }
 

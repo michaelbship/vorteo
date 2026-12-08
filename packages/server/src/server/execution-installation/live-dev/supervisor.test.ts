@@ -54,7 +54,7 @@ posixTest(
       paths,
       origin: "https://box.example.ts.net",
       logger: createTestLogger(),
-      readiness: { timeoutMs: 300, pollMs: 50, recheckMs: 100 },
+      readiness: { timeoutMs: 300, pollMs: 50, recheckMs: 100, lateMs: 10_000 },
     });
     await supervisor.reconcile(true);
     await vi.waitFor(() => expect(supervisor!.current().state).toBe("failed"), {
@@ -64,6 +64,28 @@ posixTest(
       timeout: 5_000,
       interval: 50,
     });
+  },
+  15_000,
+);
+
+// The late checks are bounded: if the launcher's own server never answers, something else that
+// later answers on that port must not receive the owner's proxied traffic.
+posixTest(
+  "a live dev server is checked again only for a bounded time after the deadline",
+  async () => {
+    const paths = await checkoutAnsweringAfter(1_500);
+    supervisor = new LiveDevSupervisor({
+      paths,
+      origin: "https://box.example.ts.net",
+      logger: createTestLogger(),
+      readiness: { timeoutMs: 200, pollMs: 50, recheckMs: 50, lateMs: 400 },
+    });
+    await supervisor.reconcile(true);
+    await vi.waitFor(() => expect(supervisor!.current().state).toBe("failed"), {
+      timeout: 1_200,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 2_500));
+    expect(supervisor.current().state).toBe("failed");
   },
   15_000,
 );
