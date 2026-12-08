@@ -4,4 +4,4 @@
 
 ## Maintenance review
 
-Revises "Message times and reply models" in the interface inventory: turn timing counts only the turn's own working rows, keeps the layout's turn boundaries, splits where the run identity changes, and times a reply after a switch with no new prompt from the switch. App only; no wire change. A case table in the turn timing suite fails before the change and passes after. README overview and onboarding are unchanged.
+Revises "Message times and reply models" in the interface inventory: turn timing counts only the turn's own working rows, keeps the layout's turn boundaries, splits where the run identity changes or a switch precedes the next work, and times a reply after a switch with no new prompt from the switch. App only; no wire change. A case table in the turn timing suite fails before the change and passes after. README overview and onboarding are unchanged.
