@@ -271,3 +271,122 @@ it("times a heartbeat that ends with tools and no assistant text", () => {
   });
   assert.equal(timing.byItemId.get("last")?.durationMs, 5000);
 });
+
+describe("turn timing counts only time spent working", () => {
+  const at = (iso: string) => new Date(iso);
+  // The owner's thread began this turn with a background-task notification; any trigger behaves
+  // the same here, and a prompt is one on every base this change merges into.
+  const stoppedPrompt: StreamItem = {
+    ...user("stopped-prompt", at("2026-12-06T09:39:00Z")),
+    turnId: "stopped",
+  };
+  const switchMarker = (timestamp: Date): StreamItem => ({
+    kind: "profile_switch",
+    id: "switch",
+    timestamp,
+    switchId: "switch",
+    reason: "manual",
+    from: { provider: "claude", model: "claude-fable-5-2" },
+    to: { provider: "claude-personal", model: "claude-opus-5-5" },
+    carriedContextChars: 0,
+  });
+  const laterRowWithoutTurn: StreamItem = {
+    kind: "tool_call",
+    id: "owner-command",
+    timestamp: at("2026-12-06T12:39:05Z"),
+    payload: {
+      source: "agent",
+      data: {
+        provider: "claude",
+        callId: "owner-command",
+        name: "owner_command",
+        status: "completed",
+        error: null,
+        detail: { type: "shell", command: "git status" },
+        metadata: { ownerCommand: true },
+      },
+    },
+  };
+  const cases: Array<{
+    name: string;
+    items: StreamItem[];
+    expected: Record<string, { completedAt: Date; durationMs: number | null }>;
+  }> = [
+    {
+      // The owner's thread: a turn stopped at once on a usage limit; 63 hours later the owner
+      // switched accounts and asked a question.
+      name: "a turn stopped at a usage limit, then a switch and a new prompt days later",
+      items: [
+        stoppedPrompt,
+        { ...assistant("limit", at("2026-12-06T09:39:04Z")), turnId: "stopped" },
+        switchMarker(at("2026-12-09T00:34:00Z")),
+        { ...user("question", at("2026-12-09T00:35:00Z")), turnId: "after" },
+        { ...assistant("answer", at("2026-12-09T00:35:20Z")), turnId: "after" },
+      ],
+      expected: {
+        limit: { completedAt: at("2026-12-06T09:39:04Z"), durationMs: 4000 },
+        answer: { completedAt: at("2026-12-09T00:35:20Z"), durationMs: 20_000 },
+      },
+    },
+    {
+      name: "a reply on the new account with no new prompt times from the switch",
+      items: [
+        stoppedPrompt,
+        { ...assistant("limit", at("2026-12-06T09:39:04Z")), turnId: "stopped" },
+        switchMarker(at("2026-12-09T00:34:00Z")),
+        { ...assistant("continued", at("2026-12-09T00:34:30Z")), turnId: "continued" },
+      ],
+      expected: {
+        limit: { completedAt: at("2026-12-06T09:39:04Z"), durationMs: 4000 },
+        continued: { completedAt: at("2026-12-09T00:34:30Z"), durationMs: 30_000 },
+      },
+    },
+    {
+      // Seen end to end: the prompt after a switch can carry the stopped run's identity. The
+      // switch still separates the turns on screen, so their times must stay separate too.
+      name: "a prompt after a switch that is filed under the stopped run",
+      items: [
+        stoppedPrompt,
+        { ...assistant("limit", at("2026-12-06T09:39:04Z")), turnId: "stopped" },
+        switchMarker(at("2026-12-09T00:34:00Z")),
+        { ...user("question", at("2026-12-09T00:35:00Z")), turnId: "stopped" },
+        { ...assistant("answer", at("2026-12-09T00:35:20Z")), turnId: "stopped" },
+      ],
+      expected: {
+        limit: { completedAt: at("2026-12-06T09:39:04Z"), durationMs: 4000 },
+        answer: { completedAt: at("2026-12-09T00:35:20Z"), durationMs: 20_000 },
+      },
+    },
+    {
+      name: "a row the owner or daemon adds hours later without a turn",
+      items: [
+        stoppedPrompt,
+        { ...assistant("reply", at("2026-12-06T09:39:05Z")), turnId: "stopped" },
+        laterRowWithoutTurn,
+      ],
+      expected: { reply: { completedAt: at("2026-12-06T09:39:05Z"), durationMs: 5000 } },
+    },
+    {
+      name: "history without turn identities, then a switch hours later",
+      items: [
+        user("old-prompt", at("2026-12-06T09:00:00Z")),
+        assistant("old-reply", at("2026-12-06T09:00:06Z")),
+        switchMarker(at("2026-12-06T14:00:00Z")),
+        user("next-prompt", at("2026-12-06T14:01:00Z")),
+      ],
+      expected: { "old-reply": { completedAt: at("2026-12-06T09:00:06Z"), durationMs: 6000 } },
+    },
+  ];
+
+  it.each(cases)("$name", ({ items, expected }) => {
+    const timing = deriveStreamTurnTiming({
+      isTurnActive: false,
+      activeTurnStartedAt: null,
+      tail: items,
+      head: [],
+    });
+    for (const [id, value] of Object.entries(expected)) {
+      assert.deepEqual(timing.byItemId.get(id), value, id);
+    }
+  });
+});
