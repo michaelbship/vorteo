@@ -1338,23 +1338,27 @@ client.addTheme({
 `shape` sets desktop chrome sizes. Each field moves exactly what it names; other controls keep their
 own sizes.
 
-| Field                  | Moves                                                                                                          | Default       |
-| ---------------------- | -------------------------------------------------------------------------------------------------------------- | ------------- |
-| `panelRadius`          | Corner radius of the floating panels (sidebar, card column) and conversation task cards                        | 16            |
-| `controlRadius`        | Corner radius of icon buttons, toolbar and sidebar footer buttons, split buttons and the settings search field | 16            |
-| `sidebarControlHeight` | Height of the sidebar toolbar and footer buttons and the settings search field                                 | 44            |
-| `headerHeight`         | Height of the top toolbar: the workspace tab row, the settings sidebar header and the card column header       | 48            |
-| `splitButtonHeight`    | Height of the split buttons in the top toolbar and the workspace menu target                                   | 40            |
-| `tabHeight`            | Height of a workspace tab                                                                                      | 44            |
-| `tabRadius`            | Corner radius of a workspace tab                                                                               | fully rounded |
-| `tabPaddingHorizontal` | Horizontal padding inside a workspace tab                                                                      | 12            |
-| `tabContentGap`        | Gap between a workspace tab's icon and its label; the gap between tabs is fixed                                | 10            |
+| Field                  | Moves                                                                                                                                                    | Default       |
+| ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------- |
+| `panelRadius`          | Corner radius of the floating panels (sidebar, card column) and conversation task cards                                                                  | 16            |
+| `controlRadius`        | Corner radius of icon buttons, toolbar and sidebar footer buttons, split buttons and the settings search field                                           | 16            |
+| `sidebarControlHeight` | Height of the sidebar toolbar and footer buttons and the settings search field                                                                           | 44            |
+| `headerHeight`         | Height of the top toolbar: the workspace tab row, the settings sidebar header, the card column header and the header row of full-screen pages on desktop | 48            |
+| `splitButtonHeight`    | Height of the split buttons in the top toolbar and the workspace menu target                                                                             | 40            |
+| `tabHeight`            | Height of a workspace tab                                                                                                                                | 44            |
+| `tabRadius`            | Corner radius of a workspace tab                                                                                                                         | fully rounded |
+| `tabPaddingHorizontal` | Horizontal padding inside a workspace tab                                                                                                                | 12            |
+| `tabContentGap`        | Gap between a workspace tab's icon and its label; the gap between tabs is fixed                                                                          | 10            |
 
 A shape may only shrink the defaults: heights stay between 24 and their default, `headerHeight` stays
 at least 28 and as tall as the sidebar controls, split buttons and tabs inside it, and radii and
 tab spacing stay between 0 and their default. On pointer layouts the heights grow with the
 interface text size, never past the default, so larger labels still fit. Touch and narrow windows
 ignore `shape` and keep the default sizes, so touch targets stay 44 pixels.
+
+The sidebar toolbar row is `sidebarControlHeight` plus 4 pixels, and page headers use
+`headerHeight`. Their bottom rules form one line across the window only when `headerHeight` is
+`sidebarControlHeight` plus 4, as the defaults are; any other pair leaves a step between them.
 
 ```ts
 client.addTheme({

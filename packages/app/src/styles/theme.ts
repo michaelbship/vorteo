@@ -600,7 +600,10 @@ export interface ThemeShape {
   controlRadius: number;
   /** Height of the sidebar toolbar and footer buttons and the settings search field. */
   sidebarControlHeight: number;
-  /** Height of the top toolbar: the workspace tab row, the settings sidebar header and the card column header. */
+  /**
+   * Height of the top toolbar: the workspace tab row, the settings sidebar header, the card column
+   * header and the header row of full-screen pages on desktop.
+   */
   headerHeight: number;
   /** Height of the split buttons in the top toolbar (commit, open in editor) and the workspace menu target. */
   splitButtonHeight: number;

@@ -105,9 +105,17 @@ export interface PluginThemeShape {
   panelRadius?: number;
   /** Corner radius of icon buttons, toolbar and sidebar footer buttons, split buttons and the settings search field. Default 16. */
   controlRadius?: number;
-  /** Height of the sidebar toolbar and footer buttons and the settings search field. Default 44. */
+  /**
+   * Height of the sidebar toolbar and footer buttons and the settings search field. The sidebar
+   * toolbar row is this plus 4px; its bottom rule lines up with page headers only when
+   * `headerHeight` is this plus 4, as the defaults are. Default 44.
+   */
   sidebarControlHeight?: number;
-  /** Height of the top toolbar: the workspace tab row, the settings sidebar header and the card column header. Default 48. */
+  /**
+   * Height of the top toolbar: the workspace tab row, the settings sidebar header, the card column
+   * header and the header row of full-screen pages on desktop (the workspace, new workspace and
+   * plugin pages). Default 48.
+   */
   headerHeight?: number;
   /** Height of the split buttons in the top toolbar and the workspace menu target. Default 40. */
   splitButtonHeight?: number;
