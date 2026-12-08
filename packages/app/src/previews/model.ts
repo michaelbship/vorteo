@@ -58,6 +58,23 @@ export function groupByLineage(versions: readonly PreviewVersion[]): PreviewLine
   });
 }
 
+/**
+ * Whether a version waits for the owner's review on this device: it was published after this
+ * device started keeping track and has not been opened here. Versions from before that point
+ * count as seen, so the first launch does not mark every artifact, and nothing is marked while
+ * that point is still loading.
+ */
+export function awaitsReview(
+  version: PreviewVersion,
+  seen: ReadonlySet<string>,
+  trackingSince: string | null,
+): boolean {
+  if (trackingSince === null || seen.has(version.id)) return false;
+  const created = Date.parse(version.createdAt);
+  const since = Date.parse(trackingSince);
+  return Number.isFinite(created) && Number.isFinite(since) && created >= since;
+}
+
 /** Newest: by the newest version's time. Rating: highest first, unrated last, ties by time. */
 export function sortLineages(lineages: readonly PreviewLineage[], sort: PreviewSort) {
   return lineages.toSorted((left, right) => {

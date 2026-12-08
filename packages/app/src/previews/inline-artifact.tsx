@@ -31,6 +31,7 @@ import {
   usePreviewsHttpBase,
   usePreviewsSupported,
 } from "./use-previews";
+import { useThreadArtifactReview } from "./use-artifact-review";
 import { PreviewZoom } from "./zoom";
 
 /** What the conversation's tiles read: the thread's gallery and stable ways to open a version. */
@@ -99,19 +100,26 @@ function ThreadArtifactsProvider({
   const actions = usePreviewsActions(serverId, agentId, httpBase);
   const reportError = useReportActionError();
   const [zoom, setZoom] = useState<ZoomTarget | null>(null);
+  // Opening an artifact from the conversation reviews that version, as opening it in the card does.
+  const { markSeen } = useThreadArtifactReview(serverId, agentId);
   const zoomLineage = useMemo(
     () => (zoom && gallery ? lineageOf(gallery, zoom) : null),
     [gallery, zoom],
   );
-  const openInBrowser = useStableEvent((version: PreviewVersion) => actions.openInBrowser(version));
+  const openInBrowser = useStableEvent((version: PreviewVersion) => {
+    markSeen(version.id);
+    actions.openInBrowser(version);
+  });
   const zoomInto = useCallback(
-    (version: PreviewVersion) =>
+    (version: PreviewVersion) => {
+      markSeen(version.id);
       setZoom({
         lineage: version.lineage,
         workspaceId: version.workspaceId,
         versionId: version.id,
-      }),
-    [],
+      });
+    },
+    [markSeen],
   );
   const enlarge = useStableEvent((versionId: string) => {
     const version = findArtifactVersion(gallery, versionId);
@@ -132,7 +140,7 @@ function ThreadArtifactsProvider({
   const openLink = useStableEvent((versionId: string) => {
     const cached = findArtifactVersion(gallery, versionId);
     if (cached) {
-      if (httpBase) actions.openInBrowser(cached);
+      if (httpBase) openInBrowser(cached);
       else zoomInto(cached);
       return;
     }
@@ -144,8 +152,10 @@ function ThreadArtifactsProvider({
         if (!version) {
           target?.cancel();
           reportError(new Error("This artifact is not in this workspace, or it has been removed."));
-        } else if (target) actions.openInBrowser(version, target);
-        else zoomInto(version);
+        } else if (target) {
+          markSeen(version.id);
+          actions.openInBrowser(version, target);
+        } else zoomInto(version);
       } catch (error) {
         target?.cancel();
         reportError(error);
