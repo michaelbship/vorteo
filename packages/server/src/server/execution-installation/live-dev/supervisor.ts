@@ -15,6 +15,7 @@ import type { Logger } from "pino";
 const MAX_LOG_BYTES = 10 * 1024 * 1024;
 const READY_POLL_MS = 1_000;
 const READY_TIMEOUT_MS = 180_000;
+const READY_RECHECK_MS = 10_000;
 const STOP_GRACE_MS = 5_000;
 const MAX_FAST_FAILURES = 5;
 const FAST_FAILURE_MS = 60_000;
@@ -53,7 +54,24 @@ export interface LiveDevSupervisorOptions {
   logger: Logger;
   /** Node used to run the launcher; the coordinator's own by default. */
   node?: string;
+  /** Readiness timing; tests shorten it. */
+  readiness?: LiveDevReadiness;
 }
+
+export interface LiveDevReadiness {
+  /** How long a new server may take before it is reported failed. */
+  timeoutMs: number;
+  /** How often readiness is checked before then. */
+  pollMs: number;
+  /** How often a server still running after the deadline is checked again. */
+  recheckMs: number;
+}
+
+const DEFAULT_READINESS: LiveDevReadiness = {
+  timeoutMs: READY_TIMEOUT_MS,
+  pollMs: READY_POLL_MS,
+  recheckMs: READY_RECHECK_MS,
+};
 
 function freePort(): Promise<number> {
   return new Promise((resolve, reject) => {
@@ -314,22 +332,32 @@ export class LiveDevSupervisor {
     void this.awaitReady(child, port);
   }
 
+  /**
+   * Waits for the packager to answer. Past the deadline the server is reported failed, but while
+   * the same process still runs it is checked again less often, so a slow first bundle on a busy
+   * Host turns ready on its own instead of staying failed until someone restarts it.
+   */
   private async awaitReady(child: ChildProcess, port: number): Promise<void> {
-    const deadline = Date.now() + READY_TIMEOUT_MS;
-    while (this.child === child && Date.now() < deadline) {
+    const readiness = this.options.readiness ?? DEFAULT_READINESS;
+    const deadline = Date.now() + readiness.timeoutMs;
+    let late = false;
+    while (this.child === child) {
       if (await packagerRunning(port)) {
         if (this.child === child) this.status = { state: "ready", detail: null, port };
         return;
       }
-      await sleep(READY_POLL_MS);
+      if (!late && Date.now() >= deadline) {
+        late = true;
+        if (this.child === child)
+          this.status = {
+            state: "failed",
+            detail:
+              "The live dev server did not become ready. It is still running, so readiness is checked again. Its log is in the coordinator's live dev folder.",
+            port,
+          };
+      }
+      await sleep(late ? readiness.recheckMs : readiness.pollMs);
     }
-    if (this.child === child)
-      this.status = {
-        state: "failed",
-        detail:
-          "The live dev server did not become ready. Its log is in the coordinator's live dev folder.",
-        port,
-      };
   }
 
   private onExit(
