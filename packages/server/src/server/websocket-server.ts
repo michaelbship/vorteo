@@ -2498,6 +2498,8 @@ export class VoiceAssistantWebSocketServer {
         // COMPAT(daemonStatusRpc): added in v0.1.76, remove gate after 2026-11-18.
         dashboardMetrics: true,
         dashboardScopedMetrics: dashboardScopedHistoryAvailable,
+        // COMPAT(dashboardNamedSources): added 2026-12-07; samples carry `namedSources`.
+        dashboardNamedSources: true,
         ...(this.advertiseDaemonStatusRpc ? { daemonStatusRpc: true } : {}),
         // COMPAT(daemonConfigReload): added in v0.4.0, remove gate after 2027-02-14.
         daemonConfigReload: true,

@@ -1,6 +1,7 @@
 import { expect, test } from "vitest";
 import type { DashboardSample } from "@getpaseo/protocol/messages";
 import { dashboardCost, dashboardRangeDays, groupDashboardMetrics } from "./projects";
+import { dashboardSourcesState } from "./attention-model";
 import {
   dashboardScope,
   effectiveDashboardScopeSelection,
@@ -154,4 +155,25 @@ test("a range sums hourly cost while All shows the lifetime thread total", () =>
   expect(
     dashboardCost([observation("2026-12-02T12:05:00.000Z", { apiUsd: 1 })], "7", now).value,
   ).toBeUndefined();
+});
+
+// An owner who set up no optional source can open an explanation of what sources are. Only a
+// daemon that reports which sources its settings name can say that none are; others, and any
+// environment still unknown, keep the plain summary, and problems always come first.
+test.each([
+  ["one environment naming none", [{ issues: 0, namedSources: [] }], true],
+  ["one environment naming a source", [{ issues: 0, namedSources: ["newsletter"] }], false],
+  ["a daemon that does not report it", [{ issues: 0 }], false],
+  ["one environment unknown", [{ issues: 0, namedSources: [] }, { issues: 0 }], false],
+  [
+    "both naming none",
+    [
+      { issues: 0, namedSources: [] },
+      { issues: 0, namedSources: [] },
+    ],
+    true,
+  ],
+  ["a source needing attention", [{ issues: 1, namedSources: [] }], false],
+] as const)("the sources explanation is offered for %s", (_name, environments, offered) => {
+  expect(dashboardSourcesState(environments).kind === "none-set-up").toBe(offered);
 });
