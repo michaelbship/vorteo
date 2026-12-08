@@ -547,6 +547,7 @@ export const ptBR: TranslationResources = {
       done: "Concluir",
       bringInMore: "Trazer mais",
       runInBackground: "Continuar em segundo plano",
+      stop: "Parar depois desta",
     },
     count: {
       conversations: "{{count}} conversas",
@@ -701,6 +702,10 @@ export const ptBR: TranslationResources = {
       notConfirmedThreads: "{{count}} conversas não confirmadas",
       notConfirmedThreads_one: "{{count}} conversa não confirmada",
       notConfirmedThreads_other: "{{count}} conversas não confirmadas",
+      stopping: "Parando depois desta conversa…",
+      stopped: "{{count}} não foram trazidas porque você parou a importação.",
+      stopped_one: "{{count}} não foi trazida porque você parou a importação.",
+      stopped_other: "{{count}} não foram trazidas porque você parou a importação.",
       summary: "{{done}} de {{total}} trazidas",
       reason: {
         afterFailure:

@@ -511,6 +511,7 @@ export const ko: TranslationResources = {
       done: "완료",
       bringInMore: "더 가져오기",
       runInBackground: "백그라운드에서 계속",
+      stop: "이 대화 후 멈추기",
     },
     count: {
       conversations: "대화 {{count}}개",
@@ -664,6 +665,10 @@ export const ko: TranslationResources = {
       notConfirmedThreads: "확인되지 않은 스레드 {{count}}개",
       notConfirmedThreads_one: "확인되지 않은 스레드 {{count}}개",
       notConfirmedThreads_other: "확인되지 않은 스레드 {{count}}개",
+      stopping: "이 대화가 끝나면 멈춥니다…",
+      stopped: "가져오기를 멈춰서 {{count}}개는 가져오지 않았습니다.",
+      stopped_one: "가져오기를 멈춰서 {{count}}개는 가져오지 않았습니다.",
+      stopped_other: "가져오기를 멈춰서 {{count}}개는 가져오지 않았습니다.",
       summary: "{{total}}개 중 {{done}}개 가져옴",
       reason: {
         afterFailure: "이전 시도에서 스레드가 남았지만 Vorteo가 확인하지 못했습니다",

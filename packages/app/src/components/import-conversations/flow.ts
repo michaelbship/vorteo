@@ -18,6 +18,8 @@ export interface RunState {
   /** The attempt whose answers are still accepted; a retry starts a new one. */
   attempt: number;
   running: boolean;
+  /** The owner asked the Host to stop before its next conversation. */
+  stopping: boolean;
   newProjects: "create" | "skip";
   /** Of the current attempt: how many it sent and how many the Host has answered. */
   total: number;
@@ -71,6 +73,7 @@ type ChoiceAction =
 
 type RunAction =
   | { type: "runStarted"; attempt: number; total: number; newProjects: "create" | "skip" }
+  | { type: "stopRequested"; attempt: number }
   | {
       type: "runItems";
       attempt: number;
@@ -112,6 +115,7 @@ const NEXT_STEP: Partial<Record<Step, Step>> = { found: "choose", choose: "check
 const PREVIOUS_STEP: Partial<Record<Step, Step>> = { choose: "found", check: "choose" };
 const RUN_ACTIONS = new Set<FlowAction["type"]>([
   "runStarted",
+  "stopRequested",
   "runItems",
   "runFinished",
   "runLost",
@@ -172,6 +176,7 @@ function runReducer(state: FlowState, action: RunAction): FlowState {
       run: {
         attempt: action.attempt,
         running: true,
+        stopping: false,
         newProjects: action.newProjects,
         total: action.total,
         done: 0,
@@ -186,6 +191,8 @@ function runReducer(state: FlowState, action: RunAction): FlowState {
   const run = state.run;
   if (!run || run.attempt !== action.attempt) return state;
   switch (action.type) {
+    case "stopRequested":
+      return run.running ? { ...state, run: { ...run, stopping: true } } : state;
     case "runItems":
       return {
         ...state,

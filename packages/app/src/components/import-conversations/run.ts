@@ -16,6 +16,8 @@ export interface RunImportInput {
   /** The same conversations, with what the screen needs to name them if no answer comes. */
   sent: SentConversation[];
   newProjects: "create" | "skip";
+  /** Aborting it asks the Host to stop before its next conversation. */
+  stopSignal?: AbortSignal;
   dispatch: (action: FlowAction) => void;
   flushMs?: number;
 }
@@ -50,6 +52,7 @@ export async function runConversationImport(
           buffered.push(item);
           answered = completed;
         },
+        stopSignal: input.stopSignal,
       },
     );
     clearInterval(timer);

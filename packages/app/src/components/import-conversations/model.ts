@@ -118,6 +118,8 @@ export interface RunSummary {
   changed: number;
   /** Conversations the Host could no longer find. */
   missing: number;
+  /** Conversations the run did not reach because the owner stopped it. */
+  stopped: number;
   projects: RunProject[];
 }
 
@@ -368,7 +370,14 @@ const CHANGED_REASONS = new Set([
  * conversations that have a thread the run could not confirm apart from those
  * with none.
  */
-type RunCategory = "verified" | "unconfirmed" | "changed" | "missing" | "leftOut" | "failed";
+type RunCategory =
+  | "verified"
+  | "unconfirmed"
+  | "changed"
+  | "missing"
+  | "stopped"
+  | "leftOut"
+  | "failed";
 
 function classifyResult(item: ImportConversationResultItem, failedBefore: boolean): RunCategory {
   if (item.outcome === "imported" && item.verified === true && item.agentId) return "verified";
@@ -378,6 +387,7 @@ function classifyResult(item: ImportConversationResultItem, failedBefore: boolea
   // In Vorteo now, after an earlier attempt here ended with no thread: that attempt made it.
   if (item.reason === "in_vorteo" && failedBefore) return "unconfirmed";
   if (item.reason === "not_found") return "missing";
+  if (item.reason === "cancelled") return "stopped";
   return item.reason && CHANGED_REASONS.has(item.reason) ? "changed" : "leftOut";
 }
 
@@ -398,6 +408,7 @@ export function summarizeRun(
     failures: [],
     changed: 0,
     missing: 0,
+    stopped: 0,
     projects: [],
   };
   const projects = new Map<string, RunProject>();
@@ -419,6 +430,8 @@ export function summarizeRun(
       summary.changed += 1;
     } else if (category === "missing") {
       summary.missing += 1;
+    } else if (category === "stopped") {
+      summary.stopped += 1;
     }
   }
   summary.projects = [...projects.values()];
