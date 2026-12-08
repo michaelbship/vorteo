@@ -4537,6 +4537,17 @@ export class InstallationRestarts {
    */
   private withdrawExhaustedServices(): void {
     if (!this.journal.mutate) return;
+    // Forget the checking state of requests that have since left pending or approved.
+    const waiting = new Set(
+      this.listServices()
+        .filter((job) => job.status === "pending" || job.status === "approved")
+        .map((job) => job.id),
+    );
+    for (const id of [...this.serviceCheckingSince.keys(), ...this.serviceCheckErrors.keys()])
+      if (!waiting.has(id)) {
+        this.serviceCheckingSince.delete(id);
+        this.serviceCheckErrors.delete(id);
+      }
     for (const job of this.listServices().filter((item) =>
       serviceChecksExhausted(item, this.now(), this.serviceCheckingSince.get(item.id)),
     )) {
