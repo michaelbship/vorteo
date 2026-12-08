@@ -3108,6 +3108,8 @@ export const en = {
       opens: "Opens the thread that started it.",
     },
     title: "Build queue",
+    scope: "All threads on this computer",
+    scopeMany: "All threads on these computers",
     idleLine: "idle",
     usage: "{{used}}% of {{target}}% · {{free}} cores free",
     usageOneFree: "{{used}}% of {{target}}% · 1 core free",

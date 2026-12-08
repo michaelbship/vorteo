@@ -2506,6 +2506,8 @@ export const ja: TranslationResources = {
       opens: "開始したスレッドを開きます。",
     },
     title: "ビルドキュー",
+    scope: "このコンピューターのすべてのスレッド",
+    scopeMany: "これらのコンピューターのすべてのスレッド",
     idleLine: "待機なし",
     usage: "{{used}}% / {{target}}% · 空き {{free}} コア",
     usageOneFree: "{{used}}% / {{target}}% · 空き 1 コア",

@@ -1,5 +1,6 @@
 import type { HeavyJob, HeavyJobStatus } from "@getpaseo/protocol/heavy-jobs";
 import { describe, expect, it } from "vitest";
+import { IDENTITY_COLOR_NAMES, deriveIdentityColorName } from "@/styles/identity-colors";
 import { deriveBuildQueueView, type BuildQueueEnvironmentInput } from "./model";
 
 const NOW = Date.parse("2026-12-07T22:00:05Z");
@@ -218,6 +219,57 @@ describe("deriveBuildQueueView", () => {
       threadTitle,
     });
     expect(quiet.visible).toBe(false);
+  });
+
+  it("never gives two threads colours of nearly the same hue while others are free", () => {
+    const idWith = (name: string) => {
+      for (let n = 0; ; n += 1)
+        if (deriveIdentityColorName(`thread-${n}`) === name) return `thread-${n}`;
+    };
+    // Each first colour, and the colours that read as the same beside it.
+    for (const [first, second, near] of [
+      ["sky", "blue", ["teal", "sky", "blue"]],
+      ["red", "orange", ["pink", "red", "orange"]],
+    ] as const) {
+      const pair: HeavyJobStatus = {
+        version: 1,
+        kind: "slot",
+        observedAt: NOW,
+        jobs: [
+          job("first", { state: "running", agentId: idWith(first), startedAt: NOW - 60_000 }),
+          job("second", { agentId: idWith(second), arrivedAt: NOW - 30_000 }),
+        ],
+      };
+      const [env] = deriveBuildQueueView([{ serverId: "host", label: "Host", status: pair }], {
+        now: NOW,
+        viewerAgentId: null,
+        threadTitle,
+      }).environments;
+      const names = [...env.running, ...env.waiting].map(
+        (row) => IDENTITY_COLOR_NAMES[row.thread?.colorIndex ?? 0],
+      );
+      expect(names[0]).toBe(first);
+      expect(near).not.toContain(names[1]);
+    }
+    const twins: HeavyJobStatus = {
+      version: 1,
+      kind: "slot",
+      observedAt: NOW,
+      jobs: [
+        job("first", { state: "running", agentId: idWith("sky"), startedAt: NOW - 60_000 }),
+        job("second", { agentId: idWith("blue"), arrivedAt: NOW - 30_000 }),
+      ],
+    };
+    const [env] = deriveBuildQueueView([{ serverId: "host", label: "Host", status: twins }], {
+      now: NOW,
+      viewerAgentId: null,
+      threadTitle,
+    }).environments;
+    const names = [...env.running, ...env.waiting].map(
+      (row) => IDENTITY_COLOR_NAMES[row.thread?.colorIndex ?? 0],
+    );
+    expect(names[0]).toBe("sky");
+    expect(["sky", "blue"]).not.toContain(names[1]);
   });
 
   it("measures age by the computer's own clock, not the viewing device's", () => {

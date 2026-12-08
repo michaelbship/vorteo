@@ -2537,6 +2537,8 @@ export const zhCN: TranslationResources = {
       opens: "打开启动它的线程。",
     },
     title: "构建队列",
+    scope: "这台电脑上的所有线程",
+    scopeMany: "这些电脑上的所有线程",
     idleLine: "空闲",
     usage: "{{used}}% / {{target}}% · 空闲 {{free}} 核",
     usageOneFree: "{{used}}% / {{target}}% · 空闲 1 核",

@@ -2502,6 +2502,8 @@ export const ar: TranslationResources = {
       opens: "يفتح المحادثة التي بدأته.",
     },
     title: "قائمة البناء",
+    scope: "كل المحادثات على هذا الجهاز",
+    scopeMany: "كل المحادثات على هذه الأجهزة",
     idleLine: "خاملة",
     usage: "{{used}}٪ من {{target}}٪ · أنوية متاحة: {{free}}",
     usageOneFree: "{{used}}٪ من {{target}}٪ · أنوية متاحة: 1",
