@@ -88,6 +88,8 @@ const contributionSchema: z.ZodType<PluginThemeContribution> = z.object({
     destructive: hexColorSchema.optional(),
     terminalBlack: hexColorSchema.optional(),
     terminalBrightBlack: hexColorSchema.optional(),
+    selection: hexColorSchema.optional(),
+    panel: hexColorSchema.optional(),
   }),
   status: z
     .object({
@@ -221,6 +223,10 @@ function refinePluginTheme(base: Theme, contribution: PluginThemeContribution): 
   if (contribution.statusMarks === "colored")
     colors = { ...colors, ...coloredSignalColors(colors) };
   if (contribution.projectIcons === "color") colors = { ...colors, artworkFilter: "none" };
+  const { selection, panel } = contribution.colors;
+  if (selection)
+    colors = { ...colors, surfaceSidebarSelected: selection, surfaceSelectedTab: selection };
+  if (panel) colors = { ...colors, surfacePanel: panel };
   // Plugin themes have always rendered in the app's typeface, which the appearance updater read
   // from the slot's registered Starship theme; `system` opts into the platform's interface font.
   const appFont = (light ? lightTheme : darkTheme).fontFamily;

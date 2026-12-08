@@ -108,6 +108,7 @@ const styles = StyleSheet.create((theme) => ({
   surface0: followRowSurfaceBorder(theme.colors.surface0),
   surface1: followRowSurfaceBorder(theme.colors.surface1),
   surface2: followRowSurfaceBorder(theme.colors.surface2),
+  surfaceSelectedTab: followRowSurfaceBorder(theme.colors.surfaceSelectedTab),
   surfaceSidebar: followRowSurfaceBorder(theme.colors.surfaceSidebar),
   surfaceSidebarHover: followRowSurfaceBorder(theme.colors.surfaceSidebarHover),
   surfaceSidebarSelected: followRowSurfaceBorder(theme.colors.surfaceSidebarSelected),

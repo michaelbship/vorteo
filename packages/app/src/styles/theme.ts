@@ -331,6 +331,10 @@ export function buildLightSemanticColors(tint: LightThemeConfig) {
     surfaceSidebar: tint.surfaceSidebar,
     surfaceSidebarHover: tint.surface3,
     surfaceSidebarSelected: tint.surface4,
+    // The active workspace tab and the cards' surface. Each defaults to what those used before;
+    // a theme may tint selection or lift the cards without touching anything else.
+    surfaceSelectedTab: tint.surface2,
+    surfacePanel: tint.surfaceSidebar,
     surfaceWorkspace: tint.surface0,
     interactionHighlight: "rgba(0, 0, 0, 0.06)",
 
@@ -445,6 +449,10 @@ export function buildDarkSemanticColors(tint: DarkThemeConfig) {
     surfaceSidebar: tint.surfaceSidebar,
     surfaceSidebarHover: tint.surface1,
     surfaceSidebarSelected: tint.surface2,
+    // The active workspace tab and the cards' surface. Each defaults to what those used before;
+    // a theme may tint selection or lift the cards without touching anything else.
+    surfaceSelectedTab: tint.surface2,
+    surfacePanel: tint.surfaceSidebar,
     surfaceWorkspace: tint.surface1,
     interactionHighlight: "rgba(255, 255, 255, 0.08)",
 
