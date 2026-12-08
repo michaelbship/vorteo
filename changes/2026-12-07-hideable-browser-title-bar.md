@@ -1,6 +1,6 @@
 ### Features
 
-- Vorteo installed as an app from Chrome, Edge or Brave can hide the browser's title bar with the browser's own Hide title bar button. Vorteo's top row then becomes the top of the window, clear of the window buttons, and its empty part moves the window. Settings > Appearance > Layout shows the current state and where the button is.
+- Vorteo installed as an app from Chrome, Edge or Brave can hide the browser's title bar with the browser's own Hide title bar button. Vorteo's top row then becomes the top of the window, clear of the window buttons, and its empty part moves the window. Settings > Interface, in the Layout group, shows the current state and where the button is.
 
 ## Maintenance review
 
