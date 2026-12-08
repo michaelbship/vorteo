@@ -15,7 +15,9 @@ import {
   runwayValue,
   type Runway,
 } from "./runway";
+import { usageTone } from "./tone";
 import type { ProviderUsage, ProviderUsageView } from "./types";
+import { windowTone } from "@/usage/tone";
 
 // Mon Nov 2 2026, 1:45 PM in Los Angeles.
 const now = Date.parse("2026-11-02T21:45:00.000Z");
@@ -608,6 +610,23 @@ describe("Best now", () => {
 
   it("offers no choice for a single account", () => {
     expect(bestChoice(rankedRows([accounts["codex-1"]!], now), now)).toBeNull();
+  });
+});
+
+describe("usage bars", () => {
+  it("read nearly out in amber and keep red for nothing left", () => {
+    expect(usageTone(40)).toBe("default");
+    expect(usageTone(75)).toBe("warning");
+    expect(usageTone(94)).toBe("warning");
+    expect(usageTone(100)).toBe("danger");
+    // A source's red that its percentage explains reads amber; only an empty window is red.
+    expect(usageTone(94, "danger")).toBe("warning");
+    expect(usageTone(100, "ok")).toBe("danger");
+    // A source's red that its percentage does not explain, such as a blocked status, stays red.
+    expect(usageTone(50, "danger")).toBe("danger");
+    // The usage cards in a thread follow the same rule.
+    expect(windowTone({ id: "weekly", label: "Weekly", usedPct: 94 })).toBe("warning");
+    expect(windowTone({ id: "weekly", label: "Weekly", remainingPct: 0 })).toBe("danger");
   });
 });
 
