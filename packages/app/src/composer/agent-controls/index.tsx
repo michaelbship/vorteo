@@ -1728,6 +1728,24 @@ export const AgentControls = memo(function AgentControls({
   });
   const profileEditor = useAgentProfileEditor(serverId);
   const profileActions = resolveAgentProfileEditorActions(agentProfiles !== null, profileEditor);
+  const { openCreateFromModel } = profileEditor;
+  const saveOwnSettings = useCallback(() => {
+    if (!agentProvider) return;
+    openCreateFromModel({
+      provider: agentProvider,
+      ...(modelSelection.activeModelId ? { modelId: modelSelection.activeModelId } : {}),
+      ...(modelSelection.selectedThinkingId
+        ? { thinkingOptionId: modelSelection.selectedThinkingId }
+        : {}),
+      ...(currentModeId ? { modeId: currentModeId } : {}),
+    });
+  }, [
+    openCreateFromModel,
+    agentProvider,
+    modelSelection.activeModelId,
+    modelSelection.selectedThinkingId,
+    currentModeId,
+  ]);
 
   const handleSelectThinkingOption = useCallback(
     (thinkingOptionId: string) => {
@@ -1875,6 +1893,7 @@ export const AgentControls = memo(function AgentControls({
           currentModeId={currentModeId}
           currentFeatures={agent.features}
           onEdit={handleEditAgentProfiles}
+          onSaveOwnSettings={saveOwnSettings}
           disabled={!client}
         />
       ) : (

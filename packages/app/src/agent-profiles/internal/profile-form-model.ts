@@ -54,6 +54,9 @@ export interface AgentProfileSeed {
   provider: string;
   modelId?: string;
   name?: string;
+  /** A running conversation's own reasoning and permissions, when its settings become a profile. */
+  thinkingOptionId?: string;
+  modeId?: string;
 }
 
 export interface AgentProfileFormSnapshot {
@@ -493,12 +496,21 @@ function savedWorkerLimit(
   return profile.maxWorkers ?? 2;
 }
 
+/** Create mode starts from the seed; anything it leaves out comes from the stored profile. */
+function seededChoices(seed: AgentProfileSeed | undefined, profile: AgentProfileValue) {
+  return {
+    name: seed?.name ?? profile.name,
+    provider: seed?.provider ?? profile.provider,
+    modelId: seed?.modelId ?? profile.model ?? "",
+    modeId: seed?.modeId ?? profile.modeId ?? "",
+    thinkingOptionId: seed?.thinkingOptionId ?? profile.thinkingOptionId ?? "",
+  };
+}
+
 function buildInitialState(snapshot: AgentProfileFormSnapshot): AgentProfileFormState {
   const profile = snapshot.profile ?? BLANK_PROFILE;
   const seed = snapshot.mode === "create" ? snapshot.seed : undefined;
-  const name = seed?.name ?? profile.name;
-  const provider = seed?.provider ?? profile.provider;
-  const modelId = seed?.modelId ?? profile.model ?? "";
+  const { name, provider, modelId, modeId, thinkingOptionId } = seededChoices(seed, profile);
   return {
     mode: snapshot.mode,
     name,
@@ -516,8 +528,8 @@ function buildInitialState(snapshot: AgentProfileFormSnapshot): AgentProfileForm
     maxWorkers: savedWorkerLimit(profile),
     provider,
     modelId,
-    modeId: profile.modeId ?? "",
-    thinkingOptionId: profile.thinkingOptionId ?? "",
+    modeId,
+    thinkingOptionId,
     featureValues: { ...profile.featureValues },
     providerOptions: [],
     modelOptions: [],
@@ -526,8 +538,8 @@ function buildInitialState(snapshot: AgentProfileFormSnapshot): AgentProfileForm
     features: [],
     providerDisplay: seedDisplay(provider),
     modelDisplay: seedDisplay(modelId),
-    modeDisplay: seedDisplay(profile.modeId),
-    thinkingDisplay: seedDisplay(profile.thinkingOptionId),
+    modeDisplay: seedDisplay(modeId),
+    thinkingDisplay: seedDisplay(thinkingOptionId),
     catalogResolution: "idle",
     featureResolution: "idle",
     featureRequest: null,

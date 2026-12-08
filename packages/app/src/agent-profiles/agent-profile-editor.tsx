@@ -41,6 +41,8 @@ export function useAgentProfileEditor(serverId: string | null): AgentProfileEdit
           name: seed.name ?? "",
           provider: seed.provider,
           ...(seed.modelId ? { model: seed.modelId } : {}),
+          ...(seed.thinkingOptionId ? { thinkingOptionId: seed.thinkingOptionId } : {}),
+          ...(seed.modeId ? { modeId: seed.modeId } : {}),
         },
       });
     },
