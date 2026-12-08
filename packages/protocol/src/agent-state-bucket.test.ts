@@ -50,6 +50,42 @@ describe("deriveAgentStateBucket", () => {
     ).toBe("attention");
   });
 
+  it("counts an open owner question as needs_input only once the thread has stopped", () => {
+    const asked = { pendingPermissionCount: 0, openQuestionCount: 1 };
+    expect(
+      deriveAgentStateBucket({
+        ...asked,
+        status: "idle",
+        requiresAttention: true,
+        attentionReason: "finished",
+      }),
+    ).toBe("needs_input");
+    expect(
+      deriveAgentStateBucket({
+        ...asked,
+        status: "idle",
+        requiresAttention: false,
+        attentionReason: null,
+      }),
+    ).toBe("needs_input");
+    expect(
+      deriveAgentStateBucket({
+        ...asked,
+        status: "running",
+        requiresAttention: false,
+        attentionReason: null,
+      }),
+    ).toBe("running");
+    expect(
+      deriveAgentStateBucket({
+        ...asked,
+        status: "error",
+        requiresAttention: true,
+        attentionReason: "error",
+      }),
+    ).toBe("failed");
+  });
+
   it("does not count initializing agents as running for workspace buckets", () => {
     expect(
       deriveAgentStateBucket({

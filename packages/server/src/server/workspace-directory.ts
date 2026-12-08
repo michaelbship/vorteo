@@ -7,6 +7,7 @@ import type {
   WorkspaceDescriptorPayload,
 } from "./messages.js";
 import {
+  countOpenQuestions,
   deriveAgentStateBucket,
   getWorkspaceStateBucketPriority,
   type WorkspaceStateBucket,
@@ -388,6 +389,7 @@ export class WorkspaceDirectory {
             pendingPermissionCount: agent.pendingPermissions?.length ?? 0,
             requiresAttention: agent.requiresAttention,
             attentionReason: agent.attentionReason ?? null,
+            openQuestionCount: countOpenQuestions(agent.questions),
           })
         : "running";
 
@@ -537,6 +539,7 @@ export class WorkspaceDirectory {
           pendingPermissionCount: agent.pendingPermissions?.length ?? 0,
           requiresAttention: agent.requiresAttention,
           attentionReason: agent.attentionReason ?? null,
+          openQuestionCount: countOpenQuestions(agent.questions),
         });
         return derived === winningBucket;
       })

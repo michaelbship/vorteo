@@ -2,6 +2,7 @@ import { useShallow } from "zustand/shallow";
 import { useProviderIcon } from "@/components/provider-icons";
 import type { PanelDescriptor } from "@/panels/panel-registry";
 import { useSessionStore, selectAgentTurnPresentation, type Agent } from "@/stores/session-store";
+import { countOpenQuestions } from "@getpaseo/protocol/agent-state-bucket";
 import { deriveSidebarStateBucket } from "@/utils/sidebar-agent-state";
 
 function formatProviderLabel(provider: Agent["provider"]): string {
@@ -45,6 +46,7 @@ export function useAgentDescriptor(
         pendingPermissionCount: agent?.pendingPermissions.length ?? 0,
         requiresAttention: agent?.requiresAttention ?? false,
         attentionReason: agent?.attentionReason ?? null,
+        openQuestionCount: countOpenQuestions(agent?.questions),
         isTurnActive: selectAgentTurnPresentation(session, target.agentId).isActive,
       };
     }),
@@ -60,6 +62,8 @@ export function buildAgentDescriptor(input: {
   pendingPermissionCount: number;
   requiresAttention: boolean;
   attentionReason: Agent["attentionReason"];
+  /** Open questions to the owner: a stopped thread with one needs input. */
+  openQuestionCount?: number;
   isTurnActive: boolean;
   icon: PanelDescriptor["icon"];
 }): PanelDescriptor {
@@ -78,6 +82,7 @@ export function buildAgentDescriptor(input: {
           pendingPermissionCount: input.pendingPermissionCount,
           requiresAttention: input.requiresAttention,
           attentionReason: input.attentionReason,
+          openQuestionCount: input.openQuestionCount,
         })
       : null,
   };
