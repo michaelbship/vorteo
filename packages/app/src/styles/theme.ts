@@ -958,45 +958,46 @@ function buildAppearanceTheme(id: VortonAppearanceId) {
   };
 }
 
-// Stock Paseo's palettes: a darker canvas under near-white text, three well-separated text
-// tones, the green accent, the upstream status family and the system font. They carry the
-// Classic shape and speak their signals in status colors. Two values differ from upstream so the
-// palettes meet this app's 4.5:1 floor for muted and status text on raised surfaces: dark
-// `surface3` (upstream #434645, where muted text is 3.83:1) and light `foregroundMuted`
-// (upstream #71717a, 3.81:1 on `surface3`).
+// Stock Paseo's palettes, layered: the side panels sit a step below the thread canvas,
+// cards and menus a step above it, with near-white text, three well-separated text tones, the green
+// accent, the upstream status family and the system font. They carry the Classic shape and speak
+// their signals in status colors. Text tones differ from upstream so every one meets this app's
+// 4.5:1 floor on each surface it sits on: dark `surface3` stays #303332 (upstream #434645, where
+// muted text is 3.83:1) so status text clears 4.5:1, dark faint text is #979b9a, and light muted
+// and faint text are #52525b and #606066 (upstream #71717a and #a1a1aa).
 const CLASSIC_PALETTES = {
   "paseo-dark": {
-    surface0: "#181B1A",
-    surface1: "#1E2120",
-    surface2: "#272A29",
+    surface0: "#1C1F1E",
+    surface1: "#232726",
+    surface2: "#2B2F2E",
     surface3: "#303332",
-    surface4: "#595B5B",
-    surfaceDiffEmpty: "#1E2120",
-    surfaceSidebar: "#141716",
+    surface4: "#3E4442",
+    surfaceDiffEmpty: "#232726",
+    surfaceSidebar: "#121514",
     foregroundMuted: "#A1A5A4",
-    foregroundExtraMuted: "#717574",
-    border: "#252B2A",
-    borderAccent: "#2F3534",
+    foregroundExtraMuted: "#979b9a",
+    border: "#2A2F2E",
+    borderAccent: "#363C3B",
     accent: "#20744A",
     accentBright: "#7ccba0",
     destructive: "#c64f43",
-    terminalBlack: "#141716",
+    terminalBlack: "#121514",
     terminalBrightBlack: "#434645",
     ring: "#7ccba0",
   },
   "paseo-light": {
-    surface0: "#ffffff",
-    surface1: "#fafafa",
+    surface0: "#f6f6f7",
+    surface1: "#ffffff",
     surface2: "#f4f4f5",
     surface3: "#e4e4e7",
-    surface4: "#d4d4d8",
+    surface4: "#dcdce1",
     surfaceDiffEmpty: "#fafafa",
-    surfaceSidebar: "#f4f4f5",
+    surfaceSidebar: "#efeff1",
     foreground: "#1a1a1e",
-    foregroundMuted: "#65656d",
-    foregroundExtraMuted: "#a1a1aa",
-    border: "#e4e4e7",
-    borderAccent: "#ececf1",
+    foregroundMuted: "#52525b",
+    foregroundExtraMuted: "#606066",
+    border: "#e1e1e6",
+    borderAccent: "#d9d9de",
     accent: "#20744A",
     accentBright: "#239956",
     accentForeground: "#ffffff",
@@ -1008,6 +1009,24 @@ const CLASSIC_PALETTES = {
     ring: "#20744A",
   },
 } as const satisfies Record<ClassicAppearanceId, DarkThemeConfig | LightThemeConfig>;
+
+// The selected row and active tab, a step of the grey ramp, and the cards' surface. Selection is
+// shading, not colour: hue in Classic is kept for meaning (status, the primary action).
+const CLASSIC_SELECTION_PANEL = {
+  "paseo-dark": {
+    surfaceSidebarSelected: "#2B2F2E",
+    surfaceSelectedTab: "#2B2F2E",
+    surfacePanel: "#232726",
+  },
+  "paseo-light": {
+    surfaceSidebarSelected: "#dcdce1",
+    surfaceSelectedTab: "#dcdce1",
+    surfacePanel: "#ffffff",
+  },
+} as const satisfies Record<
+  ClassicAppearanceId,
+  { surfaceSidebarSelected: string; surfaceSelectedTab: string; surfacePanel: string }
+>;
 
 function buildClassicTheme(id: ClassicAppearanceId) {
   const base =
@@ -1022,6 +1041,8 @@ function buildClassicTheme(id: ClassicAppearanceId) {
       // Stock Paseo marks a failing glyph in its destructive red.
       glyphDanger: base.colors.destructive,
       artworkFilter: "none",
+      // Selection is a grey step, and the cards lift onto their own surface.
+      ...CLASSIC_SELECTION_PANEL[id],
     },
     appearance: getAppearanceDefinition(id),
     shape: CLASSIC_SHAPE,
