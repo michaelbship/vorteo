@@ -359,7 +359,7 @@ export function applyArchivedAgentCloseResults(input: ApplyArchivedAgentCloseRes
 
 const EMPTY_PENDING_STATE: ArchiveAgentPendingState = {};
 
-function useArchiveAgentPendingQuery() {
+export function useArchiveAgentPendingQuery() {
   return useQuery({
     queryKey: ARCHIVE_AGENT_PENDING_QUERY_KEY,
     queryFn: async (): Promise<ArchiveAgentPendingState> => ({}),

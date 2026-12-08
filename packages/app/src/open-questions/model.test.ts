@@ -1,6 +1,12 @@
 import type { AgentQuestion } from "@getpaseo/protocol/agent-questions";
 import { expect, test } from "vitest";
-import { answeredFrom, blockedTasks, groupQuestions, workspaceOpenQuestionCount } from "./model";
+import {
+  answeredFrom,
+  blockedTasks,
+  groupQuestions,
+  workspaceOpenQuestionCount,
+  workspacesOpenQuestionCount,
+} from "./model";
 
 function question(id: string, overrides: Partial<AgentQuestion> = {}): AgentQuestion {
   return {
@@ -52,6 +58,8 @@ test("workspace count sums open questions across active threads only", () => {
     { id: "legacy", workspaceId: "w", archivedAt: null },
   ];
   expect(workspaceOpenQuestionCount(agents, "w", new Set(["pending"]))).toBe(2);
+  // A folded project adds up its workspaces' questions, so folding never hides one.
+  expect(workspacesOpenQuestionCount(agents, new Set(["w", "x"]), new Set(["pending"]))).toBe(3);
 });
 
 test("answered rows name the interface that answered", () => {
