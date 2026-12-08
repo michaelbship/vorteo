@@ -16,6 +16,7 @@ import { AdaptiveModalSheet } from "@/components/adaptive-modal-sheet";
 import { ActionFooter, ActionFooterLeading } from "@/components/ui/action-footer";
 import { Button } from "@/components/ui/button";
 import { CountBadge } from "@/components/ui/count-badge";
+import { LinkedText } from "@/components/ui/linked-text";
 import { isNative, isWeb } from "@/constants/platform";
 import { useReportActionError } from "@/hooks/use-action-error";
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
@@ -415,12 +416,12 @@ export function OpenQuestion({
       accessibilityState={highlighted ? HIGHLIGHTED_STATE : undefined}
     >
       {context}
-      <Text selectable={isNative || undefined} style={styles.title}>
+      <LinkedText selectable={isNative || undefined} style={styles.title}>
         {question.question}
-      </Text>
-      <Text selectable={isNative || undefined} style={styles.muted}>
+      </LinkedText>
+      <LinkedText selectable={isNative || undefined} style={styles.muted}>
         {question.why}
-      </Text>
+      </LinkedText>
       {blocks.length > 0 ? (
         <BlockedTasks blocks={blocks} onShowTasks={onShowTasks} testIDPrefix={testIDPrefix} />
       ) : null}
@@ -515,12 +516,12 @@ export function AnsweredQuestions({
               style={[styles.question, taskCardStyles.proseInset]}
               testID={`answered-question-${question.id}`}
             >
-              <Text selectable={isNative || undefined} style={styles.answeredTitle}>
+              <LinkedText selectable={isNative || undefined} style={styles.answeredTitle}>
                 {question.question}
-              </Text>
+              </LinkedText>
               <Text selectable={isNative || undefined} style={styles.muted}>
                 <Text style={styles.label}>Answer: </Text>
-                {question.answer}
+                <LinkedText>{question.answer}</LinkedText>
               </Text>
               {question.answeredAt ? (
                 <Text selectable={isNative || undefined} style={styles.meta}>

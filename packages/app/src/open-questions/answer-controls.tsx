@@ -10,6 +10,7 @@ import { Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { Button } from "@/components/ui/button";
 import { FormTextInput } from "@/components/ui/form-field";
+import { LinkedText } from "@/components/ui/linked-text";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { Tooltip, TooltipContent, TooltipText, TooltipTrigger } from "@/components/ui/tooltip";
 import { isNative, isWeb } from "@/constants/platform";
@@ -476,9 +477,9 @@ function OptionList({
               />
             </View>
             {option.description ? (
-              <Text selectable={isNative || undefined} style={styles.description}>
+              <LinkedText selectable={isNative || undefined} style={styles.description}>
                 {option.description}
-              </Text>
+              </LinkedText>
             ) : null}
           </View>
         ))}
@@ -502,12 +503,12 @@ function OptionList({
               testID={`${testIDPrefix}-option-${question.id}-${option.id}`}
             />
             {option.description ? (
-              <Text
+              <LinkedText
                 selectable={isNative || undefined}
                 style={[styles.description, styles.checkDescription]}
               >
                 {option.description}
-              </Text>
+              </LinkedText>
             ) : null}
           </View>
           <OptionMediaTile

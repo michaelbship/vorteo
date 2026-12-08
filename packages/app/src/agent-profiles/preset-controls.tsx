@@ -1,7 +1,16 @@
 import { ExecutionEnvironmentIcon } from "@/execution-installation/environment-icon";
+import { StreamColumnWidthContext } from "@/agent-stream/columns/layout";
 import { EnvironmentPresetMenu } from "./environment-preset-menu";
 import { AccountDisconnectedIcon } from "@/provider-usage/reconnect-control";
-import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import {
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type RefObject,
+} from "react";
 import type { AgentProfile } from "@getpaseo/protocol/messages";
 import type { AgentFeature, ProviderSnapshotEntry } from "@getpaseo/protocol/agent-types";
 import { Text, View } from "react-native";
@@ -150,6 +159,22 @@ function usePickerFit(
     placement: fitted?.placement ?? ("bottom-start" as const),
     height: fitted?.height ?? PICKER_HEIGHT,
   };
+}
+
+const ENVIRONMENT_ICON_MIN_WIDTH = 680;
+
+function PresetEnvironmentBadge({
+  serverId,
+  compact,
+  width,
+}: {
+  serverId: string | null;
+  compact: boolean;
+  width: number;
+}) {
+  const columnWidth = useContext(StreamColumnWidthContext);
+  if (compact || (columnWidth ?? width) < ENVIRONMENT_ICON_MIN_WIDTH) return null;
+  return <ExecutionEnvironmentIcon serverId={serverId} />;
 }
 
 export function PresetControls({
@@ -350,7 +375,7 @@ export function PresetControls({
             accountRemaining={accountRemaining}
             stale={Boolean(statusLabel)}
           />
-          <ExecutionEnvironmentIcon serverId={serverId} />
+          <PresetEnvironmentBadge serverId={serverId} compact={isCompact} width={width} />
           <Text style={styles.toolbarText} numberOfLines={1}>
             {triggerLabel}
           </Text>
@@ -407,7 +432,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   inlineCompact: { height: 340, maxHeight: "100%", flexShrink: 1, minHeight: 0, width: "100%" },
   touchControls: { flexShrink: 1, flexWrap: "nowrap" },
-  centerControls: { justifyContent: "center", marginHorizontal: 8 },
+  centerControls: { flex: 1, justifyContent: "center", marginHorizontal: 4 },
   controls: {
     minWidth: 0,
     flexShrink: 1,

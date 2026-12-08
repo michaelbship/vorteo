@@ -11,6 +11,7 @@ import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { TaskCardIcon } from "@/agent-stream/task-card-icon";
 import { AdaptiveModalSheet, FULL_SHEET_SNAP_POINTS } from "@/components/adaptive-modal-sheet";
 import { Button } from "@/components/ui/button";
+import { LinkedText } from "@/components/ui/linked-text";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { ScrollView } from "@/components/ui/scroll-view";
 import { Tooltip, TooltipContent, TooltipText, TooltipTrigger } from "@/components/ui/tooltip";
@@ -421,9 +422,9 @@ function GalleryFooter({
             {current.optionLabel}
           </Text>
           {detail ? (
-            <Text style={styles.footerOptionDesc} numberOfLines={2}>
+            <LinkedText style={styles.footerOptionDesc} numberOfLines={2}>
               {detail}
-            </Text>
+            </LinkedText>
           ) : null}
         </View>
         {isOpen && hasAction ? (

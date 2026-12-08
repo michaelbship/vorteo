@@ -119,7 +119,7 @@ import {
   type InFlightTurnForkHandler,
   type TurnContentStrategy,
 } from "./turn-footer";
-import { resolveBottomOverlayTailInset } from "./bottom-overlay-inset";
+import { resolveBottomOverlayTailInset, shouldReserveColumnFade } from "./bottom-overlay-inset";
 import { layoutStream, type StreamLayoutItem } from "./layout";
 import {
   type BottomAnchorLocalRequest,
@@ -138,7 +138,7 @@ import {
 import { navigateToWorkspace } from "@/stores/navigation-active-workspace-store";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import { useForkAgent } from "@/hooks/use-fork-agent";
-import { isWeb } from "@/constants/platform";
+import { isNative, isWeb } from "@/constants/platform";
 import { hoverStyle } from "@/styles/hover";
 import type { Theme } from "@/styles/theme";
 import { recordRenderProfileReasons } from "@/utils/render-profiler";
@@ -1586,7 +1586,11 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     const renderLiveAuxiliary = useCallback<StreamSegmentRenderers["renderLiveAuxiliary"]>(() => {
       const existingTailSpacing =
         auxiliary.turnFooter && !auxiliary.pendingPermissions ? TURN_FOOTER_BOTTOM_SPACING : 0;
-      const reserveColumnFade = splitColumns && !inlineCardsHost;
+      const reserveColumnFade = shouldReserveColumnFade({
+        split: columns.split,
+        isNative,
+        inlineCardsHost: Boolean(inlineCardsHost),
+      });
       const bottomOverlayInset = resolveBottomOverlayTailInset({
         requiredTailClearance: reserveColumnFade ? COLUMN_FADE_HEIGHT : bottomOverlayTailClearance,
         existingTailSpacing,
@@ -1613,6 +1617,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       auxiliary.pendingPermissions,
       auxiliary.turnFooter,
       bottomOverlayTailClearance,
+      columns.split,
       splitColumns,
       inlineCardsHost,
       inlineCards,

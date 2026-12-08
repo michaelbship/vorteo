@@ -7,6 +7,7 @@ import { AdaptiveModalSheet } from "@/components/adaptive-modal-sheet";
 import { SettingsCard, SettingsRow } from "@/components/settings";
 import { ActionFooter, ActionFooterLeading } from "@/components/ui/action-footer";
 import { Button } from "@/components/ui/button";
+import { LinkedText } from "@/components/ui/linked-text";
 import { ExternalLink } from "@/components/ui/external-link";
 import { useToast } from "@/contexts/toast-context";
 import { useFetchQuery } from "@/data/query";
@@ -268,7 +269,7 @@ function StoppedDelivery({
   return (
     <Panel title={t("projectFactory.releases.stopped.title")}>
       <View style={styles.sections}>
-        {failure.reason ? <Text style={styles.text}>{failure.reason}</Text> : null}
+        {failure.reason ? <LinkedText style={styles.text}>{failure.reason}</LinkedText> : null}
         <Text selectable style={styles.text}>
           {t("projectFactory.releases.deliveryRecovery.run", { id: failure.jobId })}
         </Text>

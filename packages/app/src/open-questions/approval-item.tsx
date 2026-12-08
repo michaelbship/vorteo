@@ -13,6 +13,7 @@ import { StyleSheet } from "react-native-unistyles";
 import type { AgentPermissionResponse } from "@getpaseo/protocol/agent-types";
 import { taskCardStyles } from "@/agent-stream/task-card-styles";
 import { Button } from "@/components/ui/button";
+import { LinkedText } from "@/components/ui/linked-text";
 import { isNative, isWeb } from "@/constants/platform";
 import { useSessionStore } from "@/stores/session-store";
 import { navigateToAgent } from "@/utils/navigate-to-agent";
@@ -226,9 +227,9 @@ function ApprovalContext({ approval }: { approval: ThreadApproval }) {
         </Text>
       ) : null}
       {approval.request.description ? (
-        <Text selectable={isNative || undefined} style={styles.reason}>
+        <LinkedText selectable={isNative || undefined} style={styles.reason}>
           {approval.request.description}
-        </Text>
+        </LinkedText>
       ) : null}
       {typeof deleteFinding === "string" ? (
         <Text

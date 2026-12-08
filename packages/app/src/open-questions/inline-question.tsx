@@ -4,6 +4,7 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode
 import { Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useShallow } from "zustand/shallow";
+import { LinkedText } from "@/components/ui/linked-text";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { isNative, isWeb } from "@/constants/platform";
 import { useSessionStore } from "@/stores/session-store";
@@ -153,7 +154,8 @@ export const InlineTimelineQuestion = memo(function InlineTimelineQuestion({
             <Text style={styles.answeredQuestion}>{question.question}</Text>
           </PressHighlight>
           <Text selectable={isNative || undefined} style={styles.answeredAnswerSelectable}>
-            {`Answer: ${question.answer ?? ""}`}
+            {"Answer: "}
+            <LinkedText>{question.answer ?? ""}</LinkedText>
           </Text>
         </View>
       ) : (
