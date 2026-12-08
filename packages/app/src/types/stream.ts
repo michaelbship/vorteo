@@ -17,6 +17,7 @@ import type {
 } from "@getpaseo/protocol/messages";
 import type { AttachmentMetadata } from "@/attachments/types";
 import { extractTaskEntriesFromToolCall } from "../utils/tool-call-parsers";
+import { isSystemErrorRow } from "../agent-stream/quota-notice";
 
 /**
  * Simple hash function for deterministic ID generation
@@ -1039,15 +1040,21 @@ function appendUserMessage(
   return upsertUserMessage(state, nextItem);
 }
 
-/** Whether a chunk continues this reply: same message, and no conflicting reported model. */
+/**
+ * Whether a chunk continues this reply: same message, and no conflicting reported model. Rows
+ * without an id join the reply before them, as streamed parts of one message do. A daemon's
+ * failed-turn row is its own row even without an id: older daemons and saved switch history
+ * record it with none, and joined to a reply it would no longer read as a stop.
+ */
 function continuesAssistantMessage(
   item: StreamItem | undefined,
+  chunk: string,
   messageId: string | undefined,
   model: string | undefined,
 ): item is AssistantMessageItem {
   return (
     item?.kind === "assistant_message" &&
-    (messageId === undefined || item.messageId === messageId) &&
+    (messageId === undefined ? !isSystemErrorRow(chunk) : item.messageId === messageId) &&
     !(model && item.model && item.model !== model)
   );
 }
@@ -1085,7 +1092,7 @@ function appendAssistantMessage(
   }
 
   const last = state[state.length - 1];
-  if (continuesAssistantMessage(last, messageId, model)) {
+  if (continuesAssistantMessage(last, chunk, messageId, model)) {
     const updated = extendAssistantMessage(last, chunk, timestamp, timelineCursor, model);
     return [...state.slice(0, -1), updated];
   }
@@ -1096,7 +1103,7 @@ function appendAssistantMessage(
   if (
     source === "live" &&
     last?.kind === "user_message" &&
-    continuesAssistantMessage(secondLast, messageId, model)
+    continuesAssistantMessage(secondLast, chunk, messageId, model)
   ) {
     const updated = extendAssistantMessage(secondLast, chunk, timestamp, timelineCursor, model);
     return [...state.slice(0, -2), updated, last];

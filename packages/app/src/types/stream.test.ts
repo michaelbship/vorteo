@@ -2664,3 +2664,41 @@ describe("replaceWithCanonicalStream multi-segment assistant ID uniqueness", () 
     );
   });
 });
+
+describe("daemon stop rows when a conversation is rebuilt", () => {
+  const hydrate = (items: Array<{ text: string; messageId?: string }>) =>
+    hydrateStreamState(
+      items.map((item, index) => ({
+        event: {
+          type: "timeline",
+          provider: "claude",
+          item: { type: "assistant_message", ...item },
+        } as AgentStreamEventPayload,
+        timestamp: new Date(1_000 * index),
+        timelineCursor: { epoch: "epoch", seq: index + 1 },
+      })),
+    );
+  const texts = (rows: StreamItem[]) =>
+    rows.map((row) => (row.kind === "assistant_message" ? row.text : row.kind));
+
+  it("keeps a stop row the daemon recorded without an id apart from the reply before it", () => {
+    const stop = "[System Error] You've hit your Fable limit\n\ncode: quota_exhausted";
+    expect(
+      texts(
+        hydrate([
+          { text: "I fixed the first two findings.", messageId: "reply-1" },
+          { text: stop },
+        ]),
+      ),
+    ).toEqual(["I fixed the first two findings.", stop]);
+  });
+
+  it("still joins a reply sent in parts, and a reply that only quotes the marker", () => {
+    expect(texts(hydrate([{ text: "First part, " }, { text: "second part." }]))).toEqual([
+      "First part, second part.",
+    ]);
+    expect(
+      texts(hydrate([{ text: "Claude printed: " }, { text: "it said [System Error] mid-text" }])),
+    ).toEqual(["Claude printed: it said [System Error] mid-text"]);
+  });
+});
