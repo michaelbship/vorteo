@@ -26,8 +26,16 @@ import type { TodoEntry } from "@/types/stream";
 import { formatMessageTimestamp, formatTimeAgo } from "@/utils/time";
 import { QuestionAnswerControls } from "./answer-controls";
 import { ExpandedOpenQuestionsModal, type ExpandedQuestionEntry } from "./expanded-modal";
+import { QuestionForgeLinks } from "./forge-links";
+import {
+  createQuestionForgeShorthand,
+  extractQuestionForgeLinks,
+  resolveQuestionForgeContext,
+  type QuestionForgeContext,
+} from "./forge-references";
 import { useVisibleInlineQuestionIds } from "./inline-visibility";
 import { answeredFrom, blockedTasks, groupQuestions, type ComposedAnswer } from "./model";
+import { QuestionDescription } from "./question-description";
 
 const EMPTY_QUESTIONS: AgentQuestion[] = [];
 const EMPTY_TASKS: TodoEntry[] = [];
@@ -42,17 +50,23 @@ export function OpenQuestionsCard({ serverId, agentId }: { serverId: string; age
   const inheritedLayout = useContext(CardDisclosureLayoutContext);
   const layout = inheritedLayout ?? (column ? "sidebar" : "inline");
   const visibleInline = useVisibleInlineQuestionIds(serverId, agentId);
-  const { supported, questions, tasks, readOnly } = useSessionStore(
+  const { supported, questions, tasks, readOnly, agent, workspaces } = useSessionStore(
     useShallow((state) => {
       const session = state.sessions[serverId];
-      const agent = session?.agentDetails.get(agentId) ?? session?.agents.get(agentId);
+      const current = session?.agentDetails.get(agentId) ?? session?.agents.get(agentId);
       return {
         supported: session?.serverInfo?.features?.agentQuestions === true,
-        questions: agent?.questions ?? EMPTY_QUESTIONS,
-        tasks: agent?.tasks ?? EMPTY_TASKS,
-        readOnly: !agent || agent.archivedAt != null,
+        questions: current?.questions ?? EMPTY_QUESTIONS,
+        tasks: current?.tasks ?? EMPTY_TASKS,
+        readOnly: !current || current.archivedAt != null,
+        agent: current,
+        workspaces: session?.workspaces,
       };
     }),
+  );
+  const forgeContext = useMemo(
+    () => resolveQuestionForgeContext(agent, workspaces),
+    [agent, workspaces],
   );
   const groups = useMemo(() => groupQuestions(questions), [questions]);
   // Only suppress questions that are already visible inline when this card sits in the
@@ -74,6 +88,7 @@ export function OpenQuestionsCard({ serverId, agentId }: { serverId: string; age
       answered={groups.answered}
       tasks={tasks}
       readOnly={readOnly}
+      forgeContext={forgeContext}
     />
   );
 }
@@ -86,6 +101,7 @@ function OpenQuestionsContent({
   answered,
   tasks,
   readOnly,
+  forgeContext,
 }: {
   serverId: string;
   agentId: string;
@@ -94,6 +110,7 @@ function OpenQuestionsContent({
   answered: AgentQuestion[];
   tasks: TodoEntry[];
   readOnly: boolean;
+  forgeContext?: QuestionForgeContext | null;
 }) {
   const [expanded, setExpanded] = useCardDisclosure("questions");
   const toggle = useCallback(() => setExpanded((value) => !value), [setExpanded]);
@@ -124,6 +141,7 @@ function OpenQuestionsContent({
         question,
         tasks,
         readOnly,
+        forgeContext,
         answerState: {
           canAnswer,
           pending: pendingId === question.id,
@@ -145,6 +163,7 @@ function OpenQuestionsContent({
       dismiss,
       dismissSupported,
       dismissingId,
+      forgeContext,
       pendingId,
       readOnly,
       serverId,
@@ -199,6 +218,7 @@ function OpenQuestionsContent({
                   canDismiss={canDismiss}
                   dismissing={dismissingId === question.id}
                   onDismiss={dismissSupported && !readOnly ? dismiss : undefined}
+                  forgeContext={forgeContext}
                   highlighted={question.id === focusedId}
                 />
               ))}
@@ -361,6 +381,7 @@ export function OpenQuestion({
   onDismiss,
   onShowTasks,
   context,
+  forgeContext,
   highlighted = false,
   testIDPrefix = "open-question",
 }: {
@@ -378,12 +399,19 @@ export function OpenQuestion({
   onShowTasks?: () => void;
   /** Shown above the question when it is listed outside its own thread. */
   context?: ReactNode;
+  /** Optional GitHub/forge repo and active pull request context for the asking thread. */
+  forgeContext?: QuestionForgeContext | null;
   /** Marks the question "Open" in the global card landed on. */
   highlighted?: boolean;
   /** Keeps test IDs unique when the same question also shows in its thread's card. */
   testIDPrefix?: string;
 }) {
   const blocks = useMemo(() => blockedTasks(question, tasks), [question, tasks]);
+  const forgeLinks = useMemo(
+    () => extractQuestionForgeLinks(question, forgeContext),
+    [question, forgeContext],
+  );
+  const shorthand = useMemo(() => createQuestionForgeShorthand(forgeContext), [forgeContext]);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   const openDeleteConfirm = useCallback(() => setConfirmDeleteOpen(true), []);
   const closeDeleteConfirm = useCallback(() => setConfirmDeleteOpen(false), []);
@@ -416,12 +444,15 @@ export function OpenQuestion({
       accessibilityState={highlighted ? HIGHLIGHTED_STATE : undefined}
     >
       {context}
-      <LinkedText selectable={isNative || undefined} style={styles.title}>
+      <LinkedText selectable={isNative || undefined} style={styles.title} shorthand={shorthand}>
         {question.question}
       </LinkedText>
-      <LinkedText selectable={isNative || undefined} style={styles.muted}>
-        {question.why}
-      </LinkedText>
+      <QuestionForgeLinks links={forgeLinks} testIDPrefix={testIDPrefix} />
+      <QuestionDescription
+        why={question.why}
+        shorthand={shorthand}
+        testID={`${testIDPrefix}-why-${question.id}`}
+      />
       {blocks.length > 0 ? (
         <BlockedTasks blocks={blocks} onShowTasks={onShowTasks} testIDPrefix={testIDPrefix} />
       ) : null}
@@ -438,6 +469,7 @@ export function OpenQuestion({
         canDismiss={canDismiss}
         dismissing={dismissing}
         onRequestDismiss={onDismiss ? openDeleteConfirm : undefined}
+        shorthand={shorthand}
         testIDPrefix={testIDPrefix}
       />
       {onDismiss ? (

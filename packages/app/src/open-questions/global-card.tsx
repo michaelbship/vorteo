@@ -37,7 +37,7 @@ import {
 } from "./global-model";
 import { InstallationUpdateItem, useInstallationUpdate } from "./installation-update";
 
-const HEADING_ICON = <TaskCardIcon kind="question" />;
+const HEADING_ICON = <TaskCardIcon kind="question" size={14} />;
 const ThemedMaximize = withUnistyles(Maximize2);
 const mutedIcon = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 
@@ -226,6 +226,7 @@ export function GlobalOpenQuestionsCard({ onBeforeNavigate }: { onBeforeNavigate
           question,
           tasks: thread.tasks,
           readOnly: false,
+          forgeContext: thread.forgeContext,
           onShowTasks: showTasks,
           context: (
             <ModalQuestionContext
@@ -376,6 +377,7 @@ function ThreadQuestionGroup({
           dismissing={dismissingId === question.id}
           onDismiss={dismissSupported ? dismiss : undefined}
           onShowTasks={showTasks}
+          forgeContext={thread.forgeContext}
           threadTitle={thread.threadTitle}
           origin={index === 0 ? origin : ""}
           onOpen={openQuestion}
@@ -476,10 +478,12 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "center",
     justifyContent: "center",
     flexShrink: 0,
-    _web: { color: theme.colors.foregroundMuted },
   },
-  expandActionButtonHoverable: hoverStyle({
-    backgroundColor: theme.colors.surfaceSidebarHover,
-    color: theme.colors.foreground,
-  }),
+  expandActionButtonHoverable: hoverStyle(
+    {
+      backgroundColor: theme.colors.surface2,
+      color: theme.colors.foreground,
+    },
+    { color: theme.colors.foregroundMuted },
+  ),
 }));

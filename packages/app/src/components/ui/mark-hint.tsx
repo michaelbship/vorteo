@@ -1,6 +1,7 @@
 import type { ReactElement } from "react";
 import { View, type StyleProp, type ViewStyle } from "react-native";
 import { Tooltip, TooltipContent, TooltipText, TooltipTrigger } from "@/components/ui/tooltip";
+import { useInsideWorkspaceHoverCard } from "@/components/workspace-hover-card-scope";
 
 /** What a passive mark says when pointed at: its name and, optionally, one line about it. */
 export interface MarkExplanation {
@@ -28,6 +29,9 @@ export function MarkHint({
   style?: StyleProp<ViewStyle>;
   children: ReactElement;
 }) {
+  // A workspace row's hover card already explains every mark on the row; no second bubble.
+  const insideHoverCard = useInsideWorkspaceHoverCard();
+  if (insideHoverCard) return asChild ? children : <View style={style}>{children}</View>;
   return (
     <Tooltip delayDuration={MARK_HINT_DELAY_MS}>
       <TooltipTrigger asChild passive>

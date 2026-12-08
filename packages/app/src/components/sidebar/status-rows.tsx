@@ -17,7 +17,10 @@ export function SidebarStatusRows({
   const rail = surface === "rail";
   return (
     <>
-      <InstallationRestartBanner placement={rail ? "rail" : "sidebar"} />
+      <InstallationRestartBanner
+        placement={rail ? "rail" : "sidebar"}
+        onBeforeNavigate={onBeforeNavigate}
+      />
       {rail ? null : <SidebarGlobalCards onBeforeNavigate={onBeforeNavigate} />}
       <SidebarSyncNotice compact={rail} />
       {children}

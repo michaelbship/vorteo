@@ -862,8 +862,14 @@ function StatusWorkspaceRowInnerContent({
     endDragPress?.();
   }, [endDragPress]);
 
+  const showPinMarker = Boolean(isPinned) && inStatusGroup;
+
   return (
-    <SidebarWorkspaceRowFrame workspace={workspace} isDragging={isDragging}>
+    <SidebarWorkspaceRowFrame
+      workspace={workspace}
+      isDragging={isDragging}
+      showPinMarker={showPinMarker}
+    >
       {({ contextMenuOpen, onContextMenuOpenChange }) => {
         const showShortcut = showShortcutBadge && shortcutNumber !== null;
         const {

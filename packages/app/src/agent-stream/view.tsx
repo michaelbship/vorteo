@@ -119,6 +119,7 @@ import {
   type InFlightTurnForkHandler,
   type TurnContentStrategy,
 } from "./turn-footer";
+import { resolveLatestTurnActivity } from "./running-command-summary";
 import { resolveBottomOverlayTailInset, shouldReserveColumnFade } from "./bottom-overlay-inset";
 import { layoutStream, type StreamLayoutItem } from "./layout";
 import {
@@ -1432,12 +1433,20 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         }),
       [client, pendingPermissionItems, resolvedServerId],
     );
+    const latestTurnActivity = useMemo(
+      () =>
+        isTurnActive
+          ? resolveLatestTurnActivity(effectiveStreamItems, effectiveStreamHead, context.cwd)
+          : null,
+      [isTurnActive, effectiveStreamItems, effectiveStreamHead, context.cwd],
+    );
     const turnFooterNode = useMemo(
       () =>
         isTurnActive || bottomTurnFooterHost ? (
           <TurnFooter
             isRunning={isTurnActive}
             inFlightTurnStartedAt={baseRenderModel.turnTiming.runningStartedAt}
+            latestActivity={latestTurnActivity}
             host={bottomTurnFooterHost}
             strategy={streamRenderStrategy}
             supportsTimelineCursor={supportsAgentForkContextCursor}
@@ -1452,6 +1461,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         readOnly,
         isTurnActive,
         baseRenderModel.turnTiming.runningStartedAt,
+        latestTurnActivity,
         bottomTurnFooterHost,
         showReplyModel,
         streamRenderStrategy,

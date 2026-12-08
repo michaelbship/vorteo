@@ -8,6 +8,7 @@ import {
 } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { getIsElectron, isWeb } from "@/constants/platform";
+import type { ForgeShorthand } from "@/git/forge-shorthand";
 import { hoverStyle } from "@/styles/hover";
 import { openExternalUrl } from "@/utils/open-external-url";
 import { splitLinkedText } from "./linked-text-segments";
@@ -15,6 +16,7 @@ import { splitLinkedText } from "./linked-text-segments";
 export interface LinkedTextProps extends Omit<TextProps, "children"> {
   children?: string | null;
   linkStyle?: StyleProp<TextStyle>;
+  shorthand?: ForgeShorthand | null;
 }
 
 interface InlineLinkProps {
@@ -67,8 +69,11 @@ function InlineLink({ href, label, linkStyle }: InlineLinkProps) {
  * Renders user-facing prose with embedded HTTP(S) URLs and Markdown links turned into inline
  * clickable links that open safely through `openExternalUrl`.
  */
-export function LinkedText({ children, linkStyle, ...props }: LinkedTextProps) {
-  const segments = useMemo(() => (children ? splitLinkedText(children) : []), [children]);
+export function LinkedText({ children, linkStyle, shorthand, ...props }: LinkedTextProps) {
+  const segments = useMemo(
+    () => (children ? splitLinkedText(children, shorthand ? { shorthand } : undefined) : []),
+    [children, shorthand],
+  );
   const hasLinks = segments.some((segment) => segment.kind === "link");
 
   if (!hasLinks) {

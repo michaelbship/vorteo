@@ -44,6 +44,7 @@ export function SidebarGlobalCards({ onBeforeNavigate }: { onBeforeNavigate?: ()
   const measuredSidebarHeight = useContext(SidebarHeightContext);
   const sidebarHeight = measuredSidebarHeight ?? windowHeight;
   const [shown, setShownState] = useState<ReadonlySet<GlobalCardKind>>(() => new Set());
+  const [scrolling, setScrollingState] = useState<ReadonlySet<GlobalCardKind>>(() => new Set());
   const [trailingContentShown, setTrailingContentShown] = useState(false);
   const [draggedHeights, setDraggedHeights] = useState<HeightByKind>({});
   const [contentHeights, setContentHeights] = useState<HeightByKind>({});
@@ -53,6 +54,16 @@ export function SidebarGlobalCards({ onBeforeNavigate }: { onBeforeNavigate?: ()
       if (current.has(kind) === visible) return current;
       const next = new Set(current);
       if (visible) next.add(kind);
+      else next.delete(kind);
+      return next;
+    });
+  }, []);
+
+  const setScrolling = useCallback((kind: GlobalCardKind, isScrolling: boolean) => {
+    setScrollingState((current) => {
+      if (current.has(kind) === isScrolling) return current;
+      const next = new Set(current);
+      if (isScrolling) next.add(kind);
       else next.delete(kind);
       return next;
     });
@@ -99,17 +110,27 @@ export function SidebarGlobalCards({ onBeforeNavigate }: { onBeforeNavigate?: ()
       ...baseLayout,
       shown,
       setShown,
+      scrolling,
+      setScrolling,
       setTrailingContentShown,
       allocations,
       reportDraggedHeight,
       reportContentHeight,
     }),
-    [allocations, baseLayout, reportContentHeight, reportDraggedHeight, setShown, shown],
+    [
+      allocations,
+      baseLayout,
+      reportContentHeight,
+      reportDraggedHeight,
+      scrolling,
+      setScrolling,
+      setShown,
+      shown,
+    ],
   );
 
   const last = GLOBAL_CARD_KINDS.findLast((kind) => shown.has(kind));
-  const lastOpen = last ? expandedKinds.includes(last) : false;
-  const endRuleShown = lastOpen || trailingContentShown;
+  const endRuleShown = last ? scrolling.has(last) : false;
   const reportShown = useReportSectionsShown();
   const reportEndRuleShown = useReportSectionsEndRuleShown();
   const anyShown = shown.size > 0 || trailingContentShown;

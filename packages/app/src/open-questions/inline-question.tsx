@@ -13,6 +13,7 @@ import type { TodoEntry } from "@/types/stream";
 import { formatTimeAgo } from "@/utils/time";
 import { OpenQuestion, useQuestionAnswer, useQuestionDismiss } from "./card";
 import { useConversationHighlight } from "./conversation-target";
+import { resolveQuestionForgeContext } from "./forge-references";
 import { inlineVisibilityThreadKey, useInlineQuestionVisibilityStore } from "./inline-visibility";
 
 const EMPTY_QUESTIONS: AgentQuestion[] = [];
@@ -40,17 +41,23 @@ export const InlineTimelineQuestion = memo(function InlineTimelineQuestion({
   questionId: string;
   children?: ReactNode;
 }) {
-  const { question, tasks, readOnly } = useSessionStore(
+  const { question, tasks, readOnly, agent, workspaces } = useSessionStore(
     useShallow((state) => {
       const session = state.sessions[serverId];
-      const agent = session?.agentDetails.get(agentId) ?? session?.agents.get(agentId);
-      const questions = agent?.questions ?? EMPTY_QUESTIONS;
+      const current = session?.agentDetails.get(agentId) ?? session?.agents.get(agentId);
+      const questions = current?.questions ?? EMPTY_QUESTIONS;
       return {
         question: questions.find((item) => item.id === questionId) ?? null,
-        tasks: agent?.tasks ?? EMPTY_TASKS,
-        readOnly: !agent || agent.archivedAt != null,
+        tasks: current?.tasks ?? EMPTY_TASKS,
+        readOnly: !current || current.archivedAt != null,
+        agent: current,
+        workspaces: session?.workspaces,
       };
     }),
+  );
+  const forgeContext = useMemo(
+    () => resolveQuestionForgeContext(agent, workspaces),
+    [agent, workspaces],
   );
   const highlight = useConversationHighlight(serverId, agentId);
   const highlighted = highlight?.kind === "question" && highlight.id === questionId;
@@ -171,6 +178,7 @@ export const InlineTimelineQuestion = memo(function InlineTimelineQuestion({
           dismissing={dismissingId === question.id}
           onDismiss={dismissSupported && !readOnly ? dismiss : undefined}
           context={context}
+          forgeContext={forgeContext}
           highlighted={highlighted}
           testIDPrefix="inline-open-question"
         />

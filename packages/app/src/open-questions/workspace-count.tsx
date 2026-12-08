@@ -11,6 +11,15 @@ import { openQuestionsExplanation } from "@/components/sidebar/explanations";
 const QuestionIcon = withUnistyles(MessageCircleQuestion);
 const iconColor = (theme: Theme) => ({ color: theme.colors.statusWarning });
 
+export function useWorkspaceOpenQuestionCount(serverId: string, workspaceId: string): number {
+  const pending = usePendingArchiveAgentIds(serverId);
+  return useSessionStore((state) => {
+    const session = state.sessions[serverId];
+    if (!session?.serverInfo?.features?.agentQuestions) return 0;
+    return workspaceOpenQuestionCount(session.agents.values(), workspaceId, pending);
+  });
+}
+
 /** A warm, static marker: it stays until the owner answers, so it never pulses. */
 export function WorkspaceOpenQuestionCount({
   serverId,
@@ -19,12 +28,7 @@ export function WorkspaceOpenQuestionCount({
   serverId: string;
   workspaceId: string;
 }) {
-  const pending = usePendingArchiveAgentIds(serverId);
-  const count = useSessionStore((state) => {
-    const session = state.sessions[serverId];
-    if (!session?.serverInfo?.features?.agentQuestions) return 0;
-    return workspaceOpenQuestionCount(session.agents.values(), workspaceId, pending);
-  });
+  const count = useWorkspaceOpenQuestionCount(serverId, workspaceId);
   if (!count) return null;
   return (
     <MarkHint asChild {...openQuestionsExplanation(count)}>

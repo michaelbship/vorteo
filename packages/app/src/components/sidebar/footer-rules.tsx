@@ -9,10 +9,10 @@ import {
   type ReactNode,
 } from "react";
 import { useSidebarListReach } from "./list-reach";
+import { SidebarSectionRule } from "./sidebar-separator";
 
 /** Rows of the sidebar footer block that follow the global sections, in display order. */
 export type SidebarFooterRow = "demo" | "rows" | "maintenance" | "identity";
-const ROW_ORDER: readonly SidebarFooterRow[] = ["demo", "rows", "maintenance", "identity"];
 
 interface FooterRules {
   sectionsShown: boolean;
@@ -26,12 +26,20 @@ interface FooterRules {
 const FooterRulesContext = createContext<FooterRules | null>(null);
 
 /**
- * Owns the rules between the footer block's sections and the rows below them. The sections draw
- * the rule after themselves while their last section is open or followed by an update row, so the
- * first visible row below them skips its own rule unless it is a maintenance row without an
- * adjacent section end rule above it.
+ * Owns the footer block below the sidebar's scrollable list. Horizontal rules at the bottom of
+ * the sidebar act strictly as scroll cut lines: a single rule appears at the top edge of this
+ * block only while the list above actually overflows and scrolls underneath it.
  */
-export function SidebarFooterBlock({ children }: { children: ReactNode }) {
+export function SidebarFooterBlock({
+  topScrollRule,
+  children,
+}: {
+  /** Override whether the scroll list directly above overflows (defaults to main sidebar list). */
+  topScrollRule?: boolean;
+  children: ReactNode;
+}) {
+  const listOverflows = useSidebarListReach((state) => state.reaches);
+  const showTopRule = topScrollRule ?? listOverflows;
   const [sectionsShown, setSectionsShown] = useState(false);
   const [sectionsEndRuleShown, setSectionsEndRuleShown] = useState(false);
   const [visible, setVisibleState] = useState<ReadonlySet<SidebarFooterRow>>(
@@ -59,32 +67,27 @@ export function SidebarFooterBlock({ children }: { children: ReactNode }) {
   );
   return (
     <FooterRulesContext.Provider value={value}>
-      <View style={footerContainerStyle}>{children}</View>
+      <View style={footerContainerStyle}>
+        {showTopRule ? <SidebarSectionRule testID="sidebar-footer-top-rule" /> : null}
+        {children}
+      </View>
     </FooterRulesContext.Provider>
   );
 }
 
 /**
- * Registers `row` as rendering while `shown`, and returns whether it draws a rule above itself.
- * Outside a footer block, every row keeps its rule.
+ * Registers `row` as rendering while `shown`. Non-scrolling footer rows never draw static
+ * horizontal rules above themselves; any scrolling region above owns its own cut line.
  */
 export function useFooterLeadingRule(row: SidebarFooterRow, shown = true): boolean {
   const rules = useContext(FooterRulesContext);
-  const listReaches = useSidebarListReach((state) => state.reaches);
   const setVisible = rules?.setVisible;
   useLayoutEffect(() => {
     if (!setVisible || row === "identity") return;
     setVisible(row, shown);
     return () => setVisible(row, false);
   }, [row, setVisible, shown]);
-  if (!rules) return true;
-  const first = ROW_ORDER.find((candidate) => rules.visible.has(candidate));
-  if (row !== first) return true;
-  // Maintenance status rows always keep a leading divider unless the sections already drew one
-  // directly above them.
-  if (row === "maintenance") return !rules.sectionsEndRuleShown;
-  // The block's top rule separates it from the list only where the list reaches it.
-  return !rules.sectionsShown && listReaches;
+  return false;
 }
 
 /** The global sections report whether any of them is showing. */

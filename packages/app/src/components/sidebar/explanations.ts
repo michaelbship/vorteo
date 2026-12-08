@@ -30,16 +30,6 @@ export const SCHEDULED_EXPLANATION = "Runs on a schedule. Click to manage its sc
 
 export const SCHEDULE_PAUSED_EXPLANATION = "Its schedules are paused. Click to manage them.";
 
-export const RUNS_ON_HOST_EXPLANATION: MarkExplanation = {
-  label: "Runs on Host",
-  description: "On the Host computer itself, not inside the Dev container.",
-};
-
-export const RUNS_IN_CONTAINER_EXPLANATION: MarkExplanation = {
-  label: "Runs in Dev container",
-  description: "Inside the Dev container, not on the Host computer itself.",
-};
-
 const plural = (count: number, one: string, many: string) => (count === 1 ? one : many);
 
 export function openQuestionsExplanation(count: number): MarkExplanation {

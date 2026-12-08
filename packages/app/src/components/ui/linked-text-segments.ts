@@ -1,8 +1,13 @@
+import type { ForgeShorthand } from "@/git/forge-shorthand";
 import { isHttpUrl } from "@/utils/http-url";
 
 export type LinkedTextSegment =
   | { kind: "text"; start: number; text: string }
   | { kind: "link"; start: number; label: string; href: string };
+
+export interface SplitLinkedTextOptions {
+  shorthand?: ForgeShorthand | null;
+}
 
 // Matches either an explicit Markdown link `[label](https?://...)` or a bare `http(s)://...` URL.
 // Balanced parenthesized segments inside URLs stay included; trailing sentence punctuation is
@@ -54,14 +59,56 @@ function pushText(segments: LinkedTextSegment[], start: number, text: string): v
   segments.push({ kind: "text", start, text });
 }
 
+function pushPlainOrShorthand(
+  segments: LinkedTextSegment[],
+  baseStart: number,
+  text: string,
+  shorthand: ForgeShorthand | null | undefined,
+): void {
+  if (!text) return;
+  if (!shorthand) {
+    pushText(segments, baseStart, text);
+    return;
+  }
+  const pattern = new RegExp(shorthand.pattern, "gi");
+  let cursor = 0;
+  for (const match of text.matchAll(pattern)) {
+    const start = match.index ?? 0;
+    const raw = match[0];
+    if (!raw) continue;
+    const href = shorthand.resolve(raw);
+    if (!href || !isHttpUrl(href)) continue;
+    if (start > cursor) {
+      pushText(segments, baseStart + cursor, text.slice(cursor, start));
+    }
+    segments.push({ kind: "link", start: baseStart + start, label: raw, href });
+    cursor = start + raw.length;
+  }
+  if (cursor < text.length) {
+    pushText(segments, baseStart + cursor, text.slice(cursor));
+  }
+}
+
 /**
  * Splits user-facing prose into plain text and safe `http:`/`https:` link segments.
- * Preserves exact text when no valid HTTP(S) URLs are present.
+ * When `shorthand` is provided, also links recognized forge references (such as `#42` or `PR #42`)
+ * in non-URL spans. Preserves exact text when no links are present.
  */
-export function splitLinkedText(text: string): LinkedTextSegment[] {
+export function splitLinkedText(
+  text: string,
+  options?: SplitLinkedTextOptions,
+): LinkedTextSegment[] {
   if (!text) return [];
-  if (!text.includes("http://") && !text.includes("https://")) {
+  const shorthand = options?.shorthand ?? null;
+  const hasHttp = text.includes("http://") || text.includes("https://");
+  if (!hasHttp && !shorthand) {
     return [{ kind: "text", start: 0, text }];
+  }
+
+  if (!hasHttp) {
+    const segments: LinkedTextSegment[] = [];
+    pushPlainOrShorthand(segments, 0, text, shorthand);
+    return segments;
   }
 
   const segments: LinkedTextSegment[] = [];
@@ -71,7 +118,7 @@ export function splitLinkedText(text: string): LinkedTextSegment[] {
     const start = match.index ?? 0;
     const raw = match[0];
     if (start > cursor) {
-      pushText(segments, cursor, text.slice(cursor, start));
+      pushPlainOrShorthand(segments, cursor, text.slice(cursor, start), shorthand);
     }
 
     const mdLabel = match[1];
@@ -82,25 +129,25 @@ export function splitLinkedText(text: string): LinkedTextSegment[] {
       if (isHttpUrl(mdHref)) {
         segments.push({ kind: "link", start, label: mdLabel, href: mdHref });
       } else {
-        pushText(segments, start, raw);
+        pushPlainOrShorthand(segments, start, raw, shorthand);
       }
     } else if (bareCandidate !== undefined) {
       const { url, trailing } = trimTrailingUrlPunctuation(bareCandidate);
       if (isHttpUrl(url)) {
         segments.push({ kind: "link", start, label: url, href: url });
-        pushText(segments, start + url.length, trailing);
+        pushPlainOrShorthand(segments, start + url.length, trailing, shorthand);
       } else {
-        pushText(segments, start, raw);
+        pushPlainOrShorthand(segments, start, raw, shorthand);
       }
     } else {
-      pushText(segments, start, raw);
+      pushPlainOrShorthand(segments, start, raw, shorthand);
     }
 
     cursor = start + raw.length;
   }
 
   if (cursor < text.length) {
-    pushText(segments, cursor, text.slice(cursor));
+    pushPlainOrShorthand(segments, cursor, text.slice(cursor), shorthand);
   }
 
   return segments;

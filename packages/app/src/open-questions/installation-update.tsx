@@ -1,7 +1,6 @@
 import { Activity } from "lucide-react-native";
 import { useCallback, useMemo } from "react";
 import { useRouter } from "expo-router";
-import { SidebarSectionRule } from "@/components/sidebar/sidebar-separator";
 import { Button } from "@/components/ui/button";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { requestSettingsJump } from "@/screens/settings/settings-jump";
@@ -46,7 +45,7 @@ export function useInstallationUpdate(): InstallationUpdateState | null {
 }
 
 const ThemedSpinner = withUnistyles(LoadingSpinner);
-const spinnerColor = (theme: Theme) => ({ color: theme.colors.foreground });
+const spinnerColor = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 const PROGRESS_SPINNER_SIZE = 28;
 
 /** An update question, a finished automatic update, or a compact progress line. */
@@ -81,64 +80,55 @@ export function InstallationUpdateItem({
   );
   const version = releaseVersionLabel(upgrade.release);
   return (
-    <>
-      <SidebarSectionRule testID="global-installation-update-rule" />
-      <View
-        style={[styles.item, taskCardStyles.proseInset]}
-        testID={`global-installation-update-${entry.kind}`}
-      >
-        {entry.kind === "question" ? (
-          <>
-            <Text style={styles.title}>{`Install Vorteo ${version}?`}</Text>
-            <Text style={styles.meta}>{upgrade.release}</Text>
-            <UpgradeReleaseNotes upgrade={upgrade} status={status} />
-            <UpgradeDecisionButtons
-              statusButton={statusButton}
-              client={client}
-              upgrade={upgrade}
-              status={status}
-            />
-          </>
-        ) : null}
-        {entry.kind === "notice" ? (
-          <>
-            <Text style={styles.title}>
-              {upgrade.status === "succeeded"
-                ? `Vorteo updated to ${version} automatically`
-                : `Automatic update to ${version} failed: ${upgradeFailureDetail(upgrade)}`}
-            </Text>
-            <UpgradeAcknowledgeButton
-              statusButton={statusButton}
-              client={client}
-              upgrade={upgrade}
-            />
-          </>
-        ) : null}
-        {entry.kind === "progress" ? (
-          <>
-            <View style={styles.progressRow}>
-              <Text style={[styles.muted, styles.progressText]}>
-                {progressText(entry, version)}
-              </Text>
-              <View
-                style={styles.spinner}
-                aria-hidden
-                importantForAccessibility="no-hide-descendants"
-                testID="global-installation-update-spinner"
-              >
-                <ThemedSpinner size={PROGRESS_SPINNER_SIZE} prominent uniProps={spinnerColor} />
-              </View>
+    <View
+      style={[styles.item, taskCardStyles.proseInset]}
+      testID={`global-installation-update-${entry.kind}`}
+    >
+      {entry.kind === "question" ? (
+        <>
+          <Text style={styles.title}>{`Install Vorteo ${version}?`}</Text>
+          <Text style={styles.meta}>{upgrade.release}</Text>
+          <UpgradeReleaseNotes upgrade={upgrade} status={status} />
+          <UpgradeDecisionButtons
+            statusButton={statusButton}
+            client={client}
+            upgrade={upgrade}
+            status={status}
+          />
+        </>
+      ) : null}
+      {entry.kind === "notice" ? (
+        <>
+          <Text style={styles.title}>
+            {upgrade.status === "succeeded"
+              ? `Vorteo updated to ${version} automatically`
+              : `Automatic update to ${version} failed: ${upgradeFailureDetail(upgrade)}`}
+          </Text>
+          <UpgradeAcknowledgeButton statusButton={statusButton} client={client} upgrade={upgrade} />
+        </>
+      ) : null}
+      {entry.kind === "progress" ? (
+        <>
+          <View style={styles.progressRow}>
+            <Text style={[styles.muted, styles.progressText]}>{progressText(entry, version)}</Text>
+            <View
+              style={styles.spinner}
+              aria-hidden
+              importantForAccessibility="no-hide-descendants"
+              testID="global-installation-update-spinner"
+            >
+              <ThemedSpinner size={PROGRESS_SPINNER_SIZE} prominent uniProps={spinnerColor} />
             </View>
-            <UpgradeDecisionButtons
-              statusButton={statusButton}
-              client={client}
-              upgrade={upgrade}
-              status={status}
-            />
-          </>
-        ) : null}
-      </View>
-    </>
+          </View>
+          <UpgradeDecisionButtons
+            statusButton={statusButton}
+            client={client}
+            upgrade={upgrade}
+            status={status}
+          />
+        </>
+      ) : null}
+    </View>
   );
 }
 
@@ -161,7 +151,7 @@ const styles = StyleSheet.create((theme) => ({
   progressText: { flex: 1, minWidth: 0 },
   spinner: { flexShrink: 0, alignItems: "center", justifyContent: "center" },
   title: {
-    color: theme.colors.foreground,
+    color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.sm,
     fontWeight: theme.fontWeight.medium,
   },

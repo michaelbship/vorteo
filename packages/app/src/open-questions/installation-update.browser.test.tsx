@@ -76,7 +76,7 @@ beforeEach(() => {
   };
 });
 
-it("keeps a running install accessible with no questions, shows a single divider and spinner, and opens status independently of approval", async () => {
+it("keeps a running install accessible with no questions, shows a spinner without static rules, and opens status independently of approval", async () => {
   await page.viewport(1280, 800);
   const node = document.createElement("div");
   document.body.append(node);
@@ -88,9 +88,7 @@ it("keeps a running install accessible with no questions, shows a single divider
     await expect
       .element(page.getByRole("button", { name: "Open questions" }))
       .not.toBeInTheDocument();
-    expect(node.querySelectorAll('[data-testid="global-installation-update-rule"]')).toHaveLength(
-      1,
-    );
+    expect(node.querySelector('[data-testid="global-installation-update-rule"]')).toBeNull();
     expect(
       node.querySelector('[data-testid="global-installation-update-progress"]'),
     ).not.toBeNull();
@@ -140,9 +138,7 @@ it("keeps View status and Dismiss usable without a spinner on failed automatic u
   try {
     act(() => root.render(<SidebarStatusRows />));
     expect(node.querySelector('[data-testid="global-installation-update-notice"]')).not.toBeNull();
-    expect(node.querySelectorAll('[data-testid="global-installation-update-rule"]')).toHaveLength(
-      1,
-    );
+    expect(node.querySelector('[data-testid="global-installation-update-rule"]')).toBeNull();
     expect(node.querySelector('[data-testid="global-installation-update-spinner"]')).toBeNull();
 
     const status = page.getByRole("button", { name: "View status" });

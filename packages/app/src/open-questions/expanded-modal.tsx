@@ -23,6 +23,8 @@ import {
   useQuestionDismiss,
   type AnswerInput,
 } from "./card";
+import { QuestionForgeSummaryBadge } from "./forge-links";
+import { extractQuestionForgeLinks, type QuestionForgeContext } from "./forge-references";
 import { collectQuestionGallerySlides } from "./media-gallery";
 
 const MODAL_ICON = <TaskCardIcon kind="question" />;
@@ -39,6 +41,8 @@ export interface ExpandedQuestionEntry {
   question: AgentQuestion;
   tasks: readonly TodoEntry[];
   readOnly: boolean;
+  /** Optional GitHub/forge context for direct PR/issue links and badges. */
+  forgeContext?: QuestionForgeContext | null;
   /** Optional shared answer controller (used in single-thread mode). */
   answerState?: {
     canAnswer: boolean;
@@ -187,6 +191,10 @@ function RailItem({
 }) {
   const kind = questionKind(entry.question.input);
   const mediaCount = useMemo(() => questionMediaCount(entry.question), [entry.question]);
+  const forgeLinks = useMemo(
+    () => extractQuestionForgeLinks(entry.question, entry.forgeContext),
+    [entry.question, entry.forgeContext],
+  );
   const hasTimer = Boolean(entry.question.defaultAppliesAfter);
   const blockCount = entry.question.blocks?.length ?? 0;
   const press = useCallback(() => onJump(entry.key), [entry.key, onJump]);
@@ -214,6 +222,7 @@ function RailItem({
         <View style={styles.kindTag}>
           <Text style={styles.kindTagText}>{kindShortLabel(kind)}</Text>
         </View>
+        <QuestionForgeSummaryBadge links={forgeLinks} compact />
         {mediaCount > 0 ? (
           <View style={styles.metaChip}>
             <ThemedImageIcon size={12} uniProps={accentIcon} />
@@ -271,6 +280,10 @@ function ModalQuestionCard({
   const onDismiss = entry.dismissState ? entry.dismissState.onDismiss : localDismiss.dismiss;
   const kind = questionKind(entry.question.input);
   const mediaCount = useMemo(() => questionMediaCount(entry.question), [entry.question]);
+  const forgeLinks = useMemo(
+    () => extractQuestionForgeLinks(entry.question, entry.forgeContext),
+    [entry.question, entry.forgeContext],
+  );
   const handleLayout = useCallback(
     (event: LayoutChangeEvent) => {
       onLayoutCard(entry.key, event.nativeEvent.layout.y);
@@ -293,6 +306,7 @@ function ModalQuestionCard({
           <View style={styles.kindTag}>
             <Text style={styles.kindTagText}>{kindShortLabel(kind)}</Text>
           </View>
+          <QuestionForgeSummaryBadge links={forgeLinks} />
           {mediaCount > 0 ? (
             <View style={styles.metaChip}>
               <ThemedImageIcon size={13} uniProps={accentIcon} />
@@ -323,6 +337,7 @@ function ModalQuestionCard({
           onDismiss={dismissSupported && !entry.readOnly ? onDismiss : undefined}
           onShowTasks={entry.onShowTasks}
           context={entry.context}
+          forgeContext={entry.forgeContext}
           highlighted={false}
           testIDPrefix="modal-open-question"
         />

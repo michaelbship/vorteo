@@ -1540,8 +1540,14 @@ function WorkspaceRowInner({
 
   const accessibilityState = useMemo(() => ({ selected }), [selected]);
 
+  const showPinMarker = Boolean(isPinned) && !leadingProjectName;
+
   return (
-    <SidebarWorkspaceRowFrame workspace={workspace} isDragging={isDragging}>
+    <SidebarWorkspaceRowFrame
+      workspace={workspace}
+      isDragging={isDragging}
+      showPinMarker={showPinMarker}
+    >
       {({ contextMenuOpen, onContextMenuOpenChange }) => {
         const isDesktop = !isTouchPlatform;
         const serviceSummary = isDesktop ? selectWorkspaceServiceSummary(workspace.scripts) : null;

@@ -14,6 +14,7 @@ import { LinkedText } from "@/components/ui/linked-text";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { Tooltip, TooltipContent, TooltipText, TooltipTrigger } from "@/components/ui/tooltip";
 import { isNative, isWeb } from "@/constants/platform";
+import type { ForgeShorthand } from "@/git/forge-shorthand";
 import { usePreviewsHttpBase } from "@/previews/use-previews";
 import { hoverStyle } from "@/styles/hover";
 import { useIsOnSidebarSurface } from "@/styles/surface-backdrop";
@@ -43,6 +44,7 @@ interface ControlsProps {
   canDismiss?: boolean;
   dismissing?: boolean;
   onRequestDismiss?: () => void;
+  shorthand?: ForgeShorthand | null;
   testIDPrefix: string;
 }
 
@@ -210,6 +212,7 @@ function OptionExtraControls({
   onOpenOther: () => void;
   onSendOther: () => void;
   onRequestDismiss?: () => void;
+  shorthand?: ForgeShorthand | null;
   testIDPrefix: string;
 }) {
   return (
@@ -282,6 +285,7 @@ function OptionAnswer({
   canDismiss = false,
   dismissing = false,
   onRequestDismiss,
+  shorthand,
   testIDPrefix,
 }: ControlsProps) {
   const input = question.input;
@@ -353,6 +357,7 @@ function OptionAnswer({
         onChoose={choose}
         onToggle={toggle}
         onOpenMedia={openOptionMedia}
+        shorthand={shorthand}
         testIDPrefix={testIDPrefix}
       />
       {galleryIndex !== null && slides.length > 0 ? (
@@ -417,6 +422,7 @@ function OptionList({
   onChoose,
   onToggle,
   onOpenMedia,
+  shorthand,
   testIDPrefix,
 }: {
   question: AgentQuestion;
@@ -428,6 +434,7 @@ function OptionList({
   onChoose: (id: string) => void;
   onToggle: (id: string) => void;
   onOpenMedia: (optionId: string) => void;
+  shorthand?: ForgeShorthand | null;
   testIDPrefix: string;
 }) {
   const kind = question.input?.kind;
@@ -477,7 +484,11 @@ function OptionList({
               />
             </View>
             {option.description ? (
-              <LinkedText selectable={isNative || undefined} style={styles.description}>
+              <LinkedText
+                selectable={isNative || undefined}
+                style={styles.description}
+                shorthand={shorthand}
+              >
                 {option.description}
               </LinkedText>
             ) : null}
@@ -506,6 +517,7 @@ function OptionList({
               <LinkedText
                 selectable={isNative || undefined}
                 style={[styles.description, styles.checkDescription]}
+                shorthand={shorthand}
               >
                 {option.description}
               </LinkedText>

@@ -96,4 +96,32 @@ describe("splitLinkedText", () => {
       { kind: "text", text: "!" },
     ]);
   });
+
+  it("links shorthand forge references alongside URLs without double-linking URLs", () => {
+    const shorthand = {
+      pattern: String.raw`(?<![A-Za-z0-9_./@#!&-])(?:PR\s+)?#[1-9][0-9]{0,8}(?![A-Za-z0-9_])`,
+      resolve: (token: string) => {
+        const pr = /^PR\s+#(\d+)$/i.exec(token);
+        if (pr) return `https://github.com/example-org/vorteo/pull/${pr[1]}`;
+        const issue = /^#(\d+)$/.exec(token);
+        if (issue) return `https://github.com/example-org/vorteo/issues/${issue[1]}`;
+        return null;
+      },
+    };
+    expect(
+      stripStarts(
+        splitLinkedText("Fix #840 (tied to PR #815) and https://example.com/page#99.", {
+          shorthand,
+        }),
+      ),
+    ).toEqual([
+      { kind: "text", text: "Fix " },
+      { kind: "link", label: "#840", href: "https://github.com/example-org/vorteo/issues/840" },
+      { kind: "text", text: " (tied to " },
+      { kind: "link", label: "PR #815", href: "https://github.com/example-org/vorteo/pull/815" },
+      { kind: "text", text: ") and " },
+      { kind: "link", label: "https://example.com/page#99", href: "https://example.com/page#99" },
+      { kind: "text", text: "." },
+    ]);
+  });
 });

@@ -13,9 +13,9 @@ import { selectSettingsHost } from "@/navigation/settings-presentation";
 import { useHardwareKeyboardPresent } from "@/keyboard";
 import { useAddHost } from "@/hosts/add-host";
 import { FilesSection } from "@/screens/settings/files-section";
-import { SidebarStatusRows } from "@/components/sidebar/status-rows";
-import { SidebarFooterBlock } from "@/components/sidebar/footer-rules";
-import { SidebarIdentityFooter } from "@/components/sidebar-identity-footer";
+import { SidebarBottomFooter } from "@/components/sidebar/sidebar-bottom-footer";
+import { SidebarHeightContext } from "@/components/sidebar/global-card-shell";
+import { useScrollOverflow } from "@/components/sidebar/list-reach";
 import { InstallationNameSection } from "@/screens/settings/general/installation-name-section";
 import { HelpSection } from "@/screens/settings/general/help-section";
 import { SystemPane } from "@/screens/settings/system/system-pane";
@@ -29,7 +29,7 @@ import { EnvironmentsPane } from "./settings/environments-page";
 import { SkillLibraryContent } from "@/agent-skills/library";
 import { useCallback, useMemo, useState } from "react";
 import type { ComponentType, ReactNode } from "react";
-import { Pressable, Text, View } from "react-native";
+import { Pressable, Text, View, type LayoutChangeEvent } from "react-native";
 import { ScrollView } from "@/components/ui/scroll-view";
 import { useFocusEffect, useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -743,6 +743,12 @@ function SettingsSidebar({
   layout,
 }: SettingsSidebarProps) {
   const { checkNow } = useVortonUpdate();
+  const sidebarScrollOverflow = useScrollOverflow();
+  const [sidebarHeight, setSidebarHeight] = useState<number | null>(null);
+  const handleSidebarLayout = useCallback((event: LayoutChangeEvent) => {
+    const next = Math.round(event.nativeEvent.layout.height);
+    if (next > 0) setSidebarHeight((current) => (current === next ? current : next));
+  }, []);
   // The version footer checks for updates and shows the result where update
   // status lives, in Maintenance.
   const openUpdates = useCallback(() => {
@@ -843,45 +849,51 @@ function SettingsSidebar({
   );
 
   return (
-    <View style={outerContainerStyle} testID="settings-sidebar">
+    <View
+      style={outerContainerStyle}
+      onLayout={isDesktop ? handleSidebarLayout : undefined}
+      testID="settings-sidebar"
+    >
       {isDesktop ? (
-        <View style={innerContainerStyle}>
-          <View style={sidebarStyles.sidebarDragArea}>
-            <TitlebarDragRegion />
-            <WindowChromeSafeArea placement="below" />
-            {/* Back and search share one height and sit the same distance from either edge. */}
-            <View style={sidebarStyles.modeHeader} testID="settings-mode-header">
-              <Button
-                variant="ghost"
-                size="sm"
-                leftIcon={ArrowLeft}
-                onPress={onBackToWorkspace}
-                testID="settings-back-to-workspace"
-                style={sidebarStyles.backButton}
-                accessibilityLabel={t("settings.backToWorkspace")}
-              >
-                {t("common.back")}
-              </Button>
-              <View {...searchLandmarkProps} style={sidebarStyles.search}>
-                <SettingsSearchBox search={search} compact />
+        <SidebarHeightContext.Provider value={sidebarHeight}>
+          <View style={innerContainerStyle}>
+            <View style={sidebarStyles.sidebarDragArea}>
+              <TitlebarDragRegion />
+              <WindowChromeSafeArea placement="below" />
+              {/* Back and search share one height and sit the same distance from either edge. */}
+              <View style={sidebarStyles.modeHeader} testID="settings-mode-header">
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  leftIcon={ArrowLeft}
+                  onPress={onBackToWorkspace}
+                  testID="settings-back-to-workspace"
+                  style={sidebarStyles.backButton}
+                  accessibilityLabel={t("settings.backToWorkspace")}
+                >
+                  {t("common.back")}
+                </Button>
+                <View {...searchLandmarkProps} style={sidebarStyles.search}>
+                  <SettingsSearchBox search={search} compact />
+                </View>
               </View>
             </View>
-          </View>
-          <ScrollView
-            style={sidebarStyles.scrollBody}
-            showsVerticalScrollIndicator={false}
-            testID="settings-sidebar-scroll-body"
-          >
-            {sidebarBody}
-          </ScrollView>
-          <SidebarFooterBlock>
-            <SidebarStatusRows />
-            <SidebarIdentityFooter
+            <ScrollView
+              style={sidebarStyles.scrollBody}
+              showsVerticalScrollIndicator={false}
+              onLayout={sidebarScrollOverflow.onLayout}
+              onContentSizeChange={sidebarScrollOverflow.onContentSizeChange}
+              testID="settings-sidebar-scroll-body"
+            >
+              {sidebarBody}
+            </ScrollView>
+            <SidebarBottomFooter
+              topScrollRule={sidebarScrollOverflow.overflows}
               onOpenUpdates={openUpdates}
               versionTestID="settings-sidebar-version"
             />
-          </SidebarFooterBlock>
-        </View>
+          </View>
+        </SidebarHeightContext.Provider>
       ) : (
         sidebarBody
       )}
@@ -1472,9 +1484,7 @@ export default function SettingsScreen({
           ) : (
             detailPage
           )}
-          <SidebarFooterBlock>
-            <SidebarStatusRows surface="phone-settings" />
-          </SidebarFooterBlock>
+          <SidebarBottomFooter surface="phone-settings" topScrollRule={false} />
         </View>
       </SettingsCloseGesture>
     );

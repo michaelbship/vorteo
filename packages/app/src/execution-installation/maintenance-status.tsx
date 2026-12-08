@@ -171,7 +171,7 @@ export function MaintenanceSidebarRow({
             onPress={open}
             testID="sidebar-maintenance-status"
           >
-            <MaintenanceIcon size={16} uniProps={overdue ? warningIconColor : iconColor} />
+            <MaintenanceIcon size={14} uniProps={overdue ? warningIconColor : iconColor} />
             {rail ? null : (
               <>
                 <View style={styles.copy}>

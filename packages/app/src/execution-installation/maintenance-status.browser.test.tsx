@@ -175,31 +175,36 @@ describe("MaintenancePhoneBar", () => {
     expect(row!.textContent).toContain("past deadline");
   });
 
-  it("renders a single top divider below collapsed sections and shows a spinner only while active", async () => {
+  it("draws a top cut line only when scrolling content sits above, and shows a spinner only while active", async () => {
     await page.viewport(1280, 800);
     const model = createPanelModel(makeState({ overdue: false }));
     publishMaintenanceSource({ model, servers: { host: "srv-host" } });
 
+    // Without scrolling content above, no static horizontal rules are drawn.
     const container = mount(
-      <SidebarFooterBlock>
+      <SidebarFooterBlock topScrollRule={false}>
         <SectionsStub shown endRuleShown={false} />
         <MaintenanceSidebarRow />
       </SidebarFooterBlock>,
     );
 
-    expect(container.querySelectorAll('[data-testid="sidebar-maintenance-rule"]')).toHaveLength(1);
+    expect(container.querySelector('[data-testid="sidebar-footer-top-rule"]')).toBeNull();
+    expect(container.querySelector('[data-testid="sidebar-maintenance-rule"]')).toBeNull();
     expect(container.querySelector('[data-testid="sidebar-maintenance-status"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="sidebar-maintenance-spinner"]')).not.toBeNull();
 
-    // When the section above already drew its own trailing divider, do not double it.
-    const containerWithEndRule = mount(
-      <SidebarFooterBlock>
-        <SectionsStub shown endRuleShown />
+    // When the list above overflows and scrolls underneath, one cut line renders at the top edge.
+    const containerWithScrollAbove = mount(
+      <SidebarFooterBlock topScrollRule>
+        <SectionsStub shown endRuleShown={false} />
         <MaintenanceSidebarRow />
       </SidebarFooterBlock>,
     );
     expect(
-      containerWithEndRule.querySelector('[data-testid="sidebar-maintenance-rule"]'),
+      containerWithScrollAbove.querySelectorAll('[data-testid="sidebar-footer-top-rule"]'),
+    ).toHaveLength(1);
+    expect(
+      containerWithScrollAbove.querySelector('[data-testid="sidebar-maintenance-rule"]'),
     ).toBeNull();
 
     // Once the operation succeeds and enters the brief finished state, omit the spinner.

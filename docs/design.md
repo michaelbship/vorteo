@@ -339,6 +339,8 @@ Switches and segmented controls also sit in the trailing slot. A row that both n
 
 Selected state on rows in a desktop list+detail uses `surfaceSidebarHover` as the background (`packages/app/src/screens/projects-screen.tsx`). Selected state on rows in the sidebar list uses `surface2` (`packages/app/src/components/agent-list.tsx:563-571`).
 
+Every sidebar bottom (`LeftSidebar` desktop/mobile, `SettingsSidebar` desktop/mobile, and any future sidebar) must render the single canonical `<SidebarBottomFooter>` (`packages/app/src/components/sidebar/sidebar-bottom-footer.tsx`), which owns shared `spacingInset` bottom/horizontal padding, `SidebarInsetContext`, scroll-cut-line-only rules, status rows, and the identity/quota footer so sidebar bottoms cannot diverge.
+
 ---
 
 ## 13. Status pills and badges
@@ -371,6 +373,8 @@ Identity badges — the project icon, the sidebar host badge, and the PR-panel p
 
 New status pills use `<StatusBadge>`. Identity, shortcut, and interactive link badges remain separate because color does not encode status there.
 
+Every icon or compact status badge rendered on a sidebar row (leading status marks, trailing lifecycle/environment/activity badges such as Paused, Scheduled, Protected, Factory, Pinned, open questions, queued messages, active subagents, checklist progress flower, or running service globe) must also appear with the **exact same icon** and a plain-language explanation row in that row's hover card or tooltip (`WorkspaceHoverCard` / `WorkspaceHoverIconRows`, aligned on one shared 16px leading icon rail). Suppress redundant nested per-icon tooltip bubbles while inside an active desktop row hover card so two tooltips never collide. Installed execution environments always use `ExecutionEnvironmentIcon` (`packages/app/src/execution-installation/environment-icon.tsx`: `Monitor` + `KeyRound` for Host: full account access; `Box` for Dev container), never a generic `Server` icon (reserved for non-installation remote hosts or multi-host filters).
+
 ---
 
 ## 14. Forbidden
@@ -393,6 +397,8 @@ New status pills use `<StatusBadge>`. Identity, shortcut, and interactive link b
 - Bespoke status pills. `<StatusBadge>` is the pill primitive.
 - Raw `Modal` for a focused task. `<AdaptiveModalSheet>` is the modal primitive.
 - Importing `ActivityIndicator` directly. `<LoadingSpinner>` is the loading primitive.
+- Assembling `SidebarFooterBlock`, `SidebarStatusRows`, and `SidebarIdentityFooter` separately instead of rendering `<SidebarBottomFooter>`.
+- Sidebar row icons omitted from the row's hover card / tooltip, or substituting a different icon (such as a generic `Server` icon instead of `ExecutionEnvironmentIcon`'s monitor-with-key for Host full account access).
 
 ---
 

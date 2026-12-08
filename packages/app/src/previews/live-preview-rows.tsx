@@ -1,6 +1,6 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { ArrowUpRight, Play, PowerOff, RotateCw, Trash2 } from "lucide-react-native";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { ActivityIndicator, Image, Text, View, type GestureResponderEvent } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { AdaptiveModalSheet } from "@/components/adaptive-modal-sheet";
@@ -65,7 +65,6 @@ const ThemedPlay = withUnistyles(Play);
 const ThemedRotateCw = withUnistyles(RotateCw);
 const ThemedTrash = withUnistyles(Trash2);
 const mutedIcon = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
-const accentIcon = (theme: Theme) => ({ color: theme.colors.accent });
 const dangerIcon = (theme: Theme) => ({ color: theme.colors.statusDanger });
 const DISABLED_STATE = { disabled: true };
 const ENABLED_STATE = { disabled: false };
@@ -323,21 +322,25 @@ function PowerActionButton({
     );
   }
   const isDead = visualState === "dead";
+  let actionIcon: ReactNode;
+  if (isDead) {
+    actionIcon = <ThemedRotateCw size={13} uniProps={dangerIcon} />;
+  } else if (isWeb) {
+    actionIcon = <Play size={13} color="currentColor" />;
+  } else {
+    actionIcon = <ThemedPlay size={13} uniProps={mutedIcon} />;
+  }
   return (
     <Tooltip enabledOnDesktop enabledOnMobile={false}>
       <TooltipTrigger asChild>
         <PressHighlight
           onPress={onPress}
-          style={[isDead ? styles.restartActionButton : styles.startActionButton, sizeStyle]}
+          style={[isDead ? styles.restartActionButton : styles.neutralActionButton, sizeStyle]}
           accessibilityRole="button"
           accessibilityLabel={isDead ? `Restart ${item.title}` : `Start ${item.title}`}
           testID={`${testIDPrefix}-start-${item.key}`}
         >
-          {isDead ? (
-            <ThemedRotateCw size={13} uniProps={dangerIcon} />
-          ) : (
-            <ThemedPlay size={13} uniProps={accentIcon} />
-          )}
+          {actionIcon}
         </PressHighlight>
       </TooltipTrigger>
       <TooltipContent side="top" offset={6}>
@@ -964,15 +967,15 @@ const styles = StyleSheet.create((theme) => ({
   dotDead: { backgroundColor: theme.colors.statusDanger },
   dotStopped: { backgroundColor: theme.colors.foregroundExtraMuted },
   title: {
-    color: theme.colors.foreground,
+    color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.sm,
     lineHeight: 16,
-    fontWeight: theme.fontWeight.medium,
+    fontWeight: theme.fontWeight.normal,
     flexShrink: 1,
   },
   strikethrough: {
     textDecorationLine: "line-through",
-    color: theme.colors.foregroundMuted,
+    color: theme.colors.foregroundExtraMuted,
   },
   metaIndent: {
     paddingLeft: 15,
@@ -1018,26 +1021,15 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "center",
     justifyContent: "center",
   },
-  neutralActionButton: {
-    _web: { color: theme.colors.foregroundMuted },
-    ...hoverStyle({
-      backgroundColor: theme.colors.surface2,
-      color: theme.colors.foreground,
-    }),
-  },
-  deleteActionButton: {
-    _web: { color: theme.colors.foregroundMuted },
-    ...hoverStyle({
-      backgroundColor: theme.colors.surface2,
-      color: theme.colors.statusDanger,
-    }),
-  },
-  startActionButton: {
-    ...hoverStyle({ backgroundColor: theme.colors.accentSubtle }),
-  },
-  restartActionButton: {
-    ...hoverStyle({ backgroundColor: theme.colors.surface2 }),
-  },
+  neutralActionButton: hoverStyle(
+    { backgroundColor: theme.colors.surface2, color: theme.colors.foreground },
+    { color: theme.colors.foregroundMuted },
+  ),
+  deleteActionButton: hoverStyle(
+    { backgroundColor: theme.colors.surface2, color: theme.colors.statusDanger },
+    { color: theme.colors.foregroundMuted },
+  ),
+  restartActionButton: hoverStyle({ backgroundColor: theme.colors.surface2 }),
   spinnerBox: {
     alignItems: "center",
     justifyContent: "center",
