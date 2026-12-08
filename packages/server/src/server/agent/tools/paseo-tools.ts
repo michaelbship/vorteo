@@ -50,6 +50,7 @@ import { isStoredAgentProviderAvailable } from "../../persistence-hooks.js";
 import {
   archiveByScope,
   killTerminalsForWorkspace,
+  listWorkspaceContents,
   requireActiveWorkspaceForArchive,
   type ArchiveDependencies,
 } from "../../workspace-archive-service.js";
@@ -126,6 +127,13 @@ import {
   setAgentModeCommand,
   updateAgentCommand,
 } from "../lifecycle-command.js";
+import {
+  moveAgentCommand,
+  type AgentMoveDependencies,
+  type AgentMoveRequest,
+  type AgentMoveRequester,
+} from "../move/command.js";
+import { AgentMoveRefusal } from "../move/refusal.js";
 import type { ForgeService } from "../../../services/forge-service.js";
 import type { WorkspaceGitService } from "../../workspace-git-service.js";
 import type {
@@ -346,6 +354,57 @@ type WorkspaceWorktreeTarget = Pick<
   CreatePaseoWorktreeCommandInput,
   "action" | "branchName" | "refName" | "checkoutSource"
 >;
+
+/** One at a time and in order, so a refusal for one thread never hides which others moved. */
+function moveEachForTool(
+  dependencies: AgentMoveDependencies,
+  agentIds: readonly string[],
+  destination: Pick<AgentMoveRequest, "workspaceId" | "requester">,
+): Promise<MoveAgentToolResult[]> {
+  return agentIds.reduce<Promise<MoveAgentToolResult[]>>(
+    async (previous, agentId) => [
+      ...(await previous),
+      await moveForTool(dependencies, { agentId, ...destination }),
+    ],
+    Promise.resolve([]),
+  );
+}
+
+interface MoveAgentToolResult {
+  agentId: string;
+  moved: boolean;
+  /** Why the daemon refused, when it did. */
+  refusal?: string;
+  error?: string;
+  /** How many artifact versions went with the thread, and how many stayed in the old workspace. */
+  artifacts?: { moved: number; stayed: number };
+  /** The thread moved but its artifacts did not; calling again for the same thread retries them. */
+  artifactsError?: string;
+}
+
+/**
+ * Every outcome of one thread's move is a result. A call that threw part-way would not say
+ * which of the earlier threads had already moved.
+ */
+async function moveForTool(
+  dependencies: AgentMoveDependencies,
+  request: AgentMoveRequest,
+): Promise<MoveAgentToolResult> {
+  const { agentId } = request;
+  try {
+    const { artifacts } = await moveAgentCommand(dependencies, request);
+    return "failed" in artifacts
+      ? { agentId, moved: true, artifactsError: artifacts.failed }
+      : { agentId, moved: true, artifacts };
+  } catch (error) {
+    return {
+      agentId,
+      moved: false,
+      ...(error instanceof AgentMoveRefusal ? { refusal: error.code } : {}),
+      error: error instanceof Error ? error.message : String(error),
+    };
+  }
+}
 
 function assertOptionsAbsent(
   options: Array<[name: string, value: unknown]>,
@@ -2075,15 +2134,22 @@ function createToolCatalog(
     "archive_workspace",
     {
       title: "Archive workspace",
-      description: "Archive a workspace and everything it owns.",
-      inputSchema: { workspaceId: z.string().min(1) },
+      description:
+        "Archive a workspace and everything it owns: its threads are archived and its terminals stopped. Pass onlyIfEmpty to archive it only when no thread or terminal is left in it.",
+      inputSchema: {
+        workspaceId: z.string().min(1),
+        onlyIfEmpty: z
+          .boolean()
+          .optional()
+          .describe("Refuse, naming what is left, when a thread or terminal is still in it."),
+      },
       outputSchema: {
         workspaceId: z.string(),
         archivedAgentIds: z.array(z.string()),
         removedDirectory: z.boolean(),
       },
     },
-    async ({ workspaceId }) => {
+    async ({ workspaceId, onlyIfEmpty }) => {
       if (!options.listActiveWorkspaces) {
         throw new Error("Active workspace lister is required to archive workspaces");
       }
@@ -2091,6 +2157,16 @@ function createToolCatalog(
         { listActiveWorkspaces: options.listActiveWorkspaces },
         workspaceId,
       );
+      if (onlyIfEmpty) {
+        const contents = await listWorkspaceContents(
+          { agentManager, agentStorage, terminalManager: terminalManager ?? null },
+          workspace.workspaceId,
+        );
+        if (contents.agentIds.length > 0 || contents.terminalIds.length > 0)
+          throw new PaseoToolInputError(
+            `Workspace ${workspaceId} is not empty, so nothing was archived. Threads still in it: ${contents.agentIds.join(", ") || "none"}. Terminals still in it: ${contents.terminalIds.length}.`,
+          );
+      }
       const result = await archiveByScope(
         archiveWorktreeDependencies(options, {
           agentManager,
@@ -3347,6 +3423,49 @@ function createToolCatalog(
       return {
         content: [],
         structuredContent: ensureValidJson({ success: true }),
+      };
+    },
+  );
+
+  registerTool(
+    "move_agent",
+    {
+      title: "Move threads",
+      description:
+        "Move threads to another workspace of your project that uses the same folder. Each stays the same thread: its conversation, checklist, questions, journal and artifacts go with it, and a running turn is not interrupted. Nothing else follows: its sub-agents, the terminals and scripts it started and its browser tabs stay with the OLD workspace, and archiving that workspace later archives or stops them. Check each result: artifacts.stayed counts versions left in the old workspace, and artifactsError means the thread moved but its artifacts did not (call again for that thread to retry).",
+      inputSchema: {
+        agentIds: z.array(z.string()).min(1).max(50).describe("Threads to move."),
+        workspaceId: z.string().min(1).describe("Workspace the threads should live in."),
+      },
+      outputSchema: {
+        results: z.array(
+          z.object({
+            agentId: z.string(),
+            moved: z.boolean(),
+            refusal: z.string().optional(),
+            error: z.string().optional(),
+            artifacts: z.object({ moved: z.number(), stayed: z.number() }).optional(),
+            artifactsError: z.string().optional(),
+          }),
+        ),
+      },
+    },
+    async ({ agentIds, workspaceId }) => {
+      const workspaceRegistry = options.workspaceRegistry;
+      if (!workspaceRegistry) throw new PaseoToolInputError("Workspaces are not configured");
+      const dependencies = {
+        agentManager,
+        agentStorage,
+        workspaceRegistry,
+        artifacts: agentManager.previews,
+      };
+      const requester: AgentMoveRequester = callerAgentId
+        ? { kind: "agent", agentId: callerAgentId }
+        : { kind: "owner" };
+      const results = await moveEachForTool(dependencies, agentIds, { workspaceId, requester });
+      return {
+        content: [],
+        structuredContent: ensureValidJson({ results }),
       };
     },
   );

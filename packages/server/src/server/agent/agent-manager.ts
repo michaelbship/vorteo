@@ -258,6 +258,9 @@ import {
   type ProviderSubagentDescriptor,
   type ProviderSubagentStoreEvent,
 } from "./provider-subagents/store.js";
+import { MOVED_AT_LABEL, MOVED_BY_LABEL, MOVED_FROM_WORKSPACE_LABEL } from "./move/history.js";
+import { AgentMoveRefusal } from "./move/refusal.js";
+import { areEquivalentPaths } from "../../utils/path.js";
 import { withTimeout } from "../../utils/promise-timeout.js";
 import { extractAttention } from "../persistence-hooks.js";
 
@@ -661,6 +664,17 @@ export type AgentManagerEvent =
       epoch?: string;
       timestamp?: string;
     };
+
+/**
+ * A thread changed workspace. `stored` is its record when it is not loaded, since no state
+ * event describes it then; both workspaces' lists and counts are stale until refreshed.
+ */
+export interface AgentMovedEvent {
+  agentId: string;
+  fromWorkspaceId: string | undefined;
+  toWorkspaceId: string;
+  stored: StoredAgentRecord | null;
+}
 
 export type AgentSubscriber = (event: AgentManagerEvent) => void;
 
@@ -1083,6 +1097,55 @@ const SWITCH_GOAL_STEP_TIMEOUT_MS = 5_000;
 /** The longest objective a goal accepts, as `AgentGoalSetInputSchema` allows. */
 const GOAL_OBJECTIVE_MAX_CHARS = 4_000;
 type AgentLabelPatch = Record<string, string | null>;
+
+function moveResult(
+  source: Pick<StoredAgentRecord, "id" | "workspaceId" | "cwd">,
+  move: AgentMove,
+): AgentMoveResult {
+  return {
+    agentId: source.id,
+    from: { workspaceId: source.workspaceId, cwd: source.cwd },
+    to: move.to,
+  };
+}
+
+function movedEvent(moved: AgentMoveResult, stored: StoredAgentRecord | null): AgentMovedEvent {
+  return {
+    agentId: moved.agentId,
+    fromWorkspaceId: moved.from.workspaceId,
+    toWorkspaceId: moved.to.workspaceId,
+    stored,
+  };
+}
+
+function moveHistory(move: AgentMove): AgentLabelPatch {
+  return {
+    [MOVED_FROM_WORKSPACE_LABEL]: move.from ?? null,
+    [MOVED_AT_LABEL]: move.at,
+    [MOVED_BY_LABEL]: move.by,
+  };
+}
+
+export interface AgentPlacement {
+  workspaceId: string;
+  cwd: string;
+}
+
+export interface AgentMove {
+  /** The workspace the caller found the thread in. A thread no longer there is not moved. */
+  from: string | undefined;
+  to: AgentPlacement;
+  /** The ISO instant recorded as the time of the move. */
+  at: string;
+  /** The thread that asked for the move, or null when the owner did. */
+  by: string | null;
+}
+
+export interface AgentMoveResult {
+  agentId: string;
+  from: { workspaceId: string | undefined; cwd: string };
+  to: AgentPlacement;
+}
 
 function attachManagedTurnIdentity(
   agent: ActiveManagedAgent,
@@ -5372,6 +5435,94 @@ export class AgentManager {
         this.reloadAgentSessionInternal(agentId, overrides, options),
       ),
     );
+  }
+
+  /**
+   * Moves a thread to another workspace on the folder it already works in. It stays the same
+   * thread, so everything kept under its id stays attached, and its provider session is not
+   * touched: a thread can move while its turn runs.
+   */
+  moveAgent(agentId: string, move: AgentMove): Promise<AgentMoveResult> {
+    return this.runLifecycleMutation(agentId, () => this.moveAgentUnlocked(agentId, move));
+  }
+
+  private async moveAgentUnlocked(agentId: string, move: AgentMove): Promise<AgentMoveResult> {
+    const registry = this.requireRegistry();
+    const live = this.agents.get(agentId);
+    const record = await registry.get(agentId);
+    const source = live ?? record;
+    if (!source || source.internal)
+      throw new AgentMoveRefusal("not-found", "This thread no longer exists.");
+    this.assertMovable(source, record, move);
+    const moved = moveResult(source, move);
+    if (live) {
+      await this.assertControllerSettled(live);
+      live.workspaceId = move.to.workspaceId;
+      live.labels = applyLabelPatch(live.labels, moveHistory(move));
+      this.touchUpdatedAt(live);
+      await this.persistSnapshot(live);
+      this.emitState(live, { persist: false });
+      this.announceMove(movedEvent(moved, null));
+      return moved;
+    }
+    if (!record) throw new AgentMoveRefusal("not-found", "This thread no longer exists.");
+    const stored: StoredAgentRecord = {
+      ...record,
+      workspaceId: move.to.workspaceId,
+      labels: applyLabelPatch(record.labels, moveHistory(move)),
+      updatedAt: this.nextStoredUpdatedAt(record),
+    };
+    await registry.upsert(stored);
+    this.announceMove(movedEvent(moved, stored));
+    return moved;
+  }
+
+  private readonly moveListeners = new Set<(event: AgentMovedEvent) => void>();
+
+  /** Hears every thread move, loaded or not. Returns the function that stops listening. */
+  onAgentMoved(listener: (event: AgentMovedEvent) => void): () => void {
+    this.moveListeners.add(listener);
+    return () => {
+      this.moveListeners.delete(listener);
+    };
+  }
+
+  private announceMove(event: AgentMovedEvent): void {
+    for (const listener of this.moveListeners) listener(event);
+  }
+
+  private assertMovable(
+    source: Pick<StoredAgentRecord, "id" | "workspaceId" | "cwd" | "owner">,
+    record: StoredAgentRecord | null,
+    move: AgentMove,
+  ): void {
+    if (record?.archivedAt)
+      throw new AgentMoveRefusal("archived", "Restore this thread before moving it.");
+    if (this.factoryProjects.has(source.id) || record?.factoryRunnerProjectId !== undefined)
+      throw new AgentMoveRefusal("managed", "Factory manages this thread, so it cannot be moved.");
+    // Stopping an execution archives the workspace its thread lives in at that moment.
+    const runByAnExecution =
+      source.owner !== undefined ||
+      record?.owner !== undefined ||
+      record?.config?.controllerExecutionId !== undefined ||
+      this.agents.get(source.id)?.config.controllerExecutionId !== undefined;
+    if (runByAnExecution)
+      throw new AgentMoveRefusal(
+        "managed",
+        "An execution manages this thread and its workspace, so it cannot be moved.",
+      );
+    if (source.workspaceId !== move.from)
+      throw new AgentMoveRefusal(
+        "changed",
+        "This thread was moved by another request. Nothing was changed.",
+      );
+    if (move.from === move.to.workspaceId)
+      throw new AgentMoveRefusal("same-workspace", "This thread already lives in that workspace.");
+    if (!areEquivalentPaths(source.cwd, move.to.cwd))
+      throw new AgentMoveRefusal(
+        "different-folder",
+        "That workspace uses another folder. A thread can move only between workspaces on the folder it works in.",
+      );
   }
 
   private async assertFactoryReloadHasHandle(agent: ActiveManagedAgent): Promise<void> {

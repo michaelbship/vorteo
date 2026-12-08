@@ -6,6 +6,7 @@ import { effectivePresetFencePolicy, type PresetFencePath } from "./fence-policy
 export type { PresetFencePath } from "./fence-policy.js";
 import { WorkerLaunchRefusal } from "../agent-manager.js";
 import { logRefusal } from "../create-agent/create.js";
+import { HISTORY_LABEL_PREFIX } from "../move/history.js";
 import { LEAD_LAUNCH_ID_LABEL, LEAD_LAUNCH_REQUESTED_BY_LABEL } from "./model.js";
 
 /**
@@ -74,7 +75,11 @@ export const RESERVED_AGENT_LABELS = [
 
 /** Refuses an agent's attempt to set a reserved label on any thread. */
 export function assertNoReservedLabels(labels: Record<string, unknown> | null | undefined): void {
-  const reserved = RESERVED_AGENT_LABELS.find((label) => labels && label in labels);
+  const names = Object.keys(labels ?? {});
+  // History labels record what the daemon did to a thread, so no agent may write one.
+  const reserved =
+    RESERVED_AGENT_LABELS.find((label) => names.includes(label)) ??
+    names.find((name) => name.startsWith(HISTORY_LABEL_PREFIX));
   if (reserved)
     throw new WorkerLaunchRefusal(
       `The label ${reserved} is set only by the daemon. Leave it out.`,

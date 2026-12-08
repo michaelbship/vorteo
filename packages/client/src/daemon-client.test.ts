@@ -6257,6 +6257,45 @@ test("detaches an agent through the namespaced detach RPC", async () => {
   await expect(promise).resolves.toBeUndefined();
 });
 
+test("moves a thread with the namespaced request and reports a refusal", async () => {
+  const logger = createMockLogger();
+  const mock = createMockTransport();
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "clsk_unit_test",
+    logger,
+    reconnect: { enabled: false },
+    transportFactory: () => mock.transport,
+  });
+  clients.push(client);
+  const connectPromise = client.connect();
+  mock.triggerOpen();
+  await connectPromise;
+
+  const promise = client.moveAgent("thread-1", "wks_destination");
+
+  const request = parseSentFrame(mock.sent[0]);
+  expect(request).toMatchObject({
+    type: "agent.move.request",
+    agentId: "thread-1",
+    workspaceId: "wks_destination",
+  });
+  mock.triggerMessage(
+    wrapSessionMessage({
+      type: "agent.move.response",
+      payload: {
+        requestId: request.requestId,
+        agentId: "thread-1",
+        accepted: false,
+        error: "That workspace uses another folder.",
+        refusal: "different-folder",
+      },
+    }),
+  );
+
+  await expect(promise).rejects.toThrow("That workspace uses another folder.");
+});
+
 test("sends active-scoped fetch_agents_request", async () => {
   const logger = createMockLogger();
   const mock = createMockTransport();

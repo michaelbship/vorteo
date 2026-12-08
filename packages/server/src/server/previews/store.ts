@@ -60,6 +60,12 @@ export class PreviewError extends Error {
   }
 }
 
+/** How many of a moved thread's artifact versions went with it, and how many stayed. */
+export interface PreviewsMoved {
+  moved: number;
+  stayed: number;
+}
+
 export interface PreviewAuthor {
   agentId: string;
   agentTitle?: string;
@@ -504,6 +510,33 @@ export class PreviewStore {
       }
       index.variantSets = index.variantSets.filter((set) => set.versionIds.length > 0);
       await fs.rm(this.versionDir(versionId), { recursive: true, force: true });
+    });
+  }
+
+  /**
+   * Re-homes what one thread published when the thread moves to another workspace. An artifact
+   * whose name another thread already uses there stays behind: merged, the two would share
+   * version numbers and one retention count.
+   */
+  moveAuthor(agentId: string, workspaceId: string): Promise<PreviewsMoved> {
+    return this.mutate(async (index) => {
+      const destination = previewScope({ agentId, workspaceId });
+      const namesTaken = new Set(
+        index.versions
+          .filter((version) => version.agentId !== agentId && previewScope(version) === destination)
+          .map((version) => version.lineage),
+      );
+      const outcome = { moved: 0, stayed: 0 };
+      for (const version of index.versions) {
+        if (version.agentId !== agentId || previewScope(version) === destination) continue;
+        if (namesTaken.has(version.lineage)) {
+          outcome.stayed += 1;
+          continue;
+        }
+        version.workspaceId = workspaceId;
+        outcome.moved += 1;
+      }
+      return outcome;
     });
   }
 

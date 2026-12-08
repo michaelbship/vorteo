@@ -642,6 +642,40 @@ async function isDirectoryUnreferenced(
   return true;
 }
 
+export interface WorkspaceContents {
+  agentIds: string[];
+  terminalIds: string[];
+}
+
+/** The threads and terminals a workspace owns now: what archiving it would archive and stop. */
+export async function listWorkspaceContents(
+  dependencies: Pick<ArchiveDependencies, "agentManager" | "agentStorage"> &
+    Pick<KillTerminalsForWorkspaceDependencies, "terminalManager">,
+  workspaceId: string,
+): Promise<WorkspaceContents> {
+  const { terminalManager } = dependencies;
+  const live = dependencies.agentManager
+    .listAgents({ includeInternal: true })
+    .filter((agent) => agent.workspaceId === workspaceId);
+  const stored = (await dependencies.agentStorage.listByWorkspace(workspaceId)).filter(
+    (record) => !record.archivedAt,
+  );
+  const terminals = terminalManager
+    ? await Promise.all(
+        terminalManager
+          .listDirectories()
+          .map((cwd) => terminalManager.getTerminals(cwd, { workspaceId })),
+      )
+    : [];
+  return {
+    agentIds: [...new Set([...live, ...stored].map((thread) => thread.id))],
+    terminalIds: terminals
+      .flat()
+      .filter((terminal) => terminal.workspaceId === workspaceId)
+      .map((terminal) => terminal.id),
+  };
+}
+
 export async function killTerminalsForWorkspace(
   dependencies: KillTerminalsForWorkspaceDependencies,
   workspaceId: string,
