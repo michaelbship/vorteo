@@ -22,7 +22,8 @@ import {
   getPreferredPluginContributionHost,
   rememberPluginContributionHost,
 } from "../contribution-host";
-import { useInstalledPlugins } from "../registry";
+import type { PluginThemeSnapshot } from "@/hooks/use-settings/storage";
+import { useInstalledPlugins, type PluginCatalogStatus } from "../registry";
 import type { InstalledPlugin } from "../types";
 
 const hexColorSchema = z
@@ -108,6 +109,8 @@ export interface PluginThemeOption {
   name: string;
   swatch: string;
   theme: Theme;
+  /** The theme as the plugin registered it, with its name resolved; remembered for startup. */
+  contribution: PluginThemeContribution;
 }
 
 interface PluginThemeTarget {
@@ -265,13 +268,15 @@ export function collectPluginThemes(
     const target = selectTarget(id, targets);
     const theme = buildPluginThemeOrSkip(id, target.contribution);
     if (!theme) return [];
+    const name = target.plugin.i18n.resolve(target.contribution.name, target.plugin.locale);
     return [
       {
         id,
         serverId: target.serverId,
-        name: target.plugin.i18n.resolve(target.contribution.name, target.plugin.locale),
+        name,
         swatch: target.contribution.colors.background,
         theme,
+        contribution: { ...target.contribution, name },
       },
     ];
   });
@@ -290,6 +295,47 @@ function buildPluginThemeOrSkip(id: string, contribution: PluginThemeContributio
     console.warn(`[Plugins] Skipped theme ${id}: ${error.message}`);
     return null;
   }
+}
+
+/** What startup remembers of the selected plugin theme. */
+export function pluginThemeSnapshot(option: PluginThemeOption): PluginThemeSnapshot {
+  return {
+    id: option.id,
+    serverId: option.serverId,
+    name: option.name,
+    contribution: { ...option.contribution },
+  };
+}
+
+/**
+ * The plugin theme to paint. The live option wins. While the remembered theme's host is still
+ * loading its plugins, the remembered copy stands in, so a reload does not flash the default
+ * theme; once the host answers without it, or the copy no longer validates, there is none.
+ */
+export function resolveSelectedPluginTheme(input: {
+  pluginThemeId: string | null;
+  snapshot: PluginThemeSnapshot | null;
+  options: readonly PluginThemeOption[];
+  snapshotHostStatus: PluginCatalogStatus;
+}): PluginThemeOption | null {
+  const { pluginThemeId, snapshot, options, snapshotHostStatus } = input;
+  const live = options.find((option) => option.id === pluginThemeId);
+  if (live) return live;
+  if (!snapshot || snapshot.id !== pluginThemeId || snapshotHostStatus !== "loading") return null;
+  let contribution: PluginThemeContribution;
+  try {
+    contribution = parsePluginThemeContribution(snapshot.contribution);
+  } catch {
+    return null;
+  }
+  return {
+    id: snapshot.id,
+    serverId: snapshot.serverId,
+    name: snapshot.name,
+    swatch: contribution.colors.background,
+    theme: buildPluginTheme(contribution),
+    contribution,
+  };
 }
 
 export function rememberPluginThemeHost(option: PluginThemeOption): void {

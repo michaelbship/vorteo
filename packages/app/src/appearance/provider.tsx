@@ -25,10 +25,13 @@ import {
   type AppSettings,
 } from "@/hooks/use-settings";
 import {
+  pluginThemeSnapshot,
   rememberPluginThemeHost,
+  resolveSelectedPluginTheme,
   usePluginThemeCatalog,
   type PluginThemeOption,
 } from "@/plugins/themes";
+import { usePluginCatalogStatus } from "@/plugins/registry";
 import {
   PLUGIN_THEME_PREFERENCE,
   THEME_TO_UNISTYLES,
@@ -117,10 +120,31 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
   }, [isLoading, preview, settings.theme]);
 
   const options = usePluginThemeCatalog();
+  const snapshotHostStatus = usePluginCatalogStatus(settings.pluginThemeSnapshot?.serverId ?? "");
   const selected = useMemo(() => {
     if (settings.theme !== PLUGIN_THEME_PREFERENCE) return null;
-    return options.find((option) => option.id === settings.pluginThemeId) ?? null;
-  }, [options, settings.pluginThemeId, settings.theme]);
+    return resolveSelectedPluginTheme({
+      pluginThemeId: settings.pluginThemeId,
+      snapshot: settings.pluginThemeSnapshot,
+      options,
+      snapshotHostStatus,
+    });
+  }, [
+    options,
+    settings.pluginThemeId,
+    settings.pluginThemeSnapshot,
+    settings.theme,
+    snapshotHostStatus,
+  ]);
+
+  // Remember the live selected theme, so the next start paints it before plugins load. A plugin
+  // update that changes the theme refreshes the copy.
+  useEffect(() => {
+    if (isLoading || !selected || !options.includes(selected)) return;
+    const next = pluginThemeSnapshot(selected);
+    if (JSON.stringify(next) === JSON.stringify(settings.pluginThemeSnapshot)) return;
+    void updateSettings({ pluginThemeSnapshot: next });
+  }, [isLoading, options, selected, settings.pluginThemeSnapshot, updateSettings]);
 
   useEffect(() => {
     if (isLoading) return;

@@ -863,6 +863,13 @@ stable rather than arrival-ordered. The app resolves that id
 against the installed catalog on every change; an id nothing contributes falls back to the default
 preference instead of painting the reserved slot's placeholder colors.
 
+Plugins load only after their host connects, so the app also remembers the live selected theme as
+`pluginThemeSnapshot`: its id, host, resolved name and contribution. At startup, while that host's
+plugin catalog is still loading, `resolveSelectedPluginTheme` paints the remembered copy, validated
+again, so a reload keeps the theme instead of flashing the default. The live theme replaces it as
+soon as it arrives; if the host answers without it, or the copy no longer validates, the app falls
+back as above. A plugin update that changes the theme refreshes the copy.
+
 Existing plugin authors should follow the standalone [v0.8 runtime-entry migration guide](../public-docs/plugins/migration.md).
 
 See `plugin-examples/local-plugin` for a native surface, `plugin-examples/linear` for a complete

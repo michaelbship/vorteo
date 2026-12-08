@@ -6,7 +6,9 @@ import { darkTheme, lightTheme } from "@/styles/theme";
 import {
   collectPluginThemes,
   parsePluginThemeContribution,
+  pluginThemeSnapshot,
   rememberPluginThemeHost,
+  resolveSelectedPluginTheme,
 } from "./themes";
 import { toPluginTheme } from "./theme";
 import type { InstalledPlugin } from "./types";
@@ -325,5 +327,51 @@ describe("collectPluginThemes", () => {
     const withoutHostZ = collectPluginThemes([installed("host-a", [MOCHA])], SUPPORTED);
     expect(withoutHostZ[0]?.serverId).toBe("host-a");
     expect(withoutHostZ[0]?.theme.colors.surface0).toBe("#1e1e2e");
+  });
+});
+
+// A plugin theme arrives only after its host's plugin catalog loads, so a reload painted the
+// default theme first. The selected theme is remembered and painted until that catalog answers.
+describe("resolveSelectedPluginTheme", () => {
+  it("paints the remembered theme while its host loads and drops it once the host answers", () => {
+    const shaped = {
+      ...MOCHA,
+      shape: { sidebarControlHeight: 28, headerHeight: 36, splitButtonHeight: 26, tabHeight: 28 },
+    };
+    const [live] = collectPluginThemes([installed("host-a", [shaped])], new Set(["host-a"]));
+    const snapshot = pluginThemeSnapshot(live);
+    const input = { pluginThemeId: live.id, snapshot };
+
+    const loading = resolveSelectedPluginTheme({
+      ...input,
+      options: [],
+      snapshotHostStatus: "loading",
+    });
+    expect(loading?.id).toBe(live.id);
+    expect(loading?.theme.colors.surface0).toBe(live.theme.colors.surface0);
+    expect(loading?.theme.shape).toEqual(live.theme.shape);
+
+    expect(
+      resolveSelectedPluginTheme({ ...input, options: [live], snapshotHostStatus: "loading" }),
+    ).toBe(live);
+    expect(
+      resolveSelectedPluginTheme({ ...input, options: [], snapshotHostStatus: "ready" }),
+    ).toBeNull();
+    expect(
+      resolveSelectedPluginTheme({
+        ...input,
+        pluginThemeId: "other/theme/x",
+        options: [],
+        snapshotHostStatus: "loading",
+      }),
+    ).toBeNull();
+    expect(
+      resolveSelectedPluginTheme({
+        ...input,
+        snapshot: { ...snapshot, contribution: { ...snapshot.contribution, colors: "corrupt" } },
+        options: [],
+        snapshotHostStatus: "loading",
+      }),
+    ).toBeNull();
   });
 });
