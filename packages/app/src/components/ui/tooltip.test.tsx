@@ -218,6 +218,42 @@ describe("TooltipTrigger", () => {
     pointer("pointerout", "mouse");
     expect(changed).toHaveBeenLastCalledWith(false);
   });
+  it.each(["wide touch", "compact"])(
+    "opens a desktop tooltip for a mouse but not a finger on a %s screen",
+    (mode) => {
+      touchState.enabled = mode === "wide touch";
+      touchState.compact = mode === "compact";
+      const changed = vi.fn();
+      act(() =>
+        root?.render(
+          <Tooltip onOpenChange={changed}>
+            <TooltipTrigger asChild>
+              <Pressable testID="trigger">
+                <Text>History</Text>
+              </Pressable>
+            </TooltipTrigger>
+          </Tooltip>,
+        ),
+      );
+      const trigger = container?.querySelector('[data-testid="trigger"]');
+      const pointer = (type: string, pointerType: string) => {
+        const event = new window.MouseEvent(type, { bubbles: true });
+        Object.defineProperty(event, "pointerType", { value: pointerType });
+        act(() => trigger?.dispatchEvent(event));
+      };
+      // A finger, and the mouse events browsers synthesize after a tap, open nothing.
+      pointer("pointerover", "touch");
+      act(() => trigger?.dispatchEvent(new window.MouseEvent("mouseover", { bubbles: true })));
+      pressTrigger();
+      expect(changed).not.toHaveBeenCalledWith(true);
+      pointer("pointerout", "touch");
+      pointer("pointerover", "mouse");
+      expect(changed).toHaveBeenLastCalledWith(true);
+      // Clicking the control it describes puts the label away.
+      pressTrigger();
+      expect(changed).toHaveBeenLastCalledWith(false);
+    },
+  );
   it("activates a Vorton touch control with one tap", () => {
     touchState.enabled = true;
     const onPress = vi.fn();
