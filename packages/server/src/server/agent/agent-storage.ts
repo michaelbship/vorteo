@@ -465,6 +465,25 @@ export class AgentStorage {
     return committed ? structuredClone(committed) : null;
   }
 
+  /**
+   * Points the thread at a copied native session, only while it still uses `expectedSessionId`.
+   * Only the saved session changes, so anything saved while the copy was made is kept.
+   */
+  async replaceNativeSession(
+    agentId: string,
+    expectedSessionId: string,
+    persistence: NonNullable<StoredAgentRecord["persistence"]>,
+  ): Promise<boolean> {
+    await this.load();
+    let replaced = false;
+    await this.queueRecordMutation(agentId, (current) => {
+      if (!current || current.persistence?.sessionId !== expectedSessionId) return null;
+      replaced = true;
+      return { ...current, persistence, updatedAt: new Date().toISOString() };
+    });
+    return replaced;
+  }
+
   async updateQueueGoalHold(
     agentId: string,
     queueGoalHold: QueueGoalHold | undefined,

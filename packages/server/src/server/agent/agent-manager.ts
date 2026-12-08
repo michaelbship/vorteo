@@ -7212,14 +7212,27 @@ export class AgentManager {
    */
   continueInNativeCopy(agentId: string, input: { expectedSessionId: string }): Promise<void> {
     return this.runLifecycleMutation(agentId, async () => {
-      // A loaded thread is already written by this daemon; there is nothing to copy.
-      if (this.agents.has(agentId)) return;
+      // A loaded thread is already written by this daemon: say so, so the owner just sends.
+      if (this.agents.has(agentId))
+        throw new Error("Vorteo has this conversation open now. Send your message again.");
       const registry = this.requireRegistry();
       const record = await registry.get(agentId);
       if (!record) throw new Error(`Agent not found: ${agentId}`);
       if (record.archivedAt) throw new Error("Restore this thread before continuing it.");
+      // Threads Vorteo governs stay on their own native session; a copy would leave that boundary.
+      if (
+        record.config?.factoryCodexBoundary ||
+        record.config?.controllerExecutionId ||
+        record.owner?.kind === "daemon" ||
+        record.internal
+      )
+        throw new Error("This thread is managed by Vorteo and cannot continue in a copy.");
       const original = record.persistence;
-      if (!original || original.sessionId !== input.expectedSessionId) return;
+      if (!original?.sessionId) throw new Error("This thread has no saved conversation to copy.");
+      if (original.provider !== record.provider)
+        throw new Error("This thread's saved conversation belongs to another provider.");
+      // Already moved off the refused session, by an earlier press: nothing more to do.
+      if (original.sessionId !== input.expectedSessionId) return;
       const client = this.requireClient(record.provider);
       if (!client.forkNativeSession)
         throw new Error("This provider cannot continue a conversation in a copy.");
@@ -7227,11 +7240,12 @@ export class AgentManager {
         cwd: record.cwd,
         env: record.launchEnv,
       });
-      await registry.upsert({
-        ...record,
-        persistence: { ...original, ...copy },
-        updatedAt: new Date().toISOString(),
+      // The fork takes seconds: change only the saved session, and only if nothing moved it.
+      const replaced = await registry.replaceNativeSession(agentId, input.expectedSessionId, {
+        ...original,
+        ...copy,
       });
+      if (!replaced) throw new Error("This thread changed while it was being copied. Try again.");
       this.logger.info(
         { agentId, from: input.expectedSessionId, to: copy.sessionId },
         "Continued a thread held by another program in a native copy",

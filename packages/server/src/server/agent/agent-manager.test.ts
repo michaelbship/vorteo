@@ -4787,6 +4787,7 @@ test("setAgentMode persists the selected mode across session reload", async () =
 test("a thread another program writes continues in a native copy, forked once", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-native-copy-"));
   const storage = new AgentStorage(join(workdir, "agents"), logger);
+  let editDuringFork: (() => Promise<void>) | undefined;
   class HeldElsewhereClient extends TestAgentClient {
     readonly forked: string[] = [];
     override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
@@ -4812,6 +4813,8 @@ test("a thread another program writes continues in a native copy, forked once", 
     }
     async forkNativeSession(handle: AgentPersistenceHandle): Promise<AgentPersistenceHandle> {
       this.forked.push(handle.sessionId);
+      // A fork takes seconds; the owner may rename the thread meanwhile.
+      await editDuringFork?.();
       return { provider: "codex", sessionId: "copy-thread", nativeHandle: "copy-thread" };
     }
   }
@@ -4822,16 +4825,46 @@ test("a thread another program writes continues in a native copy, forked once", 
     const created = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
       workspaceId: undefined,
     });
+    // A loaded thread is written by this daemon already: the request says so, copying nothing.
+    await expect(
+      manager.continueInNativeCopy(created.id, { expectedSessionId: "held-thread" }),
+    ).rejects.toThrow();
     await manager.closeAgent(created.id);
     await storage.flush();
+
+    // A Factory thread stays on its governed native thread: refused, nothing copied.
+    const factory = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    await manager.closeAgent(factory.id);
+    await storage.flush();
+    const factoryRecord = (await storage.get(factory.id))!;
+    await storage.upsert({
+      ...factoryRecord,
+      config: { ...factoryRecord.config, factoryCodexBoundary: "no-tool-effects" },
+    });
+    await expect(
+      manager.continueInNativeCopy(factory.id, { expectedSessionId: "held-thread" }),
+    ).rejects.toThrow();
+    expect(client.forked).toEqual([]);
 
     await expect(ensureAgentLoaded(created.id, deps)).rejects.toBeInstanceOf(
       NativeSessionBusyError,
     );
+    editDuringFork = async () => {
+      const current = (await storage.get(created.id))!;
+      await storage.upsert({ ...current, title: "Renamed during the copy" });
+    };
     await manager.continueInNativeCopy(created.id, { expectedSessionId: "held-thread" });
+    editDuringFork = undefined;
     // A second press for the same refusal finds the thread already moved and forks nothing.
     await manager.continueInNativeCopy(created.id, { expectedSessionId: "held-thread" });
     expect(client.forked).toEqual(["held-thread"]);
+    // Only the saved session changed; the rename made during the fork is kept.
+    expect(await storage.get(created.id)).toMatchObject({
+      title: "Renamed during the copy",
+      persistence: { sessionId: "copy-thread" },
+    });
 
     const loaded = await ensureAgentLoaded(created.id, deps);
     expect(loaded.id).toBe(created.id);
