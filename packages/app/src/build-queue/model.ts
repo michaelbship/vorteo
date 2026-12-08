@@ -2,7 +2,7 @@ import type { HeavyJob, HeavyJobStatus } from "@getpaseo/protocol/heavy-jobs";
 import {
   IDENTITY_COLOR_NAMES,
   deriveIdentityColorName,
-  type IdentityColorName,
+  identityColor,
 } from "@/styles/identity-colors";
 
 export interface BuildQueueEnvironmentInput {
@@ -112,23 +112,31 @@ function waitKind(reason: string | undefined, first: boolean): BuildQueueWaitKin
   }
 }
 
-/** Pairs of identity colours that read as one colour side by side. */
-const COLOR_FAMILY: Record<IdentityColorName, number> = {
-  violet: 0,
-  indigo: 0,
-  sky: 1,
-  blue: 1,
-  emerald: 2,
-  teal: 2,
-  orange: 3,
-  amber: 3,
-  pink: 4,
-  red: 4,
-};
+/** Identity colours whose hues are closer than this read as one colour side by side. */
+const NEAR_HUE_DEGREES = 30;
+
+/** The hue of a "#rrggbb" colour, in degrees. */
+function hueOf(hex: string): number {
+  const [r, g, b] = [1, 3, 5].map((at) => Number.parseInt(hex.slice(at, at + 2), 16) / 255);
+  const max = Math.max(r, g, b);
+  const range = max - Math.min(r, g, b);
+  if (range === 0) return 0;
+  let sector = (r - g) / range + 4;
+  if (max === r) sector = ((g - b) / range + 6) % 6;
+  else if (max === g) sector = (b - r) / range + 2;
+  return sector * 60;
+}
+
+const HUES = IDENTITY_COLOR_NAMES.map((name) => hueOf(identityColor(name)));
+
+function nearHues(a: number, b: number): boolean {
+  const apart = Math.abs(HUES[a] - HUES[b]) % 360;
+  return Math.min(apart, 360 - apart) < NEAR_HUE_DEGREES;
+}
 
 /**
  * Threads in order of their earliest job; each takes its own identity colour or the next free
- * one, skipping a colour whose near twin is already in view while another family is free.
+ * one, skipping a colour of nearly the same hue as one already in view while another is free.
  */
 function assignThreadColors(inputs: readonly BuildQueueEnvironmentInput[]): Map<string, number> {
   const earliest = new Map<string, number>();
@@ -142,18 +150,16 @@ function assignThreadColors(inputs: readonly BuildQueueEnvironmentInput[]): Map<
   const ordered = [...earliest.entries()].sort((a, b) => a[1] - b[1] || a[0].localeCompare(b[0]));
   const colors = new Map<string, number>();
   const taken = new Set<number>();
-  const families = new Set<number>();
   const count = IDENTITY_COLOR_NAMES.length;
-  const family = (index: number) => COLOR_FAMILY[IDENTITY_COLOR_NAMES[index]];
   for (const [agentId] of ordered) {
     const own = IDENTITY_COLOR_NAMES.indexOf(deriveIdentityColorName(agentId));
     const order = Array.from({ length: count }, (_, step) => (own + step) % count);
+    const apart = (candidate: number) => [...taken].every((used) => !nearHues(candidate, used));
     const index =
-      order.find((candidate) => !taken.has(candidate) && !families.has(family(candidate))) ??
+      order.find((candidate) => !taken.has(candidate) && apart(candidate)) ??
       order.find((candidate) => !taken.has(candidate)) ??
       own;
     taken.add(index);
-    families.add(family(index));
     colors.set(agentId, index);
   }
   return colors;
