@@ -35,6 +35,7 @@ import { useKeyboardVisibility } from "@/hooks/use-keyboard-visibility";
 import { SafeAreaInsetsContext, useSafeAreaInsets } from "react-native-safe-area-context";
 import { AdaptiveTextInput } from "@/components/adaptive-text-input";
 import { FixedActionFooterContext } from "@/components/ui/action-footer";
+import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
 export { AdaptiveTextInput, type AdaptiveTextInputProps } from "@/components/adaptive-text-input";
 
 // Horizontal indent token shared by the sheet header (title, back arrow,
@@ -74,6 +75,8 @@ export interface SheetHeader {
   leading?: ReactNode;
   actions?: ReactNode;
   search?: SheetHeaderSearch;
+  /** How far through a multi-step sheet the owner is, from 0 to 1, drawn as a thin bar. */
+  progress?: number;
 }
 
 const SCROLL_CONTENT_GROW = { flexGrow: 1 };
@@ -154,6 +157,19 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[2],
+  },
+  progressTrack: {
+    height: 4,
+    marginHorizontal: theme.spacing[SHEET_HORIZONTAL_PADDING_SCALE],
+    marginBottom: theme.spacing[3],
+    borderRadius: theme.borderRadius.full,
+    backgroundColor: theme.colors.surface2,
+    overflow: "hidden",
+  },
+  progressFill: {
+    height: "100%",
+    borderRadius: theme.borderRadius.full,
+    backgroundColor: theme.colors.accent,
   },
   closeButton: {
     padding: theme.spacing[SHEET_HEADER_CLOSE_PADDING_SCALE],
@@ -455,6 +471,18 @@ export function SheetHeaderView({
           />
         ) : null}
       </View>
+      {header.progress === undefined ? null : (
+        <View style={styles.progressTrack} testID="sheet-header-progress">
+          <View
+            style={[
+              styles.progressFill,
+              inlineUnistylesStyle({
+                width: `${Math.round(header.progress * 100)}%` as `${number}%`,
+              }),
+            ]}
+          />
+        </View>
+      )}
       {search ? (
         <View style={styles.searchRow}>
           <Search size={theme.iconSize.md} color={theme.colors.foregroundMuted} />
