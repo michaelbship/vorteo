@@ -535,6 +535,16 @@ test("profile switch markers parse and stay optional in requests and server feat
   expect(AgentTimelineItemPayloadSchema.parse(item)).toEqual(item);
   const abandoned = { ...item, carryAbandoned: true };
   expect(AgentTimelineItemPayloadSchema.parse(abandoned)).toEqual(abandoned);
+  // A goal the switch could not keep or vouch for; a later daemon's reason stays readable.
+  for (const goalNotice of [
+    { reason: "unsupported", objective: "Ship the parser", command: "/goal" },
+    { reason: "carried", objective: "Ship the parser", command: "/goal" },
+    { reason: "unchecked" },
+    { reason: "a-later-reason" },
+  ]) {
+    const dropped = { ...item, goalNotice };
+    expect(AgentTimelineItemPayloadSchema.parse(dropped)).toEqual(dropped);
+  }
   const request = {
     type: "agent.profile.switch.request",
     agentId: "agent",

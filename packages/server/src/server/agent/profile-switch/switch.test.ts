@@ -28,8 +28,10 @@ import { QueueAttachmentStore } from "../../message-queue/attachments.js";
 import { createAgentQueueDelivery } from "../../message-queue/agent-delivery.js";
 import { AgentStorage, type StoredAgentRecord } from "../agent-storage.js";
 import { buildStoredAgentPayload, toAgentPayload } from "../agent-projections.js";
+import type { AgentGoal } from "@getpaseo/protocol/agent-goals";
 import type {
   AgentClient,
+  AgentGoals,
   AgentPromptInput,
   ProviderCatalog,
   AgentFeature,
@@ -65,9 +67,53 @@ interface ServiceScript {
   stopError?: string;
 }
 
+/** An account's goal store, with switches for a store that refuses or does not answer. */
+class GoalStore extends Map<string, AgentGoal> {
+  refusesSet = false;
+  neverAnswers = false;
+}
+
+/** Goals as Codex keeps them: in the account's own store, by native thread. */
+function storedGoals(store: GoalStore, threadId: string): AgentGoals {
+  const state = () => ({
+    status: "ready" as const,
+    observedAt: "2026-12-07T00:00:00.000Z",
+    goal: store.get(threadId) ?? null,
+  });
+  return {
+    get state() {
+      return state();
+    },
+    read: () => (store.neverAnswers ? new Promise(() => {}) : Promise.resolve(state())),
+    set: async (input) => {
+      if (store.refusesSet) throw new Error("The account refused the goal");
+      const current = store.get(threadId);
+      const objective = input.objective ?? current?.objective;
+      if (!objective) throw new Error("A new goal needs an objective");
+      store.set(threadId, {
+        threadId,
+        objective,
+        status: input.status ?? current?.status ?? "active",
+        tokenBudget:
+          input.tokenBudget === undefined ? (current?.tokenBudget ?? null) : input.tokenBudget,
+        tokensUsed: current?.tokensUsed ?? 0,
+        timeUsedSeconds: current?.timeUsedSeconds ?? 0,
+        createdAt: current?.createdAt ?? 1,
+        updatedAt: (current?.updatedAt ?? 0) + 1,
+      });
+      return state();
+    },
+    clear: async () => {
+      store.delete(threadId);
+      return state();
+    },
+  };
+}
+
 class FakeSession implements AgentSession {
   readonly capabilities = CAPABILITIES;
   readonly id = randomUUID();
+  goals?: AgentGoals;
 
   private mode: string | null;
   times?: Map<AgentTimelineItem, string>;
@@ -244,6 +290,14 @@ class FakeClient implements AgentClient {
   runtimeThinkingOptionId?: string | null;
   runtimeModel?: string | null;
   beforeCatalog?: () => Promise<void>;
+  /** Set for a provider that keeps goals; two accounts never share one. */
+  goalStore?: GoalStore;
+  get keepsSessionGoals() {
+    return this.goalStore ? true : undefined;
+  }
+  /** Set for a provider whose own command keeps a goal inside the native session. */
+  nativeGoalCommand?: string;
+  readNativeGoal?: AgentClient["readNativeGoal"];
 
   constructor(readonly provider: AgentProvider) {}
 
@@ -288,6 +342,7 @@ class FakeClient implements AgentClient {
       },
     );
     session.script = this.script;
+    if (this.goalStore) session.goals = storedGoals(this.goalStore, session.id);
     this.sessions.push(session);
     return session;
   }
@@ -299,6 +354,7 @@ class FakeClient implements AgentClient {
     const session = new FakeSession(this.provider, this.history);
     session.times = this.times;
     session.script = this.script;
+    if (this.goalStore) session.goals = storedGoals(this.goalStore, handle.sessionId);
     return session;
   }
 }
@@ -2976,6 +3032,185 @@ test("profile switch clears usageLimitHold and wakes waiting queued messages on 
     expect(manager.getAgent(agent.id)?.config.usageLimitHold).toBeUndefined();
     expect((await storage.get(agent.id))?.config?.usageLimitHold).toBeUndefined();
     expect(wakes).toContain(agent.id);
+    await manager.closeAgent(agent.id);
+  } finally {
+    cleanup();
+  }
+});
+
+const GOAL = "Ship the parser";
+const RETYPE = { reason: "unsupported", objective: GOAL, command: "/goal" };
+
+interface GoalMove {
+  from: "codex" | "claude";
+  to: "codex" | "codex-second" | "claude";
+  /** The new account takes the whole session; otherwise it starts a new one. */
+  carried?: true;
+  /** The thread is closed and moved from its stored record. */
+  notLoaded?: true;
+  /** What the goal had used of its 5,000-token budget, and its status. */
+  used?: number;
+  status?: AgentGoal["status"];
+  targetStore?: "refuses" | "silent";
+  unreadable?: true;
+  /** The budget of the goal set again on the new account, or the note on the switch. */
+  expect: { budget: number | null } | { reason: string; objective?: string; command?: string };
+}
+
+test.each<[string, GoalMove]>([
+  // Codex keeps a goal in the account's own store, so another account starts without it.
+  [
+    "Codex to another Codex account",
+    { from: "codex", to: "codex-second", carried: true, used: 1200, expect: { budget: 3800 } },
+  ],
+  [
+    "Codex with its budget spent",
+    {
+      from: "codex",
+      to: "codex-second",
+      used: 5000,
+      status: "budgetLimited",
+      expect: { reason: "spent", objective: GOAL },
+    },
+  ],
+  [
+    "Codex to an account that refuses the goal",
+    {
+      from: "codex",
+      to: "codex-second",
+      targetStore: "refuses",
+      expect: { reason: "failed", objective: GOAL },
+    },
+  ],
+  [
+    "Codex to an account that does not answer",
+    {
+      from: "codex",
+      to: "codex-second",
+      targetStore: "silent",
+      expect: { reason: "failed", objective: GOAL },
+    },
+  ],
+  [
+    "Codex, not loaded, to another account",
+    {
+      from: "codex",
+      to: "codex-second",
+      carried: true,
+      notLoaded: true,
+      expect: { reason: "unchecked" },
+    },
+  ],
+  ["Codex to Claude", { from: "codex", to: "claude", expect: RETYPE }],
+  // Claude Code keeps its /goal inside the session, so it travels only with a carried session.
+  [
+    "Claude in a carried session",
+    { from: "claude", to: "claude", carried: true, expect: { ...RETYPE, reason: "carried" } },
+  ],
+  [
+    "Claude to a new session, not loaded",
+    { from: "claude", to: "claude", notLoaded: true, expect: RETYPE },
+  ],
+  ["Claude to Codex", { from: "claude", to: "codex", expect: { budget: null } }],
+  [
+    "Claude with a transcript that cannot be read",
+    { from: "claude", to: "codex", unreadable: true, expect: { reason: "unchecked" } },
+  ],
+])("a thread's goal on a move: %s", async (_, move) => {
+  const { workdir, storage, codex, second, claude, cleanup } = await fixture();
+  codex.goalStore = new GoalStore();
+  second.goalStore = new GoalStore();
+  claude.catalog.models = [{ provider: "claude", id: "model", label: "Model", isDefault: true }];
+  claude.nativeGoalCommand = "/goal";
+  claude.readNativeGoal = async () => {
+    if (move.unreadable) throw new Error("EACCES: the transcript cannot be read");
+    return move.from === "claude" ? GOAL : null;
+  };
+  for (const client of [codex, second, claude]) {
+    client.locateNativeSession = async (handle) => ({
+      handle,
+      home: `/accounts/${client.provider}`,
+      backend: client.provider === "claude" ? "claude" : "codex",
+    });
+    client.carryNativeSession = async (source) =>
+      move.carried ? { ...source.handle, provider: client.provider } : null;
+  }
+  // A goal step gets a short limit here, so an account that never answers ends the test quickly.
+  const managerOptions = {
+    clients: { codex, claude, "codex-second": second },
+    providerDefinitions: {
+      codex: { enabled: true },
+      "codex-second": { enabled: true, derivedFromProviderId: "codex" },
+    },
+    registry: storage,
+    logger: createTestLogger(),
+    rescueTimeouts: { switchGoalStepMs: 200 },
+  };
+  let manager = new AgentManager(managerOptions);
+  try {
+    const agent = await manager.createAgent(
+      { provider: move.from, cwd: workdir, model: "model" },
+      undefined,
+      { workspaceId: undefined },
+    );
+    if (move.from === "codex") {
+      await manager.setAgentGoal(agent.id, {
+        objective: GOAL,
+        status: "paused",
+        tokenBudget: 5000,
+      });
+      const [threadId, goal] = [...codex.goalStore.entries()][0]!;
+      codex.goalStore.set(threadId, {
+        ...goal,
+        tokensUsed: move.used ?? 0,
+        status: move.status ?? "paused",
+      });
+      await manager.readAgentGoal(agent.id);
+    }
+    second.goalStore.refusesSet = move.targetStore === "refuses";
+    second.goalStore.neverAnswers = move.targetStore === "silent";
+    const config = { provider: move.to, cwd: workdir, model: "model" };
+    if (move.notLoaded) {
+      await manager.closeAgent(agent.id);
+      const record = await storage.get(agent.id);
+      if (!record) throw new Error("Missing the stored thread");
+      manager = new AgentManager(managerOptions);
+      await manager.switchAgentProfile(agent.id, {
+        config,
+        reason: "manual",
+        carriedContextChars: 0,
+        storedSource: { record, rows: [] },
+      });
+    } else {
+      await manager.switchAgentProfile(agent.id, {
+        config,
+        reason: "manual",
+        carriedContextChars: 0,
+      });
+    }
+
+    // Whatever became of the goal, the switch itself finished and shows its marker.
+    const marker = () => manager.getTimelineRows(agent.id).then((rows) => rows.at(-1)?.item);
+    expect(await marker()).toMatchObject({ type: "profile_switch", to: { provider: move.to } });
+    if ("budget" in move.expect) {
+      // Set again paused, for the owner to resume, with only what was left of its budget.
+      expect((await manager.readAgentGoal(agent.id)).goal).toMatchObject({
+        objective: GOAL,
+        status: "paused",
+        tokenBudget: move.expect.budget,
+      });
+      expect(await marker()).not.toHaveProperty("goalNotice");
+    } else {
+      expect(await marker()).toMatchObject({ goalNotice: move.expect });
+      if (move.to !== "claude")
+        expect(second.goalStore.size + (move.to === "codex" ? codex.goalStore.size : 0)).toBe(0);
+      // The note is still there when the thread is loaded again from disk.
+      second.goalStore.neverAnswers = false;
+      await manager.flush();
+      await manager.reloadAgentSession(agent.id, undefined, { rehydrateFromDisk: true });
+      await manager.hydrateTimelineFromProvider(agent.id);
+      expect(await marker()).toMatchObject({ goalNotice: move.expect });
+    }
     await manager.closeAgent(agent.id);
   } finally {
     cleanup();

@@ -25,6 +25,11 @@ interface ProfileSwitchSheetProps {
    * without a running turn keeps the plain switch and the daemon's refusal.
    */
   busy: boolean;
+  /**
+   * The daemon carries a goal across the switch where it can and marks the switch where it
+   * cannot. Older daemons leave the goal behind without saying so.
+   */
+  goalFollows?: boolean;
   /** Resolves once the daemon accepts the switch; the owner then closes the sheet. */
   onSwitch: (request: ProfileSwitchRequest) => Promise<void>;
   onNewTask?: () => void;
@@ -40,6 +45,7 @@ type SwitchState =
 export function ProfileSwitchSheet({
   profileName,
   busy,
+  goalFollows,
   onSwitch,
   onNewTask,
   onClose,
@@ -116,7 +122,11 @@ export function ProfileSwitchSheet({
         {busy && !pending ? (
           <Alert
             variant="warning"
-            description={t("message.profileSwitch.confirm.busy")}
+            description={t(
+              goalFollows
+                ? "message.profileSwitch.confirm.busyGoalFollows"
+                : "message.profileSwitch.confirm.busy",
+            )}
             testID="profile-switch-busy"
           />
         ) : null}

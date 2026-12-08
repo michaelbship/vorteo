@@ -622,6 +622,12 @@ function wrapClientProvider(
           { ...options, configuredModelIds },
         ),
       ),
+    nativeGoalCommand: inner.nativeGoalCommand,
+    keepsSessionGoals: inner.keepsSessionGoals,
+    readNativeGoal: inner.readNativeGoal
+      ? (handle, launchEnv) =>
+          inner.readNativeGoal!({ ...handle, provider: inner.provider }, launchEnv)
+      : undefined,
     locateNativeSession: inner.locateNativeSession
       ? (handle, launchEnv) =>
           inner.locateNativeSession!({ ...handle, provider: inner.provider }, launchEnv)

@@ -56,6 +56,7 @@ const mockState = vi.hoisted(() => {
     isCommandAvailable: vi.fn(async (_command: string) => false),
     runtimeModels: new Map<string, AgentModelDefinition[]>(),
     cursorListFeaturesConfigs: [] as AgentSessionConfig[],
+    claudeGoalReads: [] as Array<{ provider: string; sessionId: string }>,
     codexNativeArchiveCalls: [] as Array<{ state: "archive" | "restore"; handle: unknown }>,
     reset() {
       this.constructorArgs.claude = [];
@@ -71,6 +72,7 @@ const mockState = vi.hoisted(() => {
       this.runtimeModels.clear();
       this.cursorListFeaturesConfigs = [];
       this.codexNativeArchiveCalls = [];
+      this.claudeGoalReads = [];
     },
   };
 });
@@ -83,6 +85,11 @@ vi.mock("./providers/claude/agent.js", async () => {
   const { resolveConfiguredClaudeModel } = await import("./providers/claude/models.js");
   return {
     ClaudeAgentClient: class ClaudeAgentClient {
+      readonly nativeGoalCommand = "/goal";
+      async readNativeGoal(handle: { provider: string; sessionId: string }) {
+        mockState.claudeGoalReads.push(handle);
+        return "Ship the parser";
+      }
       readonly capabilities = {
         supportsStreaming: true,
         supportsSessionPersistence: true,
@@ -138,6 +145,7 @@ vi.mock("./providers/claude/agent.js", async () => {
 
 vi.mock("./providers/codex-app-server-agent.js", () => ({
   CodexAppServerAgentClient: class CodexAppServerAgentClient {
+    readonly keepsSessionGoals = true;
     readonly capabilities = {
       supportsStreaming: true,
       supportsSessionPersistence: true,
@@ -640,6 +648,20 @@ test("new provider extending codex archives and unarchives its native sessions",
     { state: "archive", handle: { ...handle, provider: "codex" } },
     { state: "restore", handle: { ...handle, provider: "codex" } },
   ]);
+});
+
+test("a registry-built client reads a goal kept in its sessions and says how goals are kept", async () => {
+  const registry = buildProviderRegistry(logger, {
+    providerOverrides: { "my-claude": { extends: "claude", label: "My Claude" } },
+  });
+  const client = registry["my-claude"].createClient(logger);
+  const handle = { provider: "my-claude", sessionId: "session-1" };
+
+  expect(client.nativeGoalCommand).toBe("/goal");
+  await expect(client.readNativeGoal?.(handle)).resolves.toBe("Ship the parser");
+  expect(mockState.claudeGoalReads).toEqual([{ ...handle, provider: "claude" }]);
+  expect(registry.codex.createClient(logger).keepsSessionGoals).toBe(true);
+  expect(client.keepsSessionGoals).toBeUndefined();
 });
 
 test("built-in OMP override keeps the real OMP adapter enabled and launchable", async () => {

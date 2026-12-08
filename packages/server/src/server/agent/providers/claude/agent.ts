@@ -143,6 +143,10 @@ import {
 } from "./rewind.js";
 import { normalizeProviderReplayTimestamp } from "../../provider-history-timestamps.js";
 import { claudeConfigDir, claudeProjectDirSync, claudeTranscriptPath } from "./project-dir.js";
+import { readClaudeGoal } from "./goal.js";
+
+/** How long reading a session's `/goal` from its transcript may take. */
+const CLAUDE_GOAL_READ_TIMEOUT_MS = 10_000;
 import { carryClaudeSession, readClaudeSettingsEnv, sameFile } from "./session-carry.js";
 import {
   acquireClaudeStartSlot,
@@ -2174,6 +2178,24 @@ export class ClaudeAgentClient implements AgentClient {
       resumeSession: this.resumeSession.bind(this),
       ...(renamedTitle ? { config: { title: renamedTitle } } : {}),
     });
+  }
+
+  readonly nativeGoalCommand = "/goal";
+
+  /** The active `/goal` of a session in this account's config directory, read from its transcript. */
+  async readNativeGoal(
+    handle: AgentPersistenceHandle,
+    launchEnv?: Record<string, string>,
+  ): Promise<string | null> {
+    const sessionId = handle.nativeHandle ?? handle.sessionId;
+    if (!sessionId) return null;
+    const { cwd } = coerceSessionMetadata(handle.metadata);
+    const configDir = claudeConfigDir(this.buildProviderEnv(launchEnv));
+    // Long transcripts are read to the end; the time limit keeps a stuck disk from holding it.
+    return readClaudeGoal(
+      await claudeTranscriptPath({ cwd, sessionId, configDir }),
+      AbortSignal.timeout(CLAUDE_GOAL_READ_TIMEOUT_MS),
+    );
   }
 
   async locateNativeSession(

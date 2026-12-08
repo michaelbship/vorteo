@@ -8481,6 +8481,8 @@ const quotaConstructionCustody = new Map<string, { failure?: QuotaConstructionCl
 export class CodexAppServerAgentClient implements AgentClient {
   readonly provider = CODEX_PROVIDER;
   readonly capabilities = CODEX_APP_SERVER_CAPABILITIES;
+  /** Codex keeps a thread's goal in the account's own store, readable only through a session. */
+  readonly keepsSessionGoals = true;
   private goalsEnabledPromise: Promise<boolean> | null = null;
   private autoReviewEnabledPromise: Promise<boolean> | null = null;
 

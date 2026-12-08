@@ -44,7 +44,7 @@ export function formatSwitchInstructions({ from, to, context }: SwitchInstructio
   const intro =
     `${INSTRUCTIONS_OPENING}${from} to ${to}, and you are continuing it in a new session. ` +
     `Attachments, tool results and provider-private state from the earlier session were not carried over. ` +
-    `The thread's goal, checklist, journal and open questions remain available through Vorteo tools. ` +
+    `The thread's checklist, journal and open questions remain available through Vorteo tools. ` +
     `Review the working tree before changing anything, and ask for missing context when necessary.`;
   if (!context) return intro;
   return (

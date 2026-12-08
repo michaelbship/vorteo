@@ -393,6 +393,14 @@ export interface ProfileSwitchTimelineItem {
    * switch carried, and the thread continued in a new session. Older clients show a plain switch.
    */
   carryAbandoned?: boolean;
+  /**
+   * Present when the daemon could not keep the thread's goal or cannot vouch for it: the goal
+   * lives inside the carried session ("carried"), the daemon cannot set a goal on the new
+   * provider ("unsupported"), the goal could not be set again ("failed"), its budget was used up
+   * ("spent"), or the goal could not be read when the thread moved ("unchecked"). `command` is what the owner can type on
+   * the new provider to see or set a goal. Older clients show a plain switch.
+   */
+  goalNotice?: { reason: string; objective?: string; command?: string };
 }
 
 export interface PluginTimelineItem {
