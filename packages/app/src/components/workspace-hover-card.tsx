@@ -79,13 +79,15 @@ export function WorkspaceHoverCard({
   const { t } = useTranslation();
   const isCompact = useIsCompactFormFactor();
 
+  // A touch-capable screen can still have a mouse or trackpad: the card opens for it, and a finger
+  // keeps its tap. A narrow window's sidebar covers the screen, so there is no room for the card.
   const touch = useVortonTouch();
-  if (!isWeb || isCompact || touch) {
+  if (!isWeb || isCompact) {
     return children;
   }
 
   return (
-    <HoverCard disabled={isDragging || disabled}>
+    <HoverCard disabled={isDragging || disabled} mouseOnly={touch}>
       <HoverCardTrigger>
         <WorkspaceHoverCardContext.Provider value={!isDragging && !disabled}>
           {children}
