@@ -148,17 +148,24 @@ export const SERVICE_CHECK_CEILING_MS = 30 * 60_000;
 /**
  * A request that was never started and can no longer be: no reservation or consumed intent, and
  * either its three inspections failed and the wait after the last one has passed, or, approved,
- * it has gone half an hour without a completed inspection, as while a native read keeps
- * deferring. Nothing checks it again, so it would wait forever and, approved, hold every restart.
+ * it has gone half an hour since its first failed or deferred check without a completed one, as
+ * while a native read keeps deferring. `checkingSince` is when that first check was, as this
+ * process saw it; without it the ceiling does not apply. Nothing checks such a request again, so
+ * it would wait forever and, approved, hold every restart.
  */
-export function serviceChecksExhausted(job: MaintenanceServiceJob, now: number): boolean {
+export function serviceChecksExhausted(
+  job: MaintenanceServiceJob,
+  now: number,
+  checkingSince?: number,
+): boolean {
   if (job.status !== "pending" && job.status !== "approved") return false;
   if (job.reservation || job.effectIntent || !job.reconciliation) return false;
   if (now < Date.parse(job.reconciliation.nextCheckAt)) return false;
   if (job.reconciliation.attempts === 3) return true;
   return (
     job.status === "approved" &&
-    now - Date.parse(job.approval!.approvedAt) >= SERVICE_CHECK_CEILING_MS
+    checkingSince !== undefined &&
+    now - checkingSince >= SERVICE_CHECK_CEILING_MS
   );
 }
 /** Withdraws an exhausted request the way Cancel would: nothing was started or changed. */
