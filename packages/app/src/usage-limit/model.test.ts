@@ -118,3 +118,36 @@ it("dims the actions that need the host while offline, but not Switch account", 
     allActions(true),
   );
 });
+
+it.each<[string, UsageLimitHold]>([
+  [
+    "waits for a known reset",
+    hold({ resetsAt: "2026-10-22T23:10:00.000Z", claudeModelFamily: "fable" }),
+  ],
+  ["waits without a reset time", hold({ claudeModelFamily: "fable" })],
+  ["has automatic resume off", hold({ optOut: true, claudeModelFamily: "fable" })],
+  [
+    "gave up after repeated limits",
+    hold({ gaveUp: true, attempts: 3, claudeModelFamily: "fable" }),
+  ],
+])(
+  "names the model whose own limit ran out, and the account's other models, while the thread %s",
+  (_, held) => {
+    const card = usageLimitNotice(held, clock, {
+      account: "Work account",
+      canSwitch: true,
+      connected: true,
+      familyLimits: true,
+    });
+    expect(card?.message).toContain("Fable");
+    expect(card?.message).toContain("other models");
+  },
+);
+
+it("keeps the whole-account wording on a host that does not hold limits per model", () => {
+  const card = usageLimitNotice(hold({ claudeModelFamily: "fable" }), clock, {
+    account: "Work account",
+    familyLimits: false,
+  });
+  expect(card?.message).not.toContain("other models");
+});

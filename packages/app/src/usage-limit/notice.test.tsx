@@ -15,6 +15,7 @@ vi.hoisted(async () => {
 const state = vi.hoisted(() => ({
   supported: true,
   canSwitchProfile: true,
+  familyLimits: false,
   connected: true,
   omitAgentMaps: false,
   hold: undefined as UsageLimitHold | undefined,
@@ -54,7 +55,8 @@ vi.mock("@/runtime/host-runtime", () => ({
 vi.mock("@/runtime/host-features", () => ({
   useHostFeature: (_serverId: string, feature: string) =>
     (feature === "usageLimitResume" && state.supported) ||
-    (feature === "agentProfileSwitch" && state.canSwitchProfile),
+    (feature === "agentProfileSwitch" && state.canSwitchProfile) ||
+    (feature === "claudeModelFamilyLimits" && state.familyLimits),
 }));
 vi.mock("@/profile-switch/picker-request", () => ({
   requestProfilePicker: state.requestProfilePicker,
@@ -99,6 +101,7 @@ let queryClient: QueryClient;
 beforeEach(() => {
   state.supported = true;
   state.canSwitchProfile = true;
+  state.familyLimits = false;
   state.connected = true;
   state.omitAgentMaps = false;
   state.hold = { stoppedAt: "2026-10-22T17:00:00.000Z", attempts: 0 };
@@ -239,4 +242,12 @@ it("opens a line for repeated stops without offering an account action", async (
   expect(find("quota-switch-account")).toBeNull();
   await act(async () => find("usage-limit-marker-toggle")?.click());
   expect(onExpandedChange).toHaveBeenCalledWith("stop-1", true);
+});
+
+it("names the model that ran out on a host that holds limits per model", async () => {
+  state.familyLimits = true;
+  state.hold = { stoppedAt: "2026-10-22T17:00:00.000Z", attempts: 0, claudeModelFamily: "fable" };
+  await render(<UsageLimitNotice serverId="host" agentId="agent" />);
+  expect(find("usage-limit-notice")?.textContent).toContain("Fable");
+  expect(find("usage-limit-notice")?.textContent).toContain("other models");
 });
