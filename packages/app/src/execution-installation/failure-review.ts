@@ -84,7 +84,8 @@ export function instructionRequestIsStale(
   currentRevision: number,
 ): boolean {
   if (request.status !== "pending") return false;
-  // COMPAT(instructionStaleFlag): coordinators before 2026-12-07 send no flag; compare revisions.
+  // COMPAT(instructionStaleFlag): added 2026-12-07, remove after 2027-06-07 once every
+  // coordinator in use sends `stale`. Older coordinators send no flag; compare revisions.
   if (typeof request.stale === "boolean") return request.stale;
   return request.baseRevision !== currentRevision;
 }

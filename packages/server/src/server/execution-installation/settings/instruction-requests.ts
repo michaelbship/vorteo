@@ -110,22 +110,33 @@ export class InstructionRequests {
   /**
    * Whether a pending request can no longer apply: the instructions it was written against
    * changed. Only the instructions count, so another shared setting moving the revision leaves
-   * it current. A record without the hash keeps the older revision rule.
+   * it current, and an edit the owner undoes in Settings makes it current again. A record
+   * without the hash keeps the older revision rule. `currentSha256` is the hash of the current
+   * instructions, or null when there are none.
    */
-  private isStale(request: InstructionRequest, snapshot: InstallationSettingsSnapshot): boolean {
+  private isStale(
+    request: InstructionRequest,
+    snapshot: InstallationSettingsSnapshot,
+    currentSha256: string | null,
+  ): boolean {
     if (request.status !== "pending") return false;
-    const current = snapshot.settings?.appendSystemPrompt;
-    if (current === undefined) return true;
+    if (currentSha256 === null) return true;
     if (!request.baseSha256) return snapshot.revision !== request.baseRevision;
-    return sha256(current) !== request.baseSha256;
+    return currentSha256 !== request.baseSha256;
+  }
+
+  private static currentSha256(snapshot: InstallationSettingsSnapshot): string | null {
+    const current = snapshot.settings?.appendSystemPrompt;
+    return current === undefined ? null : sha256(current);
   }
 
   /** The owner's view: every request, each pending one marked with whether it can still apply. */
   ownerView(): Array<InstructionRequest & { stale: boolean }> {
     const snapshot = this.settings.snapshot();
+    const currentSha256 = InstructionRequests.currentSha256(snapshot);
     return this.requests.map((request) => ({
       ...structuredClone(request),
-      stale: this.isStale(request, snapshot),
+      stale: this.isStale(request, snapshot, currentSha256),
     }));
   }
 
@@ -200,7 +211,7 @@ export class InstructionRequests {
     // The check and the write use one snapshot with nothing awaited between them, and the write
     // is guarded by that snapshot's revision, so a change landing after the check fails closed.
     const snapshot = this.settings.snapshot();
-    if (this.isStale(request, snapshot)) {
+    if (this.isStale(request, snapshot, InstructionRequests.currentSha256(snapshot))) {
       Object.assign(request, {
         status: "stale",
         decidedAt,
@@ -216,7 +227,10 @@ export class InstructionRequests {
       settings: { appendSystemPrompt: request.appendSystemPrompt },
     });
     Object.assign(request, { status: "applied", decidedAt, appliedRevision: applied.revision });
-    // Newer revisions make every other pending request stale.
+    // Applying changes the instructions, so every other waiting request was written against text
+    // that is no longer in effect. Recording them as stale means a later change back, such as
+    // applying another request that restores the old text, never revives them; only an owner's
+    // own edit in Settings that is undone before they are decided leaves them current.
     for (const other of this.requests)
       if (other.status === "pending")
         Object.assign(other, {

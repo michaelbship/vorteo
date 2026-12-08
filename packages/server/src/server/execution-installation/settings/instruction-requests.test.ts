@@ -149,8 +149,8 @@ describe("InstructionRequests", () => {
     expect(text()).toBe("Agent text");
   });
 
-  it("tells the owner which pending requests can still apply", () => {
-    const { requests, setText, changeOtherSetting } = fixture();
+  it("tells the owner which pending requests can still apply", async () => {
+    const { requests, settings, setText, changeOtherSetting } = fixture();
     const created = requests.submit(input("Agent text"), "host");
     const stale = (id: string) => requests.ownerView().find((item) => item.id === id)?.stale;
     changeOtherSetting();
@@ -159,6 +159,18 @@ describe("InstructionRequests", () => {
     expect(stale(created.id)).toBe(true);
     setText("Be candid.");
     expect(stale(created.id)).toBe(false);
+    // A decided request is never reported stale, whatever happens to the text afterwards.
+    const rejected = requests.submit(input("Other text", settings.snapshot().revision), "host");
+    await requests.decide({
+      id: rejected.id,
+      decision: "reject",
+      proposedSha256: rejected.proposedSha256,
+    });
+    setText("Changed later");
+    expect(requests.ownerView().find((item) => item.id === rejected.id)).toMatchObject({
+      status: "rejected",
+      stale: false,
+    });
   });
 
   it("keeps a request current when the instructions changed and changed back", async () => {
@@ -187,18 +199,6 @@ describe("InstructionRequests", () => {
     ).rejects.toThrow();
     expect(text()).toBe("Owner edit that lands mid-approval");
     expect(requests.list()[0].status).not.toBe("applied");
-  });
-
-  it("reports only pending requests as stale", async () => {
-    const { requests, setText } = fixture();
-    const created = requests.submit(input("First"), "host");
-    await requests.decide({
-      id: created.id,
-      decision: "reject",
-      proposedSha256: created.proposedSha256,
-    });
-    setText("Changed later");
-    expect(requests.ownerView()[0]).toMatchObject({ status: "rejected", stale: false });
   });
 
   it("rejects without touching settings and refuses a second decision", async () => {

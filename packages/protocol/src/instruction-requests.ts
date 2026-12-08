@@ -74,8 +74,8 @@ export const InstructionRequestQuerySchema = z.object({
     InstructionRequestSchema.extend({
       status: z.string(),
       requester: z.string().max(4096),
-      // COMPAT(instructionStaleFlag): added 2026-12-07. The coordinator's judgment of whether a
-      // pending request can still apply; absent from older coordinators.
+      // The coordinator's judgment of whether a pending request can still apply. Optional:
+      // coordinators from before 7 December 2026 do not send it.
       stale: z.boolean().optional(),
     }).strip(),
   ),
