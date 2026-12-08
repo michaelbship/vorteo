@@ -1303,7 +1303,7 @@ These optional colors refine tones the palette otherwise derives. Omit any you d
 
 | Color                 | Becomes                                                          | Default                       |
 | --------------------- | ---------------------------------------------------------------- | ----------------------------- |
-| `sidebar`             | Navigation and floating cards                                    | `background`; light `control` |
+| `sidebar`             | Navigation, the composer and, unless `panel` is set, the cards   | `background`; light `control` |
 | `fill`                | Secondary buttons, selected segments, status pills, meter tracks | `border`                      |
 | `strongFill`          | Secondary button hover and the light sidebar's selected row      | `ring`                        |
 | `strongBorder`        | Outline button borders                                           | `border`                      |
@@ -1313,6 +1313,8 @@ These optional colors refine tones the palette otherwise derives. Omit any you d
 | `destructive`         | Destructive buttons and text                                     | The built-in red              |
 | `terminalBlack`       | Terminal ANSI black                                              | `control`; light `foreground` |
 | `terminalBrightBlack` | Terminal ANSI bright black, which shells use for dim text        | `ring`                        |
+| `selection`           | The selected sidebar row and the active workspace tab            | The theme's selected grey     |
+| `panel`               | Cards in the card column                                         | `sidebar`                     |
 
 Further optional fields change more than color:
 

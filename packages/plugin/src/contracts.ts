@@ -83,6 +83,10 @@ export interface PluginThemeColors {
   terminalBlack?: string;
   /** Terminal ANSI bright black, which shells use for dim text. Defaults to `ring`. */
   terminalBrightBlack?: string;
+  /** The selected sidebar row and the active workspace tab. Defaults to the theme's selected grey. */
+  selection?: string;
+  /** Cards in the card column. Defaults to `sidebar`. */
+  panel?: string;
 }
 
 /** Status hues for success, danger, warning and merged signals; badge tints derive from them. */

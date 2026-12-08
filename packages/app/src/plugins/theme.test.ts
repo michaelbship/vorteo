@@ -161,6 +161,26 @@ describe("plugin theme palettes", () => {
     expect(theme.colors.footnoteDanger).toBe(theme.colors.statusDanger);
   });
 
+  // `selection` tints the selected sidebar row and the active tab; `panel` is the cards' surface.
+  // Left out, each keeps the colour the theme had before.
+  it("keeps today's selection and panel colours unless a theme sets them", () => {
+    const hosts = new Set(["host-a"]);
+    const plain = collectPluginThemes([installed("host-a", [MOCHA])], hosts)[0].theme;
+    expect(plain.colors.surfaceSelectedTab).toBe(plain.colors.surface2);
+    expect(plain.colors.surfacePanel).toBe(plain.colors.surfaceSidebar);
+
+    const tinted: PluginThemeContribution = {
+      ...MOCHA,
+      colors: { ...MOCHA.colors, selection: "#2f3a33", panel: "#26283a" },
+    };
+    const theme = collectPluginThemes([installed("host-a", [tinted])], hosts)[0].theme;
+    expect([theme.colors.surfaceSidebarSelected, theme.colors.surfaceSelectedTab]).toEqual([
+      "#2f3a33",
+      "#2f3a33",
+    ]);
+    expect(theme.colors.surfacePanel).toBe("#26283a");
+  });
+
   // Every installed theme is built while the app renders, selected or not, so a theme that
   // cannot build must not take the interface down with it.
   it("builds every hex form the schema accepts, and a theme that cannot build fails only itself", () => {

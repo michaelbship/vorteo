@@ -32,9 +32,14 @@ the chrome looks, in `packages/app/src/styles/theme.ts`:
   The Vorton themes keep them in the text tones and show project icons in grayscale; the Classic
   pair, and a [plugin theme](plugins.md#contribute-a-theme) that asks for it, map them to the
   status family and show project icons in color.
-- **Palette exceptions.** The Classic pair is not part of the Vorton reference. Dark `surface3`
-  and light `foregroundMuted` differ from upstream so muted and status text reach 4.5:1 on
-  raised surfaces.
+- **Selection and panel surfaces** (`surfaceSidebarSelected`, `surfaceSelectedTab`,
+  `surfacePanel`): the selected sidebar row, the active workspace tab and the cards in the card
+  column. Built-in appearances paint the tab with `surface2` and the cards with `surfaceSidebar`; a
+  plugin theme may tint selection with its accent or lift the cards onto their own surface.
+- **Palette exceptions.** The Classic pair is not part of the Vorton reference. Its surfaces are
+  layered (side panels below the thread, cards and menus above it), selection is a grey step
+  (hue is kept for status and the primary action), and its faint and muted text differ from upstream so every text tone
+  reaches 4.5:1 on each surface it sits on.
 
 Sizes in this guide describe the Vorton shape unless they name another.
 
