@@ -160,6 +160,12 @@ import {
   type EnrollmentServiceObservation,
 } from "./status.js";
 import { FileBootstrapRequestJournal } from "../coordinator-bootstrap-journal.js";
+import { runOnInProcessJournalKernel } from "../test-utils/in-process-journal-kernel.js";
+
+// These tests prove enrollment and activation policy inside one process. The stand-in ignores
+// other processes' locks and does not flush; tests of those run on the real kernel in
+// coordinator-bootstrap-journal-lock.test.ts and coordinator-bootstrap-host.test.ts.
+runOnInProcessJournalKernel();
 
 const directories: string[] = [];
 

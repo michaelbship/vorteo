@@ -76,6 +76,11 @@ import {
   verifyMaintenanceLauncherProcess,
   type MaintenanceLauncherPlan,
 } from "./coordinator-bootstrap-maintenance-launcher.js";
+import { runOnInProcessJournalKernel } from "./test-utils/in-process-journal-kernel.js";
+// These tests prove bootstrap and launcher policy inside one process. The stand-in ignores
+// other processes' locks and does not flush; tests of those run on the real kernel in
+// coordinator-bootstrap-journal-lock.test.ts and coordinator-bootstrap-host.test.ts.
+runOnInProcessJournalKernel();
 
 // These paths read macOS-only Host state and refuse every other platform.
 const nativeHostTest = test.runIf(process.platform === "darwin");

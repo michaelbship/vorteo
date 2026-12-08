@@ -1,9 +1,19 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import nativeFs, {
+  closeSync,
+  constants,
+  mkdtempSync,
+  openSync,
+  realpathSync,
+  rmSync,
+} from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, expect, test } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import { FileBootstrapRequestJournal } from "./coordinator-bootstrap-journal.js";
+import { journalKernel, realJournalKernel, substituteJournalKernel } from "./journal-kernel.js";
+import { createInProcessJournalKernel } from "./test-utils/in-process-journal-kernel.js";
 
 const cleanup: Array<() => void> = [];
 afterEach(() => {
@@ -55,6 +65,20 @@ test("a writer waits for another process to release the journal lock", async () 
   expect(journal.readLifecycle()).toEqual([]);
 });
 
+// The 2026-10-22 automatic renewal failed at promotion because another process (the coordinator
+// loop or a Host status read) briefly held the journal lock. A journal with the default wait
+// budget, as promotion uses, must wait for it.
+test("a writer with the default wait budget waits for a brief holder in another process", async () => {
+  const directory = journalDirectory();
+  const journal = new FileBootstrapRequestJournal(directory);
+  journal.writeLifecycle([]);
+  await holdLock(directory, 500);
+  const started = Date.now();
+  journal.writeLifecycle([]);
+  expect(Date.now() - started).toBeGreaterThanOrEqual(200);
+  expect(journal.readLifecycle()).toEqual([]);
+});
+
 test("a writer refuses once the wait budget is spent", async () => {
   const directory = journalDirectory();
   const journal = new FileBootstrapRequestJournal(directory, { lockWaitMs: 300 });
@@ -76,4 +100,53 @@ test("nested use within one process refuses without waiting", () => {
     );
   });
   expect(Date.now() - started).toBeLessThan(2000);
+});
+
+test("the journal runs the real lock and flush, and only a test run can substitute them", () => {
+  expect(journalKernel()).toBe(realJournalKernel);
+  expect(Object.isFrozen(realJournalKernel)).toBe(true);
+  // The default flush reaches the drive flush; the in-process substitute does not.
+  const directory = journalDirectory();
+  const descriptor = openSync(directory, constants.O_RDONLY);
+  const flushed: number[] = [];
+  const flush = vi.spyOn(nativeFs, "fsyncSync").mockImplementation((target) => {
+    flushed.push(target);
+  });
+  syncBuiltinESMExports();
+  try {
+    journalKernel().sync(descriptor);
+    createInProcessJournalKernel().sync(descriptor);
+    expect(flushed).toEqual([descriptor]);
+  } finally {
+    flush.mockRestore();
+    syncBuiltinESMExports();
+    closeSync(descriptor);
+  }
+  const runner = process.env.VITEST;
+  delete process.env.VITEST;
+  try {
+    expect(() => substituteJournalKernel(createInProcessJournalKernel())).toThrow(
+      "only be substituted in a test run",
+    );
+  } finally {
+    process.env.VITEST = runner;
+  }
+  expect(journalKernel()).toBe(realJournalKernel);
+});
+
+test("the in-process kernel refuses a second holder until the first closes", () => {
+  const directory = journalDirectory();
+  const journal = new FileBootstrapRequestJournal(directory);
+  journal.writeLifecycle([]);
+  const lockFile = path.join(directory, "coordinator-bootstrap.lock");
+  const kernel = createInProcessJournalKernel();
+  const first = openSync(lockFile, constants.O_RDWR);
+  const second = openSync(lockFile, constants.O_RDWR);
+  kernel.lock(first, 0);
+  kernel.lock(first, 0);
+  expect(() => kernel.lock(second, 0)).toThrow("held");
+  kernel.close(first);
+  kernel.lock(second, 0);
+  kernel.close(second);
+  expect(() => kernel.sync(second)).toThrow();
 });

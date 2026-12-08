@@ -1,0 +1,7 @@
+### Maintenance
+
+- Make three installation test suites several times faster (the maintenance authorization suite from 446 s to 77 s on an M1) by running suites that prove journal policy inside one process without the journal's lock helper process and drive flushes. The running daemon is unchanged.
+
+## Maintenance review
+
+Test speed only; no feature, protocol or stored-data change. `journal-kernel.ts` names the two kernel steps of a journal transaction, the cross-process lock and the flush, with today's behaviour as the frozen default, looked up at call time so fault injection through `node:fs` still reaches it; `coordinator-bootstrap-journal.ts` and the enrollment file port call them through it. A substitute can be set only under the test runner. `maintenance/authorization.test.ts`, `coordinator-bootstrap.test.ts` and `coordinator-bootstrap-maintenance-launcher.test.ts` use a stand-in that ignores other processes' locks and does not flush; it keeps one holder per lock file, release on close and failure on a closed descriptor. The one test in those suites that needed another process, the regression test for the 22 October failed promotion, moves to `coordinator-bootstrap-journal-lock.test.ts` as a default-budget wait on the real lock. `coordinator-bootstrap-journal-lock.test.ts` and `coordinator-bootstrap-host.test.ts` exercise the real lock and flush, and one added test asserts the default reaches the drive flush and that a substitute is refused outside a test run. README overview and onboarding are unchanged.
