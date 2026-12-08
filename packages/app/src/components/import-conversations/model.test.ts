@@ -10,10 +10,12 @@ import {
   resolveChosenEntries,
   retrySelection,
   summarizeRun,
+  threadToOpenAfterRun,
   toggleGroupPicked,
   toSelection,
 } from "./model";
-import { flowReducer, initialFlowState, type FlowState } from "./flow";
+import { type FlowAction, flowReducer, initialFlowState, type FlowState } from "./flow";
+import { runConversationImport } from "./run";
 
 const NOW = Date.parse("2026-12-07T12:00:00.000Z");
 const DAY = 24 * 60 * 60 * 1000;
@@ -86,7 +88,7 @@ describe("bring in conversations: what is sent", () => {
     ]);
   });
 
-  it("starts exactly the plan the check showed, without new projects left out", () => {
+  it("starts exactly the plan the check showed, within the current choice", () => {
     const dryRun = {
       items: [
         item("a", "will_import"),
@@ -94,10 +96,13 @@ describe("bring in conversations: what is sent", () => {
         item("c", "will_import", {
           placement: { projectId: null, projectName: "cli-prototype", placement: "new_project" },
         }),
+        // A late answer that belonged to an earlier choice.
+        item("dropped", "will_import"),
       ],
     };
+    const choice = toSelection([item("a", "x"), item("live", "x"), item("c", "x")]);
     const handles = (leaveOut: boolean) =>
-      planSelection(dryRun, leaveOut).map((selection) => selection.providerHandleId);
+      planSelection(dryRun, leaveOut, choice).map((selection) => selection.providerHandleId);
     expect(handles(false)).toEqual(["a", "c"]);
     expect(handles(true)).toEqual(["a"]);
   });
@@ -163,7 +168,7 @@ describe("bring in conversations: a run", () => {
       attempt: 2,
       items: [item("c", "skipped", { reason: "in_vorteo", agentId: "agent-c" })],
     });
-    const summary = summarizeRun(state.run!.results, state.run!.lostBefore, new Map());
+    const summary = summarizeRun(state.run!.results, state.run!, new Map());
     expect(summary.verified).toBe(1);
     expect(summary.unconfirmed.map((unconfirmed) => unconfirmed.key)).toEqual([
       "claude:b",
@@ -179,18 +184,106 @@ describe("bring in conversations: a run", () => {
         item("a", "imported", { verified: true, agentId: "agent-a" }),
         item("gone", "skipped", { reason: "not_found" }),
         item("live", "skipped", { reason: "in_use" }),
+        // Its project went away after the check; the owner had not left it out.
+        item("moved", "skipped", { reason: "new_project_skipped" }),
         item("f", "failed", { reason: "import_failed", message: "Provider refused" }),
       ].map((result) => [getSessionKey(result), result]),
     );
     const summary = summarizeRun(
       results,
-      new Set(),
+      { lostBefore: new Set(), failedBefore: new Set() },
       new Map([["claude:a", "/work/billing-service"]]),
     );
-    expect(summary).toMatchObject({ verified: 1, changed: 1, missing: 1 });
+    expect(summary).toMatchObject({ verified: 1, changed: 2, missing: 1 });
     expect(summary.failures.map((failure) => failure.key)).toEqual(["claude:f"]);
     expect(summary.projects).toEqual([
       expect.objectContaining({ name: "billing-service", count: 1, agentId: "agent-a" }),
     ]);
+  });
+});
+
+describe("bring in conversations: talking to the Host", () => {
+  const sent = ["a", "b", "c"].map((id) => ({
+    providerId: "claude",
+    providerHandleId: id,
+    programId: "claude",
+    title: id,
+  }));
+
+  /** Runs one attempt against a client that answers a, then fails the request. */
+  async function runUntil(error: Error, state: FlowState = initialFlowState, attempt = 1) {
+    let next = state;
+    const dispatch = (action: FlowAction) => {
+      next = flowReducer(next, action);
+    };
+    await runConversationImport({
+      client: {
+        importConversations: async (_input, options) => {
+          options?.onItem?.(item("a", "imported", { verified: true, agentId: "agent-a" }), 1, 3);
+          throw error;
+        },
+      },
+      attempt,
+      toSend: sent,
+      sent,
+      newProjects: "create",
+      dispatch,
+    });
+    return next;
+  }
+
+  it("shows the Host's own reason when it refuses, and leaves only a dropped connection open", async () => {
+    const refused = await runUntil(new Error("Could not list Claude sessions"));
+    expect(refused.run!.results.get("claude:a")).toMatchObject({ outcome: "imported" });
+    expect(refused.run!.results.get("claude:b")).toMatchObject({
+      reason: "import_failed",
+      message: "Could not list Claude sessions",
+    });
+    expect(refused.run!.lostBefore.size).toBe(0);
+
+    const dropped = await runUntil(
+      Object.assign(new Error("Connection lost"), { code: "DAEMON_CONNECTION_LOST" }),
+    );
+    expect(dropped.run!.results.get("claude:b")).toMatchObject({ reason: "connection_lost" });
+    expect([...dropped.run!.lostBefore].sort()).toEqual(["claude:b", "claude:c"]);
+  });
+
+  it("counts a conversation that failed and then reads as in Vorteo as brought in but unconfirmed", async () => {
+    let state = await runUntil(new Error("EACCES: permission denied"));
+    state = flowReducer(state, { type: "runStarted", attempt: 2, total: 2, newProjects: "create" });
+    state = flowReducer(state, {
+      type: "runFinished",
+      attempt: 2,
+      items: ["b", "c"].map((id) =>
+        item(id, "skipped", {
+          reason: "in_vorteo",
+          agentId: `agent-${id}`,
+          placement: {
+            projectId: "prj_upload",
+            projectName: "upload-gateway",
+            placement: "new_project",
+          },
+        }),
+      ),
+    });
+    const summary = summarizeRun(state.run!.results, state.run!, new Map());
+    expect(summary.changed).toBe(0);
+    expect(summary.unconfirmed.map((unconfirmed) => unconfirmed.key)).toEqual([
+      "claude:b",
+      "claude:c",
+    ]);
+    // The owner can still go to the project those threads are in.
+    expect(summary.projects).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ name: "upload-gateway", count: 0, unconfirmed: 2 }),
+      ]),
+    );
+  });
+
+  it("opens a single brought-in thread only on a first run, never on a retry", () => {
+    const one = [item("a", "imported", { verified: true, agentId: "agent-a" })];
+    const toSend = toSelection(one);
+    expect(threadToOpenAfterRun({ toSend, items: one, retry: false })?.agentId).toBe("agent-a");
+    expect(threadToOpenAfterRun({ toSend, items: one, retry: true })).toBeNull();
   });
 });

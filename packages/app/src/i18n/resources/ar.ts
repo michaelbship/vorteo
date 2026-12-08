@@ -498,6 +498,7 @@ export const ar: TranslationResources = {
     profileSwitch: en.message.profileSwitch,
   },
   importConversations: {
+    offline: "لا يستطيع Vorteo الوصول إلى الخادم الآن. سيتابع عند عودة الاتصال.",
     title: "إحضار المحادثات",
     stepTitle: "إحضار المحادثات · الخطوة {{step}} من {{total}}",
     untitled: "جلسة بلا عنوان",
@@ -661,8 +662,12 @@ export const ar: TranslationResources = {
       newThreads: "سلاسل جديدة: {{count}}",
       newThreads_one: "سلاسل جديدة: {{count}}",
       newThreads_other: "سلاسل جديدة: {{count}}",
+      notConfirmedThreads: "سلاسل غير مؤكدة: {{count}}",
+      notConfirmedThreads_one: "سلاسل غير مؤكدة: {{count}}",
+      notConfirmedThreads_other: "سلاسل غير مؤكدة: {{count}}",
       summary: "تم إحضار {{done}} من {{total}}",
       reason: {
+        afterFailure: "تركت المحاولة السابقة سلسلة لها، لكن Vorteo لم يتمكن من تأكيدها",
         notVerified: "أُحضرت، لكن تعذّر على Vorteo تأكيدها",
         importFailed: "{{message}}",
         connectionLost: "انقطع الاتصال قبل أن يرد الخادم؛ قد تصل لاحقًا",

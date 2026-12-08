@@ -562,6 +562,7 @@ export const zhCN: TranslationResources = {
     profileSwitch: en.message.profileSwitch,
   },
   importConversations: {
+    offline: "Vorteo 现在无法连接服务器。连接恢复后会继续。",
     title: "导入对话",
     stepTitle: "导入对话 · 第 {{step}} 步，共 {{total}} 步",
     untitled: "未命名会话",
@@ -725,8 +726,12 @@ export const zhCN: TranslationResources = {
       newThreads: "{{count}} 个新线程",
       newThreads_one: "{{count}} 个新线程",
       newThreads_other: "{{count}} 个新线程",
+      notConfirmedThreads: "{{count}} 个线程未确认",
+      notConfirmedThreads_one: "{{count}} 个线程未确认",
+      notConfirmedThreads_other: "{{count}} 个线程未确认",
       summary: "已导入 {{done}} / {{total}}",
       reason: {
+        afterFailure: "上一次尝试留下了一个线程，但 Vorteo 无法确认",
         notVerified: "已导入，但 Vorteo 无法确认",
         importFailed: "{{message}}",
         connectionLost: "服务器报告前连接已断开；它可能仍会导入",

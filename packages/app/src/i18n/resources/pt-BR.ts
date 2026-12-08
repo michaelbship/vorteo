@@ -507,6 +507,8 @@ export const ptBR: TranslationResources = {
     profileSwitch: en.message.profileSwitch,
   },
   importConversations: {
+    offline:
+      "O Vorteo não consegue acessar o servidor agora. Isso continua quando a conexão voltar.",
     title: "Trazer conversas",
     stepTitle: "Trazer conversas · etapa {{step}} de {{total}}",
     untitled: "Sessão sem título",
@@ -673,8 +675,13 @@ export const ptBR: TranslationResources = {
       newThreads: "{{count}} conversas novas",
       newThreads_one: "{{count}} conversa nova",
       newThreads_other: "{{count}} conversas novas",
+      notConfirmedThreads: "{{count}} conversas não confirmadas",
+      notConfirmedThreads_one: "{{count}} conversa não confirmada",
+      notConfirmedThreads_other: "{{count}} conversas não confirmadas",
       summary: "{{done}} de {{total}} trazidas",
       reason: {
+        afterFailure:
+          "a tentativa anterior deixou uma conversa para ela, mas o Vorteo não conseguiu confirmá-la",
         notVerified: "trazida, mas o Vorteo não conseguiu confirmá-la",
         importFailed: "{{message}}",
         connectionLost: "a conexão caiu antes de o servidor informar; ela ainda pode chegar",

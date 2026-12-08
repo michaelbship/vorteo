@@ -46,6 +46,7 @@ import {
   selectRecentEntries,
   type SelectionMode,
   summarizeRun,
+  threadToOpenAfterRun,
   toggleEntryPicked,
   toggleGroupPicked,
   toSelection,
@@ -63,6 +64,7 @@ import { useDebouncedValue } from "@/hooks/use-debounced-value";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
 import { useHostRuntimeIsConnected, useHosts } from "@/runtime/host-runtime";
 import { toErrorMessage } from "@/utils/error-messages";
+import { runConversationImport } from "@/components/import-conversations/run";
 
 const SHEET_SNAP_POINTS = ["92%"];
 const STEP_COUNT = 4;
@@ -70,8 +72,6 @@ const STEP_NUMBER = { found: 1, choose: 2, check: 3, run: 4 } as const;
 const NO_PICKED_KEYS: ReadonlySet<string> = new Set();
 /** A typed word is one filter pass, not one per keystroke. */
 const SEARCH_DEBOUNCE_MS = 200;
-/** Results stream in one by one; the screen takes them a few times a second. */
-const RUN_FLUSH_MS = 250;
 const FOUND_STALE_MS = 30_000;
 const EMPTY_SUMMARY: RunSummary = {
   verified: 0,
@@ -128,9 +128,12 @@ function toSent(items: ReadonlyArray<ImportConversationResultItem>): SentConvers
 
 function resolveFoundStatus(
   hasClient: boolean,
+  connected: boolean,
   found: UseQueryResult<ImportConversationsFound>,
 ): FoundStatus {
   if (!hasClient) return "connect-host";
+  // The listing waits for the Host; say why instead of looking busy.
+  if (!connected && !found.data) return "offline";
   if (found.isError) return "failed";
   if (!found.data) return "loading";
   return found.data.conversations.length > 0 ? "found" : "nothing-found";
@@ -242,7 +245,8 @@ function useCheck(input: {
     dataShape: "value",
     staleTimeMs: 0,
   });
-  const ready = check.data !== undefined && !check.isFetching;
+  // A failed re-check keeps the earlier answer as data; only a fresh success counts.
+  const ready = check.status === "success" && !check.isFetching;
   const plan = useMemo(
     () => (check.data ? buildImportPlan(check.data, input.leaveOutNewProjects) : null),
     [check.data, input.leaveOutNewProjects],
@@ -250,62 +254,45 @@ function useCheck(input: {
   return { check, ready, plan };
 }
 
-/** Starts a run or a retry and feeds its streamed results to the flow. */
+/** Starts a run or a retry; the run itself is a plain function in run.ts. */
 function useRunImport(input: {
   client: ImportConversationsClient | null;
   connected: boolean;
   dispatch: Dispatch<FlowAction>;
-  onSettled: (
-    toSend: ConversationSelection[],
-    items: ReadonlyArray<ImportConversationResultItem>,
-  ) => void;
+  onSettled: (settled: {
+    toSend: ConversationSelection[];
+    items: ReadonlyArray<ImportConversationResultItem>;
+    retry: boolean;
+  }) => void;
 }) {
   const { client, connected, dispatch, onSettled } = input;
   const runningRef = useRef(false);
   const attemptsRef = useRef(0);
   const runImport = useCallback(
-    async (
-      toSend: ConversationSelection[],
-      sent: SentConversation[],
-      newProjects: "create" | "skip",
-    ) => {
+    async (run: {
+      toSend: ConversationSelection[];
+      sent: SentConversation[];
+      newProjects: "create" | "skip";
+      retry: boolean;
+    }) => {
       // One run at a time, and only while the Host can hear it.
-      if (!client || runningRef.current || !connected || toSend.length === 0) return;
+      if (!client || runningRef.current || !connected || run.toSend.length === 0) return;
       runningRef.current = true;
       attemptsRef.current += 1;
-      const attempt = attemptsRef.current;
-      dispatch({ type: "runStarted", attempt, total: toSend.length, newProjects });
-      let buffered: ImportConversationResultItem[] = [];
-      let answered = 0;
-      const flush = () => {
-        if (buffered.length === 0) return;
-        dispatch({ type: "runItems", attempt, items: buffered, done: answered });
-        buffered = [];
-      };
-      const timer = setInterval(flush, RUN_FLUSH_MS);
       let items: ReadonlyArray<ImportConversationResultItem> = [];
       try {
-        const result = await client.importConversations(
-          { conversations: toSend, newProjects },
-          {
-            onItem: (item, completed) => {
-              buffered.push(item);
-              answered = completed;
-            },
-          },
-        );
-        items = result.items;
-        clearInterval(timer);
-        flush();
-        dispatch({ type: "runFinished", attempt, items });
-      } catch (error) {
-        clearInterval(timer);
-        flush();
-        dispatch({ type: "runLost", attempt, sent, message: toErrorMessage(error) });
+        items = await runConversationImport({
+          client,
+          attempt: attemptsRef.current,
+          toSend: run.toSend,
+          sent: run.sent,
+          newProjects: run.newProjects,
+          dispatch,
+        });
       } finally {
         runningRef.current = false;
       }
-      onSettled(toSend, items);
+      onSettled({ toSend: run.toSend, items, retry: run.retry });
     },
     [client, connected, dispatch, onSettled],
   );
@@ -523,15 +510,29 @@ function SheetFooter(props: {
   );
 }
 
-function CheckPending({ error, onRetry }: { error: Error | null; onRetry: () => void }) {
+function checkPendingText(
+  t: (key: string, options?: Record<string, unknown>) => string,
+  error: Error | null,
+  connected: boolean,
+): string {
+  if (error) return t("importConversations.check.failed", { message: toErrorMessage(error) });
+  // The check waits for the Host; say why instead of looking busy.
+  return connected ? t("importConversations.check.checking") : t("importConversations.offline");
+}
+
+function CheckPending({
+  error,
+  connected,
+  onRetry,
+}: {
+  error: Error | null;
+  connected: boolean;
+  onRetry: () => void;
+}) {
   const { t } = useTranslation();
   return (
     <View style={styles.checkStatus} testID="import-conversations-checking">
-      <Text style={styles.statusText}>
-        {error
-          ? t("importConversations.check.failed", { message: toErrorMessage(error) })
-          : t("importConversations.check.checking")}
-      </Text>
+      <Text style={styles.statusText}>{checkPendingText(t, error, connected)}</Text>
       {error ? (
         <Button
           variant="ghost"
@@ -636,12 +637,18 @@ export function ImportConversationsSheet({
 
   const { cwdByKey, findKey } = found;
   const handleRunSettled = useCallback(
-    async (toSend: ConversationSelection[], items: ReadonlyArray<ImportConversationResultItem>) => {
+    async ({
+      toSend,
+      items,
+      retry,
+    }: {
+      toSend: ConversationSelection[];
+      items: ReadonlyArray<ImportConversationResultItem>;
+      retry: boolean;
+    }) => {
       void queryClient.invalidateQueries({ queryKey: findKey });
-      // One conversation that worked needs no report: open it, as importing one always has.
-      const [only] = items;
-      if (toSend.length !== 1 || items.length !== 1 || !only?.verified || !only.agentId) return;
-      if (!visibleRef.current) return;
+      const only = threadToOpenAfterRun({ toSend, items, retry });
+      if (!only?.agentId || !visibleRef.current) return;
       const opened = await onOpenThread({
         id: only.agentId,
         cwd: cwdByKey.get(getSessionKey(only)) ?? "",
@@ -673,16 +680,21 @@ export function ImportConversationsSheet({
   const handleStartRun = useCallback(() => {
     if (!check.data || !checkReady) return;
     const dryRun: ImportConversationsResult = check.data;
-    const toSend = planSelection(dryRun, state.leaveOutNewProjects);
+    const toSend = planSelection(dryRun, state.leaveOutNewProjects, choice.selection);
     const planned = new Set(toSend.map(getSessionKey));
     const sent = toSent(dryRun.items.filter((item) => planned.has(getSessionKey(item))));
-    void runImport(toSend, sent, state.leaveOutNewProjects ? "skip" : "create");
-  }, [check.data, checkReady, runImport, state.leaveOutNewProjects]);
+    void runImport({
+      toSend,
+      sent,
+      newProjects: state.leaveOutNewProjects ? "skip" : "create",
+      retry: false,
+    });
+  }, [check.data, checkReady, choice.selection, runImport, state.leaveOutNewProjects]);
 
   const summary = useMemo(
     () =>
       state.run && !state.run.running
-        ? summarizeRun(state.run.results, state.run.lostBefore, cwdByKey)
+        ? summarizeRun(state.run.results, state.run, cwdByKey)
         : EMPTY_SUMMARY,
     [cwdByKey, state.run],
   );
@@ -694,7 +706,7 @@ export function ImportConversationsSheet({
     const sent = toSent(
       [...state.run.results.values()].filter((item) => keys.has(getSessionKey(item))),
     );
-    void runImport(toSend, sent, state.run.newProjects);
+    void runImport({ toSend, sent, newProjects: state.run.newProjects, retry: true });
   }, [runImport, state.run]);
 
   const handleOpenProject = useCallback(
@@ -818,7 +830,7 @@ export function ImportConversationsSheet({
         {state.step === "found" ? (
           <FoundStep
             serverId={serverId}
-            status={resolveFoundStatus(Boolean(client), found.found)}
+            status={resolveFoundStatus(Boolean(client), connected, found.found)}
             hostLabel={hostLabel}
             nameHost={hosts.length > 1}
             programs={found.programs}
@@ -862,7 +874,11 @@ export function ImportConversationsSheet({
           />
         ) : null}
         {state.step === "check" && !checkReady ? (
-          <CheckPending error={check.isError ? check.error : null} onRetry={handleRetryCheck} />
+          <CheckPending
+            error={check.isError ? check.error : null}
+            connected={connected}
+            onRetry={handleRetryCheck}
+          />
         ) : null}
         {state.step === "run" && state.run ? (
           <RunStep

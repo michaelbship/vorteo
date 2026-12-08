@@ -478,6 +478,7 @@ export const ja: TranslationResources = {
     profileSwitch: en.message.profileSwitch,
   },
   importConversations: {
+    offline: "Vorteo は今サーバーに接続できません。接続が戻ると続きます。",
     title: "会話を取り込む",
     stepTitle: "会話を取り込む · ステップ {{step}} / {{total}}",
     untitled: "無題のセッション",
@@ -643,8 +644,12 @@ export const ja: TranslationResources = {
       newThreads: "新しいスレッド {{count}} 件",
       newThreads_one: "新しいスレッド {{count}} 件",
       newThreads_other: "新しいスレッド {{count}} 件",
+      notConfirmedThreads: "未確認のスレッド {{count}} 件",
+      notConfirmedThreads_one: "未確認のスレッド {{count}} 件",
+      notConfirmedThreads_other: "未確認のスレッド {{count}} 件",
       summary: "{{total}} 件中 {{done}} 件を取り込みました",
       reason: {
+        afterFailure: "前回の試行でスレッドが残りましたが、Vorteo は確認できませんでした",
         notVerified: "取り込みましたが、Vorteo が確認できませんでした",
         importFailed: "{{message}}",
         connectionLost: "サーバーの報告前に接続が切れました。まだ取り込まれる可能性があります",

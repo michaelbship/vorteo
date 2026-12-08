@@ -26,6 +26,8 @@ export interface RunState {
   results: ReadonlyMap<string, ImportConversationResultItem>;
   /** Conversations whose outcome a lost connection hid at some point. */
   lostBefore: ReadonlySet<string>;
+  /** Conversations that ended an earlier attempt with no thread. */
+  failedBefore: ReadonlySet<string>;
   /** Conversations the Host has answered for in the current attempt. */
   answered: ReadonlySet<string>;
 }
@@ -77,7 +79,15 @@ type RunAction =
     }
   | { type: "runFinished"; attempt: number; items: ReadonlyArray<ImportConversationResultItem> }
   | {
+      /** The connection dropped: what the Host had not answered may still come in. */
       type: "runLost";
+      attempt: number;
+      sent: ReadonlyArray<SentConversation>;
+      message: string;
+    }
+  | {
+      /** The Host refused the whole request: what it had not answered did not come in. */
+      type: "runFailed";
       attempt: number;
       sent: ReadonlyArray<SentConversation>;
       message: string;
@@ -105,6 +115,7 @@ const RUN_ACTIONS = new Set<FlowAction["type"]>([
   "runItems",
   "runFinished",
   "runLost",
+  "runFailed",
 ]);
 
 export function flowReducer(state: FlowState, action: FlowAction): FlowState {
@@ -166,6 +177,7 @@ function runReducer(state: FlowState, action: RunAction): FlowState {
         done: 0,
         results: state.run?.results ?? new Map(),
         lostBefore: state.run?.lostBefore ?? new Set(),
+        failedBefore: endedWithoutThread(state.run),
         answered: new Set(),
       },
     };
@@ -196,18 +208,44 @@ function runReducer(state: FlowState, action: RunAction): FlowState {
         },
       };
     case "runLost":
-      return { ...state, run: markUnanswered(run, action.sent, action.message) };
+      return {
+        ...state,
+        run: markUnanswered(run, action.sent, {
+          reason: "connection_lost",
+          message: action.message,
+          lost: true,
+        }),
+      };
+    case "runFailed":
+      return {
+        ...state,
+        run: markUnanswered(run, action.sent, {
+          reason: "import_failed",
+          message: action.message,
+          lost: false,
+        }),
+      };
   }
+}
+
+/** Conversations an attempt so far left with no thread, which a later answer may still explain. */
+function endedWithoutThread(run: RunState | null): Set<string> {
+  const keys = new Set(run?.failedBefore ?? []);
+  for (const [key, item] of run?.results ?? []) {
+    if (item.outcome !== "imported" && item.outcome !== "skipped" && !item.agentId) keys.add(key);
+  }
+  return keys;
 }
 
 /**
  * What the Host reported stands. Only conversations it had not answered for in
- * this attempt become unknown: the Host may still be bringing them in.
+ * this attempt change: after a lost connection they are unknown, as the Host may
+ * still be bringing them in; after a refusal they carry the Host's reason.
  */
 function markUnanswered(
   run: RunState,
   sent: ReadonlyArray<SentConversation>,
-  message: string,
+  ending: { reason: "connection_lost" | "import_failed"; message: string; lost: boolean },
 ): RunState {
   const results = new Map(run.results);
   const lostBefore = new Set(run.lostBefore);
@@ -220,10 +258,10 @@ function markUnanswered(
       programId: conversation.programId,
       title: conversation.title,
       outcome: "failed",
-      reason: "connection_lost",
-      message,
+      reason: ending.reason,
+      message: ending.message,
     });
-    lostBefore.add(key);
+    if (ending.lost) lostBefore.add(key);
   }
   return { ...run, running: false, results, lostBefore };
 }

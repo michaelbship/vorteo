@@ -472,6 +472,7 @@ export const ko: TranslationResources = {
     profileSwitch: en.message.profileSwitch,
   },
   importConversations: {
+    offline: "Vorteo가 지금 서버에 연결할 수 없습니다. 다시 연결되면 이어서 진행합니다.",
     title: "대화 가져오기",
     stepTitle: "대화 가져오기 · {{total}}단계 중 {{step}}단계",
     untitled: "제목 없는 세션",
@@ -637,8 +638,12 @@ export const ko: TranslationResources = {
       newThreads: "새 스레드 {{count}}개",
       newThreads_one: "새 스레드 {{count}}개",
       newThreads_other: "새 스레드 {{count}}개",
+      notConfirmedThreads: "확인되지 않은 스레드 {{count}}개",
+      notConfirmedThreads_one: "확인되지 않은 스레드 {{count}}개",
+      notConfirmedThreads_other: "확인되지 않은 스레드 {{count}}개",
       summary: "{{total}}개 중 {{done}}개 가져옴",
       reason: {
+        afterFailure: "이전 시도에서 스레드가 남았지만 Vorteo가 확인하지 못했습니다",
         notVerified: "가져왔지만 Vorteo가 확인하지 못했습니다",
         importFailed: "{{message}}",
         connectionLost: "서버가 알리기 전에 연결이 끊겼습니다. 아직 가져와질 수 있습니다",

@@ -1,6 +1,7 @@
-import { useCallback } from "react";
+import { useCallback, useMemo } from "react";
 import { Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
+import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { settingsStyles } from "@/styles/settings";
@@ -10,29 +11,25 @@ import {
   StepHeading,
   ThemedCheck,
   ThemedChevronRight,
-  ThemedTriangleAlert,
 } from "@/components/import-conversations/parts";
-import {
-  dangerColor,
-  mutedColor,
-  styles,
-  successColor,
-  warningColor,
-} from "@/components/import-conversations/styles";
+import { mutedSmallIcon, styles, successColor } from "@/components/import-conversations/styles";
 
+/** Each conversation on its own line, its reason below: a long Host error never hides whose it is. */
 function ResultList({ items, kind }: { items: ReadonlyArray<RunFailure>; kind: string }) {
-  return items.map((item) => (
-    <Text
-      key={item.key}
-      style={styles.failedLine}
-      // A Host error can carry a long path; three lines keep the list readable on a phone.
-      numberOfLines={3}
-      testID={`import-conversations-${kind}-${item.key}`}
-    >
-      <Text style={styles.failedTitle}>{item.title}</Text>
-      {`: ${item.reason}`}
-    </Text>
-  ));
+  return (
+    <View style={styles.resultList}>
+      {items.map((item) => (
+        <View key={item.key} testID={`import-conversations-${kind}-${item.key}`}>
+          <Text style={styles.rowTitle} numberOfLines={1}>
+            {item.title}
+          </Text>
+          <Text style={styles.resultReason} numberOfLines={3}>
+            {item.reason}
+          </Text>
+        </View>
+      ))}
+    </View>
+  );
 }
 
 function RunProjectRow({
@@ -52,14 +49,21 @@ function RunProjectRow({
       testID={`import-conversations-open-project-${project.name}`}
     >
       <View style={styles.cardHeadText}>
-        <Text style={styles.cardTitle} numberOfLines={1}>
+        <Text style={styles.rowTitle} numberOfLines={1}>
           {project.name}
         </Text>
-        <Text style={styles.cardSubtitle}>
-          {t("importConversations.run.newThreads", { count: project.count })}
-        </Text>
+        {project.count > 0 ? (
+          <Text style={styles.cardSubtitle}>
+            {t("importConversations.run.newThreads", { count: project.count })}
+          </Text>
+        ) : null}
+        {project.unconfirmed > 0 ? (
+          <Text style={styles.cardSubtitle}>
+            {t("importConversations.run.notConfirmedThreads", { count: project.unconfirmed })}
+          </Text>
+        ) : null}
       </View>
-      <ThemedChevronRight size={18} uniProps={mutedColor} />
+      <ThemedChevronRight uniProps={mutedSmallIcon} />
     </PressHighlight>
   );
 }
@@ -86,6 +90,14 @@ export function RunStep({
   onOpenProject: (project: RunProject) => void;
 }) {
   const { t } = useTranslation();
+  const failureList = useMemo(
+    () => <ResultList items={summary.failures} kind="failed" />,
+    [summary.failures],
+  );
+  const unconfirmedList = useMemo(
+    () => <ResultList items={summary.unconfirmed} kind="unconfirmed" />,
+    [summary.unconfirmed],
+  );
   if (running) {
     return (
       <>
@@ -119,15 +131,12 @@ export function RunStep({
       </View>
       {summary.failures.length > 0 ? (
         <>
-          <View style={[styles.note, styles.noteDanger]} testID="import-conversations-failures">
-            <ThemedTriangleAlert size={18} uniProps={dangerColor} />
-            <View style={styles.cardHeadText}>
-              <Text style={styles.failedTitle}>
-                {t("importConversations.run.failed", { count: summary.failures.length })}
-              </Text>
-              <ResultList items={summary.failures} kind="failed" />
-            </View>
-          </View>
+          <Alert
+            variant="error"
+            title={t("importConversations.run.failed", { count: summary.failures.length })}
+            description={failureList}
+            testID="import-conversations-failures"
+          />
           <Button
             variant="outline"
             disabled={!connected}
@@ -144,15 +153,12 @@ export function RunStep({
         </>
       ) : null}
       {summary.unconfirmed.length > 0 ? (
-        <View style={[styles.note, styles.noteWarning]} testID="import-conversations-unconfirmed">
-          <ThemedTriangleAlert size={18} uniProps={warningColor} />
-          <View style={styles.cardHeadText}>
-            <Text style={styles.failedTitle}>
-              {t("importConversations.run.unconfirmed", { count: summary.unconfirmed.length })}
-            </Text>
-            <ResultList items={summary.unconfirmed} kind="unconfirmed" />
-          </View>
-        </View>
+        <Alert
+          variant="warning"
+          title={t("importConversations.run.unconfirmed", { count: summary.unconfirmed.length })}
+          description={unconfirmedList}
+          testID="import-conversations-unconfirmed"
+        />
       ) : null}
       {summary.changed > 0 ? (
         <Text style={styles.footnote} testID="import-conversations-skipped">
