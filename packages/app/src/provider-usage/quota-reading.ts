@@ -83,6 +83,57 @@ function leastLeft(windows: ReadableWindow[]): ReadableWindow | null {
   return sorted[0] ?? null;
 }
 
+/** What the model-limit rule needs to know about a window, whatever its shape. */
+export interface ModelLimitFacts {
+  family: ClaudeModelFamily | null | undefined;
+  /** Percent left. */
+  left: number;
+  resetsAt: string | null | undefined;
+}
+
+export interface ModelLimitSplit<Window> {
+  /** The windows that limit the whole account: those without a model, else all of them. */
+  accountWide: Window[];
+  /** Each model's own window that is strictly below the account's least left, least left first. */
+  modelLimits: Window[];
+  /** True when the account reports only per-model windows, so nothing stands for the whole. */
+  perModelOnly: boolean;
+}
+
+/**
+ * The one rule for a Claude account's per-model limits, for any window shape. Pass only windows
+ * that limit ordinary work and state a percent left. A model's window counts against the whole
+ * account only when the account reports nothing account-wide; otherwise it is that model's own
+ * limit, worth showing only while it is below the account's.
+ */
+export function splitModelLimits<Window>(
+  windows: readonly Window[],
+  read: (window: Window) => ModelLimitFacts,
+): ModelLimitSplit<Window> {
+  const wide = windows.filter((window) => !read(window).family);
+  if (wide.length === 0) {
+    return { accountWide: [...windows], modelLimits: [], perModelOnly: windows.length > 0 };
+  }
+  const floor = Math.min(...wide.map((window) => read(window).left));
+  const resetOf = (window: Window) => {
+    const { resetsAt } = read(window);
+    const time = resetsAt ? Date.parse(resetsAt) : NaN;
+    return Number.isFinite(time) ? time : Infinity;
+  };
+  const modelLimits = windows
+    .filter((window) => read(window).family && read(window).left < floor)
+    .sort(
+      (left, right) =>
+        read(left).left - read(right).left || compareTimes(resetOf(left), resetOf(right)),
+    );
+  return { accountWide: wide, modelLimits, perModelOnly: false };
+}
+
+function compareTimes(left: number, right: number): number {
+  if (left === right) return 0;
+  return left < right ? -1 : 1;
+}
+
 export interface ModelAwareLimits {
   /** The window that limits this model: the account's, or the model's own when that is lower. */
   window: ReadableWindow | null;
@@ -105,16 +156,16 @@ export function modelAwareLimits(
   model?: string | null,
 ): ModelAwareLimits {
   const windows = readableWindows(usage);
-  const accountWide = windows.filter((window) => !window.claudeModelFamily);
+  const { accountWide, modelLimits, perModelOnly } = splitModelLimits(windows, (window) => ({
+    family: window.claudeModelFamily,
+    left: window.remainingPct,
+    resetsAt: window.resetsAt,
+  }));
   // A reading made only of per-model windows has no account-wide number to stand on.
-  if (accountWide.length === 0) {
+  if (perModelOnly) {
     return { window: leastLeft(windows), accountWindow: null, modelLimit: null, modelLimits: [] };
   }
   const accountWindow = leastLeft(accountWide);
-  const accountLeft = accountWindow?.remainingPct ?? 100;
-  const modelLimits = windows
-    .filter((window) => window.claudeModelFamily && window.remainingPct < accountLeft)
-    .sort((left, right) => left.remainingPct - right.remainingPct || compareResets(left, right));
   const family = claudeModelFamilyOf(model);
   const modelLimit = family
     ? (modelLimits.find((window) => window.claudeModelFamily === family) ?? null)
