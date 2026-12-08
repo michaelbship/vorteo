@@ -187,6 +187,8 @@ import {
   THINKING_APPLIES_NEXT_TURN_NOTICE,
 } from "../provider-notices.js";
 import type { WorkspaceGitService } from "../../workspace-git-service.js";
+import { findCodexRollout, lastCodexTurnSettings } from "./codex-rollout-settings.js";
+import { readSessionFileSettings } from "./session-file-settings.js";
 import {
   applyCodexToolPolicy,
   CodexProviderOptionsSchema,
@@ -9123,7 +9125,19 @@ export class CodexAppServerAgentClient implements AgentClient {
       request: input,
       context,
       resumeSession: this.resumeSession.bind(this),
+      // After the public-history check above, so a private rollout is never read for settings.
+      readSettings: () => this.readConversationSettings(input, context.launchContext?.env),
     });
+  }
+
+  /** The rollout's last turn model and effort; null when the thread's file is not found. */
+  async readConversationSettings(
+    input: ImportProviderSessionInput,
+    launchEnv?: Record<string, string>,
+  ) {
+    const home = resolveCodexHomeDir(buildCodexAppServerEnv(this.runtimeSettings, launchEnv));
+    const rollout = await findCodexRollout(home, input.providerHandleId);
+    return rollout ? await readSessionFileSettings(rollout, lastCodexTurnSettings) : null;
   }
 
   async assertPublicHistory(

@@ -2745,6 +2745,8 @@ export class VoiceAssistantWebSocketServer {
         // COMPAT(agentReplyModel): added in Vorteo 2026-12; retain until the client floor includes it,
         // revisit after 2027-06-05.
         agentReplyModel: true,
+        // COMPAT(agentDefaultModel): added 2026-12-08; retain until the client floor includes it, after 2027-06-08.
+        agentDefaultModel: true,
         // COMPAT(agentQuestions): added in v0.11.0-beta.3.vorteo.690; retain until the client floor includes it.
         agentQuestions: true,
         // COMPAT(agentQuestionInputs): added November 2026; retain until the client floor includes it.
