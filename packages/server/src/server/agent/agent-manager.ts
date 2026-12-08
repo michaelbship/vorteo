@@ -10056,9 +10056,11 @@ export class AgentManager {
       this.prepareAgentForClosure(agent, "Import failed");
       await this.closeUnregisteredSession(session);
     }
+    // In memory first, tool policy included, so a storage error below cannot skip it.
+    this.discardRetainedAgentState(agentId);
     try {
       const saved = await this.registry?.get(agentId);
-      await this.deleteAgentState(agentId);
+      await this.deleteCommittedTimeline(agentId);
       if (saved) {
         await this.registry?.remove(agentId);
         this.notifyAgentRemoved(saved);
