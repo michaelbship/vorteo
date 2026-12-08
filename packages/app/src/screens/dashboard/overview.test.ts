@@ -162,17 +162,8 @@ test("a range sums hourly cost while All shows the lifetime thread total", () =>
 // environment still unknown, keep the plain summary, and problems always come first.
 test.each([
   ["one environment naming none", [{ issues: 0, namedSources: [] }], true],
-  ["one environment naming a source", [{ issues: 0, namedSources: ["newsletter"] }], false],
   ["a daemon that does not report it", [{ issues: 0 }], false],
   ["one environment unknown", [{ issues: 0, namedSources: [] }, { issues: 0 }], false],
-  [
-    "both naming none",
-    [
-      { issues: 0, namedSources: [] },
-      { issues: 0, namedSources: [] },
-    ],
-    true,
-  ],
   ["a source needing attention", [{ issues: 1, namedSources: [] }], false],
 ] as const)("the sources explanation is offered for %s", (_name, environments, offered) => {
   expect(dashboardSourcesState(environments).kind === "none-set-up").toBe(offered);

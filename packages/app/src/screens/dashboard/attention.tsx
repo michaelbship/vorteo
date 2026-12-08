@@ -78,8 +78,10 @@ function SourcesExplainer() {
         · Cloudflare Analytics Engine: players and sessions for a game.
       </Text>
       <Text style={styles.label}>
-        Each is set up in a private settings file on the daemon, with its key in a file you place
-        yourself. An agent on the Host can help you set one up.
+        Each is named in a private settings file on the daemon. Repositories use the GitHub sign-in
+        on the daemon; the newsletter and analytics sources read their key from a file you place
+        yourself. A new source appears at the next hourly collection. An agent on this installation
+        can help you set one up.
       </Text>
     </View>
   );
