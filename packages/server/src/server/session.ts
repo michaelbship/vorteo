@@ -254,6 +254,7 @@ import {
   normalizeImportAgentRequest,
 } from "./agent/import-sessions.js";
 import {
+  CONVERSATION_IMPORT_KEEPALIVE_MS,
   type ConversationImportDeps,
   findImportableConversations,
   importConversations,
@@ -6841,13 +6842,30 @@ export class Session {
   ): Promise<void> {
     // A real run can be stopped, from this connection or one that replaced it.
     const run = msg.dryRun ? null : trackConversationImportRun(msg.requestId);
+    // A long conversation, or a run waiting behind another batch, sends no results for a while;
+    // a client that understands keep-alives hears every minute that the run is still going.
+    const progress = { completed: 0, total: 0 };
+    const keepAlive =
+      run && this.clientCapabilities.has(CLIENT_CAPS.conversationImportKeepAlive)
+        ? setInterval(
+            () =>
+              this.emit({
+                type: "agent.import.import_conversations.update",
+                payload: { requestId: msg.requestId, ...progress },
+              }),
+            CONVERSATION_IMPORT_KEEPALIVE_MS,
+          )
+        : null;
     try {
       const result = await importConversations(this.conversationImportDeps(), msg, {
-        onItem: (item, completed, total) =>
+        onItem: (item, completed, total) => {
+          progress.completed = completed;
+          progress.total = total;
           this.emit({
             type: "agent.import.import_conversations.update",
             payload: { requestId: msg.requestId, item, completed, total },
-          }),
+          });
+        },
         onWorkspaceCreated: (workspace) => this.registerWorkspaceForImportedAgent(workspace),
         ...(run ? { shouldStop: run.shouldStop } : {}),
       });
@@ -6870,6 +6888,7 @@ export class Session {
         },
       });
     } finally {
+      if (keepAlive) clearInterval(keepAlive);
       run?.release();
     }
   }

@@ -11737,7 +11737,7 @@ test("omitting create_agent_request worktree base-ref fields preserves legacy wi
   await expect(createPromise).rejects.toThrow("legacy git shape sentinel");
 });
 
-test("a batch import stays open while results arrive, asks the host to stop, and gives up only after a quiet spell", async () => {
+test("a batch import stays open while results or keep-alives arrive, asks the host to stop, and gives up only after a quiet spell", async () => {
   useHeartbeatClock();
   try {
     const mock = createMockTransport();
@@ -11759,13 +11759,21 @@ test("a batch import stays open while results arrive, asks the host to stop, and
     await connecting;
 
     const stop = new AbortController();
+    const delivered: string[] = [];
     const run = client.importConversations(
       { conversations: [{ providerId: "claude", providerHandleId: "a" }] },
-      { stopSignal: stop.signal },
+      { stopSignal: stop.signal, onItem: (item) => delivered.push(String(item?.providerHandleId)) },
     );
+    let settled = false;
     const outcome = run.then(
-      () => null,
-      (error: unknown) => error,
+      () => {
+        settled = true;
+        return null;
+      },
+      (error: unknown) => {
+        settled = true;
+        return error;
+      },
     );
     // Heartbeat pings share the wire; only session messages matter here.
     const sentMessages = () =>
@@ -11802,6 +11810,21 @@ test("a batch import stays open while results arrive, asks the host to stop, and
         }),
       );
     }
+
+    expect(delivered).toHaveLength(9);
+
+    // A long conversation sends no result for half an hour, only keep-alives without an item.
+    for (let beat = 1; beat <= 3; beat += 1) {
+      await vi.advanceTimersByTimeAsync(10 * 60_000);
+      mock.triggerMessage(
+        wrapSessionMessage({
+          type: "agent.import.import_conversations.update",
+          payload: { requestId, completed: 9, total: 20 },
+        }),
+      );
+    }
+    expect(settled).toBe(false);
+    expect(delivered).toHaveLength(9);
 
     stop.abort();
     expect(sentMessages()).toContainEqual(
