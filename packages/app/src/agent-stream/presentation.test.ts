@@ -867,6 +867,22 @@ describe("machine turn lines", () => {
     },
   );
 
+  it("previews a task notification's summary, not its raw body", () => {
+    // The daemon keeps the raw notification as the row's text for the expanded card and puts the
+    // summary in its label, so stored rows of every age carry both.
+    const item = taskNotification("done");
+    if (item.payload.source !== "agent") throw new Error("Expected agent tool");
+    item.payload.data.detail = {
+      type: "plain_text",
+      label: 'Background command "Rerun the browser scenario" completed (exit code 0)',
+      text: '<task-notification>\n<task-id>b1</task-id>\n<status>completed</status>\n<summary>Background command "Rerun the browser scenario" completed (exit code 0)</summary>\n</task-notification>',
+    };
+    const result = createStreamPresentation()({ ...input, tail: [item] });
+    expect(result.machineTurns.groupsByHostId.get(item.id)?.rows[0]?.preview).toBe(
+      'Background command "Rerun the browser scenario" completed (exit code 0)',
+    );
+  });
+
   it("keeps attention rows and the thread's first row at full weight between groups", () => {
     const [first, second, errored, third] = [
       notification("one"),
