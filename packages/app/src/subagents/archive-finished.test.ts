@@ -74,7 +74,7 @@ describe("createArchiveFinishedSubagents", () => {
     ]);
     const events: string[] = [];
     const archive = createArchiveFinishedSubagents(
-      [provider("native"), paseo("first"), paseo("second", "error"), paseo("resumed")],
+      [provider("native"), paseo("first"), paseo("second"), paseo("resumed")],
       {
         parentAgentId: "parent",
         getManagedSubagent: ({ agentId: id }) => current.get(id),
@@ -117,6 +117,42 @@ describe("createArchiveFinishedSubagents", () => {
     });
     expect(progress).toEqual(["0/4", "1/4", "2/4", "3/4", "4/4"]);
     expect(archive.getState()).toEqual({ eligibleCount: 4, status: { kind: "idle" } });
+  });
+
+  it("leaves failed children for the owner and clears only those that finished cleanly", async () => {
+    // "flipped" looked idle when the track rendered but had failed by the time Clear ran.
+    const current = new Map([
+      ["done", managed("done")],
+      ["broken", managed("broken", "error")],
+      ["flipped", managed("flipped", "error")],
+    ]);
+    const events: string[] = [];
+    const archive = createArchiveFinishedSubagents(
+      [
+        provider("native"),
+        provider("crashed", "failed"),
+        paseo("done"),
+        paseo("broken", "error"),
+        paseo("flipped"),
+      ],
+      {
+        parentAgentId: "parent",
+        getManagedSubagent: ({ agentId: id }) => current.get(id),
+        archiveManagedSubagent: async ({ agentId: id }) => {
+          events.push(`archive:${id}`);
+        },
+        dismissProviderSubagents: (ids) => events.push(`dismiss:${ids.join(",")}`),
+      },
+    );
+
+    expect(archive.getState().eligibleCount).toBe(3);
+    await expect(archive.archiveFinished()).resolves.toEqual({
+      archivedPaseoIds: ["done"],
+      dismissedProviderIds: ["native"],
+      skippedPaseoIds: ["flipped"],
+      failures: [],
+    });
+    expect(events).toEqual(["dismiss:native", "archive:done"]);
   });
 
   it("retains failure through optimistic rollback, retries current rows, and resets for a later eligible-set change", async () => {
@@ -167,12 +203,6 @@ describe("createArchiveFinishedSubagents", () => {
     });
     expect(calls).toEqual(["first", "second"]);
 
-    archive.setRows([paseo("first", "error")]);
-    expect(archive.getState()).toEqual({
-      eligibleCount: 1,
-      status: { kind: "failed", failedCount: 1, totalCount: 1 },
-    });
-
     const retryAttempt = archive.archiveFinished();
     expect(archive.getState()).toEqual({
       eligibleCount: 1,
@@ -196,7 +226,7 @@ describe("createArchiveFinishedSubagents", () => {
     expect(archive.getState()).toEqual({ eligibleCount: 2, status: { kind: "idle" } });
   });
 
-  it("keeps retained failure for eligible status changes and row reorder, then resets on membership change", async () => {
+  it("keeps retained failure for row reorder, then resets on membership change", async () => {
     const firstError = new Error("first failed");
     const secondError = new Error("second failed");
     const current = new Map([
@@ -217,13 +247,13 @@ describe("createArchiveFinishedSubagents", () => {
     await operation;
     archive.setRows([paseo("first"), paseo("second")]);
 
-    archive.setRows([paseo("second", "error"), paseo("first", "error")]);
+    archive.setRows([paseo("second"), paseo("first")]);
     expect(archive.getState()).toEqual({
       eligibleCount: 2,
       status: { kind: "failed", failedCount: 2, totalCount: 2 },
     });
 
-    archive.setRows([paseo("second", "error")]);
+    archive.setRows([paseo("second")]);
     expect(archive.getState()).toEqual({ eligibleCount: 1, status: { kind: "idle" } });
   });
 

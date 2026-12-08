@@ -10,7 +10,7 @@ import {
   STATUS_BUCKET_ORDER,
 } from "@/utils/sidebar-agent-state";
 import type { SubagentRow } from "./select";
-import { isFinishedSubagent } from "./archive-finished";
+import { isClearableSubagent, isFinishedSubagent } from "./archive-finished";
 import { providerSubagentLifecycleStatus } from "./provider-store";
 
 function presentationStatus(row: SubagentRow) {
@@ -227,8 +227,9 @@ function summarizeSubagentStatus(rows: readonly SubagentRow[]): SubagentStatusCo
   });
 }
 
+/** How many children Clear finished would put away; failed ones are left for the owner. */
 export function countFinishedSubagents(rows: readonly SubagentRow[]): number {
-  return rows.filter(isFinishedSubagent).length;
+  return rows.filter(isClearableSubagent).length;
 }
 
 export function resolveRowLabel(title: string | null | undefined): string | null {
