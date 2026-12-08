@@ -2522,7 +2522,13 @@ export function createInstallationServer(
       available: restarts.serviceMaintenanceAvailable(),
       jobs: restarts
         .listServices()
-        .map((job) => maintenanceServiceView(job, _req.query.operationProgress === "1")),
+        .map((job) =>
+          maintenanceServiceView(
+            job,
+            _req.query.operationProgress === "1",
+            _req.query.recoveryLink === "1",
+          ),
+        ),
     });
   });
   app.post("/api/installation/owner/maintenance-services/cancel", (req, res) => {

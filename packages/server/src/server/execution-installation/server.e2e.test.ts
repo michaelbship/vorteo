@@ -468,6 +468,34 @@ test("service maintenance status and cancellation require owner access", async (
     stepStartedAt: job.createdAt,
   });
   expect(progress.jobs[0]).not.toHaveProperty("startedAt");
+  // A failure a later reviewed recovery resolved names that recovery, only to clients that ask,
+  // so System Health can stop counting it; older clients' strict schemas never see the field.
+  const resolved = MaintenanceServiceJobSchema.parse({
+    ...job,
+    id: randomUUID(),
+    proposal: { ...job.proposal },
+    status: "failed",
+    detail: "A later reviewed recovery verified service readiness.",
+    resolvedBy: {
+      requestId: randomUUID(),
+      generation: randomUUID(),
+      planSha256: "1".repeat(64),
+      observationSha256: "2".repeat(64),
+    },
+  });
+  resolved.proposal.id = resolved.id;
+  new FileBootstrapRequestJournal(f.root).writeLifecycle([job, resolved]);
+  const plain = await (await f.request(query, "owner-test-password", {})).json();
+  expect(plain.jobs.find((item: { id: string }) => item.id === resolved.id)).not.toHaveProperty(
+    "resolvedBy",
+  );
+  const linked = await (
+    await f.request(`${query}?operationProgress=1&recoveryLink=1`, "owner-test-password", {})
+  ).json();
+  expect(linked.jobs.find((item: { id: string }) => item.id === resolved.id).resolvedBy).toEqual({
+    requestId: resolved.resolvedBy!.requestId,
+  });
+  new FileBootstrapRequestJournal(f.root).writeLifecycle([job]);
   const agentView = await (
     await f.request(`${agentRequests}/${job.id}`, "host-agent-test-token")
   ).json();

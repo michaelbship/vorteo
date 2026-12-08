@@ -225,6 +225,29 @@ it.each([
     [],
     [],
   ],
+  // A later reviewed recovery that found the service ready on its previous runtime failed
+  // itself, so nothing superseded the attempts it resolved; each still counted.
+  [
+    "service failure a later reviewed recovery resolved",
+    {
+      serviceQueue: {
+        jobs: [
+          record("failed", "1", {
+            target: "maintenance-controller",
+            resolvedBy: { requestId: "00000000-0000-4000-8000-000000000001" },
+          }),
+        ],
+      },
+    },
+    [],
+    [],
+  ],
+  [
+    "service failure no recovery resolved",
+    { serviceQueue: { jobs: [record("failed", "1", { target: "maintenance-controller" })] } },
+    [],
+    ["services"],
+  ],
   [
     "broker failure the owner dismissed on the coordinator",
     {
