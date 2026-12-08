@@ -372,8 +372,12 @@ export async function sendPreparedPromptToAgent(
       agentStorage: params.agentStorage,
       logger: params.logger,
     });
+    // A conversation the provider lost is refused before the message is recorded. Optional for
+    // managers that predate the check; a provider without one adds no wait.
+    const resumeCheck = params.agentManager.assertResumableConversation?.(params.agentId);
+    if (resumeCheck) await resumeCheck;
   } catch (error) {
-    // A send that could not load the agent leaves it where it was: still archived.
+    // A send that could not load the agent, or was refused, leaves it where it was: still archived.
     // Concurrent sends share this load, so none of them holds a live session.
     if (archivedAtToRestore) {
       await params.agentManager.archiveSnapshot(params.agentId, archivedAtToRestore);

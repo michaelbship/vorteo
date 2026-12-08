@@ -517,6 +517,12 @@ describe("Claude runtime exit", () => {
       await expect(session.verifyResumableConversation?.()).rejects.toSatisfy(
         (error) => error instanceof NativeSessionMissingError && error.sessionId === "gone-session",
       );
+      // Opening the thread lists its commands, and a setting may change before a send: neither
+      // starts a Claude process that would exit with an error in the thread.
+      await expect(session.listCommands?.()).rejects.toBeInstanceOf(NativeSessionMissingError);
+      await expect(session.setModel?.("claude-sonnet-4-6")).rejects.toBeInstanceOf(
+        NativeSessionMissingError,
+      );
       expect(queryFactory).not.toHaveBeenCalled();
 
       // With the transcript in place the same thread passes the check.

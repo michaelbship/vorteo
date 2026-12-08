@@ -69,7 +69,7 @@ import { projectTimelineRows } from "./timeline-projection.js";
 
 import { getOpenAgentTabLabel, PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
 
-import { startAgentRun, setupFinishNotification } from "./agent-prompt.js";
+import { sendPromptToAgent, startAgentRun, setupFinishNotification } from "./agent-prompt.js";
 
 import { StaleProviderSessionError } from "./stale-provider-session-error.js";
 import {
@@ -4969,8 +4969,9 @@ test("a thread whose saved conversation is gone starts a new session here, marke
   }
 });
 
-test("a turn on a lost saved conversation is refused before it starts", async () => {
+test("a send to a lost saved conversation is refused before anything is recorded", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-lost-conversation-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
   let started = 0;
   class LostConversationSession extends TestAgentSession {
     async verifyResumableConversation(): Promise<void> {
@@ -4990,11 +4991,29 @@ test("a turn on a lost saved conversation is refused before it starts", async ()
       return new LostConversationSession(config);
     }
   }
-  const manager = new AgentManager({ clients: { claude: new LostConversationClient() }, logger });
+  const manager = new AgentManager({
+    clients: { claude: new LostConversationClient() },
+    registry: storage,
+    logger,
+  });
   try {
     const agent = await manager.createAgent({ provider: "claude", cwd: workdir }, undefined, {
       workspaceId: undefined,
     });
+    // The owner's send: refused before the message is recorded, so it is not shown as sent.
+    await expect(
+      sendPromptToAgent({
+        agentManager: manager,
+        agentStorage: storage,
+        agentId: agent.id,
+        prompt: "continue",
+        logger,
+      }),
+    ).rejects.toBeInstanceOf(NativeSessionMissingError);
+    expect(manager.getTimeline(agent.id).filter((item) => item.type === "user_message")).toEqual(
+      [],
+    );
+    // A run started directly is refused as its turn starts.
     await expect(startAgentRun(manager, agent.id, "continue", logger)).resolves.toEqual({
       disposition: "turn_started",
     });
@@ -5006,6 +5025,7 @@ test("a turn on a lost saved conversation is refused before it starts", async ()
     expect(started).toBe(0);
   } finally {
     for (const live of manager.listAgents()) await manager.closeAgent(live.id);
+    await storage.flush();
     rmSync(workdir, { recursive: true, force: true });
   }
 });

@@ -7292,6 +7292,22 @@ export class AgentManager {
     );
   }
 
+  /**
+   * Before a send is recorded: refuses with a typed error when the loaded thread's provider no
+   * longer has the saved conversation, so the message is neither sent nor shown as sent.
+   */
+  assertResumableConversation(agentId: string): Promise<void> | undefined {
+    const agent = this.agents.get(agentId);
+    return agent ? this.resumableConversationCheck(agent)?.() : undefined;
+  }
+
+  /** The provider's check, or null when it has none; turn timing is then unchanged. */
+  private resumableConversationCheck(agent: ActiveManagedAgent): (() => Promise<void>) | null {
+    const session = agent.session;
+    const verify = session.verifyResumableConversation;
+    return verify ? () => verify.call(session) : null;
+  }
+
   /** A load that read the record before a native copy replaced its session resumes the copy. */
   private async followNativeCopy(
     handle: AgentPersistenceHandle,
@@ -7978,8 +7994,9 @@ export class AgentManager {
         this.privateAcceptanceOutput.delete(agentId);
         await this.requireRegistry().recordFactoryAcceptanceReply(agentId, undefined);
       }
-      // A provider that lost the saved conversation refuses here, before anything is sent.
-      await agent.session.verifyResumableConversation?.();
+      // A run started without the send path's check is refused here, before anything is sent.
+      const resumeCheck = this.resumableConversationCheck(agent);
+      if (resumeCheck) await resumeCheck();
       const result = await agent.session.startTurn(prompt, options);
       if (pendingRun.settled) {
         throw new Error(`Agent ${agentId} run was canceled before its turn started`);
