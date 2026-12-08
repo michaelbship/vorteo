@@ -11,6 +11,7 @@ import { createJournalHandle, openJournal, readJournal } from "./journal.mjs";
 import { createLaunchdManager } from "./launchd.mjs";
 import { PLAN_VERSION, publicOrigin } from "./plan.mjs";
 import { InstallerError } from "./primitives.mjs";
+import { assertSessionHostRelease, sessionHostService } from "./session-host-release.mjs";
 import { STEPS, STEP_TITLES, pointLink, remoteRoutes } from "./steps.mjs";
 import { ADOPTION_STEPS, ADOPTION_STEP_TITLES } from "./host-adoption.mjs";
 import { UPGRADE_STEPS, UPGRADE_STEP_TITLES } from "./upgrade.mjs";
@@ -346,7 +347,7 @@ export async function uninstall(context, { keepData }, emit) {
       return false;
     }
   };
-  const sessionHost = `${plan.services.coordinator.replace(/\.installation$/, "")}.session-host`;
+  const sessionHost = sessionHostService(plan);
   const steps = [
     [
       "session-host",
@@ -530,6 +531,7 @@ export async function hostRelease(context, { revision, outcome, buildOnly = fals
       });
       return true;
     }
+    assertSessionHostRelease({ plan, manager }, release);
     pointLink(plan.paths.hostReleaseLink, release);
     await manager.restart(plan.services.host);
     const commandMessage = installCommand({

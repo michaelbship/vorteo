@@ -39,15 +39,32 @@ export function writeDurableSessionsSettingIfMissing(paseoHome) {
   }
 }
 
+/**
+ * Whether the coordinator can run the session host beside the Host daemon: through the Host
+ * source updates link, or through the installer's Host release link when the Host daemon starts
+ * through it. The coordinator decides the same way (session-host-job.ts sessionHostReleaseLink).
+ */
+function runsThroughReleaseLink(config) {
+  const validation = config.host?.startupValidation;
+  if (!validation) return false;
+  if (config.sourceUpdates?.currentReleaseLink) return true;
+  const link = config.deployment?.hostReleaseLink;
+  return (
+    typeof link === "string" &&
+    typeof validation.entrypoint === "string" &&
+    validation.entrypoint.startsWith(`${link}${path.sep}`)
+  );
+}
+
 /** The installation's record and Host client, refusing before any change when setup is incomplete. */
 function readSetup(root) {
   const record = readJson(path.join(root, "installation.json"));
   if (record.phase !== "started")
     throw new Error("Finish installing this installation before turning on durable sessions.");
   const config = readJson(record.configFile);
-  if (!config.sourceUpdates?.currentReleaseLink || !config.host?.startupValidation)
+  if (!runsThroughReleaseLink(config))
     throw new Error(
-      "Durable sessions need Host source updates through the current release link. Complete the one-time Host setup in docs/execution-installation.md first; nothing was changed.",
+      "Durable sessions need a Host that runs through a release link: an installation the installer made, or Host source updates after the one-time Host setup in docs/execution-installation.md. Nothing was changed.",
     );
   return { record, client: readJson(path.join(root, "host-agent.json")) };
 }

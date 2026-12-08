@@ -6,6 +6,7 @@ import {
   defaultLaunchAgentsDirectory,
   SESSION_HOST_ENTRYPOINT,
   sessionHostPlistPath,
+  sessionHostReleaseLink,
 } from "./session-host-job.js";
 
 /** One proposed switch of a release link to a candidate release directory. */
@@ -50,14 +51,16 @@ export function releaseSelectionGuardRegistered(): boolean {
 }
 
 /**
- * Registers the session host guard for a coordinator that selects Host releases, unless one is
- * already registered. It needs only the current link and the plist path, so it applies on every
- * platform; where no session host plist can exist it never refuses.
+ * Registers the session host guard for a coordinator whose Host runs through a release link,
+ * unless one is already registered. It needs only that link and the plist path, so it applies on
+ * every platform; where no session host plist can exist it never refuses.
  */
 export function ensureSessionHostReleaseGuard(config: InstallationConfig): void {
-  if (!config.sourceUpdates || registered) return;
+  if (registered) return;
+  const currentReleaseLink = sessionHostReleaseLink(config);
+  if (!currentReleaseLink) return;
   registered = createSessionHostReleaseGuard({
-    currentReleaseLink: config.sourceUpdates.currentReleaseLink,
+    currentReleaseLink,
     plistPath: sessionHostPlistPath(config.public.installationId, defaultLaunchAgentsDirectory()),
   });
 }

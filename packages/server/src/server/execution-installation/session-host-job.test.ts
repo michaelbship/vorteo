@@ -87,6 +87,22 @@ function testConfig(overrides: Partial<InstallationConfig> = {}): InstallationCo
   };
 }
 
+/**
+ * An installation the one-command installer made: no Host source updates, and a Host that runs
+ * through `deployment.hostReleaseLink`.
+ */
+function installerConfig(overrides: Partial<InstallationConfig> = {}): InstallationConfig {
+  return testConfig({
+    sourceUpdates: undefined,
+    deployment: {
+      installRoot: "/fixture/installation",
+      sourceDirectory: "/fixture/installation/source",
+      hostReleaseLink: CURRENT,
+    },
+    ...overrides,
+  });
+}
+
 interface FakeHost {
   pid: number;
   sessions: number;
@@ -307,7 +323,7 @@ test("the install plan runs the current release with only HOME, PASEO_HOME and P
   expect(plist).toContain(`<string>${ENTRYPOINT}</string>`);
 });
 
-test("plans require source updates, Host startup validation and the Host job's user", async () => {
+test("plans require a Host release link, Host startup validation and the Host job's user", async () => {
   const { ports } = fakeInstallation();
   const refuse = (config: InstallationConfig) =>
     expect(
@@ -324,6 +340,44 @@ test("plans require source updates, Host startup validation and the Host job's u
       ...config.host,
       startupValidation: { ...config.host.startupValidation!, home: "/fixture/other-home" },
     },
+  });
+  // The installer's link counts only when the Host daemon starts through it: a host selected by
+  // another link would not move to a new release together with its workers.
+  const installer = installerConfig();
+  await refuse({
+    ...installer,
+    host: {
+      ...installer.host,
+      startupValidation: {
+        ...installer.host.startupValidation!,
+        entrypoint: "/fixture/elsewhere/packages/server/dist/scripts/supervisor-entrypoint.js",
+      },
+    },
+  });
+  await refuse(
+    installerConfig({
+      deployment: {
+        installRoot: "/fixture/installation",
+        sourceDirectory: "/fixture/installation/source",
+      },
+    }),
+  );
+});
+
+test("an installation the installer made plans and reports the job through its Host release link", async () => {
+  const fake = fakeInstallation();
+  const config = installerConfig();
+  const install = await deriveSessionHostPlan({
+    config,
+    operation: "session-host-install",
+    ports: fake.ports,
+  });
+  expect(install.entrypoint).toBe(ENTRYPOINT);
+  expect(install.workingDirectory).toBe(`${CURRENT}/packages/server`);
+  expect(install.paseoHome).toBe(HOME);
+  await expect(inspectSessionHost({ config, ports: fake.ports, detail: false })).resolves.toEqual({
+    supported: true,
+    installed: false,
   });
 });
 

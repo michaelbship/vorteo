@@ -90,6 +90,21 @@ test("selection checks nothing until a guard is registered", () => {
   );
 });
 
+test("an installation the installer made registers the guard on its Host release link", () => {
+  const f = fixture();
+  const installerMade = {
+    public: { installationId: "00000000-0000-4000-8000-000000000001" },
+    deployment: { hostReleaseLink: f.link },
+    host: {
+      startupValidation: {
+        entrypoint: path.join(f.link, "packages/server/dist/scripts/supervisor-entrypoint.js"),
+      },
+    },
+  } as InstallationConfig;
+  ensureSessionHostReleaseGuard(installerMade);
+  expect(releaseSelectionGuardRegistered()).toBe(true);
+});
+
 test("a coordinator that selects Host releases registers the guard itself, keeping any other", () => {
   const f = fixture();
   const config = {
