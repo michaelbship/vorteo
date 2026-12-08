@@ -1,0 +1,442 @@
+import { expect, test } from "vitest";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { randomUUID } from "node:crypto";
+import { PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
+import { createTestLogger } from "../../../test-utils/test-logger.js";
+import { archiveWorkspaceContents } from "../../workspace-archive-service.js";
+import {
+  createPersistedWorkspaceRecord,
+  type PersistedWorkspaceRecord,
+} from "../../workspace-registry.js";
+import { AgentManager } from "../agent-manager.js";
+import { AgentStorage } from "../agent-storage.js";
+import type {
+  AgentCapabilityFlags,
+  AgentClient,
+  AgentPersistenceHandle,
+  AgentProvider,
+  AgentSession,
+  AgentSessionConfig,
+  AgentStreamEvent,
+  ProviderCatalog,
+} from "../agent-sdk-types.js";
+import { moveAgentCommand } from "./command.js";
+import { assertNoReservedLabels } from "../lead-launch/fence.js";
+import { MOVED_AT_LABEL, MOVED_BY_LABEL, MOVED_FROM_WORKSPACE_LABEL } from "./history.js";
+import { AgentMoveRefusal } from "./refusal.js";
+
+const MOVED_AT = "2026-12-08T20:00:00.000Z";
+
+const CAPABILITIES: AgentCapabilityFlags = {
+  supportsStreaming: false,
+  supportsSessionPersistence: true,
+  supportsDynamicModes: false,
+  supportsMcpServers: false,
+  supportsReasoningStream: false,
+  supportsToolInvocations: false,
+};
+
+/** Keeps a turn open until the test completes it, and records its folder as real providers do. */
+class FakeSession implements AgentSession {
+  private readonly listeners = new Set<(event: AgentStreamEvent) => void>();
+  private turnId: string | undefined;
+
+  constructor(
+    readonly provider: AgentProvider,
+    readonly capabilities: AgentCapabilityFlags,
+    readonly id: string,
+    private readonly cwd: string,
+  ) {}
+
+  async run() {
+    return { sessionId: this.id, finalText: "", timeline: [] };
+  }
+
+  async startTurn() {
+    this.turnId = randomUUID();
+    for (const listener of this.listeners)
+      listener({ type: "turn_started", provider: this.provider, turnId: this.turnId });
+    return { turnId: this.turnId };
+  }
+
+  completeTurn(): void {
+    if (!this.turnId) return;
+    for (const listener of this.listeners)
+      listener({ type: "turn_completed", provider: this.provider, turnId: this.turnId });
+    this.turnId = undefined;
+  }
+
+  subscribe(listener: (event: AgentStreamEvent) => void): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  async *streamHistory(): AsyncGenerator<AgentStreamEvent> {}
+
+  async getRuntimeInfo() {
+    return { provider: this.provider, sessionId: this.id, model: null, modeId: null };
+  }
+
+  async getAvailableModes() {
+    return [];
+  }
+
+  async getCurrentMode() {
+    return null;
+  }
+
+  async setMode(): Promise<void> {}
+
+  getPendingPermissions() {
+    return [];
+  }
+
+  async respondToPermission(): Promise<void> {}
+
+  describePersistence(): AgentPersistenceHandle {
+    return { provider: this.provider, sessionId: this.id, metadata: { cwd: this.cwd } };
+  }
+
+  async interrupt(): Promise<void> {}
+
+  async close(): Promise<void> {}
+}
+
+interface RecordedResume {
+  sessionId: string;
+  cwd: string | undefined;
+}
+
+class FakeClient implements AgentClient {
+  readonly capabilities = CAPABILITIES;
+  readonly sessions: FakeSession[] = [];
+  readonly resumed: RecordedResume[] = [];
+
+  constructor(readonly provider: AgentProvider) {}
+
+  async isAvailable() {
+    return true;
+  }
+
+  async fetchCatalog(): Promise<ProviderCatalog> {
+    return { models: [], modes: [] };
+  }
+
+  async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+    return this.open(randomUUID(), config.cwd);
+  }
+
+  async resumeSession(
+    handle: AgentPersistenceHandle,
+    overrides?: Partial<AgentSessionConfig>,
+  ): Promise<AgentSession> {
+    this.resumed.push({ sessionId: handle.sessionId, cwd: overrides?.cwd });
+    return this.open(handle.sessionId, overrides?.cwd ?? "");
+  }
+
+  private open(sessionId: string, cwd: string): FakeSession {
+    const session = new FakeSession(this.provider, this.capabilities, sessionId, cwd);
+    this.sessions.push(session);
+    return session;
+  }
+}
+
+class FakeWorkspaces {
+  private readonly records = new Map<string, PersistedWorkspaceRecord>();
+
+  add(record: PersistedWorkspaceRecord): void {
+    this.records.set(record.workspaceId, record);
+  }
+
+  async get(workspaceId: string): Promise<PersistedWorkspaceRecord | null> {
+    return this.records.get(workspaceId) ?? null;
+  }
+}
+
+function workspace(
+  workspaceId: string,
+  cwd: string,
+  extra: Partial<PersistedWorkspaceRecord> = {},
+): PersistedWorkspaceRecord {
+  const record = createPersistedWorkspaceRecord({
+    workspaceId,
+    projectId: "project-one",
+    cwd,
+    kind: "directory",
+    displayName: workspaceId,
+    createdAt: "2026-12-01T00:00:00.000Z",
+    updatedAt: "2026-12-01T00:00:00.000Z",
+  });
+  return { ...record, ...extra };
+}
+
+async function fixture() {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "agent-move-")));
+  const alpha = join(root, "alpha");
+  const beta = join(root, "beta");
+  mkdirSync(alpha);
+  mkdirSync(beta);
+  const logger = createTestLogger();
+  const storage = new AgentStorage(join(root, "agents"), logger);
+  await storage.initialize();
+  const codex = new FakeClient("codex");
+  const manager = new AgentManager({ clients: { codex }, registry: storage, logger });
+  const workspaces = new FakeWorkspaces();
+  workspaces.add(workspace("ws-alpha", alpha));
+  workspaces.add(workspace("ws-alpha-twin", alpha));
+  workspaces.add(workspace("ws-alpha-elsewhere", alpha, { projectId: "project-two" }));
+  workspaces.add(workspace("ws-beta", beta));
+  const dependencies = {
+    agentManager: manager,
+    agentStorage: storage,
+    workspaceRegistry: workspaces,
+    now: () => new Date(MOVED_AT),
+  };
+  async function createIn(workspaceId: string) {
+    const agent = await manager.createAgent({ provider: "codex", cwd: alpha }, undefined, {
+      workspaceId,
+      labels: { [PARENT_AGENT_ID_LABEL]: "supervisor-thread" },
+    });
+    await manager.flush();
+    return agent;
+  }
+  return {
+    alpha,
+    beta,
+    storage,
+    codex,
+    manager,
+    workspaces,
+    dependencies,
+    createIn,
+    cleanup: () => rmSync(root, { recursive: true, force: true }),
+  };
+}
+
+const OWNER = { kind: "owner" } as const;
+
+async function refusalCode(move: Promise<unknown>): Promise<string> {
+  const error = await move.then(
+    () => null,
+    (caught: unknown) => caught,
+  );
+  if (!(error instanceof AgentMoveRefusal)) throw new Error(`Expected a refusal, got ${error}`);
+  return error.code;
+}
+
+test("a thread moves to another workspace on its folder while its turn runs", async () => {
+  const { alpha, storage, codex, manager, dependencies, createIn, cleanup } = await fixture();
+  let run: Promise<unknown> | undefined;
+  try {
+    const agent = await createIn("ws-alpha");
+    run = manager.runAgent(agent.id, "Keep running until the fixture completes the turn");
+    await manager.waitForAgentRunStart(agent.id);
+
+    const result = await moveAgentCommand(dependencies, {
+      agentId: agent.id,
+      workspaceId: "ws-alpha-twin",
+      requester: OWNER,
+    });
+
+    expect(result).toEqual({
+      agentId: agent.id,
+      from: { workspaceId: "ws-alpha", cwd: alpha },
+      to: { workspaceId: "ws-alpha-twin", cwd: alpha },
+    });
+    expect({ sessions: codex.sessions.length, resumed: codex.resumed }).toEqual({
+      sessions: 1,
+      resumed: [],
+    });
+    expect(manager.hasInFlightRun(agent.id)).toBe(true);
+    expect(manager.getAgent(agent.id)?.workspaceId).toBe("ws-alpha-twin");
+    for (const session of codex.sessions) session.completeTurn();
+    await run;
+    await manager.flush();
+    const record = await storage.get(agent.id);
+    expect({
+      cwd: record?.cwd,
+      workspaceId: record?.workspaceId,
+      persistence: record?.persistence,
+      labels: record?.labels,
+    }).toEqual({
+      cwd: alpha,
+      workspaceId: "ws-alpha-twin",
+      persistence: agent.persistence,
+      labels: {
+        [PARENT_AGENT_ID_LABEL]: "supervisor-thread",
+        [MOVED_FROM_WORKSPACE_LABEL]: "ws-alpha",
+        [MOVED_AT_LABEL]: MOVED_AT,
+      },
+    });
+  } finally {
+    for (const session of codex.sessions) session.completeTurn();
+    await run;
+    cleanup();
+  }
+});
+
+test("a thread that is not loaded moves by its stored record, and records the thread that asked", async () => {
+  const { storage, codex, manager, dependencies, createIn, cleanup } = await fixture();
+  try {
+    const agent = await createIn("ws-alpha");
+    const coordinator = await createIn("ws-alpha");
+    await manager.closeAgent(agent.id);
+    await manager.flush();
+    const before = await storage.get(agent.id);
+
+    await moveAgentCommand(dependencies, {
+      agentId: agent.id,
+      workspaceId: "ws-alpha-twin",
+      requester: { kind: "agent", agentId: coordinator.id },
+    });
+
+    expect(codex.resumed).toEqual([]);
+    const record = await storage.get(agent.id);
+    expect(record).toEqual({
+      ...before,
+      workspaceId: "ws-alpha-twin",
+      labels: {
+        ...before?.labels,
+        [MOVED_FROM_WORKSPACE_LABEL]: "ws-alpha",
+        [MOVED_AT_LABEL]: MOVED_AT,
+        [MOVED_BY_LABEL]: coordinator.id,
+      },
+      updatedAt: record?.updatedAt,
+    });
+  } finally {
+    cleanup();
+  }
+});
+
+test("archiving the workspace a thread left does not archive the thread", async () => {
+  const { storage, manager, dependencies, createIn, cleanup } = await fixture();
+  try {
+    const moved = await createIn("ws-alpha");
+    const stays = await createIn("ws-alpha");
+    await moveAgentCommand(dependencies, {
+      agentId: moved.id,
+      workspaceId: "ws-alpha-twin",
+      requester: OWNER,
+    });
+    await manager.flush();
+
+    const archived = await archiveWorkspaceContents(
+      { agentManager: manager, agentStorage: storage, killTerminalsForWorkspace: async () => {} },
+      "ws-alpha",
+    );
+    await manager.flush();
+
+    expect([...archived]).toEqual([stays.id]);
+    expect((await storage.get(moved.id))?.archivedAt ?? null).toBeNull();
+    expect(manager.getAgent(moved.id)?.workspaceId).toBe("ws-alpha-twin");
+  } finally {
+    cleanup();
+  }
+});
+
+interface RefusalCase {
+  name: string;
+  code: string;
+  destination?: string;
+  /** The workspace of a thread that asks for the move; the owner asks when absent. */
+  requesterIn?: string;
+  arrange?: (context: Awaited<ReturnType<typeof fixture>>, agentId: string) => Promise<void> | void;
+}
+
+const REFUSALS: RefusalCase[] = [
+  { name: "the thread already lives there", code: "same-workspace", destination: "ws-alpha" },
+  { name: "the destination does not exist", code: "destination-unavailable", destination: "gone" },
+  {
+    name: "the destination is archived",
+    code: "destination-unavailable",
+    arrange: ({ workspaces, alpha }) =>
+      workspaces.add(workspace("ws-alpha-twin", alpha, { archivedAt: "2026-12-02T00:00:00.000Z" })),
+  },
+  {
+    name: "the destination belongs to Vorteo System",
+    code: "managed",
+    arrange: ({ workspaces, alpha }) =>
+      workspaces.add(
+        workspace("ws-alpha-twin", alpha, { systemMembership: { role: "optimizer" } }),
+      ),
+  },
+  {
+    name: "the destination belongs to Factory",
+    code: "managed",
+    arrange: ({ workspaces, alpha }) =>
+      workspaces.add(
+        workspace("ws-alpha-twin", alpha, {
+          factoryMembership: {
+            installationId: "project-factory:one",
+            projectId: "project-one",
+            serverId: "srv",
+            role: "worker",
+          },
+        }),
+      ),
+  },
+  {
+    name: "the thread's own workspace belongs to Vorteo System",
+    code: "managed",
+    arrange: ({ workspaces, alpha }) =>
+      workspaces.add(workspace("ws-alpha", alpha, { systemMembership: { role: "optimizer" } })),
+  },
+  { name: "the destination uses another folder", code: "different-folder", destination: "ws-beta" },
+  {
+    name: "the thread is archived",
+    code: "archived",
+    arrange: async ({ manager }, agentId) => {
+      await manager.archiveAgent(agentId);
+    },
+  },
+  {
+    name: "a thread asks to move one into another project",
+    code: "other-project",
+    destination: "ws-alpha-elsewhere",
+    requesterIn: "ws-alpha",
+  },
+  {
+    name: "a thread from another project asks",
+    code: "other-project",
+    requesterIn: "ws-alpha-elsewhere",
+  },
+];
+
+test.each(REFUSALS)("a move is refused when $name", async (refusal) => {
+  const context = await fixture();
+  const { storage, codex, manager, dependencies, createIn, cleanup } = context;
+  try {
+    const agent = await createIn("ws-alpha");
+    const requester = refusal.requesterIn
+      ? { kind: "agent" as const, agentId: (await createIn(refusal.requesterIn)).id }
+      : OWNER;
+    await refusal.arrange?.(context, agent.id);
+    await manager.flush();
+    const before = await storage.get(agent.id);
+
+    const code = await refusalCode(
+      moveAgentCommand(dependencies, {
+        agentId: agent.id,
+        workspaceId: refusal.destination ?? "ws-alpha-twin",
+        requester,
+      }),
+    );
+    await manager.flush();
+
+    expect(code).toBe(refusal.code);
+    expect(codex.resumed).toEqual([]);
+    expect(await storage.get(agent.id)).toEqual(before);
+  } finally {
+    cleanup();
+  }
+});
+
+test("an agent cannot write a thread's history labels", () => {
+  expect(() => assertNoReservedLabels({ [MOVED_FROM_WORKSPACE_LABEL]: "ws-forged" })).toThrow(
+    `The label ${MOVED_FROM_WORKSPACE_LABEL} is set only by the daemon. Leave it out.`,
+  );
+});
