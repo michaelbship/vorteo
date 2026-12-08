@@ -190,10 +190,17 @@ async function fixture() {
   workspaces.add(workspace("ws-alpha-twin", alpha));
   workspaces.add(workspace("ws-alpha-elsewhere", alpha, { projectId: "project-two" }));
   workspaces.add(workspace("ws-beta", beta));
+  const artifactMoves: string[] = [];
   const dependencies = {
     agentManager: manager,
     agentStorage: storage,
     workspaceRegistry: workspaces,
+    artifacts: {
+      moveThread: async (agentId: string, workspaceId: string) => {
+        artifactMoves.push(`${agentId} to ${workspaceId}`);
+        return { moved: 2, stayed: 0 };
+      },
+    },
     now: () => new Date(MOVED_AT),
   };
   async function createIn(workspaceId: string) {
@@ -212,6 +219,7 @@ async function fixture() {
     manager,
     workspaces,
     dependencies,
+    artifactMoves,
     createIn,
     cleanup: () => rmSync(root, { recursive: true, force: true }),
   };
@@ -229,7 +237,8 @@ async function refusalCode(move: Promise<unknown>): Promise<string> {
 }
 
 test("a thread moves to another workspace on its folder while its turn runs", async () => {
-  const { alpha, storage, codex, manager, dependencies, createIn, cleanup } = await fixture();
+  const { alpha, storage, codex, manager, dependencies, artifactMoves, createIn, cleanup } =
+    await fixture();
   let run: Promise<unknown> | undefined;
   try {
     const agent = await createIn("ws-alpha");
@@ -246,7 +255,9 @@ test("a thread moves to another workspace on its folder while its turn runs", as
       agentId: agent.id,
       from: { workspaceId: "ws-alpha", cwd: alpha },
       to: { workspaceId: "ws-alpha-twin", cwd: alpha },
+      artifacts: { moved: 2, stayed: 0 },
     });
+    expect(artifactMoves).toEqual([`${agent.id} to ws-alpha-twin`]);
     expect({ sessions: codex.sessions.length, resumed: codex.resumed }).toEqual({
       sessions: 1,
       resumed: [],
@@ -408,7 +419,7 @@ const REFUSALS: RefusalCase[] = [
 
 test.each(REFUSALS)("a move is refused when $name", async (refusal) => {
   const context = await fixture();
-  const { storage, codex, manager, dependencies, createIn, cleanup } = context;
+  const { storage, codex, manager, dependencies, artifactMoves, createIn, cleanup } = context;
   try {
     const agent = await createIn("ws-alpha");
     const requester = refusal.requesterIn
@@ -428,7 +439,7 @@ test.each(REFUSALS)("a move is refused when $name", async (refusal) => {
     await manager.flush();
 
     expect(code).toBe(refusal.code);
-    expect(codex.resumed).toEqual([]);
+    expect({ resumed: codex.resumed, artifactMoves }).toEqual({ resumed: [], artifactMoves: [] });
     expect(await storage.get(agent.id)).toEqual(before);
   } finally {
     cleanup();

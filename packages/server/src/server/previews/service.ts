@@ -9,7 +9,7 @@ import type {
   PublishPreviewInput,
   RemoveArtifactInput,
 } from "@getpaseo/protocol/previews";
-import { PreviewError, previewScope, type PreviewStore } from "./store.js";
+import { PreviewError, previewScope, type PreviewStore, type PreviewsMoved } from "./store.js";
 
 export interface PreviewsServiceOptions {
   store: PreviewStore;
@@ -130,6 +130,13 @@ export class PreviewsService {
           Object.assign({}, set, { versionIds: set.versionIds.filter((id) => visible.has(id)) }),
         ),
     };
+  }
+
+  /** A thread's artifacts follow it to the workspace it moved to. */
+  async moveThread(agentId: string, workspaceId: string): Promise<PreviewsMoved> {
+    const outcome = await this.options.store.moveAuthor(agentId, workspaceId);
+    await this.changed();
+    return outcome;
   }
 
   /** The gallery as one thread's card sees it. */

@@ -316,6 +316,45 @@ test("previews stay inside the workspace they were published in", async () => {
   expect(feedback.versions.map((version) => version.versionId)).toEqual([b.id]);
 });
 
+test("a moved thread's artifacts go with it and come back when it moves back", async () => {
+  const source = path.join(root, "page");
+  await mkdir(source, { recursive: true });
+  await writeFile(path.join(source, "index.html"), "<html><body>Page</body></html>");
+  async function publish(lineage: string, agentId: string, workspaceId: string) {
+    await store.publish(
+      { title: lineage, kind: "web", lineage, path: source },
+      { agentId, workspaceId },
+    );
+  }
+  async function placement() {
+    const { versions } = await store.gallery();
+    return versions.map((v) => `${v.agentId} ${v.lineage} ${v.workspaceId}`).sort();
+  }
+  await publish("report", "mover", "wks_a");
+  await publish("shared-name", "mover", "wks_a");
+  await publish("notes", "stayer", "wks_a");
+  await publish("shared-name", "resident", "wks_b");
+  const before = await store.gallery();
+
+  const outcome = await store.moveAuthor("mover", "wks_b");
+
+  expect(outcome).toEqual({ moved: 1, stayed: 1 });
+  expect(await placement()).toEqual([
+    "mover report wks_b",
+    "mover shared-name wks_a",
+    "resident shared-name wks_b",
+    "stayer notes wks_a",
+  ]);
+
+  await store.moveAuthor("mover", "wks_a");
+
+  const after = await store.gallery();
+  expect({ versions: after.versions, variantSets: after.variantSets }).toEqual({
+    versions: before.versions,
+    variantSets: before.variantSets,
+  });
+});
+
 test("retention removes only old versions the owner never touched", () => {
   const version = (number: number, extra: Partial<PreviewVersion> = {}): PreviewVersion => ({
     id: `version-${String(number).padStart(12, "0")}`,

@@ -3,13 +3,20 @@ import type { PersistedWorkspaceRecord, WorkspaceRegistry } from "../../workspac
 import { activeFactoryMembership } from "../../workspace-lifecycle/policy.js";
 import type { AgentManager, AgentMoveResult } from "../agent-manager.js";
 import type { AgentStorage } from "../agent-storage.js";
+import type { PreviewsMoved } from "../../previews/store.js";
 import { AgentMoveRefusal } from "./refusal.js";
 
 export interface AgentMoveDependencies {
   agentManager: Pick<AgentManager, "getAgent" | "moveAgent">;
   agentStorage: Pick<AgentStorage, "get">;
   workspaceRegistry: Pick<WorkspaceRegistry, "get">;
+  /** Re-homes the artifacts a thread published; they are filed by workspace. */
+  artifacts: { moveThread(agentId: string, workspaceId: string): Promise<PreviewsMoved> };
   now?: () => Date;
+}
+
+export interface AgentMoveOutcome extends AgentMoveResult {
+  artifacts: PreviewsMoved;
 }
 
 /** The owner, or a thread acting through its tools. */
@@ -24,12 +31,13 @@ export interface AgentMoveRequest {
 /**
  * Moves a thread to another workspace on this daemon. It stays the same thread: its id,
  * conversation, checklist, questions, journal and supervisor links are untouched, and only
- * where it lives changes. Files stay in the folder they are in.
+ * where it lives changes. The artifacts it published are filed by workspace, so they are
+ * re-homed with it. Files stay in the folder they are in.
  */
 export async function moveAgentCommand(
   dependencies: AgentMoveDependencies,
   request: AgentMoveRequest,
-): Promise<AgentMoveResult> {
+): Promise<AgentMoveOutcome> {
   const { agentManager, workspaceRegistry } = dependencies;
   const source = await findThread(dependencies, request.agentId);
   if (!source) throw new AgentMoveRefusal("not-found", "This thread no longer exists.");
@@ -51,12 +59,17 @@ export async function moveAgentCommand(
       destination,
     ]);
 
-  return agentManager.moveAgent(request.agentId, {
+  const moved = await agentManager.moveAgent(request.agentId, {
     from: source.workspaceId,
     to: { workspaceId: destination.workspaceId, cwd: destination.cwd },
     at: (dependencies.now?.() ?? new Date()).toISOString(),
     by: request.requester.kind === "agent" ? request.requester.agentId : null,
   });
+  const artifacts = await dependencies.artifacts.moveThread(
+    request.agentId,
+    destination.workspaceId,
+  );
+  return { ...moved, artifacts };
 }
 
 async function findThread(dependencies: AgentMoveDependencies, agentId: string) {
