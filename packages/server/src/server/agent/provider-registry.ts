@@ -647,6 +647,12 @@ function wrapClientProvider(
           { ...options, configuredModelIds },
         ),
       ),
+    nativeGoalCommand: inner.nativeGoalCommand,
+    keepsSessionGoals: inner.keepsSessionGoals,
+    readNativeGoal: inner.readNativeGoal
+      ? (handle, launchEnv) =>
+          inner.readNativeGoal!({ ...handle, provider: inner.provider }, launchEnv)
+      : undefined,
     locateNativeSession: inner.locateNativeSession
       ? (handle, launchEnv) =>
           inner.locateNativeSession!({ ...handle, provider: inner.provider }, launchEnv)
@@ -748,6 +754,14 @@ function wrapClientProvider(
     getCatalogCacheKey: inner.getCatalogCacheKey?.bind(inner),
     isAvailable: (signal, options) => inner.isAvailable(signal, options),
     getDiagnostic: inner.getDiagnostic?.bind(inner),
+    // The daemon reaches every provider through this wrapper, so a client member it does not
+    // name is lost. The check makes the compiler say so for any new member. The two it leaves
+    // out were not forwarded before this check existed, and it does not change that.
+  } satisfies {
+    [K in Exclude<
+      keyof Required<AgentClient>,
+      "supportsHostedPrivateAcceptance" | "listCommands"
+    >]: AgentClient[K];
   };
 }
 

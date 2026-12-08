@@ -1094,6 +1094,24 @@ export interface AgentClient {
     context: ImportProviderSessionContext,
   ): Promise<ImportedProviderSession>;
   /**
+   * Account switching. The command an owner types to set a goal the provider keeps for itself
+   * and does not offer as `AgentSession.goals`, such as Claude Code's `/goal`.
+   */
+  readonly nativeGoalCommand?: string;
+  /**
+   * Account switching. True when this provider's sessions offer `AgentSession.goals`, so a
+   * thread that is not loaded may hold a goal nobody can read without starting its session.
+   */
+  readonly keepsSessionGoals?: boolean;
+  /**
+   * Account switching. The objective of an active goal kept inside a native session, for a
+   * provider that names a `nativeGoalCommand`. Reads only. Null when none is active or known.
+   */
+  readNativeGoal?(
+    handle: AgentPersistenceHandle,
+    launchEnv?: Record<string, string>,
+  ): Promise<string | null>;
+  /**
    * Account switching. Names where this account keeps a native session. It never opens,
    * resumes or changes the session. Null when this account cannot locate it.
    */

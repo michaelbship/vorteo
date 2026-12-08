@@ -720,6 +720,16 @@ test("profile switch markers parse and stay optional in requests and server feat
   expect(AgentTimelineItemPayloadSchema.parse(reported)).toEqual(reported);
   // A reader from before the report drops it and keeps the rest of the marker.
   expect(ProfileSwitchTimelineItemSchema.omit({ handoff: true }).parse(reported)).toEqual(item);
+  // A goal the switch could not keep or vouch for; a later daemon's reason stays readable.
+  for (const goalNotice of [
+    { reason: "unsupported", objective: "Ship the parser", command: "/goal" },
+    { reason: "carried", objective: "Ship the parser", command: "/goal" },
+    { reason: "unchecked" },
+    { reason: "a-later-reason" },
+  ]) {
+    const dropped = { ...item, goalNotice };
+    expect(AgentTimelineItemPayloadSchema.parse(dropped)).toEqual(dropped);
+  }
   const request = {
     type: "agent.profile.switch.request",
     agentId: "agent",

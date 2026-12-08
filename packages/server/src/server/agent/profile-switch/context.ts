@@ -448,7 +448,7 @@ export function formatSwitchInstructions({
     `${INSTRUCTIONS_OPENING}${from} to ${to}, and you are continuing it in a new session. ` +
     `Tool results, attachments and provider-private state from the earlier session were not carried over. ` +
     `The get_thread_history tool looks up earlier tool results where the owner allows it, and says when a lookup is not allowed. ` +
-    `The thread's goal, checklist, journal and open questions remain available through Vorteo tools. ` +
+    `The thread's checklist, journal and open questions remain available through Vorteo tools. ` +
     `Review the working tree before changing anything, and ask for missing context when necessary.`;
   if (!context) return intro;
   if (context.includes(boundary)) return null;

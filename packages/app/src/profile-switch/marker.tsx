@@ -54,6 +54,7 @@ export const ProfileSwitchMarker = memo(function ProfileSwitchMarker({
         </Button>
         <View style={styles.line} />
       </View>
+      {item.goalNotice ? <GoalNotice notice={item.goalNotice} to={labels.to} /> : null}
       {expanded ? <ProfileSwitchDetail item={item} /> : null}
       {agentId && item.nativeSession ? (
         <RecordedContextOffer serverId={serverId} agentId={agentId} switchId={item.switchId} />
@@ -64,6 +65,49 @@ export const ProfileSwitchMarker = memo(function ProfileSwitchMarker({
     </View>
   );
 });
+
+/** Says plainly what became of the thread's goal. */
+function GoalNotice({
+  notice,
+  to,
+}: {
+  notice: NonNullable<ProfileSwitchItem["goalNotice"]>;
+  to: string;
+}) {
+  const { t } = useTranslation();
+  const { command } = notice;
+  // A reason from a later daemon gets the plainest line, never a claim this app cannot back.
+  let message = t("message.profileSwitch.goalOther");
+  if (notice.reason === "carried") {
+    message = command
+      ? t("message.profileSwitch.goalCarried", { command })
+      : t("message.profileSwitch.goalCarriedPlain");
+  } else if (notice.reason === "unsupported") {
+    message = command
+      ? t("message.profileSwitch.goalRetype", { command })
+      : t("message.profileSwitch.goalUnsupported", { to });
+  } else if (notice.reason === "failed") {
+    message = t("message.profileSwitch.goalFailed", { to });
+  } else if (notice.reason === "spent") {
+    message = t("message.profileSwitch.goalSpent");
+  } else if (notice.reason === "stale") {
+    message = t("message.profileSwitch.goalStale", { to });
+  } else if (notice.reason === "unchecked") {
+    message = command
+      ? t("message.profileSwitch.goalUncheckedCommand", { command })
+      : t("message.profileSwitch.goalUnchecked");
+  }
+  return (
+    <View style={styles.detail} testID="profile-switch-goal-notice">
+      <Text style={styles.notice}>{message}</Text>
+      {notice.objective ? (
+        <Text style={styles.metadata}>
+          {t("message.profileSwitch.goalObjective", { objective: notice.objective })}
+        </Text>
+      ) : null}
+    </View>
+  );
+}
 
 function ProfileSwitchDetail({ item }: { item: ProfileSwitchItem }) {
   const { t } = useTranslation();
@@ -103,5 +147,10 @@ const styles = StyleSheet.create((theme) => ({
     fontFamily: theme.fontFamily.ui,
     fontSize: theme.fontSize.sm,
     color: theme.colors.foregroundMuted,
+  },
+  notice: {
+    fontFamily: theme.fontFamily.ui,
+    fontSize: theme.fontSize.sm,
+    color: theme.colors.foreground,
   },
 }));

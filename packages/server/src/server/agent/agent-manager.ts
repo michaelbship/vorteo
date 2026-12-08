@@ -694,6 +694,8 @@ export interface ProviderAvailability {
 interface AgentManagerRescueTimeouts {
   reloadSessionCloseMs?: number;
   interruptSessionMs?: number;
+  /** One goal read or write while a thread switches accounts. */
+  switchGoalStepMs?: number;
 }
 
 interface ProviderEnabledFlag {
@@ -1028,6 +1030,31 @@ type ActiveManagedAgent =
   | ManagedAgentError;
 
 type LiveManagedAgent = ActiveManagedAgent;
+
+/** A thread's goal as a switch carries it between providers. */
+interface SwitchGoal {
+  objective: string;
+  tokenBudget: number | null;
+  tokensUsed: number;
+  status: import("@getpaseo/protocol/agent-goals").AgentGoal["status"];
+  /** Kept inside the native session by the provider itself, as Claude Code's `/goal` is. */
+  inSession: boolean;
+}
+
+/** What a switch learned about the source's goal: one, none, or that it could not tell. */
+type SwitchGoalReading =
+  | { known: true; goal: SwitchGoal | null }
+  | { known: false; objective?: string };
+
+type GoalNotice = NonNullable<ProfileSwitchRecord["marker"]["goalNotice"]>;
+type GoalNoticeReason = "carried" | "unsupported" | "failed" | "unchecked" | "spent" | "stale";
+
+/** A goal read or write that ran out of time or failed during a switch. */
+const GOAL_STEP_FAILED = Symbol("goal step failed");
+/** A switch waits this long for one goal read or write, then carries on without it. */
+const SWITCH_GOAL_STEP_TIMEOUT_MS = 5_000;
+/** The longest objective a goal accepts, as `AgentGoalSetInputSchema` allows. */
+const GOAL_OBJECTIVE_MAX_CHARS = 4_000;
 type AgentLabelPatch = Record<string, string | null>;
 
 function attachManagedTurnIdentity(
@@ -2350,6 +2377,7 @@ export class AgentManager {
         options.rescueTimeouts?.reloadSessionCloseMs ?? RELOAD_SESSION_CLOSE_TIMEOUT_MS,
       interruptSessionMs:
         options.rescueTimeouts?.interruptSessionMs ?? INTERRUPT_SESSION_TIMEOUT_MS,
+      switchGoalStepMs: options.rescueTimeouts?.switchGoalStepMs ?? SWITCH_GOAL_STEP_TIMEOUT_MS,
     };
   }
 
@@ -5717,6 +5745,12 @@ export class AgentManager {
       expectedSource,
     } = await this.prepareProfileSwitch(agentId, input);
     if (existing) await this.hydrateTimelineFromLegacyProviderHistory(existing);
+    const goal = await this.readGoalBeforeSwitch(
+      agentId,
+      existing,
+      source.config.provider,
+      input.storedSource?.record.persistence,
+    );
     const sourceRows = input.storedSource
       ? input.storedSource.rows
       : this.timelineStore.getRows(agentId);
@@ -5851,13 +5885,14 @@ export class AgentManager {
       includeStoredRows: Boolean(input.storedSource),
       earlierSwitches,
     });
-    await this.finalizeProfileSwitch(agentId, record, earlierSwitches, {
-      releaseHeldMessages: this.switchMovesToAnotherClaudeAllowance(
-        source.config,
-        source.runtimeInfo?.model ?? source.config.model,
-        storedConfig,
-      ),
-    });
+    await this.finalizeProfileSwitch(
+      agentId,
+      await this.settleGoalAfterSwitch(agentId, record, goal),
+      earlierSwitches,
+      {
+        releaseHeldMessages: this.switchMovesToAnotherClaudeAllowance(source, storedConfig),
+      },
+    );
     return this.requireAgent(agentId);
   }
 
@@ -5982,6 +6017,232 @@ export class AgentManager {
       const record = await this.requireRegistry().turnOffHistoryLookups(agentId, at);
       return { live: false as const, record };
     });
+  }
+
+  /**
+   * The goal a thread is working toward as its session is about to be replaced: one the provider
+   * offers through `AgentSession.goals`, or one it keeps inside the native session for itself.
+   * It never asks a provider's process, which a switch is often leaving because it stopped
+   * working; reading a session's own files is bounded by the goal step's time limit.
+   */
+  private async readGoalBeforeSwitch(
+    agentId: string,
+    existing: LiveManagedAgent | undefined,
+    provider: AgentProvider,
+    storedPersistence: AgentPersistenceHandle | null | undefined,
+  ): Promise<SwitchGoalReading> {
+    const goals = existing?.session.goals;
+    if (goals) {
+      // Only what was last seen. Asking the provider can reconnect a crashed session.
+      const { status, goal } = goals.state;
+      if (status !== "ready")
+        return { known: false, ...(goal ? { objective: goal.objective } : {}) };
+      if (!goal) return { known: true, goal: null };
+      const { objective, tokenBudget, tokensUsed } = goal;
+      return {
+        known: true,
+        goal: { objective, tokenBudget, tokensUsed, status: goal.status, inSession: false },
+      };
+    }
+    const client = this.clients.get(provider);
+    // An account that was switched off or removed can no longer say what its sessions hold.
+    if (!client) return { known: false };
+    if (client.readNativeGoal) {
+      const handle = existing ? existing.persistence : storedPersistence;
+      if (!handle) return { known: true, goal: null };
+      const objective = await this.withinGoalStep(
+        agentId,
+        "read the session's own goal",
+        client.readNativeGoal(handle, existing?.launchEnv),
+      );
+      if (objective === GOAL_STEP_FAILED) return { known: false };
+      if (!objective) return { known: true, goal: null };
+      return {
+        known: true,
+        goal: { objective, tokenBudget: null, tokensUsed: 0, status: "active", inSession: true },
+      };
+    }
+    // A thread that is not loaded has no session to ask, and its provider may hold a goal for it.
+    if (!existing && client.keepsSessionGoals) return { known: false };
+    return { known: true, goal: null };
+  }
+
+  /** Bounds one goal read or write, so a stuck or failing provider cannot hold or break a switch. */
+  private async withinGoalStep<T>(
+    agentId: string,
+    step: string,
+    operation: Promise<T>,
+  ): Promise<T | typeof GOAL_STEP_FAILED> {
+    let timer: NodeJS.Timeout | undefined;
+    const timedOut = new Promise<typeof GOAL_STEP_FAILED>((finish) => {
+      timer = setTimeout(() => {
+        this.logger.warn({ agentId, step }, "A goal step ran out of time during a switch");
+        // The provider may still answer or fail later; nobody waits for it any more.
+        operation.catch((error: unknown) => {
+          this.logger.warn(
+            { err: error, agentId, step },
+            "A goal step failed after its time limit",
+          );
+        });
+        finish(GOAL_STEP_FAILED);
+      }, this.rescueTimeouts.switchGoalStepMs);
+    });
+    try {
+      return await Promise.race([operation, timedOut]);
+    } catch (error) {
+      this.logger.warn({ err: error, agentId, step }, "A goal step failed during a switch");
+      return GOAL_STEP_FAILED;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /**
+   * The switch record to show, noting what became of the thread's goal when that needs saying.
+   * A problem with the goal never fails the switch: the new session is already running.
+   */
+  private async settleGoalAfterSwitch(
+    agentId: string,
+    record: ProfileSwitchRecord,
+    reading: SwitchGoalReading,
+  ): Promise<ProfileSwitchRecord> {
+    try {
+      const notice = await this.restoreGoalAfterSwitch(agentId, record, reading);
+      return notice ? this.markGoalNotice(agentId, record, notice) : record;
+    } catch (error) {
+      this.logger.warn({ err: error, agentId }, "Failed to settle the goal after a switch");
+      return record;
+    }
+  }
+
+  /**
+   * Gives a switched thread back the goal its provider left behind, and reports a goal it could
+   * not keep or cannot vouch for. A provider keeps a goal with its own session: Codex in the
+   * account's store, so a session on another account starts without one even when the
+   * conversation was carried; Claude Code in the transcript, so it travels with a carried session
+   * and is absent from a new one. A restored goal returns paused, for the owner to resume, with
+   * its objective and what was left of its budget. A goal whose budget is spent is not set again,
+   * and a finished goal has nothing to keep.
+   */
+  private async restoreGoalAfterSwitch(
+    agentId: string,
+    record: ProfileSwitchRecord,
+    reading: SwitchGoalReading,
+  ): Promise<GoalNotice | null> {
+    const supported = Boolean(this.requireSessionAgent(agentId).session.goals);
+    // Where the daemon cannot read or set the new provider's goal, the owner can type its command.
+    const command = this.clients.get(record.marker.to.provider)?.nativeGoalCommand;
+    const notice = (reason: GoalNoticeReason, objective?: string): GoalNotice => ({
+      reason,
+      ...(objective ? { objective: objective.slice(0, GOAL_OBJECTIVE_MAX_CHARS) } : {}),
+      ...(command ? { command } : {}),
+    });
+    const { from, to, nativeSession } = record.marker;
+    // A session resumed on its own account keeps its goal where it was: the same store, or the
+    // same transcript. Nothing moved, so there is nothing to set and nothing to say.
+    if (nativeSession && from.provider === to.provider) return null;
+    const held = supported
+      ? await this.withinGoalStep(agentId, "read the goal", this.readAgentGoal(agentId))
+      : GOAL_STEP_FAILED;
+    const current = held !== GOAL_STEP_FAILED && held.status === "ready" ? held.goal : undefined;
+    if (!reading.known) {
+      // A provider of the source's kind with goals switched off could not have held one.
+      const goalsOff =
+        !supported &&
+        this.resolveProviderType(from.provider) === this.resolveProviderType(to.provider);
+      if (goalsOff) return null;
+      // A goal this account holds from an earlier visit may not be the thread's goal any more.
+      await this.pauseStaleGoal(agentId, current);
+      return notice("unchecked", reading.objective);
+    }
+    const goal = reading.goal;
+    if (!goal || goal.status === "complete") {
+      // The thread has no goal to pursue, so one this account kept from an earlier visit must
+      // not start running again when its session resumes.
+      const paused = await this.pauseStaleGoal(agentId, current);
+      return paused ? notice("stale", current?.objective) : null;
+    }
+    if (!supported) {
+      // A goal kept inside the session came along with a session that was carried whole. The
+      // provider decides whether it is active again there, which the daemon cannot see.
+      return notice(goal.inSession && nativeSession ? "carried" : "unsupported", goal.objective);
+    }
+    if (current === undefined) return notice("failed", goal.objective);
+    const outcome = await this.placeGoalOnTarget(agentId, goal, current);
+    return outcome === "placed" ? null : notice(outcome, goal.objective);
+  }
+
+  /** Pauses an active goal the new account still holds from an earlier visit. True when it did. */
+  private async pauseStaleGoal(
+    agentId: string,
+    current: import("@getpaseo/protocol/agent-goals").AgentGoal | null | undefined,
+  ): Promise<boolean> {
+    if (current?.status !== "active") return false;
+    await this.withinGoalStep(
+      agentId,
+      "pause a goal from an earlier visit",
+      this.setAgentGoal(agentId, { status: "paused" }, { recordSubmission: false }),
+    );
+    return true;
+  }
+
+  /**
+   * Sets a thread's goal on a new account's session, which offers goals and now holds `current`.
+   * A goal the account kept from an earlier visit is cleared first, whatever it says, so the
+   * goal set here starts from zero against exactly the budget that was left. Setting it over
+   * the old one would depend on whether the provider keeps the old usage, and either answer
+   * could hand out budget the owner did not give.
+   */
+  private async placeGoalOnTarget(
+    agentId: string,
+    goal: SwitchGoal,
+    current: import("@getpaseo/protocol/agent-goals").AgentGoal | null,
+  ): Promise<"placed" | "failed" | "spent"> {
+    const remaining =
+      goal.tokenBudget === null ? null : Math.floor(goal.tokenBudget - goal.tokensUsed);
+    // A budget is a limit the owner set. Another account must not give it out again.
+    if (goal.status === "budgetLimited" || (remaining !== null && remaining <= 0)) {
+      await this.pauseStaleGoal(agentId, current);
+      return "spent";
+    }
+    if (current) {
+      const cleared = await this.withinGoalStep(
+        agentId,
+        "clear a goal from an earlier visit",
+        this.clearAgentGoal(agentId),
+      );
+      if (cleared === GOAL_STEP_FAILED) return "failed";
+    }
+    const objective = goal.objective.slice(0, GOAL_OBJECTIVE_MAX_CHARS);
+    const set = (input: import("@getpaseo/protocol/agent-goals").AgentGoalSetInput) =>
+      this.withinGoalStep(
+        agentId,
+        "set the goal",
+        this.setAgentGoal(agentId, input, { recordSubmission: false }),
+      );
+    let state = await set({ objective, status: "paused", tokenBudget: remaining });
+    // A provider that set the goal but left it running gets one plain request to pause it.
+    if (state !== GOAL_STEP_FAILED && state.goal && state.goal.status !== "paused")
+      state = await set({ status: "paused" });
+    return state !== GOAL_STEP_FAILED && state.goal?.status === "paused" ? "placed" : "failed";
+  }
+
+  /** Records on the switch, before its marker is shown, what became of the thread's goal. */
+  private markGoalNotice(
+    agentId: string,
+    record: ProfileSwitchRecord,
+    goalNotice: GoalNotice,
+  ): ProfileSwitchRecord {
+    const agent = this.requireSessionAgent(agentId);
+    // Only the marker changes: a turn may have confirmed or failed the carry meanwhile.
+    let marked = { ...record, marker: { ...record.marker, goalNotice } };
+    agent.profileSwitches = (agent.profileSwitches ?? []).map((entry) => {
+      if (entry.marker.switchId !== record.marker.switchId) return entry;
+      marked = Object.assign({}, entry, { marker: { ...entry.marker, goalNotice } });
+      return marked;
+    });
+    this.enqueueBackgroundPersist(agent);
+    return marked;
   }
 
   /**
@@ -6170,13 +6431,14 @@ export class AgentManager {
    * chose to continue there, so the thread tries once, as after Resume now.
    */
   private switchMovesToAnotherClaudeAllowance(
-    from: AgentSessionConfig,
-    fromModel: string | null | undefined,
+    source: { config: AgentSessionConfig; runtimeInfo?: { model?: string | null } },
     to: AgentSessionConfig,
   ): boolean {
+    const from = source.config;
     if (this.resolveProviderType(to.provider) !== "claude") return false;
     if (from.provider !== to.provider) return true;
-    const before = claudeModelFamily(fromModel);
+    // The model the session actually ran, which a frozen profile can leave out of the config.
+    const before = claudeModelFamily(source.runtimeInfo?.model ?? from.model);
     const after = claudeModelFamily(to.model);
     return before !== null && after !== null && before !== after;
   }
@@ -10830,7 +11092,7 @@ export class AgentManager {
     // carried it; retained segments supply only what is older than that session.
     const { retained, carried } = splitCarriedSwitches(agent.profileSwitches);
     history = prependSwitchHistory(
-      await this.readSwitchHistory(agent.id, retained),
+      await this.readSwitchHistory(agent.id, retained, agent.profileSwitches),
       agent.provider,
       carried.length > 0 ? insertCarriedSwitchMarkers(history, agent.provider, carried) : history,
     );
@@ -10846,12 +11108,27 @@ export class AgentManager {
     yield* mergeQueueHistory(withGoals, queued, agent.provider);
   }
 
-  private async readSwitchHistory(agentId: string, latest: ProfileSwitchRecord | undefined) {
+  private async readSwitchHistory(
+    agentId: string,
+    latest: ProfileSwitchRecord | undefined,
+    switches: ProfileSwitchRecord[] | undefined,
+  ) {
     if (!latest || !this.registry) return null;
     const retained = await this.registry.switchHistory.read(agentId, latest.marker.switchId, {
       maxBytes: SWITCH_HISTORY_REPLAY_MAX_BYTES,
     });
-    if (retained) return retained;
+    if (retained) {
+      // A segment is written before its switch settles, so the stored switch holds the marker
+      // as it ended up, with any note about the thread's goal.
+      const settled = new Map(switches?.map((entry) => [entry.marker.switchId, entry.marker]));
+      return (async function* settledHistory() {
+        for await (const event of retained) {
+          yield event.item.type === "profile_switch"
+            ? Object.assign({}, event, { item: settled.get(event.item.switchId) ?? event.item })
+            : event;
+        }
+      })();
+    }
     // Keep the thread loadable and the switch visible when its retained history is unavailable.
     this.logger.warn({ agentId }, "Retained history before a profile switch is missing");
     return [{ timestamp: latest.switchedAt, item: latest.marker }];

@@ -1062,6 +1062,22 @@ export const ProfileSwitchTimelineItemSchema = z.object({
   carryAbandoned: z.boolean().optional(),
   // Optional: older daemons and retained markers have no report.
   handoff: ProfileSwitchHandoffReportSchema.optional(),
+  // COMPAT(agentProfileSwitchGoal): added 2026-12-07. Present when the daemon could not keep
+  // the thread's goal, or cannot vouch for it. `reason` is "carried" (the goal lives inside the
+  // carried session and the provider decides whether it is active there), "unsupported" (the
+  // daemon cannot set a goal on the new provider), "failed" (the goal could not be set again),
+  // "spent" (its budget was used up, so it was not set again), "stale" (the new account still
+  // held an older goal for the thread, now paused) or "unchecked" (the goal could not be read
+  // when the thread moved). `command` names what
+  // the owner can type on the new provider to see or set a goal, such as Claude Code's /goal.
+  // A later reason stays readable. Older clients show a plain switch.
+  goalNotice: z
+    .object({
+      reason: z.string(),
+      objective: z.string().optional(),
+      command: z.string().optional(),
+    })
+    .optional(),
 });
 
 // zod-aot 0.20.4 miscompiles this as a nested discriminated union by omitting
@@ -5124,6 +5140,9 @@ export const ServerInfoStatusPayloadSchema = z
         // COMPAT(conversationImportCancel): added 2026-12-07; retain gate through 2027-06-07.
         // A running batch import can be asked to stop before its next conversation.
         conversationImportCancel: z.boolean().optional(),
+        // COMPAT(agentProfileSwitchGoal): added 2026-12-07, retain until 2027-06-07. A switch
+        // sets the thread's goal again on the new account and marks a goal it could not keep.
+        agentProfileSwitchGoal: z.boolean().optional(),
         // COMPAT(workerTeams): gate worker team editing on daemon support.
         workerTeams: z.boolean().optional(),
         // COMPAT(agentProviderRecovery): added in Vorteo 2026-10, remove gate after 2027-04-28.

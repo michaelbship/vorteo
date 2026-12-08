@@ -126,6 +126,20 @@ the client refuses it before sending to older hosts. The daemon refuses it for t
 and for a loaded thread, and treats a thread already moved off `expectedSessionId` as done.
 `COMPAT(agentNativeSessionCopy)`, added 2026-12-07.
 
+### A thread's goal across a switch
+
+`server_info.features.agentProfileSwitchGoal` means a switch sets a thread's goal again on the
+new account where the daemon can, and otherwise says what became of it. The optional
+`goalNotice` on the `profile_switch` timeline item carries a `reason`, and optionally the goal's
+`objective` and the `command` an owner can type on the new provider to see or set a goal.
+Reasons today are `carried` (the goal lives inside the carried session and the provider decides
+whether it is active there), `unsupported` (the daemon cannot set a goal on the new provider),
+`failed` (the goal could not be set again), `spent` (its budget was used up, so it was not set
+again), `stale` (the new account still held an older goal for the thread, now paused) and `unchecked` (the goal could not be read when the thread moved). `reason` is a plain string, so a later daemon's reason stays readable;
+clients show an unknown reason as a plain prompt to check the goal. Older clients strip the field and show a plain
+switch marker. An older daemon strips it from a stored switch on its next write, which loses
+only the note. `COMPAT(agentProfileSwitchGoal)` marks the field and the feature.
+
 ## Client capability ownership
 
 The client package advertises the protocol behavior it implements. Add each new capability to
