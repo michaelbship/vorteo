@@ -40,8 +40,9 @@ interface ProcessInfo {
 }
 
 /**
- * Names the program holding a Codex thread's writer lock, or null when none can be told: no
- * `lsof`, no holder, a process that exited meanwhile, or the deadline passed. The lock file
+ * Names the program holding a Codex thread's writer lock, or null when nothing holds it or the
+ * holder exited meanwhile. Throws when it cannot tell (no `lsof`, the deadline passed); callers
+ * treat that as an unnamed holder. The lock file
  * holds no owner, so this asks the operating system which process has it open. Only the
  * program's kind and a short executable name leave this function, never its arguments.
  */
@@ -53,12 +54,13 @@ export async function findCodexThreadWriter(
   const deadline = Date.now() + (options.deadlineMs ?? LOOKUP_DEADLINE_MS);
   const ask = async (command: string, args: string[]): Promise<string | null> => {
     const remaining = deadline - Date.now();
-    if (remaining <= 0) return null;
+    if (remaining <= 0) throw new Error("The holder lookup ran out of time.");
     try {
       return await run(command, args, remaining);
-    } catch {
-      // No such tool or process, or nothing holds the lock: nothing to name.
-      return null;
+    } catch (error) {
+      // Exit status 1 is an answer: lsof found no holder, or ps found no such process.
+      if ((error as { code?: unknown }).code === 1) return null;
+      throw error;
     }
   };
   const lock = path.join(input.codexHome, "thread-writer-locks", `${input.threadId}.lock`);
@@ -70,13 +72,14 @@ export async function findCodexThreadWriter(
   for (const pid of pids) {
     const holder = await readProcess(ask, pid);
     if (!holder) continue;
-    const kind = describeCodexWriterProgram(holder);
-    if (kind.kind === "other" && kind.program === "codex app-server") {
-      // An app-server this daemon runs, directly or under its durable session host, is ours.
-      if (await startedByVorteo(ask, holder.ppid, options.daemonPid ?? process.pid))
-        return { kind: "vorteo" };
-    }
-    return kind;
+    // An app-server this daemon runs, directly or under its durable session host, is ours, even
+    // the copy bundled in ChatGPT.app that Vorteo falls back to when codex is not on its PATH.
+    if (
+      holder.args.split(/\s+/).includes("app-server") &&
+      (await startedByVorteo(ask, holder.ppid, options.daemonPid ?? process.pid))
+    )
+      return { kind: "vorteo" };
+    return describeCodexWriterProgram(holder);
   }
   return null;
 }

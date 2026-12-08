@@ -241,6 +241,27 @@ test("a send refused for a held native session carries the refusal; a service ca
     }),
   });
 
+  // A thread the daemon will refuse to copy is not offered a copy either.
+  const governed = {
+    ...record,
+    config: { controllerExecutionId: "33333333-3333-4333-8333-333333333333" },
+  };
+  agentStorage.get.mockImplementation(async () => governed);
+  await owner.handleMessage({
+    type: "send_agent_message_request",
+    requestId: "send-governed",
+    agentId,
+    text: "continue the build",
+  });
+  expect(messages).toContainEqual({
+    type: "send_agent_message_response",
+    payload: expect.objectContaining({
+      requestId: "send-governed",
+      refusal: expect.objectContaining({ canContinueInCopy: false }),
+    }),
+  });
+  agentStorage.get.mockImplementation(async () => record);
+
   const serviceMessages: SessionOutboundMessage[] = [];
   const service = createSessionForTest({
     messages: serviceMessages,

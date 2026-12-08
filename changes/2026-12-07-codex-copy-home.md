@@ -1,6 +1,6 @@
 ### Fixes
 
-- **Continue in a copy** makes the copy in the same Codex home the thread's next load reads, carries a custom model provider's definition, and a refusal raised while an already-open thread starts its turn now reaches the app with its buttons instead of as plain text.
+- **Continue in a copy** makes the copy in the same Codex home the thread's next load reads, carries a custom model provider's definition, and a refusal raised while an already-open thread starts its turn now reaches the app as a refusal rather than plain text.
 
 ## Maintenance review
 

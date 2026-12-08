@@ -49,6 +49,15 @@ describe("Codex thread writer", () => {
       },
     });
     expect(await findCodexThreadWriter(HOME, { run, daemonPid: 99 })).toEqual({ kind: "vorteo" });
+    // Without codex on its PATH, Vorteo runs the copy bundled in ChatGPT.app: still Vorteo's.
+    const bundled =
+      "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex";
+    const own = fakeProcesses({
+      4242: { ppid: 99, executable: bundled, args: `${bundled} app-server` },
+    });
+    expect(await findCodexThreadWriter(HOME, { run: own, daemonPid: 99 })).toEqual({
+      kind: "vorteo",
+    });
   });
 
   test("returns nothing when no process can be named", async () => {

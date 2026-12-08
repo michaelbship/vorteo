@@ -69,6 +69,7 @@ import type {
 import type { AgentToolResult } from "@getpaseo/plugin/server";
 import type { RuntimeCleanupCandidate } from "./idle-runtime-cleanup/index.js";
 import { ensureAgentLoaded } from "./agent-loading.js";
+import { nativeCopyRefusal } from "./native-session-busy.js";
 import { projectTimelineRows, type ProjectedTimelineRow } from "./timeline-projection.js";
 import type { PluginLifecycle } from "../plugins/lifecycle/index.js";
 import { describeHookAgent, publishAgentStream } from "../plugins/lifecycle/index.js";
@@ -4941,6 +4942,7 @@ export class AgentManager {
       agentId ?? this.idFactory(),
       "resumeAgentFromPersistence",
     );
+    handle = await this.followNativeCopy(handle, resolvedAgentId);
     const metadata = (handle.metadata ?? {}) as Partial<AgentSessionConfig>;
     await this.assertOrdinaryResume(handle, resolvedAgentId, [metadata, overrides]);
     const mergedConfig = {
@@ -7212,30 +7214,27 @@ export class AgentManager {
    */
   continueInNativeCopy(agentId: string, input: { expectedSessionId: string }): Promise<void> {
     return this.runLifecycleMutation(agentId, async () => {
-      // A loaded thread is already written by this daemon: say so, so the owner just sends.
-      if (this.agents.has(agentId))
-        throw new Error("Vorteo has this conversation open now. Send your message again.");
       const registry = this.requireRegistry();
       const record = await registry.get(agentId);
       if (!record) throw new Error(`Agent not found: ${agentId}`);
-      if (record.archivedAt) throw new Error("Restore this thread before continuing it.");
-      // Threads Vorteo governs stay on their own native session; a copy would leave that boundary.
-      if (
-        record.config?.factoryCodexBoundary ||
-        record.config?.controllerExecutionId ||
-        record.owner?.kind === "daemon" ||
-        record.internal
-      )
-        throw new Error("This thread is managed by Vorteo and cannot continue in a copy.");
-      const original = record.persistence;
-      if (!original?.sessionId) throw new Error("This thread has no saved conversation to copy.");
-      if (original.provider !== record.provider)
-        throw new Error("This thread's saved conversation belongs to another provider.");
+      const refusal = nativeCopyRefusal(record);
+      if (refusal) throw new Error(refusal);
+      const original = record.persistence!;
       // Already moved off the refused session, by an earlier press: nothing more to do.
       if (original.sessionId !== input.expectedSessionId) return;
+      if (this.agents.has(agentId)) {
+        // A loaded thread is refused only while it may still write: its native process can have
+        // lost the thread to another program while it stayed loaded, so close it and copy.
+        const live = this.agents.get(agentId)!;
+        if (this.hasInFlightRun(agentId) || live.pendingPermissions.size > 0)
+          throw new Error("Wait for the current turn to finish, then continue in a copy.");
+        await this.closeAgentRuntime(agentId);
+      }
       const client = this.requireClient(record.provider);
       if (!client.forkNativeSession)
         throw new Error("This provider cannot continue a conversation in a copy.");
+      // As resume does: the coordinator's sign-in refresh comes first.
+      await this.awaitProviderStart(record.provider);
       const copy = await client.forkNativeSession(original, {
         cwd: record.cwd,
         // As on resume: the account's configured home outranks the thread's saved launch env,
@@ -7246,9 +7245,11 @@ export class AgentManager {
         },
       });
       // The fork takes seconds: change only the saved session, and only if nothing moved it.
+      // The copy names the conversation it came from, the way back if it is ever needed.
       const replaced = await registry.replaceNativeSession(agentId, input.expectedSessionId, {
         ...original,
         ...copy,
+        metadata: { ...copy.metadata, forkedFrom: input.expectedSessionId },
       });
       if (!replaced) throw new Error("This thread changed while it was being copied. Try again.");
       this.logger.info(
@@ -7256,6 +7257,19 @@ export class AgentManager {
         "Continued a thread held by another program in a native copy",
       );
     });
+  }
+
+  /** A load that read the record before a native copy replaced its session resumes the copy. */
+  private async followNativeCopy(
+    handle: AgentPersistenceHandle,
+    agentId: string,
+  ): Promise<AgentPersistenceHandle> {
+    const current = (await this.registry?.get(agentId))?.persistence;
+    return current &&
+      current.sessionId !== handle.sessionId &&
+      current.metadata?.forkedFrom === handle.sessionId
+      ? current
+      : handle;
   }
 
   async unarchiveSnapshotByHandle(handle: AgentPersistenceHandle): Promise<void> {

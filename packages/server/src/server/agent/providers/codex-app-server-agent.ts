@@ -4741,8 +4741,9 @@ export class CodexAppServerAgentSession implements AgentSession {
     let holder: NativeSessionHolder | null = null;
     try {
       holder = await findWriter({ codexHome: this.codexHome, threadId });
-    } catch {
+    } catch (lookupError) {
       // Naming the holder is best effort; the refusal stands without it.
+      this.logger.debug({ err: lookupError, threadId }, "Could not name the Codex thread's holder");
     }
     throw new NativeSessionBusyError({
       provider: CODEX_PROVIDER,
@@ -9203,7 +9204,10 @@ export class CodexAppServerAgentClient implements AgentClient {
         metadata: { ...handle.metadata, threadId: copy.thread.id },
       };
     } finally {
-      await client.dispose();
+      // A copy that was made stays usable even if this short-lived server is slow to stop.
+      await client.dispose().catch((disposeError: unknown) => {
+        this.logger.warn({ err: disposeError, threadId }, "Codex copy server did not stop cleanly");
+      });
     }
   }
 

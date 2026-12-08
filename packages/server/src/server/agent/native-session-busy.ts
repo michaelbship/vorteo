@@ -1,3 +1,5 @@
+import type { StoredAgentRecord } from "./agent-storage.js";
+
 /**
  * The program holding a native session open, as far as the daemon can tell. `kind` is a plain
  * string so clients tolerate kinds added later; `program` names an unrecognised executable.
@@ -70,5 +72,25 @@ export function findNativeSessionBusyError(error: unknown): NativeSessionBusyErr
     if (current instanceof NativeSessionBusyError) return current;
     current = current instanceof Error ? current.cause : undefined;
   }
+  return null;
+}
+
+/**
+ * Why a thread may not continue in a native copy, or null when it may. Threads Vorteo governs
+ * stay on their own native session; a copy would leave that boundary. The copy request enforces
+ * this, and a refusal offers a copy only where it holds.
+ */
+export function nativeCopyRefusal(record: StoredAgentRecord): string | null {
+  if (record.archivedAt) return "Restore this thread before continuing it.";
+  if (
+    record.config?.factoryCodexBoundary ||
+    record.config?.controllerExecutionId ||
+    record.owner?.kind === "daemon" ||
+    record.internal
+  )
+    return "This thread is managed by Vorteo and cannot continue in a copy.";
+  if (!record.persistence?.sessionId) return "This thread has no saved conversation to copy.";
+  if (record.persistence.provider !== record.provider)
+    return "This thread's saved conversation belongs to another provider.";
   return null;
 }

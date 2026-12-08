@@ -4,4 +4,4 @@
 
 ## Maintenance review
 
-The inventory entry "A Codex thread another program holds" now says closing only a window may not release the thread, which is what was verified. The protocol guide gains a section on the send reply's `refusal` and the copy request. From an independent review.
+The inventory entry "A Codex thread another program holds" now says closing only a window may not release the thread; whether it does was not verified. The protocol guide gains a section on the send reply's `refusal` and the copy request. From an independent review.

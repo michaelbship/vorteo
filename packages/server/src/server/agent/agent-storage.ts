@@ -1171,6 +1171,7 @@ export class AgentStorage {
       if (!record) return undefined;
       preserveOwnedRecordFields({ record, existing, options });
       preserveToolAccess(record, existing);
+      preserveCopiedNativeSession(record, existing);
       // Loading sessions and metadata writers can hold snapshots from before
       // a reserve transition. All writes preserve the newest durable revision.
       const reserve = existing?.config?.quotaReserve;
@@ -1656,6 +1657,25 @@ function preserveOwnedRecordFields({ record, existing, options }: OwnedRecordFie
     record.lastBlockedReviewAt = existing.lastBlockedReviewAt;
     record.blockedReviewCount = existing.blockedReviewCount;
   }
+}
+
+/**
+ * A write still holding the session a native copy replaced (read before the copy, written after)
+ * keeps the copy, so it never points the thread back at the original another program holds.
+ */
+function preserveCopiedNativeSession(
+  record: StoredAgentRecord,
+  existing: StoredAgentRecord | null,
+): void {
+  const copy = existing?.persistence;
+  const forkedFrom = copy?.metadata?.forkedFrom;
+  if (
+    copy &&
+    typeof forkedFrom === "string" &&
+    record.persistence?.sessionId === forkedFrom &&
+    copy.sessionId !== forkedFrom
+  )
+    record.persistence = copy;
 }
 
 /** Tool access is fixed at creation. No later snapshot or update can widen it. */

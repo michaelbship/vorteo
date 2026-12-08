@@ -4835,13 +4835,21 @@ test("a thread another program writes continues in a native copy, forked once", 
   });
   const deps = { agentManager: manager, agentStorage: storage, logger };
   try {
+    // A loaded, idle thread whose Codex process lost the thread (it restarted while another
+    // program opened it): its runtime is closed under the same lock, then it is copied.
+    const loadedIdle = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    await manager.continueInNativeCopy(loadedIdle.id, { expectedSessionId: "held-thread" });
+    expect(manager.getAgent(loadedIdle.id)).toBeNull();
+    expect((await storage.get(loadedIdle.id))?.persistence?.sessionId).toBe("copy-thread");
+    expect(client.forked).toEqual(["held-thread"]);
+    client.forked.length = 0;
+    client.forkEnvs.length = 0;
+
     const created = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
       workspaceId: undefined,
     });
-    // A loaded thread is written by this daemon already: the request says so, copying nothing.
-    await expect(
-      manager.continueInNativeCopy(created.id, { expectedSessionId: "held-thread" }),
-    ).rejects.toThrow();
     await manager.closeAgent(created.id);
     await storage.flush();
 
@@ -4877,13 +4885,19 @@ test("a thread another program writes continues in a native copy, forked once", 
     expect(client.forked).toEqual(["held-thread"]);
     // The copy is made in the Codex home the resume will read.
     expect(client.forkEnvs[0]?.CODEX_HOME).toBe("/selected-account");
-    // Only the saved session changed; the rename made during the fork is kept.
+    // Only the saved session changed; the rename made during the fork is kept, and the copy
+    // remembers the conversation it came from.
     expect(await storage.get(created.id)).toMatchObject({
       title: "Renamed during the copy",
-      persistence: { sessionId: "copy-thread" },
+      persistence: { sessionId: "copy-thread", metadata: { forkedFrom: "held-thread" } },
     });
 
-    const loaded = await ensureAgentLoaded(created.id, deps);
+    // A send that read the old pointer before the copy resumes the copy, not the original.
+    const loaded = await manager.resumeAgentFromPersistence(
+      { provider: "codex", sessionId: "held-thread", nativeHandle: "held-thread" },
+      { cwd: workdir },
+      created.id,
+    );
     expect(loaded.id).toBe(created.id);
     expect(loaded.persistence?.sessionId).toBe("copy-thread");
     await expect(startAgentRun(manager, created.id, "sent on the copy", logger)).resolves.toEqual({

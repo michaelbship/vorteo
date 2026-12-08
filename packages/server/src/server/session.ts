@@ -395,7 +395,7 @@ import {
   ProjectDirectoryRequestError,
 } from "./project-directory-service.js";
 import { runGitCommand } from "../utils/run-git-command.js";
-import { findNativeSessionBusyError } from "./agent/native-session-busy.js";
+import { findNativeSessionBusyError, nativeCopyRefusal } from "./agent/native-session-busy.js";
 import { CreateAgentLifecycleDispatch } from "./agent/create-agent-lifecycle-dispatch.js";
 import { resolveWorktreeSourceCwd } from "./workspace-source.js";
 
@@ -11049,6 +11049,13 @@ export class Session {
       if (this.delivery.requestSignal.aborted) return;
       this.handleAgentRunError(resolved.agentId, error, "Failed to send agent message");
       const busy = findNativeSessionBusyError(error);
+      // A copy is offered only where the copy request would be accepted.
+      const copyAllowed =
+        busy?.canContinueInCopy === true &&
+        (await this.agentStorage.get(resolved.agentId).then(
+          (record) => (record ? nativeCopyRefusal(record) === null : false),
+          () => false,
+        ));
       this.emit({
         type: "send_agent_message_response",
         payload: {
@@ -11064,7 +11071,7 @@ export class Session {
                   kind: "native_session_busy",
                   sessionId: busy.sessionId,
                   holder: busy.holder,
-                  canContinueInCopy: busy.canContinueInCopy,
+                  canContinueInCopy: copyAllowed,
                 },
               }
             : {}),
