@@ -665,6 +665,17 @@ export type AgentManagerEvent =
       timestamp?: string;
     };
 
+/**
+ * A thread changed workspace. `stored` is its record when it is not loaded, since no state
+ * event describes it then; both workspaces' lists and counts are stale until refreshed.
+ */
+export interface AgentMovedEvent {
+  agentId: string;
+  fromWorkspaceId: string | undefined;
+  toWorkspaceId: string;
+  stored: StoredAgentRecord | null;
+}
+
 export type AgentSubscriber = (event: AgentManagerEvent) => void;
 
 export interface SubscribeOptions {
@@ -1095,6 +1106,15 @@ function moveResult(
     agentId: source.id,
     from: { workspaceId: source.workspaceId, cwd: source.cwd },
     to: move.to,
+  };
+}
+
+function movedEvent(moved: AgentMoveResult, stored: StoredAgentRecord | null): AgentMovedEvent {
+  return {
+    agentId: moved.agentId,
+    fromWorkspaceId: moved.from.workspaceId,
+    toWorkspaceId: moved.to.workspaceId,
+    stored,
   };
 }
 
@@ -5442,16 +5462,33 @@ export class AgentManager {
       this.touchUpdatedAt(live);
       await this.persistSnapshot(live);
       this.emitState(live, { persist: false });
+      this.announceMove(movedEvent(moved, null));
       return moved;
     }
     if (!record) throw new AgentMoveRefusal("not-found", "This thread no longer exists.");
-    await registry.upsert({
+    const stored: StoredAgentRecord = {
       ...record,
       workspaceId: move.to.workspaceId,
       labels: applyLabelPatch(record.labels, moveHistory(move)),
       updatedAt: this.nextStoredUpdatedAt(record),
-    });
+    };
+    await registry.upsert(stored);
+    this.announceMove(movedEvent(moved, stored));
     return moved;
+  }
+
+  private readonly moveListeners = new Set<(event: AgentMovedEvent) => void>();
+
+  /** Hears every thread move, loaded or not. Returns the function that stops listening. */
+  onAgentMoved(listener: (event: AgentMovedEvent) => void): () => void {
+    this.moveListeners.add(listener);
+    return () => {
+      this.moveListeners.delete(listener);
+    };
+  }
+
+  private announceMove(event: AgentMovedEvent): void {
+    for (const listener of this.moveListeners) listener(event);
   }
 
   private assertMovable(

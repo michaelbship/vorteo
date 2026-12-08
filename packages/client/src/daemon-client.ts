@@ -3946,6 +3946,20 @@ export class DaemonClient {
     }
   }
 
+  /** Moves a thread to another workspace on the same daemon. Needs `features.agentMove`. */
+  async moveAgent(agentId: string, workspaceId: string): Promise<void> {
+    const payload = await this.sendNamespacedCorrelatedSessionRequest<"agent.move.response">({
+      message: {
+        type: "agent.move.request",
+        agentId,
+        workspaceId,
+      },
+    });
+    if (!payload.accepted) {
+      throw new Error(payload.error ?? "moveAgent rejected");
+    }
+  }
+
   async updateAgent(
     agentId: string,
     updates: { name?: string; labels?: Record<string, string> },

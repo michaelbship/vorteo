@@ -192,6 +192,7 @@ import { buildTimelinePromptIndex } from "./agent/timeline-prompt-index.js";
 import { ProviderSnapshotManager } from "./agent/provider-snapshot-manager.js";
 import type {
   AgentManagerEvent,
+  AgentMovedEvent,
   AgentTimelineCursor,
   AgentTimelineFetchDirection,
   AgentTimelineFetchOptions,
@@ -232,6 +233,8 @@ import {
   setAgentModeCommand,
   updateAgentCommand,
 } from "./agent/lifecycle-command.js";
+import { moveAgentCommand } from "./agent/move/command.js";
+import { AgentMoveRefusal } from "./agent/move/refusal.js";
 import { buildStoredAgentPayload, toAgentPayload } from "./agent/agent-projections.js";
 import { assertPluginTimelineDataSize } from "./agent/agent-timeline-content.js";
 import { parsePluginClientId } from "./plugins/plugin-session-identity.js";
@@ -2315,7 +2318,7 @@ export class Session {
       this.unsubscribeAgentEvents();
     }
 
-    this.unsubscribeAgentEvents = this.agentManager.subscribe(
+    const unsubscribeEvents = this.agentManager.subscribe(
       (event) => {
         if (event.type === "timeline_replacement") {
           this.deliverTimelineReplacement(event.agentId, this.rewindInitiators.get(event.agentId));
@@ -2436,6 +2439,13 @@ export class Session {
       // listings see them; everything else above filters them out.
       { replayState: false, includeInternal: true },
     );
+    const unsubscribeMoves = this.agentManager.onAgentMoved((event) => {
+      void this.forwardAgentMove(event);
+    });
+    this.unsubscribeAgentEvents = () => {
+      unsubscribeEvents();
+      unsubscribeMoves();
+    };
   }
 
   private emitProviderSubagentWorkspaceUpdate(event: ProviderSubagentManagerEvent): void {
@@ -3618,6 +3628,8 @@ export class Session {
         return this.handleContinueInNativeCopyRequest(msg);
       case "agent.native_session.start_fresh.request":
         return this.handleStartFreshNativeSessionRequest(msg);
+      case "agent.move.request":
+        return this.handleMoveAgentRequest(msg.agentId, msg.workspaceId, msg.requestId);
       case "agent.profile.switch.request":
         return this.handleAgentProfileSwitchRequest(msg, source);
       case "agent.history_lookup.disable.request":
@@ -4775,6 +4787,54 @@ export class Session {
           error: message,
         },
       });
+    }
+  }
+
+  private async handleMoveAgentRequest(
+    agentId: string,
+    workspaceId: string,
+    requestId: string,
+  ): Promise<void> {
+    try {
+      await moveAgentCommand(
+        {
+          agentManager: this.agentManager,
+          agentStorage: this.agentStorage,
+          workspaceRegistry: this.workspaceRegistry,
+          artifacts: this.agentManager.previews,
+        },
+        { agentId, workspaceId, requester: { kind: "owner" } },
+      );
+      this.emit({
+        type: "agent.move.response",
+        payload: { requestId, agentId, accepted: true, error: null },
+      });
+    } catch (error) {
+      const refused = error instanceof AgentMoveRefusal;
+      if (!refused)
+        this.sessionLogger.error({ err: error, agentId, requestId }, "Failed to move agent");
+      this.emit({
+        type: "agent.move.response",
+        payload: {
+          requestId,
+          agentId,
+          accepted: false,
+          error: getErrorMessageOr(error, "Failed to move this thread"),
+          ...(refused ? { refusal: error.code } : {}),
+        },
+      });
+    }
+  }
+
+  /** A moved thread leaves one workspace's list and joins another's; both need a fresh view. */
+  private async forwardAgentMove(event: AgentMovedEvent): Promise<void> {
+    try {
+      if (event.stored) await this.agentUpdates.emitStoredRecord(event.stored);
+      const workspaceIds = [event.toWorkspaceId];
+      if (event.fromWorkspaceId) workspaceIds.push(event.fromWorkspaceId);
+      await this.emitWorkspaceUpdatesForWorkspaceIds(workspaceIds);
+    } catch (error) {
+      this.sessionLogger.error({ err: error, agentId: event.agentId }, "Failed to emit agent move");
     }
   }
 

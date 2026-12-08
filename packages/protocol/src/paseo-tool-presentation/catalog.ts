@@ -214,6 +214,12 @@ export const PASEO_TOOL_CATALOG = {
     context: fieldOrTargetAgent("name"),
     detail: { inputOrder: AGENT_FIELDS },
   },
+  move_agent: {
+    label: "Move threads",
+    completedLabel: "Moved threads",
+    context: field("workspaceId"),
+    detail: { inputOrder: ["agentIds", "workspaceId"] },
+  },
   set_agent_mode: {
     label: "Set agent mode",
     completedLabel: "Set agent mode",

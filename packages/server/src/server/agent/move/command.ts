@@ -3,6 +3,7 @@ import type { PersistedWorkspaceRecord, WorkspaceRegistry } from "../../workspac
 import { activeFactoryMembership } from "../../workspace-lifecycle/policy.js";
 import type { AgentManager, AgentMoveResult } from "../agent-manager.js";
 import type { AgentStorage } from "../agent-storage.js";
+import type { PreviewsService } from "../../previews/service.js";
 import type { PreviewsMoved } from "../../previews/store.js";
 import { AgentMoveRefusal } from "./refusal.js";
 
@@ -10,8 +11,8 @@ export interface AgentMoveDependencies {
   agentManager: Pick<AgentManager, "getAgent" | "moveAgent">;
   agentStorage: Pick<AgentStorage, "get">;
   workspaceRegistry: Pick<WorkspaceRegistry, "get">;
-  /** Re-homes the artifacts a thread published; they are filed by workspace. */
-  artifacts: { moveThread(agentId: string, workspaceId: string): Promise<PreviewsMoved> };
+  /** Re-homes the artifacts a thread published. Absent on a daemon that keeps no artifacts. */
+  artifacts: Pick<PreviewsService, "moveThread"> | null;
   now?: () => Date;
 }
 
@@ -65,10 +66,10 @@ export async function moveAgentCommand(
     at: (dependencies.now?.() ?? new Date()).toISOString(),
     by: request.requester.kind === "agent" ? request.requester.agentId : null,
   });
-  const artifacts = await dependencies.artifacts.moveThread(
+  const artifacts = (await dependencies.artifacts?.moveThread(
     request.agentId,
     destination.workspaceId,
-  );
+  )) ?? { moved: 0, stayed: 0 };
   return { ...moved, artifacts };
 }
 

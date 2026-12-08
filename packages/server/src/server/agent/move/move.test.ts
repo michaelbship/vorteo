@@ -10,7 +10,9 @@ import {
   createPersistedWorkspaceRecord,
   type PersistedWorkspaceRecord,
 } from "../../workspace-registry.js";
-import { AgentManager } from "../agent-manager.js";
+import { AgentManager, type AgentMovedEvent } from "../agent-manager.js";
+import { ProviderSnapshotManager } from "../provider-snapshot-manager.js";
+import { createPaseoToolCatalog } from "../tools/paseo-tools.js";
 import { AgentStorage } from "../agent-storage.js";
 import type {
   AgentCapabilityFlags,
@@ -185,6 +187,8 @@ async function fixture() {
   await storage.initialize();
   const codex = new FakeClient("codex");
   const manager = new AgentManager({ clients: { codex }, registry: storage, logger });
+  const moves: AgentMovedEvent[] = [];
+  manager.onAgentMoved((event) => moves.push(event));
   const workspaces = new FakeWorkspaces();
   workspaces.add(workspace("ws-alpha", alpha));
   workspaces.add(workspace("ws-alpha-twin", alpha));
@@ -220,6 +224,8 @@ async function fixture() {
     workspaces,
     dependencies,
     artifactMoves,
+    moves,
+    logger,
     createIn,
     cleanup: () => rmSync(root, { recursive: true, force: true }),
   };
@@ -237,7 +243,7 @@ async function refusalCode(move: Promise<unknown>): Promise<string> {
 }
 
 test("a thread moves to another workspace on its folder while its turn runs", async () => {
-  const { alpha, storage, codex, manager, dependencies, artifactMoves, createIn, cleanup } =
+  const { alpha, storage, codex, manager, dependencies, artifactMoves, moves, createIn, cleanup } =
     await fixture();
   let run: Promise<unknown> | undefined;
   try {
@@ -258,6 +264,14 @@ test("a thread moves to another workspace on its folder while its turn runs", as
       artifacts: { moved: 2, stayed: 0 },
     });
     expect(artifactMoves).toEqual([`${agent.id} to ws-alpha-twin`]);
+    expect(moves).toEqual([
+      {
+        agentId: agent.id,
+        fromWorkspaceId: "ws-alpha",
+        toWorkspaceId: "ws-alpha-twin",
+        stored: null,
+      },
+    ]);
     expect({ sessions: codex.sessions.length, resumed: codex.resumed }).toEqual({
       sessions: 1,
       resumed: [],
@@ -291,7 +305,7 @@ test("a thread moves to another workspace on its folder while its turn runs", as
 });
 
 test("a thread that is not loaded moves by its stored record, and records the thread that asked", async () => {
-  const { storage, codex, manager, dependencies, createIn, cleanup } = await fixture();
+  const { storage, codex, manager, dependencies, moves, createIn, cleanup } = await fixture();
   try {
     const agent = await createIn("ws-alpha");
     const coordinator = await createIn("ws-alpha");
@@ -318,6 +332,14 @@ test("a thread that is not loaded moves by its stored record, and records the th
       },
       updatedAt: record?.updatedAt,
     });
+    expect(moves).toEqual([
+      {
+        agentId: agent.id,
+        fromWorkspaceId: "ws-alpha",
+        toWorkspaceId: "ws-alpha-twin",
+        stored: record,
+      },
+    ]);
   } finally {
     cleanup();
   }
@@ -441,6 +463,52 @@ test.each(REFUSALS)("a move is refused when $name", async (refusal) => {
     expect(code).toBe(refusal.code);
     expect({ resumed: codex.resumed, artifactMoves }).toEqual({ resumed: [], artifactMoves: [] });
     expect(await storage.get(agent.id)).toEqual(before);
+  } finally {
+    cleanup();
+  }
+});
+
+test("the move_agent tool moves a list for a thread and applies that thread's project limit", async () => {
+  const { storage, manager, workspaces, logger, createIn, cleanup } = await fixture();
+  try {
+    const caller = await createIn("ws-alpha");
+    const first = await createIn("ws-alpha");
+    const second = await createIn("ws-alpha");
+    const outsider = await createIn("ws-alpha-elsewhere");
+    const catalog = createPaseoToolCatalog({
+      agentManager: manager,
+      agentStorage: storage,
+      providerSnapshotManager: new ProviderSnapshotManager({ logger }),
+      workspaceRegistry: {
+        get: (id) => workspaces.get(id),
+        list: async () => [],
+        upsert: async () => {},
+      },
+      callerAgentId: caller.id,
+      logger,
+    });
+
+    const result = await catalog.executeTool("move_agent", {
+      agentIds: [first.id, outsider.id, second.id],
+      workspaceId: "ws-alpha-twin",
+    });
+    await manager.flush();
+
+    expect(result.structuredContent).toEqual({
+      results: [
+        { agentId: first.id, moved: true },
+        {
+          agentId: outsider.id,
+          moved: false,
+          error:
+            "A thread can move threads only between workspaces of its own project. Ask the owner to move this one.",
+        },
+        { agentId: second.id, moved: true },
+      ],
+    });
+    expect(
+      [first, outsider, second].map((agent) => manager.getAgent(agent.id)?.workspaceId),
+    ).toEqual(["ws-alpha-twin", "ws-alpha-elsewhere", "ws-alpha-twin"]);
   } finally {
     cleanup();
   }

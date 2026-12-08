@@ -2706,6 +2706,8 @@ export class VoiceAssistantWebSocketServer {
         ).some((client) => Boolean(client?.openAccountLoginSession)),
         // COMPAT(agentDetach): added in v0.1.98, remove gate after 2026-12-19 once daemon floor >= v0.1.98.
         agentDetach: true,
+        // COMPAT(agentMove): added 2026-12-08; gate moving a thread to another workspace.
+        agentMove: true,
         agentGoals: true,
         agentContextBreakdown: true,
         heavyJobStatus: true,

@@ -126,6 +126,13 @@ import {
   setAgentModeCommand,
   updateAgentCommand,
 } from "../lifecycle-command.js";
+import {
+  moveAgentCommand,
+  type AgentMoveDependencies,
+  type AgentMoveRequest,
+  type AgentMoveRequester,
+} from "../move/command.js";
+import { AgentMoveRefusal } from "../move/refusal.js";
 import type { ForgeService } from "../../../services/forge-service.js";
 import type { WorkspaceGitService } from "../../workspace-git-service.js";
 import type {
@@ -346,6 +353,41 @@ type WorkspaceWorktreeTarget = Pick<
   CreatePaseoWorktreeCommandInput,
   "action" | "branchName" | "refName" | "checkoutSource"
 >;
+
+/** One at a time and in order, so a refusal for one thread never hides which others moved. */
+function moveEachForTool(
+  dependencies: AgentMoveDependencies,
+  agentIds: readonly string[],
+  destination: Pick<AgentMoveRequest, "workspaceId" | "requester">,
+): Promise<MoveAgentToolResult[]> {
+  return agentIds.reduce<Promise<MoveAgentToolResult[]>>(
+    async (previous, agentId) => [
+      ...(await previous),
+      await moveForTool(dependencies, { agentId, ...destination }),
+    ],
+    Promise.resolve([]),
+  );
+}
+
+interface MoveAgentToolResult {
+  agentId: string;
+  moved: boolean;
+  error?: string;
+}
+
+/** A refused move is a result the caller reads, so one refusal does not fail the whole call. */
+async function moveForTool(
+  dependencies: AgentMoveDependencies,
+  request: AgentMoveRequest,
+): Promise<MoveAgentToolResult> {
+  try {
+    await moveAgentCommand(dependencies, request);
+    return { agentId: request.agentId, moved: true };
+  } catch (error) {
+    if (!(error instanceof AgentMoveRefusal)) throw error;
+    return { agentId: request.agentId, moved: false, error: error.message };
+  }
+}
 
 function assertOptionsAbsent(
   options: Array<[name: string, value: unknown]>,
@@ -3347,6 +3389,42 @@ function createToolCatalog(
       return {
         content: [],
         structuredContent: ensureValidJson({ success: true }),
+      };
+    },
+  );
+
+  registerTool(
+    "move_agent",
+    {
+      title: "Move threads",
+      description:
+        "Move threads to another workspace of your project that uses the same folder. Each stays the same thread: its conversation, checklist, questions, journal and artifacts go with it, and a running turn is not interrupted. Files, terminals and scripts stay with the folder.",
+      inputSchema: {
+        agentIds: z.array(z.string()).min(1).max(50).describe("Threads to move."),
+        workspaceId: z.string().min(1).describe("Workspace the threads should live in."),
+      },
+      outputSchema: {
+        results: z.array(
+          z.object({ agentId: z.string(), moved: z.boolean(), error: z.string().optional() }),
+        ),
+      },
+    },
+    async ({ agentIds, workspaceId }) => {
+      const workspaceRegistry = options.workspaceRegistry;
+      if (!workspaceRegistry) throw new PaseoToolInputError("Workspaces are not configured");
+      const dependencies = {
+        agentManager,
+        agentStorage,
+        workspaceRegistry,
+        artifacts: agentManager.previews,
+      };
+      const requester: AgentMoveRequester = callerAgentId
+        ? { kind: "agent", agentId: callerAgentId }
+        : { kind: "owner" };
+      const results = await moveEachForTool(dependencies, agentIds, { workspaceId, requester });
+      return {
+        content: [],
+        structuredContent: ensureValidJson({ results }),
       };
     },
   );

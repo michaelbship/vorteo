@@ -346,6 +346,42 @@ describe("agent detach RPC", () => {
     expect(parsed.features?.agentDetach).toBe(true);
   });
 
+  test("parses the move request, a refused response and the agentMove feature gate", () => {
+    const request = SessionInboundMessageSchema.parse({
+      type: "agent.move.request",
+      agentId: "thread-1",
+      workspaceId: "wks_destination",
+      requestId: "req-move",
+    });
+    const response = SessionOutboundMessageSchema.parse({
+      type: "agent.move.response",
+      payload: {
+        requestId: "req-move",
+        agentId: "thread-1",
+        accepted: false,
+        error: "That workspace uses another folder.",
+        refusal: "a-reason-added-by-a-newer-daemon",
+      },
+    });
+    const info = parseServerInfoStatusPayload({
+      status: "server_info",
+      serverId: "srv-test",
+      features: { agentMove: true },
+    });
+
+    expect(request).toEqual({
+      type: "agent.move.request",
+      agentId: "thread-1",
+      workspaceId: "wks_destination",
+      requestId: "req-move",
+    });
+    expect(response).toMatchObject({
+      type: "agent.move.response",
+      payload: { accepted: false, refusal: "a-reason-added-by-a-newer-daemon" },
+    });
+    expect(info?.features?.agentMove).toBe(true);
+  });
+
   test("parses the workspace-targeted session import feature gate", () => {
     const parsed = parseServerInfoStatusPayload({
       status: "server_info",
