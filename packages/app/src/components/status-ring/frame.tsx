@@ -90,6 +90,8 @@ function getBackdropStyle(backdrop: SurfaceBackdrop | null | undefined) {
       return styles.backdropSurfaceSidebarSelected;
     case "surface2":
       return styles.backdropSurface2;
+    case "surfaceSelectedTab":
+      return styles.backdropSurfaceSelectedTab;
     default:
       return null;
   }
@@ -127,6 +129,7 @@ export const styles = StyleSheet.create((theme) => {
     backdropSurfaceSidebarHover: followRowSurface(theme.colors.surfaceSidebarHover),
     backdropSurfaceSidebarSelected: followRowSurface(theme.colors.surfaceSidebarSelected),
     backdropSurface2: followRowSurface(theme.colors.surface2),
+    backdropSurfaceSelectedTab: followRowSurface(theme.colors.surfaceSelectedTab),
 
     centerDot: {
       width: STATUS_INDICATOR_FILLED_DOT_SIZE,

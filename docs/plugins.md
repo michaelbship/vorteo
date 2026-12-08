@@ -831,7 +831,9 @@ provider rewrites the matching slot when the selection changes. See [unistyles.m
 for the runtime-patching rules the appearance settings share.
 
 Optional fields refine the expansion. Extra `colors` set derived tones the small palette otherwise
-infers, `status` replaces the status family (badge tints derive from it), `statusMarks: "colored"`
+infers (among them `selection`, which tints the selected sidebar row and the active tab through
+`surfaceSidebarSelected` and `surfaceSelectedTab`, and `panel`, the cards' `surfacePanel`),
+`status` replaces the status family (badge tints derive from it), `statusMarks: "colored"`
 maps the [signal tokens](design.md#1-character) to that status family, `projectIcons: "color"`
 drops the grayscale filter, and `font: "system"` uses the platform's interface font instead of the
 app's. `shape` sets the desktop [shape tokens](design.md#1-character): each field may only shrink its

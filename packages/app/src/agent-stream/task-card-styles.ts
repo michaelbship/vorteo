@@ -18,7 +18,7 @@ export const TASK_CARD_TOUCH_ROW_HEIGHT = LIST_ROW_TOUCH_HEIGHT;
 
 export const taskCardStyles = StyleSheet.create((theme) => {
   const surface = {
-    backgroundColor: theme.colors.surfaceSidebar,
+    backgroundColor: theme.colors.surfacePanel,
     borderColor: theme.colors.border,
     borderWidth: theme.borderWidth[1],
     borderRadius: theme.shape.panelRadius,
