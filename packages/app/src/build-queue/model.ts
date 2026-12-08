@@ -1,5 +1,9 @@
 import type { HeavyJob, HeavyJobStatus } from "@getpaseo/protocol/heavy-jobs";
-import { IDENTITY_COLOR_NAMES, deriveIdentityColorName } from "@/styles/identity-colors";
+import {
+  IDENTITY_COLOR_NAMES,
+  deriveIdentityColorName,
+  type IdentityColorName,
+} from "@/styles/identity-colors";
 
 export interface BuildQueueEnvironmentInput {
   serverId: string;
@@ -108,7 +112,24 @@ function waitKind(reason: string | undefined, first: boolean): BuildQueueWaitKin
   }
 }
 
-/** Threads in order of their earliest job; each takes its own identity colour or the next free one. */
+/** Pairs of identity colours that read as one colour side by side. */
+const COLOR_FAMILY: Record<IdentityColorName, number> = {
+  violet: 0,
+  indigo: 0,
+  sky: 1,
+  blue: 1,
+  emerald: 2,
+  teal: 2,
+  orange: 3,
+  amber: 3,
+  pink: 4,
+  red: 4,
+};
+
+/**
+ * Threads in order of their earliest job; each takes its own identity colour or the next free
+ * one, skipping a colour whose near twin is already in view while another family is free.
+ */
 function assignThreadColors(inputs: readonly BuildQueueEnvironmentInput[]): Map<string, number> {
   const earliest = new Map<string, number>();
   for (const { status } of inputs) {
@@ -121,13 +142,18 @@ function assignThreadColors(inputs: readonly BuildQueueEnvironmentInput[]): Map<
   const ordered = [...earliest.entries()].sort((a, b) => a[1] - b[1] || a[0].localeCompare(b[0]));
   const colors = new Map<string, number>();
   const taken = new Set<number>();
+  const families = new Set<number>();
   const count = IDENTITY_COLOR_NAMES.length;
+  const family = (index: number) => COLOR_FAMILY[IDENTITY_COLOR_NAMES[index]];
   for (const [agentId] of ordered) {
     const own = IDENTITY_COLOR_NAMES.indexOf(deriveIdentityColorName(agentId));
-    let index = own;
-    for (let step = 0; step < count && taken.has(index); step += 1)
-      index = (own + step + 1) % count;
+    const order = Array.from({ length: count }, (_, step) => (own + step) % count);
+    const index =
+      order.find((candidate) => !taken.has(candidate) && !families.has(family(candidate))) ??
+      order.find((candidate) => !taken.has(candidate)) ??
+      own;
     taken.add(index);
+    families.add(family(index));
     colors.set(agentId, index);
   }
   return colors;

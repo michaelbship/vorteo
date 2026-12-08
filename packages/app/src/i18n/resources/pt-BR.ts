@@ -2304,6 +2304,8 @@ export const ptBR: TranslationResources = {
       opens: "Abre a conversa que o iniciou.",
     },
     title: "Fila de builds",
+    scope: "Todas as conversas deste computador",
+    scopeMany: "Todas as conversas destes computadores",
     idleLine: "ociosa",
     asOf: "às {{time}}",
     now: "agora",

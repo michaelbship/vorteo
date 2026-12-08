@@ -2303,6 +2303,8 @@ export const zhCN: TranslationResources = {
       opens: "打开启动它的线程。",
     },
     title: "构建队列",
+    scope: "这台电脑上的所有线程",
+    scopeMany: "这些电脑上的所有线程",
     idleLine: "空闲",
     asOf: "截至 {{time}}",
     now: "现在",

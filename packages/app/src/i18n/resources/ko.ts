@@ -2252,6 +2252,8 @@ export const ko: TranslationResources = {
       opens: "시작한 스레드를 엽니다.",
     },
     title: "빌드 대기열",
+    scope: "이 컴퓨터의 모든 스레드",
+    scopeMany: "이 컴퓨터들의 모든 스레드",
     idleLine: "유휴",
     asOf: "{{time}} 기준",
     now: "지금",

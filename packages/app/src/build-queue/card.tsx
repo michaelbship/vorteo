@@ -105,6 +105,10 @@ function BuildQueueCardContent({
       </TaskCardHeader>
       {expanded ? (
         <View style={styles.body}>
+          {/* Every other card here belongs to the open thread; this one is the whole computer's. */}
+          <Text style={[taskCardStyles.rowText, styles.inset]} testID="build-queue-scope">
+            {view.environments.length > 1 ? t("buildQueue.scopeMany") : t("buildQueue.scope")}
+          </Text>
           {view.environments.map((environment) => (
             <EnvironmentSection key={environment.serverId} environment={environment} />
           ))}

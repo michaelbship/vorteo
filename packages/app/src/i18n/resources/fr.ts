@@ -2293,6 +2293,8 @@ export const fr: TranslationResources = {
       opens: "Ouvre le fil qui l’a lancé.",
     },
     title: "File de compilation",
+    scope: "Tous les fils de cet ordinateur",
+    scopeMany: "Tous les fils de ces ordinateurs",
     idleLine: "inactive",
     asOf: "à {{time}}",
     now: "maintenant",
