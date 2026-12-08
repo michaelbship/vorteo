@@ -86,41 +86,58 @@ function claudeView(account: number | null, fable: number | null) {
   };
 }
 
-it.each<[string, number | null, number | null, number | null, RegExp]>([
+function fableRing(account: number | null, fable: number | null, model = "claude-fable-5-2") {
+  return selectedPresetPresentation({
+    selectedProfileId: "claude",
+    currentProvider: "claude-two",
+    currentModel: model,
+    definitions: [{ id: "claude", name: "Claude Two", provider: "claude-two" }],
+    now: 100,
+    view: claudeView(account, fable),
+  });
+}
+
+// The number is the lower of the two while both have room, the account's once only the model is
+// out, and zero once the account is out, since nothing can run; only then is it marked used up.
+// Anything between 0 and 1 shows as 1. Without an account-wide reading, the thread's model shows
+// alone, and another model's limit is never shown as the account's.
+it.each<[string, number | null, number | null, string, number | null, boolean]>([
+  ["neither is out and the model is lower", 82, 9, "claude-fable-5-2", 9, false],
+  ["neither is out and the account is lower", 60, 85, "claude-fable-5-2", 60, false],
+  ["the model is out", 82, 0, "claude-fable-5-2", 82, false],
+  ["the account is out", 0, 40, "claude-fable-5-2", 0, true],
+  ["both are out", 0, 0, "claude-fable-5-2", 0, true],
+  ["the model has under 1% left", 80, 0.4, "claude-fable-5-2", 1, false],
+  ["the account has under 1% left", 0.4, 85, "claude-fable-5-2", 1, false],
+  ["the model has no limit of its own", 82, null, "claude-fable-5-2", 82, false],
+  ["the account alone is out", 0, null, "claude-fable-5-2", 0, true],
+  ["there is no reading", null, null, "claude-fable-5-2", null, false],
   [
-    "neither is out and the model is lower",
-    82,
-    9,
-    9,
-    /account 82 percent left, Fable 9 percent left/,
+    "the account reports only Fable's limit and the thread is on Fable",
+    null,
+    50,
+    "claude-fable-5-2",
+    50,
+    false,
   ],
   [
-    "neither is out and the account is lower",
-    60,
-    85,
-    60,
-    /account 60 percent left, Fable 85 percent left/,
+    "the account reports only Fable's limit and the thread is on Opus",
+    null,
+    0,
+    "claude-opus-5-5",
+    null,
+    false,
   ],
-  ["the model is out", 82, 0, 82, /account 82 percent left, Fable used up, back in 2 days/],
-  ["the account is out", 0, 40, 0, /account used up, back in 2 days, Fable 40 percent left/],
-  ["both are out", 0, 0, 0, /account used up, back in 2 days, Fable used up, back in 2 days/],
-  ["the model has no limit of its own", 82, null, 82, /, 82 percent remaining/],
-  ["the account alone is out", 0, null, 0, /, 0 percent remaining, back in 2 days/],
-  ["there is no reading", null, null, null, /^Profile \([^)]*\)$/],
-])(
-  "reads the ring's number and spoken label for a Fable thread when %s",
-  (_, account, fable, number, spoken) => {
-    const result = selectedPresetPresentation({
-      selectedProfileId: "claude",
-      currentProvider: "claude-two",
-      currentModel: "claude-fable-5-2",
-      definitions: [{ id: "claude", name: "Claude Two", provider: "claude-two" }],
-      now: 100,
-      view: claudeView(account, fable),
-    });
-    // The lower of the two while both have room, the account's when only the model is out, and
-    // zero once the account is out, since nothing can run.
-    expect(result.remaining).toBe(number);
-    expect(result.accessibilityLabel).toMatch(spoken);
-  },
-);
+])("reads the ring when %s", (_, account, fable, model, number, usedUp) => {
+  const { ring } = fableRing(account, fable, model);
+  expect(ring.value).toBe(number);
+  expect(ring.exhausted).toBe(usedUp);
+  // A limit is only ever shown as the account's when the account reported one.
+  expect(ring.account === null).toBe(account === null);
+});
+
+it("names both limits, and when a used-up one is back, in the spoken label", () => {
+  expect(fableRing(0, 40).accessibilityLabel).toMatch(
+    /account used up, back in 2 days, Fable 40 percent left/,
+  );
+});

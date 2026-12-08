@@ -82,10 +82,7 @@ function ringLimit(window: ProviderUsageWindow | null, name: string): RingLimit 
   return { name, remaining: window.remainingPct, resetsAt: window.resetsAt };
 }
 
-/**
- * The account's own limit and, when the thread's model has one, the model's own limit beside it.
- * A reading made only of other models' limits shows its limiting window alone.
- */
+/** The account's own limit and, when the thread's model has one, the model's own limit beside it. */
 function presetRing(
   reading: ReturnType<typeof quotaReading>,
   caption: { name: string } | null,
@@ -93,9 +90,9 @@ function presetRing(
   const name = caption?.name ?? "Account";
   const family = reading.modelWindow?.claudeModelFamily;
   const model = ringLimit(reading.modelWindow, family ? familyName(family) : "Model");
-  const account = ringLimit(reading.accountWindow, name);
-  if (!account && !model) return ringReading(ringLimit(reading.window, name), null);
-  return ringReading(account, model);
+  // Without an account-wide reading, the thread's model shows alone, or "?" without its own
+  // limit; another model's limit is never shown as the account's.
+  return ringReading(ringLimit(reading.accountWindow, name), model);
 }
 
 function selectedAccountCaption(input: SelectionInput, providerId: string | undefined) {

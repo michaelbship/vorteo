@@ -78,7 +78,7 @@ function Circular({ limit, colors }: { limit: RingLimit | null; colors: Colors }
   );
 }
 
-/** One half, drained from the top: the account's down the left, the model's down the right. */
+/** One half, filled from the top: the account's down the left, the model's down the right. */
 function Half({
   limit,
   side,
@@ -126,13 +126,11 @@ function Shapes({ ring, colors }: { ring: RingReading; colors: Colors }) {
 
 function Middle({ ring, outColor }: { ring: RingReading; outColor: string }) {
   if (ring.value === null) return <Text style={styles.value}>?</Text>;
-  const value = Math.round(ring.value);
-  // Nothing can run at zero, so it reads in red. A smaller percent sign keeps three characters
-  // clear of the ring.
+  // Red only when nothing can run. A smaller percent sign keeps three characters clear of the ring.
   return (
-    <Text style={[styles.value, value <= 0 ? { color: outColor } : null]}>
-      {value}
-      {value === 100 ? null : <Text style={styles.percent}>%</Text>}
+    <Text style={[styles.value, ring.exhausted ? { color: outColor } : null]}>
+      {ring.value}
+      {ring.value === 100 ? null : <Text style={styles.percent}>%</Text>}
     </Text>
   );
 }
@@ -183,16 +181,19 @@ const palette = (theme: Theme) => ({
 export function RemainingRing({
   ring,
   stale,
+  status = null,
   detailOpen,
   onDetailOpenChange,
 }: {
   ring: RingReading;
   stale: boolean;
+  /** Why the reading may not be current, such as "Last known usage"; the detail says so. */
+  status?: string | null;
   /** A held press on the control opens the detail on a touch screen, where there is no hover. */
   detailOpen?: boolean;
   onDetailOpenChange?: (open: boolean) => void;
 }) {
-  const detail = ringDetail(ring);
+  const detail = ringDetail(ring, status);
   const themed = <ThemedRing ring={ring} stale={stale} uniProps={palette} />;
   if (detail.length === 0) return themed;
   return (

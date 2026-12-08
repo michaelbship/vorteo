@@ -32,13 +32,24 @@ const PendingSpinner = withUnistyles(LoadingSpinner, (theme) => ({
 const EMPTY_OPTIONS: { id: string; label: string }[] = [];
 
 /**
- * The ring's detail: opened by hovering on a desktop, or by a held press on a phone. Without a
- * ring there is nothing to hold for, so a held press does nothing.
+ * The ring's detail: opened by hovering on a computer, or by a held press on a touch screen. The
+ * held press is offered on touch screens only: React Native Web would turn a slow mouse click into
+ * a held press and cancel the menu. The detail closes when the ring hides, so it never reopens by
+ * itself when the ring comes back.
  */
-function useRingDetail(showRing: boolean) {
+function useRingDetail(input: {
+  showRing: boolean;
+  waiting: boolean;
+  showWarning: boolean;
+  touch: boolean;
+}) {
+  const visible = input.showRing && !input.waiting && !input.showWarning;
   const [open, setOpen] = useState(false);
   const show = useCallback(() => setOpen(true), []);
-  return { open, setOpen, hold: showRing ? show : undefined };
+  useEffect(() => {
+    if (!visible) setOpen(false);
+  }, [visible]);
+  return { open: visible && open, setOpen, hold: visible && input.touch ? show : undefined };
 }
 
 function PresetStatusIcon({
@@ -47,6 +58,7 @@ function PresetStatusIcon({
   showRing,
   ring,
   stale,
+  status,
   detail,
 }: {
   waiting: boolean;
@@ -54,6 +66,7 @@ function PresetStatusIcon({
   showRing: boolean;
   ring: RingReading;
   stale: boolean;
+  status: string | null;
   detail: ReturnType<typeof useRingDetail>;
 }) {
   if (waiting) return <PendingSpinner size="small" style={styles.pendingRing} />;
@@ -64,6 +77,7 @@ function PresetStatusIcon({
         <RemainingRing
           ring={ring}
           stale={stale}
+          status={status}
           detailOpen={detail.open}
           onDetailOpenChange={detail.setOpen}
         />
@@ -266,7 +280,12 @@ export function PresetControls({
       reasoningLabel: reasoning?.label,
       currentModel,
     });
-  const ringDetail = useRingDetail(showRing);
+  const ringDetail = useRingDetail({
+    showRing,
+    waiting: Boolean(profiles.isApplying),
+    showWarning,
+    touch,
+  });
   const fit = usePickerFit(desktopPlacement, anchorRef, setOpen);
   const show = fit.show;
   const select = useCallback(
@@ -323,6 +342,7 @@ export function PresetControls({
             showRing={showRing}
             ring={ring}
             stale={Boolean(statusLabel)}
+            status={statusLabel}
             detail={ringDetail}
           />
           <ExecutionEnvironmentIcon serverId={serverId} />
