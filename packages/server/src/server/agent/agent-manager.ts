@@ -5094,16 +5094,22 @@ export class AgentManager {
       const initialTitle = resolveImportedAgentTitle(importedConfig, timelineRows);
 
       handedToRegistration = true;
-      const agent = await this.registerSession(imported.session, importedConfig, resolvedAgentId, {
-        labels: input.labels,
-        workspaceId: input.workspaceId,
-        timelineRows,
-        timelineNextSeq: timelineRows.length + 1,
-        persistence: imported.persistence,
-        historyPrimed: true,
-        initialTitle,
-        publishWhenReady: true,
-      });
+      let agent: ManagedAgent;
+      try {
+        agent = await this.registerSession(imported.session, importedConfig, resolvedAgentId, {
+          labels: input.labels,
+          workspaceId: input.workspaceId,
+          timelineRows,
+          timelineNextSeq: timelineRows.length + 1,
+          persistence: imported.persistence,
+          historyPrimed: true,
+          initialTitle,
+          publishWhenReady: true,
+        });
+      } catch (error) {
+        await this.forgetFailedImport(resolvedAgentId, imported.session);
+        throw error;
+      }
       for (const event of imported.providerSubagentEvents ?? []) {
         const update = this.providerSubagents.apply(agent.id, event.provider, event.event);
         this.dispatch({ type: "provider_subagent", event: update });
@@ -9492,6 +9498,31 @@ export class AgentManager {
   private assertAgentRegistrationActive(agent: ActiveManagedAgent): void {
     if (!this.acceptingAgentRegistrations || this.agents.get(agent.id) !== agent) {
       throw new AgentManagerShuttingDownError();
+    }
+  }
+
+  /**
+   * An import whose registration fails after its thread was loaded leaves nothing behind.
+   * Its caller removes the workspace it made for the import, so a thread still loaded
+   * would be saved into that workspace later and hold the conversation for good. The id
+   * is new to this import, so any record or timeline it wrote is its own.
+   */
+  private async forgetFailedImport(agentId: string, session: AgentSession): Promise<void> {
+    const agent = this.agents.get(agentId);
+    if (agent && agent.session !== session) return;
+    if (agent) {
+      this.prepareAgentForClosure(agent, "Import failed");
+      await this.closeUnregisteredSession(session);
+    }
+    try {
+      const saved = await this.registry?.get(agentId);
+      await this.deleteAgentState(agentId);
+      if (saved) {
+        await this.registry?.remove(agentId);
+        this.notifyAgentRemoved(saved);
+      }
+    } catch (error) {
+      this.logger.warn({ err: error, agentId }, "Could not clear a failed import");
     }
   }
 

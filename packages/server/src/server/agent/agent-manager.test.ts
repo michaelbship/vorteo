@@ -7724,6 +7724,58 @@ test("importProviderSession imports the selected session without listing and pub
   expect((await storage.get(imported.id))?.title).toBe("Trace provider imports");
 });
 
+test("an import whose save fails leaves no thread loaded to be saved later", async () => {
+  // The import's caller removes the workspace it made for a failed import; a thread
+  // still loaded would be saved into it later and hold the conversation for good.
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-import-save-fails-"));
+  class FirstSaveFails extends AgentStorage {
+    failNext = true;
+    override async applySnapshot(...args: Parameters<AgentStorage["applySnapshot"]>) {
+      if (this.failNext) {
+        this.failNext = false;
+        throw new Error("EACCES: permission denied, mkdir");
+      }
+      return super.applySnapshot(...args);
+    }
+  }
+  const storage = new FirstSaveFails(join(workdir, "agents"), logger);
+  class ImportClient extends TestAgentClient {
+    async importSession(input: ImportProviderSessionInput) {
+      return {
+        session: new TestAgentSession({ provider: "codex", cwd: workdir }),
+        config: { provider: "codex" as const, cwd: workdir },
+        persistence: {
+          provider: "codex" as const,
+          sessionId: input.providerHandleId,
+          nativeHandle: input.providerHandleId,
+          metadata: { provider: "codex", cwd: workdir },
+        },
+        timeline: [],
+      };
+    }
+  }
+  const manager = new AgentManager({
+    clients: { codex: new ImportClient() },
+    registry: storage,
+    logger,
+  });
+  const request = {
+    provider: "codex" as const,
+    providerHandleId: "thread-save-fails",
+    cwd: workdir,
+    workspaceId: "ws-import",
+  };
+
+  await expect(manager.importProviderSession(request)).rejects.toThrow("EACCES");
+  expect(manager.listAgents()).toEqual([]);
+
+  // Bringing it in again gives one thread, and closing everything, as shutdown does, saves only that one.
+  const imported = await manager.importProviderSession(request);
+  expect(manager.listAgents().map((agent) => agent.id)).toEqual([imported.id]);
+  for (const agent of manager.listAgents()) await manager.closeAgent(agent.id);
+  expect((await storage.list()).map((record) => record.id)).toEqual([imported.id]);
+});
+
 test("reloadAgentSession passes daemon launch env through the provider launch context", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-reload-context-"));
   const storagePath = join(workdir, "agents");
