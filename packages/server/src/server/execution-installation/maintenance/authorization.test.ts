@@ -4347,6 +4347,25 @@ test("service queue keeps checking an approval while native inspection defers", 
   expect(queue.listServices()[0].status).toBe("rejected");
   expect(f.counts()).toEqual({ executed: 0, observed: 0 });
 });
+// The half-hour ceiling counts from the first failed or deferred check, not from approval: a
+// request that waited its turn for longer than that is not withdrawn after one failed check.
+test("service queue measures the inspection ceiling from the first failed check", async () => {
+  const f = serviceQueueFixture(),
+    queue = f.create();
+  await queue.drain();
+  expect(queue.listServices()[0].status).toBe("approved");
+  f.advance(31 * 60_000);
+  f.setNative({
+    inspect: async () => {
+      throw new Error("Native inspection unavailable");
+    },
+  });
+  await queue.drain();
+  expect(queue.listServices()[0].reconciliation?.attempts).toBe(1);
+  f.advance(5_000);
+  await queue.drain();
+  expect(queue.listServices()[0].status).toBe("approved");
+});
 test("service queue withdraws a requested job whose inspection checks ran out", async () => {
   const f = serviceQueueFixture(),
     queue = f.create();
