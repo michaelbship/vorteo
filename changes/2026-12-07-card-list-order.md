@@ -1,0 +1,8 @@
+### Features
+
+- Card lists share one order, starting with the Subagents card: what needs you comes first, then what is working, then what has finished, and inside each group the newest is first, by when the row entered its state.
+- A sub-agent row that moves to another group while the card is open is tinted for a moment so the eye can follow it, and the folded line of finished sub-agents names the one that finished last.
+
+## Maintenance review
+
+Adds the shared card list order (`card-list/order.ts`) and the band-change tint (`card-list/band-change.ts`, `card-list/row-tint.tsx`), and moves the Subagents card onto them. Inside each of the card's three groups, needs input now comes before failed, and rows run newest first: a working worker by its turn's start, a stopped one by its last activity, a provider row by its last reported change. Rows with no time keep creation order. The tint lasts 1.6 seconds and fades over 0.4, is never shown on first render, uses the status colour at low strength (read from the theme's status colours) or the row hover fill, and switches off without fading under reduced motion; a row that moves into the folded finished rows tints the fold line instead. The fold line names the most recently finished row. Finishing is still not attention for sub-agents, as before. One ordering case extends the existing grouping tests and one case covers which rows are tinted; both fail without the change. The existing case that lists a managed row's exact fields now includes its last-activity time. Adds a Card list order section to the design guide and updates the Bounded worker teams entry in the customizations inventory. Interface only, with no wire or stored-record change. README overview and onboarding are unchanged. Not installed.

@@ -445,6 +445,10 @@ Installed web app icons and the manifest use content-addressed filenames. Keep o
 
 Brief progress messages belong at the right edge of the heading, immediately before its action buttons. Use `CardHeaderStatus` as a mounted single-line slot, including while idle, so status changes cannot add a row or change card height. Truncate long text visually while preserving its accessible label. Keep persistent errors and recovery controls in the body where users can read and act on them. Settings sections expose the same slot through `status`.
 
+### Card list order
+
+Lists in conversation cards share one order. Need decides the group, in the sidebar's status order (`STATUS_BUCKET_ORDER`): needs input, failed, ready to review, working, then done. Inside a group the newest is first, by when the row entered its state, so a row moves only when its state changes; use `orderCardRows` (`packages/app/src/card-list/order.ts`). A row that moves to another group while the list is on screen is tinted for 1.6 seconds, in its new state's status colour or the row hover fill for grey states, then fades over 0.4 seconds; nothing is tinted on first render, and reduced motion switches the tint off without fading (`useBandChangeTints`, `CardRowTint`). Finished rows fold behind one line that names the most recent of them. Where this guide already gives a card its own order, that order stands: the journal and the conversation keep the order they were written, and the message queue keeps its sending order.
+
 ### Conversation card disclosures
 
 Tasks, Messages, Goals and sub-agent cards use `CardDisclosure`. The title comes first, followed by the collapse arrow and then any count badge. Header actions and transient status remain available while collapsed. Keep local draft state mounted when folding Messages or Goals; collapsing changes visibility, not queue delivery or goal execution.
