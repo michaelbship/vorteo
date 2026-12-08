@@ -6,6 +6,7 @@ import {
   accountRunway,
   dayTicks,
   formatShortMoment,
+  modelLanes,
   RUNWAY_HORIZON_MS,
   layoutLaneLabels,
   runwayDescription,
@@ -449,6 +450,71 @@ describe("accountRunway", () => {
       }),
     ]);
     expect(accountRunway(quiet!, now).events.map((event) => event.window)).toEqual(["Weekly"]);
+  });
+
+  it("keeps the account's lane when one model runs out, and gives each lower model its own", () => {
+    const { claude: account } = accountsOf([
+      usage("claude", {
+        windows: [
+          { id: "seven_day", label: "Weekly", remainingPct: 54, resetsAt: sunday8am },
+          {
+            id: "weekly_model_fable",
+            label: "Weekly · Fable",
+            remainingPct: 0,
+            resetsAt: tuesday1040pm,
+            claudeModelFamily: "fable",
+          },
+          {
+            id: "weekly_model_opus",
+            label: "Weekly · Opus",
+            remainingPct: 4,
+            resetsAt: sunday8am,
+            claudeModelFamily: "opus",
+          },
+          {
+            id: "weekly_model_sonnet",
+            label: "Weekly · Sonnet",
+            remainingPct: 80,
+            resetsAt: sunday8am,
+            claudeModelFamily: "sonnet",
+          },
+        ],
+      }),
+    ]);
+    const runway = accountRunway(account!, now);
+    expect(runway.state).toBe("capacity");
+    expect(runwayValue(account!, runway)).toMatchObject({ strong: "54%", tone: "default" });
+    // Least left first; a model above the account's own level has nothing to add.
+    const models = modelLanes(account!, now, zone);
+    expect(models.map((model) => [model.name, model.runway.state])).toEqual([
+      ["Fable", "out"],
+      ["Opus", "critical"],
+    ]);
+    expect(models[0]!.labels.map((label) => label.parts[0]!.text)).toEqual([
+      "Fable out · back Tue 10:40 PM",
+    ]);
+
+    // Only the first label names the model, so a thin lane's words fit on one line.
+    const { pacing } = accountsOf([
+      usage("pacing", {
+        windows: [
+          { id: "seven_day", label: "Weekly", remainingPct: 80, resetsAt: sunday8am },
+          {
+            id: "weekly_model_fable",
+            label: "Weekly · Fable",
+            remainingPct: 6,
+            resetsAt: tuesday1040pm,
+            runsOutAt: tonight11pm,
+            claudeModelFamily: "fable",
+          },
+        ],
+      }),
+    ]);
+    const [fable] = modelLanes(pacing!, now, zone);
+    expect(fable!.labels.map((label) => label.parts[0]!.text)).toEqual([
+      "Fable runs out ~11 PM",
+      "back Tue 10:40 PM",
+    ]);
   });
 
   it("leaves a disconnected account's lane unknown", () => {

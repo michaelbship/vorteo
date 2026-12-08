@@ -141,13 +141,17 @@ it.each<[string, UsageLimitHold]>([
     });
     expect(card?.message).toContain("Fable");
     expect(card?.message).toContain("other models");
+    // Another model on the same account is a way out, so the switch offers both.
+    expect(card?.actions[0]?.kind).toBe("switch_model_or_account");
   },
 );
 
 it("keeps the whole-account wording on a host that does not hold limits per model", () => {
   const card = usageLimitNotice(hold({ claudeModelFamily: "fable" }), clock, {
     account: "Work account",
+    canSwitch: true,
     familyLimits: false,
   });
   expect(card?.message).not.toContain("other models");
+  expect(card?.actions[0]?.kind).toBe("switch_account");
 });

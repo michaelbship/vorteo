@@ -1,6 +1,6 @@
 import { bestChoice, rankedRows } from "./best-account";
 import type { QuotaAccount } from "./global-quota";
-import { runwaySummary, type Runway } from "./runway";
+import { modelLanes, runwaySummary, type ModelLane, type Runway } from "./runway";
 
 /**
  * One account's week for the sidebar footer: the same lane the quotas card draws, at a size
@@ -18,6 +18,8 @@ export interface QuotaCellSeries {
   summary: string;
   /** The account Best now would name. */
   best: boolean;
+  /** Models whose own limit is below the account's, least left first. */
+  models: ModelLane[];
 }
 
 /** A cell as drawn: one account, or a provider family shown by its riskiest account. */
@@ -79,6 +81,7 @@ export function quotaCellSeries(accounts: readonly QuotaAccount[], now: number):
         runway,
         summary: runwaySummary(account, runway, now),
         best: account.providerId === best,
+        models: modelLanes(account, now),
       },
     ];
   });

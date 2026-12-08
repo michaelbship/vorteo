@@ -250,4 +250,7 @@ it("names the model that ran out on a host that holds limits per model", async (
   await render(<UsageLimitNotice serverId="host" agentId="agent" />);
   expect(find("usage-limit-notice")?.textContent).toContain("Fable");
   expect(find("usage-limit-notice")?.textContent).toContain("other models");
+  const switchButton = find("usage-limit-switch-account");
+  await act(async () => switchButton?.click());
+  expect(state.requestProfilePicker).toHaveBeenCalledWith({ serverId: "host", agentId: "agent" });
 });

@@ -24,13 +24,14 @@ import { ProviderResetControl } from "./reset-control";
 import { formatCountdown, formatResetMoment, formatUtcMoment } from "./reset-time";
 import {
   dayTicks,
+  modelLanes,
   runwayDescription,
   runwayLabels,
   runwaySummary,
   runwayValue,
   type DayTick,
 } from "./runway";
-import { DayAxis, LaneLabels, RunwayLane } from "./runway-lane";
+import { DayAxis, LaneLabels, ModelLane, RunwayLane } from "./runway-lane";
 import { deriveTone } from "./tone";
 import type { ProviderUsageTone, ProviderUsageView } from "./types";
 
@@ -160,6 +161,7 @@ function AccountRow({
   const bleed = useSectionDividerBleed();
 
   const value = runwayValue(account, runway);
+  const models = useMemo(() => modelLanes(account, now), [account, now]);
   const labels = useMemo(() => runwayLabels(account, runway, now), [account, runway, now]);
   const summary = runwaySummary(account, runway, now);
   const description = `${account.name}, next 7 days: ${runwayDescription(runway, now)}`;
@@ -229,6 +231,20 @@ function AccountRow({
           testID={`global-quota-lane-${account.providerId}`}
         />
         <LaneLabels labels={labels} testID={`global-quota-summary-${account.providerId}`} />
+        {/* Each model whose own limit is below the account's gets a thin lane of its own. */}
+        {models.map((model) => (
+          <View key={model.family}>
+            <ModelLane
+              runway={model.runway}
+              label={`${model.name} only, next 7 days: ${runwayDescription(model.runway, now)}`}
+              testID={`global-quota-model-${account.providerId}-${model.family}`}
+            />
+            <LaneLabels
+              labels={model.labels}
+              testID={`global-quota-model-summary-${account.providerId}-${model.family}`}
+            />
+          </View>
+        ))}
       </Pressable>
       {expanded ? (
         <AccountDetail account={account} now={now} serverId={serverId} canReset={!action} />

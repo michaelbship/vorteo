@@ -12101,7 +12101,13 @@ export class AgentManager {
       return;
     }
 
-    const item: AgentTimelineItem = { type: "assistant_message", text };
+    // A random id keeps the row apart from the reply before it when a client rebuilds the
+    // conversation, and cannot repeat across sessions, restarts or switches as a counter would.
+    const item: AgentTimelineItem = {
+      type: "assistant_message",
+      text,
+      messageId: `system-error-${randomUUID()}`,
+    };
     const row = this.recordTimeline(agent.id, item);
     this.dispatchStream(
       agent.id,

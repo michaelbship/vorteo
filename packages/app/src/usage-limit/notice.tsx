@@ -10,7 +10,12 @@ import { requestProfilePicker } from "@/profile-switch/picker-request";
 import { useHostFeature } from "@/runtime/host-features";
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
-import { isUsageLimitHeld, usageLimitNotice, type UsageLimitActionKind } from "./model";
+import {
+  isUsageLimitHeld,
+  opensProfilePicker,
+  usageLimitNotice,
+  type UsageLimitActionKind,
+} from "./model";
 
 /** Shown above the composer while the thread waits for its account's usage limit to reset. */
 export function UsageLimitNotice({
@@ -69,6 +74,7 @@ export function UsageLimitNotice({
   const pendingAction = mutation.isPending ? mutation.variables : null;
   const onPress: Record<UsageLimitActionKind, () => void> = {
     switch_account: switchAccount,
+    switch_model_or_account: switchAccount,
     dont_resume: dontResume,
     resume_now: resumeNow,
   };
@@ -76,8 +82,8 @@ export function UsageLimitNotice({
     <Alert variant="warning" size="sm" description={notice.message} testID="usage-limit-notice">
       {notice.actions.map((action) => {
         const button = ACTION_BUTTONS[action.kind];
-        // Switch account only opens the picker; the others wait for the request in flight.
-        const busy = action.kind !== "switch_account" && mutation.isPending;
+        // A switch only opens the picker; the others wait for the request in flight.
+        const busy = !opensProfilePicker(action.kind) && mutation.isPending;
         return (
           <Button
             key={action.kind}
@@ -102,6 +108,11 @@ const ACTION_BUTTONS: Record<
 > = {
   switch_account: {
     label: "Switch account",
+    variant: "outline",
+    testID: "usage-limit-switch-account",
+  },
+  switch_model_or_account: {
+    label: "Switch model or account",
     variant: "outline",
     testID: "usage-limit-switch-account",
   },

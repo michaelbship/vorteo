@@ -134,6 +134,9 @@ const runningBatches = new WeakMap<ConversationImportAgentManager, Promise<unkno
  */
 const stopFlags = new Map<string, { stop: boolean }>();
 
+/** How often a client that understands keep-alives hears that a run is still working or waiting. */
+export const CONVERSATION_IMPORT_KEEPALIVE_MS = 60_000;
+
 /** Registers a real run so a cancel request can find it; release it when the run ends. */
 export function trackConversationImportRun(requestId: string): {
   shouldStop: () => boolean;
