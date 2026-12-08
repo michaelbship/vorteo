@@ -210,6 +210,7 @@ vi.mock("lucide-react-native", () => ({
   ChevronDown: () => null,
   ChevronRight: () => null,
   BrushCleaning: () => null,
+  ChartGantt: () => null,
   ChartPie: () => null,
   Globe: () => null,
   Images: () => null,
