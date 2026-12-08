@@ -25,6 +25,8 @@ function ResultList({ items, kind }: { items: ReadonlyArray<RunFailure>; kind: s
     <Text
       key={item.key}
       style={styles.failedLine}
+      // A Host error can carry a long path; three lines keep the list readable on a phone.
+      numberOfLines={3}
       testID={`import-conversations-${kind}-${item.key}`}
     >
       <Text style={styles.failedTitle}>{item.title}</Text>
