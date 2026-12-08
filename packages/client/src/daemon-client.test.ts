@@ -1234,6 +1234,7 @@ test("advertises client capabilities in hello", async () => {
       owned_subscriptions: true,
       binary_chunking_v1: true,
       compact_provider_snapshots: true,
+      conversation_import_keep_alive: true,
       custom_mode_icons: true,
       project_updates: true,
       provider_subagents: true,
