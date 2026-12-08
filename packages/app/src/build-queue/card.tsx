@@ -20,12 +20,18 @@ import {
 import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
 import { formatTimeOfDay } from "@/utils/time";
 import { navigateToAgent } from "@/utils/navigate-to-agent";
-import type { BuildQueueEnvironment, BuildQueueRow, BuildQueueView, BuildQueueWait } from "./model";
+import type {
+  BuildQueueCapacity,
+  BuildQueueEnvironment,
+  BuildQueueRow,
+  BuildQueueView,
+  BuildQueueWait,
+} from "./model";
 import { useBuildQueue } from "./use-build-queue";
 
 const MINUTE = 60_000;
-/** Share of the track kept right of "now", so the newest bars do not touch the edge. */
-const AHEAD_SHARE = 0.08;
+/** Share of the track kept right of "now" for expected ends. Tags have their own column. */
+const AHEAD_SHARE = 0.18;
 /** Tick labels closer than this, in pixels, are dropped so they never overlap. */
 const TICK_SPACING = 48;
 /** The job and thread column's width on a narrow card, and the most it widens to on a wide one. */
@@ -118,12 +124,22 @@ function BuildQueueCardContent({
   );
 }
 
+function environmentFacts(t: Translate, environment: BuildQueueEnvironment): string {
+  const { capacity } = environment;
+  const idle = environment.running.length + environment.waiting.length === 0;
+  if (idle) return environment.error ? "" : t("buildQueue.idleLine");
+  if (!capacity || capacity.usedPercent === null) return "";
+  const free = Math.max(0, capacity.roomCores ?? 0);
+  return t(free === 1 ? "buildQueue.usageOneFree" : "buildQueue.usage", {
+    used: Math.round(capacity.usedPercent),
+    target: capacity.targetPercent,
+    free: formatCores(free),
+  });
+}
+
 function EnvironmentSection({ environment }: { environment: BuildQueueEnvironment }) {
   const { t } = useTranslation();
-  const facts =
-    environment.running.length + environment.waiting.length === 0 && !environment.error
-      ? t("buildQueue.idleLine")
-      : "";
+  const facts = environmentFacts(t, environment);
   const asOf =
     environment.asOf !== null
       ? t("buildQueue.asOf", { time: formatTimeOfDay(new Date(environment.asOf)) })
@@ -145,6 +161,12 @@ function EnvironmentSection({ environment }: { environment: BuildQueueEnvironmen
             {environment.error}
           </Text>
         ) : null}
+        {environment.capacity && busy ? <CapacityBar capacity={environment.capacity} /> : null}
+        {environment.hold ? (
+          <Text style={styles.hold} testID="build-queue-hold">
+            {holdText(t, environment.hold.kind, environment.hold.until)}
+          </Text>
+        ) : null}
       </View>
       {busy ? <Timeline environment={environment} /> : null}
     </View>
@@ -155,6 +177,34 @@ function colorName(colorIndex: number | null): IdentityColorName | null {
   return colorIndex === null
     ? null
     : IDENTITY_COLOR_NAMES[colorIndex % IDENTITY_COLOR_NAMES.length];
+}
+
+function CapacityBar({ capacity }: { capacity: BuildQueueCapacity }) {
+  const share = (cores: number) => percent(Math.min(100, (cores / capacity.cores) * 100));
+  return (
+    <View style={styles.bar} testID="build-queue-capacity">
+      {capacity.segments.map((segment) => (
+        <View
+          key={segment.jobId}
+          style={[
+            styles.segment,
+            styles.threadFill(colorName(segment.colorIndex)),
+            inlineUnistylesStyle({ width: share(segment.cores) }),
+          ]}
+        />
+      ))}
+      <View
+        style={[
+          styles.segment,
+          styles.otherSegment,
+          inlineUnistylesStyle({ width: share(capacity.otherCores) }),
+        ]}
+      />
+      <View
+        style={[styles.target, inlineUnistylesStyle({ left: percent(capacity.targetPercent) })]}
+      />
+    </View>
+  );
 }
 
 interface TimelineWindow {
@@ -170,7 +220,7 @@ function tickFor(minutes: number): number {
   return minutes <= 60 ? 10 : 30;
 }
 
-/** The stretch of time the rows need, in whole ticks. */
+/** The stretch of time the rows need, in whole ticks, with room after "now" for expected ends. */
 function timelineWindow(environment: BuildQueueEnvironment): TimelineWindow {
   const now = environment.now;
   const starts = [
@@ -309,28 +359,45 @@ function Timeline({ environment }: { environment: BuildQueueEnvironment }) {
         <Text style={taskCardStyles.rowText}>{t("buildQueue.legendRunning")}</Text>
         <View style={[styles.legendSwatch, styles.legendWaiting]} />
         <Text style={taskCardStyles.rowText}>{t("buildQueue.legendWaiting")}</Text>
+        <View style={[styles.legendSwatch, styles.legendUnknown]} />
+        <Text style={taskCardStyles.rowText}>{t("buildQueue.legendUnknownEnd")}</Text>
       </View>
     </View>
   );
 }
 
-/** A solid bar from start to now: how long the job has run. */
+/** Solid from start to now, then a dashed outline to the usual end, or a stub when unknown. */
 function RunningBar({ row, window }: { row: BuildQueueRow; window: TimelineWindow }) {
   const name = colorName(row.thread?.colorIndex ?? null);
   const start = row.startedAt ?? row.arrivedAt ?? window.now;
+  const end = row.typicalSeconds ? start + row.typicalSeconds * 1000 : null;
   const nowX = positionOf(window, window.now);
   const startX = positionOf(window, start);
+  const ahead = end !== null && end > window.now;
   return (
-    <View
-      style={[
-        styles.runBar,
-        styles.threadFill(name),
-        inlineUnistylesStyle({
-          left: percent(startX),
-          width: percent(Math.max(0.8, nowX - startX)),
-        }),
-      ]}
-    />
+    <>
+      <View
+        style={[
+          styles.runBar,
+          styles.threadFill(name),
+          inlineUnistylesStyle({
+            left: percent(startX),
+            width: percent(Math.max(0.8, nowX - startX)),
+          }),
+        ]}
+      />
+      <View
+        style={[
+          ahead ? styles.expectedBar : styles.unknownEnd,
+          styles.threadBorder(name),
+          inlineUnistylesStyle(
+            ahead
+              ? { left: percent(nowX), width: percent(positionOf(window, end) - nowX) }
+              : { left: percent(nowX) },
+          ),
+        ]}
+      />
+    </>
   );
 }
 
@@ -354,9 +421,14 @@ function WaitingBar({ row, window }: { row: BuildQueueRow; window: TimelineWindo
   );
 }
 
-/** "yours" on the viewer's own job, "next" on the first in line. */
+function coresText(t: Translate, cores: number): string {
+  return cores === 1 ? t("buildQueue.coresOne") : t("buildQueue.cores", { n: formatCores(cores) });
+}
+
+/** "yours" on the viewer's own job, "next" on the first in line, cores on a running job. */
 function rowTag(t: Translate, row: BuildQueueRow): string {
   if (row.mine) return t("buildQueue.yours");
+  if (row.state === "running") return row.cores ? coresText(t, row.cores) : "";
   return row.position === 1 ? t("buildQueue.next") : "";
 }
 
@@ -365,6 +437,7 @@ function rowLabel(t: Translate, row: BuildQueueRow, threadName: string | null): 
   const parts = [row.label];
   if (row.state === "running") {
     parts.push(t("buildQueue.spoken.running"));
+    if (row.cores) parts.push(coresText(t, row.cores));
   } else {
     parts.push(t("buildQueue.spoken.position", { n: row.position ?? 0 }));
     if (row.position === 1) parts.push(t("buildQueue.next"));
@@ -461,12 +534,23 @@ function TimelineRow({
 
 type Translate = ReturnType<typeof useTranslation>["t"];
 
+function formatCores(cores: number): string {
+  return Number.isInteger(cores) ? String(cores) : cores.toFixed(1);
+}
+
 function firstReason(
   t: Translate,
   wait: BuildQueueWait | null,
   environment: BuildQueueEnvironment,
 ): string {
-  switch (wait?.kind) {
+  if (!wait) return "";
+  switch (wait.kind) {
+    case "room":
+      return wait.needCores === 1 || wait.needCores === null
+        ? t("buildQueue.reason.roomOne")
+        : t("buildQueue.reason.room", { n: formatCores(wait.needCores) });
+    case "outside":
+      return t("buildQueue.reason.outside");
     case "slot": {
       const holder = environment.running.find((row) => row.id === wait.behindId);
       return t("buildQueue.reason.slot", { job: holder?.label ?? "" });
@@ -474,10 +558,22 @@ function firstReason(
     case "starting":
       return t("buildQueue.reason.starting");
     case "memory":
-      return t("buildQueue.reason.memory");
+    case "restart":
+    case "measuring":
+      return t(`buildQueue.reason.${wait.kind}`);
     default:
       return "";
   }
+}
+
+function holdText(t: Translate, kind: BuildQueueWait["kind"], until: number | null) {
+  const reason =
+    kind === "memory" || kind === "restart" || kind === "measuring"
+      ? t(`buildQueue.reason.${kind}`)
+      : t("buildQueue.reason.held");
+  return until
+    ? t("buildQueue.holdUntil", { reason, time: formatTimeOfDay(new Date(until)) })
+    : reason;
 }
 
 const HEADING_ICON = <TaskCardIcon kind="buildQueue" />;
@@ -506,6 +602,25 @@ const styles = StyleSheet.create((theme) => {
       fontVariant: ["tabular-nums"],
     },
     error: { color: theme.colors.statusDanger, fontSize: theme.fontSize.sm },
+    hold: { color: theme.colors.statusWarning, fontSize: theme.fontSize.sm },
+    bar: {
+      height: theme.spacing[1.5],
+      borderRadius: theme.borderRadius.sm,
+      overflow: "hidden",
+      flexDirection: "row",
+      backgroundColor: theme.colors.surface2,
+      marginTop: theme.spacing[1],
+    },
+    segment: { height: "100%", borderRightWidth: 1, borderRightColor: theme.colors.surfaceSidebar },
+    otherSegment: { backgroundColor: theme.colors.borderAccent },
+    target: {
+      position: "absolute",
+      top: 0,
+      bottom: 0,
+      width: 2,
+      marginLeft: -1,
+      backgroundColor: theme.colors.foreground,
+    },
     axis: { marginTop: theme.spacing[1], minHeight: theme.spacing[4] },
     axisTrack: { flex: 1, alignSelf: "stretch", position: "relative" },
     tick: {
@@ -581,6 +696,27 @@ const styles = StyleSheet.create((theme) => {
       minWidth: theme.spacing[1],
       borderRadius: theme.borderRadius.sm,
     },
+    expectedBar: {
+      position: "absolute",
+      top: "22%",
+      height: "56%",
+      borderWidth: 1,
+      borderStyle: "dashed",
+      borderLeftWidth: 0,
+      borderTopRightRadius: theme.borderRadius.sm,
+      borderBottomRightRadius: theme.borderRadius.sm,
+    },
+    unknownEnd: {
+      position: "absolute",
+      top: "22%",
+      height: "56%",
+      width: theme.spacing[2],
+      borderWidth: 1,
+      borderStyle: "dashed",
+      borderLeftWidth: 0,
+      borderTopRightRadius: theme.borderRadius.sm,
+      borderBottomRightRadius: theme.borderRadius.sm,
+    },
     waitBar: {
       position: "absolute",
       top: "36%",
@@ -609,6 +745,11 @@ const styles = StyleSheet.create((theme) => {
       borderWidth: 1,
       borderColor: theme.colors.foregroundMuted,
       backgroundColor: theme.colors.surface2,
+    },
+    legendUnknown: {
+      borderWidth: 1,
+      borderStyle: "dashed",
+      borderColor: theme.colors.foregroundMuted,
     },
   };
 });

@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import {
+  chmodSync,
   promises as fsPromises,
   mkdirSync,
   mkdtempSync,
@@ -113,6 +114,18 @@ describe("readHeavyJobStatus", () => {
       JSON.stringify({ version: 1, kind: "slot", observedAt: NOW * 1_000_000, jobs: [] }),
     );
     expect(await read()).toMatchObject({ status: null, source: "file", error: expect.any(String) });
+  });
+
+  it("reads the file a private settings file names, and ignores a settings file others can change", async () => {
+    const gate = path.join(root, "gate", "heavy-job-status.v1");
+    mkdirSync(path.dirname(gate));
+    writeFileSync(gate, document([{ id: "g", label: "gate job", state: "running", pid: 101 }]));
+    const settings = path.join(paseoHome, "heavy-jobs.json");
+    writeFileSync(settings, JSON.stringify({ statusFile: gate }), { mode: 0o600 });
+    expect((await read()).status?.jobs.map((job) => job.id)).toEqual(["g"]);
+
+    chmodSync(settings, 0o666);
+    expect(await read()).toMatchObject({ status: null, error: expect.any(String) });
   });
 });
 
