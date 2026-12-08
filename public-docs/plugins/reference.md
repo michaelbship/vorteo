@@ -1279,7 +1279,9 @@ export default function contribute(client: PluginClientContext) {
 }
 ```
 
-Every color is a hex string; anything else fails to load. Vorteo expands the palette into the full
+Every color is a 3-, 6- or 8-digit hex string; anything else fails to load. Where Vorteo derives a
+translucent tone from a color, such as a badge tint, it uses the color's RGB and its own alpha.
+Vorteo expands the palette into the full
 token set the built-in dark themes use, so a contributed theme covers panels, menus, diffs, status
 colors, and the terminal without listing them.
 
@@ -1332,8 +1334,10 @@ client.addTheme({
 });
 ```
 
-Fields Vorteo does not know are ignored, so a theme written for a newer Vorteo still loads with the
-fields this version supports. A client released before these optional fields rejects a theme that
+Fields Vorteo does not know are ignored, so a theme that only adds fields still loads with the
+fields this version supports. A value this version does not accept still fails the theme: a new
+option for an existing field, such as a new `statusMarks` value, or a size outside this version's
+bounds. A client released before these optional fields rejects a theme that
 uses them, and because `addTheme` throws during setup, the plugin's whole client entry fails to
 load, not just the theme. To support older clients, wrap `addTheme` in `try`/`catch`, log the
 error, and register the palette alone.

@@ -3,7 +3,7 @@ import {
   type AppearanceId,
   type AppearanceDefinition,
 } from "./appearance-catalog";
-import { hexColorWithAlpha } from "@/utils/color";
+import { hexColorWithAlpha, opaqueHexColor } from "@/utils/color";
 import { Platform } from "react-native";
 import { resolveAppearanceFont } from "./appearance-font";
 import { darkHighlightColors, lightHighlightColors } from "@getpaseo/highlight";
@@ -192,9 +192,9 @@ const darkStatusColors = {
 // Dark surfaces swallow more of the tint, so the dark band runs a little stronger.
 function statusTints(colors: typeof lightStatusColors, alphaHex: string) {
   return {
-    statusSuccessTint: `${colors.statusSuccess}${alphaHex}`,
-    statusDangerTint: `${colors.statusDanger}${alphaHex}`,
-    statusWarningTint: `${colors.statusWarning}${alphaHex}`,
+    statusSuccessTint: `${opaqueHexColor(colors.statusSuccess)}${alphaHex}`,
+    statusDangerTint: `${opaqueHexColor(colors.statusDanger)}${alphaHex}`,
+    statusWarningTint: `${opaqueHexColor(colors.statusWarning)}${alphaHex}`,
   };
 }
 

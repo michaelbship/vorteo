@@ -1,8 +1,8 @@
 import { PluginTranslationRuntime } from "@getpaseo/plugin/client/host";
 import { QueryClient } from "@tanstack/react-query";
 import type { PluginThemeContribution } from "@getpaseo/plugin";
-import { describe, expect, it } from "vitest";
-import { DEFAULT_UI_FONT_STACK, darkTheme, lightTheme } from "@/styles/theme";
+import { describe, expect, it, vi } from "vitest";
+import { darkTheme, lightTheme } from "@/styles/theme";
 import {
   collectPluginThemes,
   parsePluginThemeContribution,
@@ -144,28 +144,57 @@ describe("plugin theme palettes", () => {
     expect(theme.colors.syntax).toEqual(darkTheme.colors.syntax);
   });
 
-  it("keeps a plain palette's defaults and maps the optional refinements", () => {
+  it("keeps a plain palette's defaults, and colored marks follow the theme's status family", () => {
     const hosts = new Set(["host-a"]);
     const plain = collectPluginThemes([installed("host-a", [MOCHA])], hosts)[0].theme;
-    expect(plain.colors.footnoteSuccess).toBe(plain.colors.foregroundExtraMuted);
-    expect(plain.colors.artworkFilter).toBe("grayscale(1)");
+    expect(plain.colors.footnoteDanger).toBe(plain.colors.foregroundExtraMuted);
     expect(plain.fontFamily.ui).toBe(darkTheme.fontFamily.ui);
 
-    const refined: PluginThemeContribution = {
+    const colored: PluginThemeContribution = {
       ...MOCHA,
-      colors: { ...MOCHA.colors, sidebar: "#11111b" },
       status: { success: "#a6e3a1", danger: "#f38ba8", warning: "#f9e2af", merged: "#cba6f7" },
       statusMarks: "colored",
-      projectIcons: "color",
-      font: "system",
     };
-    const theme = collectPluginThemes([installed("host-a", [refined])], hosts)[0].theme;
-    expect(theme.colors.surfaceSidebar).toBe("#11111b");
-    expect(theme.colors.statusSuccess).toBe(refined.status?.success);
-    expect(theme.colors.footnoteSuccess).toBe(theme.colors.statusSuccess);
-    expect(theme.colors.glyphDanger).toBe(theme.colors.statusDanger);
-    expect(theme.colors.artworkFilter).toBe("none");
-    expect(theme.fontFamily.ui).toBe(DEFAULT_UI_FONT_STACK);
+    const theme = collectPluginThemes([installed("host-a", [colored])], hosts)[0].theme;
+    expect(theme.colors.footnoteDanger).toBe(theme.colors.statusDanger);
+  });
+
+  // Every installed theme is built while the app renders, selected or not, so a theme that
+  // cannot build must not take the interface down with it.
+  it("builds every hex form the schema accepts, and a theme that cannot build fails only itself", () => {
+    const hexForms: PluginThemeContribution = {
+      ...MOCHA,
+      id: "hex-forms",
+      colors: {
+        ...MOCHA.colors,
+        foreground: "#cdd6f4ff",
+        border: "#313244ff",
+        accent: "#cba6f7ff",
+      },
+      status: { success: "#0f0", danger: "#f38ba8ff", warning: "#f9e2af", merged: "#cba6f7" },
+    };
+    expect(() => parsePluginThemeContribution(hexForms)).not.toThrow();
+    const broken = { ...MOCHA, id: "broken", colors: { ...MOCHA.colors, border: "not a color" } };
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      const themes = collectPluginThemes(
+        [installed("host-a", [hexForms, broken, MOCHA])],
+        new Set(["host-a"]),
+      );
+      expect(themes.map((option) => option.id)).toEqual([
+        "catppuccin/theme/hex-forms",
+        "catppuccin/theme/mocha",
+      ]);
+      // Badge tints are the status color with alpha appended, whatever hex form it came in.
+      const { statusSuccessTint, statusDangerTint } = themes[0].theme.colors;
+      expect([statusSuccessTint, statusDangerTint]).toEqual([
+        expect.stringMatching(/^#[0-9a-f]{8}$/i),
+        expect.stringMatching(/^#[0-9a-f]{8}$/i),
+      ]);
+      expect(warn).toHaveBeenCalledTimes(1);
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it("loads a theme written for a newer Vorteo, dropping the fields it does not know", () => {

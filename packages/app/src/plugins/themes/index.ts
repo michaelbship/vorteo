@@ -27,8 +27,9 @@ const hexColorSchema = z
   .string()
   .regex(/^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/, "Must be a hex color");
 
-// Unknown fields are dropped rather than rejected at every level, so a theme written for a newer
-// Vorteo, which may add fields, still loads here with the fields this version knows.
+// Unknown fields are dropped rather than rejected at every level, so a theme that only adds fields
+// still loads here with the fields this version knows. New options for an existing field, or
+// values outside these bounds, still fail it.
 const contributionSchema: z.ZodType<PluginThemeContribution> = z.object({
   id: z.string(),
   name: z.union([z.string().trim().min(1).max(60), z.custom<PluginMessage>(isPluginMessage)]),
@@ -216,16 +217,35 @@ export function collectPluginThemes(
     }
   }
 
-  return [...targetsById].map(([id, targets]) => {
+  return [...targetsById].flatMap(([id, targets]) => {
     const target = selectTarget(id, targets);
-    return {
-      id,
-      serverId: target.serverId,
-      name: target.plugin.i18n.resolve(target.contribution.name, target.plugin.locale),
-      swatch: target.contribution.colors.background,
-      theme: buildPluginTheme(target.contribution),
-    };
+    const theme = buildPluginThemeOrSkip(id, target.contribution);
+    if (!theme) return [];
+    return [
+      {
+        id,
+        serverId: target.serverId,
+        name: target.plugin.i18n.resolve(target.contribution.name, target.plugin.locale),
+        swatch: target.contribution.colors.background,
+        theme,
+      },
+    ];
   });
+}
+
+/**
+ * Builds one plugin theme. Every installed theme is built while the app renders, selected or not,
+ * so a theme whose colors cannot be built is left out with a warning instead of taking the whole
+ * interface down. Errors other than bad color input are not the theme's fault and propagate.
+ */
+function buildPluginThemeOrSkip(id: string, contribution: PluginThemeContribution): Theme | null {
+  try {
+    return buildPluginTheme(contribution);
+  } catch (error) {
+    if (!(error instanceof TypeError || error instanceof RangeError)) throw error;
+    console.warn(`[Plugins] Skipped theme ${id}: ${error.message}`);
+    return null;
+  }
 }
 
 export function rememberPluginThemeHost(option: PluginThemeOption): void {
