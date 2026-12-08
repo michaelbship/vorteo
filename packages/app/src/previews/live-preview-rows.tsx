@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { ActivityIndicator, Image, Text, View, type GestureResponderEvent } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { AdaptiveModalSheet } from "@/components/adaptive-modal-sheet";
+import { ActionFooter, ActionFooterLeading } from "@/components/ui/action-footer";
 import { Button } from "@/components/ui/button";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { Tooltip, TooltipContent, TooltipText, TooltipTrigger } from "@/components/ui/tooltip";
@@ -628,16 +629,18 @@ function DeleteLivePreviewModal({
   }, [canControl, isRunning]);
   const footer = useMemo(
     () => (
-      <>
-        <Button
-          variant="ghost"
-          size="md"
-          disabled={deleting}
-          onPress={onCancel}
-          testID={`${testIDPrefix}-delete-cancel-${item.key}`}
-        >
-          Cancel
-        </Button>
+      <ActionFooter>
+        <ActionFooterLeading>
+          <Button
+            variant="ghost"
+            size="md"
+            disabled={deleting}
+            onPress={onCancel}
+            testID={`${testIDPrefix}-delete-cancel-${item.key}`}
+          >
+            Cancel
+          </Button>
+        </ActionFooterLeading>
         <Button
           variant="destructive"
           size="md"
@@ -648,7 +651,7 @@ function DeleteLivePreviewModal({
         >
           {canControl ? "Delete preview" : "Remove preview"}
         </Button>
-      </>
+      </ActionFooter>
     ),
     [canControl, deleting, item.key, onCancel, onConfirm, testIDPrefix],
   );

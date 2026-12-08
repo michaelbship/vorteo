@@ -236,6 +236,17 @@ describe("GlobalLivePreviewsCard batch cleanup menu", () => {
       .element(page.getByTestId("global-live-previews-card-count"))
       .toHaveTextContent("4");
 
+    // Header actions sit before the far-right count badge in document order.
+    const filterEl = page.getByTestId("global-live-previews-filter-trigger").element();
+    const cleanupEl = page.getByTestId("global-live-previews-cleanup-trigger").element();
+    const countEl = page.getByTestId("global-live-previews-card-count").element();
+    expect(filterEl.compareDocumentPosition(cleanupEl) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(
+      0,
+    );
+    expect(cleanupEl.compareDocumentPosition(countEl) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(
+      0,
+    );
+
     const trigger = page.getByTestId("global-live-previews-cleanup-trigger");
     await expect.element(trigger).toBeVisible();
     await trigger.click();

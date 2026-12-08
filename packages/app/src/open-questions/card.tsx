@@ -13,6 +13,7 @@ import { TaskCardIcon } from "@/agent-stream/task-card-icon";
 import { taskCardStyles } from "@/agent-stream/task-card-styles";
 import { CardDisclosureLayoutContext, useCardDisclosure } from "@/agent-stream/use-card-disclosure";
 import { AdaptiveModalSheet } from "@/components/adaptive-modal-sheet";
+import { ActionFooter, ActionFooterLeading } from "@/components/ui/action-footer";
 import { Button } from "@/components/ui/button";
 import { CountBadge } from "@/components/ui/count-badge";
 import { isNative, isWeb } from "@/constants/platform";
@@ -300,15 +301,17 @@ function DeleteQuestionModal({
   const header = useMemo(() => ({ title: "Delete question?" }), []);
   const footer = useMemo(
     () => (
-      <>
-        <Button
-          variant="ghost"
-          size="md"
-          onPress={onCancel}
-          testID={`${testIDPrefix}-delete-cancel-${question.id}`}
-        >
-          Cancel
-        </Button>
+      <ActionFooter>
+        <ActionFooterLeading>
+          <Button
+            variant="ghost"
+            size="md"
+            onPress={onCancel}
+            testID={`${testIDPrefix}-delete-cancel-${question.id}`}
+          >
+            Cancel
+          </Button>
+        </ActionFooterLeading>
         <Button
           variant="destructive"
           size="md"
@@ -319,7 +322,7 @@ function DeleteQuestionModal({
         >
           Delete question
         </Button>
-      </>
+      </ActionFooter>
     ),
     [disabled, loading, onCancel, onConfirm, question.id, testIDPrefix],
   );

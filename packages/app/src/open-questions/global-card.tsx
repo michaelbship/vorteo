@@ -472,8 +472,6 @@ const styles = StyleSheet.create((theme) => ({
   },
   // Matches `projectIconActionButton` in sidebar-workspace-list.tsx (24x24 desktop, 44x44 touch).
   expandActionButton: {
-    marginLeft: theme.spacing[1],
-    marginRight: 2,
     borderRadius: theme.borderRadius.md,
     alignItems: "center",
     justifyContent: "center",

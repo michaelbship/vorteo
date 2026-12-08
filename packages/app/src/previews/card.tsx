@@ -9,6 +9,7 @@ import { TaskCardIcon } from "@/agent-stream/task-card-icon";
 import { TASK_CARD_BODY_INSET, taskCardStyles } from "@/agent-stream/task-card-styles";
 import { useCardDisclosure } from "@/agent-stream/use-card-disclosure";
 import { AdaptiveModalSheet } from "@/components/adaptive-modal-sheet";
+import { ActionFooter, ActionFooterLeading } from "@/components/ui/action-footer";
 import { Button } from "@/components/ui/button";
 import { CountBadge } from "@/components/ui/count-badge";
 import {
@@ -692,10 +693,12 @@ function ClearArtifactsModal({
   );
   const footer = useMemo(
     () => (
-      <>
-        <Button variant="ghost" size="md" onPress={onCancel} testID="artifacts-clear-cancel">
-          Cancel
-        </Button>
+      <ActionFooter>
+        <ActionFooterLeading>
+          <Button variant="ghost" size="md" onPress={onCancel} testID="artifacts-clear-cancel">
+            Cancel
+          </Button>
+        </ActionFooterLeading>
         <Button
           variant="destructive"
           size="md"
@@ -705,7 +708,7 @@ function ClearArtifactsModal({
         >
           {scope === "all" ? "Clear workspace" : "Clear all"}
         </Button>
-      </>
+      </ActionFooter>
     ),
     [disabled, onCancel, onConfirm, scope],
   );

@@ -235,10 +235,15 @@ export function GlobalCard({
               expanded={expanded}
               onPress={toggle}
               sidebarRow
-              count={badge}
+              count={actions ? undefined : badge}
               testID={`${testID}-toggle`}
             />
-            {actions}
+            {actions ? (
+              <View style={styles.headerTrailing}>
+                {actions}
+                {badge}
+              </View>
+            ) : null}
           </TaskCardHeader>
           <SidebarDisclosureBody expanded={expanded}>
             <SectionBody
@@ -294,7 +299,7 @@ function SectionBody({
 }
 
 // The navigation card supplies the surface; a section only contributes its rule and content.
-const styles = StyleSheet.create({
+const styles = StyleSheet.create((theme) => ({
   sectionContainer: { flexShrink: 1, minHeight: 0 },
   section: {
     flexShrink: 1,
@@ -303,5 +308,14 @@ const styles = StyleSheet.create({
     borderWidth: 0,
     borderRadius: 0,
   },
+  // Keeps header actions to the left of the count badge, aligned with CardDisclosure's right rail.
+  headerTrailing: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[1.5],
+    marginLeft: theme.spacing[1],
+    paddingRight: theme.spacing[2],
+    flexShrink: 0,
+  },
   flushScroll: { flexShrink: 1, minHeight: 0 },
-});
+}));

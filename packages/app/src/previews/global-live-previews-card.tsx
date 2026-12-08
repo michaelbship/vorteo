@@ -717,8 +717,6 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: "row",
     alignItems: "center",
     gap: 2,
-    marginLeft: theme.spacing[1],
-    marginRight: 2,
     flexShrink: 0,
   },
   // Matches `SidebarExpandQuestionsButton` in global-card.tsx (24x24 desktop, 44x44 touch).

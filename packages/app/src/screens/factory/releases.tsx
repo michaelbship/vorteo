@@ -5,7 +5,7 @@ import { useTranslation } from "react-i18next";
 import { StyleSheet } from "react-native-unistyles";
 import { AdaptiveModalSheet } from "@/components/adaptive-modal-sheet";
 import { SettingsCard, SettingsRow } from "@/components/settings";
-import { ActionFooter } from "@/components/ui/action-footer";
+import { ActionFooter, ActionFooterLeading } from "@/components/ui/action-footer";
 import { Button } from "@/components/ui/button";
 import { ExternalLink } from "@/components/ui/external-link";
 import { useToast } from "@/contexts/toast-context";
@@ -434,9 +434,11 @@ function RecipeGrantConfirmation({
   const footer = useMemo(
     () => (
       <ActionFooter>
-        <Button variant="secondary" disabled={approving} onPress={onClose}>
-          {t("common.actions.cancel")}
-        </Button>
+        <ActionFooterLeading>
+          <Button variant="secondary" disabled={approving} onPress={onClose}>
+            {t("common.actions.cancel")}
+          </Button>
+        </ActionFooterLeading>
         <Button disabled={disabled || !preview} onPress={onConfirm}>
           {approving
             ? t("projectFactory.releases.recipeGrant.approving")
@@ -554,9 +556,11 @@ function ReleaseConfirmation({
   const footer = useMemo(
     () => (
       <ActionFooter>
-        <Button variant="secondary" disabled={pending} onPress={onClose}>
-          {t("common.actions.cancel")}
-        </Button>
+        <ActionFooterLeading>
+          <Button variant="secondary" disabled={pending} onPress={onClose}>
+            {t("common.actions.cancel")}
+          </Button>
+        </ActionFooterLeading>
         <Button
           variant={destructive ? "destructive" : "default"}
           disabled={disabled}
