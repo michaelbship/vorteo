@@ -2,8 +2,12 @@ import { PluginTranslationRuntime } from "@getpaseo/plugin/client/host";
 import { QueryClient } from "@tanstack/react-query";
 import type { PluginThemeContribution } from "@getpaseo/plugin";
 import { describe, expect, it } from "vitest";
-import { darkTheme, lightTheme } from "@/styles/theme";
-import { collectPluginThemes, rememberPluginThemeHost } from "./themes";
+import { DEFAULT_UI_FONT_STACK, darkTheme, lightTheme } from "@/styles/theme";
+import {
+  collectPluginThemes,
+  parsePluginThemeContribution,
+  rememberPluginThemeHost,
+} from "./themes";
 import { toPluginTheme } from "./theme";
 import type { InstalledPlugin } from "./types";
 
@@ -138,6 +142,48 @@ describe("plugin theme palettes", () => {
 
     expect(theme.colors.statusDanger).toBe(darkTheme.colors.statusDanger);
     expect(theme.colors.syntax).toEqual(darkTheme.colors.syntax);
+  });
+
+  it("keeps a plain palette's defaults and maps the optional refinements", () => {
+    const hosts = new Set(["host-a"]);
+    const plain = collectPluginThemes([installed("host-a", [MOCHA])], hosts)[0].theme;
+    expect(plain.colors.footnoteSuccess).toBe(plain.colors.foregroundExtraMuted);
+    expect(plain.colors.artworkFilter).toBe("grayscale(1)");
+    expect(plain.fontFamily.ui).toBe(darkTheme.fontFamily.ui);
+
+    const refined: PluginThemeContribution = {
+      ...MOCHA,
+      colors: { ...MOCHA.colors, sidebar: "#11111b" },
+      status: { success: "#a6e3a1", danger: "#f38ba8", warning: "#f9e2af", merged: "#cba6f7" },
+      statusMarks: "colored",
+      projectIcons: "color",
+      font: "system",
+    };
+    const theme = collectPluginThemes([installed("host-a", [refined])], hosts)[0].theme;
+    expect(theme.colors.surfaceSidebar).toBe("#11111b");
+    expect(theme.colors.statusSuccess).toBe(refined.status?.success);
+    expect(theme.colors.footnoteSuccess).toBe(theme.colors.statusSuccess);
+    expect(theme.colors.glyphDanger).toBe(theme.colors.statusDanger);
+    expect(theme.colors.artworkFilter).toBe("none");
+    expect(theme.fontFamily.ui).toBe(DEFAULT_UI_FONT_STACK);
+  });
+
+  it("loads a theme written for a newer Vorteo, dropping the fields it does not know", () => {
+    const parsed = parsePluginThemeContribution({
+      ...MOCHA,
+      colors: { ...MOCHA.colors, futureTone: "#000000" },
+      status: {
+        success: "#a6e3a1",
+        danger: "#f38ba8",
+        warning: "#f9e2af",
+        merged: "#cba6f7",
+        info: "#89b4fa",
+      },
+      futureField: { anything: true },
+    });
+    expect(parsed).not.toHaveProperty("futureField");
+    expect(parsed.colors).not.toHaveProperty("futureTone");
+    expect(parsed.status).not.toHaveProperty("info");
   });
 
   it("derives a complete light theme from the same palette contract", () => {

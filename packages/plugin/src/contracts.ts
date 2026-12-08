@@ -63,6 +63,34 @@ export interface PluginThemeColors {
   accent?: string;
   mutedForeground: string;
   ring: string;
+  /** Navigation and floating cards. Defaults to `background` (dark) or `control` (light). */
+  sidebar?: string;
+  /** Secondary buttons, selected segments, status pills and meter tracks. Defaults to `border`. */
+  fill?: string;
+  /** Secondary button hover and the light sidebar's selected row. Defaults to `ring`. */
+  strongFill?: string;
+  /** Outline button borders. Defaults to `border`. */
+  strongBorder?: string;
+  /** Primary button hover and, in dark themes, accent-colored text. Defaults to `accent`. */
+  accentBright?: string;
+  /** Text and icons on accent fills. Defaults to `background`. */
+  accentForeground?: string;
+  /** The quietest text and passive chrome. Defaults to `ring`. */
+  faintForeground?: string;
+  /** Destructive buttons and text. Defaults to the built-in red for the appearance. */
+  destructive?: string;
+  /** Terminal ANSI black. Defaults to `control` (dark) or `foreground` (light). */
+  terminalBlack?: string;
+  /** Terminal ANSI bright black, which shells use for dim text. Defaults to `ring`. */
+  terminalBrightBlack?: string;
+}
+
+/** Status hues for success, danger, warning and merged signals; badge tints derive from them. */
+export interface PluginThemeStatusColors {
+  success: string;
+  danger: string;
+  warning: string;
+  merged: string;
 }
 
 export interface PluginThemeContribution<Text extends PluginText = string> {
@@ -70,6 +98,14 @@ export interface PluginThemeContribution<Text extends PluginText = string> {
   name: Text;
   appearance: "light" | "dark";
   colors: PluginThemeColors;
+  /** Defaults to the built-in status family for the appearance. */
+  status?: PluginThemeStatusColors;
+  /** Diff stats, CI and service footnotes, the merged glyph and the context meter. Default `muted`. */
+  statusMarks?: "muted" | "colored";
+  /** Project icon artwork in color or grayscale. Default `monochrome`. */
+  projectIcons?: "monochrome" | "color";
+  /** Vorteo's own typeface or the platform's interface font. Default `app`. */
+  font?: "app" | "system";
 }
 
 export interface PluginAttachmentSourceContribution<Text extends PluginText = string> {

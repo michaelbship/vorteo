@@ -151,6 +151,20 @@ describe("applyAppearance", () => {
     }
   });
 
+  it("keeps a selected plugin theme's own typeface in its slot", () => {
+    const authored = REGISTERED_THEMES.pluginDark;
+    const contributedTheme = {
+      ...authored,
+      fontFamily: { ...authored.fontFamily, ui: "contributed-ui" },
+    };
+
+    applyAppearance(makeInput({ contributedTheme }));
+
+    expect(runCapturedUpdater(ALL_THEME_KEYS.indexOf("pluginDark")).fontFamily.ui).toBe(
+      "contributed-ui",
+    );
+  });
+
   it("passes a non-empty UI font family through trimmed", () => {
     applyAppearance(makeInput({ uiFontFamily: "  Menlo  " }));
 

@@ -29,6 +29,16 @@ export interface AppearanceInput {
   codeFontSize: number; // already clamped
   contentMaxWidth: number; // already clamped, default resolved
   syntaxTheme: SyntaxThemeId;
+  /** The selected plugin theme; its slot keeps this theme's own typeface. */
+  contributedTheme?: Theme;
+}
+
+type ThemeKey = keyof typeof REGISTERED_THEMES;
+
+/** The theme a slot was authored from: the registry, or the plugin theme written into its slot. */
+function authoredTheme(key: ThemeKey, contributed: Theme | undefined): Theme {
+  if (contributed && key === PLUGIN_THEME_NAMES[contributed.colorScheme]) return contributed;
+  return REGISTERED_THEMES[key];
 }
 
 /**
@@ -114,7 +124,7 @@ function withAppearance(t: Theme, values: AppearanceValues): Theme {
  */
 export function applyContributedTheme(theme: Theme, input: AppearanceInput): void {
   const key = PLUGIN_THEME_NAMES[theme.colorScheme];
-  const values = appearanceValues(input, REGISTERED_THEMES[key].fontFamily);
+  const values = appearanceValues(input, theme.fontFamily);
   UnistylesRuntime.updateTheme(key, () => withAppearance(theme, values));
   UnistylesRuntime.setAdaptiveThemes(false);
   UnistylesRuntime.setTheme(key);
@@ -142,7 +152,7 @@ export function applyAppearance(input: AppearanceInput): void {
 
   for (const key of themeKeys) {
     const current = UnistylesRuntime.getTheme(key);
-    const values = appearanceValues(input, REGISTERED_THEMES[key].fontFamily);
+    const values = appearanceValues(input, authoredTheme(key, input.contributedTheme).fontFamily);
     // Even an unchanged updateTheme emits subscriptions and rebuilds web CSS.
     // Compare the live theme, rather than cached inputs, so plugin replacements
     // still receive the user's typography and syntax preferences.
@@ -165,7 +175,7 @@ export function applyAppearance(input: AppearanceInput): void {
   // element, so it can't be done through the theme alone). No-op on native.
   const { fontFamily } = appearanceValues(
     input,
-    REGISTERED_THEMES[activeTheme ?? "dark"].fontFamily,
+    authoredTheme(activeTheme ?? "dark", input.contributedTheme).fontFamily,
   );
   applyRootUiFont(fontFamily.ui || DEFAULT_UI_FONT_STACK, fontFamily.display);
 }

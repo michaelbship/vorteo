@@ -830,6 +830,17 @@ contract. Unistyles needs every theme name at `StyleSheet.configure` time, so
 provider rewrites the matching slot when the selection changes. See [unistyles.md](unistyles.md)
 for the runtime-patching rules the appearance settings share.
 
+Optional fields refine the expansion. Extra `colors` set derived tones the small palette otherwise
+infers, `status` replaces the status family (badge tints derive from it), `statusMarks: "colored"`
+maps the [signal tokens](design.md#1-character) to that status family, `projectIcons: "color"`
+drops the grayscale filter, and `font: "system"` uses the platform's interface font instead of the
+app's. Every field defaults to the value the palette derived before, so existing plugins render
+unchanged. The parser drops fields it does not know at every level, so a theme written for a newer
+Vorteo still loads with the fields this version supports. `applyContributedTheme` writes the
+selected theme into its slot with the user's typography applied over the theme's own typeface. The
+theme carries no plugin-supplied free text: on web, Unistyles writes every theme string into one
+shared stylesheet, where an unbalanced quote would break the rules after it.
+
 `addTheme` is a client registration and belongs in `index.client.tsx`. A client that predates it
 cannot evaluate that entry. Daemons advertise
 `features.pluginThemes` in `server_info`; the plugin theme catalog is the one place the app reads it, and

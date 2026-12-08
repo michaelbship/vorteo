@@ -117,19 +117,22 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (isLoading) return;
-    const appearance = vortonAppearance(
-      {
-        dataSaver,
-        uiFontFamily: settings.uiFontFamily,
-        monoFontFamily: settings.monoFontFamily,
-        uiBaseFontSize: settings.uiBaseFontSize,
-        contentFontSize: settings.contentFontSize,
-        codeFontSize: settings.codeFontSize,
-        contentMaxWidth: resolveContentMaxWidth({ contentMaxWidth: settings.contentMaxWidth }),
-        syntaxTheme: settings.syntaxTheme,
-      },
-      touch,
-    );
+    const appearance = {
+      contributedTheme: preview ? undefined : selected?.theme,
+      ...vortonAppearance(
+        {
+          dataSaver,
+          uiFontFamily: settings.uiFontFamily,
+          monoFontFamily: settings.monoFontFamily,
+          uiBaseFontSize: settings.uiBaseFontSize,
+          contentFontSize: settings.contentFontSize,
+          codeFontSize: settings.codeFontSize,
+          contentMaxWidth: resolveContentMaxWidth({ contentMaxWidth: settings.contentMaxWidth }),
+          syntaxTheme: settings.syntaxTheme,
+        },
+        touch,
+      ),
+    };
     if (!preview && selected) applyContributedTheme(selected.theme, appearance);
     else applyBuiltInTheme(preview ?? settings.theme);
     applyAppearance(appearance);

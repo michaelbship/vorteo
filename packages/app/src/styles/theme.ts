@@ -247,8 +247,8 @@ const darkStatusDotColors = {
 
 // Signal tokens — the small status marks beside a title: a diff stat, a CI or service footnote,
 // a merged pull-request glyph, the context meter. The built-in appearances keep them in the text
-// tones, so a row's marks read as one quiet line. `artworkFilter` is the CSS filter over a
-// project's own icon artwork.
+// tones, so a row's marks read as one quiet line; a plugin theme may map them to its status family
+// through `coloredSignalColors`. `artworkFilter` is the CSS filter over a project's own icon artwork.
 function quietSignalColors(muted: string, extraMuted: string) {
   return {
     footnoteSuccess: extraMuted,
@@ -259,6 +259,21 @@ function quietSignalColors(muted: string, extraMuted: string) {
     glyphWarning: muted,
     glyphMerged: muted,
     artworkFilter: "grayscale(1)",
+  };
+}
+
+/** The signal tokens in a status family, for a plugin theme whose marks should carry status. */
+export function coloredSignalColors(
+  colors: typeof lightStatusColors,
+): Omit<ReturnType<typeof quietSignalColors>, "artworkFilter"> {
+  return {
+    footnoteSuccess: colors.statusSuccess,
+    footnoteDanger: colors.statusDanger,
+    footnoteWarning: colors.statusWarning,
+    glyphSuccess: colors.statusSuccess,
+    glyphDanger: colors.statusDanger,
+    glyphWarning: colors.statusWarning,
+    glyphMerged: colors.statusMerged,
   };
 }
 
@@ -906,6 +921,11 @@ export function appearanceStatusColors(light: boolean) {
         statusWarning: "#d5b997",
         statusMerged: "#c5b5e3",
       };
+  return statusFamilyColors(status, light);
+}
+
+/** A status family with its badge tints; dark surfaces swallow more tint, so theirs is stronger. */
+export function statusFamilyColors(status: typeof lightStatusColors, light: boolean) {
   return {
     ...status,
     ...statusTints(status, light ? "1f" : "29"),

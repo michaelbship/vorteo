@@ -5,6 +5,7 @@ export type {
   PluginAgentSnapshot,
   PluginThemeColors,
   PluginThemeContribution,
+  PluginThemeStatusColors,
   PluginAttachmentSourceContribution,
   PluginTimelineData,
   PluginTimelineItem,

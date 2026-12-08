@@ -1297,6 +1297,47 @@ colors, and the terminal without listing them.
 `appearance` is `"light"` or `"dark"`. Vorteo uses it to select the matching surface, status,
 diff, syntax, terminal, and shadow derivation.
 
+These optional colors refine tones the palette otherwise derives. Omit any you do not need.
+
+| Color                 | Becomes                                                          | Default                       |
+| --------------------- | ---------------------------------------------------------------- | ----------------------------- |
+| `sidebar`             | Navigation and floating cards                                    | `background`; light `control` |
+| `fill`                | Secondary buttons, selected segments, status pills, meter tracks | `border`                      |
+| `strongFill`          | Secondary button hover and the light sidebar's selected row      | `ring`                        |
+| `strongBorder`        | Outline button borders                                           | `border`                      |
+| `accentBright`        | Primary button hover and, in dark themes, links and accent text  | `accent`                      |
+| `accentForeground`    | Text and icons on accent fills                                   | `background`                  |
+| `faintForeground`     | The quietest text and passive chrome                             | `ring`                        |
+| `destructive`         | Destructive buttons and text                                     | The built-in red              |
+| `terminalBlack`       | Terminal ANSI black                                              | `control`; light `foreground` |
+| `terminalBrightBlack` | Terminal ANSI bright black, which shells use for dim text        | `ring`                        |
+
+Further optional fields change more than color:
+
+| Field          | Values                                       | Effect                                                                                                                   |
+| -------------- | -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `status`       | `{ success, danger, warning, merged }` hexes | Replaces the status family. Badge tints derive from it.                                                                  |
+| `statusMarks`  | `"muted"` (default) or `"colored"`           | Colors diff stats, CI and service footnotes, the merged pull-request glyph and the context meter with the status family. |
+| `projectIcons` | `"monochrome"` (default) or `"color"`        | Shows project icon artwork in its own colors.                                                                            |
+| `font`         | `"app"` (default) or `"system"`              | Uses the platform's interface font instead of Vorteo's.                                                                  |
+
+```ts
+client.addTheme({
+  id: "mocha-status",
+  name: "Mocha with status colors",
+  appearance: "dark",
+  colors: { ...mocha, sidebar: "#181825", accentForeground: "#1e1e2e" },
+  statusMarks: "colored",
+  font: "system",
+});
+```
+
+Fields Vorteo does not know are ignored, so a theme written for a newer Vorteo still loads with the
+fields this version supports. A client released before these optional fields rejects a theme that
+uses them, and because `addTheme` throws during setup, the plugin's whole client entry fails to
+load, not just the theme. To support older clients, wrap `addTheme` in `try`/`catch`, log the
+error, and register the palette alone.
+
 Only one contributed theme is active at a time. Selecting one persists the choice; if the plugin is
 later disabled or removed, Vorteo falls back to the default theme rather than leaving the app
 unpainted.

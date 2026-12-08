@@ -10,8 +10,10 @@ import {
   buildDarkTheme,
   buildLightSemanticColors,
   buildLightTheme,
+  coloredSignalColors,
   darkTheme,
   lightTheme,
+  statusFamilyColors,
   type Theme,
 } from "@/styles/theme";
 import {
@@ -25,11 +27,13 @@ const hexColorSchema = z
   .string()
   .regex(/^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/, "Must be a hex color");
 
-const contributionSchema: z.ZodType<PluginThemeContribution> = z.strictObject({
+// Unknown fields are dropped rather than rejected at every level, so a theme written for a newer
+// Vorteo, which may add fields, still loads here with the fields this version knows.
+const contributionSchema: z.ZodType<PluginThemeContribution> = z.object({
   id: z.string(),
   name: z.union([z.string().trim().min(1).max(60), z.custom<PluginMessage>(isPluginMessage)]),
   appearance: z.enum(["light", "dark"]),
-  colors: z.strictObject({
+  colors: z.object({
     background: hexColorSchema,
     foreground: hexColorSchema,
     raised: hexColorSchema,
@@ -38,7 +42,28 @@ const contributionSchema: z.ZodType<PluginThemeContribution> = z.strictObject({
     accent: hexColorSchema.optional(),
     mutedForeground: hexColorSchema,
     ring: hexColorSchema,
+    sidebar: hexColorSchema.optional(),
+    fill: hexColorSchema.optional(),
+    strongFill: hexColorSchema.optional(),
+    strongBorder: hexColorSchema.optional(),
+    accentBright: hexColorSchema.optional(),
+    accentForeground: hexColorSchema.optional(),
+    faintForeground: hexColorSchema.optional(),
+    destructive: hexColorSchema.optional(),
+    terminalBlack: hexColorSchema.optional(),
+    terminalBrightBlack: hexColorSchema.optional(),
   }),
+  status: z
+    .object({
+      success: hexColorSchema,
+      danger: hexColorSchema,
+      warning: hexColorSchema,
+      merged: hexColorSchema,
+    })
+    .optional(),
+  statusMarks: z.enum(["muted", "colored"]).optional(),
+  projectIcons: z.enum(["monochrome", "color"]).optional(),
+  font: z.enum(["app", "system"]).optional(),
 });
 
 export interface PluginThemeOption {
@@ -69,21 +94,21 @@ function buildDarkPluginTheme(contribution: PluginThemeContribution): Theme {
         surface0: colors.background,
         surface1: colors.raised,
         surface2: colors.control,
-        surface3: colors.border,
-        surface4: colors.ring,
+        surface3: colors.fill ?? colors.border,
+        surface4: colors.strongFill ?? colors.ring,
         surfaceDiffEmpty: colors.raised,
-        surfaceSidebar: colors.background,
+        surfaceSidebar: colors.sidebar ?? colors.background,
         foreground: colors.foreground,
         foregroundMuted: colors.mutedForeground,
-        foregroundExtraMuted: colors.ring,
+        foregroundExtraMuted: colors.faintForeground ?? colors.ring,
         border: colors.border,
-        borderAccent: colors.border,
+        borderAccent: colors.strongBorder ?? colors.border,
         accent,
-        accentBright: accent,
-        accentForeground: colors.background,
-        destructive: darkTheme.colors.destructive,
-        terminalBlack: colors.control,
-        terminalBrightBlack: colors.ring,
+        accentBright: colors.accentBright ?? accent,
+        accentForeground: colors.accentForeground ?? colors.background,
+        destructive: colors.destructive ?? darkTheme.colors.destructive,
+        terminalBlack: colors.terminalBlack ?? colors.control,
+        terminalBrightBlack: colors.terminalBrightBlack ?? colors.ring,
         ring: colors.ring,
       }),
     ),
@@ -103,32 +128,71 @@ function buildLightPluginTheme(contribution: PluginThemeContribution): Theme {
       surface0: colors.background,
       surface1: colors.raised,
       surface2: colors.control,
-      surface3: colors.border,
-      surface4: colors.ring,
+      surface3: colors.fill ?? colors.border,
+      surface4: colors.strongFill ?? colors.ring,
       surfaceDiffEmpty: colors.raised,
-      surfaceSidebar: colors.control,
+      surfaceSidebar: colors.sidebar ?? colors.control,
       foreground: colors.foreground,
       foregroundMuted: colors.mutedForeground,
-      foregroundExtraMuted: colors.ring,
+      foregroundExtraMuted: colors.faintForeground ?? colors.ring,
       border: colors.border,
-      borderAccent: colors.border,
+      borderAccent: colors.strongBorder ?? colors.border,
       accent,
-      accentBright: accent,
-      accentForeground: colors.background,
+      accentBright: colors.accentBright ?? accent,
+      accentForeground: colors.accentForeground ?? colors.background,
       primary: colors.foreground,
       primaryForeground: colors.background,
-      destructive: lightTheme.colors.destructive,
-      terminalBlack: colors.foreground,
-      terminalBrightBlack: colors.ring,
+      destructive: colors.destructive ?? lightTheme.colors.destructive,
+      terminalBlack: colors.terminalBlack ?? colors.foreground,
+      terminalBrightBlack: colors.terminalBrightBlack ?? colors.ring,
       ring: colors.ring,
     }),
   );
 }
 
+/**
+ * The optional refinements over the expanded palette: a status family, colored status marks,
+ * project icon color and typeface. Each defaults to what the palette had before.
+ */
+function refinePluginTheme(base: Theme, contribution: PluginThemeContribution): Theme {
+  const light = contribution.appearance === "light";
+  const status = contribution.status;
+  let colors = status
+    ? {
+        ...base.colors,
+        ...statusFamilyColors(
+          {
+            statusSuccess: status.success,
+            statusDanger: status.danger,
+            statusWarning: status.warning,
+            statusMerged: status.merged,
+          },
+          light,
+        ),
+      }
+    : base.colors;
+  if (contribution.statusMarks === "colored")
+    colors = { ...colors, ...coloredSignalColors(colors) };
+  if (contribution.projectIcons === "color") colors = { ...colors, artworkFilter: "none" };
+  // Plugin themes have always rendered in the app's typeface, which the appearance updater read
+  // from the slot's registered Starship theme; `system` opts into the platform's interface font.
+  const appFont = (light ? lightTheme : darkTheme).fontFamily;
+  return {
+    ...base,
+    colors,
+    fontFamily:
+      contribution.font === "system"
+        ? base.fontFamily
+        : { ...base.fontFamily, ui: appFont.ui, display: appFont.display },
+  };
+}
+
 function buildPluginTheme(contribution: PluginThemeContribution): Theme {
-  return contribution.appearance === "light"
-    ? buildLightPluginTheme(contribution)
-    : buildDarkPluginTheme(contribution);
+  const base =
+    contribution.appearance === "light"
+      ? buildLightPluginTheme(contribution)
+      : buildDarkPluginTheme(contribution);
+  return refinePluginTheme(base, contribution);
 }
 
 function selectTarget(id: string, targets: PluginThemeTarget[]): PluginThemeTarget {

@@ -24,7 +24,9 @@ without a mode switch: every component renders the same tree and reads tokens.
   stylesheet reads the same values from `useThemeShape()`.
 - **Signal tokens** (`footnote*`, `glyph*`, `artworkFilter`): how loudly diff stats, CI and
   service footnotes, the merged pull-request glyph, the context meter and project icons speak.
-  Built-in appearances keep them in the text tones and show project icons in grayscale.
+  Built-in appearances keep them in the text tones and show project icons in grayscale; a
+  [plugin theme](plugins.md#contribute-a-theme) may map them to its status family and show project
+  icons in color.
 
 Native builds embed the licensed Barlow, Barlow Condensed, Manrope and Space
 Grotesk faces through Expo's font plugin. See the [native font assets](../packages/app/assets/appearance-fonts/README.md)
