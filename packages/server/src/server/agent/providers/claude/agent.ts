@@ -40,6 +40,7 @@ import {
   verifyFactoryReviewInit,
 } from "./factory-review.js";
 import { validateProviderOptions } from "../../provider-options.js";
+import { usageLimitStopRowText } from "../../quota-error.js";
 import type { ChildProcess } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
@@ -7629,6 +7630,10 @@ function convertClaudeHistoryEntryPreamble(
   if (entry.isCompactSummary) {
     return { shortCircuit: [] };
   }
+  const limitStop = readUsageLimitStopHistoryItem(entry);
+  if (limitStop) {
+    return { shortCircuit: [limitStop] };
+  }
   if (entry.type === "user" && isSyntheticHistoryUserEntry(entry)) {
     return { shortCircuit: [] };
   }
@@ -7656,6 +7661,36 @@ function convertClaudeHistoryEntryPreamble(
   }
 
   return { proceed: { content } };
+}
+
+/**
+ * Claude Code stores a usage-limit stop as a synthetic, zero-token assistant reply flagged as a
+ * rate-limit API error ("You've hit your Fable limit · resets …"). Live, that reply becomes the
+ * turn's quota failure and the daemon records a stop row it keeps only in memory, so a timeline
+ * rebuilt from the transcript must turn the reply back into that stop row, not an ordinary reply.
+ * The flags, not the text, identify it: a reply that merely quotes a limit message stays a reply.
+ */
+function readUsageLimitStopHistoryItem(entry: ClaudeHistoryEntry): AgentTimelineItem | null {
+  if (entry.type !== "assistant" || entry.isApiErrorMessage !== true) return null;
+  if (entry.error !== "rate_limit") return null;
+  const content = entry.message?.content;
+  const blocks = Array.isArray(content) ? content : [content];
+  const text = blocks
+    .map((block) =>
+      typeof block === "string" ? block : readTrimmedString(toObjectRecord(block)?.text),
+    )
+    .filter(Boolean)
+    .join("\n")
+    .trim();
+  if (!text) return null;
+  // The transcript's own id keeps the row apart from the reply before it when a client rebuilds
+  // the conversation; a row without one is joined onto the previous assistant message.
+  const messageId = readTrimmedString(entry.uuid);
+  return {
+    type: "assistant_message",
+    text: usageLimitStopRowText(text),
+    ...(messageId ? { messageId } : {}),
+  };
 }
 
 function isProviderImageMessage(item: AgentTimelineItem): boolean {
