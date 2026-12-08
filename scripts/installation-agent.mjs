@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { readFileSync, mkdtempSync, rmSync, statSync, realpathSync } from "node:fs";
+import { readFileSync, mkdtempSync, rmSync, statSync, realpathSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
@@ -45,6 +45,43 @@ function planBindings(values) {
       values[option],
     ]),
   );
+}
+
+/**
+ * The note the System Mechanic offers to keep in the installation's shared agent instructions, so
+ * every agent on every provider and account uses Vorteo's owner-facing features. Marker lines
+ * delimit it; raise the version whenever the text changes so installations are offered the update.
+ */
+export const VORTEO_FEATURES_VERSION = 1;
+const FEATURES_BEGIN = /^\[Vorteo features, version (\d+)\b[^\]]*\]$/;
+const FEATURES_END = "[End of Vorteo features]";
+export const VORTEO_FEATURES_SECTION = [
+  `[Vorteo features, version ${VORTEO_FEATURES_VERSION}. Kept by the Vorteo :: Mechanic; edit freely.]`,
+  "- Anything the owner must decide, approve, provide or do goes in Open questions (update_questions) with a recommended default, never only in your reply. For a choice between looks, attach one picture to each option.",
+  "- Keep this thread's checklist current for multi-step work, and journal decisions and verified progress.",
+  "- Publish what the owner should look at with publish_artifact and link it; do not name file paths.",
+  "- These rules come before your own memory notes and habits.",
+  FEATURES_END,
+].join("\n");
+
+/**
+ * Where the shared instructions stand against the Vorteo features note. `current` when this
+ * version or a newer one is present, including after the owner edited it; `add` or `update` with
+ * the complete proposed instructions; `damaged` when the markers cannot be matched safely.
+ */
+export function withVorteoFeatures(instructions) {
+  const lines = instructions.split("\n");
+  const begins = lines.flatMap((line, index) => (FEATURES_BEGIN.test(line.trim()) ? [index] : []));
+  const ends = lines.flatMap((line, index) => (line.trim() === FEATURES_END ? [index] : []));
+  if (begins.length === 0 && ends.length === 0) {
+    const kept = instructions.trimEnd();
+    return { status: "add", text: `${kept}${kept ? "\n\n" : ""}${VORTEO_FEATURES_SECTION}\n` };
+  }
+  if (begins.length !== 1 || ends.length !== 1 || ends[0] < begins[0]) return { status: "damaged" };
+  const version = Number(FEATURES_BEGIN.exec(lines[begins[0]].trim())[1]);
+  if (version >= VORTEO_FEATURES_VERSION) return { status: "current", version };
+  lines.splice(begins[0], ends[0] - begins[0] + 1, VORTEO_FEATURES_SECTION);
+  return { status: "update", version, text: lines.join("\n") };
 }
 
 /** Delegated Dev creation must outlast Dev's settings admission timeout so Dev's reported cause
@@ -156,6 +193,7 @@ if (
       remove: { type: "boolean" },
       restart: { type: "boolean" },
       reason: { type: "string" },
+      output: { type: "string" },
       "instructions-file": { type: "string" },
       "base-revision": { type: "string" },
       "rollback-of": { type: "string" },
@@ -781,6 +819,11 @@ if (
       // Prints the shared agent instructions and the revision a change must be based on.
       resource = "/api/installation/settings/admission";
       break;
+    case "prepare-instructions-section":
+      // Read only. Reports whether the shared instructions carry the Vorteo features note and, with
+      // --output, writes the complete proposed instructions there for request-instructions.
+      resource = "/api/installation/settings/admission";
+      break;
     case "request-instructions": {
       if (!values["instructions-file"] || !values["base-revision"] || !values.reason?.trim())
         throw new Error(
@@ -831,7 +874,7 @@ if (
     }
     default:
       throw new Error(
-        "Commands: overview, overview-observers list|create --label|revoke ID (Host only), request-broker-consumer-deployment --request-file, broker-deployment-status ID, request-broker-channel-rebind --request-file, broker-rebind-status ID, capabilities, request-worker-launch, worker-launch-status, request-restart, restart-status, contribution-status, request-coordinator, coordinator-status, request-helper, helper-status, request-session-host --install|--remove, session-host-status, read-instructions, request-instructions, instructions-status, request-lab-update [--reason] [--rollback-of ID], lab-update-status ID, request-coordinator-settings --file, coordinator-settings-status ID, request-coordinator-follow [--next RELEASE], coordinator-follow-status ID, request-snapshot, request-helper-verification --request-file, request-dev-repair ID REVISION, request-installation-change --action NAME --file, installation-change-status ID, request-source-upgrade --commit SHA --reason TEXT, source-upgrade-status ID, container-agents (Host only)",
+        "Commands: overview, overview-observers list|create --label|revoke ID (Host only), request-broker-consumer-deployment --request-file, broker-deployment-status ID, request-broker-channel-rebind --request-file, broker-rebind-status ID, capabilities, request-worker-launch, worker-launch-status, request-restart, restart-status, contribution-status, request-coordinator, coordinator-status, request-helper, helper-status, request-session-host --install|--remove, session-host-status, read-instructions, prepare-instructions-section [--output FILE], request-instructions, instructions-status, request-lab-update [--reason] [--rollback-of ID], lab-update-status ID, request-coordinator-settings --file, coordinator-settings-status ID, request-coordinator-follow [--next RELEASE], coordinator-follow-status ID, request-snapshot, request-helper-verification --request-file, request-dev-repair ID REVISION, request-installation-change --action NAME --file, installation-change-status ID, request-source-upgrade --commit SHA --reason TEXT, source-upgrade-status ID, container-agents (Host only)",
       );
   }
   let upload;
@@ -1007,6 +1050,20 @@ if (
   }
   if (positionals[0] === "read-instructions") {
     result = { revision: result.revision, appendSystemPrompt: result.settings?.appendSystemPrompt };
+  }
+  if (positionals[0] === "prepare-instructions-section") {
+    const current = result.settings?.appendSystemPrompt;
+    if (typeof current !== "string")
+      throw new Error("The shared agent instructions are unavailable");
+    const { text, ...state } = withVorteoFeatures(current);
+    if (text !== undefined && values.output) writeFileSync(values.output, text, { mode: 0o600 });
+    // Print only the state and the note, never the owner's other instructions.
+    result = {
+      ...state,
+      revision: result.revision,
+      section: VORTEO_FEATURES_SECTION,
+      ...(text !== undefined && values.output ? { proposal: values.output } : {}),
+    };
   }
   if (["request-instructions", "instructions-status"].includes(positionals[0])) {
     // The owner reviews the full text in Installation controls and presses Approve.
