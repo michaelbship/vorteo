@@ -8,8 +8,9 @@ import { WorkspaceTabRenameModal } from "@/screens/workspace/use-workspace-tab-r
 
 const state = vi.hoisted(() => ({
   supported: true,
-  suggest: vi.fn<() => Promise<string[]>>(),
-  suggestAgent: vi.fn<() => Promise<string[]>>(),
+  suggest: vi.fn<() => Promise<{ titles: string[]; writer: unknown }>>(),
+  suggestAgent: vi.fn<() => Promise<{ titles: string[]; writer: unknown }>>(),
+  push: vi.fn(),
   save: vi.fn<() => Promise<void>>(),
   toastError: vi.fn(),
 }));
@@ -17,15 +18,32 @@ vi.mock("@/runtime/host-features", () => ({ useHostFeature: () => state.supporte
 vi.mock("@/runtime/host-runtime", () => ({
   getHostRuntimeStore: () => ({
     getClient: () => ({
-      suggestWorkspaceTitles: state.suggest,
-      suggestAgentTitles: state.suggestAgent,
+      fetchWorkspaceTitleSuggestions: state.suggest,
+      fetchAgentTitleSuggestions: state.suggestAgent,
       setWorkspaceTitle: state.save,
     }),
   }),
 }));
 vi.mock("react-i18next", () => ({
   initReactI18next: { type: "3rdParty", init: () => undefined },
-  useTranslation: () => ({ t: (key: string) => key }),
+  useTranslation: () => ({
+    t: (key: string, values?: Record<string, string>) =>
+      values ? `${key} ${Object.values(values).join(" ")}` : key,
+  }),
+}));
+vi.mock("expo-router", () => ({ useRouter: () => ({ push: state.push }) }));
+vi.mock("@/hooks/use-providers-snapshot", () => ({
+  useProvidersSnapshot: () => ({
+    entries: [
+      {
+        provider: "claude-account-1",
+        label: "Personal",
+        enabled: true,
+        status: "ready",
+        models: [{ provider: "claude-account-1", id: "claude-haiku", label: "Haiku 5.5" }],
+      },
+    ],
+  }),
 }));
 vi.mock("@/contexts/toast-context", () => ({ useToast: () => ({ error: state.toastError }) }));
 vi.mock("@/components/ui/loading-spinner", () => ({ LoadingSpinner: () => null }));
@@ -127,8 +145,12 @@ beforeEach(() => {
   }))
     vi.stubGlobal(key, value);
   state.supported = true;
-  state.suggest.mockReset().mockResolvedValue(titles);
-  state.suggestAgent.mockReset().mockResolvedValue(titles);
+  state.suggest.mockReset().mockResolvedValue({ titles, writer: null });
+  state.suggestAgent.mockReset().mockResolvedValue({
+    titles,
+    writer: { provider: "claude-account-1", model: "claude-haiku" },
+  });
+  state.push.mockReset();
   state.save.mockReset().mockResolvedValue();
   close.mockReset();
   query = new QueryClient({
@@ -179,7 +201,7 @@ function click(text: string) {
 }
 
 test("late suggestions preserve typed text; selection fills input and only Save commits", async () => {
-  let resolve!: (titles: string[]) => void;
+  let resolve!: (suggestions: { titles: string[]; writer: null }) => void;
   state.suggest.mockReturnValueOnce(
     new Promise((accept) => {
       resolve = accept;
@@ -191,7 +213,7 @@ test("late suggestions preserve typed text; selection fills input and only Save 
     input().dispatchEvent(new window.Event("input", { bubbles: true }));
   });
   await act(async () => {
-    resolve(titles);
+    resolve({ titles, writer: null });
   });
   await ready();
   expect(input().value).toBe("My manual title");
@@ -274,6 +296,10 @@ test("an agent tab offers names from its first message; picking one fills the in
   click(titles[1]);
   expect(input().value).toBe(titles[1]);
   expect(submit).not.toHaveBeenCalled();
+  // The names say which account and model wrote them.
+  const source = host.querySelector('[data-testid="agent-title-source"]');
+  expect(source?.textContent).toContain("Haiku 5.5");
+  expect(source?.textContent).toContain("Personal");
   click("workspace.tabs.menu.rename");
   await act(async () => {
     await vi.waitFor(() => expect(submit).toHaveBeenCalledWith(titles[1]));
@@ -286,4 +312,16 @@ test("an agent tab offers names from its first message; picking one fills the in
   renderTab();
   expect(host.querySelector('[data-testid="agent-title-suggestions"]')).toBeNull();
   expect(state.suggestAgent).not.toHaveBeenCalled();
+});
+test("the link beside suggested names closes Rename and opens the naming setting", async () => {
+  render();
+  await ready();
+  const link = host.querySelector<HTMLButtonElement>(
+    '[data-testid="workspace-title-settings-link"]',
+  );
+  expect(link).not.toBeNull();
+  act(() => link?.click());
+  expect(close).toHaveBeenCalledOnce();
+  expect(state.push).toHaveBeenCalledWith("/settings/agents?setting=agents.metadata.model");
+  expect(state.save).not.toHaveBeenCalled();
 });

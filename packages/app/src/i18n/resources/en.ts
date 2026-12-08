@@ -3181,17 +3181,23 @@ export const en = {
     metadataGeneration: {
       title: "Metadata generation",
       description:
-        "Choose the model Vorteo uses for workspace titles, branch names, commit messages, and pull request drafts",
+        "Choose the model Vorteo uses for thread and tab names, workspace titles, branch names, commit messages, and pull request drafts",
       selection: "Model selection",
       automatic: "Automatic",
       preferred: "Manual",
-      automaticHint: "Vorteo picks a fast available model",
-      preferredHint: "Choose the model Vorteo uses",
+      automaticHint:
+        "Each thread is named by Haiku on its own Claude account, so no other account reads it. Codex and other threads keep their first line. Other metadata uses a fast available model",
+      preferredHint:
+        "The model you choose writes all names and metadata, for threads on every account",
       model: "Model",
       fallbackHint: "If it is unavailable, Vorteo falls back to another available model",
       modelHint: "Only this model is used. If it fails, Vorteo does not try another model",
       docs: "Docs",
       saveError: "Unable to update metadata generation",
+      writtenBy: "Written by {{model}} on {{account}}",
+      writtenByAccount: "Written by {{account}}",
+      namesSource: "Names come from the model set in Metadata generation",
+      change: "Change",
     },
     voice: {
       offline: "Connect to this host to configure voice.",
