@@ -2950,6 +2950,25 @@ export const AgentProfileSwitchResponseMessageSchema = z.object({
   }),
 });
 
+/**
+ * Continues a thread whose native session another program writes in a copy of that session:
+ * the provider forks it with its whole history and the thread uses the copy from then on. The
+ * other program keeps the original. `expectedSessionId` is the session the refusal named; a
+ * thread that already moved off it is left alone, so a repeated request copies once. Gated on
+ * `server_info.features.agentNativeSessionCopy`.
+ */
+export const AgentNativeSessionContinueInCopyRequestMessageSchema = z.object({
+  type: z.literal("agent.native_session.continue_in_copy.request"),
+  agentId: z.string(),
+  expectedSessionId: z.string(),
+  requestId: z.string(),
+});
+
+export const AgentNativeSessionContinueInCopyResponseMessageSchema = z.object({
+  type: z.literal("agent.native_session.continue_in_copy.response"),
+  payload: AgentActionResponsePayloadSchema,
+});
+
 export const AgentDetachRequestMessageSchema = z.object({
   type: z.literal("agent.detach.request"),
   agentId: z.string(),
@@ -4380,6 +4399,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   AgentProfileSwitchRequestMessageSchema,
   AgentDetachRequestMessageSchema,
   AgentHistoryLookupDisableRequestMessageSchema,
+  AgentNativeSessionContinueInCopyRequestMessageSchema,
   AgentRewindRequestMessageSchema,
   AgentPermissionResponseMessageSchema,
   CheckoutStatusRequestSchema,
@@ -5093,6 +5113,9 @@ export const ServerInfoStatusPayloadSchema = z
         workerTeams: z.boolean().optional(),
         // COMPAT(agentProviderRecovery): added in Vorteo 2026-10, remove gate after 2027-04-28.
         agentProviderRecovery: z.boolean().optional(),
+        // COMPAT(agentNativeSessionCopy): added 2026-12-07, remove gate after 2027-06-07.
+        // The daemon accepts agent.native_session.continue_in_copy.request.
+        agentNativeSessionCopy: z.boolean().optional(),
         // COMPAT(localProjectConfig): added in Vorteo 2026-10, remove gate after 2027-04-22.
         // The daemon merges untracked paseo.local.json script entries over paseo.json.
         localProjectConfig: z.boolean().optional(),
@@ -6580,6 +6603,19 @@ export const WorkspaceMarkUnreadResponseSchema = z.object({
   }),
 });
 
+/**
+ * Why a thread's native session cannot be resumed. `kind` and `holder.kind` are open sets of
+ * codes, such as `native_session_busy` and `chatgpt_desktop`; clients tolerate codes added
+ * later. `holder` is absent when the daemon cannot tell which program holds the session.
+ */
+export const NativeSessionRefusalSchema = z.object({
+  kind: z.string(),
+  sessionId: z.string(),
+  holder: z.object({ kind: z.string(), program: z.string().optional() }).nullable().optional(),
+  canContinueInCopy: z.boolean().optional(),
+});
+export type NativeSessionRefusal = z.infer<typeof NativeSessionRefusalSchema>;
+
 export const SendAgentMessageResponseMessageSchema = z.object({
   type: z.literal("send_agent_message_response"),
   payload: z.object({
@@ -6590,6 +6626,12 @@ export const SendAgentMessageResponseMessageSchema = z.object({
     error: z.string().nullable(),
     /** Present when a restart hold refused the send; older clients show only `error`. */
     errorCode: z.literal("restart_hold").optional(),
+    /**
+     * Present when the thread's native session could not be resumed because another program
+     * writes it; `error` then states the same in words for clients that ignore this field.
+     * `errorCode` stays a single literal: older clients would reject any other value.
+     */
+    refusal: NativeSessionRefusalSchema.optional(),
   }),
 });
 
@@ -8846,6 +8888,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   AgentProfileSwitchResponseMessageSchema,
   AgentDetachResponseMessageSchema,
   AgentHistoryLookupDisableResponseMessageSchema,
+  AgentNativeSessionContinueInCopyResponseMessageSchema,
   AgentRewindResponseMessageSchema,
   UpdateAgentResponseMessageSchema,
   ProjectRenameResponseSchema,
@@ -9101,6 +9144,9 @@ export type AgentDetachResponseMessage = z.infer<typeof AgentDetachResponseMessa
 export type AgentHistoryLookupDisableResponseMessage = z.infer<
   typeof AgentHistoryLookupDisableResponseMessageSchema
 >;
+export type AgentNativeSessionContinueInCopyResponseMessage = z.infer<
+  typeof AgentNativeSessionContinueInCopyResponseMessageSchema
+>;
 export type AgentRewindResponseMessage = z.infer<typeof AgentRewindResponseMessageSchema>;
 export type UpdateAgentResponseMessage = z.infer<typeof UpdateAgentResponseMessageSchema>;
 export type ProjectRenameResponse = z.infer<typeof ProjectRenameResponseSchema>;
@@ -9304,6 +9350,9 @@ export type AgentProfileSwitchRequestMessage = z.infer<
 export type AgentDetachRequestMessage = z.infer<typeof AgentDetachRequestMessageSchema>;
 export type AgentHistoryLookupDisableRequestMessage = z.infer<
   typeof AgentHistoryLookupDisableRequestMessageSchema
+>;
+export type AgentNativeSessionContinueInCopyRequestMessage = z.infer<
+  typeof AgentNativeSessionContinueInCopyRequestMessageSchema
 >;
 export type AgentPermissionResponseMessage = z.infer<typeof AgentPermissionResponseMessageSchema>;
 export type CheckoutStatusRequest = z.infer<typeof CheckoutStatusRequestSchema>;
