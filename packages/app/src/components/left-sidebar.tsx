@@ -551,6 +551,12 @@ function SidebarToolbar({
 }) {
   const handleNewWorkspace = useOpenNewWorkspace(onBeforeNavigate);
   const windowInset = useContext(SidebarToolbarWindowInset);
+  // Beside the traffic lights the toolbar loses their width, so fewer optional buttons fit.
+  const panelWidth = useSidebarWidth();
+  const besideWindowFit =
+    windowInset > 0
+      ? sidebarToolbarFit(panelWidth - SIDEBAR_TOOLBAR_GROUP_GAP * 2 - windowInset)
+      : null;
   const handleNewFolder = useCreateSidebarFolderAction(ROOT_FOLDER_SCOPE, null);
   const setCommandCenterOpen = useKeyboardShortcutsStore((state) => state.setCommandCenterOpen);
   // Search opens above the compact sidebar and leaves it in place, so canceling returns to it
@@ -610,7 +616,10 @@ function SidebarToolbar({
     menuSchedules,
     menuHistory,
     hasMenuNavigation,
-  } = sidebarNavigationVisibility(fit, rail);
+  } = sidebarNavigationVisibility(
+    besideWindowFit === null ? fit : Math.min(fit, besideWindowFit),
+    rail,
+  );
   const moreStyle = useCallback(
     ({ pressed }: { pressed: boolean }) => [
       styles.footerIconButton,
