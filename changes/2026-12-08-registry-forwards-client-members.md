@@ -1,0 +1,8 @@
+### Fixes
+
+- A private Factory Acceptance launch no longer fails with "Private Factory Acceptance requires a compatible Session Host." while the session host is on. The daemon lost the session host's statement that it can enforce the requirement before the launch check read it.
+- Listing an OpenCode draft's slash commands no longer starts a session only to ask for them.
+
+## Maintenance review
+
+`wrapClientProvider` in `provider-registry.ts` is the outermost wrapper of every provider client the daemon uses, and it names each member it passes on. It never named two: `supportsHostedPrivateAcceptance`, which the session-host client has set since 2026-11-29 (`079521e51`) and only `privateAcceptanceRequirement` in the agent manager reads, and the client-level `listCommands(config)`, which only OpenCode implements and `readDraftCommands` prefers over creating a session. Both are now passed on, `listCommands` with the provider and provider options rewritten as `listFeatures` has them; the two share a small helper, `draftClientOperations`, which keeps the wrapper under the lint complexity limit as more members are passed on. The returned object now `satisfies` a type naming every `AgentClient` member, so a member added later fails to compile until the wrapper passes it on. Tests: one case in the registry suite builds the registry with a session host and reads the flag from the Claude and Codex clients it creates, reads no flag without a session host, and lists an OpenCode draft's commands through the registry-built client without a session. Not run: a real private Acceptance launch. The inventory describes the intended behaviour and is unchanged. README unchanged. Source only; not installed.

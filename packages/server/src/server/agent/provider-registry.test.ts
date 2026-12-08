@@ -525,6 +525,8 @@ import {
   createAllClients,
 } from "./provider-registry.js";
 import { FakeOmp } from "./providers/omp/test-utils/fake-omp.js";
+import { OpenCodeRuntimeClient } from "./providers/opencode/runtime-client.js";
+import type { HostedSessionRouting } from "../session-host/hosted-agent-client.js";
 
 const logger = createTestLogger();
 
@@ -536,6 +538,48 @@ test("builds registry with no overrides — same as built-in count", () => {
   const registry = buildProviderRegistry(logger);
 
   expect(Object.keys(registry)).toHaveLength(AGENT_PROVIDER_DEFINITIONS.length);
+});
+
+// The agent manager sees only the client the registry builds. A member its wrapper leaves out is
+// lost to every caller, whatever the session host or the provider declared.
+test("a registry-built client keeps what the session host and the provider declare", async () => {
+  const connector: HostedSessionRouting["connector"] = {
+    connect: async () => null,
+    current: () => null,
+    present: async () => false,
+    hostState: async () => "gone",
+    knownMcpTokens: () => [],
+    close: () => undefined,
+  };
+  const hosted = buildProviderRegistry(logger, {
+    sessionHost: { connector, isEnabled: () => true, logger },
+  });
+
+  expect(hosted.claude.createClient(logger).supportsHostedPrivateAcceptance).toBe(true);
+  expect(hosted.codex.createClient(logger).supportsHostedPrivateAcceptance).toBe(true);
+  // Without a session host nothing can enforce the requirement, so nothing claims to.
+  const plain = buildProviderRegistry(logger);
+  expect(plain.claude.createClient(logger).supportsHostedPrivateAcceptance).toBeUndefined();
+
+  const commands = [{ name: "review", description: "Review a change", argumentHint: "" }];
+  const listCommands = vi
+    .spyOn(OpenCodeRuntimeClient.prototype, "listCommands")
+    .mockResolvedValue(commands);
+  const createSession = vi.spyOn(OpenCodeRuntimeClient.prototype, "createSession");
+  try {
+    // A draft's commands come from the client, with no session started to ask for them.
+    const opencode = plain.opencode.createClient(logger);
+    await expect(
+      opencode.listCommands?.({ provider: "opencode", cwd: "/tmp/draft" }),
+    ).resolves.toEqual(commands);
+    expect(listCommands).toHaveBeenCalledWith(
+      expect.objectContaining({ provider: "opencode", cwd: "/tmp/draft" }),
+    );
+    expect(createSession).not.toHaveBeenCalled();
+  } finally {
+    listCommands.mockRestore();
+    createSession.mockRestore();
+  }
 });
 
 test("includes mock provider only for development builds", () => {
