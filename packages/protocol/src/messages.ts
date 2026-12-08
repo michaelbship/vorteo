@@ -2043,6 +2043,11 @@ export const DashboardSampleSchema = z.object({
   values: z.record(z.string(), z.number()),
   unavailable: z.array(z.string()),
   newsletter: DashboardNewsletterSchema.optional(),
+  // COMPAT(dashboardNamedSources): added 2026-12-07. The optional sources this daemon's private
+  // settings name at this observation, such as "repositories" or "newsletter"; empty when none,
+  // absent when the settings could not be read or the daemon predates the field. Clients read it
+  // only from daemons that advertise `dashboardNamedSources`.
+  namedSources: z.array(z.string()).optional(),
 });
 export type DashboardSample = z.infer<typeof DashboardSampleSchema>;
 
@@ -4820,6 +4825,8 @@ export const ServerInfoStatusPayloadSchema = z
         dashboardMetrics: z.boolean().optional(),
         // COMPAT(dashboardScopedMetrics): clients gate the separate scoped request on this flag.
         dashboardScopedMetrics: z.boolean().optional(),
+        // COMPAT(dashboardNamedSources): added 2026-12-07; samples carry `namedSources`.
+        dashboardNamedSources: z.boolean().optional(),
         daemonStatusRpc: z.boolean().optional(),
         // COMPAT(daemonConfigReload): added in v0.4.0, remove gate after 2027-02-14.
         daemonConfigReload: z.boolean().optional(),

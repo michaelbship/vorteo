@@ -107,6 +107,35 @@ test.each([
   ).resolves.toEqual(unavailable);
 });
 
+// An owner who never set up an optional source is told what sources are, so each observation
+// says which ones this daemon's private settings name. An unreadable file names nothing we know.
+test("each observation records which optional sources the settings name", async () => {
+  async function observe(settings: string | null | "unreadable") {
+    const home = await createDashboardHome();
+    const file = path.join(home, "dashboard", "sources.json");
+    if (settings === "unreadable") await mkdir(file);
+    else if (settings !== null) await writeFile(file, settings);
+    const collector = createDashboardCollector(
+      home,
+      async () => ({ values: { projects: 1 } }),
+      logger,
+      async () => [],
+    );
+    collector.start();
+    await vi.waitFor(async () => expect(await readDashboardHistory(home)).toHaveLength(1));
+    await collector.stop();
+    return (await readDashboardHistory(home))[0]?.namedSources;
+  }
+  expect(await observe(null)).toEqual([]);
+  expect(await observe(JSON.stringify({ repositories: [] }))).toEqual([]);
+  expect(
+    await observe(
+      JSON.stringify({ repositories: ["acme/site"], newsletter: { listId: 1, apiKeyFile: "k" } }),
+    ),
+  ).toEqual(["repositories", "newsletter"]);
+  expect(await observe("unreadable")).toBeUndefined();
+});
+
 test("stopping aborts an active source before committing a partial sample", async () => {
   const home = await createDashboardHome();
   let notifyStarted!: () => void;
@@ -229,7 +258,12 @@ test.each(["broken JSON", "invalid row"])("preserves damaged history with %s", a
       const retained = recoverable ? [original] : [];
       expect(samples).toEqual([
         ...retained,
-        { at: expect.any(String), values: { projects: 4 }, unavailable: expect.any(Array) },
+        {
+          at: expect.any(String),
+          values: { projects: 4 },
+          unavailable: expect.any(Array),
+          namedSources: [],
+        },
       ]);
     });
     const backups = (await readdir(dir)).filter((name) => name.startsWith("hourly.json.corrupt-"));
