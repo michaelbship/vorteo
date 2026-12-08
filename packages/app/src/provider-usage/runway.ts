@@ -1,5 +1,10 @@
 import { formatAmount } from "./format";
-import type { QuotaAccount, QuotaWindowRow } from "./global-quota";
+import {
+  accountWideWindows,
+  splitWindowRows,
+  type QuotaAccount,
+  type QuotaWindowRow,
+} from "./global-quota";
 import { deriveTone } from "./tone";
 
 export const RUNWAY_HORIZON_MS = 7 * 24 * 60 * 60 * 1000;
@@ -150,10 +155,7 @@ function tidy(value: number): number {
 }
 
 function accountAllowances(account: QuotaAccount, now: number): Allowance[] {
-  const windows = account.windows.filter(
-    (window): window is QuotaWindowRow & { remaining: number } =>
-      !window.separate && window.remaining !== null,
-  );
+  const windows = accountWideWindows(account.windows);
   if (windows.length) return windows.map((window) => windowAllowance(window, now));
   // Accounts that report only a capped balance, such as a monthly plan budget, run on it.
   const capped = account.balances.find(
@@ -519,6 +521,48 @@ export function runwayValue(account: QuotaAccount, runway: Runway): RunwayValue 
     default:
       return null;
   }
+}
+
+/** A model whose own limit is below the account's, drawn on its own thin lane. */
+export interface ModelLane {
+  /** The model family, such as "fable". */
+  family: string;
+  /** "Fable". */
+  name: string;
+  runway: Runway;
+  /** Its words under the thin lane, the first led by the model's name: "Fable out · back Wed 9 PM". */
+  labels: LaneLabel[];
+}
+
+/**
+ * The account's models whose own limit is below the account's, least left first. A model that
+ * runs out leaves the account's other models working, so it never empties the account's lane;
+ * it gets a lane of its own from its window alone.
+ */
+export function modelLanes(account: QuotaAccount, now: number, timeZone?: string): ModelLane[] {
+  if (account.disconnected) return [];
+  return splitWindowRows(account.windows).modelLimits.map((window) => {
+    const family = window.modelFamily!;
+    const name = family.charAt(0).toUpperCase() + family.slice(1);
+    // The model's lane is its window alone: the account's credits are not known to cover it.
+    const own: QuotaAccount = {
+      ...account,
+      windows: [{ ...window, modelFamily: null }],
+      balances: [],
+      credits: null,
+    };
+    const runway = accountRunway(own, now);
+    const labels = runwayLabels(own, runway, now, timeZone);
+    // Only the first label names the model, so a thin lane's words fit on one line. A return
+    // reads "Fable out · back Wed 9 PM", as the account's row and the message bar say it.
+    const [first] = labels;
+    const lead = first?.parts[0];
+    if (first && lead) {
+      const text = lead.text.startsWith("back ") ? `out · ${lead.text}` : lead.text;
+      first.parts = [{ ...lead, text: `${name} ${text}` }, ...first.parts.slice(1)];
+    }
+    return { family, name, runway, labels };
+  });
 }
 
 /** One label under the lane: where it belongs and what it says. */

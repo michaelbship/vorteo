@@ -16,6 +16,9 @@ import {
 
 export const LANE_HEIGHT = 24;
 export const MINI_LANE_HEIGHT = 15;
+/** A model's own lane under its account's, and its strip under a footer cell. */
+export const MODEL_LANE_HEIGHT = 8;
+export const MODEL_STRIP_HEIGHT = 4;
 /** Room above the lane for a reset pin's head, and below it for the tick that meets its label. */
 const PIN_HEAD = 2;
 const LEADER = 4;
@@ -376,11 +379,51 @@ export const RunwayLane = memo(function RunwayLane({
 export const MiniLane = memo(function MiniLane({
   runway,
   width,
+  height = MINI_LANE_HEIGHT,
 }: {
   runway: Runway;
   width: number;
+  height?: number;
 }) {
-  return <ThemedLaneArt runway={runway} width={width} height={MINI_LANE_HEIGHT} mini />;
+  return <ThemedLaneArt runway={runway} width={width} height={height} mini />;
+});
+
+/**
+ * One model's own limit as a thin lane under its account's, on the same seven days. The account
+ * keeps working on its other models while this one is out.
+ */
+export const ModelLane = memo(function ModelLane({
+  runway,
+  label,
+  testID,
+}: {
+  runway: Runway;
+  label: string;
+  testID?: string;
+}) {
+  const [width, setWidth] = useState(0);
+  const measure = useCallback((event: LayoutChangeEvent) => {
+    setWidth(Math.round(event.nativeEvent.layout.width));
+  }, []);
+  return (
+    <View
+      style={styles.modelLane}
+      onLayout={measure}
+      accessibilityRole="image"
+      accessibilityLabel={label}
+      testID={testID}
+    >
+      {width > 0 ? (
+        <ThemedLaneArt
+          runway={runway}
+          width={width}
+          height={MODEL_LANE_HEIGHT}
+          mini
+          testID={testID}
+        />
+      ) : null}
+    </View>
+  );
 });
 
 // Non-breaking spaces, so the copy measured on its own keeps the spaces it has between labels.
@@ -626,6 +669,7 @@ export function LaneSwatch({ sample }: { sample: LaneSample }) {
 
 const styles = StyleSheet.create((theme) => ({
   lane: { height: LANE_HEIGHT + PIN_HEAD + LEADER },
+  modelLane: { height: MODEL_LANE_HEIGHT, marginTop: 4 },
   labels: { height: LABEL_LINE, marginTop: 1 },
   label: {
     position: "absolute",

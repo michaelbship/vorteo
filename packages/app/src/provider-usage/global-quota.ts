@@ -5,6 +5,8 @@ import {
   prepaidBalance,
   PROVIDER_USAGE_DISPLAY_STALE_MS,
   quotaReading,
+  splitModelLimits,
+  type ClaudeModelFamily,
 } from "./quota-reading";
 import type {
   ProviderUsage,
@@ -28,6 +30,11 @@ export interface QuotaWindowRow {
   pace: number;
   /** Code review has its own allowance and never stops ordinary agent work. */
   separate: boolean;
+  /**
+   * The one Claude model family this window limits, such as "fable"; null when it limits the
+   * whole account. One model running out leaves the account's other models working.
+   */
+  modelFamily?: ClaudeModelFamily | null;
   /** The window that will stop work first, marked only when there is a choice. */
   limiting: boolean;
   /** The provider's own tone for the window, when it sends one. */
@@ -98,9 +105,8 @@ function quotaAccount(
   running: number,
   now: number,
 ): QuotaAccount | null {
-  // The card and its lanes still read a used-up model limit as the account's; giving them the
-  // per-model reading belongs with the lanes, so the date beside "Out" keeps matching it here.
-  const reading = quotaReading(view, provider.providerId, now, { allModels: true });
+  // The account's own reading: a model's lower limit is drawn beside it, not as the account's.
+  const reading = quotaReading(view, provider.providerId, now);
   const disconnected = Boolean(reading.authRecovery);
   const failing = disconnected || provider.status === "error";
   const windows = windowRows(provider, now, view.kind === "ready" && view.paceForecast === true);
@@ -179,6 +185,7 @@ function windowRows(usage: ProviderUsage, now: number, forecasts: boolean): Quot
         : // COMPAT(providerUsageForecast): hosts that do not forecast; remove after 2027-06-06.
           legacyPace(window, remaining, now)),
       separate: window.id === "code_review",
+      modelFamily: window.claudeModelFamily ?? null,
       limiting: false,
       tone: window.tone ?? null,
       history: (window.history ?? []).flatMap((point) => {
@@ -187,7 +194,7 @@ function windowRows(usage: ProviderUsage, now: number, forecasts: boolean): Quot
       }),
     };
   });
-  const enforced = rows.filter((row) => !row.separate && row.remaining !== null);
+  const enforced = accountWideWindows(rows);
   if (enforced.length > 1) {
     const lowest = enforced.reduce((low, row) => (row.remaining! < low.remaining! ? row : low));
     lowest.limiting = true;
@@ -326,11 +333,34 @@ function balanceRows(usage: ProviderUsage): QuotaBalanceRow[] {
   });
 }
 
+type ReadRow = QuotaWindowRow & { remaining: number };
+
+/**
+ * The account's windows split by the shared per-model rule: those that stop ordinary work on the
+ * whole account, and each model's own lower limit. Code review and windows without a percent
+ * left take no part.
+ */
+export function splitWindowRows(windows: readonly QuotaWindowRow[]) {
+  const enforced = windows.filter(
+    (window): window is ReadRow => !window.separate && window.remaining !== null,
+  );
+  return splitModelLimits(enforced, (window) => ({
+    family: window.modelFamily,
+    left: window.remaining,
+    resetsAt: window.resetsAt,
+  }));
+}
+
+/** The windows that stop ordinary work on the whole account, with a reported percent left. */
+export function accountWideWindows(windows: readonly QuotaWindowRow[]): ReadRow[] {
+  return splitWindowRows(windows).accountWide;
+}
+
 function limitingRemaining(
   windows: readonly QuotaWindowRow[],
   balances: readonly QuotaBalanceRow[],
 ): number | null {
-  const enforced = windows.filter((window) => !window.separate && window.remaining !== null);
+  const enforced = accountWideWindows(windows);
   if (enforced.length) return Math.min(...enforced.map((window) => window.remaining!));
   const capped = balances.find((balance) => balance.limit !== null && balance.remaining !== null);
   return capped ? clampPct((100 * capped.remaining!) / capped.limit!) : null;
