@@ -2640,6 +2640,8 @@ export const es: TranslationResources = {
       opens: "Abre el hilo que lo inició.",
     },
     title: "Cola de compilación",
+    scope: "Todos los hilos de este equipo",
+    scopeMany: "Todos los hilos de estos equipos",
     idleLine: "inactiva",
     usage: "{{used}} % de {{target}} % · {{free}} núcleos libres",
     usageOneFree: "{{used}} % de {{target}} % · 1 núcleo libre",

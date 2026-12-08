@@ -2549,6 +2549,8 @@ export const ptBR: TranslationResources = {
       opens: "Abre a conversa que o iniciou.",
     },
     title: "Fila de builds",
+    scope: "Todas as conversas deste computador",
+    scopeMany: "Todas as conversas destes computadores",
     idleLine: "ociosa",
     usage: "{{used}}% de {{target}}% · {{free}} núcleos livres",
     usageOneFree: "{{used}}% de {{target}}% · 1 núcleo livre",

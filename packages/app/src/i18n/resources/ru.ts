@@ -2522,6 +2522,8 @@ export const ru: TranslationResources = {
       opens: "Открывает ветку, которая запустила задачу.",
     },
     title: "Очередь сборок",
+    scope: "Все ветки на этом компьютере",
+    scopeMany: "Все ветки на этих компьютерах",
     idleLine: "простой",
     usage: "{{used}}% из {{target}}% · свободно ядер: {{free}}",
     usageOneFree: "{{used}}% из {{target}}% · свободно ядер: 1",
