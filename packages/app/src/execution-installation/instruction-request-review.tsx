@@ -35,8 +35,8 @@ function plural(count: number, noun: string): string {
 function changeSummary(effect: Effect, counts: Counts): string {
   if (effect === "stale")
     return counts.added
-      ? "It was written for instructions that have since changed. This is the text it proposed."
-      : "It was written for instructions that have since changed. It asked to remove them all.";
+      ? "It was written before Vorteo's settings last changed. This is the text it proposed."
+      : "It was written before Vorteo's settings last changed. It asked to remove them all.";
   if (effect === "none")
     return counts.kept
       ? "This text matches the instructions in effect now."
@@ -130,7 +130,7 @@ export function InstructionRequestReview({
           size="sm"
           variant="warning"
           testID={`instruction-${request.id}-stale`}
-          description="Instructions changed after this request, so it can no longer be applied. Reject it; the agent can send a new one."
+          description="Vorteo's settings changed after this request was written, so it can no longer be applied. Reject it; the agent can send a new one."
         />
       ) : null}
       {fromDev && !stale ? (
