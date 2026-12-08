@@ -1,7 +1,7 @@
 import { useMemo } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
-import { quotaReading, resetDescription } from "@/provider-usage/quota-reading";
+import { quotaReading, resetDescription, withModelNote } from "@/provider-usage/quota-reading";
 import { formatPct } from "@/provider-usage/format";
 import { ProviderResetControl } from "@/provider-usage/reset-control";
 import type { ProviderUsageView } from "@/provider-usage/types";
@@ -77,12 +77,10 @@ export function AccountUsageDetails({
   name: string;
   localStatus?: string;
 }) {
-  const { window, usage, statusLabel, authRecovery, prepaidLabel, observed } = quotaReading(
-    view,
-    providerId,
-    now,
-  );
-  const reset = window ? resetDescription(usage, window) : null;
+  const reading = quotaReading(view, providerId, now);
+  const { window, usage, statusLabel, authRecovery, prepaidLabel, observed } = reading;
+  // A model whose own limit is below the account's leads, as in "Fable out · back in 3 days".
+  const reset = window ? withModelNote(reading, resetDescription(usage, window)) : null;
   const description = localStatus ?? reset ?? statusLabel;
   const observedNote = observed && !localStatus ? OBSERVED_NOTE : null;
   const prepaidStatus = Boolean(prepaidLabel && !localStatus);

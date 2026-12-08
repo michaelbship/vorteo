@@ -26,6 +26,8 @@ interface SelectionInput {
     /** A saved profile with the same settings. It is named, never attached. */
     matchingProfileName?: string | null;
   };
+  /** The thread's model, so a model's own limit (Claude's "Weekly · Fable") reads as that model's. */
+  currentModel?: string | null;
 }
 const emptyLabel = "Choose profile";
 export function selectedPresetPresentation(input: SelectionInput) {
@@ -47,15 +49,18 @@ export function selectedPresetPresentation(input: SelectionInput) {
       resetLabel,
     ]);
   const { triggerLabel } = captions;
-  const reading = quotaReading(input.view, providerId, input.now);
+  const reading = quotaReading(input.view, providerId, input.now, {
+    model: selectedModel(input, definition),
+  });
   const { remaining, statusLabel } = reading;
+  const accountRemaining = ringAccountRemaining(reading);
   const showWarning = Boolean(input.selectedProfileId) && Boolean(reading.authRecovery);
   const showRing = Boolean(input.selectedProfileId) && Boolean(reading.window);
   let { accessibilityLabel } = captions;
   if (account) accessibilityLabel += `, account ${account.name}`;
   if (resetLabel) accessibilityLabel += `, ${resetLabel} available`;
   if (showWarning) accessibilityLabel += ", account disconnected, open profiles to reconnect";
-  if (showRing) accessibilityLabel += usageAccessibilityLabel(remaining, statusLabel);
+  if (showRing) accessibilityLabel += ringAccessibilityLabel(reading, accountRemaining);
   return {
     triggerLabel,
     /** The caption lists a conversation's settings, which need more room than a profile name. */
@@ -63,9 +68,20 @@ export function selectedPresetPresentation(input: SelectionInput) {
     showWarning,
     showRing,
     remaining,
+    accountRemaining,
     statusLabel,
     accessibilityLabel,
   };
+}
+
+/** The thread's model, else the conversation's configured model, else the profile's. */
+function selectedModel(input: SelectionInput, definition: AgentProfile | undefined) {
+  return input.currentModel ?? input.configuration?.model ?? definition?.model;
+}
+
+/** The ring's outer arc: shown only when the model's own limit is below the account's. */
+function ringAccountRemaining(reading: ReturnType<typeof quotaReading>) {
+  return reading.modelLimit ? reading.accountRemaining : null;
 }
 
 function selectedAccountCaption(input: SelectionInput, providerId: string | undefined) {
@@ -130,6 +146,27 @@ function selectedResetLabel(input: SelectionInput, providerId: string | undefine
   if (!input.selectedProfileId || !providerId) return null;
   const count = input.resetCounts?.get(providerId);
   return count ? resetCountLabel(count) : null;
+}
+
+function ringAccessibilityLabel(
+  { remaining, statusLabel, modelLimit }: ReturnType<typeof quotaReading>,
+  accountRemaining: number | null,
+) {
+  if (!modelLimit) return usageAccessibilityLabel(remaining, statusLabel);
+  const label = modelLimitAccessibilityLabel(modelLimit.label, remaining, accountRemaining);
+  return statusLabel ? `${label}, ${statusLabel}` : label;
+}
+
+/** ", Weekly · Fable limit 0 percent remaining, other models on this account 60 percent". */
+function modelLimitAccessibilityLabel(
+  label: string,
+  remaining: number | null,
+  accountRemaining: number | null,
+) {
+  const own = `, ${label} limit ${Math.round(remaining ?? 0)} percent remaining`;
+  return accountRemaining === null
+    ? own
+    : `${own}, other models on this account ${Math.round(accountRemaining)} percent`;
 }
 
 function usageAccessibilityLabel(remaining: number | null, statusLabel: string | null) {

@@ -36,12 +36,14 @@ function PresetStatusIcon({
   showWarning,
   showRing,
   remaining,
+  accountRemaining,
   stale,
 }: {
   waiting: boolean;
   showWarning: boolean;
   showRing: boolean;
   remaining: number | null;
+  accountRemaining: number | null;
   stale: boolean;
 }) {
   if (waiting) return <PendingSpinner size="small" style={styles.pendingRing} />;
@@ -49,7 +51,7 @@ function PresetStatusIcon({
   if (showRing)
     return (
       <View style={styles.ring}>
-        <RemainingRing remaining={remaining} stale={stale} />
+        <RemainingRing remaining={remaining} account={accountRemaining} stale={stale} />
       </View>
     );
   return null;
@@ -270,6 +272,7 @@ export function PresetControls({
     showWarning,
     showRing,
     remaining,
+    accountRemaining,
     statusLabel,
     accessibilityLabel,
   } = selectedPresetPresentation({
@@ -285,6 +288,7 @@ export function PresetControls({
     resetCounts,
     reasoningLabel: reasoning?.label,
     configuration,
+    currentModel,
   });
   const fit = usePickerFit(desktopPlacement, anchorRef, setOpen);
   const show = fit.show;
@@ -343,6 +347,7 @@ export function PresetControls({
             showWarning={showWarning}
             showRing={showRing}
             remaining={remaining}
+            accountRemaining={accountRemaining}
             stale={Boolean(statusLabel)}
           />
           <ExecutionEnvironmentIcon serverId={serverId} />

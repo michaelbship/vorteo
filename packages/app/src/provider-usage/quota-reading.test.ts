@@ -1,8 +1,10 @@
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  claudeModelFamilyOf,
   PROVIDER_USAGE_DISPLAY_STALE_MS,
   quotaReading,
   limitingWindow,
+  modelLimitNote,
   nextReset,
   resetDescription,
 } from "./quota-reading";
@@ -330,4 +332,92 @@ it("shows a limit-message window as an ordinary reading and marks its source", (
   const observed = reading(observedUsage);
   expect(observed).toMatchObject({ remaining: 0, statusLabel: null, observed: true });
   expect(resetDescription(observed.usage, observed.window!)).toBe("Weekly resets in 9h");
+});
+
+describe("per-model Claude limits", () => {
+  // Fable's own weekly limit is used up; the account's limits are not.
+  const fableOut = claudeUsage([
+    { id: "five_hour", label: "Session", remainingPct: 90, resetsAt: new Date(HOUR).toISOString() },
+    { id: "weekly", label: "Weekly", remainingPct: 60, resetsAt: new Date(6 * DAY).toISOString() },
+    {
+      id: "weekly_model_fable",
+      label: "Weekly · Fable",
+      remainingPct: 0,
+      resetsAt: new Date(3 * DAY).toISOString(),
+      claudeModelFamily: "fable",
+    },
+    {
+      id: "weekly_model_opus",
+      label: "Weekly · Opus",
+      remainingPct: 75,
+      resetsAt: new Date(4 * DAY).toISOString(),
+      claudeModelFamily: "opus",
+    },
+  ]);
+  const fableView: ProviderUsageView = {
+    kind: "ready",
+    payload: { ...payload, providers: [fableOut] },
+    isRefreshing: false,
+  };
+
+  it("reads the account's own number when only one model's limit is used up", () => {
+    expect(quotaReading(fableView, "claude-two", 0).remaining).toBe(60);
+    expect(quotaReading(fableView, "claude-two", 0, { model: "claude-opus-5-5" }).remaining).toBe(
+      60,
+    );
+  });
+
+  it("reads a thread's own model limit, and the account's beside it", () => {
+    const reading = quotaReading(fableView, "claude-two", 0, { model: "claude-fable-5-2" });
+    expect(reading.remaining).toBe(0);
+    expect(reading.accountRemaining).toBe(60);
+    expect(reading.modelLimit?.claudeModelFamily).toBe("fable");
+    expect(quotaReading(fableView, "claude-two", 0, { model: "claude-opus-5-5" }).modelLimit).toBe(
+      null,
+    );
+  });
+
+  it("lists the models whose own limit is below the account's", () => {
+    const families = (model?: string) =>
+      quotaReading(fableView, "claude-two", 0, { model }).modelLimits.map(
+        (window) => window.claudeModelFamily,
+      );
+    expect(families()).toEqual(["fable"]);
+    expect(families("claude-opus-5-5")).toEqual(["fable"]);
+  });
+
+  it.each<[string | null | undefined, string | null]>([
+    ["claude-fable-5-2", "fable"],
+    ["claude-opus-4-7[1m]", "opus"],
+    ["opus", "opus"],
+    ["claude-sonnet-5-5", "sonnet"],
+    ["gpt-5.5", null],
+    ["e2e-fast-stream", null],
+    [undefined, null],
+  ])("finds the Claude model family of %s", (model, family) => {
+    expect(claudeModelFamilyOf(model)).toBe(family);
+  });
+});
+
+it("names the model and when it comes back in an account's model note", () => {
+  vi.useFakeTimers({ now: 0 });
+  const usage = claudeUsage([
+    { id: "weekly", label: "Weekly", remainingPct: 60 },
+    {
+      id: "weekly_model_fable",
+      label: "Weekly · Fable",
+      remainingPct: 0,
+      resetsAt: new Date(3 * DAY).toISOString(),
+      claudeModelFamily: "fable",
+    },
+  ]);
+  const noteView: ProviderUsageView = {
+    kind: "ready",
+    payload: { ...payload, providers: [usage] },
+    isRefreshing: false,
+  };
+  const [limit] = quotaReading(noteView, "claude-two", 0).modelLimits;
+  const note = modelLimitNote(limit!);
+  expect(note).toContain("Fable");
+  expect(note).toContain("3 days");
 });

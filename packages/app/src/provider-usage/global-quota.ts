@@ -98,7 +98,9 @@ function quotaAccount(
   running: number,
   now: number,
 ): QuotaAccount | null {
-  const reading = quotaReading(view, provider.providerId, now);
+  // The card and its lanes still read a used-up model limit as the account's; giving them the
+  // per-model reading belongs with the lanes, so the date beside "Out" keeps matching it here.
+  const reading = quotaReading(view, provider.providerId, now, { allModels: true });
   const disconnected = Boolean(reading.authRecovery);
   const failing = disconnected || provider.status === "error";
   const windows = windowRows(provider, now, view.kind === "ready" && view.paceForecast === true);

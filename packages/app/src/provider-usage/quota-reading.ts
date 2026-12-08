@@ -1,4 +1,4 @@
-import { formatAmount, formatResetIn } from "./format";
+import { formatAmount, formatPct, formatResetIn } from "./format";
 import type {
   ProviderUsage,
   ProviderUsageBalance,
@@ -57,6 +57,98 @@ export function limitingWindow(usage: ProviderUsage | undefined) {
   return windows[0] ?? null;
 }
 
+export type ClaudeModelFamily = NonNullable<ProviderUsageWindow["claudeModelFamily"]>;
+
+const CLAUDE_MODEL_FAMILIES: readonly ClaudeModelFamily[] = [
+  "opus",
+  "sonnet",
+  "haiku",
+  "fable",
+  "mythos",
+];
+
+/**
+ * The Claude model family a model id belongs to, such as "fable" for `claude-fable-5-2` or the
+ * bare alias `opus`. Null for other providers' models and for ids that name no family.
+ */
+export function claudeModelFamilyOf(model: string | null | undefined): ClaudeModelFamily | null {
+  const words = model?.toLowerCase().split(/[^a-z]+/) ?? [];
+  return CLAUDE_MODEL_FAMILIES.find((family) => words.includes(family)) ?? null;
+}
+
+function leastLeft(windows: ReadableWindow[]): ReadableWindow | null {
+  const sorted = [...windows].sort(
+    (left, right) => left.remainingPct - right.remainingPct || compareResets(left, right),
+  );
+  return sorted[0] ?? null;
+}
+
+export interface ModelAwareLimits {
+  /** The window that limits this model: the account's, or the model's own when that is lower. */
+  window: ReadableWindow | null;
+  /** The account's own limit, ignoring any one model's limit. */
+  accountWindow: ReadableWindow | null;
+  /** The model's own limit, when it is below the account's. */
+  modelLimit: ReadableWindow | null;
+  /** Every model whose own limit is below the account's, least left first. */
+  modelLimits: ReadableWindow[];
+}
+
+/**
+ * Claude accounts report some limits per model family ("Weekly · Fable"). One model running out
+ * leaves the account's other models working, so it must not read as the whole account running
+ * out. With a model, the reading is that model's: the account's limits and its own family's.
+ * Without one, it is the account's own limits, and each model's lower limit is listed beside it.
+ */
+export function modelAwareLimits(
+  usage: ProviderUsage | undefined,
+  model?: string | null,
+): ModelAwareLimits {
+  const windows = readableWindows(usage);
+  const accountWide = windows.filter((window) => !window.claudeModelFamily);
+  // A reading made only of per-model windows has no account-wide number to stand on.
+  if (accountWide.length === 0) {
+    return { window: leastLeft(windows), accountWindow: null, modelLimit: null, modelLimits: [] };
+  }
+  const accountWindow = leastLeft(accountWide);
+  const accountLeft = accountWindow?.remainingPct ?? 100;
+  const modelLimits = windows
+    .filter((window) => window.claudeModelFamily && window.remainingPct < accountLeft)
+    .sort((left, right) => left.remainingPct - right.remainingPct || compareResets(left, right));
+  const family = claudeModelFamilyOf(model);
+  const modelLimit = family
+    ? (modelLimits.find((window) => window.claudeModelFamily === family) ?? null)
+    : null;
+  return { window: modelLimit ?? accountWindow, accountWindow, modelLimit, modelLimits };
+}
+
+function familyName(family: ClaudeModelFamily): string {
+  return family.charAt(0).toUpperCase() + family.slice(1);
+}
+
+/** "Fable out · back in 3 days", or "Fable 4% left · resets in 3 days", for an account's row. */
+export function modelLimitNote(window: ProviderUsageWindow): string {
+  const name = window.claudeModelFamily ? familyName(window.claudeModelFamily) : window.label;
+  const left = window.remainingPct ?? 0;
+  const when = formatResetIn(window.resetsAt);
+  if (left <= 0) return when ? `${name} out · back ${when}` : `${name} out`;
+  const own = `${name} ${formatPct(left)} left`;
+  return when ? `${own} · resets ${when}` : own;
+}
+
+/**
+ * The line under a usage reading, led by a model's own limit: the shown model's when that is what
+ * limits it, otherwise the first model whose limit is below the account's, then `rest`.
+ */
+export function withModelNote(
+  reading: Pick<ModelAwareLimits, "modelLimit" | "modelLimits">,
+  rest: string | null,
+): string | null {
+  if (reading.modelLimit) return modelLimitNote(reading.modelLimit);
+  const other = reading.modelLimits[0];
+  return other ? [modelLimitNote(other), rest].filter(Boolean).join(" · ") : rest;
+}
+
 /** The earliest known reset across the account's windows, excluding code review. */
 export function nextReset(usage: ProviderUsage | undefined): NextReset | null {
   const [window] = readableWindows(usage)
@@ -88,22 +180,24 @@ export function resetDescription(usage: ProviderUsage | undefined, window: Reada
   return "Reset time unavailable";
 }
 
-export function quotaReading(view: ProviderUsageView, providerId: string | undefined, now: number) {
+export function quotaReading(
+  view: ProviderUsageView,
+  providerId: string | undefined,
+  now: number,
+  options: {
+    /** The thread's or profile's model, so its own limit is the one read. */
+    model?: string | null;
+    /** Read every window as the account's, as the Quotas card still does. */
+    allModels?: boolean;
+  } = {},
+) {
   const usage =
     view.kind === "ready"
       ? view.payload.providers.find((entry) => entry.providerId === providerId)
       : undefined;
-  const window = limitingWindow(usage);
-  const fetchedAt =
-    usage?.fetchedAt ?? (view.kind === "ready" ? view.payload.fetchedAt : undefined);
-  const age = fetchedAt ? now - Date.parse(fetchedAt) : NaN;
-  const stale = !Number.isFinite(age) || age < 0 || age > PROVIDER_USAGE_DISPLAY_STALE_MS;
-  const issue = view.kind === "ready" ? (view.refreshError ?? usage?.refreshError) : undefined;
-  let statusLabel: string | null = null;
-  if (usage?.authRecovery) statusLabel = "Account disconnected";
-  else if (!window) statusLabel = missingUsageLabel(view, usage);
-  else if (issue) statusLabel = "Last known usage; refresh unavailable";
-  else if (stale) statusLabel = "Last known usage";
+  const limits = modelAwareLimits(usage, options.model);
+  const window = options.allModels ? limitingWindow(usage) : limits.window;
+  const statusLabel = readingStatus(view, usage, window !== null, now);
   const remaining = window?.remainingPct ?? null;
   const prepaidLabel = prepaidBalanceLabel(usage, remaining);
   const observed = window !== null && isLimitObservation(usage);
@@ -114,8 +208,30 @@ export function quotaReading(view: ProviderUsageView, providerId: string | undef
     authRecovery: usage?.authRecovery,
     window,
     remaining,
+    accountRemaining: limits.accountWindow?.remainingPct ?? remaining,
+    modelLimit: limits.modelLimit,
+    modelLimits: limits.modelLimits,
     statusLabel,
   };
+}
+
+/** Why a reading is missing or not current, or null when it is current. */
+function readingStatus(
+  view: ProviderUsageView,
+  usage: ProviderUsage | undefined,
+  hasWindow: boolean,
+  now: number,
+): string | null {
+  const fetchedAt =
+    usage?.fetchedAt ?? (view.kind === "ready" ? view.payload.fetchedAt : undefined);
+  const age = fetchedAt ? now - Date.parse(fetchedAt) : NaN;
+  const stale = !Number.isFinite(age) || age < 0 || age > PROVIDER_USAGE_DISPLAY_STALE_MS;
+  const issue = view.kind === "ready" ? (view.refreshError ?? usage?.refreshError) : undefined;
+  if (usage?.authRecovery) return "Account disconnected";
+  if (!hasWindow) return missingUsageLabel(view, usage);
+  if (issue) return "Last known usage; refresh unavailable";
+  if (stale) return "Last known usage";
+  return null;
 }
 
 function isLimitObservation(usage: ProviderUsage | undefined): boolean {

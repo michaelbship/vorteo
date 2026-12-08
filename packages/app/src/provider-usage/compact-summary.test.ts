@@ -83,3 +83,25 @@ describe("formatProviderUsageCompactSummary", () => {
     ).toBe("$4.50 left");
   });
 });
+
+describe("per-model Claude limits", () => {
+  const fableOut = usage({
+    providerId: "claude-two",
+    windows: [
+      { id: "weekly", label: "Weekly", remainingPct: 60 },
+      {
+        id: "weekly_model_fable",
+        label: "Weekly · Fable",
+        remainingPct: 0,
+        claudeModelFamily: "fable",
+      },
+    ],
+  });
+
+  it("reads an account row by the account's own number and a profile row by its model", () => {
+    expect(formatProviderUsageSummary(fableOut)).toMatch(/^60%/);
+    expect(formatProviderUsageCompactSummary(fableOut)).toMatch(/^60%/);
+    expect(formatProviderUsageCompactSummary(fableOut, "claude-opus-5-5")).toMatch(/^60%/);
+    expect(formatProviderUsageCompactSummary(fableOut, "claude-fable-5-2")).toMatch(/^0%/);
+  });
+});
