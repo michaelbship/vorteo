@@ -54,8 +54,12 @@ function changeSummary(effect: Effect, counts: Counts): string {
 }
 
 const DOCUMENT: Record<Effect, { title: string; badge: string; quiet: boolean }> = {
-  add: { title: "Proposed instructions", badge: "Not in effect", quiet: false },
-  change: { title: "Instructions after this change", badge: "Not in effect", quiet: false },
+  add: { title: "Proposed by the agent", badge: "Not in effect", quiet: false },
+  change: {
+    title: "Proposed by the agent: the instructions after this change",
+    badge: "Not in effect",
+    quiet: false,
+  },
   remove: { title: "Current instructions", badge: "In effect now", quiet: true },
   none: { title: "Current instructions", badge: "In effect now", quiet: true },
   stale: { title: "Proposed instructions", badge: "Cannot be applied", quiet: true },
@@ -107,24 +111,9 @@ export function InstructionRequestReview({
   // The source comes from the submitting credential, never from agent-written text.
   const fromDev = review.untrusted;
   const sent = sentAt(request.createdAt);
-  return (
-    <View testID={`instruction-${request.id}`} style={[styles.review, divided && styles.divided]}>
-      <View style={styles.lead}>
-        <View style={styles.headline}>
-          <Text
-            style={[settingsStyles.rowTitle, styles.headlineText]}
-            accessibilityRole="header"
-            testID={`instruction-${request.id}-headline`}
-          >
-            {`A ${fromDev ? "Dev" : "Host"} agent ${HEADLINE[effect]}`}
-          </Text>
-          {stale ? <StatusBadge label="Stale" variant="muted" /> : null}
-        </View>
-        <Text style={styles.text}>
-          This is the System prompt setting under Agent tools: text that every agent is given.
-          {stale ? "" : " Nothing changes until you apply this request."}
-        </Text>
-      </View>
+  const lead = <RequestLead request={request} effect={effect} fromDev={fromDev} stale={stale} />;
+  const body = (
+    <>
       {stale ? (
         <Alert
           size="sm"
@@ -184,6 +173,7 @@ export function InstructionRequestReview({
             effect={effect}
             lines={lines}
             marked={review.marked}
+            proposed={!DOCUMENT[effect].quiet}
           />
         ) : null}
       </Section>
@@ -211,7 +201,79 @@ export function InstructionRequestReview({
         </Section>
       )}
       {children}
+    </>
+  );
+  // A request the owner can still apply is framed as a decision waiting on them, not a setting;
+  // it leaves the page once decided. A stale one can only be rejected and keeps a plain frame.
+  if (!stale)
+    return (
+      <View testID={`instruction-${request.id}`} style={divided && styles.dividedSpace}>
+        <WaitingNotice testID={`instruction-${request.id}-waiting`}>
+          <View style={styles.review}>
+            <Text style={styles.text}>
+              This is a request from an agent, not a setting. Nothing changes until you apply or
+              reject it, and then it leaves this page.
+            </Text>
+            {lead}
+            {body}
+          </View>
+        </WaitingNotice>
+      </View>
+    );
+  return (
+    <View testID={`instruction-${request.id}`} style={[styles.review, divided && styles.divided]}>
+      {lead}
+      {body}
     </View>
+  );
+}
+
+/** What is asked, by whom in Vorteo's words, and which setting it touches. */
+function RequestLead({
+  request,
+  effect,
+  fromDev,
+  stale,
+}: {
+  request: InstructionRequest;
+  effect: Effect;
+  fromDev: boolean;
+  stale: boolean;
+}) {
+  return (
+    <View style={styles.lead}>
+      <View style={styles.headline}>
+        <Text
+          style={[settingsStyles.rowTitle, styles.headlineText]}
+          accessibilityRole="header"
+          testID={`instruction-${request.id}-headline`}
+        >
+          {`A ${fromDev ? "Dev" : "Host"} agent ${HEADLINE[effect]}`}
+        </Text>
+        {stale ? <StatusBadge label="Stale" variant="muted" /> : null}
+      </View>
+      <Text style={styles.text}>
+        {stale
+          ? "This is the System prompt setting under Agent tools: text that every agent is given."
+          : "It would change the System prompt setting under Agent tools, the text every agent is given."}
+      </Text>
+    </View>
+  );
+}
+
+/**
+ * The amber notice Vorteo uses for what waits on the owner, framing a whole request so it reads
+ * as a decision, not a setting. It is not announced as an alert: its body is a long review.
+ */
+function WaitingNotice({ children, testID }: { children: ReactNode; testID: string }) {
+  return (
+    <Alert
+      variant="warning"
+      announce={false}
+      title="Waiting for your decision"
+      testID={testID}
+      description={children}
+    />
   );
 }
 
@@ -266,11 +328,14 @@ function InstructionDocument({
   effect,
   lines,
   marked,
+  proposed,
 }: {
   requestId: string;
   effect: Effect;
   lines: InstructionReviewLine[];
   marked: boolean;
+  /** Text that is not in effect: framed with the waiting colour, unlike the instructions in effect. */
+  proposed: boolean;
 }) {
   const [showAll, setShowAll] = useState(false);
   const toggle = useCallback(() => setShowAll((value) => !value), []);
@@ -283,8 +348,9 @@ function InstructionDocument({
     () => marked && (showAll || rows.some((row) => "folded" in row)),
     [marked, rows, showAll],
   );
+  const Frame = proposed ? ProposedFrame : SettingsExpansion;
   return (
-    <SettingsExpansion testID={`instruction-${requestId}-proposed`}>
+    <Frame testID={`instruction-${requestId}-proposed`}>
       <View style={styles.document}>
         <View style={styles.documentHeader}>
           <Text style={styles.documentTitle}>{DOCUMENT[effect].title}</Text>
@@ -323,7 +389,16 @@ function InstructionDocument({
           </View>
         ) : null}
       </View>
-    </SettingsExpansion>
+    </Frame>
+  );
+}
+
+/** The in-place expansion's shape with the waiting colour on its edge: text not in effect. */
+function ProposedFrame({ children, testID }: { children: ReactNode; testID?: string }) {
+  return (
+    <View testID={testID} style={styles.proposed}>
+      {children}
+    </View>
   );
 }
 
@@ -354,6 +429,16 @@ function DocumentLine({ line, marked }: { line: InstructionReviewLine; marked: b
 
 const styles = StyleSheet.create((theme) => ({
   review: { gap: theme.spacing[4] },
+  dividedSpace: { paddingTop: theme.spacing[4] },
+  proposed: {
+    borderLeftWidth: 2,
+    borderColor: theme.colors.statusWarning,
+    marginLeft: theme.spacing[2],
+    backgroundColor: theme.colors.surface2,
+    borderRadius: theme.borderRadius.lg,
+    padding: theme.spacing[3],
+    gap: theme.spacing[4],
+  },
   divided: {
     borderTopWidth: 1,
     borderTopColor: theme.colors.border,

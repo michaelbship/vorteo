@@ -6,7 +6,7 @@ import { SettingsStatusLine } from "@/components/settings/settings-status-line";
 import { useAgentActionReceipts, useInstallationUpgradeStatus } from "./use-installation-upgrades";
 import { upgradesStillOpen } from "./installation-upgrades-model";
 import type { AgentActionReceipt } from "@getpaseo/protocol/installation-upgrades";
-import { systemHealthItems } from "@/screens/settings/system/health-model";
+import { sidebarAttentionItems, systemHealthItems } from "@/screens/settings/system/health-model";
 import { useHealthExtrasCount } from "@/screens/settings/system/health-extras";
 import {
   requestSettingsJump,
@@ -3364,7 +3364,9 @@ function SystemAttentionNoticeBody({
   // The Health list's rows: the installation rows read here, plus the provider, primary
   // connection and update rows the list last published. No provider query runs from here.
   const extras = useHealthExtrasCount();
-  const count = systemHealthItems(state, upgradesStillOpen(upgrades.data)).length + extras;
+  const count =
+    sidebarAttentionItems(systemHealthItems(state, upgradesStillOpen(upgrades.data))).length +
+    extras;
   const label = `System needs attention (${count})`;
   const badge = useMemo(
     () => (

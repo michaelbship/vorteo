@@ -233,8 +233,9 @@ function lockedItems(summary: PublicSummary | null | undefined): SystemHealthIte
 
 /**
  * Everything the installation reports as needing the owner, item by item: the same rules as
- * the former `systemAttentionCount`. The Health list and the "System needs attention" button both
- * show one row per item, so the button's number is the number of rows.
+ * the former `systemAttentionCount`. The Health list shows one row per item. The sidebar's
+ * "System needs attention" button counts `sidebarAttentionItems`, which leaves out what the
+ * sidebar already asks in Open questions.
  */
 export function systemHealthItems(
   state: InstallationSystemState | null,
@@ -310,4 +311,16 @@ export function systemHealthItems(
       pane: "system.overview",
     });
   return items;
+}
+
+/** Health items the sidebar asks about elsewhere: pending instruction changes are Open questions. */
+const ASKED_IN_OPEN_QUESTIONS = new Set(["instructions"]);
+
+/**
+ * The items the sidebar's "System needs attention" button counts. A pending instruction change
+ * is asked in the sidebar's Open questions, so the button does not count it a second time; the
+ * Health list in Settings still lists it.
+ */
+export function sidebarAttentionItems<T extends { id: string }>(items: readonly T[]): T[] {
+  return items.filter((item) => !ASKED_IN_OPEN_QUESTIONS.has(item.id));
 }
