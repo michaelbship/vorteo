@@ -11,6 +11,7 @@ import {
   lightTheme,
   REGISTERED_THEMES,
   THEME_OPTIONS,
+  resolveThemeShape,
   themeShapeFor,
   VORTON_SHAPE,
   type Theme,
@@ -207,11 +208,13 @@ describe("Theme catalog", () => {
       expect(colors.footnoteDanger === colors.foregroundExtraMuted, option.name).toBe(!classic);
       expect(colors.glyphMerged === colors.foregroundMuted, option.name).toBe(!classic);
       expect(colors.artworkFilter === "none", option.name).toBe(classic);
-      expect(themeShapeFor(option.name, true), option.name).toBe(VORTON_SHAPE);
-      expect(themeShapeFor(option.name, false), option.name).toBe(shape);
+      expect(themeShapeFor(option.name), option.name).toBe(shape);
+      expect(resolveThemeShape({ shape, touch: true, uiBaseFontSize: 14 }), option.name).toBe(
+        VORTON_SHAPE,
+      );
     }
-    expect(themeShapeFor("auto", false)).toBe(VORTON_SHAPE);
-    expect(themeShapeFor("plugin", false)).toBe(VORTON_SHAPE);
+    expect(themeShapeFor("auto")).toBe(VORTON_SHAPE);
+    expect(themeShapeFor("plugin")).toBe(VORTON_SHAPE);
   });
 
   // Unistyles on web writes every string in every registered theme into one stylesheet, as a

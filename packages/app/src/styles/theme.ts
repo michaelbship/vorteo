@@ -3,7 +3,7 @@ import {
   type AppearanceId,
   type AppearanceDefinition,
 } from "./appearance-catalog";
-import { hexColorWithAlpha } from "@/utils/color";
+import { hexColorWithAlpha, opaqueHexColor } from "@/utils/color";
 import { Platform } from "react-native";
 import { resolveAppearanceFont } from "./appearance-font";
 import { darkHighlightColors, lightHighlightColors } from "@getpaseo/highlight";
@@ -192,9 +192,9 @@ const darkStatusColors = {
 // Dark surfaces swallow more of the tint, so the dark band runs a little stronger.
 function statusTints(colors: typeof lightStatusColors, alphaHex: string) {
   return {
-    statusSuccessTint: `${colors.statusSuccess}${alphaHex}`,
-    statusDangerTint: `${colors.statusDanger}${alphaHex}`,
-    statusWarningTint: `${colors.statusWarning}${alphaHex}`,
+    statusSuccessTint: `${opaqueHexColor(colors.statusSuccess)}${alphaHex}`,
+    statusDangerTint: `${opaqueHexColor(colors.statusDanger)}${alphaHex}`,
+    statusWarningTint: `${opaqueHexColor(colors.statusWarning)}${alphaHex}`,
   };
 }
 
@@ -245,10 +245,10 @@ const darkStatusDotColors = {
 };
 
 // Signal tokens — the small status marks beside a title: a diff stat, a CI or service footnote,
-// a merged pull-request glyph, the context meter. Each appearance decides how loudly they speak.
-// The Vorton appearances keep them in the text tones, so a row's marks read as one quiet line;
-// the Classic appearances map them to the status family through `vividSignalColors`.
-// `artworkFilter` is the CSS filter over a project's own icon artwork.
+// a merged pull-request glyph, the context meter. The Vorton appearances keep them in the text
+// tones, so a row's marks read as one quiet line; the Classic appearances, and a plugin theme that
+// asks for it, map them to the status family through `coloredSignalColors`. `artworkFilter` is the
+// CSS filter over a project's own icon artwork.
 function quietSignalColors(muted: string, extraMuted: string) {
   return {
     footnoteSuccess: extraMuted,
@@ -262,16 +262,18 @@ function quietSignalColors(muted: string, extraMuted: string) {
   };
 }
 
-function vividSignalColors(colors: typeof lightStatusColors & { destructive: string }) {
+/** The signal tokens in a status family, for an appearance whose marks should carry status. */
+export function coloredSignalColors(
+  colors: typeof lightStatusColors,
+): Omit<ReturnType<typeof quietSignalColors>, "artworkFilter"> {
   return {
     footnoteSuccess: colors.statusSuccess,
     footnoteDanger: colors.statusDanger,
     footnoteWarning: colors.statusWarning,
     glyphSuccess: colors.statusSuccess,
-    glyphDanger: colors.destructive,
+    glyphDanger: colors.statusDanger,
     glyphWarning: colors.statusWarning,
     glyphMerged: colors.statusMerged,
-    artworkFilter: "none",
   };
 }
 
@@ -589,52 +591,84 @@ export const DEFAULT_MONO_FONT_STACK: string = Platform.select({
   web: "SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', 'Courier New', monospace",
 });
 
-// Shape tokens — the sizes and corners of the chrome around content: floating panels, the top
-// toolbar, workspace tabs and the icon and split buttons that sit in them. An appearance authors
-// one set for pointer layouts; the appearance updater substitutes `VORTON_SHAPE` on touch and
-// compact layouts, where every control keeps its 44px target whatever the appearance.
+// Shape tokens — the sizes and corners of the chrome around content. Each field names exactly what
+// it moves; controls not listed keep their own sizes. The Vorton appearances use `VORTON_SHAPE` and
+// the Classic appearances `CLASSIC_SHAPE`.
 export interface ThemeShape {
-  /** Corner radius of a floating panel or card. */
+  /** Corner radius of the floating panels (sidebar, card column) and the conversation task cards. */
   panelRadius: number;
-  /** Corner radius of an icon, toolbar or split button. */
+  /** Corner radius of icon buttons, toolbar and sidebar footer buttons, split buttons and the settings search field. */
   controlRadius: number;
-  /** A toolbar button or compact field. */
-  controlHeight: number;
-  /** The top toolbar shared by every column. */
+  /** Height of the sidebar toolbar and footer buttons and the settings search field. */
+  sidebarControlHeight: number;
+  /**
+   * Height of the top toolbar: the workspace tab row, the settings sidebar header, the card column
+   * header and the header row of full-screen pages on desktop.
+   */
   headerHeight: number;
-  /** A split button in the top toolbar. */
-  headerControlHeight: number;
-  /** A workspace tab. */
+  /** Height of the split buttons in the top toolbar (commit, open in editor) and the workspace menu target. */
+  splitButtonHeight: number;
+  /** Height of a workspace tab. */
   tabHeight: number;
+  /** Corner radius of a workspace tab. */
   tabRadius: number;
+  /** Horizontal padding inside a workspace tab. */
   tabPaddingHorizontal: number;
-  tabGap: number;
+  /** Gap between a workspace tab's icon and its label. The gap between tabs is fixed. */
+  tabContentGap: number;
 }
 
 export const VORTON_SHAPE: ThemeShape = {
   panelRadius: 16,
   controlRadius: 16,
-  controlHeight: 44,
+  sidebarControlHeight: 44,
   headerHeight: 48,
-  headerControlHeight: 40,
+  splitButtonHeight: 40,
   tabHeight: 44,
   tabRadius: BORDER_RADIUS.full,
   tabPaddingHorizontal: 12,
-  tabGap: 10,
+  tabContentGap: 10,
 };
 
 // Stock Paseo's pointer sizes: 28px toolbar controls with 6px corners in a 36px header.
 export const CLASSIC_SHAPE: ThemeShape = {
   panelRadius: BORDER_RADIUS.lg,
   controlRadius: BORDER_RADIUS.md,
-  controlHeight: 28,
+  sidebarControlHeight: 28,
   headerHeight: 36,
-  headerControlHeight: 26,
+  splitButtonHeight: 26,
   tabHeight: 28,
   tabRadius: BORDER_RADIUS.md,
   tabPaddingHorizontal: 8,
-  tabGap: 4,
+  tabContentGap: 4,
 };
+
+/**
+ * The shape a theme renders with. Touch and compact layouts keep `VORTON_SHAPE`, whatever the theme
+ * authors, so primary targets stay 44px. On pointer layouts a compact shape's heights grow with the
+ * interface text size, never past the default, so enlarged labels still fit.
+ */
+export function resolveThemeShape({
+  shape,
+  touch,
+  uiBaseFontSize,
+}: {
+  shape: ThemeShape;
+  touch: boolean;
+  uiBaseFontSize: number;
+}): ThemeShape {
+  if (touch) return VORTON_SHAPE;
+  const scale = uiBaseFontSize / FONT_SIZE.base;
+  if (scale <= 1) return shape;
+  const grow = (value: number, max: number) => Math.min(max, Math.round(value * scale));
+  return {
+    ...shape,
+    sidebarControlHeight: grow(shape.sidebarControlHeight, VORTON_SHAPE.sidebarControlHeight),
+    headerHeight: grow(shape.headerHeight, VORTON_SHAPE.headerHeight),
+    splitButtonHeight: grow(shape.splitButtonHeight, VORTON_SHAPE.splitButtonHeight),
+    tabHeight: grow(shape.tabHeight, VORTON_SHAPE.tabHeight),
+  };
+}
 
 // Chat and markdown content column; the appearance updater patches the user's width in.
 export const DEFAULT_CONTENT_MAX_WIDTH = 820;
@@ -974,7 +1008,13 @@ function buildClassicTheme(id: ClassicAppearanceId) {
       : buildDarkTheme(buildDarkSemanticColors(CLASSIC_PALETTES[id]));
   return {
     ...base,
-    colors: { ...base.colors, ...vividSignalColors(base.colors) },
+    colors: {
+      ...base.colors,
+      ...coloredSignalColors(base.colors),
+      // Stock Paseo marks a failing glyph in its destructive red.
+      glyphDanger: base.colors.destructive,
+      artworkFilter: "none",
+    },
     appearance: getAppearanceDefinition(id),
     shape: CLASSIC_SHAPE,
   };
@@ -998,6 +1038,11 @@ export function appearanceStatusColors(light: boolean) {
         statusWarning: "#d5b997",
         statusMerged: "#c5b5e3",
       };
+  return statusFamilyColors(status, light);
+}
+
+/** A status family with its badge tints; dark surfaces swallow more tint, so theirs is stronger. */
+export function statusFamilyColors(status: typeof lightStatusColors, light: boolean) {
   return {
     ...status,
     ...statusTints(status, light ? "1f" : "29"),
@@ -1123,9 +1168,8 @@ export const REGISTERED_THEMES = {
   [PLUGIN_THEME_NAMES.dark]: darkTheme,
 } as RegisteredThemes;
 
-/** The shape a preference resolves to; touch and compact layouts always keep the Vorton shape. */
-export function themeShapeFor(preference: string | null | undefined, touch: boolean): ThemeShape {
-  if (touch) return VORTON_SHAPE;
+/** The shape a built-in appearance authors; `resolveThemeShape` decides what renders. */
+export function themeShapeFor(preference: string | null | undefined): ThemeShape {
   const option = CONCRETE_THEME_OPTIONS.find((candidate) => candidate.name === preference);
   return option?.theme.shape ?? VORTON_SHAPE;
 }

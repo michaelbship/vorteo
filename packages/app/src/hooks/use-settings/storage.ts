@@ -90,11 +90,24 @@ export interface WorkspaceDefaults {
   profilesByAccount: Record<string, string>;
 }
 
+/**
+ * The selected plugin theme as last loaded, so startup can paint it before its host's plugins
+ * load. `contribution` is the theme as the plugin registered it, validated again before use.
+ */
+export interface PluginThemeSnapshot {
+  id: string;
+  serverId: string;
+  name: string;
+  contribution: Record<string, unknown>;
+}
+
 export interface AppSettings {
   workspaceDefaults: WorkspaceDefaults;
   theme: ThemePreference;
   /** Which contributed theme `theme: "plugin"` selects. */
   pluginThemeId: string | null;
+  /** The selected plugin theme as last loaded; see `PluginThemeSnapshot`. */
+  pluginThemeSnapshot: PluginThemeSnapshot | null;
   language: AppLanguage;
   sendBehavior: SendBehavior;
   serviceUrlBehavior: ServiceUrlBehavior;
@@ -160,6 +173,7 @@ export interface Settings extends AppSettings {
 export const DEFAULT_CLIENT_SETTINGS: AppSettings = {
   theme: DEFAULT_THEME_PREFERENCE,
   pluginThemeId: null,
+  pluginThemeSnapshot: null,
   language: "system",
   workspaceDefaults: { environment: null, account: null, profilesByAccount: {} },
   sendBehavior: "steer",
@@ -244,6 +258,15 @@ const StoredAppSettingsSchema = z
   .looseObject({
     theme: z.string().catch(DEFAULT_THEME_PREFERENCE),
     pluginThemeId: z.string().nullable().catch(null),
+    pluginThemeSnapshot: z
+      .object({
+        id: z.string(),
+        serverId: z.string(),
+        name: z.string(),
+        contribution: z.record(z.string(), z.unknown()),
+      })
+      .nullable()
+      .catch(null),
     language: z
       .enum(["system", "ar", "en", "es", "fr", "ja", "ko", "pt-BR", "ru", "zh-CN"])
       .catch("system"),

@@ -1569,7 +1569,7 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.spacing[3],
   },
   headerSearch: {
-    height: theme.shape.controlHeight,
+    height: theme.shape.sidebarControlHeight,
     flexDirection: "row",
     justifyContent: "flex-end",
   },

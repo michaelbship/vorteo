@@ -292,7 +292,7 @@ const styles = StyleSheet.create((theme) => ({
     flexShrink: 0,
   },
   splitButton: {
-    height: theme.shape.headerControlHeight,
+    height: theme.shape.splitButtonHeight,
     flexShrink: 0,
     flexDirection: "row",
     alignItems: "stretch",
@@ -300,7 +300,7 @@ const styles = StyleSheet.create((theme) => ({
     overflow: "hidden",
   },
   splitButtonPrimary: {
-    minHeight: theme.shape.headerControlHeight,
+    minHeight: theme.shape.splitButtonHeight,
     borderRadius: theme.shape.controlRadius,
     flexShrink: 0,
     paddingHorizontal: theme.spacing[3],
@@ -346,7 +346,7 @@ const styles = StyleSheet.create((theme) => ({
     transform: [{ scale: 0.8 }],
   },
   splitButtonCaret: {
-    width: theme.shape.headerControlHeight,
+    width: theme.shape.splitButtonHeight,
     alignItems: "center",
     justifyContent: "center",
     borderRadius: theme.shape.controlRadius,

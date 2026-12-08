@@ -63,6 +63,70 @@ export interface PluginThemeColors {
   accent?: string;
   mutedForeground: string;
   ring: string;
+  /** Navigation and floating cards. Defaults to `background` (dark) or `control` (light). */
+  sidebar?: string;
+  /** Secondary buttons, selected segments, status pills and meter tracks. Defaults to `border`. */
+  fill?: string;
+  /** Secondary button hover and the light sidebar's selected row. Defaults to `ring`. */
+  strongFill?: string;
+  /** Outline button borders. Defaults to `border`. */
+  strongBorder?: string;
+  /** Primary button hover and, in dark themes, accent-colored text. Defaults to `accent`. */
+  accentBright?: string;
+  /** Text and icons on accent fills. Defaults to `background`. */
+  accentForeground?: string;
+  /** The quietest text and passive chrome. Defaults to `ring`. */
+  faintForeground?: string;
+  /** Destructive buttons and text. Defaults to the built-in red for the appearance. */
+  destructive?: string;
+  /** Terminal ANSI black. Defaults to `control` (dark) or `foreground` (light). */
+  terminalBlack?: string;
+  /** Terminal ANSI bright black, which shells use for dim text. Defaults to `ring`. */
+  terminalBrightBlack?: string;
+}
+
+/** Status hues for success, danger, warning and merged signals; badge tints derive from them. */
+export interface PluginThemeStatusColors {
+  success: string;
+  danger: string;
+  warning: string;
+  merged: string;
+}
+
+/**
+ * Desktop chrome sizes in CSS pixels. Each field is optional and may only shrink its default:
+ * heights stay between 24 and the default, the header stays at least 28 and as tall as the
+ * controls and tabs inside it, and radii and tab spacing stay between 0 and the default. Touch and
+ * narrow windows ignore the shape. On pointer layouts the heights grow with the interface text
+ * size, never past the default.
+ */
+export interface PluginThemeShape {
+  /** Corner radius of the floating panels (sidebar, card column) and conversation task cards. Default 16. */
+  panelRadius?: number;
+  /** Corner radius of icon buttons, toolbar and sidebar footer buttons, split buttons and the settings search field. Default 16. */
+  controlRadius?: number;
+  /**
+   * Height of the sidebar toolbar and footer buttons and the settings search field. The sidebar
+   * toolbar row is this plus 4px; its bottom rule lines up with page headers only when
+   * `headerHeight` is this plus 4, as the defaults are. Default 44.
+   */
+  sidebarControlHeight?: number;
+  /**
+   * Height of the top toolbar: the workspace tab row, the settings sidebar header, the card column
+   * header and the header row of full-screen pages on desktop (the workspace, new workspace and
+   * plugin pages). Default 48.
+   */
+  headerHeight?: number;
+  /** Height of the split buttons in the top toolbar and the workspace menu target. Default 40. */
+  splitButtonHeight?: number;
+  /** Height of a workspace tab. Default 44. */
+  tabHeight?: number;
+  /** Corner radius of a workspace tab. Default fully rounded. */
+  tabRadius?: number;
+  /** Horizontal padding inside a workspace tab. Default 12. */
+  tabPaddingHorizontal?: number;
+  /** Gap between a workspace tab's icon and its label. The gap between tabs is fixed. Default 10. */
+  tabContentGap?: number;
 }
 
 export interface PluginThemeContribution<Text extends PluginText = string> {
@@ -70,6 +134,15 @@ export interface PluginThemeContribution<Text extends PluginText = string> {
   name: Text;
   appearance: "light" | "dark";
   colors: PluginThemeColors;
+  /** Defaults to the built-in status family for the appearance. */
+  status?: PluginThemeStatusColors;
+  /** Diff stats, CI and service footnotes, the merged glyph and the context meter. Default `muted`. */
+  statusMarks?: "muted" | "colored";
+  /** Project icon artwork in color or grayscale. Default `monochrome`. */
+  projectIcons?: "monochrome" | "color";
+  /** Vorteo's own typeface or the platform's interface font. Default `app`. */
+  font?: "app" | "system";
+  shape?: PluginThemeShape;
 }
 
 export interface PluginAttachmentSourceContribution<Text extends PluginText = string> {

@@ -153,7 +153,7 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: "row",
     alignItems: "center",
     gap: 4,
-    minHeight: theme.shape.controlHeight,
+    minHeight: theme.shape.sidebarControlHeight,
     borderRadius: theme.shape.controlRadius,
     paddingHorizontal: TRIGGER_PADDING,
     paddingVertical: theme.spacing[1],

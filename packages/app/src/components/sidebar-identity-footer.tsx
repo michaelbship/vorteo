@@ -125,7 +125,7 @@ const styles = StyleSheet.create((theme) => ({
   identity: {
     flexShrink: 0,
     maxWidth: "45%",
-    minHeight: theme.shape.controlHeight,
+    minHeight: theme.shape.sidebarControlHeight,
     justifyContent: "center",
     borderRadius: theme.shape.controlRadius,
     paddingHorizontal: theme.spacing[3],

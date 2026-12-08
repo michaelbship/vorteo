@@ -136,7 +136,6 @@ const PANE_MAXIMIZE_ACTION_RESERVED_WIDTH = smallIconButtonChromeFrameSize(false
 const TAB_CHIP_GAP = 4;
 const TAB_ROW_PADDING_HORIZONTAL = 4;
 const TAB_ICON_WIDTH = 14;
-const TAB_CONTENT_GAP = 10;
 const TAB_DROP_INDICATOR_WIDTH = 4;
 const TAB_MODIFIED_DOT_SIZE = 8;
 const TAB_MIN_WIDTH = 120;
@@ -520,6 +519,7 @@ function workspaceTabLabelSignature(labels: WorkspaceTabLabel[]): string {
 function completeWorkspaceTabLabelWidths(
   labels: WorkspaceTabLabel[],
   measurements: Map<string, WorkspaceTabLabelMeasurement>,
+  tabContentGap: number,
 ): number[] | null {
   const widths: number[] = [];
   for (const { key, label, modified } of labels) {
@@ -529,7 +529,7 @@ function completeWorkspaceTabLabelWidths(
     }
     // The modified dot sits in the content row, so a modified tab needs that much more width
     // before its label starts truncating.
-    const modifiedAllowance = modified ? TAB_CONTENT_GAP + TAB_MODIFIED_DOT_SIZE : 0;
+    const modifiedAllowance = modified ? tabContentGap + TAB_MODIFIED_DOT_SIZE : 0;
     widths.push(measurement.width + TAB_LABEL_LAYOUT_ALLOWANCE + modifiedAllowance);
   }
   return widths;
@@ -1099,7 +1099,7 @@ function ResolvedWorkspaceDesktopTabsRow({
 
   const { headerHeight: baseHeaderHeight } = useSidebarSpacing();
   const headerHeight = baseHeaderHeight;
-  const { tabGap: tabContentGap, tabPaddingHorizontal } = useThemeShape();
+  const { tabContentGap, tabPaddingHorizontal } = useThemeShape();
   const handleTabsContainerLayout = useCallback((event: LayoutChangeEvent) => {
     updateMeasuredWidth(setTabsContainerWidth, event);
   }, []);
@@ -1197,7 +1197,11 @@ function ResolvedWorkspaceDesktopTabsRow({
     if (tabsContainerWidth <= 0) {
       return;
     }
-    const labelWidths = completeWorkspaceTabLabelWidths(tabLabels, labelMeasurements);
+    const labelWidths = completeWorkspaceTabLabelWidths(
+      tabLabels,
+      labelMeasurements,
+      tabContentGap,
+    );
     if (!labelWidths) {
       return;
     }
@@ -1216,7 +1220,7 @@ function ResolvedWorkspaceDesktopTabsRow({
         labelWidths,
       };
     });
-  }, [labelMeasurements, tabLabelSignature, tabLabels, tabs, tabsContainerWidth]);
+  }, [labelMeasurements, tabContentGap, tabLabelSignature, tabLabels, tabs, tabsContainerWidth]);
 
   useLayoutEffect(() => {
     publishMeasuredTrack();
@@ -1646,8 +1650,8 @@ function ResolvedDesktopTabChip({
 
 const styles = StyleSheet.create((theme) => ({
   workspaceMenuTarget: {
-    minWidth: theme.shape.headerControlHeight,
-    minHeight: theme.shape.headerControlHeight,
+    minWidth: theme.shape.splitButtonHeight,
+    minHeight: theme.shape.splitButtonHeight,
   },
   tabsContainer: {
     minWidth: 0,
@@ -1757,7 +1761,7 @@ const styles = StyleSheet.create((theme) => ({
   tabHandle: {
     flexDirection: "row",
     alignItems: "center",
-    gap: theme.shape.tabGap,
+    gap: theme.shape.tabContentGap,
     flex: 1,
     minWidth: 0,
     userSelect: "none",

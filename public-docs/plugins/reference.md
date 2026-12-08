@@ -1279,7 +1279,9 @@ export default function contribute(client: PluginClientContext) {
 }
 ```
 
-Every color is a hex string; anything else fails to load. Vorteo expands the palette into the full
+Every color is a 3-, 6- or 8-digit hex string; anything else fails to load. Where Vorteo derives a
+translucent tone from a color, such as a badge tint, it uses the color's RGB and its own alpha.
+Vorteo expands the palette into the full
 token set the built-in dark themes use, so a contributed theme covers panels, menus, diffs, status
 colors, and the terminal without listing them.
 
@@ -1296,6 +1298,85 @@ colors, and the terminal without listing them.
 
 `appearance` is `"light"` or `"dark"`. Vorteo uses it to select the matching surface, status,
 diff, syntax, terminal, and shadow derivation.
+
+These optional colors refine tones the palette otherwise derives. Omit any you do not need.
+
+| Color                 | Becomes                                                          | Default                       |
+| --------------------- | ---------------------------------------------------------------- | ----------------------------- |
+| `sidebar`             | Navigation and floating cards                                    | `background`; light `control` |
+| `fill`                | Secondary buttons, selected segments, status pills, meter tracks | `border`                      |
+| `strongFill`          | Secondary button hover and the light sidebar's selected row      | `ring`                        |
+| `strongBorder`        | Outline button borders                                           | `border`                      |
+| `accentBright`        | Primary button hover and, in dark themes, links and accent text  | `accent`                      |
+| `accentForeground`    | Text and icons on accent fills                                   | `background`                  |
+| `faintForeground`     | The quietest text and passive chrome                             | `ring`                        |
+| `destructive`         | Destructive buttons and text                                     | The built-in red              |
+| `terminalBlack`       | Terminal ANSI black                                              | `control`; light `foreground` |
+| `terminalBrightBlack` | Terminal ANSI bright black, which shells use for dim text        | `ring`                        |
+
+Further optional fields change more than color:
+
+| Field          | Values                                       | Effect                                                                                                                   |
+| -------------- | -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `status`       | `{ success, danger, warning, merged }` hexes | Replaces the status family. Badge tints derive from it.                                                                  |
+| `statusMarks`  | `"muted"` (default) or `"colored"`           | Colors diff stats, CI and service footnotes, the merged pull-request glyph and the context meter with the status family. |
+| `projectIcons` | `"monochrome"` (default) or `"color"`        | Shows project icon artwork in its own colors.                                                                            |
+| `font`         | `"app"` (default) or `"system"`              | Uses the platform's interface font instead of Vorteo's.                                                                  |
+| `shape`        | Pixel sizes, each optional                   | Desktop chrome sizes; see the table below.                                                                               |
+
+```ts
+client.addTheme({
+  id: "mocha-status",
+  name: "Mocha with status colors",
+  appearance: "dark",
+  colors: { ...mocha, sidebar: "#181825", accentForeground: "#1e1e2e" },
+  statusMarks: "colored",
+  font: "system",
+});
+```
+
+`shape` sets desktop chrome sizes. Each field moves exactly what it names; other controls keep their
+own sizes.
+
+| Field                  | Moves                                                                                                                                                    | Default       |
+| ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------- |
+| `panelRadius`          | Corner radius of the floating panels (sidebar, card column) and conversation task cards                                                                  | 16            |
+| `controlRadius`        | Corner radius of icon buttons, toolbar and sidebar footer buttons, split buttons and the settings search field                                           | 16            |
+| `sidebarControlHeight` | Height of the sidebar toolbar and footer buttons and the settings search field                                                                           | 44            |
+| `headerHeight`         | Height of the top toolbar: the workspace tab row, the settings sidebar header, the card column header and the header row of full-screen pages on desktop | 48            |
+| `splitButtonHeight`    | Height of the split buttons in the top toolbar and the workspace menu target                                                                             | 40            |
+| `tabHeight`            | Height of a workspace tab                                                                                                                                | 44            |
+| `tabRadius`            | Corner radius of a workspace tab                                                                                                                         | fully rounded |
+| `tabPaddingHorizontal` | Horizontal padding inside a workspace tab                                                                                                                | 12            |
+| `tabContentGap`        | Gap between a workspace tab's icon and its label; the gap between tabs is fixed                                                                          | 10            |
+
+A shape may only shrink the defaults: heights stay between 24 and their default, `headerHeight` stays
+at least 28 and as tall as the sidebar controls, split buttons and tabs inside it, and radii and
+tab spacing stay between 0 and their default. On pointer layouts the heights grow with the
+interface text size, never past the default, so larger labels still fit. Touch and narrow windows
+ignore `shape` and keep the default sizes, so touch targets stay 44 pixels.
+
+The sidebar toolbar row is `sidebarControlHeight` plus 4 pixels, and page headers use
+`headerHeight`. Their bottom rules form one line across the window only when `headerHeight` is
+`sidebarControlHeight` plus 4, as the defaults are; any other pair leaves a step between them.
+
+```ts
+client.addTheme({
+  id: "compact",
+  name: "Compact Mocha",
+  appearance: "dark",
+  colors: mocha,
+  shape: { sidebarControlHeight: 28, headerHeight: 36, splitButtonHeight: 26, tabHeight: 28 },
+});
+```
+
+Fields Vorteo does not know are ignored, so a theme that only adds fields still loads with the
+fields this version supports. A value this version does not accept still fails the theme: a new
+option for an existing field, such as a new `statusMarks` value, or a size outside this version's
+bounds. A client released before these optional fields rejects a theme that
+uses them, and because `addTheme` throws during setup, the plugin's whole client entry fails to
+load, not just the theme. To support older clients, wrap `addTheme` in `try`/`catch`, log the
+error, and register the palette alone.
 
 Only one contributed theme is active at a time. Selecting one persists the choice; if the plugin is
 later disabled or removed, Vorteo falls back to the default theme rather than leaving the app

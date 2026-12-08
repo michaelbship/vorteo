@@ -13,10 +13,14 @@ export const SIDEBAR_TOOLBAR_OPTIONAL_BUTTONS = 3;
  * How many optional navigation buttons fit beside the fixed controls. Buttons move into the
  * actions menu only when the toolbar is too narrow to show them without overlap.
  */
-export function sidebarToolbarFit(
-  availableWidth: number,
+export function sidebarToolbarFit({
+  availableWidth,
   buttonSize = SIDEBAR_TOOLBAR_BUTTON_SIZE,
-): number {
+}: {
+  availableWidth: number;
+  /** The theme's sidebar control size; the default shape's when omitted. */
+  buttonSize?: number;
+}): number {
   if (!Number.isFinite(availableWidth)) return SIDEBAR_TOOLBAR_OPTIONAL_BUTTONS;
   const buttons = Math.floor((availableWidth - SIDEBAR_TOOLBAR_GROUP_GAP) / buttonSize);
   return Math.max(0, Math.min(SIDEBAR_TOOLBAR_OPTIONAL_BUTTONS, buttons - FIXED_BUTTONS));
