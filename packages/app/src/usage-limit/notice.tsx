@@ -35,6 +35,8 @@ export function UsageLimitNotice({
     }),
   );
   const canSwitch = useHostFeature(serverId, "agentProfileSwitch");
+  // Only a host that holds limits per model can promise the account's other models still work.
+  const familyLimits = useHostFeature(serverId, "claudeModelFamilyLimits");
   // The card is the one place that says which account ran out: the thread's current account.
   const held = supported && !archived && isUsageLimitHeld(hold);
   const { entries } = useProvidersSnapshot(serverId, { cwd: null, enabled: held });
@@ -61,7 +63,7 @@ export function UsageLimitNotice({
   const notice = usageLimitNotice(
     hold,
     { now: new Date() },
-    { queuedCount, account, canSwitch, connected },
+    { queuedCount, account, canSwitch, connected, familyLimits },
   );
   if (!notice) return null;
   const pendingAction = mutation.isPending ? mutation.variables : null;
