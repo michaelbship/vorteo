@@ -111,12 +111,24 @@ async function readPlainFile(
 }
 
 /** The queue replaces its file atomically; a read that lands on a replacement looks once more. */
-async function readSteadyFile(file: string, maxBytes: number): Promise<string | null> {
+async function readSteadyFile(
+  file: string,
+  maxBytes: number,
+  check?: (stat: Stats) => void,
+): Promise<string | null> {
   try {
-    return await readPlainFile(file, maxBytes);
+    return await readPlainFile(file, maxBytes, check);
   } catch (error) {
-    if (error instanceof ReplacedFile) return readPlainFile(file, maxBytes);
+    if (error instanceof ReplacedFile) return readPlainFile(file, maxBytes, check);
     throw error;
+  }
+}
+
+/** Only the daemon's own user may write a file that decides what it reads or shows. */
+function ownerOnly(stat: Stats): void {
+  const uid = process.getuid?.();
+  if ((uid !== undefined && stat.uid !== uid) || stat.mode & 0o022) {
+    throw new RefusedFile("others can change it");
   }
 }
 
@@ -125,24 +137,22 @@ function timesInRange(status: HeavyJobStatus, now: number): boolean {
   const latest = now + FUTURE_SLACK_MS;
   const valid = (time: number | null | undefined) =>
     time === null || time === undefined || (Number.isFinite(time) && time >= 0 && time <= latest);
+  // A hold may last into the future, but only to a date a clock can show.
+  const until = status.hold?.until;
   return (
     valid(status.observedAt) &&
+    valid(status.budget?.measuredAt) &&
+    (until === null || until === undefined || Number.isFinite(new Date(until).getTime())) &&
     status.jobs.every((job) => valid(job.arrivedAt) && valid(job.startedAt))
   );
 }
 
 /** The status file named by the private settings file, or null when there is none. */
 async function configuredStatusFile(paseoHome: string): Promise<string | null> {
-  const uid = process.getuid?.();
   const text = await readPlainFile(
     path.join(paseoHome, HEAVY_JOB_SETTINGS_FILE_NAME),
     64 * 1024,
-    (stat) => {
-      // Only the daemon's own user may decide which file it reads.
-      if ((uid !== undefined && stat.uid !== uid) || stat.mode & 0o022) {
-        throw new RefusedFile("others can change it");
-      }
-    },
+    ownerOnly,
   );
   if (text === null) return null;
   let statusFile: unknown;
@@ -183,15 +193,20 @@ export async function readHeavyJobStatus({
   now = Date.now(),
   bootedAt = now - os.uptime() * 1000,
 }: ReadHeavyJobStatusOptions): Promise<HeavyJobStatusRead> {
-  let file: string;
+  let configured: string | null;
   try {
-    file =
-      (await configuredStatusFile(paseoHome)) ??
-      path.join(defaultHeavyJobQueueDir(env, homedir), HEAVY_JOB_STATUS_FILE_NAME);
+    configured = await configuredStatusFile(paseoHome);
   } catch (error) {
+    // Reported as a refused file, so the card shows why instead of hiding.
     const reason = error instanceof RefusedFile ? error.message : "it cannot be read";
-    return { ...NONE, error: `The heavy-job settings file was not used: ${reason}.` };
+    return {
+      status: null,
+      source: "file",
+      error: `The heavy-job settings file was not used: ${reason}.`,
+    };
   }
+  const file =
+    configured ?? path.join(defaultHeavyJobQueueDir(env, homedir), HEAVY_JOB_STATUS_FILE_NAME);
   const refused = (reason: string): HeavyJobStatusRead => ({
     status: null,
     source: "file",
@@ -199,7 +214,12 @@ export async function readHeavyJobStatus({
   });
   let text: string | null;
   try {
-    text = await readSteadyFile(file, HEAVY_JOB_STATUS_MAX_BYTES);
+    // A file named in the settings may sit anywhere, so it must be the owner's alone too.
+    text = await readSteadyFile(
+      file,
+      HEAVY_JOB_STATUS_MAX_BYTES,
+      configured ? ownerOnly : undefined,
+    );
   } catch (error) {
     return refused(error instanceof RefusedFile ? error.message : "it cannot be read");
   }

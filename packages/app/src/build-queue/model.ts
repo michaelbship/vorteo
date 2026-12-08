@@ -231,7 +231,8 @@ function deriveEnvironment(
   });
 
   let capacity: BuildQueueCapacity | null = null;
-  if (status.budget) {
+  // Without cores there is nothing to draw the bar against.
+  if (status.budget && status.budget.cores > 0) {
     const { cores, targetPercent } = status.budget;
     const usedPercent = status.budget.usedPercent ?? null;
     const segments = runningJobs
@@ -275,7 +276,7 @@ function deriveEnvironment(
       ? {
           kind: waitKind(status.hold.reason, true),
           text: status.hold.text ?? null,
-          until: status.hold.until ?? null,
+          until: showableTime(status.hold.until ?? undefined),
         }
       : null,
     running,
