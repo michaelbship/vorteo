@@ -357,6 +357,14 @@ export const SETTINGS_PANES: readonly SettingsPaneDefinition[] = [
     requiresHost: true,
   },
   {
+    // Opens the Bring in conversations sheet; conversations land in projects, so it sits by them.
+    id: "workspaces.importConversations",
+    section: "projects",
+    label: "Bring in conversations",
+    requiresHost: true,
+    keywords: ["import", "sessions", "threads", "claude code", "codex", "migrate", "move"],
+  },
+  {
     id: "plugins.plugins",
     section: "projects",
     label: "Plugins",
@@ -1015,6 +1023,14 @@ export const SETTINGS_ENTRIES: readonly SettingsEntryDefinition[] = [
     label: "Projects",
     labelKey: "settings.hostSections.projects",
     keywords: ["repositories", "folders", "project settings"],
+    scope: installation,
+  },
+  {
+    id: "workspaces.importConversations.open",
+    pane: "workspaces.importConversations",
+    label: "Conversations started outside Vorteo",
+    labelKey: "settings.importConversations.label",
+    keywords: ["import", "bring in", "sessions", "threads", "claude code", "codex"],
     scope: installation,
   },
   {

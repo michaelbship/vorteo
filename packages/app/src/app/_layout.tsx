@@ -40,6 +40,7 @@ import { CommandCenterProvider } from "@/command-center/provider";
 import { CommandCenterWorkspaceActions } from "@/command-center/workspace-registration";
 import { PluginCommandCenterActions } from "@/plugins/command-center/registration";
 import { AddProjectFlowHost } from "@/components/add-project-flow-host";
+import { ImportConversationsHost } from "@/components/import-conversations/host";
 import { DownloadToast } from "@/components/download-toast";
 import { QuittingOverlay } from "@/components/quitting-overlay";
 import { KeyboardShortcutsDialog } from "@/components/keyboard-shortcuts-dialog";
@@ -527,6 +528,7 @@ function AppContainer({ children, chromeEnabled: chromeEnabledOverride }: AppCon
       <CommandCenter />
       <OnboardingHost />
       <AddProjectFlowHost />
+      <ImportConversationsHost />
       <HostChooserModal />
       <HostConfirmationSheet />
       <ProviderSettingsHost />
