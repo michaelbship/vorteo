@@ -1,11 +1,13 @@
 import { expect, test } from "vitest";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
 import { createTestLogger } from "../../../test-utils/test-logger.js";
-import { archiveWorkspaceContents } from "../../workspace-archive-service.js";
+import type { ForgeService } from "../../../services/forge-service.js";
+import type { WorkspaceGitService } from "../../workspace-git-service.js";
+import { archiveByScope, archiveWorkspaceContents } from "../../workspace-archive-service.js";
 import {
   createPersistedWorkspaceRecord,
   type PersistedWorkspaceRecord,
@@ -367,6 +369,82 @@ test("archiving the workspace a thread left does not archive the thread", async 
     expect((await storage.get(moved.id))?.archivedAt ?? null).toBeNull();
     expect(manager.getAgent(moved.id)?.workspaceId).toBe("ws-alpha-twin");
   } finally {
+    cleanup();
+  }
+});
+
+test("regroup then archive: an emptied checkout workspace goes, and nothing it shared is touched", async () => {
+  const { alpha, storage, codex, manager, workspaces, dependencies, createIn, cleanup } =
+    await fixture();
+  let run: Promise<unknown> | undefined;
+  try {
+    writeFileSync(join(alpha, "notes.txt"), "uncommitted work");
+    const working = await createIn("ws-alpha");
+    const idle = await createIn("ws-alpha");
+    const neighbour = await createIn("ws-alpha-elsewhere");
+    run = manager.runAgent(working.id, "Keep running until the fixture completes the turn");
+    await manager.waitForAgentRunStart(working.id);
+    for (const agent of [working, idle])
+      await moveAgentCommand(dependencies, {
+        agentId: agent.id,
+        workspaceId: "ws-alpha-twin",
+        requester: OWNER,
+      });
+    const active = new Set(["ws-alpha", "ws-alpha-twin", "ws-alpha-elsewhere"]);
+    const terminalsStoppedFor: string[] = [];
+
+    const result = await archiveByScope(
+      {
+        github: { invalidate: () => {} } as unknown as ForgeService,
+        workspaceGitService: {
+          getSnapshot: async () => null,
+          invalidateWorktrees: () => {},
+        } as unknown as Pick<WorkspaceGitService, "getSnapshot" | "invalidateWorktrees">,
+        agentManager: manager,
+        agentStorage: storage,
+        findWorkspaceIdForCwd: async () => null,
+        getWorkspace: (workspaceId) => workspaces.get(workspaceId),
+        listActiveWorkspaces: async () => {
+          const records = await Promise.all([...active].map((id) => workspaces.get(id)));
+          return records.filter((record) => record !== null);
+        },
+        archiveWorkspaceRecord: async (workspaceId) => {
+          active.delete(workspaceId);
+        },
+        emitWorkspaceUpdatesForWorkspaceIds: async () => {},
+        markWorkspaceArchiving: () => {},
+        clearWorkspaceArchiving: () => {},
+        killTerminalsForWorkspace: async (workspaceId) => {
+          terminalsStoppedFor.push(workspaceId);
+        },
+      },
+      { scope: { kind: "workspace", workspaceId: "ws-alpha" }, requestId: "archive-emptied" },
+    );
+    await manager.flush();
+
+    expect(result).toEqual({
+      archivedAgentIds: [],
+      archivedWorkspaceIds: ["ws-alpha"],
+      removedDirectory: false,
+    });
+    expect(readFileSync(join(alpha, "notes.txt"), "utf8")).toBe("uncommitted work");
+    expect([...active]).toEqual(["ws-alpha-twin", "ws-alpha-elsewhere"]);
+    expect(terminalsStoppedFor).toEqual(["ws-alpha"]);
+    expect(manager.hasInFlightRun(working.id)).toBe(true);
+    for (const session of codex.sessions) session.completeTurn();
+    await run;
+    await manager.flush();
+    const records = await Promise.all(
+      [working, idle, neighbour].map((agent) => storage.get(agent.id)),
+    );
+    expect(records.map((record) => [record?.workspaceId, record?.archivedAt ?? null])).toEqual([
+      ["ws-alpha-twin", null],
+      ["ws-alpha-twin", null],
+      ["ws-alpha-elsewhere", null],
+    ]);
+  } finally {
+    for (const session of codex.sessions) session.completeTurn();
+    await run;
     cleanup();
   }
 });
