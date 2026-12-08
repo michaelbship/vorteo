@@ -57,6 +57,10 @@ export const CLIENT_CAPS = {
   // COMPAT(workspaceSetupBlocked): added in v0.8.0, remove after 2027-03-07 once client floor >= v0.8.0.
   workspaceSetupBlocked: "workspace_setup_blocked",
   browserHost: "browser_host",
+  // COMPAT(conversationImportKeepAlive): added 2026-12-07; retain through 2027-06-07. While a
+  // batch import works or waits, the daemon sends updates without an item as keep-alives, only to
+  // clients that skip them.
+  conversationImportKeepAlive: "conversation_import_keep_alive",
 } as const;
 
 export type ClientCapability = (typeof CLIENT_CAPS)[keyof typeof CLIENT_CAPS];
