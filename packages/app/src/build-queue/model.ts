@@ -13,6 +13,8 @@ export interface BuildQueueEnvironmentInput {
   fetchFailed?: boolean;
   /** The host's own clock now, when known; the timeline uses it over the device's. */
   hostNow?: number;
+  /** The host's clock when it answered the read whose status is shown. */
+  readAt?: number;
 }
 
 export interface BuildQueueOptions {
@@ -61,7 +63,8 @@ export interface BuildQueueEnvironment {
   serverId: string;
   label: string;
   kind: string;
-  observedAt: number;
+  /** When what is shown was last known to be true, while it may be out of date; null otherwise. */
+  asOf: number | null;
   /** "Now" by this computer's clock. */
   now: number;
   /**
@@ -83,6 +86,11 @@ export interface BuildQueueView {
   waitingCount: number;
   /** Something runs, waits or was refused somewhere; otherwise the card stays hidden. */
   visible: boolean;
+}
+
+/** A time a clock can show; anything else is never formatted. */
+function showableTime(time: number | undefined): number | null {
+  return time !== undefined && Number.isFinite(new Date(time).getTime()) ? time : null;
 }
 
 function waitKind(reason: string | undefined, first: boolean): BuildQueueWaitKind {
@@ -172,7 +180,8 @@ function deriveEnvironment(
     serverId: input.serverId,
     label: input.label,
     kind: status.kind,
-    observedAt: status.observedAt,
+    // The last good read saw this; a queue that writes only on changes was right until then.
+    asOf: input.fetchFailed ? showableTime(input.readAt ?? status.observedAt) : null,
     now: input.hostNow ?? options.now,
     stale: Boolean(input.fetchFailed),
     error: null,
@@ -191,7 +200,7 @@ function refusedEnvironment(
     serverId: input.serverId,
     label: input.label,
     kind: "",
-    observedAt: 0,
+    asOf: null,
     now: input.hostNow ?? options.now,
     stale: Boolean(input.fetchFailed),
     error: input.error,

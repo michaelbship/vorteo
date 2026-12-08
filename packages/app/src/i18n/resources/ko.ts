@@ -2261,7 +2261,7 @@ export const ko: TranslationResources = {
     next: "다음",
     yours: "내 작업",
     unknownThread: "알 수 없는 스레드",
-    noThread: "스레드 없음",
+    noThread: "스레드에서 시작되지 않음",
     legendRunning: "실행 중",
     legendWaiting: "대기 시작",
     reason: {

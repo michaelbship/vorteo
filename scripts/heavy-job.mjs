@@ -869,12 +869,10 @@ export function queueStatus(entries, now = Date.now()) {
     id: path.basename(entry.originTicket || entry.file),
     label: entry.label,
     state: entry.startedAt || entry.gate ? "running" : "waiting",
-    priority: entry.gate ? "gate" : (ticketPriority(entry.originTicket || entry.file) ?? "normal"),
     arrivedAt: entry.queuedAt ?? null,
     startedAt: entry.startedAt ?? null,
     pid: entry.pid ?? null,
     agentId: entry.agentId ?? null,
-    cwd: entry.cwd ?? null,
   }));
   const running = jobs.filter((job) => job.state === "running");
   const waiting = jobs.filter((job) => job.state === "waiting");
@@ -915,14 +913,19 @@ function refreshQueueStatus(dir, options) {
 
 /**
  * Records on a waiter's own ticket why the memory guard holds its start back, or clears it with
- * null, so the status file can say so. Only the waiter's process writes its ticket.
+ * null, so the status file can say so. Only the waiter's process writes its ticket. A courtesy
+ * like the status file: a failed write never fails the job.
  */
 export function noteDeferral(file, reason) {
-  const ticket = readJson(file);
-  if (!ticket) return;
-  if (reason) ticket.deferredBy = reason;
-  else delete ticket.deferredBy;
-  writeTicket(file, ticket);
+  try {
+    const ticket = readJson(file);
+    if (!ticket) return;
+    if (reason) ticket.deferredBy = reason;
+    else delete ticket.deferredBy;
+    writeTicket(file, ticket);
+  } catch {
+    // The card shows no reason until a later note succeeds.
+  }
 }
 
 /** Waits for the slot. `waiter.file` follows the ticket through its promotions. */

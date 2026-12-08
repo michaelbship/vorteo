@@ -28,6 +28,19 @@ const MINUTE = 60_000;
 const AHEAD_SHARE = 0.08;
 /** Tick labels closer than this, in pixels, are dropped so they never overlap. */
 const TICK_SPACING = 48;
+/** The job and thread column's width on a narrow card, and the most it widens to on a wide one. */
+const LABEL_MIN = 112;
+const LABEL_MAX = 160;
+/** The timeline never shrinks below this to widen that column. */
+const MIN_TRACK = 160;
+
+/**
+ * The column and the timeline share what the row leaves them; the column takes what the
+ * timeline can spare. Every row and the axis use the same width so their times line up.
+ */
+function labelWidthFor(shared: number): number {
+  return Math.max(LABEL_MIN, Math.min(LABEL_MAX, shared - MIN_TRACK));
+}
 
 /**
  * Every connected environment's heavy-job queue as a timeline: running jobs on a shaded band,
@@ -107,9 +120,10 @@ function EnvironmentSection({ environment }: { environment: BuildQueueEnvironmen
     environment.running.length + environment.waiting.length === 0 && !environment.error
       ? t("buildQueue.idleLine")
       : "";
-  const asOf = environment.stale
-    ? t("buildQueue.asOf", { time: formatTimeOfDay(new Date(environment.observedAt)) })
-    : null;
+  const asOf =
+    environment.asOf !== null
+      ? t("buildQueue.asOf", { time: formatTimeOfDay(new Date(environment.asOf)) })
+      : null;
   const busy = environment.running.length + environment.waiting.length > 0;
   return (
     <View style={styles.environment} testID={`build-queue-environment-${environment.serverId}`}>
@@ -199,10 +213,18 @@ function visibleTicks(window: TimelineWindow, trackWidth: number): number[] {
 function Timeline({ environment }: { environment: BuildQueueEnvironment }) {
   const { t } = useTranslation();
   const window = useMemo(() => timelineWindow(environment), [environment]);
-  const [trackWidth, setTrackWidth] = useState(0);
+  const [columns, setColumns] = useState({ track: 0, label: LABEL_MIN });
   const onTrackLayout = useCallback((event: LayoutChangeEvent) => {
-    setTrackWidth(event.nativeEvent.layout.width);
+    const measured = event.nativeEvent.layout.width;
+    setColumns((current) => {
+      // Column and track share a fixed width, so the next layout confirms this and stops.
+      const label = labelWidthFor(measured + current.label);
+      const track = measured + current.label - label;
+      return label === current.label && track === current.track ? current : { track, label };
+    });
   }, []);
+  const trackWidth = columns.track;
+  const labelWidth = columns.label;
   const ticks = trackWidth > 0 ? visibleTicks(window, trackWidth) : [];
   const first = environment.waiting[0];
   return (
@@ -210,7 +232,7 @@ function Timeline({ environment }: { environment: BuildQueueEnvironment }) {
       {/* The same columns as a row, so the ticks sit over the bars. */}
       <TaskCardRow style={styles.axis}>
         <TaskCardRowIcon />
-        <View style={styles.labelColumn} />
+        <View style={styles.labelColumn(labelWidth)} />
         <View style={styles.axisTrack} onLayout={onTrackLayout}>
           {ticks.map((minutes) => (
             <Text
@@ -236,7 +258,13 @@ function Timeline({ environment }: { environment: BuildQueueEnvironment }) {
             <Text style={taskCardStyles.rowText}>{environment.running.length}</Text>
           </View>
           {environment.running.map((row) => (
-            <TimelineRow key={row.id} row={row} serverId={environment.serverId} window={window} />
+            <TimelineRow
+              key={row.id}
+              row={row}
+              serverId={environment.serverId}
+              window={window}
+              labelWidth={labelWidth}
+            />
           ))}
         </View>
       ) : null}
@@ -262,7 +290,13 @@ function Timeline({ environment }: { environment: BuildQueueEnvironment }) {
             {firstReason(t, first.wait, environment)}
           </Text>
           {environment.waiting.map((row) => (
-            <TimelineRow key={row.id} row={row} serverId={environment.serverId} window={window} />
+            <TimelineRow
+              key={row.id}
+              row={row}
+              serverId={environment.serverId}
+              window={window}
+              labelWidth={labelWidth}
+            />
           ))}
         </View>
       ) : null}
@@ -344,10 +378,12 @@ function TimelineRow({
   row,
   serverId,
   window,
+  labelWidth,
 }: {
   row: BuildQueueRow;
   serverId: string;
   window: TimelineWindow;
+  labelWidth: number;
 }) {
   const { t } = useTranslation();
   const { thread } = row;
@@ -358,16 +394,24 @@ function TimelineRow({
   const nowX = positionOf(window, window.now);
   let threadName: string | null = null;
   if (thread) threadName = thread.title ?? t("buildQueue.unknownThread");
+  const label = rowLabel(t, row, threadName);
   return (
     <ComposerTrackRow
       inline
       onPress={thread ? open : undefined}
-      accessibilityLabel={rowLabel(t, row, threadName)}
+      accessibilityLabel={thread ? label : undefined}
       accessibilityHint={thread ? t("buildQueue.spoken.opens") : undefined}
       testID={`build-queue-open-${row.id}`}
     >
-      {/* The shared row passes its test id only when it is pressable, so the row carries its own. */}
-      <View style={[styles.row, row.mine && styles.rowMine]} testID={`build-queue-row-${row.id}`}>
+      {/* The shared row passes its test id only when it is pressable, so the row carries its own.
+          A row with no thread to open is not a button, so it is one labelled picture instead. */}
+      <View
+        style={[styles.row, row.mine && styles.rowMine]}
+        testID={`build-queue-row-${row.id}`}
+        accessible={!thread}
+        accessibilityRole={thread ? undefined : "image"}
+        accessibilityLabel={thread ? undefined : label}
+      >
         <TaskCardRowIcon>
           {row.state === "running" ? (
             <ComposerTrackMark bucket="running" />
@@ -377,11 +421,11 @@ function TimelineRow({
             </Text>
           )}
         </TaskCardRowIcon>
-        <View style={styles.labelColumn}>
+        <View style={styles.labelColumn(labelWidth)}>
           <Text style={styles.jobLabel} numberOfLines={1}>
             {row.label}
           </Text>
-          <Text style={[styles.threadName, styles.threadText(name)]} numberOfLines={1}>
+          <Text style={[styles.threadName, styles.threadText(name)]} numberOfLines={2}>
             {threadName ?? t("buildQueue.noThread")}
           </Text>
         </View>
@@ -505,7 +549,11 @@ const styles = StyleSheet.create((theme) => {
     },
     rowMine: { backgroundColor: theme.colors.surface3 },
     firstPosition: { color: theme.colors.statusWarning },
-    labelColumn: { width: 112, paddingRight: theme.spacing[2], justifyContent: "center" },
+    labelColumn: (width: number) => ({
+      width,
+      paddingRight: theme.spacing[2],
+      justifyContent: "center",
+    }),
     jobLabel: { color: theme.colors.foreground, fontSize: theme.fontSize.sm },
     threadName: { fontSize: theme.fontSize.sm },
     threadText: (name: IdentityColorName | null) => ({ color: threadColor(name) }),

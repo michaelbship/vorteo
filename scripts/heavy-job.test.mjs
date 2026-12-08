@@ -322,11 +322,11 @@ test("the status document puts the running job first, then the line, with each j
   const status = queueStatus(readQueue(dir, { gateMarker, alive: () => true }), 9_000);
   assert.deepEqual([status.version, status.kind, status.observedAt], [1, "slot", 9_000]);
   assert.deepEqual(
-    status.jobs.map((job) => [job.label, job.state, job.priority, job.agentId, job.wait?.reason]),
+    status.jobs.map((job) => [job.label, job.state, job.agentId, job.wait?.reason]),
     [
-      ["server build", "running", "normal", "thread-a", undefined],
-      ["typecheck", "waiting", "high", "thread-b", "slot"],
-      ["web build", "waiting", "normal", null, "slot"],
+      ["server build", "running", "thread-a", undefined],
+      ["typecheck", "waiting", "thread-b", "slot"],
+      ["web build", "waiting", null, "slot"],
     ],
   );
   assert.match(status.jobs[1].wait.text, /server build/);
@@ -368,6 +368,17 @@ test("a status file that cannot be written never fails the job", async () => {
   });
   assert.equal(code, 0);
   assert.ok(fs.existsSync(marker), "the job ran");
+
+  // Nor can the memory guard's note on a waiter's ticket.
+  const ticketDir = path.join(dir, "tickets");
+  fs.mkdirSync(ticketDir);
+  const ticket = enqueue(ticketDir, { label: "typecheck", now: 1_000, pid: 101 });
+  fs.chmodSync(ticketDir, 0o555);
+  try {
+    assert.doesNotThrow(() => noteDeferral(ticket, "only 8% of memory is free"));
+  } finally {
+    fs.chmodSync(ticketDir, 0o755);
+  }
 });
 
 test("only a low waiter ages, into normal at its arrival, and a reader never loses it mid-rename", () => {

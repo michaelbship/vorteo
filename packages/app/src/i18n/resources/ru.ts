@@ -2288,7 +2288,7 @@ export const ru: TranslationResources = {
     next: "следующая",
     yours: "ваша",
     unknownThread: "Неизвестная ветка",
-    noThread: "Без ветки",
+    noThread: "Не из ветки",
     legendRunning: "выполняется",
     legendWaiting: "ждёт с",
     reason: {

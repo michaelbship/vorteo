@@ -35,6 +35,7 @@ describe("readHeavyJobStatus", () => {
       homedir: root,
       isAlive: (pid) => LIVE.has(pid),
       bootedAt,
+      now: NOW,
     });
 
   beforeEach(() => {
@@ -105,6 +106,13 @@ describe("readHeavyJobStatus", () => {
     expect(refused).toMatchObject({ status: null, error: expect.any(String) });
     // The file's contents never come back in the error.
     expect(refused.error).not.toContain("secret");
+
+    // A time no clock can show, here nanoseconds, would also pass the boot check.
+    writeFileSync(
+      file,
+      JSON.stringify({ version: 1, kind: "slot", observedAt: NOW * 1_000_000, jobs: [] }),
+    );
+    expect(await read()).toMatchObject({ status: null, source: "file", error: expect.any(String) });
   });
 });
 
@@ -115,7 +123,7 @@ describe("createHeavyJobStatusReader", () => {
     const reader = createHeavyJobStatusReader({
       paseoHome: "/nowhere",
       now: () => clock,
-      timeoutMs: 20,
+      timeoutMs: 300,
       // A status file on a hung disk: the read never settles.
       read: () => {
         calls += 1;
@@ -124,7 +132,11 @@ describe("createHeavyJobStatusReader", () => {
     });
     const first = await reader.read();
     clock += 60_000;
-    const second = await reader.read();
+    // Once the pending read is past its time limit, later requests are answered at once.
+    const second = await Promise.race([
+      reader.read(),
+      new Promise((resolve) => setTimeout(() => resolve("waited"), 100)),
+    ]);
     expect(calls).toBe(1);
     expect(first).toMatchObject({ status: null, source: "file", error: expect.any(String) });
     expect(second).toEqual(first);

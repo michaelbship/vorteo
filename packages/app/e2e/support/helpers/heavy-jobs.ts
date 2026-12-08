@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 const SCRIPT = path.resolve(process.cwd(), "../../scripts/heavy-job.mjs");
@@ -21,6 +21,39 @@ export function heavyQueueLabels(): { running: string[]; waiting: string[] } | n
   return {
     running: status.jobs.filter((job) => job.state === "running").map((job) => job.label),
     waiting: status.jobs.filter((job) => job.state !== "running").map((job) => job.label),
+  };
+}
+
+/**
+ * Writes a status file with one running job held by this test process, for checks that need the
+ * Build queue card present but not a real queue. Stopping it leaves the queue empty.
+ */
+export function showRunningHeavyJob(input: { label: string; agentId: string }): {
+  stop(): Promise<void>;
+} {
+  mkdirSync(heavyQueueDir(), { recursive: true });
+  const file = path.join(heavyQueueDir(), "heavy-job-status.v1");
+  const write = (jobs: object[]) => {
+    writeFileSync(
+      `${file}.tmp`,
+      JSON.stringify({ version: 1, kind: "slot", observedAt: Date.now(), jobs }),
+    );
+    renameSync(`${file}.tmp`, file);
+  };
+  write([
+    {
+      id: "card-layout",
+      label: input.label,
+      state: "running",
+      startedAt: Date.now(),
+      pid: process.pid,
+      agentId: input.agentId,
+    },
+  ]);
+  return {
+    async stop() {
+      rmSync(file, { force: true });
+    },
   };
 }
 

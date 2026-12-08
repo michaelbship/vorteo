@@ -3,9 +3,10 @@ import { z } from "zod";
 /**
  * "Heavy-job status v1": what a machine's heavy-job queue is doing, shown in the app's Build queue
  * card. `scripts/heavy-job.mjs` keeps this document current in a file in its queue folder, and
- * the daemon only reads that file; it never runs anything to ask the queue.
+ * the daemon only reads that file; it never runs anything to ask the queue. A queue may write
+ * more fields than these; the daemon passes on only what the card uses.
  *
- * Codes (`kind`, `state`, `priority`, `reason`) are plain strings so a queue can add codes without
+ * Codes (`kind`, `state`, `reason`) are plain strings so a queue can add codes without
  * breaking older apps. Clients treat an unknown job state as waiting and an unknown reason as
  * unexplained.
  */
@@ -23,15 +24,12 @@ export const HeavyJobSchema = z.object({
   label: z.string(),
   /** `running` or `waiting`. */
   state: z.string(),
-  /** `high`, `normal`, `low`, or `gate` for the Builds and Factory gates. */
-  priority: z.string().nullable().optional(),
   arrivedAt: z.number().nullable().optional(),
   startedAt: z.number().nullable().optional(),
   /** The job's own process. The daemon drops jobs whose process has ended. */
   pid: z.number().nullable().optional(),
   /** The thread that started the job (`PASEO_AGENT_ID` in its shell), when known. */
   agentId: z.string().nullable().optional(),
-  cwd: z.string().nullable().optional(),
   /** Why a waiting job waits. */
   wait: HeavyJobWaitSchema.nullable().optional(),
 });

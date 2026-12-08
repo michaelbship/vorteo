@@ -2274,7 +2274,7 @@ export const ja: TranslationResources = {
     next: "次",
     yours: "あなた",
     unknownThread: "不明なスレッド",
-    noThread: "スレッドなし",
+    noThread: "スレッド外から",
     legendRunning: "実行中",
     legendWaiting: "待機開始",
     reason: {

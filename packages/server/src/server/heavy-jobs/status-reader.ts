@@ -16,6 +16,8 @@ import {
 export const HEAVY_JOB_STATUS_MAX_BYTES = 1024 * 1024;
 const MAX_JOBS = 200;
 const MAX_TEXT = 300;
+/** How far ahead of this computer's clock a time in the file may be, for a clock change. */
+const FUTURE_SLACK_MS = 24 * 60 * 60 * 1000;
 
 export interface HeavyJobStatusRead {
   status: HeavyJobStatus | null;
@@ -32,11 +34,16 @@ export interface ReadHeavyJobStatusOptions {
   isAlive?: (pid: number) => boolean;
   /** When this computer last started; a file written before then describes processes now gone. */
   bootedAt?: number;
+  /** This computer's clock now. */
+  now?: number;
 }
 
 const NONE: HeavyJobStatusRead = { status: null, source: "none", error: null };
 
 class RefusedFile extends Error {}
+
+/** The file was replaced between the look and the open, as the queue does on every write. */
+class ReplacedFile extends RefusedFile {}
 
 export function processAlive(pid: number): boolean {
   if (!Number.isInteger(pid) || pid <= 0) return false;
@@ -84,7 +91,7 @@ async function readPlainFile(file: string, maxBytes: number): Promise<string | n
     const stat = await handle.stat();
     if (!stat.isFile()) throw new RefusedFile("it is not a regular file");
     if (stat.ino !== seen.ino || stat.dev !== seen.dev)
-      throw new RefusedFile("it changed while read");
+      throw new ReplacedFile("it changed while read");
     if (stat.size > maxBytes) throw new RefusedFile("it is too large");
     const buffer = Buffer.alloc(Math.min(stat.size, maxBytes) + 1);
     const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
@@ -93,6 +100,27 @@ async function readPlainFile(file: string, maxBytes: number): Promise<string | n
   } finally {
     await handle.close();
   }
+}
+
+/** The queue replaces its file atomically; a read that lands on a replacement looks once more. */
+async function readSteadyFile(file: string, maxBytes: number): Promise<string | null> {
+  try {
+    return await readPlainFile(file, maxBytes);
+  } catch (error) {
+    if (error instanceof ReplacedFile) return readPlainFile(file, maxBytes);
+    throw error;
+  }
+}
+
+/** Every time in the document is a date a clock can show, and none is in the future. */
+function timesInRange(status: HeavyJobStatus, now: number): boolean {
+  const latest = now + FUTURE_SLACK_MS;
+  const valid = (time: number | null | undefined) =>
+    time === null || time === undefined || (Number.isFinite(time) && time >= 0 && time <= latest);
+  return (
+    valid(status.observedAt) &&
+    status.jobs.every((job) => valid(job.arrivedAt) && valid(job.startedAt))
+  );
 }
 
 const clip = (value: string) =>
@@ -116,7 +144,8 @@ export async function readHeavyJobStatus({
   env = process.env,
   homedir = os.homedir(),
   isAlive = processAlive,
-  bootedAt = Date.now() - os.uptime() * 1000,
+  now = Date.now(),
+  bootedAt = now - os.uptime() * 1000,
 }: ReadHeavyJobStatusOptions): Promise<HeavyJobStatusRead> {
   const file = path.join(defaultHeavyJobQueueDir(env, homedir), HEAVY_JOB_STATUS_FILE_NAME);
   const refused = (reason: string): HeavyJobStatusRead => ({
@@ -126,7 +155,7 @@ export async function readHeavyJobStatus({
   });
   let text: string | null;
   try {
-    text = await readPlainFile(file, HEAVY_JOB_STATUS_MAX_BYTES);
+    text = await readSteadyFile(file, HEAVY_JOB_STATUS_MAX_BYTES);
   } catch (error) {
     return refused(error instanceof RefusedFile ? error.message : "it cannot be read");
   }
@@ -140,6 +169,8 @@ export async function readHeavyJobStatus({
   const result = HeavyJobStatusSchema.safeParse(parsed);
   if (!result.success) return refused("it is not a heavy-job status document");
   if (result.data.version !== 1) return refused(`it uses format version ${result.data.version}`);
+  // A time no clock can show, or one in the future, would defeat the boot check below.
+  if (!timesInRange(result.data, now)) return refused("it has a time that is out of range");
   // Its process ids may now belong to unrelated processes, so nothing in it is current.
   if (result.data.observedAt < bootedAt) return NONE;
   return { status: trimmed(result.data, isAlive), source: "file", error: null };
@@ -154,7 +185,8 @@ const TIMED_OUT: HeavyJobStatusRead = {
 /**
  * Shares reads: an answer is reused for `maxAgeMs`, and while a read is pending no other starts,
  * so a status file on a hung disk ties up at most one file-system thread. A read that takes longer
- * than `timeoutMs` is answered with an error; it keeps its thread until the disk lets go.
+ * than `timeoutMs` is answered with an error; it keeps its thread until the disk lets go, and
+ * until then every request is answered with that error at once.
  */
 export function createHeavyJobStatusReader(
   options: ReadHeavyJobStatusOptions & {
@@ -172,10 +204,14 @@ export function createHeavyJobStatusReader(
   } = options;
   let answered: { at: number; result: HeavyJobStatusRead } | null = null;
   let pending: Promise<HeavyJobStatusRead> | null = null;
+  let pendingSince = 0;
   return {
     read(): Promise<HeavyJobStatusRead> {
       if (answered && now() - answered.at < maxAgeMs) return Promise.resolve(answered.result);
+      // A read already past its limit is stuck; waiting on it again would only add delay.
+      if (pending && now() - pendingSince >= timeoutMs) return Promise.resolve(TIMED_OUT);
       if (!pending) {
+        pendingSince = now();
         pending = read(options).then(
           (result) => {
             answered = { at: now(), result };

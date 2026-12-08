@@ -2313,7 +2313,7 @@ export const ptBR: TranslationResources = {
     next: "próximo",
     yours: "seu",
     unknownThread: "Conversa desconhecida",
-    noThread: "Sem conversa",
+    noThread: "Não veio de uma conversa",
     legendRunning: "em execução",
     legendWaiting: "aguardando desde",
     reason: {

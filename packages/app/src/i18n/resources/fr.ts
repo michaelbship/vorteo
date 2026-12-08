@@ -2302,7 +2302,7 @@ export const fr: TranslationResources = {
     next: "suivant",
     yours: "à vous",
     unknownThread: "Fil inconnu",
-    noThread: "Hors fil",
+    noThread: "Lancé hors d’un fil",
     legendRunning: "en cours",
     legendWaiting: "en attente depuis",
     reason: {

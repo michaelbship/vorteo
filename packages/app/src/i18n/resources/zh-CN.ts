@@ -2312,7 +2312,7 @@ export const zhCN: TranslationResources = {
     next: "下一个",
     yours: "你的",
     unknownThread: "未知线程",
-    noThread: "无线程",
+    noThread: "非来自线程",
     legendRunning: "运行中",
     legendWaiting: "开始等待",
     reason: {

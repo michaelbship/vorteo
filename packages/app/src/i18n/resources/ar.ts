@@ -2274,7 +2274,7 @@ export const ar: TranslationResources = {
     next: "التالي",
     yours: "لك",
     unknownThread: "محادثة غير معروفة",
-    noThread: "بلا محادثة",
+    noThread: "ليس من محادثة",
     legendRunning: "قيد التشغيل",
     legendWaiting: "بانتظار منذ",
     reason: {

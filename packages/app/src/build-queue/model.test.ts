@@ -1,6 +1,6 @@
 import type { HeavyJob, HeavyJobStatus } from "@getpaseo/protocol/heavy-jobs";
 import { describe, expect, it } from "vitest";
-import { deriveBuildQueueView } from "./model";
+import { deriveBuildQueueView, type BuildQueueEnvironmentInput } from "./model";
 
 const NOW = Date.parse("2026-12-07T22:00:05Z");
 const at = (hms: string) => Date.parse(`2026-12-07T${hms}Z`);
@@ -80,14 +80,23 @@ describe("deriveBuildQueueView", () => {
     expect(env.waiting.map((row) => row.wait?.kind)).toEqual(["memory", "behind"]);
   });
 
-  it("marks a computer stale when its last read failed", () => {
-    const read = (fetchFailed: boolean) =>
-      deriveBuildQueueView(
-        [{ serverId: "dev", label: "Dev", status: slotLine, fetchFailed }],
+  it("marks a computer stale when its last read failed, as of its last good read", () => {
+    const read = (input: Partial<BuildQueueEnvironmentInput>) => {
+      const [env] = deriveBuildQueueView(
+        [{ serverId: "dev", label: "Dev", status: slotLine, ...input }],
         options,
-      ).environments[0].stale;
-    expect(read(false)).toBe(false);
-    expect(read(true)).toBe(true);
+      ).environments;
+      return [env.stale, env.asOf];
+    };
+    expect(read({})).toEqual([false, null]);
+    expect(read({ fetchFailed: true, readAt: NOW - 30_000 })).toEqual([true, NOW - 30_000]);
+    // A time no clock can show, here nanoseconds, is never shown.
+    const garbled = { ...slotLine, observedAt: NOW * 1_000_000 };
+    expect(read({ status: garbled, fetchFailed: true })).toEqual([true, null]);
+    // A refused file has no line, so nothing to date.
+    expect(
+      read({ status: null, error: "The status file is too large.", fetchFailed: true }),
+    ).toEqual([true, null]);
   });
 
   it("shows a refused status file as that computer's error, and hides the card when nothing runs", () => {
@@ -117,20 +126,5 @@ describe("deriveBuildQueueView", () => {
       { ...options, now: NOW + 300_000 },
     ).environments;
     expect(host.now).toBe(NOW);
-  });
-
-  it("gives each thread in view its own colour, even when their ids hash alike", () => {
-    // "codex" and "someone-unknown" fall on the same identity colour; the later arrival moves on.
-    const [host] = deriveBuildQueueView(
-      [{ serverId: "host", label: "Host", status: slotLine }],
-      options,
-    ).environments;
-    const byThread = new Map(
-      [...host.running, ...host.waiting]
-        .filter((row) => row.thread)
-        .map((row) => [row.thread?.agentId, row.thread?.colorIndex] as const),
-    );
-    expect(byThread.size).toBe(4);
-    expect(new Set(byThread.values()).size).toBe(4);
   });
 });

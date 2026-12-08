@@ -831,24 +831,20 @@ test("forwarded governance on a create is optional, and an older Dev drops it (#
 });
 
 test("heavy-job status reads documents from queues that know more than this schema", () => {
-  // A budget queue's document, with fields and codes this version does not know.
+  // A newer queue's document, with a kind, a state, a reason and fields this version does not know.
   const status = {
     version: 1,
-    kind: "budget",
+    kind: "pool",
     observedAt: 1_796_680_415_658,
-    budget: { cores: 10, targetPercent: 80, usedPercent: 61.3, roomCores: null, measuredAt: null },
-    memory: { freePercent: 67, floorPercent: 15 },
-    hold: null,
+    slots: 2,
     jobs: [
-      { id: "a", label: "app tests", state: "running", priority: "check", cores: 3, pid: 9 },
+      { id: "a", label: "app tests", state: "running", pid: 9, lane: "fast" },
       {
         id: "b",
         label: "server build",
         state: "paused",
-        priority: "release",
-        wait: { reason: "cooling", text: "A reason added later.", behind: "a" },
-        commandKind: "npm run build",
-        gateVersion: 4,
+        wait: { reason: "cooling", text: "A reason added later.", until: 1_796_680_475_658 },
+        attempts: 2,
       },
     ],
   };

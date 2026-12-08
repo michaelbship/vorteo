@@ -2846,7 +2846,7 @@ export const en = {
     next: "next",
     yours: "yours",
     unknownThread: "Unknown thread",
-    noThread: "No thread",
+    noThread: "Not from a thread",
     legendRunning: "running",
     legendWaiting: "waiting since",
     reason: {

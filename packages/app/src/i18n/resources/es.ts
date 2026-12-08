@@ -2404,7 +2404,7 @@ export const es: TranslationResources = {
     next: "siguiente",
     yours: "tuyo",
     unknownThread: "Hilo desconocido",
-    noThread: "Sin hilo",
+    noThread: "No viene de un hilo",
     legendRunning: "en curso",
     legendWaiting: "en espera desde",
     reason: {

@@ -108,6 +108,7 @@ export function useBuildQueue({
         // The host's clock now: its answer time plus what has passed on this device since.
         hostNow:
           usable && answer.readAt !== null ? answer.readAt + (now - answer.receivedAt) : undefined,
+        readAt: usable && answer.readAt !== null ? answer.readAt : undefined,
       };
     });
     const sessions = useSessionStore.getState().sessions;
