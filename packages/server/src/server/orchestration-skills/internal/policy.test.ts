@@ -58,6 +58,35 @@ it("freezes selections independently and refuses changed package contents", asyn
   await writeFile(path.join(directory, "script.sh"), "Changed code");
   await expect(verifySkillSnapshot(config)).rejects.toThrow("changed after launch");
 });
+it("reads frontmatter Claude accepts and names the skill it cannot verify", async () => {
+  const { home, directory, config } = await setup();
+  // Claude quotes this plain value and loads it; strict YAML reads a nested mapping.
+  await writeFile(
+    path.join(directory, "SKILL.md"),
+    "---\nname: example\ndescription: Read Figma. NOTE: read-only\n---\nTest",
+  );
+  const skill = (await inventorySkills({ home })).skills[0];
+  expect(skill).toMatchObject({ issues: [], description: "Read Figma. NOTE: read-only" });
+  config.profileLaunch!.profile.skillPolicy = { mode: "selected", skills: [skill.identity] };
+  await captureSkillPolicy(config, "claude", { home });
+  expect(await verifySkillSnapshot(config)).toEqual(["example"]);
+  // Claude splits lines on "\n" only, so with CRLF endings it quotes nothing, reads no
+  // frontmatter and answers to the folder name. Reading "notes" here would hide that package.
+  await writeFile(
+    path.join(directory, "SKILL.md"),
+    "---\r\nname: notes\r\ndescription: Notes. NOTE: x\r\n---\r\nTest",
+  );
+  expect((await inventorySkills({ home })).skills[0]).toMatchObject({
+    name: "example",
+    issues: [expect.any(String)],
+  });
+  await writeFile(path.join(directory, "SKILL.md"), "---\ndescription: no name\n---\nTest");
+  const unnamed = (await inventorySkills({ home })).skills[0];
+  config.profileLaunch!.profile.skillPolicy = { mode: "selected", skills: [unnamed.identity] };
+  await expect(captureSkillPolicy(config, "claude", { home })).rejects.toThrow(
+    `example at ${directory}: SKILL.md frontmatter needs a name`,
+  );
+});
 it("refuses unsupported providers and missing selected identities", async () => {
   const { home, config } = await setup();
   await expect(captureSkillPolicy(config, "unknown", { home })).rejects.toThrow("no verified");

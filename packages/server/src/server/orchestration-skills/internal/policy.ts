@@ -156,7 +156,7 @@ export async function captureSkillPolicy(
     if (!skill.sha256 || skill.issues.length || (skill.owner === "plugin" && provider !== "codex"))
       throw new SkillLibraryError(
         "unverified_skill",
-        `Cannot verify a unique provider selector for ${skill.name}`,
+        `Cannot verify a unique provider selector for ${skill.name} at ${skill.path}: ${unverifiedReason(skill)}`,
       );
     const conflicting = observed.some(
       (other) => other.name === skill.name && other.sha256 !== skill.sha256,
@@ -241,6 +241,14 @@ export async function verifySkillSnapshot(
     }
   }
   return [...new Set([...snapshot.skills.map((skill) => skill.name), ...builtins])];
+}
+
+// The launch error is the owner's only clue; name what to fix in the skill itself.
+function unverifiedReason(skill: SkillInstallation): string {
+  const issue = skill.issues[0]?.split("\n")[0]?.trim();
+  if (issue) return issue;
+  if (skill.owner === "plugin") return "plugin skills cannot be pinned for this provider";
+  return "its files could not be read";
 }
 
 async function bundledSkillNames(

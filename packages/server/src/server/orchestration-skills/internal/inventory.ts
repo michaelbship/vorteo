@@ -85,10 +85,59 @@ export async function readPackage(directory: string): Promise<SkillPackage> {
 }
 export function skillMetadata(bytes: Buffer) {
   const text = bytes.toString("utf8");
-  const match = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(text);
+  const match = /^---\r?\n([\s\S]*?)(\r?)\n---(?:\r?\n|$)/.exec(text);
   if (!match)
     throw new SkillLibraryError("metadata", "SKILL.md needs name and description frontmatter");
-  return Metadata.parse(parse(match[1]));
+  const parsed = Metadata.safeParse(parseFrontmatter(match[1], match[2]));
+  if (parsed.success) return parsed.data;
+  // The owner reads this in launch errors and the skill library; name the missing fields.
+  const fields = [...new Set(parsed.error.issues.flatMap((issue) => issue.path.slice(0, 1)))];
+  throw new SkillLibraryError(
+    "metadata",
+    fields.length
+      ? `SKILL.md frontmatter needs a ${fields.map(String).join(" and a ")}`
+      : "SKILL.md needs name and description frontmatter",
+  );
+}
+
+// Claude retries frontmatter that is not valid YAML with plain values holding YAML syntax
+// quoted, so it loads "description: Read Figma. NOTE: read-only". Read it the same way,
+// or a skill Claude loads is refused here as unverifiable and blocks every launch.
+const YAML_SYNTAX = /[{}[\]*&#!|>%@`]|: /;
+function parseFrontmatter(block: string, closingCarriageReturn: string): unknown {
+  try {
+    return parse(block);
+  } catch (error) {
+    try {
+      // Claude's block keeps the last line's ending, so restore it before rewriting.
+      return parse(quotePlainValues(block + closingCarriageReturn));
+    } catch {
+      throw error;
+    }
+  }
+}
+// Split on "\n" only, as Claude does: a CRLF line keeps its "\r", matches nothing and stays
+// unquoted, so both read no frontmatter and name the skill by its folder.
+function quotePlainValues(block: string): string {
+  return block
+    .split("\n")
+    .map((line) => {
+      const match = /^([a-zA-Z_-]+):\s+(\S.*)$/.exec(line);
+      if (!match) return line;
+      const [, key, value] = match;
+      if (/^".*"$|^'.*'$/.test(value) || isFlowList(value) || !YAML_SYNTAX.test(value)) return line;
+      return `${key}: "${value.replaceAll("\\", "\\\\").replaceAll('"', '\\"')}"`;
+    })
+    .join("\n")
+    .replace(/^\t+/gm, (tabs) => "  ".repeat(tabs.length));
+}
+function isFlowList(value: string): boolean {
+  if (!value.startsWith("[") || !value.endsWith("]")) return false;
+  try {
+    return Array.isArray(parse(value));
+  } catch {
+    return false;
+  }
 }
 /**
  * `codexHome` is the CODEX_HOME the session runs with. Codex lists personal, system and plugin

@@ -150,7 +150,14 @@ export function useDraftAgentCreateFlow<TDraftAgent, TCreateResult>({
   // arrive, and observe the original request's failure through shared state.
   const machine = useMemo<DraftAgentMachineState<TDraftAgent>>(() => {
     if (pending?.lifecycle === "abandoned") {
-      return { tag: "draft", errorMessage: "", errorInputsKey: "" };
+      // A failed start keeps its reason, across remounts, until the next send; otherwise
+      // the draft reopens with no sign that nothing ran. A newer form error replaces it.
+      if (localMachine.tag === "draft" && localMachine.errorMessage) return localMachine;
+      return {
+        tag: "draft",
+        errorMessage: pending.errorMessage ?? "",
+        errorInputsKey: formInputsKey,
+      };
     }
     if (pending?.lifecycle === "active" && localMachine.tag === "draft" && initialAttempt) {
       return prepareCreateAttempt({
@@ -263,11 +270,15 @@ export function useDraftAgentCreateFlow<TDraftAgent, TCreateResult>({
 
         await onCreateSuccess({ result: createResult.result, attempt });
       } catch (error) {
+        const failure =
+          error instanceof Error ? error : new Error(t("composer.errors.failedToCreateAgent"));
         dispatch({ type: "CREATE_FAILED" });
-        markPendingCreateLifecycle({ draftId, lifecycle: "abandoned" });
-        onCreateError(
-          error instanceof Error ? error : new Error(t("composer.errors.failedToCreateAgent")),
-        );
+        markPendingCreateLifecycle({
+          draftId,
+          lifecycle: "abandoned",
+          errorMessage: toErrorMessage(failure),
+        });
+        onCreateError(failure);
         throw error;
       }
     },

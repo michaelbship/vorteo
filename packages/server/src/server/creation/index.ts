@@ -41,6 +41,8 @@ export type CreationInput = CreationRequest &
   );
 const RecordSchema = z.object({
   fingerprint: z.string(),
+  /** Workspace requests: the fingerprint without the first agent, which a retry may revise. */
+  placement: z.string().optional(),
   snapshot: CreationSnapshotSchema,
   inFlight: z.enum(["workspace", "agent", "prompt"]).nullable(),
 });
@@ -133,15 +135,22 @@ export class CreationService {
   ): Promise<boolean> {
     // A rejected agent draft can change account, prompt or attachments before
     // retry. Keep its reserved ID, but never replay an ambiguous or started turn.
+    // A new workspace's first agent may be revised the same way once the workspace
+    // exists, provided the workspace part of the request is unchanged.
+    const samePlacement =
+      input.kind === "agent"
+        ? record.snapshot.workspaceId === (input.workspaceId ?? null)
+        : Boolean(record.snapshot.workspace) &&
+          record.placement !== undefined &&
+          record.placement === placementDigest(input.request);
     return (
-      input.kind === "agent" &&
+      samePlacement &&
       !this.active.has(identity) &&
       record.inFlight === null &&
       record.snapshot.phase === "failed" &&
       record.snapshot.failedStage === "agent" &&
       record.snapshot.outcomeUnknown === false &&
       !record.snapshot.agent &&
-      record.snapshot.workspaceId === (input.workspaceId ?? null) &&
       Boolean(record.snapshot.agentId) &&
       !(await input.exists("agent", record.snapshot.agentId!))
     );
@@ -366,6 +375,7 @@ export class CreationService {
 function initialRecord(input: CreationInput, fingerprint: string): Record {
   return {
     fingerprint,
+    ...(input.kind === "workspace" ? { placement: placementDigest(input.request) } : {}),
     inFlight: null,
     snapshot: {
       kind: input.kind,
@@ -377,6 +387,10 @@ function initialRecord(input: CreationInput, fingerprint: string): Record {
       agentId: input.hasAgent ? (input.agentId ?? randomUUID()) : null,
     },
   };
+}
+function placementDigest(request: CreationRequest["request"]): string {
+  const { agent: _agent, firstAgentContext: _firstAgentContext, ...placement } = request;
+  return digest(placement);
 }
 function identityFor(kind: string, key: string): string {
   return digest([kind, key]);
