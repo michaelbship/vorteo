@@ -23,6 +23,7 @@ import {
   type CoordinatorSwapPlan,
 } from "./coordinator-handoff.js";
 import { removeReleaseTree } from "./host-release-retention.js";
+import { checkoutContainment, readInstalledRevision } from "./live-dev/checkout-base.js";
 import { reportedInstallationType } from "./installation-type.js";
 import {
   createLabUpdateJournal,
@@ -302,6 +303,18 @@ export function createLabSelfUpdateRuntime(input: {
     return null;
   }
 
+  /**
+   * A build from a live checkout that lacks the installed build would replace the running daemon
+   * with one made from older code, as after an installer upgrade until the checkout is synced.
+   * When Git cannot tell, as in a shallow clone, the build is allowed, as it always was.
+   */
+  async function buildBlocker(): Promise<string | null> {
+    if (!live || !hostLink) return null;
+    const installed = await readInstalledRevision(hostLink);
+    if (!installed || (await checkoutContainment(live.checkout, installed)) !== "no") return null;
+    return `The live checkout does not contain the installed build (${installed.slice(0, 12)}), so a lab self-update would rebuild the daemon from older code. Bring the installed build into the live checkout first: live-dev sync when the build is on main, otherwise make a local branch at that commit in the source folder and live-dev promote it.`;
+  }
+
   async function inspectSource(): Promise<NonNullable<LabUpdate["source"]>> {
     if (!live) throw new Error("The live checkout is unknown");
     const git = (args: string[]) => gitOutput(live.checkout, args);
@@ -528,6 +541,7 @@ export function createLabSelfUpdateRuntime(input: {
     // Two readiness windows (new release, then rollback) plus restart slack.
     coordinatorDeadlineMs: COORDINATOR_READY_TIMEOUT_MS * 2 + 60_000,
     prune,
+    buildBlocker,
   };
 
   const updates = new LabSelfUpdates(createLabUpdateJournal(directory), ports);

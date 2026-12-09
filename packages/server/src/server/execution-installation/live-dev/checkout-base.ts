@@ -84,24 +84,29 @@ async function isShallow(repository: string): Promise<boolean> {
 }
 
 /**
- * Whether the checkout's HEAD contains `revision`. A commit the repository does not hold is not
- * contained. Null when Git cannot tell: it timed out, or the clone is shallow and the commit may
- * sit behind the cut in its history, where Git answers "not an ancestor" for one that is.
+ * `probably-not` is a shallow clone where Git answers "not an ancestor": usually true, but the
+ * commit can also sit behind the cut in the clone's history. `unknown` is a Git failure.
  */
-export async function checkoutContains(
+export type Containment = "yes" | "no" | "probably-not" | "unknown";
+
+/**
+ * Whether the checkout's HEAD contains `revision`. A commit the repository does not hold is not
+ * contained.
+ */
+export async function checkoutContainment(
   checkout: string,
   revision: string,
-): Promise<boolean | null> {
-  if (!(await repositoryHasCommit(checkout, revision))) return false;
+): Promise<Containment> {
+  if (!(await repositoryHasCommit(checkout, revision))) return "no";
   try {
     await run("git", ["-C", checkout, "merge-base", "--is-ancestor", revision, "HEAD"], {
       timeout: READ_TIMEOUT_MS,
     });
-    return true;
+    return "yes";
   } catch (error) {
     const notAncestor = isRecord(error) && error.code === 1;
-    if (!notAncestor) return null;
-    return (await isShallow(checkout)) ? null : false;
+    if (!notAncestor) return "unknown";
+    return (await isShallow(checkout)) ? "probably-not" : "no";
   }
 }
 
