@@ -10,7 +10,7 @@ import type { Logger } from "pino";
 import type { ServedInstallation } from "../../web-ui.js";
 import type { InstallationConfig } from "../config.js";
 import {
-  checkoutContains,
+  checkoutContainment,
   LiveCheckoutSourceMissing,
   liveCheckoutBase,
   readInstalledRevision,
@@ -244,7 +244,7 @@ export function createLiveDev(options: LiveDevServiceOptions) {
       checkoutExists,
       checkoutHasInstalled:
         installedRevision && checkoutExists
-          ? await checkoutContains(target.paths.checkout, installedRevision)
+          ? await checkoutContainment(target.paths.checkout, installedRevision)
           : null,
       prepared: await exists(path.join(target.paths.root, "prepared-key")),
     };

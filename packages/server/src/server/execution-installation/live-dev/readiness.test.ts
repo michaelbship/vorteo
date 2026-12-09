@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
-  checkoutContains,
+  checkoutContainment,
   LiveCheckoutSourceMissing,
   liveCheckoutBase,
   readInstalledRevision,
@@ -23,7 +23,7 @@ const SERVING: LiveDevFacts = {
   installedRevision: REVISION,
   sourceDirectory: "/srv/vorteo/source",
   checkoutExists: true,
-  checkoutHasInstalled: true,
+  checkoutHasInstalled: "yes",
   preparation: { state: "idle", sourceMissing: false },
   prepared: true,
   server: { state: "ready", detail: null },
@@ -57,7 +57,7 @@ describe("live dev readiness", () => {
   });
 
   it("keeps a Lab live when its checkout lacks the installed build, and says so", () => {
-    const requirements = liveDevRequirements({ ...SERVING, checkoutHasInstalled: false });
+    const requirements = liveDevRequirements({ ...SERVING, checkoutHasInstalled: "no" });
     expect(liveBlocker(requirements)).toBeNull();
     expect(requirements.find((requirement) => requirement.id === "source")?.detail).toBeTruthy();
   });
@@ -119,9 +119,9 @@ describe("live checkout starting point", () => {
 
   it("reads a commit the live checkout does not hold as not contained", async () => {
     const { origin, source, published } = installation();
-    await expect(checkoutContains(source, published)).resolves.toBe(true);
+    await expect(checkoutContainment(source, published)).resolves.toBe("yes");
     git(origin, "commit", "--quiet", "--allow-empty", "-m", "built elsewhere");
-    await expect(checkoutContains(source, git(origin, "rev-parse", "HEAD"))).resolves.toBe(false);
+    await expect(checkoutContainment(source, git(origin, "rev-parse", "HEAD"))).resolves.toBe("no");
   });
 
   it("refuses a commit that arrived without its history", async () => {

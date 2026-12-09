@@ -71,6 +71,7 @@ function fakePorts(changes: Partial<LabUpdatePorts> = {}) {
   const calls: string[] = [];
   const state = {
     blocker: null as string | null,
+    buildBlocker: null as string | null,
     host: "/releases/old",
     coordinator: "/releases/old",
     restarts: [] as Array<{ id: string; state: LabHostRestartState }>,
@@ -81,6 +82,7 @@ function fakePorts(changes: Partial<LabUpdatePorts> = {}) {
   const ports: LabUpdatePorts = {
     now: () => new Date("2026-11-05T12:00:00Z"),
     blocker: async () => state.blocker,
+    buildBlocker: async () => state.buildBlocker,
     conflict: () => null,
     inspectSource: async () => ({
       checkout: "/live/source",
@@ -137,6 +139,10 @@ test("Stable refuses; Lab approves, builds, restarts Host, then swaps the coordi
     /only when the installation type is Lab/,
   );
   state.blocker = null;
+  // A live checkout behind the installed build would rebuild the daemon from older code.
+  state.buildBlocker = "The live checkout does not contain the installed build.";
+  await expect(updates.request({}, "host-agent")).rejects.toThrow(/installed build/);
+  state.buildBlocker = null;
 
   const requested = await updates.request({ requester: "Lab thread" }, "host-agent");
   expect(requested).toMatchObject({
@@ -175,6 +181,11 @@ test("Stable refuses; Lab approves, builds, restarts Host, then swaps the coordi
   expect(finished.status).toBe("succeeded");
   expect(finished.previous).toEqual({ host: "/releases/old", coordinator: "/releases/old" });
   expect(calls).toContain("prune");
+  // The way back stays open while a new build is refused.
+  state.buildBlocker = "The live checkout does not contain the installed build.";
+  await expect(updates.request({ rollbackOf: requested.id }, "host-agent")).resolves.toMatchObject({
+    status: "approved",
+  });
 });
 
 test("a failed Host restart reselects the previous release and never swaps the coordinator", async () => {
