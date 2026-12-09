@@ -186,6 +186,7 @@ Codex MultiAgentV2 real tests use local Codex authentication rather than the Ope
 
 - Server: `packages/server/src/test-utils/vitest-setup.ts` loads `.env.test`, sets `PASEO_SUPERVISED=0`, and disables Git/SSH prompts. Add new global env shims here, not in individual tests.
 - App: `packages/app/vitest.setup.ts` provides `expo`/`__DEV__` shims and stubs a few native-only modules (`react-native-unistyles`, `react-native-svg`, `expo-linking`, `@xterm/addon-ligatures`). Stubbing here is for modules that have no meaningful Node behavior — not a license to mock app code.
+- App unit test files share their worker's loaded modules (`isolate: false`): a module is imported once per worker, not once per file, and module state such as a store outlives the file. A test resets the state it depends on before it runs and puts back what it changes on the page or on globals. The setup file restores timers, `vi.stubGlobal`, `vi.stubEnv` and mock call records after every file. A file that calls `vi.mock`, `vi.doMock`, `vi.unmock`, `vi.doUnmock` or `vi.resetModules` runs in a fresh process instead: `packages/app/vitest.isolation.ts` reads each file and sorts it into the `unit`, `unit-page` (a `@vitest-environment` directive) or `unit-isolated` project. The three run in turn because the runner keeps a worker only while the next file needs the same environment. A file that leaks state it cannot restore goes in that module's `OWN_PROCESS_FILES` with the reason. To look for order dependence, run with `--sequence.shuffle.files`.
 
 ## Running tests locally
 

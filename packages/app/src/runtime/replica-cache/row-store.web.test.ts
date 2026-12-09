@@ -7,8 +7,10 @@ import { expect, it, vi } from "vitest";
 import { runReplicaRowStoreContract } from "./row-store.contract";
 import { createIndexedDbReplicaRowStore } from "./row-store.web";
 
-globalThis.indexedDB = fakeIndexedDb;
-globalThis.IDBKeyRange = FakeIDBKeyRange;
+// Stubbed, not assigned: the shared setup file removes stubs after this file, so later files in
+// the worker do not find a browser database.
+vi.stubGlobal("indexedDB", fakeIndexedDb);
+vi.stubGlobal("IDBKeyRange", FakeIDBKeyRange);
 
 let databaseSequence = 0;
 
