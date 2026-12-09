@@ -909,7 +909,7 @@ export class FileBootstrapRequestJournal implements BootstrapRequestJournal {
       return journalKernel().lock(descriptor, this.lockWaitMs, file);
     } catch (error) {
       if (!(error instanceof JournalLockUnenforced)) throw bootstrapStorageBusy();
-      const refusal = `Bootstrap storage lock is not enforced for ${this.directory}. Nothing was changed. Keep installation state on a local disk; if it already is, update Vorteo.`;
+      const refusal = `Bootstrap storage lock is not enforced for ${this.directory}. Nothing was changed. Keep installation state on a local disk; if it already is, update Vorteo with the installer command.`;
       if (!unenforcedLocksReported.has(this.directory)) {
         unenforcedLocksReported.add(this.directory);
         process.stderr.write(`${refusal}\n`);

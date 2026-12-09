@@ -222,8 +222,8 @@ test("off macOS the journal lock still comes from the Python helper", () => {
   }
   const flags = recordOpenFlags(countOffMacOS);
   expect(wasFreeInside).toBe(false);
-  expect(started.length).toBeGreaterThan(0);
-  expect(new Set(started)).toEqual(new Set(["/usr/bin/python3"]));
+  // One start publishes the new lock file already locked, one serves the second transaction.
+  expect(started).toEqual(["/usr/bin/python3", "/usr/bin/python3"]);
   expect(flags.filter((value) => (value & lockDuringOpen) !== 0)).toEqual([]);
 });
 
