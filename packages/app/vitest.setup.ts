@@ -6,17 +6,19 @@ import React from "react";
 // does not undo a file's stubs before the next file. This file runs again before every test
 // file, so the hook below puts back what any file may have changed for the whole worker.
 afterAll(async () => {
+  vi.useRealTimers();
+  // Stubs go first: a file may have stubbed `document` itself, and the page work below must see
+  // the real one, or none.
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+  vi.clearAllMocks();
   // Page files also share one document: unmount what the testing library rendered and empty the
   // page, so a later file's whole-page query does not find an earlier file's content.
-  if (typeof document !== "undefined") {
+  if (typeof document !== "undefined" && document.body) {
     const { cleanup } = await import("@testing-library/react");
     cleanup();
     document.body.replaceChildren();
   }
-  vi.useRealTimers();
-  vi.unstubAllGlobals();
-  vi.unstubAllEnvs();
-  vi.clearAllMocks();
 });
 
 const globalWithTestShims = globalThis as typeof globalThis & Record<string, unknown>;
