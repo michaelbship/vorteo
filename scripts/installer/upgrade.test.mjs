@@ -484,6 +484,25 @@ describe("upgrade", () => {
     expect(box.state.restarts[0]).toBe(`gui/501/local.vorteo.${ID}.host`);
   });
 
+  test("a session host job that is loaded without its file also keeps the Host off such a release", async () => {
+    const box = machine({
+      rules: [
+        [
+          (command, args) =>
+            command === "launchctl" && args[0] === "print" && args[1].endsWith(".session-host"),
+          "loaded",
+        ],
+      ],
+    });
+    const { plan } = await upgradePlan(box.context);
+    const refused = await apply(box.context, plan);
+    expect(refused.ok).toBe(false);
+    expect(refused.failure.step).toBe("upgrade-host");
+    expect(refused.failure.message).toContain("has no session host");
+    expect(realpathSync(box.paths.hostReleaseLink)).toBe(realpathSync(box.paths.release));
+    expect(box.state.restarts).toEqual([]);
+  });
+
   test("a coordinator that does not start returns to the previous release, and a rerun resumes", async () => {
     const box = machine({ coordinatorStarts: false });
     const { plan } = await upgradePlan(box.context);

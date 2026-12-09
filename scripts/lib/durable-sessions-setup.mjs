@@ -51,8 +51,8 @@ function runsThroughReleaseLink(config) {
   const link = config.deployment?.hostReleaseLink;
   return (
     typeof link === "string" &&
-    typeof validation.entrypoint === "string" &&
-    validation.entrypoint.startsWith(`${link}${path.sep}`)
+    validation.entrypoint ===
+      path.join(link, "packages/server/dist/scripts/supervisor-entrypoint.js")
   );
 }
 

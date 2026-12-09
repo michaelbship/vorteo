@@ -531,7 +531,7 @@ export async function hostRelease(context, { revision, outcome, buildOnly = fals
       });
       return true;
     }
-    assertSessionHostRelease({ plan, manager }, release);
+    await assertSessionHostRelease({ plan, manager }, release);
     pointLink(plan.paths.hostReleaseLink, release);
     await manager.restart(plan.services.host);
     const commandMessage = installCommand({

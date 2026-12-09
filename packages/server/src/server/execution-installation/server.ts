@@ -782,6 +782,9 @@ export function createInstallationServer(
     conflict: () => restartBlocker("upgrade"),
     coordinatorFollowConflict: () => restartBlocker("follow"),
     delegationGrant,
+    // Asked fresh for each restore: a cached reading could miss a job installed a moment ago.
+    sessionHostInstalled: async () =>
+      (await executor.inspectSessionHost?.(false))?.installed ?? false,
   });
   const requireReleaseRuntime = () => {
     if (!releaseRuntime) throw new RestartRequestError("Upgrades and snapshots are unavailable");

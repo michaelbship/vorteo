@@ -1908,15 +1908,17 @@ test("repair-projects-folder-worktree-links rewrites old Dev links once, with ba
  * `installerMade` lays the configuration out as the one-command installer does: no Host source
  * updates, and a Host that starts through `deployment.hostReleaseLink`.
  */
-function durableSessionsFixture({ sourceUpdates = true, installerMade = false } = {}) {
+function durableSessionsFixture({
+  sourceUpdates = true,
+  installerMade = false,
+  hostProgram = "packages/server/dist/scripts/supervisor-entrypoint.js",
+} = {}) {
   const root = mkdtempSync(path.join(os.tmpdir(), "durable-sessions-setup-"));
   const hostHome = path.join(root, "state/host");
   mkdirSync(hostHome, { recursive: true });
   const configFile = path.join(root, "coordinator.json");
   const hostReleaseLink = path.join(root, "releases/host-current");
-  const entrypoint = installerMade
-    ? path.join(hostReleaseLink, "packages/server/dist/scripts/supervisor-entrypoint.js")
-    : "/e";
+  const entrypoint = installerMade ? `${hostReleaseLink}/${hostProgram}` : "/e";
   writeFileSync(
     configFile,
     JSON.stringify({
@@ -2197,6 +2199,19 @@ test("enabling durable sessions changes nothing without a Host release link, a m
       enableDurableSessions({ root: unconfigured.root, fetch: untouched.fetch, ...quiet }),
     ).rejects.toThrow("one-time Host setup");
     expect(untouched.calls()).toEqual([]);
+    // The installer's link counts only when the Host daemon itself starts through it.
+    const elsewhere = durableSessionsFixture({
+      installerMade: true,
+      hostProgram: "../elsewhere/packages/server/dist/scripts/supervisor-entrypoint.js",
+    });
+    try {
+      await expect(
+        enableDurableSessions({ root: elsewhere.root, fetch: untouched.fetch, ...quiet }),
+      ).rejects.toThrow("one-time Host setup");
+      expect(untouched.calls()).toEqual([]);
+    } finally {
+      rmSync(elsewhere.root, { recursive: true, force: true });
+    }
 
     const different = fakeCoordinator({
       hostHome: fixture.hostHome,

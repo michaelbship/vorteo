@@ -803,7 +803,7 @@ async function waitFor(s, probe, timeoutMs) {
 
 async function hostStep(s) {
   assertNoInterfaceUpgrade(s);
-  assertSessionHostRelease({ plan: s.install.plan, manager: s.manager }, s.plan.release);
+  await assertSessionHostRelease({ plan: s.install.plan, manager: s.manager }, s.plan.release);
   const { connectInstallationDaemon } = await modules(s);
   const current = config(s);
   await switchService(s, {

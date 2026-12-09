@@ -17,11 +17,14 @@ export function sessionHostService(plan) {
 
 /**
  * Throws before a Host release is selected when the session host job is installed and
- * `release` cannot run it. Removing the job needs durable sessions off and no hosted
- * session, so an older release never meets a live host.
+ * `release` cannot run it. The job counts as installed when its file exists or the service
+ * manager has it loaded, as uninstall decides. Removing the job needs durable sessions off and
+ * no hosted session, so an older release never meets a live host.
  */
-export function assertSessionHostRelease({ plan, manager }, release) {
-  if (!manager.file || !existsSync(manager.file(sessionHostService(plan)))) return;
+export async function assertSessionHostRelease({ plan, manager }, release) {
+  if (!manager.file) return;
+  const service = sessionHostService(plan);
+  if (!existsSync(manager.file(service)) && !(await manager.isRegistered(service))) return;
   if (existsSync(path.join(release, SESSION_HOST_ENTRYPOINT))) return;
   throw new InstallerError(
     `Release ${path.basename(release)} has no session host, and this installation's session host job is installed.`,

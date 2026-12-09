@@ -354,6 +354,18 @@ test("plans require a Host release link, Host startup validation and the Host jo
       },
     },
   });
+  // Only the supervisor entrypoint itself counts, as for Host source updates: another program
+  // under the link is not the Host daemon the link selects.
+  await refuse({
+    ...installer,
+    host: {
+      ...installer.host,
+      startupValidation: {
+        ...installer.host.startupValidation!,
+        entrypoint: `${CURRENT}/../elsewhere/packages/server/dist/scripts/supervisor-entrypoint.js`,
+      },
+    },
+  });
   await refuse(
     installerConfig({
       deployment: {
