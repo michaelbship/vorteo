@@ -160,6 +160,18 @@ it("reports a failed live interface through Host status and the single notice, e
   ).toBe("healthy");
   expect(systemAttentionCount(state)).toBe(1);
   expect(systemAttentionCount({ ...state, unlocked: false })).toBe(0);
+  // A Lab with no address the dev server admits is a fault too, though nothing ever started.
+  const unavailable = {
+    ...liveDev,
+    available: false,
+    reason: "Live dev mode needs the installation's private .ts.net HTTPS address.",
+    server: { state: "stopped" as const, detail: null },
+  };
+  const stranded = { ...state, liveDev: unavailable };
+  expect(systemAttentionCount(stranded)).toBe(1);
+  expect(systemEnvironmentState({ target: "host", snapshot, installation: stranded }).status).toBe(
+    "attention",
+  );
 });
 
 // #639: a failure counts until a later success on the same target or the owner's dismissal.

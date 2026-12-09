@@ -15,6 +15,22 @@ The coordinator serves the interface and Installation controls, so live mode liv
 
 A signed-in owner on the normal HTTPS address automatically moves from a published page to the live interface when the coordinator can serve it. The app reloads the current URL, retaining the workspace or settings route. The explicit safe-interface choice and local recovery address stay static.
 
+## Readiness
+
+Choosing Lab is not enough to see the live interface; the coordinator needs five things, in this order. `live-dev/query` returns them as `requirements`, each with `met` and a `detail`. A requirement behind an unmet one reports that it waits, so the first unmet entry is the one to fix. A met requirement can carry a `detail` too: a note about something that does not stop the live interface.
+
+1. **Installation type is Lab.**
+2. **Address the dev server admits.** The same rule as `available`: the canonical or recovery origin is a `*.ts.net` HTTPS origin.
+3. **Installed build available to start from.** The live interface must match the running daemon, so a new live checkout starts from the commit the installed Host release names in `.installer-release.json`. When the source folder lacks that commit, the coordinator fetches it from `origin`. A named commit found in neither is refused and the checkout is not created; it does not fall back to `main`. The requirement is unmet only after that search has failed, and the detail names the commit and the folder to fetch it into. Once the commit is there the coordinator starts the checkout by itself, within a few seconds. A release whose marker is absent or names no commit starts from `origin/main`, as before.
+4. **Live checkout prepared.**
+5. **Live dev server running.**
+
+An existing live checkout is never moved. When its `HEAD` does not contain the installed commit, as after an installer upgrade until `live-dev sync` runs, the third requirement stays met and carries a note: the live interface is served and can differ from the daemon. A lab self-update is not a remedy for that, because it rebuilds the daemon from the checkout's older code. In a shallow clone Git cannot always tell whether a commit is contained; then no note is shown.
+
+An installer upgrade built from a checkout other than the installation's source folder fetches the installed commit into that folder as `refs/vorteo/installed/<commit>` and checks the ref exists. A failed fetch does not fail the upgrade; the step says so and readiness reports the missing commit when a Lab next starts. Rerunning the installer at the commit that is already installed plans no release step and records nothing.
+
+`installation-type/query` adds `liveBlocker`: the first unmet requirement's detail when the type is Lab, otherwise null. The reply to a type change is judged from the type just written. General settings show it under the installation type as "Lab is not live yet" and refresh it while it lasts, the Live development card names the requirement and shows any notes, and System health counts a Lab whose address cannot run live mode.
+
 ## The safe interface
 
 A broken live edit must never lock the owner out of the interface they use to fix it.
@@ -64,4 +80,4 @@ On an installation whose [type](execution-installation.md#installation-type-and-
 
 ## Compatibility
 
-New owner routes and the `liveDev` capability field are additions. Older interfaces never call them and see the static interface. Reliable mode behaves exactly as before. The state file is absent on existing installations, which reads as Reliable. The installation type, lab update routes and the `labSelfUpdate` capability are additions too: an absent `installation-type.json` reads as Stable, which refuses lab self-updates, and a coordinator without them answers 404.
+New owner routes and the `liveDev` capability field are additions. Older interfaces never call them and see the static interface. Reliable mode behaves exactly as before. The state file is absent on existing installations, which reads as Reliable. The `requirements` list and `liveBlocker` are optional additions; an interface that predates them shows the status as before. The installation type, lab update routes and the `labSelfUpdate` capability are additions too: an absent `installation-type.json` reads as Stable, which refuses lab self-updates, and a coordinator without them answers 404.

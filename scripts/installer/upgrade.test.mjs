@@ -8,6 +8,7 @@ import {
   rmSync,
   symlinkSync,
   writeFileSync,
+  cpSync,
 } from "node:fs";
 import path from "node:path";
 import { describe, expect, test } from "vitest";
@@ -501,6 +502,19 @@ describe("upgrade", () => {
     expect(refused.failure.message).toContain("has no session host");
     expect(realpathSync(box.paths.hostReleaseLink)).toBe(realpathSync(box.paths.release));
     expect(box.state.restarts).toEqual([]);
+  });
+
+  test("an upgrade built from another checkout records its commit in the installation's source folder", async () => {
+    const { context, paths } = machine();
+    const elsewhere = path.join(context.home, "combined");
+    cpSync(paths.source, elsewhere, { recursive: true });
+    const { plan } = await upgradePlan(context, { source: elsewhere });
+    const { ok, failure } = await apply(context, plan);
+    expect(failure).toBeUndefined();
+    expect(ok).toBe(true);
+    expect(context.run.commands()).toContain(
+      `git -C ${paths.source} fetch --no-tags --no-prune ${elsewhere} +${NEW}:refs/vorteo/installed/${NEW}`,
+    );
   });
 
   test("a coordinator that does not start returns to the previous release, and a rerun resumes", async () => {

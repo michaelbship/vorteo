@@ -338,16 +338,23 @@ export function systemHealthItems(
       cardHost: "host",
       needsUnlock: true,
     });
-  if (state.liveDev?.mode === "live" && state.liveDev.server.state === "failed")
-    items.push({
-      id: "live-dev",
-      label: "Live development server",
-      status: "Failed",
-      count: 1,
-      settingId: "maintenance.installation.deliveryMode",
-      pane: "system.overview",
-    });
+  const live = liveDevHealthItem(state.liveDev);
+  if (live) items.push(live);
   return items;
+}
+
+/** A Lab that cannot run live mode at all is as much a fault as a failed dev server. */
+function liveDevHealthItem(liveDev: InstallationSystemState["liveDev"]): SystemHealthItem | null {
+  if (liveDev?.mode !== "live") return null;
+  if (liveDev.available && liveDev.server.state !== "failed") return null;
+  return {
+    id: "live-dev",
+    label: liveDev.available ? "Live development server" : "Live development",
+    status: liveDev.available ? "Failed" : "Unavailable",
+    count: 1,
+    settingId: "maintenance.installation.deliveryMode",
+    pane: "system.overview",
+  };
 }
 
 /** Health items the sidebar asks about elsewhere: pending instruction changes are Open questions. */

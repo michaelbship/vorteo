@@ -96,6 +96,7 @@ import {
   CustomDomainUnavailable,
 } from "./custom-domain.js";
 import { launchHandoff } from "./coordinator-handoff.js";
+import { liveBlocker } from "./live-dev/readiness.js";
 import { LiveDevStateError } from "./live-dev/state.js";
 import { createInstallationProfiles } from "./profiles/runtime.js";
 import { createInstallationNameStore } from "./installation-name.js";
@@ -3008,7 +3009,12 @@ export function createInstallationServer(
   const installationTypeStatus = async () => {
     const record = await reportedInstallationType(config.stateDir);
     const reason = await labRuntime.blocker();
+    // The live dev service caches the type between polls; a reply to a change must not be
+    // judged from the type it replaced.
+    await liveDev.sync();
+    const live = await liveDev.status();
     return {
+      liveBlocker: live.requirements ? liveBlocker(live.requirements) : null,
       type: record.type,
       revision: record.revision,
       changedAt: record.changedAt,
