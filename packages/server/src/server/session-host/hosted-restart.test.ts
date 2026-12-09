@@ -35,7 +35,11 @@ afterEach(async () => {
 
 function scratch(prefix: string): string {
   const dir = mkdtempSync(join(tmpdir(), prefix));
-  cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+  // A worker the test crashed, or the host, can still be writing here for a moment; removing a
+  // directory that gains a file meanwhile fails with ENOTEMPTY unless it is retried.
+  cleanups.push(() =>
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }),
+  );
   return dir;
 }
 
