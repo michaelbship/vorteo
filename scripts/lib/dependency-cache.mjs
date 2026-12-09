@@ -146,10 +146,10 @@ function cloneWholeFolder(from, to) {
  * One call for the whole folder took 2.3 s for an install of 165,000 entries that `cp -c -R`
  * cloned file by file in 25 s. Both give the same tree: every file a copy-on-write clone,
  * every link and permission kept. One difference: the one call keeps each folder's
- * modification time, where `cp` makes every folder new. npm trusts its hidden lockfile
- * (node_modules/.package-lock.json) only while no package folder is newer than it, so after a
- * one-call clone npm trusts that file, as it does after a plain `npm ci`; after `cp` it read
- * the folders from disk instead.
+ * modification time, where `cp` makes every folder new. npm still reads the folders from
+ * disk either way: it trusts its hidden lockfile (node_modules/.package-lock.json) only while
+ * no package folder is newer, that check follows links, and our own packages are links to
+ * checkout folders that are always newer than a stored lockfile.
  * Where the call is refused (another volume, a file system without clones, no Perl), the
  * file-by-file clone runs instead, as before. `to` must not exist: neither route may touch
  * a folder that was already there.
