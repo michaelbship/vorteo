@@ -1,0 +1,7 @@
+### Maintenance
+
+- Host release builds compile the shared packages, the server and the command-line tool with the native TypeScript compiler, which the typecheck already uses. On one Mac under load the compile step took 56 seconds instead of 139 for the same commit, and every compiled JavaScript file was byte for byte the same. If the native compiler cannot start or fails, the classic compiler runs instead. Published packages, CI and the commit hook still use the classic compiler.
+
+## Maintenance review
+
+Added the December 8 entry on Host release builds to the customizations inventory. New `scripts/compile-typescript.mjs` chooses the compiler: classic unless `VORTEO_BUILD_COMPILER=native`, which only `buildRelease` sets (an owner's own setting wins). The nine build scripts that `build:server` runs call it instead of `tsc`. Compared for one commit, pinned preview `7.0.0-dev.20260423.1`: 1,875 JavaScript files identical; of 1,566 declaration files 255 differ: 207 in order or punctuation only, 41 lose a doc comment, 7 differ in code, among them one that keeps a `@server/` path alias a consumer cannot resolve and one index signature in place of three named keys; 1,082 source maps differ in 0.3% of their position entries. That is why nothing that ships declarations selects the native compiler. Nothing in the daemon reads source maps at run time, and published packages exclude them. Not tried on Linux or Windows; the default there is unchanged. README overview and onboarding are unchanged.

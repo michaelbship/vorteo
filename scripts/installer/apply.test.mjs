@@ -14,6 +14,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, test } from "vitest";
+import { compileTypeScript } from "../compile-typescript.mjs";
 import { applyPlan, installationStatus, repair, uninstall } from "./apply.mjs";
 import { fakeContext, fakeRunner } from "./fakes.mjs";
 import { AGENT_SCRIPT, buildRelease, INSTALLATION_SKILL } from "./host-installation.mjs";
@@ -475,6 +476,67 @@ describe("release build", () => {
   function scriptsOf(file) {
     return JSON.parse(readFileSync(path.join(REPOSITORY, file), "utf8")).scripts;
   }
+
+  // A Host release runs the compiled JavaScript and publishes no declarations, so its build
+  // may use the native compiler; everything else keeps the classic one.
+  test("asks for the native compiler, which the build scripts honour with a fallback", async () => {
+    const root = mkdtempSync(path.join(os.tmpdir(), "vorteo-release-build-"));
+    const run = fakeRunner();
+    try {
+      await buildRelease({
+        release: path.join(root, "releases", "abc"),
+        revision: "abc",
+        sourceDirectory: root,
+        logDir: path.join(root, "logs"),
+        runCommand: run,
+      });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+    const serverBuild = run.calls.find((call) => call.args.join(" ") === "run build:server");
+    expect(serverBuild.options.env.VORTEO_BUILD_COMPILER).toBe("native");
+
+    const compileWith = (env, outcome) => {
+      const ran = [];
+      const code = compileTypeScript(["-p", "tsconfig.json"], {
+        env,
+        log: () => {},
+        run: (compiler, args) => {
+          ran.push(compiler);
+          expect(args).toEqual(["-p", "tsconfig.json"]);
+          const result = outcome[compiler];
+          if (result instanceof Error) throw result;
+          return result;
+        },
+      });
+      return { ran, code };
+    };
+    const native = { VORTEO_BUILD_COMPILER: "native" };
+    expect(compileWith({}, { classic: 0 })).toEqual({ ran: ["classic"], code: 0 });
+    expect(compileWith(native, { native: 0 })).toEqual({ ran: ["native"], code: 0 });
+    expect(compileWith(native, { native: 2, classic: 0 })).toEqual({
+      ran: ["native", "classic"],
+      code: 0,
+    });
+    expect(compileWith(native, { native: new Error("not installed"), classic: 2 })).toEqual({
+      ran: ["native", "classic"],
+      code: 2,
+    });
+    // Every compile that build:server runs goes through the script that makes that choice.
+    for (const [file, names] of [
+      ["packages/protocol/package.json", ["build"]],
+      ["packages/relay/package.json", ["build"]],
+      ["packages/client/package.json", ["build"]],
+      ["packages/highlight/package.json", ["build"]],
+      ["packages/plugin/package.json", ["build"]],
+      ["packages/cli/package.json", ["build"]],
+      ["packages/server/package.json", ["build:lib", "build:scripts", "build:factory-contracts"]],
+    ])
+      for (const name of names) {
+        expect(scriptsOf(file)[name], `${file} ${name}`).toContain("compile-typescript.mjs -p ");
+        expect(scriptsOf(file)[name], `${file} ${name}`).not.toMatch(/(^|&& )tsc -p /);
+      }
+  });
 
   // build:server, build:app-deps and build:web each compiled protocol, relay, client,
   // highlight and plugin: three times per release, about a minute of every install.

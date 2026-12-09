@@ -107,8 +107,12 @@ export async function buildRelease({
   ];
   // The server compiler exceeds Node's 2 GiB default on smaller macOS machines.
   // Keep an explicit owner setting last so it can override this build-only default.
+  // A release runs the compiled JavaScript and publishes no declarations, so its packages
+  // compile with the native compiler (scripts/compile-typescript.mjs, which falls back to the
+  // classic one). An explicit owner setting wins here too.
   const buildEnvironment = {
     NODE_OPTIONS: ["--max-old-space-size=4096", process.env.NODE_OPTIONS].filter(Boolean).join(" "),
+    VORTEO_BUILD_COMPILER: process.env.VORTEO_BUILD_COMPILER ?? "native",
   };
   for (const [args, log] of steps)
     await build("npm", args, release, path.join(logDir, log), buildEnvironment, runCommand);
