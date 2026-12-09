@@ -28,6 +28,8 @@ import {
 } from "./upgrade.mjs";
 
 const OLD = "a".repeat(40);
+/** Where a built release carries the session host; see session-host/host-files.ts. */
+const SESSION_HOST_ENTRYPOINT = "packages/server/dist/scripts/session-host-entrypoint.js";
 const NEW = "b".repeat(40);
 const ID = "00000000-0000-4000-8000-0000000000aa";
 
@@ -452,6 +454,54 @@ describe("upgrade", () => {
       });
     },
   );
+
+  test("an installed session host job keeps the Host off a release without the session host", async () => {
+    const box = machine();
+    const plist = path.join(
+      box.context.home,
+      "Library/LaunchAgents",
+      `local.vorteo.${ID}.session-host.plist`,
+    );
+    mkdirSync(path.dirname(plist), { recursive: true });
+    writeFileSync(plist, "installed");
+    const { plan } = await upgradePlan(box.context);
+    const refused = await apply(box.context, plan);
+    expect(refused.ok).toBe(false);
+    expect(refused.failure.step).toBe("upgrade-host");
+    expect(refused.failure.message).toContain("has no session host");
+    expect(refused.failure.fix).toContain("remove the session host job");
+    // The Host still runs the previous release, and nothing was restarted.
+    expect(realpathSync(box.paths.hostReleaseLink)).toBe(realpathSync(box.paths.release));
+    expect(box.state.restarts).toEqual([]);
+
+    // The same upgrade goes through once the release carries the session host.
+    const next = path.join(box.paths.host, "releases", NEW);
+    mkdirSync(path.dirname(path.join(next, SESSION_HOST_ENTRYPOINT)), { recursive: true });
+    writeFileSync(path.join(next, SESSION_HOST_ENTRYPOINT), "");
+    const resumed = await apply(box.context, plan);
+    expect(resumed.failure).toBeUndefined();
+    expect(realpathSync(box.paths.hostReleaseLink)).toBe(realpathSync(next));
+    expect(box.state.restarts[0]).toBe(`gui/501/local.vorteo.${ID}.host`);
+  });
+
+  test("a session host job that is loaded without its file also keeps the Host off such a release", async () => {
+    const box = machine({
+      rules: [
+        [
+          (command, args) =>
+            command === "launchctl" && args[0] === "print" && args[1].endsWith(".session-host"),
+          "loaded",
+        ],
+      ],
+    });
+    const { plan } = await upgradePlan(box.context);
+    const refused = await apply(box.context, plan);
+    expect(refused.ok).toBe(false);
+    expect(refused.failure.step).toBe("upgrade-host");
+    expect(refused.failure.message).toContain("has no session host");
+    expect(realpathSync(box.paths.hostReleaseLink)).toBe(realpathSync(box.paths.release));
+    expect(box.state.restarts).toEqual([]);
+  });
 
   test("a coordinator that does not start returns to the previous release, and a rerun resumes", async () => {
     const box = machine({ coordinatorStarts: false });

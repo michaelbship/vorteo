@@ -155,7 +155,12 @@ function hostUpdate(id: string, status: RestartJob["status"]): RestartJob {
   } as RestartJob;
 }
 
-function runtime(jobs: RestartJob[], legacy = legacyInstallation(), run?: CommandRunner) {
+function runtime(
+  jobs: RestartJob[],
+  legacy = legacyInstallation(),
+  run?: CommandRunner,
+  sessionHostInstalled?: () => Promise<boolean>,
+) {
   return createReleaseUpgradeRuntime({
     config: legacy.config,
     configFile: legacy.configFile,
@@ -164,6 +169,7 @@ function runtime(jobs: RestartJob[], legacy = legacyInstallation(), run?: Comman
     logger: createTestLogger(),
     entrypoint: path.join(legacy.release, COORDINATOR),
     ...(run ? { run } : {}),
+    ...(sessionHostInstalled ? { sessionHostInstalled } : {}),
   });
 }
 
@@ -333,6 +339,19 @@ test("an approved source upgrade holds off release upgrades and snapshot restore
   await expect(
     upgrades.restore({ id: "20261107T120000Z", parts: ["coordinator-state"] }),
   ).rejects.toThrow("running upgrade");
+});
+
+test("a snapshot restore is refused while the session host job is installed", async () => {
+  // A restore replaces the Host home, which holds the session host's socket, token and the
+  // account folders its running providers use.
+  const hosted = runtime([], installerInstallation(), undefined, async () => true);
+  await expect(
+    hosted.restore({ id: "20261107T120000Z", parts: ["coordinator-state"] }),
+  ).rejects.toThrow("Remove the session host job before restoring");
+  const plain = runtime([], installerInstallation(), undefined, async () => false);
+  await expect(
+    plain.restore({ id: "20261107T120000Z", parts: ["coordinator-state"] }),
+  ).rejects.not.toThrow("session host");
 });
 
 test("an approved release upgrade holds off source upgrades", async () => {

@@ -1904,16 +1904,27 @@ test("repair-projects-folder-worktree-links rewrites old Dev links once, with ba
   }
 });
 
-function durableSessionsFixture({ sourceUpdates = true } = {}) {
+/**
+ * `installerMade` lays the configuration out as the one-command installer does: no Host source
+ * updates, and a Host that starts through `deployment.hostReleaseLink`.
+ */
+function durableSessionsFixture({
+  sourceUpdates = true,
+  installerMade = false,
+  hostProgram = "packages/server/dist/scripts/supervisor-entrypoint.js",
+} = {}) {
   const root = mkdtempSync(path.join(os.tmpdir(), "durable-sessions-setup-"));
   const hostHome = path.join(root, "state/host");
   mkdirSync(hostHome, { recursive: true });
   const configFile = path.join(root, "coordinator.json");
+  const hostReleaseLink = path.join(root, "releases/host-current");
+  const entrypoint = installerMade ? `${hostReleaseLink}/${hostProgram}` : "/e";
   writeFileSync(
     configFile,
     JSON.stringify({
-      host: { startupValidation: { node: "/usr/bin/node", entrypoint: "/e", home: hostHome } },
-      ...(sourceUpdates
+      host: { startupValidation: { node: "/usr/bin/node", entrypoint, home: hostHome } },
+      ...(installerMade ? { deployment: { hostReleaseLink } } : {}),
+      ...(sourceUpdates && !installerMade
         ? { sourceUpdates: { currentReleaseLink: path.join(root, "current") } }
         : {}),
     }),
@@ -2163,7 +2174,23 @@ test("enabling durable sessions never turns on without a job whose host answers"
   }
 });
 
-test("enabling durable sessions changes nothing without source updates, a matching job or an approval", async () => {
+test("enabling durable sessions works on an installation the installer made", async () => {
+  const fixture = durableSessionsFixture({ installerMade: true });
+  try {
+    const coordinator = fakeCoordinator({ hostHome: fixture.hostHome });
+    const result = await enableDurableSessions({
+      root: fixture.root,
+      fetch: coordinator.fetch,
+      ...quiet,
+    });
+    expect(result).toEqual({ jobInstalled: true, settingWritten: true, enabled: true });
+    expect(JSON.parse(readFileSync(fixture.setting, "utf8"))).toEqual({ enabled: true });
+  } finally {
+    rmSync(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test("enabling durable sessions changes nothing without a Host release link, a matching job or an approval", async () => {
   const unconfigured = durableSessionsFixture({ sourceUpdates: false });
   const fixture = durableSessionsFixture();
   try {
@@ -2172,6 +2199,19 @@ test("enabling durable sessions changes nothing without source updates, a matchi
       enableDurableSessions({ root: unconfigured.root, fetch: untouched.fetch, ...quiet }),
     ).rejects.toThrow("one-time Host setup");
     expect(untouched.calls()).toEqual([]);
+    // The installer's link counts only when the Host daemon itself starts through it.
+    const elsewhere = durableSessionsFixture({
+      installerMade: true,
+      hostProgram: "../elsewhere/packages/server/dist/scripts/supervisor-entrypoint.js",
+    });
+    try {
+      await expect(
+        enableDurableSessions({ root: elsewhere.root, fetch: untouched.fetch, ...quiet }),
+      ).rejects.toThrow("one-time Host setup");
+      expect(untouched.calls()).toEqual([]);
+    } finally {
+      rmSync(elsewhere.root, { recursive: true, force: true });
+    }
 
     const different = fakeCoordinator({
       hostHome: fixture.hostHome,

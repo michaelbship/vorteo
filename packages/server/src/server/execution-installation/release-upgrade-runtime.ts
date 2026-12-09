@@ -386,6 +386,12 @@ export function createReleaseUpgradeRuntime(input: {
   coordinatorFollowConflict?: () => string | null;
   /** The active full maintenance grant; a Host-agent coordinator update is delegated under it. */
   delegationGrant?: () => DelegationGrant | null;
+  /**
+   * Whether the session host job is installed. A restore replaces the Host home, which holds the
+   * host's socket, token and the account folders its running providers use, so it is refused
+   * until the job is removed. Absent where this coordinator cannot own the job.
+   */
+  sessionHostInstalled?: () => Promise<boolean>;
 }): ReleaseUpgradeRuntime {
   const { config, configFile, restarts, hostUpdates, logger } = input;
   const run = input.run ?? runCommand;
@@ -1396,6 +1402,10 @@ export function createReleaseUpgradeRuntime(input: {
         throw new RestartRequestError("Wait for the running upgrade to finish before restoring");
       if (readRestoreStatus()?.status === "running")
         throw new RestartRequestError("A restore is already running");
+      if (await input.sessionHostInstalled?.())
+        throw new RestartRequestError(
+          "Remove the session host job before restoring: a restore replaces the Host home its sessions run in. Turn durable sessions off, wait until the session host runs no sessions, then remove the job in Installation controls.",
+        );
       const snapshot = snapshots.read(request.id);
       const confirmed = [
         ...new Set(request.parts.map((part) => SnapshotPartKindSchema.parse(part))),

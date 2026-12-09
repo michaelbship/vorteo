@@ -125,6 +125,25 @@ function requireConfigured<T>(value: T | undefined | null, what: string): T {
   return value;
 }
 
+/** The Host daemon's program inside a release; config.ts requires the same path for source updates. */
+const HOST_SUPERVISOR_ENTRYPOINT = "packages/server/dist/scripts/supervisor-entrypoint.js";
+
+/**
+ * The link that selects the release the session host runs, or null when this coordinator's Host
+ * runs through none. Host source updates name it. An installation the installer made names it as
+ * the Host's release link, which counts only when the Host daemon starts through that same link,
+ * so one link selects the release for both. The daemon moves to a new release when it restarts;
+ * the session host moves later, once it runs no session, and only when the version differs.
+ */
+export function sessionHostReleaseLink(config: InstallationConfig): string | null {
+  const current = config.sourceUpdates?.currentReleaseLink;
+  if (current) return current;
+  const link = config.deployment?.hostReleaseLink;
+  if (!link) return null;
+  const entrypoint = config.host.startupValidation?.entrypoint;
+  return entrypoint === path.join(link, HOST_SUPERVISOR_ENTRYPOINT) ? link : null;
+}
+
 /** The Host job's label and its launchd domain uid, from the configured service. */
 function hostService(config: InstallationConfig): { uid: number; label: string } {
   const match = /^gui\/(\d+)\/(.+)$/.exec(hostLaunchdService(config));
@@ -188,8 +207,8 @@ export async function deriveSessionHostPlan(input: {
 }): Promise<SessionHostPlan> {
   const { config, operation, ports } = input;
   const current = requireConfigured(
-    config.sourceUpdates?.currentReleaseLink,
-    "source updates through the current release link",
+    sessionHostReleaseLink(config),
+    "a Host that runs through a release link",
   );
   const validation = requireConfigured(config.host.startupValidation, "Host startup validation");
   const service = hostService(config);
@@ -642,7 +661,7 @@ export async function inspectSessionHost(input: {
   detail: boolean;
 }): Promise<SessionHostStatus> {
   const { config, ports } = input;
-  const current = config.sourceUpdates?.currentReleaseLink;
+  const current = sessionHostReleaseLink(config);
   const supported = current
     ? await ports.exists(path.join(current, SESSION_HOST_ENTRYPOINT))
     : false;

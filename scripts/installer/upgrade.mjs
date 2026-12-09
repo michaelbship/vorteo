@@ -27,6 +27,7 @@ import { hostClientFile } from "./coordinator-config.mjs";
 import { JOURNAL, readEnvFile } from "./detect.mjs";
 import { releaseRevision } from "./host-adoption.mjs";
 import { buildRelease, loadServerModules, waitForInstallation } from "./host-installation.mjs";
+import { assertSessionHostRelease } from "./session-host-release.mjs";
 import {
   buildDevImage,
   buildDevRelease,
@@ -802,6 +803,7 @@ async function waitFor(s, probe, timeoutMs) {
 
 async function hostStep(s) {
   assertNoInterfaceUpgrade(s);
+  await assertSessionHostRelease({ plan: s.install.plan, manager: s.manager }, s.plan.release);
   const { connectInstallationDaemon } = await modules(s);
   const current = config(s);
   await switchService(s, {
