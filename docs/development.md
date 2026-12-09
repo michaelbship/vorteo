@@ -1056,3 +1056,11 @@ Always run typecheck after changes:
 ```bash
 npm run typecheck
 ```
+
+## Compilers
+
+Typecheck runs the native TypeScript compiler (`tsgo`, the pinned `@typescript/native-preview`). Package builds go through `scripts/compile-typescript.mjs`, which uses the classic compiler (`tsc`) unless `VORTEO_BUILD_COMPILER=native` is set. Only the installer's Host release build sets it: a release runs the compiled JavaScript, which is the same from both compilers, and publishes no declarations. The native preview writes some declarations with less precision, so published packages, CI and the commit hook keep the classic compiler.
+
+Each compile prints which compiler ran. A Host release also keeps the list in `.build-compilers.jsonl` at its root, beside the installer's stamp: compiler, version and any fallback for each project. Set `VORTEO_BUILD_COMPILER=classic` in the environment of the build to turn the native compiler off.
+
+"Same JavaScript" holds for one compiler version, recorded as `VERIFIED_NATIVE` in `scripts/compile-typescript.mjs`. After changing the `@typescript/native-preview` pin or a compile setting, build the server, run `node scripts/compare-typescript-compilers.mjs`, and raise `VERIFIED_NATIVE` only when it reports the JavaScript identical. Until then release builds notice the mismatch, compile with the classic compiler and say so.

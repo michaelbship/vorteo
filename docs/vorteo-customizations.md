@@ -3606,6 +3606,8 @@ November 5, 2026: review fixes for building before restarting: the Host build is
 
 November 5, 2026: installer-made Host release builds clone dependencies from the shared dependency cache instead of running a fresh `npm ci` each time. README overview and onboarding are unchanged.
 
+December 8, 2026: installer-made Host release builds compile the shared packages, the server and the command-line tool with the native TypeScript compiler, through `scripts/compile-typescript.mjs`, which falls back to the classic compiler when the native one cannot start or fails. Published packages, CI and the commit hook keep the classic compiler, because the native preview writes some type declarations with less precision. README overview and onboarding are unchanged.
+
 November 5, 2026: upgrades build the Host release and Dev's release or image before restarting anything, on installer-made Hosts with a current installer engine, so agents are interrupted only after every build passes. README overview and onboarding are unchanged.
 
 November 5, 2026: Dev release and image builds during upgrades install the packages the Host release already compiled for the same commit, instead of compiling them again in Linux, and compile from source when no clean matching Host release exists. README overview and onboarding are unchanged.

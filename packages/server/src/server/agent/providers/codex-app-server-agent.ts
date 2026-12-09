@@ -116,6 +116,7 @@ import {
   splitCodexMcpToolResultImages,
 } from "./codex/tool-call-mapper.js";
 import { normalizeCodexFilePath } from "./codex/tool-call-detail-parser.js";
+import type { ExternalProcessEnv } from "../../paseo-env.js";
 import {
   checkProviderLaunchAvailable,
   createProviderEnv,
@@ -3498,7 +3499,7 @@ function toCodexTextInput(text: string): Extract<CodexAppServerUserInput, { type
 export function buildCodexAppServerEnv(
   runtimeSettings?: ProviderRuntimeSettings,
   launchEnv?: Record<string, string>,
-) {
+): ExternalProcessEnv {
   return createProviderEnv({
     runtimeSettings,
     overlays: [launchEnv],
