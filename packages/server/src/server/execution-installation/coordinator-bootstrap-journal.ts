@@ -34,7 +34,7 @@ import {
 } from "@getpaseo/protocol/coordinator-bootstrap";
 import { writePrivateFileAtomicSync } from "../private-files.js";
 import { parseLifecycleJournal, type LifecycleJob } from "./lifecycle-journal.js";
-import { journalKernel } from "./journal-kernel.js";
+import { JournalLockUnenforced, journalKernel } from "./journal-kernel.js";
 import {
   BootstrapRequestConflict,
   assertRecoveredBootstrapBase,
@@ -173,6 +173,9 @@ export const BOOTSTRAP_LOCK_WAIT_MS = 3000;
 // flock conflicts between descriptors of one process too, so a nested use
 // can never succeed by waiting. Refuse it at once instead of blocking.
 const locksHeldByThisProcess = new Set<string>();
+
+// One line per state folder in the daemon's error output, not one per refused transaction.
+const unenforcedLocksReported = new Set<string>();
 
 function bootstrapStorageBusy(): BootstrapRequestConflict {
   return new BootstrapRequestConflict(
@@ -846,7 +849,6 @@ export class FileBootstrapRequestJournal implements BootstrapRequestJournal {
   private withProcessLock<T>(operation: () => T): T {
     const lock = this.openLock();
     try {
-      this.acquireLock(lock);
       const owned = fstatSync(lock);
       const current = lstatSync(this.lock);
       if (
@@ -894,23 +896,42 @@ export class FileBootstrapRequestJournal implements BootstrapRequestJournal {
       }
       return operation();
     } finally {
-      // flock belongs to this inherited open file description. Closing the
-      // parent's descriptor, including process death, releases it automatically.
+      // flock belongs to this open file description. Closing the descriptor,
+      // including by process death, releases it automatically.
       journalKernel().close(lock);
     }
   }
 
-  private acquireLock(descriptor: number): void {
+  /** Returns the descriptor that holds the lock. It may replace the given one, which stays
+   * open only when this throws. */
+  private acquireLock(descriptor: number, file: string): number {
     try {
-      journalKernel().lock(descriptor, this.lockWaitMs);
-    } catch {
-      throw bootstrapStorageBusy();
+      return journalKernel().lock(descriptor, this.lockWaitMs, file);
+    } catch (error) {
+      if (!(error instanceof JournalLockUnenforced)) throw bootstrapStorageBusy();
+      const refusal = `Bootstrap storage lock is not enforced for ${this.directory}. Nothing was changed. Keep installation state on a local disk; if it already is, update Vorteo.`;
+      if (!unenforcedLocksReported.has(this.directory)) {
+        unenforcedLocksReported.add(this.directory);
+        process.stderr.write(`${refusal}\n`);
+      }
+      throw new BootstrapRequestConflict(refusal);
     }
   }
 
+  private openHeld(file: string): number {
+    const opened = openSync(file, constants.O_RDWR | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    try {
+      return this.acquireLock(opened, file);
+    } catch (error) {
+      journalKernel().close(opened);
+      throw error;
+    }
+  }
+
+  /** Returns a descriptor that already holds the journal lock. */
   private openLock(): number {
     try {
-      return openSync(this.lock, constants.O_RDWR | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+      return this.openHeld(this.lock);
     } catch (error) {
       if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
     }
@@ -919,7 +940,7 @@ export class FileBootstrapRequestJournal implements BootstrapRequestJournal {
     // only the exact extra link named in the protected marker.
     const basename = `.coordinator-bootstrap-lock-${randomUUID()}`;
     const temporary = path.join(this.directory, basename);
-    const descriptor = openSync(
+    let descriptor = openSync(
       temporary,
       constants.O_CREAT | constants.O_EXCL | constants.O_RDWR | constants.O_NOFOLLOW,
       0o600,
@@ -928,7 +949,7 @@ export class FileBootstrapRequestJournal implements BootstrapRequestJournal {
     try {
       writeFileSync(descriptor, JSON.stringify({ version: 1, temporary: basename }));
       journalKernel().sync(descriptor);
-      this.acquireLock(descriptor);
+      descriptor = this.acquireLock(descriptor, temporary);
       try {
         linkSync(temporary, this.lock);
         published = true;
@@ -942,6 +963,6 @@ export class FileBootstrapRequestJournal implements BootstrapRequestJournal {
         unlinkSync(temporary);
       }
     }
-    return openSync(this.lock, constants.O_RDWR | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    return this.openHeld(this.lock);
   }
 }
