@@ -136,7 +136,7 @@ const CLONE_FOLDER = 'syscall(462, -2, $ARGV[0], -2, $ARGV[1], 0) == 0 or die "c
 
 /** One clonefileat(2) for the whole folder: the kernel clones every entry below it. */
 function cloneWholeFolder(from, to) {
-  execFileSync("/usr/bin/perl", ["-e", CLONE_FOLDER, from, to], {
+  execFileSync("/usr/bin/perl", ["-e", CLONE_FOLDER, "--", from, to], {
     stdio: ["ignore", "ignore", "pipe"],
   });
 }
@@ -145,15 +145,21 @@ function cloneWholeFolder(from, to) {
  * Clones the folder `from` as the new folder `to` and returns how: "folder" or "files".
  * One call for the whole folder took 2.3 s for an install of 165,000 entries that `cp -c -R`
  * cloned file by file in 25 s. Both give the same tree: every file a copy-on-write clone,
- * every link and permission kept; the one call also keeps each folder's modification time.
+ * every link and permission kept. One difference: the one call keeps each folder's
+ * modification time, where `cp` makes every folder new. npm trusts its hidden lockfile
+ * (node_modules/.package-lock.json) only while no package folder is newer than it, so after a
+ * one-call clone npm trusts that file, as it does after a plain `npm ci`; after `cp` it read
+ * the folders from disk instead.
  * Where the call is refused (another volume, a file system without clones, no Perl), the
- * file-by-file clone runs instead, as before.
+ * file-by-file clone runs instead, as before. `to` must not exist: neither route may touch
+ * a folder that was already there.
  */
 export function cloneDirectory(
   from,
   to,
   { wholeFolder = cloneWholeFolder, fileByFile = cloneFileByFile } = {},
 ) {
+  if (fs.existsSync(to)) throw new Error(`Clone target already exists: ${to}`);
   try {
     wholeFolder(from, to);
     return "folder";

@@ -269,6 +269,29 @@ test(
   },
 );
 
+test(
+  "cloning onto a folder that already exists is refused and leaves it alone",
+  { skip: process.platform !== "darwin" },
+  (t) => {
+    const parent = temporary(t);
+    const from = path.join(parent, "-from");
+    const existing = path.join(parent, "existing");
+    fs.mkdirSync(from);
+    fs.writeFileSync(path.join(from, "new.js"), "");
+    fs.mkdirSync(existing);
+    fs.writeFileSync(path.join(existing, "kept.js"), "kept");
+    assert.throws(() => cloneDirectory(from, existing), /already exists/);
+    assert.deepEqual(fs.readdirSync(existing), ["kept.js"]);
+    // A path that begins with a dash is a path, not a switch for the clone call.
+    const home = process.cwd();
+    t.after(() => process.chdir(home));
+    process.chdir(parent);
+    const fellBack = () => assert.fail("the one call was refused");
+    assert.equal(cloneDirectory("-from", "-to", { fileByFile: fellBack }), "folder");
+    assert.deepEqual(fs.readdirSync(path.join(parent, "-to")), ["new.js"]);
+  },
+);
+
 test("a failed clone falls back to a clean install", (t) => {
   const parent = temporary(t);
   const cache = path.join(parent, "cache");
