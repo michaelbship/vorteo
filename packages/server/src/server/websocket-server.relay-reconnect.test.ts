@@ -110,6 +110,13 @@ const sessionMock = vi.hoisted(() => {
     };
     hostLinkFor = (source: object | undefined) =>
       (source ? this.sourceHostLinks.get(source) : null) ?? null;
+    // As the real session decides: only the owner's app, by password, on a direct connection.
+    ownerCommandRefusal = (source: object | undefined) =>
+      this.args.principalId === "owner" &&
+      this.credentialFor(source) === "password" &&
+      this.hostLinkFor(source) === null
+        ? null
+        : { code: "owner_app_only" };
     private routed = false;
     setRouted = (routed: boolean) => {
       this.routed = routed;
@@ -311,6 +318,7 @@ function createServer(options?: {
       supportsChecklistWakeConditions: vi.fn(() => false),
       subscribe: vi.fn(() => () => {}),
       setAgentAttentionCallback: vi.fn(),
+      setOwnerCommandRecords: vi.fn(),
       getAgent: vi.fn(() => null),
       getMetricsSnapshot: vi.fn(() => ({
         totalAgents: 0,
