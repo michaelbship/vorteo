@@ -126,8 +126,52 @@ function defaultRun(command, args, cwd) {
 }
 
 /** clonefile(2) per file; data blocks stay shared until either copy changes. */
-function defaultClone(from, to) {
+function cloneFileByFile(from, to) {
   execFileSync("/bin/cp", ["-c", "-R", from, to], { stdio: "inherit" });
+}
+
+// clonefileat(2) with both paths relative to the working directory (AT_FDCWD is -2), through
+// the Perl that ships with macOS: Node has no call that clones a folder.
+const CLONE_FOLDER = 'syscall(462, -2, $ARGV[0], -2, $ARGV[1], 0) == 0 or die "clonefileat: $!\n"';
+
+/** One clonefileat(2) for the whole folder: the kernel clones every entry below it. */
+function cloneWholeFolder(from, to) {
+  execFileSync("/usr/bin/perl", ["-e", CLONE_FOLDER, "--", from, to], {
+    stdio: ["ignore", "ignore", "pipe"],
+  });
+}
+
+/**
+ * Clones the folder `from` as the new folder `to` and returns how: "folder" or "files".
+ * One call for the whole folder took 2.3 s for an install of 165,000 entries that `cp -c -R`
+ * cloned file by file in 25 s. Both give the same tree: every file a copy-on-write clone,
+ * every link and permission kept. One difference: the one call keeps each folder's
+ * modification time, where `cp` makes every folder new. npm still reads the folders from
+ * disk either way: it trusts its hidden lockfile (node_modules/.package-lock.json) only while
+ * no package folder is newer, that check follows links, and our own packages are links to
+ * checkout folders that are always newer than a stored lockfile.
+ * Where the call is refused (another volume, a file system without clones, no Perl), the
+ * file-by-file clone runs instead, as before. `to` must not exist: neither route may touch
+ * a folder that was already there.
+ */
+export function cloneDirectory(
+  from,
+  to,
+  { wholeFolder = cloneWholeFolder, fileByFile = cloneFileByFile } = {},
+) {
+  if (fs.existsSync(to)) throw new Error(`Clone target already exists: ${to}`);
+  try {
+    wholeFolder(from, to);
+    return "folder";
+  } catch {
+    fs.rmSync(to, { recursive: true, force: true });
+  }
+  fileByFile(from, to);
+  return "files";
+}
+
+function defaultClone(from, to) {
+  cloneDirectory(from, to);
 }
 
 const LIB = path.dirname(fileURLToPath(import.meta.url));

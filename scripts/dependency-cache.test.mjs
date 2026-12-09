@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import {
+  cloneDirectory,
   dependencyKey,
   installDependencies,
   installModes,
@@ -216,6 +217,80 @@ test("our own version bumps keep the same install", (t) => {
   assert.equal(release("2.0.0"), base);
   assert.notEqual(release("2.0.0", { "left-pad": "1.0.0" }), base);
 });
+
+/** Every entry under a folder: kind, permissions, link target and file bytes. */
+function listing(root) {
+  const entries = [];
+  const walk = (relative) => {
+    for (const entry of fs.readdirSync(path.join(root, relative), { withFileTypes: true })) {
+      const child = path.join(relative, entry.name);
+      const file = path.join(root, child);
+      const mode = fs.lstatSync(file).mode & 0o7777;
+      if (entry.isSymbolicLink()) entries.push([child, "link", mode, fs.readlinkSync(file)]);
+      else if (entry.isDirectory()) {
+        entries.push([child, "folder", mode]);
+        walk(child);
+      } else entries.push([child, "file", mode, fs.readFileSync(file, "utf8")]);
+    }
+  };
+  walk("");
+  return entries.sort();
+}
+
+test(
+  "a folder is cloned in one call, and file by file where that is refused, into the same tree",
+  { skip: process.platform !== "darwin" },
+  (t) => {
+    const parent = temporary(t);
+    const from = path.join(parent, "from");
+    fs.mkdirSync(path.join(from, "pkg/bin"), { recursive: true });
+    fs.mkdirSync(path.join(from, "empty"));
+    fs.mkdirSync(path.join(from, "private"), { mode: 0o700 });
+    fs.writeFileSync(path.join(from, "pkg/index.js"), "module.exports = 1;");
+    fs.writeFileSync(path.join(from, "pkg/bin/tool"), "#!/bin/sh\n", { mode: 0o755 });
+    fs.writeFileSync(path.join(from, ".package-lock.json"), "{}");
+    fs.symlinkSync("../pkg/bin/tool", path.join(from, "private/tool"));
+    fs.symlinkSync("../../packages/a", path.join(from, "workspace"));
+
+    const whole = path.join(parent, "whole");
+    assert.equal(cloneDirectory(from, whole), "folder");
+    const byFile = path.join(parent, "by-file");
+    const refused = () => {
+      // A refused call may leave part of the target behind.
+      fs.mkdirSync(path.join(byFile, "left-over"), { recursive: true });
+      throw new Error("refused");
+    };
+    assert.equal(cloneDirectory(from, byFile, { wholeFolder: refused }), "files");
+    assert.deepEqual(listing(whole), listing(from));
+    assert.deepEqual(listing(byFile), listing(from));
+    // A clone shares blocks, never changes: writing one side leaves the other alone.
+    fs.writeFileSync(path.join(whole, "pkg/index.js"), "changed");
+    assert.equal(fs.readFileSync(path.join(from, "pkg/index.js"), "utf8"), "module.exports = 1;");
+  },
+);
+
+test(
+  "cloning onto a folder that already exists is refused and leaves it alone",
+  { skip: process.platform !== "darwin" },
+  (t) => {
+    const parent = temporary(t);
+    const from = path.join(parent, "-from");
+    const existing = path.join(parent, "existing");
+    fs.mkdirSync(from);
+    fs.writeFileSync(path.join(from, "new.js"), "");
+    fs.mkdirSync(existing);
+    fs.writeFileSync(path.join(existing, "kept.js"), "kept");
+    assert.throws(() => cloneDirectory(from, existing), /already exists/);
+    assert.deepEqual(fs.readdirSync(existing), ["kept.js"]);
+    // A path that begins with a dash is a path, not a switch for the clone call.
+    const home = process.cwd();
+    t.after(() => process.chdir(home));
+    process.chdir(parent);
+    const fellBack = () => assert.fail("the one call was refused");
+    assert.equal(cloneDirectory("-from", "-to", { fileByFile: fellBack }), "folder");
+    assert.deepEqual(fs.readdirSync(path.join(parent, "-to")), ["new.js"]);
+  },
+);
 
 test("a failed clone falls back to a clean install", (t) => {
   const parent = temporary(t);
