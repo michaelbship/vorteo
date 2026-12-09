@@ -7,7 +7,7 @@ import { DEFAULT_FORM_PREFERENCES } from "@/create-agent-preferences/preferences
 import { act } from "@testing-library/react";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
 import { useSessionStore, type WorkspaceDescriptor } from "@/stores/session-store";
@@ -20,7 +20,9 @@ import { WorkspaceShortcutTargetsSubscriber } from "./workspace-shortcut-targets
 import { SidebarModelProvider } from "./sidebar/sidebar-model";
 import { defaultHostAppearance } from "@/hosts/appearance";
 
-vi.hoisted(() => {
+// Test files share the page with later files in the worker, so the original is put back below.
+const { originalMatchMedia } = vi.hoisted(() => {
+  const original = window.matchMedia;
   Object.defineProperty(window, "matchMedia", {
     configurable: true,
     value: (media: string) => ({
@@ -33,6 +35,15 @@ vi.hoisted(() => {
       removeListener: () => {},
       dispatchEvent: () => false,
     }),
+  });
+  return { originalMatchMedia: original };
+});
+
+afterAll(() => {
+  Object.defineProperty(window, "matchMedia", {
+    configurable: true,
+    writable: true,
+    value: originalMatchMedia,
   });
 });
 

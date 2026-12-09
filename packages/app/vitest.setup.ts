@@ -1,6 +1,16 @@
 // @ts-nocheck
-import { vi } from "vitest";
+import { afterAll, vi } from "vitest";
 import React from "react";
+
+// Unit test files share a worker's modules (`isolate: false` in vitest.config.ts), and the runner
+// does not undo a file's stubs before the next file. This file runs again before every test
+// file, so the hook below puts back what any file may have changed for the whole worker.
+afterAll(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+  vi.clearAllMocks();
+});
 
 const globalWithTestShims = globalThis as typeof globalThis & Record<string, unknown>;
 
