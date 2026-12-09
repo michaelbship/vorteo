@@ -5,7 +5,14 @@ import React from "react";
 // Unit test files share a worker's modules (`isolate: false` in vitest.config.ts), and the runner
 // does not undo a file's stubs before the next file. This file runs again before every test
 // file, so the hook below puts back what any file may have changed for the whole worker.
-afterAll(() => {
+afterAll(async () => {
+  // Page files also share one document: unmount what the testing library rendered and empty the
+  // page, so a later file's whole-page query does not find an earlier file's content.
+  if (typeof document !== "undefined") {
+    const { cleanup } = await import("@testing-library/react");
+    cleanup();
+    document.body.replaceChildren();
+  }
   vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();

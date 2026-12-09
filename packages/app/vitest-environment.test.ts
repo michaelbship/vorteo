@@ -77,6 +77,7 @@ it.each([
   { source: 'vi.mock("@/runtime/host-runtime", () => ({}));', group: "own-process" },
   { source: "vi\n  .doMock('./store')", group: "own-process" },
   { source: "beforeEach(() => vi.resetModules());", group: "own-process" },
+  { source: 'vi.mock<typeof import("./x")>(import("./x"), factory);', group: "own-process" },
   { source: `/** ${pageDirective} */\nvi.mock('expo-router');`, group: "own-process" },
   { source: `/**\n * ${pageDirective}\n */\nvi.mocked(load);`, group: "shared-page" },
   { source: "const spy = vi.fn();", group: "shared-node" },

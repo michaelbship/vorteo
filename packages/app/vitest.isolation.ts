@@ -9,7 +9,8 @@ import path from "node:path";
  * Calls that replace modules or empty the module registry. In a shared worker a replaced
  * module stays replaced for every later file, so these files are isolated by rule, not by list.
  */
-const MODULE_REGISTRY_CALL = /\bvi\s*\.\s*(?:mock|doMock|unmock|doUnmock|resetModules)\s*\(/;
+// Ends at a word boundary, not "(", so the typed form `vi.mock<...>(` matches and `vi.mocked` does not.
+const MODULE_REGISTRY_CALL = /\bvi\s*\.\s*(?:mock|doMock|unmock|doUnmock|resetModules)\b/;
 
 /** The per-file environment directive, read as the runner reads it: the first match wins. */
 const ENVIRONMENT_DIRECTIVE = /@(?:vitest|jest)-environment\s+([\w-]+)\b/;
