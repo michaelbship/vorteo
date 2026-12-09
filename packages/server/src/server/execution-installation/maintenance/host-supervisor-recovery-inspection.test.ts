@@ -444,3 +444,16 @@ test("file custody refuses a path that is not canonical, a symbolic link at any 
   symlinkSync(path.join(root, "moved"), directory);
   expect(() => assertCurrent()).toThrow("custody is unsafe");
 });
+
+// macOS reaches its temporary folder through /var, a symbolic link to /private/var. The refusal
+// depends on the walk up the parents reaching that link.
+test.runIf(
+  process.platform === "darwin" && realpathSync(os.tmpdir()) !== path.resolve(os.tmpdir()),
+)("file custody refuses a path that passes through a symbolic link near the root", () => {
+  const directory = mkdtempSync(path.join(os.tmpdir(), "file-custody-"));
+  directories.push(directory);
+  const file = path.join(directory, "record.json");
+  writeFileSync(file, "{}", { mode: 0o600 });
+  expect(() => retainServiceFiles([file])).toThrow("custody is unsafe");
+  expect(() => retainServiceFiles([realpathSync(file)])).not.toThrow();
+});
