@@ -137,6 +137,14 @@ For a room the coordinator:
 - Accepts only the settings listed in `ROOM_REVIEWED_SETTINGS` in `config.ts` and refuses the configuration otherwise, naming each setting. Every Docker, Compose, registration, engine, boot-entry, supervisor and Factory gate setting is off the list, and so is any setting added later until it is reviewed for a room.
 - Never counts the room as a Dev that upgrades rebuild.
 - Serves the room's installation requests only on `access.gateRoute.roomListenPort`, a loopback port of its own. On that listener only the gate route's agent paths are served, only when the `Host` header is exactly `access.gateRoute.authority`; any other `Host` gets 403. Only the room's own agent credential is accepted there: a request carrying any other credential, the Host's included, gets 401. No request on it is the local owner. The room's authority is refused on the owner's listener. `access.gateRoute.authority` may not be an authority the owner interface is served under.
+- Lets a room ask only about itself. A request on the room's listener, or one carrying the room's credential anywhere, may use only the routes in `ROOM_ROUTES` in `room-maintenance.ts`: health, capabilities, profile and settings admission, the room's own Claude sign-in recovery, a restart request for the room itself and the receipt of the room's own restart jobs. Any other route, including one added later, gets 403 with the reason. A room's request for a Host-level action is refused at once and is never queued for the owner, so the owner is never asked to grant a room a Host power. A restart request from a room must target the room and may not launch a worker; another job's receipt answers 404.
+
+The Host daemon of a rooms installation can run no chats, so that every chat runs in a room:
+
+- The Host daemon's unit sets `PASEO_NO_CHATS` to any non-empty value. That daemon keeps no provider client, refuses every chat with "This daemon runs no chats", and reports `server_info.chatsRefused: true`. Any non-empty value refuses chats, including `0` or `false`, so a mistyped value never reopens the Host to chats. Only an unset or empty variable runs chats, as before.
+- The coordinator's configuration sets `host.chats: "refused"`. The coordinator then refuses every connection to a Host daemon that does not report `chatsRefused: true`, such as an older daemon or a unit without the variable.
+
+The Host still exists, holds the installation's interface and coordinator connections, and is still offered in the app's environment chooser; a chat started there is refused by the daemon. Removing the Host entirely is later work: the protocol requires every installation to have a Host.
 
 The machine must provide what the coordinator cannot check:
 

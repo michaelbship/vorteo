@@ -5175,7 +5175,7 @@ test("a room's listener serves agent routes only, under the configured authority
   }
   // Only the room's own credential is accepted there. The Host's credential is refused, on
   // routes that take either credential and on Host-only routes alike.
-  const asAgent = (token: string, route: string, method = "GET") =>
+  const asAgent = (token: string, route: string, method = "GET", body: unknown = {}) =>
     requestWithHost(`${roomUrl}${route}`, {
       method,
       headers: {
@@ -5183,7 +5183,7 @@ test("a room's listener serves agent routes only, under the configured authority
         Authorization: `Bearer ${token}`,
         "Content-Type": "application/json",
       },
-      ...(method === "POST" ? { body: "{}" } : {}),
+      ...(method === "POST" ? { body: JSON.stringify(body) } : {}),
     });
   expect((await asAgent("guest-agent-test-token", "/api/installation/capabilities")).status).toBe(
     200,
@@ -5214,6 +5214,45 @@ test("a room's listener serves agent routes only, under the configured authority
     },
   );
   expect(supervisor.status).toBe(409);
+  expect(f.calls).toEqual([]);
+  // A room asks only about itself. A Host-level request is refused at once, with its reason,
+  // and never queued for the owner; so is anything not reviewed for a room.
+  const room = "guest-agent-test-token";
+  const hostRestart = { target: "host", reason: "room asks for the Host" };
+  const refusedForRoom = [
+    ["/api/installation/restart-requests", "POST", hostRestart],
+    ["/api/installation/coordinator-requests", "POST", {}],
+    ["/api/installation/instruction-requests", "POST", {}],
+    ["/api/installation/update-source?target=host", "GET", {}],
+    ["/api/installation/restart-summary", "GET", {}],
+    ["/api/installation/factory-home", "POST", {}],
+    ["/api/installation/coordinator-settings", "GET", {}],
+  ] as const;
+  for (const [route, method, body] of refusedForRoom) {
+    const refused = await asAgent(room, route, method, body);
+    expect([route, refused.status]).toEqual([route, 403]);
+    expect((await refused.json()).error).toContain("room");
+  }
+  // The same credential on the owner's listener is still the room's: refused there too.
+  const viaOwnerListener = await f.request("/api/installation/restart-requests", room, hostRestart);
+  expect(viaOwnerListener.status).toBe(403);
+  // Its own restart is still a request, which waits for approval like any other.
+  const own = await asAgent(room, "/api/installation/restart-requests", "POST", {
+    target: "container-daemon",
+    reason: "room restarts itself",
+  });
+  expect(own.status).toBe(201);
+  const ownJob = RestartJobSchema.parse(await own.json());
+  expect(ownJob.target).toBe("container-daemon");
+  expect((await asAgent(room, `/api/installation/restart-requests/${ownJob.id}`)).status).toBe(200);
+  // It cannot read a Host job by its ID.
+  const hostJob = await f.request("/api/installation/restart-requests", "host-agent-test-token", {
+    target: "host",
+    reason: "Host restart",
+  });
+  expect(hostJob.status).toBe(201);
+  const hostJobId = RestartJobSchema.parse(await hostJob.json()).id;
+  expect((await asAgent(room, `/api/installation/restart-requests/${hostJobId}`)).status).toBe(404);
   expect(f.calls).toEqual([]);
   // The room's authority means nothing on the owner's listener.
   expect((await send(f.url, "127.0.0.1:6790", "/api/installation/health")).status).toBe(403);

@@ -7,7 +7,7 @@ import {
 } from "./preview-broker-deployment-workflow.js";
 import { coordinatorDispatchStatuses } from "./coordinator-bootstrap-dispatch-status.js";
 import { installationAgentPrincipal, matchesToken } from "./agent-principal.js";
-import { roomReviewedExecutor } from "./room-maintenance.js";
+import { roomReviewedExecutor, roomRouteAllowed } from "./room-maintenance.js";
 import {
   arrivedOnRoomListener,
   localInstallationOrigin,
@@ -1091,6 +1091,21 @@ export function createInstallationServer(
       return;
     }
     next();
+  });
+  // A room asks only about itself. On the room's listener, and from the room's credential
+  // anywhere, only the routes in ROOM_ROUTES are served; everything else, Host-level requests
+  // included, is refused at once with its reason and never queued for the owner.
+  const roomCaller = (req: Request) =>
+    roomListener(req) ||
+    (isPlainSystemdRoom(config.container) &&
+      installationAgentPrincipal(config, extractHttpBearerToken(req.header("authorization")))
+        ?.kind === "container");
+  app.use((req, res, next) => {
+    if (!roomCaller(req) || roomRouteAllowed(req.method, req.path)) return next();
+    res.status(403).json({
+      error:
+        "A room may ask only about itself: its own restart, its admissions and its sign-in recovery. This request is refused for a room and was not queued.",
+    });
   });
   // Resolve retained child state before startup activation can rewrite the queue.
   app.get("/api/installation/worker-launch-lookup", authenticateUpdate, (req, res, next) => {
@@ -2259,6 +2274,13 @@ export function createInstallationServer(
     }
     const requestedBy = agent.requester;
     const input = RestartRequestSchema.parse(req.body);
+    if (roomCaller(req) && (input.target !== "container-daemon" || input.workerLaunchRequest)) {
+      res.status(403).json({
+        error:
+          "A room may request only its own restart. A request for the Host is refused for a room and was not queued.",
+      });
+      return;
+    }
     if (input.workerLaunchRequest && req.query.workerLaunch !== "1") {
       res
         .status(409)
@@ -2305,7 +2327,13 @@ export function createInstallationServer(
     }
     // Both installation credentials can request either target and share its queue.
     // A caller joining an existing request must be able to observe that receipt.
-    const job = restarts.list().find((candidate) => candidate.id === req.params.id);
+    const job = restarts
+      .list()
+      .find(
+        (candidate) =>
+          candidate.id === req.params.id &&
+          (!roomCaller(req) || candidate.target === "container-daemon"),
+      );
     if (!job) {
       res.sendStatus(404);
       return;

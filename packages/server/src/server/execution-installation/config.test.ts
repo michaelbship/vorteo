@@ -20,6 +20,7 @@ import {
 } from "./config.js";
 import { managedServices } from "./service-control.js";
 import { installationAgentPrincipal } from "./agent-principal.js";
+import { hostChatsProblem } from "./container-runtime.js";
 import { roomReviewedExecutor, RoomMaintenanceRefusedError } from "./room-maintenance.js";
 import type { RestartExecutor } from "./restarts.js";
 import { createHash } from "node:crypto";
@@ -314,6 +315,22 @@ describe("Host-only, local-only and deployment configuration", () => {
     ).rejects.toThrow(
       "Settings not reviewed for a plain-systemd room: deployment.containerDirectory",
     );
+  });
+
+  test("a Host the coordinator says runs no chats must report so, or it is refused", async () => {
+    const base = config(launchd);
+    // The setting has one value; anything else is refused when the configuration loads.
+    await expect(
+      read({ ...base, host: { ...base.host, chats: "refused" } }),
+    ).resolves.toBeDefined();
+    await expect(read({ ...base, host: { ...base.host, chats: "Refused" } })).rejects.toThrow();
+    const refused = { chats: "refused" as const };
+    expect(hostChatsProblem(refused, true)).toBeNull();
+    for (const reported of [undefined, false])
+      expect(hostChatsProblem(refused, reported)).toContain("runs no chats");
+    // Without the setting the Host runs chats as before, whatever it reports.
+    expect(hostChatsProblem({}, undefined)).toBeNull();
+    expect(hostChatsProblem({}, true)).toBeNull();
   });
 
   test("a room installation's executor holds only maintenance reviewed for a room", async () => {

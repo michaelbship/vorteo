@@ -4,6 +4,7 @@ import { bootstrapReviewFeatures } from "./execution-installation/coordinator-bo
 import {
   containerMarkerPresent,
   daemonEnvironmentRuntime,
+  daemonRunsNoChats,
 } from "./execution-installation/network-mode.js";
 import { serializeLegacyChecklistMessage } from "./agent/task-checklist/compatibility.js";
 import { QueueAttachmentStore } from "./message-queue/attachments.js";
@@ -2411,9 +2412,24 @@ export class VoiceAssistantWebSocketServer {
     connection.session.setHostSource(sourceId);
   }
 
+  /** What this daemon says about itself for the installation coordinator's checks. */
+  private environmentReport(): Pick<
+    ServerInfoStatusPayload,
+    "environmentRuntime" | "chatsRefused"
+  > {
+    const environmentRuntime = daemonEnvironmentRuntime(process.env, this.containerMarker);
+    return {
+      // COMPAT(environmentRuntime): added 2026-12-09. The installation coordinator compares
+      // this with its own configuration before it treats the environment as Docker Dev.
+      ...(environmentRuntime ? { environmentRuntime } : {}),
+      // COMPAT(chatsRefused): added 2026-12-09. Sent only when true; the coordinator checks it
+      // against host.chats before it treats this daemon as a Host that runs no chats.
+      ...(daemonRunsNoChats(process.env) ? { chatsRefused: true } : {}),
+    };
+  }
+
   private buildServerInfoStatusPayload(session: Session): ServerInfoStatusPayload {
     const leanAvailable = this.pluginRuntime?.supportsLeanFactoryReads?.() === true;
-    const environmentRuntime = daemonEnvironmentRuntime(process.env, this.containerMarker);
     return {
       status: "server_info",
       protocolVersion: WS_PROTOCOL_VERSION,
@@ -2428,9 +2444,7 @@ export class VoiceAssistantWebSocketServer {
       ...(this.daemonRuntimeConfig?.projectsFolder
         ? { projectsRoot: this.daemonRuntimeConfig.projectsFolder.root }
         : {}),
-      // COMPAT(environmentRuntime): added 2026-12-09. The installation coordinator compares
-      // this with its own configuration before it treats the environment as Docker Dev.
-      ...(environmentRuntime ? { environmentRuntime } : {}),
+      ...this.environmentReport(),
       ...(this.serverCapabilities ? { capabilities: this.serverCapabilities } : {}),
       features: {
         // COMPAT(workspaceTitleSuggestions): added in v0.7.2, remove gate after 2027-03-10.

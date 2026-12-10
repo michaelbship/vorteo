@@ -1,4 +1,4 @@
-import type { ContainerDaemonConfig } from "./config.js";
+import type { ContainerDaemonConfig, InstallationConfig } from "./config.js";
 
 /**
  * The coordinator's `container.runtime` setting and the environment daemon's own report
@@ -63,4 +63,27 @@ export function assertContainerRuntime(
 ): void {
   const mismatch = containerRuntimeMismatch(container, reported);
   if (mismatch) throw new ContainerRuntimeError(mismatch);
+}
+
+/** Throws when a Host configured to run no chats does not report that it runs none. */
+export function assertHostChats(
+  host: Pick<InstallationConfig["host"], "chats">,
+  reported: boolean | undefined,
+): void {
+  const problem = hostChatsProblem(host, reported);
+  if (problem) throw new ContainerRuntimeError(problem);
+}
+
+/**
+ * Why the coordinator must not talk to the Host daemon, or null. With `host.chats: "refused"`
+ * the Host daemon must itself report `chatsRefused: true` in `server_info`; an older daemon or
+ * a unit without `PASEO_NO_CHATS` would run chats in the core's account. Without the setting
+ * the Host runs chats as before, whatever it reports.
+ */
+export function hostChatsProblem(
+  host: Pick<InstallationConfig["host"], "chats">,
+  reported: boolean | undefined,
+): string | null {
+  if (host.chats !== "refused" || reported === true) return null;
+  return `The coordinator's configuration says the Host runs no chats (host.chats: "refused"), but the Host daemon ${reported === false ? "reports that it runs chats" : "does not report that it runs no chats"}. Set PASEO_NO_CHATS=1 on the Host daemon's unit or update it. The coordinator refused the connection.`;
 }

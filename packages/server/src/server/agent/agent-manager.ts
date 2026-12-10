@@ -373,6 +373,19 @@ export class AgentManagerShuttingDownError extends Error {
   }
 }
 
+/**
+ * Thrown by a daemon configured to run no chats (the core's Host daemon, `PASEO_NO_CHATS`). It
+ * holds no provider client, so no request path can start or resume a provider session on it.
+ */
+export class ChatsRefusedError extends Error {
+  constructor() {
+    super(
+      "This daemon runs no chats (PASEO_NO_CHATS is set). Start the chat in a room environment instead.",
+    );
+    this.name = "ChatsRefusedError";
+  }
+}
+
 export { isRestartHoldError, RestartHoldError } from "./restart-hold.js";
 
 export interface RestartCheckpointDeadline {
@@ -689,6 +702,11 @@ function pickPermissionContext(
 }
 
 export interface AgentManagerOptions {
+  /**
+   * The daemon runs no chats: it keeps no provider client and refuses every chat. Set from
+   * `daemonRunsNoChats(process.env)` for the core's Host daemon.
+   */
+  runsNoChats?: boolean;
   /** Overrides PERMISSION_OWNER_ESCALATION_MS; for tests. */
   permissionOwnerEscalationMs?: number;
   getSharedProviderConfig?: () => MutableDaemonConfig;
@@ -2226,8 +2244,10 @@ export class AgentManager {
 
   readonly assertWorkspaceArchiveAllowed?: AgentManagerOptions["assertWorkspaceArchiveAllowed"];
   private readonly assertThreadArchiveAllowed?: AgentManagerOptions["assertThreadArchiveAllowed"];
+  private readonly runsNoChats: boolean;
 
   constructor(options: AgentManagerOptions) {
+    this.runsNoChats = options.runsNoChats === true;
     this.permissionOwnerEscalationMs =
       options.permissionOwnerEscalationMs ?? PERMISSION_OWNER_ESCALATION_MS;
     this.getSharedProviderConfig = options.getSharedProviderConfig;
@@ -2286,6 +2306,7 @@ export class AgentManager {
   }
 
   registerClient(provider: AgentProvider, client: AgentClient): void {
+    if (this.runsNoChats) return;
     this.governedClientGenerations.set(
       provider,
       (this.governedClientGenerations.get(provider) ?? 0) + 1,
@@ -2298,10 +2319,12 @@ export class AgentManager {
     clients: ProviderClientMap;
     retiredProviders?: readonly AgentProvider[];
   }): void {
-    const providers = new Set([...this.clients.keys(), ...Object.keys(input.clients)]);
+    // A daemon that runs no chats keeps no client, whatever the registry offers.
+    const clients: ProviderClientMap = this.runsNoChats ? {} : input.clients;
+    const providers = new Set([...this.clients.keys(), ...Object.keys(clients)]);
     for (const provider of providers) {
       if (
-        this.clients.get(provider) !== input.clients[provider] ||
+        this.clients.get(provider) !== clients[provider] ||
         this.providerEnabled.get(provider) !== input.providerDefinitions[provider]?.enabled
       ) {
         this.governedClientGenerations.set(
@@ -2320,7 +2343,7 @@ export class AgentManager {
     }
 
     this.clients.clear();
-    for (const [provider, client] of Object.entries(input.clients)) {
+    for (const [provider, client] of Object.entries(clients)) {
       if (client) {
         this.clients.set(provider, client);
       }
@@ -4578,6 +4601,7 @@ export class AgentManager {
     agentId: string | undefined,
     options: CreateAgentOptions,
   ): Promise<ManagedAgent> {
+    if (this.runsNoChats) throw new ChatsRefusedError();
     const parentId = options.labels?.[PARENT_AGENT_ID_LABEL];
     const parent = parentId
       ? (this.agents.get(parentId) ?? (await this.registry?.get(parentId)))
@@ -12055,6 +12079,7 @@ export class AgentManager {
   }
 
   private requireClient(provider: AgentProvider): AgentClient {
+    if (this.runsNoChats) throw new ChatsRefusedError();
     const client = this.clients.get(provider);
     if (!client) {
       throw new Error(`No client registered for provider '${provider}'`);

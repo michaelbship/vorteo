@@ -72,6 +72,12 @@ const HostDaemonSchema = DaemonConnectionSchema.extend({
     .optional(),
   /** One-time Host launcher update adding the managed release link and root. */
   launcherUpdate: HostLauncherUpdateConfigurationSchema.optional(),
+  /**
+   * `"refused"`: the Host daemon runs no chats (the core of a rooms installation). The Host
+   * daemon must agree by reporting `chatsRefused` (its unit sets `PASEO_NO_CHATS`), or the
+   * coordinator refuses it (`hostChatsProblem`). Omitted keeps chats on the Host as before.
+   */
+  chats: z.literal("refused").optional(),
 });
 
 export const ContainerDaemonSchema = DaemonConnectionSchema.extend({

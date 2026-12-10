@@ -50,7 +50,7 @@ import type {
   ExecutionEnvironmentKind,
 } from "@getpaseo/protocol/execution-installation";
 import { hostLaunchdService, type InstallationConfig } from "./config.js";
-import { assertContainerRuntime } from "./container-runtime.js";
+import { assertContainerRuntime, assertHostChats } from "./container-runtime.js";
 import type { RestartExecutor } from "./restarts.js";
 import {
   describeTerminalOutcome,
@@ -230,6 +230,9 @@ export async function connectInstallationDaemon(
         config.container,
         client.getLastServerInfoMessage()?.environmentRuntime,
       );
+    // A Host the configuration says runs no chats must say so itself, or it is refused.
+    if (kind === "host" && config.host.chats !== undefined)
+      assertHostChats(config.host, client.getLastServerInfoMessage()?.chatsRefused);
     return client;
   } catch (error) {
     await client.close();

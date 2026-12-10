@@ -19,6 +19,7 @@ import { createPaseoToolCatalog } from "../tools/paseo-tools.js";
 import {
   daemonEnvironmentRuntime,
   daemonNetworkMode,
+  daemonRunsNoChats,
 } from "../../execution-installation/network-mode.js";
 import {
   ALLOWED_MESSAGE,
@@ -120,6 +121,12 @@ describe("access ceiling input derivation", () => {
     expect(daemonEnvironmentRuntime({ PASEO_NETWORK_MODE: " room " }, false)).toBe("other");
     // Before the marker files have been looked for, a daemon that needs them says nothing.
     expect(daemonEnvironmentRuntime({}, undefined)).toBeUndefined();
+    // A daemon runs chats only when PASEO_NO_CHATS is unset or empty. Any value refuses them,
+    // including ones that read as "no", so a mistyped value never reopens a core to chats.
+    expect(daemonRunsNoChats({})).toBe(false);
+    expect(daemonRunsNoChats({ PASEO_NO_CHATS: "" })).toBe(false);
+    for (const value of ["1", "true", "false", "0", "no", " "])
+      expect([value, daemonRunsNoChats({ PASEO_NO_CHATS: value })]).toEqual([value, true]);
   });
 
   // One row per way daemon state makes a mode authoritative or not. Assertions never come from

@@ -137,3 +137,25 @@ export function roomReviewedExecutor<E extends RestartExecutor>(
   }
   return reviewed as E;
 }
+
+/**
+ * The coordinator routes a room may use, all about the room itself: health, its capabilities,
+ * its profile and settings admission, its Claude sign-in recovery, and its own restart request
+ * and receipt (the routes check that the target is the room). Every other route, including any
+ * added later, is refused for a room.
+ */
+export const ROOM_ROUTES: readonly { method: string; path: RegExp }[] = [
+  { method: "GET", path: /^\/api\/installation\/health$/ },
+  { method: "GET", path: /^\/api\/installation\/capabilities$/ },
+  { method: "GET", path: /^\/api\/installation\/profiles\/admission$/ },
+  { method: "GET", path: /^\/api\/installation\/settings\/admission$/ },
+  { method: "GET", path: /^\/api\/installation\/claude\/oauth\/recovery$/ },
+  { method: "POST", path: /^\/api\/installation\/claude\/oauth\/recovery$/ },
+  { method: "POST", path: /^\/api\/installation\/restart-requests$/ },
+  { method: "GET", path: /^\/api\/installation\/restart-requests\/[^/]+$/ },
+];
+
+export function roomRouteAllowed(method: string, path: string): boolean {
+  const asked = method === "HEAD" ? "GET" : method;
+  return ROOM_ROUTES.some((route) => route.method === asked && route.path.test(path));
+}

@@ -78,3 +78,15 @@ export function daemonEnvironmentRuntime(
   if (containerMarker) return "docker";
   return mode === "host" ? "host" : "other";
 }
+
+/**
+ * Whether this daemon runs no chats (C1: the core's Host daemon). Any non-empty
+ * `PASEO_NO_CHATS` refuses chats, including values that read as "no", so a mistyped value never
+ * reopens a core to chats. Only an unset or empty variable keeps chats on, as every existing
+ * installation expects. The coordinator's `host.chats: "refused"` must agree
+ * (`hostChatsProblem`).
+ */
+export function daemonRunsNoChats(env: NodeJS.ProcessEnv = process.env): boolean {
+  const raw = env.PASEO_NO_CHATS;
+  return raw !== undefined && raw !== "";
+}

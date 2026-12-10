@@ -4508,6 +4508,10 @@ export const ServerInfoStatusPayloadSchema = z
     // value never fails parsing; the installation coordinator treats any value it does not
     // know, and absence, as no evidence.
     environmentRuntime: z.string().optional(),
+    // COMPAT(chatsRefused): added 2026-12-09; absent on older daemons and on daemons that run
+    // chats. True when the daemon runs no chats (PASEO_NO_CHATS). The installation coordinator
+    // refuses a Host configured with host.chats "refused" that does not say so.
+    chatsRefused: z.boolean().optional(),
     capabilities: ServerCapabilitiesFromUnknownSchema.optional(),
     // COMPAT(providersSnapshot): added in v0.1.48, remove gating when all clients use snapshot
     features: z
