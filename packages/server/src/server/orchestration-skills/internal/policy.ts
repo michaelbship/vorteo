@@ -13,6 +13,7 @@ import type {
 import {
   claudeConfigRoots,
   inventorySkills,
+  missing,
   readPackage,
   skillMetadata,
   skillRoots,
@@ -183,25 +184,28 @@ export async function captureSkillPolicy(
   else if (launch) launch.skillSnapshot = snapshot;
 }
 
+export interface SkillSnapshotLogger {
+  warn(details: Record<string, unknown>, message: string): void;
+}
+
+export interface VerifySkillSnapshotOptions {
+  claudeConfigDir?: string;
+  logger?: SkillSnapshotLogger;
+}
+
 export async function verifySkillSnapshot(
   config: AgentSessionConfig,
-  options: { claudeConfigDir?: string } = {},
+  options: VerifySkillSnapshotOptions = {},
 ): Promise<string[] | undefined> {
   const launch = config.profileLaunch;
-  const snapshot = sessionSkillSnapshot(config);
-  if (!snapshot && !isRestricted(launch?.profile.skillPolicy)) return undefined;
-  if (!snapshot)
+  const recorded = sessionSkillSnapshot(config);
+  if (!recorded && !isRestricted(launch?.profile.skillPolicy)) return undefined;
+  if (!recorded)
     throw new SkillLibraryError(
       "missing_snapshot",
       "This restricted task has no verified skill snapshot. Recreate it with the reviewed profile.",
     );
-  for (const skill of snapshot.skills) {
-    if ((await readPackage(skill.path)).hash !== skill.sha256)
-      throw new SkillLibraryError(
-        "skill_changed",
-        `Skill ${skill.name} changed after launch. Restore its recorded version or recreate this task.`,
-      );
-  }
+  const snapshot = await localSkillSnapshot(config, recorded, options);
   let builtins = snapshot.builtins ?? [];
   if (snapshot.provider === "claude" && (snapshot.skills.length || builtins.length)) {
     const current = await inventorySkills({
@@ -241,6 +245,76 @@ export async function verifySkillSnapshot(
     }
   }
   return [...new Set([...snapshot.skills.map((skill) => skill.name), ...builtins])];
+}
+
+/**
+ * Checks each frozen skill against its recorded path. A thread moved from another computer
+ * records paths that exist only there, so a missing path is matched to a local package with
+ * the same name and identical content. Without one, an inherited profile drops that skill
+ * and a restricted profile refuses. The selection only ever shrinks: nothing is added, and
+ * the rest of the frozen selection stays in force.
+ */
+async function localSkillSnapshot(
+  config: AgentSessionConfig,
+  snapshot: SkillSnapshot,
+  options: VerifySkillSnapshotOptions,
+): Promise<SkillSnapshot> {
+  const absent = new Set<SkillSnapshot["skills"][number]>();
+  for (const skill of snapshot.skills) {
+    let hash: string;
+    try {
+      hash = (await readPackage(skill.path)).hash;
+    } catch (error) {
+      if (!missing(error)) throw error;
+      absent.add(skill);
+      continue;
+    }
+    if (hash !== skill.sha256)
+      throw new SkillLibraryError(
+        "skill_changed",
+        `Skill ${skill.name} changed after launch. Restore its recorded version or recreate this task.`,
+      );
+  }
+  if (!absent.size) return snapshot;
+  const local = await inventorySkills({
+    cwd: config.cwd,
+    claudeConfigDir: options.claudeConfigDir,
+  });
+  const restricted = isRestricted(config.profileLaunch?.profile.skillPolicy);
+  const skills: SkillSnapshot["skills"] = [];
+  const dropped: string[] = [];
+  for (const skill of snapshot.skills) {
+    if (!absent.has(skill)) {
+      skills.push(skill);
+      continue;
+    }
+    const copy = local.skills.find(
+      (candidate) =>
+        candidate.sha256 === skill.sha256 &&
+        candidate.name === skill.name &&
+        candidate.providers.includes(snapshot.provider) &&
+        !candidate.issues.length,
+    );
+    if (copy) {
+      skills.push({ ...skill, path: copy.resolvedPath ?? copy.path });
+      continue;
+    }
+    if (restricted)
+      throw new SkillLibraryError(
+        "skill_not_installed",
+        `Skill ${skill.name} was recorded on another computer and is not installed here; recreate the task or install it.`,
+      );
+    dropped.push(skill.name);
+  }
+  if (dropped.length)
+    options.logger?.warn(
+      { skills: dropped, provider: snapshot.provider },
+      "Skills recorded on another computer are not installed here; this thread continues without them. Recreate the task to use this computer's skills.",
+    );
+  const healed: SkillSnapshot = { ...snapshot, skills };
+  if (config.skillSnapshot) config.skillSnapshot = healed;
+  else if (config.profileLaunch) config.profileLaunch.skillSnapshot = healed;
+  return healed;
 }
 
 // The launch error is the owner's only clue; name what to fix in the skill itself.

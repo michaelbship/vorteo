@@ -579,3 +579,57 @@ it("treats a package's folder name as a claim on a built-in name", async () => {
   });
   expect(await verifySkillSnapshot(config)).toEqual(["example"]);
 });
+
+// Threads moved from another computer carry skill paths that exist only there.
+const OTHER_COMPUTER = "/nix/store/97q086li7frpxagvjhqknqw79zkfndsc-hm_figmacomment";
+
+it("keeps a moved inherited thread working and never widens its selection", async () => {
+  const { skill, config } = await setup();
+  delete config.profileLaunch;
+  config.skillSnapshot = {
+    capturedAt: "2026-12-09T21:14:00.000Z",
+    provider: "claude",
+    skills: [
+      {
+        identity: skill.identity,
+        name: "example",
+        path: "/nix/store/x-example",
+        sha256: skill.sha256!,
+      },
+      {
+        identity: "figma-comment",
+        name: "figma-comment",
+        path: OTHER_COMPUTER,
+        sha256: "0".repeat(64),
+      },
+    ],
+  };
+  const warn = vi.fn();
+  // The same content installed here is used from here; the missing skill is dropped, never replaced.
+  expect(await verifySkillSnapshot(config, { logger: { warn } })).toEqual(["example"]);
+  expect(config.skillSnapshot.skills).toEqual([
+    expect.objectContaining({ name: "example", path: skill.resolvedPath ?? skill.path }),
+  ]);
+  expect(warn).toHaveBeenCalledTimes(1);
+  expect(await verifySkillSnapshot(config, { logger: { warn } })).toEqual(["example"]);
+  expect(warn).toHaveBeenCalledTimes(1);
+});
+
+it("refuses a restricted moved thread whose skill is not installed here", async () => {
+  const { home, config } = await setup();
+  await captureSkillPolicy(config, "claude", { home });
+  config.profileLaunch!.skillSnapshot!.skills[0].path = "/nix/store/x-example";
+  expect(await verifySkillSnapshot(config)).toEqual(["example"]);
+  const snapshot = config.profileLaunch!.skillSnapshot!;
+  snapshot.skills.push({
+    identity: "figma-comment",
+    name: "figma-comment",
+    path: OTHER_COMPUTER,
+    sha256: "0".repeat(64),
+  });
+  await expect(verifySkillSnapshot(config)).rejects.toMatchObject({
+    code: "skill_not_installed",
+    message: expect.stringContaining("recorded on another computer"),
+  });
+  expect(snapshot.skills.map((skill) => skill.name)).toEqual(["example", "figma-comment"]);
+});
