@@ -3919,7 +3919,7 @@ export class CodexAppServerAgentSession implements AgentSession {
         await client.request("initialize", buildCodexAppServerInitializeParams()),
       );
       this.threadRollbackAvailable = this.verifiedThreadRollback(initialized?.userAgent);
-      await verifySkillSnapshot(this.config);
+      await verifySkillSnapshot(this.config, { logger: this.logger });
       if (
         sessionSkillSnapshot(this.config) &&
         (typeof initialized?.userAgent !== "string" ||
@@ -4192,7 +4192,7 @@ export class CodexAppServerAgentSession implements AgentSession {
       this.cachedSkills = enabledCodexSkills(allSkills);
       const snapshot = sessionSkillSnapshot(this.config);
       if (snapshot) {
-        await verifySkillSnapshot(this.config);
+        await verifySkillSnapshot(this.config, { logger: this.logger });
         const catalog = allSkills
           .map((entry) => toObjectRecord(entry))
           .flatMap((entry) => {

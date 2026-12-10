@@ -3251,7 +3251,7 @@ class ClaudeAgentSession implements AgentSession {
       throw new Error("A foreground turn is already active");
     }
 
-    await verifySkillSnapshot(this.config);
+    await verifySkillSnapshot(this.config, { logger: this.logger });
     const slashCommand = this.resolveSlashCommandInvocation(prompt);
     if (this.config.factoryReviewHead) {
       if (slashCommand) throw new Error("The Factory Reviewer cannot use slash commands.");
@@ -4764,6 +4764,7 @@ class ClaudeAgentSession implements AgentSession {
   private async buildOptions(permissionMode: PermissionMode): Promise<ClaudeOptions> {
     const selectedSkills = await verifySkillSnapshot(this.config, {
       claudeConfigDir: claudeConfigDir(this.buildSdkEnv()),
+      logger: this.logger,
     });
     const { thinking, effort, ultracode } = this.resolveThinkingConfig();
     const appendedSystemPrompt = this.buildAppendedSystemPrompt();
