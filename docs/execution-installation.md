@@ -544,6 +544,8 @@ Prepare and obtain approval for disruption before stopping a host daemon with ac
 
 Before rolling a daemon back to a release without model gateway accounts, remove every gateway account (`gateway` on a provider entry). An older daemon drops the mark, launches the entry as an ordinary Claude account at the gateway's address without its key, and its first settings write removes the mark from `config.json`. After updating again, the daemon restores the mark on load for an entry only gateway creation writes: id `gateway-account-<uuid>`, `extends: "claude"`, `ANTHROPIC_BASE_URL` set and `CLAUDE_CONFIG_DIR` at `gateway-accounts/<id>`. Hidden models are not recoverable. The plain HTTP approval is not on disk either; the coordinator's next account preparation restores it, because its creation replay carries the approval and a plain HTTP address on another machine is only ever saved with it.
 
+Rolling the coordinator back to a release without gateway accounts needs no preparation. The coordinator keeps gateway definitions, saved or removed, in `shared-settings/gateway-definitions.json` beside `state.json`, which an older coordinator parses strictly and never with a gateway. It writes that file before `state.json` and keeps the current and previous revision, so a crash between the two writes still matches. After an update, gateways come back at their places in the provider list, including when the older coordinator saved later revisions meanwhile.
+
 The extra container origin admission and generated guest request skill remain after removal. The request endpoint is then unavailable; the token has no authority over either daemon. Review and remove that installation's origin and guest client files in the host session if permanent removal is intended, preserving concurrent configuration changes.
 
 For a failed setup, inspect the private logs and installation receipt before retrying. Setup refuses to overwrite an existing receipt or reuse credentials automatically. Do not delete state to force a retry. Restoring a previous protected release requires a prepared host deployment and rollback plan; automatic release upgrades are outside this first installer.
@@ -553,6 +555,7 @@ For a failed setup, inspect the private logs and installation receipt before ret
 Model gateway accounts ship with these accepted limitations. Each is marked in the source as `KNOWN-LIMITATION(<slug>)`, with how to close it; `git grep KNOWN-LIMITATION` lists them.
 
 - `gateway-daemon-rollback`: before rolling a daemon back to a release without gateway accounts, remove every gateway account first (see above).
+- `gateway-definitions-reset-state`: if an older coordinator leaves the shared settings empty, or switches them between settled and conflicted, saved gateways are not put back after the next update and the next save drops them.
 - `gateway-hidden-models-after-downgrade`: after such a rollback and update, hidden models are lost and the plain HTTP approval waits for the coordinator's next account preparation.
 - `gateway-address-immutable`: a saved gateway's address cannot be changed; remove the gateway and add it again.
 - `gateway-key-in-agent-env`: the key is in the Claude Code process environment, readable by the agent's tools, and an open session keeps it after withdrawal.

@@ -21,7 +21,14 @@ import {
 import os from "node:os";
 import path from "node:path";
 import { expect, test, vi } from "vitest";
-import { createSettingsJournal, installationHostInstructions } from "./runtime.js";
+import { z } from "zod";
+import type { InstallationProvider } from "@getpaseo/protocol/installation-provider";
+import { GATEWAY_DEFINITIONS_FILE, splitGatewayDefinitions } from "./gateway-definitions-file.js";
+import {
+  createSettingsJournal,
+  gatewayDefinitionsStore,
+  installationHostInstructions,
+} from "./runtime.js";
 import { nativeHostInstallationInstructions } from "./instructions.js";
 import { SettingsEnvironmentFake } from "./fakes.js";
 import { InstallationSettingsService, SettingsBackupSchema } from "./service.js";
@@ -108,7 +115,11 @@ test("shared skill storage retains verified content privately without environmen
       source: null,
       sha256: packageHash(files),
       files: [
-        { path: "SKILL.md", content: files.get("SKILL.md")!.toString("base64"), executable: false },
+        {
+          path: "SKILL.md",
+          content: files.get("SKILL.md")!.toString("base64"),
+          executable: false,
+        },
       ],
     };
     const store = new InstallationSkillPackages(directory);
@@ -124,7 +135,10 @@ test("shared skill storage retains verified content privately without environmen
     expect(() => store.read({ ...definition, identity: "different" })).toThrow(
       "conflicting identity",
     );
-    expect(store.save({ ...pkg, name: "alias" })).toEqual({ ...definition, name: "alias" });
+    expect(store.save({ ...pkg, name: "alias" })).toEqual({
+      ...definition,
+      name: "alias",
+    });
     expect(readdirSync(directory)).toEqual([`${pkg.sha256}.json`]);
     const file = path.join(directory, `${pkg.sha256}.json`);
     if (process.platform !== "win32") {
@@ -241,7 +255,11 @@ test("shared skill projection installs verified content and provider discovery w
       source: null,
       sha256: packageHash(files),
       files: [
-        { path: "SKILL.md", content: files.get("SKILL.md")!.toString("base64"), executable: false },
+        {
+          path: "SKILL.md",
+          content: files.get("SKILL.md")!.toString("base64"),
+          executable: false,
+        },
       ],
     });
     for (const environment of ["host", "container"]) {
@@ -332,6 +350,115 @@ test("pinned skill preparation retains reviewable bytes and modes without changi
       settings: { ...original.settings, skillLibrary: [prepared.definition] },
     });
     expect(service.snapshot().settings?.skillLibrary).toEqual([prepared.definition]);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+// COMPAT(gatewayDefinitionsFile): the accountSetup shape a coordinator from before gateway
+// accounts accepts in state.json (protocol installation-provider.ts at c77182376).
+const PreGatewayAccountSetupSchema = z.strictObject({
+  provider: z.enum(["codex", "claude"]),
+  creationId: z.string().uuid(),
+  signIn: z.literal("full").optional(),
+});
+
+test("gateway definitions, saved and removed, stay out of state.json and come back on read", async () => {
+  const directory = mkdtempSync(path.join(os.tmpdir(), "installation-settings-"));
+  try {
+    const host = new SettingsEnvironmentFake("host");
+    const service = new InstallationSettingsService(createSettingsJournal(directory), [host]);
+    await service.reconcile();
+    const base = service.snapshot();
+    if (!base.settings) throw new Error("expected settled settings");
+    const gatewayEntry = (creationId: string, removed?: true): InstallationProvider => ({
+      id: `managed/${creationId}`,
+      providerType: "claude",
+      ...(removed ? { removed } : {}),
+      accountSetup: {
+        provider: "gateway",
+        creationId,
+        address: "https://gateway.example.test",
+      },
+      bindings: { host: `gateway-account-${creationId}` },
+      policy: { label: "Model gateway" },
+    });
+    const claudeId = "c6c1b1f0-5b0f-4d7e-9b44-1f1e8d0c2a11";
+    const claude: InstallationProvider = {
+      id: "managed/claude-work",
+      providerType: "claude",
+      accountSetup: { provider: "claude", creationId: claudeId },
+      bindings: { host: `claude-account-${claudeId}` },
+      policy: {},
+    };
+    const live = gatewayEntry("71fca551-79a4-4af9-b9e6-9ec7222f9e1d");
+    const removed = gatewayEntry("0b7c0d47-6a55-4d0c-9c43-37b1e3e9a3c0", true);
+    const definitions = [live, claude, removed];
+    const state = path.join(directory, "state.json");
+    // A state.json written with inline gateways (the Mac candidate) still reads and converts once.
+    writeFileSync(
+      state,
+      JSON.stringify({
+        ...base,
+        revision: 2,
+        settings: { ...base.settings, providerDefinitions: definitions },
+      }),
+      { mode: 0o600 },
+    );
+    const journal = createSettingsJournal(directory);
+    const inline = journal.read();
+    expect(inline?.settings?.providerDefinitions).toEqual(definitions);
+    if (!inline) throw new Error("expected state");
+    journal.write(inline);
+
+    const raw = JSON.parse(readFileSync(state, "utf8"));
+    expect(raw.settings.providerDefinitions).toEqual([claude]);
+    for (const definition of raw.settings.providerDefinitions)
+      PreGatewayAccountSetupSchema.parse(definition.accountSetup);
+    expect(readdirSync(directory)).toContain(GATEWAY_DEFINITIONS_FILE);
+    expect(journal.read()).toEqual(inline);
+
+    // An older coordinator after a rollback rewrites state.json at later revisions without them.
+    writeFileSync(
+      state,
+      JSON.stringify({
+        ...raw,
+        revision: 4,
+        settings: {
+          ...raw.settings,
+          appendSystemPrompt: "Edited after rollback",
+          providerDefinitions: [
+            claude,
+            {
+              ...claude,
+              id: "managed/added-after-rollback",
+              policy: { label: "Added" },
+            },
+          ],
+        },
+      }),
+      { mode: 0o600 },
+    );
+    const upgradedAgain = createSettingsJournal(directory).read();
+    expect(upgradedAgain?.revision).toBe(4);
+    expect(upgradedAgain?.settings?.appendSystemPrompt).toBe("Edited after rollback");
+    expect(upgradedAgain?.settings?.providerDefinitions?.map((entry) => entry.id)).toEqual([
+      live.id,
+      claude.id,
+      removed.id,
+      "managed/added-after-rollback",
+    ]);
+
+    // state.json is written second: after a crash between the two, the earlier entry applies.
+    if (!upgradedAgain) throw new Error("expected state");
+    gatewayDefinitionsStore(directory).write(
+      splitGatewayDefinitions({
+        ...upgradedAgain,
+        revision: 5,
+        settings: { ...upgradedAgain.settings!, providerDefinitions: [claude] },
+      }).entry,
+    );
+    expect(createSettingsJournal(directory).read()).toEqual(upgradedAgain);
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }

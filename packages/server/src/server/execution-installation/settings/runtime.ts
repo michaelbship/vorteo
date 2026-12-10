@@ -2,6 +2,12 @@ import { validateProviderAccountSetup } from "./providers.js";
 import type { InstallationProvider } from "@getpaseo/protocol/installation-provider";
 import { InstallationSkillPackages } from "./skill-packages.js";
 import {
+  createGatewayDefinitionsStore,
+  GATEWAY_DEFINITIONS_FILE,
+  mergeGatewayDefinitions,
+  splitGatewayDefinitions,
+} from "./gateway-definitions-file.js";
+import {
   collectInstallationSkills,
   installationSkillsSettled,
   projectInstallationSkills,
@@ -44,11 +50,24 @@ function syncFileAndDirectory(file: string): void {
   }
 }
 
+/** The gateway definitions file beside `state.json`; see gateway-definitions-file.ts. */
+export function gatewayDefinitionsStore(directory: string) {
+  const file = path.join(directory, GATEWAY_DEFINITIONS_FILE);
+  return createGatewayDefinitionsStore({
+    read: () => (existsSync(file) ? readFileSync(file, "utf8") : null),
+    write(text) {
+      writePrivateFileAtomicSync(file, text);
+      syncFileAndDirectory(file);
+    },
+  });
+}
+
 /** directory belongs to the protected installation, outside guest writable mounts. */
 export function createSettingsJournal(directory: string): SettingsJournal {
   ensurePrivateDirectory(directory);
   syncFileAndDirectory(directory);
   const file = path.join(directory, "state.json");
+  const gateways = gatewayDefinitionsStore(directory);
   const packages = new InstallationSkillPackages(path.join(directory, "skill-packages"));
   return {
     validateSkillCatalog(definitions) {
@@ -56,11 +75,16 @@ export function createSettingsJournal(directory: string): SettingsJournal {
     },
     read() {
       if (!existsSync(file)) return null;
-      return InstallationSettingsSnapshotSchema.parse(JSON.parse(readFileSync(file, "utf8")));
+      const stored = InstallationSettingsSnapshotSchema.parse(
+        JSON.parse(readFileSync(file, "utf8")),
+      );
+      return mergeGatewayDefinitions(stored, gateways.entryFor(stored.revision));
     },
     write(snapshot) {
       const validated = InstallationSettingsSnapshotSchema.parse(snapshot);
-      writePrivateFileAtomicSync(file, JSON.stringify(validated, null, 2));
+      const { state, entry } = splitGatewayDefinitions(validated);
+      gateways.write(entry);
+      writePrivateFileAtomicSync(file, JSON.stringify(state, null, 2));
       syncFileAndDirectory(file);
     },
     backup(backup) {
@@ -68,7 +92,10 @@ export function createSettingsJournal(directory: string): SettingsJournal {
       const backups = path.join(directory, "backups");
       ensurePrivateDirectory(backups);
       const receipt = path.join(backups, `${randomUUID()}.json`);
-      writeFileSync(receipt, JSON.stringify(validated, null, 2), { mode: 0o600, flag: "wx" });
+      writeFileSync(receipt, JSON.stringify(validated, null, 2), {
+        mode: 0o600,
+        flag: "wx",
+      });
       syncFileAndDirectory(receipt);
     },
   };
