@@ -49,7 +49,9 @@ import type {
   TerminalWorkspaceContributionChangedListener,
   TerminalsChangedEvent,
   TerminalsChangedListener,
+  TerminalCommandSource,
 } from "./terminal-manager.js";
+import { withoutDaemonSecrets } from "../utils/repository-commands.js";
 import {
   classifyTerminalWorkerProtocol,
   type TerminalWorkerProtocolFit,
@@ -826,8 +828,13 @@ export function createWorkerTerminalManager(
     },
 
     async createTerminal(
-      options: WorkerCreateTerminalOptions & { workspaceId: string },
+      requested: WorkerCreateTerminalOptions & {
+        workspaceId: string;
+        commandSource?: TerminalCommandSource;
+      },
     ): Promise<TerminalSession> {
+      // The command source is the daemon's business; the worker only sees the environment.
+      const { commandSource, ...options } = requested;
       const terminalId = options.id ?? randomUUID();
       const activityToken = createActivityToken();
       const terminalActivityUrl = managerOptions.getTerminalActivityUrl?.() ?? null;
@@ -843,7 +850,10 @@ export function createWorkerTerminalManager(
             id: terminalId,
             activityToken,
             activityUrl: terminalActivityUrl,
-            baseEnv: environment.baseEnv,
+            baseEnv:
+              commandSource === "repository"
+                ? withoutDaemonSecrets(environment.baseEnv)
+                : environment.baseEnv,
             paseoCliPath: environment.paseoCliPath,
           },
         });

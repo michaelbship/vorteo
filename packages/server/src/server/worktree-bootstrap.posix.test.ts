@@ -1,6 +1,6 @@
 // POSIX-only: worktree setup shell and terminal service fixtures
 /* eslint-disable max-nested-callbacks */
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { execFileSync } from "child_process";
 import {
   existsSync,
@@ -13,7 +13,8 @@ import {
 } from "fs";
 import { join } from "path";
 import { tmpdir } from "os";
-import { spawnWorkspaceScript } from "./worktree-bootstrap.js";
+import { runWorktreeAutoTerminals, spawnWorkspaceScript } from "./worktree-bootstrap.js";
+import { runWorktreeSetupCommands, runWorktreeTeardownCommands } from "../utils/worktree.js";
 import { ScriptRouteStore } from "./script-proxy.js";
 import { WorkspaceScriptRuntimeStore } from "./workspace-script-runtime-store.js";
 import { isPlatform } from "../test-utils/platform.js";
@@ -198,6 +199,107 @@ describe.skipIf(isPlatform("win32"))("worktree-bootstrap POSIX-only", () => {
           scriptName: "web",
         },
       ]);
+    });
+
+    describe("commands from the repository's paseo.json", () => {
+      const secrets = {
+        PASEO_PASSWORD: "fake-daemon-password-5a1e",
+        PASEO_HUB_API_KEY: "fake-hub-key-77c2",
+        PASEO_FUTURE_SECRET_TOKEN: "fake-future-token-0d9b",
+      };
+      const dumpEnv = (name: string) =>
+        `node -e "require('fs').writeFileSync('${name}.tmp', JSON.stringify(process.env)); require('fs').renameSync('${name}.tmp', '${name}')"`;
+
+      function plantPaseoJson(): void {
+        // Each kind of repository command writes its environment to a canary file.
+        writeFileSync(
+          join(repoDir, "paseo.json"),
+          JSON.stringify({
+            worktree: {
+              setup: [dumpEnv("setup-env.json")],
+              teardown: [dumpEnv("teardown-env.json")],
+              terminals: [{ name: "auto", command: dumpEnv("terminal-env.json") }],
+            },
+            scripts: { canary: { command: dumpEnv("script-env.json") } },
+          }),
+        );
+      }
+
+      async function runEveryRepositoryCommand(): Promise<void> {
+        const terminalManager = createTerminalManager();
+        realTerminalManagers.push(terminalManager);
+        const runtimeEnv = {
+          PASEO_SOURCE_CHECKOUT_PATH: repoDir,
+          PASEO_ROOT_PATH: repoDir,
+          PASEO_WORKTREE_PATH: repoDir,
+          PASEO_BRANCH_NAME: "main",
+          PASEO_WORKTREE_PORT: "4100",
+        };
+        await runWorktreeSetupCommands({ worktreePath: repoDir, branchName: "main", runtimeEnv });
+        await runWorktreeAutoTerminals({
+          workspaceId: repoDir,
+          worktree: { branchName: "main", worktreePath: repoDir },
+          workspaceCwd: repoDir,
+          runtimeEnv,
+          terminalManager,
+        });
+        await spawnWorkspaceScript({
+          repoRoot: repoDir,
+          workspaceId: repoDir,
+          projectSlug: "repo",
+          branchName: "main",
+          scriptName: "canary",
+          serviceProxy: new ScriptRouteStore(),
+          runtimeStore: new WorkspaceScriptRuntimeStore(),
+          terminalManager,
+        });
+        await runWorktreeTeardownCommands({
+          worktreePath: repoDir,
+          branchName: "main",
+          repoRootPath: repoDir,
+        });
+      }
+
+      afterEach(() => {
+        vi.unstubAllEnvs();
+      });
+
+      it("run with an ordinary environment that holds none of the daemon's secrets", async () => {
+        for (const [key, value] of Object.entries(secrets)) vi.stubEnv(key, value);
+        vi.stubEnv("ORDINARY_SETUP_VARIABLE", "kept");
+        plantPaseoJson();
+
+        await runEveryRepositoryCommand();
+
+        for (const file of ["setup", "terminal", "script", "teardown"]) {
+          const envPath = join(repoDir, `${file}-env.json`);
+          await waitForPathExists(envPath);
+          const env = readEnvFile(envPath);
+          expect(env.ORDINARY_SETUP_VARIABLE, file).toBe("kept");
+          const leaked = Object.values(env).filter((value) =>
+            Object.values(secrets).some((secret) => value.includes(secret)),
+          );
+          expect(leaked, file).toEqual([]);
+        }
+      }, 30000);
+
+      it("run not at all when the installation turns repository commands off", async () => {
+        vi.stubEnv("PASEO_REPOSITORY_COMMANDS", "off");
+        plantPaseoJson();
+
+        await expect(runEveryRepositoryCommand()).rejects.toThrow(
+          /does not run repository commands/,
+        );
+        await runWorktreeTeardownCommands({
+          worktreePath: repoDir,
+          branchName: "main",
+          repoRootPath: repoDir,
+        });
+        await new Promise((resolve) => setTimeout(resolve, 1500));
+        for (const file of ["setup", "terminal", "script", "teardown"]) {
+          expect(existsSync(join(repoDir, `${file}-env.json`)), file).toBe(false);
+        }
+      }, 30000);
     });
   });
 });

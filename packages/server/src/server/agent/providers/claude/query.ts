@@ -7,6 +7,7 @@ import {
 } from "../../provider-launch-config.js";
 import { buildSelfNodeCommand, createExternalProcessEnv } from "../../../paseo-env.js";
 import { spawnProcess } from "../../../../utils/spawn.js";
+import { moveInlineClaudeConfigToFiles } from "./launch-config-files.js";
 
 // Keep the raw SDK query import in this module only. Claude process launch behavior
 // must stay shared between production and tests so Windows .cmd/.bat handling cannot
@@ -81,24 +82,34 @@ function applyRuntimeSettingsToClaudeOptions(
       // SDK/parent identities cleared while honoring this launch-only contribution.
       providerEnvSpec.envOverlay.CLAUDE_CODE_ENTRYPOINT = launchEnv?.CLAUDE_CODE_ENTRYPOINT;
       const providerEnv = createExternalProcessEnv(spawnOptions.env, providerEnvSpec.envOverlay);
-      const selfNodeCommand = isDefaultRuntime
-        ? buildSelfNodeCommand(resolved.args, providerEnv)
-        : null;
-      const command = selfNodeCommand?.command ?? resolved.command;
-      const args = selfNodeCommand?.args ?? resolved.args;
       context.assertCanSpawn?.();
-      const child = spawnProcess(command, args, {
-        cwd: spawnOptions.cwd,
-        ...(selfNodeCommand
-          ? { env: selfNodeCommand.env, envMode: "internal" as const }
-          : providerEnvSpec),
-        signal: spawnOptions.signal,
-        stdio: ["pipe", "pipe", "pipe"],
-        // Bypass cmd.exe on Windows: the SDK passes --mcp-config with inline JSON
-        // containing double quotes, which cmd.exe mangles (strips quotes, breaks parsing).
-        // The command is always a resolved binary path, so shell routing is unnecessary.
-        shell: false,
-      });
+      // Every account can read a command line, so the MCP config (with the agent-tool bearer
+      // token) and the settings go to private files that live as long as this process.
+      const configFiles = moveInlineClaudeConfigToFiles(resolved.args);
+      let child: ChildProcess;
+      try {
+        const selfNodeCommand = isDefaultRuntime
+          ? buildSelfNodeCommand(configFiles.args, providerEnv)
+          : null;
+        const command = selfNodeCommand?.command ?? resolved.command;
+        const args = selfNodeCommand?.args ?? configFiles.args;
+        child = spawnProcess(command, args, {
+          cwd: spawnOptions.cwd,
+          ...(selfNodeCommand
+            ? { env: selfNodeCommand.env, envMode: "internal" as const }
+            : providerEnvSpec),
+          signal: spawnOptions.signal,
+          stdio: ["pipe", "pipe", "pipe"],
+          // Bypass cmd.exe on Windows. The command is always a resolved binary path, so
+          // shell routing is unnecessary.
+          shell: false,
+        });
+      } catch (error) {
+        configFiles.cleanup();
+        throw error;
+      }
+      child.once("exit", configFiles.cleanup);
+      child.once("error", configFiles.cleanup);
       onChildProcess?.(child);
       if (typeof options.stderr === "function") {
         child.stderr?.on("data", (chunk: Buffer | string) => {
