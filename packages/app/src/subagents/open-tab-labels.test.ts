@@ -108,6 +108,26 @@ describe("createOpenTabLabelWriter", () => {
     writer.dispose();
   });
 
+  it("labels a tab again at once when it is closed and reopened soon after its write", async () => {
+    const { agents, writes, writer } = setup(async () => {});
+    writer.trigger();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(writes).toEqual(["first", "second"]);
+
+    // The store shows the label, then the tab is closed (the label is cleared) and reopened,
+    // all before the writer looks again.
+    agents.set("first", agent({ id: "first", parentAgentId: "parent", open: true }));
+    await vi.advanceTimersByTimeAsync(5_000);
+    agents.set("first", {
+      ...agent({ id: "first", parentAgentId: "parent" }),
+      labels: { [label]: "false" },
+    });
+    writer.trigger();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(writes).toEqual(["first", "second", "first"]);
+    writer.dispose();
+  });
+
   it("retries a failed write after its backoff without holding up other tabs", async () => {
     const { writes, writer, storeUpdates } = setup(async (agentId) => {
       if (agentId === "first") {

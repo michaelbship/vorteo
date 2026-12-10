@@ -25,15 +25,17 @@ export function getAgentTabsNeedingOpenLabel(input: {
 }
 
 const FAILED_WRITE_RETRY_MS = 2_000;
-const FAILED_WRITE_RETRY_MAX_MS = 60_000;
+const FAILED_WRITE_RETRY_MAX_MS = 10_000;
 const UNCONFIRMED_WRITE_RETRY_MS = 30_000;
 const UNCONFIRMED_WRITE_RETRY_MAX_MS = 300_000;
 
 interface OpenTabLabelWriteState {
   failures: number;
   unconfirmedWrites: number;
-  // The agent is not written again before this time.
+  // The agent is not written again before this time, unless its label changes first.
   holdUntil: number;
+  // The label's value in the store when the write was sent.
+  labelAtWrite: string | undefined;
 }
 
 export interface OpenTabLabelWriter {
@@ -100,7 +102,10 @@ export function createOpenTabLabelWriter(deps: {
     const now = Date.now();
     const heldAgentIds = new Set<string>();
     for (const [agentId, write] of writes) {
-      if (!openAgentIds.has(agentId) || deps.getAgent(agentId)?.labels[label] === "true") {
+      const current = deps.getAgent(agentId)?.labels[label];
+      // A label that changed since the write (confirmed, or cleared by closing the tab) ends the
+      // hold: the write it was waiting on has been seen.
+      if (!openAgentIds.has(agentId) || current === "true" || current !== write.labelAtWrite) {
         writes.delete(agentId);
       } else if (write.holdUntil > now) {
         heldAgentIds.add(agentId);
@@ -116,7 +121,13 @@ export function createOpenTabLabelWriter(deps: {
   }
 
   async function writeLabel(agentId: string, label: string, isCurrent: () => boolean) {
-    const write = writes.get(agentId) ?? { failures: 0, unconfirmedWrites: 0, holdUntil: 0 };
+    const write = writes.get(agentId) ?? {
+      failures: 0,
+      unconfirmedWrites: 0,
+      holdUntil: 0,
+      labelAtWrite: undefined,
+    };
+    write.labelAtWrite = deps.getAgent(agentId)?.labels[label];
     let holdMs: number;
     try {
       await deps.updateAgent(agentId, label);
