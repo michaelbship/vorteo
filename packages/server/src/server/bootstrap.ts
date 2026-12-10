@@ -1938,7 +1938,7 @@ export async function createPaseoDaemon(
     readProviders: (cwd: string) => providerSnapshotManager.listProviders({ cwd, wait: false }),
     switchDependencies: { ...createAgentCommandDependencies, providerSnapshotManager },
   };
-  startEndOfOrderDecisions({
+  const endOfOrderDecisions = startEndOfOrderDecisions({
     paseoHome: config.paseoHome,
     turns: accountOrderTurns,
     agentManager,
@@ -3192,6 +3192,7 @@ export async function createPaseoDaemon(
       checklistWakes.stop();
       blockedTaskReviews.stop();
       usageLimitResumes.stop();
+      endOfOrderDecisions.stop();
       idleSessionRelease.stop();
       localCredential = null;
       await deleteLocalCredential(config.paseoHome);
@@ -3253,6 +3254,7 @@ export async function createPaseoDaemon(
     checklistWakes.stop();
     blockedTaskReviews.stop();
     usageLimitResumes.stop();
+    endOfOrderDecisions.stop();
     quotaPreflight.stop();
     // Close ingress before waiting for metadata processes or other teardown.
     wsServer?.prepareForShutdown();

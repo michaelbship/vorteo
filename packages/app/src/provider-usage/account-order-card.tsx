@@ -56,9 +56,11 @@ export function AccountOrderCard({
           the earlier account recovers; accepted because a move back would spend that account's
           fresh room behind the owner's back and could bounce threads; to close: an owner-chosen
           "move back" control on the moved thread. */}
-      <Text style={styles.hint} numberOfLines={2} testID="account-order-stays">
-        {lines.stays}
-      </Text>
+      {lines.stays ? (
+        <Text style={styles.hint} numberOfLines={2} testID="account-order-stays">
+          {lines.stays}
+        </Text>
+      ) : null}
       {status.model ? (
         <Text style={styles.hint} numberOfLines={1}>{`Judged for ${status.model}`}</Text>
       ) : null}

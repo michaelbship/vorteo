@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, expect, test } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { AccountOrderAfterLastChoice } from "@getpaseo/protocol/account-order";
 import type { AgentQuestion, QuestionMutation } from "@getpaseo/protocol/agent-questions";
 import { createTestLogger } from "../../test-fixtures/reconciliation-registries.js";
@@ -32,6 +32,9 @@ function fakePorts(initialChoice: AccountOrderAfterLastChoice | null = "ask") {
   const providers = new Map<string, string>();
   /** Threads the move rule no longer holds: their account reset, or they moved on their own. */
   const released = new Set<string>();
+  /** Threads in a running turn: the daemon refuses to move them now. */
+  const busy = new Set<string>();
+  const openQuestions: Array<{ agentId: string; question: AgentQuestion }> = [];
   const questions = new Map<string, AgentQuestion>();
   const controls = { choice: initialChoice, now: Date.parse("2026-12-10T12:00:00.000Z") };
   const ports: EndOfOrderPorts = {
@@ -53,13 +56,27 @@ function fakePorts(initialChoice: AccountOrderAfterLastChoice | null = "ask") {
     },
     currentProvider: async (agentId) => providers.get(agentId) ?? "claude",
     // As in the daemon: the thread is judged again first and moves only while still held.
+    listOpenQuestions: async () => openQuestions,
     useAccount: async ({ agentId, provider, returnAfter }) => {
       if (released.has(agentId)) return "not-held";
+      if (busy.has(agentId)) return "busy";
       moves.push({ agentId, provider, returnAfter });
       return "moved";
     },
   };
-  return { ports, asked, closed, journal, moves, providers, released, questions, controls };
+  return {
+    ports,
+    asked,
+    closed,
+    journal,
+    moves,
+    providers,
+    released,
+    busy,
+    openQuestions,
+    questions,
+    controls,
+  };
 }
 
 function useSpare(questionId: string) {
@@ -328,4 +345,80 @@ test("each paid or unmetered choice says why it is only a manual choice", async 
     id: "use:claude-spare",
     description: "Extra usage is on: this account may be billed per use.",
   });
+});
+
+test("a thread busy when the owner chose an account moves there later without a new question", async () => {
+  const fake = fakePorts();
+  const decisions = new EndOfOrderDecisions(fake.ports);
+  await decisions.noteWaiting(held("a"));
+  await decisions.noteWaiting(held("b"));
+  const id = fake.asked[0]!.mutation.id;
+  fake.busy.add("b");
+  await decisions.answer("a", useSpare(id));
+  expect(fake.moves.map(({ agentId }) => agentId)).toEqual(["a"]);
+  expect(
+    fake.journal.some(({ agentId, text }) => agentId === "b" && text.includes("could not")),
+  ).toBe(false);
+
+  // Its turn ends and it is still held: the owner's answer applies, and nothing is asked again.
+  fake.busy.delete("b");
+  const askedBefore = fake.asked.length;
+  await decisions.noteWaiting(held("b"));
+  expect(fake.moves.map(({ agentId }) => agentId)).toEqual(["a", "b"]);
+  expect(fake.asked).toHaveLength(askedBefore);
+});
+
+test("the earlier answer ends with its episode", async () => {
+  const fake = fakePorts();
+  const decisions = new EndOfOrderDecisions(fake.ports);
+  await decisions.noteWaiting(held("b"));
+  const id = fake.asked[0]!.mutation.id;
+  fake.busy.add("b");
+  await decisions.answer("b", useSpare(id));
+  fake.busy.delete("b");
+  // After the reset, a held thread is a new episode: it is asked, not moved on the old answer.
+  fake.controls.now = Date.parse(RESET) + 60_000;
+  await decisions.noteWaiting({ ...held("b"), earliestResetAt: "2026-12-11T20:00:00.000Z" });
+  expect(fake.moves).toEqual([]);
+  expect(fake.asked.at(-1)?.mutation.operation).toBe("ask");
+});
+
+test("stop ends the sweep timer", async () => {
+  vi.useFakeTimers();
+  try {
+    const decisions = new EndOfOrderDecisions(fakePorts().ports);
+    const sweep = vi.spyOn(decisions, "sweep");
+    decisions.startSweeping(60_000, () => undefined);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(sweep).toHaveBeenCalledTimes(1);
+    decisions.stop();
+    await vi.advanceTimersByTimeAsync(180_000);
+    expect(sweep).toHaveBeenCalledTimes(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("an orphaned question from a lost decision file is withdrawn at start", async () => {
+  const fake = fakePorts();
+  await new EndOfOrderDecisions(fake.ports).noteWaiting(held("a"));
+  const ask = fake.asked[0]!.mutation;
+  if (ask.operation !== "ask") throw new Error("expected an ask");
+  const question = { id: ask.id, question: ask.question, input: ask.input, status: "open" };
+  fake.openQuestions.push({ agentId: "a", question: question as AgentQuestion });
+  // Another thread's own question is left alone.
+  fake.openQuestions.push({
+    agentId: "x",
+    question: { id: randomUUID(), question: "Which branch?", status: "open" } as AgentQuestion,
+  });
+
+  const otherHome = mkdtempSync(path.join(tmpdir(), "end-of-order-lost-"));
+  try {
+    const restarted = new EndOfOrderDecisions({ ...fake.ports, paseoHome: otherHome });
+    await restarted.withdrawOrphans();
+    expect(fake.asked.at(-1)?.mutation).toEqual({ operation: "withdraw", id: ask.id });
+    expect(fake.asked.filter(({ mutation }) => mutation.operation === "withdraw")).toHaveLength(1);
+  } finally {
+    rmSync(otherHome, { recursive: true, force: true });
+  }
 });

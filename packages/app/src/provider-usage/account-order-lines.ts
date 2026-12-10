@@ -10,7 +10,8 @@ export interface AccountOrderLines {
   threadsOn: string;
   firstWithRoom: string;
   nextWithRoom: string;
-  stays: string;
+  /** Null while moves are off. */
+  stays: string | null;
 }
 
 /** Threads never move back up the order; said once, plainly. */
@@ -30,10 +31,22 @@ export function accountOrderLines(
   const next = status.rows.find((row) => row.account === status.next);
   return {
     threadsOn: busy.length ? `Threads on: ${shown.join(", ")}${more}` : "Threads on: none yet",
-    firstWithRoom: first
-      ? `First with room: ${nameOf(first)}`
-      : "First with room: no account in the order has room",
+    firstWithRoom: firstLine(first, nameOf),
     nextWithRoom: next ? `Next with room: ${nameOf(next)}` : "Next with room: none",
-    stays: STAYS_LINE,
+    // Only true while moves are on; with moves off, threads never move at all.
+    stays: status.enabled ? STAYS_LINE : null,
   };
+}
+
+/**
+ * The status read counts an account at 1% or less whose window resets within 15 minutes as
+ * "now", because threads wait for it there. Say so instead of calling it an account with room.
+ */
+function firstLine(
+  first: AccountOrderStatus["rows"][number] | undefined,
+  nameOf: (row: AccountOrderStatus["rows"][number]) => string,
+): string {
+  if (!first) return "First with room: no account in the order has room";
+  if (first.reason === "resets-soon") return `Resets soon: ${nameOf(first)} (threads wait for it)`;
+  return `First with room: ${nameOf(first)}`;
 }

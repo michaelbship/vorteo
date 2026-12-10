@@ -429,13 +429,15 @@ test("the owner orders accounts in Settings; the picker and Quotas follow the sa
     // wait on it; Endgame lacks the model; Studio is next.
     await page.getByTestId("provider-family-open-claude").click();
     await expect.element(page.getByTestId("settings-account-order-claude")).toBeVisible();
-    await expect.poll(() => text("account-order-now")).toBe("First with room: Spare");
+    // Spare resets within 15 minutes, so it is "resets soon", not an account with room.
+    await expect
+      .poll(() => text("account-order-now"))
+      .toBe("Resets soon: Spare (threads wait for it)");
     expect(text("account-order-next")).toBe("Next with room: Personal");
     // Where threads are is the daemon's own count, not the first account with room.
     expect(text("account-order-threads-on")).toBe("Threads on: Personal (2)");
-    expect(text("account-order-stays")).toBe(
-      "Threads stay on their account until it runs low; they never move back up the order.",
-    );
+    // Moves are off, so nothing is said about moving.
+    expect(page.getByTestId("account-order-stays").query()).toBeNull();
     await page.screenshot({ path: `${pictures}-1-before.png` });
 
     // 2. Personal to the top, moves on, ask at the end of the order.
@@ -462,6 +464,9 @@ test("the owner orders accounts in Settings; the picker and Quotas follow the sa
     await expect.poll(() => text("account-order-now")).toBe("First with room: Personal");
     expect(text("account-order-next")).toBe("Next with room: Studio");
     expect(text("account-order-state")).toBe("Moving in order");
+    expect(text("account-order-stays")).toBe(
+      "Threads stay on their account until it runs low; they never move back up the order.",
+    );
     expect(text("account-order-reason-claude-spare")).toContain("within 15 minutes");
     expect(text("account-order-reason-claude-endgame")).toBe(`Does not offer ${MODEL}`);
     expect(text("account-order-reason-codex-work")).toContain("Can't move");
