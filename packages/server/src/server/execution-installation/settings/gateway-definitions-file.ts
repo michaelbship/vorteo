@@ -319,15 +319,29 @@ export function mergeGatewayDefinitions(
 export interface GatewayDefinitionsFileIo {
   read(): string | null;
   write(text: string): void;
-  /** Keep a copy of the file for recovery before it is replaced. Returns the copy's path. */
-  keepCopy(): string;
+  /**
+   * Move an unreadable file aside, once, so it is kept for recovery and never read again.
+   * Returns where it went.
+   */
+  moveAside(): string;
+  /** Whether a file moved aside is waiting for the owner to restore or retire it. */
+  movedAside(): boolean;
+}
+
+export class GatewayDefinitionsUnavailableError extends Error {
+  constructor() {
+    super(
+      "Saved model gateways are unavailable because their definitions file could not be read. Restore gateway-definitions.json from its .unreadable copy before saving a gateway.",
+    );
+    this.name = "GatewayDefinitionsUnavailableError";
+  }
 }
 
 export function createGatewayDefinitionsStore(
   io: GatewayDefinitionsFileIo,
   warn: (message: string) => void = () => {},
 ) {
-  // KNOWN-LIMITATION(gateway-definitions-unreadable): a gateway definitions file that cannot be read or parsed is copied aside and the coordinator starts without gateways, so they and their references are unavailable until the owner restores that file by hand or adds the gateways again; accepted because refusing to start would take every other setting down with it; to close: offer the moved file back in the owner's Settings.
+  // KNOWN-LIMITATION(gateway-definitions-unreadable): a gateway definitions file that cannot be read or parsed is moved aside once and the coordinator starts without gateways, so they and their references are unavailable, and no gateway can be saved, until the owner restores that file by hand; their keys stay in place because gateway key checks and withdrawals pause meanwhile; accepted because refusing to start would take every other setting down with it; to close: offer the moved file back in the owner's Settings.
   const readEntries = (): GatewayRevisionEntry[] => {
     let text: string | null;
     try {
@@ -335,23 +349,43 @@ export function createGatewayDefinitionsStore(
       if (text === null) return [];
       return GatewayDefinitionsFileSchema.parse(JSON.parse(text)).entries;
     } catch (error) {
-      let where = "no copy could be kept";
+      let where = "it could not be moved aside and stays in place";
       try {
-        where = `a copy is kept at ${io.keepCopy()}`;
+        where = `it was moved to ${io.moveAside()}`;
       } catch {
-        // The next save replaces it without a copy.
+        // Left in place: every read fails the same way, and gateways stay unavailable.
       }
       warn(
-        `Gateway definitions could not be read (${error instanceof Error ? error.message : String(error)}); ${where}. Gateways are unavailable until it is restored.`,
+        `Gateway definitions could not be read (${error instanceof Error ? error.message : String(error)}); ${where}. Gateways and their key checks are paused until it is restored.`,
       );
       return [];
     }
+  };
+  /** True while saved gateways cannot be read: their keys must not be treated as removed. */
+  const unavailable = (): boolean => {
+    let text: string | null;
+    try {
+      text = io.read();
+    } catch {
+      return true;
+    }
+    if (text === null) return io.movedAside();
+    return !GatewayDefinitionsFileSchema.safeParse(
+      (() => {
+        try {
+          return JSON.parse(text);
+        } catch {
+          return undefined;
+        }
+      })(),
+    ).success;
   };
   const writeEntries = (entries: GatewayRevisionEntry[]) =>
     io.write(JSON.stringify(GatewayDefinitionsFileSchema.parse({ version: 1, entries }), null, 2));
   const latestCommitted = (entries: readonly GatewayRevisionEntry[]) =>
     entries.filter((entry) => entry.committed).sort((a, b) => b.revision - a.revision)[0];
   return {
+    unavailable,
     /**
      * The entry for this `state.json` text. An entry split from exactly this text applies, and
      * is marked committed if it was not yet. Otherwise an older coordinator wrote `state.json`
@@ -390,6 +424,8 @@ export function createGatewayDefinitionsStore(
     ): (() => void) | null {
       const entries = readEntries();
       const hasGateways = entry.settings !== undefined || entry.candidates !== undefined;
+      // Saving a gateway now would start a new file and leave the unreadable gateways behind.
+      if (hasGateways && unavailable()) throw new GatewayDefinitionsUnavailableError();
       if (!hasGateways && !entries.length) return null;
       const current = currentStateText === null ? undefined : stateDigest(currentStateText);
       const onDisk = entries.find((existing) => existing.stateSha256 === current);

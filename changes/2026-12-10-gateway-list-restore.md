@@ -1,14 +1,14 @@
 ### Fixes
 
 - After a rollback and update, a gateway stays excluded where the owner excluded it, even if the owner edited that same list on the older release. That covers an environment's provider and metadata exclusions and a project's provider list. The older release never saw the gateway, so its edit cannot have meant to remove it. A gateway used for metadata generation also goes back to its place in that list, unless the older release emptied the list.
-- The coordinator now starts even if `gateway-definitions.json` cannot be read, or the mark it writes while reading fails. It keeps a copy of an unreadable file beside it, logs a warning and starts without gateways.
+- The coordinator now starts even if `gateway-definitions.json` cannot be read, or the mark it writes while reading fails. It logs a warning and starts without gateways; see the change note on unreadable gateway files for how the file and keys are kept.
 - The rollback notes now say what an older release does without a primary connection: system threads run on Automatic.
 
 ### Known limitations
 
 - `gateway-definitions-revision-match`: when an older coordinator wrote the shared settings, the last committed gateway entry is matched by settings revision only. After a re-enrollment on the older release that then saved past that revision, the stored gateways and references come back into the new catalog. A save committed in the instant before a crash, followed by a rollback before the new coordinator starts again, is not put back: a gateway that save removed comes back as not removed, and shows an error because its key was already withdrawn.
 - `gateway-held-list-edits`: after an older release edited a held list, a gateway entry goes back after its nearest earlier surviving neighbour, so its place in the metadata generation order is approximate. It stays out of a metadata generation list the older release emptied.
-- `gateway-definitions-unreadable`: if the gateway definitions file cannot be read, gateways and their references are unavailable until the owner restores the kept copy by hand or adds the gateways again.
+- `gateway-definitions-unreadable`: see the change note on unreadable gateway files, which replaces this description.
 
 ### Test notes
 

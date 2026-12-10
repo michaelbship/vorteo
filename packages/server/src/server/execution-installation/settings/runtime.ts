@@ -20,7 +20,15 @@ import type {
 import { projectInstallationPlugins } from "./plugins.js";
 import type { InstallationPlugin } from "@getpaseo/protocol/plugin-installation";
 import { randomUUID } from "node:crypto";
-import { closeSync, existsSync, fsyncSync, openSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  closeSync,
+  existsSync,
+  fsyncSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  writeFileSync,
+} from "node:fs";
 import path from "node:path";
 import { setInterval } from "node:timers/promises";
 import type { Logger } from "pino";
@@ -60,12 +68,17 @@ export function gatewayDefinitionsStore(directory: string, warn?: (message: stri
         writePrivateFileAtomicSync(file, text);
         syncFileAndDirectory(file);
       },
-      keepCopy() {
-        const copy = `${file}.unreadable-${new Date().toISOString().replaceAll(":", "-")}`;
-        writeFileSync(copy, readFileSync(file), { mode: 0o600, flag: "wx" });
-        syncFileAndDirectory(copy);
-        return copy;
+      moveAside() {
+        // One marker name; a second incident while the first copy is still there keeps both.
+        const marker = `${file}.unreadable`;
+        const target = existsSync(marker)
+          ? `${marker}-${new Date().toISOString().replaceAll(":", "-")}`
+          : marker;
+        renameSync(file, target);
+        syncFileAndDirectory(target);
+        return target;
       },
+      movedAside: () => existsSync(`${file}.unreadable`),
     },
     warn,
   );
@@ -91,6 +104,7 @@ export function createSettingsJournal(
       const stored = InstallationSettingsSnapshotSchema.parse(JSON.parse(text));
       return mergeGatewayDefinitions(stored, gateways.entryFor(text, stored.revision));
     },
+    gatewaysUnavailable: () => gateways.unavailable(),
     write(snapshot) {
       const validated = InstallationSettingsSnapshotSchema.parse(snapshot);
       const { state, entry } = splitGatewayDefinitions(validated);

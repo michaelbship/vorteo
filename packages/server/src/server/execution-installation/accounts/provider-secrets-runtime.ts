@@ -196,7 +196,8 @@ export function createGatewayKeyMissingCheck(
 /** Owner-only coordinator service for static provider secrets. Never exposes stored values. */
 export function createProviderSecretsRuntime(
   config: InstallationConfig,
-  settings: Pick<InstallationSettingsService, "snapshot">,
+  settings: Pick<InstallationSettingsService, "snapshot"> &
+    Partial<Pick<InstallationSettingsService, "gatewayDefinitionsUnavailable">>,
   assertRegistrationReadiness?: (target: "host" | "container-daemon") => void,
   overrides: RuntimeOverrides = {},
 ) {
@@ -480,7 +481,11 @@ export function createProviderSecretsRuntime(
     Promise.all([
       authority.reconcile(),
       speech.reconcile(),
-      gatewayReady.then((service) => service?.reconcile()),
+      // While saved gateways cannot be read, their absence is not a removal: no key check,
+      // delivery or withdrawal runs until the definitions read again.
+      gatewayReady.then((service) =>
+        settings.gatewayDefinitionsUnavailable?.() ? undefined : service?.reconcile(),
+      ),
     ]);
   const kick = () => {
     void reconcile().catch(() => {});

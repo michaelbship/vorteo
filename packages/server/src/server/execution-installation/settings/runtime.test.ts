@@ -26,6 +26,7 @@ import type { InstallationProvider } from "@getpaseo/protocol/installation-provi
 import {
   createGatewayDefinitionsStore,
   GATEWAY_DEFINITIONS_FILE,
+  GatewayDefinitionsUnavailableError,
   splitGatewayDefinitions,
 } from "./gateway-definitions-file.js";
 import {
@@ -619,12 +620,13 @@ test("an older release's edit to a held list keeps the gateway entries the owner
   }
 });
 
-test("an unreadable gateway file or a failed mark does not stop the settings from loading", async () => {
+test("an unreadable gateway file is moved aside once, pauses gateways, and comes back when restored", async () => {
   const directory = mkdtempSync(path.join(os.tmpdir(), "installation-settings-"));
   try {
     const full = await gatewayState(directory);
     createSettingsJournal(directory).write(full);
     const gatewayFile = path.join(directory, GATEWAY_DEFINITIONS_FILE);
+    const good = readFileSync(gatewayFile, "utf8");
     writeFileSync(gatewayFile, "{ not json", { mode: 0o600 });
     const warnings: string[] = [];
     const read = createSettingsJournal(directory, (message) => warnings.push(message)).read();
@@ -633,10 +635,35 @@ test("an unreadable gateway file or a failed mark does not stop the settings fro
     expect(read?.settings?.primaryConnection).toBeNull();
     expect(read?.settings?.appendSystemPrompt).toBe(full.settings.appendSystemPrompt);
     expect(warnings).toHaveLength(1);
-    const copy = readdirSync(directory).find((name) =>
-      name.startsWith(`${GATEWAY_DEFINITIONS_FILE}.unreadable-`),
-    );
-    expect(copy && readFileSync(path.join(directory, copy), "utf8")).toBe("{ not json");
+    // Moved aside once, and kept: the gateways are unavailable, not gone.
+    const aside = `${gatewayFile}.unreadable`;
+    expect(readFileSync(aside, "utf8")).toBe("{ not json");
+    expect(
+      readdirSync(directory).filter((name) => name.startsWith(GATEWAY_DEFINITIONS_FILE)),
+    ).toEqual([`${GATEWAY_DEFINITIONS_FILE}.unreadable`]);
+    const journal = createSettingsJournal(directory, (message) => warnings.push(message));
+    expect(journal.gatewaysUnavailable?.()).toBe(true);
+    // Later reads and saves without a gateway neither copy nor warn again, nor write a file.
+    const later = journal.read();
+    if (!later) throw new Error("expected state");
+    journal.write({ ...later, revision: later.revision + 1 });
+    expect(warnings).toHaveLength(1);
+    expect(
+      readdirSync(directory).filter((name) => name.startsWith(GATEWAY_DEFINITIONS_FILE)),
+    ).toEqual([`${GATEWAY_DEFINITIONS_FILE}.unreadable`]);
+    // Saving a gateway now would leave the unreadable ones behind, so it is refused.
+    expect(() =>
+      journal.write({
+        ...later,
+        revision: later.revision + 2,
+        settings: { ...later.settings!, providerDefinitions: [claude, live] },
+      }),
+    ).toThrow(GatewayDefinitionsUnavailableError);
+    // Restoring a readable file brings every gateway back.
+    writeFileSync(gatewayFile, good, { mode: 0o600 });
+    const restored = createSettingsJournal(directory);
+    expect(restored.gatewaysUnavailable?.()).toBe(false);
+    expect(restored.read()?.settings).toEqual(full.settings);
 
     // A commit mark that cannot be written during a read is only reported.
     const { state, entry } = splitGatewayDefinitions(full);
@@ -647,7 +674,8 @@ test("an unreadable gateway file or a failed mark does not stop the settings fro
       write: (value: string) => {
         stored = value;
       },
-      keepCopy: () => "unused",
+      moveAside: () => "unused",
+      movedAside: () => false,
     };
     createGatewayDefinitionsStore(io).prepare(entry, text, null);
     const failing: string[] = [];
