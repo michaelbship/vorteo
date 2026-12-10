@@ -1,4 +1,5 @@
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { spawnProcess, terminateProcess } from "../process.js";
 import { Readable, Writable } from "node:stream";
@@ -563,7 +564,12 @@ type InFlightReplyState = "idle" | "open" | "settled";
  */
 type SteerWakeup =
   | { prompt: ContentBlock[]; cancel: Promise<boolean>; response?: undefined }
-  | { prompt: ContentBlock[]; response: Promise<PromptResponse> };
+  | {
+      prompt: ContentBlock[];
+      response: Promise<PromptResponse>;
+      /** The message opened its own turn while the thread was idle. */
+      openedTurn: boolean;
+    };
 
 const ACTIVE_PROMPT_TEXT_CAP = 4096;
 
@@ -579,6 +585,12 @@ interface ActivePrompt {
   inFlightReplyState: InFlightReplyState;
   deferred: DeferredTurnState | null;
   wakeupForSteer: SteerWakeup | null;
+  /**
+   * The visible turn has ended while the wire prompt waits on background work only. The thread
+   * shows idle; the agent's next activity in this prompt opens a turn it started.
+   */
+  idle: boolean;
+  idleTimer: ReturnType<typeof setTimeout> | null;
   assistantText: string;
   toolCallCount: number;
   lastPromptAssistantText: string;
@@ -595,6 +607,14 @@ const DEFAULT_DEFERRED_QUIET_LIMIT_MS = 120_000;
 interface AcpToolCallState {
   source: AcpToolCallSnapshot;
   presentation: AcpToolCallSnapshot;
+}
+
+interface TerminalizeOptions {
+  /** Keep open the rows of tools that keep a turn open. */
+  preserveQualifyingOpenTools?: boolean;
+  /** Keep open every row of a tool the agent still runs, for a turn that ends while it works. */
+  preserveOpenTools?: boolean;
+  suppressTrailingToolEcho?: boolean;
 }
 
 class AcpRuntime {
@@ -941,8 +961,14 @@ class AcpRuntime {
       return;
     }
     const active = this.activePrompt;
+    if (active && this.canMessageIdlePrompt(active)) {
+      this.messageIdlePrompt(active, input);
+      return;
+    }
     if (active) {
-      if (active.deferred && active.wirePromptsInFlight === 0) {
+      if (active.idle) {
+        // The waiting prompt has already answered and finishes without a turn; nothing to stop.
+      } else if (active.deferred && active.wirePromptsInFlight === 0) {
         // Wire session/prompt already resolved; finish the deferred turn without sending
         // session/cancel so running background tools stay alive into the follow-up turn.
         this.finishDeferredTurn(active, { type: "complete", terminalizeTools: false });
@@ -1000,6 +1026,8 @@ class AcpRuntime {
       inFlightReplyState: "idle",
       deferred: null,
       wakeupForSteer: null,
+      idle: false,
+      idleTimer: null,
       assistantText: "",
       toolCallCount: 0,
       lastPromptAssistantText: "",
@@ -1012,7 +1040,9 @@ class AcpRuntime {
       while (nextPrompt !== null) {
         const currentPrompt: ContentBlock[] | Promise<PromptResponse> = nextPrompt;
         nextPrompt = null;
-        activePrompt.inFlightReplyState = "idle";
+        // A prompt already sent without a cancel has had its reply tracked since the waiting
+        // prompt answered; it may have settled before this loop took it over.
+        if (Array.isArray(currentPrompt)) activePrompt.inFlightReplyState = "idle";
         try {
           const response = await (Array.isArray(currentPrompt)
             ? this.call(
@@ -1031,7 +1061,7 @@ class AcpRuntime {
             this.emit({
               type: "session.usage",
               sessionId: this.options.boundarySessionId,
-              turnId,
+              ...(activePrompt.idle ? {} : { turnId: activePrompt.turnId }),
               usage: this.lastUsage,
             });
           }
@@ -1043,25 +1073,47 @@ class AcpRuntime {
             nextPrompt = steered.next;
             continue;
           }
+          if (activePrompt.idle) {
+            this.finishIdlePrompt(
+              activePrompt,
+              response.stopReason === "cancelled" ? "canceled" : "completed",
+            );
+            return;
+          }
           const stopReason = await this.stopReasonAfterSteer(activePrompt, response.stopReason);
+          this.clearIdleTimer(activePrompt);
           const state = stopReason === "cancelled" ? "canceled" : "completed";
           if (stopReason === "end_turn" && this.shouldDeferTurn(activePrompt)) {
             await this.settleDeferredPrompt(activePrompt);
             return;
           }
           const resolved = this.resolveTurnOutcome(activePrompt, state, undefined, stopReason);
-          this.finishPromptTurn(turnId, resolved.state, resolved.error);
+          this.finishPromptTurn(activePrompt.turnId, resolved.state, resolved.error);
           return;
         } catch (error) {
           await this.drainNotifications();
           activePrompt.wirePromptsInFlight -= 1;
+          if (activePrompt.wakeupForSteer?.response) {
+            // The agent answered the waiting prompt with an error after a message went out
+            // without a cancel. The message's own prompt is still on the wire: carry on with it.
+            const steered = await this.takeSteerWakeup(activePrompt);
+            if (steered) {
+              nextPrompt = steered.next;
+              continue;
+            }
+          }
           activePrompt.wakeupForSteer = null;
+          if (activePrompt.idle) {
+            this.finishIdlePrompt(activePrompt, this.closing ? "canceled" : "failed");
+            return;
+          }
+          this.clearIdleTimer(activePrompt);
           const resolved = this.resolveTurnOutcome(
             activePrompt,
             "failed",
             extractPromptError(error),
           );
-          this.finishPromptTurn(turnId, resolved.state, resolved.error);
+          this.finishPromptTurn(activePrompt.turnId, resolved.state, resolved.error);
           return;
         }
       }
@@ -1069,7 +1121,7 @@ class AcpRuntime {
     activePrompt.settled = settled;
     this.activePrompt = activePrompt;
     void settled.finally(() => {
-      if (this.activePrompt?.turnId === turnId) this.activePrompt = null;
+      if (this.activePrompt === activePrompt) this.activePrompt = null;
     });
   }
 
@@ -1113,6 +1165,9 @@ class AcpRuntime {
   async interrupt(): Promise<boolean> {
     if (this.deferredRetirement) return this.deferredRetirement;
     const active = this.activePrompt;
+    // The thread shows idle: no turn is running, so there is nothing to stop. The background
+    // work keeps running; closing the thread ends it with the process.
+    if (active?.idle) return false;
     const deferredTurnId = active?.deferred ? active.turnId : null;
     if (active && deferredTurnId) {
       const retirement = this.retireDeferredTurn(active, deferredTurnId).catch((error) => {
@@ -1250,7 +1305,7 @@ class AcpRuntime {
       autoAcceptMode &&
       changes.mode !== undefined &&
       (changes.mode === autoAcceptMode.mode.id) !== this.autoAccept &&
-      (this.activePrompt || this.permissions.size > 0)
+      ((this.activePrompt && !this.activePrompt.idle) || this.permissions.size > 0)
     ) {
       throw new Error(
         `Finish or stop the current turn before switching to or from ${autoAcceptMode.mode.label}.`,
@@ -1578,6 +1633,7 @@ class AcpRuntime {
         return { outcome: { outcome: "selected", optionId: allowOnce.optionId } };
       }
     }
+    this.openAgentTurn();
     const permissionId = `permission:${request.toolCall.toolCallId}`;
     const { presentation } = this.presentToolCall(request.toolCall);
     return new Promise((resolve) => {
@@ -1648,6 +1704,7 @@ class AcpRuntime {
       this.reduceUserMessageChunk(notification.update);
       return;
     }
+    if (this.activePrompt?.idle && isAgentActivity(notification.update)) this.openAgentTurn();
     this.reduceUpdate(notification.update, wireSeq);
   }
 
@@ -1847,12 +1904,13 @@ class AcpRuntime {
 
   private terminalizeTransientItems(
     state: "completed" | "failed" | "canceled",
-    options?: { preserveQualifyingOpenTools?: boolean; suppressTrailingToolEcho?: boolean },
+    options?: TerminalizeOptions,
   ): void {
     const preserve = options?.preserveQualifyingOpenTools === true;
     for (const [id, tool] of this.toolCalls) {
       const snapshot = tool.presentation;
       if (snapshot.status !== "pending" && snapshot.status !== "in_progress") continue;
+      if (options?.preserveOpenTools && this.liveOpenToolIds.has(id)) continue;
       if (preserve && this.liveOpenToolIds.has(id) && this.toolKeepsTurnOpen(snapshot)) continue;
       this.liveOpenToolIds.delete(id);
       if (options?.suppressTrailingToolEcho) this.canceledToolCallIds.add(id);
@@ -2032,6 +2090,9 @@ class AcpRuntime {
       permission.resolve({ outcome: { outcome: "cancelled" } });
     }
     this.permissions.clear();
+    if (this.activePrompt?.idle) {
+      this.finishIdlePrompt(this.activePrompt, failureMessage ? "failed" : "canceled");
+    }
     if (this.activePrompt?.deferred) {
       this.finishDeferredTurn(
         this.activePrompt,
@@ -2070,7 +2131,7 @@ class AcpRuntime {
     turnId: string,
     state: "completed" | "failed" | "canceled",
     error?: ProviderError,
-    options?: { preserveQualifyingOpenTools?: boolean; suppressTrailingToolEcho?: boolean },
+    options?: TerminalizeOptions,
   ): void {
     this.fallbackChunkIds.clear();
     this.terminalizeTransientItems(state, options);
@@ -2096,7 +2157,7 @@ class AcpRuntime {
   private steerDeferredPrompt(input: Extract<ProviderInput, { type: "session.prompt" }>): void {
     const active = this.activePrompt;
     const deferred = active?.deferred;
-    if (!active || active.cancelling || this.closing || this.processFailed) {
+    if (!active || active.idle || active.cancelling || this.closing || this.processFailed) {
       this.emit({
         type: "session.prompt_result",
         sessionId: this.options.boundarySessionId,
@@ -2385,15 +2446,7 @@ class AcpRuntime {
       result: { type: "steer", turnId: active.turnId },
     });
     if (this.options.options.acpOptions?.deferTurnOnRunningTools?.steerWithoutCancel) {
-      // The agent ends the sleeping prompt itself when a new one arrives, and its background
-      // work keeps running; session/cancel would kill that work.
-      active.lastPromptAssistantText = "";
-      active.lastPromptToolCallCount = 0;
-      const response = this.call(
-        this.connection.prompt({ sessionId: this.nativeSessionId, prompt }),
-      );
-      response.catch(() => undefined);
-      active.wakeupForSteer = { prompt, response };
+      this.sendWithoutCancel(active, prompt, input.prompt.clientMessageId, false);
       return;
     }
     // Cancel the sleeping wire prompt (e.g. an agy one-shot schedule timer) so prompt()'s loop
@@ -2419,6 +2472,197 @@ class AcpRuntime {
     active.wakeupForSteer = { prompt, cancel };
   }
 
+  /**
+   * Sends a message to a prompt that waits on background work as a new `session/prompt` with no
+   * `session/cancel`: the agent ends the waiting prompt itself and its work keeps running, while
+   * a cancel would kill that work. The turn goes on with the message's prompt once the waiting
+   * one answers.
+   */
+  private sendWithoutCancel(
+    active: ActivePrompt,
+    prompt: ContentBlock[],
+    clientMessageId: string,
+    openedTurn: boolean,
+  ): void {
+    active.lastPromptAssistantText = "";
+    active.lastPromptToolCallCount = 0;
+    const sentAtWireSeq = this.incomingWireSeq;
+    const response = this.call(this.connection.prompt({ sessionId: this.nativeSessionId, prompt }));
+    const wakeup: SteerWakeup = { prompt, response, openedTurn };
+    active.wakeupForSteer = wakeup;
+    response.catch((error: unknown) => {
+      // Refused while the waiting prompt is still open: report it now instead of when the
+      // background work ends, and keep waiting on that prompt.
+      if (active.wakeupForSteer !== wakeup) return;
+      if (active.cancelling || this.closing || this.processFailed) return;
+      active.wakeupForSteer = null;
+      const untouched = this.incomingWireSeq === sentAtWireSeq;
+      if (untouched) active.inFlightReplyState = "settled";
+      if (openedTurn && untouched && this.idleWhileAsleep()) {
+        // The message opened its own turn on an idle thread: that turn fails with the refusal
+        // and the thread shows idle again.
+        const failure = this.resolveTurnOutcome(active, "failed", extractPromptError(error));
+        active.idle = true;
+        this.finishPromptTurn(active.turnId, failure.state, failure.error, {
+          preserveOpenTools: true,
+        });
+        return;
+      }
+      this.emit({
+        type: "session.notice",
+        sessionId: this.options.boundarySessionId,
+        notice: {
+          id: `acp:steer-error:${clientMessageId}`,
+          severity: "error",
+          title: "Follow-up prompt failed",
+          description: describeError(error),
+        },
+      });
+      if (untouched) this.scheduleIdle(active);
+    });
+  }
+
+  /**
+   * The waiting prompt has answered after a message went out without a cancel, so the updates
+   * since then are the reply to that message.
+   */
+  private isAnswerToSteer(active: ActivePrompt): boolean {
+    return (
+      active.wakeupForSteer?.response !== undefined && active.lastPromptResponseWireSeq !== null
+    );
+  }
+
+  private idleWhileAsleep(): boolean {
+    const config = this.options.options.acpOptions?.deferTurnOnRunningTools;
+    return config?.idleWhileAsleep === true && config.steerWithoutCancel === true;
+  }
+
+  /**
+   * The visible turn ends shortly after its reply settles while its prompt only waits on
+   * background work; anything the agent does meanwhile keeps it running.
+   */
+  private scheduleIdle(active: ActivePrompt): void {
+    if (!this.idleWhileAsleep()) return;
+    this.clearIdleTimer(active);
+    const delayMs =
+      this.options.options.acpOptions?.deferTurnOnRunningTools?.settleDelayMs ??
+      DEFAULT_DEFERRED_SETTLE_DELAY_MS;
+    const timer = setTimeout(() => void this.enterIdleAfterUpdates(active, timer), delayMs);
+    active.idleTimer = timer;
+  }
+
+  private async enterIdleAfterUpdates(
+    active: ActivePrompt,
+    timer: ReturnType<typeof setTimeout>,
+  ): Promise<void> {
+    await this.drainNotifications();
+    if (active.idleTimer !== timer) return;
+    active.idleTimer = null;
+    this.enterIdle(active);
+  }
+
+  private clearIdleTimer(active: ActivePrompt): void {
+    if (active.idleTimer) clearTimeout(active.idleTimer);
+    active.idleTimer = null;
+  }
+
+  /**
+   * Ends the visible turn and keeps its wire prompt as a background waiter. The thread shows
+   * idle; the rows of the background work stay running until the agent reports their end.
+   */
+  private enterIdle(active: ActivePrompt): void {
+    if (this.activePrompt !== active || active.idle) return;
+    if (!this.isSleepingOnNonQualifyingTools(active)) return;
+    const resolved = this.resolveTurnOutcome(active, "completed", undefined, "end_turn");
+    active.idle = true;
+    this.finishPromptTurn(active.turnId, resolved.state, resolved.error, {
+      preserveOpenTools: true,
+    });
+  }
+
+  private canMessageIdlePrompt(active: ActivePrompt): boolean {
+    return (
+      active.idle &&
+      !active.cancelling &&
+      active.wakeupForSteer === null &&
+      active.wirePromptsInFlight === 1 &&
+      active.lastPromptResponseWireSeq === null &&
+      !this.closing &&
+      !this.processFailed
+    );
+  }
+
+  /** A message to a thread shown idle opens its turn and goes out without a cancel. */
+  private messageIdlePrompt(
+    active: ActivePrompt,
+    input: Extract<ProviderInput, { type: "session.prompt" }>,
+  ): void {
+    const prompt = toAcpPrompt(input.prompt);
+    const turnId = `acp:${input.prompt.clientMessageId}`;
+    this.clearIdleTimer(active);
+    this.reopenTurn(active, turnId);
+    this.replayWindow = null;
+    this.emit({
+      type: "timeline.item",
+      sessionId: this.options.boundarySessionId,
+      item: {
+        type: "user_message",
+        id: input.prompt.clientMessageId,
+        text: prompt
+          .filter((part) => part.type === "text")
+          .map((part) => part.text)
+          .join("\n"),
+        clientMessageId: input.prompt.clientMessageId,
+      },
+    });
+    this.emit({
+      type: "session.prompt_result",
+      sessionId: this.options.boundarySessionId,
+      clientMessageId: input.prompt.clientMessageId,
+      result: { type: "turn", turnId },
+    });
+    this.emit({
+      type: "session.turn",
+      sessionId: this.options.boundarySessionId,
+      turnId,
+      state: "started",
+    });
+    this.sendWithoutCancel(active, prompt, input.prompt.clientMessageId, true);
+  }
+
+  /** The agent acts in a prompt the thread shows idle, such as reacting to finished work. */
+  private openAgentTurn(): void {
+    const active = this.activePrompt;
+    if (!active?.idle || this.replayWindow !== null || this.closing || this.processFailed) return;
+    const turnId = `acp:agent:${randomUUID()}`;
+    this.clearIdleTimer(active);
+    this.reopenTurn(active, turnId);
+    this.emit({
+      type: "session.turn",
+      sessionId: this.options.boundarySessionId,
+      turnId,
+      state: "started",
+    });
+  }
+
+  private reopenTurn(active: ActivePrompt, turnId: string): void {
+    active.idle = false;
+    active.turnId = turnId;
+    active.inFlightReplyState = "idle";
+    active.assistantText = "";
+    active.toolCallCount = 0;
+    active.lastPromptAssistantText = "";
+    active.lastPromptToolCallCount = 0;
+    this.fallbackChunkIds.clear();
+  }
+
+  /** The waiting prompt of an idle thread answered, or its process ended: close its rows only. */
+  private finishIdlePrompt(active: ActivePrompt, state: "completed" | "failed" | "canceled"): void {
+    this.clearIdleTimer(active);
+    this.fallbackChunkIds.clear();
+    this.terminalizeTransientItems(state);
+  }
+
   private noteInFlightChunk(kind: "agent_message_chunk" | "agent_thought_chunk"): void {
     const active = this.activePrompt;
     if (!active || active.deferred || active.wirePromptsInFlight === 0) return;
@@ -2434,7 +2678,7 @@ class AcpRuntime {
       active.wirePromptsInFlight === 0 ||
       active.inFlightReplyState !== "open" ||
       active.cancelling ||
-      active.wakeupForSteer
+      (active.wakeupForSteer && !this.isAnswerToSteer(active))
     ) {
       return;
     }
@@ -2444,6 +2688,7 @@ class AcpRuntime {
       this.pendingCompactions.size === 0
     ) {
       active.inFlightReplyState = "settled";
+      this.scheduleIdle(active);
     }
   }
 
@@ -2575,6 +2820,21 @@ function isReplayHistoryUpdate(update: SessionUpdate): boolean {
     update.sessionUpdate === "plan" ||
     update.sessionUpdate === "compaction_update"
   );
+}
+
+/** Updates that show the agent working: in a prompt the thread shows idle, they open a turn. */
+function isAgentActivity(update: SessionUpdate): boolean {
+  switch (update.sessionUpdate) {
+    case "agent_message_chunk":
+    case "agent_thought_chunk":
+    case "tool_call":
+    case "plan":
+      return true;
+    case "compaction_update":
+      return update.status !== "completed";
+    default:
+      return false;
+  }
 }
 
 function isSessionStateUpdate(update: SessionUpdate): boolean {

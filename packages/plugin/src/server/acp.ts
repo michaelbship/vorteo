@@ -89,6 +89,13 @@ export interface AcpOptions {
      * background work. By default the sleeping prompt is cancelled first.
      */
     steerWithoutCancel?: boolean;
+    /**
+     * With `steerWithoutCancel`: end the visible turn once a running prompt is asleep on its open
+     * tools (after `settleDelayMs`), so the thread shows idle while the agent waits on background
+     * work. The prompt stays on the wire; a message opens a turn and goes out without a cancel,
+     * and the agent's own later activity in that prompt shows as a turn it started.
+     */
+    idleWhileAsleep?: boolean;
   };
   /** An unattended mode that approves ACP allow-once requests in the specified native mode. */
   autoAcceptMode?: {
