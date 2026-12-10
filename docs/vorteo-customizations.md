@@ -3024,6 +3024,8 @@ Maintenance review (2026-10-15): combine shared lifecycle admission with repeate
 
 Maintenance review (2026-10-15): daemon lifecycle writes and coordinator claims share the protected bootstrap journal lock. Recorded installation work prevents claim and promotion, while unresolved coordinator execution prevents new lifecycle work. Cancellation, terminal receipts and completed hold release remain available. Tests cover both admission orders, legacy overlap, locking and HTTP review. Compatible queue and bootstrap readers must be deployed together after existing recovery; README overview and onboarding are unchanged.
 
+Maintenance review (2026-12-08): on macOS the journal takes its kernel lock while opening the lock file instead of starting a Python helper for every transaction. The lock, its file and its owner are unchanged, so earlier releases and this one exclude each other; Linux keeps the helper. Each macOS acquisition verifies that the lock is enforced and refuses the transaction otherwise. Tests on the real lock cover exclusion in both directions against the previous helper, release when the holder is killed, the platform gate and the refusal. README overview and onboarding are unchanged.
+
 Maintenance review (2026-10-15): claimed recovery initialization separates completed history from unresolved targets. Renewal still verifies retained terminal evidence before advertising readiness; a success label alone grants no authority. Focused tests cover selection, incomplete proof and competing claims. Managed delivery and installed acceptance remain open; README overview and onboarding are unchanged.
 
 Maintenance review (2026-10-15): Host source updates retain daemon readiness before interface publication and a separate publication-failure phase with the immutable export path. Failed result storage still reports that the daemon changed, without replaying its restart. Focused updater tests cover partial publication and receipt-write failures. Installed acceptance remains open; README overview and onboarding are unchanged.
@@ -3605,6 +3607,8 @@ Settings round 4 follow-up (2026-11-05): bundled skill management is restored in
 November 5, 2026: review fixes for building before restarting: the Host build is recorded before it starts and fails after two hours without a result, new journal keys are dropped whenever an upgrade ends, Dev's scripts change only in the Dev step, and early Dev images are tagged and rechecked. README overview and onboarding are unchanged.
 
 November 5, 2026: installer-made Host release builds clone dependencies from the shared dependency cache instead of running a fresh `npm ci` each time. README overview and onboarding are unchanged.
+
+December 8, 2026: installer-made Host release builds compile the shared packages, the server and the command-line tool with the native TypeScript compiler, through `scripts/compile-typescript.mjs`, which falls back to the classic compiler when the native one cannot start or fails. Published packages, CI and the commit hook keep the classic compiler, because the native preview writes some type declarations with less precision. README overview and onboarding are unchanged.
 
 November 5, 2026: upgrades build the Host release and Dev's release or image before restarting anything, on installer-made Hosts with a current installer engine, so agents are interrupted only after every build passes. README overview and onboarding are unchanged.
 

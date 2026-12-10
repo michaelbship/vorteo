@@ -14,9 +14,16 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, test } from "vitest";
+import { compareOutputs } from "../compare-typescript-compilers.mjs";
+import { compileTypeScript, VERIFIED_NATIVE } from "../compile-typescript.mjs";
 import { applyPlan, installationStatus, repair, uninstall } from "./apply.mjs";
 import { fakeContext, fakeRunner } from "./fakes.mjs";
-import { AGENT_SCRIPT, buildRelease, INSTALLATION_SKILL } from "./host-installation.mjs";
+import {
+  AGENT_SCRIPT,
+  buildRelease,
+  COMPILE_RECORD,
+  INSTALLATION_SKILL,
+} from "./host-installation.mjs";
 import { createPlan } from "./plan.mjs";
 import { STEPS } from "./steps.mjs";
 
@@ -475,6 +482,148 @@ describe("release build", () => {
   function scriptsOf(file) {
     return JSON.parse(readFileSync(path.join(REPOSITORY, file), "utf8")).scripts;
   }
+
+  // A Host release runs the compiled JavaScript and publishes no declarations, so its build
+  // may use the native compiler; everything else keeps the classic one.
+  test("asks for the native compiler and keeps a record of what compiled the release", async () => {
+    const root = mkdtempSync(path.join(os.tmpdir(), "vorteo-release-build-"));
+    const release = path.join(root, "releases", "abc");
+    const entry = (fields) => `${JSON.stringify({ project: "packages/x", ...fields })}\n`;
+    // Stands in for the build scripts: each compile adds a line to the release's record.
+    const run = fakeRunner([
+      [
+        "npm run build:server",
+        (_args, options) => {
+          expect(options.env.VORTEO_BUILD_COMPILER).toBe("native");
+          expect(options.env.VORTEO_BUILD_RECORD).toBe(path.join(release, COMPILE_RECORD));
+          writeFileSync(
+            options.env.VORTEO_BUILD_RECORD,
+            entry({ compiler: "native", version: "7.0.0", fallback: null }) +
+              entry({ compiler: "classic", version: "5.9.3", fallback: "exited with status 2" }),
+          );
+        },
+      ],
+    ]);
+    const notices = [];
+    let built;
+    try {
+      mkdirSync(release, { recursive: true });
+      // A record left by an earlier, interrupted build of this folder does not count.
+      writeFileSync(path.join(release, COMPILE_RECORD), entry({ compiler: "old" }));
+      built = await buildRelease({
+        release,
+        revision: "abc",
+        sourceDirectory: root,
+        logDir: path.join(root, "logs"),
+        runCommand: run,
+        notice: (message) => notices.push(message),
+      });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+    expect(built.compiles.map((compile) => compile.compiler)).toEqual(["native", "classic"]);
+    expect(built.fallbacks).toHaveLength(1);
+    // A fallback is said where the build's result is reported, not only in a step's log.
+    expect(notices.join("\n")).toMatch(/1 of 2 compiles fell back.*exited with status 2/s);
+  });
+
+  test("the build scripts' compiler choice: classic by default, native when asked and verified, classic when it fails", () => {
+    const compileWith = (
+      env,
+      outcome,
+      versions = { classic: "5.9.3", native: VERIFIED_NATIVE },
+    ) => {
+      const ran = [];
+      const records = [];
+      const lines = [];
+      const code = compileTypeScript(["-p", "tsconfig.json"], {
+        env,
+        versions: () => versions,
+        log: (line) => lines.push(line),
+        record: (entry) => records.push(entry),
+        run: (compiler, args) => {
+          ran.push(compiler);
+          expect(args).toEqual(["-p", "tsconfig.json"]);
+          const result = outcome[compiler];
+          if (result instanceof Error) throw result;
+          return result;
+        },
+      });
+      // Every compile says which compiler ran, in its output and in the record.
+      expect(records).toHaveLength(1);
+      expect(lines.join("\n")).toContain(`${records[0].compiler} ${records[0].version}`);
+      return { ran, code, compiler: records[0].compiler, fallback: records[0].fallback };
+    };
+    const native = { VORTEO_BUILD_COMPILER: "native" };
+    expect(compileWith({}, { classic: 0 })).toEqual({
+      ran: ["classic"],
+      code: 0,
+      compiler: "classic",
+      fallback: null,
+    });
+    expect(compileWith(native, { native: 0 })).toEqual({
+      ran: ["native"],
+      code: 0,
+      compiler: "native",
+      fallback: null,
+    });
+    expect(compileWith(native, { native: 2, classic: 0 })).toMatchObject({
+      ran: ["native", "classic"],
+      code: 0,
+      compiler: "classic",
+      fallback: expect.stringContaining("status 2"),
+    });
+    expect(compileWith(native, { native: new Error("not installed"), classic: 2 })).toMatchObject({
+      ran: ["native", "classic"],
+      code: 2,
+      compiler: "classic",
+    });
+    // A native compiler other than the one whose JavaScript was compared is not used.
+    expect(
+      compileWith(native, { native: 0, classic: 0 }, { classic: "5.9.3", native: "7.0.1" }),
+    ).toMatchObject({
+      ran: ["classic"],
+      compiler: "classic",
+      fallback: expect.stringContaining("7.0.1"),
+    });
+    // The comparison that guards a version bump sees changed JavaScript and an unresolvable alias.
+    const scratch = mkdtempSync(path.join(os.tmpdir(), "vorteo-compare-"));
+    try {
+      for (const side of ["classic", "native"]) mkdirSync(path.join(scratch, side));
+      writeFileSync(path.join(scratch, "classic/a.js"), "one");
+      writeFileSync(path.join(scratch, "native/a.js"), "two");
+      writeFileSync(path.join(scratch, "native/a.d.ts"), 'import("@server/x.js")');
+      expect(
+        compareOutputs(path.join(scratch, "classic"), path.join(scratch, "native")).problems,
+      ).toHaveLength(2);
+      writeFileSync(path.join(scratch, "native/a.js"), "one");
+      rmSync(path.join(scratch, "native/a.d.ts"));
+      expect(
+        compareOutputs(path.join(scratch, "classic"), path.join(scratch, "native")).problems,
+      ).toEqual([]);
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
+    }
+    expect(VERIFIED_NATIVE).toBe(
+      JSON.parse(readFileSync(path.join(REPOSITORY, "package.json"), "utf8")).devDependencies[
+        "@typescript/native-preview"
+      ],
+    );
+    // Every compile that build:server runs goes through the script that makes that choice.
+    for (const [file, names] of [
+      ["packages/protocol/package.json", ["build"]],
+      ["packages/relay/package.json", ["build"]],
+      ["packages/client/package.json", ["build"]],
+      ["packages/highlight/package.json", ["build"]],
+      ["packages/plugin/package.json", ["build"]],
+      ["packages/cli/package.json", ["build"]],
+      ["packages/server/package.json", ["build:lib", "build:scripts", "build:factory-contracts"]],
+    ])
+      for (const name of names) {
+        expect(scriptsOf(file)[name], `${file} ${name}`).toContain("compile-typescript.mjs -p ");
+        expect(scriptsOf(file)[name], `${file} ${name}`).not.toMatch(/(^|&& )tsc -p /);
+      }
+  });
 
   // build:server, build:app-deps and build:web each compiled protocol, relay, client,
   // highlight and plugin: three times per release, about a minute of every install.

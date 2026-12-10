@@ -639,11 +639,13 @@
               "server/execution-installation/host-release-retention.ts": ["writeFileSync"],
               // TODO: synchronous installation-name store reads retained identity settings; migrate constructor readiness and reload callers together.
               "server/execution-installation/installation-name.ts": ["existsSync", "readFileSync"],
-              // TODO: the journal's kernel steps: the lock helper and the flush share the journal's synchronous custody boundary.
+              // TODO: the journal's kernel steps: the lock (a helper off macOS) and the flush share the journal's synchronous custody boundary.
               "server/execution-installation/journal-kernel.ts": [
                 "closeSync",
                 "execFileSync",
-                "fsyncSync"
+                "fstatSync",
+                "fsyncSync",
+                "openSync"
               ],
               // TODO: lifecycle receipts flush the owned journal descriptor before acknowledging transitions; migrate commit semantics together.
               "server/execution-installation/lifecycle-journal.ts": [
