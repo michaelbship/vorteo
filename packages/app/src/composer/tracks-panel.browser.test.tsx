@@ -157,13 +157,20 @@ describe("composer track panel", () => {
   it("leaves the panel alone when a row's own action button is pressed", () => {
     const onPress = vi.fn();
     const onAction = vi.fn();
+    const trailing = React.createElement(
+      Pressable,
+      { accessibilityRole: "button", testID: "row-archive", onPress: onAction },
+      React.createElement(Text, null, "Archive"),
+    );
     mount(
       <ComposerTrackPill testID="pill" segments={SUBAGENT_SEGMENTS} panelTitle="Subagents">
-        <ComposerTrackRow accessibilityLabel="Subagent one" testID="row" onPress={onPress}>
+        <ComposerTrackRow
+          accessibilityLabel="Subagent one"
+          testID="row"
+          onPress={onPress}
+          trailing={trailing}
+        >
           <Text>Subagent one</Text>
-          <Pressable accessibilityRole="button" testID="row-archive" onPress={onAction}>
-            <Text>Archive</Text>
-          </Pressable>
         </ComposerTrackRow>
       </ComposerTrackPill>,
     );
@@ -176,6 +183,46 @@ describe("composer track panel", () => {
     expect(onAction).toHaveBeenCalledTimes(1);
     expect(onPress).not.toHaveBeenCalled();
     expect(isPanelOpen()).toBe(true);
+  });
+
+  it("renders inline row trailing actions as siblings without nesting buttons or logging errors", () => {
+    const onPress = vi.fn();
+    const onAction = vi.fn();
+    const trailing = React.createElement(
+      Pressable,
+      { accessibilityRole: "button", testID: "inline-row-archive", onPress: onAction },
+      React.createElement(Text, null, "Archive"),
+    );
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      mount(
+        <ComposerTrackRow
+          inline
+          accessibilityLabel="Subagent one"
+          testID="inline-row"
+          onPress={onPress}
+          trailing={trailing}
+        >
+          <Text>Subagent one</Text>
+        </ComposerTrackRow>,
+      );
+
+      expect(document.querySelector("button button")).toBeNull();
+      const nonActErrors = errorSpy.mock.calls.filter(
+        (args) => !String(args[0] ?? "").includes("not configured to support act"),
+      );
+      expect(nonActErrors).toEqual([]);
+
+      click(row("inline-row-archive") as Element);
+      expect(onAction).toHaveBeenCalledTimes(1);
+      expect(onPress).not.toHaveBeenCalled();
+
+      click(row("inline-row") as Element);
+      expect(onPress).toHaveBeenCalledTimes(1);
+      expect(onAction).toHaveBeenCalledTimes(1);
+    } finally {
+      errorSpy.mockRestore();
+    }
   });
 
   it.each(["Enter", " "])("selects a track row with %j", (key) => {

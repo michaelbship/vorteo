@@ -662,41 +662,52 @@ export function SubagentsTrackRow({
               {statusKey}
             </TooltipContent>
           </Tooltip>
-          {canArchive ? (
-            <SubagentRowActions
-              compact={isCompact}
-              inline={inline}
-              rowId={row.id}
-              displayLabel={displayLabel}
-              revealOnHover={!actionsAlwaysVisible}
-              quiet={group === "finished"}
-              onDetachPress={canDetach ? handleDetachPress : undefined}
-              onArchivePress={handleArchivePress}
-              providerNative={row.kind === "provider"}
-            />
-          ) : null}
         </>
       );
     },
     [
       inline,
-      actionsAlwaysVisible,
       changeDetailsOpen,
       detailsOpen,
       detailsText,
       displayLabel,
-      handleArchivePress,
-      handleDetachPress,
-      canArchive,
-      canDetach,
       group,
       presentation,
       remoteHostLabel,
       row.id,
-      row.kind,
-      isCompact,
       statusKey,
       tinted,
+    ],
+  );
+
+  // Beside the row's press target, not inside it: on web the target is a <button> element.
+  const trailingActions = useMemo(
+    () =>
+      canArchive ? (
+        <SubagentRowActions
+          compact={isCompact}
+          inline={inline}
+          rowId={row.id}
+          displayLabel={displayLabel}
+          revealOnHover={!actionsAlwaysVisible}
+          quiet={group === "finished"}
+          onDetachPress={canDetach ? handleDetachPress : undefined}
+          onArchivePress={handleArchivePress}
+          providerNative={row.kind === "provider"}
+        />
+      ) : undefined,
+    [
+      actionsAlwaysVisible,
+      canArchive,
+      canDetach,
+      displayLabel,
+      group,
+      handleArchivePress,
+      handleDetachPress,
+      inline,
+      isCompact,
+      row.id,
+      row.kind,
     ],
   );
 
@@ -710,6 +721,7 @@ export function SubagentsTrackRow({
       testID={`subagents-track-row-${row.id}`}
       opensPage={sheetTabId ?? undefined}
       onPress={handlePress}
+      trailing={trailingActions}
     >
       {renderRow}
     </ComposerTrackRow>
