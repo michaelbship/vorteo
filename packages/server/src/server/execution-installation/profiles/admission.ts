@@ -23,6 +23,11 @@ export type AdmittedProfiles = SharedProviderPreferences & { profileLibrary?: Pr
  * Daemon settings for one launch. COMPAT(profileLibrary): `profileLibrary` is held in memory
  * only. Never write it to the daemon config file: an older daemon refuses unknown keys there.
  */
+// KNOWN-LIMITATION(daemon-library-in-memory): the daemon fetches the list with admission on each
+// launch and keeps it only for that launch, and daemons outside an installation have no list;
+// accepted because an older daemon refuses unknown keys in config.json, so a rollback must never
+// find one there; to close: once rollback past this release is unsupported, cache it in a separate
+// file the daemon owns.
 export type AdmittedProfileConfig = MutableDaemonConfig & { profileLibrary?: ProfileLibrary };
 
 export class InstallationProfileAdmissionError extends Error {

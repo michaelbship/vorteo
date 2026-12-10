@@ -853,6 +853,13 @@ export const InstallationProfilesPatchSchema = z.strictObject({
 });
 export type InstallationProfilesPatch = z.infer<typeof InstallationProfilesPatchSchema>;
 
+/** COMPAT(profileLibrary): added 2026-12-09. A save from a client that reads the version 2 list. */
+export const InstallationProfileLibraryPatchSchema = z.strictObject({
+  expectedRevision: z.number().int().positive(),
+  library: ProfileLibrarySchema,
+});
+export type InstallationProfileLibraryPatch = z.infer<typeof InstallationProfileLibraryPatchSchema>;
+
 export const InstallationProfilesAdmissionSchema = z.strictObject({
   installationId: z.string().uuid(),
   environment: ExecutionEnvironmentKindSchema,

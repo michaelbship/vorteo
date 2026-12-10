@@ -147,6 +147,10 @@ function resolveProfileSelectionWithLibrary(
   profiles: readonly AgentProfile[],
   settings?: AdmittedProfileConfig,
 ) {
+  // KNOWN-LIMITATION(library-after-legacy): the list is consulted only when the per-provider
+  // lookup reports "not found", so launches still follow the per-provider data first; accepted
+  // because both hold the same model for every id older readers know; to close: the resolver
+  // (feat/profile-resolver) resolves through the list first.
   try {
     return resolveProfileSelection(config, profiles, settings);
   } catch (error) {

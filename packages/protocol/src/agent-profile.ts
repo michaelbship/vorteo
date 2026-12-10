@@ -135,6 +135,11 @@ export const ProfileLibrarySchema = z
   .object({
     version: z.literal(2),
     profiles: z.array(AgentProfileSchema),
+    // KNOWN-LIMITATION(first-session-profile): nothing reads defaultProfileId to preselect a
+    // profile, and the first-session rule (Michael, 10 December: start on the first account in
+    // the account order, on its defaults) is not wired yet; accepted because the new-thread
+    // wiring is a later step; to close: wire it in the new-thread list and let Send accept
+    // account defaults without a saved profile.
     defaultProfileId: z.string().nullable(),
     aliases: z.record(z.string(), z.string()),
   })

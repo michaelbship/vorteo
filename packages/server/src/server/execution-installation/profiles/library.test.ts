@@ -7,6 +7,8 @@ import {
 import type { ProviderPreferences, SharedProviderPreferences } from "@getpaseo/protocol/messages";
 import { resolveProfileLaunch } from "../../agent/create-agent/profile.js";
 import { PersistedConfigSchema } from "../../persisted-config.js";
+import { ProfileLibraryInvalid } from "./library.js";
+import { ProfileSharingConflict } from "./merge.js";
 import { readInstallationProfileConfig, type InstallationProfileReader } from "./admission.js";
 import {
   InstallationProfiles,
@@ -221,5 +223,123 @@ describe("installation profile library", () => {
         daemon: { ...written.daemon, profileLibrary: admitted.profileLibrary },
       }).success,
     ).toBe(false);
+  });
+});
+
+describe("saving the list from a client that reads it", () => {
+  const plannerWithSol = (library: ProfileLibrary, first: "claude" | "codex" = "claude") => {
+    const next = structuredClone(library);
+    const claude = {
+      provider: "claude",
+      model: "claude-opus-5-5",
+      thinkingOptionId: "high",
+      modeId: "default",
+    };
+    const codex = {
+      provider: "codex",
+      model: "gpt-6.2-sol",
+      modeId: "auto",
+      featureValues: { serviceTier: "fast" },
+    };
+    next.profiles[0] = withProfileModels(
+      next.profiles[0],
+      first === "claude" ? [claude, codex] : [codex, claude],
+    );
+    return next;
+  };
+
+  test("an unchanged save changes nothing", async () => {
+    const journal = new Journal();
+    const service = restart(journal);
+    const before = structuredClone(journal.state);
+    const library = service.ownerProfileLibrary() as ProfileLibrary;
+    await service.patchLibrary({ expectedRevision: before.revision, library });
+    expect(journal.state).toEqual(before);
+  });
+
+  test("writes the list and keeps the per-provider groups in step in one revision", async () => {
+    const journal = new Journal();
+    const service = restart(journal);
+    const revision = journal.state.revision;
+    const library = plannerWithSol(service.ownerProfileLibrary() as ProfileLibrary);
+    library.defaultProfileId = "shared-profile/codex/coder";
+    library.profiles.push(
+      withProfileModels({ id: "shared-profile/codex/scribe", name: "Scribe", provider: "codex" }, [
+        { provider: "codex", model: "gpt-6.2-sol" },
+      ]),
+    );
+    const saved = await service.patchLibrary({ expectedRevision: revision, library });
+    expect(saved.revision).toBe(revision + 1);
+    expect(journal.state.providers.claude.workflows[0]).toEqual(providers().claude.workflows[0]);
+    expect(journal.state.providers.codex.defaultWorkflowId).toBe("coder");
+    expect(journal.state.providers.codex.workflows.map((workflow) => workflow.id)).toEqual([
+      "coder",
+      "scribe",
+    ]);
+    expect(JSON.stringify(journal.state)).not.toMatch(/profileVersion|"models"|legacyIds/);
+    const reloaded = restart(journal).ownerProfileLibrary();
+    expect(reloaded && profileModels(reloaded.profiles[0]).map((entry) => entry.model)).toEqual([
+      "claude-opus-5-5",
+      "gpt-6.2-sol",
+    ]);
+    expect(reloaded?.defaultProfileId).toBe("shared-profile/codex/coder");
+  });
+
+  test("an older app saving in between makes the save conflict; a re-read save keeps both", async () => {
+    const journal = new Journal();
+    const service = restart(journal);
+    const read = {
+      revision: journal.state.revision,
+      library: service.ownerProfileLibrary() as ProfileLibrary,
+    };
+    const groups = structuredClone(journal.state.providers);
+    groups.claude.workflows[0].name = "Planner renamed by an older app";
+    await service.patch({ expectedRevision: read.revision, providers: groups });
+    await expect(
+      service.patchLibrary({
+        expectedRevision: read.revision,
+        library: plannerWithSol(read.library),
+      }),
+    ).rejects.toBeInstanceOf(ProfileSharingConflict);
+
+    const reread = service.ownerProfileLibrary() as ProfileLibrary;
+    expect(reread.profiles[0].name).toBe("Planner renamed by an older app");
+    await service.patchLibrary({
+      expectedRevision: journal.state.revision,
+      library: plannerWithSol(reread),
+    });
+    const final = restart(journal).ownerProfileLibrary();
+    expect(final?.profiles[0].name).toBe("Planner renamed by an older app");
+    expect(final && profileModels(final.profiles[0])).toHaveLength(2);
+    expect(journal.state.providers.claude.workflows[0].name).toBe(
+      "Planner renamed by an older app",
+    );
+  });
+
+  test("older readers see the model from the profile's own provider, wherever it sits", async () => {
+    const journal = new Journal();
+    const service = restart(journal);
+    const library = plannerWithSol(service.ownerProfileLibrary() as ProfileLibrary, "codex");
+    await service.patchLibrary({ expectedRevision: journal.state.revision, library });
+    expect(journal.state.providers.claude.workflows[0].model).toBe("claude-opus-5-5");
+    const reloaded = restart(journal).ownerProfileLibrary();
+    expect(reloaded && profileModels(reloaded.profiles[0]).map((entry) => entry.provider)).toEqual([
+      "codex",
+      "claude",
+    ]);
+  });
+
+  test("refuses a profile older readers could not launch", async () => {
+    const journal = new Journal();
+    const service = restart(journal);
+    const library = structuredClone(service.ownerProfileLibrary() as ProfileLibrary);
+    library.profiles[0] = withProfileModels(library.profiles[0], [
+      { provider: "codex", model: "gpt-6.2-sol" },
+    ]);
+    const before = structuredClone(journal.state);
+    await expect(
+      service.patchLibrary({ expectedRevision: before.revision, library }),
+    ).rejects.toBeInstanceOf(ProfileLibraryInvalid);
+    expect(journal.state).toEqual(before);
   });
 });

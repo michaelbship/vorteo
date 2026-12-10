@@ -1,6 +1,7 @@
 import type {
   InstallationProfilesSnapshot,
   InstallationProfilesPatch,
+  InstallationProfileLibraryPatch,
   ProfileSharingStatus,
 } from "@getpaseo/protocol/execution-installation";
 import { isDeepStrictEqual } from "node:util";
@@ -26,7 +27,8 @@ import {
   isSharedWorkflowProfile,
 } from "@getpaseo/protocol/provider-preferences";
 import type { SharedProviderPreferences } from "@getpaseo/protocol/messages";
-import type { ProfileLibrary } from "@getpaseo/protocol/agent-profile";
+import { ProfileLibrarySchema, type ProfileLibrary } from "@getpaseo/protocol/agent-profile";
+import { projectLibraryToProviders } from "./library.js";
 import { reconcileProfileLibrary } from "@getpaseo/protocol/profile-library-migration";
 
 const ProvidersSchema = z.record(z.string(), ProviderPreferencesSchema);
@@ -216,8 +218,71 @@ export class InstallationProfiles {
     const state = this.state;
     if (!this.snapshot() || !state || state.revision !== input.expectedRevision)
       throw new ProfileSharingConflict(["revision"]);
+    const next = this.validatedProviders(state, input.providers);
+    if (!isDeepStrictEqual(state.providers, next.providers)) this.commit(next);
+    const saved = this.snapshot();
+    if (!saved) throw new Error("Missing installation profiles");
+    return saved;
+  }
+
+  /**
+   * COMPAT(profileLibrary): added 2026-12-09. Saves the version 2 list from a client that
+   * advertises it. The per-provider groups are rewritten from the list in the same revision,
+   * so an older client that saved in between makes this save conflict instead of being lost.
+   */
+  patchLibrary(input: InstallationProfileLibraryPatch): Promise<InstallationProfilesSnapshot> {
+    const operation = this.queue.then(() => this.patchLibraryCanonical(input));
+    this.queue = operation.then(
+      () => undefined,
+      () => undefined,
+    );
+    return operation;
+  }
+
+  private patchLibraryCanonical(
+    input: InstallationProfileLibraryPatch,
+  ): InstallationProfilesSnapshot {
+    const state = this.state;
+    if (!this.snapshot() || !state || state.revision !== input.expectedRevision)
+      throw new ProfileSharingConflict(["revision"]);
+    const submitted = ProfileLibrarySchema.parse(input.library);
+    const next = this.validatedProviders(
+      state,
+      projectLibraryToProviders(submitted, state.providers),
+    );
+    const { library } = reconcileProfileLibrary(submitted, {
+      sharedProviderPreferences: {
+        version: 1,
+        revision: state.revision,
+        providers: next.providers,
+        legacyProfiles: {},
+      },
+    });
+    if (
+      !isDeepStrictEqual(state.providers, next.providers) ||
+      !isDeepStrictEqual(library, this.library)
+    ) {
+      // The list first: after a crash between the two writes, loading reconciles it with the
+      // groups, whose visible fields win, so neither file can contradict the other.
+      this.journal.writeLibrary?.(library);
+      this.library = library;
+      // KNOWN-LIMITATION(library-shares-revision): a list-only edit (another model, order, the
+      // default) bumps the shared revision and re-projects unchanged groups to daemons; accepted
+      // because one revision is what makes an older app's concurrent save conflict; to close:
+      // give the list its own revision once older apps are retired.
+      this.commit(next);
+    }
+    const saved = this.snapshot();
+    if (!saved) throw new Error("Missing installation profiles");
+    return saved;
+  }
+
+  private validatedProviders(
+    state: ProfileSharingState,
+    providers: InstallationProfilesPatch["providers"],
+  ): ProfileSharingState {
     const next = structuredClone(state);
-    next.providers = ProvidersSchema.parse(input.providers);
+    next.providers = ProvidersSchema.parse(providers);
     // COMPAT(uncappedProfile): added in vorteo.494, remove after 2027-04-14 once editors preserve this flag.
     // Omission from an older editor is not permission to restore a finite cap.
     for (const [type, group] of Object.entries(next.providers)) {
@@ -257,10 +322,7 @@ export class InstallationProfiles {
       providers: {},
       legacyProfiles: [],
     });
-    if (!isDeepStrictEqual(state.providers, next.providers)) this.commit(next);
-    const saved = this.snapshot();
-    if (!saved) throw new Error("Missing installation profiles");
-    return saved;
+    return next;
   }
 
   admission(serverId: string): SharedProviderPreferences {

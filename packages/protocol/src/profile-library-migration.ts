@@ -66,6 +66,9 @@ export function migrateToProfileLibrary(
   const local = (input.agentProfiles ?? []).filter((profile) => {
     if (preferences?.legacyProfiles[profile.id]) return false;
     if (preferences?.installation) {
+      // KNOWN-LIMITATION(hidden-local-profiles): daemon-local profiles that installation-managed
+      // preferences already hide from launches are reported, not migrated; accepted because they
+      // cannot launch today either; to close: offer to import them in the Settings editor.
       issues.push({ profileId: profile.id, reason: "hidden-by-installation" });
       return false;
     }
@@ -159,6 +162,24 @@ function reportListIssues(
   }
 }
 
+/** The provider type a `shared-profile/<type>/<workflow>` id names, or undefined. */
+export function sharedProfileType(id: string): string | undefined {
+  const parts = id.split("/");
+  if (parts.length !== 3 || parts[0] !== "shared-profile") return undefined;
+  return decodeURIComponent(parts[1]);
+}
+
+/**
+ * Which of a profile's models older readers see: the per-provider groups file a profile under
+ * the provider type in its id, so they see the first model of that type. Other profiles (local
+ * daemon profiles) show their first model. -1 when no model has the id's type.
+ */
+export function projectedModelIndex(profile: AgentProfile): number {
+  const type = sharedProfileType(profile.id);
+  if (type === undefined) return 0;
+  return profileModels(profile).findIndex((entry) => entry.provider === type);
+}
+
 function toVersion2(
   source: AgentProfile,
   preferences: SharedProviderPreferences | undefined,
@@ -204,6 +225,10 @@ function collectAliases(
       (binding.thinkingOptionId !== undefined &&
         (binding.thinkingOptionId ?? undefined) !== thinking)
     ) {
+      // KNOWN-LIMITATION(legacy-override-dropped): an old account-bound id that pinned its own
+      // model or effort resolves to its workflow's model; accepted because no such binding exists
+      // on Michael's installation and the case is reported by id; to close: carry the override as
+      // a separate profile if one ever appears.
       issues.push({ profileId: id, reason: "legacy-override-dropped" });
     }
   }
@@ -227,6 +252,9 @@ function chooseDefault(input: {
     const match = groupDefaults.find((profile) => profile.provider === type);
     if (match) return match.id;
   }
+  // KNOWN-LIMITATION(default-by-list-order): with several per-provider defaults and no overall
+  // one, the stored order of the groups decides; accepted because Michael confirmed the result
+  // (Fable H) for his installation; to close: ask the owner the first time the list is created.
   const candidates = [...localDefaults, ...groupDefaults];
   const chosen = candidates[0] ?? input.shared[0] ?? input.local[0];
   if (!chosen) return null;
@@ -256,10 +284,15 @@ export function reconcileProfileLibrary(
   const profiles = [
     ...kept.map((previous) => {
       const visible = current.get(previous.id) as AgentProfile;
-      const merged = withProfileModels(visible, [
-        profileModels(visible)[0],
-        ...profileModels(previous).slice(1),
-      ]);
+      // KNOWN-LIMITATION(older-app-edits-win): an older app's save replaces every field it can
+      // see, including the model older readers launch, even if the list changed it meanwhile;
+      // accepted because that save is the owner's latest intent and revisions make a concurrent
+      // newer save conflict; to close: retire the per-provider editors after the COMPAT window.
+      const models = [...profileModels(previous)];
+      const index = projectedModelIndex(previous);
+      if (index >= 0) models[index] = profileModels(visible)[0];
+      else models.unshift(profileModels(visible)[0]);
+      const merged = withProfileModels(visible, models);
       const legacyIds = [...new Set([...(previous.legacyIds ?? []), ...(visible.legacyIds ?? [])])];
       delete merged.isDefault;
       delete merged.legacyIds;

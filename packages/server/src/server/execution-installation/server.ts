@@ -109,6 +109,7 @@ import {
 import { createLabSelfUpdateRuntime } from "./lab-self-update-runtime.js";
 import { LabUpdateCancelSchema, LabUpdateRequestSchema } from "@getpaseo/protocol/lab-self-update";
 import { ProfileSharingConflict } from "./profiles/merge.js";
+import { ProfileLibraryInvalid } from "./profiles/library.js";
 import { ProviderPreferencesValidationError } from "../agent/provider-preferences/validation.js";
 import type { InstallationProfiles } from "./profiles/service.js";
 import { createHash, timingSafeEqual } from "node:crypto";
@@ -129,6 +130,7 @@ import {
   RestartRequestSchema,
   RestartDecisionSchema,
   InstallationProfilesPatchSchema,
+  InstallationProfileLibraryPatchSchema,
   type InstallationProfilesSnapshot,
 } from "@getpaseo/protocol/execution-installation";
 import { extractHttpBearerToken, isBearerTokenValidAsync } from "../auth.js";
@@ -2951,6 +2953,19 @@ export function createInstallationServer(
       .patch(input)
       .then((snapshot) => res.json(withProfileLibrary(req, res, snapshot)), next);
   });
+  // COMPAT(profileLibrary): added 2026-12-09. Only clients that read the list save it.
+  app.put("/api/installation/owner/profiles/library", (req, res, next) => {
+    const input = InstallationProfileLibraryPatchSchema.parse(req.body);
+    if (!profiles.snapshot()) {
+      res.sendStatus(503);
+      return;
+    }
+    void profiles.patchLibrary(input).then((snapshot) => {
+      const library = profiles.ownerProfileLibrary();
+      res.setHeader("X-Vorteo-Profile-Library", "1");
+      return res.json(library ? { ...snapshot, profileLibrary: library } : snapshot);
+    }, next);
+  });
   app.post("/api/installation/owner/profiles/synchronize", (_req, res, next) => {
     void profiles.synchronize().then(() => res.json(profiles.status()), next);
   });
@@ -3662,6 +3677,10 @@ export function createInstallationServer(
     // Dev answered with a cause the owner can act on; relay it instead of a bare 500.
     if (error instanceof ContainerAdmissionRefused) {
       res.status(502).json({ error: error.message });
+      return;
+    }
+    if (error instanceof ProfileLibraryInvalid) {
+      res.status(400).json({ error: error.message, profileId: error.profileId });
       return;
     }
     if (error instanceof InstallationSettingsInvalidUpdate) {
