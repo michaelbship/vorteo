@@ -1,4 +1,12 @@
 import { validateProviderAccountSetup } from "./providers.js";
+import {
+  ACCOUNT_ORDER_MOVES_SETTINGS_FILE,
+  holdsAccountOrderMoves,
+  mergeAccountOrderMoves,
+  parseHeldAccountOrderMoves,
+  splitAccountOrderMoves,
+  withoutAccountOrderMoves,
+} from "./account-order-moves-file.js";
 import type { InstallationProvider } from "@getpaseo/protocol/installation-provider";
 import { InstallationSkillPackages } from "./skill-packages.js";
 import {
@@ -49,6 +57,7 @@ export function createSettingsJournal(directory: string): SettingsJournal {
   ensurePrivateDirectory(directory);
   syncFileAndDirectory(directory);
   const file = path.join(directory, "state.json");
+  const movesFile = path.join(directory, ACCOUNT_ORDER_MOVES_SETTINGS_FILE);
   const packages = new InstallationSkillPackages(path.join(directory, "skill-packages"));
   return {
     validateSkillCatalog(definitions) {
@@ -56,15 +65,32 @@ export function createSettingsJournal(directory: string): SettingsJournal {
     },
     read() {
       if (!existsSync(file)) return null;
-      return InstallationSettingsSnapshotSchema.parse(JSON.parse(readFileSync(file, "utf8")));
+      const stored = InstallationSettingsSnapshotSchema.parse(
+        JSON.parse(readFileSync(file, "utf8")),
+      );
+      const held = parseHeldAccountOrderMoves(
+        existsSync(movesFile) ? readFileSync(movesFile, "utf8") : null,
+      );
+      return mergeAccountOrderMoves(stored, held);
     },
     write(snapshot) {
       const validated = InstallationSettingsSnapshotSchema.parse(snapshot);
-      writePrivateFileAtomicSync(file, JSON.stringify(validated, null, 2));
+      // The setting is written first, so state.json never names a value the file lacks.
+      const { state, held } = splitAccountOrderMoves(validated);
+      // Installations that never set it get no file; a cleared value is written as cleared.
+      if (holdsAccountOrderMoves(held) || existsSync(movesFile)) {
+        writePrivateFileAtomicSync(movesFile, JSON.stringify(held, null, 2));
+        syncFileAndDirectory(movesFile);
+      }
+      writePrivateFileAtomicSync(file, JSON.stringify(state, null, 2));
       syncFileAndDirectory(file);
     },
     backup(backup) {
-      const validated = SettingsBackupSchema.parse(backup);
+      // KNOWN-LIMITATION(account-order-moves-backups): backups drop the "Move in order" setting
+      // so an older coordinator can always read them; accepted because the live value is kept in
+      // its own file and the backups exist to recover policy differences; to close: keep a copy
+      // beside each backup.
+      const validated = SettingsBackupSchema.parse(withoutAccountOrderMoves(backup));
       const backups = path.join(directory, "backups");
       ensurePrivateDirectory(backups);
       const receipt = path.join(backups, `${randomUUID()}.json`);

@@ -31,6 +31,7 @@ export async function requestInstallationSettings(update?: InstallationSettingsU
       "X-Vorteo-Project-Policies": "1",
       "X-Vorteo-Primary-Connection": "1",
       "X-Vorteo-Time-Zone": "1",
+      "X-Vorteo-Account-Order-Moves": "1",
     },
     body: JSON.stringify(update ?? {}),
   }).catch((error: unknown) => {

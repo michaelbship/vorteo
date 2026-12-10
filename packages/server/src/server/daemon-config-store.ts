@@ -1,4 +1,6 @@
 import { type SpeechSecretSite } from "@getpaseo/protocol/provider-secrets";
+import { writeAccountOrderMovesFile } from "./agent/account-order/moves-file.js";
+import { UNSET_ACCOUNT_ORDER_MOVES } from "@getpaseo/protocol/installation-settings";
 import {
   changesInstallationProviders,
   assertInstallationProviderProjection,
@@ -105,6 +107,8 @@ interface SupportedMutableConfigPatch {
   installationPrimaryConnectionSupported?: boolean;
   installationPrimaryConnectionAutomatic?: boolean;
   timeZone?: MutableDaemonConfig["timeZone"];
+  /** Kept in memory and in its own file; never merged into config.json. */
+  accountOrderMoves?: MutableDaemonConfig["accountOrderMoves"];
   agentProfiles?: MutableDaemonConfig["agentProfiles"];
   sharedProviderPreferences?: MutableDaemonConfig["sharedProviderPreferences"];
   skills?: MutableDaemonConfig["skills"];
@@ -447,6 +451,16 @@ function changesInstallationCopies(
   );
 }
 
+/** Only the two documented fields, replaced whole. */
+function pickAccountOrderMovesPatch(patch: {
+  accountOrderMoves?: MutableDaemonConfig["accountOrderMoves"];
+}): SupportedMutableConfigPatch {
+  const moves = patch.accountOrderMoves;
+  return moves === undefined
+    ? {}
+    : { accountOrderMoves: { enabled: moves.enabled, afterLast: moves.afterLast } };
+}
+
 function pickProjectPolicies(patch: MutableDaemonConfigPatch): SupportedMutableConfigPatch {
   return patch.installationProjectPolicies === undefined
     ? {}
@@ -534,6 +548,7 @@ function pickSupportedPatchFields(patch: MutableDaemonConfigPatch): SupportedMut
     ...pickProjectPolicies(patch),
     ...pickPrimaryConnection(patch),
     ...pickTimeZonePatch(patch),
+    ...pickAccountOrderMovesPatch(patch),
     ...(patch.agentProfiles !== undefined ? { agentProfiles: patch.agentProfiles } : {}),
     ...(patch.sharedProviderPreferences !== undefined
       ? { sharedProviderPreferences: patch.sharedProviderPreferences }
@@ -645,6 +660,9 @@ export class DaemonConfigStore {
     }
     this.current = MutableDaemonConfigSchema.parse({
       ...initial,
+      // Always present, so the coordinator sees this daemon follows the setting. Startup reads
+      // the daemon's own file into `initial`; see moves-file.ts.
+      accountOrderMoves: initial.accountOrderMoves ?? { ...UNSET_ACCOUNT_ORDER_MOVES },
       relay: initial.relay ?? { enabled: true },
       ...this.readSpeech(this.lastKnownPersisted),
     });
@@ -1205,6 +1223,7 @@ export class DaemonConfigStore {
     if (parsedPatch.plugins !== undefined) merged.plugins = parsedPatch.plugins;
     Object.assign(merged, pickPrimaryConnection(parsedPatch));
     Object.assign(merged, pickTimeZonePatch(parsedPatch));
+    Object.assign(merged, pickAccountOrderMovesPatch(parsedPatch));
     Object.assign(merged, replacementProviderPreferences(parsedPatch));
     replaceAccountQuotaPolicy(merged, parsedPatch);
     const next = MutableDaemonConfigSchema.parse(
@@ -1233,6 +1252,12 @@ export class DaemonConfigStore {
         );
         Object.assign(next, this.readSpeech(knownNext));
         const speechChanged = this.speechPersistedChanged(this.lastKnownPersisted, knownNext);
+        const previousMoves = this.current.accountOrderMoves;
+        if (
+          next.accountOrderMoves !== undefined &&
+          !isEqualValue(next.accountOrderMoves, previousMoves)
+        )
+          writeAccountOrderMovesFile(this.paseoHome, next.accountOrderMoves);
         try {
           this.applyReplacement(
             next,
@@ -1243,6 +1268,8 @@ export class DaemonConfigStore {
         } catch (error) {
           try {
             writer.save(persistedBeforePatch);
+            if (previousMoves && !isEqualValue(next.accountOrderMoves, previousMoves))
+              writeAccountOrderMovesFile(this.paseoHome, previousMoves);
           } catch (rollbackError) {
             throw new ConfigWriterError("uncertain", true, {
               cause: new AggregateError([error, rollbackError], "Configuration rollback failed"),
@@ -1302,6 +1329,7 @@ export class DaemonConfigStore {
           ...resolved.mutable,
           providers: { ...this.registeredProviderDefaults, ...resolved.mutable.providers },
           plugins: this.current.plugins,
+          accountOrderMoves: this.current.accountOrderMoves,
           ...(this.current.sharedProviderPreferences?.installation
             ? {
                 agentProfiles: this.current.agentProfiles,

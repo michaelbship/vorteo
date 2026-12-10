@@ -927,12 +927,13 @@ test("shared settings require owner access and persist revisioned writes before 
     await createInstallationSettingsReader(clientFile).read({ ...hostAdmission, revision: 1 }),
   ).toEqual({
     ...hostAdmission,
-    // The reader negotiates primary connection, Automatic and time zone fields.
+    // The reader negotiates primary connection, Automatic, time zone and account order fields.
     primaryConnectionAutomatic: true,
     settings: {
       ...hostAdmission.settings,
       primaryConnection: null,
       timeZone: { override: null, reported: null },
+      accountOrderMoves: { enabled: false, afterLast: "wait" },
     },
   });
   guest.offline = true;

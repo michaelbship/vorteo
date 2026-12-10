@@ -15,6 +15,7 @@ import { PluginDirectoryBindingSchema, ResolvedPluginSourceSchema } from "./plug
 import {
   DaemonPrimaryConnectionSchema,
   DaemonTimeZoneSchema,
+  InstallationAccountOrderMovesSchema,
   InstallationProjectPolicySchema,
   InstallationResourceBindingsSchema,
 } from "./installation-settings.js";
@@ -496,6 +497,9 @@ export const MutableDaemonConfigSchema = z
     // COMPAT(timeZoneSetting): added 2026-11-13. The owner's time zone for agent prompts. Daemons
     // that know the setting always report the key, so a coordinator projects it only to them.
     timeZone: DaemonTimeZoneSchema.optional(),
+    // COMPAT(accountOrderMoves): added 2026-12-09. Whether threads move along the account order.
+    // Daemons that know the setting always report the key, so a coordinator projects it only to them.
+    accountOrderMoves: InstallationAccountOrderMovesSchema.optional(),
     agentProfiles: z.array(AgentProfileSchema).optional(),
     sharedProviderPreferences: SharedProviderPreferencesSchema.optional(),
     skills: z.object({ selection: AgentSkillSelectionSchema.optional() }).strict().optional(),
@@ -542,6 +546,7 @@ export const MutableDaemonConfigPatchSchema = z
     installationPrimaryConnectionSupported: z.boolean().optional(),
     installationPrimaryConnectionAutomatic: z.boolean().optional(),
     timeZone: DaemonTimeZoneSchema.optional(),
+    accountOrderMoves: InstallationAccountOrderMovesSchema.optional(),
     agentProfiles: z.array(AgentProfileSchema).optional(),
     pluginsEnabled: z.boolean().optional(),
     plugins: z.record(PluginIdSchema, PluginSourceSchema).optional(),

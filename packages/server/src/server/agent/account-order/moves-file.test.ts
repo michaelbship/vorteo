@@ -1,0 +1,74 @@
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { afterEach, expect, test } from "vitest";
+import type { MutableDaemonConfig } from "@getpaseo/protocol/messages";
+import { DaemonConfigStore } from "../../daemon-config-store.js";
+import { ACCOUNT_ORDER_MOVES_FILE, readAccountOrderMovesFile } from "./moves-file.js";
+
+const homes: string[] = [];
+afterEach(() => {
+  for (const home of homes.splice(0)) rmSync(home, { recursive: true, force: true });
+});
+
+function initial(): MutableDaemonConfig {
+  return {
+    relay: { enabled: false },
+    mcp: { injectIntoAgents: false },
+    browserTools: { enabled: false },
+    providers: {},
+    metadataGeneration: { providers: [] },
+    autoArchiveAfterMerge: false,
+    enableTerminalAgentHooks: false,
+    appendSystemPrompt: "",
+  };
+}
+
+function tempHome(): string {
+  const dir = mkdtempSync(path.join(tmpdir(), "account-order-moves-"));
+  homes.push(dir);
+  return dir;
+}
+
+test("a daemon always reports the setting, off until the coordinator projects it", () => {
+  const store = new DaemonConfigStore(tempHome(), initial());
+  expect(store.get().accountOrderMoves).toEqual({ enabled: false, afterLast: "wait" });
+});
+
+test("the projected setting lives in its own file and never in config.json", async () => {
+  const paseoHome = tempHome();
+  // A reload rebuilds the config from config.json, which never has the setting.
+  const store = new DaemonConfigStore(paseoHome, initial(), undefined, {
+    reloadSource: { resolve: () => ({ mutable: initial(), overrideControlledPaths: [] }) },
+  });
+  await store.patch({ accountOrderMoves: { enabled: true, afterLast: "ask" } });
+
+  expect(store.get().accountOrderMoves).toEqual({ enabled: true, afterLast: "ask" });
+  expect(await readAccountOrderMovesFile(paseoHome)).toEqual({ enabled: true, afterLast: "ask" });
+  const configFile = path.join(paseoHome, "config.json");
+  expect(existsSync(configFile)).toBe(true);
+  expect(readFileSync(configFile, "utf8")).not.toContain("accountOrderMoves");
+
+  // A later unrelated patch and a reload keep it, still outside config.json.
+  await store.patch({ autoArchiveAfterMerge: true });
+  await store.reload();
+  expect(store.get().accountOrderMoves).toEqual({ enabled: true, afterLast: "ask" });
+  expect(readFileSync(configFile, "utf8")).not.toContain("accountOrderMoves");
+
+  // A restarted daemon reads it back at startup.
+  const restarted = new DaemonConfigStore(paseoHome, {
+    ...initial(),
+    accountOrderMoves: await readAccountOrderMovesFile(paseoHome),
+  });
+  expect(restarted.get().accountOrderMoves).toEqual({ enabled: true, afterLast: "ask" });
+});
+
+test("an unreadable file leaves moves off", async () => {
+  const paseoHome = tempHome();
+  const file = path.join(paseoHome, ACCOUNT_ORDER_MOVES_FILE);
+  writeFileSync(file, '{"enabled":"yes"}');
+  expect(await readAccountOrderMovesFile(paseoHome)).toEqual({
+    enabled: false,
+    afterLast: "wait",
+  });
+});

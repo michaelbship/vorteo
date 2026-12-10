@@ -1765,3 +1765,47 @@ test("the owner's time zone persists, reaches daemons that know it and resolves 
   const restarted = new InstallationSettingsService(journal, [host, container]);
   expect((await restarted.reconcile()).settings?.timeZone?.override).toBe("Europe/Berlin");
 });
+
+test("the account order setting reaches daemons that know it, and an older client's save keeps the order", async () => {
+  const { service, host, container } = fixture();
+  // Dev predates the setting and reports no key; it must stay synchronized without one.
+  host.config.accountOrderMoves = { enabled: false, afterLast: "wait" };
+  host.config.providers = {
+    "claude-home": { extends: "claude", label: "Home", enabled: true },
+    "claude-work": { extends: "claude", label: "Work", enabled: true },
+  };
+  const initial = await service.reconcile();
+  const definitions = initial.settings?.providerDefinitions ?? [];
+  const names = (list: typeof definitions) => list.map((entry) => entry.policy.label);
+  expect(names(definitions)).toEqual(["Home", "Work"]);
+
+  // The owner's app moves Work above Home inside the Claude family and turns moves on.
+  const moved = await service.update({
+    expectedRevision: initial.revision,
+    settings: {
+      providerDefinitions: [definitions[1]!, definitions[0]!],
+      accountOrderMoves: { enabled: true, afterLast: "ask" },
+    },
+  });
+  expect(names(moved.settings?.providerDefinitions ?? [])).toEqual(["Work", "Home"]);
+
+  // An older app never sees the setting. Its family reorder rewrites every definition's family
+  // rank in place and sends no accountOrderMoves.
+  const older = await service.update({
+    expectedRevision: moved.revision,
+    settings: {
+      providerDefinitions: (moved.settings?.providerDefinitions ?? []).map((entry) =>
+        Object.assign(structuredClone(entry), { policy: { ...entry.policy, order: 0 } }),
+      ),
+    },
+  });
+  expect(names(older.settings?.providerDefinitions ?? [])).toEqual(["Work", "Home"]);
+  expect(older.settings?.accountOrderMoves).toEqual({ enabled: true, afterLast: "ask" });
+
+  const applied = await service.reconcile();
+  expect(host.config.accountOrderMoves).toEqual({ enabled: true, afterLast: "ask" });
+  expect(container.config.accountOrderMoves).toBeUndefined();
+  expect(applied.sources.host.error).toBeNull();
+  // Dev lacks these Host accounts; the setting it predates must not fail its verification.
+  expect(applied.sources.container.error).not.toBe("verification_failed");
+});

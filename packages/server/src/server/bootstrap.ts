@@ -12,7 +12,8 @@ import { RestartHoldError } from "./agent/restart-hold.js";
 import { BlockedTaskReviewService } from "./agent/task-checklist/review-service.js";
 import { ChecklistWakeService } from "./agent/task-checklist/wake-service.js";
 import { AccountQuotaGate } from "./agent/usage-limit/account-quota-gate.js";
-import { AccountOrderStore } from "./agent/account-order/store.js";
+import { createSharedAccountOrder } from "./agent/account-order/shared-order.js";
+import { readAccountOrderMovesFile } from "./agent/account-order/moves-file.js";
 import { readAccountOrderStatus } from "./agent/account-order/status.js";
 import { startEndOfOrderDecisions } from "./agent/account-order/end-of-order.js";
 import {
@@ -869,7 +870,11 @@ export async function createPaseoDaemon(
   const bootstrapStart = performance.now();
   const elapsed = () => `${(performance.now() - bootstrapStart).toFixed(0)}ms`;
   const daemonVersion = config.daemonVersion ?? resolveDaemonVersion(import.meta.url);
-  const initialMutableConfig = createInitialMutableDaemonConfig(config);
+  const initialMutableConfig = {
+    ...createInitialMutableDaemonConfig(config),
+    // Kept outside config.json; see moves-file.ts.
+    accountOrderMoves: await readAccountOrderMovesFile(config.paseoHome),
+  };
   const speechService = createSpeechService({
     logger,
     openaiConfig: config.openai,
@@ -1504,7 +1509,10 @@ export async function createPaseoDaemon(
   });
   providerUsageService.startHistorySampling();
   let notifyScheduleQuotaRecovered: ((provider: string) => void) | null = null;
-  const accountOrderStore = new AccountOrderStore({ paseoHome: config.paseoHome });
+  // The owner's one account order: the Settings order and the shared "Move in order" setting.
+  // The per-daemon account-order.json and its get and set requests are retired; this daemon no
+  // longer advertises accountOrder, so clients never send them.
+  const accountOrderStore = createSharedAccountOrder(() => daemonConfigStore.get());
   const accountQuotaGate = new AccountQuotaGate({
     readCachedUsage: async (options) => {
       if (options?.forceRefresh) {
@@ -2982,7 +2990,6 @@ export async function createPaseoDaemon(
                 daemonStatusRpc: dependencies.serverFeatureOverrides?.daemonStatusRpc,
                 relayConfig: dependencies.serverFeatureOverrides?.relayConfig,
                 startPaused: true,
-                accountOrderStore,
                 readAccountOrderStatus: (model?: string) =>
                   readAccountOrderStatus(accountOrderTurns, model),
               },

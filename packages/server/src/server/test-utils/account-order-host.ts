@@ -24,10 +24,16 @@ export const ACCOUNT_ORDER_FIXTURE_MODEL = "claude-opus-4-6";
 interface FixtureQuota {
   homeRemaining: number;
   studioRemaining: number;
+  /** Spare's extra usage; on by default, which makes it a paid route. */
+  spareExtraUsage?: "Enabled" | "Disabled";
 }
 
 /** Synthetic Max readings with extra usage off; the test sets each account's remaining share. */
-function fixtureUsage({ homeRemaining, studioRemaining }: FixtureQuota): ProviderUsageListResult {
+function fixtureUsage({
+  homeRemaining,
+  studioRemaining,
+  spareExtraUsage = "Enabled",
+}: FixtureQuota): ProviderUsageListResult {
   const now = Date.now();
   const fetchedAt = new Date(now).toISOString();
   const resetsAt = new Date(now + 90 * 60_000).toISOString();
@@ -35,7 +41,12 @@ function fixtureUsage({ homeRemaining, studioRemaining }: FixtureQuota): Provide
     { providerId: "claude", displayName: "Home", remainingPct: homeRemaining },
     { providerId: "claude-studio", displayName: "Studio", remainingPct: studioRemaining },
     // Extra usage on makes Spare a paid route: never automatic, only an explicit owner choice.
-    { providerId: "claude-spare", displayName: "Spare", remainingPct: 60, extraUsage: "Enabled" },
+    {
+      providerId: "claude-spare",
+      displayName: "Spare",
+      remainingPct: 60,
+      extraUsage: spareExtraUsage,
+    },
   ];
   return {
     fetchedAt,
@@ -144,13 +155,19 @@ export async function startAccountOrderHost(
         opencode: { enabled: false },
         pi: { enabled: false },
         omp: { enabled: false },
-        claude: fixtureBinding(fixtureRoot, HOME_ID, "Home"),
-        "claude-studio": { ...fixtureBinding(fixtureRoot, STUDIO_ID, "Studio"), extends: "claude" },
+        // The Settings order: family rank, then each account's place over 100.
+        claude: { ...fixtureBinding(fixtureRoot, HOME_ID, "Home"), order: 0 },
+        "claude-studio": {
+          ...fixtureBinding(fixtureRoot, STUDIO_ID, "Studio"),
+          extends: "claude",
+          order: 0.01,
+        },
         ...(spare
           ? {
               "claude-spare": {
                 ...fixtureBinding(fixtureRoot, SPARE_ID, "Spare"),
                 extends: "claude",
+                order: 0.02,
               },
             }
           : {}),
@@ -163,19 +180,10 @@ export async function startAccountOrderHost(
     });
     await browser.connect();
     await browser.fetchAgents({ subscribe: {} });
-    await browser.setAccountOrder(
-      {
-        version: 1,
-        enabled: true,
-        rows: [
-          { account: `installation-account/${HOME_ID}` },
-          { account: `installation-account/${STUDIO_ID}` },
-          ...(spare ? [{ account: `installation-account/${SPARE_ID}` }] : []),
-        ],
-        afterLast: options.afterLast ?? "wait",
-      },
-      null,
-    );
+    // The shared "Move in order" setting, as a coordinator projects it.
+    await browser.patchDaemonConfig({
+      accountOrderMoves: { enabled: true, afterLast: options.afterLast ?? "wait" },
+    });
     await browser.refreshProvidersSnapshot({
       cwd: workspace,
       providers: ["claude", "claude-studio", ...(spare ? ["claude-spare"] : [])],
