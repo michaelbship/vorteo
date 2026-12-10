@@ -8,6 +8,7 @@ import {
 import { buildSelfNodeCommand, createExternalProcessEnv } from "../../../paseo-env.js";
 import { spawnProcess } from "../../../../utils/spawn.js";
 import { moveInlineClaudeConfigToFiles } from "./launch-config-files.js";
+import { assertClaudeArgvSettingSources } from "./setting-sources.js";
 
 // Keep the raw SDK query import in this module only. Claude process launch behavior
 // must stay shared between production and tests so Windows .cmd/.bat handling cannot
@@ -85,6 +86,7 @@ function applyRuntimeSettingsToClaudeOptions(
       context.assertCanSpawn?.();
       // Every account can read a command line, so the MCP config (with the agent-tool bearer
       // token) and the settings go to private files that live as long as this process.
+      assertClaudeArgvSettingSources(resolved.args);
       const configFiles = moveInlineClaudeConfigToFiles(resolved.args);
       let child: ChildProcess;
       try {

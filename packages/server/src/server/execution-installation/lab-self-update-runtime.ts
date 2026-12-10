@@ -35,6 +35,7 @@ import { liveDevPaths } from "./live-dev/supervisor.js";
 import { releaseOfEntrypoint } from "./release-upgrade-runtime.js";
 import { RestartRequestError, type InstallationRestarts } from "./restarts.js";
 import { createServiceControl, managedServices } from "./service-control.js";
+import { gitProcessEnv } from "../../utils/git-process-env.js";
 
 const COORDINATOR_READY_TIMEOUT_MS = 120_000;
 const BUILD_TIMEOUT_MS = 60 * 60_000;
@@ -225,9 +226,13 @@ function compactTimestamp(date: Date): string {
     .replace(/\.\d{3}Z$/, "Z");
 }
 
-function gitOutput(checkout: string, args: string[]): Promise<string> {
+async function gitOutput(checkout: string, args: string[]): Promise<string> {
+  const gitEnv = await gitProcessEnv({ locationArgs: ["-C", checkout] });
   return new Promise((resolve, reject) => {
-    const child = spawn("git", ["-C", checkout, ...args], { stdio: ["ignore", "pipe", "ignore"] });
+    const child = spawn("git", ["-C", checkout, ...args], {
+      env: gitEnv,
+      stdio: ["ignore", "pipe", "ignore"],
+    });
     let stdout = "";
     child.stdout.on("data", (chunk: Buffer) => {
       stdout += chunk.toString();

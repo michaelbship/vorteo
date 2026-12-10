@@ -97,6 +97,21 @@ describe("paseo daemon bootstrap", () => {
     }
   });
 
+  test("refuses to start when a switch contradicts strict repository isolation", async () => {
+    vi.stubEnv("PASEO_REPOSITORY_ISOLATION", "strict");
+    vi.stubEnv("PASEO_REPOSITORY_COMMANDS", "run");
+    onTestFinished(() => vi.unstubAllEnvs());
+
+    const started = await createTestPaseoDaemon().then(
+      (handle) => handle,
+      (error: unknown) => error,
+    );
+    if (!(started instanceof Error)) await started.close();
+
+    expect(started).toBeInstanceOf(Error);
+    expect((started as Error).message).toMatch(/strict requires PASEO_REPOSITORY_COMMANDS/);
+  });
+
   test("starts the daemon with standalone Factory publishing unavailable after a descriptor error", async () => {
     const failure = new Error("Invalid standalone publisher descriptor");
     vi.spyOn(builderProvisioning, "loadStandaloneBuilderPublication").mockRejectedValueOnce(

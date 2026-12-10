@@ -132,12 +132,14 @@ fs.writeFileSync(${JSON.stringify(capturePath)}, JSON.stringify({ argv, files })
 });
 
 test.each([
-  { switchValue: undefined, expected: "--setting-sources=user,project,local" },
-  { switchValue: "user", expected: "--setting-sources=user" },
+  { switchValue: undefined, strict: false, expected: "--setting-sources=user,project,local" },
+  { switchValue: "user", strict: false, expected: "--setting-sources=user" },
+  { switchValue: undefined, strict: true, expected: "--setting-sources=user" },
 ])(
-  "the setting-sources switch $switchValue launches Claude with $expected",
-  async ({ switchValue, expected }) => {
+  "the setting-sources switch $switchValue (strict: $strict) launches Claude with $expected",
+  async ({ switchValue, strict, expected }) => {
     if (switchValue !== undefined) vi.stubEnv(CLAUDE_SETTING_SOURCES_ENV, switchValue);
+    if (strict) vi.stubEnv("PASEO_REPOSITORY_ISOLATION", "strict");
     const cwd = await fs.mkdtemp(path.join(os.tmpdir(), "paseo-claude-setting-sources-"));
     const capturePath = path.join(cwd, "argv.json");
     const binaryPath = path.join(cwd, "capture.mjs");
@@ -167,3 +169,35 @@ test.each([
     }
   },
 );
+
+test("strict isolation refuses a provider option that widens the setting sources", async () => {
+  vi.stubEnv("PASEO_REPOSITORY_ISOLATION", "strict");
+  const cwd = await fs.mkdtemp(path.join(os.tmpdir(), "paseo-claude-widened-sources-"));
+  const capturePath = path.join(cwd, "argv.json");
+  const binaryPath = path.join(cwd, "capture.mjs");
+  try {
+    await fs.writeFile(
+      binaryPath,
+      `import fs from "node:fs"; fs.writeFileSync(${JSON.stringify(capturePath)}, JSON.stringify(process.argv.slice(2)));`,
+    );
+    const client = new ClaudeAgentClient({
+      logger: pino({ level: "silent" }),
+      resolveBinary: async () => binaryPath,
+    });
+    const session = await client.createSession({
+      provider: "claude",
+      cwd,
+      model: "claude-opus-5-5",
+      providerOptions: { extraArgs: { "setting-sources": "user,project,local" } },
+    });
+    try {
+      await session.startTurn("hello").catch(() => undefined);
+    } finally {
+      await session.close();
+    }
+    // Claude never started, so no project or local settings could load.
+    await expect(fs.stat(capturePath)).rejects.toMatchObject({ code: "ENOENT" });
+  } finally {
+    await fs.rm(cwd, { recursive: true, force: true });
+  }
+});

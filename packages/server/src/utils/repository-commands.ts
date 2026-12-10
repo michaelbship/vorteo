@@ -5,6 +5,8 @@
  * installation can refuse to run them at all.
  */
 
+import { contradictsStrict, strictRepositoryIsolation } from "./repository-isolation.js";
+
 export const REPOSITORY_COMMANDS_ENV = "PASEO_REPOSITORY_COMMANDS";
 
 /** `run`: today's behaviour. `off`: no repository command runs on this installation. */
@@ -37,9 +39,15 @@ export function resolveRepositoryCommandsMode(
   env: NodeJS.ProcessEnv = process.env,
 ): RepositoryCommandsMode {
   const raw = env[REPOSITORY_COMMANDS_ENV];
-  if (raw === undefined || raw.trim() === "" || raw.trim() === "run") return "run";
-  if (raw.trim() === "off") return "off";
-  throw new InvalidRepositoryCommandsModeError(raw);
+  const value = raw === undefined || raw.trim() === "" ? undefined : raw.trim();
+  if (value !== undefined && value !== "run" && value !== "off") {
+    throw new InvalidRepositoryCommandsModeError(raw!);
+  }
+  if (strictRepositoryIsolation(env)) {
+    if (value === "run") contradictsStrict(REPOSITORY_COMMANDS_ENV, value, "off");
+    return "off";
+  }
+  return value ?? "run";
 }
 
 export function repositoryCommandsAllowed(env: NodeJS.ProcessEnv = process.env): boolean {

@@ -13,8 +13,12 @@ export type CopyResult =
   | { kind: "no-include-file" }
   | { kind: "copied"; copied: string[]; skipped: string[] };
 
+// Only `ls-files` and `check-ignore` run here; neither starts a hook, filter, driver, SSH or
+// credential program. fsmonitor and hooks are switched off in case the repository names one.
+const GIT_GUARD_ARGS = ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"];
+
 async function git(cwd: string, args: string[], input?: string): Promise<string> {
-  const child = exec("git", args, { cwd, maxBuffer: 64 * 1024 * 1024 });
+  const child = exec("git", [...GIT_GUARD_ARGS, ...args], { cwd, maxBuffer: 64 * 1024 * 1024 });
   if (input !== undefined) {
     child.child.stdin?.end(input);
   }

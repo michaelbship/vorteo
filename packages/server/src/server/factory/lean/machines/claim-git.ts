@@ -4,6 +4,7 @@ import { isAbsolute, join } from "node:path";
 import { promisify } from "node:util";
 
 import type { AtomicWorkRef, ClaimRefStore } from "./claims.js";
+import { gitProcessEnv } from "../../../../utils/git-process-env.js";
 
 const execFileAsync = promisify(execFile);
 const objectId = /^[a-f0-9]{40}$/;
@@ -79,15 +80,19 @@ export function createGitClaimStore(options: GitClaimStoreOptions): ClaimRefStor
   ): Promise<string> {
     const { stdout } = await execFileAsync("git", [...flags, ...args], {
       cwd: options.cwd,
-      env: {
-        ...inherited,
-        ...env,
-        GIT_CONFIG_NOSYSTEM: "1",
-        GIT_CONFIG_SYSTEM: "/dev/null",
-        GIT_CONFIG_GLOBAL: "/dev/null",
-        GIT_NO_REPLACE_OBJECTS: "1",
-        GIT_TERMINAL_PROMPT: "0",
-      },
+      env: await gitProcessEnv({
+        cwd: options.cwd,
+        locationArgs: [`--git-dir=${options.cwd}`],
+        env: {
+          ...inherited,
+          ...env,
+          GIT_CONFIG_NOSYSTEM: "1",
+          GIT_CONFIG_SYSTEM: "/dev/null",
+          GIT_CONFIG_GLOBAL: "/dev/null",
+          GIT_NO_REPLACE_OBJECTS: "1",
+          GIT_TERMINAL_PROMPT: "0",
+        },
+      }),
       timeout: 30_000,
       maxBuffer,
     });

@@ -9,6 +9,7 @@ import type { FactoryGitHub } from "../project/claims.js";
 import { createDockerGateBoundary, type GateExecutionBoundary } from "./gate-command-runner.js";
 import type { PrimaryGateRuntimeOptions } from "./gate-runtime.js";
 import { createGitReviewObjects } from "./review-evidence.js";
+import { gitProcessEnv } from "../../../utils/git-process-env.js";
 
 const exec = promisify(execFile);
 const oid = z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/);
@@ -100,16 +101,20 @@ export function createEvidenceGit(binary = "/usr/bin/git") {
       ],
       {
         cwd,
-        env: {
-          PATH: process.env.PATH ?? "/usr/bin:/bin",
-          HOME: process.env.HOME,
-          ...(process.env.GH_CONFIG_DIR ? { GH_CONFIG_DIR: process.env.GH_CONFIG_DIR } : {}),
-          GIT_CONFIG_NOSYSTEM: "1",
-          GIT_CONFIG_GLOBAL: globalConfig,
-          GIT_TERMINAL_PROMPT: "0",
-          GIT_NO_LAZY_FETCH: "1",
-          LC_ALL: "C",
-        },
+        env: await gitProcessEnv({
+          cwd,
+          gitPath: binary,
+          env: {
+            PATH: process.env.PATH ?? "/usr/bin:/bin",
+            HOME: process.env.HOME,
+            ...(process.env.GH_CONFIG_DIR ? { GH_CONFIG_DIR: process.env.GH_CONFIG_DIR } : {}),
+            GIT_CONFIG_NOSYSTEM: "1",
+            GIT_CONFIG_GLOBAL: globalConfig,
+            GIT_TERMINAL_PROMPT: "0",
+            GIT_NO_LAZY_FETCH: "1",
+            LC_ALL: "C",
+          },
+        }),
         encoding: "utf8",
         timeout: 30_000,
         maxBuffer: limits.maxBuffer ?? 1024 * 1024,

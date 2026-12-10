@@ -6,6 +6,7 @@ import { z } from "zod";
 import type { WorkerAccountCandidate } from "../../agent/account-pool/worker-account.js";
 import type { Acceptance, AdmissionFacts, PullRef, RunnerRef, Verdict } from "./types.js";
 import type { ForeignMergeReview, MergeReviewPolicy } from "./merge-gate.js";
+import { gitProcessEnv } from "../../../utils/git-process-env.js";
 
 const exec = promisify(execFile);
 const oidPattern = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
@@ -27,7 +28,10 @@ export function createGitReviewObjects(gitDirectory: string): ReviewGitObjects {
       "git",
       ["--no-replace-objects", "--git-dir", gitDirectory, ...args],
       {
-        env: { ...env, GIT_NO_LAZY_FETCH: "1", GIT_OPTIONAL_LOCKS: "0" },
+        env: await gitProcessEnv({
+          env: { ...env, GIT_NO_LAZY_FETCH: "1", GIT_OPTIONAL_LOCKS: "0" },
+          locationArgs: ["--git-dir", gitDirectory],
+        }),
         encoding: "buffer",
         timeout: 15_000,
         maxBuffer: 32 * 1024 * 1024,

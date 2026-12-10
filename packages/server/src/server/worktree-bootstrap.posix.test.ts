@@ -283,23 +283,30 @@ describe.skipIf(isPlatform("win32"))("worktree-bootstrap POSIX-only", () => {
         }
       }, 30000);
 
-      it("run not at all when the installation turns repository commands off", async () => {
-        vi.stubEnv("PASEO_REPOSITORY_COMMANDS", "off");
-        plantPaseoJson();
+      it.each([
+        ["PASEO_REPOSITORY_COMMANDS", "off"],
+        ["PASEO_REPOSITORY_ISOLATION", "strict"],
+      ])(
+        "run not at all when the installation sets %s=%s",
+        async (variable, value) => {
+          vi.stubEnv(variable, value);
+          plantPaseoJson();
 
-        await expect(runEveryRepositoryCommand()).rejects.toThrow(
-          /does not run repository commands/,
-        );
-        await runWorktreeTeardownCommands({
-          worktreePath: repoDir,
-          branchName: "main",
-          repoRootPath: repoDir,
-        });
-        await new Promise((resolve) => setTimeout(resolve, 1500));
-        for (const file of ["setup", "terminal", "script", "teardown"]) {
-          expect(existsSync(join(repoDir, `${file}-env.json`)), file).toBe(false);
-        }
-      }, 30000);
+          await expect(runEveryRepositoryCommand()).rejects.toThrow(
+            /does not run repository commands/,
+          );
+          await runWorktreeTeardownCommands({
+            worktreePath: repoDir,
+            branchName: "main",
+            repoRootPath: repoDir,
+          });
+          await new Promise((resolve) => setTimeout(resolve, 1500));
+          for (const file of ["setup", "terminal", "script", "teardown"]) {
+            expect(existsSync(join(repoDir, `${file}-env.json`)), file).toBe(false);
+          }
+        },
+        30000,
+      );
     });
   });
 });
