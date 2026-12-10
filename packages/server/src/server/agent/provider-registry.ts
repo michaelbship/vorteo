@@ -1,3 +1,4 @@
+import path from "node:path";
 import { getProviderProbeCwd } from "../../utils/provider-probe-cwd.js";
 import type { Logger } from "pino";
 import type { ProviderOptions, ToolPolicy } from "@getpaseo/protocol/agent-types";
@@ -27,6 +28,8 @@ import {
 import { normalizeAgentModelDefinition } from "./agent-sdk-types.js";
 import { runProviderRefreshActivity } from "./provider-refresh-deadline.js";
 import type { WorkspaceGitService } from "../workspace-git-service.js";
+import type { HostKeyStore } from "../host-keys/host-key-store.js";
+import type { GatewaySource } from "../gateway/gateway-source.js";
 import type { ManagedProcessRegistry } from "../managed-processes/managed-processes.js";
 import type {
   AgentProviderRuntimeSettingsMap,
@@ -127,6 +130,12 @@ export interface BuildProviderRegistryOptions {
   sessionHost?: HostedSessionRouting;
   /** The daemon's home folder, which holds the Claude memory pools. */
   paseoHome?: string;
+  /** The daemon's one host key store, for model gateway accounts. */
+  hostKeys?: HostKeyStore;
+  /** Where gateway accounts' own Claude folders live, one per account id. */
+  gatewayAccountsRoot?: string;
+  /** Where gateway accounts' models come from. */
+  gatewaySource?: GatewaySource;
 }
 
 interface ProviderClientFactoryOptions extends Pick<
@@ -137,12 +146,17 @@ interface ProviderClientFactoryOptions extends Pick<
   | "sessionHost"
   | "resolveFactoryManagedCodexAccount"
   | "paseoHome"
+  | "hostKeys"
+  | "gatewayAccountsRoot"
+  | "gatewaySource"
 > {
   openCodeBridge?: OpenCodeBridge;
   customProvider?: {
     id: string;
     label: string;
     extends: string;
+    /** A model gateway account: its key comes from the host key store. */
+    gateway?: { plainHttp: boolean; hiddenModels?: string[] };
   };
 }
 
@@ -158,6 +172,7 @@ interface ResolvedProvider {
   profileModels: ProviderProfileModel[];
   additionalModels: ProviderProfileModel[];
   profileModelsAreAdditive: boolean;
+  gateway?: ProviderOverride["gateway"];
   enabled: boolean;
   derivedFromProviderId: string | null;
   providerOptions?: ProviderOptions;
@@ -208,13 +223,29 @@ const HUB_E2E_PROVIDER_CONTRACT: ProviderContract = {
 
 const PROVIDER_CLIENT_FACTORIES: Record<string, ProviderClientFactory> = {
   claude: (logger, runtimeSettings, options) => {
+    const custom = options?.customProvider;
+    const root = options?.gatewayAccountsRoot;
+    const gateway = custom?.gateway
+      ? {
+          accountId: custom.id,
+          keys: options?.hostKeys,
+          plainHttp: custom.gateway.plainHttp,
+          folder: root ? path.join(root, custom.id) : undefined,
+          source: options?.gatewaySource,
+          hiddenModels: custom.gateway.hiddenModels,
+        }
+      : undefined;
     const client = new ClaudeAgentClient({
       logger,
       runtimeSettings,
       paseoHome: options?.paseoHome,
+      ...(gateway ? { gateway } : {}),
     });
     // Durable sessions phase 1 hosts Claude only; the wrapper defers to the setting per session.
-    return options?.sessionHost
+    // KNOWN-LIMITATION(gateway-no-session-host): gateway threads run in the daemon process, so they do not survive a daemon restart; accepted because an older session host would launch them without their key and the credential guard; to close: teach the session host the gateway launch and its guard, behind a capability.
+    // A gateway account always runs in the daemon: an older session host would launch it
+    // without its key and without the credential guard.
+    return options?.sessionHost && !gateway
       ? createHostedAgentClient({ inner: client, runtimeSettings, routing: options.sessionHost })
       : client;
   },
@@ -426,10 +457,18 @@ function mergeModels(
   profileModels: ProviderProfileModel[],
   additionalModels: ProviderProfileModel[],
   runtimeModels: AgentModelDefinition[],
-  options?: { profileModelsAreAdditive?: boolean },
+  policy: Pick<ResolvedProvider, "profileModelsAreAdditive" | "gateway">,
 ): AgentModelDefinition[] {
   const baseModels = runtimeModels.map((model) => mapModel(provider, model));
-  if (profileModels.length > 0 && options?.profileModelsAreAdditive !== true) {
+  if (policy.gateway) {
+    const advertised = new Set(baseModels.map((model) => model.id));
+    return mergeModelAdditions(
+      provider,
+      baseModels,
+      [...profileModels, ...additionalModels].filter((model) => advertised.has(model.id)),
+    );
+  }
+  if (profileModels.length > 0 && !policy.profileModelsAreAdditive) {
     return mergeModelAdditions(
       provider,
       profileModels.map((model) => mapModel(provider, model)),
@@ -618,7 +657,7 @@ function wrapClientProvider(
   inner: AgentClient,
   profileModels: ProviderProfileModel[],
   additionalModels: ProviderProfileModel[],
-  profileModelsAreAdditive: boolean,
+  catalogPolicy: Pick<ResolvedProvider, "profileModelsAreAdditive" | "gateway">,
   providerOptions: ProviderOptions | undefined,
 ): AgentClient {
   const listImportableSessions = inner.listImportableSessions?.bind(inner);
@@ -695,9 +734,13 @@ function wrapClientProvider(
       const catalog = await inner.fetchCatalog({ ...options, providerOptions }, context);
       return {
         ...catalog,
-        models: mergeModels(provider, profileModels, additionalModels, catalog.models, {
-          profileModelsAreAdditive,
-        }),
+        models: mergeModels(
+          provider,
+          profileModels,
+          additionalModels,
+          catalog.models,
+          catalogPolicy,
+        ),
         modes: catalog.modes,
       };
     },
@@ -770,6 +813,7 @@ function wrapClientProvider(
     ...nativeSessionOperations(provider, inner),
     getCatalogCacheKey: inner.getCatalogCacheKey?.bind(inner),
     isAvailable: (signal, options) => inner.isAvailable(signal, options),
+    unavailableReason: inner.unavailableReason?.bind(inner),
     getDiagnostic: inner.getDiagnostic?.bind(inner),
     // The daemon reaches every provider through this wrapper, so a client member it does not
     // name is lost. The check makes the compiler say so for any new member.
@@ -788,7 +832,8 @@ function createRegistryEntry(
     modelClient,
     resolved.additionalModels,
   );
-  const hasReplacementModels = profileModels.length > 0 && !resolved.profileModelsAreAdditive;
+  const hasReplacementModels =
+    profileModels.length > 0 && !resolved.profileModelsAreAdditive && !resolved.gateway;
   const replacementModels = hasReplacementModels
     ? profileModels.map((model) => mapModel(provider, model))
     : [];
@@ -866,9 +911,7 @@ function createRegistryEntry(
       const catalog = await catalogClient.fetchCatalog(options, context);
       return {
         ...catalog,
-        models: mergeModels(provider, profileModels, additionalModels, catalog.models, {
-          profileModelsAreAdditive: resolved.profileModelsAreAdditive,
-        }),
+        models: mergeModels(provider, profileModels, additionalModels, catalog.models, resolved),
         modes: decorateModes(catalog.modes),
       };
     },
@@ -888,7 +931,7 @@ function createResolvedProviderClient(
     inner,
     profileModels,
     additionalModels,
-    resolved.profileModelsAreAdditive,
+    resolved,
     resolved.providerOptions,
   );
 }
@@ -933,6 +976,7 @@ function buildResolvedBuiltinProviders(
     | "sessionHost"
     | "resolveFactoryManagedCodexAccount"
     | "paseoHome"
+    | "hostKeys"
   >,
   isDev: boolean,
 ): Map<string, ResolvedProvider> {
@@ -960,6 +1004,7 @@ function buildResolvedBuiltinProviders(
             sessionHost: options.sessionHost,
             resolveFactoryManagedCodexAccount: options.resolveFactoryManagedCodexAccount,
             paseoHome: options.paseoHome,
+            hostKeys: options.hostKeys,
           }),
         contract: PROVIDER_CONTRACTS[definition.id] ?? UNSUPPORTED_PROVIDER_CONTRACT,
       }),
@@ -967,6 +1012,35 @@ function buildResolvedBuiltinProviders(
   }
 
   return resolvedProviders;
+}
+
+/** A gateway account uses only its own provider options, never the built-in entry's. */
+function derivedProviderOptions(
+  base: ResolvedProvider,
+  override: ProviderOverride,
+  gateway: ProviderOverride["gateway"],
+): ProviderOptions | undefined {
+  const own = configuredProviderOptions(override);
+  return gateway ? own : (own ?? base.providerOptions);
+}
+
+/**
+ * A derived account's settings merged over its base's. A gateway account takes only the built-in
+ * entry's command, never its environment, so no credential set for the built-in account reaches
+ * the gateway.
+ */
+function derivedRuntimeSettings(
+  base: ResolvedProvider,
+  override: ProviderOverride,
+  gateway: ProviderOverride["gateway"],
+): ProviderRuntimeSettings | undefined {
+  if (!gateway)
+    return withOwnMemoryPool(
+      mergeRuntimeSettings(base.runtimeSettings, toRuntimeSettings(override)),
+      override,
+    );
+  const command = base.runtimeSettings?.command;
+  return mergeRuntimeSettings(command ? { command } : undefined, toRuntimeSettings(override));
 }
 
 function addDerivedProviders(
@@ -979,6 +1053,9 @@ function addDerivedProviders(
     | "sessionHost"
     | "resolveFactoryManagedCodexAccount"
     | "paseoHome"
+    | "hostKeys"
+    | "gatewayAccountsRoot"
+    | "gatewaySource"
   >,
 ): void {
   for (const [providerId, override] of Object.entries(providerOverrides)) {
@@ -1055,13 +1132,11 @@ function addDerivedProviders(
       );
     }
 
-    const mergedRuntimeSettings = withOwnMemoryPool(
-      mergeRuntimeSettings(baseProvider.runtimeSettings, toRuntimeSettings(override)),
-      override,
-    );
+    const gateway = baseProviderId === "claude" ? override.gateway : undefined;
+    const mergedRuntimeSettings = derivedRuntimeSettings(baseProvider, override, gateway);
     const baseDefinition = baseProvider.definition;
     const baseFactory = getProviderClientFactory(baseProviderId);
-    const providerOptions = configuredProviderOptions(override) ?? baseProvider.providerOptions;
+    const providerOptions = derivedProviderOptions(baseProvider, override, gateway);
 
     resolvedProviders.set(providerId, {
       definition: createDerivedDefinition(providerId, baseDefinition, override),
@@ -1069,6 +1144,7 @@ function addDerivedProviders(
       profileModels: override.models ?? [],
       additionalModels: override.additionalModels ?? [],
       profileModelsAreAdditive: false,
+      gateway,
       enabled: override.enabled !== false,
       derivedFromProviderId: baseProviderId,
       providerOptions,
@@ -1079,10 +1155,19 @@ function addDerivedProviders(
           sessionHost: options.sessionHost,
           resolveFactoryManagedCodexAccount: options.resolveFactoryManagedCodexAccount,
           paseoHome: options.paseoHome,
+          hostKeys: options.hostKeys,
+          gatewayAccountsRoot: options.gatewayAccountsRoot,
+          gatewaySource: options.gatewaySource,
           customProvider: {
             id: providerId,
             label: override.label ?? providerId,
             extends: baseProviderId,
+            gateway: gateway
+              ? {
+                  plainHttp: gateway.plainHttp === true,
+                  hiddenModels: gateway.hiddenModels,
+                }
+              : undefined,
           },
         }),
       contract: baseProvider.contract,
@@ -1136,6 +1221,9 @@ export function buildProviderRegistry(
     sessionHost: options?.sessionHost,
     resolveFactoryManagedCodexAccount: options?.resolveFactoryManagedCodexAccount,
     paseoHome: options?.paseoHome,
+    hostKeys: options?.hostKeys,
+    gatewayAccountsRoot: options?.gatewayAccountsRoot,
+    gatewaySource: options?.gatewaySource,
   };
   const resolvedProviders = buildResolvedBuiltinProviders(
     providerOverrides,

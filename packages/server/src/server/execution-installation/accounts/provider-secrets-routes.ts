@@ -50,9 +50,9 @@ export function mountProviderSecretsRoutes(
       const input = ProviderSecretSetRequestSchema.safeParse(body);
       if (!input.success) return null;
       const value = input.data;
-      return value.kind === "speech"
-        ? () => runtime.setSpeech(value.sites)
-        : () => runtime.set(value.definitionId, value.name, value.value);
+      if (value.kind === "gateway") return () => runtime.setGateway(value);
+      if (value.kind === "speech") return () => runtime.setSpeech(value.sites);
+      return () => runtime.set(value.definitionId, value.name, value.value);
     },
     clear: (body: unknown) => {
       const input = ProviderSecretClearRequestSchema.safeParse(body);

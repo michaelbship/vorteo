@@ -257,7 +257,14 @@ const claudeSetupTimer = setInterval(() => {
 }, 5000);
 claudeSetupTimer.unref();
 // Static provider secrets (API keys and tokens) are stored here once and delivered everywhere.
-const providerSecrets = createProviderSecretsRuntime(config, settings, assertRegistrationReadiness);
+const providerSecrets = createProviderSecretsRuntime(
+  config,
+  settings,
+  assertRegistrationReadiness,
+  {
+    connect: daemonConnections.connect,
+  },
+);
 const providerSecretsTimer = setInterval(() => {
   if (!synchronizing) return;
   void providerSecrets

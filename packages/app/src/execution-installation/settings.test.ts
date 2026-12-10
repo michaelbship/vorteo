@@ -39,3 +39,31 @@ it("keeps other refusals and conflicts distinct", async () => {
     InstallationSettingsConflictError,
   );
 });
+
+it("negotiates gateway definitions and only enables the gateway catalog when the coordinator echoes support", async () => {
+  const empty = { version: 1, revision: 0, settings: null, sources: {} };
+  const fetchSettings = vi
+    .fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json(empty))
+    .mockResolvedValueOnce(Response.json(empty, { headers: { "X-Vorteo-Gateway-Accounts": "1" } }));
+  vi.stubGlobal("fetch", fetchSettings);
+  await expect(requestInstallationSettings()).resolves.toEqual(empty);
+  await expect(requestInstallationSettings(update)).resolves.toEqual({
+    ...empty,
+    gatewayAccountsSupported: true,
+  });
+  expect(fetchSettings).toHaveBeenNthCalledWith(
+    1,
+    "/api/installation/owner/settings/read",
+    expect.objectContaining({
+      headers: expect.objectContaining({ "X-Vorteo-Gateway-Accounts": "1" }),
+    }),
+  );
+  expect(fetchSettings).toHaveBeenNthCalledWith(
+    2,
+    "/api/installation/owner/settings",
+    expect.objectContaining({
+      headers: expect.objectContaining({ "X-Vorteo-Gateway-Accounts": "1" }),
+    }),
+  );
+});

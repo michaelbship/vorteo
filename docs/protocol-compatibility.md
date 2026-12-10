@@ -515,6 +515,29 @@ Coordinators keep every record in `codex-signin/adoption.json` in exactly the sh
 
 Coordinators with adoption add the owner routes `adoptions`, `adopt` and `unadopt` under `/api/installation/owner/codex/signin`; see [adopting a legacy Codex account](providers.md#adopting-a-legacy-codex-account). Interfaces detect support in one place, by the `adoptions` route answering. An older coordinator, or one without Host-owned Codex sign-in, has no such route, answers 404 or its page fallback, and the control stays hidden. Interfaces read the replies leniently, so a coordinator can add fields or states; an unknown state reads as in progress. The sign-in `read` route now also answers for a legacy definition that has an adoption record, in any state; older interfaces never ask for one. No daemon route or WebSocket message changes.
 
+## Model gateway account binding
+
+Managed gateway definitions use `accountSetup.provider: "gateway"` with a canonical address and
+optional plain HTTP consent. Keys use installation secret delivery. Owner settings readers opt in
+with `X-Vorteo-Gateway-Accounts: 1` and receive the same header in the response. Daemon admission
+readers opt in with `gatewayAccounts=1`. Older readers see their ordinary accounts. When an older owner
+client saves the provider catalog, the coordinator puts each hidden gateway definition back after the
+nearest earlier entry the client kept, so ordinary edits save; a catalog from such a client that
+names a gateway itself is refused with reason `provider`. Marked `COMPAT(gatewayAccounts)`.
+
+`server_info.features.installationGatewayAccounts` opts daemons into receiving this strict definition
+in projection. Marked `COMPAT(installationGatewayAccounts)`. Only a compatible daemon prepares the
+managed gateway binding against its current definition.
+
+Optional `server_info.features.gatewayAccountCreation` advertises
+`provider.gateway.create_account.request` and its correlated response. Only a client with
+`daemon.manage` can send the request. It contains `creationId`, `name`, `address`, and optional
+`plainHttp`. Its response identifies the binding by `providerId` and `name`. Neither message
+carries a key. The client requires the capability before sending, so older daemons never receive
+the request. Older clients ignore the optional feature and never receive an unsolicited response.
+`COMPAT(providerGateway)` marks the capability. It does not advertise support for gateway
+definitions in shared settings or for key delivery.
+
 ### Live dev mode routes
 
 Coordinators with live dev mode add the owner routes `POST /api/installation/owner/live-dev/query` and `/change`, with schemas in `packages/protocol/src/live-dev.ts`. Interfaces detect support by the query route answering; on an older coordinator the route is unavailable and the Live development card stays hidden. Since live dev joined the installation type, `/change` sets the type (Live dev to Lab, Reliable to Stable) and `revision` is the type record's, so an older interface that still switches delivery mode keeps working. The status schema is non-strict so later fields can be added. The change schema is strict and compare-and-set on `revision`. No WebSocket message changes. The coordinator's new `/hot` upgrade handling applies only in live mode and only to the owner on the public origin; every other upgrade is refused as before.
@@ -576,3 +599,7 @@ Daemons advertise `features.previewsChangedEvents` when `previews.changed` is a 
 ## Question option media and Artifacts v2
 
 Daemons advertise `features.agentQuestionMedia`, `features.agentQuestionDismiss`, and `features.artifactsV2`. `QuestionOption` gains an optional `media` array (`id`, `caption`, `mimeType`) served from `/api/previews/question-media/:mediaId`; older clients ignore the optional array, and newer clients accept options without it. `QuestionOption` also gains an optional `needsNote` boolean, allowed on choice options only. Older clients ignore it and send such an answer without a note; the daemon accepts it and tells the agent no words came (`COMPAT(agentQuestionNeedsNote)`). Clients send `agent.questions.withdraw.request` (and receive `agent.questions.withdraw.response`) to let the owner delete an open question without delivering an answer only when `features.agentQuestionDismiss === true`, so older daemons never receive the unknown message type. `PreviewVersion` gains an optional `description` field; older clients ignore it. Clients send `previews.list.request` with `scope: "globalLiveUrls"` and `previews.action.request` with `kind: "removeLineage"` or `kind: "clear"` only when `features.artifactsV2 === true`, so older daemons never receive unknown request fields or action variants. Existing `previews.*` routes and `publish_preview` / `get_preview_feedback` tools remain wire-compatible.
+
+## Provider error codes
+
+Provider snapshot entries may carry an optional `errorCode` beside `error`, a stable string such as `gateway_key_rejected`. `error` stays filled, so older clients keep showing it; newer clients may show their own text for a code they know and fall back to `error` for one they do not. The field is an open string, so a code added later cannot fail an older client's validation. Marked `COMPAT(providerGateway)`.
