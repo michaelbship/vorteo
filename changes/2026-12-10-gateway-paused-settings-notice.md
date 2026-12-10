@@ -5,6 +5,7 @@
 ### Fixes
 
 - The known limitation `gateway-unavailable-no-settings-notice` is closed.
+- On a phone, the "Model gateways" section title no longer truncates beside its button: the button takes its own row under the title, as "Add provider" does.
 
 ### Test notes
 

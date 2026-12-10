@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
+import { View } from "react-native";
+import { StyleSheet } from "react-native-unistyles";
 import type { InstallationEnvironment } from "@getpaseo/protocol/execution-installation";
 import type { InstallationSettingsUpdate } from "@getpaseo/protocol/installation-settings";
 import { SettingsCard, SettingsRow, SettingsSection } from "@/components/settings";
 import { Button } from "@/components/ui/button";
+import { useIsCompactFormFactor } from "@/constants/layout";
 import { useFetchQuery } from "@/data/query";
 import { requestProviderSecrets } from "@/execution-installation/provider-secrets";
 import { readExecutionInstallation } from "@/execution-installation/policy";
@@ -67,6 +70,9 @@ export function ManagedGatewaySettings({
   const runtimes = useMemo(() => [host, dev].filter((runtime) => runtime !== null), [host, dev]);
   const coordinatorSupported = snapshot.gatewayAccountsSupported === true;
   const paused = snapshot.gatewayDefinitionsPaused === true;
+  // On a phone the section title keeps the whole line, and the button takes its own row below it,
+  // as "Add provider" does above: a title beside it would truncate.
+  const compact = useIsCompactFormFactor();
   const hostSupported = host?.connected === true && host.supported && host.test;
   const queryClient = useQueryClient();
   const installationId = readExecutionInstallation()?.installationId;
@@ -156,7 +162,12 @@ export function ManagedGatewaySettings({
   );
   if (!ownerUnlocked || !coordinatorSupported || !hostSupported) return null;
   return (
-    <SettingsSection title="Model gateways" testID="managed-gateways" trailing={addAction}>
+    <SettingsSection
+      title="Model gateways"
+      testID="managed-gateways"
+      trailing={compact ? undefined : addAction}
+    >
+      {compact ? <View style={styles.compactActions}>{addAction}</View> : null}
       {paused ? (
         // Always shown in full, at every width: the disabled button has no hover-only reason.
         <SettingsCard testID="managed-gateways-paused">
@@ -213,3 +224,11 @@ function ManagedGatewayRow({
     </SettingsRow>
   );
 }
+
+const styles = StyleSheet.create((theme) => ({
+  compactActions: {
+    flexDirection: "row",
+    justifyContent: "flex-end",
+    marginBottom: theme.spacing[3],
+  },
+}));
