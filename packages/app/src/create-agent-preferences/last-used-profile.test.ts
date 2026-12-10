@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   LAST_USED_PROFILE_STORAGE_KEY,
+  lastUsedProfileFor,
   readLastUsedProfile,
   recordLastUsedProfile,
 } from "./last-used-profile";
@@ -25,33 +26,58 @@ describe("last-used profile storage", () => {
 
   it("remembers the profile of the most recent thread under its own key", async () => {
     const storage = memoryStorage();
-    await recordLastUsedProfile("shared-profile/claude/planner", storage);
-    await recordLastUsedProfile("shared-profile/codex/fast-worker", storage);
+    await recordLastUsedProfile("shared-profile/claude/planner", "claude", storage);
+    await recordLastUsedProfile("shared-profile/codex/fast-worker", "codex", storage);
     expect((await readLastUsedProfile(storage)).overall).toBe("shared-profile/codex/fast-worker");
     expect([...storage.items.keys()]).toEqual([LAST_USED_PROFILE_STORAGE_KEY]);
   });
 
   it("forgets the profile when a thread launches on an account's own defaults", async () => {
     const storage = memoryStorage();
-    await recordLastUsedProfile("shared-profile/claude/planner", storage);
-    await recordLastUsedProfile(undefined, storage);
+    await recordLastUsedProfile("shared-profile/claude/planner", "claude", storage);
+    await recordLastUsedProfile(undefined, "claude", storage);
     expect((await readLastUsedProfile(storage)).overall).toBeUndefined();
   });
 
   it("keeps fields a newer app wrote, so a rollback and return lose nothing", async () => {
     const storage = memoryStorage({
-      [LAST_USED_PROFILE_STORAGE_KEY]: JSON.stringify({ version: 1, subscription: "p-sub" }),
+      [LAST_USED_PROFILE_STORAGE_KEY]: JSON.stringify({ version: 1, future: "kept" }),
     });
-    await recordLastUsedProfile("p-overall", storage);
+    await recordLastUsedProfile("p-overall", "claude", storage);
     expect(JSON.parse(storage.items.get(LAST_USED_PROFILE_STORAGE_KEY)!)).toEqual({
       version: 1,
-      subscription: "p-sub",
+      future: "kept",
       overall: "p-overall",
+      subscription: "p-overall",
     });
   });
 
   it("treats an unreadable value as nothing remembered", async () => {
     const storage = memoryStorage({ [LAST_USED_PROFILE_STORAGE_KEY]: "{not json" });
     expect(await readLastUsedProfile(storage)).toEqual({ version: 1 });
+  });
+});
+
+describe("last used overall or on a subscription", () => {
+  it("a gateway thread changes what is last used overall, not on a subscription", async () => {
+    const storage = memoryStorage();
+    await recordLastUsedProfile("shared-profile/claude/planner", "claude-work", storage);
+    await recordLastUsedProfile("shared-profile/claude/fable-h", "gateway-account-7", storage);
+    const lastUsed = await readLastUsedProfile(storage);
+    expect(lastUsedProfileFor(lastUsed, "overall")).toBe("shared-profile/claude/fable-h");
+    expect(lastUsedProfileFor(lastUsed, "subscription")).toBe("shared-profile/claude/planner");
+    expect(lastUsedProfileFor(lastUsed, undefined)).toBe("shared-profile/claude/fable-h");
+  });
+
+  it("switching the setting back and forth needs nothing re-recorded", async () => {
+    const storage = memoryStorage();
+    await recordLastUsedProfile("p-sub", "codex", storage);
+    await recordLastUsedProfile("p-gateway", "gateway-account-1", storage);
+    const lastUsed = await readLastUsedProfile(storage);
+    expect([
+      lastUsedProfileFor(lastUsed, "subscription"),
+      lastUsedProfileFor(lastUsed, "overall"),
+      lastUsedProfileFor(lastUsed, "subscription"),
+    ]).toEqual(["p-sub", "p-gateway", "p-sub"]);
   });
 });

@@ -1,11 +1,11 @@
 import type { AgentProfile } from "@getpaseo/protocol/messages";
 import { useAccountOrderStatus } from "@/provider-usage/use-account-order";
+import { chooseNewThreadStart } from "@/agent-profiles/library/new-thread-start";
+import { newThreadStartFor } from "./new-thread-start-wiring";
 import {
-  chooseNewThreadStart,
-  orderedProvidersFromStatus,
-  type NewThreadStart,
-} from "@/agent-profiles/library/new-thread-start";
-import { useLastUsedProfile } from "@/create-agent-preferences/last-used-profile";
+  lastUsedProfileFor,
+  useLastUsedProfile,
+} from "@/create-agent-preferences/last-used-profile";
 import { useAppSettings } from "@/hooks/use-settings";
 import {
   installationProviderReference,
@@ -2045,6 +2045,8 @@ export function DraftAgentControls({
   const { settings, isLoading: settingsLoading } = useAppSettings();
   const accountOrder = useAccountOrderStatus(modelSelectorServerId);
   const { lastUsed, isLoading: lastUsedLoading } = useLastUsedProfile();
+  const { preferences: newThreadPreferences } = useFormPreferences();
+  const newThreadSetting = newThreadPreferences.newThreadProvider;
   const appliedDefaultRef = useRef<string | null>(null);
   // Nothing used yet on this device: the first account in the owner's order, on its defaults.
   useEffect(() => {
@@ -2053,7 +2055,7 @@ export function DraftAgentControls({
     if (isModelLoading || settingsLoading || lastUsedLoading) return;
     if (settings.workspaceDefaults.account) return;
     const start = newThreadStartFor(accountOrder, {
-      lastUsedProfileId: lastUsed?.overall,
+      lastUsedProfileId: lastUsedProfileFor(lastUsed, newThreadSetting),
       availableProfileIds: presetPicker.rows.map((row) => row.id),
       availableProviders: profileProviders,
     });
@@ -2068,6 +2070,7 @@ export function DraftAgentControls({
     isModelLoading,
     lastUsed,
     lastUsedLoading,
+    newThreadSetting,
     modelSelectorServerId,
     presetPicker,
     profileConfig,
@@ -2082,7 +2085,10 @@ export function DraftAgentControls({
     if (lastUsedLoading) return;
     const defaults = settings.workspaceDefaults;
     if (!selectedProvider && !defaults.account) return;
-    const remembered = rememberedProfileId(lastUsed?.overall, presetPicker.rows);
+    const remembered = rememberedProfileId(
+      lastUsedProfileFor(lastUsed, newThreadSetting),
+      presetPicker.rows,
+    );
     const target = remembered
       ? { id: remembered, provider: undefined }
       : providerDefaultProfile({
@@ -2111,6 +2117,7 @@ export function DraftAgentControls({
     isModelLoading,
     lastUsed,
     lastUsedLoading,
+    newThreadSetting,
   ]);
   const profileActions = resolveAgentProfileEditorActions(agentProfiles !== null, profileEditor);
 
@@ -2238,25 +2245,6 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.spacing[1],
   },
 }));
-
-/** Where a thread starts when nothing is chosen yet, or none while the order loads. */
-function newThreadStartFor(
-  accountOrder: ReturnType<typeof useAccountOrderStatus>,
-  input: {
-    lastUsedProfileId?: string;
-    availableProfileIds: readonly string[];
-    availableProviders: readonly string[];
-  },
-): NewThreadStart {
-  if (accountOrder.supported && !accountOrder.status && !accountOrder.error) {
-    return { kind: "none" };
-  }
-  // The one account order, as the host reports it: rows in the owner's order.
-  return chooseNewThreadStart({
-    ...input,
-    orderedProviders: orderedProvidersFromStatus(accountOrder.status?.rows),
-  });
-}
 
 /** The remembered last-used profile when a new thread here can still start on it. */
 function rememberedProfileId(

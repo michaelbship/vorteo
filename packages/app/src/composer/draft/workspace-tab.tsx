@@ -215,7 +215,7 @@ async function submitDraftCreateRequest(input: {
   };
   const creation = useWorkspaceDraftSubmissionStore.getState().creationByDraftId[input.draftId];
   const result = creation ? await creation.retry(options) : await client.createAgent(options);
-  void rememberLaunchedProfile(queryClient, config.profileId);
+  void rememberLaunchedProfile(queryClient, config.profileId, provider);
 
   return {
     agentId: result.id,

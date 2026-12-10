@@ -27,7 +27,7 @@ describe("useLastUsedProfile", () => {
     const { result } = renderHook(() => useLastUsedProfile(), { wrapper });
     await waitFor(() => expect(result.current.isLoading).toBe(false));
     expect(result.current.lastUsed).toEqual({ version: 1 });
-    await act(() => result.current.remember("shared-profile/claude/planner"));
+    await act(() => result.current.remember("shared-profile/claude/planner", "claude"));
     await waitFor(() =>
       expect(result.current.lastUsed?.overall).toBe("shared-profile/claude/planner"),
     );

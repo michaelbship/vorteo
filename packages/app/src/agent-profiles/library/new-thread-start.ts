@@ -1,11 +1,14 @@
+import { isPayPerUseProvider } from "@/create-agent-preferences/preferences";
+
 /**
  * Where a new thread starts (Michael, 10 December 2026):
  * 1. The profile used last, found through the list's aliases when it was renamed.
  * 2. Otherwise the provider used last, as older apps also remember it. This covers the first
  *    run after an update and a remembered profile that has since been removed. It never
  *    presents the default profile as "last used".
- * 3. Only when nothing was used at all: the first account in the owner's account order, on
- *    that account's own default model and settings, so Send works at once.
+ * 3. Only when nothing was used at all: the first subscription account in the owner's account
+ *    order, on that account's own default model and settings, so Send works at once. A model
+ *    gateway (paid per use) is skipped, unless it is the only account that can launch.
  */
 export type NewThreadStart =
   | { kind: "profile"; profileId: string }
@@ -34,14 +37,20 @@ export function chooseNewThreadStart(input: NewThreadStartInput): NewThreadStart
     if (input.availableProfileIds.includes(id)) return { kind: "profile", profileId: id };
   }
   if (input.lastUsedProvider) return { kind: "last-provider", provider: input.lastUsedProvider };
-  // KNOWN-LIMITATION(first-account-without-order): with no saved account order, the first
-  // available provider in the Settings order stands in for "the first account in the order";
-  // accepted because a brand-new install often has no order yet; to close: create the order
-  // when the first account connects.
-  const first =
-    input.orderedProviders.find((provider) => input.availableProviders.includes(provider)) ??
-    input.availableProviders[0];
-  return first ? { kind: "first-account", provider: first } : { kind: "none" };
+  // KNOWN-LIMITATION(first-account-without-order): providers outside the saved order (or every
+  // provider, with no order) follow it in the Settings order; accepted because a brand-new
+  // install often has no order yet; to close: create the order when the first account connects.
+  const launchable = [
+    ...input.orderedProviders.filter((provider) => input.availableProviders.includes(provider)),
+    ...input.availableProviders.filter((provider) => !input.orderedProviders.includes(provider)),
+  ];
+  // Nobody chose a pay-per-use account yet, so the first subscription account wins.
+  const subscription = launchable.find((provider) => !isPayPerUseProvider(provider));
+  if (subscription) return { kind: "first-account", provider: subscription };
+  // A gateway only when nothing else can launch: an install whose only connected account is a
+  // gateway made that choice by connecting it, and Send must still work at once.
+  const gateway = launchable[0];
+  return gateway ? { kind: "first-account", provider: gateway } : { kind: "none" };
 }
 
 /** Send needs either a saved profile or a chosen account that can launch on its defaults. */

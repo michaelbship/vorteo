@@ -111,3 +111,68 @@ describe("the order from the host's account-order status", () => {
     ).toEqual({ kind: "first-account", provider: "claude-zeta" });
   });
 });
+
+describe("a brand-new install and model gateways", () => {
+  const gateway = "gateway-account-studio";
+
+  it("skips a gateway placed first when a subscription account follows", () => {
+    expect(
+      chooseNewThreadStart({
+        availableProfileIds: [],
+        orderedProviders: [gateway, "claude-work"],
+        availableProviders: [gateway, "claude-work"],
+      }),
+    ).toEqual({ kind: "first-account", provider: "claude-work" });
+  });
+
+  it("uses a gateway that is the only connected account", () => {
+    expect(
+      chooseNewThreadStart({
+        availableProfileIds: [],
+        orderedProviders: [gateway],
+        availableProviders: [gateway],
+      }),
+    ).toEqual({ kind: "first-account", provider: gateway });
+  });
+
+  it("uses the gateway when the subscription after it cannot launch", () => {
+    expect(
+      chooseNewThreadStart({
+        availableProfileIds: [],
+        orderedProviders: [gateway, "claude-work"],
+        availableProviders: [gateway],
+      }),
+    ).toEqual({ kind: "first-account", provider: gateway });
+  });
+
+  it("prefers a subscription outside the order to an ordered gateway", () => {
+    expect(
+      chooseNewThreadStart({
+        availableProfileIds: [],
+        orderedProviders: [gateway],
+        availableProviders: [gateway, "codex"],
+      }),
+    ).toEqual({ kind: "first-account", provider: "codex" });
+  });
+
+  it("starts nowhere with nothing connected", () => {
+    expect(
+      chooseNewThreadStart({
+        availableProfileIds: [],
+        orderedProviders: [],
+        availableProviders: [],
+      }),
+    ).toEqual({ kind: "none" });
+  });
+
+  it("still remembers a gateway profile under last used overall", () => {
+    expect(
+      chooseNewThreadStart({
+        lastUsedProfileId: "shared-profile/claude/gateway-planner",
+        availableProfileIds: ["shared-profile/claude/gateway-planner"],
+        orderedProviders: [],
+        availableProviders: [gateway],
+      }),
+    ).toEqual({ kind: "profile", profileId: "shared-profile/claude/gateway-planner" });
+  });
+});

@@ -1083,7 +1083,11 @@ async function createWorkspaceChatAgent(input: CreateChatAgentInput): Promise<Su
       },
     });
     if (!agent) throw new Error("Workspace creation returned no agent");
-    void rememberLaunchedProfile(appQueryClient, requestedAgent.config?.profileId);
+    void rememberLaunchedProfile(
+      appQueryClient,
+      requestedAgent.config?.profileId,
+      requestedAgent.config?.provider,
+    );
     return agent;
   };
   const agentCreation = {
