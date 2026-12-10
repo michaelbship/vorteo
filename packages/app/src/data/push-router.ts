@@ -195,6 +195,8 @@ function isPublishedProvidersSnapshot(
   }>(queryKey);
   const published = state?.data;
   if (!published || state.status !== "success" || state.isInvalidated) return false;
+  // A fetch in flight is about to publish something else; this push has to supersede it.
+  if (state.fetchStatus !== "idle") return false;
   if (!pushed.snapshotHash || pushed.snapshotHash !== published.snapshotHash) return false;
   const publishedAt = new Map(published.entries.map((entry) => [entry.provider, entry.fetchedAt]));
   return Object.entries(pushed.fetchedAt ?? {}).every(([provider, fetchedAt]) => {

@@ -404,12 +404,15 @@ describe("server data push router", () => {
     const entry = { provider: "codex", status: "ready" as const, enabled: true, models: [] };
     const renamed = { ...entry, label: "Renamed" };
     let pulls = 0;
+    let pullGate = Promise.resolve();
     const client = {
       async getProvidersSnapshot() {
         pulls += 1;
+        const snapshotHash = `hash-${pulls + 1}`;
+        await pullGate;
         return {
           entries: [],
-          snapshotHash: "hash-2",
+          snapshotHash,
           compactSnapshot: compactProviderSnapshot([renamed]),
           generatedAt: "2026-01-01T00:10:00.000Z",
           requestId: "pull",
@@ -450,6 +453,24 @@ describe("server data push router", () => {
       await push({ snapshotHash: "hash-2", fetchedAt: { codex: "2026-01-01T00:10:00.000Z" } });
       expect(published().entries[0]!.label).toBe("Renamed");
       expect(pulls).toBe(1);
+
+      // The host moves to a third catalog and straight back while that download is in flight:
+      // the push for the published hash must still supersede the download.
+      let finishPull = () => {};
+      pullGate = new Promise<void>((resolve) => {
+        finishPull = resolve;
+      });
+      const superseded = push({
+        snapshotHash: "hash-3",
+        fetchedAt: { codex: "2026-01-01T00:10:01.000Z" },
+      }).catch(() => undefined);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      await push({ snapshotHash: "hash-2", fetchedAt: { codex: "2026-01-01T00:10:02.000Z" } });
+      finishPull();
+      await superseded;
+      expect(queryClient.getQueryData<{ snapshotHash?: string }>(queryKey)!.snapshotHash).toBe(
+        "hash-2",
+      );
     } finally {
       queryClient.clear();
     }
