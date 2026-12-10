@@ -10,7 +10,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { afterEach, expect, test, vi } from "vitest";
 import type { InstallationProvider } from "@getpaseo/protocol/installation-provider";
 import { ProviderSecretsReadResponseSchema } from "@getpaseo/protocol/provider-secrets";
@@ -40,6 +40,8 @@ const KEY = `sk-synthetic-${"d".repeat(32)}`;
 const GATEWAY_ADDRESS = "http://127.0.0.1:19110";
 const REBIND_ADDRESS = "http://127.0.0.1:19111";
 const REPLACEMENT_KEY = "synthetic-replacement-gateway-key";
+const OTHER_GATEWAY_ADDRESS = "http://127.0.0.1:19112";
+const OTHER_KEY = `sk-synthetic-other-${"e".repeat(28)}`;
 const directories: string[] = [];
 afterEach(() => {
   for (const directory of directories.splice(0))
@@ -122,10 +124,18 @@ function harness(
   const authorizations: string[] = [];
   const copies = new Map<string, { address: string; key: string }>();
   const refuseWithdrawal = new Set<string>();
+  // An environment whose daemon is away: its gateway key deliveries fail until it returns.
+  const refuseDelivery = new Set<string>();
   const fetchFake = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
     authorizations.push(`${String(url)} ${new Headers(init?.headers).get("Authorization")}`);
     const body = JSON.parse(String(init?.body)) as ProviderSecretsDelivery;
     deliveries.push(body);
+    if (
+      body.kind === "gateway" &&
+      body.values.key !== undefined &&
+      refuseDelivery.has(body.serverId)
+    )
+      return new Response(null, { status: 503 });
     if (body.kind === "gateway") {
       if (body.values.key === undefined) {
         if (refuseWithdrawal.has(body.serverId)) return new Response(null, { status: 409 });
@@ -204,6 +214,7 @@ function harness(
     snapshot,
     copies,
     refuseWithdrawal,
+    refuseDelivery,
   };
 }
 
@@ -420,6 +431,137 @@ posixTest("an address edit withdraws each working copy before sending a replacem
     h.close();
   }
 });
+
+interface GatewayRecord {
+  definitionId: string;
+  policyRevision: number;
+  secrets: Record<string, { value: string }>;
+  targets: Array<{
+    serverId: string;
+    applied: boolean;
+    excluded?: boolean;
+    gatewayWithdrawal?: boolean;
+  }>;
+  gateway?: { keyRevision?: number; fenceRevision?: number };
+}
+
+posixTest(
+  "a settings revision change with the gateways unchanged re-stamps their records and re-delivers each key once",
+  async () => {
+    const h = harness(undefined, {}, true);
+    // A second gateway in the same catalog, with its own key and binding.
+    const otherCreation = randomUUID();
+    const otherProvider = `gateway-account-${otherCreation}`;
+    const other: InstallationProvider = {
+      id: "gateway-2",
+      providerType: "claude",
+      bindings: { host: otherProvider, dev: otherProvider },
+      policy: { enabled: true },
+    };
+    Object.assign(other, {
+      accountSetup: {
+        provider: "gateway",
+        creationId: otherCreation,
+        address: OTHER_GATEWAY_ADDRESS,
+      },
+    });
+    h.snapshot.settings.providerDefinitions.push(other);
+    const digest = (value: string | undefined) =>
+      createHash("sha256").update(String(value)).digest("hex");
+    const ownKey: Record<string, string> = { gateway: KEY, "gateway-2": OTHER_KEY };
+    const ownProvider: Record<string, string> = {
+      gateway: h.gatewayId,
+      "gateway-2": otherProvider,
+    };
+    const records = () => JSON.parse(readFileSync(h.keyFile, "utf8")) as GatewayRecord[];
+    const record = (list: GatewayRecord[], id: string) =>
+      list.find((item) => item.definitionId === id)!;
+    const sinceThen = (from: number) =>
+      h.deliveries.slice(from).filter((delivery) => delivery.kind === "gateway");
+    try {
+      expect((await h.call("set", setGateway)).status).toBe(200);
+      expect(
+        (await h.call("set", { ...setGateway, definitionId: "gateway-2", value: OTHER_KEY }))
+          .status,
+      ).toBe(200);
+      await h.runtime.reconcile();
+      const before = records();
+
+      // An owner save of any other setting commits a new settings revision; the gateway policy
+      // revision is that settings revision, while both gateway definitions stay unchanged.
+      const atBump = h.deliveries.length;
+      h.snapshot.revision = 5;
+      await h.runtime.reconcile();
+      const after = records();
+      for (const id of ["gateway", "gateway-2"]) {
+        expect(record(before, id).policyRevision).toBe(4);
+        expect(record(after, id).policyRevision).toBe(5);
+        expect(record(after, id).gateway?.keyRevision).toBe(
+          record(before, id).gateway?.keyRevision,
+        );
+        expect(record(after, id).gateway?.fenceRevision).toBeUndefined();
+        expect(digest(record(after, id).secrets.GATEWAY_API_KEY?.value)).toBe(digest(ownKey[id]));
+        expect(
+          record(after, id).targets.every(
+            (target) => target.applied && !target.excluded && !target.gatewayWithdrawal,
+          ),
+        ).toBe(true);
+      }
+      const redelivered = sinceThen(atBump);
+      // No withdrawal or empty delivery, every one at the new revision.
+      expect(redelivered.every((delivery) => delivery.values.key !== undefined)).toBe(true);
+      expect(redelivered.every((delivery) => delivery.policyRevision === 5)).toBe(true);
+      // Each gateway's own key, exactly once to each environment, and to its own binding only.
+      expect(
+        redelivered.map((delivery) => `${delivery.definitionId}:${delivery.serverId}`).sort(),
+      ).toEqual(["gateway-2:dev", "gateway-2:host", "gateway:dev", "gateway:host"]);
+      for (const delivery of redelivered) {
+        expect(digest(delivery.values.key)).toBe(digest(ownKey[delivery.definitionId]));
+        expect(delivery.providerId).toBe(ownProvider[delivery.definitionId]);
+      }
+
+      // A second reconcile at the same revision does nothing.
+      const settled = readFileSync(h.keyFile, "utf8");
+      const atSettled = h.deliveries.length;
+      await h.runtime.reconcile();
+      expect(h.deliveries.length).toBe(atSettled);
+      expect(readFileSync(h.keyFile, "utf8")).toBe(settled);
+
+      // A revision change while the Host is away: its re-delivery stays pending and is retried,
+      // never dropped and never turned into a withdrawal; Dev gets its copies meanwhile.
+      h.refuseDelivery.add("host");
+      const atAway = h.deliveries.length;
+      h.snapshot.revision = 6;
+      await h.runtime.reconcile();
+      h.advanceClock();
+      await h.runtime.reconcile();
+      const away = records();
+      for (const id of ["gateway", "gateway-2"]) {
+        expect(record(away, id).policyRevision).toBe(6);
+        expect(digest(record(away, id).secrets.GATEWAY_API_KEY?.value)).toBe(digest(ownKey[id]));
+        const host = record(away, id).targets.find((target) => target.serverId === "host")!;
+        expect(host.applied).toBe(false);
+        expect(host.gatewayWithdrawal).toBeFalsy();
+        expect(record(away, id).targets.find((target) => target.serverId === "dev")!.applied).toBe(
+          true,
+        );
+      }
+      const hostAttempts = sinceThen(atAway).filter((delivery) => delivery.serverId === "host");
+      expect(hostAttempts.length).toBeGreaterThanOrEqual(4); // both gateways, tried and retried
+      h.refuseDelivery.delete("host");
+      h.advanceClock();
+      await h.runtime.reconcile();
+      for (const id of ["gateway", "gateway-2"])
+        expect(record(records(), id).targets.every((target) => target.applied)).toBe(true);
+      const landed = sinceThen(atAway);
+      expect(landed.every((delivery) => delivery.values.key !== undefined)).toBe(true);
+      for (const delivery of landed)
+        expect(digest(delivery.values.key)).toBe(digest(ownKey[delivery.definitionId]));
+    } finally {
+      h.close();
+    }
+  },
+);
 
 posixTest("a later edit back to a previous address never revives its old key", async () => {
   const h = harness(undefined, {}, true);
