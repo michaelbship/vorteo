@@ -1,3 +1,5 @@
+import { queryClient as appQueryClient } from "@/data/query-client";
+import { rememberLaunchedProfile } from "@/create-agent-preferences/last-used-profile";
 import type { ReactElement } from "react";
 import { withUnistyles } from "react-native-unistyles";
 import type { TFunction } from "i18next";
@@ -1081,6 +1083,7 @@ async function createWorkspaceChatAgent(input: CreateChatAgentInput): Promise<Su
       },
     });
     if (!agent) throw new Error("Workspace creation returned no agent");
+    void rememberLaunchedProfile(appQueryClient, requestedAgent.config?.profileId);
     return agent;
   };
   const agentCreation = {

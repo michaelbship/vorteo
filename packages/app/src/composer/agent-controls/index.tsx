@@ -1,5 +1,10 @@
+import type { AgentProfile } from "@getpaseo/protocol/messages";
 import { useAccountOrder } from "@/provider-usage/use-account-order";
-import { chooseNewThreadStart } from "@/agent-profiles/library/new-thread-start";
+import {
+  chooseNewThreadStart,
+  type NewThreadStart,
+} from "@/agent-profiles/library/new-thread-start";
+import { useLastUsedProfile } from "@/create-agent-preferences/last-used-profile";
 import { useAppSettings } from "@/hooks/use-settings";
 import {
   installationProviderReference,
@@ -2038,25 +2043,30 @@ export function DraftAgentControls({
   });
   const { settings, isLoading: settingsLoading } = useAppSettings();
   const accountOrder = useAccountOrder(modelSelectorServerId);
+  const { lastUsed, isLoading: lastUsedLoading } = useLastUsedProfile();
   const appliedDefaultRef = useRef<string | null>(null);
   // Nothing used yet on this device: the first account in the owner's order, on its defaults.
   useEffect(() => {
     if (!presetPicker?.applyAccountDefaults || selectedProvider || selectedProfileId) return;
     // A workspace default account is the owner's own choice and wins (the effect below).
-    if (isModelLoading || settingsLoading || settings.workspaceDefaults.account) return;
-    const provider = firstAccountForNewThread(
-      accountOrder,
-      profileConfig?.providers ?? {},
-      profileProviders,
-    );
-    if (!provider) return;
-    const key = `${modelSelectorServerId}:account:${provider}`;
+    if (isModelLoading || settingsLoading || lastUsedLoading) return;
+    if (settings.workspaceDefaults.account) return;
+    const start = newThreadStartFor(accountOrder, profileConfig?.providers ?? {}, {
+      lastUsedProfileId: lastUsed?.overall,
+      availableProfileIds: presetPicker.rows.map((row) => row.id),
+      availableProviders: profileProviders,
+    });
+    if (start.kind !== "profile" && start.kind !== "first-account") return;
+    const key = `${modelSelectorServerId}:${start.kind}:${start.kind === "profile" ? start.profileId : start.provider}`;
     if (appliedDefaultRef.current === key) return;
     appliedDefaultRef.current = key;
-    presetPicker.applyAccountDefaults(provider);
+    if (start.kind === "profile") presetPicker.applyProfile(start.profileId, {});
+    else presetPicker.applyAccountDefaults(start.provider);
   }, [
     accountOrder,
     isModelLoading,
+    lastUsed,
+    lastUsedLoading,
     modelSelectorServerId,
     presetPicker,
     profileConfig,
@@ -2068,29 +2078,25 @@ export function DraftAgentControls({
   ]);
   useEffect(() => {
     if (!presetPicker || selectedProfileId || isModelLoading || settingsLoading) return;
+    if (lastUsedLoading) return;
     const defaults = settings.workspaceDefaults;
     if (!selectedProvider && !defaults.account) return;
-    const providers = profileConfig?.providers ?? {};
-    const preferred = defaults.account
-      ? localInstallationProvider(defaults.account, providers)
-      : null;
-    const provider =
-      preferred && profileProviders.includes(preferred) ? preferred : selectedProvider;
-    const available = savedProfiles?.filter(
-      (entry) =>
-        (!provider ||
-          entry.provider === provider ||
-          entry.provider === resolveProviderType(provider, providers)) &&
-        presetPicker.rows.some((row) => row.id === entry.id),
-    );
-    const account = provider ? installationProviderReference(provider, providers) : "";
-    const preferredProfile = defaults.profilesByAccount[account];
-    const profile = defaultProfile(available, preferredProfile);
-    if (!profile || !presetPicker.rows.some((row) => row.id === profile.id)) return;
-    const key = `${modelSelectorServerId}:${profile.id}`;
+    const remembered = rememberedProfileId(lastUsed?.overall, presetPicker.rows);
+    const target = remembered
+      ? { id: remembered, provider: undefined }
+      : providerDefaultProfile({
+          defaults,
+          providers: profileConfig?.providers ?? {},
+          profileProviders,
+          selectedProvider,
+          savedProfiles,
+          rows: presetPicker.rows,
+        });
+    if (!target) return;
+    const key = `${modelSelectorServerId}:${target.id}`;
     if (appliedDefaultRef.current === key) return;
     appliedDefaultRef.current = key;
-    presetPicker.applyProfile(profile.id, { provider: provider ?? undefined });
+    presetPicker.applyProfile(target.id, { provider: target.provider });
   }, [
     settings,
     settingsLoading,
@@ -2102,6 +2108,8 @@ export function DraftAgentControls({
     selectedProfileId,
     selectedProvider,
     isModelLoading,
+    lastUsed,
+    lastUsedLoading,
   ]);
   const profileActions = resolveAgentProfileEditorActions(agentProfiles !== null, profileEditor);
 
@@ -2230,20 +2238,66 @@ const styles = StyleSheet.create((theme) => ({
   },
 }));
 
-/** The provider a brand-new thread starts on, or undefined while the order loads or none fits. */
-function firstAccountForNewThread(
+/** Where a thread starts when nothing is chosen yet, or none while the order loads. */
+function newThreadStartFor(
   accountOrder: ReturnType<typeof useAccountOrder>,
   providers: Parameters<typeof localInstallationProvider>[1],
-  available: readonly string[],
-): string | undefined {
-  if (accountOrder.supported && !accountOrder.reading && !accountOrder.loadError) return undefined;
-  const start = chooseNewThreadStart({
-    availableProfileIds: [],
+  input: {
+    lastUsedProfileId?: string;
+    availableProfileIds: readonly string[];
+    availableProviders: readonly string[];
+  },
+): NewThreadStart {
+  if (accountOrder.supported && !accountOrder.reading && !accountOrder.loadError) {
+    return { kind: "none" };
+  }
+  return chooseNewThreadStart({
+    ...input,
     orderedProviders: (accountOrder.reading?.order?.rows ?? []).flatMap((row) => {
       const local = localInstallationProvider(row.account, providers);
       return local ? [local] : [];
     }),
-    availableProviders: available,
   });
-  return start.kind === "first-account" ? start.provider : undefined;
+}
+
+/** The remembered last-used profile when a new thread here can still start on it. */
+function rememberedProfileId(
+  lastUsedProfileId: string | undefined,
+  rows: readonly { id: string }[],
+): string | undefined {
+  const start = chooseNewThreadStart({
+    lastUsedProfileId,
+    availableProfileIds: rows.map((row) => row.id),
+    orderedProviders: [],
+    availableProviders: [],
+  });
+  return start.kind === "profile" ? start.profileId : undefined;
+}
+
+/** Today's choice for a provider: the workspace default account's or the provider's default profile. */
+function providerDefaultProfile(input: {
+  defaults: { account?: string | null; profilesByAccount: Record<string, string | undefined> };
+  providers: Parameters<typeof localInstallationProvider>[1];
+  profileProviders: readonly string[];
+  selectedProvider: string | null | undefined;
+  savedProfiles: readonly AgentProfile[] | null | undefined;
+  rows: readonly { id: string }[];
+}): { id: string; provider: string | undefined } | undefined {
+  const { defaults, providers, rows } = input;
+  const preferred = defaults.account
+    ? localInstallationProvider(defaults.account, providers)
+    : null;
+  const provider =
+    preferred && input.profileProviders.includes(preferred) ? preferred : input.selectedProvider;
+  const available = input.savedProfiles?.filter(
+    (entry) =>
+      (!provider ||
+        entry.provider === provider ||
+        entry.provider === resolveProviderType(provider, providers)) &&
+      rows.some((row) => row.id === entry.id),
+  );
+  const account = provider ? installationProviderReference(provider, providers) : "";
+  const profile = defaultProfile(available, defaults.profilesByAccount[account]);
+  if (!profile || !rows.some((row) => row.id === profile.id)) return undefined;
+  return { id: profile.id, provider: provider ?? undefined };
 }

@@ -619,7 +619,7 @@ function AccountButton({
       singleLine={singleLine}
       leading={icon}
       badge={group.rows[0] ? renderBadge(group.rows[0]) : undefined}
-      subtitle={group.rows[0] ? renderAccountDetails(group.rows[0]) : "No available profiles"}
+      subtitle={group.rows[0] ? renderAccountDetails(group.rows[0]) : "Account defaults"}
       label={group.label}
       selected={active}
       onPress={select}

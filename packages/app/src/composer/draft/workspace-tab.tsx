@@ -1,3 +1,5 @@
+import { queryClient } from "@/data/query-client";
+import { rememberLaunchedProfile } from "@/create-agent-preferences/last-used-profile";
 import { transferTaskAttachments } from "@/task-environments/attachments";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { useTaskEnvironment } from "@/task-environments/use-task-environment";
@@ -213,6 +215,7 @@ async function submitDraftCreateRequest(input: {
   };
   const creation = useWorkspaceDraftSubmissionStore.getState().creationByDraftId[input.draftId];
   const result = creation ? await creation.retry(options) : await client.createAgent(options);
+  void rememberLaunchedProfile(queryClient, config.profileId);
 
   return {
     agentId: result.id,
