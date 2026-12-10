@@ -235,3 +235,59 @@ function chooseDefault(input: {
   }
   return chosen.id;
 }
+
+/**
+ * Brings a stored library up to date with the per-provider groups, which older daemons,
+ * apps and coordinators still read and write. Those writers see each profile as its first
+ * model only, so their edits win for everything they can see: the profile-level fields
+ * and the first model. The library keeps what they cannot see: further models, its order,
+ * its default and earlier ids. A profile they deleted is dropped; one they added is
+ * appended. With nothing stored this is the first migration.
+ */
+export function reconcileProfileLibrary(
+  stored: ProfileLibrary | null | undefined,
+  input: ProfileLibraryMigrationInput,
+): ProfileLibraryMigrationResult {
+  const migrated = migrateToProfileLibrary(input);
+  if (!stored) return migrated;
+  const current = new Map(migrated.library.profiles.map((profile) => [profile.id, profile]));
+  const kept = stored.profiles.filter((profile) => current.has(profile.id));
+  const keptIds = new Set(kept.map((profile) => profile.id));
+  const profiles = [
+    ...kept.map((previous) => {
+      const visible = current.get(previous.id) as AgentProfile;
+      const merged = withProfileModels(visible, [
+        profileModels(visible)[0],
+        ...profileModels(previous).slice(1),
+      ]);
+      const legacyIds = [...new Set([...(previous.legacyIds ?? []), ...(visible.legacyIds ?? [])])];
+      delete merged.isDefault;
+      delete merged.legacyIds;
+      if (legacyIds.length > 0) merged.legacyIds = legacyIds;
+      return merged;
+    }),
+    ...migrated.library.profiles.filter((profile) => !keptIds.has(profile.id)),
+  ];
+  const ids = new Set(profiles.map((profile) => profile.id));
+  const defaultProfileId =
+    stored.defaultProfileId && ids.has(stored.defaultProfileId)
+      ? stored.defaultProfileId
+      : migrated.library.defaultProfileId;
+  for (const profile of profiles) {
+    delete profile.isDefault;
+    if (profile.id === defaultProfileId) profile.isDefault = true;
+  }
+  const aliases = Object.fromEntries(
+    Object.entries({ ...stored.aliases, ...migrated.library.aliases }).filter(
+      ([from, to]) => ids.has(to) && !ids.has(from),
+    ),
+  );
+  return {
+    library: { ...stored, version: 2, profiles, defaultProfileId, aliases },
+    // A stored default was already settled, so list order no longer decides it.
+    issues: migrated.issues.filter(
+      (issue) =>
+        issue.reason !== "default-chosen-by-order" || defaultProfileId !== stored.defaultProfileId,
+    ),
+  };
+}

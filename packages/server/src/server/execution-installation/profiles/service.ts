@@ -26,6 +26,8 @@ import {
   isSharedWorkflowProfile,
 } from "@getpaseo/protocol/provider-preferences";
 import type { SharedProviderPreferences } from "@getpaseo/protocol/messages";
+import type { ProfileLibrary } from "@getpaseo/protocol/agent-profile";
+import { reconcileProfileLibrary } from "@getpaseo/protocol/profile-library-migration";
 
 const ProvidersSchema = z.record(z.string(), ProviderPreferencesSchema);
 
@@ -94,11 +96,18 @@ export interface ProfileSharingJournal {
       Pick<MutableDaemonConfig, "agentProfiles" | "sharedProviderPreferences">
     >,
   ): void;
+  /**
+   * COMPAT(profileLibrary): added 2026-12-09. The version 2 list lives in its own file, so an
+   * older coordinator never reads or drops it; the groups above stay the legacy projection.
+   */
+  readLibrary?(): ProfileLibrary | null;
+  writeLibrary?(library: ProfileLibrary): void;
 }
 
 /** Runs independently of browser sessions. Journal the shared edit before touching a replica. */
 export class InstallationProfiles {
   private state: ProfileSharingState | null;
+  private library: ProfileLibrary | null;
   private queue: Promise<void> = Promise.resolve();
 
   constructor(
@@ -107,6 +116,39 @@ export class InstallationProfiles {
     private readonly installationId: string,
   ) {
     this.state = journal.read();
+    this.library = journal.readLibrary?.() ?? null;
+    this.refreshLibrary();
+  }
+
+  /**
+   * The installation-wide profile list for one environment, including the earlier ids its
+   * daemon recorded. Only for daemons and clients that advertise `profileLibrary`.
+   */
+  profileLibrary(serverId: string): ProfileLibrary {
+    return reconcileProfileLibrary(this.library, {
+      sharedProviderPreferences: this.admission(serverId),
+    }).library;
+  }
+
+  /** The installation-wide list for owner clients that advertise `profileLibrary`. */
+  ownerProfileLibrary(): ProfileLibrary | null {
+    return structuredClone(this.library);
+  }
+
+  /** Merge edits older writers made to the groups back into the stored list. */
+  private refreshLibrary(): void {
+    if (!this.state) return;
+    const { library } = reconcileProfileLibrary(this.library, {
+      sharedProviderPreferences: {
+        version: 1,
+        revision: this.state.revision,
+        providers: this.state.providers,
+        legacyProfiles: {},
+      },
+    });
+    if (isDeepStrictEqual(library, this.library)) return;
+    this.journal.writeLibrary?.(library);
+    this.library = library;
   }
 
   inspect(): ProfileSharingState | null {
@@ -310,6 +352,7 @@ export class InstallationProfiles {
     state.revision = (this.state?.revision ?? 0) + Number(canonicalChange);
     this.journal.write(state);
     this.state = state;
+    this.refreshLibrary();
   }
 
   private async reconcile(): Promise<void> {

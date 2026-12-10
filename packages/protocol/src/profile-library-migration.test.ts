@@ -6,7 +6,11 @@ import {
   profileModels,
   withProfileModels,
 } from "./agent-profile.js";
-import { migrateToProfileLibrary, resolveProfileReference } from "./profile-library-migration.js";
+import {
+  migrateToProfileLibrary,
+  reconcileProfileLibrary,
+  resolveProfileReference,
+} from "./profile-library-migration.js";
 import {
   accounts,
   localProfiles,
@@ -200,5 +204,40 @@ describe("multi-model profiles", () => {
     });
     expect(profile.featureValues).toBeUndefined();
     expect(AgentProfileSchema.parse(profile).models).toHaveLength(2);
+  });
+});
+
+describe("reconcileProfileLibrary", () => {
+  it("keeps extra models, order and default while older writers' edits win", () => {
+    const stored = migrate().library;
+    stored.profiles[2] = withProfileModels(stored.profiles[2], [
+      ...profileModels(stored.profiles[2]),
+      { provider: "claude", model: "claude-opus-5-5" },
+    ]);
+    stored.defaultProfileId = "shared-profile/codex/coder";
+    const edited = structuredClone(perProviderPreferences);
+    edited.providers.codex.workflows[0].name = "Coder 2";
+    edited.providers.claude.workflows.splice(1, 1);
+    const { library, issues } = reconcileProfileLibrary(stored, {
+      agentProfiles: localProfiles,
+      sharedProviderPreferences: edited,
+      providers: accounts,
+    });
+    const coder = library.profiles.find((profile) => profile.id === "shared-profile/codex/coder");
+    expect(coder?.name).toBe("Coder 2");
+    expect(coder && profileModels(coder).map((entry) => entry.model)).toEqual([
+      "gpt-6.2-sol",
+      "claude-opus-5-5",
+    ]);
+    expect(library.profiles.some((profile) => profile.id.endsWith("fast-worker"))).toBe(false);
+    expect(library.defaultProfileId).toBe("shared-profile/codex/coder");
+    expect(library.profiles.filter((profile) => profile.isDefault)).toHaveLength(1);
+    expect(issues.some((issue) => issue.reason === "default-chosen-by-order")).toBe(false);
+  });
+
+  it("is the first migration when nothing is stored", () => {
+    expect(
+      reconcileProfileLibrary(null, { sharedProviderPreferences: perProviderPreferences }),
+    ).toEqual(migrateToProfileLibrary({ sharedProviderPreferences: perProviderPreferences }));
   });
 });
