@@ -642,10 +642,10 @@ test("an unreadable gateway file is moved aside once, pauses gateways, and comes
       readdirSync(directory).filter((name) => name.startsWith(GATEWAY_DEFINITIONS_FILE)),
     ).toEqual([`${GATEWAY_DEFINITIONS_FILE}.unreadable`]);
     const journal = createSettingsJournal(directory, (message) => warnings.push(message));
-    expect(journal.gatewaysUnavailable?.()).toBe(true);
     // Later reads and saves without a gateway neither copy nor warn again, nor write a file.
     const later = journal.read();
     if (!later) throw new Error("expected state");
+    expect(journal.gatewaysUnavailable?.()).toBe(true);
     journal.write({ ...later, revision: later.revision + 1 });
     expect(warnings).toHaveLength(1);
     expect(
@@ -659,8 +659,12 @@ test("an unreadable gateway file is moved aside once, pauses gateways, and comes
         settings: { ...later.settings!, providerDefinitions: [claude, live] },
       }),
     ).toThrow(GatewayDefinitionsUnavailableError);
-    // Restoring a readable file brings every gateway back.
+    // Restored while this coordinator runs: still paused, and the file is left exactly as is.
     writeFileSync(gatewayFile, good, { mode: 0o600 });
+    journal.write({ ...later, revision: later.revision + 3 });
+    expect(journal.gatewaysUnavailable?.()).toBe(true);
+    expect(readFileSync(gatewayFile, "utf8")).toBe(good);
+    // After a restart the restored file brings every gateway back.
     const restored = createSettingsJournal(directory);
     expect(restored.gatewaysUnavailable?.()).toBe(false);
     expect(restored.read()?.settings).toEqual(full.settings);

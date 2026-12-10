@@ -331,7 +331,7 @@ export interface GatewayDefinitionsFileIo {
 export class GatewayDefinitionsUnavailableError extends Error {
   constructor() {
     super(
-      "Saved model gateways are unavailable because their definitions file could not be read. Restore gateway-definitions.json from its .unreadable copy before saving a gateway.",
+      "Saved model gateways are unavailable because their definitions file could not be read when the coordinator started. Stop the coordinator, fix the cause, rename gateway-definitions.json.unreadable back to gateway-definitions.json, then start the coordinator again before saving a gateway.",
     );
     this.name = "GatewayDefinitionsUnavailableError";
   }
@@ -341,7 +341,8 @@ export function createGatewayDefinitionsStore(
   io: GatewayDefinitionsFileIo,
   warn: (message: string) => void = () => {},
 ) {
-  // KNOWN-LIMITATION(gateway-definitions-unreadable): a gateway definitions file that cannot be read or parsed is moved aside once and the coordinator starts without gateways, so they and their references are unavailable, and no gateway can be saved, until the owner restores that file by hand; their keys stay in place because gateway key checks and withdrawals pause meanwhile; accepted because refusing to start would take every other setting down with it; to close: offer the moved file back in the owner's Settings.
+  // KNOWN-LIMITATION(gateway-definitions-unreadable): a gateway definitions file that cannot be read when the coordinator starts is moved aside once, and that coordinator runs without gateways until it restarts: their references are unavailable, no gateway can be saved, gateway key checks and withdrawals pause so every key stays on the Host, and the file is never written; restoring it while the coordinator runs has no effect until a restart; accepted because refusing to start would take every other setting down with it, and the settings held at start cannot safely take the gateways back while running; to close: reload the gateway definitions into the running settings service once the file reads again.
+  // KNOWN-LIMITATION(gateway-unavailable-no-settings-notice): while saved gateways are paused, Settings shows no gateways and does not say why; the reason is in the coordinator log and in the refusal of a gateway save; accepted because showing it needs a new field in the strict shared-settings protocol with its own compatibility handling for older clients; to close: expose the paused state in the owner's settings read behind a client header and show one line in Settings → Providers.
   const readEntries = (): GatewayRevisionEntry[] => {
     let text: string | null;
     try {
@@ -361,8 +362,8 @@ export function createGatewayDefinitionsStore(
       return [];
     }
   };
-  /** True while saved gateways cannot be read: their keys must not be treated as removed. */
-  const unavailable = (): boolean => {
+  /** Whether saved gateways exist on disk but cannot be read right now. */
+  const unreadableNow = (): boolean => {
     let text: string | null;
     try {
       text = io.read();
@@ -380,6 +381,15 @@ export function createGatewayDefinitionsStore(
       })(),
     ).success;
   };
+  /**
+   * Set at load when saved gateways could not be read, and kept until the coordinator restarts.
+   * The settings it holds then lack those gateways, so a file restored while it runs must not
+   * end the pause: their keys would be withdrawn and the next save would rewrite the file
+   * without them. A restart reads the restored file.
+   */
+  let latched = false;
+  /** True while saved gateways are missing from what this coordinator loaded. */
+  const unavailable = (): boolean => latched;
   const writeEntries = (entries: GatewayRevisionEntry[]) =>
     io.write(JSON.stringify(GatewayDefinitionsFileSchema.parse({ version: 1, entries }), null, 2));
   const latestCommitted = (entries: readonly GatewayRevisionEntry[]) =>
@@ -394,6 +404,12 @@ export function createGatewayDefinitionsStore(
      */
     // KNOWN-LIMITATION(gateway-definitions-revision-match): when an older coordinator wrote state.json, the last committed entry is matched by revision only, so after a re-enrollment on the older release that saved past that revision the stored gateways and references come back into the new catalog, and a save committed in the instant before a crash, followed by a rollback before the new coordinator starts again, is not put back, so a gateway removed by that save comes back as not removed and shows an error because its key was already withdrawn; accepted because re-enrollment is a deliberate reset and the crash window is between two synced writes; to close: carry a lineage id in state.json once every supported coordinator accepts one.
     entryFor(stateText: string, revision: number): GatewayRevisionEntry | undefined {
+      if (latched) return undefined;
+      if (unreadableNow()) {
+        latched = true;
+        readEntries(); // moves an unreadable file aside once, with its warning
+        return undefined;
+      }
       const entries = readEntries();
       const digest = stateDigest(stateText);
       const exact = entries.find((entry) => entry.stateSha256 === digest);
@@ -422,10 +438,16 @@ export function createGatewayDefinitionsStore(
       stateText: string,
       currentStateText: string | null,
     ): (() => void) | null {
-      const entries = readEntries();
       const hasGateways = entry.settings !== undefined || entry.candidates !== undefined;
+      // Loaded without the saved gateways: never touch their file until a restart reads it.
       // Saving a gateway now would start a new file and leave the unreadable gateways behind.
-      if (hasGateways && unavailable()) throw new GatewayDefinitionsUnavailableError();
+      if (latched) {
+        if (hasGateways) throw new GatewayDefinitionsUnavailableError();
+        return null;
+      }
+      // A file that turns unreadable while running is moved aside, and the gateways this
+      // coordinator holds are written to a new one: nothing it loaded is lost.
+      const entries = readEntries();
       if (!hasGateways && !entries.length) return null;
       const current = currentStateText === null ? undefined : stateDigest(currentStateText);
       const onDisk = entries.find((existing) => existing.stateSha256 === current);

@@ -5,7 +5,7 @@
 
 ### Known limitations
 
-- `gateway-definitions-unreadable`: if the gateway definitions file cannot be read, gateways and their references are unavailable, and no gateway can be saved, until the owner restores the moved file by hand. Their keys stay on the Host meanwhile.
+- `gateway-definitions-unreadable`: see the change note on restoring an unreadable gateway file, which replaces this description.
 
 ### Test notes
 

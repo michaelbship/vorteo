@@ -482,7 +482,7 @@ export function createProviderSecretsRuntime(
       authority.reconcile(),
       speech.reconcile(),
       // While saved gateways cannot be read, their absence is not a removal: no key check,
-      // delivery or withdrawal runs until the definitions read again.
+      // delivery or withdrawal runs until a restart loads them.
       gatewayReady.then((service) =>
         settings.gatewayDefinitionsUnavailable?.() ? undefined : service?.reconcile(),
       ),

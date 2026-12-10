@@ -209,7 +209,6 @@ test("an unreadable gateway file leaves every Host key in place; a real removal 
 
   // The definitions file becomes unreadable (a wrong permission), and the coordinator restarts.
   const definitionsFile = join(sharedSettings, GATEWAY_DEFINITIONS_FILE);
-  const good = readFileSync(definitionsFile, "utf8");
   chmodSync(definitionsFile, 0o000);
   hello = {};
   settings = startSettings();
@@ -226,17 +225,39 @@ test("an unreadable gateway file leaves every Host key in place; a real removal 
   expect(existsSync(keyFile)).toBe(true);
   expect(sha(keyFile)).toBe(keyBefore);
 
-  // The owner fixes the permission, restores the file and restarts: the gateway is as it was.
+  // The owner fixes the permission and renames the file back WHILE the coordinator runs. It
+  // loaded no gateways, so it stays paused: no key withdrawn, and the file is not touched,
+  // even across an ordinary settings save.
   const aside = `${definitionsFile}.unreadable`;
   chmodSync(aside, 0o600);
   renameSync(aside, definitionsFile);
+  const restoredBytes = sha(definitionsFile);
+  for (let pass = 0; pass < 3; pass += 1) await runtime.reconcile();
+  const running = settings.snapshot();
+  await settings.update({
+    expectedRevision: running.revision,
+    settings: { appendSystemPrompt: "Edited while the gateways are paused." },
+  });
+  await settings.reconcile();
+  for (let pass = 0; pass < 3; pass += 1) await runtime.reconcile();
+  expect(deliveries.slice(before)).toEqual([]);
+  expect(sha(keyFile)).toBe(keyBefore);
+  expect(sha(definitionsFile)).toBe(restoredBytes);
+  expect(settings.gatewayDefinitionsUnavailable()).toBe(true);
+
+  // A restart reads the restored file: the gateway is as it was, with its key.
   hello = {};
   settings = startSettings();
   await settings.reconcile();
   admitted.revision = settings.snapshot().revision;
   runtime = startRuntime();
   expect(settings.gatewayDefinitionsUnavailable()).toBe(false);
-  expect(good).toBe(readFileSync(definitionsFile, "utf8"));
+  expect(
+    settings.snapshot().settings?.providerDefinitions?.find((d) => d.id === gateway.id),
+  ).toEqual(gateway);
+  expect(settings.snapshot().settings?.appendSystemPrompt).toBe(
+    "Edited while the gateways are paused.",
+  );
   for (let pass = 0; pass < 4; pass += 1) await runtime.reconcile();
   expect(deliveries.slice(before).filter((delivery) => !delivery.carriesKey)).toEqual([]);
   expect(sha(keyFile)).toBe(keyBefore);

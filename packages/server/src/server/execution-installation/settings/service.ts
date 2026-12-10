@@ -122,7 +122,7 @@ export type SettingsBackup = z.infer<typeof SettingsBackupSchema>;
 export interface SettingsJournal {
   validateSkillCatalog(definitions: readonly InstallationSkill[]): void;
   read(): InstallationSettingsSnapshot | null;
-  /** True while saved gateways exist but cannot be read; see gateway-definitions-file.ts. */
+  /** True when this journal loaded without readable gateway definitions; see gateway-definitions-file.ts. */
   gatewaysUnavailable?(): boolean;
   write(snapshot: InstallationSettingsSnapshot): void;
   backup(backup: SettingsBackup): void;
@@ -236,8 +236,9 @@ export class InstallationSettingsService {
   }
 
   /**
-   * True while saved gateways cannot be read. Their absence from the snapshot then means
-   * "unknown", not "removed", so gateway key checks and withdrawals wait.
+   * True when this coordinator started without readable gateway definitions, until it
+   * restarts. Their absence from the snapshot then means "unknown", not "removed", so gateway
+   * key checks and withdrawals wait.
    */
   gatewayDefinitionsUnavailable(): boolean {
     return this.journal.gatewaysUnavailable?.() ?? false;
