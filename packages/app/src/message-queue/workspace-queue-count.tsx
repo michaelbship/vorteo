@@ -35,6 +35,8 @@ export function useWorkspaceQueueCount(serverId: string, workspaceId: string): n
       queryKey: messageQueueKey(serverId, agentId),
       queryFn: () => readSharedQueue(serverId, agentId),
       enabled: connected,
+      // Subscriptions keep the data current; a second instance (the hover card) must not re-read.
+      refetchOnMount: false,
       staleTimeMs: 30_000,
       retry: false,
     })),

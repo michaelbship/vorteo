@@ -72,11 +72,14 @@ export function providerSubagentLifecycleStatus(
 type ProviderSubagentListClient = Pick<DaemonClient, "listProviderSubagents">;
 
 const pendingListRequests = new WeakMap<ProviderSubagentListClient, Map<string, Promise<void>>>();
+/** Parents listed since the update feed last (re)subscribed; pushed updates keep them current. */
+const listedParents = new WeakMap<ProviderSubagentListClient, Set<string>>();
 
 export function refreshProviderSubagents(
   client: ProviderSubagentListClient,
   serverId: string,
   parentAgentId: string,
+  options: { force?: boolean } = {},
 ): Promise<void> {
   const requestKey = `${serverId}\0${parentAgentId}`;
   let clientRequests = pendingListRequests.get(client);
@@ -84,14 +87,19 @@ export function refreshProviderSubagents(
     clientRequests = new Map();
     pendingListRequests.set(client, clientRequests);
   }
+  const listed = listedParents.get(client) ?? new Set<string>();
+  listedParents.set(client, listed);
+  if (options.force) listed.delete(requestKey);
   const pending = clientRequests.get(requestKey);
   if (pending) return pending;
+  if (listed.has(requestKey)) return Promise.resolve();
 
   useProviderSubagentStore.getState().trackParent(serverId, parentAgentId);
   const request = client
     .listProviderSubagents(parentAgentId)
     .then((payload) => {
       useProviderSubagentStore.getState().replaceList(serverId, parentAgentId, payload.subagents);
+      listed.add(requestKey);
       return undefined;
     })
     .finally(() => {
@@ -121,7 +129,9 @@ export async function resyncProviderSubagents(
   await Promise.all(
     parentAgentIds.map((parentAgentId) =>
       // A parent that was archived meanwhile has nothing left to catch up.
-      refreshProviderSubagents(client, serverId, parentAgentId).catch(() => undefined),
+      refreshProviderSubagents(client, serverId, parentAgentId, { force: true }).catch(
+        () => undefined,
+      ),
     ),
   );
 }

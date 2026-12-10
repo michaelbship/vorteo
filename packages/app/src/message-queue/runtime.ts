@@ -19,6 +19,11 @@ const running = new Map<string, Promise<void>>();
 const requested = new Set<string>();
 const refreshGenerations = new Map<string, number>();
 const watched = new Map<string, Map<string, number>>();
+const UNSUBSCRIBE_GRACE_MS = 1_500;
+/** Queues nobody watches any more, per host, with the timer that will unsubscribe each. */
+const lingering = new Map<string, Map<string, ReturnType<typeof setTimeout>>>();
+/** Queues whose last subscribe failed, so watching one again within its grace window retries. */
+const failedSubscriptions = new Set<string>();
 
 export async function readSharedQueue(serverId: string, agentId: string): Promise<QueueSnapshot> {
   const result = await requireQueueClient(serverId).readMessageQueue(agentId);
@@ -35,14 +40,21 @@ export async function subscribeQueue(
   agentId: string,
   subscribed: boolean,
 ): Promise<void> {
-  const result = await requireQueueClient(serverId).subscribeMessageQueue({
-    agentId,
-    subscribed,
-  });
-  if (result.error || !result.snapshot)
-    throw new Error(result.error?.message ?? "Queue subscription failed.");
-  applyQueueSnapshot(serverId, result.snapshot);
-  queryClient.setQueryData(["messageQueueSubscriptionError", serverId, agentId], null);
+  const key = `${serverId}\0${agentId}`;
+  try {
+    const result = await requireQueueClient(serverId).subscribeMessageQueue({
+      agentId,
+      subscribed,
+    });
+    if (result.error || !result.snapshot)
+      throw new Error(result.error?.message ?? "Queue subscription failed.");
+    failedSubscriptions.delete(key);
+    applyQueueSnapshot(serverId, result.snapshot);
+    queryClient.setQueryData(["messageQueueSubscriptionError", serverId, agentId], null);
+  } catch (error) {
+    if (subscribed) failedSubscriptions.add(key);
+    throw error;
+  }
 }
 
 export function watchSharedQueue(
@@ -54,7 +66,8 @@ export function watchSharedQueue(
   watched.set(serverId, host);
   const count = host.get(agentId) ?? 0;
   host.set(agentId, count + 1);
-  if (!count) void subscribeQueue(serverId, agentId, true).catch(onError);
+  if (!count && !keepLingeringSubscription(serverId, agentId))
+    void subscribeQueue(serverId, agentId, true).catch(onError);
   return () => {
     const remaining = (host.get(agentId) ?? 1) - 1;
     if (remaining) {
@@ -63,9 +76,49 @@ export function watchSharedQueue(
     }
     host.delete(agentId);
     if (!host.size) watched.delete(serverId);
-    if (clients.get(serverId)?.isConnected)
-      void subscribeQueue(serverId, agentId, false).catch(() => {});
+    // An effect that releases its queues and takes them again at once must not resubscribe each.
+    const timers = lingering.get(serverId) ?? new Map<string, ReturnType<typeof setTimeout>>();
+    lingering.set(serverId, timers);
+    timers.set(
+      agentId,
+      setTimeout(() => {
+        timers.delete(agentId);
+        if (!timers.size && lingering.get(serverId) === timers) lingering.delete(serverId);
+        unsubscribeReleasedQueue(serverId, agentId);
+      }, UNSUBSCRIBE_GRACE_MS),
+    );
   };
+}
+
+/** True when the queue was released within the grace window and its subscription still stands. */
+function keepLingeringSubscription(serverId: string, agentId: string): boolean {
+  const timers = lingering.get(serverId);
+  const timer = timers?.get(agentId);
+  if (!timers || timer === undefined) return false;
+  clearTimeout(timer);
+  timers.delete(agentId);
+  if (!timers.size) lingering.delete(serverId);
+  return !failedSubscriptions.has(`${serverId}\0${agentId}`);
+}
+
+function unsubscribeReleasedQueue(serverId: string, agentId: string): void {
+  failedSubscriptions.delete(`${serverId}\0${agentId}`);
+  if (clients.get(serverId)?.isConnected)
+    void subscribeQueue(serverId, agentId, false).catch(() => {});
+}
+
+/**
+ * Ends every grace window now. A lost or replaced connection took the subscriptions with it, so
+ * a queue watched again afterwards has to subscribe; a live one is unsubscribed straight away.
+ */
+function settleLingeringQueues(serverId: string): void {
+  const timers = lingering.get(serverId);
+  if (!timers) return;
+  lingering.delete(serverId);
+  for (const [agentId, timer] of timers) {
+    clearTimeout(timer);
+    unsubscribeReleasedQueue(serverId, agentId);
+  }
 }
 
 export function requireQueueClient(serverId: string): DaemonClient {
@@ -201,6 +254,7 @@ export function flushMessageOutbox(serverId: string): Promise<void> {
 }
 
 export function mountMessageQueueClient(serverId: string, client: DaemonClient): () => void {
+  if (clients.get(serverId) !== client) settleLingeringQueues(serverId);
   clients.set(serverId, client);
   const stopWatchingOutbox = watchOutboxChanges((notice) => {
     if (notice.serverId !== null && notice.serverId !== serverId) return;
@@ -218,6 +272,7 @@ export function mountMessageQueueClient(serverId: string, client: DaemonClient):
   const synchronize = () => {
     if (!client.isConnected) {
       synchronized = false;
+      settleLingeringQueues(serverId);
       return;
     }
     if (synchronized || !client.getLastServerInfoMessage()?.features?.durableMessageQueue) return;
@@ -243,6 +298,8 @@ export function mountMessageQueueClient(serverId: string, client: DaemonClient):
     unsubscribe();
     unsubscribeStatus();
     unsubscribeConnection();
-    if (clients.get(serverId) === client) clients.delete(serverId);
+    if (clients.get(serverId) !== client) return;
+    settleLingeringQueues(serverId);
+    clients.delete(serverId);
   };
 }
