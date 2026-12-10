@@ -338,6 +338,11 @@ export class EndOfOrderDecisions implements EndOfOrderListener {
    * A thread that was busy when the owner chose "Use" gets that answer now, instead of a new
    * question. True when it was handled (moved, or still busy and still waiting for it).
    */
+  // KNOWN-LIMITATION(account-order-remembered-answer-reentry): a thread that stopped waiting and
+  // ran out again within 60 seconds, before the episode's reset, can still take the remembered
+  // answer (it must be waiting at that moment); accepted because the answer was the owner's for
+  // this episode and the thread is again held at the end of the order; to close: drop the thread
+  // from the remembered answer as soon as one of its turns starts.
   private async applyEarlierChoice(state: State, agentId: string): Promise<boolean> {
     const chosen = state.chosen;
     if (!chosen?.threads.includes(agentId)) return false;
@@ -570,7 +575,13 @@ function questionWhy(decision: Decision): string {
   return `${threads} held because every account in your order is out. Waiting is safe: they continue after ${formatReset(decision.earliestResetAt)}. Your answer applies to every thread held when you answer.`;
 }
 
-/** This daemon's end-of-order question: its own text and only "wait" and "use:" options. */
+/**
+ * This daemon's end-of-order question: its own text and only "wait" and "use:" options.
+ * KNOWN-LIMITATION(account-order-orphan-question-text-match): the start-up orphan check and the
+ * late-answer check recognise these questions by exact text and option layout; accepted because
+ * a question carries no other mark of its asker; to close: change QUESTION_TEXT, askMutation and
+ * this matcher together, or mark daemon questions in the question record.
+ */
 function isEndOfOrderQuestion(question: AgentQuestion | null): boolean {
   const input = question?.input;
   if (!question || question.question !== QUESTION_TEXT || input?.kind !== "choice") return false;

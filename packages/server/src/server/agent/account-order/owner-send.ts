@@ -440,6 +440,11 @@ async function currentView(
  * Moves a held thread to the account the owner chose for threads at the end of the order. The
  * owner's answer is the authority for this one move; the account must still be in the order
  * and advertise the thread's exact model. Returns the stop the thread was held on, if any.
+ * KNOWN-LIMITATION(account-order-manual-route-no-capacity-check): the chosen account is not
+ * capacity-checked when the answer is applied, so an extra-usage account at its limit still
+ * takes the thread and bills per use; accepted because it is the owner's explicit choice and
+ * the option says it may be billed per use; to close: refuse or warn when the chosen account
+ * reports no room at the moment of the move.
  */
 export async function moveToOwnerChosenAccount(
   options: AccountOrderTurnOptions,
