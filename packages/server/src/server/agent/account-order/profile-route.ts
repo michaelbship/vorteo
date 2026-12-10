@@ -1,4 +1,9 @@
 import type { AccountOrder } from "@getpaseo/protocol/account-order";
+import {
+  profileModels,
+  profileModelSelection,
+  type AgentProfile,
+} from "@getpaseo/protocol/agent-profile";
 import { capacityOf, type RowFacts } from "./walk.js";
 
 /**
@@ -36,6 +41,12 @@ export interface ProfileAccountFacts {
   readonly models: readonly OfferedModel[];
 }
 
+export interface ProfileModelChoice {
+  readonly model: string;
+  /** A provider type or local account id that must serve this entry; absent allows any. */
+  readonly provider?: string;
+}
+
 /**
  * The part of a profile the resolver reads. Local on purpose: the profile schema change (an
  * ordered models list in one installation-wide profile list) is owned by the migration branch,
@@ -45,7 +56,7 @@ export interface ProfileModels {
   /** A single profile is exact: only its first entry is used. */
   readonly kind: "single" | "multi";
   /** Allowed models in the profile's order. */
-  readonly models: readonly { readonly model: string }[];
+  readonly models: readonly ProfileModelChoice[];
 }
 
 export interface ProfileRouteInput {
@@ -75,6 +86,8 @@ export interface ModelOutcome {
   readonly accounts: readonly { readonly account: string; readonly reason: AccountRejection }[];
 }
 
+type HoldReason = "needs-model" | "no-models" | "unknown-account" | "no-route";
+
 export type ProfileRoute =
   | {
       readonly kind: "run";
@@ -93,7 +106,8 @@ export type ProfileRoute =
     }
   | {
       readonly kind: "hold";
-      readonly reason: "no-models" | "unknown-account" | "no-route";
+      /** `needs-model`: the profile inherits its model, so the caller must name one. */
+      readonly reason: HoldReason;
       readonly models: readonly ModelOutcome[];
       /** The earliest known reset among accounts that were only out of capacity. */
       readonly earliestResetAt: string | null;
@@ -110,9 +124,10 @@ export function resolveProfileRoute(input: ProfileRouteInput): ProfileRoute {
 
   const passedOver: ModelOutcome[] = [];
   let earliestReset = Infinity;
-  for (const model of models) {
+  for (const { model, provider } of models) {
     const rejected: { account: string; reason: AccountRejection }[] = [];
     for (const account of candidates) {
+      if (!servesProvider(account, provider)) continue;
       const offer = account.models.find((offered) => offered.model === model);
       if (!offer) continue;
       const check = checkRoute(account, offer, explicit, input.nowMs);
@@ -137,9 +152,46 @@ export function resolveProfileRoute(input: ProfileRouteInput): ProfileRoute {
   return hold("no-route", passedOver, isoTime(earliestReset));
 }
 
-function allowedModels(profile: ProfileModels): readonly string[] {
-  const models = [...new Set(profile.models.map(({ model }) => model))];
+function allowedModels(profile: ProfileModels): readonly ProfileModelChoice[] {
+  const seen = new Set<string>();
+  const models = profile.models.filter(({ model, provider }) => {
+    const key = `${provider ?? ""}\u0000${model}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
   return profile.kind === "single" ? models.slice(0, 1) : models;
+}
+
+function servesProvider(account: ProfileAccountFacts, provider: string | undefined): boolean {
+  return (
+    provider === undefined || provider === account.providerType || provider === account.providerId
+  );
+}
+
+/**
+ * Maps a saved profile to the resolver's input. An `inherit` profile names no model; it
+ * returns null so the caller supplies one (the account's current model) or holds with
+ * `needs-model`. Entries of an ordered profile that name no model are left out.
+ */
+export function profileModelsForRoute(profile: AgentProfile): ProfileModels | null {
+  const selection = profileModelSelection(profile);
+  if (selection === "inherit") return null;
+  const models = profileModels(profile).flatMap(({ model, provider }) => {
+    const name = model?.trim();
+    return name ? [{ model: name, provider }] : [];
+  });
+  return { kind: selection === "exact" ? "single" : "multi", models };
+}
+
+/** Resolves a saved profile; an inheriting profile holds until the caller names a model. */
+export function resolveSavedProfileRoute(
+  profile: AgentProfile,
+  input: Omit<ProfileRouteInput, "profile">,
+): ProfileRoute {
+  const models = profileModelsForRoute(profile);
+  if (models === null) return hold("needs-model", [], null);
+  return resolveProfileRoute({ ...input, profile: models });
 }
 
 /** Accounts in the owner's order. An enabled order leaves out every account it does not list. */
@@ -194,7 +246,7 @@ function crossesProvider(current: string | null, next: string): boolean {
 }
 
 function hold(
-  reason: "no-models" | "unknown-account" | "no-route",
+  reason: HoldReason,
   models: readonly ModelOutcome[],
   earliestResetAt: string | null,
 ): ProfileRoute {
