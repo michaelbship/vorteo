@@ -6,11 +6,24 @@ import {
   readInstallationConfig,
   hostLaunchdService,
   InstallationConfigSchema,
+  InstallationDeploymentSchema,
+  ContainerDaemonSchema,
+  isPlainSystemdRoom,
+  managedDev,
+  roomConfigurationProblems,
+  ROOM_REVIEWED_SETTINGS,
   claudeHostRefreshEnabled,
   daemonTargets,
   remoteAccess,
   codexHostRefreshEnabled,
+  type InstallationConfig,
 } from "./config.js";
+import { managedServices } from "./service-control.js";
+import { installationAgentPrincipal } from "./agent-principal.js";
+import { hostChatsProblem } from "./container-runtime.js";
+import { roomReviewedExecutor, RoomMaintenanceRefusedError } from "./room-maintenance.js";
+import type { RestartExecutor } from "./restarts.js";
+import { createHash } from "node:crypto";
 
 const SYSTEMD_SERVICE = {
   kind: "systemd-user",
@@ -252,6 +265,266 @@ describe("Host-only, local-only and deployment configuration", () => {
     await expect(
       read({ ...input, access: { remote: "tailscale", gateRoute: { authority: "http://gate" } } }),
     ).rejects.toThrow();
+  });
+
+  test("plain-systemd room runtime disables Docker maintenance settings and systemd system Host omits user-unit service control", async () => {
+    const base = config(launchd);
+    const roomConfig = await read({
+      ...base,
+      host: { ...base.host, chats: "refused" },
+      container: { ...base.container, runtime: "room" },
+    });
+    expect(isPlainSystemdRoom(roomConfig.container)).toBe(true);
+    expect(isPlainSystemdRoom(InstallationConfigSchema.parse(base).container)).toBe(false);
+
+    const deployment = {
+      installRoot: "/srv/vorteo",
+      sourceDirectory: "/srv/vorteo/source",
+      coordinator: {
+        releaseLink: "/srv/vorteo/coordinator/current",
+        service: { launchdService: "gui/501/local.vorteo.fixture.coordinator" },
+      },
+    };
+    expect(
+      managedServices(
+        InstallationConfigSchema.parse({
+          ...base,
+          deployment,
+          container: { ...base.container, runtime: "room" },
+        }),
+      ),
+    ).toEqual({
+      coordinator: deployment.coordinator.service,
+      host: launchd,
+    });
+
+    const systemHost = InstallationConfigSchema.parse(
+      config({
+        systemdSystemService: { kind: "systemd-system", unit: "vorteo-core.service" },
+      }),
+    );
+    expect(managedServices({ ...systemHost, deployment })).toBe(
+      "Host runs as a systemd system unit managed outside Vorteo.",
+    );
+
+    await expect(
+      read({
+        ...base,
+        host: { ...base.host, chats: "refused" },
+        container: { ...base.container, runtime: "room" },
+        deployment: { ...deployment, containerDirectory: "/srv/vorteo/container" },
+      }),
+    ).rejects.toThrow(
+      "Settings not reviewed for a plain-systemd room: deployment.containerDirectory",
+    );
+  });
+
+  test("a Host the coordinator says runs no chats must report so, or it is refused", async () => {
+    const base = config(launchd);
+    // The setting has one value; anything else is refused when the configuration loads.
+    await expect(
+      read({ ...base, host: { ...base.host, chats: "refused" } }),
+    ).resolves.toBeDefined();
+    await expect(read({ ...base, host: { ...base.host, chats: "Refused" } })).rejects.toThrow();
+    const refused = { chats: "refused" as const };
+    expect(hostChatsProblem(refused, true)).toBeNull();
+    for (const reported of [undefined, false])
+      expect(hostChatsProblem(refused, reported)).toContain("runs no chats");
+    // Without the setting the Host runs chats as before, whatever it reports.
+    expect(hostChatsProblem({}, undefined)).toBeNull();
+    expect(hostChatsProblem({}, true)).toBeNull();
+  });
+
+  test("a room's core must be set to run no chats and must still renew Claude sign-ins", async () => {
+    const base = config(launchd);
+    const room = { ...base, container: { ...base.container, runtime: "room" } };
+    const noChats = { ...base.host, chats: "refused" };
+    // N1: one forgotten setting fails closed instead of leaving chats on in the core.
+    await expect(read(room)).rejects.toThrow('requires host.chats: "refused"');
+    await expect(read({ ...room, host: noChats })).resolves.toBeDefined();
+    // N2: with no Host chats, only the coordinator renews a full sign-in Claude account.
+    const claude = { ...room, host: noChats, claudeHostRefresh: true };
+    for (const claudeCoordinatorRefresh of [undefined, false])
+      await expect(read({ ...claude, claudeCoordinatorRefresh })).rejects.toThrow(
+        "requires claudeCoordinatorRefresh: true",
+      );
+    await expect(read({ ...claude, claudeCoordinatorRefresh: true })).resolves.toBeDefined();
+    // Not a room, with no Host chats: the same renewal rule; with Host chats, unchanged.
+    await expect(read({ ...base, host: noChats, claudeHostRefresh: true })).rejects.toThrow(
+      "requires claudeCoordinatorRefresh: true",
+    );
+    await expect(read({ ...base, claudeHostRefresh: true })).resolves.toBeDefined();
+  });
+
+  test("a room installation's executor holds only maintenance reviewed for a room", async () => {
+    const runs: string[] = [];
+    const given = {
+      restart: async (target: string) => `restarted ${target}`,
+      supervisorPlan: () => "a".repeat(64),
+      supportsUpdate: () => true,
+      installUpdate: async (job: { target: string }) => `installed ${job.target}`,
+      // A maintenance entry point nobody has classified yet.
+      futureMaintenance: async () => {
+        runs.push("future");
+        return "ran";
+      },
+    } as unknown as RestartExecutor;
+    const base = config(launchd);
+    expect(roomReviewedExecutor(base, given)).toBe(given);
+    const room = roomReviewedExecutor(
+      { container: { ...base.container!, runtime: "room" } },
+      given,
+    ) as RestartExecutor & Record<string, unknown>;
+    expect(Object.keys(room).sort()).toEqual(["installUpdate", "restart", "supportsUpdate"]);
+    expect(room.supervisorPlan).toBeUndefined();
+    expect(room.futureMaintenance).toBeUndefined();
+    expect(await room.restart("container-daemon")).toBe("restarted container-daemon");
+    // Host maintenance stays for the Host and is refused for the room's target.
+    expect(room.supportsUpdate!("host")).toBe(true);
+    expect(room.supportsUpdate!("container-daemon")).toBe(false);
+    const job = (target: string) => ({ target }) as Parameters<typeof room.restart>[0] & never;
+    expect(await room.installUpdate!(job("host"), {} as never)).toBe("installed host");
+    expect(() => room.installUpdate!(job("container-daemon"), {} as never)).toThrow(
+      RoomMaintenanceRefusedError,
+    );
+    expect(runs).toEqual([]);
+  });
+
+  test("a room accepts only reviewed settings, so maintenance added later is refused by default", async () => {
+    const base = config(launchd);
+    const room = {
+      ...base,
+      host: { ...base.host, chats: "refused" },
+      container: { ...base.container, runtime: "room" },
+    };
+    const deployment = { installRoot: "/srv/vorteo", sourceDirectory: "/srv/vorteo/source" };
+    // The four settings the first refusal list missed, through the real loader.
+    await expect(
+      read({
+        ...room,
+        container: {
+          ...room.container,
+          supervisorMaintenance: {
+            node: "/srv/vorteo/node",
+            script: "/srv/vorteo/replace-supervisor.mjs",
+            sha256: "c".repeat(64),
+          },
+        },
+      }),
+    ).rejects.toThrow(/plain-systemd room: container\.supervisorMaintenance/);
+    await expect(
+      read({ ...room, deployment: { ...deployment, containerHome: "/srv/vorteo/dev-home" } }),
+    ).rejects.toThrow(/plain-systemd room: deployment\.containerHome/);
+
+    // Every setting the schemas know, present and future, is refused unless it is on the
+    // reviewed list. The lists are read from the schemas, so a new setting lands here unreviewed.
+    const parsed = InstallationConfigSchema.parse(room);
+    const shapes = {
+      "": Object.keys(InstallationConfigSchema.shape),
+      "container.": Object.keys(ContainerDaemonSchema.shape),
+      "deployment.": Object.keys(InstallationDeploymentSchema.shape),
+    };
+    for (const [prefix, keys] of Object.entries(shapes))
+      for (const key of keys) {
+        const name = `${prefix}${key}`;
+        const candidate: Record<string, unknown> = structuredClone(parsed);
+        const section = prefix.slice(0, -1);
+        if (prefix === "") candidate[key] ??= {};
+        else candidate[section] = { ...(candidate[section] as object), [key]: {} };
+        const refused = roomConfigurationProblems(
+          candidate as unknown as InstallationConfig,
+        ).includes(name);
+        expect([name, refused]).toEqual([name, !ROOM_REVIEWED_SETTINGS.has(name)]);
+      }
+    for (const name of [
+      "containerSourceUpdates",
+      "container.supervisorMaintenance",
+      "container.persistentRegistration",
+      "container.factoryRuntimeAdoption",
+      "container.engineRestart",
+      "container.engineRecovery",
+      "container.bootEntrySwitch",
+      "container.factoryGate",
+      "deployment.containerDirectory",
+      "deployment.containerHome",
+    ])
+      expect(ROOM_REVIEWED_SETTINGS.has(name)).toBe(false);
+    // A Docker Dev is untouched by the room rule.
+    expect(roomConfigurationProblems(InstallationConfigSchema.parse(base))).toEqual([]);
+
+    // Upgrades never count a room as a Dev they rebuild, with or without a deployment record.
+    expect(managedDev(parsed)).toBe(false);
+    expect(managedDev({ ...parsed, deployment })).toBe(false);
+    expect(managedDev(InstallationConfigSchema.parse(base))).toBe(true);
+  });
+
+  test("a room reaches the coordinator on its own listener, never under an owner authority", async () => {
+    const base = config(launchd);
+    const room = {
+      ...base,
+      host: { ...base.host, chats: "refused" },
+      container: { ...base.container, runtime: "room" },
+    };
+    const access = (gateRoute: Record<string, unknown>) => ({ remote: "tailscale", gateRoute });
+    // The coordinator's own loopback authorities serve the owner interface.
+    for (const authority of ["127.0.0.1:4000", "localhost:4000"])
+      await expect(read({ ...base, access: access({ authority }) })).rejects.toThrow(
+        "The gate route authority must not be an owner authority",
+      );
+    const route = { authority: "127.0.0.1:6790", roomListenPort: 4001 };
+    expect((await read({ ...room, access: access(route) })).access?.gateRoute).toEqual(route);
+    // A room without its own listener would share the owner's, so it is refused.
+    await expect(
+      read({ ...room, access: access({ authority: "127.0.0.1:6790" }) }),
+    ).rejects.toThrow("A plain-systemd room's gate route requires access.gateRoute.roomListenPort");
+    for (const roomListenPort of [4000, 1, 2])
+      await expect(
+        read({ ...room, access: access({ ...route, roomListenPort }) }),
+      ).rejects.toThrow();
+    await expect(
+      read({ ...room, access: access({ ...route, listenAddress: "172.17.0.1" }) }),
+    ).rejects.toThrow("A plain-systemd room's gate route listens on loopback only");
+    // Docker Dev keeps the gate's shared listener.
+    await expect(read({ ...base, access: access(route) })).rejects.toThrow(
+      "access.gateRoute.roomListenPort is only for a plain-systemd room",
+    );
+  });
+
+  test("an agent credential speaks for exactly one environment, named by the configuration", async () => {
+    const hash = (token: string) => createHash("sha256").update(token).digest("hex");
+    const base = {
+      ...config(launchd),
+      hostAgentTokenHash: hash("host-token"),
+      containerAgentTokenHash: hash("room-token"),
+    };
+    const room = await read({
+      ...base,
+      host: { ...base.host, chats: "refused" },
+      container: { ...base.container, runtime: "room" },
+    });
+    // A room's credential is the room and nothing else; no input but the token decides.
+    expect(installationAgentPrincipal(room, "room-token")).toEqual({
+      kind: "container",
+      requester: "container-agent",
+      serverId: "dev",
+    });
+    expect(installationAgentPrincipal(room, "host-token")).toEqual({
+      kind: "host",
+      requester: "host-agent",
+      serverId: "host",
+    });
+    for (const token of [null, "", "room-token ", hash("room-token")])
+      expect(installationAgentPrincipal(room, token)).toBeNull();
+    // Without the environment the credential is nobody, even though its hash is still configured.
+    const { container: _container, ...alone } = base;
+    const hostOnlyConfig = await read({
+      ...alone,
+      public: { ...alone.public, environments: [alone.public.environments[0]] },
+    });
+    expect(installationAgentPrincipal(hostOnlyConfig, "room-token")).toBeNull();
+    expect(
+      installationAgentPrincipal({ ...room, public: hostOnlyConfig.public }, "room-token"),
+    ).toBeNull();
   });
 });
 

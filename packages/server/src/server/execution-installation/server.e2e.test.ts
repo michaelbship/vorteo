@@ -70,6 +70,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { createServer, request as httpRequest, type Server, type IncomingMessage } from "node:http";
+import { connect as netConnect } from "node:net";
 import pino from "pino";
 import { hashDaemonPassword } from "../auth.js";
 import { createInstallationServer, type InstallationStartupFence } from "./server.js";
@@ -1390,6 +1391,7 @@ async function fixture(
     request,
     root,
     calls,
+    app,
     drain: app.drainRestarts,
     url: `http://127.0.0.1:${address.port}`,
   };
@@ -5208,6 +5210,145 @@ test("the gate route authority reaches agent routes only", async () => {
   expect(other.status).toBe(403);
 });
 
+test("a room's listener serves agent routes only, under the configured authority alone", async () => {
+  // A plain-systemd room's forwarder is a loopback client on the coordinator's machine, so
+  // the listener it arrives on, not its Host header or address, is what bounds it.
+  let config: InstallationConfig | undefined;
+  const f = await fixture(
+    undefined,
+    undefined,
+    undefined,
+    false,
+    false,
+    undefined,
+    undefined,
+    undefined,
+    (initial) => {
+      config = initial;
+      initial.container = { ...initial.container!, runtime: "room" };
+      initial.access = {
+        remote: "tailscale",
+        gateRoute: { authority: "127.0.0.1:6790", roomListenPort: 6790 },
+      };
+    },
+  );
+  const listener: Server = await new Promise((resolve) => {
+    const started = f.app.listen(0, "127.0.0.1", () => resolve(started));
+  });
+  cleanups.push(() => new Promise<void>((resolve) => listener.close(() => resolve())));
+  const address = listener.address();
+  if (!address || typeof address === "string" || !config) throw new Error("Missing room listener");
+  config.access!.gateRoute!.roomListenPort = address.port;
+  const send = (base: string, host: string, route: string, method = "GET") =>
+    requestWithHost(`${base}${route}`, {
+      method,
+      headers: { Host: host, "Content-Type": "application/json" },
+      ...(method === "POST" ? { body: "{}" } : {}),
+    });
+  const roomUrl = `http://127.0.0.1:${address.port}`;
+  const ownerPort = new URL(f.url).port;
+  expect((await send(roomUrl, "127.0.0.1:6790", "/api/installation/health")).status).toBe(200);
+  // The owner's authorities are refused on the room's listener: no page, no sign-in.
+  for (const host of [`localhost:${ownerPort}`, `127.0.0.1:${ownerPort}`, "owner.example.test"]) {
+    expect([host, (await send(roomUrl, host, "/")).status]).toEqual([host, 403]);
+    expect((await send(roomUrl, host, "/api/installation/owner/unlock", "POST")).status).toBe(403);
+    expect((await send(roomUrl, host, "/api/installation/health")).status).toBe(403);
+  }
+  expect((await send(roomUrl, "127.0.0.1:6790", "/")).status).toBe(403);
+  // The forwarder must send the configured authority: any other Host is refused, including the
+  // listener's own address and the authority with another port.
+  for (const host of [`127.0.0.1:${address.port}`, "127.0.0.1:6791", "localhost:6790", ""]) {
+    expect([host, (await send(roomUrl, host, "/api/installation/health")).status]).toEqual([
+      host,
+      403,
+    ]);
+  }
+  // Only the room's own credential is accepted there. The Host's credential is refused, on
+  // routes that take either credential and on Host-only routes alike.
+  const asAgent = (token: string, route: string, method = "GET", body: unknown = {}) =>
+    requestWithHost(`${roomUrl}${route}`, {
+      method,
+      headers: {
+        Host: "127.0.0.1:6790",
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json",
+      },
+      ...(method === "POST" ? { body: JSON.stringify(body) } : {}),
+    });
+  expect((await asAgent("guest-agent-test-token", "/api/installation/capabilities")).status).toBe(
+    200,
+  );
+  for (const route of ["/api/installation/capabilities", "/api/installation/monitor-selection"]) {
+    expect([route, (await asAgent("host-agent-test-token", route)).status]).toEqual([route, 401]);
+  }
+  expect(
+    (await asAgent("host-agent-test-token", "/api/installation/restart-requests", "POST")).status,
+  ).toBe(401);
+  // Maintenance the executor offers but nobody reviewed for a room is not offered for one, even
+  // with no setting behind it: this fixture's executor always has a supervisor plan.
+  const hostCapabilities = await f.request(
+    "/api/installation/capabilities",
+    "host-agent-test-token",
+  );
+  expect((await hostCapabilities.json()).supervisorMaintenance).toEqual({
+    available: false,
+    ownerApprovalRequired: true,
+  });
+  const supervisor = await f.request(
+    "/api/installation/restart-requests",
+    "host-agent-test-token",
+    {
+      target: "container-daemon",
+      reason: "room supervisor maintenance",
+      supervisorPlanSha256: "a".repeat(64),
+    },
+  );
+  expect(supervisor.status).toBe(409);
+  expect(f.calls).toEqual([]);
+  // A room asks only about itself. A Host-level request is refused at once, with its reason,
+  // and never queued for the owner; so is anything not reviewed for a room.
+  const room = "guest-agent-test-token";
+  const hostRestart = { target: "host", reason: "room asks for the Host" };
+  const refusedForRoom = [
+    ["/api/installation/restart-requests", "POST", hostRestart],
+    ["/api/installation/coordinator-requests", "POST", {}],
+    ["/api/installation/instruction-requests", "POST", {}],
+    ["/api/installation/update-source?target=host", "GET", {}],
+    ["/api/installation/restart-summary", "GET", {}],
+    ["/api/installation/factory-home", "POST", {}],
+    ["/api/installation/coordinator-settings", "GET", {}],
+  ] as const;
+  for (const [route, method, body] of refusedForRoom) {
+    const refused = await asAgent(room, route, method, body);
+    expect([route, refused.status]).toEqual([route, 403]);
+    expect((await refused.json()).error).toContain("room");
+  }
+  // The same credential on the owner's listener is still the room's: refused there too.
+  const viaOwnerListener = await f.request("/api/installation/restart-requests", room, hostRestart);
+  expect(viaOwnerListener.status).toBe(403);
+  // Its own restart is still a request, which waits for approval like any other.
+  const own = await asAgent(room, "/api/installation/restart-requests", "POST", {
+    target: "container-daemon",
+    reason: "room restarts itself",
+  });
+  expect(own.status).toBe(201);
+  const ownJob = RestartJobSchema.parse(await own.json());
+  expect(ownJob.target).toBe("container-daemon");
+  expect((await asAgent(room, `/api/installation/restart-requests/${ownJob.id}`)).status).toBe(200);
+  // It cannot read a Host job by its ID.
+  const hostJob = await f.request("/api/installation/restart-requests", "host-agent-test-token", {
+    target: "host",
+    reason: "Host restart",
+  });
+  expect(hostJob.status).toBe(201);
+  const hostJobId = RestartJobSchema.parse(await hostJob.json()).id;
+  expect((await asAgent(room, `/api/installation/restart-requests/${hostJobId}`)).status).toBe(404);
+  expect(f.calls).toEqual([]);
+  // The room's authority means nothing on the owner's listener.
+  expect((await send(f.url, "127.0.0.1:6790", "/api/installation/health")).status).toBe(403);
+  expect((await send(f.url, `localhost:${ownerPort}`, "/")).status).toBe(200);
+});
+
 test("full maintenance delegation implies cancellation-only management of exact retained work", async () => {
   const f = await fixture();
   const request = await f.request("/api/installation/restart-requests", "host-agent-test-token", {
@@ -5703,3 +5844,153 @@ function setupRouteGitHub(repository: string, projectId: string) {
   }
   return remote;
 }
+
+// C1 review attack: ROOM_ROUTES against path, method, header and protocol variants.
+function rawFirstLine(port: number, text: string): Promise<string> {
+  return new Promise((resolve) => {
+    const socket = netConnect(port, "127.0.0.1");
+    let data = "";
+    const done = () => {
+      socket.destroy();
+      resolve(data.split("\r\n")[0] || "closed");
+    };
+    socket.on("data", (chunk) => {
+      data += chunk.toString("latin1");
+      if (data.includes("\r\n")) done();
+    });
+    socket.on("error", () => resolve(data.split("\r\n")[0] || "closed"));
+    socket.on("close", () => resolve(data.split("\r\n")[0] || "closed"));
+    socket.setTimeout(3000, done);
+    socket.write(text);
+  });
+}
+
+test("a room cannot reach a non-room route through any request variant", async () => {
+  let config: InstallationConfig | undefined;
+  const f = await fixture(
+    undefined,
+    undefined,
+    undefined,
+    false,
+    false,
+    undefined,
+    undefined,
+    undefined,
+    (initial) => {
+      config = initial;
+      initial.container = { ...initial.container!, runtime: "room" };
+      initial.access = {
+        remote: "tailscale",
+        gateRoute: { authority: "127.0.0.1:6790", roomListenPort: 6790 },
+      };
+    },
+  );
+  const listener: Server = await new Promise((resolve) => {
+    const started = f.app.listen(0, "127.0.0.1", () => resolve(started));
+  });
+  cleanups.push(() => new Promise<void>((resolve) => listener.close(() => resolve())));
+  const address = listener.address();
+  if (!address || typeof address === "string" || !config) throw new Error("Missing room listener");
+  config.access!.gateRoute!.roomListenPort = address.port;
+  const roomUrl = `http://127.0.0.1:${address.port}`;
+  const ownerPort = new URL(f.url).port;
+  const room = "guest-agent-test-token";
+  const call = (
+    base: string,
+    host: string,
+    route: string,
+    method: string,
+    body: unknown,
+    extra: Record<string, string> = {},
+  ) =>
+    requestWithHost(`${base}${route}`, {
+      method,
+      headers: {
+        Host: host,
+        Authorization: `Bearer ${room}`,
+        "Content-Type": "application/json",
+        ...extra,
+      },
+      ...(method === "POST" ? { body: JSON.stringify(body) } : {}),
+    });
+  const hostRestart = { target: "host", reason: "room asks for the Host" };
+  const variants: [string, string, unknown, Record<string, string>?][] = [
+    ["/API/installation/coordinator-requests", "POST", {}],
+    ["/api/installation/coordinator-requests/", "POST", {}],
+    ["/api/installation//coordinator-requests", "POST", {}],
+    ["/api/installation/%63oordinator-requests", "POST", {}],
+    ["/api/installation/restart-requests/../coordinator-requests", "POST", {}],
+    ["/api/installation/restart-requests/%2e%2e/coordinator-requests", "POST", {}],
+    ["/api/installation/Restart-Requests", "POST", hostRestart],
+    ["/api/installation/restart-requests/", "POST", hostRestart],
+    ["/api/installation/restart-requests?target=container-daemon", "POST", hostRestart],
+    [
+      "/api/installation/restart-requests",
+      "POST",
+      hostRestart,
+      { "X-HTTP-Method-Override": "GET" },
+    ],
+    ["/api/installation/restart-summary", "HEAD", {}],
+    ["/api/installation/health", "OPTIONS", {}],
+    [
+      "/api/installation/restart-summary",
+      "GET",
+      {},
+      { "X-Original-URL": "/api/installation/health" },
+    ],
+    ["/api/installation/health/../restart-summary", "GET", {}],
+    ["/api/installation/update-source;/health", "GET", {}],
+    ["/api/installation/owner/unlock", "POST", {}],
+  ];
+  const seen: [string, string, number][] = [];
+  for (const [route, method, body, extra] of variants) {
+    const response = await call(roomUrl, "127.0.0.1:6790", route, method, body, extra);
+    seen.push([method, route, response.status]);
+  }
+  // Every variant is refused (403) or names nothing (404); none is served.
+  for (const [method, route, status] of seen)
+    expect([method, route, status < 400 ? "served" : "refused"]).toEqual([
+      method,
+      route,
+      "refused",
+    ]);
+  // Its own restart with a worker launch is refused too.
+  const launch = await call(
+    roomUrl,
+    "127.0.0.1:6790",
+    "/api/installation/restart-requests?workerLaunch=1",
+    "POST",
+    { target: "container-daemon", reason: "x", workerLaunchRequest: { kind: "anything" } },
+  );
+  expect(launch.status).toBeGreaterThanOrEqual(400);
+  // The room's credential on the owner's listener, under case and slash variants: still a room.
+  for (const route of [
+    "/API/installation/coordinator-requests",
+    "/api/installation/coordinator-requests/",
+  ]) {
+    const response = await call(f.url, `localhost:${ownerPort}`, route, "POST", {});
+    expect([route, response.status]).toEqual([route, 403]);
+  }
+  // A forwarded owner Host header changes nothing on the room listener.
+  const forwarded = await call(
+    roomUrl,
+    "127.0.0.1:6790",
+    "/",
+    "GET",
+    {},
+    {
+      "X-Forwarded-Host": `localhost:${ownerPort}`,
+      Forwarded: `host=localhost:${ownerPort}`,
+    },
+  );
+  expect(forwarded.status).toBe(403);
+  // A WebSocket upgrade and an HTTP/2 preface on the room listener are not served.
+  const upgrade = await rawFirstLine(
+    address.port,
+    "GET /api/installation/restart-summary HTTP/1.1\r\nHost: 127.0.0.1:6790\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nAuthorization: Bearer guest-agent-test-token\r\n\r\n",
+  );
+  expect(upgrade).not.toMatch(/ 101 | 200 /);
+  const h2 = await rawFirstLine(address.port, "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n");
+  expect(h2).not.toMatch(/ 200 /);
+  expect(f.calls).toEqual([]);
+});

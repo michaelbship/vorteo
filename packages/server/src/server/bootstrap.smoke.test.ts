@@ -23,7 +23,10 @@ import {
 } from "./workspace-registry.js";
 import { AgentStorage, type StoredAgentRecord } from "./agent/agent-storage.js";
 import { ensureAgentLoaded } from "./agent/agent-loading.js";
-import { AgentManagerShuttingDownError } from "./agent/agent-manager.js";
+import { AgentManagerShuttingDownError, ChatsRefusedError } from "./agent/agent-manager.js";
+import { connectInstallationDaemon } from "./execution-installation/daemon.js";
+import type { InstallationConfig } from "./execution-installation/config.js";
+import { getOrCreateServerId } from "./server-id.js";
 import { hashDaemonPassword } from "./auth.js";
 import { generateLocalPairingOffer } from "./pairing-offer.js";
 import { createTestPaseoDaemon } from "./test-utils/paseo-daemon.js";
@@ -629,6 +632,41 @@ describe("paseo daemon bootstrap", () => {
     } finally {
       await daemonHandle.close();
       await new Promise<void>((resolve) => upstream.close(() => resolve()));
+    }
+  });
+
+  test("the core's Host daemon with PASEO_NO_CHATS refuses chats and the coordinator checks its report", async () => {
+    // C1 wiring: bootstrap gives AgentManager runsNoChats, server_info reports chatsRefused, and
+    // the coordinator's only connection path refuses a Host that does not report it.
+    vi.stubEnv("PASEO_NO_CHATS", "1");
+    onTestFinished(() => vi.unstubAllEnvs());
+    const daemonHandle = await createTestPaseoDaemon({
+      auth: { password: hashDaemonPassword("secret") },
+    });
+    try {
+      await expect(
+        daemonHandle.daemon.agentManager.createAgent(
+          { provider: "codex", cwd: daemonHandle.paseoHome },
+          undefined,
+          { workspaceId: undefined },
+        ),
+      ).rejects.toThrow(ChatsRefusedError);
+      const installation = {
+        host: { endpoint: `127.0.0.1:${daemonHandle.port}`, password: "secret", chats: "refused" },
+        public: {
+          environments: [{ kind: "host", serverId: getOrCreateServerId(daemonHandle.paseoHome) }],
+        },
+      } as unknown as InstallationConfig;
+      const client = await connectInstallationDaemon(installation, "host");
+      expect(client.getLastServerInfoMessage()?.chatsRefused).toBe(true);
+      await client.close();
+      // The same daemon once its unit has lost the variable: the coordinator refuses it.
+      vi.stubEnv("PASEO_NO_CHATS", "");
+      await expect(connectInstallationDaemon(installation, "host")).rejects.toThrow(
+        "runs no chats",
+      );
+    } finally {
+      await daemonHandle.close();
     }
   });
 

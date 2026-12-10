@@ -28,6 +28,7 @@
  */
 
 import { realpath } from "node:fs/promises";
+import { isNonHostNetworkMode } from "../../execution-installation/network-mode.js";
 import type { Logger } from "pino";
 
 import type { ManagedAgent } from "../agent-manager.js";
@@ -183,8 +184,11 @@ export function deriveAssertions(
  * container's network mode variable; it cannot differ between the two sides, so it never decides
  * a result. A missing server id is passed as empty, which the comparator refuses.
  */
-export function daemonEnvironment(serverId: string | undefined): AccessEnvironment {
-  return { kind: process.env.PASEO_NETWORK_MODE ? "container" : "host", id: serverId ?? "" };
+export function daemonEnvironment(
+  serverId: string | undefined,
+  env: NodeJS.ProcessEnv = process.env,
+): AccessEnvironment {
+  return { kind: isNonHostNetworkMode(env) ? "container" : "host", id: serverId ?? "" };
 }
 
 /** Real path now, or empty when it cannot be resolved; the comparator refuses empty paths. */

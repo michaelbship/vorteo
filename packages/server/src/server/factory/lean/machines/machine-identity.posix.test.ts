@@ -1,7 +1,7 @@
 import { chmod, lstat, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   machineSigningKeyPath,
   nativeMachineSigningOptions,
@@ -24,6 +24,7 @@ beforeEach(async () => {
   await writeFile(join(home, "server-id"), "srv_fixture\n", { mode: 0o600 });
 });
 afterEach(async () => {
+  vi.unstubAllEnvs();
   await rm(root, { recursive: true, force: true });
 });
 
@@ -128,6 +129,9 @@ describe("Host Factory identity", () => {
   it("refuses symlinks, Git worktrees, guest execution and public Host state", async () => {
     const operation = { kind: "generate" } as const;
     await expect(manage(operation, { environment: "container" })).rejects.toThrow("native Host");
+    vi.stubEnv("PASEO_NETWORK_MODE", "room");
+    await expect(manage(operation)).rejects.toThrow("native Host");
+    vi.unstubAllEnvs();
     const keyDirectory = join(home, "factory-machine-identity");
     await symlink(home, keyDirectory);
     await expect(manage(operation)).rejects.toThrow("private Host key directory");

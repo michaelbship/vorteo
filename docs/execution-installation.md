@@ -110,6 +110,55 @@ In gate mode (`PASEO_NETWORK_MODE=gate`, the installer's default for Dev), the n
 
 The gate is one static binary in a `scratch` image (`docker/gate`), running as `nobody` with a read-only root, configured from Host-owned files that no environment mounts.
 
+### Plain-systemd rooms
+
+A room is a second environment that runs as a plain systemd unit of its own account, with no Docker. Source only; no room has run yet. A room is never treated as the Host, and a missing or wrong setting gives the more closed behaviour.
+
+Two settings in two processes say that an environment is a room, and the coordinator compares them:
+
+- The room's unit sets `PASEO_NETWORK_MODE=room`, exactly. Only an unset or empty variable is the Host. Any other value, including a blank, padded or misspelt one, is a non-Host environment with no Docker gate route.
+- The coordinator's configuration sets `container.runtime: "room"`.
+
+Each daemon reports what it runs as in `server_info.environmentRuntime`: `room`, `docker` (a container marker file, which Docker always leaves), `host` or `other` (any other mode value, including `gate` without a marker file, so a room unit given the gate value by mistake never passes for Docker). The coordinator reads it on every connection to the environment:
+
+| Configuration       | Daemon reports           | Result                                                      |
+| ------------------- | ------------------------ | ----------------------------------------------------------- |
+| `runtime: "room"`   | `room`                   | Connected as a room.                                        |
+| `runtime: "room"`   | anything else or nothing | Connection refused.                                         |
+| Docker, or left out | `room`                   | Connection refused.                                         |
+| Docker, or left out | `docker`                 | Connected, and saved on the Host as the Dev connected host. |
+| Docker, or left out | `host`, `other`, nothing | Connected as before, but not saved as a connected host.     |
+
+A refusal is logged once as an error, "Environment runtime check refused the environment", with the reason. The last row applies to a Dev daemon from before the report existed: an entry already saved on the Host keeps working, and its password is updated again once Dev is updated.
+
+For a room the coordinator:
+
+- Never saves the room's endpoint and password on the Host daemon. An entry saved before the setting was added is not removed.
+- Accepts only the settings listed in `ROOM_REVIEWED_SETTINGS` in `config.ts` and refuses the configuration otherwise, naming each setting. Every Docker, Compose, registration, engine, boot-entry, supervisor and Factory gate setting is off the list, and so is any setting added later until it is reviewed for a room.
+- Never counts the room as a Dev that upgrades rebuild.
+- Serves the room's installation requests only on `access.gateRoute.roomListenPort`, a loopback port of its own. On that listener only the gate route's agent paths are served, only when the `Host` header is exactly `access.gateRoute.authority`; any other `Host` gets 403. Only the room's own agent credential is accepted there: a request carrying any other credential, the Host's included, gets 401. No request on it is the local owner. The room's authority is refused on the owner's listener. `access.gateRoute.authority` may not be an authority the owner interface is served under.
+- Lets a room ask only about itself. A request on the room's listener, or one carrying the room's credential anywhere, may use only the routes in `ROOM_ROUTES` in `room-maintenance.ts`: health, capabilities, profile and settings admission, the room's own Claude sign-in recovery, a restart request for the room itself and the receipt of the room's own restart jobs. Any other route, including one added later, gets 403 with the reason. A room's request for a Host-level action is refused at once and is never queued for the owner, so the owner is never asked to grant a room a Host power. A restart request from a room must target the room and may not launch a worker; another job's receipt answers 404.
+
+The Host daemon of a rooms installation can run no chats, so that every chat runs in a room:
+
+- The Host daemon's unit sets `PASEO_NO_CHATS` to any non-empty value. That daemon keeps no provider client, refuses every chat with "This daemon runs no chats", and reports `server_info.chatsRefused: true`. Any non-empty value refuses chats, including `0` or `false`, so a mistyped value never reopens the Host to chats. Only an unset or empty variable runs chats, as before.
+- The coordinator's configuration sets `host.chats: "refused"`. A room installation (`container.runtime: "room"`) without it is refused when the configuration loads, so one forgotten setting cannot leave chats on in the core unnoticed. The coordinator then refuses its own connections to a Host daemon that does not report `chatsRefused: true`, such as an older daemon or a unit without the variable, and logs why.
+- The variable is the wall; the coordinator's check is only the alarm. The owner's app connects to the Host daemon directly, so a Host unit that loses the variable runs chats for the app even while the coordinator refuses it. Repeat the check that a chat started on the Host is refused after every change to the Host unit.
+- With no Host chats, nothing but the coordinator renews a full sign-in Claude account. A configuration with `host.chats: "refused"` and `claudeHostRefresh: true` is therefore refused unless it also sets `claudeCoordinatorRefresh: true`. A failed CLI refresh can still erase the stored sign-in, as described in [full web sign-in accounts](providers.md#full-web-sign-in-accounts); the account then needs Reconnect.
+
+The Host still exists, holds the installation's interface and coordinator connections, and is still offered in the app's environment chooser; a chat started there is refused by the daemon. Removing the Host entirely is later work: the protocol requires every installation to have a Host.
+
+"Runs no chats" is not "runs no provider code". The Host daemon still runs provider availability checks, diagnostics and model catalogue fetches, which start provider programs with the core's sign-ins (for Codex, `codex app-server`); it still samples provider usage; and it still serves terminals and workspace scripts. All of these answer only to the owner's authenticated app. Keeping a room's reach away from the core is the job of the machine's firewall, below. On macOS, a durable session already running in the session host when the variable is set keeps running until it ends.
+
+The machine must provide what the coordinator cannot check:
+
+- The room's forwarder reaches `roomListenPort` and nothing else on the coordinator's machine, and sends `Host: <access.gateRoute.authority>` exactly. A forwarder that rewrites `Host` to its target, or to anything else, gets 403 on every request. A forwarder pointed at `listenPort` would reach the owner sign-in page, where only the owner password stands.
+- The room account, not only its forwarder, cannot reach `listenPort` or any other coordinator port on the machine's loopback.
+- No other account can open `roomListenPort`. Requests there still need the room's agent token.
+- The room never receives the Host's installation client file. Its client file has the `container-agent` kind.
+
+A Host may also be declared as `systemdSystemService: { kind: "systemd-system", unit }`, a system unit of another account. The coordinator then restarts it by asking its daemon over its own connection and runs no service manager command. When that Host does not answer, the restart fails; the coordinator cannot start a unit it has no rights over.
+
 ### Local installation access
 
 The coordinator can serve its installed interface at `http://127.0.0.1:<listenPort>`

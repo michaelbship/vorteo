@@ -24,7 +24,7 @@ import {
 } from "@getpaseo/protocol/installation-upgrades";
 import type { RestartJob, SourceUpdate } from "@getpaseo/protocol/execution-installation";
 import { writePrivateFileAtomicSync } from "../private-files.js";
-import type { InstallationConfig } from "./config.js";
+import { managedDev, type InstallationConfig } from "./config.js";
 import { connectInstallationDaemon } from "./daemon.js";
 import { publishInstalledMountTopology } from "./managed-mount-topology.js";
 import {
@@ -274,16 +274,6 @@ function sourceUpgradeBlocker(blocker: string | null, adoptable: boolean): strin
 function hostUpdateRequester(upgrade: UpgradeJob): string {
   if (isSourceUpgrade(upgrade)) return "Source upgrade";
   return upgrade.automatic ? "Automatic release update policy" : "Release upgrade";
-}
-
-/**
- * True when upgrades rebuild Dev: an installation with Dev whose deployment the installer
- * manages. Adoption records `containerDirectory` only for such a Dev; an installation not yet
- * adopted keeps the old behavior until adoption decides.
- */
-function managedDev(config: InstallationConfig): boolean {
-  if (config.container === undefined) return false;
-  return !config.deployment || config.deployment.containerDirectory !== undefined;
 }
 
 /** True when the installer engine, not Host source updates, builds Host releases. */

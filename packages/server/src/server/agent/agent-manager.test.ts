@@ -46,6 +46,7 @@ import { createTestLogger } from "../../test-utils/test-logger.js";
 import {
   AgentManager,
   AgentManagerShuttingDownError,
+  ChatsRefusedError,
   RestartCheckpointError,
   commandMayHaveChangedExternalState,
   type AgentManagerEvent,
@@ -734,6 +735,36 @@ async function startAndSteerThroughManager(
   });
   return { manager, agentId: agent.id, workdir };
 }
+
+// C1: a daemon that runs no chats (the core's) holds no provider client, so nothing can start a
+// provider session on it, however the request arrives.
+test("a daemon that runs no chats refuses every chat and holds no provider", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-no-chats-"));
+  const manager = new AgentManager({
+    clients: { codex: new TestAgentClient() },
+    logger,
+    runsNoChats: true,
+  });
+  try {
+    const create = () =>
+      manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+        workspaceId: undefined,
+      });
+    await expect(create()).rejects.toThrow(ChatsRefusedError);
+    manager.registerClient("codex", new TestAgentClient());
+    manager.updateProviderRegistry({
+      providerDefinitions: {},
+      clients: { codex: new TestAgentClient() },
+    });
+    expect(manager.getRegisteredProviderIds()).toEqual([]);
+    expect(manager.getQuotaObservationClient("codex")).toBeNull();
+    await expect(create()).rejects.toThrow("runs no chats");
+    expect(manager.listAgents()).toEqual([]);
+  } finally {
+    await manager.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
 
 // #659: approvals route on the recorded creator. Only create_agent's authenticated caller sets
 // it; a create without one (websocket or CLI) records none, whatever its labels say.
@@ -20897,5 +20928,39 @@ test("automatic recovery preserves a manual stop marker while ordinary manual pr
     for await (const event of manual) void event;
   } finally {
     await f.cleanup();
+  }
+});
+
+// C1 review attack: every other way into a provider session on a no-chats daemon.
+test("a no-chats daemon refuses resume, import and draft listing too", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-no-chats-review-"));
+  const manager = new AgentManager({
+    clients: { codex: new TestAgentClient() },
+    logger,
+    runsNoChats: true,
+  });
+  try {
+    await expect(
+      manager.resumeAgentFromPersistence(
+        { provider: "codex", sessionId: "earlier-host-thread" },
+        { cwd: workdir },
+      ),
+    ).rejects.toThrow(/runs no chats|No client registered/);
+    await expect(
+      manager.importProviderSession({
+        provider: "codex",
+        providerHandleId: "earlier-host-thread",
+        cwd: workdir,
+        workspaceId: "w1",
+      }),
+    ).rejects.toThrow();
+    await expect(
+      manager.listDraftCommands({ provider: "codex", cwd: workdir, model: "m" }),
+    ).rejects.toThrow(/runs no chats/);
+    expect(manager.listAgents()).toEqual([]);
+    expect(await manager.listImportableSessions()).toMatchObject({});
+  } finally {
+    await manager.flush();
+    rmSync(workdir, { recursive: true, force: true });
   }
 });
