@@ -82,6 +82,9 @@ describe("profile library edits", () => {
     expect(removeModelBlocker(planner, 0)).toMatch(/keeps at least one claude model/);
     expect(() => removeModel(planner, 0)).toThrow();
     expect(removeModelBlocker(planner, 1)).toBeUndefined();
+    expect(removeModelBlocker(planner, 0, "Claude")).toBe(
+      "This profile was made for Claude, so it keeps at least one Claude model.",
+    );
     expect(profileModels(removeModel(planner, 1))).toHaveLength(1);
   });
 

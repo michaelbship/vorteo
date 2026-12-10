@@ -50,7 +50,11 @@ export function makeDefault(library: ProfileLibrary, id: string): ProfileLibrary
  * model, and a shared profile keeps one from the provider its id names, because older
  * readers file it under that provider.
  */
-export function removeModelBlocker(profile: AgentProfile, index: number): string | undefined {
+export function removeModelBlocker(
+  profile: AgentProfile,
+  index: number,
+  providerLabel?: string,
+): string | undefined {
   const models = profileModels(profile);
   if (index < 0 || index >= models.length) return "There is no such model.";
   if (models.length === 1) return "A profile needs at least one model.";
@@ -61,7 +65,7 @@ export function removeModelBlocker(profile: AgentProfile, index: number): string
   // profile's id cannot be removed; accepted because ids stay unchanged for older readers;
   // to close: record such a move as an alias once older readers are retired.
   return others.length === 0
-    ? `This profile was made for ${type}, so it keeps at least one ${type} model.`
+    ? `This profile was made for ${providerLabel ?? type}, so it keeps at least one ${providerLabel ?? type} model.`
     : undefined;
 }
 

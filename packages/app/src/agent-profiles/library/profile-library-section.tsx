@@ -377,7 +377,7 @@ function ModelRow(props: {
 }): ReactElement {
   const { profile, index, onChange, onEdit } = props;
   const described = describeModel(props.entry, props.providerEntry);
-  const blocker = removeModelBlocker(profile, index);
+  const blocker = removeModelBlocker(profile, index, props.providerEntry?.label);
   const up = useCallback(
     () => onChange(moveModel(profile, index, index - 1)),
     [onChange, profile, index],
@@ -396,7 +396,11 @@ function ModelRow(props: {
       style={[settingsStyles.row, index > 0 && settingsStyles.rowBorder]}
       testID={`profile-model-${index}`}
     >
-      <PressHighlight onPress={edit} accessibilityRole="button" style={settingsStyles.rowContent}>
+      <PressHighlight
+        onPress={edit}
+        accessibilityRole="button"
+        style={[settingsStyles.rowContent, styles.shrink]}
+      >
         <Text style={[styles.chip, !described.connected && styles.chipMissing]}>
           {described.chip}
         </Text>
@@ -472,7 +476,7 @@ function AddModel(props: {
     [profile, library, onChange, onEdit],
   );
   return (
-    <View style={[settingsStyles.row, settingsStyles.rowBorder]}>
+    <View style={[settingsStyles.rowBorder, styles.addRow]}>
       <SelectField
         label="Add a model"
         value=""
@@ -618,7 +622,13 @@ const styles = StyleSheet.create((theme) => ({
   selectedRow: { backgroundColor: theme.colors.surface2 },
   badge: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm },
   chip: { color: theme.colors.foreground, fontSize: theme.fontSize.base, fontWeight: "600" },
-  chipMissing: { color: theme.colors.foregroundMuted, textDecorationLine: "underline" },
+  chipMissing: { color: theme.colors.foregroundMuted },
   actions: { flexDirection: "row", gap: theme.spacing[3], marginTop: theme.spacing[4] },
   grow: { flex: 1 },
+  shrink: { minWidth: 0, flexShrink: 1 },
+  addRow: {
+    paddingVertical: theme.spacing[3],
+    paddingHorizontal: theme.spacing[3],
+    gap: theme.spacing[2],
+  },
 }));
