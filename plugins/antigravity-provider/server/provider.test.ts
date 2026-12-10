@@ -1042,6 +1042,8 @@ describe("a message while agy waits on background work", () => {
     refusesNewPrompt?: boolean;
     /** agy reacts to the finished work but keeps its prompt open until session/cancel. */
     holdsReaction?: boolean;
+    /** The background tool reports a line of output this often while it runs. */
+    progressEveryMs?: number;
   }
 
   // The thread goes idle half a second after agy's reply settles, so these waits are longer.
@@ -1110,6 +1112,16 @@ describe("a message while agy waits on background work", () => {
               text("started");
               update({ sessionUpdate: "usage_update", used: 10, size: 1000 });
               setTimeout(finish, fake.doneAfterMs ?? 300);
+              if (fake.progressEveryMs) {
+                let line = 0;
+                const progress = setInterval(() => {
+                  if (done) return clearInterval(progress);
+                  update({
+                    sessionUpdate: "tool_call_update", toolCallId: "bg", status: "in_progress",
+                    content: [{ type: "content", content: { type: "text", text: "progress " + ++line } }],
+                  });
+                }, fake.progressEveryMs);
+              }
               break;
             }
             if (fake.refusesNewPrompt) {
@@ -1147,7 +1159,7 @@ describe("a message while agy waits on background work", () => {
     const connection = await createAntigravityProvider().connect({
       launch,
       versions: [1],
-      capabilities: ["prompt.message", "prompt.steer"],
+      capabilities: ["prompt.message", "prompt.steer", "session.can_stop_runtime"],
     });
     const events: ProviderEvent[] = [];
     connection.onEvent((event) => events.push(event));
@@ -1199,7 +1211,17 @@ describe("a message while agy waits on background work", () => {
           input: { type: "message", content: [{ type: "text", text }] },
         },
       });
-    return { connection, events, rowStatuses, cancels, replied, send };
+    const canStop = async (requestId: string) => {
+      await connection.send({ type: "session.can_stop_runtime", requestId, sessionId: "test-bg" });
+      const answer = () =>
+        events.find(
+          (event): event is Extract<ProviderEvent, { type: "session.can_stop_runtime" }> =>
+            event.type === "session.can_stop_runtime" && event.requestId === requestId,
+        );
+      await expect.poll(answer).toBeDefined();
+      return answer()!.canStop;
+    };
+    return { connection, events, rowStatuses, cancels, replied, send, canStop };
   }
 
   it.each(["command", "timer"] as const)(
@@ -1300,6 +1322,22 @@ describe("a message while agy waits on background work", () => {
     15_000,
   );
 
+  it("goes idle while the background command prints progress", async () => {
+    const { connection, events, rowStatuses, replied, send } = await waitingSession("command", {
+      doneAfterMs: 3_000,
+      progressEveryMs: 20,
+    });
+    try {
+      await expect.poll(() => turnEvents(events), slow).toContain("acp:bg-turn completed");
+      expect(rowStatuses().at(-1)).toBe("running");
+      await send("owner-message", "auto", "How is it going?");
+      await expect.poll(() => turnEvents(events), slow).toContain("acp:owner-message completed");
+      expect(replied("background done")).toBe(false);
+    } finally {
+      await connection.close();
+    }
+  });
+
   it("has nothing to stop in an idle thread, and Stop still ends an agent-started turn", async () => {
     const { connection, events, cancels, replied } = await waitingSession("command", {
       doneAfterMs: 1_500,
@@ -1333,6 +1371,20 @@ describe("a message while agy waits on background work", () => {
       await connection.close();
     }
   }, 15_000);
+
+  it("tells the daemon not to stop agy while an idle thread waits on background work", async () => {
+    const { connection, events, canStop } = await waitingSession("timer", { doneAfterMs: 1_500 });
+    try {
+      await expect.poll(() => turnEvents(events), slow).toContain("acp:bg-turn completed");
+      expect(await canStop("while-waiting")).toBe(false);
+      await expect
+        .poll(() => agentTurns(events), slow)
+        .toContainEqual(expect.stringMatching(/ completed$/));
+      expect(await canStop("after-the-work")).toBe(true);
+    } finally {
+      await connection.close();
+    }
+  });
 
   it("ends the background work when an idle thread is closed", async () => {
     const { connection, events, rowStatuses } = await waitingSession("timer", {

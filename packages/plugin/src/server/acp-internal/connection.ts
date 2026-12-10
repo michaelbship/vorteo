@@ -127,8 +127,13 @@ export async function createAcpProviderConnection(
   if (probe.agentCapabilities.loadSession) {
     supportedCapabilities.push("session.persistence");
   }
-  if (options.acpOptions?.deferTurnOnRunningTools) {
+  const deferTurn = options.acpOptions?.deferTurnOnRunningTools;
+  if (deferTurn) {
     supportedCapabilities.push("prompt.steer");
+  }
+  if (deferTurn?.idleWhileAsleep && deferTurn.steerWithoutCancel) {
+    // A thread shown idle may still have background work running in the agent's process.
+    supportedCapabilities.push("session.can_stop_runtime");
   }
   const capabilities = negotiateProviderCapabilities(request.capabilities, supportedCapabilities);
   const listeners = new Set<(event: ProviderEvent) => void>();
@@ -334,6 +339,14 @@ async function dispatch(
       if (retired) retireSession(state, input.sessionId);
       return;
     }
+    case "session.can_stop_runtime":
+      state.emit({
+        type: "session.can_stop_runtime",
+        requestId: input.requestId,
+        sessionId: input.sessionId,
+        canStop: requireSession(state, input.sessionId).runtime.canStopRuntime(),
+      });
+      return;
     case "session.permission":
       requireSession(state, input.sessionId).runtime.respondToPermission(
         input.permissionId,
@@ -1162,6 +1175,16 @@ class AcpRuntime {
     return (await steered.response.catch(() => null))?.stopReason ?? "cancelled";
   }
 
+  /**
+   * Whether ending the process loses nothing: no turn is running, and a thread shown idle has no
+   * background work the agent still reports open, such as a command or a timer.
+   */
+  canStopRuntime(): boolean {
+    const active = this.activePrompt;
+    if (!active) return this.permissions.size === 0;
+    return active.idle && this.liveOpenToolIds.size === 0;
+  }
+
   async interrupt(): Promise<boolean> {
     if (this.deferredRetirement) return this.deferredRetirement;
     const active = this.activePrompt;
@@ -1980,6 +2003,7 @@ class AcpRuntime {
     }
     const tool = this.toolCalls.get(update.toolCallId);
     const current = tool?.presentation;
+    const wasOpen = this.liveOpenToolIds.has(update.toolCallId);
     const wasOpenQualifying =
       current !== undefined &&
       this.liveOpenToolIds.has(current.id) &&
@@ -2002,7 +2026,8 @@ class AcpRuntime {
       this.replayWindow === null &&
       this.activePrompt &&
       !this.activePrompt.deferred &&
-      this.activePrompt.wirePromptsInFlight > 0
+      this.activePrompt.wirePromptsInFlight > 0 &&
+      !(wasOpen && this.isProgressOfSleepingTool(snapshot))
     ) {
       this.activePrompt.inFlightReplyState = "idle";
     }
@@ -2530,6 +2555,17 @@ class AcpRuntime {
     return (
       active.wakeupForSteer?.response !== undefined && active.lastPromptResponseWireSeq !== null
     );
+  }
+
+  /**
+   * Output from background work the prompt sleeps on, such as a running command's progress lines:
+   * the agent itself is not working, so it neither reopens a settled reply nor keeps the thread
+   * from showing idle.
+   */
+  private isProgressOfSleepingTool(snapshot: AcpToolCallSnapshot): boolean {
+    if (!this.idleWhileAsleep() || !this.liveOpenToolIds.has(snapshot.id)) return false;
+    const sleepsOn = this.options.options.acpOptions?.deferTurnOnRunningTools?.sleepsOn;
+    return sleepsOn ? sleepsOn(snapshot) : !this.toolKeepsTurnOpen(snapshot);
   }
 
   private idleWhileAsleep(): boolean {

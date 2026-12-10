@@ -472,6 +472,10 @@ function forwardProviderSettling(inner: AgentSession): AgentSession["isProviderS
   return inner.isProviderSettling?.bind(inner);
 }
 
+function forwardIdleReleaseCheck(inner: AgentSession): AgentSession["canReleaseIdleRuntime"] {
+  return inner.canReleaseIdleRuntime?.bind(inner);
+}
+
 function forwardPromptFits(inner: AgentSession): AgentSession["assertPromptFits"] {
   return inner.assertPromptFits?.bind(inner);
 }
@@ -529,6 +533,7 @@ export function wrapSessionProvider(provider: AgentProvider, inner: AgentSession
     detach: inner.detach?.bind(inner),
     historyApplied: inner.historyApplied?.bind(inner),
     canStopRuntime: inner.canStopRuntime?.bind(inner),
+    canReleaseIdleRuntime: forwardIdleReleaseCheck(inner),
     isProviderSettling: forwardProviderSettling(inner),
     listCommands: inner.listCommands?.bind(inner),
     listBuiltinSkills: inner.listBuiltinSkills?.bind(inner),
