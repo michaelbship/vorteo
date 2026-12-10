@@ -75,17 +75,22 @@ export function createSettingsJournal(directory: string): SettingsJournal {
     },
     read() {
       if (!existsSync(file)) return null;
-      const stored = InstallationSettingsSnapshotSchema.parse(
-        JSON.parse(readFileSync(file, "utf8")),
-      );
-      return mergeGatewayDefinitions(stored, gateways.entryFor(stored.revision));
+      const text = readFileSync(file, "utf8");
+      const stored = InstallationSettingsSnapshotSchema.parse(JSON.parse(text));
+      return mergeGatewayDefinitions(stored, gateways.entryFor(text, stored.revision));
     },
     write(snapshot) {
       const validated = InstallationSettingsSnapshotSchema.parse(snapshot);
       const { state, entry } = splitGatewayDefinitions(validated);
-      gateways.write(entry);
-      writePrivateFileAtomicSync(file, JSON.stringify(state, null, 2));
+      const text = JSON.stringify(state, null, 2);
+      const commit = gateways.prepare(
+        entry,
+        text,
+        existsSync(file) ? readFileSync(file, "utf8") : null,
+      );
+      writePrivateFileAtomicSync(file, text);
       syncFileAndDirectory(file);
+      commit?.();
     },
     backup(backup) {
       const validated = SettingsBackupSchema.parse(backup);

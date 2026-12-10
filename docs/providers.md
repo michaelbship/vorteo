@@ -229,7 +229,7 @@ setting returns the existing binding. A different address or setting is refused.
 the shared provider catalog must already authorize the binding in this environment. This request takes
 no key. Settings and key delivery are not connected to it yet.
 
-Before installing an older release, remove gateway accounts: an older daemon drops the mark and launches the entry as an ordinary account without its key; its first settings write removes the mark from `config.json` for good, so after upgrading again the entry stays an ordinary Claude account at the gateway's address. See [removal and rollback](execution-installation.md#removal-and-rollback).
+Before installing an older release, remove gateway accounts: an older daemon drops the mark and launches the entry as an ordinary account without its key; its first settings write removes the mark from `config.json`. After upgrading again the newer daemon restores the mark on load, but hidden models are lost and the plain HTTP approval waits for the coordinator's next account preparation. See [removal and rollback](execution-installation.md#removal-and-rollback).
 
 ## CLI compatibility warnings
 

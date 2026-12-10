@@ -4,7 +4,7 @@
 
 ### Known limitations
 
-- `gateway-definitions-reset-state`: if an older coordinator leaves the shared settings empty, or switches them between settled and conflicted, saved gateways are not put back after the next update and the next save drops them. An older coordinator only resets that state on a fresh enrollment, which also discards every other setting.
+- `gateway-definitions-revision-match`: see the gateway references change note; the description there replaces this one.
 
 ### Test notes
 

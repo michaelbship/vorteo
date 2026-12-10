@@ -355,70 +355,106 @@ test("pinned skill preparation retains reviewable bytes and modes without changi
   }
 });
 
-// COMPAT(gatewayDefinitionsFile): the accountSetup shape a coordinator from before gateway
-// accounts accepts in state.json (protocol installation-provider.ts at c77182376).
+// COMPAT(gatewayDefinitionsFile): what a coordinator from before gateway accounts (live/main
+// c77182376) accepts in state.json: no gateway account setup, and every provider reference
+// names a definition in the same file. The cross-version run of that code is in the change notes.
 const PreGatewayAccountSetupSchema = z.strictObject({
   provider: z.enum(["codex", "claude"]),
   creationId: z.string().uuid(),
   signIn: z.literal("full").optional(),
 });
 
-test("gateway definitions, saved and removed, stay out of state.json and come back on read", async () => {
+function assertPreGatewayState(text: string, gatewayNames: readonly string[]): void {
+  for (const name of gatewayNames) expect(text).not.toContain(name.replace(/^managed\//, ""));
+  const settings = JSON.parse(text).settings;
+  const ids = settings.providerDefinitions.map((entry: InstallationProvider) => {
+    if (entry.accountSetup) PreGatewayAccountSetupSchema.parse(entry.accountSetup);
+    return entry.id;
+  });
+  const metadata = settings.metadataGeneration.providers.map(
+    (entry: { provider: string }) => entry.provider,
+  );
+  for (const exclusions of Object.values<Record<string, string[]>>(settings.resourceExclusions)) {
+    for (const id of exclusions.providerIds ?? []) expect(ids).toContain(id);
+    for (const id of exclusions.metadataProviderIds) expect(metadata).toContain(id);
+  }
+  for (const policy of Object.values<{ providerIds?: string[] }>(settings.projectPolicies ?? {}))
+    for (const id of policy.providerIds ?? []) expect(ids).toContain(id);
+  if (settings.primaryConnection) expect(ids).toContain(settings.primaryConnection.providerId);
+}
+
+const liveCreation = "71fca551-79a4-4af9-b9e6-9ec7222f9e1d";
+const removedCreation = "0b7c0d47-6a55-4d0c-9c43-37b1e3e9a3c0";
+const gatewayEntry = (creationId: string, removed?: true): InstallationProvider => ({
+  id: `managed/${creationId}`,
+  providerType: "claude",
+  ...(removed ? { removed } : {}),
+  accountSetup: { provider: "gateway", creationId, address: "https://gateway.example.test" },
+  bindings: { host: `gateway-account-${creationId}` },
+  policy: { label: "Model gateway" },
+});
+const claudeId = "c6c1b1f0-5b0f-4d7e-9b44-1f1e8d0c2a11";
+const claude: InstallationProvider = {
+  id: "managed/claude-work",
+  providerType: "claude",
+  accountSetup: { provider: "claude", creationId: claudeId },
+  bindings: { host: `claude-account-${claudeId}` },
+  policy: {},
+};
+const live = gatewayEntry(liveCreation);
+const removed = gatewayEntry(removedCreation, true);
+
+/** Settled settings that name the gateways in every place a provider reference can go. */
+async function gatewayState(directory: string) {
+  const service = new InstallationSettingsService(createSettingsJournal(directory), [
+    new SettingsEnvironmentFake("host"),
+  ]);
+  await service.reconcile();
+  const base = service.snapshot();
+  if (!base.settings) throw new Error("expected settled settings");
+  return {
+    ...base,
+    revision: 2,
+    settings: {
+      ...base.settings,
+      providerDefinitions: [live, claude, removed],
+      primaryConnection: { providerId: live.id },
+      resourceExclusions: {
+        host: {
+          providerIds: [live.id, removed.id],
+          terminalProfileIds: [],
+          metadataProviderIds: [live.bindings.host],
+        },
+      },
+      projectPolicies: { "/projects/sample": { providerIds: [claude.id, live.id] } },
+      metadataGeneration: {
+        providers: [
+          { provider: "claude" },
+          { provider: live.bindings.host, model: "studio/haiku" },
+        ],
+      },
+    },
+  };
+}
+
+test("gateways and every reference to them stay out of state.json and come back on read", async () => {
   const directory = mkdtempSync(path.join(os.tmpdir(), "installation-settings-"));
   try {
-    const host = new SettingsEnvironmentFake("host");
-    const service = new InstallationSettingsService(createSettingsJournal(directory), [host]);
-    await service.reconcile();
-    const base = service.snapshot();
-    if (!base.settings) throw new Error("expected settled settings");
-    const gatewayEntry = (creationId: string, removed?: true): InstallationProvider => ({
-      id: `managed/${creationId}`,
-      providerType: "claude",
-      ...(removed ? { removed } : {}),
-      accountSetup: {
-        provider: "gateway",
-        creationId,
-        address: "https://gateway.example.test",
-      },
-      bindings: { host: `gateway-account-${creationId}` },
-      policy: { label: "Model gateway" },
-    });
-    const claudeId = "c6c1b1f0-5b0f-4d7e-9b44-1f1e8d0c2a11";
-    const claude: InstallationProvider = {
-      id: "managed/claude-work",
-      providerType: "claude",
-      accountSetup: { provider: "claude", creationId: claudeId },
-      bindings: { host: `claude-account-${claudeId}` },
-      policy: {},
-    };
-    const live = gatewayEntry("71fca551-79a4-4af9-b9e6-9ec7222f9e1d");
-    const removed = gatewayEntry("0b7c0d47-6a55-4d0c-9c43-37b1e3e9a3c0", true);
-    const definitions = [live, claude, removed];
+    const full = await gatewayState(directory);
     const state = path.join(directory, "state.json");
     // A state.json written with inline gateways (the Mac candidate) still reads and converts once.
-    writeFileSync(
-      state,
-      JSON.stringify({
-        ...base,
-        revision: 2,
-        settings: { ...base.settings, providerDefinitions: definitions },
-      }),
-      { mode: 0o600 },
-    );
+    writeFileSync(state, JSON.stringify(full), { mode: 0o600 });
     const journal = createSettingsJournal(directory);
-    const inline = journal.read();
-    expect(inline?.settings?.providerDefinitions).toEqual(definitions);
-    if (!inline) throw new Error("expected state");
-    journal.write(inline);
-
-    const raw = JSON.parse(readFileSync(state, "utf8"));
-    expect(raw.settings.providerDefinitions).toEqual([claude]);
-    for (const definition of raw.settings.providerDefinitions)
-      PreGatewayAccountSetupSchema.parse(definition.accountSetup);
+    expect(journal.read()).toEqual(full);
+    journal.write(full);
+    assertPreGatewayState(readFileSync(state, "utf8"), [live.id, removed.id]);
+    expect(JSON.parse(readFileSync(state, "utf8")).settings.primaryConnection).toBeNull();
     expect(readdirSync(directory)).toContain(GATEWAY_DEFINITIONS_FILE);
-    expect(journal.read()).toEqual(inline);
+    expect(createSettingsJournal(directory).read()).toEqual(full);
 
-    // An older coordinator after a rollback rewrites state.json at later revisions without them.
+    // An older coordinator after a rollback writes later revisions: its own edits win, the
+    // settings it left alone get their gateway references back.
+    const raw = JSON.parse(readFileSync(state, "utf8"));
     writeFileSync(
       state,
       JSON.stringify({
@@ -427,13 +463,11 @@ test("gateway definitions, saved and removed, stay out of state.json and come ba
         settings: {
           ...raw.settings,
           appendSystemPrompt: "Edited after rollback",
+          primaryConnection: { providerId: claude.id },
+          projectPolicies: { "/projects/sample": { providerIds: [] } },
           providerDefinitions: [
             claude,
-            {
-              ...claude,
-              id: "managed/added-after-rollback",
-              policy: { label: "Added" },
-            },
+            { ...claude, id: "managed/added-after-rollback", policy: { label: "Added" } },
           ],
         },
       }),
@@ -441,24 +475,76 @@ test("gateway definitions, saved and removed, stay out of state.json and come ba
     );
     const upgradedAgain = createSettingsJournal(directory).read();
     expect(upgradedAgain?.revision).toBe(4);
-    expect(upgradedAgain?.settings?.appendSystemPrompt).toBe("Edited after rollback");
-    expect(upgradedAgain?.settings?.providerDefinitions?.map((entry) => entry.id)).toEqual([
-      live.id,
-      claude.id,
-      removed.id,
-      "managed/added-after-rollback",
-    ]);
+    expect(upgradedAgain?.settings).toEqual({
+      ...full.settings,
+      appendSystemPrompt: "Edited after rollback",
+      primaryConnection: { providerId: claude.id },
+      projectPolicies: { "/projects/sample": { providerIds: [] } },
+      providerDefinitions: [
+        live,
+        claude,
+        removed,
+        { ...claude, id: "managed/added-after-rollback", policy: { label: "Added" } },
+      ],
+    });
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
 
-    // state.json is written second: after a crash between the two, the earlier entry applies.
-    if (!upgradedAgain) throw new Error("expected state");
-    gatewayDefinitionsStore(directory).write(
-      splitGatewayDefinitions({
-        ...upgradedAgain,
-        revision: 5,
-        settings: { ...upgradedAgain.settings!, providerDefinitions: [claude] },
-      }).entry,
+test("a save that never reached state.json never comes back, in either crash order", async () => {
+  const directory = mkdtempSync(path.join(os.tmpdir(), "installation-settings-"));
+  try {
+    const full = await gatewayState(directory);
+    const state = path.join(directory, "state.json");
+    const journal = createSettingsJournal(directory);
+    journal.write(full); // revision 2, committed
+    const committedText = readFileSync(state, "utf8");
+    // Revision 3 removes the live gateway from the primary connection and adds nothing else.
+    const next = {
+      ...full,
+      revision: 3,
+      settings: { ...full.settings, primaryConnection: { providerId: claude.id } },
+    };
+
+    // Crash after the gateway file, before state.json: revision 2 still applies, and after a
+    // rollback that writes revision 3 itself, the unfinished entry is not used.
+    const { state: nextState, entry } = splitGatewayDefinitions(next);
+    gatewayDefinitionsStore(directory).prepare(
+      entry,
+      JSON.stringify(nextState, null, 2),
+      committedText,
     );
-    expect(createSettingsJournal(directory).read()).toEqual(upgradedAgain);
+    expect(createSettingsJournal(directory).read()).toEqual(full);
+    const raw = JSON.parse(committedText);
+    writeFileSync(
+      state,
+      JSON.stringify({
+        ...raw,
+        revision: 3,
+        settings: { ...raw.settings, appendSystemPrompt: "Old" },
+      }),
+      { mode: 0o600 },
+    );
+    expect(createSettingsJournal(directory).read()?.settings).toEqual({
+      ...full.settings,
+      appendSystemPrompt: "Old",
+    });
+
+    // Crash after state.json, before the commit mark: the new state.json is recognised by its
+    // checksum, the entry is marked committed on read, and a later rollback keeps it.
+    writeFileSync(state, committedText, { mode: 0o600 });
+    const commit = gatewayDefinitionsStore(directory).prepare(
+      entry,
+      JSON.stringify(nextState, null, 2),
+      committedText,
+    );
+    expect(commit).not.toBeNull();
+    writeFileSync(state, JSON.stringify(nextState, null, 2), { mode: 0o600 });
+    expect(createSettingsJournal(directory).read()).toEqual(next);
+    const after = JSON.parse(readFileSync(state, "utf8"));
+    writeFileSync(state, JSON.stringify({ ...after, revision: 4 }), { mode: 0o600 });
+    expect(createSettingsJournal(directory).read()?.settings).toEqual(next.settings);
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
