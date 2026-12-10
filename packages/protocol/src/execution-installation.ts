@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { ProfileLibrarySchema } from "./agent-profile.js";
 import {
   StandingInterruptionSchema,
   CooperativeDrainPreparationSchema,
@@ -837,6 +838,12 @@ export const InstallationProfilesSnapshotSchema = ProfileSharingStatusSchema.ext
   workerTeams: z.boolean().optional(),
   uncappedManagedWorkers: z.boolean().optional(),
   providers: z.record(z.string(), ProviderPreferencesSchema),
+  /**
+   * COMPAT(profileLibrary): added 2026-12-09. Only for owner clients that send
+   * `X-Vorteo-Profile-Library: 1`; older clients edit `providers` and the coordinator
+   * merges their saves back into this list.
+   */
+  profileLibrary: ProfileLibrarySchema.optional(),
 });
 export type InstallationProfilesSnapshot = z.infer<typeof InstallationProfilesSnapshotSchema>;
 
@@ -851,6 +858,11 @@ export const InstallationProfilesAdmissionSchema = z.strictObject({
   environment: ExecutionEnvironmentKindSchema,
   serverId: z.string().min(1),
   preferences: SharedProviderPreferencesSchema,
+  /**
+   * COMPAT(profileLibrary): added 2026-12-09. Sent only to daemons that ask with
+   * `?profileLibrary=1`; older daemons parse this schema strictly and never receive it.
+   */
+  profileLibrary: ProfileLibrarySchema.optional(),
 });
 export type InstallationProfilesAdmission = z.infer<typeof InstallationProfilesAdmissionSchema>;
 

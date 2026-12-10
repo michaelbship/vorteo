@@ -5188,6 +5188,9 @@ export const ServerInfoStatusPayloadSchema = z
         uncappedManagedWorkers: z.boolean().optional(),
         profileWorkflowAliases: z.boolean().optional(),
         installationProfileAuthority: z.boolean().optional(),
+        // COMPAT(profileLibrary): added 2026-12-09. The daemon reads the version 2 profile list
+        // from installation admission and keeps it in memory, never in its config file.
+        profileLibrary: z.boolean().optional(),
         installationResourceBindings: z.boolean().optional(),
         // COMPAT(projectPolicies): added 2026-10-22, remove gate after 2027-04-22.
         installationProjectPolicies: z.boolean().optional(),

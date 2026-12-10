@@ -15,6 +15,7 @@ import { writePrivateFileAtomicSync } from "../../private-files.js";
 import type { InstallationConfig } from "../config.js";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { ExecutionEnvironmentKind } from "@getpaseo/protocol/execution-installation";
+import { ProfileLibrarySchema } from "@getpaseo/protocol/agent-profile";
 import { connectInstallationDaemon, createInstallationRegistrationAdmission } from "../daemon.js";
 import {
   InstallationProfiles,
@@ -32,6 +33,7 @@ export function createInstallationProfiles(
   const assertReady = createInstallationRegistrationAdmission(config, assertRegistrationReadiness);
   const directory = path.join(config.stateDir, "shared-profiles");
   const file = path.join(directory, "state.json");
+  const libraryFile = path.join(directory, "library.json");
   const environments: ProfileEnvironment[] = config.public.environments.map((environment) => {
     const target: ProfileEnvironment = {
       serverId: environment.serverId,
@@ -101,6 +103,14 @@ export function createInstallationProfiles(
       write(state) {
         writePrivateFileAtomicSync(file, JSON.stringify(state, null, 2));
         syncReceipt(file);
+      },
+      readLibrary: () =>
+        existsSync(libraryFile)
+          ? ProfileLibrarySchema.parse(JSON.parse(readFileSync(libraryFile, "utf8")))
+          : null,
+      writeLibrary(library) {
+        writePrivateFileAtomicSync(libraryFile, JSON.stringify(library, null, 2));
+        syncReceipt(libraryFile);
       },
       backup(configs) {
         const backups = path.join(directory, "backups");

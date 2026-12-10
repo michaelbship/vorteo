@@ -129,6 +129,7 @@ import {
   RestartRequestSchema,
   RestartDecisionSchema,
   InstallationProfilesPatchSchema,
+  type InstallationProfilesSnapshot,
 } from "@getpaseo/protocol/execution-installation";
 import { extractHttpBearerToken, isBearerTokenValidAsync } from "../auth.js";
 import { createWebUiMiddleware } from "../web-ui.js";
@@ -1837,6 +1838,10 @@ export function createInstallationServer(
       environment: kind,
       serverId: environment.serverId,
       preferences: profiles.admission(environment.serverId),
+      // COMPAT(profileLibrary): added 2026-12-09. Older daemons parse admission strictly.
+      ...(req.query.profileLibrary === "1"
+        ? { profileLibrary: profiles.profileLibrary(environment.serverId) }
+        : {}),
     });
   });
 
@@ -2913,14 +2918,26 @@ export function createInstallationServer(
       .update(input)
       .then((snapshot) => res.json(ownerSettingsSnapshot(snapshot, client)), next);
   });
-  const readProfiles = (_req: Request, res: Response) => {
+  // COMPAT(profileLibrary): added 2026-12-09. Only clients that send this header see the
+  // version 2 list; older clients keep editing the per-provider groups.
+  const withProfileLibrary = (
+    req: Request,
+    res: Response,
+    snapshot: InstallationProfilesSnapshot,
+  ) => {
+    if (req.get("X-Vorteo-Profile-Library") !== "1") return snapshot;
+    const library = profiles.ownerProfileLibrary();
+    res.setHeader("X-Vorteo-Profile-Library", "1");
+    return library ? { ...snapshot, profileLibrary: library } : snapshot;
+  };
+  const readProfiles = (req: Request, res: Response) => {
     const snapshot = profiles.snapshot();
     if (!snapshot) {
       res.sendStatus(503);
       return;
     }
     res.setHeader("Cache-Control", "no-store");
-    res.json(snapshot);
+    res.json(withProfileLibrary(req, res, snapshot));
   };
   app.get("/api/installation/owner/profiles", readProfiles);
   app.post("/api/installation/owner/profiles/read", readProfiles);
@@ -2930,7 +2947,9 @@ export function createInstallationServer(
       res.sendStatus(503);
       return;
     }
-    void profiles.patch(input).then((snapshot) => res.json(snapshot), next);
+    void profiles
+      .patch(input)
+      .then((snapshot) => res.json(withProfileLibrary(req, res, snapshot)), next);
   });
   app.post("/api/installation/owner/profiles/synchronize", (_req, res, next) => {
     void profiles.synchronize().then(() => res.json(profiles.status()), next);

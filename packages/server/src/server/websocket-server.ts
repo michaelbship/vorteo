@@ -2841,6 +2841,7 @@ export class VoiceAssistantWebSocketServer {
         installationProfileAuthority: Boolean(
           this.daemonConfigStore.get().sharedProviderPreferences,
         ),
+        profileLibrary: true,
         installationResourceBindings: true,
         // COMPAT(projectPolicies): added 2026-10-22, remove gate after 2027-04-22.
         installationProjectPolicies: true,
