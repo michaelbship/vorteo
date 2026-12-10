@@ -1657,6 +1657,28 @@ export class AgentManager {
     return updatedHold;
   }
 
+  /**
+   * Moves a thread held at a usage limit along the owner's account order and queues its one
+   * continuation on the new account. Runs only after the stop is saved and the turn has ended.
+   * The switch clears the hold, so the reset-time continuation cannot also fire; the queue
+   * operation reuses the hold's key, so a release that raced this one queues nothing new.
+   */
+  async continueUsageLimitOnNextAccount(agentId: string, text: string): Promise<boolean> {
+    const agent = this.agents.get(agentId);
+    const hold = agent?.config.usageLimitHold;
+    const queue = this.messageQueueControl?.queueUsageLimitContinuation;
+    if (!agent || !hold || hold.releasedAt || hold.optOut || hold.gaveUp) return false;
+    if (!this.accountOrderTurnPreparer || !queue || this.hasInFlightRun(agentId)) return false;
+    const snapshot = await this.messageQueueControl?.read?.(agentId);
+    if (snapshot?.paused) return false;
+    const from = agent.provider;
+    await this.prepareAccountOrderTurn(agentId);
+    const moved = this.agents.get(agentId);
+    if (!moved || moved.provider === from) return false;
+    await queue.call(this.messageQueueControl, agentId, `${hold.stoppedAt}-${hold.attempts}`, text);
+    return true;
+  }
+
   private async prepareUsageLimitRelease(
     agentId: string,
     record: StoredAgentRecord,
