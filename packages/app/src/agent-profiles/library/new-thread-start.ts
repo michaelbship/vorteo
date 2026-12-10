@@ -1,0 +1,57 @@
+/**
+ * Where a new thread starts (Michael, 10 December 2026):
+ * 1. The profile used last, found through the list's aliases when it was renamed.
+ * 2. Otherwise the provider used last, as older apps also remember it. This covers the first
+ *    run after an update and a remembered profile that has since been removed. It never
+ *    presents the default profile as "last used".
+ * 3. Only when nothing was used at all: the first account in the owner's account order, on
+ *    that account's own default model and settings, so Send works at once.
+ */
+export type NewThreadStart =
+  | { kind: "profile"; profileId: string }
+  | { kind: "last-provider"; provider: string }
+  | { kind: "first-account"; provider: string }
+  | { kind: "none" };
+
+export interface NewThreadStartInput {
+  /** The remembered last-used profile id, if one is stored. */
+  lastUsedProfileId?: string | null;
+  /** Earlier profile ids mapped to their profile in the shared list. */
+  aliases?: Readonly<Record<string, string>>;
+  /** Profiles a new thread here can start on. */
+  availableProfileIds: readonly string[];
+  /** The last-used provider from the create-agent preferences. */
+  lastUsedProvider?: string | null;
+  /** Local provider ids of the owner's account order, in order. */
+  orderedProviders: readonly string[];
+  /** Providers that can launch now, in the Settings order. */
+  availableProviders: readonly string[];
+}
+
+export function chooseNewThreadStart(input: NewThreadStartInput): NewThreadStart {
+  if (input.lastUsedProfileId) {
+    const id = input.aliases?.[input.lastUsedProfileId] ?? input.lastUsedProfileId;
+    if (input.availableProfileIds.includes(id)) return { kind: "profile", profileId: id };
+  }
+  if (input.lastUsedProvider) return { kind: "last-provider", provider: input.lastUsedProvider };
+  // KNOWN-LIMITATION(first-account-without-order): with no saved account order, the first
+  // available provider in the Settings order stands in for "the first account in the order";
+  // accepted because a brand-new install often has no order yet; to close: create the order
+  // when the first account connects.
+  const first =
+    input.orderedProviders.find((provider) => input.availableProviders.includes(provider)) ??
+    input.availableProviders[0];
+  return first ? { kind: "first-account", provider: first } : { kind: "none" };
+}
+
+/** Send needs either a saved profile or a chosen account that can launch on its defaults. */
+export function newThreadConfigurationReady(input: {
+  selectedProfileId?: string | null;
+  selectedProvider?: string | null;
+  availableProviders: readonly string[];
+}): boolean {
+  if (input.selectedProfileId) return true;
+  return Boolean(
+    input.selectedProvider && input.availableProviders.includes(input.selectedProvider),
+  );
+}

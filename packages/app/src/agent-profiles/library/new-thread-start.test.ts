@@ -1,0 +1,85 @@
+import { describe, expect, it } from "vitest";
+import { chooseNewThreadStart, newThreadConfigurationReady } from "./new-thread-start";
+
+const base = {
+  availableProfileIds: ["shared-profile/claude/fable-h", "shared-profile/codex/fast-worker"],
+  orderedProviders: ["claude-personal", "claude-work"],
+  availableProviders: ["codex", "claude-work", "claude-personal"],
+};
+
+describe("where a new thread starts", () => {
+  it("starts on the profile used last", () => {
+    expect(
+      chooseNewThreadStart({
+        ...base,
+        lastUsedProfileId: "shared-profile/codex/fast-worker",
+        lastUsedProvider: "claude-work",
+      }),
+    ).toEqual({ kind: "profile", profileId: "shared-profile/codex/fast-worker" });
+  });
+
+  it("follows a renamed profile through the list's aliases", () => {
+    expect(
+      chooseNewThreadStart({
+        ...base,
+        lastUsedProfileId: "old-local-profile-id",
+        aliases: { "old-local-profile-id": "shared-profile/claude/fable-h" },
+      }),
+    ).toEqual({ kind: "profile", profileId: "shared-profile/claude/fable-h" });
+  });
+
+  it("falls to the provider used last when the remembered profile is gone", () => {
+    expect(
+      chooseNewThreadStart({
+        ...base,
+        lastUsedProfileId: "shared-profile/claude/deleted",
+        lastUsedProvider: "claude-work",
+      }),
+    ).toEqual({ kind: "last-provider", provider: "claude-work" });
+  });
+
+  it("after an update with no profile remembered yet, keeps the provider used last", () => {
+    expect(chooseNewThreadStart({ ...base, lastUsedProvider: "codex" })).toEqual({
+      kind: "last-provider",
+      provider: "codex",
+    });
+  });
+
+  it("on a brand-new install, starts on the first account in the order", () => {
+    expect(chooseNewThreadStart(base)).toEqual({
+      kind: "first-account",
+      provider: "claude-personal",
+    });
+  });
+
+  it("skips ordered accounts that cannot launch now", () => {
+    expect(chooseNewThreadStart({ ...base, availableProviders: ["codex", "claude-work"] })).toEqual(
+      { kind: "first-account", provider: "claude-work" },
+    );
+  });
+
+  it("without an order, uses the first provider that can launch", () => {
+    expect(chooseNewThreadStart({ ...base, orderedProviders: [] })).toEqual({
+      kind: "first-account",
+      provider: "codex",
+    });
+  });
+
+  it("with nothing connected, starts nowhere", () => {
+    expect(chooseNewThreadStart({ ...base, availableProviders: [] })).toEqual({ kind: "none" });
+  });
+});
+
+describe("when Send is ready on a new thread", () => {
+  it("accepts a saved profile or an available account's defaults", () => {
+    const availableProviders = ["claude-personal"];
+    expect(newThreadConfigurationReady({ selectedProfileId: "p", availableProviders })).toBe(true);
+    expect(
+      newThreadConfigurationReady({ selectedProvider: "claude-personal", availableProviders }),
+    ).toBe(true);
+    expect(newThreadConfigurationReady({ selectedProvider: "gone", availableProviders })).toBe(
+      false,
+    );
+    expect(newThreadConfigurationReady({ availableProviders })).toBe(false);
+  });
+});

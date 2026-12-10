@@ -1,3 +1,5 @@
+import { useAccountOrder } from "@/provider-usage/use-account-order";
+import { chooseNewThreadStart } from "@/agent-profiles/library/new-thread-start";
 import { useAppSettings } from "@/hooks/use-settings";
 import {
   installationProviderReference,
@@ -2035,10 +2037,39 @@ export function DraftAgentControls({
     picker: agentProfiles,
   });
   const { settings, isLoading: settingsLoading } = useAppSettings();
+  const accountOrder = useAccountOrder(modelSelectorServerId);
   const appliedDefaultRef = useRef<string | null>(null);
+  // Nothing used yet on this device: the first account in the owner's order, on its defaults.
+  useEffect(() => {
+    if (!presetPicker?.applyAccountDefaults || selectedProvider || selectedProfileId) return;
+    // A workspace default account is the owner's own choice and wins (the effect below).
+    if (isModelLoading || settingsLoading || settings.workspaceDefaults.account) return;
+    const provider = firstAccountForNewThread(
+      accountOrder,
+      profileConfig?.providers ?? {},
+      profileProviders,
+    );
+    if (!provider) return;
+    const key = `${modelSelectorServerId}:account:${provider}`;
+    if (appliedDefaultRef.current === key) return;
+    appliedDefaultRef.current = key;
+    presetPicker.applyAccountDefaults(provider);
+  }, [
+    accountOrder,
+    isModelLoading,
+    modelSelectorServerId,
+    presetPicker,
+    profileConfig,
+    profileProviders,
+    selectedProfileId,
+    selectedProvider,
+    settings,
+    settingsLoading,
+  ]);
   useEffect(() => {
     if (!presetPicker || selectedProfileId || isModelLoading || settingsLoading) return;
     const defaults = settings.workspaceDefaults;
+    if (!selectedProvider && !defaults.account) return;
     const providers = profileConfig?.providers ?? {};
     const preferred = defaults.account
       ? localInstallationProvider(defaults.account, providers)
@@ -2198,3 +2229,21 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.spacing[1],
   },
 }));
+
+/** The provider a brand-new thread starts on, or undefined while the order loads or none fits. */
+function firstAccountForNewThread(
+  accountOrder: ReturnType<typeof useAccountOrder>,
+  providers: Parameters<typeof localInstallationProvider>[1],
+  available: readonly string[],
+): string | undefined {
+  if (accountOrder.supported && !accountOrder.reading && !accountOrder.loadError) return undefined;
+  const start = chooseNewThreadStart({
+    availableProfileIds: [],
+    orderedProviders: (accountOrder.reading?.order?.rows ?? []).flatMap((row) => {
+      const local = localInstallationProvider(row.account, providers);
+      return local ? [local] : [];
+    }),
+    availableProviders: available,
+  });
+  return start.kind === "first-account" ? start.provider : undefined;
+}
