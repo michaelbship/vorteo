@@ -11,6 +11,7 @@ import {
   type AgentCapabilities,
   type ContentBlock,
   type NewSessionResponse,
+  type PromptResponse,
   type RequestPermissionRequest,
   type RequestPermissionResponse,
   type SessionConfigOption,
@@ -556,6 +557,14 @@ interface DeferredTurnState {
 type DeferredReplyState = "idle" | "open" | "settled_with_open_tools" | "settled";
 type InFlightReplyState = "idle" | "open" | "settled";
 
+/**
+ * A steered message waiting to replace a sleeping wire prompt: either a cancel that must finish
+ * before the message is sent, or the message's own prompt, already sent without a cancel.
+ */
+type SteerWakeup =
+  | { prompt: ContentBlock[]; cancel: Promise<boolean>; response?: undefined }
+  | { prompt: ContentBlock[]; response: Promise<PromptResponse> };
+
 const ACTIVE_PROMPT_TEXT_CAP = 4096;
 
 interface ActivePrompt {
@@ -569,7 +578,7 @@ interface ActivePrompt {
   replyState: DeferredReplyState;
   inFlightReplyState: InFlightReplyState;
   deferred: DeferredTurnState | null;
-  wakeupForSteer: { prompt: ContentBlock[]; cancel: Promise<boolean> } | null;
+  wakeupForSteer: SteerWakeup | null;
   assistantText: string;
   toolCallCount: number;
   lastPromptAssistantText: string;
@@ -999,15 +1008,17 @@ class AcpRuntime {
     // The SDK dispatches notifications without awaiting them, so the prompt response can resolve
     // while earlier session updates are still queued. Apply them before the turn ends.
     const settled = (async (): Promise<void> => {
-      let nextPrompt: ContentBlock[] | null = prompt;
+      let nextPrompt: ContentBlock[] | Promise<PromptResponse> | null = prompt;
       while (nextPrompt !== null) {
-        const currentPrompt = nextPrompt;
+        const currentPrompt: ContentBlock[] | Promise<PromptResponse> = nextPrompt;
         nextPrompt = null;
         activePrompt.inFlightReplyState = "idle";
         try {
-          const response = await this.call(
-            this.connection.prompt({ sessionId: this.nativeSessionId, prompt: currentPrompt }),
-          );
+          const response = await (Array.isArray(currentPrompt)
+            ? this.call(
+                this.connection.prompt({ sessionId: this.nativeSessionId, prompt: currentPrompt }),
+              )
+            : currentPrompt);
           await this.drainNotifications();
           activePrompt.wirePromptsInFlight -= 1;
           if (response.usage) {
@@ -1027,39 +1038,18 @@ class AcpRuntime {
           // When a steer wakes an in-flight prompt sleeping on non-qualifying tools (such as
           // an agy one-shot schedule timer), cancel ends the sleeping wire prompt so this loop
           // immediately delivers the steer prompt in the same turn.
-          if (
-            activePrompt.wakeupForSteer &&
-            !activePrompt.cancelling &&
-            !this.closing &&
-            !this.processFailed
-          ) {
-            const wakeup = activePrompt.wakeupForSteer;
-            activePrompt.wakeupForSteer = null;
-            const cancelOk = await wakeup.cancel;
-            if (cancelOk && !activePrompt.cancelling && !this.closing && !this.processFailed) {
-              this.fallbackChunkIds.clear();
-              activePrompt.lastPromptResponseWireSeq = null;
-              activePrompt.crossedEndTurn = false;
-              activePrompt.replyState = "idle";
-              activePrompt.lastPromptAssistantText = "";
-              activePrompt.lastPromptToolCallCount = 0;
-              activePrompt.wirePromptsInFlight += 1;
-              nextPrompt = wakeup.prompt;
-              continue;
-            }
+          const steered = await this.takeSteerWakeup(activePrompt);
+          if (steered) {
+            nextPrompt = steered.next;
+            continue;
           }
-          activePrompt.wakeupForSteer = null;
-          const state = response.stopReason === "cancelled" ? "canceled" : "completed";
-          if (response.stopReason === "end_turn" && this.shouldDeferTurn(activePrompt)) {
+          const stopReason = await this.stopReasonAfterSteer(activePrompt, response.stopReason);
+          const state = stopReason === "cancelled" ? "canceled" : "completed";
+          if (stopReason === "end_turn" && this.shouldDeferTurn(activePrompt)) {
             await this.settleDeferredPrompt(activePrompt);
             return;
           }
-          const resolved = this.resolveTurnOutcome(
-            activePrompt,
-            state,
-            undefined,
-            response.stopReason,
-          );
+          const resolved = this.resolveTurnOutcome(activePrompt, state, undefined, stopReason);
           this.finishPromptTurn(turnId, resolved.state, resolved.error);
           return;
         } catch (error) {
@@ -1081,6 +1071,43 @@ class AcpRuntime {
     void settled.finally(() => {
       if (this.activePrompt?.turnId === turnId) this.activePrompt = null;
     });
+  }
+
+  /**
+   * After a sleeping prompt answers, the steered message the turn continues with: its prompt to
+   * send after a cancel, or, when it was sent without one, its pending answer.
+   */
+  private async takeSteerWakeup(
+    active: ActivePrompt,
+  ): Promise<{ next: ContentBlock[] | Promise<PromptResponse> } | null> {
+    const wakeup = active.wakeupForSteer;
+    if (!wakeup || active.cancelling || this.closing || this.processFailed) return null;
+    active.wakeupForSteer = null;
+    const cancelOk = wakeup.response ? true : await wakeup.cancel;
+    if (!cancelOk || active.cancelling || this.closing || this.processFailed) return null;
+    active.lastPromptResponseWireSeq = null;
+    active.crossedEndTurn = false;
+    active.replyState = "idle";
+    if (!wakeup.response) {
+      // A prompt sent without a cancel may already have answered; its text and tools were
+      // counted from when it was sent.
+      this.fallbackChunkIds.clear();
+      active.lastPromptAssistantText = "";
+      active.lastPromptToolCallCount = 0;
+    }
+    active.wirePromptsInFlight += 1;
+    return { next: wakeup.response ?? wakeup.prompt };
+  }
+
+  /**
+   * Stopped after a message went out without a cancel: that prompt is the one the stop cancels,
+   * so the turn ends on its answer, and the answer cannot reach a later turn.
+   */
+  private async stopReasonAfterSteer(active: ActivePrompt, stopReason: string): Promise<string> {
+    const steered = active.wakeupForSteer;
+    active.wakeupForSteer = null;
+    if (!steered?.response || this.closing || this.processFailed) return stopReason;
+    return (await steered.response.catch(() => null))?.stopReason ?? "cancelled";
   }
 
   async interrupt(): Promise<boolean> {
@@ -2309,11 +2336,22 @@ class AcpRuntime {
     }
     return (
       active.inFlightReplyState === "settled" &&
-      this.liveOpenToolIds.size > 0 &&
-      !this.hasQualifyingOpenTools() &&
+      this.isAsleepOnOpenTools() &&
       this.permissions.size === 0 &&
       this.pendingCompactions.size === 0
     );
+  }
+
+  /** Every open tool is one a prompt may sleep on, such as a background command or a timer. */
+  private isAsleepOnOpenTools(): boolean {
+    if (this.liveOpenToolIds.size === 0) return false;
+    const sleepsOn = this.options.options.acpOptions?.deferTurnOnRunningTools?.sleepsOn;
+    for (const id of this.liveOpenToolIds) {
+      const snapshot = this.toolCalls.get(id)?.presentation;
+      if (!snapshot) return false;
+      if (sleepsOn ? !sleepsOn(snapshot) : this.toolKeepsTurnOpen(snapshot)) return false;
+    }
+    return true;
   }
 
   private steerSleepingPrompt(
@@ -2346,6 +2384,18 @@ class AcpRuntime {
       clientMessageId: input.prompt.clientMessageId,
       result: { type: "steer", turnId: active.turnId },
     });
+    if (this.options.options.acpOptions?.deferTurnOnRunningTools?.steerWithoutCancel) {
+      // The agent ends the sleeping prompt itself when a new one arrives, and its background
+      // work keeps running; session/cancel would kill that work.
+      active.lastPromptAssistantText = "";
+      active.lastPromptToolCallCount = 0;
+      const response = this.call(
+        this.connection.prompt({ sessionId: this.nativeSessionId, prompt }),
+      );
+      response.catch(() => undefined);
+      active.wakeupForSteer = { prompt, response };
+      return;
+    }
     // Cancel the sleeping wire prompt (e.g. an agy one-shot schedule timer) so prompt()'s loop
     // awaits this cancel before delivering the steer prompt into the same turn.
     const cancel = this.call(this.connection.cancel({ sessionId: this.nativeSessionId })).then(
@@ -2389,8 +2439,7 @@ class AcpRuntime {
       return;
     }
     if (
-      this.liveOpenToolIds.size > 0 &&
-      !this.hasQualifyingOpenTools() &&
+      this.isAsleepOnOpenTools() &&
       this.permissions.size === 0 &&
       this.pendingCompactions.size === 0
     ) {
