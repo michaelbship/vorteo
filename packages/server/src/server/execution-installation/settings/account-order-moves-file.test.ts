@@ -2,6 +2,7 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node
 import os from "node:os";
 import path from "node:path";
 import { afterEach, expect, test } from "vitest";
+import { InstallationSettingsSchema } from "@getpaseo/protocol/installation-settings";
 import { ACCOUNT_ORDER_MOVES_SETTINGS_FILE } from "./account-order-moves-file.js";
 import { SettingsEnvironmentFake } from "./fakes.js";
 import { createSettingsJournal } from "./runtime.js";
@@ -57,4 +58,27 @@ test("an installation that never sets it gets no extra file", async () => {
   ]);
   await service.reconcile();
   expect(existsSync(path.join(directory, ACCOUNT_ORDER_MOVES_SETTINGS_FILE))).toBe(false);
+});
+
+test("an older coordinator's strict settings parser still loads state.json and backups", async () => {
+  const { directory } = await savedWithMoves();
+  // The settings schema without the new key is exactly what an older coordinator validates.
+  const OlderSettings = InstallationSettingsSchema.omit({ accountOrderMoves: true });
+  const parseOlder = (snapshot: { settings: unknown; conflicts?: { candidates: object } }) => {
+    if (snapshot.settings !== null) OlderSettings.parse(snapshot.settings);
+    for (const candidate of Object.values(snapshot.conflicts?.candidates ?? {}))
+      OlderSettings.parse(candidate);
+  };
+  const state = JSON.parse(readFileSync(path.join(directory, "state.json"), "utf8"));
+  expect(() => parseOlder(state)).not.toThrow();
+  const backups = path.join(directory, "backups");
+  for (const file of readdirSync(backups)) {
+    const backup = JSON.parse(readFileSync(path.join(backups, file), "utf8"));
+    expect(() => parseOlder(backup.previous)).not.toThrow();
+    for (const observed of Object.values(backup.observations ?? {}))
+      expect(() => OlderSettings.parse(observed)).not.toThrow();
+  }
+  // Control: with the key inline, the older parser refuses the settings.
+  const inline = { ...state.settings, accountOrderMoves: { enabled: true, afterLast: "ask" } };
+  expect(() => OlderSettings.parse(inline)).toThrow();
 });

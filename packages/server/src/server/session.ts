@@ -370,7 +370,6 @@ import type { ForgeService } from "../services/forge-service.js";
 import type { ProviderUsageService } from "../services/quota-fetcher/service.js";
 import type { ProviderQuotaObservationService } from "../services/quota-fetcher/governor-service.js";
 import type { ProviderResetService } from "../services/quota-fetcher/reset-service.js";
-import type { AccountOrderStore } from "./agent/account-order/store.js";
 import type { AccountOrderStatus } from "@getpaseo/protocol/account-order";
 import {
   activeWorkspaceRecords,
@@ -745,8 +744,6 @@ export interface SessionOptions {
   providerQuotaObservationService?: Pick<ProviderQuotaObservationService, "read">;
   providerResetService?: ProviderResetService;
   providerLoginService?: ProviderLoginService;
-  /** The owner's account order; absent on daemons that do not keep one. */
-  accountOrderStore?: AccountOrderStore;
   /** What the move rule sees for each row of the order; absent on daemons that do not report it. */
   readAccountOrderStatus?: (model?: string) => Promise<AccountOrderStatus>;
   hubExecutionAgents?: HubExecutionAgents;
@@ -1143,7 +1140,6 @@ export class Session {
       providerQuotaObservationService,
       providerResetService,
       providerLoginService,
-      accountOrderStore,
       readAccountOrderStatus,
       serviceProxy,
       scriptRuntimeStore,
@@ -1370,9 +1366,7 @@ export class Session {
       emit: (msg) => this.emit(msg),
       runtime: pluginRuntime,
       logger: this.sessionLogger,
-      accountOrderStore,
       readAccountOrderStatus,
-      isOwnerApp: () => isOwnerAppClient(this.clientType),
     });
     this.speechModelsSession = new SpeechModelsSession({
       emit: (msg) => this.emit(msg),
@@ -4184,9 +4178,6 @@ export class Session {
         return this.providerCatalogSession.handleProviderQuotaObservationRequest(msg);
       case "usage.list_reports.request":
         return this.usageSession.handleListReports(msg);
-      case "usage.account_order.get.request":
-      case "usage.account_order.set.request":
-        return this.usageSession.handleAccountOrder(msg);
       case "usage.account_order.status.request":
         return this.usageSession.handleAccountOrderStatus(msg);
       default:

@@ -2,7 +2,6 @@ import { expect, test } from "vitest";
 import { MutableDaemonConfigSchema } from "@getpaseo/protocol/messages";
 import type { ProviderUsageListResult } from "../../../services/quota-fetcher/service.js";
 import { createAccountOrderTurnPreparer } from "../account-order/owner-send.js";
-import { AccountOrderStore } from "../account-order/store.js";
 import {
   sendPromptToAgent,
   startAgentRun,
@@ -4304,20 +4303,23 @@ test("an idle owner send records the automatic account move before dispatch", as
       },
     },
   });
-  const order = new AccountOrderStore({ paseoHome: workdir });
-  await order.write({
-    expectedRevision: null,
-    order: {
-      version: 1,
-      enabled: true,
-      rows: [
-        { account: "claude" },
-        { account: "installation-account/33333333-3333-4333-8333-333333333333" },
-        { account: "installation-account/11111111-1111-4111-8111-111111111111" },
-      ],
-      afterLast: "wait",
-    },
-  });
+  // The order as the move rule reads it from Settings: Home, then Paid, then Studio.
+  const order = {
+    read: async () => ({
+      kind: "stored" as const,
+      revision: 1,
+      order: {
+        version: 1 as const,
+        enabled: true,
+        rows: [
+          { account: "claude" },
+          { account: "installation-account/33333333-3333-4333-8333-333333333333" },
+          { account: "installation-account/11111111-1111-4111-8111-111111111111" },
+        ],
+        afterLast: "wait" as const,
+      },
+    }),
+  };
   const fetchedAt = new Date(now).toISOString();
   const readUsage = (): ProviderUsageListResult => ({
     fetchedAt,

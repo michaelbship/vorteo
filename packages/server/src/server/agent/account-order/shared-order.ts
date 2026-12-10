@@ -6,7 +6,19 @@ import {
 } from "@getpaseo/protocol/account-order";
 import { UNSET_ACCOUNT_ORDER_MOVES } from "@getpaseo/protocol/installation-settings";
 import type { MutableDaemonConfig } from "@getpaseo/protocol/messages";
-import type { AccountOrderReading } from "./store.js";
+
+/** The order as the move rule reads it; there is always one, possibly with moves off. */
+export interface AccountOrderReading {
+  readonly kind: "stored";
+  /** Changes whenever the order or its setting changes. */
+  readonly revision: number;
+  readonly order: AccountOrder;
+}
+
+/** Where the move rule, the status read and the end-of-order decision read the order. */
+export interface AccountOrderSource {
+  read(): Promise<AccountOrderReading>;
+}
 
 /**
  * The owner's one account order, as this daemon sees it. Settings orders provider families by
@@ -59,6 +71,6 @@ function orderRevision(order: AccountOrder): number {
 }
 
 /** The order source the move rule, the status read and the end-of-order decision read. */
-export function createSharedAccountOrder(getConfig: () => MutableDaemonConfig) {
-  return { read: async (): Promise<AccountOrderReading> => readSharedAccountOrder(getConfig()) };
+export function createSharedAccountOrder(getConfig: () => MutableDaemonConfig): AccountOrderSource {
+  return { read: async () => readSharedAccountOrder(getConfig()) };
 }

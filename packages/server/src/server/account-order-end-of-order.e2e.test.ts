@@ -132,3 +132,76 @@ test("isolated Host asks once for three threads held at the end of the order", a
     await fixture.close();
   }
 });
+
+test("isolated Host moves nothing on a late answer after the account came back", async () => {
+  const spareTurns: string[] = [];
+  const fixture = await startAccountOrderHost({
+    afterLast: "ask",
+    spare: { onStartTurn: (prompt) => spareTurns.push(promptText(prompt)) },
+  });
+  const { host, browser, agent: queued, quota, workspace } = fixture;
+  try {
+    const manager = host.daemon.agentManager;
+    const storage = host.daemon.agentStorage;
+    const openQuestions = async () =>
+      (await storage.list()).flatMap((record) =>
+        (record.questions ?? [])
+          .filter((question) => question.status === "open")
+          .map((question) => ({ agentId: record.id, question })),
+      );
+    const enqueue = (agentId: string, id: string) =>
+      browser.mutateMessageQueue(agentId, {
+        kind: "enqueue",
+        operationId: `enqueue-${id}`,
+        messageId: `message-${id}`,
+        text: "Continue the queued fixture task.",
+        attachments: [],
+      });
+
+    // Episode 1: Home and Studio are out; the queued thread is held and one question is asked.
+    quota.homeRemaining = 0;
+    quota.studioRemaining = 0;
+    await enqueue(queued.id, "first");
+    await vi.waitFor(async () => expect(await openQuestions()).toHaveLength(1), { timeout: 5000 });
+    const [{ agentId: anchor, question: first }] = await openQuestions();
+    console.log(`[episode 1] ${first.why}`);
+
+    // Home resets and the thread can continue there. The owner answers the old question late.
+    quota.homeRemaining = 60;
+    console.log("[fixture quota] Home is back to 60%. The owner answers: Use Spare.");
+    await browser.answerAgentQuestion(anchor, first.id, "Use Spare for these threads", {
+      optionIds: ["use:claude-spare"],
+      source: "option",
+    });
+    await manager.flush();
+    expect(manager.getAgent(queued.id)?.provider ?? "claude").toBe("claude");
+    expect(spareTurns).toEqual([]);
+    const journal = (await storage.get(queued.id))?.journal ?? [];
+    expect(journal.some(({ text }) => text.includes("owner chose Spare"))).toBe(false);
+    console.log("[late answer] nothing moved; the thread stays on Home");
+
+    // Episode 2: Home runs out again. A new thread is held and gets a new question of its own.
+    quota.homeRemaining = 0;
+    const second = await browser.createAgent({
+      provider: "claude",
+      cwd: workspace,
+      title: "Fixture second episode",
+      modeId: "default",
+      model: ACCOUNT_ORDER_FIXTURE_MODEL,
+    });
+    await enqueue(second.id, "second");
+    await vi.waitFor(
+      async () => {
+        const open = await openQuestions();
+        expect(open).toHaveLength(1);
+        expect(open[0]?.question.id).not.toBe(first.id);
+      },
+      { timeout: 5000 },
+    );
+    const [{ question: next }] = await openQuestions();
+    console.log(`[episode 2] a new question: ${next.why}`);
+    expect(spareTurns).toEqual([]);
+  } finally {
+    await fixture.close();
+  }
+});

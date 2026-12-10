@@ -3,6 +3,7 @@ import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { router } from "expo-router";
 import type { AccountOrderRowStatus, AccountOrderStatus } from "@getpaseo/protocol/account-order";
+import { accountOrderLines } from "./account-order-lines";
 import { Button } from "@/components/ui/button";
 import { buildSettingsSectionRoute } from "@/utils/host-routes";
 import type { QuotaAccount } from "./global-quota";
@@ -33,8 +34,7 @@ export function AccountOrderCard({
   // estimate used is retired and a guess could disagree with real moves; to close: none needed
   // once every daemon reports the status read.
   if (status.rows.length === 0) return null;
-  const now = status.rows.find((row) => row.account === status.now);
-  const next = status.rows.find((row) => row.account === status.next);
+  const lines = accountOrderLines(status, nameOf);
   return (
     <View style={styles.card} testID="account-order-card">
       <View style={styles.headerRow}>
@@ -43,11 +43,21 @@ export function AccountOrderCard({
           {status.enabled ? "Moving in order" : "Off"}
         </Text>
       </View>
-      <Text style={styles.nowLine} numberOfLines={1} testID="account-order-now">
-        {now ? `Now: ${nameOf(now)}` : "Now: no account in the order has room"}
+      <Text style={styles.nowLine} numberOfLines={1} testID="account-order-threads-on">
+        {lines.threadsOn}
+      </Text>
+      <Text style={styles.nextLine} numberOfLines={1} testID="account-order-now">
+        {lines.firstWithRoom}
       </Text>
       <Text style={styles.nextLine} numberOfLines={2} testID="account-order-next">
-        {next ? `Next: ${nameOf(next)}` : "Next: none with room"}
+        {lines.nextWithRoom}
+      </Text>
+      {/* KNOWN-LIMITATION(account-order-no-move-back): threads never move back up the order after
+          the earlier account recovers; accepted because a move back would spend that account's
+          fresh room behind the owner's back and could bounce threads; to close: an owner-chosen
+          "move back" control on the moved thread. */}
+      <Text style={styles.hint} numberOfLines={2} testID="account-order-stays">
+        {lines.stays}
       </Text>
       {status.model ? (
         <Text style={styles.hint} numberOfLines={1}>{`Judged for ${status.model}`}</Text>
@@ -150,7 +160,7 @@ function StatusRow({
               style={[styles.marker, marker === "now" && styles.markerNow]}
               testID={`account-order-marker-${id}`}
             >
-              {marker === "now" ? "Now" : "Next"}
+              {marker === "now" ? "First" : "Next"}
             </Text>
           ) : null}
           {row.threads > 0 ? (

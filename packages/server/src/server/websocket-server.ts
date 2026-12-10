@@ -140,7 +140,6 @@ import {
 import { ProviderUsageService } from "../services/quota-fetcher/service.js";
 import type { ProviderQuotaObservationService } from "../services/quota-fetcher/governor-service.js";
 import { ProviderResetService } from "../services/quota-fetcher/reset-service.js";
-import type { AccountOrderStore } from "./agent/account-order/store.js";
 import type { AccountOrderStatus } from "@getpaseo/protocol/account-order";
 import { ResetCreditStore } from "../services/quota-fetcher/reset-store.js";
 import { getProcessMemoryDiagnostics, getProcessUptimeSeconds } from "./process-diagnostics.js";
@@ -241,8 +240,6 @@ interface WebSocketServerConfig {
   daemonStatusRpc?: boolean;
   relayConfig?: boolean;
   startPaused?: boolean;
-  /** The owner's account order, shared with the daemon that moves threads along it. */
-  accountOrderStore?: AccountOrderStore;
   readAccountOrderStatus?: (model?: string) => Promise<AccountOrderStatus>;
 }
 
@@ -719,7 +716,6 @@ export class VoiceAssistantWebSocketServer {
   private containerMarker: boolean | undefined;
   private readonly coordinatorBootstrap: SessionOptions["coordinatorBootstrap"];
   private readonly maintenanceRestart: SessionOptions["maintenanceRestart"];
-  private readonly accountOrderStore: AccountOrderStore | undefined;
   private readonly readAccountOrderStatus:
     | ((model?: string) => Promise<AccountOrderStatus>)
     | undefined;
@@ -822,7 +818,6 @@ export class VoiceAssistantWebSocketServer {
     this.workspaceSetupRuntime = workspaceSetupRuntime;
     this.coordinatorBootstrap = wsConfig.coordinatorBootstrap;
     this.maintenanceRestart = wsConfig.maintenanceRestart;
-    this.accountOrderStore = wsConfig.accountOrderStore;
     this.readAccountOrderStatus = wsConfig.readAccountOrderStatus;
     this.advertiseDaemonStatusRpc = wsConfig.daemonStatusRpc !== false;
     this.advertiseRelayConfig = wsConfig.relayConfig !== false;
@@ -2140,7 +2135,6 @@ export class VoiceAssistantWebSocketServer {
       providerQuotaObservationService: this.providerQuotaObservationService,
       providerResetService: this.providerResetService,
       providerLoginService: this.providerLoginService,
-      accountOrderStore: this.accountOrderStore,
       readAccountOrderStatus: this.readAccountOrderStatus,
       hubExecutionAgents: options.hubExecutionAgents,
       hubRelationships: options.hubRelationships,
@@ -2726,8 +2720,6 @@ export class VoiceAssistantWebSocketServer {
         providerUsageList: true,
         providerResetManagement: true,
         providerResetCreditSelection: true,
-        // COMPAT(accountOrder): added 2026-12-08, remove gate after 2027-06-08.
-        accountOrder: this.accountOrderStore !== undefined,
         // COMPAT(accountOrderStatus): added 2026-12-09, remove gate after 2027-06-09.
         accountOrderStatus: this.readAccountOrderStatus !== undefined,
         codexAccountCreation: true,

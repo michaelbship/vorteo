@@ -2,23 +2,14 @@ import { z } from "zod";
 import { AccountRefSchema } from "./account-quota-policy.js";
 
 /**
- * The owner's account order: the accounts that threads move along, first to last, when
- * the account they run on is about to run out. An account left out of the order takes no moved
- * thread, and a thread on it stays where it is. A thread moves only to rows of its own provider:
- * arriving on another provider needs a model chosen for the thread there, which a later design
- * (a profile that names models on several providers) provides, so this version stores none.
+ * The owner's account order: the accounts that threads move along, first to last, when the
+ * account they run on is about to run out. A thread moves only to rows of its own provider.
  *
- * Each daemon keeps its own order (Host and Dev separately), in its own file beside config.json
- * and never inside it: a daemon from before this feature validates config.json strictly and
- * would refuse to start with an unknown key, and the account quota policy's later versions read
- * as unusable to older daemons, which then refuse every worker placement. An older daemon never
- * reads the order's file, so rolling back needs no preparation. Clearing the order restores the
- * behaviour from before the feature and retains its revision to guard against stale writes.
- *
- * Two shapes, as for the account quota policy. The wire shape checks only that the order is an
- * object with a numeric `version`, so a later version stays readable to clients. A daemon accepts
- * a change only in the strict, bounded version 1 shape below; readers treat any other version,
- * or a version 1 order that fails that shape, as unusable, which means no thread moves.
+ * There is one order for the installation: Settings > Accounts orders provider families and the
+ * accounts within each, and each daemon reads it from its accounts' projected `order`. Whether
+ * threads move and what happens after the last account come from the shared `accountOrderMoves`
+ * setting. The per-daemon order and its get and set requests are retired; they never shipped.
+ * The version 1 shape below is what the move rule judges.
  */
 
 export const ACCOUNT_ORDER_VERSION = 1;
@@ -78,64 +69,6 @@ export const AccountOrderSchema = z.strictObject({
   afterLast: z.enum(ACCOUNT_ORDER_AFTER_LAST_CHOICES),
 });
 export type AccountOrder = z.infer<typeof AccountOrderSchema>;
-
-export const AccountOrderWireSchema = z.object({ version: z.number() }).passthrough();
-export type AccountOrderWire = z.infer<typeof AccountOrderWireSchema>;
-
-/** Checks an order before anything is written; throws a readable error naming the problems. */
-export function parseAccountOrder(value: unknown): AccountOrder {
-  const parsed = AccountOrderSchema.safeParse(value);
-  if (parsed.success) return parsed.data;
-  const problems = parsed.error.issues
-    .slice(0, 5)
-    .map((issue) => `${issue.path.join(".") || "order"}: ${issue.message}`);
-  throw new Error(`Invalid account order: ${problems.join("; ")}`);
-}
-
-/*
- * COMPAT(accountOrder): added 2026-12-08, retain until 2027-06-08. Read and change the
- * owner's account order. Only daemons advertising the `accountOrder` feature accept
- * these; older clients never send them.
- */
-export const AccountOrderGetRequestSchema = z.object({
-  type: z.literal("usage.account_order.get.request"),
-  requestId: z.string(),
-});
-
-export const AccountOrderSetRequestSchema = z.object({
-  type: z.literal("usage.account_order.set.request"),
-  requestId: z.string(),
-  /** The whole order, or null to clear it. */
-  order: AccountOrderWireSchema.nullable(),
-  /** The revision returned by the last read, including when the order was cleared. */
-  expectedRevision: z.number().int().nonnegative().nullable(),
-});
-
-const AccountOrderStatePayloadSchema = z.object({
-  requestId: z.string(),
-  /** The stored order, or null when none is stored. */
-  order: AccountOrderWireSchema.nullable(),
-  /** Increases when the order changes or is cleared. Null when no revision could be read. */
-  revision: z.number().int().nonnegative().nullable(),
-  /**
-   * Why a stored order cannot be used, when this daemon cannot read it: a later version, or a
-   * file that fails the version 1 shape. Null when the order is usable or absent. An unusable
-   * order moves no thread.
-   */
-  problem: z.string().nullable(),
-});
-
-export const AccountOrderGetResponseSchema = z.object({
-  type: z.literal("usage.account_order.get.response"),
-  payload: AccountOrderStatePayloadSchema,
-});
-
-export const AccountOrderSetResponseSchema = z.object({
-  type: z.literal("usage.account_order.set.response"),
-  payload: AccountOrderStatePayloadSchema,
-});
-
-export type AccountOrderState = Omit<z.infer<typeof AccountOrderStatePayloadSchema>, "requestId">;
 
 /*
  * COMPAT(accountOrderStatus): added 2026-12-09, retain until 2027-06-09. What the move rule

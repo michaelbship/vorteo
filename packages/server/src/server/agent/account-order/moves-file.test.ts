@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, expect, test } from "vitest";
 import type { MutableDaemonConfig } from "@getpaseo/protocol/messages";
 import { DaemonConfigStore } from "../../daemon-config-store.js";
+import { PersistedConfigSchema } from "../../persisted-config.js";
 import { ACCOUNT_ORDER_MOVES_FILE, readAccountOrderMovesFile } from "./moves-file.js";
 
 const homes: string[] = [];
@@ -71,4 +72,20 @@ test("an unreadable file leaves moves off", async () => {
     enabled: false,
     afterLast: "wait",
   });
+});
+
+test("an older daemon's strict config parser still loads what this daemon wrote", async () => {
+  const paseoHome = tempHome();
+  const store = new DaemonConfigStore(paseoHome, initial());
+  await store.patch({ accountOrderMoves: { enabled: true, afterLast: "ask" } });
+  await store.patch({ autoArchiveAfterMerge: true });
+  const written = JSON.parse(readFileSync(path.join(paseoHome, "config.json"), "utf8"));
+  // The persisted schema has no accountOrderMoves key, so it parses exactly as an older one.
+  expect(PersistedConfigSchema.safeParse(written).success).toBe(true);
+  // Control: the same file with the key inline is refused, as an older daemon refuses it.
+  const inline = {
+    ...written,
+    daemon: { ...written.daemon, accountOrderMoves: { enabled: true, afterLast: "ask" } },
+  };
+  expect(PersistedConfigSchema.safeParse(inline).success).toBe(false);
 });

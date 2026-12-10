@@ -20,7 +20,7 @@ import { quotaAccounts } from "./global-quota";
 import type { ProviderUsage, ProviderUsageView } from "./types";
 
 // One list: the owner orders accounts in Settings > Accounts, the picker lists them in that order
-// and Quotas shows Now and Next from the host's status read. The coordinator and the host are
+// and Quotas shows where threads are, the first and next with room, from the host's status read. The coordinator and the host are
 // fakes over synthetic accounts; module mocks are whole replacements, never partial.
 
 vi.mock("expo-router", () => ({
@@ -429,8 +429,13 @@ test("the owner orders accounts in Settings; the picker and Quotas follow the sa
     // wait on it; Endgame lacks the model; Studio is next.
     await page.getByTestId("provider-family-open-claude").click();
     await expect.element(page.getByTestId("settings-account-order-claude")).toBeVisible();
-    await expect.poll(() => text("account-order-now")).toBe("Now: Spare");
-    expect(text("account-order-next")).toBe("Next: Personal");
+    await expect.poll(() => text("account-order-now")).toBe("First with room: Spare");
+    expect(text("account-order-next")).toBe("Next with room: Personal");
+    // Where threads are is the daemon's own count, not the first account with room.
+    expect(text("account-order-threads-on")).toBe("Threads on: Personal (2)");
+    expect(text("account-order-stays")).toBe(
+      "Threads stay on their account until it runs low; they never move back up the order.",
+    );
     await page.screenshot({ path: `${pictures}-1-before.png` });
 
     // 2. Personal to the top, moves on, ask at the end of the order.
@@ -454,8 +459,8 @@ test("the owner orders accounts in Settings; the picker and Quotas follow the sa
     // 3. The host picks up the settings: Quotas names Personal now and skips Spare (resets in
     // 15 minutes) and Endgame (no such model), so Studio is next. Codex cannot move.
     await page.getByTestId("refresh-host").click();
-    await expect.poll(() => text("account-order-now")).toBe("Now: Personal");
-    expect(text("account-order-next")).toBe("Next: Studio");
+    await expect.poll(() => text("account-order-now")).toBe("First with room: Personal");
+    expect(text("account-order-next")).toBe("Next with room: Studio");
     expect(text("account-order-state")).toBe("Moving in order");
     expect(text("account-order-reason-claude-spare")).toContain("within 15 minutes");
     expect(text("account-order-reason-claude-endgame")).toBe(`Does not offer ${MODEL}`);

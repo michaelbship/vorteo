@@ -215,10 +215,6 @@ import {
   ProviderResetConfirmResponseSchema,
 } from "./provider-reset.js";
 import {
-  AccountOrderGetRequestSchema,
-  AccountOrderSetRequestSchema,
-  AccountOrderGetResponseSchema,
-  AccountOrderSetResponseSchema,
   AccountOrderStatusRequestSchema,
   AccountOrderStatusResponseSchema,
 } from "./account-order.js";
@@ -4437,8 +4433,6 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   ProviderResetReadRequestSchema,
   ProviderResetPrepareRequestSchema,
   ProviderResetConfirmRequestSchema,
-  AccountOrderGetRequestSchema,
-  AccountOrderSetRequestSchema,
   AccountOrderStatusRequestSchema,
   CodexAccountCreateRequestSchema,
   ClaudeAccountCreateRequestSchema,
@@ -5001,9 +4995,6 @@ export const ServerInfoStatusPayloadSchema = z
         providerUsageList: z.boolean().optional(),
         providerResetManagement: z.boolean().optional(),
         providerResetCreditSelection: z.boolean().optional(),
-        // COMPAT(accountOrder): added 2026-12-08, remove gate after 2027-06-08. The daemon
-        // stores the owner's account order (usage.account_order.get/set).
-        accountOrder: z.boolean().optional(),
         // COMPAT(accountOrderStatus): added 2026-12-09, remove gate after 2027-06-09. The daemon
         // reports what its move rule sees for each row (usage.account_order.status).
         accountOrderStatus: z.boolean().optional(),
@@ -9143,8 +9134,6 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   ProviderResetReadResponseSchema,
   ProviderResetPrepareResponseSchema,
   ProviderResetConfirmResponseSchema,
-  AccountOrderGetResponseSchema,
-  AccountOrderSetResponseSchema,
   AccountOrderStatusResponseSchema,
   UsageListReportsUpdateMessageSchema,
   UsageListReportsResponseMessageSchema,

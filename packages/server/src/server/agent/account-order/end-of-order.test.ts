@@ -1,15 +1,20 @@
+import { randomUUID } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import type { AccountOrderAfterLastChoice } from "@getpaseo/protocol/account-order";
-import type { QuestionMutation } from "@getpaseo/protocol/agent-questions";
+import type { AgentQuestion, QuestionMutation } from "@getpaseo/protocol/agent-questions";
 import { createTestLogger } from "../../test-fixtures/reconciliation-registries.js";
 import { QuestionError } from "../questions/model.js";
 import { EndOfOrderDecisions, type EndOfOrderPorts } from "./end-of-order.js";
 
 const RESET = "2026-12-10T20:00:00.000Z";
-const SPARE = { providerId: "claude-spare", label: "Spare" };
+const SPARE = {
+  providerId: "claude-spare",
+  label: "Spare",
+  note: "Extra usage is on: this account may be billed per use.",
+};
 
 let home: string;
 beforeEach(() => {
@@ -19,17 +24,23 @@ afterEach(() => {
   rmSync(home, { recursive: true, force: true });
 });
 
-function fakePorts(choice: AccountOrderAfterLastChoice | null = "ask") {
+function fakePorts(initialChoice: AccountOrderAfterLastChoice | null = "ask") {
   const asked: { agentId: string; mutation: QuestionMutation }[] = [];
   const closed: string[] = [];
   const journal: { agentId: string; text: string }[] = [];
   const moves: { agentId: string; provider: string; returnAfter: string | null }[] = [];
   const providers = new Map<string, string>();
+  /** Threads the move rule no longer holds: their account reset, or they moved on their own. */
+  const released = new Set<string>();
+  const questions = new Map<string, AgentQuestion>();
+  const controls = { choice: initialChoice, now: Date.parse("2026-12-10T12:00:00.000Z") };
   const ports: EndOfOrderPorts = {
     paseoHome: home,
     logger: createTestLogger(),
-    now: () => Date.parse("2026-12-10T12:00:00.000Z"),
-    readEndOfOrderChoice: async () => choice,
+    now: () => controls.now,
+    readEndOfOrderChoice: async () => controls.choice,
+    judge: async (agentId) => ({ held: !released.has(agentId), choices: [SPARE] }),
+    readQuestion: async (_agentId, questionId) => questions.get(questionId) ?? null,
     ask: async (agentId, mutation) => {
       asked.push({ agentId, mutation });
     },
@@ -41,12 +52,23 @@ function fakePorts(choice: AccountOrderAfterLastChoice | null = "ask") {
       journal.push({ agentId, text });
     },
     currentProvider: async (agentId) => providers.get(agentId) ?? "claude",
+    // As in the daemon: the thread is judged again first and moves only while still held.
     useAccount: async ({ agentId, provider, returnAfter }) => {
+      if (released.has(agentId)) return "not-held";
       moves.push({ agentId, provider, returnAfter });
-      return true;
+      return "moved";
     },
   };
-  return { ports, asked, closed, journal, moves, providers };
+  return { ports, asked, closed, journal, moves, providers, released, questions, controls };
+}
+
+function useSpare(questionId: string) {
+  return {
+    questionId,
+    answer: "Use Spare for these threads",
+    answeredBy: "browser:test",
+    optionIds: ["use:claude-spare"],
+  };
 }
 
 function held(agentId: string, choices = [SPARE]) {
@@ -77,7 +99,7 @@ test("ask me raises one shared question and applies a use answer to every held t
     { agentId: "a", provider: "claude-spare", returnAfter: RESET },
     { agentId: "b", provider: "claude-spare", returnAfter: RESET },
   ]);
-  // A retried answer finds no open decision and is left to the thread.
+  // A retried answer finds the question closed: it is kept, and nothing moves again.
   expect(
     await decisions.answer("a", {
       questionId: ask.id,
@@ -85,7 +107,7 @@ test("ask me raises one shared question and applies a use answer to every held t
       answeredBy: "browser:test",
       optionIds: ["use:claude-spare"],
     }),
-  ).toBeNull();
+  ).toEqual([]);
   expect(fake.moves).toHaveLength(2);
 });
 
@@ -168,4 +190,142 @@ test("a thread that moved before the verdict arrived is not held", async () => {
   await new EndOfOrderDecisions(fake.ports).noteWaiting(held("a"));
   expect(fake.asked).toEqual([]);
   expect(fake.journal).toEqual([]);
+});
+
+test("a late answer moves nothing for threads whose account came back", async () => {
+  const fake = fakePorts();
+  const decisions = new EndOfOrderDecisions(fake.ports);
+  await decisions.noteWaiting(held("a"));
+  await decisions.noteWaiting(held("b"));
+  const id = fake.asked[0]!.mutation.id;
+  // Home resets and "a" continues there before the owner answers.
+  fake.released.add("a");
+  await decisions.answer("a", useSpare(id));
+  expect(fake.moves.map(({ agentId }) => agentId)).toEqual(["b"]);
+  expect(
+    fake.journal.some(({ agentId, text }) => agentId === "a" && text.includes("could not")),
+  ).toBe(false);
+});
+
+test("the question closes when the reset passes, and the next episode gets its own", async () => {
+  const fake = fakePorts();
+  const decisions = new EndOfOrderDecisions(fake.ports);
+  await decisions.noteWaiting(held("a"));
+  const first = fake.asked[0]!.mutation.id;
+
+  fake.controls.now = Date.parse(RESET) + 60_000;
+  await decisions.sweep();
+  expect(fake.asked.at(-1)?.mutation).toEqual({ operation: "withdraw", id: first });
+
+  const tomorrow = "2026-12-11T20:00:00.000Z";
+  await decisions.noteWaiting({ ...held("c"), earliestResetAt: tomorrow });
+  const second = fake.asked.at(-1)!.mutation;
+  expect(second.operation).toBe("ask");
+  expect(second.id).not.toBe(first);
+  expect(second.operation === "ask" && second.why).toContain("1 thread is held");
+
+  // An answer to yesterday's question moves nothing and says so.
+  await decisions.answer("a", useSpare(first));
+  expect(fake.moves).toEqual([]);
+  expect(fake.journal.at(-1)?.text).toContain("already closed");
+});
+
+test("the question closes when no listed thread is held any more", async () => {
+  const fake = fakePorts();
+  const decisions = new EndOfOrderDecisions(fake.ports);
+  await decisions.noteWaiting(held("a"));
+  await decisions.noteWaiting(held("b"));
+  const id = fake.asked[0]!.mutation.id;
+  fake.released.add("a");
+  await decisions.sweep();
+  expect(fake.asked.at(-1)?.mutation).toMatchObject({ operation: "update", id });
+  fake.released.add("b");
+  await decisions.sweep();
+  expect(fake.asked.at(-1)?.mutation).toEqual({ operation: "withdraw", id });
+});
+
+test("an answer after moves were turned off or set to wait moves nothing and says so", async () => {
+  for (const choice of [null, "wait"] as const) {
+    const fake = fakePorts();
+    const decisions = new EndOfOrderDecisions(fake.ports);
+    await decisions.noteWaiting(held("a"));
+    const id = fake.asked[0]!.mutation.id;
+    fake.controls.choice = choice;
+    await decisions.answer("a", useSpare(id));
+    expect(fake.moves).toEqual([]);
+    expect(fake.closed).toEqual(["a"]);
+    expect(fake.journal.at(-1)?.text).toContain("so nothing moved");
+  }
+});
+
+test("a setting change closes the open question at the next sweep", async () => {
+  const fake = fakePorts();
+  const decisions = new EndOfOrderDecisions(fake.ports);
+  await decisions.noteWaiting(held("a"));
+  const id = fake.asked[0]!.mutation.id;
+  fake.controls.choice = "wait";
+  await decisions.sweep();
+  expect(fake.asked.at(-1)?.mutation).toEqual({ operation: "withdraw", id });
+});
+
+test("wait with no reset reported asks nothing again until those threads are free", async () => {
+  const fake = fakePorts();
+  const decisions = new EndOfOrderDecisions(fake.ports);
+  await decisions.noteWaiting({ ...held("a"), earliestResetAt: null });
+  const id = fake.asked[0]!.mutation.id;
+  await decisions.answer("a", {
+    questionId: id,
+    answer: "Wait",
+    answeredBy: "browser:test",
+    optionIds: ["wait"],
+  });
+  // The next resume passes, a minute and an hour later, raise no new question.
+  for (const later of [60_000, 3_600_000]) {
+    fake.controls.now += later;
+    await decisions.noteWaiting({ ...held("a"), earliestResetAt: null });
+  }
+  expect(fake.asked).toHaveLength(1);
+  // Once "a" is no longer held, some account had room: the wait is over.
+  fake.released.add("a");
+  await decisions.sweep();
+  await decisions.noteWaiting({ ...held("d"), earliestResetAt: null });
+  expect(fake.asked).toHaveLength(2);
+  expect(fake.asked[1]!.mutation.operation).toBe("ask");
+});
+
+test("an answer is recognised as this daemon's even when its decision file was lost", async () => {
+  const fake = fakePorts();
+  const decisions = new EndOfOrderDecisions(fake.ports);
+  await decisions.noteWaiting(held("a"));
+  const ask = fake.asked[0]!.mutation;
+  if (ask.operation !== "ask") throw new Error("expected an ask");
+  fake.questions.set(ask.id, {
+    id: ask.id,
+    question: ask.question,
+    input: ask.input,
+    status: "open",
+  } as AgentQuestion);
+
+  const otherHome = mkdtempSync(path.join(tmpdir(), "end-of-order-lost-"));
+  try {
+    const restarted = new EndOfOrderDecisions({ ...fake.ports, paseoHome: otherHome });
+    expect(await restarted.answer("a", useSpare(ask.id))).toEqual([]);
+    expect(fake.moves).toEqual([]);
+    expect(fake.journal.at(-1)?.text).toContain("already closed");
+    // A question this daemon never asked is left to the thread.
+    expect(await restarted.answer("a", useSpare(randomUUID()))).toBeNull();
+  } finally {
+    rmSync(otherHome, { recursive: true, force: true });
+  }
+});
+
+test("each paid or unmetered choice says why it is only a manual choice", async () => {
+  const fake = fakePorts();
+  await new EndOfOrderDecisions(fake.ports).noteWaiting(held("a"));
+  const ask = fake.asked[0]!.mutation;
+  if (ask.operation !== "ask" || ask.input?.kind !== "choice") throw new Error("expected a choice");
+  expect(ask.input.options[1]).toMatchObject({
+    id: "use:claude-spare",
+    description: "Extra usage is on: this account may be billed per use.",
+  });
 });
