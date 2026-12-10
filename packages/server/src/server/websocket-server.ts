@@ -2582,6 +2582,8 @@ export class VoiceAssistantWebSocketServer {
         providersSnapshot: true,
         // COMPAT(providerQuotaObservation): added in v0.7.2, remove gate after 2027-03-14.
         providerQuotaObservation: true,
+        // COMPAT(gatewayTest): added 2026-12-09, remove gate after 2027-06-09.
+        gatewayTest: true,
         scheduleConfigurationRevision: true,
         // Policy-aware scheduling fails closed when its execution backend is unavailable.
         scheduleQuotaPolicy: true,
@@ -2724,6 +2726,8 @@ export class VoiceAssistantWebSocketServer {
         accountOrderStatus: this.readAccountOrderStatus !== undefined,
         codexAccountCreation: true,
         claudeAccountCreation: true,
+        gatewayAccountCreation: true,
+        installationGatewayAccounts: true,
         claudeFullSignIn: true,
         // COMPAT(claudeSignInUpgrade): added after v26.11.206, remove gate after 2027-05-02.
         claudeSignInUpgrade: true,
@@ -2736,6 +2740,7 @@ export class VoiceAssistantWebSocketServer {
         codexLegacySessionHold: true,
         providerSecretDelivery: true,
         speechSecretDelivery: true,
+        gatewayKeyDelivery: true,
         providerCredentialRemoval: true,
         providerOrdering: true,
         providerAccountLogin: Object.values(

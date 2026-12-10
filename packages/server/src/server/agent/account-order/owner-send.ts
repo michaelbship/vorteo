@@ -628,6 +628,8 @@ function isDirectClaudeBinding(
   const env = override?.env;
   return Boolean(
     override?.installationAccountId &&
+    // A model gateway account is never a direct sign-in, whatever its environment says.
+    override.gateway === undefined &&
     !override.removed &&
     override.enabled !== false &&
     !override.command &&

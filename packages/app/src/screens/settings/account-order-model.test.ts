@@ -71,3 +71,36 @@ function accountIdOf(label: string): string {
   if (!account) throw new Error(`no account ${label}`);
   return account.id;
 }
+
+describe("account order model with a model gateway in the family", () => {
+  const gateway: InstallationProvider = {
+    id: "managed/71fca551-79a4-4af9-b9e6-9ec7222f9e1d",
+    providerType: "claude",
+    accountSetup: {
+      provider: "gateway",
+      creationId: "71fca551-79a4-4af9-b9e6-9ec7222f9e1d",
+      address: "https://gateway.example.test",
+    } as InstallationProvider["accountSetup"],
+    bindings: { host: "gateway-account-71fca551-79a4-4af9-b9e6-9ec7222f9e1d" },
+    policy: { label: "Model gateway", order: 0 },
+  };
+  const withGateway = [definitions[0]!, gateway, definitions[2]!, definitions[3]!];
+
+  it("leaves the gateway out of the family list and untouched by Move up and Move down", () => {
+    // The gateway branch lists gateway accounts separately; they are never in a family's order.
+    expect(familyAccountOrder(withGateway, "claude")).toEqual(["Personal", "Spare", "Studio"]);
+    const family = groupInstallationProviders(withGateway, "active").find(
+      (entry) => entry.id === "claude",
+    );
+    const spare = family?.accounts.find((entry) => entry.name === "Spare");
+    const moved = moveAccount(withGateway, "claude", spare!.id, -1);
+    expect(familyAccountOrder(moved!, "claude")).toEqual(["Spare", "Personal", "Studio"]);
+    expect(moved!.find((entry) => entry.id === gateway.id)).toBe(gateway);
+    expect(moved!.map((entry) => entry.id)).toEqual([
+      "claude-spare",
+      gateway.id,
+      "claude",
+      "claude-studio",
+    ]);
+  });
+});

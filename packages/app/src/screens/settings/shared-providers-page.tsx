@@ -1,4 +1,6 @@
 import { accountPlaces, rankedOrder } from "./account-order-model";
+import { ManagedGatewaySettings } from "@/provider-gateway/managed-gateway-settings";
+import type { GatewayAwareInstallationSettings } from "@/execution-installation/settings";
 import { DisclosureCaret, disclosureProps } from "@/components/settings/disclosure";
 import { DraggableList, type DraggableRenderItemInfo } from "@/components/draggable-list";
 import type { DraggableListDragHandleProps } from "@/components/draggable-list.types";
@@ -133,7 +135,9 @@ function ProviderFamilyCard({
         expectedRevision: snapshot.revision,
         settings: {
           providerDefinitions: snapshot.settings?.providerDefinitions?.map((entry) =>
-            entry.providerType === family.id && !entry.removed
+            entry.providerType === family.id &&
+            entry.accountSetup?.provider !== "gateway" &&
+            !entry.removed
               ? { ...entry, policy: { ...entry.policy, enabled } }
               : entry,
           ),
@@ -448,7 +452,7 @@ function familyKey(family: ProviderFamily) {
   return family.id;
 }
 
-type ProviderCatalogSnapshot = InstallationSettingsSnapshot & {
+type ProviderCatalogSnapshot = GatewayAwareInstallationSettings & {
   settings: InstallationSettings & {
     providerDefinitions: InstallationProvider[];
   };
@@ -549,7 +553,7 @@ function ProviderCatalog({
         expectedRevision: data.revision,
         settings: {
           providerDefinitions: data.settings.providerDefinitions.map((entry) =>
-            entry.providerType === family.id
+            entry.providerType === family.id && entry.accountSetup?.provider !== "gateway"
               ? {
                   ...entry,
                   removed: false,
@@ -580,16 +584,27 @@ function ProviderCatalog({
       return change.mutateAsync({
         expectedRevision: data.revision,
         settings: {
-          providerDefinitions: data.settings.providerDefinitions.map((entry) => ({
-            ...entry,
-            policy: {
-              ...entry.policy,
-              order: rankedOrder(
-                rank.get(entry.providerType) ?? merged.length,
-                places.get(entry.id) ?? 0,
-              ),
-            },
-          })),
+          // Gateway accounts keep their entry as it is: the gateway branch lists them outside the
+          // provider families, so they are not part of the account order. Every other account
+          // gets its family's rank plus its place in the family (one account order).
+          // KNOWN-LIMITATION(account-order-gateway-outside-order): a gateway account has no place
+          // in the Settings account order; the move rule sorts it by its own order and only ever
+          // offers it as an explicit "Ask me" choice; accepted because a gateway is never chosen
+          // automatically; to close: show gateways in the order once the gateway owner wants it.
+          providerDefinitions: data.settings.providerDefinitions.map((entry) =>
+            entry.accountSetup?.provider === "gateway"
+              ? entry
+              : {
+                  ...entry,
+                  policy: {
+                    ...entry.policy,
+                    order: rankedOrder(
+                      rank.get(entry.providerType) ?? merged.length,
+                      places.get(entry.id) ?? 0,
+                    ),
+                  },
+                },
+          ),
         },
       });
     },
@@ -701,6 +716,7 @@ function ProviderCatalog({
           Add provider
         </Button>
       </View>
+      <ManagedGatewaySettings snapshot={data} environments={environments} save={save} />
       <PrimaryConnectionRow definitions={definitions} environments={environments} />
       {[true, false].map((enabled) => (
         <DraggableList

@@ -1947,6 +1947,156 @@ test("the Automatic switch round-trips for new readers and is hidden and protect
   expect(current.settings.providerDefinitions[0].policy.automaticPrimary).toBe(false);
 });
 
+test("only gateway-aware settings readers receive the gateway definition", async () => {
+  const host = new SettingsEnvironmentFake("host-id");
+  host.config.providers = { mock: { enabled: true } };
+  const settings = new InstallationSettingsService(new SettingsJournalFake(), [host]);
+  const initial = await settings.reconcile();
+  const { url } = await fixture(undefined, settings);
+  const headers = {
+    Host: "owner.example.test",
+    Origin: "https://owner.example.test",
+    Authorization: "Bearer owner-test-password",
+    "Content-Type": "application/json",
+    "X-Vorteo-Provider-Removal": "1",
+    "X-Vorteo-Automatic-Primary": "1",
+  };
+  const aware = { ...headers, "X-Vorteo-Gateway-Accounts": "1" };
+  const creationId = "71fca551-79a4-4af9-b9e6-9ec7222f9e1d";
+  const gateway = {
+    id: `managed/${creationId}`,
+    providerType: "claude",
+    accountSetup: { provider: "gateway", creationId, address: "https://gateway.example.test" },
+    bindings: { "host-id": `gateway-account-${creationId}` },
+    policy: { label: "Model gateway" },
+  };
+  const replaceCatalog = (
+    requestHeaders: Record<string, string>,
+    expectedRevision: number,
+    providerDefinitions: unknown[],
+  ) =>
+    requestWithHost(`${url}/api/installation/owner/settings`, {
+      method: "PATCH",
+      headers: requestHeaders,
+      body: JSON.stringify({ expectedRevision, settings: { providerDefinitions } }),
+    });
+
+  // The gateway sits first so the old client's save has to keep its position.
+  const created = await replaceCatalog(aware, initial.revision, [
+    gateway,
+    ...initial.settings!.providerDefinitions!,
+  ]);
+  expect(created.status).toBe(200);
+  expect((await created.json()).settings.providerDefinitions).toContainEqual(gateway);
+
+  const legacy = await (
+    await requestWithHost(`${url}/api/installation/owner/settings/read`, {
+      method: "POST",
+      headers,
+      body: "{}",
+    })
+  ).json();
+  expect(legacy.settings.providerDefinitions).toEqual(initial.settings!.providerDefinitions);
+  // An old client's edit to an ordinary account saves and keeps the account it cannot see.
+  const renamed = legacy.settings.providerDefinitions.map(
+    (provider: { policy: Record<string, unknown> }) => ({
+      ...provider,
+      policy: { ...provider.policy, label: "Renamed on an old phone" },
+    }),
+  );
+  const saved = await replaceCatalog(headers, legacy.revision, renamed);
+  expect(saved.status).toBe(200);
+  const savedBody = await saved.json();
+  expect(savedBody.settings.providerDefinitions).toEqual(renamed);
+  expect(settings.snapshot().settings!.providerDefinitions).toEqual([gateway, ...renamed]);
+  // It can only name a gateway by crafting one, which is refused.
+  const crafted = await replaceCatalog(headers, savedBody.revision, [
+    ...renamed,
+    { ...gateway, policy: { label: "Crafted" } },
+  ]);
+  expect(crafted.status).toBe(400);
+  expect(settings.snapshot().settings!.providerDefinitions).toEqual([gateway, ...renamed]);
+
+  const admission = async (query: string) =>
+    (
+      await fetch(`${url}/api/installation/settings/admission${query}`, {
+        headers: { Authorization: "Bearer host-agent-test-token" },
+      })
+    ).json();
+  expect((await admission("")).settings.providerDefinitions).not.toContainEqual(gateway);
+  expect((await admission("?gatewayAccounts=1")).settings.providerDefinitions).toContainEqual(
+    gateway,
+  );
+});
+
+test("a saved gateway's address cannot be edited; the owner removes it and adds it again", async () => {
+  const host = new SettingsEnvironmentFake("host-id");
+  host.config.providers = { mock: { enabled: true } };
+  const settings = new InstallationSettingsService(new SettingsJournalFake(), [host]);
+  const initial = await settings.reconcile();
+  const { url } = await fixture(undefined, settings);
+  const headers = {
+    Host: "owner.example.test",
+    Origin: "https://owner.example.test",
+    Authorization: "Bearer owner-test-password",
+    "Content-Type": "application/json",
+    "X-Vorteo-Provider-Removal": "1",
+    "X-Vorteo-Automatic-Primary": "1",
+    "X-Vorteo-Gateway-Accounts": "1",
+  };
+  const managed = (creationId: string, address: string) => ({
+    id: `managed/${creationId}`,
+    providerType: "claude",
+    accountSetup: { provider: "gateway", creationId, address },
+    bindings: { "host-id": `gateway-account-${creationId}` },
+    policy: { label: "Model gateway" },
+  });
+  const save = async (providerDefinitions: unknown[]) => {
+    const response = await requestWithHost(`${url}/api/installation/owner/settings`, {
+      method: "PATCH",
+      headers,
+      body: JSON.stringify({
+        expectedRevision: settings.snapshot().revision,
+        settings: { providerDefinitions },
+      }),
+    });
+    return { status: response.status, body: await response.json() };
+  };
+  const ordinary = initial.settings!.providerDefinitions!;
+  const first = managed("71fca551-79a4-4af9-b9e6-9ec7222f9e1d", "https://old.example.test");
+  expect((await save([...ordinary, first])).status).toBe(200);
+  const saved = settings.snapshot();
+
+  for (const accountSetup of [
+    { ...first.accountSetup, address: "https://new.example.test" },
+    { ...first.accountSetup, plainHttp: true },
+  ]) {
+    const moved = await save([...ordinary, { ...first, accountSetup }]);
+    expect(moved).toEqual({
+      status: 400,
+      body: {
+        reason: "gateway-address",
+        error:
+          "A saved model gateway's address can't be changed. Remove the gateway and add it again with the new address.",
+      },
+    });
+  }
+  expect(settings.snapshot()).toEqual(saved);
+
+  // A rename is still an ordinary edit.
+  const renamed = { ...first, policy: { label: "Nixy gateway" } };
+  expect((await save([...ordinary, renamed])).status).toBe(200);
+  // Remove, then add a new gateway at the new address under a new creation.
+  const removed = { ...renamed, removed: true };
+  expect((await save([...ordinary, removed])).status).toBe(200);
+  const second = managed("0b8f8a0e-3c1e-4f55-9a52-1f1f6b0f4e7a", "https://new.example.test");
+  const readded = await save([...ordinary, removed, second]);
+  expect(readded.status).toBe(200);
+  expect(readded.body.settings.providerDefinitions).toEqual(
+    expect.arrayContaining([removed, second]),
+  );
+});
+
 test("uploaded source stays inert until the owner approves its exact digest; legacy approval cannot install", async () => {
   const install = vi
     .spyOn(InstallationSourceUpdates.prototype, "install")

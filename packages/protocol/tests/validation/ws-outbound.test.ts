@@ -5,7 +5,11 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { createJiti } from "jiti";
 import type { z } from "zod";
 import { describe, expect, it } from "vitest";
-import { PluginRpcInvokeResponseSchema, WSOutboundMessageSchema } from "../../src/messages.js";
+import {
+  PluginRpcInvokeResponseSchema,
+  WSInboundMessageSchema,
+  WSOutboundMessageSchema,
+} from "../../src/messages.js";
 import { validateWSOutboundMessage } from "../../src/validation/ws-outbound.js";
 
 interface GeneratedSchema {
@@ -136,6 +140,36 @@ const SourceSchema = z.object({
   it("accepts a minimal valid envelope and rejects a corrupted envelope", () => {
     expect(validateWSOutboundMessage({ type: "pong" }).success).toBe(true);
     expect(validateWSOutboundMessage({ type: "not_a_message" }).success).toBe(false);
+  });
+
+  it("preserves correlated gateway Test results through generated validation", () => {
+    const envelope = (payload: unknown) => ({
+      type: "session",
+      message: { type: "provider.gateway.test.response", payload },
+    });
+    const requestId = "fixture-gateway-request";
+    for (const payload of [
+      { requestId, outcome: "ok", models: ["model-a"] },
+      { requestId, outcome: "refused" },
+    ]) {
+      const message = envelope(payload);
+      expect(validateWSOutboundMessage(message)).toEqual({ success: true, data: message });
+    }
+    expect(validateWSOutboundMessage(envelope({ requestId, outcome: "ok" })).success).toBe(false);
+  });
+
+  it("rejects oversized fields on a correlated gateway Test request", () => {
+    const draft = {
+      type: "provider.gateway.test.request",
+      requestId: "fixture-gateway-request",
+      address: "https://gateway.example.test",
+      key: "fixture-key",
+    };
+    const valid = (message: typeof draft) =>
+      WSInboundMessageSchema.safeParse({ type: "session", message }).success;
+    expect(valid(draft)).toBe(true);
+    expect(valid({ ...draft, address: "a".repeat(2_049) })).toBe(false);
+    expect(valid({ ...draft, key: "k".repeat(4_097) })).toBe(false);
   });
 
   it("accepts project config responses with and without setup commit status", () => {

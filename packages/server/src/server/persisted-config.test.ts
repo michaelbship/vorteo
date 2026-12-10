@@ -30,6 +30,7 @@ import {
   withPersistedConfigWriter,
 } from "./persisted-config.js";
 
+import { ProviderOverrideSchema } from "@getpaseo/protocol/provider-config";
 import { ConfigWriterError } from "./config-writer.js";
 
 import { PRIVATE_DIRECTORY_MODE, PRIVATE_FILE_MODE } from "./private-files.js";
@@ -1370,5 +1371,43 @@ describe("persisted settings writer ownership", () => {
     } finally {
       rmSync(home, { recursive: true, force: true });
     }
+  });
+});
+
+describe("PersistedConfigSchema gateway mark after a downgrade", () => {
+  test("an older daemon's rewrite drops the mark and the next load restores it", () => {
+    const home = createTempHome();
+    const creationId = "71fca551-79a4-4af9-b9e6-9ec7222f9e1d";
+    const id = `gateway-account-${creationId}`;
+    const gateway = {
+      extends: "claude",
+      label: "Nixy gateway",
+      gateway: {},
+      env: {
+        ANTHROPIC_BASE_URL: "https://gateway.example.test",
+        CLAUDE_CONFIG_DIR: path.join(home, "gateway-accounts", id),
+      },
+    };
+    // An entry that only looks like one: its Claude folder is not the gateway's own.
+    const lookalike = {
+      ...gateway,
+      env: { ...gateway.env, CLAUDE_CONFIG_DIR: path.join(home, "elsewhere") },
+    };
+    delete (lookalike as { gateway?: unknown }).gateway;
+    const lookalikeId = "gateway-account-0b6bd1c4-37c1-4c47-9f5b-0d3a8c9b8d21";
+    savePersistedConfig(home, { agents: { providers: { [id]: gateway } } });
+
+    // The older daemon's schema is today's without the mark; zod drops the unknown key on load,
+    // and the daemon saves what it loaded.
+    const olderProvider = ProviderOverrideSchema.omit({ gateway: true });
+    const stripped = olderProvider.parse(gateway);
+    expect(stripped).not.toHaveProperty("gateway");
+    savePersistedConfig(home, {
+      agents: { providers: { [id]: stripped, [lookalikeId]: lookalike } },
+    });
+
+    const reloaded = loadPersistedConfig(home).agents!.providers!;
+    expect(reloaded[id]).toEqual(gateway);
+    expect(reloaded[lookalikeId]).not.toHaveProperty("gateway");
   });
 });

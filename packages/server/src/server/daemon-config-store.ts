@@ -1,6 +1,8 @@
+import { assertClientGatewayEdits } from "./gateway/gateway-entry.js";
 import { type SpeechSecretSite } from "@getpaseo/protocol/provider-secrets";
 import { writeAccountOrderMovesFile } from "./agent/account-order/moves-file.js";
 import { UNSET_ACCOUNT_ORDER_MOVES } from "@getpaseo/protocol/installation-settings";
+import type { InstallationProvider } from "@getpaseo/protocol/installation-provider";
 import {
   changesInstallationProviders,
   assertInstallationProviderProjection,
@@ -607,6 +609,24 @@ export function applyMutableProviderConfigToOverrides(
   return nextOverrides;
 }
 
+function assertGatewayBindingMatchesDefinition(
+  provider: MutableDaemonConfig["providers"][string],
+  definition: InstallationProvider,
+) {
+  const setup = definition.accountSetup;
+  if (provider.gateway === undefined && setup?.provider !== "gateway") return;
+  const binding = ProviderOverrideSchema.parse(provider);
+  if (
+    setup?.provider !== "gateway" ||
+    !binding.gateway ||
+    binding.env?.ANTHROPIC_BASE_URL !== setup.address ||
+    Boolean(binding.gateway.plainHttp) !== Boolean(setup.plainHttp)
+  )
+    throw new InstallationSettingsAdmissionError(
+      "This gateway binding must match its shared definition.",
+    );
+}
+
 export class DaemonConfigStore {
   private mutations: Promise<unknown> = Promise.resolve();
   private current: MutableDaemonConfig;
@@ -834,31 +854,46 @@ export class DaemonConfigStore {
   public async createProviderAccountBinding(
     providerId: string,
     provider: MutableDaemonConfig["providers"][string],
+    /**
+     * Refuses an existing binding that differs, or returns a repaired entry to write in its place
+     * (see createGatewayAccount). Returning nothing keeps the existing entry.
+     */
+    assertExistingBinding?: (
+      existing: Readonly<MutableDaemonConfig["providers"][string]>,
+    ) => MutableDaemonConfig["providers"][string] | void,
   ): Promise<MutableDaemonConfig> {
     const admission = await this.readInstallationSettingsAuthority();
-    if (!admission) return this.patch({ providers: { [providerId]: provider } });
-    const definitions = admission.settings.providerDefinitions?.filter(
-      (definition) => definition.bindings[admission.serverId] === providerId,
-    );
-    if (!definitions || definitions.length !== 1 || definitions[0].accountId)
-      throw new InstallationSettingsAdmissionError(
-        "Create this account through the shared provider catalog first.",
+    let providers = { [providerId]: provider };
+    if (admission) {
+      const definitions = admission.settings.providerDefinitions?.filter(
+        (definition) => definition.bindings[admission.serverId] === providerId,
       );
-    if (
-      admission.settings.resourceExclusions[admission.serverId]?.providerIds?.includes(
-        definitions[0].id,
-      )
-    )
-      throw new InstallationSettingsAdmissionError(
-        "This account is excluded from this environment.",
-      );
-    const projected = projectInstallationProviders(
-      definitions,
-      admission.serverId,
-      { [providerId]: provider },
-      admission.settings.resourceExclusions[admission.serverId]?.providerIds ?? [],
-    );
-    return this.applyPatch({ providers: projected }, admission);
+      if (!definitions || definitions.length !== 1 || definitions[0].accountId)
+        throw new InstallationSettingsAdmissionError(
+          "Create this account through the shared provider catalog first.",
+        );
+      const definition = definitions[0];
+      assertGatewayBindingMatchesDefinition(provider, definition);
+      if (definition.removed)
+        throw new InstallationSettingsAdmissionError(
+          "This account was removed from the shared provider catalog.",
+        );
+      const excluded = admission.settings.resourceExclusions[admission.serverId]?.providerIds ?? [];
+      if (excluded.includes(definition.id))
+        throw new InstallationSettingsAdmissionError(
+          "This account is excluded from this environment.",
+        );
+      providers = projectInstallationProviders(definitions, admission.serverId, providers);
+    }
+    // A competing request may have committed while this request awaited authority. Compare the
+    // current binding and write (if absent) without yielding between the two.
+    const existing = this.current.providers[providerId];
+    if (assertExistingBinding && existing) {
+      const repaired = assertExistingBinding(existing);
+      if (!repaired) return this.get();
+      return this.applyPatch({ providers: { [providerId]: repaired } }, admission ?? undefined);
+    }
+    return this.applyPatch({ providers }, admission ?? undefined);
   }
 
   /**
@@ -908,6 +943,7 @@ export class DaemonConfigStore {
 
   public async patchFromClient(partial: MutableDaemonConfigPatch): Promise<MutableDaemonConfig> {
     const parsed = MutableDaemonConfigPatchSchema.parse(partial);
+    assertClientGatewayEdits(this.current.providers, parsed.providers);
     const before = this.current;
     const binding = before.sharedProviderPreferences?.installation;
     const speechSites = [

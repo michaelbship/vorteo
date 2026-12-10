@@ -59,6 +59,13 @@ export const ProviderProfileModelSchema = z.object({
   thinkingOptions: z.array(ProviderProfileThinkingOptionSchema).optional(),
 });
 
+export const ProviderGatewaySchema = z.object({
+  /** Model ids from the gateway's own list that this account leaves out. Absent means none. */
+  hiddenModels: z.array(z.string()).optional(),
+  /** The owner allowed this account's key over plain http to another machine. */
+  plainHttp: z.boolean().optional(),
+});
+
 export const ProviderOverrideSchema = z.object({
   extends: z.string().optional(),
   installationAccountId: z.string().uuid().optional(),
@@ -87,6 +94,11 @@ export const ProviderOverrideSchema = z.object({
   order: z.number().optional(),
   // Suppress a plugin registration after the user deletes its provider connection.
   removed: z.boolean().optional(),
+  // COMPAT(providerGateway): added 2026-12-08, retain until 2027-06-08. Marks an account that
+  // extends claude and reaches a model gateway with a key from the host key store. An older
+  // daemon strips the mark and launches the entry as an ordinary account without its key.
+  // KNOWN-LIMITATION(gateway-daemon-rollback): an older daemon drops this mark and writes the entry back without it; accepted because the release notes say to remove gateway accounts before a rollback and the newer daemon restores the mark it can; to close: have older daemons keep unknown provider fields, or refuse to start with a gateway account present.
+  gateway: ProviderGatewaySchema.optional(),
 });
 
 const BUILTIN_PROVIDER_IDS = ["claude", "codex", "copilot", "opencode", "pi", "omp"] as const;

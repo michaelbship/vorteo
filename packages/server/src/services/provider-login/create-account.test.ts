@@ -5,10 +5,16 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import { MutableDaemonConfigSchema } from "@getpaseo/protocol/messages";
+import {
+  MutableDaemonConfigSchema,
+  SessionInboundMessageSchema,
+} from "@getpaseo/protocol/messages";
 import { DaemonConfigStore } from "../../server/daemon-config-store.js";
-import { loadPersistedConfig } from "../../server/persisted-config.js";
-import { createCodexAccount } from "./create-account.js";
+import { loadPersistedConfig, savePersistedConfig } from "../../server/persisted-config.js";
+import { ProviderOverrideSchema } from "@getpaseo/protocol/provider-config";
+import { createHostKeyStore } from "../../server/host-keys/host-key-store.js";
+import { createCodexAccount, createGatewayAccount } from "./create-account.js";
+import { claudeGatewayEnvironment } from "../../server/agent/providers/claude/gateway-auth.js";
 
 const homes: string[] = [];
 afterEach(() => {
@@ -276,4 +282,270 @@ it("creates a missing binding as a full sign-in account when upgrading", async (
     CLAUDE_CONFIG_DIR: path.join(f.paseoHome, "claude-accounts", account.providerId),
     VORTEO_CLAUDE_SIGN_IN: "full",
   });
+});
+
+it("creates a gateway binding with its own folder, the mark, its address and the blanks a launch applies", async () => {
+  const f = fixture();
+  const creationId = randomUUID();
+  const account = await createGatewayAccount({
+    ...f,
+    creationId,
+    name: "Acme gateway",
+    address: "https://gw.example.test/v1/",
+  });
+  const binding = f.store.get().providers[account.providerId];
+  expect(binding).toMatchObject({
+    extends: "claude",
+    label: "Acme gateway",
+    enabled: true,
+    gateway: {},
+    env: {
+      ANTHROPIC_BASE_URL: "https://gw.example.test",
+      CLAUDE_CONFIG_DIR: path.join(f.paseoHome, "gateway-accounts", account.providerId),
+    },
+  });
+  // Everything a gateway launch pins is already in the binding's own settings, so code that
+  // ignores the mark (an older release) has no credential to send to the gateway.
+  const keys = createHostKeyStore(f.paseoHome, { excludeFromBackups: async () => true });
+  expect(await keys.accounts()).toEqual([]);
+  expect(loadPersistedConfig(f.paseoHome).agents?.providers?.[account.providerId]).toEqual(binding);
+  await keys.save(account.providerId, { key: "sk-synthetic", address: "https://gw.example.test" });
+  const launch = await claudeGatewayEnvironment(
+    {
+      accountId: account.providerId,
+      keys,
+      folder: path.join(f.paseoHome, "gateway-accounts", account.providerId),
+    },
+    binding.env as Record<string, string>,
+  );
+  const pinned = Object.entries(launch.settingsEnv);
+  expect(pinned.length).toBeGreaterThan(15);
+  for (const [name, value] of pinned) expect(binding.env?.[name]).toBe(value);
+
+  // Plain http to another machine needs the opt-in, which the mark then records.
+  await expect(
+    createGatewayAccount({
+      ...f,
+      creationId: randomUUID(),
+      name: "Lab",
+      address: "http://lab.test",
+    }),
+  ).rejects.toThrow(/plain http/);
+  const lab = await createGatewayAccount({
+    ...f,
+    creationId: randomUUID(),
+    name: "Lab",
+    address: "http://lab.test",
+    plainHttp: true,
+  });
+  expect(f.store.get().providers[lab.providerId]).toMatchObject({
+    gateway: { plainHttp: true },
+    env: {
+      CLAUDE_CONFIG_DIR: path.join(f.paseoHome, "gateway-accounts", lab.providerId),
+    },
+  });
+  expect(lab.providerId).not.toBe(account.providerId);
+  expect(await keys.accounts()).toEqual([account.providerId]);
+  // The same request again is the same account; another address under its id is refused.
+  expect(
+    await createGatewayAccount({
+      ...f,
+      creationId,
+      name: "Acme gateway",
+      address: "https://gw.example.test",
+    }),
+  ).toEqual(account);
+  await expect(
+    createGatewayAccount({ ...f, creationId, name: "Acme gateway", address: "https://other.test" }),
+  ).rejects.toThrow(/already in use/);
+});
+
+it("preserves the first gateway binding across concurrent matching and conflicting creation requests", async () => {
+  const f = fixture();
+  const creationId = randomUUID();
+  const input = { ...f, creationId, name: "First", address: "http://127.0.0.1:19080/v1" };
+  const first = createGatewayAccount(input);
+  const same = createGatewayAccount({ ...input, name: "Retry", address: "http://127.0.0.1:19080" });
+  const differentAddress = createGatewayAccount({ ...input, address: "http://127.0.0.1:19081" });
+  const differentConsent = createGatewayAccount({ ...input, plainHttp: true });
+  const results = await Promise.allSettled([first, same, differentAddress, differentConsent]);
+  const providerId = `gateway-account-${creationId}`;
+  const account = { providerId, name: "First" };
+  expect(results).toEqual([
+    { status: "fulfilled", value: account },
+    { status: "fulfilled", value: account },
+    {
+      status: "rejected",
+      reason: expect.objectContaining({ message: expect.stringContaining("already in use") }),
+    },
+    {
+      status: "rejected",
+      reason: expect.objectContaining({ message: expect.stringContaining("already in use") }),
+    },
+  ]);
+  const saved = loadPersistedConfig(f.paseoHome).agents?.providers?.[providerId];
+  expect(saved).toMatchObject({
+    label: "First",
+    gateway: {},
+    env: { ANTHROPIC_BASE_URL: "http://127.0.0.1:19080" },
+  });
+  const reopened = new DaemonConfigStore(f.paseoHome, f.store.get());
+  await expect(
+    createGatewayAccount({ ...input, store: reopened, name: "Retry later" }),
+  ).resolves.toEqual(account);
+  expect(loadPersistedConfig(f.paseoHome).agents?.providers?.[providerId]).toEqual(saved);
+});
+
+it("never revives a removed gateway binding on a retry", async () => {
+  const f = fixture();
+  const input = {
+    ...f,
+    creationId: randomUUID(),
+    name: "Gateway",
+    address: "http://127.0.0.1:19080",
+  };
+  const { providerId } = await createGatewayAccount(input);
+  f.store.patch({ providers: { [providerId]: { removed: true, enabled: false } } });
+  const before = f.store.get();
+  await expect(createGatewayAccount(input)).rejects.toThrow("Restore it in Settings");
+  expect(f.store.get()).toEqual(before);
+});
+
+it("admits gateway creation and retries only for a current, unique and included managed binding", async () => {
+  const f = fixture();
+  const binding = {
+    installationId: randomUUID(),
+    serverId: "host",
+    environment: "host" as const,
+    revision: 1,
+  };
+  const initial = MutableDaemonConfigSchema.parse({
+    ...f.store.get(),
+    sharedProviderPreferences: {
+      version: 1,
+      revision: 1,
+      providers: {},
+      legacyProfiles: {},
+      installation: binding,
+    },
+  });
+  const admission: InstallationSettingsAdmission = {
+    ...binding,
+    installationInstructions: "",
+    settings: { ...readInstallationSettings(initial), providerDefinitions: [] },
+  };
+  const store = new DaemonConfigStore(f.paseoHome, initial, undefined, {
+    installationSettingsReader: { read: async () => structuredClone(admission) },
+  });
+  const creationId = randomUUID();
+  const providerId = `gateway-account-${creationId}`;
+  const input = {
+    paseoHome: f.paseoHome,
+    store,
+    creationId,
+    name: "Requested name",
+    address: "https://gw.example.test",
+  };
+  const definition = {
+    id: "new-gateway",
+    providerType: "claude",
+    accountSetup: { provider: "gateway" as const, creationId, address: input.address },
+    bindings: { host: providerId },
+    policy: { label: "Catalog name", enabled: true, disallowedTools: ["WebSearch"] },
+  };
+  await expect(createGatewayAccount(input)).rejects.toThrow("shared provider catalog");
+  admission.settings.providerDefinitions = [definition, { ...definition, id: "duplicate" }];
+  await expect(createGatewayAccount(input)).rejects.toThrow("shared provider catalog");
+  admission.settings.providerDefinitions = [{ ...definition, removed: true }];
+  await expect(createGatewayAccount(input)).rejects.toThrow(
+    "removed from the shared provider catalog",
+  );
+  admission.settings.providerDefinitions = [definition];
+  const exclusions = {
+    host: { terminalProfileIds: [], metadataProviderIds: [], providerIds: [definition.id] },
+  };
+  admission.settings.resourceExclusions = exclusions;
+  await expect(createGatewayAccount(input)).rejects.toThrow("excluded");
+  expect(store.get().providers[providerId]).toBeUndefined();
+
+  admission.settings.resourceExclusions = {};
+  const outcomes = await Promise.allSettled([
+    createGatewayAccount(input),
+    createGatewayAccount({ ...input, address: "https://other.example.test" }),
+  ]);
+  const created = { providerId, name: "Catalog name" };
+  expect(outcomes).toEqual([
+    { status: "fulfilled", value: created },
+    {
+      status: "rejected",
+      reason: expect.objectContaining({ message: expect.stringContaining("shared definition") }),
+    },
+  ]);
+  expect(store.get().providers[providerId]).toMatchObject({
+    label: "Catalog name",
+    disallowedTools: ["WebSearch"],
+    gateway: {},
+    env: { ANTHROPIC_BASE_URL: "https://gw.example.test" },
+  });
+  await expect(createGatewayAccount(input)).resolves.toEqual(created);
+
+  admission.settings.resourceExclusions = exclusions;
+  const before = store.get();
+  await expect(createGatewayAccount(input)).rejects.toThrow("excluded");
+  expect(store.get()).toEqual(before);
+});
+
+it("accepts the key-free binding request and refuses a key on that route", () => {
+  const request = {
+    type: "provider.gateway.create_account.request",
+    requestId: "gateway-binding",
+    creationId: randomUUID(),
+    name: "Gateway",
+    address: "http://127.0.0.1:19080",
+  };
+  expect(SessionInboundMessageSchema.parse(request)).toEqual(request);
+  expect(SessionInboundMessageSchema.safeParse({ ...request, key: "synthetic" }).success).toBe(
+    false,
+  );
+});
+
+it("restores a plain http gateway's approval after a daemon downgrade, write and update", async () => {
+  const f = fixture();
+  const creationId = randomUUID();
+  const input = {
+    ...f,
+    creationId,
+    name: "Nixy",
+    address: "http://nixy.example.test:4000",
+    plainHttp: true,
+  };
+  const account = await createGatewayAccount(input);
+  const providerId = account.providerId;
+  const created = loadPersistedConfig(f.paseoHome).agents!.providers![providerId];
+  expect(created).toMatchObject({ gateway: { plainHttp: true } });
+
+  // The older daemon's schema has no mark; it loads the entry without it and saves that.
+  const persisted = loadPersistedConfig(f.paseoHome);
+  persisted.agents!.providers![providerId] = ProviderOverrideSchema.omit({ gateway: true }).parse(
+    created,
+  );
+  savePersistedConfig(f.paseoHome, persisted);
+
+  // The updated daemon restores the mark on load, without the approval.
+  const reloaded = loadPersistedConfig(f.paseoHome).agents!.providers!;
+  expect(reloaded[providerId]?.gateway).toEqual({});
+  const updated = new DaemonConfigStore(
+    f.paseoHome,
+    MutableDaemonConfigSchema.parse({ mcp: { injectIntoAgents: false }, providers: reloaded }),
+  );
+
+  // The coordinator's creation replay carries the approval and restores it.
+  await expect(createGatewayAccount({ ...input, store: updated })).resolves.toEqual(account);
+  expect(updated.get().providers[providerId]?.gateway).toEqual({ plainHttp: true });
+  expect(loadPersistedConfig(f.paseoHome).agents!.providers![providerId]).toEqual(created);
+
+  // A replay without the approval is still refused.
+  await expect(
+    createGatewayAccount({ ...input, store: updated, plainHttp: false }),
+  ).rejects.toThrow(/plain http|already in use/);
 });

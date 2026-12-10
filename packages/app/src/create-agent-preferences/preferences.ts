@@ -12,12 +12,25 @@ export interface ProviderPreferences {
 
 export type LaunchTarget = { kind: "chat" } | { kind: "terminal"; profileId: string };
 
+/**
+ * Which account a new thread opens on. "overall" (the default, the owner's choice on 9 December
+ * 2026) opens on whatever was used last; "subscription" opens on the account last used among
+ * subscription accounts, skipping a pay-per-use account such as a model gateway used since.
+ */
+export type NewThreadProvider = "subscription" | "overall";
+
 export interface FormPreferences {
   provider?: string;
   providerPreferences?: Record<string, ProviderPreferences>;
   favoriteModels?: Array<{ provider: string; modelId: string }>;
   isolation?: "local" | "worktree";
   launchTarget?: LaunchTarget;
+  newThreadProvider?: NewThreadProvider;
+  /**
+   * The subscription account used last, kept only while `provider` (the account used last of
+   * any kind) is pay-per-use.
+   */
+  lastSubscriptionProvider?: string;
 }
 
 const providerPreferencesSchema: z.ZodType<ProviderPreferences> = z.strictObject({
@@ -50,6 +63,8 @@ export const FormPreferencesSchema = z.strictObject({
   // What the New workspace composer submits to: the chat agent (default) or a
   // terminal profile. See `@/new-workspace-launch` for resolution/fallback.
   launchTarget: launchTargetSchema.optional(),
+  newThreadProvider: z.enum(["subscription", "overall"]).optional(),
+  lastSubscriptionProvider: z.string().optional(),
 }) satisfies z.ZodType<FormPreferences>;
 
 const LegacyModePreferencesSchema = FormPreferencesSchema.extend({
@@ -147,6 +162,30 @@ function applyProviderPreferenceUpdates(
   return next;
 }
 
+/**
+ * A model gateway account is paid per use. The daemon names every gateway account it creates
+ * `gateway-account-<creation id>`; every other account keeps its earlier treatment.
+ */
+// KNOWN-LIMITATION(gateway-pay-per-use-detection): only gateway-account-* ids count as pay-per-use for "Last used subscription"; accepted because no subscription or pay-per-use classification exists yet and the daemon names every gateway it creates this way; to close: use the account-order payer classification once it lands, covering hand-written gateways and API-key accounts.
+export function isPayPerUseProvider(provider: string): boolean {
+  return provider.startsWith("gateway-account-");
+}
+
+function lastSubscriptionProvider(preferences: FormPreferences): string | undefined {
+  if (preferences.lastSubscriptionProvider) return preferences.lastSubscriptionProvider;
+  // Saved before the field existed: the last account counts only if it is a subscription.
+  const last = preferences.provider;
+  return last && !isPayPerUseProvider(last) ? last : undefined;
+}
+
+/** The account a new thread opens on when nothing explicit chooses one. */
+export function newThreadProvider(preferences: FormPreferences | null): string | undefined {
+  if (!preferences) return undefined;
+  return preferences.newThreadProvider === "subscription"
+    ? lastSubscriptionProvider(preferences)
+    : preferences.provider;
+}
+
 export function mergeProviderPreferences(args: {
   preferences: FormPreferences;
   provider: AgentProvider;
@@ -155,10 +194,15 @@ export function mergeProviderPreferences(args: {
   const { preferences, provider, updates } = args;
   const existingProviderPreferences = preferences.providerPreferences ?? {};
   const existing = existingProviderPreferences[provider] ?? {};
+  const { lastSubscriptionProvider: _previous, ...rest } = preferences;
+  const subscription = isPayPerUseProvider(provider)
+    ? lastSubscriptionProvider(preferences)
+    : undefined;
 
   return {
-    ...preferences,
+    ...rest,
     provider,
+    ...(subscription ? { lastSubscriptionProvider: subscription } : {}),
     providerPreferences: {
       ...existingProviderPreferences,
       [provider]: applyProviderPreferenceUpdates(existing, updates),

@@ -1,0 +1,193 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import type { InstallationEnvironment } from "@getpaseo/protocol/execution-installation";
+import type { InstallationSettingsUpdate } from "@getpaseo/protocol/installation-settings";
+import { SettingsCard, SettingsRow, SettingsSection } from "@/components/settings";
+import { Button } from "@/components/ui/button";
+import { useFetchQuery } from "@/data/query";
+import { requestProviderSecrets } from "@/execution-installation/provider-secrets";
+import { readExecutionInstallation } from "@/execution-installation/policy";
+import { useOwnerAccess } from "@/execution-installation/owner-access";
+import type { GatewayAwareInstallationSettings } from "@/execution-installation/settings";
+import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
+import { useHostFeature } from "@/runtime/host-features";
+import { useHostRuntimeIsConnected } from "@/runtime/host-runtime";
+import { AddGatewaySheet } from "./add-gateway-sheet";
+import type { GatewayAccount, GatewayFormSnapshot } from "./gateway-form";
+import { createManagedGatewayAdapter, gatewayAccount } from "./managed-gateway-adapter";
+import {
+  createGatewayOwnerTransport,
+  gatewayReadback,
+  isManagedGatewayDefinition,
+  type GatewayEnvironmentRuntime,
+} from "./owner-gateway-transport";
+
+interface ManagedGatewaySettingsProps {
+  snapshot: GatewayAwareInstallationSettings;
+  environments: readonly InstallationEnvironment[];
+  save(update: InstallationSettingsUpdate): Promise<GatewayAwareInstallationSettings>;
+}
+
+function useGatewayRuntime(
+  environment: InstallationEnvironment | undefined,
+  ownerUnlocked: boolean,
+) {
+  const id = environment?.serverId ?? "";
+  const creation = useHostFeature(id, "gatewayAccountCreation");
+  const installationAccounts = useHostFeature(id, "installationGatewayAccounts");
+  const test = useHostFeature(id, "gatewayTest");
+  const connected = useHostRuntimeIsConnected(id);
+  const delivery = useHostFeature(id, "gatewayKeyDelivery");
+  const supported = creation && installationAccounts && delivery;
+  const kind: GatewayEnvironmentRuntime["kind"] = environment?.kind === "host" ? "host" : "dev";
+  const { entries } = useProvidersSnapshot(id || null, {
+    enabled: ownerUnlocked && supported && connected,
+  });
+  return useMemo(
+    () => (id ? { serverId: id, kind, supported, connected, test, entries } : null),
+    [id, kind, supported, connected, test, entries],
+  );
+}
+
+export function ManagedGatewaySettings({
+  snapshot,
+  environments,
+  save,
+}: ManagedGatewaySettingsProps) {
+  const ownerUnlocked = useOwnerAccess().status === "unlocked";
+  const host = useGatewayRuntime(
+    environments.find((item) => item.kind === "host"),
+    ownerUnlocked,
+  );
+  const dev = useGatewayRuntime(
+    environments.find((item) => item.kind === "container"),
+    ownerUnlocked,
+  );
+  const [form, setForm] = useState<GatewayFormSnapshot | null>(null);
+  const runtimes = useMemo(() => [host, dev].filter((runtime) => runtime !== null), [host, dev]);
+  const coordinatorSupported = snapshot.gatewayAccountsSupported === true;
+  const hostSupported = host?.connected === true && host.supported && host.test;
+  const queryClient = useQueryClient();
+  const installationId = readExecutionInstallation()?.installationId;
+  const queryKey = useMemo(
+    () => ["installation-provider-secrets", installationId, "gateway"],
+    [installationId],
+  );
+  const delivery = useFetchQuery({
+    queryKey,
+    queryFn: () => requestProviderSecrets("read", { kind: "gateway" }),
+    enabled: ownerUnlocked && coordinatorSupported && hostSupported,
+    refetchInterval: 5000,
+    retry: false,
+    dataShape: "value",
+    staleTimeMs: 5000,
+  });
+  const refreshSecrets = useCallback(() => {
+    void queryClient.invalidateQueries({ queryKey });
+  }, [queryClient, queryKey]);
+  const scope = useMemo(
+    () => ({
+      support: { ownerUnlocked, coordinatorSupported, hostSupported },
+      runtimes,
+      save,
+      refreshSecrets,
+    }),
+    [ownerUnlocked, coordinatorSupported, hostSupported, runtimes, save, refreshSecrets],
+  );
+  const current = useRef(scope);
+  useEffect(() => {
+    current.current = scope;
+  }, [scope]);
+  const [adapter] = useState(() =>
+    createManagedGatewayAdapter(
+      () => current.current.support,
+      createGatewayOwnerTransport({
+        runtimes: () => current.current.runtimes,
+        save: (update) => current.current.save(update),
+        readSecretStatus: async (definitionId) => {
+          const { definitions } = await requestProviderSecrets("read", {
+            kind: "gateway",
+            definitionId,
+          });
+          return definitions.find((entry) => entry.definitionId === definitionId);
+        },
+        refreshSecretStatus: () => current.current.refreshSecrets(),
+      }),
+    ),
+  );
+  const accounts = useMemo(
+    () =>
+      (snapshot.settings?.providerDefinitions ?? [])
+        .filter(isManagedGatewayDefinition)
+        .filter((definition) => !definition.removed)
+        .map((definition) =>
+          gatewayAccount(
+            gatewayReadback(
+              snapshot,
+              definition,
+              runtimes,
+              delivery.data?.definitions.find((status) => status.definitionId === definition.id),
+            ),
+          ),
+        ),
+    [snapshot, runtimes, delivery.data],
+  );
+  const add = useCallback(
+    () => setForm({ mode: "add", creationId: globalThis.crypto.randomUUID() }),
+    [],
+  );
+  const edit = useCallback((account: GatewayAccount) => setForm({ mode: "update", account }), []);
+  const close = useCallback(() => setForm(null), []);
+
+  const addAction = useMemo(
+    () => (
+      <Button variant="outline" onPress={add} testID="add-managed-gateway">
+        Add model gateway
+      </Button>
+    ),
+    [add],
+  );
+  if (!ownerUnlocked || !coordinatorSupported || !hostSupported) return null;
+  return (
+    <SettingsSection title="Model gateways" testID="managed-gateways" trailing={addAction}>
+      {accounts.length ? (
+        <SettingsCard>
+          {accounts.map((account) => (
+            <ManagedGatewayRow key={account.definitionId} account={account} onEdit={edit} />
+          ))}
+        </SettingsCard>
+      ) : null}
+      {form ? (
+        <AddGatewaySheet
+          snapshot={form}
+          ports={adapter.ports}
+          selectableModels={false}
+          visible
+          onClose={close}
+        />
+      ) : null}
+    </SettingsSection>
+  );
+}
+
+function ManagedGatewayRow({
+  account,
+  onEdit,
+}: {
+  account: GatewayAccount;
+  onEdit(account: GatewayAccount): void;
+}) {
+  const open = useCallback(() => onEdit(account), [account, onEdit]);
+  const host = account.environments.find((environment) => environment.kind === "host");
+  const hint =
+    host?.state === "ready"
+      ? `${account.address} · ${host.modelCount} ${host.modelCount === 1 ? "model" : "models"}`
+      : account.address;
+  return (
+    <SettingsRow label={account.name} hint={hint}>
+      <Button variant="outline" onPress={open} accessibilityLabel={`Update ${account.name}`}>
+        Update
+      </Button>
+    </SettingsRow>
+  );
+}

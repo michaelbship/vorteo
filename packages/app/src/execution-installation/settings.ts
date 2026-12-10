@@ -3,12 +3,17 @@ import { useCallback } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   InstallationSettingsSnapshotSchema,
+  type InstallationSettingsSnapshot,
   type InstallationSettingsUpdate,
 } from "@getpaseo/protocol/installation-settings";
 import { useFetchQuery } from "@/data/query";
 import { readExecutionInstallation } from "./policy";
 import { OwnerAccessExpired } from "./client";
 import { PrimaryConnectionUnavailableError } from "./primary-connection-error";
+import {
+  GATEWAY_SETTINGS_READER_HEADERS,
+  supportsManagedGatewaySettings,
+} from "@/provider-gateway/managed-gateway-adapter";
 
 /** Another owner saved shared settings first. Read them again before retrying. */
 export class InstallationSettingsConflictError extends Error {
@@ -18,7 +23,13 @@ export class InstallationSettingsConflictError extends Error {
   }
 }
 
-export async function requestInstallationSettings(update?: InstallationSettingsUpdate) {
+export type GatewayAwareInstallationSettings = InstallationSettingsSnapshot & {
+  gatewayAccountsSupported?: true;
+};
+
+export async function requestInstallationSettings(
+  update?: InstallationSettingsUpdate,
+): Promise<GatewayAwareInstallationSettings> {
   const response = await fetch(`/api/installation/owner/${update ? "settings" : "settings/read"}`, {
     method: update ? "PATCH" : "POST",
     credentials: "same-origin",
@@ -32,6 +43,8 @@ export async function requestInstallationSettings(update?: InstallationSettingsU
       "X-Vorteo-Primary-Connection": "1",
       "X-Vorteo-Time-Zone": "1",
       "X-Vorteo-Account-Order-Moves": "1",
+      "X-Vorteo-Automatic-Primary": "1",
+      ...GATEWAY_SETTINGS_READER_HEADERS,
     },
     body: JSON.stringify(update ?? {}),
   }).catch((error: unknown) => {
@@ -46,7 +59,10 @@ export async function requestInstallationSettings(update?: InstallationSettingsU
   if (response.status === 409) throw new InstallationSettingsConflictError();
   if (response.status === 400) throw await readRefusal(response);
   if (!response.ok) throw new Error("Unable to access shared installation settings.");
-  return InstallationSettingsSnapshotSchema.parse(await response.json());
+  const snapshot = InstallationSettingsSnapshotSchema.parse(await response.json());
+  return supportsManagedGatewaySettings(response.headers)
+    ? { ...snapshot, gatewayAccountsSupported: true }
+    : snapshot;
 }
 
 async function readRefusal(response: Response): Promise<Error> {
