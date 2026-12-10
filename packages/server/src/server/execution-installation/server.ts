@@ -1216,7 +1216,7 @@ export function createInstallationServer(
         ...unavailable,
         // The ledger binds the launchd Host service; systemd Hosts have no coordinator maintenance yet.
         reason:
-          "systemdService" in config.host
+          "systemdService" in config.host || "systemdSystemService" in config.host
             ? "Coordinator maintenance is not available on a systemd Host yet."
             : "Update the coordinator to expose its durable maintenance ledger.",
       };

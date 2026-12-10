@@ -103,4 +103,27 @@ describe("Dev connected host registration", () => {
     }).reconcile();
     expect(daemon.calls).toEqual([]);
   });
+
+  test("never writes credentials to Host hosts.json for a plain-systemd room or when explicitly disabled", async () => {
+    const daemon = fakeHostDaemon();
+    let connected = false;
+    const connect = async () => {
+      connected = true;
+      return daemon.client;
+    };
+    await createDevHostLinkRuntime({
+      container: { endpoint: "127.0.0.1:7777", password: "room-secret", runtime: "room" },
+      connect,
+      logger: { info: () => {} },
+    }).reconcile();
+    await createDevHostLinkRuntime({
+      container: { endpoint: "127.0.0.1:7777", password: "dev-secret" },
+      enabled: false,
+      connect,
+      logger: { info: () => {} },
+    }).reconcile();
+    expect(connected).toBe(false);
+    expect(daemon.calls).toEqual([]);
+    expect(daemon.hosts).toHaveLength(1);
+  });
 });

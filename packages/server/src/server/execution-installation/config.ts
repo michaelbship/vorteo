@@ -53,6 +53,15 @@ export const SystemdUserServiceSchema = z.strictObject({
     .regex(/^local\.vorteo\.[a-zA-Z0-9.-]+\.service$/),
 });
 
+/** A Linux/NixOS systemd system unit owned by another account; restarted over WebSocket. */
+export const SystemdSystemServiceSchema = z.strictObject({
+  kind: z.literal("systemd-system"),
+  unit: z
+    .string()
+    .max(255)
+    .regex(/^[a-zA-Z0-9._@-]+\.service$/),
+});
+
 const HostDaemonSchema = DaemonConnectionSchema.extend({
   startupValidation: z
     .strictObject({
@@ -66,6 +75,11 @@ const HostDaemonSchema = DaemonConnectionSchema.extend({
 });
 
 const ContainerDaemonSchema = DaemonConnectionSchema.extend({
+  /**
+   * How the non-Host environment is hosted. Defaults to `"docker"` when omitted.
+   * `"room"` denotes a Nix/systemd-managed plain room with no Docker engine or Compose project.
+   */
+  runtime: z.enum(["docker", "room"]).optional(),
   persistentRegistration: DevRegistrationReferenceSchema.optional(),
   factoryRuntimeAdoption: FactoryRuntimeAdoptionConfigurationSchema.optional(),
   engineRestart: EngineRestartConfigurationSchema.optional(),
@@ -240,6 +254,7 @@ export const InstallationConfigSchema = z.strictObject({
       launchdService: z.string().regex(/^gui\/\d+\/local\.vorteo\.[a-zA-Z0-9.-]+$/),
     }),
     HostDaemonSchema.extend({ systemdService: SystemdUserServiceSchema }),
+    HostDaemonSchema.extend({ systemdSystemService: SystemdSystemServiceSchema }),
   ]),
   /** Absent for a Host-only installation; then `public.environments` lists only the Host. */
   container: ContainerDaemonSchema.optional(),
@@ -277,6 +292,13 @@ export type ContainerInstallationConfig = InstallationConfig & { container: Cont
 
 export function hasContainer(config: InstallationConfig): config is ContainerInstallationConfig {
   return config.container !== undefined;
+}
+
+/** True when the non-Host environment is a Nix/systemd plain room rather than Docker Dev. */
+export function isPlainSystemdRoom(
+  container: Pick<ContainerDaemonConfig, "runtime"> | undefined,
+): boolean {
+  return container?.runtime === "room";
 }
 
 /** Dev settings for container-only paths. Host-only installations refuse them plainly. */
@@ -392,6 +414,16 @@ function validateEnvironmentSet(config: InstallationConfig): void {
     );
   if (!config.container && (config.containerSourceUpdates || config.deployment?.containerDirectory))
     throw new Error("Dev container settings require a configured Dev container");
+  if (
+    isPlainSystemdRoom(config.container) &&
+    (config.containerSourceUpdates ||
+      config.deployment?.containerDirectory ||
+      config.container?.engineRestart ||
+      config.container?.engineRecovery ||
+      config.container?.bootEntrySwitch ||
+      config.container?.factoryGate)
+  )
+    throw new Error("Docker maintenance settings are not supported for a plain-systemd room");
 }
 
 function validateAccess(config: InstallationConfig): void {

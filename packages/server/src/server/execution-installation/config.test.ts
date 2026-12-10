@@ -6,11 +6,13 @@ import {
   readInstallationConfig,
   hostLaunchdService,
   InstallationConfigSchema,
+  isPlainSystemdRoom,
   claudeHostRefreshEnabled,
   daemonTargets,
   remoteAccess,
   codexHostRefreshEnabled,
 } from "./config.js";
+import { managedServices } from "./service-control.js";
 
 const SYSTEMD_SERVICE = {
   kind: "systemd-user",
@@ -258,6 +260,54 @@ describe("Host-only, local-only and deployment configuration", () => {
     await expect(
       read({ ...input, access: { remote: "tailscale", gateRoute: { authority: "http://gate" } } }),
     ).rejects.toThrow();
+  });
+
+  test("plain-systemd room runtime disables Docker maintenance settings and systemd system Host omits user-unit service control", async () => {
+    const base = config(launchd);
+    const roomConfig = await read({
+      ...base,
+      container: { ...base.container, runtime: "room" },
+    });
+    expect(isPlainSystemdRoom(roomConfig.container)).toBe(true);
+    expect(isPlainSystemdRoom(InstallationConfigSchema.parse(base).container)).toBe(false);
+
+    const deployment = {
+      installRoot: "/srv/vorteo",
+      sourceDirectory: "/srv/vorteo/source",
+      coordinator: {
+        releaseLink: "/srv/vorteo/coordinator/current",
+        service: { launchdService: "gui/501/local.vorteo.fixture.coordinator" },
+      },
+    };
+    expect(
+      managedServices(
+        InstallationConfigSchema.parse({
+          ...base,
+          deployment,
+          container: { ...base.container, runtime: "room" },
+        }),
+      ),
+    ).toEqual({
+      coordinator: deployment.coordinator.service,
+      host: launchd,
+    });
+
+    const systemHost = InstallationConfigSchema.parse(
+      config({
+        systemdSystemService: { kind: "systemd-system", unit: "vorteo-core.service" },
+      }),
+    );
+    expect(managedServices({ ...systemHost, deployment })).toBe(
+      "Host runs as a systemd system unit managed outside Vorteo.",
+    );
+
+    await expect(
+      read({
+        ...base,
+        container: { ...base.container, runtime: "room" },
+        deployment: { ...deployment, containerDirectory: "/srv/vorteo/container" },
+      }),
+    ).rejects.toThrow("Docker maintenance settings are not supported for a plain-systemd room");
   });
 });
 

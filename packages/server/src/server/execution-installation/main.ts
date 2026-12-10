@@ -33,6 +33,7 @@ import pino from "pino";
 import {
   claudeHostRefreshEnabled,
   codexHostRefreshEnabled,
+  isPlainSystemdRoom,
   parseInstallationConfig,
 } from "./config.js";
 import {
@@ -281,23 +282,26 @@ const projectSyncTimer = setInterval(() => {
     .finally(() => (projectSyncRunning = false));
 }, 15_000);
 projectSyncTimer.unref();
-// Host agents reach Dev through an ordinary saved host, so delegated Dev agents report back.
-const devHostLink = createDevHostLinkRuntime({
-  container: config.container,
-  connect: daemonConnections.connect,
-  assertReady: () => assertRegistrationReadiness("host"),
-  logger,
-});
-let devHostLinkRunning = false;
-const devHostLinkTimer = setInterval(() => {
-  if (!synchronizing || devHostLinkRunning) return;
-  devHostLinkRunning = true;
-  void devHostLink
-    .reconcile()
-    .catch(() => logger.warn("Dev connected host registration is pending"))
-    .finally(() => (devHostLinkRunning = false));
-}, 60_000);
-devHostLinkTimer.unref();
+// Host agents reach Docker Dev through an ordinary saved host, so delegated Dev agents report back.
+// Plain-systemd rooms never write credentials into Host's hosts.json (Trap 2 isolation).
+if (config.container && !isPlainSystemdRoom(config.container)) {
+  const devHostLink = createDevHostLinkRuntime({
+    container: config.container,
+    connect: daemonConnections.connect,
+    assertReady: () => assertRegistrationReadiness("host"),
+    logger,
+  });
+  let devHostLinkRunning = false;
+  const devHostLinkTimer = setInterval(() => {
+    if (!synchronizing || devHostLinkRunning) return;
+    devHostLinkRunning = true;
+    void devHostLink
+      .reconcile()
+      .catch(() => logger.warn("Dev connected host registration is pending"))
+      .finally(() => (devHostLinkRunning = false));
+  }, 60_000);
+  devHostLinkTimer.unref();
+}
 // Opt-in: Host-owned refresh for full sign-in Claude accounts (`claudeHostRefresh: true`).
 const claudeOAuth = claudeHostRefreshEnabled(config)
   ? createClaudeOAuthRuntime(config, settings, assertRegistrationReadiness, { setup: claudeSetup })

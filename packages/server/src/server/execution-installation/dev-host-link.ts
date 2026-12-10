@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { ExecutionEnvironmentKind } from "@getpaseo/protocol/execution-installation";
 import type { Logger } from "pino";
+import { isPlainSystemdRoom, type ContainerDaemonConfig } from "./config.js";
 
 /**
  * Saves Dev as a connected host on the Host daemon, so Host agents delegate to Dev through
@@ -19,6 +20,7 @@ interface LinkClient extends Pick<DaemonClient, "listHosts" | "addHost" | "updat
 interface DevTarget {
   endpoint: string;
   password: string;
+  runtime?: ContainerDaemonConfig["runtime"];
 }
 
 export function devHostConnection(target: DevTarget): string {
@@ -29,12 +31,14 @@ export function devHostConnection(target: DevTarget): string {
 
 export function createDevHostLinkRuntime(input: {
   container: DevTarget | undefined;
+  /** Explicit off switch; plain-systemd rooms are always off regardless of this flag. */
+  enabled?: boolean;
   connect(kind: ExecutionEnvironmentKind): Promise<LinkClient>;
   assertReady?(): void;
   logger: Pick<Logger, "info">;
 }) {
   async function reconcile(): Promise<void> {
-    if (!input.container) return;
+    if (!input.container || input.enabled === false || isPlainSystemdRoom(input.container)) return;
     input.assertReady?.();
     const connection = devHostConnection(input.container);
     // Reads never return the saved connection, so a hash shows when Dev's password changed.
