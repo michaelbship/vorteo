@@ -7,6 +7,7 @@ import Animated, {
   withTiming,
 } from "react-native-reanimated";
 import { isWeb } from "@/constants/platform";
+import { RetainedPanelActivity } from "@/components/retained-panel";
 
 export const SIDEBAR_DISCLOSURE_DURATION = 180;
 const bodyStyle = { flexShrink: 0 } as const;
@@ -48,7 +49,7 @@ export function SidebarDisclosureBody({
       {...(isWeb ? { inert: !expanded } : {})}
     >
       <View onLayout={measure} style={bodyStyle}>
-        {children}
+        <RetainedPanelActivity active={expanded}>{children}</RetainedPanelActivity>
       </View>
     </Animated.View>
   );
