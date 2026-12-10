@@ -9,6 +9,7 @@ import {
 import { constants } from "node:fs";
 import { lstat, open, realpath } from "node:fs/promises";
 import { dirname, isAbsolute, join, resolve } from "node:path";
+import { isNonHostNetworkMode } from "../../../execution-installation/network-mode.js";
 import { readFactoryHostHome } from "./machine-identity-installation.js";
 
 export function machineSigningKeyPath(paseoHome: string, projectId: string): string {
@@ -27,12 +28,10 @@ async function noContainerMarker(path: string): Promise<boolean> {
   }
 }
 
-async function canUseNativeHostKeys(): Promise<boolean> {
+async function canUseNativeHostKeys(env: NodeJS.ProcessEnv = process.env): Promise<boolean> {
+  if (typeof process.getuid !== "function" || isNonHostNetworkMode(env)) return false;
   return (
-    typeof process.getuid === "function" &&
-    !process.env.PASEO_NETWORK_MODE &&
-    (await noContainerMarker("/.dockerenv")) &&
-    (await noContainerMarker("/run/.containerenv"))
+    (await noContainerMarker("/.dockerenv")) && (await noContainerMarker("/run/.containerenv"))
   );
 }
 

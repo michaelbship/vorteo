@@ -87,15 +87,15 @@ const absolutePath = z.string().startsWith("/");
 export const InstallationAccessSchema = z.strictObject({
   remote: z.enum(["tailscale", "none"]),
   /**
-   * Dev in gate mode reaches the coordinator through a gate route: an exact
-   * `hostname:port` that the gate's `routes` list also names, normally
-   * `host.docker.internal:<listenPort>`. The coordinator accepts this authority
-   * only on agent API routes, never for the owner interface.
+   * Dev in gate mode or a plain-systemd room reaches the coordinator through a configured
+   * route: an exact `hostname:port` such as `host.docker.internal:<listenPort>` (Docker gate)
+   * or `127.0.0.1:<forwarderPort>` (systemd room loopback forwarder). The coordinator accepts
+   * this authority only on agent API routes, never for the owner interface.
    */
   gateRoute: z
     .strictObject({
       authority: z.string().regex(/^[a-z0-9.-]+:\d{4,5}$/),
-      /** Extra IPv4 listen address for Linux Docker bridges; Docker Desktop reaches loopback. */
+      /** Extra IPv4 listen address for Linux Docker bridges; Docker Desktop and systemd rooms reach loopback. */
       listenAddress: z.ipv4().optional(),
     })
     .optional(),

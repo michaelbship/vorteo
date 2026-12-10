@@ -19,6 +19,7 @@ import { createPaseoToolCatalog } from "../tools/paseo-tools.js";
 import {
   ALLOWED_MESSAGE,
   beginCeilingReport,
+  daemonEnvironment,
   guardCeiling,
   NOOP_CEILING_EVALUATION,
   reportIfSwitched,
@@ -79,6 +80,22 @@ function record(overrides: Partial<CeilingAgentRecord> = {}): CeilingAgentRecord
 }
 
 describe("access ceiling input derivation", () => {
+  it("classifies plain-systemd room and Docker gate modes as non-Host environments", () => {
+    expect(daemonEnvironment("srv-room", { PASEO_NETWORK_MODE: "room" })).toEqual({
+      kind: "container",
+      id: "srv-room",
+    });
+    expect(daemonEnvironment("srv-gate", { PASEO_NETWORK_MODE: "gate" })).toEqual({
+      kind: "container",
+      id: "srv-gate",
+    });
+    expect(daemonEnvironment("srv-host", {})).toEqual({ kind: "host", id: "srv-host" });
+    expect(daemonEnvironment("srv-host", { PASEO_NETWORK_MODE: "   " })).toEqual({
+      kind: "host",
+      id: "srv-host",
+    });
+  });
+
   // One row per way daemon state makes a mode authoritative or not. Assertions never come from
   // tool arguments; every row is built from an agent record alone.
   it.each([

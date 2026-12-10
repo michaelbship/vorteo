@@ -249,6 +249,12 @@ describe("Host-only, local-only and deployment configuration", () => {
       access,
     });
     expect(parsed.access).toEqual(access);
+    const roomAccess = {
+      remote: "tailscale" as const,
+      gateRoute: { authority: "127.0.0.1:6771" },
+    };
+    const roomParsed = await read({ ...input, access: roomAccess });
+    expect(roomParsed.access).toEqual(roomAccess);
     await expect(
       read({ ...input, access: { remote: "tailscale", gateRoute: { authority: "http://gate" } } }),
     ).rejects.toThrow();
