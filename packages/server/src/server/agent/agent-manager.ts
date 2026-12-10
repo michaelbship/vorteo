@@ -7056,6 +7056,7 @@ export class AgentManager {
     const queueBusy =
       snapshot.paused || snapshot.items.length > 0 || Boolean(snapshot.deliveryError);
     if (queueBusy || (await queue.restartContinuationHeld?.(agentId))) return false;
+    if (!(await this.providerAllowsIdleRelease(agentId))) return false;
     // Final check, then reserve the agent in the same synchronous step. Run admission
     // (streamAgent, queued delivery) refuses an agent with a reserved run, so no turn can start
     // on a session while it closes; a refused queue item is delivered after the agent reopens.
@@ -7085,6 +7086,27 @@ export class AgentManager {
    */
   isReleasingRuntime(agentId: string): boolean {
     return this.releasingRuntimes.has(agentId);
+  }
+
+  /**
+   * A provider that opts in keeps an idle runtime whose process still runs background work, so
+   * idleness alone never ends it. A failed or slow answer keeps the runtime until the next pass.
+   */
+  private async providerAllowsIdleRelease(agentId: string): Promise<boolean> {
+    const session = this.agents.get(agentId)?.session;
+    if (!session?.canReleaseIdleRuntime) return true;
+    try {
+      return (
+        (await withTimeout(
+          session.canReleaseIdleRuntime(),
+          10_000,
+          `Idle release check timed out for ${agentId}`,
+        )) === true
+      );
+    } catch (error) {
+      this.logger.warn({ err: error, agentId }, "Idle release check failed; keeping the session");
+      return false;
+    }
   }
 
   private isIdleReleasable(agentId: string, expected?: IdleSessionObservation): boolean {

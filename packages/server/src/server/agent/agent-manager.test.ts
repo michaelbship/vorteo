@@ -20492,6 +20492,21 @@ test("a failed automatic close releases its reservation so the agent can run aga
   }
 });
 
+test("idle release does not ask a built-in provider's runtime stop check", async () => {
+  // Claude, Codex and OpenCode answer canStopRuntime for the runtime collector; idle release
+  // keeps deciding on daemon state alone for them, as before.
+  const fixture = await idleReleaseFixture();
+  try {
+    const canStopRuntime = vi.fn(async () => false);
+    Object.defineProperty(fixture.session, "canStopRuntime", { value: canStopRuntime });
+    expect(await fixture.manager.releaseIdleSession(fixture.agent.id)).toBe(true);
+    expect(canStopRuntime).not.toHaveBeenCalled();
+    expect(fixture.close).toHaveBeenCalledTimes(1);
+  } finally {
+    await fixture.cleanup();
+  }
+});
+
 test.each(["paused queue", "active goal", "watched child", "pending permission"] as const)(
   "an idle agent with a %s keeps its provider session",
   async (condition) => {

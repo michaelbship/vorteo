@@ -963,6 +963,12 @@ export interface AgentSession {
    * implemented checks that reject or return false keep the runtime resident. */
   canStopRuntime?(): Promise<boolean>;
   /**
+   * Optional, asked by idle release only: false while ending this idle runtime would end work the
+   * provider still runs in the background, such as an Antigravity timer. Missing means idle
+   * release decides on daemon state alone. Explicit closes, restarts and upgrades do not ask.
+   */
+  canReleaseIdleRuntime?(): Promise<boolean>;
+  /**
    * Runtime-only, optional: true while a just-started provider process may still be doing startup
    * work, such as refreshing its sign-in, that stopping it would lose. Idle release and session
    * host shutdown wait for it, within their bounds. Missing means never settling.
