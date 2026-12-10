@@ -20,9 +20,17 @@ function fakeDaemon() {
       return { snapshot: { agentId: input.agentId, revision: 1, paused: false, items: [] } };
     },
     on: () => () => {},
-    subscribeConnectionStatus: () => () => {},
+    subscribeConnectionStatus: (listener: () => void) => {
+      connectionListeners.push(listener);
+      return () => {};
+    },
   };
-  return { requests, client: client as unknown as DaemonClient };
+  const connectionListeners: Array<() => void> = [];
+  const setConnected = (connected: boolean) => {
+    client.isConnected = connected;
+    for (const listener of connectionListeners) listener();
+  };
+  return { requests, setConnected, client: client as unknown as DaemonClient };
 }
 
 describe("watching a shared queue", () => {
@@ -39,6 +47,8 @@ describe("watching a shared queue", () => {
     const onError = vi.fn();
     const release = watchSharedQueue(SERVER_ID, AGENT_ID, onError);
     expect(daemon.requests).toEqual([{ agentId: AGENT_ID, subscribed: true }]);
+    // The host confirms the subscription.
+    await vi.advanceTimersByTimeAsync(0);
 
     // An effect whose id list changed releases every queue and takes them all again.
     release();
@@ -53,6 +63,29 @@ describe("watching a shared queue", () => {
       { agentId: AGENT_ID, subscribed: false },
     ]);
     expect(onError).not.toHaveBeenCalled();
+    unmount();
+  });
+
+  test("subscribes again when a queue is released offline and watched after a reconnect", async () => {
+    const daemon = fakeDaemon();
+    const unmount = mountMessageQueueClient(SERVER_ID, daemon.client);
+    const release = watchSharedQueue(SERVER_ID, AGENT_ID, () => {});
+    await vi.advanceTimersByTimeAsync(0);
+
+    // The connection drops, the watching effect cleans up, and the host is back within the grace
+    // period; the new connection holds no subscription for the queue.
+    daemon.setConnected(false);
+    release();
+    await vi.advanceTimersByTimeAsync(500);
+    daemon.setConnected(true);
+    const releaseAgain = watchSharedQueue(SERVER_ID, AGENT_ID, () => {});
+    await vi.advanceTimersByTimeAsync(10_000);
+
+    expect(daemon.requests).toEqual([
+      { agentId: AGENT_ID, subscribed: true },
+      { agentId: AGENT_ID, subscribed: true },
+    ]);
+    releaseAgain();
     unmount();
   });
 });

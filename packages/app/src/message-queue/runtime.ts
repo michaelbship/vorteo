@@ -22,8 +22,12 @@ const watched = new Map<string, Map<string, number>>();
 const UNSUBSCRIBE_GRACE_MS = 1_500;
 /** Queues nobody watches any more, per host, with the timer that will unsubscribe each. */
 const lingering = new Map<string, Map<string, ReturnType<typeof setTimeout>>>();
-/** Queues whose last subscribe failed, so watching one again within its grace window retries. */
-const failedSubscriptions = new Set<string>();
+/**
+ * Queues the current connection has confirmed as subscribed, per host. Only these can be kept
+ * across a release: a subscribe still in flight, a failed one, or one made on a connection that
+ * has since dropped must be sent again.
+ */
+const confirmed = new Map<string, Set<string>>();
 
 export async function readSharedQueue(serverId: string, agentId: string): Promise<QueueSnapshot> {
   const result = await requireQueueClient(serverId).readMessageQueue(agentId);
@@ -40,21 +44,19 @@ export async function subscribeQueue(
   agentId: string,
   subscribed: boolean,
 ): Promise<void> {
-  const key = `${serverId}\0${agentId}`;
-  try {
-    const result = await requireQueueClient(serverId).subscribeMessageQueue({
-      agentId,
-      subscribed,
-    });
-    if (result.error || !result.snapshot)
-      throw new Error(result.error?.message ?? "Queue subscription failed.");
-    failedSubscriptions.delete(key);
-    applyQueueSnapshot(serverId, result.snapshot);
-    queryClient.setQueryData(["messageQueueSubscriptionError", serverId, agentId], null);
-  } catch (error) {
-    if (subscribed) failedSubscriptions.add(key);
-    throw error;
+  const client = requireQueueClient(serverId);
+  confirmed.get(serverId)?.delete(agentId);
+  const result = await client.subscribeMessageQueue({ agentId, subscribed });
+  if (result.error || !result.snapshot)
+    throw new Error(result.error?.message ?? "Queue subscription failed.");
+  // A reply that arrives after the connection dropped or was replaced confirms nothing.
+  if (subscribed && clients.get(serverId) === client && client.isConnected) {
+    const queues = confirmed.get(serverId) ?? new Set<string>();
+    confirmed.set(serverId, queues);
+    queues.add(agentId);
   }
+  applyQueueSnapshot(serverId, result.snapshot);
+  queryClient.setQueryData(["messageQueueSubscriptionError", serverId, agentId], null);
 }
 
 export function watchSharedQueue(
@@ -76,6 +78,8 @@ export function watchSharedQueue(
     }
     host.delete(agentId);
     if (!host.size) watched.delete(serverId);
+    // A connection that is down holds no subscription to keep.
+    if (!clients.get(serverId)?.isConnected) return;
     // An effect that releases its queues and takes them again at once must not resubscribe each.
     const timers = lingering.get(serverId) ?? new Map<string, ReturnType<typeof setTimeout>>();
     lingering.set(serverId, timers);
@@ -98,11 +102,10 @@ function keepLingeringSubscription(serverId: string, agentId: string): boolean {
   clearTimeout(timer);
   timers.delete(agentId);
   if (!timers.size) lingering.delete(serverId);
-  return !failedSubscriptions.has(`${serverId}\0${agentId}`);
+  return confirmed.get(serverId)?.has(agentId) === true;
 }
 
 function unsubscribeReleasedQueue(serverId: string, agentId: string): void {
-  failedSubscriptions.delete(`${serverId}\0${agentId}`);
   if (clients.get(serverId)?.isConnected)
     void subscribeQueue(serverId, agentId, false).catch(() => {});
 }
@@ -113,12 +116,12 @@ function unsubscribeReleasedQueue(serverId: string, agentId: string): void {
  */
 function settleLingeringQueues(serverId: string): void {
   const timers = lingering.get(serverId);
-  if (!timers) return;
   lingering.delete(serverId);
-  for (const [agentId, timer] of timers) {
+  for (const [agentId, timer] of timers ?? []) {
     clearTimeout(timer);
     unsubscribeReleasedQueue(serverId, agentId);
   }
+  if (!clients.get(serverId)?.isConnected) confirmed.delete(serverId);
 }
 
 export function requireQueueClient(serverId: string): DaemonClient {
