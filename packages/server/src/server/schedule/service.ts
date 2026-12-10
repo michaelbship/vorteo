@@ -317,6 +317,7 @@ type ScheduleAgentManager = Pick<
   | "replaceAgentRun"
   | "steerOrReplaceActiveTurn"
   | "streamAgent"
+  | "prepareAccountOrderTurn"
 > &
   Pick<
     AgentManager,
@@ -1534,7 +1535,7 @@ export class ScheduleService {
     }
     if (!provider) return true;
 
-    const quota = await this.checkScheduleAccountQuota(provider, model);
+    const quota = await this.checkQuotaAlongAccountOrder(schedule, provider, model, targetAgentId);
     if (!quota.allowed) {
       this.quotaHoldRecheckAt.set(
         schedule.id,
@@ -1573,6 +1574,70 @@ export class ScheduleService {
     return true;
   }
 
+  private async checkQuotaAlongAccountOrder(
+    schedule: StoredSchedule,
+    provider: string,
+    model: string | null,
+    targetAgentId: string | null,
+  ): Promise<{ allowed: boolean; resetsAt?: string }> {
+    const quota = await this.checkScheduleAccountQuota(provider, model);
+    if (quota.allowed || !targetAgentId) return quota;
+    const moved = await this.followAccountOrder(targetAgentId, provider, schedule);
+    return moved ? this.checkScheduleAccountQuota(moved.provider, moved.model) : quota;
+  }
+
+  /**
+   * Moves an existing thread along the owner's account order before its quota would hold the run.
+   * A closed thread is loaded only when the schedule first reaches the hold, not on every recheck.
+   */
+  private async followAccountOrder(
+    agentId: string,
+    provider: string,
+    schedule: StoredSchedule,
+  ): Promise<{ provider: string; model: string | null } | null> {
+    if (!this.agentManager.prepareAccountOrderTurn) return null;
+    const alreadyHeld =
+      schedule.quotaState?.state === "held" &&
+      schedule.quotaState.reason === "account_quota_exhausted";
+    if (!this.agentManager.getAgent(agentId) && alreadyHeld) return null;
+    try {
+      const agent = await ensureAgentLoaded(agentId, {
+        agentManager: this.agentManager,
+        agentStorage: this.agentStorage,
+        logger: this.logger,
+      });
+      await this.agentManager.prepareAccountOrderTurn(agentId);
+      const live = this.agentManager.getAgent(agentId) ?? agent;
+      if (live.provider === provider) return null;
+      return { provider: live.provider, model: live.config.model ?? null };
+    } catch (error) {
+      // The ordinary quota hold still applies; dispatch reports a target that cannot load.
+      this.logger.warn(
+        {
+          agentId,
+          scheduleId: schedule.id,
+          errorName: error instanceof Error ? error.name : "unknown",
+        },
+        "Could not check the account order for a held schedule",
+      );
+      return null;
+    }
+  }
+
+  private async loadScheduledThread(agentId: string) {
+    const loaded = await ensureAgentLoaded(agentId, {
+      agentManager: this.agentManager,
+      agentStorage: this.agentStorage,
+      logger: this.logger,
+    });
+    if (this.agentManager.hasInFlightRun(loaded.id)) {
+      throw new Error(`Agent ${loaded.id} already has an active run`);
+    }
+    // Run now skips admission, so dispatch applies the owner's account order itself.
+    await this.agentManager.prepareAccountOrderTurn?.(loaded.id);
+    return this.agentManager.getAgent(loaded.id) ?? loaded;
+  }
+
   /** A run on an account known to be limited would only stop at the limit again. */
   private async assertAccountHasRoom(
     agentId: string,
@@ -1602,14 +1667,7 @@ export class ScheduleService {
         throw new ScheduleTargetGoneError(`Agent ${schedule.target.agentId} is archived`);
       }
 
-      const agent = await ensureAgentLoaded(schedule.target.agentId, {
-        agentManager: this.agentManager,
-        agentStorage: this.agentStorage,
-        logger: this.logger,
-      });
-      if (this.agentManager.hasInFlightRun(agent.id)) {
-        throw new Error(`Agent ${agent.id} already has an active run`);
-      }
+      const agent = await this.loadScheduledThread(schedule.target.agentId);
       await this.assertAccountHasRoom(agent.id, agent.provider, agent.config.model);
       await startAgentRun(this.agentManager, agent.id, wrappedPrompt, this.logger, {
         replaceRunning: true,
