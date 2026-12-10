@@ -56,6 +56,9 @@ import {
 } from "./agent-configuration-validator.js";
 import type { ProviderRegistration } from "@getpaseo/plugin/server/provider";
 import { PluginAgentClientRegistry } from "./plugin-provider.js";
+import type { HostKeyStore } from "../host-keys/host-key-store.js";
+import { providerFailureDetail } from "../gateway/gateway-provider.js";
+import type { GatewaySource } from "../gateway/gateway-source.js";
 
 const DEFAULT_REFRESH_TIMEOUT_MS = 120_000;
 const MAX_REFRESH_TIMEOUT_MS = 2_147_483_647;
@@ -132,6 +135,12 @@ export interface ProviderSnapshotManagerOptions {
   resolveFactoryManagedCodexAccount?: ResolveFactoryManagedCodexAccount;
   /** The daemon's home folder, which holds the Claude memory pools. */
   paseoHome?: string;
+  /** The daemon's one host key store, for model gateway accounts. */
+  hostKeys?: HostKeyStore;
+  /** Where gateway accounts' models come from. */
+  gatewaySource?: GatewaySource;
+  /** Where gateway accounts' own Claude folders live. */
+  gatewayAccountsRoot?: string;
 }
 
 interface ProviderSnapshotRefreshOptions {
@@ -260,6 +269,9 @@ export class ProviderSnapshotManager {
   private readonly sessionHost?: HostedSessionRouting;
   private readonly resolveFactoryManagedCodexAccount?: ResolveFactoryManagedCodexAccount;
   private readonly paseoHome?: string;
+  private readonly hostKeys?: HostKeyStore;
+  private readonly gatewaySource?: GatewaySource;
+  private readonly gatewayAccountsRoot?: string;
   private readonly isDev: boolean;
   private readonly extraClients: Partial<Record<AgentProvider, AgentClient>>;
   private runtimeSettings: AgentProviderRuntimeSettingsMap | undefined;
@@ -282,6 +294,9 @@ export class ProviderSnapshotManager {
     this.sessionHost = options.sessionHost;
     this.resolveFactoryManagedCodexAccount = options.resolveFactoryManagedCodexAccount;
     this.paseoHome = options.paseoHome;
+    this.hostKeys = options.hostKeys;
+    this.gatewaySource = options.gatewaySource;
+    this.gatewayAccountsRoot = options.gatewayAccountsRoot;
     if (this.sessionHost && this.resolveFactoryManagedCodexAccount) {
       this.sessionHost.resolveFactoryManagedCodexAccount = this.resolveFactoryManagedCodexAccount;
     }
@@ -795,6 +810,9 @@ export class ProviderSnapshotManager {
       sessionHost: this.sessionHost,
       resolveFactoryManagedCodexAccount: this.resolveFactoryManagedCodexAccount,
       paseoHome: this.paseoHome,
+      hostKeys: this.hostKeys,
+      gatewayAccountsRoot: this.gatewayAccountsRoot,
+      gatewaySource: this.gatewaySource,
       isDev: this.isDev,
     });
 
@@ -1121,6 +1139,9 @@ export class ProviderSnapshotManager {
             ),
           );
           if (!available) {
+            // A reason with a code (a gateway key missing on this host) is the entry's error.
+            const reason = await client.unavailableReason?.();
+            if (reason) throw reason;
             return null;
           }
 
@@ -1159,6 +1180,7 @@ export class ProviderSnapshotManager {
         enabled: true,
         error: toErrorMessage(error),
         ...(hostCredentialUnavailable ? { hostCredentialUnavailable: true } : {}),
+        ...providerFailureDetail(error),
       });
       if (emitted) {
         this.logger.warn(

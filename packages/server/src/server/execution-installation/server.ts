@@ -151,6 +151,7 @@ import {
   inspectInstallationCoordinator,
 } from "./daemon.js";
 import { CoordinatorBootstrapPreparationSchema } from "@getpaseo/protocol/coordinator-bootstrap";
+import { ProviderGatewayTestRequestSchema } from "@getpaseo/protocol/provider-gateway-test";
 import {
   ContainerAdmissionRefused,
   delegateToContainer,
@@ -222,6 +223,7 @@ function ownerSettingsSnapshot(
     primaryConnectionAware: boolean;
     timeZoneAware: boolean;
     automaticPrimaryAware: boolean;
+    gatewayAccountsAware: boolean;
   },
 ) {
   const catalogs = [snapshot.settings, ...Object.values(snapshot.conflicts?.candidates ?? {})];
@@ -242,6 +244,7 @@ function ownerSettingsSnapshot(
     if (client.timeZoneAware) catalog.timeZone ??= { ...UNSET_TIME_ZONE };
     else delete catalog.timeZone;
     if (!client.automaticPrimaryAware) withoutAutomaticPolicy(catalog);
+    if (!client.gatewayAccountsAware) withoutGatewayAccounts(catalog);
   }
   return snapshot;
 }
@@ -252,6 +255,13 @@ function withoutAutomaticPolicy(catalog: InstallationSettings) {
   for (const provider of catalog.providerDefinitions ?? []) delete provider.policy.automaticPrimary;
 }
 
+function withoutGatewayAccounts(catalog: InstallationSettings) {
+  if (catalog.providerDefinitions)
+    catalog.providerDefinitions = catalog.providerDefinitions.filter(
+      (provider) => provider.accountSetup?.provider !== "gateway",
+    );
+}
+
 function ownerSettingsClient(req: Request) {
   return {
     removalAware: req.get("X-Vorteo-Provider-Removal") === "1",
@@ -259,6 +269,7 @@ function ownerSettingsClient(req: Request) {
     primaryConnectionAware: req.get("X-Vorteo-Primary-Connection") === "1",
     timeZoneAware: req.get("X-Vorteo-Time-Zone") === "1",
     automaticPrimaryAware: req.get("X-Vorteo-Automatic-Primary") === "1",
+    gatewayAccountsAware: req.get("X-Vorteo-Gateway-Accounts") === "1",
   };
 }
 
@@ -1867,6 +1878,7 @@ export function createInstallationServer(
     else snapshot.settings.timeZone ??= { ...UNSET_TIME_ZONE };
     const automaticAware = req.query.automaticPrimary === "1";
     if (!automaticAware) withoutAutomaticPolicy(snapshot.settings);
+    if (req.query.gatewayAccounts !== "1") withoutGatewayAccounts(snapshot.settings);
     res.json({
       installationId: config.public.installationId,
       serverId: environment.serverId,
@@ -2737,8 +2749,44 @@ export function createInstallationServer(
     sendConnections(req, res);
   });
   app.post("/api/installation/owner/profiles/query", (_req, res) => res.json(profiles.status()));
+  const ownerGatewayTestInput = ProviderGatewayTestRequestSchema.pick({
+    address: true,
+    key: true,
+    plainHttp: true,
+  }).strict();
+  /** Answers once and never rejects: every failure becomes "unreachable". */
+  async function testOwnerGateway(
+    input: z.infer<typeof ownerGatewayTestInput>,
+    res: Response,
+  ): Promise<void> {
+    try {
+      const host = await connectInstallationDaemon(config, "host");
+      try {
+        if (host.getLastServerInfoMessage()?.features?.gatewayTest !== true) {
+          res.status(409).json({ outcome: "update_required" });
+          return;
+        }
+        res.json(await host.testGateway(input));
+      } finally {
+        await host.close();
+      }
+    } catch {
+      if (!res.headersSent) res.json({ outcome: "unreachable" });
+    }
+  }
+  app.post("/api/installation/owner/gateway/test", (req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    const input = ownerGatewayTestInput.safeParse(req.body);
+    if (!input.success) {
+      res.status(400).json({ outcome: "refused" });
+      return;
+    }
+    void testOwnerGateway(input.data, res);
+  });
   app.post("/api/installation/owner/settings/read", (req, res) => {
-    res.json(ownerSettingsSnapshot(settings.snapshot(), ownerSettingsClient(req)));
+    const client = ownerSettingsClient(req);
+    if (client.gatewayAccountsAware) res.setHeader("X-Vorteo-Gateway-Accounts", "1");
+    res.json(ownerSettingsSnapshot(settings.snapshot(), client));
   });
   app.post("/api/installation/owner/factory/lean", (req, res, next) => {
     // The common owner middleware also accepts the installation password. This route
@@ -2909,9 +2957,14 @@ export function createInstallationServer(
       )
     )
       throw new InstallationSettingsConflict(current.revision);
+    // COMPAT(gatewayAccounts): added 2026-12-09. Older clients read the catalog without gateway
+    // entries; their saves keep the hidden entries in place instead of deleting them.
     void settings
-      .update(input)
-      .then((snapshot) => res.json(ownerSettingsSnapshot(snapshot, client)), next);
+      .update(input, { gatewayAccountsHidden: !client.gatewayAccountsAware })
+      .then((snapshot) => {
+        if (client.gatewayAccountsAware) res.setHeader("X-Vorteo-Gateway-Accounts", "1");
+        return res.json(ownerSettingsSnapshot(snapshot, client));
+      }, next);
   });
   const readProfiles = (_req: Request, res: Response) => {
     const snapshot = profiles.snapshot();

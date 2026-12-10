@@ -122,17 +122,33 @@ export function createInstallationSettings(
           const setup = definition.accountSetup;
           if (!setup || !Object.hasOwn(definition.bindings, environment.serverId)) continue;
           const features = client.getLastServerInfoMessage()?.features;
-          const capability =
-            setup.provider === "codex" ? "codexAccountCreation" : "claudeAccountCreation";
+          // An older daemon never receives gateway definitions (see the projection filter
+          // below), so its binding waits for an update instead of holding back every other
+          // shared setting for this environment.
+          if (setup.provider === "gateway" && features?.installationGatewayAccounts !== true)
+            continue;
+          const accountCapability = {
+            codex: "codexAccountCreation",
+            claude: "claudeAccountCreation",
+            gateway: "installationGatewayAccounts",
+          } as const;
           if (
             features?.installationSettingsAuthority !== true ||
-            features[capability] !== true ||
+            features[accountCapability[setup.provider]] !== true ||
             (setup.signIn === "full" && features.claudeFullSignIn !== true)
           )
             throw new Error("Update the daemon before creating shared account bindings.");
           const name = definition.policy.label ?? setup.provider;
           assertCurrent();
-          if (setup.provider === "codex") await client.createCodexAccount(setup.creationId, name);
+          if (setup.provider === "gateway")
+            await client.createGatewayAccount({
+              creationId: setup.creationId,
+              name,
+              address: setup.address,
+              ...(setup.plainHttp ? { plainHttp: true } : {}),
+            });
+          else if (setup.provider === "codex")
+            await client.createCodexAccount(setup.creationId, name);
           // A setup-token binding whose definition was upgraded switches to full sign-in in place.
           else if (setup.signIn === "full" && features.claudeSignInUpgrade === true)
             await client.upgradeClaudeAccount(setup.creationId, name);
@@ -183,6 +199,21 @@ export function createInstallationSettings(
           },
           definitions,
           packages,
+        );
+      } finally {
+        await client.close();
+      }
+    },
+    async supportsGatewayAccounts() {
+      assertReady(environment.kind === "host" ? "host" : "container-daemon");
+      const client = await connect(environment.kind);
+      try {
+        const features = client.getLastServerInfoMessage()?.features;
+        return (
+          features?.installationSettingsAuthority === true &&
+          features.installationGatewayAccounts === true &&
+          features.gatewayAccountCreation === true &&
+          features.gatewayKeyDelivery === true
         );
       } finally {
         await client.close();
@@ -291,6 +322,21 @@ export function createInstallationSettings(
             throw new Error("Skill selection still needs review or reconciliation.");
         }
         assertCurrent();
+        const projection = patch.installationProviderPolicy;
+        if (
+          projection &&
+          client.getLastServerInfoMessage()?.features?.installationGatewayAccounts !== true
+        ) {
+          patch = {
+            ...patch,
+            installationProviderPolicy: {
+              ...projection,
+              definitions: projection.definitions.filter(
+                (provider) => provider.accountSetup?.provider !== "gateway",
+              ),
+            },
+          };
+        }
         return (await client.patchDaemonConfig(patch)).config;
       } finally {
         await client.close();

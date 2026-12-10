@@ -160,6 +160,46 @@ describe("resolveDefaultModel", () => {
   });
 });
 
+describe("new thread provider", () => {
+  const GATEWAY = "gateway-account-71fca551-79a4-4af9-b9e6-9ec7222f9e1d";
+  const providers = makeProviderMap(TEST_CLAUDE_DEFINITION, {
+    ...TEST_CLAUDE_DEFINITION,
+    id: GATEWAY,
+  });
+  const resolve = (newThreadProvider?: "subscription" | "overall") =>
+    resolveFormState(
+      undefined,
+      {
+        ...(newThreadProvider ? { newThreadProvider } : {}),
+        provider: GATEWAY,
+        lastSubscriptionProvider: "claude",
+        providerPreferences: { claude: { model: "claude-sonnet" }, [GATEWAY]: { model: "nixy" } },
+      },
+      null,
+      INITIAL_USER_MODIFIED,
+      makeState().form,
+      providers,
+    );
+
+  it("opens on the last account used unless the owner chose last used subscription", () => {
+    expect(resolve()).toMatchObject({ provider: GATEWAY, model: "nixy" });
+    expect(resolve("overall")).toMatchObject({ provider: GATEWAY, model: "nixy" });
+    expect(resolve("subscription")).toMatchObject({ provider: "claude", model: "claude-sonnet" });
+  });
+
+  it("keeps an explicit provider over either mode", () => {
+    const resolved = resolveFormState(
+      { provider: GATEWAY },
+      { provider: "claude", lastSubscriptionProvider: "claude" },
+      null,
+      INITIAL_USER_MODIFIED,
+      makeState().form,
+      providers,
+    );
+    expect(resolved.provider).toBe(GATEWAY);
+  });
+});
+
 describe("model aliases", () => {
   it("canonicalizes a retired preferred model and restores thinking from its alias key", () => {
     const resolved = resolveFormState(

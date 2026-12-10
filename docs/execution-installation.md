@@ -542,9 +542,24 @@ The token is printed once and stored only as a hash. Present it as `Authorizatio
 
 Prepare and obtain approval for disruption before stopping a host daemon with active work. `remove --root <installation-root>` checks service and route ownership, stops only the two new services, disables their LaunchAgent files and removes only their HTTPS routes. It retains state, credentials, release files and the installation record for diagnosis. It leaves the existing container, its agents and routes in place.
 
+Before rolling a daemon back to a release without model gateway accounts, remove every gateway account (`gateway` on a provider entry). An older daemon drops the mark, launches the entry as an ordinary Claude account at the gateway's address without its key, and its first settings write removes the mark from `config.json`. After updating again, the daemon restores the mark on load for an entry only gateway creation writes: id `gateway-account-<uuid>`, `extends: "claude"`, `ANTHROPIC_BASE_URL` set and `CLAUDE_CONFIG_DIR` at `gateway-accounts/<id>`. Hidden models are not recoverable. The plain HTTP approval is not on disk either; the coordinator's next account preparation restores it, because its creation replay carries the approval and a plain HTTP address on another machine is only ever saved with it.
+
 The extra container origin admission and generated guest request skill remain after removal. The request endpoint is then unavailable; the token has no authority over either daemon. Review and remove that installation's origin and guest client files in the host session if permanent removal is intended, preserving concurrent configuration changes.
 
 For a failed setup, inspect the private logs and installation receipt before retrying. Setup refuses to overwrite an existing receipt or reuse credentials automatically. Do not delete state to force a retry. Restoring a previous protected release requires a prepared host deployment and rollback plan; automatic release upgrades are outside this first installer.
+
+### Known limitations
+
+Model gateway accounts ship with these accepted limitations. Each is marked in the source as `KNOWN-LIMITATION(<slug>)`, with how to close it; `git grep KNOWN-LIMITATION` lists them.
+
+- `gateway-daemon-rollback`: before rolling a daemon back to a release without gateway accounts, remove every gateway account first (see above).
+- `gateway-hidden-models-after-downgrade`: after such a rollback and update, hidden models are lost and the plain HTTP approval waits for the coordinator's next account preparation.
+- `gateway-address-immutable`: a saved gateway's address cannot be changed; remove the gateway and add it again.
+- `gateway-key-in-agent-env`: the key is in the Claude Code process environment, readable by the agent's tools, and an open session keeps it after withdrawal.
+- `gateway-no-session-host`: gateway threads run in the daemon process and stop at a daemon restart.
+- `gateway-key-loss-without-reconnect`: a lost key file is re-delivered after the Host reconnects (as it does after a restore or restart) or when the owner saves the key again, not while the Host stays connected.
+- `gateway-missing-key-status`, `gateway-key-store-unusable-display`: a missing key shows as "error"; an unusable key folder shows in Settings as "unreachable".
+- `gateway-receipt-check-order`, `gateway-binding-refusal-visibility`, `gateway-dev-unsupported-recheck`, `gateway-pay-per-use-detection`: coordinator bookkeeping and classification details, described in the change notes.
 
 ### Host release dependencies and retention
 

@@ -32,26 +32,36 @@ export function claudeSignInEnvironment(mode: ClaudeSignInMode): Record<string, 
  * empty: Claude Code 2.1.284 through 2.1.321 maps an empty value to the shared default Keychain item and
  * `~/.claude/.credentials.json`.
  */
+/** Vendor credentials and switches a launch blanks, so nothing inherited signs it in elsewhere. */
+export const CLAUDE_INHERITED_CREDENTIAL_BLANKS: Readonly<Record<string, string>> = {
+  CLAUDE_CODE_OAUTH_TOKEN: "",
+  CLAUDE_CODE_OAUTH_REFRESH_TOKEN: "",
+  CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR: "",
+  CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR: "",
+  ANTHROPIC_API_KEY: "",
+  ANTHROPIC_AUTH_TOKEN: "",
+  ANTHROPIC_PROFILE: "",
+  ANTHROPIC_FEDERATION_RULE_ID: "",
+  ANTHROPIC_ORGANIZATION_ID: "",
+  CLAUDE_CODE_USE_BEDROCK: "0",
+  CLAUDE_CODE_USE_VERTEX: "0",
+  CLAUDE_CODE_USE_FOUNDRY: "0",
+};
+
+/** OAuth overrides a launch removes, so the CLI uses only its own account's storage. */
+export const CLAUDE_OAUTH_OVERRIDES = [
+  "CLAUDE_SECURESTORAGE_CONFIG_DIR",
+  "CLAUDE_CODE_OAUTH_SCOPES",
+  "CLAUDE_CODE_OAUTH_CLIENT_ID",
+  "CLAUDE_CODE_CUSTOM_OAUTH_URL",
+  "CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST",
+] as const;
+
 export function claudeFullSignInEnvironment(): Record<string, string | undefined> {
   return {
-    CLAUDE_SECURESTORAGE_CONFIG_DIR: undefined,
-    CLAUDE_CODE_OAUTH_SCOPES: undefined,
-    CLAUDE_CODE_OAUTH_CLIENT_ID: undefined,
-    CLAUDE_CODE_CUSTOM_OAUTH_URL: undefined,
-    CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST: undefined,
-    CLAUDE_CODE_OAUTH_TOKEN: "",
-    CLAUDE_CODE_OAUTH_REFRESH_TOKEN: "",
-    CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR: "",
-    CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR: "",
-    ANTHROPIC_API_KEY: "",
-    ANTHROPIC_AUTH_TOKEN: "",
-    ANTHROPIC_PROFILE: "",
-    ANTHROPIC_FEDERATION_RULE_ID: "",
-    ANTHROPIC_ORGANIZATION_ID: "",
+    ...Object.fromEntries(CLAUDE_OAUTH_OVERRIDES.map((name) => [name, undefined])),
+    ...CLAUDE_INHERITED_CREDENTIAL_BLANKS,
     ANTHROPIC_BASE_URL: "https://api.anthropic.com",
-    CLAUDE_CODE_USE_BEDROCK: "0",
-    CLAUDE_CODE_USE_VERTEX: "0",
-    CLAUDE_CODE_USE_FOUNDRY: "0",
   };
 }
 

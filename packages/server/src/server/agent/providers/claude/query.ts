@@ -7,6 +7,7 @@ import {
 } from "../../provider-launch-config.js";
 import { buildSelfNodeCommand, createExternalProcessEnv } from "../../../paseo-env.js";
 import { spawnProcess } from "../../../../utils/spawn.js";
+import { claudeGatewayProcessEnvironment } from "./gateway-auth.js";
 
 // Keep the raw SDK query import in this module only. Claude process launch behavior
 // must stay shared between production and tests so Windows .cmd/.bat handling cannot
@@ -21,6 +22,8 @@ export interface ClaudeQueryContext {
   launchEnv?: Record<string, string>;
   /** Daemon-owned credentials, applied after ordinary configuration and never persisted in settings. */
   authEnv?: Record<string, string>;
+  /** Bound gateway credential and environment, which require the final spawn to scrub inheritance. */
+  gatewayAuthEnv?: Record<string, string>;
   queryFactory?: ClaudeQueryFactory;
   /** Called with the spawned child process so the caller can tree-kill it on close. */
   onChildProcess?: (child: ChildProcess) => void;
@@ -61,7 +64,7 @@ function applyRuntimeSettingsToClaudeOptions(
   options: ClaudeOptions,
   context: ClaudeQueryContext,
 ): ClaudeOptions {
-  const { runtimeSettings, launchEnv, authEnv, onChildProcess } = context;
+  const { runtimeSettings, launchEnv, authEnv, gatewayAuthEnv, onChildProcess } = context;
   return {
     ...options,
     spawnClaudeCodeProcess: (spawnOptions) => {
@@ -75,7 +78,7 @@ function applyRuntimeSettingsToClaudeOptions(
       const providerEnvSpec = createProviderEnvSpec({
         baseEnv: spawnOptions.env,
         runtimeSettings,
-        overlays: [launchEnv, authEnv],
+        overlays: [launchEnv, gatewayAuthEnv ?? authEnv],
       });
       // Session-open hooks may explicitly supply a client identity. Keep inherited
       // SDK/parent identities cleared while honoring this launch-only contribution.
@@ -84,14 +87,20 @@ function applyRuntimeSettingsToClaudeOptions(
       const selfNodeCommand = isDefaultRuntime
         ? buildSelfNodeCommand(resolved.args, providerEnv)
         : null;
+      // The SDK, launch hooks, and self-Node fallback can all supply environment values.
+      const finalEnv = gatewayAuthEnv
+        ? claudeGatewayProcessEnvironment(
+            selfNodeCommand?.env ?? providerEnv,
+            runtimeSettings?.env,
+            gatewayAuthEnv,
+          )
+        : selfNodeCommand?.env;
       const command = selfNodeCommand?.command ?? resolved.command;
       const args = selfNodeCommand?.args ?? resolved.args;
       context.assertCanSpawn?.();
       const child = spawnProcess(command, args, {
         cwd: spawnOptions.cwd,
-        ...(selfNodeCommand
-          ? { env: selfNodeCommand.env, envMode: "internal" as const }
-          : providerEnvSpec),
+        ...(finalEnv ? { env: finalEnv, envMode: "internal" as const } : providerEnvSpec),
         signal: spawnOptions.signal,
         stdio: ["pipe", "pipe", "pipe"],
         // Bypass cmd.exe on Windows: the SDK passes --mcp-config with inline JSON

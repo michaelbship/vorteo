@@ -136,6 +136,8 @@ export interface ProviderSnapshotEntry {
   description?: string;
   iconSvg?: string;
   defaultModeId?: string | null;
+  /** A stable code for `error`, such as gateway_key_rejected. */
+  errorCode?: string;
 }
 
 export interface AgentFeatureToggle {

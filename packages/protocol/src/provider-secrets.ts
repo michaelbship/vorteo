@@ -32,11 +32,17 @@ export function isInstallationSecretName(name: string): boolean {
   return isProviderSecretName(name) || isSpeechSecretField(name);
 }
 const DefinitionIdSchema = z.string().min(1).max(512);
+export const GATEWAY_API_KEY_FIELD = "GATEWAY_API_KEY";
+export const GatewaySecretValueSchema = z
+  .string()
+  .min(1)
+  .max(16 * 1024)
+  .regex(/^[\x21-\x7e]+$/);
 
 /** POST /api/installation/owner/provider-secrets/read */
 export const ProviderSecretsReadRequestSchema = z.strictObject({
   definitionId: DefinitionIdSchema.optional(),
-  kind: z.literal("speech").optional(),
+  kind: z.enum(["speech", "gateway"]).optional(),
 });
 /** POST /api/installation/owner/provider-secrets/set. The value is never returned. */
 export const SpeechSecretValueSchema = z
@@ -108,8 +114,16 @@ const SpeechSecretTargetSchema = z.strictObject({
   name: SpeechSecretFieldSchema,
   expectedRevision: z.number().int().nonnegative(),
 });
+export const GatewaySecretSetRequestSchema = z.strictObject({
+  kind: z.literal("gateway"),
+  definitionId: DefinitionIdSchema,
+  expectedRevision: z.number().int().nonnegative(),
+  value: GatewaySecretValueSchema,
+});
+export type GatewaySecretSetRequest = z.infer<typeof GatewaySecretSetRequestSchema>;
 export const ProviderSecretSetRequestSchema = z.discriminatedUnion("kind", [
   ProviderSecretTargetSchema.extend({ value: SpeechSecretValueSchema }),
+  GatewaySecretSetRequestSchema,
   z.strictObject({
     kind: z.literal("speech"),
     sites: SpeechSecretUpdatesSchema,
