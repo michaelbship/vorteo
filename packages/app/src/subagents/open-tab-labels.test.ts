@@ -1,7 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Agent } from "@/stores/session-store";
 import type { WorkspaceTab } from "@/workspace-tabs/model";
-import { getAgentTabsNeedingOpenLabel } from "./open-tab-labels";
+import { createOpenTabLabelWriter, getAgentTabsNeedingOpenLabel } from "./open-tab-labels";
 
 const label = "paseo.open-agent-tab.client-1";
 
@@ -49,5 +49,88 @@ describe("getAgentTabsNeedingOpenLabel", () => {
         pendingAgentIds: new Set(["pending"]),
       }),
     ).toEqual([]);
+  });
+});
+
+describe("createOpenTabLabelWriter", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  function setup(updateAgent: (agentId: string) => Promise<void>) {
+    vi.useFakeTimers();
+    const agents = new Map([
+      ["first", agent({ id: "first", parentAgentId: "parent" })],
+      ["second", agent({ id: "second", parentAgentId: "parent" })],
+    ]);
+    const writes: string[] = [];
+    const writer = createOpenTabLabelWriter({
+      getTabs: () => [tab("first", 1), tab("second", 2)],
+      getAgent: (agentId) => agents.get(agentId),
+      resolveLabel: async () => label,
+      updateAgent: (agentId) => {
+        writes.push(agentId);
+        return updateAgent(agentId);
+      },
+      warn: () => {},
+    });
+    // Every store update re-triggers the writer, as the hook does.
+    const storeUpdates = async () => {
+      for (let index = 0; index < 20; index += 1) {
+        writer.trigger();
+        await vi.advanceTimersByTimeAsync(0);
+      }
+    };
+    return { agents, writes, writer, storeUpdates };
+  }
+
+  it("writes each unlabelled open tab once, however often the store changes meanwhile", async () => {
+    const resolvers: Array<() => void> = [];
+    const { agents, writes, writer, storeUpdates } = setup(
+      () => new Promise<void>((resolve) => resolvers.push(resolve)),
+    );
+
+    await storeUpdates();
+    expect(writes).toEqual(["first"]);
+
+    // The write is acknowledged, but the store does not show the label yet.
+    resolvers[0]();
+    await storeUpdates();
+    resolvers[1]();
+    await storeUpdates();
+    expect(writes).toEqual(["first", "second"]);
+
+    agents.set("first", agent({ id: "first", parentAgentId: "parent", open: true }));
+    agents.set("second", agent({ id: "second", parentAgentId: "parent", open: true }));
+    await storeUpdates();
+    await vi.advanceTimersByTimeAsync(600_000);
+    expect(writes).toEqual(["first", "second"]);
+    writer.dispose();
+  });
+
+  it("retries a failed write after its backoff without holding up other tabs", async () => {
+    const { writes, writer, storeUpdates } = setup(async (agentId) => {
+      if (agentId === "first") {
+        throw new Error("offline");
+      }
+    });
+
+    await storeUpdates();
+    expect(writes).toEqual(["first", "second"]);
+
+    await vi.advanceTimersByTimeAsync(1_900);
+    await storeUpdates();
+    expect(writes).toEqual(["first", "second"]);
+
+    await vi.advanceTimersByTimeAsync(100);
+    expect(writes).toEqual(["first", "second", "first"]);
+
+    await vi.advanceTimersByTimeAsync(3_900);
+    await storeUpdates();
+    expect(writes).toEqual(["first", "second", "first"]);
+
+    await vi.advanceTimersByTimeAsync(100);
+    expect(writes).toEqual(["first", "second", "first", "first"]);
+    writer.dispose();
   });
 });
