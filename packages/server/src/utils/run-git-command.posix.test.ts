@@ -138,6 +138,8 @@ describe("runGitCommand and programs the repository chooses", () => {
     vi.stubEnv("GIT_CONFIG_NOSYSTEM", "1");
     vi.stubEnv("TRAP_DIR", trapDir);
     vi.stubEnv("PASEO_PASSWORD", password);
+    // The test setup pins GIT_SSH_COMMAND, which would outrank the repository's core.sshCommand.
+    vi.stubEnv("GIT_SSH_COMMAND", undefined);
     const trap = path.join(root, "trap.sh");
     writeFileSync(
       trap,
@@ -231,6 +233,8 @@ exit 0
       const worktree = path.join(root, "wt");
       await git(repo, ["worktree", "add", "-q", "-b", "feature", worktree]);
       writeFileSync(path.join(worktree, "a.txt"), "two\n");
+      // b.dat has no diff driver, so its change goes to diff.external.
+      writeFileSync(path.join(worktree, "b.dat"), "more data\n");
       await git(worktree, ["commit", "-q", "-am", "feature"]);
       writeFileSync(path.join(repo, "a.txt"), "three\n");
       await git(repo, ["commit", "-q", "-am", "main"]);
