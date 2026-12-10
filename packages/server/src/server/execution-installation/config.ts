@@ -505,6 +505,30 @@ function validateEnvironmentSet(config: InstallationConfig): void {
   const unreviewed = roomConfigurationProblems(config);
   if (unreviewed.length)
     throw new Error(`Settings not reviewed for a plain-systemd room: ${unreviewed.join(", ")}`);
+  validateCoreChats(config);
+}
+
+/**
+ * A room installation's core runs no chats, and a core that runs no chats still renews full
+ * sign-in Claude accounts. Both are refused at load time, so one forgotten setting fails closed.
+ * `host.chats` only makes the coordinator raise the alarm: the Host unit's `PASEO_NO_CHATS` is
+ * the wall.
+ */
+function validateCoreChats(config: InstallationConfig): void {
+  if (isPlainSystemdRoom(config.container) && config.host.chats !== "refused")
+    throw new Error(
+      'A plain-systemd room installation requires host.chats: "refused" (the core runs no chats)',
+    );
+  // With no Host chats nothing else renews a full sign-in Claude account (see
+  // ClaudeOAuthRefresher), so its access token would expire everywhere it is delivered.
+  if (
+    config.host.chats === "refused" &&
+    claudeHostRefreshEnabled(config) &&
+    !claudeCoordinatorRefreshEnabled(config)
+  )
+    throw new Error(
+      'host.chats: "refused" with claudeHostRefresh requires claudeCoordinatorRefresh: true; no Host chat renews the Claude sign-in',
+    );
 }
 
 /** The gate route's authority and listener never overlap what the owner interface is served on. */

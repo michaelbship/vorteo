@@ -75,7 +75,9 @@ export function assertHostChats(
 }
 
 /**
- * Why the coordinator must not talk to the Host daemon, or null. With `host.chats: "refused"`
+ * Why the coordinator must not talk to the Host daemon, or null. This is an alarm, not the wall:
+ * the Host unit's `PASEO_NO_CHATS` is what stops chats, and the owner's app reaches the Host
+ * daemon directly. With `host.chats: "refused"`
  * the Host daemon must itself report `chatsRefused: true` in `server_info`; an older daemon or
  * a unit without `PASEO_NO_CHATS` would run chats in the core's account. Without the setting
  * the Host runs chats as before, whatever it reports.
@@ -85,5 +87,5 @@ export function hostChatsProblem(
   reported: boolean | undefined,
 ): string | null {
   if (host.chats !== "refused" || reported === true) return null;
-  return `The coordinator's configuration says the Host runs no chats (host.chats: "refused"), but the Host daemon ${reported === false ? "reports that it runs chats" : "does not report that it runs no chats"}. Set PASEO_NO_CHATS=1 on the Host daemon's unit or update it. The coordinator refused the connection.`;
+  return `The coordinator's configuration says the Host runs no chats (host.chats: "refused"), but the Host daemon ${reported === false ? "reports that it runs chats" : "does not report that it runs no chats"}. Set PASEO_NO_CHATS=1 on the Host daemon's unit or update it. The coordinator refused its own connection, but this is only an alarm: the owner's app may still start chats on that Host until its unit sets the variable.`;
 }

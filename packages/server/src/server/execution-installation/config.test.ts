@@ -271,6 +271,7 @@ describe("Host-only, local-only and deployment configuration", () => {
     const base = config(launchd);
     const roomConfig = await read({
       ...base,
+      host: { ...base.host, chats: "refused" },
       container: { ...base.container, runtime: "room" },
     });
     expect(isPlainSystemdRoom(roomConfig.container)).toBe(true);
@@ -309,6 +310,7 @@ describe("Host-only, local-only and deployment configuration", () => {
     await expect(
       read({
         ...base,
+        host: { ...base.host, chats: "refused" },
         container: { ...base.container, runtime: "room" },
         deployment: { ...deployment, containerDirectory: "/srv/vorteo/container" },
       }),
@@ -331,6 +333,27 @@ describe("Host-only, local-only and deployment configuration", () => {
     // Without the setting the Host runs chats as before, whatever it reports.
     expect(hostChatsProblem({}, undefined)).toBeNull();
     expect(hostChatsProblem({}, true)).toBeNull();
+  });
+
+  test("a room's core must be set to run no chats and must still renew Claude sign-ins", async () => {
+    const base = config(launchd);
+    const room = { ...base, container: { ...base.container, runtime: "room" } };
+    const noChats = { ...base.host, chats: "refused" };
+    // N1: one forgotten setting fails closed instead of leaving chats on in the core.
+    await expect(read(room)).rejects.toThrow('requires host.chats: "refused"');
+    await expect(read({ ...room, host: noChats })).resolves.toBeDefined();
+    // N2: with no Host chats, only the coordinator renews a full sign-in Claude account.
+    const claude = { ...room, host: noChats, claudeHostRefresh: true };
+    for (const claudeCoordinatorRefresh of [undefined, false])
+      await expect(read({ ...claude, claudeCoordinatorRefresh })).rejects.toThrow(
+        "requires claudeCoordinatorRefresh: true",
+      );
+    await expect(read({ ...claude, claudeCoordinatorRefresh: true })).resolves.toBeDefined();
+    // Not a room, with no Host chats: the same renewal rule; with Host chats, unchanged.
+    await expect(read({ ...base, host: noChats, claudeHostRefresh: true })).rejects.toThrow(
+      "requires claudeCoordinatorRefresh: true",
+    );
+    await expect(read({ ...base, claudeHostRefresh: true })).resolves.toBeDefined();
   });
 
   test("a room installation's executor holds only maintenance reviewed for a room", async () => {
@@ -369,7 +392,11 @@ describe("Host-only, local-only and deployment configuration", () => {
 
   test("a room accepts only reviewed settings, so maintenance added later is refused by default", async () => {
     const base = config(launchd);
-    const room = { ...base, container: { ...base.container, runtime: "room" } };
+    const room = {
+      ...base,
+      host: { ...base.host, chats: "refused" },
+      container: { ...base.container, runtime: "room" },
+    };
     const deployment = { installRoot: "/srv/vorteo", sourceDirectory: "/srv/vorteo/source" };
     // The four settings the first refusal list missed, through the real loader.
     await expect(
@@ -433,7 +460,11 @@ describe("Host-only, local-only and deployment configuration", () => {
 
   test("a room reaches the coordinator on its own listener, never under an owner authority", async () => {
     const base = config(launchd);
-    const room = { ...base, container: { ...base.container, runtime: "room" } };
+    const room = {
+      ...base,
+      host: { ...base.host, chats: "refused" },
+      container: { ...base.container, runtime: "room" },
+    };
     const access = (gateRoute: Record<string, unknown>) => ({ remote: "tailscale", gateRoute });
     // The coordinator's own loopback authorities serve the owner interface.
     for (const authority of ["127.0.0.1:4000", "localhost:4000"])
@@ -466,7 +497,11 @@ describe("Host-only, local-only and deployment configuration", () => {
       hostAgentTokenHash: hash("host-token"),
       containerAgentTokenHash: hash("room-token"),
     };
-    const room = await read({ ...base, container: { ...base.container, runtime: "room" } });
+    const room = await read({
+      ...base,
+      host: { ...base.host, chats: "refused" },
+      container: { ...base.container, runtime: "room" },
+    });
     // A room's credential is the room and nothing else; no input but the token decides.
     expect(installationAgentPrincipal(room, "room-token")).toEqual({
       kind: "container",

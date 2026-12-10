@@ -142,9 +142,13 @@ For a room the coordinator:
 The Host daemon of a rooms installation can run no chats, so that every chat runs in a room:
 
 - The Host daemon's unit sets `PASEO_NO_CHATS` to any non-empty value. That daemon keeps no provider client, refuses every chat with "This daemon runs no chats", and reports `server_info.chatsRefused: true`. Any non-empty value refuses chats, including `0` or `false`, so a mistyped value never reopens the Host to chats. Only an unset or empty variable runs chats, as before.
-- The coordinator's configuration sets `host.chats: "refused"`. The coordinator then refuses every connection to a Host daemon that does not report `chatsRefused: true`, such as an older daemon or a unit without the variable.
+- The coordinator's configuration sets `host.chats: "refused"`. A room installation (`container.runtime: "room"`) without it is refused when the configuration loads, so one forgotten setting cannot leave chats on in the core unnoticed. The coordinator then refuses its own connections to a Host daemon that does not report `chatsRefused: true`, such as an older daemon or a unit without the variable, and logs why.
+- The variable is the wall; the coordinator's check is only the alarm. The owner's app connects to the Host daemon directly, so a Host unit that loses the variable runs chats for the app even while the coordinator refuses it. Repeat the check that a chat started on the Host is refused after every change to the Host unit.
+- With no Host chats, nothing but the coordinator renews a full sign-in Claude account. A configuration with `host.chats: "refused"` and `claudeHostRefresh: true` is therefore refused unless it also sets `claudeCoordinatorRefresh: true`. A failed CLI refresh can still erase the stored sign-in, as described in [full web sign-in accounts](providers.md#full-web-sign-in-accounts); the account then needs Reconnect.
 
 The Host still exists, holds the installation's interface and coordinator connections, and is still offered in the app's environment chooser; a chat started there is refused by the daemon. Removing the Host entirely is later work: the protocol requires every installation to have a Host.
+
+"Runs no chats" is not "runs no provider code". The Host daemon still runs provider availability checks, diagnostics and model catalogue fetches, which start provider programs with the core's sign-ins (for Codex, `codex app-server`); it still samples provider usage; and it still serves terminals and workspace scripts. All of these answer only to the owner's authenticated app. Keeping a room's reach away from the core is the job of the machine's firewall, below. On macOS, a durable session already running in the session host when the variable is set keeps running until it ends.
 
 The machine must provide what the coordinator cannot check:
 
