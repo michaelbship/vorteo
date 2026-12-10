@@ -12,6 +12,7 @@ import { OwnerAccessExpired } from "./client";
 import { PrimaryConnectionUnavailableError } from "./primary-connection-error";
 import {
   GATEWAY_SETTINGS_READER_HEADERS,
+  gatewayDefinitionsPaused,
   supportsManagedGatewaySettings,
 } from "@/provider-gateway/managed-gateway-adapter";
 
@@ -25,6 +26,8 @@ export class InstallationSettingsConflictError extends Error {
 
 export type GatewayAwareInstallationSettings = InstallationSettingsSnapshot & {
   gatewayAccountsSupported?: true;
+  /** Saved gateways are paused until the coordinator restarts with a readable definitions file. */
+  gatewayDefinitionsPaused?: true;
 };
 
 export async function requestInstallationSettings(
@@ -60,9 +63,10 @@ export async function requestInstallationSettings(
   if (response.status === 400) throw await readRefusal(response);
   if (!response.ok) throw new Error("Unable to access shared installation settings.");
   const snapshot = InstallationSettingsSnapshotSchema.parse(await response.json());
-  return supportsManagedGatewaySettings(response.headers)
-    ? { ...snapshot, gatewayAccountsSupported: true }
-    : snapshot;
+  if (!supportsManagedGatewaySettings(response.headers)) return snapshot;
+  return gatewayDefinitionsPaused(response.headers)
+    ? { ...snapshot, gatewayAccountsSupported: true, gatewayDefinitionsPaused: true }
+    : { ...snapshot, gatewayAccountsSupported: true };
 }
 
 async function readRefusal(response: Response): Promise<Error> {

@@ -2,6 +2,21 @@ import type { GatewayAccount, GatewayEnvironmentStatus, GatewayFormPorts } from 
 
 export const GATEWAY_SETTINGS_READER_HEADERS = { "X-Vorteo-Gateway-Accounts": "1" } as const;
 
+/**
+ * COMPAT(gatewayDefinitionsPaused): added 2026-12-10. The coordinator answers an aware settings
+ * read with this header while its saved gateways are paused, because their definitions file could
+ * not be read when it started. Nothing is stored: an older app ignores the header, and an older
+ * coordinator never sends it.
+ */
+export const GATEWAY_DEFINITIONS_PAUSED_HEADER = "X-Vorteo-Gateway-Definitions-Unavailable";
+
+export function gatewayDefinitionsPaused(headers: Pick<Headers, "get">): boolean {
+  return (
+    supportsManagedGatewaySettings(headers) &&
+    headers.get(GATEWAY_DEFINITIONS_PAUSED_HEADER) === "1"
+  );
+}
+
 export function supportsManagedGatewaySettings(headers: Pick<Headers, "get">): boolean {
   return (
     headers.get("X-Vorteo-Gateway-Accounts") ===

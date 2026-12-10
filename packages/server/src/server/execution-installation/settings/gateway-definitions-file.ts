@@ -342,7 +342,6 @@ export function createGatewayDefinitionsStore(
   warn: (message: string) => void = () => {},
 ) {
   // KNOWN-LIMITATION(gateway-definitions-unreadable): a gateway definitions file that cannot be read when the coordinator starts is moved aside once, and that coordinator runs without gateways until it restarts: their references are unavailable, no gateway can be saved, gateway key checks and withdrawals pause so every key stays on the Host, and the file is never written; restoring it while the coordinator runs has no effect until a restart; accepted because refusing to start would take every other setting down with it, and the settings held at start cannot safely take the gateways back while running; to close: reload the gateway definitions into the running settings service once the file reads again.
-  // KNOWN-LIMITATION(gateway-unavailable-no-settings-notice): while saved gateways are paused, Settings shows no gateways and does not say why; the reason is in the coordinator log and in the refusal of a gateway save; accepted because showing it needs a new field in the strict shared-settings protocol with its own compatibility handling for older clients; to close: expose the paused state in the owner's settings read behind a client header and show one line in Settings → Providers.
   const readEntries = (): GatewayRevisionEntry[] => {
     let text: string | null;
     try {

@@ -2829,6 +2829,10 @@ export function createInstallationServer(
   app.post("/api/installation/owner/settings/read", (req, res) => {
     const client = ownerSettingsClient(req);
     if (client.gatewayAccountsAware) res.setHeader("X-Vorteo-Gateway-Accounts", "1");
+    // COMPAT(gatewayDefinitionsPaused): added 2026-12-10. A header, never a body field, so a
+    // strict older reader is unaffected; only aware clients get it.
+    if (client.gatewayAccountsAware && settings.gatewayDefinitionsUnavailable())
+      res.setHeader("X-Vorteo-Gateway-Definitions-Unavailable", "1");
     res.json(ownerSettingsSnapshot(settings.snapshot(), client));
   });
   app.post("/api/installation/owner/factory/lean", (req, res, next) => {
