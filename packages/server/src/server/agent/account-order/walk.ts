@@ -39,7 +39,7 @@ interface Binding {
   readonly resetsAt: string | null;
 }
 
-type Capacity =
+export type Capacity =
   | { readonly kind: "unmeasured" }
   | { readonly kind: "room" }
   | {
@@ -129,7 +129,7 @@ function eligibleDestination(row: RowFacts, thread: ThreadAtBoundary, model: str
   );
 }
 
-function capacityOf(row: RowFacts, nowMs: number): Capacity {
+export function capacityOf(row: RowFacts, nowMs: number): Capacity {
   const windows = measuredWindows(row.usage, nowMs);
   const limits = windows.filter(({ remainingPct }) => remainingPct <= LOW_REMAINING_PCT);
   const binding = limits.reduce<Binding | null>(
