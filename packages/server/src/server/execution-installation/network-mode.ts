@@ -40,8 +40,10 @@ export function isDockerGateMode(env: NodeJS.ProcessEnv = process.env): boolean 
  * coordinator can compare it with its own `container.runtime` setting:
  *
  * - `room`: exactly `PASEO_NETWORK_MODE=room`.
- * - `docker`: the Docker gate mode, or a container marker file. Docker Dev in Tailscale mode
- *   runs without the mode variable, so the marker is its only evidence.
+ * - `docker`: a container marker file, with any mode but `room`. Docker always leaves the
+ *   marker; Docker Dev in Tailscale mode runs without the mode variable, so the marker is its
+ *   only evidence. Gate mode without the marker is `other`: a room unit given the gate value by
+ *   mistake must never pass for Docker, which would save its password on the Host.
  * - `host`: no mode variable and no container marker.
  * - `other`: any other mode value outside a container.
  *
@@ -72,7 +74,7 @@ export function daemonEnvironmentRuntime(
 ): DaemonEnvironmentRuntime | undefined {
   const mode = daemonNetworkMode(env);
   if (mode === "room") return "room";
-  if (mode === "gate" || containerMarker === true) return "docker";
   if (containerMarker === undefined) return undefined;
+  if (containerMarker) return "docker";
   return mode === "host" ? "host" : "other";
 }

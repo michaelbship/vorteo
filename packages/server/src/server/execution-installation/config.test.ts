@@ -20,6 +20,8 @@ import {
 } from "./config.js";
 import { managedServices } from "./service-control.js";
 import { installationAgentPrincipal } from "./agent-principal.js";
+import { roomReviewedExecutor, RoomMaintenanceRefusedError } from "./room-maintenance.js";
+import type { RestartExecutor } from "./restarts.js";
 import { createHash } from "node:crypto";
 
 const SYSTEMD_SERVICE = {
@@ -312,6 +314,40 @@ describe("Host-only, local-only and deployment configuration", () => {
     ).rejects.toThrow(
       "Settings not reviewed for a plain-systemd room: deployment.containerDirectory",
     );
+  });
+
+  test("a room installation's executor holds only maintenance reviewed for a room", async () => {
+    const runs: string[] = [];
+    const given = {
+      restart: async (target: string) => `restarted ${target}`,
+      supervisorPlan: () => "a".repeat(64),
+      supportsUpdate: () => true,
+      installUpdate: async (job: { target: string }) => `installed ${job.target}`,
+      // A maintenance entry point nobody has classified yet.
+      futureMaintenance: async () => {
+        runs.push("future");
+        return "ran";
+      },
+    } as unknown as RestartExecutor;
+    const base = config(launchd);
+    expect(roomReviewedExecutor(base, given)).toBe(given);
+    const room = roomReviewedExecutor(
+      { container: { ...base.container!, runtime: "room" } },
+      given,
+    ) as RestartExecutor & Record<string, unknown>;
+    expect(Object.keys(room).sort()).toEqual(["installUpdate", "restart", "supportsUpdate"]);
+    expect(room.supervisorPlan).toBeUndefined();
+    expect(room.futureMaintenance).toBeUndefined();
+    expect(await room.restart("container-daemon")).toBe("restarted container-daemon");
+    // Host maintenance stays for the Host and is refused for the room's target.
+    expect(room.supportsUpdate!("host")).toBe(true);
+    expect(room.supportsUpdate!("container-daemon")).toBe(false);
+    const job = (target: string) => ({ target }) as Parameters<typeof room.restart>[0] & never;
+    expect(await room.installUpdate!(job("host"), {} as never)).toBe("installed host");
+    expect(() => room.installUpdate!(job("container-daemon"), {} as never)).toThrow(
+      RoomMaintenanceRefusedError,
+    );
+    expect(runs).toEqual([]);
   });
 
   test("a room accepts only reviewed settings, so maintenance added later is refused by default", async () => {

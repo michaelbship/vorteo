@@ -460,8 +460,8 @@ gateServer?.on("error", (error) => {
   process.exitCode = 1;
 });
 // A plain-systemd room's forwarder is a loopback client on this machine, so it gets a listener
-// of its own: the server admits only the gate route's agent paths on it, whatever Host a room
-// sends, and never treats it as the local owner. See `arrivedOnRoomListener`.
+// of its own: the server admits only the gate route's agent paths on it, under exactly the
+// configured authority, with the room's own credential, and never treats it as the local owner. See `arrivedOnRoomListener`.
 const roomListenPort = config.container ? config.access?.gateRoute?.roomListenPort : undefined;
 const roomServer = roomListenPort
   ? app.listen(roomListenPort, "127.0.0.1", () => logger.info("Installation room listener ready"))

@@ -110,7 +110,11 @@ describe("access ceiling input derivation", () => {
     // What the daemon reports to the installation coordinator. A room says so even when it
     // also looks like a container; a unit that lost its variable never passes for Docker.
     expect(daemonEnvironmentRuntime({ PASEO_NETWORK_MODE: "room" }, true)).toBe("room");
-    expect(daemonEnvironmentRuntime({ PASEO_NETWORK_MODE: "gate" }, false)).toBe("docker");
+    expect(daemonEnvironmentRuntime({ PASEO_NETWORK_MODE: "gate" }, true)).toBe("docker");
+    // Gate mode is Docker only with Docker's marker: a room unit given the gate value by
+    // mistake has none, so it never reports Docker and is never saved on the Host.
+    expect(daemonEnvironmentRuntime({ PASEO_NETWORK_MODE: "gate" }, false)).toBe("other");
+    expect(daemonEnvironmentRuntime({ PASEO_NETWORK_MODE: "gate" }, undefined)).toBeUndefined();
     expect(daemonEnvironmentRuntime({}, true)).toBe("docker");
     expect(daemonEnvironmentRuntime({}, false)).toBe("host");
     expect(daemonEnvironmentRuntime({ PASEO_NETWORK_MODE: " room " }, false)).toBe("other");

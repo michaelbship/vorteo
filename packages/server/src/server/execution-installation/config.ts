@@ -118,8 +118,10 @@ export const InstallationAccessSchema = z.strictObject({
       listenAddress: z.ipv4().optional(),
       /**
        * Required for a plain-systemd room, refused otherwise: a loopback port of its own that
-       * the room's forwarder targets. Only the gate route's agent paths are served on it,
-       * whatever Host header arrives, and a room's gate route is served nowhere else.
+       * the room's forwarder targets. Only the gate route's agent paths are served on it, only
+       * under exactly `authority` (the forwarder must send it as Host; any other Host is
+       * refused), only the room's own credential is accepted there, and a room's gate route is
+       * served nowhere else.
        */
       roomListenPort: z.number().int().min(1024).max(65535).optional(),
     })

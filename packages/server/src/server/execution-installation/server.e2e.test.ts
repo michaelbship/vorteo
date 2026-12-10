@@ -5120,7 +5120,7 @@ test("the gate route authority reaches agent routes only", async () => {
   expect(other.status).toBe(403);
 });
 
-test("a room's listener serves agent routes only, whatever Host the room sends", async () => {
+test("a room's listener serves agent routes only, under the configured authority alone", async () => {
   // A plain-systemd room's forwarder is a loopback client on the coordinator's machine, so
   // the listener it arrives on, not its Host header or address, is what bounds it.
   let config: InstallationConfig | undefined;
@@ -5165,6 +5165,56 @@ test("a room's listener serves agent routes only, whatever Host the room sends",
     expect((await send(roomUrl, host, "/api/installation/health")).status).toBe(403);
   }
   expect((await send(roomUrl, "127.0.0.1:6790", "/")).status).toBe(403);
+  // The forwarder must send the configured authority: any other Host is refused, including the
+  // listener's own address and the authority with another port.
+  for (const host of [`127.0.0.1:${address.port}`, "127.0.0.1:6791", "localhost:6790", ""]) {
+    expect([host, (await send(roomUrl, host, "/api/installation/health")).status]).toEqual([
+      host,
+      403,
+    ]);
+  }
+  // Only the room's own credential is accepted there. The Host's credential is refused, on
+  // routes that take either credential and on Host-only routes alike.
+  const asAgent = (token: string, route: string, method = "GET") =>
+    requestWithHost(`${roomUrl}${route}`, {
+      method,
+      headers: {
+        Host: "127.0.0.1:6790",
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json",
+      },
+      ...(method === "POST" ? { body: "{}" } : {}),
+    });
+  expect((await asAgent("guest-agent-test-token", "/api/installation/capabilities")).status).toBe(
+    200,
+  );
+  for (const route of ["/api/installation/capabilities", "/api/installation/monitor-selection"]) {
+    expect([route, (await asAgent("host-agent-test-token", route)).status]).toEqual([route, 401]);
+  }
+  expect(
+    (await asAgent("host-agent-test-token", "/api/installation/restart-requests", "POST")).status,
+  ).toBe(401);
+  // Maintenance the executor offers but nobody reviewed for a room is not offered for one, even
+  // with no setting behind it: this fixture's executor always has a supervisor plan.
+  const hostCapabilities = await f.request(
+    "/api/installation/capabilities",
+    "host-agent-test-token",
+  );
+  expect((await hostCapabilities.json()).supervisorMaintenance).toEqual({
+    available: false,
+    ownerApprovalRequired: true,
+  });
+  const supervisor = await f.request(
+    "/api/installation/restart-requests",
+    "host-agent-test-token",
+    {
+      target: "container-daemon",
+      reason: "room supervisor maintenance",
+      supervisorPlanSha256: "a".repeat(64),
+    },
+  );
+  expect(supervisor.status).toBe(409);
+  expect(f.calls).toEqual([]);
   // The room's authority means nothing on the owner's listener.
   expect((await send(f.url, "127.0.0.1:6790", "/api/installation/health")).status).toBe(403);
   expect((await send(f.url, `localhost:${ownerPort}`, "/")).status).toBe(200);

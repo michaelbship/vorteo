@@ -119,7 +119,7 @@ Two settings in two processes say that an environment is a room, and the coordin
 - The room's unit sets `PASEO_NETWORK_MODE=room`, exactly. Only an unset or empty variable is the Host. Any other value, including a blank, padded or misspelt one, is a non-Host environment with no Docker gate route.
 - The coordinator's configuration sets `container.runtime: "room"`.
 
-Each daemon reports what it runs as in `server_info.environmentRuntime`: `room`, `docker` (gate mode or a container marker file), `host` or `other`. The coordinator reads it on every connection to the environment:
+Each daemon reports what it runs as in `server_info.environmentRuntime`: `room`, `docker` (a container marker file, which Docker always leaves), `host` or `other` (any other mode value, including `gate` without a marker file, so a room unit given the gate value by mistake never passes for Docker). The coordinator reads it on every connection to the environment:
 
 | Configuration       | Daemon reports           | Result                                                      |
 | ------------------- | ------------------------ | ----------------------------------------------------------- |
@@ -136,11 +136,12 @@ For a room the coordinator:
 - Never saves the room's endpoint and password on the Host daemon. An entry saved before the setting was added is not removed.
 - Accepts only the settings listed in `ROOM_REVIEWED_SETTINGS` in `config.ts` and refuses the configuration otherwise, naming each setting. Every Docker, Compose, registration, engine, boot-entry, supervisor and Factory gate setting is off the list, and so is any setting added later until it is reviewed for a room.
 - Never counts the room as a Dev that upgrades rebuild.
-- Serves the room's installation requests only on `access.gateRoute.roomListenPort`, a loopback port of its own. On that listener only the gate route's agent paths are served, whatever `Host` header arrives, and no request is the local owner. The room's authority is refused on the owner's listener. `access.gateRoute.authority` may not be an authority the owner interface is served under.
+- Serves the room's installation requests only on `access.gateRoute.roomListenPort`, a loopback port of its own. On that listener only the gate route's agent paths are served, only when the `Host` header is exactly `access.gateRoute.authority`; any other `Host` gets 403. Only the room's own agent credential is accepted there: a request carrying any other credential, the Host's included, gets 401. No request on it is the local owner. The room's authority is refused on the owner's listener. `access.gateRoute.authority` may not be an authority the owner interface is served under.
 
 The machine must provide what the coordinator cannot check:
 
-- The room's forwarder reaches `roomListenPort` and nothing else on the coordinator's machine. A forwarder pointed at `listenPort` would reach the owner sign-in page, where only the owner password stands.
+- The room's forwarder reaches `roomListenPort` and nothing else on the coordinator's machine, and sends `Host: <access.gateRoute.authority>` exactly. A forwarder that rewrites `Host` to its target, or to anything else, gets 403 on every request. A forwarder pointed at `listenPort` would reach the owner sign-in page, where only the owner password stands.
+- The room account, not only its forwarder, cannot reach `listenPort` or any other coordinator port on the machine's loopback.
 - No other account can open `roomListenPort`. Requests there still need the room's agent token.
 - The room never receives the Host's installation client file. Its client file has the `container-agent` kind.
 

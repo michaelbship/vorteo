@@ -7,6 +7,7 @@ import {
 } from "./preview-broker-deployment-workflow.js";
 import { coordinatorDispatchStatuses } from "./coordinator-bootstrap-dispatch-status.js";
 import { installationAgentPrincipal, matchesToken } from "./agent-principal.js";
+import { roomReviewedExecutor } from "./room-maintenance.js";
 import {
   arrivedOnRoomListener,
   localInstallationOrigin,
@@ -559,7 +560,7 @@ function serverCoordinatorSettings(
 
 export function createInstallationServer(
   config: InstallationConfig,
-  executor: RestartExecutor,
+  givenExecutor: RestartExecutor,
   logger: Logger,
   profiles: InstallationProfiles = createInstallationProfiles(config),
   settings: InstallationSettingsService = createInstallationSettings(config),
@@ -579,6 +580,9 @@ export function createInstallationServer(
   /** The private restart progress history, read by main.ts at startup. Omitted in tests. */
   restartProgress?: unknown,
 ) {
+  // Every maintenance entry point below reaches the executor through this one view. For a
+  // plain-systemd room it holds only what ROOM_MAINTENANCE_REVIEW lists for a room.
+  const executor = roomReviewedExecutor(config, givenExecutor);
   mkdirSync(config.stateDir, { recursive: true, mode: 0o700 });
   const instructionRequests = new InstructionRequests(
     path.join(config.stateDir, "shared-settings"),
@@ -1071,6 +1075,21 @@ export function createInstallationServer(
     res.setHeader("X-Frame-Options", "DENY");
     res.setHeader("Referrer-Policy", "no-referrer");
     res.setHeader("Cache-Control", "no-store");
+    next();
+  });
+  // On a room's listener the room's own credential is the only one accepted. A request there
+  // that carries any other credential, the Host's included, is refused before a route reads it,
+  // so a Host credential that leaked into a room's files gives the room nothing.
+  app.use((req, res, next) => {
+    if (!roomListener(req) || req.header("authorization") === undefined) return next();
+    const principal = installationAgentPrincipal(
+      config,
+      extractHttpBearerToken(req.header("authorization")),
+    );
+    if (principal?.kind !== "container") {
+      res.sendStatus(401);
+      return;
+    }
     next();
   });
   // Resolve retained child state before startup activation can rewrite the queue.
