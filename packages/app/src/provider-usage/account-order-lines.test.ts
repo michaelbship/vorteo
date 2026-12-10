@@ -45,3 +45,30 @@ test("with no threads and no room the lines say so plainly", () => {
   expect(lines.firstWithRoom).toBe("First with room: no account in the order has room");
   expect(lines.nextWithRoom).toBe("Next with room: none");
 });
+
+test("the no-move-back line is only shown while moves are on", () => {
+  const off: AccountOrderStatus = {
+    enabled: false,
+    model: null,
+    rows: [row("home", 1, "room")],
+    now: "home",
+    next: null,
+  };
+  expect(accountOrderLines(off, (entry) => entry.account).stays).toBeNull();
+  expect(accountOrderLines({ ...off, enabled: true }, (entry) => entry.account).stays).toContain(
+    "never move back",
+  );
+});
+
+test("an account at its limit that resets within 15 minutes is called resets soon", () => {
+  const status: AccountOrderStatus = {
+    enabled: true,
+    model: null,
+    rows: [{ ...row("spare", 0, "no-room"), reason: "resets-soon" }, row("studio", 0, "room")],
+    now: "spare",
+    next: "studio",
+  };
+  const lines = accountOrderLines(status, (entry) => entry.account);
+  expect(lines.firstWithRoom).toBe("Resets soon: spare (threads wait for it)");
+  expect(lines.nextWithRoom).toBe("Next with room: studio");
+});

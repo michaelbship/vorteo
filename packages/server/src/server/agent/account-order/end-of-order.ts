@@ -61,10 +61,29 @@ const StateSchema = z.object({
   waitingFor: z.array(z.string()).nullable().default(null),
   /** Questions this daemon asked and closed; a late answer to one moves nothing. */
   closed: z.array(z.string()).default([]),
+  /**
+   * The owner's "Use" answer for threads that were busy when it arrived. Applied when such a
+   * thread is held again in the same episode, instead of asking again.
+   */
+  chosen: z
+    .object({
+      providerId: z.string(),
+      label: z.string(),
+      returnAfter: z.string().nullable(),
+      threads: z.array(z.string()),
+    })
+    .nullable()
+    .default(null),
 });
 type State = z.infer<typeof StateSchema>;
 
-const EMPTY_STATE: State = { open: null, waitUntil: null, waitingFor: null, closed: [] };
+const EMPTY_STATE: State = {
+  open: null,
+  waitUntil: null,
+  waitingFor: null,
+  closed: [],
+  chosen: null,
+};
 
 /** Why an open decision closed without an answer. */
 type CloseReason = "reset-passed" | "setting-changed" | "none-held";
@@ -77,6 +96,8 @@ export interface EndOfOrderPorts {
   judge: (agentId: string) => Promise<EndOfOrderVerdict>;
   /** A thread's question as stored, to recognise this daemon's questions without its file. */
   readQuestion: (agentId: string, questionId: string) => Promise<AgentQuestion | null>;
+  /** Every open question on every thread, to withdraw this daemon's orphaned ones at start. */
+  listOpenQuestions?: () => Promise<Array<{ agentId: string; question: AgentQuestion }>>;
   /** Writes a daemon-owned question on a thread, whether or not the thread is loaded. */
   ask: (agentId: string, mutation: QuestionMutation) => Promise<void>;
   /** Saves the owner's answer as received; it is applied here, not sent into the thread. */
@@ -153,6 +174,45 @@ export class EndOfOrderDecisions implements EndOfOrderListener {
     return this.serial(() => this.refresh());
   }
 
+  private sweepTimer: ReturnType<typeof setInterval> | null = null;
+
+  /** Rechecks the decision on a timer until `stop`; the timer never keeps the process alive. */
+  startSweeping(everyMs: number, onError: (error: unknown) => void): void {
+    this.stop();
+    this.sweepTimer = setInterval(() => {
+      this.sweep().catch(onError);
+    }, everyMs);
+    this.sweepTimer.unref?.();
+  }
+
+  /** Stops the sweep timer; called when the daemon closes. */
+  stop(): void {
+    if (this.sweepTimer) clearInterval(this.sweepTimer);
+    this.sweepTimer = null;
+  }
+
+  /**
+   * Withdraws this daemon's account-order questions that no decision on file owns, such as
+   * after its decision file was lost. Each is recognised by its text and options.
+   */
+  withdrawOrphans(): Promise<void> {
+    return this.serial(async () => {
+      const list = this.ports.listOpenQuestions;
+      if (!list) return;
+      const state = await this.read();
+      let changed = false;
+      for (const { agentId, question } of await list()) {
+        if (question.id === state.open?.id || !isEndOfOrderQuestion(question)) continue;
+        await this.askSafely(agentId, { operation: "withdraw", id: question.id });
+        state.closed = [...state.closed.filter((id) => id !== question.id), question.id].slice(
+          -MAX_CLOSED,
+        );
+        changed = true;
+      }
+      if (changed) await this.write(state);
+    });
+  }
+
   private serial<T>(work: () => Promise<T>): Promise<T> {
     const next = this.lane.then(work);
     this.lane = next.catch(() => undefined);
@@ -165,6 +225,7 @@ export class EndOfOrderDecisions implements EndOfOrderListener {
     await this.refresh();
     const choice = await this.ports.readEndOfOrderChoice();
     const state = await this.read();
+    if (choice === "ask" && (await this.applyEarlierChoice(state, input.agentId))) return;
     const waiting = Boolean(state.waitUntil) || state.waitingFor !== null;
     const choices = input.choices.slice(0, MAX_CHOICES);
     if (choice !== "ask" || waiting || (!state.open && choices.length === 0)) {
@@ -229,6 +290,7 @@ export class EndOfOrderDecisions implements EndOfOrderListener {
       state.waitUntil = null;
       state.waitingFor = null;
     }
+    state.chosen = null;
     await this.write(state);
     const questions = await this.ports.closeAnswered(agentId, {
       ...input,
@@ -272,6 +334,43 @@ export class EndOfOrderDecisions implements EndOfOrderListener {
     return questions;
   }
 
+  /**
+   * A thread that was busy when the owner chose "Use" gets that answer now, instead of a new
+   * question. True when it was handled (moved, or still busy and still waiting for it).
+   */
+  // KNOWN-LIMITATION(account-order-remembered-answer-reentry): a thread that stopped waiting and
+  // ran out again within 60 seconds, before the episode's reset, can still take the remembered
+  // answer (it must be waiting at that moment); accepted because the answer was the owner's for
+  // this episode and the thread is again held at the end of the order; to close: drop the thread
+  // from the remembered answer as soon as one of its turns starts.
+  private async applyEarlierChoice(state: State, agentId: string): Promise<boolean> {
+    const chosen = state.chosen;
+    if (!chosen?.threads.includes(agentId)) return false;
+    let outcome: OwnerChosenMove["outcome"] = "failed";
+    try {
+      outcome = await this.ports.useAccount({
+        agentId,
+        provider: chosen.providerId,
+        explanation: `Every account in the owner's order was out, and the owner chose ${chosen.label} for the threads held there.`,
+        returnAfter: chosen.returnAfter,
+      });
+    } catch (error) {
+      this.ports.logger.warn(
+        { agentId, errorName: error instanceof Error ? error.name : "unknown" },
+        "Could not apply the owner's earlier end-of-order choice",
+      );
+    }
+    if (outcome === "busy") return true;
+    const rest = chosen.threads.filter((id) => id !== agentId);
+    state.chosen = rest.length ? { ...chosen, threads: rest } : null;
+    await this.write(state);
+    if (outcome === "moved") {
+      this.ports.afterOwnerChoice?.(chosen.providerId);
+      return true;
+    }
+    return false;
+  }
+
   /** "Wait": until the known reset, or with none reported, until no listed thread is held. */
   private startWait(state: State, decision: Decision) {
     if (decision.earliestResetAt) {
@@ -301,6 +400,16 @@ export class EndOfOrderDecisions implements EndOfOrderListener {
     if (state.waitingFor) {
       const held = await this.held(state.waitingFor);
       state.waitingFor = held.length > 0 ? held : null;
+      changed = true;
+    }
+    if (state.chosen) {
+      // The earlier answer lasts for its episode: until its reset, while "Ask me" is on, and
+      // only for threads still held.
+      const over =
+        (state.chosen.returnAfter !== null && Date.parse(state.chosen.returnAfter) <= this.now()) ||
+        (await this.ports.readEndOfOrderChoice()) !== "ask";
+      const held = over ? [] : await this.held(state.chosen.threads);
+      state.chosen = held.length ? { ...state.chosen, threads: held } : null;
       changed = true;
     }
     const decision = state.open;
@@ -369,6 +478,7 @@ export class EndOfOrderDecisions implements EndOfOrderListener {
   }
 
   private async useForAll(decision: Decision, chosen: EndOfOrderChoice) {
+    const busy: string[] = [];
     for (const agentId of decision.threads) {
       let outcome: OwnerChosenMove["outcome"] = "failed";
       try {
@@ -386,10 +496,25 @@ export class EndOfOrderDecisions implements EndOfOrderListener {
       }
       // A thread no longer held (its account reset, or it moved on its own) stays as it is.
       if (outcome === "moved" || outcome === "not-held") continue;
+      // A busy thread gets the same answer once it is idle and still held, without a new question.
+      if (outcome === "busy") {
+        busy.push(agentId);
+        continue;
+      }
       await this.journalSafely(
         agentId,
         `The owner chose ${chosen.label}, but this thread could not move there (it changed, is busy, or cannot run its model there). It keeps waiting for ${formatReset(decision.earliestResetAt)}.`,
       );
+    }
+    if (busy.length) {
+      const state = await this.read();
+      state.chosen = {
+        providerId: chosen.providerId,
+        label: chosen.label,
+        returnAfter: decision.earliestResetAt,
+        threads: busy,
+      };
+      await this.write(state);
     }
     this.ports.afterOwnerChoice?.(chosen.providerId);
   }
@@ -450,7 +575,13 @@ function questionWhy(decision: Decision): string {
   return `${threads} held because every account in your order is out. Waiting is safe: they continue after ${formatReset(decision.earliestResetAt)}. Your answer applies to every thread held when you answer.`;
 }
 
-/** This daemon's end-of-order question: its own text and only "wait" and "use:" options. */
+/**
+ * This daemon's end-of-order question: its own text and only "wait" and "use:" options.
+ * KNOWN-LIMITATION(account-order-orphan-question-text-match): the start-up orphan check and the
+ * late-answer check recognise these questions by exact text and option layout; accepted because
+ * a question carries no other mark of its asker; to close: change QUESTION_TEXT, askMutation and
+ * this matcher together, or mark daemon questions in the question record.
+ */
 function isEndOfOrderQuestion(question: AgentQuestion | null): boolean {
   const input = question?.input;
   if (!question || question.question !== QUESTION_TEXT || input?.kind !== "choice") return false;
@@ -509,6 +640,13 @@ export function startEndOfOrderDecisions(input: {
       return reading.order.enabled ? reading.order.afterLast : null;
     },
     judge: (agentId) => judgeEndOfOrder(turns, agentId),
+    async listOpenQuestions() {
+      return (await agentStorage.list()).flatMap((record) =>
+        (record.questions ?? [])
+          .filter((question) => question.status === "open")
+          .map((question) => ({ agentId: record.id, question })),
+      );
+    },
     async readQuestion(agentId, questionId) {
       const questions = await agentManager.readQuestions(agentId).catch(() => []);
       return questions.find(({ id }) => id === questionId) ?? null;
@@ -549,14 +687,13 @@ export function startEndOfOrderDecisions(input: {
   // question, or to one whose decision file was lost, is recognised and moves nothing.
   agentManager.setQuestionInterceptor((agentId, answer) => decisions.answer(agentId, answer));
   // Episodes also end between held threads' own passes: the reset passes, or moves turn off.
-  const sweep = setInterval(() => {
-    decisions.sweep().catch((error: unknown) => {
-      input.logger.warn(
-        { errorName: error instanceof Error ? error.name : "unknown" },
-        "Could not recheck the account-order question",
-      );
-    });
-  }, END_OF_ORDER_SWEEP_MS);
-  sweep.unref?.();
+  // The daemon calls `stop` when it closes.
+  const warn = (what: string) => (error: unknown) =>
+    input.logger.warn({ errorName: error instanceof Error ? error.name : "unknown" }, what);
+  decisions.startSweeping(
+    END_OF_ORDER_SWEEP_MS,
+    warn("Could not recheck the account-order question"),
+  );
+  decisions.withdrawOrphans().catch(warn("Could not withdraw orphaned account-order questions"));
   return decisions;
 }
