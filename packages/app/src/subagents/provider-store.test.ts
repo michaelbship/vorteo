@@ -823,4 +823,31 @@ describe("resyncing after the update feed resubscribes", () => {
 
     expect(daemon.requested).toEqual([PARENT_ID]);
   });
+
+  test("lists a parent once per connection, until forced, resynced or failed", async () => {
+    const daemon = fakeDaemon({});
+    await refreshProviderSubagents(daemon.client, SERVER_ID, PARENT_ID);
+    await refreshProviderSubagents(daemon.client, SERVER_ID, PARENT_ID);
+    expect(daemon.requested).toEqual([PARENT_ID]);
+
+    await refreshProviderSubagents(daemon.client, SERVER_ID, PARENT_ID, { force: true });
+    expect(daemon.requested).toEqual([PARENT_ID, PARENT_ID]);
+
+    await resyncProviderSubagents(daemon.client, SERVER_ID);
+    await refreshProviderSubagents(daemon.client, SERVER_ID, PARENT_ID);
+    expect(daemon.requested).toEqual([PARENT_ID, PARENT_ID, PARENT_ID]);
+
+    let failing = true;
+    const flaky = {
+      listProviderSubagents: async (parentAgentId: string) => {
+        if (failing) throw new Error("Timed out");
+        return daemon.client.listProviderSubagents(parentAgentId);
+      },
+    };
+    daemon.requested.length = 0;
+    await expect(refreshProviderSubagents(flaky, SERVER_ID, PARENT_ID)).rejects.toThrow();
+    failing = false;
+    await refreshProviderSubagents(flaky, SERVER_ID, PARENT_ID);
+    expect(daemon.requested).toEqual([PARENT_ID]);
+  });
 });
