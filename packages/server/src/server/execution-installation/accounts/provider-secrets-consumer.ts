@@ -10,13 +10,15 @@ import { join } from "node:path";
 import type { ErrorRequestHandler, Express } from "express";
 import { z } from "zod";
 import type { DaemonConfigStore } from "../../daemon-config-store.js";
+import type { HostKeyStore } from "../../host-keys/host-key-store.js";
+import { GatewayKeyDeliveryService } from "./gateway-key-delivery.js";
 import { readClaudeSetupFile, writeClaudeSetupFile } from "./claude-setup-file.js";
 import {
   ProviderSecretsDeliveryError,
   ProviderSecretsDeliverySchema,
   ProviderSecretsDeliveryService,
   ProviderSecretsJournalSchema,
-  type ProviderSecretsDelivery,
+  type EnvironmentProviderSecretsDelivery,
 } from "./provider-secrets-delivery.js";
 
 const EnvSchema = z.record(z.string(), z.string());
@@ -24,6 +26,7 @@ const EnvSchema = z.record(z.string(), z.string());
 interface ConsumerOptions {
   paseoHome: string;
   store: DaemonConfigStore;
+  hostKeys?: HostKeyStore;
   onApplied?(providerId: string): void;
   installationClientConfigFile?: string;
 }
@@ -31,7 +34,7 @@ interface ConsumerOptions {
 export const PROVIDER_SECRETS_ROUTE = "/api/installation/provider-secrets";
 
 /**
- * Receives coordinator-held provider API keys and tokens into the local provider `env`.
+ * Receives coordinator-held credentials. Gateway keys go only into the private host key store.
  * Mounted behind daemon bearer authentication. Returns metadata only, never values.
  */
 export function mountProviderSecretsConsumer(app: Express, options: ConsumerOptions): void {
@@ -40,7 +43,14 @@ export function mountProviderSecretsConsumer(app: Express, options: ConsumerOpti
   };
   app.use(PROVIDER_SECRETS_ROUTE, parseFailure);
   const consumers = new Map<string, ProviderSecretsDeliveryService>();
-  async function authorize(delivery: ProviderSecretsDelivery) {
+  const gateway = options.hostKeys
+    ? new GatewayKeyDeliveryService({
+        paseoHome: options.paseoHome,
+        store: options.store,
+        keys: options.hostKeys,
+      })
+    : null;
+  async function authorize(delivery: EnvironmentProviderSecretsDelivery) {
     const authority = await options.store.readInstallationSettingsAuthority();
     if (
       !authority ||
@@ -59,6 +69,8 @@ export function mountProviderSecretsConsumer(app: Express, options: ConsumerOpti
         throw new ProviderSecretsDeliveryError();
       return;
     }
+    if (options.store.get().providers[delivery.providerId]?.gateway !== undefined)
+      throw new ProviderSecretsDeliveryError();
     // Withdrawal stays available after a binding, definition or environment is removed.
     if (Object.keys(delivery.values).length === 0) return;
     const definition = authority.settings.providerDefinitions?.find(
@@ -120,6 +132,13 @@ export function mountProviderSecretsConsumer(app: Express, options: ConsumerOpti
           return;
         }
         const { providerId, kind } = parsed.data;
+        if (kind === "gateway") {
+          if (!gateway) throw new ProviderSecretsDeliveryError();
+          const { receipt, changed } = await gateway.apply(parsed.data);
+          if (changed) options.onApplied?.(providerId);
+          res.json(receipt);
+          return;
+        }
         const consumerId = JSON.stringify([kind ?? "provider", providerId]);
         let consumer = consumers.get(consumerId);
         if (!consumer) {

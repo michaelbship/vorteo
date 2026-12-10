@@ -1449,7 +1449,7 @@ function RemoveProviderRow({
       expectedRevision: snapshot.revision,
       settings: {
         providerDefinitions: snapshot.settings.providerDefinitions?.map((entry) =>
-          entry.providerType === family.id
+          entry.providerType === family.id && entry.accountSetup?.provider !== "gateway"
             ? {
                 ...entry,
                 removed: true,

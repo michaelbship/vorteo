@@ -9,6 +9,7 @@ import {
   type FormPreferences,
   type ProviderPreferences,
 } from "@/hooks/use-form-preferences";
+import { newThreadProvider } from "@/create-agent-preferences/preferences";
 import { findModelByReference } from "./model-catalog";
 
 export interface FormInitialValues {
@@ -272,7 +273,7 @@ function resolveProvider(input: {
   const { currentProvider, userModified, initialValues, preferences } = input;
   // Discovery readiness does not change the user's saved or explicit choice.
   if (userModified) return currentProvider;
-  return initialValues?.provider ?? preferences?.provider ?? currentProvider;
+  return initialValues?.provider ?? newThreadProvider(preferences) ?? currentProvider;
 }
 
 function resolveModeId(input: {

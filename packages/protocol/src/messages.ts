@@ -80,6 +80,7 @@ import {
 import {
   CodexAccountCreateRequestSchema,
   ClaudeAccountCreateRequestSchema,
+  GatewayAccountCreateRequestSchema,
   ClaudeAccountUpgradeRequestSchema,
   ProviderLoginReadRequestSchema,
   ProviderLoginStartRequestSchema,
@@ -87,6 +88,7 @@ import {
   ProviderLoginSubmitRequestSchema,
   CodexAccountCreateResponseSchema,
   ClaudeAccountCreateResponseSchema,
+  GatewayAccountCreateResponseSchema,
   ClaudeAccountUpgradeResponseSchema,
   ProviderLoginReadResponseSchema,
   ProviderLoginStartResponseSchema,
@@ -213,6 +215,10 @@ import {
   ProviderResetPrepareResponseSchema,
   ProviderResetConfirmResponseSchema,
 } from "./provider-reset.js";
+import {
+  ProviderGatewayTestRequestSchema,
+  ProviderGatewayTestResponseSchema,
+} from "./provider-gateway-test.js";
 import { TerminalActivitySchema } from "./terminal-activity.js";
 import { CLIENT_CAPS } from "./client-capabilities.js";
 import { AGENT_LIFECYCLE_STATUSES } from "./agent-lifecycle.js";
@@ -680,6 +686,9 @@ export const ProviderSnapshotEntrySchema = z.object({
   iconSvg: z.string().optional(),
   defaultModeId: z.string().nullable().optional(),
   cliUpdate: ProviderCliUpdateSchema.optional(),
+  // COMPAT(providerGateway): added 2026-12-08, retain until 2027-06-08. A stable code for
+  // `error`, which stays filled for clients that do not read the code.
+  errorCode: z.string().optional(),
 });
 
 export const CompactProviderSnapshotModelSchema = AgentModelDefinitionSchema.omit({
@@ -4424,8 +4433,10 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   ProviderResetReadRequestSchema,
   ProviderResetPrepareRequestSchema,
   ProviderResetConfirmRequestSchema,
+  ProviderGatewayTestRequestSchema,
   CodexAccountCreateRequestSchema,
   ClaudeAccountCreateRequestSchema,
+  GatewayAccountCreateRequestSchema,
   ClaudeAccountUpgradeRequestSchema,
   ProviderPreviewRemovalRequestSchema,
   ProviderRemoveRequestSchema,
@@ -4811,6 +4822,8 @@ export const ServerInfoStatusPayloadSchema = z
         internalWorkspaces: z.boolean().optional(),
         backgroundWorkspaces: z.boolean().optional(),
         providersSnapshot: z.boolean().optional(),
+        // COMPAT(gatewayTest): added 2026-12-09, remove gate after 2027-06-09.
+        gatewayTest: z.boolean().optional(),
         // COMPAT(providerQuotaObservation): added in v0.7.2, remove gate after 2027-03-14.
         providerQuotaObservation: z.boolean().optional(),
         // COMPAT(scheduleConfigurationRevision): added in v0.7.2, remove gate after 2027-03-14.
@@ -4988,6 +5001,10 @@ export const ServerInfoStatusPayloadSchema = z
         providerAccountLogin: z.boolean().optional(),
         codexAccountCreation: z.boolean().optional(),
         claudeAccountCreation: z.boolean().optional(),
+        // COMPAT(providerGateway): added 2026-12-08, retain until 2027-06-08. The daemon answers
+        // `provider.gateway.create_account.request`.
+        gatewayAccountCreation: z.boolean().optional(),
+        installationGatewayAccounts: z.boolean().optional(),
         claudeFullSignIn: z.boolean().optional(),
         // COMPAT(claudeSignInUpgrade): added after v26.11.206, remove gate after 2027-05-02.
         claudeSignInUpgrade: z.boolean().optional(),
@@ -5003,6 +5020,8 @@ export const ServerInfoStatusPayloadSchema = z
         providerSecretDelivery: z.boolean().optional(),
         // COMPAT(speechSecretDelivery): shared Voice keys and endpoint delivery.
         speechSecretDelivery: z.boolean().optional(),
+        // COMPAT(gatewayKeyDelivery): receives address-bound keys into the private host store.
+        gatewayKeyDelivery: z.boolean().optional(),
         providerCredentialRemoval: z.boolean().optional(),
         providerOrdering: z.boolean().optional(),
         // COMPAT(agentDetach): added in v0.1.98, remove gate after 2026-12-19 once daemon floor >= v0.1.98.
@@ -9111,6 +9130,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   ProviderQuotaObservationResponseMessageSchema,
   CodexAccountCreateResponseSchema,
   ClaudeAccountCreateResponseSchema,
+  GatewayAccountCreateResponseSchema,
   ClaudeAccountUpgradeResponseSchema,
   ProviderPreviewRemovalResponseSchema,
   ProviderRemoveResponseSchema,
@@ -9121,6 +9141,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   ProviderResetReadResponseSchema,
   ProviderResetPrepareResponseSchema,
   ProviderResetConfirmResponseSchema,
+  ProviderGatewayTestResponseSchema,
   UsageListReportsUpdateMessageSchema,
   UsageListReportsResponseMessageSchema,
   ListCommandsResponseSchema,
