@@ -371,6 +371,7 @@ import type { ProviderUsageService } from "../services/quota-fetcher/service.js"
 import type { ProviderQuotaObservationService } from "../services/quota-fetcher/governor-service.js";
 import type { ProviderResetService } from "../services/quota-fetcher/reset-service.js";
 import type { AccountOrderStore } from "./agent/account-order/store.js";
+import type { AccountOrderStatus } from "@getpaseo/protocol/account-order";
 import {
   activeWorkspaceRecords,
   resolveWorkspaceRootAgent,
@@ -746,6 +747,8 @@ export interface SessionOptions {
   providerLoginService?: ProviderLoginService;
   /** The owner's account order; absent on daemons that do not keep one. */
   accountOrderStore?: AccountOrderStore;
+  /** What the move rule sees for each row of the order; absent on daemons that do not report it. */
+  readAccountOrderStatus?: (model?: string) => Promise<AccountOrderStatus>;
   hubExecutionAgents?: HubExecutionAgents;
   hubRelationships?: HubRelationshipManagement;
   servicePrincipals?: ServicePrincipalManagement;
@@ -1141,6 +1144,7 @@ export class Session {
       providerResetService,
       providerLoginService,
       accountOrderStore,
+      readAccountOrderStatus,
       serviceProxy,
       scriptRuntimeStore,
       workspaceSetupObservation,
@@ -1367,6 +1371,7 @@ export class Session {
       runtime: pluginRuntime,
       logger: this.sessionLogger,
       accountOrderStore,
+      readAccountOrderStatus,
       isOwnerApp: () => isOwnerAppClient(this.clientType),
     });
     this.speechModelsSession = new SpeechModelsSession({
@@ -4182,6 +4187,8 @@ export class Session {
       case "usage.account_order.get.request":
       case "usage.account_order.set.request":
         return this.usageSession.handleAccountOrder(msg);
+      case "usage.account_order.status.request":
+        return this.usageSession.handleAccountOrderStatus(msg);
       default:
         return this.dispatchProviderAccountMessage(msg);
     }

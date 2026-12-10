@@ -3,7 +3,7 @@ import type { ProviderUsageWindow } from "@getpaseo/protocol/messages";
 import { ACCOUNT_READING_MAX_AGE_MS } from "../../factory/project/account-choice.js";
 
 const LOW_REMAINING_PCT = 1;
-const NATURAL_RESET_WAIT_MS = 15 * 60_000;
+export const NATURAL_RESET_WAIT_MS = 15 * 60_000;
 
 export interface RowFacts {
   readonly ref: string;
@@ -39,7 +39,7 @@ interface Binding {
   readonly resetsAt: string | null;
 }
 
-type Capacity =
+export type Capacity =
   | { readonly kind: "unmeasured" }
   | { readonly kind: "room" }
   | {
@@ -119,7 +119,11 @@ export function decideMove({ order, rows, thread, nowMs }: MoveInput): MoveDecis
   return { kind: "wait", afterLast: order.afterLast, earliestResetAt: isoTime(earliestReset) };
 }
 
-function eligibleDestination(row: RowFacts, thread: ThreadAtBoundary, model: string): boolean {
+export function eligibleDestination(
+  row: RowFacts,
+  thread: ThreadAtBoundary,
+  model: string,
+): boolean {
   return (
     row.ready &&
     row.providerId !== thread.providerId &&
@@ -129,7 +133,7 @@ function eligibleDestination(row: RowFacts, thread: ThreadAtBoundary, model: str
   );
 }
 
-function capacityOf(row: RowFacts, nowMs: number): Capacity {
+export function capacityOf(row: RowFacts, nowMs: number): Capacity {
   const windows = measuredWindows(row.usage, nowMs);
   const limits = windows.filter(({ remainingPct }) => remainingPct <= LOW_REMAINING_PCT);
   const binding = limits.reduce<Binding | null>(
