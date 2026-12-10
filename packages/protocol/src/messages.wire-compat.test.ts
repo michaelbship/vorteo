@@ -800,6 +800,48 @@ test("account quota policy is optional and later shapes stay readable", () => {
   });
 });
 
+test("the account order travels in its own requests and later versions stay readable", () => {
+  const order = {
+    version: 1,
+    enabled: true,
+    rows: [{ account: "claude-home", resets: { weekly: "keep" } }, { account: "codex-studio" }],
+    afterLast: "ask",
+  };
+  const set = {
+    type: "usage.account_order.set.request",
+    requestId: "set",
+    order,
+    expectedRevision: null,
+  };
+  expect(SessionInboundMessageSchema.parse(set)).toEqual(set);
+  const clear = { ...set, order: null, expectedRevision: 3 };
+  expect(SessionInboundMessageSchema.parse(clear)).toEqual(clear);
+  for (const revision of [null, 4]) {
+    const empty = {
+      type: "usage.account_order.get.response",
+      payload: { requestId: "get", order: null, revision, problem: null },
+    };
+    expect(SessionOutboundMessageSchema.parse(JSON.parse(JSON.stringify(empty)))).toEqual(empty);
+  }
+  // A later daemon may store a new version; clients still read it, and the problem says why.
+  for (const stored of [order, { version: 2, steps: [{ account: "claude-home" }] }]) {
+    const response = {
+      type: "usage.account_order.get.response",
+      payload: { requestId: "get", order: stored, revision: 4, problem: null },
+    };
+    expect(SessionOutboundMessageSchema.parse(JSON.parse(JSON.stringify(response)))).toEqual(
+      response,
+    );
+  }
+  // Older daemons omit the feature; clients send these requests only when it is advertised.
+  const info = { status: "server_info", serverId: "srv_host", features: {} };
+  expect(ServerInfoStatusPayloadSchema.parse(info).features?.accountOrder).toBeUndefined();
+  expect(
+    ServerInfoStatusPayloadSchema.parse({ ...info, features: { accountOrder: true } }).features
+      ?.accountOrder,
+  ).toBe(true);
+});
+
 test("forwarded governance on a create is optional, and an older Dev drops it (#360 C2)", () => {
   const create = {
     type: "create_agent_request",

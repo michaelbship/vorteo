@@ -12,6 +12,7 @@ import { RestartHoldError } from "./agent/restart-hold.js";
 import { BlockedTaskReviewService } from "./agent/task-checklist/review-service.js";
 import { ChecklistWakeService } from "./agent/task-checklist/wake-service.js";
 import { AccountQuotaGate } from "./agent/usage-limit/account-quota-gate.js";
+import { AccountOrderStore } from "./agent/account-order/store.js";
 import {
   readingFromProviderUsage,
   UsageLimitResumeService,
@@ -1480,6 +1481,7 @@ export async function createPaseoDaemon(
   });
   providerUsageService.startHistorySampling();
   let notifyScheduleQuotaRecovered: ((provider: string) => void) | null = null;
+  const accountOrderStore = new AccountOrderStore({ paseoHome: config.paseoHome });
   const accountQuotaGate = new AccountQuotaGate({
     readCachedUsage: async (options) => {
       if (options?.forceRefresh) {
@@ -2930,6 +2932,7 @@ export async function createPaseoDaemon(
                 daemonStatusRpc: dependencies.serverFeatureOverrides?.daemonStatusRpc,
                 relayConfig: dependencies.serverFeatureOverrides?.relayConfig,
                 startPaused: true,
+                accountOrderStore,
               },
               workspaceAutoName,
               workspaceRuntimeStore,

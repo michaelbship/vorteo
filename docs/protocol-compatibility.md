@@ -481,6 +481,12 @@ The optional `accountQuotaPolicy` key on the mutable daemon config and its patch
 
 The persisted `daemon` config schema is strict, so a daemon older than this change refuses to start while the key is stored: clear it, by patching `accountQuotaPolicy: null` or removing it from `config.json`, before rolling back to an earlier daemon. A daemon with no stored policy needs no preparation.
 
+## Account order
+
+The optional `accountOrder` feature means the daemon answers `usage.account_order.get` and `usage.account_order.set` and keeps the owner's account order in `account-order.json` beside config.json. It does not mean the daemon moves threads along the order. The order never enters config.json or the account quota policy: an older daemon validates config.json strictly and would refuse to start with an unknown key, and it reads any later quota policy version as unusable and then refuses worker placement. An older daemon never reads the order's file, so rolling back needs no preparation, and clearing the order retains its revision in that file.
+
+The wire shape checks only that the order is an object with a numeric `version`, so a later version stays readable to clients; the response's `problem` says when this daemon cannot use the stored order, and an unusable order moves no thread. A set must carry the strict, bounded version 1 shape and the revision returned by the last read. A cleared order returns `order: null` with a numeric revision. An order that has never been saved returns null for both fields. A stale revision is refused, including after a clear and recreation. A reset choice of `use` is part of the version 1 shape so that automatic spending changes no wire shape, but a daemon refuses it until it can spend resets. Only owner app sessions may set the order. Older clients ignore the feature and never send the requests. `COMPAT(accountOrder)` marks both.
+
 ## Managed preview state and restart
 
 `server_info.features.previewStatus` means workspace script payloads may carry an optional `preview` object for a service the preview broker has reserved. It is absent when no broker publishes `preview-status.json`. Its `state`, `stopReason` and `restart.status` are strings, not enums, so a value added later cannot fail an older client's validation; clients treat an unknown value as having no detail. Show `stoppedAt` and `restartedAt` to the minute, never to the second: `restartedAt` can be up to one broker cycle (30 seconds) after the restart that stopped the preview.

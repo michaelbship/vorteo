@@ -210,6 +210,12 @@ import {
   ProviderResetPrepareResponseSchema,
   ProviderResetConfirmResponseSchema,
 } from "./provider-reset.js";
+import {
+  AccountOrderGetRequestSchema,
+  AccountOrderSetRequestSchema,
+  AccountOrderGetResponseSchema,
+  AccountOrderSetResponseSchema,
+} from "./account-order.js";
 import { TerminalActivitySchema } from "./terminal-activity.js";
 import { CLIENT_CAPS } from "./client-capabilities.js";
 import { AGENT_LIFECYCLE_STATUSES } from "./agent-lifecycle.js";
@@ -4167,6 +4173,8 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   ProviderResetReadRequestSchema,
   ProviderResetPrepareRequestSchema,
   ProviderResetConfirmRequestSchema,
+  AccountOrderGetRequestSchema,
+  AccountOrderSetRequestSchema,
   CodexAccountCreateRequestSchema,
   ClaudeAccountCreateRequestSchema,
   ClaudeAccountUpgradeRequestSchema,
@@ -4696,6 +4704,9 @@ export const ServerInfoStatusPayloadSchema = z
         providerUsageList: z.boolean().optional(),
         providerResetManagement: z.boolean().optional(),
         providerResetCreditSelection: z.boolean().optional(),
+        // COMPAT(accountOrder): added 2026-12-08, remove gate after 2027-06-08. The daemon
+        // stores the owner's account order (usage.account_order.get/set).
+        accountOrder: z.boolean().optional(),
         providerAccountLogin: z.boolean().optional(),
         codexAccountCreation: z.boolean().optional(),
         claudeAccountCreation: z.boolean().optional(),
@@ -8598,6 +8609,8 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   ProviderResetReadResponseSchema,
   ProviderResetPrepareResponseSchema,
   ProviderResetConfirmResponseSchema,
+  AccountOrderGetResponseSchema,
+  AccountOrderSetResponseSchema,
   UsageListReportsUpdateMessageSchema,
   UsageListReportsResponseMessageSchema,
   ListCommandsResponseSchema,
