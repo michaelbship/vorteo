@@ -1,0 +1,237 @@
+import {
+  profileModels,
+  withProfileModels,
+  type AgentProfile,
+  type ProfileLibrary,
+} from "./agent-profile.js";
+import {
+  canonicalProfileId,
+  isSharedWorkflowProfile,
+  resolveProviderType,
+  sharedProfileDefinitions,
+  sharedProfileId,
+  type ProviderAncestry,
+  type SharedProviderPreferences,
+} from "./provider-preferences.js";
+
+export interface ProfileLibraryMigrationInput {
+  /** Daemon-local version 1 profiles (`daemon.agentProfiles`). */
+  agentProfiles?: readonly AgentProfile[];
+  /** Per-provider workflow groups (`daemon.sharedProviderPreferences`). */
+  sharedProviderPreferences?: SharedProviderPreferences;
+  providers?: Readonly<Record<string, ProviderAncestry>>;
+  /** Provider of the primary connection; breaks a tie between per-provider defaults. */
+  primaryProvider?: string;
+}
+
+export type ProfileMigrationIssueReason =
+  /** Two sources produced the same id; the first was kept. */
+  | "duplicate-id"
+  /** Another profile in the one list has the same name. */
+  | "duplicate-name"
+  /** A local profile that installation-managed preferences already hide from launches. */
+  | "hidden-by-installation"
+  /** An old account-bound id pinned a different model or effort than its workflow. */
+  | "legacy-override-dropped"
+  /** A worker reference names no profile in the list. */
+  | "unresolved-worker"
+  /** Several per-provider defaults existed and none was marked as the overall default. */
+  | "default-chosen-by-order";
+
+export interface ProfileMigrationIssue {
+  profileId: string;
+  reason: ProfileMigrationIssueReason;
+}
+
+export interface ProfileLibraryMigrationResult {
+  library: ProfileLibrary;
+  issues: ProfileMigrationIssue[];
+}
+
+/**
+ * Derives the installation-wide profile list from the version 1 stores without
+ * changing them. Every profile keeps its id: shared workflows their canonical
+ * `shared-profile/<type>/<workflow>` id, local profiles their own. Each becomes a
+ * one-entry profile, so a profile that named no model still inherits one.
+ */
+export function migrateToProfileLibrary(
+  input: ProfileLibraryMigrationInput,
+): ProfileLibraryMigrationResult {
+  const preferences = input.sharedProviderPreferences;
+  const providers = input.providers ?? {};
+  const issues: ProfileMigrationIssue[] = [];
+  const aliases = preferences ? collectAliases(preferences, providers, issues) : {};
+
+  const shared = preferences ? sharedProfileDefinitions(preferences, providers) : [];
+  const local = (input.agentProfiles ?? []).filter((profile) => {
+    if (preferences?.legacyProfiles[profile.id]) return false;
+    if (preferences?.installation) {
+      issues.push({ profileId: profile.id, reason: "hidden-by-installation" });
+      return false;
+    }
+    return true;
+  });
+
+  const profiles: AgentProfile[] = [];
+  const ids = new Set<string>();
+  for (const source of [...shared, ...local]) {
+    if (ids.has(source.id)) {
+      issues.push({ profileId: source.id, reason: "duplicate-id" });
+      continue;
+    }
+    ids.add(source.id);
+    profiles.push(toVersion2(source, preferences, providers));
+  }
+
+  const defaultProfileId = chooseDefault({ shared, local, input, providers, issues });
+  const legacyIdsByTarget = new Map<string, string[]>();
+  for (const [from, to] of Object.entries(aliases)) {
+    if (!ids.has(to) || ids.has(from)) continue;
+    const legacyIds = legacyIdsByTarget.get(to) ?? [];
+    legacyIds.push(from);
+    legacyIdsByTarget.set(to, legacyIds);
+  }
+
+  // `profiles` holds fresh copies made by toVersion2, so marking them in place is safe.
+  for (const profile of profiles) {
+    if (profile.id === defaultProfileId) profile.isDefault = true;
+    const legacyIds = legacyIdsByTarget.get(profile.id);
+    if (legacyIds) profile.legacyIds = legacyIds;
+  }
+  const library: ProfileLibrary = {
+    version: 2,
+    defaultProfileId,
+    aliases: Object.fromEntries(
+      Object.entries(aliases).filter(([from, to]) => ids.has(to) && !ids.has(from)),
+    ),
+    profiles,
+  };
+
+  reportListIssues(library, providers, issues);
+  return { library, issues };
+}
+
+/**
+ * Finds the profile an id names: a current id, a recorded earlier id, or an
+ * account-qualified `shared-workflow/<account>/<workflow>` reference from an
+ * older client or thread.
+ */
+export function resolveProfileReference(
+  library: ProfileLibrary,
+  reference: string,
+  providers: Readonly<Record<string, ProviderAncestry>> = {},
+): AgentProfile | undefined {
+  const byId = (id: string) => library.profiles.find((profile) => profile.id === id);
+  const direct = byId(reference) ?? byId(library.aliases[reference] ?? "");
+  if (direct) return direct;
+  const parts = reference.split("/");
+  if (parts.length !== 3 || !isSharedWorkflowProfile(reference)) return undefined;
+  const account = decodeURIComponent(parts[1]);
+  const workflowId = decodeURIComponent(parts[2]);
+  const canonical = sharedProfileId(resolveProviderType(account, providers), workflowId);
+  return byId(canonical) ?? byId(library.aliases[canonical] ?? "");
+}
+
+function reportListIssues(
+  library: ProfileLibrary,
+  providers: Readonly<Record<string, ProviderAncestry>>,
+  issues: ProfileMigrationIssue[],
+): void {
+  for (const profile of library.profiles) {
+    for (const worker of [
+      ...(profile.workerProfileId ? [profile.workerProfileId] : []),
+      ...(profile.workerProfileIds ?? []),
+    ]) {
+      if (!resolveProfileReference(library, worker, providers)) {
+        issues.push({ profileId: profile.id, reason: "unresolved-worker" });
+        break;
+      }
+    }
+  }
+  const names = new Map<string, number>();
+  for (const profile of library.profiles) {
+    names.set(profile.name, (names.get(profile.name) ?? 0) + 1);
+  }
+  for (const profile of library.profiles) {
+    if ((names.get(profile.name) ?? 0) > 1) {
+      issues.push({ profileId: profile.id, reason: "duplicate-name" });
+    }
+  }
+}
+
+function toVersion2(
+  source: AgentProfile,
+  preferences: SharedProviderPreferences | undefined,
+  providers: Readonly<Record<string, ProviderAncestry>>,
+): AgentProfile {
+  const profile: AgentProfile = { ...source };
+  delete profile.isDefault;
+  if (preferences) {
+    if (profile.workerProfileId) {
+      profile.workerProfileId = canonicalProfileId(profile.workerProfileId, preferences, providers);
+    }
+    if (profile.workerProfileIds) {
+      profile.workerProfileIds = profile.workerProfileIds.map((id) =>
+        canonicalProfileId(id, preferences, providers),
+      );
+    }
+  }
+  return withProfileModels(profile, profileModels(source));
+}
+
+function collectAliases(
+  preferences: SharedProviderPreferences,
+  providers: Readonly<Record<string, ProviderAncestry>>,
+  issues: ProfileMigrationIssue[],
+): Record<string, string> {
+  const aliases: Record<string, string> = {};
+  for (const [type, renames] of Object.entries(preferences.workflowAliases ?? {})) {
+    for (const from of Object.keys(renames)) {
+      const id = sharedProfileId(type, from);
+      aliases[id] = canonicalProfileId(id, preferences, providers);
+    }
+  }
+  for (const [id, binding] of Object.entries(preferences.legacyProfiles)) {
+    aliases[id] = canonicalProfileId(id, preferences, providers);
+    const workflow = preferences.providers[binding.providerType]?.workflows.find(
+      (entry) => entry.id === binding.workflowId,
+    );
+    const defaults = preferences.providers[binding.providerType]?.defaults;
+    const model = workflow?.model ?? defaults?.model;
+    const thinking = workflow?.thinkingOptionId ?? defaults?.thinkingOptionId;
+    if (
+      (binding.model !== undefined && (binding.model ?? undefined) !== model) ||
+      (binding.thinkingOptionId !== undefined &&
+        (binding.thinkingOptionId ?? undefined) !== thinking)
+    ) {
+      issues.push({ profileId: id, reason: "legacy-override-dropped" });
+    }
+  }
+  return aliases;
+}
+
+function chooseDefault(input: {
+  shared: readonly AgentProfile[];
+  local: readonly AgentProfile[];
+  input: ProfileLibraryMigrationInput;
+  providers: Readonly<Record<string, ProviderAncestry>>;
+  issues: ProfileMigrationIssue[];
+}): string | null {
+  const groupDefaults = input.shared.filter((profile) => profile.isDefault);
+  const localDefaults = input.local.filter((profile) => profile.isDefault);
+  const typeOf = (provider: string) => resolveProviderType(provider, input.providers);
+  const explicitProvider =
+    input.input.sharedProviderPreferences?.defaultProvider ?? input.input.primaryProvider;
+  if (explicitProvider) {
+    const type = typeOf(explicitProvider);
+    const match = groupDefaults.find((profile) => profile.provider === type);
+    if (match) return match.id;
+  }
+  const candidates = [...localDefaults, ...groupDefaults];
+  const chosen = candidates[0] ?? input.shared[0] ?? input.local[0];
+  if (!chosen) return null;
+  if (candidates.length > 1) {
+    input.issues.push({ profileId: chosen.id, reason: "default-chosen-by-order" });
+  }
+  return chosen.id;
+}
