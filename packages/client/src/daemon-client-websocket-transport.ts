@@ -82,7 +82,15 @@ export function createWebSocketTransportFactory(factory: WebSocketFactory): Daem
         // connect timeouts does not crash the CLI with an unhandled error event.
         const suppressEarlyCloseError = bindTemporaryEarlyCloseErrorHandler(ws);
         try {
-          ws.close(code, reason);
+          try {
+            ws.close(code, reason);
+          } catch (error) {
+            // Browsers and Node's built-in WebSocket reject close codes other than 1000 and
+            // 3000-4999 (1001 included) by throwing. Close without arguments so the socket
+            // still closes instead of staying open until the server's lease expires.
+            if (code === undefined) throw error;
+            ws.close();
+          }
         } finally {
           if (typeof ws.on !== "function" && typeof ws.addEventListener !== "function") {
             suppressEarlyCloseError();
