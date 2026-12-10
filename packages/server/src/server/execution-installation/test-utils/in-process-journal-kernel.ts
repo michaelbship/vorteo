@@ -3,8 +3,9 @@ import { afterAll, beforeAll } from "vitest";
 import { substituteJournalKernel, type JournalKernel } from "../journal-kernel.js";
 
 /**
- * A journal kernel for suites that prove journal policy inside one process. The real lock starts
- * a helper process and the real flush waits for the drive on every transaction. This stand-in
+ * A journal kernel for suites that prove journal policy inside one process. The real lock asks
+ * the kernel, through a helper process off macOS, and the real flush waits for the drive on
+ * every transaction. This stand-in
  * ignores locks held by other processes and does not flush. It keeps one holder per lock file,
  * release on close, and failure on a descriptor that is not open. Do not use it for a test that
  * needs another process to be excluded or a flush to happen or fail.
@@ -20,6 +21,7 @@ export function createInProcessJournalKernel(): JournalKernel {
       // Nothing can release during a synchronous wait, so the helper's wait would end in refusal.
       if (holder !== undefined && holder !== descriptor) throw new Error("Journal lock is held");
       holders.set(lockFile, descriptor);
+      return descriptor;
     },
     close(descriptor) {
       for (const [lockFile, holder] of holders) if (holder === descriptor) holders.delete(lockFile);

@@ -54,13 +54,13 @@ import {
   useGlobalLivePreviews,
 } from "./use-previews";
 
-const HEADING_ICON = <TaskCardIcon kind="livePreviews" size={14} />;
+const HEADING_ICON = <TaskCardIcon kind="livePreviews" size={14} calm />;
 const ThemedBrushCleaning = withUnistyles(BrushCleaning);
 const ThemedListFilter = withUnistyles(ListFilter);
 const ThemedTrash = withUnistyles(Trash2);
 const ThemedPowerOff = withUnistyles(PowerOff);
 const ThemedSpinner = withUnistyles(LoadingSpinner);
-const mutedIcon = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
+const mutedIcon = (theme: Theme) => ({ color: theme.colors.foregroundExtraMuted });
 const accentIcon = (theme: Theme) => ({ color: theme.colors.accent });
 const dangerIcon = (theme: Theme) => ({ color: theme.colors.statusDanger });
 const STOP_BATCH_CONCURRENCY = 4;
@@ -679,6 +679,7 @@ export function GlobalLivePreviewsCard({ onBeforeNavigate }: { onBeforeNavigate?
       count={visibleItems.length}
       countLabel={`${runningCount} active of ${items.length} live ${items.length === 1 ? "preview" : "previews"} across all workspaces`}
       actions={headerActions}
+      actionsOnlyWhenExpanded
       testID="global-live-previews-card"
     >
       <View style={styles.list}>
@@ -734,7 +735,7 @@ const styles = StyleSheet.create((theme) => ({
       backgroundColor: theme.colors.surface2,
       color: theme.colors.foreground,
     },
-    { color: theme.colors.foregroundMuted },
+    { color: theme.colors.foregroundExtraMuted },
   ),
   emptyFilterRow: {
     flexDirection: "row",

@@ -58,9 +58,15 @@ export const RunningCommandTicker = memo(function RunningCommandTicker({
     <View
       style={styles.container}
       testID="turn-working-command-ticker"
-      accessibilityLabel={state.targetText || undefined}
+      aria-hidden
+      accessibilityElementsHidden
+      importantForAccessibility="no-hide-descendants"
     >
-      <Text style={[styles.text, textStyle]} numberOfLines={1} ellipsizeMode="tail">
+      <Text
+        style={[state.displayedKind === "thought" ? styles.thoughtText : styles.text, textStyle]}
+        numberOfLines={1}
+        ellipsizeMode="tail"
+      >
         {state.displayed}
       </Text>
       {isAnimating ? <View style={styles.cursor} /> : null}
@@ -89,6 +95,12 @@ const styles = StyleSheet.create((theme) => ({
     color: theme.colors.foregroundExtraMuted,
     fontSize: 13,
     fontFamily: theme.fontFamily.mono,
+  },
+  thoughtText: {
+    flexShrink: 1,
+    minWidth: 0,
+    color: theme.colors.foregroundExtraMuted,
+    fontSize: 13,
   },
   cursor: {
     width: 1.5,

@@ -18,6 +18,7 @@ import {
   type MachineTurns,
 } from "./machine-turns/model";
 import { collapseTurns, type TurnCollapse } from "./turn-collapse/model";
+import { pinActiveTurnWork } from "./active-turn-work";
 import type { ReadingRowReplacements } from "./reading-anchor";
 
 interface PresentationInput {
@@ -67,6 +68,22 @@ function groupedRowHosts(
     }
   }
   return hosts;
+}
+
+function isLatestTailTurnOpen(
+  projection: Pick<ToolCallDetailProjection, "tail" | "head">,
+  input: Pick<PresentationInput, "isTurnActive" | "activeTurnId">,
+): boolean {
+  const last = projection.tail.at(-1) ?? null;
+  const first = projection.head[0] ?? null;
+  const activeTurnIsAnother = Boolean(
+    input.activeTurnId && last?.turnId && input.activeTurnId !== last.turnId,
+  );
+  // Without head rows, the latest retained turn is live only while the active run is that
+  // turn. A run that has not opened yet carries no id and belongs to the next turn.
+  return first
+    ? !isTurnBoundary(last, first) && !activeTurnIsAnother
+    : input.isTurnActive && (last?.turnId === undefined || input.activeTurnId === last.turnId);
 }
 
 const NO_COLLAPSED_TURNS: StreamPresentation["turns"] = collapseTurns({
@@ -151,16 +168,7 @@ export function createStreamPresentation() {
     }
     // Live text updates reach the head only, so the folded history is reused until the
     // retained rows, the latest turn's liveness, or the reader's expanded turns change.
-    const last = projection.tail.at(-1) ?? null;
-    const first = projection.head[0] ?? null;
-    const activeTurnIsAnother = Boolean(
-      input.activeTurnId && last?.turnId && input.activeTurnId !== last.turnId,
-    );
-    // Without head rows, the latest retained turn is live only while the active run is that
-    // turn. A run that has not opened yet carries no id and belongs to the next turn.
-    const isLatestTurnOpen = first
-      ? !isTurnBoundary(last, first) && !activeTurnIsAnother
-      : input.isTurnActive && (last?.turnId === undefined || input.activeTurnId === last.turnId);
+    const isLatestTurnOpen = isLatestTailTurnOpen(projection, input);
     if (
       !collapsed ||
       collapsedSource !== projection.tail ||
@@ -300,13 +308,18 @@ export function createStreamPresentation() {
       preparedHistory,
       isTurnActive: input.isTurnActive,
     });
-    const result = collapse(projection, input);
-    // Only the trailing retained group can absorb head rows. Reuse the retained
-    // index across streaming updates rather than walking the full history again.
-    const last = projection.tail.at(-1);
+    const collapsedResult = collapse(projection, input);
+    const result = pinActiveTurnWork(collapsedResult, {
+      enabled: level === "overview" && input.isTurnActive,
+      isTailActive: isLatestTailTurnOpen(collapsedResult, input),
+      autoExpandReasoning: input.autoExpandReasoning,
+    });
+    // Only the trailing retained group can absorb head rows (or pinned active-turn work).
+    // Reuse the retained index across streaming updates rather than walking full history again.
+    const last = result.tail.at(-1);
     const liveGroupHosts = groupedRowHosts(
-      last ? [last, ...projection.head] : projection.head,
-      projection.groupsByHostId,
+      last ? [last, ...result.head] : result.head,
+      result.groupsByHostId,
     );
     const retainedGroupHosts = historyGroupHosts;
     const { tail, head: machineHeadRows, machineTurns } = collapseMachineRows(result, input);

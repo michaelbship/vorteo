@@ -1,6 +1,6 @@
 {
   "name": "@getpaseo/protocol",
-  "version": "26.12.702",
+  "version": "26.12.901",
   "description": "Vorteo shared protocol schemas and wire types",
   "license": "Apache-2.0",
   "files": [
@@ -24,7 +24,7 @@
   },
   "scripts": {
     "clean": "node ../../scripts/clean-package-dist.mjs",
-    "build": "tsc -p tsconfig.json --incremental false",
+    "build": "node ../../scripts/compile-typescript.mjs -p tsconfig.json --incremental false",
     "build:clean": "npm run clean && npm run build",
     "prepack": "npm run build:clean",
     "typecheck": "tsgo --noEmit",

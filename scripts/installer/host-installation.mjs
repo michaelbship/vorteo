@@ -11,6 +11,24 @@ export const SUPERVISOR_ENTRYPOINT = "packages/server/dist/scripts/supervisor-en
 export const COORDINATOR_ENTRYPOINT =
   "packages/server/dist/server/server/execution-installation/main.js";
 export const WEB_DIST = "packages/server/dist/server/web-ui";
+/**
+ * In each built release, beside the installer's stamp: one JSON line per TypeScript compile,
+ * naming the compiler, its version and any fallback (scripts/compile-typescript.mjs). It
+ * answers "what built this release".
+ */
+export const COMPILE_RECORD = ".build-compilers.jsonl";
+
+/** The compiles recorded for a release, and those that fell back to the classic compiler. */
+export function readCompileRecord(release) {
+  const file = path.join(release, COMPILE_RECORD);
+  const compiles = existsSync(file)
+    ? readFileSync(file, "utf8")
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => JSON.parse(line))
+    : [];
+  return { compiles, fallbacks: compiles.filter((compile) => compile.fallback) };
+}
 const SERVER_DIST = "packages/server/dist/server/server";
 
 /**
@@ -65,8 +83,10 @@ export async function buildRelease({
   sourceDirectory,
   logDir,
   runCommand = run,
+  notice = (message) => console.warn(message),
 }) {
   mkdirSync(release, { recursive: true, mode: 0o700 });
+  rmSync(path.join(release, COMPILE_RECORD), { force: true });
   mkdirSync(logDir, { recursive: true, mode: 0o700 });
   const archive = path.join(path.dirname(path.dirname(release)), "source.tar");
   await runCommand("git", ["archive", "--format=tar", `--output=${archive}`, revision], {
@@ -107,8 +127,14 @@ export async function buildRelease({
   ];
   // The server compiler exceeds Node's 2 GiB default on smaller macOS machines.
   // Keep an explicit owner setting last so it can override this build-only default.
+  // A release runs the compiled JavaScript and publishes no declarations, so its packages
+  // compile with the native compiler (scripts/compile-typescript.mjs, which falls back to the
+  // classic one). An explicit owner setting wins here too. Each compile adds a line to the
+  // release's own record.
   const buildEnvironment = {
     NODE_OPTIONS: ["--max-old-space-size=4096", process.env.NODE_OPTIONS].filter(Boolean).join(" "),
+    VORTEO_BUILD_COMPILER: process.env.VORTEO_BUILD_COMPILER ?? "native",
+    VORTEO_BUILD_RECORD: path.join(release, COMPILE_RECORD),
   };
   for (const [args, log] of steps)
     await build("npm", args, release, path.join(logDir, log), buildEnvironment, runCommand);
@@ -121,6 +147,14 @@ export async function buildRelease({
     { PASEO_BUILD_COMMIT: revision },
     runCommand,
   );
+  const built = readCompileRecord(release);
+  // A fallback still builds a working release; it must not pass unseen in a step's log.
+  if (built.fallbacks.length)
+    notice(
+      `Release ${revision}: ${built.fallbacks.length} of ${built.compiles.length} compiles fell back to the classic compiler:\n` +
+        built.fallbacks.map((compile) => `  ${compile.project}: ${compile.fallback}`).join("\n"),
+    );
+  return built;
 }
 
 /** The compiled server helpers an installation needs, loaded from the built release. */

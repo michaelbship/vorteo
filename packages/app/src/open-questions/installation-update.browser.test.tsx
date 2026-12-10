@@ -214,3 +214,45 @@ it("asks a waiting agent instruction change inside the Open questions card", asy
     node.remove();
   }
 });
+
+it("keeps View status and all pending upgrade decisions accessible in a narrow sidebar", async () => {
+  mocks.upgrade = {
+    id: "pending-beta",
+    release: "release-26.12.800-beta",
+    status: "pending",
+    restart: "after-work",
+    createdAt: "2026-12-08T08:00:00Z",
+    steps: [],
+    detail: undefined,
+    automatic: undefined,
+    acknowledgedAt: undefined,
+  };
+  await page.viewport(1280, 800);
+  const node = document.createElement("div");
+  node.style.width = "280px";
+  document.body.append(node);
+  const root = createRoot(node);
+  try {
+    act(() => root.render(<SidebarStatusRows />));
+    const card = node.querySelector<HTMLElement>(
+      '[data-testid="global-installation-update-question"]',
+    );
+    expect(card).not.toBeNull();
+    await expect.element(page.getByRole("button", { name: "View status" })).toBeVisible();
+    await expect
+      .element(page.getByRole("button", { name: "Install after current work" }))
+      .toBeVisible();
+    await expect.element(page.getByRole("button", { name: "Skip this release" })).toBeVisible();
+    const installNow = page.getByRole("button", { name: "Install now" });
+    await expect.element(installNow).toBeVisible();
+
+    await page.getByRole("button", { name: "Skip this release" }).click();
+    expect(mocks.decide).toHaveBeenCalledWith({
+      upgrade: mocks.upgrade,
+      decision: "reject",
+    });
+  } finally {
+    act(() => root.unmount());
+    node.remove();
+  }
+});

@@ -48,7 +48,12 @@ import { Button } from "@/components/ui/button";
 import { Info } from "lucide-react-native";
 import { Tooltip, TooltipTrigger, TooltipContent, TooltipText } from "@/components/ui/tooltip";
 import { DraggedCardHeightHandle, useDraggedCardHeight } from "@/components/card-height-handle";
-import { TASK_CARD_BODY_INSET, TASK_CARD_BOTTOM_INSET, taskCardStyles } from "./task-card-styles";
+import {
+  TASK_CARD_BODY_INSET,
+  TASK_CARD_BOTTOM_INSET,
+  TaskCardHeaderHoverContext,
+  taskCardStyles,
+} from "./task-card-styles";
 
 function CardSurfaceContext({
   report,
@@ -440,7 +445,16 @@ function ContentTaskCard({
 const contentCardStyle = { flexShrink: 0 } as const;
 
 /** Compact tiles reveal their actions by opening the full-width card. */
-export function TaskCardHeader({ children, testID }: { children: ReactNode; testID?: string }) {
+export function TaskCardHeader({
+  children,
+  testID,
+  hoverless = false,
+}: {
+  children: ReactNode;
+  testID?: string;
+  /** Suppresses the header's own full-width hover pill when a nested row owns hover (e.g. GlobalCard). */
+  hoverless?: boolean;
+}) {
   const touch = useVortonTouch();
   const tile = useContext(CardTileContext);
   const stacked = tile.compact && tile.width < 100;
@@ -448,18 +462,23 @@ export function TaskCardHeader({ children, testID }: { children: ReactNode; test
   const staticHeading = parts.some(
     (child) => isValidElement(child) && child.type === TaskCardTitle,
   );
+  const fullWidthHover = !staticHeading && !hoverless;
   return (
-    <View
-      testID={testID}
-      style={[
-        taskCardStyles.header,
-        staticHeading && [taskCardStyles.staticHeader, touch && taskCardStyles.touchStaticHeader],
-        touch && taskCardStyles.touchHeader,
-        stacked && { height: "auto", minHeight: 44 },
-      ]}
-    >
-      {children}
-    </View>
+    <TaskCardHeaderHoverContext.Provider value={fullWidthHover}>
+      <View
+        testID={testID}
+        style={[
+          taskCardStyles.header,
+          fullWidthHover && taskCardStyles.headerInteractive,
+          fullWidthHover && taskCardStyles.headerHoverable,
+          staticHeading && [taskCardStyles.staticHeader, touch && taskCardStyles.touchStaticHeader],
+          touch && taskCardStyles.touchHeader,
+          stacked && { height: "auto", minHeight: 44 },
+        ]}
+      >
+        {children}
+      </View>
+    </TaskCardHeaderHoverContext.Provider>
   );
 }
 

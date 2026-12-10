@@ -106,6 +106,7 @@ import {
   computeCanStartDictation,
   resolveAlternateSendAction,
   resolveComposerSurfacePresentation,
+  shouldKeepDraftVisibleDuringOverlay,
   resolveComposerSurfaceText,
   resolveMessageInputEnterAction,
   resolveRetainedSelection,
@@ -1765,7 +1766,16 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
     );
     const showRealtimeOverlay = isRealtimeVoiceForCurrentAgent;
     const showOverlay = showDictationOverlay || showRealtimeOverlay;
-    const surfacePresentation = resolveComposerSurfacePresentation(showOverlay);
+    const keepDraftVisible = shouldKeepDraftVisibleDuringOverlay({
+      mobileComposerEnabled: mobileComposer.enabled,
+      showDictationOverlay,
+      isFullscreen,
+      hasLiveText,
+      attachmentCount: attachments.length,
+    });
+    const surfacePresentation = resolveComposerSurfacePresentation(showOverlay, {
+      keepDraftVisible,
+    });
 
     useEffect(() => {
       if (dictationStatus !== "idle") {
@@ -2253,14 +2263,27 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
     // `.css-textinput-*` class and loses on source order — so a themed
     // `fontFamily` here is silently dropped while every other property lands.
     // An inline style outranks both classes. See docs/unistyles.md.
+    const dictationDraftClearanceStyle = resolveDictationDraftClearanceStyle(
+      keepDraftVisible,
+      dictationStatus,
+    );
     const textInputStyle = useMemo(
       () => [
         styles.textInput,
         mode.isMonospace && styles.textInputMonospace,
+        mobileComposer.enabled && !isFullscreen && styles.mobileTextInput,
+        dictationDraftClearanceStyle,
         isFullscreen ? styles.fullscreenTextInput : composerHeightStyle,
         showFullscreenButton && !isFullscreen && styles.fullscreenTriggerInset,
       ],
-      [composerHeightStyle, mode.isMonospace, isFullscreen, showFullscreenButton],
+      [
+        composerHeightStyle,
+        dictationDraftClearanceStyle,
+        mode.isMonospace,
+        mobileComposer.enabled,
+        isFullscreen,
+        showFullscreenButton,
+      ],
     );
     // Static content has no textarea to mirror, so it grows with its own text
     // instead of the measured input height.
@@ -2288,8 +2311,12 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       [buttonDisabled, isNewlineAction, highlightQueue, submitLabel, touch],
     );
     const overlayContainerStyle = useMemo(
-      () => [styles.overlayContainer, { opacity: surfacePresentation.overlay.opacity }],
-      [surfacePresentation.overlay.opacity],
+      () => [
+        styles.overlayContainer,
+        mobileComposer.enabled && styles.mobileOverlayContainer,
+        { opacity: surfacePresentation.overlay.opacity },
+      ],
+      [mobileComposer.enabled, surfacePresentation.overlay.opacity],
     );
 
     const renderAttachButtonIcon = useCallback(
@@ -2492,9 +2519,19 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         resetSubmitModifier,
       ],
     );
+    const toolbarStyle = useMemo(
+      () => [
+        styles.buttonRow,
+        {
+          opacity: surfacePresentation.toolbar.opacity,
+          pointerEvents: surfacePresentation.toolbar.pointerEvents,
+        },
+      ],
+      [surfacePresentation.toolbar.opacity, surfacePresentation.toolbar.pointerEvents],
+    );
     const toolbar = useMemo(
       () => (
-        <View style={styles.buttonRow}>
+        <View style={toolbarStyle}>
           {/* Toolbar left: attachment button + agent controls */}
           <View style={styles.leftButtonGroup}>
             <AttachmentDropdown
@@ -2510,7 +2547,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
           </View>
 
           {/* Right: voice button, queue button (mobile/touch), contextual button (realtime/send/cancel) */}
-          <View style={[styles.rightButtonGroup, touch && styles.touchRightButtonGroup]}>
+          <View style={styles.rightButtonGroup}>
             {beforeVoiceContent}
             {voiceButton}
             {mobileQueueButton}
@@ -2520,6 +2557,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         </View>
       ),
       [
+        toolbarStyle,
         mode.showAttachments,
         isConnected,
         disabled,
@@ -2533,7 +2571,6 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         mobileQueueButton,
         rightContent,
         sendButton,
-        touch,
       ],
     );
     const voiceOverlay = useMemo(
@@ -2652,7 +2689,7 @@ const styles = StyleSheet.create((theme: Theme) => ({
     flexShrink: 1,
     position: "relative",
   },
-  recordingContainer: { height: 162, flexShrink: 0, overflow: "hidden" },
+  recordingContainer: { flexShrink: 0, overflow: "hidden" },
   // Phone recording paints through the composer margins and bottom safe area.
   mobileRecordingContainer: { overflow: "visible" },
   fullscreenContainer: {
@@ -2707,8 +2744,19 @@ const styles = StyleSheet.create((theme: Theme) => ({
     backgroundColor: "transparent",
     borderColor: "transparent",
     borderRadius: 0,
-    paddingTop: theme.spacing[1],
-    gap: theme.spacing[2],
+    paddingTop: 10,
+    gap: theme.spacing[1],
+  },
+  // Aligns the placeholder's left edge with the visual left edge of the 44px touch attach "+" icon.
+  mobileTextInput: {
+    paddingLeft: 10,
+  },
+  // Clears the mobile dictation banner's top overhang and fade when existing draft text stays visible.
+  mobileDictationDraftClearance: {
+    marginBottom: theme.spacing[4],
+  },
+  mobileDictationFailedDraftClearance: {
+    marginBottom: theme.spacing[12],
   },
   // Reserve room for the top-right fullscreen button only once a draft hits max mobile lines.
   fullscreenTriggerInset: { paddingRight: 52 },
@@ -2798,6 +2846,7 @@ const styles = StyleSheet.create((theme: Theme) => ({
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
+    gap: theme.spacing[1.5],
     marginHorizontal: -6,
   },
   leftButtonGroup: {
@@ -2806,15 +2855,12 @@ const styles = StyleSheet.create((theme: Theme) => ({
     flexGrow: 1,
     flexDirection: "row",
     alignItems: "center",
-    gap: theme.spacing[0],
+    gap: theme.spacing[1.5],
   },
   rightButtonGroup: {
     flexShrink: 0,
     flexDirection: "row",
     alignItems: "center",
-    gap: theme.spacing[1],
-  },
-  touchRightButtonGroup: {
     gap: theme.spacing[1.5],
   },
   attachButton: {
@@ -2847,7 +2893,6 @@ const styles = StyleSheet.create((theme: Theme) => ({
     backgroundColor: theme.colors.accent,
     alignItems: "center",
     justifyContent: "center",
-    marginLeft: theme.spacing[1],
   },
   sendButtonNewline: {
     backgroundColor: theme.colors.surface3,
@@ -2893,7 +2938,19 @@ const styles = StyleSheet.create((theme: Theme) => ({
     right: 0,
     bottom: 0,
   },
+  mobileOverlayContainer: {
+    top: undefined,
+    height: undefined,
+    justifyContent: "flex-end",
+  },
 })) as unknown as Record<string, object>;
+
+function resolveDictationDraftClearanceStyle(keepDraftVisible: boolean, dictationStatus: string) {
+  if (!keepDraftVisible) return undefined;
+  return dictationStatus === "failed"
+    ? styles.mobileDictationFailedDraftClearance
+    : styles.mobileDictationDraftClearance;
+}
 
 const ThemedPlus = withUnistyles(Plus);
 const ThemedMic = withUnistyles(Mic);

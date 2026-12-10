@@ -147,7 +147,9 @@ export function GlobalCard({
   icon,
   count,
   countLabel,
+  countPlacement = "trailing",
   actions,
+  actionsOnlyWhenExpanded = false,
   testID,
   children,
 }: {
@@ -156,7 +158,11 @@ export function GlobalCard({
   icon: ReactNode;
   count: number;
   countLabel: string;
+  /** Places the count badge at the trailing edge (default) or left of the accordion arrow. */
+  countPlacement?: "trailing" | "beforeArrow";
   actions?: ReactNode;
+  /** Only render header action buttons while the section accordion is expanded. */
+  actionsOnlyWhenExpanded?: boolean;
   testID: string;
   children: ReactNode;
 }) {
@@ -237,6 +243,8 @@ export function GlobalCard({
     },
     [kind, reportContentHeight],
   );
+  const showActions = Boolean(actions && (!actionsOnlyWhenExpanded || expanded));
+  const countBeforeArrow = countPlacement === "beforeArrow";
   return (
     <View style={styles.sectionContainer} testID={`${testID}-section`}>
       <SidebarSectionRule testID={`${testID}-rule`} lineHidden={!showTopCutLine}>
@@ -252,7 +260,7 @@ export function GlobalCard({
       </SidebarSectionRule>
       <SidebarSurfaceContext.Provider value>
         <TaskCard scrollBody={false} flushBody flushFrame testID={testID} style={styles.section}>
-          <TaskCardHeader>
+          <TaskCardHeader hoverless>
             <View
               style={[
                 styles.headerRow,
@@ -268,13 +276,14 @@ export function GlobalCard({
                 onPress={toggle}
                 sidebarRow
                 hoverless
-                count={actions ? undefined : badge}
+                count={countBeforeArrow || !showActions ? badge : undefined}
+                countPlacement={countPlacement}
                 testID={`${testID}-toggle`}
               />
-              {actions ? (
+              {showActions ? (
                 <View style={styles.headerTrailing}>
+                  {countBeforeArrow ? null : badge}
                   {actions}
-                  {badge}
                 </View>
               ) : null}
             </View>
@@ -357,7 +366,7 @@ const styles = StyleSheet.create((theme) => ({
     height: 44,
   },
   headerRowHoverable: hoverStyle({ backgroundColor: theme.colors.surfaceSidebarHover }),
-  // Keeps header actions to the left of the count badge, aligned with CardDisclosure's right rail.
+  // Places the count badge to the left of right-hand header controls, matching Tasks and Queue cards.
   headerTrailing: {
     flexDirection: "row",
     alignItems: "center",

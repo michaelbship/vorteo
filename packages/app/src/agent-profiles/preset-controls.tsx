@@ -1,16 +1,7 @@
-import { ExecutionEnvironmentIcon } from "@/execution-installation/environment-icon";
-import { StreamColumnWidthContext } from "@/agent-stream/columns/layout";
 import { EnvironmentPresetMenu } from "./environment-preset-menu";
 import { AccountDisconnectedIcon } from "@/provider-usage/reconnect-control";
-import {
-  useCallback,
-  useContext,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type RefObject,
-} from "react";
+import { RemainingRing } from "@/provider-usage/remaining-ring";
+import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import type { AgentProfile } from "@getpaseo/protocol/messages";
 import type { AgentFeature, ProviderSnapshotEntry } from "@getpaseo/protocol/agent-types";
 import { Text, View } from "react-native";
@@ -20,12 +11,14 @@ import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { ComboboxTrigger } from "@/components/ui/combobox-trigger";
 import { Combobox, type ComboboxDesktopPlacement } from "@/components/ui/combobox";
 import { useRetainedPanelActive } from "@/components/retained-panel";
+import { useProviderIcon } from "@/components/provider-icons";
+import { AgentProfileGlyph } from "./internal/agent-profile-glyph";
+import { resolveAgentProfileIconKey } from "./internal/profile-appearance";
 import { usePresetData } from "./use-preset-data";
 import type { AgentProfilePicker } from "./internal/use-agent-profile-picker";
 import { useAgentProfiles } from "./internal/use-agent-profiles";
 import { NEW_WORKSPACE_CARD_HEIGHT, useIsCompactFormFactor } from "@/constants/layout";
 import { useVortonTouch } from "@/vorton-touch";
-import { RemainingRing } from "@/provider-usage/remaining-ring";
 import type { RingReading } from "@/provider-usage/ring-reading";
 import { useCompactProfileName } from "./use-compact-profile-name";
 import { canonicalProfileId } from "@getpaseo/protocol/provider-preferences";
@@ -62,6 +55,67 @@ function useRingDetail(input: {
   return { open: visible && open, setOpen, hold: visible && input.touch ? show : undefined };
 }
 
+function resolveSelectedProviderId(input: {
+  currentProvider?: string;
+  selectedProvider?: string;
+  definitions: AgentProfile[] | null;
+  selectedProfileId?: string;
+}): string | undefined {
+  if (input.currentProvider) return input.currentProvider;
+  if (input.selectedProvider) return input.selectedProvider;
+  return input.definitions?.find((row) => row.id === input.selectedProfileId)?.provider;
+}
+
+function resolveSelectedProfileIcon(input: {
+  selectedIcon?: string;
+  definitions: AgentProfile[] | null;
+  selectedProfileId?: string;
+}): string | null {
+  const raw =
+    input.selectedIcon ||
+    input.definitions?.find((row) => row.id === input.selectedProfileId)?.icon;
+  return resolveAgentProfileIconKey(raw);
+}
+
+/** The provider and profile icon the control shows for the selected profile. */
+function selectedAppearance(input: {
+  currentProvider?: string;
+  selected?: { provider?: string; icon?: string };
+  definitions: AgentProfile[] | null;
+  selectedProfileId?: string;
+}): { providerId: string | undefined; profileIcon: string | null } {
+  return {
+    providerId: resolveSelectedProviderId({
+      currentProvider: input.currentProvider,
+      selectedProvider: input.selected?.provider,
+      definitions: input.definitions,
+      selectedProfileId: input.selectedProfileId,
+    }),
+    profileIcon: resolveSelectedProfileIcon({
+      selectedIcon: input.selected?.icon,
+      definitions: input.definitions,
+      selectedProfileId: input.selectedProfileId,
+    }),
+  };
+}
+
+function PresetProviderGlyph({
+  profileIcon,
+  providerId,
+  serverId,
+  size,
+}: {
+  profileIcon?: string | null;
+  providerId?: string;
+  serverId: string | null;
+  size: number;
+}) {
+  const ProviderIcon = useProviderIcon(providerId ?? "", serverId);
+  if (profileIcon) return <AgentProfileGlyph icon={profileIcon} color="none" size={size} />;
+  if (!providerId) return null;
+  return <ProviderIcon size={size} color={styles.providerIcon.color} />;
+}
+
 function PresetStatusIcon({
   waiting,
   showWarning,
@@ -70,6 +124,9 @@ function PresetStatusIcon({
   stale,
   status,
   detail,
+  profileIcon,
+  providerId,
+  serverId,
 }: {
   waiting: boolean;
   showWarning: boolean;
@@ -78,22 +135,31 @@ function PresetStatusIcon({
   stale: boolean;
   status: string | null;
   detail: ReturnType<typeof useRingDetail>;
+  profileIcon?: string | null;
+  providerId?: string;
+  serverId: string | null;
 }) {
   if (waiting) return <PendingSpinner size="small" style={styles.pendingRing} />;
   if (showWarning) return <AccountDisconnectedIcon />;
-  if (showRing)
+  if (showRing) {
     return (
-      <View style={styles.ring}>
-        <RemainingRing
-          ring={ring}
-          stale={stale}
-          status={status}
-          detailOpen={detail.open}
-          onDetailOpenChange={detail.setOpen}
-        />
-      </View>
+      <RemainingRing
+        ring={ring}
+        stale={stale}
+        status={status}
+        detailOpen={detail.open}
+        onDetailOpenChange={detail.setOpen}
+      />
     );
-  return null;
+  }
+  return (
+    <PresetProviderGlyph
+      profileIcon={profileIcon}
+      providerId={providerId}
+      serverId={serverId}
+      size={16}
+    />
+  );
 }
 
 interface PresetControlsProps {
@@ -194,22 +260,6 @@ function usePickerFit(
     placement: fitted?.placement ?? ("bottom-start" as const),
     height: fitted?.height ?? PICKER_HEIGHT,
   };
-}
-
-const ENVIRONMENT_ICON_MIN_WIDTH = 680;
-
-function PresetEnvironmentBadge({
-  serverId,
-  compact,
-  width,
-}: {
-  serverId: string | null;
-  compact: boolean;
-  width: number;
-}) {
-  const columnWidth = useContext(StreamColumnWidthContext);
-  if (compact || (columnWidth ?? width) < ENVIRONMENT_ICON_MIN_WIDTH) return null;
-  return <ExecutionEnvironmentIcon serverId={serverId} />;
 }
 
 /**
@@ -313,6 +363,12 @@ export function PresetControls({
     if (!active) setOpen(false);
   }, [active, setOpen]);
   const selected = profiles.rows.find((row) => row.id === selectedProfileId);
+  const { providerId: selectedProviderId, profileIcon: selectedProfileIcon } = selectedAppearance({
+    currentProvider,
+    selected,
+    definitions,
+    selectedProfileId,
+  });
   const compactName = useCompactProfileName(controlsRef, isCompact);
   const reasoning = selectedReasoning({
     definition: definitions?.find((row) => row.id === selectedProfileId),
@@ -445,8 +501,10 @@ export function PresetControls({
             stale={Boolean(statusLabel)}
             status={statusLabel}
             detail={ringDetail}
+            profileIcon={selectedProfileIcon}
+            providerId={selectedProviderId}
+            serverId={serverId}
           />
-          <PresetEnvironmentBadge serverId={serverId} compact={isCompact} width={width} />
           <Text style={styles.toolbarText} numberOfLines={1}>
             {triggerLabel}
           </Text>
@@ -504,7 +562,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   inlineCompact: { height: 340, maxHeight: "100%", flexShrink: 1, minHeight: 0, width: "100%" },
   touchControls: { flexShrink: 1, flexWrap: "nowrap" },
-  centerControls: { flex: 1, justifyContent: "center", marginHorizontal: 4 },
+  centerControls: { flex: 1, justifyContent: "flex-start", marginHorizontal: 0 },
   controls: {
     minWidth: 0,
     flexShrink: 1,
@@ -517,19 +575,19 @@ const styles = StyleSheet.create((theme) => ({
   // Four settings and a matching profile outgrow a profile name's width; narrow composers shrink it.
   settingsTrigger: { minWidth: 0, maxWidth: 520, flexShrink: 1 },
   toolbarText: {
-    color: theme.colors.foregroundMuted,
-    fontSize: theme.fontSize.base,
+    color: theme.colors.foregroundExtraMuted,
+    fontSize: theme.fontSize.sm,
     fontWeight: theme.fontWeight.normal,
   },
   toolbarTrigger: {
-    gap: theme.spacing[2],
+    gap: theme.spacing[1.5],
     height: 28,
     minHeight: 28,
     justifyContent: "center",
-    paddingHorizontal: theme.spacing[2],
+    paddingHorizontal: 0,
     borderWidth: 0,
     borderRadius: theme.borderRadius["2xl"],
   },
-  pendingRing: { width: 28, height: 28, marginRight: theme.spacing[1] },
-  ring: { marginRight: theme.spacing[1] },
+  pendingRing: { width: 28, height: 28 },
+  providerIcon: { color: theme.colors.foregroundMuted },
 }));

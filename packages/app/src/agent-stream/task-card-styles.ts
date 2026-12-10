@@ -1,10 +1,15 @@
+import { createContext } from "react";
 import { StyleSheet } from "react-native-unistyles";
 import { FLOATING_PANEL_CONTROL_HEIGHT } from "@/styles/floating-panel";
+import { hoverStyle } from "@/styles/hover";
 import {
   LIST_ROW_HEIGHT,
   LIST_ROW_SPACING,
   LIST_ROW_TOUCH_HEIGHT,
 } from "@/styles/list-row-metrics";
+
+/** True when an enclosing TaskCardHeader owns the full-width hover highlight across disclosure and actions. */
+export const TaskCardHeaderHoverContext = createContext(false);
 
 // Shared leading centerline for heading icons, row handles and journal markers.
 export const TASK_CARD_ICON_CENTER = FLOATING_PANEL_CONTROL_HEIGHT / 2;
@@ -95,6 +100,10 @@ export const taskCardStyles = StyleSheet.create((theme) => {
       gap: 0,
       flexShrink: 0,
     },
+    headerInteractive: {
+      borderRadius: theme.borderRadius.lg,
+    },
+    headerHoverable: hoverStyle({ backgroundColor: theme.colors.surfaceSidebarHover }),
     staticHeader: { paddingHorizontal: TASK_CARD_ICON_CENTER - 10, gap: theme.spacing[2] },
     touchStaticHeader: { paddingHorizontal: 12 },
     touchHeader: { height: 44 },

@@ -290,7 +290,12 @@ async function expectRejectedSubmissionRestored(
   page: Page,
   input: { prompt: string; errorMessage: string; preservesActiveTurn?: boolean },
 ): Promise<void> {
-  await expect(page.getByRole("alert").filter({ hasText: input.errorMessage })).toBeVisible({
+  await expect(
+    page
+      .getByTestId("composer-input-area")
+      .getByRole("alert")
+      .filter({ hasText: input.errorMessage }),
+  ).toBeVisible({
     timeout: 30_000,
   });
   await expectComposerDraft(page, input.prompt);
@@ -380,7 +385,9 @@ async function replaySteeredSleepTurnInBrowser(
     await expect(page.getByRole("button", { name: "Send queued message now" })).toHaveCount(0);
 
     await expect(page.getByText("hello", { exact: true })).toHaveCount(1);
-    await expect(page.getByRole("button", { name: /^Worked for/ })).toHaveCount(0);
+    await expect(
+      page.getByTestId("turn-footer-label").filter({ hasText: "Worked for" }),
+    ).toHaveCount(0);
     await expectInFlightForkAvailable(page);
 
     await gate.waitForHeldServerMessage();
@@ -388,7 +395,9 @@ async function replaySteeredSleepTurnInBrowser(
     await agent.client.waitForFinish(agent.agentId, 30_000);
 
     await expect(page.getByText("hello", { exact: true })).toHaveCount(1);
-    await expect(page.getByRole("button", { name: /^Worked for/ })).toHaveCount(1);
+    await expect(
+      page.getByTestId("turn-footer-label").filter({ hasText: "Worked for" }),
+    ).toHaveCount(1);
     await expect(page.getByRole("button", { name: "Fork chat" }).last()).toBeVisible();
   } finally {
     gate.restore();
@@ -1283,7 +1292,9 @@ test.describe("Agent message submission", () => {
       await submitMessage(page, "hello");
       await gate.waitForHeldServerMessage("send_agent_message_response");
       await expect(page.getByText("hello", { exact: true })).toHaveCount(1);
-      await expect(page.getByText(/^Worked for/)).toHaveCount(0);
+      await expect(
+        page.getByTestId("turn-footer-label").filter({ hasText: "Worked for" }),
+      ).toHaveCount(0);
       await expectAgentReadyToInterrupt(page);
       gate.releaseHeldServerMessage("send_agent_message_response");
       await expect(page.getByText("hello", { exact: true })).toHaveCount(1);

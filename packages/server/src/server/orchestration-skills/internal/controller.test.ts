@@ -12,7 +12,6 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { access } from "node:fs/promises";
-import { watch } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -191,14 +190,16 @@ async function backupArtifacts(targets: SkillTargets): Promise<string[][]> {
   );
 }
 
+/**
+ * Resolves once the save's transaction directory exists. It looks instead of watching: file
+ * system events arrive late on a busy machine, after the whole transaction has finished, and
+ * the write the test makes "while the plan is applying" then lands too late.
+ */
 async function waitForTransactionDirectory(parent: string): Promise<void> {
-  const events = watch(parent);
-  try {
-    for await (const event of events) {
-      if (event.filename?.startsWith(".paseo-skills-transaction-")) return;
-    }
-  } finally {
-    await events.return?.();
+  for (;;) {
+    const names = await readdir(parent).catch(() => []);
+    if (names.some((name) => name.startsWith(".paseo-skills-transaction-"))) return;
+    await new Promise<void>((resolve) => setImmediate(resolve));
   }
 }
 
