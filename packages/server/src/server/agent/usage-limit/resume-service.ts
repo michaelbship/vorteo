@@ -154,7 +154,13 @@ export class UsageLimitResumeService {
     }
   }
 
-  /** Threads the owner's account order can move now continue there instead of waiting. */
+  /**
+   * Threads the owner's account order can move now continue there instead of waiting.
+   * KNOWN-LIMITATION(account-order-move-delay): a limit-stopped thread moves on the next
+   * once-a-minute resume pass, not right after its stop settles; accepted because the pass
+   * already owns stop settlement and a minute's wait is safe; to close: trigger this pass from
+   * settlement of the stop.
+   */
   private async moveAlongAccountOrder(
     held: Array<{ id: string; hold: UsageLimitHold; model?: string }>,
   ): Promise<Array<{ id: string; hold: UsageLimitHold; model?: string }>> {

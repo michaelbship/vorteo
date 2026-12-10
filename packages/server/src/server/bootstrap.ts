@@ -14,7 +14,9 @@ import { ChecklistWakeService } from "./agent/task-checklist/wake-service.js";
 import { AccountQuotaGate } from "./agent/usage-limit/account-quota-gate.js";
 import { AccountOrderStore } from "./agent/account-order/store.js";
 import { readAccountOrderStatus } from "./agent/account-order/status.js";
+import { startEndOfOrderDecisions } from "./agent/account-order/end-of-order.js";
 import {
+  type AccountOrderTurnOptions,
   createAccountOrderTurnPreparer,
   hasAccountOrderCandidate,
   placeNewThread,
@@ -1893,13 +1895,24 @@ export async function createPaseoDaemon(
     createPaseoWorktree: createPaseoWorktreeForTools,
     ensureWorkspaceForCreate: ensureWorkspaceForCreateAndBroadcastExternal,
   };
-  const accountOrderTurns = {
+  const accountOrderTurns: AccountOrderTurnOptions = {
     store: accountOrderStore,
     getSettings: () => daemonConfigStore.get(),
     readUsage: () => providerUsageService.peekCachedUsage(),
     readProviders: (cwd: string) => providerSnapshotManager.listProviders({ cwd, wait: false }),
     switchDependencies: { ...createAgentCommandDependencies, providerSnapshotManager },
   };
+  startEndOfOrderDecisions({
+    paseoHome: config.paseoHome,
+    turns: accountOrderTurns,
+    agentManager,
+    agentStorage,
+    loadThread: async (agentId) => {
+      await ensureAgentLoaded(agentId, { agentManager, agentStorage, logger });
+    },
+    recheckSchedules: (provider) => notifyScheduleQuotaRecovered?.(provider),
+    logger,
+  });
   agentManager.setAccountOrderTurnPreparer(createAccountOrderTurnPreparer(accountOrderTurns), {
     hasCandidate: (record) => hasAccountOrderCandidate(accountOrderTurns, record),
     placeNewThread: (input) => placeNewThread(accountOrderTurns, input),

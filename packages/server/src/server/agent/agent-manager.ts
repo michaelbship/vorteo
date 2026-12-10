@@ -1418,6 +1418,11 @@ export class AgentManager {
   private readonly manualQuotaOverrideAgents = new Set<string>();
   private accountQuotaGate: AccountQuotaGate | null = null;
   private accountOrderTurnPreparer?: (agentId: string) => Promise<void>;
+  /** Applies an answer to a daemon-owned question; null leaves the answer to the thread. */
+  private questionInterceptor?: (
+    agentId: string,
+    input: import("./questions/model.js").OwnerAnswerInput,
+  ) => Promise<import("@getpaseo/protocol/agent-questions").AgentQuestion[] | null>;
   private accountOrderClosedThreads?: AccountOrderClosedThreads;
   /** One load per stop or hold episode keeps closed-thread checks from loading every pass. */
   private readonly accountOrderLoadAttempts = new Set<string>();
@@ -1442,6 +1447,65 @@ export class AgentManager {
   ): void {
     this.accountQuotaGate = gate;
     this.autoResumeEnabledLookup = autoResumeEnabled ?? null;
+  }
+
+  setQuestionInterceptor(interceptor: NonNullable<AgentManager["questionInterceptor"]>): void {
+    this.questionInterceptor = interceptor;
+  }
+
+  /** Writes a question the daemon owns on a thread, whether or not the thread is loaded. */
+  async askDaemonQuestion(
+    agentId: string,
+    mutation: import("@getpaseo/protocol/agent-questions").QuestionMutation,
+  ): Promise<void> {
+    const questions = await this.requireRegistry().mutateQuestions(agentId, mutation);
+    this.refreshLiveQuestions(agentId, questions);
+  }
+
+  /**
+   * Saves the owner's answer to a daemon-owned question. The daemon applies it, so it is marked
+   * delivered at once and never sent into the thread.
+   */
+  async closeDaemonQuestion(
+    agentId: string,
+    input: import("./questions/model.js").OwnerAnswerInput,
+  ): Promise<import("@getpaseo/protocol/agent-questions").AgentQuestion[]> {
+    const registry = this.requireRegistry();
+    await registry.answerQuestion(agentId, input);
+    const questions = await registry.markAnswerDelivered(agentId, input.questionId);
+    this.refreshLiveQuestions(agentId, questions);
+    return structuredClone(questions);
+  }
+
+  /** Records a daemon note in a thread's journal, whether or not the thread is loaded. */
+  async appendDaemonJournal(agentId: string, text: string): Promise<void> {
+    await this.requireRegistry().appendJournal(agentId, { entryId: randomUUID(), text });
+    const agent = this.agents.get(agentId);
+    if (!agent) return;
+    agent.journal = await this.readJournal(agentId);
+    this.emitState(agent, { persist: false });
+  }
+
+  /** Queues the one continuation for a stopped thread under its stop's own key. */
+  async queueAccountOrderContinuation(
+    agentId: string,
+    stopKey: string,
+    text: string,
+  ): Promise<boolean> {
+    const queue = this.messageQueueControl?.queueUsageLimitContinuation;
+    if (!queue) return false;
+    await queue.call(this.messageQueueControl, agentId, stopKey, text);
+    return true;
+  }
+
+  private refreshLiveQuestions(
+    agentId: string,
+    questions: import("@getpaseo/protocol/agent-questions").AgentQuestion[],
+  ): void {
+    const agent = this.agents.get(agentId);
+    if (!agent) return;
+    agent.questions = questions;
+    this.emitState(agent, { persist: false });
   }
 
   setAccountOrderTurnPreparer(
@@ -8937,6 +9001,8 @@ export class AgentManager {
     agentId: string,
     input: import("./questions/model.js").OwnerAnswerInput,
   ): Promise<import("@getpaseo/protocol/agent-questions").AgentQuestion[]> {
+    const intercepted = await this.questionInterceptor?.(agentId, input);
+    if (intercepted) return intercepted;
     const agent = this.requireAgent(agentId);
     if (!this.messageQueueControl?.queueQuestionAnswer)
       throw new QuestionError("unavailable", "This daemon cannot deliver answers to the thread.");

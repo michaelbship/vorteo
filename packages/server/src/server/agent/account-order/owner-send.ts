@@ -19,8 +19,26 @@ import { hasManagedWorkers } from "../worker-limit.js";
 import type { AccountOrderStore } from "./store.js";
 import { decideMove, type MoveDecision, type RowFacts } from "./walk.js";
 
+/** An account the owner placed in the order that can run a held thread's exact model. */
+export interface EndOfOrderChoice {
+  providerId: string;
+  label: string;
+}
+
+/** Told about each ordinary thread that has reached the end of the owner's order. */
+export interface EndOfOrderListener {
+  noteWaiting(input: {
+    agentId: string;
+    provider: string;
+    model: string;
+    earliestResetAt: string | null;
+    choices: EndOfOrderChoice[];
+  }): Promise<void>;
+}
+
 export interface AccountOrderTurnOptions {
   store: Pick<AccountOrderStore, "read">;
+  endOfOrder?: EndOfOrderListener;
   getSettings: () => MutableDaemonConfig;
   readUsage: () => ProviderUsageListResult | null;
   readProviders: (cwd: string) => Promise<ProviderSnapshotEntry[]>;
@@ -223,6 +241,8 @@ async function evaluateMove(
 
   const providers = await options.readProviders(view.cwd);
   const rows = await readOwnerSendRows({
+    // The rows also name the accounts the owner may choose when every account is out.
+    manualChoices: reading.order.afterLast === "ask",
     options,
     references: reading.order.rows.map(({ account }) => account),
     thread: view,
@@ -235,6 +255,8 @@ async function evaluateMove(
   });
   const thread = { providerId: view.provider, providerType, model, leftUntil };
   const decision = decideMove({ order: reading.order, rows, thread, nowMs });
+  if (decision.kind === "wait" && view.id)
+    await noteEndOfOrder(options, { view, model, settings, rows, decision });
   if (decision.kind !== "move") return null;
   return { source, settings, revision: reading.revision, decision };
 }
@@ -291,6 +313,92 @@ async function applyOwnerMove(
     logger.info({ agentId, refusalCode: result.refusalCode }, "Automatic account move refused");
 }
 
+async function noteEndOfOrder(
+  options: AccountOrderTurnOptions,
+  input: {
+    view: ThreadView;
+    model: string;
+    settings: MutableDaemonConfig;
+    rows: readonly RowFacts[];
+    decision: Extract<MoveDecision, { kind: "wait" }>;
+  },
+) {
+  const { view, model, settings, rows, decision } = input;
+  const choices = rows
+    .filter(
+      (row) =>
+        row.ready &&
+        row.route === "manual" &&
+        row.exactModel === model &&
+        row.providerId !== view.provider,
+    )
+    .map((row) => ({ providerId: row.providerId, label: accountLabel(settings, row.providerId) }));
+  try {
+    await options.endOfOrder?.noteWaiting({
+      agentId: view.id,
+      provider: view.provider,
+      model,
+      earliestResetAt: decision.earliestResetAt,
+      choices,
+    });
+  } catch (error) {
+    options.switchDependencies.logger.warn(
+      { agentId: view.id, errorName: error instanceof Error ? error.name : "unknown" },
+      "Could not record a thread held at the end of the account order",
+    );
+  }
+}
+
+/**
+ * Moves a held thread to the account the owner chose for threads at the end of the order. The
+ * owner's answer is the authority for this one move; the account must still be in the order
+ * and advertise the thread's exact model. Returns the stop the thread was held on, if any.
+ */
+export async function moveToOwnerChosenAccount(
+  options: AccountOrderTurnOptions,
+  input: { agentId: string; provider: string; explanation: string; returnAfter: string | null },
+): Promise<{ moved: boolean; stopKey: string | null }> {
+  const { agentManager } = options.switchDependencies;
+  const agent = agentManager.getAgent(input.agentId);
+  if (!agent || !ordinaryIdleThread(agent) || agentManager.hasInFlightRun(input.agentId))
+    return { moved: false, stopKey: null };
+  const model = agent.runtimeInfo?.model ?? agent.config.model;
+  const settings = options.getSettings();
+  const reading = await options.store.read();
+  const inOrder =
+    reading.kind === "stored" &&
+    reading.order.rows.some(
+      ({ account }) =>
+        localInstallationProvider(account, settings.providers ?? {}) === input.provider,
+    );
+  const providers = await options.readProviders(agent.cwd);
+  const target = providers.find((entry) => entry.provider === input.provider);
+  const runsModel =
+    !!model &&
+    !!target &&
+    filterSelectableAgentModels(target.models).some(({ id }) => id === model);
+  if (!inOrder || !runsModel || !model) return { moved: false, stopKey: null };
+  const hold = agent.config.usageLimitHold;
+  const stopKey = hold && !hold.releasedAt ? `${hold.stoppedAt}-${hold.attempts}` : null;
+  const source = agent.provider;
+  const result = await switchAgentProfileCommand(
+    options.switchDependencies,
+    { agentId: input.agentId, provider: input.provider, model, explanation: input.explanation },
+    {
+      includeResult: true,
+      actor: { kind: "daemon", id: "account-order" },
+      accountOrderReturnAfter: input.returnAfter,
+      expectedQuotaModel: model,
+      async validateScope({ provider }) {
+        const live = agentManager.getAgent(input.agentId);
+        if (provider !== source || !live || !ordinaryIdleThread(live))
+          throw new ProfileSwitchError("The thread changed before the move.", "source-changed");
+      },
+    },
+  );
+  return { moved: result.outcome === "switched", stopKey };
+}
+
 interface OwnerSendRowsInput {
   options: Pick<AccountOrderTurnOptions, "switchDependencies">;
   references: readonly string[];
@@ -303,6 +411,11 @@ interface OwnerSendRowsInput {
   usage: ProviderUsageListResult;
   providers: readonly ProviderSnapshotEntry[];
   nowMs: number;
+  /**
+   * Also judge accounts that can only be an explicit owner choice (gateway, paid or
+   * setup-token), as manual routes. Automatic moves and the status read leave them out.
+   */
+  manualChoices?: boolean;
 }
 
 /** A row the mover leaves out before judging it, and why. */
@@ -328,7 +441,14 @@ export async function readOrderRows(
     references.map(async (ref): Promise<RowFacts | ExcludedRow> => {
       const providerId = localInstallationProvider(ref, overrides);
       const provider = providers.find((entry) => entry.provider === providerId);
-      const excluded = rowExclusion({ providerId, provider, settings, source, thread });
+      const excluded = rowExclusion({
+        providerId,
+        provider,
+        settings,
+        source,
+        thread,
+        manualChoices: input.manualChoices === true,
+      });
       if (excluded || !providerId || !provider)
         return { ref, providerId, excluded: excluded ?? "missing" };
       const measurement = usage.providers.find((entry) => entry.providerId === providerId);
@@ -337,7 +457,8 @@ export async function readOrderRows(
         provider.status === "ready" &&
         !measurement?.authRecovery &&
         measurement?.credentialsMissing !== true;
-      const route = isMeasuredSubscription(measurement) ? "subscription" : "manual";
+      const direct = isDirectClaudeBinding(settings.providers?.[providerId]);
+      const route = direct && isMeasuredSubscription(measurement) ? "subscription" : "manual";
       const stop =
         thread && providerId === thread.provider
           ? sourceStop(thread, nowMs)
@@ -372,17 +493,38 @@ function rowExclusion(input: {
   settings: MutableDaemonConfig;
   source: ProviderOverride | null;
   thread: ThreadView | null;
+  manualChoices: boolean;
 }): ExcludedRow["excluded"] | null {
-  const { providerId, provider, settings, source, thread } = input;
+  const { providerId, provider, settings, source, thread, manualChoices } = input;
   if (!providerId || !provider) return "missing";
+  // KNOWN-LIMITATION(account-order-claude-only): only Claude accounts are judged, and only direct
+  // full sign-ins move automatically; Codex and other families stay put; accepted because the
+  // switch and usage readings are verified for Claude sign-ins only; to close: add each family's
+  // capacity reading and switch checks.
   if (safeProviderType(providerId, settings) !== "claude") return "unsupported";
   const override = settings.providers?.[providerId];
-  if (!isDirectClaudeBinding(override)) return "unsupported";
-  const sameBinding =
-    source !== null &&
-    (source.installationAccountId === override.installationAccountId ||
-      source.env?.CLAUDE_CONFIG_DIR === override.env?.CLAUDE_CONFIG_DIR);
+  if (!override) return "unsupported";
+  // A gateway or other non-subscription account is offered only as an explicit owner choice.
+  if (
+    !isDirectClaudeBinding(override) &&
+    (!manualChoices || override.removed || override.enabled === false)
+  )
+    return "unsupported";
+  const sameBinding = sameSignIn(source, override);
   return sameBinding && providerId !== thread?.provider ? "same-sign-in" : null;
+}
+
+/**
+ * Whether two bindings are the same Claude sign-in: the same installation account or the same
+ * config folder. Two bindings with neither are not the same sign-in.
+ */
+function sameSignIn(left: ProviderOverride | null, right: ProviderOverride): boolean {
+  const account = left?.installationAccountId;
+  const dir = left?.env?.CLAUDE_CONFIG_DIR;
+  return (
+    (account !== undefined && account === right.installationAccountId) ||
+    (dir !== undefined && dir === right.env?.CLAUDE_CONFIG_DIR)
+  );
 }
 
 function modelUsage(reading: ProviderUsage | undefined, model: string): RowFacts["usage"] {

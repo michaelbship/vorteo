@@ -1596,6 +1596,9 @@ export class ScheduleService {
   /**
    * An ordinary new-thread schedule starts on the first eligible account in the owner's order
    * when its own account is at its limit. Governed schedules keep their own placement policy.
+   * KNOWN-LIMITATION(account-order-governed-schedules): governed (managed team) schedules never
+   * follow the owner's account order; accepted because the plan gives managed team workers their
+   * own recovery policy; to close: route them through that policy, not this rule.
    */
   private async placeNewThread(schedule: StoredSchedule) {
     if (schedule.target.type !== "new-agent" || isProtectedSchedule(schedule)) return null;
