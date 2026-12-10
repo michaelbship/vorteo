@@ -231,16 +231,12 @@ import { toContextBreakdown } from "./context-breakdown.js";
 import { terminateWithTreeKill } from "../../../../utils/tree-kill.js";
 import { execCommand } from "../../../../utils/spawn.js";
 import { composeSystemPromptParts } from "../../system-prompt.js";
+import { resolveClaudeSettingSources } from "./setting-sources.js";
 
 /** How long reading a session's `/goal` from its transcript may take. */
 const CLAUDE_GOAL_READ_TIMEOUT_MS = 10_000;
 
 const fsPromises = promises;
-const CLAUDE_SETTING_SOURCES: NonNullable<ClaudeOptions["settingSources"]> = [
-  "user",
-  "project",
-  "local",
-];
 
 function readNonEmptyString(value: unknown): string | null {
   return typeof value === "string" && value.trim().length > 0 ? value : null;
@@ -4807,7 +4803,7 @@ class ClaudeAgentSession implements AgentSession {
       canUseTool: this.handlePermissionRequest,
       pathToClaudeCodeExecutable: claudeBinary,
       systemPrompt: this.buildSystemPromptOption(appendedSystemPrompt),
-      settingSources: CLAUDE_SETTING_SOURCES,
+      settingSources: resolveClaudeSettingSources(),
       stderr: (data: string) => {
         this.captureStderr(data);
         this.logger.error({ stderr: data.trim() }, "Claude Agent SDK stderr");

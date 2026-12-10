@@ -15,6 +15,10 @@ import {
   type WorktreeSetupCommandResult,
   type WorktreeRuntimeEnv,
 } from "../utils/worktree.js";
+import {
+  assertRepositoryCommandsAllowed,
+  repositoryCommandsAllowed,
+} from "../utils/repository-commands.js";
 import type { ServiceProxySubsystem } from "./service-proxy.js";
 import { allocateWorkspaceServicePort } from "./workspace-service-port-allocator.js";
 import type { WorkspaceScriptRuntimeStore } from "./workspace-script-runtime-store.js";
@@ -330,6 +334,7 @@ export async function runWorktreeAutoTerminals(options: {
   logger?: Logger;
 }): Promise<void> {
   if (!options.terminalManager) return;
+  if (!repositoryCommandsAllowed()) return;
   const terminalManager = options.terminalManager;
   await Promise.all(
     (await getWorktreeTerminalSpecs(options.workspaceCwd)).map(async (spec) => {
@@ -339,6 +344,7 @@ export async function runWorktreeAutoTerminals(options: {
           name: spec.name,
           env: options.runtimeEnv,
           workspaceId: options.workspaceId,
+          commandSource: "repository",
         });
         await waitForTerminalBootstrapReadiness(terminal);
         terminal.send({ type: "input", data: `${spec.command}\r` });
@@ -520,6 +526,7 @@ async function acquireWorkspaceScriptTerminal(params: {
       name: scriptName,
       title: scriptName,
       env,
+      commandSource: "repository",
       ...(params.launch ? { vorteoLaunch: params.launch } : {}),
     }));
   return { terminal, reusableTerminal };
@@ -704,6 +711,7 @@ export async function spawnWorkspaceScript(
     logger,
     onLifecycleChanged,
   } = options;
+  assertRepositoryCommandsAllowed(`Script '${scriptName}'`);
   const configResult = await readPaseoConfig(repoRoot);
   if (!configResult.ok) {
     throw paseoConfigParseError(configResult);

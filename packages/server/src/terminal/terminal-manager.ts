@@ -15,6 +15,8 @@ import { type CaptureTerminalLinesResult } from "./terminal-capture.js";
 import { randomBytes, randomUUID } from "node:crypto";
 import { resolve, sep } from "node:path";
 import { assertAbsolutePath, isSameOrDescendantPath } from "../server/path-utils.js";
+import { createExternalProcessEnv } from "../server/paseo-env.js";
+import { withoutDaemonSecrets } from "../utils/repository-commands.js";
 import type { TerminalActivity, TerminalActivityState } from "@getpaseo/protocol/terminal-activity";
 import { deriveTerminalActivityStatusBucket } from "@getpaseo/protocol/terminal-activity";
 
@@ -55,6 +57,17 @@ export type TerminalWorkspaceContributionChangedListener = (
   event: TerminalWorkspaceContributionChangedEvent,
 ) => void;
 
+export type TerminalCommandSource = "repository";
+
+/** A repository command's terminal gets the daemon's environment without the daemon's secrets. */
+function resolveTerminalBaseEnv(options: {
+  baseEnv?: Record<string, string>;
+  commandSource?: TerminalCommandSource;
+}): Record<string, string> | undefined {
+  if (options.commandSource !== "repository") return options.baseEnv;
+  return withoutDaemonSecrets(options.baseEnv ?? createExternalProcessEnv(process.env));
+}
+
 export interface TerminalManager {
   /**
    * Set when this host's terminals cannot be served at all (a worker from a newer Paseo holds
@@ -78,6 +91,11 @@ export interface TerminalManager {
     baseEnv?: Record<string, string>;
     paseoCliPath?: string | null;
     vorteoLaunch?: TerminalScriptLaunch;
+    /**
+     * `repository`: the terminal runs a command from the repository's paseo.json, so its shell
+     * gets the daemon's environment without the daemon's own secrets.
+     */
+    commandSource?: TerminalCommandSource;
   }): Promise<TerminalSession>;
   registerCwdEnv(options: { cwd: string; env: Record<string, string> }): void;
   validateTerminalActivityToken(terminalId: string, token: string): "valid" | "unknown" | "invalid";
@@ -348,8 +366,10 @@ export function createTerminalManager(
       activityUrl?: string | null;
       baseEnv?: Record<string, string>;
       paseoCliPath?: string | null;
+      commandSource?: TerminalCommandSource;
     }): Promise<LocalTerminalSession> {
       assertAbsolutePath(options.cwd);
+      const baseEnv = resolveTerminalBaseEnv(options);
 
       const terminals = terminalsByCwd.get(options.cwd) ?? [];
       const defaultName = `Terminal ${terminals.length + 1}`;
@@ -382,7 +402,7 @@ export function createTerminalManager(
             ...(options.rows !== undefined ? { rows: options.rows } : {}),
             ...(options.cols !== undefined ? { cols: options.cols } : {}),
             ...(mergedEnv ? { env: mergedEnv } : {}),
-            ...(options.baseEnv ? { baseEnv: options.baseEnv } : {}),
+            ...(baseEnv ? { baseEnv } : {}),
             ...(options.paseoCliPath === undefined ? {} : { paseoCliPath: options.paseoCliPath }),
             activityEnv,
           }),

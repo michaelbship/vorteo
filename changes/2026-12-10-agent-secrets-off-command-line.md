@@ -1,0 +1,12 @@
+### Security
+
+- Claude chats no longer put the agent-tool token, MCP server headers or settings values on their command line, where every account on the machine can read them. They go to private files that Claude reads at launch.
+- Commands from a repository's `paseo.json` (worktree setup and teardown, auto terminals and workspace scripts) no longer receive the daemon's password or other Vorteo secrets in their environment. An installation can turn them off entirely with `PASEO_REPOSITORY_COMMANDS=off`.
+- An installation can launch Claude with only the user's own settings (`PASEO_CLAUDE_SETTING_SOURCES=user`), so a repository's `.claude` settings, hooks, MCP servers, skills and instructions do not load.
+
+## Maintenance review
+
+- Scope: `packages/server/src/server/agent/providers/claude/` (`launch-config-files.ts`, `setting-sources.ts`, the spawn hook in `query.ts`, `agent.ts`), `packages/server/src/utils/repository-commands.ts`, `utils/worktree.ts` (setup and teardown), `server/worktree-bootstrap.ts` (auto terminals and scripts), both terminal managers (`commandSource: "repository"`, never sent to the worker), and the customizations entry "No agent secret on a command line; repository commands kept apart". Other providers unchanged.
+- Evidence: on 10 December 2026, 19 live Claude processes of the Host account carried `Authorization: Bearer` in `--mcp-config`. No other provider passes a secret in argv (diagnosis in the task's work folder). A real Claude Code 2.1.331 run with a planted `.claude/settings.json` and `.mcp.json` loaded none of the planted hook, key helper, MCP server or model address under `--setting-sources=user`, and all of them under the default.
+- Verification: new tests failed on the base and pass: `claude/settings-argv.test.ts` (token and settings secret off argv, 0600/0700 files removed on exit, setting-sources switch), `providers/provider-argv-secrets.test.ts` (every built-in provider and ACP flavour), `worktree-bootstrap.posix.test.ts` (four repository command routes: no daemon secret, ordinary variables kept; `off` runs none), `terminal/worker-terminal-manager.test.ts` (worker shell without the secret). An `strace -f` run of these tests searched every execve's argv and environment.
+- Not changed: how `/mcp/agents` authenticates; the token stays one per daemon run. Defaults keep today's behaviour; an installation opts in with the two variables. Needs a Host daemon update.

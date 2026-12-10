@@ -34,6 +34,7 @@ import {
   runnerTitle,
   type BuilderWorkspacePublication,
 } from "./runner-workspaces.js";
+import { gitProcessEnv } from "../../../utils/git-process-env.js";
 
 const execute = promisify(execFile);
 const shaPattern = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
@@ -772,7 +773,12 @@ function isLaunchQuota(error: unknown): boolean {
 }
 
 async function git(cwd: string, args: string[]): Promise<string> {
-  const result = await execute("git", args, { cwd, timeout: 5_000, maxBuffer: 1024 * 1024 });
+  const result = await execute("git", args, {
+    cwd,
+    env: await gitProcessEnv({ cwd }),
+    timeout: 5_000,
+    maxBuffer: 1024 * 1024,
+  });
   return result.stdout.trim();
 }
 

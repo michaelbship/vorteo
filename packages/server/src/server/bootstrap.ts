@@ -368,6 +368,7 @@ import { PluginService } from "./plugins/index.js";
 
 import { BuiltinPluginLoader } from "./plugins/builtin/index.js";
 import { ManagedPluginSources } from "./plugins/managed-source.js";
+import { assertRepositoryIsolationAtStartup } from "../utils/repository-isolation-startup.js";
 
 const MCP_DEBUG_BATCH_LIMIT = 10;
 // Startup waits at most this long to re-link services that survived the previous daemon.
@@ -849,8 +850,11 @@ export async function createPaseoDaemon(
   rootLogger: Logger,
   dependencies: PaseoDaemonDependencies = {},
 ): Promise<PaseoDaemon> {
+  // A malformed or contradictory repository isolation setting stops the daemon here.
+  const repositoryIsolation = assertRepositoryIsolationAtStartup();
   configureDaemonGitPolicy(config);
   const logger = rootLogger.child({ module: "bootstrap" });
+  logger.info(repositoryIsolation, "Repository isolation");
   const obsoleteTimelineDirectory = path.join(config.paseoHome, "agent-timelines");
   await rm(obsoleteTimelineDirectory, { recursive: true, force: true }).catch((error) => {
     logger.warn(
