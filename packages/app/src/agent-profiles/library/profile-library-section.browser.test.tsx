@@ -1,0 +1,252 @@
+import React, { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { afterEach, expect, test, vi } from "vitest";
+import { page } from "vitest/browser";
+import {
+  profileModels,
+  withProfileModels,
+  type ProfileLibrary,
+} from "@getpaseo/protocol/agent-profile";
+import { ProfileLibrarySection } from "./profile-library-section";
+
+// The real Profiles editor against a fake coordinator that stores the shared list with a
+// revision, as the owner route does. Synthetic profiles and providers, no network.
+const fake = vi.hoisted(() => ({
+  library: null as unknown,
+  revision: 1,
+  saves: 0,
+  listeners: new Set<() => void>(),
+}));
+
+vi.mock("expo-router", () => ({
+  router: { push: vi.fn(), replace: vi.fn(), back: vi.fn() },
+  useRouter: () => ({ push: vi.fn(), replace: vi.fn(), back: vi.fn() }),
+  usePathname: () => "/settings/profiles",
+  useLocalSearchParams: () => ({}),
+}));
+// The reused per-profile page and the per-provider fallback load the profile glyph, whose icons
+// the shared lucide test stub lacks; this walkthrough opens neither, so plain stand-ins.
+vi.mock("../settings/agent-profile-page", () => ({ AgentProfilePage: () => null }));
+vi.mock("../settings/agent-profiles-section", () => ({ AgentProfilesSection: () => null }));
+vi.mock("@/hooks/use-providers-snapshot", () => ({
+  useProvidersSnapshot: () => ({
+    entries: [
+      {
+        provider: "claude",
+        status: "ready",
+        enabled: true,
+        label: "Claude",
+        models: [{ provider: "claude", id: "fable-5.2", label: "Fable 5.2" }],
+        modes: [{ id: "bypassPermissions", label: "full access" }],
+      },
+      {
+        provider: "codex",
+        status: "ready",
+        enabled: true,
+        label: "Codex",
+        models: [{ provider: "codex", id: "astra", label: "Astra" }],
+        modes: [{ id: "full-access", label: "full access" }],
+      },
+      { provider: "antigravity", status: "unavailable", enabled: true, label: "Antigravity" },
+    ],
+    isLoading: false,
+  }),
+}));
+vi.mock("@/execution-installation/profile-library", async () => {
+  const { useSyncExternalStore } = await import("react");
+  class ProfileLibraryChanged extends Error {
+    constructor() {
+      super("Profiles changed elsewhere. Your edit is kept; save again to apply it on top.");
+    }
+  }
+  class ProfileLibraryRefused extends Error {
+    constructor(
+      message: string,
+      readonly profileId: string | undefined,
+    ) {
+      super(message);
+    }
+  }
+  const subscribe = (listener: () => void) => {
+    fake.listeners.add(listener);
+    return () => fake.listeners.delete(listener);
+  };
+  const read = () => fake.library;
+  return {
+    PROFILE_LIBRARY_HEADER: "X-Vorteo-Profile-Library",
+    ProfileLibraryChanged,
+    ProfileLibraryRefused,
+    useProfileLibrary: () => {
+      const library = useSyncExternalStore(subscribe, read, read) as ProfileLibrary;
+      return {
+        library,
+        revision: fake.revision,
+        save: async (revision: number, next: ProfileLibrary) => {
+          if (revision !== fake.revision) throw new ProfileLibraryChanged();
+          fake.revision += 1;
+          fake.saves += 1;
+          fake.library = next;
+          for (const listener of fake.listeners) listener();
+        },
+      };
+    },
+  };
+});
+
+const CAPTURES = ".vitest-screenshots/profiles-editor";
+
+function seed(): ProfileLibrary {
+  return {
+    version: 2,
+    profiles: [
+      withProfileModels(
+        {
+          id: "shared-profile/claude/planner",
+          name: "Planner",
+          provider: "claude",
+          notes: "vague problems, design, research",
+        },
+        [
+          {
+            provider: "claude",
+            model: "fable-5.2",
+            modeId: "bypassPermissions",
+            thinkingOptionId: "high",
+          },
+          { provider: "codex", model: "astra", modeId: "full-access", thinkingOptionId: "max" },
+          { provider: "antigravity", model: "neon", thinkingOptionId: "extra-high" },
+        ],
+      ),
+      withProfileModels(
+        { id: "shared-profile/claude/fable-h", name: "Fable H", provider: "claude" },
+        [
+          {
+            provider: "claude",
+            model: "fable-5.2",
+            modeId: "bypassPermissions",
+            thinkingOptionId: "high",
+          },
+        ],
+      ),
+      withProfileModels(
+        { id: "shared-profile/codex/fast-worker", name: "Fast worker", provider: "codex" },
+        [{ provider: "codex", model: "astra", modeId: "full-access", thinkingOptionId: "high" }],
+      ),
+    ],
+    defaultProfileId: "shared-profile/claude/fable-h",
+    aliases: {},
+  };
+}
+
+let root: Root | undefined;
+let container: HTMLDivElement | undefined;
+afterEach(() => {
+  act(() => root?.unmount());
+  container?.remove();
+  vi.unstubAllGlobals();
+});
+
+async function mount(width: number, height: number) {
+  vi.stubGlobal("React", React);
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  await page.viewport(width, height);
+  // A real screen reports its width on the first render; here the viewport change arrives late,
+  // so wait for it and announce it before mounting.
+  await expect.poll(() => window.innerWidth).toBe(width);
+  window.dispatchEvent(new Event("resize"));
+  container = document.createElement("div");
+  document.body.appendChild(container);
+  root = createRoot(container);
+  const cache = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  await act(async () => {
+    root!.render(
+      <QueryClientProvider client={cache}>
+        <ProfileLibrarySection serverId="srv_demo" />
+      </QueryClientProvider>,
+    );
+  });
+}
+
+function stored(): ProfileLibrary {
+  return fake.library as ProfileLibrary;
+}
+
+test("wide: one list, a multi-model profile's models, save, default and a conflict", async () => {
+  fake.library = seed();
+  fake.revision = 1;
+  fake.saves = 0;
+  await mount(1280, 900);
+  await expect.element(page.getByTestId("profile-library-editor")).toBeVisible();
+  await expect.element(page.getByText("Multi-model profile")).toBeVisible();
+  await page.screenshot({ path: `${CAPTURES}-1-wide-planner.png` });
+
+  // Astra first, then save: the stored list changes and older readers' fields follow.
+  await page.getByTestId("profile-model-1").getByRole("button", { name: "Move up" }).click();
+  await page.screenshot({ path: `${CAPTURES}-2-reordered.png` });
+  await page.getByTestId("profile-library-save").click();
+  await expect.poll(() => fake.saves).toBe(1);
+  const planner = stored().profiles[0]!;
+  expect(profileModels(planner).map((entry) => entry.model)).toEqual([
+    "astra",
+    "fable-5.2",
+    "neon",
+  ]);
+  expect(planner.model).toBe("astra");
+
+  // Copy a model from another profile.
+  await page.getByTestId("profile-library-add-model").click();
+  await page.getByTestId("profile-library-add-copy:shared-profile/codex/fast-worker").click();
+  await expect.element(page.getByTestId("profile-model-3")).toBeVisible();
+  await page.screenshot({ path: `${CAPTURES}-3-copied-model.png` });
+
+  // An older app saves in between and renames another profile. The owner's unsaved edit is
+  // kept, and saving again applies it on top: both changes survive.
+  await act(async () => {
+    const current = stored();
+    const profiles = [...current.profiles];
+    const at = profiles.findIndex((profile) => profile.id === "shared-profile/codex/fast-worker");
+    profiles[at] = { ...profiles[at]!, name: "Fast worker (renamed elsewhere)" };
+    fake.library = { ...current, profiles };
+    fake.revision += 1;
+  });
+  await page.getByTestId("profile-library-save").click();
+  await expect
+    .element(page.getByTestId("profile-library-message"))
+    .toHaveTextContent(/changed elsewhere/i);
+  expect(profileModels(stored().profiles[0]!)).toHaveLength(3);
+  await expect.element(page.getByTestId("profile-model-3")).toBeVisible();
+  await page.screenshot({ path: `${CAPTURES}-4-changed-elsewhere.png` });
+  // The editor re-reads the list after a conflict; the newer list is a new object.
+  await act(async () => {
+    fake.library = { ...stored() };
+    for (const listener of fake.listeners) listener();
+  });
+  await page.getByTestId("profile-library-save").click();
+  await expect.poll(() => fake.saves).toBe(2);
+  const merged = stored();
+  expect(profileModels(merged.profiles[0]!).map((entry) => entry.model)).toEqual([
+    "astra",
+    "fable-5.2",
+    "neon",
+    "astra",
+  ]);
+  expect(merged.profiles.find((p) => p.id === "shared-profile/codex/fast-worker")?.name).toBe(
+    "Fast worker (renamed elsewhere)",
+  );
+
+  await page.getByTestId("profile-library-make-default").click();
+  await expect.poll(() => stored().defaultProfileId).toBe("shared-profile/claude/planner");
+  await page.screenshot({ path: `${CAPTURES}-5-default.png` });
+});
+
+test("phone: the list first, then one profile", async () => {
+  fake.library = seed();
+  fake.revision = 1;
+  await mount(390, 844);
+  await expect.element(page.getByTestId("profile-library-list")).toBeVisible();
+  await page.screenshot({ path: `${CAPTURES}-6-phone-list.png` });
+  await page.getByTestId("profile-library-row-shared-profile/claude/fable-h").click();
+  await expect.element(page.getByTestId("profile-library-editor")).toBeVisible();
+  await page.screenshot({ path: `${CAPTURES}-7-phone-profile.png` });
+});

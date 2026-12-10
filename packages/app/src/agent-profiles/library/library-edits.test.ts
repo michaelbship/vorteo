@@ -1,0 +1,128 @@
+import { describe, expect, it } from "vitest";
+import {
+  profileModels,
+  type AgentProfile,
+  type ProfileLibrary,
+} from "@getpaseo/protocol/agent-profile";
+import {
+  addModel,
+  groupProfiles,
+  makeDefault,
+  modelChipLabel,
+  modelFromProfile,
+  moveModel,
+  removeModel,
+  removeModelBlocker,
+  replaceProfile,
+  updateModel,
+  updateProfileFields,
+} from "./library-edits";
+
+const planner: AgentProfile = {
+  id: "shared-profile/claude/planner",
+  name: "Planner",
+  provider: "claude",
+  model: "fable-5.2",
+  thinkingOptionId: "high",
+  profileVersion: 2,
+  models: [
+    {
+      provider: "claude",
+      model: "fable-5.2",
+      modeId: "bypassPermissions",
+      thinkingOptionId: "high",
+    },
+    { provider: "codex", model: "astra", modeId: "full-access", thinkingOptionId: "max" },
+  ],
+};
+const fastWorker: AgentProfile = {
+  id: "shared-profile/codex/fast-worker",
+  name: "Fast worker",
+  provider: "codex",
+  model: "sol",
+  thinkingOptionId: "high",
+};
+const library: ProfileLibrary = {
+  version: 2,
+  profiles: [planner, fastWorker],
+  defaultProfileId: "shared-profile/codex/fast-worker",
+  aliases: {},
+};
+
+describe("profile library edits", () => {
+  it("splits one list into multi-model and single-model profiles", () => {
+    const groups = groupProfiles(library);
+    expect(groups.multiModel.map((p) => p.id)).toEqual([planner.id]);
+    expect(groups.singleModel.map((p) => p.id)).toEqual([fastWorker.id]);
+  });
+
+  it("reorders models and mirrors the new first model for older readers", () => {
+    const moved = moveModel(planner, 1, 0);
+    expect(profileModels(moved).map((m) => m.model)).toEqual(["astra", "fable-5.2"]);
+    expect(moved.provider).toBe("codex");
+    expect(moved.model).toBe("astra");
+    expect(moved.modeId).toBe("full-access");
+  });
+
+  it("ignores a move outside the list", () => {
+    expect(moveModel(planner, 0, 5)).toBe(planner);
+  });
+
+  it("adds a model from scratch or copied from another profile", () => {
+    const added = addModel(planner, modelFromProfile(fastWorker));
+    expect(profileModels(added).at(-1)).toEqual({
+      provider: "codex",
+      model: "sol",
+      thinkingOptionId: "high",
+    });
+    expect(profileModels(added)).toHaveLength(3);
+  });
+
+  it("keeps the last model from the provider the id names", () => {
+    expect(removeModelBlocker(planner, 0)).toMatch(/keeps at least one claude model/);
+    expect(() => removeModel(planner, 0)).toThrow();
+    expect(removeModelBlocker(planner, 1)).toBeUndefined();
+    expect(profileModels(removeModel(planner, 1))).toHaveLength(1);
+  });
+
+  it("never removes a profile's only model", () => {
+    expect(removeModelBlocker(fastWorker, 0)).toBe("A profile needs at least one model.");
+  });
+
+  it("clears permissions and speed when a model's provider or model changes", () => {
+    const changed = updateModel(planner, 1, { model: "astra-mini" });
+    expect(profileModels(changed)[1]).toEqual({ provider: "codex", model: "astra-mini" });
+    const speed = updateModel(planner, 1, { thinkingOptionId: "low" });
+    expect(profileModels(speed)[1]).toMatchObject({
+      modeId: "full-access",
+      thinkingOptionId: "low",
+    });
+  });
+
+  it("edits whole-profile fields and refuses an empty name", () => {
+    const renamed = updateProfileFields(planner, {
+      name: "Architect",
+      instructions: "Think first.",
+    });
+    expect(renamed).toMatchObject({ name: "Architect", instructions: "Think first." });
+    expect(() => updateProfileFields(planner, { name: "  " })).toThrow();
+    const cleared = updateProfileFields(renamed, { instructions: undefined });
+    expect("instructions" in cleared).toBe(false);
+  });
+
+  it("replaces a profile and makes another one the default", () => {
+    const next = makeDefault(replaceProfile(library, moveModel(planner, 1, 0)), planner.id);
+    expect(next.defaultProfileId).toBe(planner.id);
+    expect(next.profiles[0]?.model).toBe("astra");
+    expect(() => makeDefault(library, "missing")).toThrow();
+  });
+
+  it("labels a model chip with its speed", () => {
+    expect(
+      modelChipLabel({ provider: "claude", model: "fable-5.2", thinkingOptionId: "high" }),
+    ).toBe("fable-5.2 · high");
+    expect(modelChipLabel({ provider: "claude" }, { model: "Fable 5.2", speed: "High" })).toBe(
+      "Fable 5.2 · High",
+    );
+  });
+});

@@ -1,0 +1,160 @@
+import {
+  profileModels,
+  withProfileModels,
+  type AgentProfile,
+  type ProfileLibrary,
+  type ProfileModelEntry,
+} from "@getpaseo/protocol/agent-profile";
+import { sharedProfileType } from "@getpaseo/protocol/profile-library-migration";
+
+/**
+ * Pure edits for the Settings > Profiles editor. Every model change goes through
+ * `withProfileModels`, so the version 1 fields older readers launch stay equal to the
+ * first model.
+ */
+
+export interface ProfileGroups {
+  multiModel: AgentProfile[];
+  singleModel: AgentProfile[];
+}
+
+/** One list, split the same way for every provider: several models, or one. */
+export function groupProfiles(library: ProfileLibrary): ProfileGroups {
+  const multiModel: AgentProfile[] = [];
+  const singleModel: AgentProfile[] = [];
+  for (const profile of library.profiles) {
+    (profileModels(profile).length > 1 ? multiModel : singleModel).push(profile);
+  }
+  return { multiModel, singleModel };
+}
+
+export function findProfile(library: ProfileLibrary, id: string): AgentProfile | undefined {
+  return library.profiles.find((profile) => profile.id === id);
+}
+
+export function replaceProfile(library: ProfileLibrary, profile: AgentProfile): ProfileLibrary {
+  if (!findProfile(library, profile.id)) throw new Error(`Unknown profile ${profile.id}.`);
+  return {
+    ...library,
+    profiles: library.profiles.map((item) => (item.id === profile.id ? profile : item)),
+  };
+}
+
+export function makeDefault(library: ProfileLibrary, id: string): ProfileLibrary {
+  if (!findProfile(library, id)) throw new Error(`Unknown profile ${id}.`);
+  return { ...library, defaultProfileId: id };
+}
+
+/**
+ * Why a model cannot be removed, or undefined when it can. A profile keeps at least one
+ * model, and a shared profile keeps one from the provider its id names, because older
+ * readers file it under that provider.
+ */
+export function removeModelBlocker(profile: AgentProfile, index: number): string | undefined {
+  const models = profileModels(profile);
+  if (index < 0 || index >= models.length) return "There is no such model.";
+  if (models.length === 1) return "A profile needs at least one model.";
+  const type = sharedProfileType(profile.id);
+  if (type === undefined || models[index]?.provider !== type) return undefined;
+  const others = models.filter((entry, at) => at !== index && entry.provider === type);
+  // KNOWN-LIMITATION(profile-provider-fixed-by-id): the last model from the provider in a
+  // profile's id cannot be removed; accepted because ids stay unchanged for older readers;
+  // to close: record such a move as an alias once older readers are retired.
+  return others.length === 0
+    ? `This profile was made for ${type}, so it keeps at least one ${type} model.`
+    : undefined;
+}
+
+export function removeModel(profile: AgentProfile, index: number): AgentProfile {
+  const blocker = removeModelBlocker(profile, index);
+  if (blocker) throw new Error(blocker);
+  return withProfileModels(
+    profile,
+    profileModels(profile).filter((_, at) => at !== index),
+  );
+}
+
+export function moveModel(profile: AgentProfile, from: number, to: number): AgentProfile {
+  const models = [...profileModels(profile)];
+  if (from < 0 || from >= models.length || to < 0 || to >= models.length) return profile;
+  if (from === to) return profile;
+  const [moved] = models.splice(from, 1);
+  models.splice(to, 0, moved!);
+  return withProfileModels(profile, models);
+}
+
+export function addModel(profile: AgentProfile, entry: ProfileModelEntry): AgentProfile {
+  return withProfileModels(profile, [...profileModels(profile), { ...entry }]);
+}
+
+/** The first model of another profile, as a new entry to add: "copy it from a profile". */
+export function modelFromProfile(source: AgentProfile): ProfileModelEntry {
+  const [first] = profileModels(source);
+  return { ...first! };
+}
+
+/**
+ * Changes one model's fields. Changing its provider or model clears the permission and
+ * speed choices, because their option ids differ between providers and models.
+ */
+export function updateModel(
+  profile: AgentProfile,
+  index: number,
+  patch: Partial<ProfileModelEntry>,
+): AgentProfile {
+  const models = [...profileModels(profile)];
+  const current = models[index];
+  if (!current) throw new Error("There is no such model.");
+  const changesTarget =
+    (patch.provider !== undefined && patch.provider !== current.provider) ||
+    (patch.model !== undefined && patch.model !== current.model);
+  const base: ProfileModelEntry = changesTarget
+    ? { provider: current.provider, ...(current.model ? { model: current.model } : {}) }
+    : { ...current };
+  const next: ProfileModelEntry = { ...base, ...patch };
+  for (const key of ["model", "modeId", "thinkingOptionId"] as const) {
+    if (next[key] === "") delete next[key];
+  }
+  models[index] = next;
+  return withProfileModels(profile, models);
+}
+
+/** The fields that belong to the whole profile, as today. */
+export type ProfileWideFields = Pick<
+  AgentProfile,
+  | "name"
+  | "nickname"
+  | "icon"
+  | "color"
+  | "instructions"
+  | "notes"
+  | "skillPolicy"
+  | "workerProfileId"
+  | "workerProfileIds"
+  | "workerAccount"
+  | "maxWorkers"
+  | "uncappedWorkers"
+  | "excludedEnvironments"
+>;
+
+export function updateProfileFields(
+  profile: AgentProfile,
+  fields: Partial<ProfileWideFields>,
+): AgentProfile {
+  const next: AgentProfile = { ...profile, ...fields };
+  if (fields.name !== undefined && !fields.name.trim()) throw new Error("A profile needs a name.");
+  for (const key of Object.keys(fields) as (keyof ProfileWideFields)[]) {
+    if (fields[key] === undefined) delete next[key];
+  }
+  return next;
+}
+
+/** "Fable 5.2 · High" for the model chip; the model id when no label is known. */
+export function modelChipLabel(
+  entry: ProfileModelEntry,
+  labels: { model?: string; speed?: string } = {},
+): string {
+  const model = labels.model ?? entry.model ?? "Account's current model";
+  const speed = labels.speed ?? entry.thinkingOptionId;
+  return speed ? `${model} · ${speed}` : model;
+}
