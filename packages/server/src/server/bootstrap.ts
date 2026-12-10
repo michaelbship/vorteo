@@ -13,7 +13,10 @@ import { BlockedTaskReviewService } from "./agent/task-checklist/review-service.
 import { ChecklistWakeService } from "./agent/task-checklist/wake-service.js";
 import { AccountQuotaGate } from "./agent/usage-limit/account-quota-gate.js";
 import { AccountOrderStore } from "./agent/account-order/store.js";
-import { createAccountOrderTurnPreparer } from "./agent/account-order/owner-send.js";
+import {
+  createAccountOrderTurnPreparer,
+  hasAccountOrderCandidate,
+} from "./agent/account-order/owner-send.js";
 import {
   readingFromProviderUsage,
   UsageLimitResumeService,
@@ -1873,15 +1876,19 @@ export async function createPaseoDaemon(
     createPaseoWorktree: createPaseoWorktreeForTools,
     ensureWorkspaceForCreate: ensureWorkspaceForCreateAndBroadcastExternal,
   };
-  agentManager.setAccountOrderTurnPreparer(
-    createAccountOrderTurnPreparer({
-      store: accountOrderStore,
-      getSettings: () => daemonConfigStore.get(),
-      readUsage: () => providerUsageService.peekCachedUsage(),
-      readProviders: (cwd) => providerSnapshotManager.listProviders({ cwd, wait: false }),
-      switchDependencies: { ...createAgentCommandDependencies, providerSnapshotManager },
-    }),
-  );
+  const accountOrderTurns = {
+    store: accountOrderStore,
+    getSettings: () => daemonConfigStore.get(),
+    readUsage: () => providerUsageService.peekCachedUsage(),
+    readProviders: (cwd: string) => providerSnapshotManager.listProviders({ cwd, wait: false }),
+    switchDependencies: { ...createAgentCommandDependencies, providerSnapshotManager },
+  };
+  agentManager.setAccountOrderTurnPreparer(createAccountOrderTurnPreparer(accountOrderTurns), {
+    hasCandidate: (record) => hasAccountOrderCandidate(accountOrderTurns, record),
+    load: async (agentId) => {
+      await ensureAgentLoaded(agentId, { agentManager, agentStorage, logger });
+    },
+  });
   const createAgent = (input: Parameters<typeof createAgentCommand>[1]) =>
     createAgentCommand(createAgentCommandDependencies, input);
   // Owner-confirmed lead launches (#360) start through the same create path, which re-checks

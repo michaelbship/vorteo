@@ -331,7 +331,7 @@ type ScheduleAgentManager = Pick<
     | "waitForAgentEvent"
     | "waitForAgentClose"
   > &
-  Partial<Pick<AgentManager, "usageLimitedUntil">>;
+  Partial<Pick<AgentManager, "usageLimitedUntil" | "loadForAccountOrder">>;
 
 interface ScheduleWorkspaceCreateInput {
   cwd: string;
@@ -1586,29 +1586,21 @@ export class ScheduleService {
     return moved ? this.checkScheduleAccountQuota(moved.provider, moved.model) : quota;
   }
 
-  /**
-   * Moves an existing thread along the owner's account order before its quota would hold the run.
-   * A closed thread is loaded only when the schedule first reaches the hold, not on every recheck.
-   */
+  /** Moves an existing thread along the owner's account order before its quota would hold the run. */
   private async followAccountOrder(
     agentId: string,
     provider: string,
     schedule: StoredSchedule,
   ): Promise<{ provider: string; model: string | null } | null> {
     if (!this.agentManager.prepareAccountOrderTurn) return null;
-    const alreadyHeld =
-      schedule.quotaState?.state === "held" &&
-      schedule.quotaState.reason === "account_quota_exhausted";
-    if (!this.agentManager.getAgent(agentId) && alreadyHeld) return null;
+    // A closed thread loads only when its saved record shows a real move, once per hold.
+    const holdKey = `schedule:${schedule.id}:${schedule.quotaState?.checkedAt ?? "due"}`;
     try {
-      const agent = await ensureAgentLoaded(agentId, {
-        agentManager: this.agentManager,
-        agentStorage: this.agentStorage,
-        logger: this.logger,
-      });
+      const loaded = await this.agentManager.loadForAccountOrder?.(agentId, holdKey);
+      if (!loaded) return null;
       await this.agentManager.prepareAccountOrderTurn(agentId);
-      const live = this.agentManager.getAgent(agentId) ?? agent;
-      if (live.provider === provider) return null;
+      const live = this.agentManager.getAgent(agentId);
+      if (!live || live.provider === provider) return null;
       return { provider: live.provider, model: live.config.model ?? null };
     } catch (error) {
       // The ordinary quota hold still applies; dispatch reports a target that cannot load.

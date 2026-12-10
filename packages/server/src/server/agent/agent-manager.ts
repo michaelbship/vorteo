@@ -312,6 +312,13 @@ const SWITCH_SEGMENT_MAX_BYTES = 256 * 1024 * 1024;
 /** Saved transcripts read at once; each read holds one thread's history transiently. */
 const SAVED_TIMELINE_CONCURRENT_READS = 2;
 
+/** How the account order reaches threads that are not loaded. */
+export interface AccountOrderClosedThreads {
+  /** Whether the saved record would move now; reads no provider. */
+  hasCandidate(record: StoredAgentRecord): Promise<boolean>;
+  load(agentId: string): Promise<void>;
+}
+
 export interface AgentProfileSwitchInput {
   /** Fully resolved launch configuration for the target account and profile. */
   config: AgentSessionConfig;
@@ -1225,6 +1232,9 @@ export class AgentManager {
   private readonly manualQuotaOverrideAgents = new Set<string>();
   private accountQuotaGate: AccountQuotaGate | null = null;
   private accountOrderTurnPreparer?: (agentId: string) => Promise<void>;
+  private accountOrderClosedThreads?: AccountOrderClosedThreads;
+  /** One load per stop or hold episode keeps closed-thread checks from loading every pass. */
+  private readonly accountOrderLoadAttempts = new Set<string>();
   private readonly now: () => number;
   private quotaReserveObservationReader:
     | ((
@@ -1248,12 +1258,33 @@ export class AgentManager {
     this.autoResumeEnabledLookup = autoResumeEnabled ?? null;
   }
 
-  setAccountOrderTurnPreparer(prepare: (agentId: string) => Promise<void>): void {
+  setAccountOrderTurnPreparer(
+    prepare: (agentId: string) => Promise<void>,
+    closedThreads?: AccountOrderClosedThreads,
+  ): void {
     this.accountOrderTurnPreparer = prepare;
+    this.accountOrderClosedThreads = closedThreads;
   }
 
   async prepareAccountOrderTurn(agentId: string): Promise<void> {
     await this.accountOrderTurnPreparer?.(agentId);
+  }
+
+  /**
+   * Loads a closed thread only when its saved record shows a real account-order move now, and at
+   * most once per attempt key (a stop or a schedule hold). Returns true when the thread is live.
+   */
+  async loadForAccountOrder(agentId: string, attemptKey: string): Promise<boolean> {
+    if (this.agents.has(agentId)) return true;
+    const closed = this.accountOrderClosedThreads;
+    const key = `${agentId}:${attemptKey}`;
+    if (!closed || this.accountOrderLoadAttempts.has(key)) return false;
+    const record = await this.registry?.get(agentId);
+    if (!record || !(await closed.hasCandidate(record))) return false;
+    if (this.accountOrderLoadAttempts.size >= 1_000) this.accountOrderLoadAttempts.clear();
+    this.accountOrderLoadAttempts.add(key);
+    await closed.load(agentId);
+    return this.agents.has(agentId);
   }
 
   resolveProviderType(provider: AgentProvider): string {
@@ -1657,6 +1688,13 @@ export class AgentManager {
     return updatedHold;
   }
 
+  /** A closed thread with a saved stop loads once for that stop, and only for a real move. */
+  private async loadStoppedThreadForAccountOrder(agentId: string): Promise<boolean> {
+    if (this.agents.has(agentId)) return true;
+    const stored = (await this.registry?.get(agentId))?.config?.usageLimitHold;
+    return stored ? this.loadForAccountOrder(agentId, `stop:${stored.stoppedAt}`) : false;
+  }
+
   /**
    * Moves a thread held at a usage limit along the owner's account order and queues its one
    * continuation on the new account. Runs only after the stop is saved and the turn has ended.
@@ -1664,6 +1702,7 @@ export class AgentManager {
    * operation reuses the hold's key, so a release that raced this one queues nothing new.
    */
   async continueUsageLimitOnNextAccount(agentId: string, text: string): Promise<boolean> {
+    if (!(await this.loadStoppedThreadForAccountOrder(agentId))) return false;
     const agent = this.agents.get(agentId);
     const hold = agent?.config.usageLimitHold;
     const queue = this.messageQueueControl?.queueUsageLimitContinuation;

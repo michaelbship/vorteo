@@ -1,5 +1,6 @@
 import { expect, test, vi } from "vitest";
 import type { AgentStorage } from "./agent/agent-storage.js";
+import { ScheduleService } from "./schedule/service.js";
 import {
   homeRemainingSeenByOwner,
   startAccountOrderHost,
@@ -85,3 +86,73 @@ test.each(["queued", "scheduled"] as const)(
     }
   },
 );
+
+test("isolated Host moves a schedule already held on a closed thread once Studio has room", async () => {
+  // Calls through; the test reads the daemon's schedule service from the recorded call.
+  const startSchedules = vi.spyOn(ScheduleService.prototype, "start");
+  let readBeforeReply: (() => ReturnType<AgentStorage["get"]>) | undefined;
+  let recordBeforeReply: ReturnType<AgentStorage["get"]> | undefined;
+  const fixture = await startAccountOrderHost({
+    studio: {
+      onStartTurn: () => {
+        recordBeforeReply ??= readBeforeReply?.();
+      },
+    },
+  });
+  const { host, browser, agent, quota } = fixture;
+  try {
+    const manager = host.daemon.agentManager;
+    const storage = host.daemon.agentStorage;
+    readBeforeReply = () => storage.get(agent.id);
+    quota.homeRemaining = 0;
+    quota.studioRemaining = 0;
+    await manager.closeAgent(agent.id);
+    await manager.flush();
+    const created = await browser.scheduleCreate({
+      prompt: "Continue the fixture task.",
+      cadence: { type: "cron", expression: "0 * * * *", timezone: "UTC" },
+      target: { type: "agent", agentId: agent.id },
+      maxRuns: 1,
+      runOnCreate: true,
+    });
+    const scheduleId = created.schedule?.id;
+    if (!scheduleId) throw new Error(created.error ?? "The schedule was not created");
+    await vi.waitFor(
+      async () => {
+        const held = (await browser.scheduleInspect({ id: scheduleId })).schedule;
+        expect(held?.quotaState?.state).toBe("held");
+      },
+      { timeout: 3500 },
+    );
+    expect(manager.getAgent(agent.id)).toBeNull();
+    console.log(
+      "[fixture] Home and Studio both empty: the schedule is held and the thread stays closed.",
+    );
+
+    quota.studioRemaining = 30;
+    console.log("[fixture quota] Studio: 0% → 30% remaining.");
+    const schedules = startSchedules.mock.contexts[0];
+    if (!schedules) throw new Error("The daemon did not start its schedule service");
+    // Skips the 30-second hold recheck wait; the recheck itself is the daemon's own.
+    schedules.notifyQuotaRecovered();
+    await vi.waitFor(
+      () => {
+        expect(manager.getAgent(agent.id)?.provider).toBe("claude-studio");
+        expect(recordBeforeReply).toBeInstanceOf(Promise);
+      },
+      { timeout: 3500 },
+    );
+    const reason = (await recordBeforeReply)?.journal?.at(-1)?.text;
+    expect(reason).toContain("Home reached its usage limit");
+    console.log(`[actual switch record, synthetic accounts] ${reason}`);
+    await manager.waitForAgentEvent(agent.id);
+    await manager.flush();
+    const { markerIndex, replyIndex, reply } = await timelineOrder(browser, agent.id);
+    expect(replyIndex).toBeGreaterThan(markerIndex);
+    expect(markerIndex).toBeGreaterThanOrEqual(0);
+    if (reply?.type !== "assistant_message") throw new Error("Missing synthetic reply");
+    console.log(`[simulated Studio reply] ${reply.text}`);
+  } finally {
+    await fixture.close();
+  }
+});

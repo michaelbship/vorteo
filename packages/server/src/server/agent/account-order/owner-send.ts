@@ -6,6 +6,7 @@ import type { ProviderUsageListResult } from "../../../services/quota-fetcher/se
 import { safeProviderType } from "../../system-project/launch-selection.js";
 import { usageForLaunchModel } from "../account-pool/model-windows.js";
 import { ProfileSwitchError, type ManagedAgent } from "../agent-manager.js";
+import type { SerializableAgentConfig, StoredAgentRecord } from "../agent-storage.js";
 import { filterSelectableAgentModels, type ProviderSnapshotEntry } from "../agent-sdk-types.js";
 import {
   switchAgentProfileCommand,
@@ -27,6 +28,68 @@ interface AccountOrderTurnOptions {
   now?: () => number;
 }
 
+/**
+ * What the account check reads about a thread. A live thread and a saved record both provide it,
+ * so a closed thread can be checked for a real move before anything loads it.
+ */
+interface ThreadView {
+  id: string;
+  provider: string;
+  cwd: string;
+  model: string | null | undefined;
+  config: Pick<
+    SerializableAgentConfig,
+    | "usageLimitHold"
+    | "featureValues"
+    | "controllerExecutionId"
+    | "quotaReserve"
+    | "quotaPausedAt"
+    | "profileLaunch"
+  >;
+  internal?: boolean;
+  managed: boolean;
+  profileSwitches?: ManagedAgent["profileSwitches"];
+}
+
+function liveView(agent: ManagedAgent): ThreadView {
+  return {
+    id: agent.id,
+    provider: agent.provider,
+    cwd: agent.cwd,
+    model: agent.runtimeInfo?.model ?? agent.config.model,
+    config: agent.config,
+    internal: agent.internal,
+    managed: Boolean(agent.owner || agent.workerGovernance),
+    profileSwitches: agent.profileSwitches,
+  };
+}
+
+function storedView(record: StoredAgentRecord): ThreadView {
+  return {
+    id: record.id,
+    provider: record.provider,
+    cwd: record.cwd,
+    model: record.runtimeInfo?.model ?? record.config?.model,
+    config: { ...record.config, featureValues: record.config?.featureValues ?? undefined },
+    internal: record.internal,
+    managed: Boolean(record.owner || record.workerGovernance),
+    profileSwitches: record.profileSwitches,
+  };
+}
+
+/**
+ * True when the saved order would move this closed thread now. Reads only the saved record,
+ * settings, cached usage and the provider snapshot, so callers can decide whether to load it.
+ */
+export async function hasAccountOrderCandidate(
+  options: AccountOrderTurnOptions,
+  record: StoredAgentRecord,
+): Promise<boolean> {
+  if (record.archivedAt) return false;
+  const evaluated = await evaluateMove(options, storedView(record));
+  return evaluated !== null;
+}
+
 /** Concurrent owner sends share their account check before either continues to normal dispatch. */
 export function createAccountOrderTurnPreparer(options: AccountOrderTurnOptions) {
   const pending = new Map<string, Promise<void>>();
@@ -46,20 +109,23 @@ export function createAccountOrderTurnPreparer(options: AccountOrderTurnOptions)
   };
 }
 
-function ordinaryIdleThread(agent: ManagedAgent): boolean {
-  const { config } = agent;
-  const idle = agent.lifecycle === "idle" || agent.lifecycle === "error";
-  const managed =
-    agent.internal || agent.owner || agent.workerGovernance || config.controllerExecutionId;
+function ordinaryThread(thread: ThreadView): boolean {
+  const { config } = thread;
+  const managed = thread.internal || thread.managed || config.controllerExecutionId;
   const protectedTurn =
     config.quotaReserve || config.quotaPausedAt || hasManagedWorkers(config.profileLaunch);
   const optedOut = config.usageLimitHold?.optOut || config.usageLimitHold?.gaveUp;
-  return idle && !managed && !protectedTurn && !optedOut && agent.pendingPermissions.size === 0;
+  return !managed && !protectedTurn && !optedOut;
 }
 
-function accountCooldowns(agent: ManagedAgent, nowMs: number): ReadonlyMap<string, number> {
+function ordinaryIdleThread(agent: ManagedAgent): boolean {
+  const idle = agent.lifecycle === "idle" || agent.lifecycle === "error";
+  return idle && agent.pendingPermissions.size === 0 && ordinaryThread(liveView(agent));
+}
+
+function accountCooldowns(thread: ThreadView, nowMs: number): ReadonlyMap<string, number> {
   const cooldowns = new Map<string, number>();
-  for (const { marker, accountOrderReturnAfter } of agent.profileSwitches ?? []) {
+  for (const { marker, accountOrderReturnAfter } of thread.profileSwitches ?? []) {
     if (marker.reason !== "auto" || accountOrderReturnAfter === undefined) continue;
     // Without a verified reset, the earlier account can still be selected manually.
     const reset = accountOrderReturnAfter === null ? Infinity : Date.parse(accountOrderReturnAfter);
@@ -73,27 +139,38 @@ async function prepareAccountOrderTurn(options: AccountOrderTurnOptions, agentId
   const { agentManager } = options.switchDependencies;
   const agent = agentManager.getAgent(agentId);
   if (!agent || !ordinaryIdleThread(agent) || agentManager.hasInFlightRun(agentId)) return;
+  const evaluated = await evaluateMove(options, liveView(agent));
+  if (!evaluated || agentManager.hasInFlightRun(agentId)) return;
+  await applyOwnerMove(options, { agent, ...evaluated });
+}
+
+/** The saved order's move for this thread now, or null when it stays. */
+async function evaluateMove(
+  options: AccountOrderTurnOptions,
+  view: ThreadView,
+): Promise<Omit<OwnerMove, "agent"> | null> {
+  if (!ordinaryThread(view)) return null;
   const reading = await options.store.read();
-  if (reading.kind !== "stored" || !reading.order.enabled) return;
+  if (reading.kind !== "stored" || !reading.order.enabled) return null;
 
   const settings = options.getSettings();
-  const providerType = safeProviderType(agent.provider, settings);
-  const model = agent.runtimeInfo?.model ?? agent.config.model;
+  const providerType = safeProviderType(view.provider, settings);
+  const model = view.model;
   if (!model || providerType !== "claude" || normalizeClaudeManifestModelId(model) !== model)
-    return;
-  const source = settings.providers?.[agent.provider];
-  if (!isDirectClaudeBinding(source) || agent.config.featureValues?.fast_mode === true) return;
+    return null;
+  const source = settings.providers?.[view.provider];
+  if (!isDirectClaudeBinding(source) || view.config.featureValues?.fast_mode === true) return null;
   const usage = options.readUsage();
-  if (!usage) return;
+  if (!usage) return null;
   const nowMs = (options.now ?? Date.now)();
-  const leftUntil = accountCooldowns(agent, nowMs);
-  if (leftUntil.has(agent.provider)) return;
+  const leftUntil = accountCooldowns(view, nowMs);
+  if (leftUntil.has(view.provider)) return null;
 
-  const providers = await options.readProviders(agent.cwd);
+  const providers = await options.readProviders(view.cwd);
   const rows = await readOwnerSendRows({
     options,
     references: reading.order.rows.map(({ account }) => account),
-    agent,
+    thread: view,
     model,
     settings,
     source,
@@ -101,10 +178,10 @@ async function prepareAccountOrderTurn(options: AccountOrderTurnOptions, agentId
     providers,
     nowMs,
   });
-  const thread = { providerId: agent.provider, providerType, model, leftUntil };
+  const thread = { providerId: view.provider, providerType, model, leftUntil };
   const decision = decideMove({ order: reading.order, rows, thread, nowMs });
-  if (decision.kind !== "move" || agentManager.hasInFlightRun(agentId)) return;
-  await applyOwnerMove(options, { agent, source, settings, revision: reading.revision, decision });
+  if (decision.kind !== "move") return null;
+  return { source, settings, revision: reading.revision, decision };
 }
 
 interface OwnerMove {
@@ -166,7 +243,7 @@ async function applyOwnerMove(
 interface OwnerSendRowsInput {
   options: AccountOrderTurnOptions;
   references: readonly string[];
-  agent: ManagedAgent;
+  thread: ThreadView;
   model: string;
   settings: MutableDaemonConfig;
   source: ProviderOverride;
@@ -176,7 +253,7 @@ interface OwnerSendRowsInput {
 }
 
 async function readOwnerSendRows(input: OwnerSendRowsInput): Promise<RowFacts[]> {
-  const { options, references, agent, model, settings, source, usage, providers, nowMs } = input;
+  const { options, references, thread, model, settings, source, usage, providers, nowMs } = input;
   const overrides = settings.providers ?? {};
   return (
     await Promise.all(
@@ -190,7 +267,7 @@ async function readOwnerSendRows(input: OwnerSendRowsInput): Promise<RowFacts[]>
         const sameBinding =
           source.installationAccountId === override.installationAccountId ||
           source.env?.CLAUDE_CONFIG_DIR === override.env?.CLAUDE_CONFIG_DIR;
-        if (sameBinding && providerId !== agent.provider) return null;
+        if (sameBinding && providerId !== thread.provider) return null;
         const measurement = usage.providers.find((entry) => entry.providerId === providerId);
         const exactModel = filterSelectableAgentModels(provider.models).some(
           ({ id }) => id === model,
@@ -204,8 +281,8 @@ async function readOwnerSendRows(input: OwnerSendRowsInput): Promise<RowFacts[]>
           measurement?.credentialsMissing !== true;
         const route = isMeasuredSubscription(measurement) ? "subscription" : "manual";
         const stop =
-          providerId === agent.provider
-            ? sourceStop(agent, nowMs)
+          providerId === thread.provider
+            ? sourceStop(thread, nowMs)
             : await destinationStop(
                 options.switchDependencies.agentManager,
                 providerId,
@@ -258,8 +335,8 @@ function isMeasuredSubscription(reading: ProviderUsage | undefined): boolean {
   );
 }
 
-function sourceStop(agent: ManagedAgent, nowMs: number): RowFacts["stop"] {
-  const hold = agent.config.usageLimitHold;
+function sourceStop(thread: ThreadView, nowMs: number): RowFacts["stop"] {
+  const hold = thread.config.usageLimitHold;
   if (!hold || hold.releasedAt) return null;
   const end = hold.resetsAt
     ? Date.parse(hold.resetsAt)

@@ -20,14 +20,19 @@ const HOME_ID = "11111111-1111-4111-8111-111111111111";
 const STUDIO_ID = "22222222-2222-4222-8222-222222222222";
 export const ACCOUNT_ORDER_FIXTURE_MODEL = "claude-opus-4-6";
 
-/** Synthetic Max readings with extra usage off; only Home's remaining share changes. */
-function fixtureUsage(homeRemaining: number): ProviderUsageListResult {
+interface FixtureQuota {
+  homeRemaining: number;
+  studioRemaining: number;
+}
+
+/** Synthetic Max readings with extra usage off; the test sets each account's remaining share. */
+function fixtureUsage({ homeRemaining, studioRemaining }: FixtureQuota): ProviderUsageListResult {
   const now = Date.now();
   const fetchedAt = new Date(now).toISOString();
   const resetsAt = new Date(now + 90 * 60_000).toISOString();
   const accounts = [
     { providerId: "claude", displayName: "Home", remainingPct: homeRemaining },
-    { providerId: "claude-studio", displayName: "Studio", remainingPct: 30 },
+    { providerId: "claude-studio", displayName: "Studio", remainingPct: studioRemaining },
   ];
   return {
     fetchedAt,
@@ -84,12 +89,12 @@ export async function startAccountOrderHost(options: { studio?: TestAgentClientO
   const model = ACCOUNT_ORDER_FIXTURE_MODEL;
   const modelSpec = getClaudeManifestModels().find(({ id }) => id === model);
   if (!modelSpec) throw new Error("Fixture model is no longer in the local Claude manifest");
-  const quota = { homeRemaining: 5 };
+  const quota: FixtureQuota = { homeRemaining: 5, studioRemaining: 30 };
   vi.spyOn(ProviderUsageService.prototype, "peekCachedUsage").mockImplementation(() =>
-    fixtureUsage(quota.homeRemaining),
+    fixtureUsage(quota),
   );
   vi.spyOn(ProviderUsageService.prototype, "listUsage").mockImplementation(async () =>
-    fixtureUsage(quota.homeRemaining),
+    fixtureUsage(quota),
   );
   const home = createTestAgentClient("claude", { supportsMcpServers: true });
   const studio = createTestAgentClient("claude-studio", {
