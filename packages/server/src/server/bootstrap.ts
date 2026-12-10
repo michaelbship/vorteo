@@ -1,4 +1,5 @@
 import { parseGitHubRemoteUrl } from "@getpaseo/protocol/git-remote";
+import { daemonRunsNoChats } from "./execution-installation/network-mode.js";
 import {
   createDashboardCollector,
   summarizeDashboard,
@@ -12,9 +13,12 @@ import { RestartHoldError } from "./agent/restart-hold.js";
 import { BlockedTaskReviewService } from "./agent/task-checklist/review-service.js";
 import { ChecklistWakeService } from "./agent/task-checklist/wake-service.js";
 import { AccountQuotaGate } from "./agent/usage-limit/account-quota-gate.js";
-import { AccountOrderStore } from "./agent/account-order/store.js";
+import { createSharedAccountOrder } from "./agent/account-order/shared-order.js";
+import { readAccountOrderMovesFile } from "./agent/account-order/moves-file.js";
 import { readAccountOrderStatus } from "./agent/account-order/status.js";
+import { startEndOfOrderDecisions } from "./agent/account-order/end-of-order.js";
 import {
+  type AccountOrderTurnOptions,
   createAccountOrderTurnPreparer,
   hasAccountOrderCandidate,
   placeNewThread,
@@ -267,6 +271,11 @@ import {
 import { createGovernedPlacementValidator } from "./schedule/governed-placement.js";
 import { QuotaGovernorStore } from "./agent/quota-reserve/governor-store.js";
 import { DaemonConfigStore, type MutableDaemonConfig } from "./daemon-config-store.js";
+import { accountIsConfigured, attachHostKeyCleanup } from "./host-keys/host-key-cleanup.js";
+import { createHostKeyStore } from "./host-keys/host-key-store.js";
+import { createGatewayClient, gatewaySender } from "./gateway/gateway-client.js";
+import { createGatewaySource } from "./gateway/gateway-source.js";
+import { gatewayAccountsDirectory } from "./gateway/gateway-entry.js";
 import { createOrchestrationSkills } from "./orchestration-skills/index.js";
 import {
   resolveReloadableConfig,
@@ -374,6 +383,7 @@ import { PluginService } from "./plugins/index.js";
 
 import { BuiltinPluginLoader } from "./plugins/builtin/index.js";
 import { ManagedPluginSources } from "./plugins/managed-source.js";
+import { assertRepositoryIsolationAtStartup } from "../utils/repository-isolation-startup.js";
 
 const MCP_DEBUG_BATCH_LIMIT = 10;
 // Startup waits at most this long to re-link services that survived the previous daemon.
@@ -855,8 +865,11 @@ export async function createPaseoDaemon(
   rootLogger: Logger,
   dependencies: PaseoDaemonDependencies = {},
 ): Promise<PaseoDaemon> {
+  // A malformed or contradictory repository isolation setting stops the daemon here.
+  const repositoryIsolation = assertRepositoryIsolationAtStartup();
   configureDaemonGitPolicy(config);
   const logger = rootLogger.child({ module: "bootstrap" });
+  logger.info(repositoryIsolation, "Repository isolation");
   const obsoleteTimelineDirectory = path.join(config.paseoHome, "agent-timelines");
   await rm(obsoleteTimelineDirectory, { recursive: true, force: true }).catch((error) => {
     logger.warn(
@@ -867,7 +880,11 @@ export async function createPaseoDaemon(
   const bootstrapStart = performance.now();
   const elapsed = () => `${(performance.now() - bootstrapStart).toFixed(0)}ms`;
   const daemonVersion = config.daemonVersion ?? resolveDaemonVersion(import.meta.url);
-  const initialMutableConfig = createInitialMutableDaemonConfig(config);
+  const initialMutableConfig = {
+    ...createInitialMutableDaemonConfig(config),
+    // Kept outside config.json; see moves-file.ts.
+    accountOrderMoves: await readAccountOrderMovesFile(config.paseoHome),
+  };
   const speechService = createSpeechService({
     logger,
     openaiConfig: config.openai,
@@ -897,6 +914,18 @@ export async function createPaseoDaemon(
     },
   });
   migrateLegacyProviderPreferences(daemonConfigStore, logger);
+  // Removes the key of every account that is no longer configured, now and after each change.
+  // The daemon's one host key store: created once here and passed on, so its lock covers every
+  // save, removal and cleanup.
+  const hostKeys = createHostKeyStore(config.paseoHome, {
+    logger,
+    isConfigured: (accountId) => accountIsConfigured(daemonConfigStore.get().providers, accountId),
+  });
+  attachHostKeyCleanup({ store: daemonConfigStore, keys: hostKeys, logger });
+  const gatewaySource = createGatewaySource({
+    client: createGatewayClient({ fetch: gatewaySender(fetch) }),
+    keys: hostKeys,
+  });
   const orchestrationSkills = createOrchestrationSkills(daemonConfigStore);
   void orchestrationSkills.autoUpdate().catch((error) => {
     logger.error({ err: error }, "Failed to maintain orchestration skills at startup");
@@ -1181,6 +1210,7 @@ export async function createPaseoDaemon(
   const accountSessionHooks = mountInstallationAccountConsumers(app, {
     paseoHome: config.paseoHome,
     store: daemonConfigStore,
+    hostKeys,
     providerSessionActivity: (providerId) => agentManager.providerSessionActivity(providerId),
     providerBusyTitles: (providerId) => agentManager.providerBusyTitles(providerId),
     providerInUse,
@@ -1398,6 +1428,9 @@ export async function createPaseoDaemon(
     snapshotManager: {
       ...factoryAccountRouting(factoryHome, daemonConfigStore, config.paseoHome, serverId),
       sessionHost: sessionHostRouting,
+      hostKeys,
+      gatewaySource,
+      gatewayAccountsRoot: gatewayAccountsDirectory(config.paseoHome),
       refreshTimeoutMs: config.providerCatalogRefreshTimeoutMs,
       runtimeSettings: config.agentProviderSettings,
       providerOverrides: config.providerOverrides,
@@ -1422,6 +1455,8 @@ export async function createPaseoDaemon(
   });
   const initialAgentManagerState = providerSnapshotManager.getAgentManagerProviderState();
   const agentManager = new AgentManager({
+    // C1: the core's Host daemon (PASEO_NO_CHATS) keeps no provider client and refuses chats.
+    runsNoChats: daemonRunsNoChats(process.env),
     getSharedProviderConfig: () => daemonConfigStore.get(),
     assertWorkspaceArchiveAllowed: assertArchiveAllowed,
     assertThreadArchiveAllowed: async ({ workspaceId, agentId, running }) => {
@@ -1502,7 +1537,10 @@ export async function createPaseoDaemon(
   });
   providerUsageService.startHistorySampling();
   let notifyScheduleQuotaRecovered: ((provider: string) => void) | null = null;
-  const accountOrderStore = new AccountOrderStore({ paseoHome: config.paseoHome });
+  // The owner's one account order: the Settings order and the shared "Move in order" setting.
+  // The per-daemon account-order.json and its get and set requests are retired; this daemon no
+  // longer advertises accountOrder, so clients never send them.
+  const accountOrderStore = createSharedAccountOrder(() => daemonConfigStore.get());
   const accountQuotaGate = new AccountQuotaGate({
     readCachedUsage: async (options) => {
       if (options?.forceRefresh) {
@@ -1893,13 +1931,24 @@ export async function createPaseoDaemon(
     createPaseoWorktree: createPaseoWorktreeForTools,
     ensureWorkspaceForCreate: ensureWorkspaceForCreateAndBroadcastExternal,
   };
-  const accountOrderTurns = {
+  const accountOrderTurns: AccountOrderTurnOptions = {
     store: accountOrderStore,
     getSettings: () => daemonConfigStore.get(),
     readUsage: () => providerUsageService.peekCachedUsage(),
     readProviders: (cwd: string) => providerSnapshotManager.listProviders({ cwd, wait: false }),
     switchDependencies: { ...createAgentCommandDependencies, providerSnapshotManager },
   };
+  const endOfOrderDecisions = startEndOfOrderDecisions({
+    paseoHome: config.paseoHome,
+    turns: accountOrderTurns,
+    agentManager,
+    agentStorage,
+    loadThread: async (agentId) => {
+      await ensureAgentLoaded(agentId, { agentManager, agentStorage, logger });
+    },
+    recheckSchedules: (provider) => notifyScheduleQuotaRecovered?.(provider),
+    logger,
+  });
   agentManager.setAccountOrderTurnPreparer(createAccountOrderTurnPreparer(accountOrderTurns), {
     hasCandidate: (record) => hasAccountOrderCandidate(accountOrderTurns, record),
     placeNewThread: (input) => placeNewThread(accountOrderTurns, input),
@@ -2969,7 +3018,6 @@ export async function createPaseoDaemon(
                 daemonStatusRpc: dependencies.serverFeatureOverrides?.daemonStatusRpc,
                 relayConfig: dependencies.serverFeatureOverrides?.relayConfig,
                 startPaused: true,
-                accountOrderStore,
                 readAccountOrderStatus: (model?: string) =>
                   readAccountOrderStatus(accountOrderTurns, model),
               },
@@ -3144,6 +3192,7 @@ export async function createPaseoDaemon(
       checklistWakes.stop();
       blockedTaskReviews.stop();
       usageLimitResumes.stop();
+      endOfOrderDecisions.stop();
       idleSessionRelease.stop();
       localCredential = null;
       await deleteLocalCredential(config.paseoHome);
@@ -3205,6 +3254,7 @@ export async function createPaseoDaemon(
     checklistWakes.stop();
     blockedTaskReviews.stop();
     usageLimitResumes.stop();
+    endOfOrderDecisions.stop();
     quotaPreflight.stop();
     // Close ingress before waiting for metadata processes or other teardown.
     wsServer?.prepareForShutdown();

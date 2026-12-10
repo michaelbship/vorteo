@@ -1,3 +1,4 @@
+import type { GatewayListResult } from "@getpaseo/protocol/provider-gateway-test";
 import type { SidebarStateChange } from "@getpaseo/protocol/sidebar-state";
 import type { HeldRestart, SendAgentMessageResponseMessage } from "@getpaseo/protocol/messages";
 import type {
@@ -28,7 +29,6 @@ import {
   ChunkedTransport,
   ChunkedTransportProtocolError,
 } from "@getpaseo/protocol/chunked-transport";
-import type { AccountOrderWire } from "@getpaseo/protocol/account-order";
 import {
   HOST_ROUTE_OPCODE,
   encodeHostRouteFrame,
@@ -54,6 +54,7 @@ import type {
 } from "@getpaseo/protocol/messages";
 import { isSharedWorkflowProfile } from "@getpaseo/protocol/provider-preferences";
 import type { QuotaGovernorPolicy } from "@getpaseo/protocol/quota-governor";
+import type { GatewayAccountCreateInput } from "@getpaseo/protocol/provider-login";
 import type { z } from "zod";
 import type { SessionEventSubscription } from "@getpaseo/protocol/messages";
 import type { LocalSpeechModel } from "@getpaseo/protocol/speech/rpc-schemas";
@@ -1687,6 +1688,7 @@ export class DaemonClient {
   private runtimeMetrics: DaemonClientRuntimeMetrics | null = null;
   private pingProbe: PingProbe | null = null;
   private connectionVerification: DaemonTransport | null = null;
+  private inboundFrameCount = 0;
   private livenessHeartbeatTimer: ReturnType<typeof setTimeout> | null = null;
   private lastLivenessRttMs: number | null = null;
   private consecutiveLivenessFailures = 0;
@@ -1950,6 +1952,7 @@ export class DaemonClient {
         }),
         transport.onMessage((data) => {
           if (this.transport !== transport) return;
+          this.inboundFrameCount += 1;
           const bytes = asUint8Array(data);
           try {
             if (typeof data === "string" || bytes)
@@ -2055,11 +2058,15 @@ export class DaemonClient {
     const transport = this.transport;
     if (!transport || this.connectionVerification === transport) return;
     this.connectionVerification = transport;
+    const inboundFramesAtSend = this.inboundFrameCount;
     // A session probe has its own deadline, independent of a heartbeat that the OS
     // may have suspended. A successful response also proves the session can serve RPCs.
     void this.ping({ timeoutMs: 3_000 })
       .catch((error: unknown) => {
         if (this.transport !== transport || this.connectionState.status !== "connected") return;
+        // A busy page can process its pong seconds late. Frames that arrived on this transport
+        // since the probe was sent show the socket is alive, so the check is inconclusive.
+        if (isWaiterTimeoutError(error) && this.inboundFrameCount !== inboundFramesAtSend) return;
         this.disposeTransport(1001, "Connection verification failed");
         this.scheduleReconnect({
           reason: error instanceof Error ? error.message : String(error),
@@ -7523,6 +7530,21 @@ export class DaemonClient {
     });
   }
 
+  async testGateway(input: {
+    address: string;
+    key: string;
+    plainHttp?: boolean;
+  }): Promise<GatewayListResult> {
+    if (this.lastServerInfoMessage?.features?.gatewayTest !== true)
+      throw new Error("Update the Host to test model gateways.");
+    const { requestId: _requestId, ...result } =
+      await this.sendNamespacedCorrelatedSessionRequest<"provider.gateway.test.response">({
+        message: { type: "provider.gateway.test.request", ...input },
+        timeout: 10_000,
+      });
+    return result;
+  }
+
   async createClaudeAccount(creationId: string, name: string, signIn?: "full") {
     return this.sendNamespacedCorrelatedSessionRequest<"provider.claude.create_account.response">({
       message: {
@@ -7530,6 +7552,22 @@ export class DaemonClient {
         creationId,
         name,
         ...(signIn ? { signIn } : {}),
+      },
+    });
+  }
+
+  /** Creates the local binding, not its credential. Managed daemons require catalog admission. */
+  async createGatewayAccount(input: GatewayAccountCreateInput) {
+    if (this.lastServerInfoMessage?.features?.gatewayAccountCreation !== true)
+      throw new Error("Update the host to add model gateway accounts.");
+    const { creationId, name, address, plainHttp } = input;
+    return this.sendNamespacedCorrelatedSessionRequest<"provider.gateway.create_account.response">({
+      message: {
+        type: "provider.gateway.create_account.request",
+        creationId,
+        name,
+        address,
+        ...(plainHttp ? { plainHttp } : {}),
       },
     });
   }
@@ -7617,21 +7655,6 @@ export class DaemonClient {
   }
 
   // COMPAT(accountOrder): only daemons advertising `accountOrder` answer these.
-  async getAccountOrder() {
-    return this.sendNamespacedCorrelatedSessionRequest<"usage.account_order.get.response">({
-      message: { type: "usage.account_order.get.request" },
-    });
-  }
-
-  /** Replaces the order, or clears it with null; `expectedRevision` is the revision last read. */
-  async setAccountOrder(order: AccountOrderWire | null, expectedRevision: number | null) {
-    return this.sendNamespacedCorrelatedSessionRequest<"usage.account_order.set.response">({
-      message: { type: "usage.account_order.set.request", order, expectedRevision },
-    });
-  }
-
-  // COMPAT(accountOrderStatus): only daemons advertising `accountOrderStatus` answer this.
-  /** What the move rule sees for each row of the order now, judged for `model` when given. */
   async getAccountOrderStatus(model?: string) {
     return this.sendNamespacedCorrelatedSessionRequest<"usage.account_order.status.response">({
       message: { type: "usage.account_order.status.request", ...(model ? { model } : {}) },

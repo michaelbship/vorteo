@@ -55,3 +55,13 @@ export function newThreadConfigurationReady(input: {
     input.selectedProvider && input.availableProviders.includes(input.selectedProvider),
   );
 }
+
+/**
+ * The owner's account order as the host reports it (the account-order status rows, in order),
+ * as local provider ids. Rows naming no account here are skipped.
+ */
+export function orderedProvidersFromStatus(
+  rows: readonly { providerId: string | null }[] | null | undefined,
+): string[] {
+  return (rows ?? []).flatMap((row) => (row.providerId ? [row.providerId] : []));
+}

@@ -1,7 +1,8 @@
 import type { AgentProfile } from "@getpaseo/protocol/messages";
-import { useAccountOrder } from "@/provider-usage/use-account-order";
+import { useAccountOrderStatus } from "@/provider-usage/use-account-order";
 import {
   chooseNewThreadStart,
+  orderedProvidersFromStatus,
   type NewThreadStart,
 } from "@/agent-profiles/library/new-thread-start";
 import { useLastUsedProfile } from "@/create-agent-preferences/last-used-profile";
@@ -2042,7 +2043,7 @@ export function DraftAgentControls({
     picker: agentProfiles,
   });
   const { settings, isLoading: settingsLoading } = useAppSettings();
-  const accountOrder = useAccountOrder(modelSelectorServerId);
+  const accountOrder = useAccountOrderStatus(modelSelectorServerId);
   const { lastUsed, isLoading: lastUsedLoading } = useLastUsedProfile();
   const appliedDefaultRef = useRef<string | null>(null);
   // Nothing used yet on this device: the first account in the owner's order, on its defaults.
@@ -2051,7 +2052,7 @@ export function DraftAgentControls({
     // A workspace default account is the owner's own choice and wins (the effect below).
     if (isModelLoading || settingsLoading || lastUsedLoading) return;
     if (settings.workspaceDefaults.account) return;
-    const start = newThreadStartFor(accountOrder, profileConfig?.providers ?? {}, {
+    const start = newThreadStartFor(accountOrder, {
       lastUsedProfileId: lastUsed?.overall,
       availableProfileIds: presetPicker.rows.map((row) => row.id),
       availableProviders: profileProviders,
@@ -2240,23 +2241,20 @@ const styles = StyleSheet.create((theme) => ({
 
 /** Where a thread starts when nothing is chosen yet, or none while the order loads. */
 function newThreadStartFor(
-  accountOrder: ReturnType<typeof useAccountOrder>,
-  providers: Parameters<typeof localInstallationProvider>[1],
+  accountOrder: ReturnType<typeof useAccountOrderStatus>,
   input: {
     lastUsedProfileId?: string;
     availableProfileIds: readonly string[];
     availableProviders: readonly string[];
   },
 ): NewThreadStart {
-  if (accountOrder.supported && !accountOrder.reading && !accountOrder.loadError) {
+  if (accountOrder.supported && !accountOrder.status && !accountOrder.error) {
     return { kind: "none" };
   }
+  // The one account order, as the host reports it: rows in the owner's order.
   return chooseNewThreadStart({
     ...input,
-    orderedProviders: (accountOrder.reading?.order?.rows ?? []).flatMap((row) => {
-      const local = localInstallationProvider(row.account, providers);
-      return local ? [local] : [];
-    }),
+    orderedProviders: orderedProvidersFromStatus(accountOrder.status?.rows),
   });
 }
 

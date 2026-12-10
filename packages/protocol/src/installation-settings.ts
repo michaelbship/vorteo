@@ -5,6 +5,7 @@ import { z } from "zod";
 import { TerminalProfileSchema } from "./terminal-profile.js";
 import type { ProviderOverrides } from "./provider-config.js";
 import { AgentSkillSelectionSchema } from "./agent-profile.js";
+import { ACCOUNT_ORDER_AFTER_LAST_CHOICES } from "./account-order.js";
 
 const ACCOUNT_REFERENCE_PREFIX = "installation-account/";
 
@@ -251,6 +252,22 @@ export function isDefaultConnection(definition: InstallationProvider): boolean {
   );
 }
 
+/**
+ * Whether threads move along the owner's account order, and what happens once every account
+ * in it is out. The order itself is the Settings order: provider families by `policy.order`,
+ * then each account's position in `providerDefinitions` within its family.
+ */
+export const InstallationAccountOrderMovesSchema = z.strictObject({
+  enabled: z.boolean(),
+  afterLast: z.enum(ACCOUNT_ORDER_AFTER_LAST_CHOICES),
+});
+export type InstallationAccountOrderMoves = z.infer<typeof InstallationAccountOrderMovesSchema>;
+/** Off: no thread moves, as before the feature. */
+export const UNSET_ACCOUNT_ORDER_MOVES: InstallationAccountOrderMoves = {
+  enabled: false,
+  afterLast: "wait",
+};
+
 export const InstallationSettingsSchema = z.strictObject({
   browserTools: z.strictObject({ enabled: z.boolean() }).optional(),
   providerDefinitions: z.array(InstallationProviderSchema).optional(),
@@ -287,6 +304,10 @@ export const InstallationSettingsSchema = z.strictObject({
   // or the X-Vorteo-Time-Zone header, because older strict readers reject unknown keys. Absent
   // means the coordinator predates the setting.
   timeZone: InstallationTimeZoneSchema.optional(),
+  // COMPAT(accountOrderMoves): added 2026-12-09. Sent only to readers that ask with
+  // `accountOrderMoves=1` or the X-Vorteo-Account-Order-Moves header, because older strict
+  // readers reject unknown keys. Absent means the coordinator predates the setting.
+  accountOrderMoves: InstallationAccountOrderMovesSchema.optional(),
 });
 export type InstallationSettings = z.infer<typeof InstallationSettingsSchema>;
 export const InstallationSettingsFieldSchema = InstallationSettingsSchema.keyof();

@@ -15,6 +15,7 @@ import { PluginDirectoryBindingSchema, ResolvedPluginSourceSchema } from "./plug
 import {
   DaemonPrimaryConnectionSchema,
   DaemonTimeZoneSchema,
+  InstallationAccountOrderMovesSchema,
   InstallationProjectPolicySchema,
   InstallationResourceBindingsSchema,
 } from "./installation-settings.js";
@@ -80,6 +81,7 @@ import {
 import {
   CodexAccountCreateRequestSchema,
   ClaudeAccountCreateRequestSchema,
+  GatewayAccountCreateRequestSchema,
   ClaudeAccountUpgradeRequestSchema,
   ProviderLoginReadRequestSchema,
   ProviderLoginStartRequestSchema,
@@ -87,6 +89,7 @@ import {
   ProviderLoginSubmitRequestSchema,
   CodexAccountCreateResponseSchema,
   ClaudeAccountCreateResponseSchema,
+  GatewayAccountCreateResponseSchema,
   ClaudeAccountUpgradeResponseSchema,
   ProviderLoginReadResponseSchema,
   ProviderLoginStartResponseSchema,
@@ -214,13 +217,13 @@ import {
   ProviderResetConfirmResponseSchema,
 } from "./provider-reset.js";
 import {
-  AccountOrderGetRequestSchema,
-  AccountOrderSetRequestSchema,
-  AccountOrderGetResponseSchema,
-  AccountOrderSetResponseSchema,
   AccountOrderStatusRequestSchema,
   AccountOrderStatusResponseSchema,
 } from "./account-order.js";
+import {
+  ProviderGatewayTestRequestSchema,
+  ProviderGatewayTestResponseSchema,
+} from "./provider-gateway-test.js";
 import { TerminalActivitySchema } from "./terminal-activity.js";
 import { CLIENT_CAPS } from "./client-capabilities.js";
 import { AGENT_LIFECYCLE_STATUSES } from "./agent-lifecycle.js";
@@ -496,6 +499,9 @@ export const MutableDaemonConfigSchema = z
     // COMPAT(timeZoneSetting): added 2026-11-13. The owner's time zone for agent prompts. Daemons
     // that know the setting always report the key, so a coordinator projects it only to them.
     timeZone: DaemonTimeZoneSchema.optional(),
+    // COMPAT(accountOrderMoves): added 2026-12-09. Whether threads move along the account order.
+    // Daemons that know the setting always report the key, so a coordinator projects it only to them.
+    accountOrderMoves: InstallationAccountOrderMovesSchema.optional(),
     agentProfiles: z.array(AgentProfileSchema).optional(),
     sharedProviderPreferences: SharedProviderPreferencesSchema.optional(),
     skills: z.object({ selection: AgentSkillSelectionSchema.optional() }).strict().optional(),
@@ -542,6 +548,7 @@ export const MutableDaemonConfigPatchSchema = z
     installationPrimaryConnectionSupported: z.boolean().optional(),
     installationPrimaryConnectionAutomatic: z.boolean().optional(),
     timeZone: DaemonTimeZoneSchema.optional(),
+    accountOrderMoves: InstallationAccountOrderMovesSchema.optional(),
     agentProfiles: z.array(AgentProfileSchema).optional(),
     pluginsEnabled: z.boolean().optional(),
     plugins: z.record(PluginIdSchema, PluginSourceSchema).optional(),
@@ -688,6 +695,9 @@ export const ProviderSnapshotEntrySchema = z.object({
   iconSvg: z.string().optional(),
   defaultModeId: z.string().nullable().optional(),
   cliUpdate: ProviderCliUpdateSchema.optional(),
+  // COMPAT(providerGateway): added 2026-12-08, retain until 2027-06-08. A stable code for
+  // `error`, which stays filled for clients that do not read the code.
+  errorCode: z.string().optional(),
 });
 
 export const CompactProviderSnapshotModelSchema = AgentModelDefinitionSchema.omit({
@@ -4432,11 +4442,11 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   ProviderResetReadRequestSchema,
   ProviderResetPrepareRequestSchema,
   ProviderResetConfirmRequestSchema,
-  AccountOrderGetRequestSchema,
-  AccountOrderSetRequestSchema,
   AccountOrderStatusRequestSchema,
+  ProviderGatewayTestRequestSchema,
   CodexAccountCreateRequestSchema,
   ClaudeAccountCreateRequestSchema,
+  GatewayAccountCreateRequestSchema,
   ClaudeAccountUpgradeRequestSchema,
   ProviderPreviewRemovalRequestSchema,
   ProviderRemoveRequestSchema,
@@ -4785,6 +4795,17 @@ export const ServerInfoStatusPayloadSchema = z
     // this daemon, so the composer can name it before the owner sends one. Present with
     // `features.ownerCommand`.
     ownerCommandAccount: z.string().optional(),
+    // COMPAT(environmentRuntime): added 2026-12-09; absent on older daemons. Permanent: stays
+    // optional, and absence always means no evidence, so there is no removal date. What the
+    // daemon itself says it runs as: "host", "docker", "room" or "other". An open string so a
+    // later value never fails parsing; the installation coordinator treats any value it does
+    // not know, and absence, as no evidence.
+    environmentRuntime: z.string().optional(),
+    // COMPAT(chatsRefused): added 2026-12-09; absent on older daemons and on daemons that run
+    // chats. Permanent: stays optional, and absence always means no evidence, so there is no
+    // removal date. True when the daemon runs no chats (PASEO_NO_CHATS). The installation
+    // coordinator refuses a Host configured with host.chats "refused" that does not say so.
+    chatsRefused: z.boolean().optional(),
     capabilities: ServerCapabilitiesFromUnknownSchema.optional(),
     // COMPAT(providersSnapshot): added in v0.1.48, remove gating when all clients use snapshot
     features: z
@@ -4811,6 +4832,8 @@ export const ServerInfoStatusPayloadSchema = z
         internalWorkspaces: z.boolean().optional(),
         backgroundWorkspaces: z.boolean().optional(),
         providersSnapshot: z.boolean().optional(),
+        // COMPAT(gatewayTest): added 2026-12-09, remove gate after 2027-06-09.
+        gatewayTest: z.boolean().optional(),
         // COMPAT(providerQuotaObservation): added in v0.7.2, remove gate after 2027-03-14.
         providerQuotaObservation: z.boolean().optional(),
         // COMPAT(scheduleConfigurationRevision): added in v0.7.2, remove gate after 2027-03-14.
@@ -4985,15 +5008,16 @@ export const ServerInfoStatusPayloadSchema = z
         providerUsageList: z.boolean().optional(),
         providerResetManagement: z.boolean().optional(),
         providerResetCreditSelection: z.boolean().optional(),
-        // COMPAT(accountOrder): added 2026-12-08, remove gate after 2027-06-08. The daemon
-        // stores the owner's account order (usage.account_order.get/set).
-        accountOrder: z.boolean().optional(),
         // COMPAT(accountOrderStatus): added 2026-12-09, remove gate after 2027-06-09. The daemon
         // reports what its move rule sees for each row (usage.account_order.status).
         accountOrderStatus: z.boolean().optional(),
         providerAccountLogin: z.boolean().optional(),
         codexAccountCreation: z.boolean().optional(),
         claudeAccountCreation: z.boolean().optional(),
+        // COMPAT(providerGateway): added 2026-12-08, retain until 2027-06-08. The daemon answers
+        // `provider.gateway.create_account.request`.
+        gatewayAccountCreation: z.boolean().optional(),
+        installationGatewayAccounts: z.boolean().optional(),
         claudeFullSignIn: z.boolean().optional(),
         // COMPAT(claudeSignInUpgrade): added after v26.11.206, remove gate after 2027-05-02.
         claudeSignInUpgrade: z.boolean().optional(),
@@ -5009,6 +5033,8 @@ export const ServerInfoStatusPayloadSchema = z
         providerSecretDelivery: z.boolean().optional(),
         // COMPAT(speechSecretDelivery): shared Voice keys and endpoint delivery.
         speechSecretDelivery: z.boolean().optional(),
+        // COMPAT(gatewayKeyDelivery): receives address-bound keys into the private host store.
+        gatewayKeyDelivery: z.boolean().optional(),
         providerCredentialRemoval: z.boolean().optional(),
         providerOrdering: z.boolean().optional(),
         // COMPAT(agentDetach): added in v0.1.98, remove gate after 2026-12-19 once daemon floor >= v0.1.98.
@@ -9120,6 +9146,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   ProviderQuotaObservationResponseMessageSchema,
   CodexAccountCreateResponseSchema,
   ClaudeAccountCreateResponseSchema,
+  GatewayAccountCreateResponseSchema,
   ClaudeAccountUpgradeResponseSchema,
   ProviderPreviewRemovalResponseSchema,
   ProviderRemoveResponseSchema,
@@ -9130,9 +9157,8 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   ProviderResetReadResponseSchema,
   ProviderResetPrepareResponseSchema,
   ProviderResetConfirmResponseSchema,
-  AccountOrderGetResponseSchema,
-  AccountOrderSetResponseSchema,
   AccountOrderStatusResponseSchema,
+  ProviderGatewayTestResponseSchema,
   UsageListReportsUpdateMessageSchema,
   UsageListReportsResponseMessageSchema,
   ListCommandsResponseSchema,

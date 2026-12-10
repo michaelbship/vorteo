@@ -166,6 +166,8 @@ export interface ProviderSnapshotEntry {
   description?: string;
   iconSvg?: string;
   defaultModeId?: string | null;
+  /** A stable code for `error`, such as gateway_key_rejected. */
+  errorCode?: string;
 }
 
 export interface AgentCreateConfigParent {
@@ -963,6 +965,12 @@ export interface AgentSession {
    * implemented checks that reject or return false keep the runtime resident. */
   canStopRuntime?(): Promise<boolean>;
   /**
+   * Optional, asked by idle release only: false while ending this idle runtime would end work the
+   * provider still runs in the background, such as an Antigravity timer. Missing means idle
+   * release decides on daemon state alone. Explicit closes, restarts and upgrades do not ask.
+   */
+  canReleaseIdleRuntime?(): Promise<boolean>;
+  /**
    * Runtime-only, optional: true while a just-started provider process may still be doing startup
    * work, such as refreshing its sign-in, that stopping it would lose. Idle release and session
    * host shutdown wait for it, within their bounds. Missing means never settling.
@@ -1177,6 +1185,12 @@ export interface AgentClient {
    * Returns true if available, false otherwise.
    */
   isAvailable(signal?: AbortSignal, options?: FetchCatalogOptions): Promise<boolean>;
+  /**
+   * Why an unavailable client is unavailable, as the error its snapshot entry should carry
+   * (with its `errorCode`), or null for a plain "unavailable". Read only after `isAvailable`
+   * answered false; it must start no process and make no network call.
+   */
+  unavailableReason?(): Promise<Error | null>;
   getDiagnostic?(): Promise<{ diagnostic: string }>;
   /** Account management only. Never attach this operation to the agent tool catalog. */
   openResetCreditSession?(): Promise<ProviderResetCreditSession>;

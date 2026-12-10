@@ -4,6 +4,7 @@ import type { MutableDaemonConfig } from "@getpaseo/protocol/messages";
 import { DEFAULT_TERMINAL_PROFILES } from "@getpaseo/protocol/terminal-profiles";
 import {
   InstallationSettingsSchema,
+  UNSET_ACCOUNT_ORDER_MOVES,
   installationProviderReference,
   localInstallationProvider,
   type InstallationProjectPolicy,
@@ -79,6 +80,15 @@ export function localProjectPolicies(
 /** Daemons that support Automatic always report its marker, false until a coordinator sets it. */
 function automaticAware(localConfig: MutableDaemonConfig): boolean {
   return localConfig.installationPrimaryConnectionAutomatic !== undefined;
+}
+
+/** Same capability rule as the time zone: daemons that follow the account order report the key. */
+function projectAccountOrderMoves(
+  settings: Pick<InstallationSettings, "accountOrderMoves">,
+  localConfig: MutableDaemonConfig,
+): { accountOrderMoves?: NonNullable<MutableDaemonConfig["accountOrderMoves"]> } {
+  if (localConfig.accountOrderMoves === undefined) return {};
+  return { accountOrderMoves: { ...(settings.accountOrderMoves ?? UNSET_ACCOUNT_ORDER_MOVES) } };
 }
 
 /**
@@ -214,6 +224,7 @@ export function projectInstallationSettings(
       : {}),
     // Same capability rule: daemons that store the owner's time zone always report the key.
     ...projectTimeZone(settings, localConfig),
+    ...projectAccountOrderMoves(settings, localConfig),
     expectedInstallationResourceRevision: installationResourceRevision(localConfig),
     installationResourceBindings: {
       terminalProfiles: retainedTerminals,

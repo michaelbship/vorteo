@@ -515,6 +515,29 @@ Coordinators keep every record in `codex-signin/adoption.json` in exactly the sh
 
 Coordinators with adoption add the owner routes `adoptions`, `adopt` and `unadopt` under `/api/installation/owner/codex/signin`; see [adopting a legacy Codex account](providers.md#adopting-a-legacy-codex-account). Interfaces detect support in one place, by the `adoptions` route answering. An older coordinator, or one without Host-owned Codex sign-in, has no such route, answers 404 or its page fallback, and the control stays hidden. Interfaces read the replies leniently, so a coordinator can add fields or states; an unknown state reads as in progress. The sign-in `read` route now also answers for a legacy definition that has an adoption record, in any state; older interfaces never ask for one. No daemon route or WebSocket message changes.
 
+## Model gateway account binding
+
+Managed gateway definitions use `accountSetup.provider: "gateway"` with a canonical address and
+optional plain HTTP consent. Keys use installation secret delivery. Owner settings readers opt in
+with `X-Vorteo-Gateway-Accounts: 1` and receive the same header in the response. Daemon admission
+readers opt in with `gatewayAccounts=1`. Older readers see their ordinary accounts. When an older owner
+client saves the provider catalog, the coordinator puts each hidden gateway definition back after the
+nearest earlier entry the client kept, so ordinary edits save; a catalog from such a client that
+names a gateway itself is refused with reason `provider`. Marked `COMPAT(gatewayAccounts)`.
+
+`server_info.features.installationGatewayAccounts` opts daemons into receiving this strict definition
+in projection. Marked `COMPAT(installationGatewayAccounts)`. Only a compatible daemon prepares the
+managed gateway binding against its current definition.
+
+Optional `server_info.features.gatewayAccountCreation` advertises
+`provider.gateway.create_account.request` and its correlated response. Only a client with
+`daemon.manage` can send the request. It contains `creationId`, `name`, `address`, and optional
+`plainHttp`. Its response identifies the binding by `providerId` and `name`. Neither message
+carries a key. The client requires the capability before sending, so older daemons never receive
+the request. Older clients ignore the optional feature and never receive an unsolicited response.
+`COMPAT(providerGateway)` marks the capability. It does not advertise support for gateway
+definitions in shared settings or for key delivery.
+
 ### Live dev mode routes
 
 Coordinators with live dev mode add the owner routes `POST /api/installation/owner/live-dev/query` and `/change`, with schemas in `packages/protocol/src/live-dev.ts`. Interfaces detect support by the query route answering; on an older coordinator the route is unavailable and the Live development card stays hidden. Since live dev joined the installation type, `/change` sets the type (Live dev to Lab, Reliable to Stable) and `revision` is the type record's, so an older interface that still switches delivery mode keeps working. The status schema is non-strict so later fields can be added. The change schema is strict and compare-and-set on `revision`. No WebSocket message changes. The coordinator's new `/hot` upgrade handling applies only in live mode and only to the owner on the public origin; every other upgrade is refused as before.
@@ -549,6 +572,12 @@ The optional `accountOrder` feature means the daemon answers `usage.account_orde
 
 The wire shape checks only that the order is an object with a numeric `version`, so a later version stays readable to clients; the response's `problem` says when this daemon cannot use the stored order, and an unusable order moves no thread. A set must carry the strict, bounded version 1 shape and the revision returned by the last read. A cleared order returns `order: null` with a numeric revision. An order that has never been saved returns null for both fields. A stale revision is refused, including after a clear and recreation. A reset choice of `use` is part of the version 1 shape so that automatic spending changes no wire shape, but a daemon refuses it until it can spend resets. Only owner app sessions may set the order. Older clients ignore the feature and never send the requests. `COMPAT(accountOrder)` marks both.
 
+The per-daemon order is retired and removed: the `accountOrder` feature, `usage.account_order.get` and `usage.account_order.set`, and `account-order.json`. None of them shipped in a release, so no client or daemon depends on them, and a daemon now rejects those requests as unknown. The owner keeps one account order, edited in Settings > Accounts: provider families by rank, then each account's place within its family, which the coordinator projects as each account's `order` (the family rank plus the place over 100, so it stays within the rank). The move rule sorts the daemon's own accounts by that `order`. `usage.account_order.status` stays.
+
+`accountOrderMoves { enabled, afterLast }` in shared settings is the "Move in order" switch and the end-of-order choice. Like `timeZone`, coordinators send it only to readers that ask with `accountOrderMoves=1` or the `X-Vorteo-Account-Order-Moves` header, and project it only to daemons that report the key; such daemons always report it, off until set. Neither side stores it where an older release reads strictly. The daemon keeps its copy in `account-order-moves.json` beside config.json, never inside it. The coordinator splits it out of `shared-settings/state.json` and its backups into `shared-settings/account-order-moves.json` on every write and merges it back on read. A rolled-back daemon and coordinator therefore start normally and simply move nothing; after the next upgrade the coordinator projects the owner's last choice again. Checked against the installed release's own config loader and settings journal: both read the new files, and both refuse the same files with the key inline. `COMPAT(accountOrderMoves)` marks the gates.
+
+The shared end-of-order decision ("Ask me") lives in its own file, `account-order-decision.json`, beside the daemon's config.json, and uses the existing question and journal shapes, so no wire shape changes. An older daemon never reads that file. The question closes, and is withdrawn, when the earliest reset passes, when moves are turned off or the end-of-order choice changes, or when no listed thread is held any more; a later episode gets a new question. An answer to a question the daemon already closed, or to one whose decision file was lost (recognised by its text and its `wait` and `use:` options), is kept and moves nothing. After a rollback, an open shared question stays on its thread as an ordinary question: an answer then reaches that thread as text and moves nothing, and the held threads continue after their reset as before.
+
 ## Managed preview state and restart
 
 `server_info.features.previewStatus` means workspace script payloads may carry an optional `preview` object for a service the preview broker has reserved. It is absent when no broker publishes `preview-status.json`. Its `state`, `stopReason` and `restart.status` are strings, not enums, so a value added later cannot fail an older client's validation; clients treat an unknown value as having no detail. Show `stoppedAt` and `restartedAt` to the minute, never to the second: `restartedAt` can be up to one broker cycle (30 seconds) after the restart that stopped the preview.
@@ -582,3 +611,7 @@ Daemons advertise `features.previewsChangedEvents` when `previews.changed` is a 
 ## Question option media and Artifacts v2
 
 Daemons advertise `features.agentQuestionMedia`, `features.agentQuestionDismiss`, and `features.artifactsV2`. `QuestionOption` gains an optional `media` array (`id`, `caption`, `mimeType`) served from `/api/previews/question-media/:mediaId`; older clients ignore the optional array, and newer clients accept options without it. `QuestionOption` also gains an optional `needsNote` boolean, allowed on choice options only. Older clients ignore it and send such an answer without a note; the daemon accepts it and tells the agent no words came (`COMPAT(agentQuestionNeedsNote)`). Clients send `agent.questions.withdraw.request` (and receive `agent.questions.withdraw.response`) to let the owner delete an open question without delivering an answer only when `features.agentQuestionDismiss === true`, so older daemons never receive the unknown message type. `PreviewVersion` gains an optional `description` field; older clients ignore it. Clients send `previews.list.request` with `scope: "globalLiveUrls"` and `previews.action.request` with `kind: "removeLineage"` or `kind: "clear"` only when `features.artifactsV2 === true`, so older daemons never receive unknown request fields or action variants. Existing `previews.*` routes and `publish_preview` / `get_preview_feedback` tools remain wire-compatible.
+
+## Provider error codes
+
+Provider snapshot entries may carry an optional `errorCode` beside `error`, a stable string such as `gateway_key_rejected`. `error` stays filled, so older clients keep showing it; newer clients may show their own text for a code they know and fall back to `error` for one they do not. The field is an open string, so a code added later cannot fail an older client's validation. Marked `COMPAT(providerGateway)`.

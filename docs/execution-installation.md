@@ -110,6 +110,55 @@ In gate mode (`PASEO_NETWORK_MODE=gate`, the installer's default for Dev), the n
 
 The gate is one static binary in a `scratch` image (`docker/gate`), running as `nobody` with a read-only root, configured from Host-owned files that no environment mounts.
 
+### Plain-systemd rooms
+
+A room is a second environment that runs as a plain systemd unit of its own account, with no Docker. Source only; no room has run yet. A room is never treated as the Host, and a missing or wrong setting gives the more closed behaviour.
+
+Two settings in two processes say that an environment is a room, and the coordinator compares them:
+
+- The room's unit sets `PASEO_NETWORK_MODE=room`, exactly. Only an unset or empty variable is the Host. Any other value, including a blank, padded or misspelt one, is a non-Host environment with no Docker gate route.
+- The coordinator's configuration sets `container.runtime: "room"`.
+
+Each daemon reports what it runs as in `server_info.environmentRuntime`: `room`, `docker` (a container marker file, which Docker always leaves), `host` or `other` (any other mode value, including `gate` without a marker file, so a room unit given the gate value by mistake never passes for Docker). The coordinator reads it on every connection to the environment:
+
+| Configuration       | Daemon reports           | Result                                                      |
+| ------------------- | ------------------------ | ----------------------------------------------------------- |
+| `runtime: "room"`   | `room`                   | Connected as a room.                                        |
+| `runtime: "room"`   | anything else or nothing | Connection refused.                                         |
+| Docker, or left out | `room`                   | Connection refused.                                         |
+| Docker, or left out | `docker`                 | Connected, and saved on the Host as the Dev connected host. |
+| Docker, or left out | `host`, `other`, nothing | Connected as before, but not saved as a connected host.     |
+
+A refusal is logged once as an error, "Environment runtime check refused the environment", with the reason. The last row applies to a Dev daemon from before the report existed: an entry already saved on the Host keeps working, and its password is updated again once Dev is updated.
+
+For a room the coordinator:
+
+- Never saves the room's endpoint and password on the Host daemon. An entry saved before the setting was added is not removed.
+- Accepts only the settings listed in `ROOM_REVIEWED_SETTINGS` in `config.ts` and refuses the configuration otherwise, naming each setting. Every Docker, Compose, registration, engine, boot-entry, supervisor and Factory gate setting is off the list, and so is any setting added later until it is reviewed for a room.
+- Never counts the room as a Dev that upgrades rebuild.
+- Serves the room's installation requests only on `access.gateRoute.roomListenPort`, a loopback port of its own. On that listener only the gate route's agent paths are served, only when the `Host` header is exactly `access.gateRoute.authority`; any other `Host` gets 403. Only the room's own agent credential is accepted there: a request carrying any other credential, the Host's included, gets 401. No request on it is the local owner. The room's authority is refused on the owner's listener. `access.gateRoute.authority` may not be an authority the owner interface is served under.
+- Lets a room ask only about itself. A request on the room's listener, or one carrying the room's credential anywhere, may use only the routes in `ROOM_ROUTES` in `room-maintenance.ts`: health, capabilities, profile and settings admission, the room's own Claude sign-in recovery, a restart request for the room itself and the receipt of the room's own restart jobs. Any other route, including one added later, gets 403 with the reason. A room's request for a Host-level action is refused at once and is never queued for the owner, so the owner is never asked to grant a room a Host power. A restart request from a room must target the room and may not launch a worker; another job's receipt answers 404.
+
+The Host daemon of a rooms installation can run no chats, so that every chat runs in a room:
+
+- The Host daemon's unit sets `PASEO_NO_CHATS` to any non-empty value. That daemon keeps no provider client, refuses every chat with "This daemon runs no chats", and reports `server_info.chatsRefused: true`. Any non-empty value refuses chats, including `0` or `false`, so a mistyped value never reopens the Host to chats. Only an unset or empty variable runs chats, as before.
+- The coordinator's configuration sets `host.chats: "refused"`. A room installation (`container.runtime: "room"`) without it is refused when the configuration loads, so one forgotten setting cannot leave chats on in the core unnoticed. The coordinator then refuses its own connections to a Host daemon that does not report `chatsRefused: true`, such as an older daemon or a unit without the variable, and logs why.
+- The variable is the wall; the coordinator's check is only the alarm. The owner's app connects to the Host daemon directly, so a Host unit that loses the variable runs chats for the app even while the coordinator refuses it. Repeat the check that a chat started on the Host is refused after every change to the Host unit.
+- With no Host chats, nothing but the coordinator renews a full sign-in Claude account. A configuration with `host.chats: "refused"` and `claudeHostRefresh: true` is therefore refused unless it also sets `claudeCoordinatorRefresh: true`. A failed CLI refresh can still erase the stored sign-in, as described in [full web sign-in accounts](providers.md#full-web-sign-in-accounts); the account then needs Reconnect.
+
+The Host still exists, holds the installation's interface and coordinator connections, and is still offered in the app's environment chooser; a chat started there is refused by the daemon. Removing the Host entirely is later work: the protocol requires every installation to have a Host.
+
+"Runs no chats" is not "runs no provider code". The Host daemon still runs provider availability checks, diagnostics and model catalogue fetches, which start provider programs with the core's sign-ins (for Codex, `codex app-server`); it still samples provider usage; it still serves terminals and workspace scripts; and it still runs the owner shell command (a thread message starting with `!`, run as the daemon's account). All of these answer only to the owner's authenticated app; the owner shell command also refuses anything but a direct connection from the owner's app (`owner_app_only`, `direct_connection_only`). Keeping a room's reach away from the core is the job of the machine's firewall, below. On macOS, a durable session already running in the session host when the variable is set keeps running until it ends.
+
+The machine must provide what the coordinator cannot check:
+
+- The room's forwarder reaches `roomListenPort` and nothing else on the coordinator's machine, and sends `Host: <access.gateRoute.authority>` exactly. A forwarder that rewrites `Host` to its target, or to anything else, gets 403 on every request. A forwarder pointed at `listenPort` would reach the owner sign-in page, where only the owner password stands.
+- The room account, not only its forwarder, cannot reach `listenPort` or any other coordinator port on the machine's loopback.
+- No other account can open `roomListenPort`. Requests there still need the room's agent token.
+- The room never receives the Host's installation client file. Its client file has the `container-agent` kind.
+
+A Host may also be declared as `systemdSystemService: { kind: "systemd-system", unit }`, a system unit of another account. The coordinator then restarts it by asking its daemon over its own connection and runs no service manager command. When that Host does not answer, the restart fails; the coordinator cannot start a unit it has no rights over.
+
 ### Local installation access
 
 The coordinator can serve its installed interface at `http://127.0.0.1:<listenPort>`
@@ -542,9 +591,30 @@ The token is printed once and stored only as a hash. Present it as `Authorizatio
 
 Prepare and obtain approval for disruption before stopping a host daemon with active work. `remove --root <installation-root>` checks service and route ownership, stops only the two new services, disables their LaunchAgent files and removes only their HTTPS routes. It retains state, credentials, release files and the installation record for diagnosis. It leaves the existing container, its agents and routes in place.
 
+Before rolling a daemon back to a release without model gateway accounts, remove every gateway account (`gateway` on a provider entry). An older daemon drops the mark, launches the entry as an ordinary Claude account at the gateway's address without its key, and its first settings write removes the mark from `config.json`. After updating again, the daemon restores the mark on load for an entry only gateway creation writes: id `gateway-account-<uuid>`, `extends: "claude"`, `ANTHROPIC_BASE_URL` set and `CLAUDE_CONFIG_DIR` at `gateway-accounts/<id>`. Hidden models are not recoverable. The plain HTTP approval is not on disk either; the coordinator's next account preparation restores it, because its creation replay carries the approval and a plain HTTP address on another machine is only ever saved with it.
+
+Rolling the coordinator back to a release without gateway accounts needs no preparation. An older coordinator parses `state.json` strictly and refuses, at start, any setting that names a provider missing from its provider list. So `state.json` holds no gateway and no reference to one: the coordinator keeps gateway definitions, saved or removed, and every setting that named one (the primary connection, environment provider and metadata exclusions, project provider lists and metadata generation providers, also inside conflicted candidates) in `shared-settings/gateway-definitions.json` beside it. While held back, the older release has no primary connection chosen, so its system threads run on Automatic, as they do whenever no primary is chosen; it sees the lists without the gateway. After an update, gateways come back at their places in the provider list. The primary connection comes back only if the older release left it unchosen; a primary it chose stays. The exclusion lists (an environment's provider and metadata exclusions, a project's provider list) get their gateway entries back even if the older release edited them, because it never saw the gateway; the metadata generation list gets the gateway back at its place among the remaining entries, unless the older release emptied it. If `gateway-definitions.json` cannot be read when the coordinator starts, the coordinator moves it aside once to `gateway-definitions.json.unreadable`, logs a warning and runs without gateways until it restarts. Meanwhile gateway key checks and withdrawals pause, so every gateway keeps its key on the Host; the gateway file is never written; and saving a new gateway is refused. To recover: stop the coordinator, fix the cause (permission, owner, disk), rename `gateway-definitions.json.unreadable` back to `gateway-definitions.json` (mode 0600), then start the coordinator. The gateways, their references and their keys then work as before. Do not rename the file back while the coordinator runs: it has no effect until the next start, because the running coordinator loaded its settings without the gateways. Each entry of the file records a checksum of the `state.json` it belongs to and whether that file reached the disk, so a save interrupted between the two writes is never put back later. A coordinator-only rollback keeps the gateway's hidden models: while the older coordinator runs, the Host daemon only turns the gateway entry off, and the update turns it on again.
+
 The extra container origin admission and generated guest request skill remain after removal. The request endpoint is then unavailable; the token has no authority over either daemon. Review and remove that installation's origin and guest client files in the host session if permanent removal is intended, preserving concurrent configuration changes.
 
 For a failed setup, inspect the private logs and installation receipt before retrying. Setup refuses to overwrite an existing receipt or reuse credentials automatically. Do not delete state to force a retry. Restoring a previous protected release requires a prepared host deployment and rollback plan; automatic release upgrades are outside this first installer.
+
+### Known limitations
+
+Model gateway accounts ship with these accepted limitations. Each is marked in the source as `KNOWN-LIMITATION(<slug>)`, with how to close it; `git grep KNOWN-LIMITATION` lists them.
+
+- `gateway-daemon-rollback`: before rolling a daemon back to a release without gateway accounts, remove every gateway account first (see above).
+- `gateway-definitions-revision-match`: when an older coordinator wrote `state.json`, the last committed gateway entry is matched by settings revision only. After a re-enrollment on the older release that then saved past that revision, the stored gateways and references come back into the new catalog. A save committed in the instant before a crash, followed by a rollback before the new coordinator starts again, is not put back: a gateway that save removed comes back as not removed, and shows an error because its key was already withdrawn.
+- `gateway-held-list-edits`: after an older release edited a held list, a gateway entry goes back after its nearest earlier surviving neighbour, so its place in the metadata generation order is approximate, and it stays out of a metadata generation list the older release emptied.
+- `gateway-definitions-unreadable`: if `gateway-definitions.json` cannot be read when the coordinator starts, gateways and their references are unavailable, and no gateway can be saved, until the owner restores the moved file and restarts the coordinator. Their keys stay on the Host meanwhile; a file restored while the coordinator runs takes effect only at the next start.
+- `gateway-unavailable-no-settings-notice`: while gateways are paused, Settings shows none and does not say why; the reason is in the coordinator log and in the refusal of a gateway save.
+- `gateway-hidden-models-after-downgrade`: after such a rollback and update, hidden models are lost and the plain HTTP approval waits for the coordinator's next account preparation.
+- `gateway-address-immutable`: a saved gateway's address cannot be changed; remove the gateway and add it again.
+- `gateway-key-in-agent-env`: the key is in the Claude Code process environment, readable by the agent's tools, and an open session keeps it after withdrawal.
+- `gateway-no-session-host`: gateway threads run in the daemon process and stop at a daemon restart.
+- `gateway-key-loss-without-reconnect`: a lost key file is re-delivered after the Host reconnects (as it does after a restore or restart) or when the owner saves the key again, not while the Host stays connected.
+- `gateway-missing-key-status`, `gateway-key-store-unusable-display`: a missing key shows as "error"; an unusable key folder shows in Settings as "unreachable".
+- `gateway-receipt-check-order`, `gateway-binding-refusal-visibility`, `gateway-dev-unsupported-recheck`, `gateway-pay-per-use-detection`: coordinator bookkeeping and classification details, described in the change notes.
 
 ### Host release dependencies and retention
 

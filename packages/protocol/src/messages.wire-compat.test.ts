@@ -1122,46 +1122,25 @@ test("account quota policy is optional and later shapes stay readable", () => {
   });
 });
 
-test("the account order travels in its own requests and later versions stay readable", () => {
-  const order = {
-    version: 1,
-    enabled: true,
-    rows: [{ account: "claude-home", resets: { weekly: "keep" } }, { account: "codex-studio" }],
-    afterLast: "ask",
-  };
+test("the retired per-daemon account order requests are no longer part of the protocol", () => {
+  // The order now comes from Settings; these requests never shipped in a release.
   const set = {
     type: "usage.account_order.set.request",
     requestId: "set",
-    order,
+    order: { version: 1, enabled: true, rows: [], afterLast: "ask" },
     expectedRevision: null,
   };
-  expect(SessionInboundMessageSchema.parse(set)).toEqual(set);
-  const clear = { ...set, order: null, expectedRevision: 3 };
-  expect(SessionInboundMessageSchema.parse(clear)).toEqual(clear);
-  for (const revision of [null, 4]) {
-    const empty = {
-      type: "usage.account_order.get.response",
-      payload: { requestId: "get", order: null, revision, problem: null },
-    };
-    expect(SessionOutboundMessageSchema.parse(JSON.parse(JSON.stringify(empty)))).toEqual(empty);
-  }
-  // A later daemon may store a new version; clients still read it, and the problem says why.
-  for (const stored of [order, { version: 2, steps: [{ account: "claude-home" }] }]) {
-    const response = {
-      type: "usage.account_order.get.response",
-      payload: { requestId: "get", order: stored, revision: 4, problem: null },
-    };
-    expect(SessionOutboundMessageSchema.parse(JSON.parse(JSON.stringify(response)))).toEqual(
-      response,
-    );
-  }
-  // Older daemons omit the feature; clients send these requests only when it is advertised.
-  const info = { status: "server_info", serverId: "srv_host", features: {} };
-  expect(ServerInfoStatusPayloadSchema.parse(info).features?.accountOrder).toBeUndefined();
-  expect(
-    ServerInfoStatusPayloadSchema.parse({ ...info, features: { accountOrder: true } }).features
-      ?.accountOrder,
-  ).toBe(true);
+  expect(SessionInboundMessageSchema.safeParse(set).success).toBe(false);
+  const get = { type: "usage.account_order.get.request", requestId: "get" };
+  expect(SessionInboundMessageSchema.safeParse(get).success).toBe(false);
+  const response = {
+    type: "usage.account_order.get.response",
+    payload: { requestId: "get", order: null, revision: null, problem: null },
+  };
+  expect(SessionOutboundMessageSchema.safeParse(response).success).toBe(false);
+  // The status read stays.
+  const status = { type: "usage.account_order.status.request", requestId: "status" };
+  expect(SessionInboundMessageSchema.safeParse(status).success).toBe(true);
 });
 
 test("forwarded governance on a create is optional, and an older Dev drops it (#360 C2)", () => {

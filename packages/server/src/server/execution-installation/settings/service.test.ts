@@ -1765,3 +1765,139 @@ test("the owner's time zone persists, reaches daemons that know it and resolves 
   const restarted = new InstallationSettingsService(journal, [host, container]);
   expect((await restarted.reconcile()).settings?.timeZone?.override).toBe("Europe/Berlin");
 });
+
+test("the account order setting reaches daemons that know it, and an older client's save keeps the order", async () => {
+  const { service, host, container } = fixture();
+  // Dev predates the setting and reports no key; it must stay synchronized without one.
+  host.config.accountOrderMoves = { enabled: false, afterLast: "wait" };
+  host.config.providers = {
+    "claude-home": { extends: "claude", label: "Home", enabled: true },
+    "claude-work": { extends: "claude", label: "Work", enabled: true },
+  };
+  const initial = await service.reconcile();
+  const definitions = initial.settings?.providerDefinitions ?? [];
+  const names = (list: typeof definitions) => list.map((entry) => entry.policy.label);
+  expect(names(definitions)).toEqual(["Home", "Work"]);
+
+  // The owner's app moves Work above Home inside the Claude family and turns moves on.
+  const moved = await service.update({
+    expectedRevision: initial.revision,
+    settings: {
+      providerDefinitions: [definitions[1]!, definitions[0]!],
+      accountOrderMoves: { enabled: true, afterLast: "ask" },
+    },
+  });
+  expect(names(moved.settings?.providerDefinitions ?? [])).toEqual(["Work", "Home"]);
+
+  // An older app never sees the setting. Its family reorder rewrites every definition's family
+  // rank in place and sends no accountOrderMoves.
+  const older = await service.update({
+    expectedRevision: moved.revision,
+    settings: {
+      providerDefinitions: (moved.settings?.providerDefinitions ?? []).map((entry) =>
+        Object.assign(structuredClone(entry), { policy: { ...entry.policy, order: 0 } }),
+      ),
+    },
+  });
+  expect(names(older.settings?.providerDefinitions ?? [])).toEqual(["Work", "Home"]);
+  expect(older.settings?.accountOrderMoves).toEqual({ enabled: true, afterLast: "ask" });
+
+  const applied = await service.reconcile();
+  expect(host.config.accountOrderMoves).toEqual({ enabled: true, afterLast: "ask" });
+  expect(container.config.accountOrderMoves).toBeUndefined();
+  expect(applied.sources.host.error).toBeNull();
+  // Dev lacks these Host accounts; the setting it predates must not fail its verification.
+  expect(applied.sources.container.error).not.toBe("verification_failed");
+});
+
+test("a Dev that reconnects with gateway support is bound to a saved gateway without another owner save", async () => {
+  const { service, host, container, journal } = fixture();
+  host.gatewaySupported = true;
+  const initial = await service.reconcile();
+  container.offline = true;
+  const creationId = "71fca551-79a4-4af9-b9e6-9ec7222f9e1d";
+  const gateway = {
+    id: `managed/${creationId}`,
+    providerType: "claude",
+    accountSetup: {
+      provider: "gateway" as const,
+      creationId,
+      address: "https://gateway.example.test",
+    },
+    bindings: { host: `gateway-account-${creationId}` },
+    policy: { label: "Model gateway" },
+  };
+  await service.update({
+    expectedRevision: initial.revision,
+    settings: {
+      providerDefinitions: [...(initial.settings!.providerDefinitions ?? []), gateway],
+    },
+  });
+  const bound = () =>
+    service.snapshot().settings!.providerDefinitions!.find((entry) => entry.id === gateway.id)!
+      .bindings;
+
+  // Offline, then online but not updated: it stays unbound.
+  await service.reconcile();
+  expect(bound()).toEqual({ host: gateway.bindings.host });
+  container.offline = false;
+  await service.reconcile();
+  expect(bound()).toEqual({ host: gateway.bindings.host });
+
+  // Updated: the coordinator binds it on its own.
+  container.gatewaySupported = true;
+  const revision = service.snapshot().revision;
+  await service.reconcile();
+  expect(bound()).toEqual({ host: gateway.bindings.host, container: gateway.bindings.host });
+  expect(service.snapshot().revision).toBe(revision + 1);
+  expect(journal.backups.at(-1)?.reason).toBe("gateway-account-binding");
+
+  // Once every gateway is bound, nobody is asked again.
+  const checks = [host.gatewaySupportChecks, container.gatewaySupportChecks];
+  await service.reconcile();
+  expect([host.gatewaySupportChecks, container.gatewaySupportChecks]).toEqual(checks);
+  expect(service.snapshot().revision).toBe(revision + 1);
+});
+
+test("a refused gateway binding leaves that environment unbound and the others still sync", async () => {
+  const { service, host, container } = fixture();
+  host.gatewaySupported = true;
+  const initial = await service.reconcile();
+  const creationId = "0b8f8a0e-3c1e-4f55-9a52-1f1f6b0f4e7a";
+  const localId = `gateway-account-${creationId}`;
+  const gateway = {
+    id: `managed/${creationId}`,
+    providerType: "claude",
+    accountSetup: {
+      provider: "gateway" as const,
+      creationId,
+      address: "https://gateway.example.test",
+    },
+    bindings: { host: localId },
+    policy: { label: "Model gateway" },
+  };
+  // Another definition already binds Dev's local account of that name, so binding the gateway
+  // there would bind one local account twice.
+  const squatter = {
+    id: "squatter",
+    providerType: "opencode",
+    bindings: { container: localId },
+    policy: { label: "Squatter" },
+  };
+  const saved = await service.update({
+    expectedRevision: initial.revision,
+    settings: {
+      appendSystemPrompt: "Shared instruction",
+      providerDefinitions: [...(initial.settings!.providerDefinitions ?? []), gateway, squatter],
+    },
+  });
+  container.gatewaySupported = true;
+  const after = await service.reconcile();
+  expect(
+    after.settings!.providerDefinitions!.find((entry) => entry.id === gateway.id)!.bindings,
+  ).toEqual({ host: localId });
+  expect(after.revision).toBe(saved.revision);
+  expect(host.config.appendSystemPrompt).toBe("Shared instruction");
+  expect(after.sources.host).toMatchObject({ appliedRevision: saved.revision, error: null });
+  expect(after.sources.container.error).toBe("account_binding_unavailable");
+});

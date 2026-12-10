@@ -3,11 +3,17 @@ import type pino from "pino";
 import type { AccountOrderStatus } from "@getpaseo/protocol/account-order";
 import type { ProviderUsage, UsageReportEntry } from "@getpaseo/protocol/messages";
 import type { SessionInboundMessage, SessionOutboundMessage } from "../../messages.js";
-import {
-  AccountOrderStoreError,
-  accountOrderState,
-  type AccountOrderStore,
-} from "../../agent/account-order/store.js";
+
+/** The status read is refused with a readable reason the client can show. */
+class AccountOrderStatusError extends Error {
+  constructor(
+    readonly code: "unsupported",
+    message: string,
+  ) {
+    super(message);
+    this.name = "AccountOrderStatusError";
+  }
+}
 
 export interface UsageSessionOptions {
   emit(message: SessionOutboundMessage): void;
@@ -17,10 +23,6 @@ export interface UsageSessionOptions {
   };
   isEnabled: () => boolean;
   logger: pino.Logger;
-  /** Absent on daemons that do not keep an account order. */
-  accountOrderStore?: Pick<AccountOrderStore, "read" | "write">;
-  /** Only the owner's app may change the account order; agents and the CLI may read it. */
-  isOwnerApp?: () => boolean;
   /** What the move rule sees for each row; absent on daemons that do not report it. */
   readAccountOrderStatus?: (model?: string) => Promise<AccountOrderStatus>;
 }
@@ -107,7 +109,7 @@ export class UsageSession {
     try {
       const read = this.options.readAccountOrderStatus;
       if (!read)
-        throw new AccountOrderStoreError(
+        throw new AccountOrderStatusError(
           "unsupported",
           "This Vorteo does not report the account order's status.",
         );
@@ -117,7 +119,7 @@ export class UsageSession {
         payload: { requestId: msg.requestId, ...status },
       });
     } catch (error) {
-      const known = error instanceof AccountOrderStoreError;
+      const known = error instanceof AccountOrderStatusError;
       if (!known) this.options.logger.error({ err: error }, "Account order status failed");
       this.options.emit({
         type: "rpc_error",
@@ -126,70 +128,6 @@ export class UsageSession {
           requestType: msg.type,
           code: known ? `account_order_${error.code}` : "account_order_status_failed",
           error: known ? error.message : "The account order's status could not be read.",
-        },
-      });
-    }
-  }
-
-  async handleAccountOrder(
-    msg: Extract<
-      SessionInboundMessage,
-      {
-        type: "usage.account_order.get.request" | "usage.account_order.set.request";
-      }
-    >,
-  ): Promise<void> {
-    try {
-      const store = this.options.accountOrderStore;
-      if (!store) {
-        throw new AccountOrderStoreError(
-          "unsupported",
-          "This Vorteo does not keep an account order.",
-        );
-      }
-      if (msg.type === "usage.account_order.get.request") {
-        const state = accountOrderState(await store.read());
-        this.options.emit({
-          type: "usage.account_order.get.response",
-          payload: { requestId: msg.requestId, ...state },
-        });
-        return;
-      }
-      if (this.options.isOwnerApp?.() !== true) {
-        this.options.logger.warn(
-          { code: "account_order_refused" },
-          "Account order change refused: not the owner's app",
-        );
-        throw new AccountOrderStoreError(
-          "forbidden",
-          "Only the owner's app can change the account order.",
-        );
-      }
-      const reading = await store.write({
-        order: msg.order,
-        expectedRevision: msg.expectedRevision,
-      });
-      this.options.logger.info(
-        {
-          code: "account_order_saved",
-          revision: reading.kind === "none" ? null : reading.revision,
-        },
-        msg.order === null ? "Account order cleared" : "Account order saved",
-      );
-      this.options.emit({
-        type: "usage.account_order.set.response",
-        payload: { requestId: msg.requestId, ...accountOrderState(reading) },
-      });
-    } catch (error) {
-      const known = error instanceof AccountOrderStoreError;
-      if (!known) this.options.logger.error({ err: error }, "Account order request failed");
-      this.options.emit({
-        type: "rpc_error",
-        payload: {
-          requestId: msg.requestId,
-          requestType: msg.type,
-          code: known ? `account_order_${error.code}` : "account_order_failed",
-          error: known ? error.message : "The account order could not be read or saved.",
         },
       });
     }

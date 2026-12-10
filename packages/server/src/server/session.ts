@@ -1,3 +1,4 @@
+import { answerGatewayTest } from "./gateway/gateway-test.js";
 import { readDashboardHistory } from "./dashboard-history.js";
 import { readDashboardScopeHistory } from "./dashboard-scope-history.js";
 import type { DashboardGetScopedRequest, DashboardSample } from "@getpaseo/protocol/messages";
@@ -51,6 +52,7 @@ import { setAgentGoalWithContext } from "./agent/agent-goal.js";
 import {
   createCodexAccount,
   createClaudeAccount,
+  createGatewayAccount,
   upgradeClaudeAccount,
 } from "../services/provider-login/create-account.js";
 import type { ProviderLoginService } from "../services/provider-login/service.js";
@@ -370,7 +372,6 @@ import type { ForgeService } from "../services/forge-service.js";
 import type { ProviderUsageService } from "../services/quota-fetcher/service.js";
 import type { ProviderQuotaObservationService } from "../services/quota-fetcher/governor-service.js";
 import type { ProviderResetService } from "../services/quota-fetcher/reset-service.js";
-import type { AccountOrderStore } from "./agent/account-order/store.js";
 import type { AccountOrderStatus } from "@getpaseo/protocol/account-order";
 import {
   activeWorkspaceRecords,
@@ -745,8 +746,6 @@ export interface SessionOptions {
   providerQuotaObservationService?: Pick<ProviderQuotaObservationService, "read">;
   providerResetService?: ProviderResetService;
   providerLoginService?: ProviderLoginService;
-  /** The owner's account order; absent on daemons that do not keep one. */
-  accountOrderStore?: AccountOrderStore;
   /** What the move rule sees for each row of the order; absent on daemons that do not report it. */
   readAccountOrderStatus?: (model?: string) => Promise<AccountOrderStatus>;
   hubExecutionAgents?: HubExecutionAgents;
@@ -1143,7 +1142,6 @@ export class Session {
       providerQuotaObservationService,
       providerResetService,
       providerLoginService,
-      accountOrderStore,
       readAccountOrderStatus,
       serviceProxy,
       scriptRuntimeStore,
@@ -1370,9 +1368,7 @@ export class Session {
       emit: (msg) => this.emit(msg),
       runtime: pluginRuntime,
       logger: this.sessionLogger,
-      accountOrderStore,
       readAccountOrderStatus,
-      isOwnerApp: () => isOwnerAppClient(this.clientType),
     });
     this.speechModelsSession = new SpeechModelsSession({
       emit: (msg) => this.emit(msg),
@@ -3819,6 +3815,20 @@ export class Session {
           });
         });
       }
+      case "provider.gateway.create_account.request":
+        return createGatewayAccount({
+          paseoHome: this.paseoHome,
+          store: this.daemonConfigStore,
+          creationId: msg.creationId,
+          name: msg.name,
+          address: msg.address,
+          ...(msg.plainHttp ? { plainHttp: true } : {}),
+        }).then((account) =>
+          this.emit({
+            type: "provider.gateway.create_account.response",
+            payload: { requestId: msg.requestId, ...account },
+          }),
+        );
       case "provider.claude.upgrade_account.request":
         return upgradeClaudeAccount({
           paseoHome: this.paseoHome,
@@ -4184,9 +4194,6 @@ export class Session {
         return this.providerCatalogSession.handleProviderQuotaObservationRequest(msg);
       case "usage.list_reports.request":
         return this.usageSession.handleListReports(msg);
-      case "usage.account_order.get.request":
-      case "usage.account_order.set.request":
-        return this.usageSession.handleAccountOrder(msg);
       case "usage.account_order.status.request":
         return this.usageSession.handleAccountOrderStatus(msg);
       default:
@@ -4205,6 +4212,8 @@ export class Session {
       case "provider.reset.prepare.request":
       case "provider.reset.confirm.request":
         return this.providerCatalogSession.handleProviderResetRequest(msg);
+      case "provider.gateway.test.request":
+        return answerGatewayTest(msg).then((response) => this.emit(response));
       default:
         return undefined;
     }

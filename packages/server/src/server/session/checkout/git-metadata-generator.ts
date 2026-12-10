@@ -17,6 +17,7 @@ import {
   buildMetadataPrompt,
   type MetadataConfigKey,
 } from "../../../utils/build-metadata-prompt.js";
+import { strictRepositoryIsolation } from "../../../utils/repository-isolation.js";
 
 export interface PullRequestText {
   title: string;
@@ -220,6 +221,9 @@ export function createAgentStructuredTextGeneration(deps: {
         providers,
         persistSession: false,
         logger: deps.logger,
+        // The prompt carries the diff, which is repository text; under strict repository
+        // isolation the agent reading it gets no tools.
+        lean: strictRepositoryIsolation(),
         agentConfigOverrides: {
           title: agentTitle,
           internal: true,

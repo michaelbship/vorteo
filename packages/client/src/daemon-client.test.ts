@@ -832,6 +832,15 @@ class FakeDaemon {
     this.onClose({ reason });
   }
 
+  daemonSendsFrame(): void {
+    this.onMessage(
+      wrapSessionMessage({
+        type: "pong",
+        payload: { requestId: "unrelated", clientSentAt: 0, serverReceivedAt: 0, serverSentAt: 0 },
+      }),
+    );
+  }
+
   triggerError(event?: unknown): void {
     this.onError(event);
   }
@@ -3026,6 +3035,42 @@ test("foreground verification preserves a healthy socket and deduplicates simult
   expect(daemon.closesFromClient()).toEqual([]);
 });
 
+test("foreground verification keeps a socket that delivers frames while its pong is late", async () => {
+  useHeartbeatClock();
+  const daemon = new FakeDaemon();
+  daemon.daemonGoesSilent();
+  let attempts = 0;
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "busy-resume",
+    logger: noopLogger,
+    transportFactory: () => {
+      attempts += 1;
+      return daemon.transport;
+    },
+  });
+  clients.push(client);
+  const connection = client.connect();
+  daemon.openConnection();
+  await connection;
+
+  client.ensureConnected({ verify: true });
+  await vi.advanceTimersByTimeAsync(1_000);
+  daemon.daemonSendsFrame();
+  await vi.advanceTimersByTimeAsync(2_000);
+  expect(client.getConnectionState()).toEqual({ status: "connected" });
+  expect(attempts).toBe(1);
+  expect(daemon.closesFromClient()).toEqual([]);
+
+  // The check was inconclusive, so the next one runs, and a silent socket is still replaced.
+  client.ensureConnected({ verify: true });
+  await vi.advanceTimersByTimeAsync(3_000);
+  expect(attempts).toBe(2);
+  expect(daemon.closesFromClient()).toEqual([
+    { code: 1001, reason: "Connection verification failed" },
+  ]);
+});
+
 test("an obsolete foreground probe cannot close a replacement connection", async () => {
   useHeartbeatClock();
   const first = new FakeDaemon();
@@ -4928,6 +4973,55 @@ test("sends explicit shutdown_server_request via shutdownServer", async () => {
     clientId: "clsk_unit_test",
     requestId: "req-shutdown-1",
   });
+});
+
+async function connectGatewayClient(features: Record<string, boolean>) {
+  const mock = createMockTransport();
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "gateway-binding",
+    logger: createMockLogger(),
+    reconnect: { enabled: false },
+    transportFactory: () => mock.transport,
+  });
+  clients.push(client);
+  const connecting = client.connect();
+  mock.triggerOpen({ features });
+  await connecting;
+  return { client, mock };
+}
+
+const gatewayBindingInput = {
+  creationId: "2988c6d5-726c-4868-b2b0-dba5c350878b",
+  name: "Test gateway",
+  address: "http://gateway.example.test",
+  plainHttp: true,
+};
+
+test("does not send model gateway binding requests to older hosts", async () => {
+  const { client, mock } = await connectGatewayClient({});
+  await expect(client.createGatewayAccount(gatewayBindingInput)).rejects.toThrow("Update the host");
+  expect(mock.sent).toEqual([]);
+});
+
+test("sends a key-free gateway binding request and reads its correlated response", async () => {
+  const { client, mock } = await connectGatewayClient({ gatewayAccountCreation: true });
+  const pending = client.createGatewayAccount(gatewayBindingInput);
+  const sent = parseSentFrame(mock.sent[0]);
+  expect(sent).toEqual({
+    type: "provider.gateway.create_account.request",
+    requestId: expect.any(String),
+    ...gatewayBindingInput,
+  });
+  const payload = {
+    requestId: sent.requestId,
+    providerId: `gateway-account-${gatewayBindingInput.creationId}`,
+    name: "Canonical name",
+  };
+  mock.triggerMessage(
+    wrapSessionMessage({ type: "provider.gateway.create_account.response", payload }),
+  );
+  await expect(pending).resolves.toEqual(payload);
 });
 
 test("idle restart refuses an older daemon before sending any restart command", async () => {

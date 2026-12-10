@@ -18,32 +18,46 @@ import { createTestPaseoDaemon } from "./paseo-daemon.js";
 
 const HOME_ID = "11111111-1111-4111-8111-111111111111";
 const STUDIO_ID = "22222222-2222-4222-8222-222222222222";
+const SPARE_ID = "33333333-3333-4333-8333-333333333333";
 export const ACCOUNT_ORDER_FIXTURE_MODEL = "claude-opus-4-6";
 
 interface FixtureQuota {
   homeRemaining: number;
   studioRemaining: number;
+  /** Spare's extra usage; on by default, which makes it a paid route. */
+  spareExtraUsage?: "Enabled" | "Disabled";
 }
 
 /** Synthetic Max readings with extra usage off; the test sets each account's remaining share. */
-function fixtureUsage({ homeRemaining, studioRemaining }: FixtureQuota): ProviderUsageListResult {
+function fixtureUsage({
+  homeRemaining,
+  studioRemaining,
+  spareExtraUsage = "Enabled",
+}: FixtureQuota): ProviderUsageListResult {
   const now = Date.now();
   const fetchedAt = new Date(now).toISOString();
   const resetsAt = new Date(now + 90 * 60_000).toISOString();
   const accounts = [
     { providerId: "claude", displayName: "Home", remainingPct: homeRemaining },
     { providerId: "claude-studio", displayName: "Studio", remainingPct: studioRemaining },
+    // Extra usage on makes Spare a paid route: never automatic, only an explicit owner choice.
+    {
+      providerId: "claude-spare",
+      displayName: "Spare",
+      remainingPct: 60,
+      extraUsage: spareExtraUsage,
+    },
   ];
   return {
     fetchedAt,
-    providers: accounts.map(({ providerId, displayName, remainingPct }) => ({
+    providers: accounts.map(({ providerId, displayName, remainingPct, extraUsage }) => ({
       providerId,
       displayName,
       status: "available",
       planLabel: "Max 20x",
       fetchedAt,
       windows: [{ id: "weekly", label: "Weekly", remainingPct, resetsAt }],
-      details: [{ id: "extra_usage", label: "Extra usage", value: "Disabled" }],
+      details: [{ id: "extra_usage", label: "Extra usage", value: extraUsage ?? "Disabled" }],
     })),
   };
 }
@@ -81,7 +95,14 @@ function fixtureBinding(fixtureRoot: string, id: string, label: string) {
  * An isolated Host with two synthetic Claude subscriptions, Home then Studio in the owner's
  * order, and an owner browser connected over the real WebSocket. The thread starts on Home.
  */
-export async function startAccountOrderHost(options: { studio?: TestAgentClientOptions } = {}) {
+export async function startAccountOrderHost(
+  options: {
+    studio?: TestAgentClientOptions;
+    /** Adds Spare, a paid account, last in the order. */
+    spare?: TestAgentClientOptions;
+    afterLast?: "wait" | "ask";
+  } = {},
+) {
   const fixtureRoot = await mkdtemp(path.join(tmpdir(), "account-order-host-demo-"));
   const workspace = path.join(fixtureRoot, "workspace");
   const staticDir = path.join(fixtureRoot, "static");
@@ -103,13 +124,17 @@ export async function startAccountOrderHost(options: { studio?: TestAgentClientO
   });
   advertiseFixtureModel(home, modelSpec);
   advertiseFixtureModel(studio, modelSpec);
+  const spare = options.spare
+    ? createTestAgentClient("claude-spare", { supportsMcpServers: true, ...options.spare })
+    : null;
+  if (spare) advertiseFixtureModel(spare, modelSpec);
   let host: Awaited<ReturnType<typeof createTestPaseoDaemon>> | undefined;
   let browser: DaemonClient | undefined;
   const close = async () => {
     await browser?.close();
     await host?.close();
     vi.restoreAllMocks();
-    await rm(fixtureRoot, { force: true, recursive: true });
+    await rm(fixtureRoot, { force: true, recursive: true, maxRetries: 5, retryDelay: 100 });
   };
   try {
     host = await createTestPaseoDaemon({
@@ -118,15 +143,34 @@ export async function startAccountOrderHost(options: { studio?: TestAgentClientO
       cleanup: false,
       mcpEnabled: false,
       pluginsEnabled: false,
-      agentClients: { ...createTestAgentClients(), claude: home, "claude-studio": studio },
+      agentClients: {
+        ...createTestAgentClients(),
+        claude: home,
+        "claude-studio": studio,
+        ...(spare ? { "claude-spare": spare } : {}),
+      },
       providerOverrides: {
         codex: { enabled: false },
         copilot: { enabled: false },
         opencode: { enabled: false },
         pi: { enabled: false },
         omp: { enabled: false },
-        claude: fixtureBinding(fixtureRoot, HOME_ID, "Home"),
-        "claude-studio": { ...fixtureBinding(fixtureRoot, STUDIO_ID, "Studio"), extends: "claude" },
+        // The Settings order: family rank, then each account's place over 100.
+        claude: { ...fixtureBinding(fixtureRoot, HOME_ID, "Home"), order: 0 },
+        "claude-studio": {
+          ...fixtureBinding(fixtureRoot, STUDIO_ID, "Studio"),
+          extends: "claude",
+          order: 0.01,
+        },
+        ...(spare
+          ? {
+              "claude-spare": {
+                ...fixtureBinding(fixtureRoot, SPARE_ID, "Spare"),
+                extends: "claude",
+                order: 0.02,
+              },
+            }
+          : {}),
       },
     });
     browser = new DaemonClient({
@@ -136,21 +180,13 @@ export async function startAccountOrderHost(options: { studio?: TestAgentClientO
     });
     await browser.connect();
     await browser.fetchAgents({ subscribe: {} });
-    await browser.setAccountOrder(
-      {
-        version: 1,
-        enabled: true,
-        rows: [
-          { account: `installation-account/${HOME_ID}` },
-          { account: `installation-account/${STUDIO_ID}` },
-        ],
-        afterLast: "wait",
-      },
-      null,
-    );
+    // The shared "Move in order" setting, as a coordinator projects it.
+    await browser.patchDaemonConfig({
+      accountOrderMoves: { enabled: true, afterLast: options.afterLast ?? "wait" },
+    });
     await browser.refreshProvidersSnapshot({
       cwd: workspace,
-      providers: ["claude", "claude-studio"],
+      providers: ["claude", "claude-studio", ...(spare ? ["claude-spare"] : [])],
     });
     const agent = await browser.createAgent({
       provider: "claude",

@@ -14,6 +14,7 @@ import type {
   SourceContribution,
   SourceUpdate,
 } from "@getpaseo/protocol/execution-installation";
+import { gitProcessEnv } from "../../utils/git-process-env.js";
 
 const execute = promisify(execFile);
 class AmbiguousSourceHistory extends Error {}
@@ -90,7 +91,12 @@ export async function prepareSourceBatch(
     repository,
     ...args,
   ];
-  const gitOptions = { env, cwd: temporary, timeout: 120_000, maxBuffer: 16 * 1024 * 1024 };
+  const gitOptions = {
+    env: await gitProcessEnv({ cwd: temporary, env, locationArgs: ["--git-dir", repository] }),
+    cwd: temporary,
+    timeout: 120_000,
+    maxBuffer: 16 * 1024 * 1024,
+  };
   // Runs git with stdin. Per-file loops spawned hundreds of git processes per batch.
   const gitInput = async (args: string[], stdin: string | Buffer) => {
     const run = execute("git", gitArgs(args), { ...gitOptions, encoding: "buffer" });
@@ -123,7 +129,10 @@ export async function prepareSourceBatch(
   const contributions = structuredClone(input.contributions);
   const integrationFailures = new Set<string>();
   try {
-    await execute("git", ["init", "--bare", "--template=", repository], { env, timeout: 15_000 });
+    await execute("git", ["init", "--bare", "--template=", repository], {
+      env: await gitProcessEnv({ cwd: temporary, env }),
+      timeout: 15_000,
+    });
     // Uploaded attributes cannot select custom or union merge drivers. Unspecified
     // merge uses Git's normal text/binary detection and reports unresolved conflicts.
     mkdirSync(path.join(repository, "info"), { recursive: true });

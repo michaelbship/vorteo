@@ -1,6 +1,11 @@
 import { SidebarStateStore } from "./sidebar-state/store.js";
 import { dashboardScopedHistoryAvailable } from "./dashboard-scope-history.js";
 import { bootstrapReviewFeatures } from "./execution-installation/coordinator-bootstrap-session.js";
+import {
+  containerMarkerPresent,
+  daemonEnvironmentRuntime,
+  daemonRunsNoChats,
+} from "./execution-installation/network-mode.js";
 import { serializeLegacyChecklistMessage } from "./agent/task-checklist/compatibility.js";
 import { QueueAttachmentStore } from "./message-queue/attachments.js";
 import { createAgentQueueDelivery } from "./message-queue/agent-delivery.js";
@@ -135,7 +140,6 @@ import {
 import { ProviderUsageService } from "../services/quota-fetcher/service.js";
 import type { ProviderQuotaObservationService } from "../services/quota-fetcher/governor-service.js";
 import { ProviderResetService } from "../services/quota-fetcher/reset-service.js";
-import type { AccountOrderStore } from "./agent/account-order/store.js";
 import type { AccountOrderStatus } from "@getpaseo/protocol/account-order";
 import { ResetCreditStore } from "../services/quota-fetcher/reset-store.js";
 import { getProcessMemoryDiagnostics, getProcessUptimeSeconds } from "./process-diagnostics.js";
@@ -236,8 +240,6 @@ interface WebSocketServerConfig {
   daemonStatusRpc?: boolean;
   relayConfig?: boolean;
   startPaused?: boolean;
-  /** The owner's account order, shared with the daemon that moves threads along it. */
-  accountOrderStore?: AccountOrderStore;
   readAccountOrderStatus?: (model?: string) => Promise<AccountOrderStatus>;
 }
 
@@ -711,9 +713,9 @@ export class VoiceAssistantWebSocketServer {
     | ((workspaceId: string, oldBranch: string | null, newBranch: string | null) => void)
     | null;
   private serverCapabilities: ServerCapabilities | undefined;
+  private containerMarker: boolean | undefined;
   private readonly coordinatorBootstrap: SessionOptions["coordinatorBootstrap"];
   private readonly maintenanceRestart: SessionOptions["maintenanceRestart"];
-  private readonly accountOrderStore: AccountOrderStore | undefined;
   private readonly readAccountOrderStatus:
     | ((model?: string) => Promise<AccountOrderStatus>)
     | undefined;
@@ -816,12 +818,16 @@ export class VoiceAssistantWebSocketServer {
     this.workspaceSetupRuntime = workspaceSetupRuntime;
     this.coordinatorBootstrap = wsConfig.coordinatorBootstrap;
     this.maintenanceRestart = wsConfig.maintenanceRestart;
-    this.accountOrderStore = wsConfig.accountOrderStore;
     this.readAccountOrderStatus = wsConfig.readAccountOrderStatus;
     this.advertiseDaemonStatusRpc = wsConfig.daemonStatusRpc !== false;
     this.advertiseRelayConfig = wsConfig.relayConfig !== false;
     this.connectionLifecycle = wsConfig.startPaused === true ? "starting" : "accepting";
     this.serverId = serverId;
+    // Read once at startup; until then `environmentRuntime` is omitted where it needs the answer.
+    void containerMarkerPresent().then((present) => {
+      this.containerMarker = present;
+      return present;
+    });
     this.daemonVersion = requireDaemonVersion(daemonVersion);
     this.credentialSource = auth;
     this.daemonRuntimeConfig = daemonRuntimeConfig;
@@ -2129,7 +2135,6 @@ export class VoiceAssistantWebSocketServer {
       providerQuotaObservationService: this.providerQuotaObservationService,
       providerResetService: this.providerResetService,
       providerLoginService: this.providerLoginService,
-      accountOrderStore: this.accountOrderStore,
       readAccountOrderStatus: this.readAccountOrderStatus,
       hubExecutionAgents: options.hubExecutionAgents,
       hubRelationships: options.hubRelationships,
@@ -2463,6 +2468,22 @@ export class VoiceAssistantWebSocketServer {
     connection.session.setHostSource(sourceId);
   }
 
+  /** What this daemon says about itself for the installation coordinator's checks. */
+  private environmentReport(): Pick<
+    ServerInfoStatusPayload,
+    "environmentRuntime" | "chatsRefused"
+  > {
+    const environmentRuntime = daemonEnvironmentRuntime(process.env, this.containerMarker);
+    return {
+      // COMPAT(environmentRuntime): added 2026-12-09. The installation coordinator compares
+      // this with its own configuration before it treats the environment as Docker Dev.
+      ...(environmentRuntime ? { environmentRuntime } : {}),
+      // COMPAT(chatsRefused): added 2026-12-09. Sent only when true; the coordinator checks it
+      // against host.chats before it treats this daemon as a Host that runs no chats.
+      ...(daemonRunsNoChats(process.env) ? { chatsRefused: true } : {}),
+    };
+  }
+
   /**
    * Offered, with the account's name, only to a connection that could run a command: the
    * owner's app, signed in with the daemon password, connected directly.
@@ -2504,6 +2525,7 @@ export class VoiceAssistantWebSocketServer {
       ...(this.daemonRuntimeConfig?.projectsFolder
         ? { projectsRoot: this.daemonRuntimeConfig.projectsFolder.root }
         : {}),
+      ...this.environmentReport(),
       ...(this.serverCapabilities ? { capabilities: this.serverCapabilities } : {}),
       ...ownerCommand.account,
       features: {
@@ -2560,6 +2582,8 @@ export class VoiceAssistantWebSocketServer {
         providersSnapshot: true,
         // COMPAT(providerQuotaObservation): added in v0.7.2, remove gate after 2027-03-14.
         providerQuotaObservation: true,
+        // COMPAT(gatewayTest): added 2026-12-09, remove gate after 2027-06-09.
+        gatewayTest: true,
         scheduleConfigurationRevision: true,
         // Policy-aware scheduling fails closed when its execution backend is unavailable.
         scheduleQuotaPolicy: true,
@@ -2698,12 +2722,12 @@ export class VoiceAssistantWebSocketServer {
         providerUsageList: true,
         providerResetManagement: true,
         providerResetCreditSelection: true,
-        // COMPAT(accountOrder): added 2026-12-08, remove gate after 2027-06-08.
-        accountOrder: this.accountOrderStore !== undefined,
         // COMPAT(accountOrderStatus): added 2026-12-09, remove gate after 2027-06-09.
         accountOrderStatus: this.readAccountOrderStatus !== undefined,
         codexAccountCreation: true,
         claudeAccountCreation: true,
+        gatewayAccountCreation: true,
+        installationGatewayAccounts: true,
         claudeFullSignIn: true,
         // COMPAT(claudeSignInUpgrade): added after v26.11.206, remove gate after 2027-05-02.
         claudeSignInUpgrade: true,
@@ -2716,6 +2740,7 @@ export class VoiceAssistantWebSocketServer {
         codexLegacySessionHold: true,
         providerSecretDelivery: true,
         speechSecretDelivery: true,
+        gatewayKeyDelivery: true,
         providerCredentialRemoval: true,
         providerOrdering: true,
         providerAccountLogin: Object.values(

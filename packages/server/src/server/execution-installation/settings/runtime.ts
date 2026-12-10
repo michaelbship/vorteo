@@ -1,6 +1,20 @@
 import { validateProviderAccountSetup } from "./providers.js";
+import {
+  ACCOUNT_ORDER_MOVES_SETTINGS_FILE,
+  holdsAccountOrderMoves,
+  mergeAccountOrderMoves,
+  parseHeldAccountOrderMoves,
+  splitAccountOrderMoves,
+  withoutAccountOrderMoves,
+} from "./account-order-moves-file.js";
 import type { InstallationProvider } from "@getpaseo/protocol/installation-provider";
 import { InstallationSkillPackages } from "./skill-packages.js";
+import {
+  createGatewayDefinitionsStore,
+  GATEWAY_DEFINITIONS_FILE,
+  mergeGatewayDefinitions,
+  splitGatewayDefinitions,
+} from "./gateway-definitions-file.js";
 import {
   collectInstallationSkills,
   installationSkillsSettled,
@@ -14,7 +28,15 @@ import type {
 import { projectInstallationPlugins } from "./plugins.js";
 import type { InstallationPlugin } from "@getpaseo/protocol/plugin-installation";
 import { randomUUID } from "node:crypto";
-import { closeSync, existsSync, fsyncSync, openSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  closeSync,
+  existsSync,
+  fsyncSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  writeFileSync,
+} from "node:fs";
 import path from "node:path";
 import { setInterval } from "node:timers/promises";
 import type { Logger } from "pino";
@@ -44,11 +66,42 @@ function syncFileAndDirectory(file: string): void {
   }
 }
 
+/** The gateway definitions file beside `state.json`; see gateway-definitions-file.ts. */
+export function gatewayDefinitionsStore(directory: string, warn?: (message: string) => void) {
+  const file = path.join(directory, GATEWAY_DEFINITIONS_FILE);
+  return createGatewayDefinitionsStore(
+    {
+      read: () => (existsSync(file) ? readFileSync(file, "utf8") : null),
+      write(text) {
+        writePrivateFileAtomicSync(file, text);
+        syncFileAndDirectory(file);
+      },
+      moveAside() {
+        // One marker name; a second incident while the first copy is still there keeps both.
+        const marker = `${file}.unreadable`;
+        const target = existsSync(marker)
+          ? `${marker}-${new Date().toISOString().replaceAll(":", "-")}`
+          : marker;
+        renameSync(file, target);
+        syncFileAndDirectory(target);
+        return target;
+      },
+      movedAside: () => existsSync(`${file}.unreadable`),
+    },
+    warn,
+  );
+}
+
 /** directory belongs to the protected installation, outside guest writable mounts. */
-export function createSettingsJournal(directory: string): SettingsJournal {
+export function createSettingsJournal(
+  directory: string,
+  warn?: (message: string) => void,
+): SettingsJournal {
   ensurePrivateDirectory(directory);
   syncFileAndDirectory(directory);
   const file = path.join(directory, "state.json");
+  const movesFile = path.join(directory, ACCOUNT_ORDER_MOVES_SETTINGS_FILE);
+  const gateways = gatewayDefinitionsStore(directory, warn);
   const packages = new InstallationSkillPackages(path.join(directory, "skill-packages"));
   return {
     validateSkillCatalog(definitions) {
@@ -56,19 +109,55 @@ export function createSettingsJournal(directory: string): SettingsJournal {
     },
     read() {
       if (!existsSync(file)) return null;
-      return InstallationSettingsSnapshotSchema.parse(JSON.parse(readFileSync(file, "utf8")));
+      const text = readFileSync(file, "utf8");
+      const stored = InstallationSettingsSnapshotSchema.parse(JSON.parse(text));
+      // Gateways first: their entry is keyed to the exact state.json text, which holds neither
+      // the gateways nor the account order setting.
+      const withGateways = mergeGatewayDefinitions(
+        stored,
+        gateways.entryFor(text, stored.revision),
+      );
+      const held = parseHeldAccountOrderMoves(
+        existsSync(movesFile) ? readFileSync(movesFile, "utf8") : null,
+      );
+      return mergeAccountOrderMoves(withGateways, held);
     },
+    gatewaysUnavailable: () => gateways.unavailable(),
     write(snapshot) {
       const validated = InstallationSettingsSnapshotSchema.parse(snapshot);
-      writePrivateFileAtomicSync(file, JSON.stringify(validated, null, 2));
+      // Take the account order setting out first, then the gateways, so the gateway entry is
+      // keyed to the final state.json text, which holds neither (each in its own file).
+      const { state: withoutMoves, held } = splitAccountOrderMoves(validated);
+      const { state, entry } = splitGatewayDefinitions(withoutMoves);
+      const text = JSON.stringify(state, null, 2);
+      const commit = gateways.prepare(
+        entry,
+        text,
+        existsSync(file) ? readFileSync(file, "utf8") : null,
+      );
+      // The setting is written before state.json, so state.json never names a value the file
+      // lacks. Installations that never set it get no file; a cleared value is written as cleared.
+      if (holdsAccountOrderMoves(held) || existsSync(movesFile)) {
+        writePrivateFileAtomicSync(movesFile, JSON.stringify(held, null, 2));
+        syncFileAndDirectory(movesFile);
+      }
+      writePrivateFileAtomicSync(file, text);
       syncFileAndDirectory(file);
+      commit?.();
     },
     backup(backup) {
-      const validated = SettingsBackupSchema.parse(backup);
+      // KNOWN-LIMITATION(account-order-moves-backups): backups drop the "Move in order" setting
+      // so an older coordinator can always read them; accepted because the live value is kept in
+      // its own file and the backups exist to recover policy differences; to close: keep a copy
+      // beside each backup.
+      const validated = SettingsBackupSchema.parse(withoutAccountOrderMoves(backup));
       const backups = path.join(directory, "backups");
       ensurePrivateDirectory(backups);
       const receipt = path.join(backups, `${randomUUID()}.json`);
-      writeFileSync(receipt, JSON.stringify(validated, null, 2), { mode: 0o600, flag: "wx" });
+      writeFileSync(receipt, JSON.stringify(validated, null, 2), {
+        mode: 0o600,
+        flag: "wx",
+      });
       syncFileAndDirectory(receipt);
     },
   };
@@ -80,9 +169,10 @@ export function createInstallationSettings(
   // The coordinator passes shared connections; see daemon-connections.ts.
   connect: (kind: ExecutionEnvironmentKind) => Promise<DaemonClient> = (kind) =>
     connectInstallationDaemon(config, kind),
+  warn?: (message: string) => void,
 ): InstallationSettingsService {
   const assertReady = createInstallationRegistrationAdmission(config, assertRegistrationReadiness);
-  const journal = createSettingsJournal(path.join(config.stateDir, "shared-settings"));
+  const journal = createSettingsJournal(path.join(config.stateDir, "shared-settings"), warn);
   const packages = new InstallationSkillPackages(
     path.join(config.stateDir, "shared-settings/skill-packages"),
   );
@@ -122,17 +212,33 @@ export function createInstallationSettings(
           const setup = definition.accountSetup;
           if (!setup || !Object.hasOwn(definition.bindings, environment.serverId)) continue;
           const features = client.getLastServerInfoMessage()?.features;
-          const capability =
-            setup.provider === "codex" ? "codexAccountCreation" : "claudeAccountCreation";
+          // An older daemon never receives gateway definitions (see the projection filter
+          // below), so its binding waits for an update instead of holding back every other
+          // shared setting for this environment.
+          if (setup.provider === "gateway" && features?.installationGatewayAccounts !== true)
+            continue;
+          const accountCapability = {
+            codex: "codexAccountCreation",
+            claude: "claudeAccountCreation",
+            gateway: "installationGatewayAccounts",
+          } as const;
           if (
             features?.installationSettingsAuthority !== true ||
-            features[capability] !== true ||
+            features[accountCapability[setup.provider]] !== true ||
             (setup.signIn === "full" && features.claudeFullSignIn !== true)
           )
             throw new Error("Update the daemon before creating shared account bindings.");
           const name = definition.policy.label ?? setup.provider;
           assertCurrent();
-          if (setup.provider === "codex") await client.createCodexAccount(setup.creationId, name);
+          if (setup.provider === "gateway")
+            await client.createGatewayAccount({
+              creationId: setup.creationId,
+              name,
+              address: setup.address,
+              ...(setup.plainHttp ? { plainHttp: true } : {}),
+            });
+          else if (setup.provider === "codex")
+            await client.createCodexAccount(setup.creationId, name);
           // A setup-token binding whose definition was upgraded switches to full sign-in in place.
           else if (setup.signIn === "full" && features.claudeSignInUpgrade === true)
             await client.upgradeClaudeAccount(setup.creationId, name);
@@ -183,6 +289,21 @@ export function createInstallationSettings(
           },
           definitions,
           packages,
+        );
+      } finally {
+        await client.close();
+      }
+    },
+    async supportsGatewayAccounts() {
+      assertReady(environment.kind === "host" ? "host" : "container-daemon");
+      const client = await connect(environment.kind);
+      try {
+        const features = client.getLastServerInfoMessage()?.features;
+        return (
+          features?.installationSettingsAuthority === true &&
+          features.installationGatewayAccounts === true &&
+          features.gatewayAccountCreation === true &&
+          features.gatewayKeyDelivery === true
         );
       } finally {
         await client.close();
@@ -291,6 +412,21 @@ export function createInstallationSettings(
             throw new Error("Skill selection still needs review or reconciliation.");
         }
         assertCurrent();
+        const projection = patch.installationProviderPolicy;
+        if (
+          projection &&
+          client.getLastServerInfoMessage()?.features?.installationGatewayAccounts !== true
+        ) {
+          patch = {
+            ...patch,
+            installationProviderPolicy: {
+              ...projection,
+              definitions: projection.definitions.filter(
+                (provider) => provider.accountSetup?.provider !== "gateway",
+              ),
+            },
+          };
+        }
         return (await client.patchDaemonConfig(patch)).config;
       } finally {
         await client.close();

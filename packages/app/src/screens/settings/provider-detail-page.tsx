@@ -73,6 +73,7 @@ import {
 import type { ProviderSecretsStatus } from "@getpaseo/protocol/provider-secrets";
 import { SettingsInput } from "@/components/settings";
 import { settingsStyles } from "@/styles/settings";
+import { AccountOrderSettings } from "./account-order-settings";
 import { hoverStyle } from "@/styles/hover";
 import { isWeb } from "@/constants/platform";
 import type { Theme } from "@/styles/theme";
@@ -423,6 +424,7 @@ function ConnectionsSection({
           </View>
         </AdaptiveModalSheet>
       ) : null}
+      <AccountOrderSettings family={family} snapshot={snapshot} busy={busy} save={save} />
       <AddConnectionSheet visible={adding} environments={environments} onClose={closeAdd} />
       {currentDetails ? (
         <EnvironmentAccessSheet
@@ -1449,7 +1451,7 @@ function RemoveProviderRow({
       expectedRevision: snapshot.revision,
       settings: {
         providerDefinitions: snapshot.settings.providerDefinitions?.map((entry) =>
-          entry.providerType === family.id
+          entry.providerType === family.id && entry.accountSetup?.provider !== "gateway"
             ? {
                 ...entry,
                 removed: true,

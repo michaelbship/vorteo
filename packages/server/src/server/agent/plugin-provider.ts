@@ -1385,6 +1385,11 @@ class PluginAgentSession implements AgentSession {
     return () => this.bridge.canStopRuntime();
   }
 
+  /** A plugin's runtime safety answer also holds idle release, for its background work. */
+  get canReleaseIdleRuntime(): (() => Promise<boolean>) | undefined {
+    return this.canStopRuntime;
+  }
+
   async getRuntimeInfo() {
     return {
       provider: this.provider,

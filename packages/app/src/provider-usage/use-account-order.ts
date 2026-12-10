@@ -1,55 +1,31 @@
-import { useCallback, useMemo, useState } from "react";
-import { useQueryClient } from "@tanstack/react-query";
-import {
-  AccountOrderSchema,
-  type AccountOrder,
-  type AccountOrderState,
-} from "@getpaseo/protocol/account-order";
+import { useMemo } from "react";
+import type { AccountOrderStatus } from "@getpaseo/protocol/account-order";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { useFetchQuery } from "@/data/query";
 import { useHostFeature } from "@/runtime/host-features";
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 
-type OrderClient = Pick<DaemonClient, "getAccountOrder" | "setAccountOrder">;
+type StatusClient = Pick<DaemonClient, "getAccountOrderStatus">;
 
-export function accountOrderQueryKey(serverId: string | null) {
-  return ["accountOrder", serverId] as const;
+export function accountOrderStatusQueryKey(serverId: string | null) {
+  return ["accountOrderStatus", serverId] as const;
 }
 
-/** The stored order this app can edit; a later version or a broken file reads as unusable. */
-export interface AccountOrderReading {
-  order: AccountOrder | null;
-  revision: number | null;
-  /** Why the stored order cannot be used or edited here; null when it can. */
-  problem: string | null;
-}
-
-export function readAccountOrderState(state: AccountOrderState): AccountOrderReading {
-  if (state.problem) return { order: null, revision: state.revision, problem: state.problem };
-  if (state.order === null) return { order: null, revision: state.revision, problem: null };
-  const parsed = AccountOrderSchema.safeParse(state.order);
-  if (!parsed.success) {
-    return {
-      order: null,
-      revision: state.revision,
-      problem: "This order was saved by a newer Vorteo. Update this app to change it.",
-    };
-  }
-  return { order: parsed.data, revision: state.revision, problem: null };
-}
-
-export function accountOrderQueryOptions(input: {
+export function accountOrderStatusQueryOptions(input: {
   serverId: string | null;
-  client: OrderClient | null;
+  client: StatusClient | null;
   enabled: boolean;
 }) {
   return {
-    queryKey: accountOrderQueryKey(input.serverId),
-    queryFn: async () => {
+    queryKey: accountOrderStatusQueryKey(input.serverId),
+    queryFn: async (): Promise<AccountOrderStatus> => {
       if (!input.client) throw new Error("Host unavailable");
-      return readAccountOrderState(await input.client.getAccountOrder());
+      const { requestId: _requestId, ...status } = await input.client.getAccountOrderStatus();
+      return status;
     },
     enabled: input.enabled,
+    // The move rule's view changes with usage readings, which refresh every minute.
+    refetchInterval: input.enabled ? 60_000 : (false as const),
     dataShape: "value" as const,
     staleTimeMs: 30_000,
     retry: false as const,
@@ -57,40 +33,36 @@ export function accountOrderQueryOptions(input: {
   };
 }
 
-export interface UseAccountOrder {
-  /** The host keeps an account order (feature `accountOrder`). */
+export interface UseAccountOrderStatus {
+  /** The host reports what its move rule sees (feature `accountOrderStatus`). */
   supported: boolean;
-  reading: AccountOrderReading | null;
-  loadError: string | null;
-  saving: boolean;
-  saveError: string | null;
-  save: (order: AccountOrder | null) => Promise<boolean>;
+  status: AccountOrderStatus | null;
+  error: string | null;
 }
 
-export function useAccountOrder(serverId: string | null): UseAccountOrder {
+export function useAccountOrderStatus(serverId: string | null): UseAccountOrderStatus {
   const hostId = serverId ?? "";
   const client = useHostRuntimeClient(hostId);
   const connected = useHostRuntimeIsConnected(hostId);
-  const supported = useHostFeature(serverId, "accountOrder");
-  return useAccountOrderWithClient({ serverId, client, connected, supported });
+  const supported = useHostFeature(serverId, "accountOrderStatus");
+  return useAccountOrderStatusWithClient({ serverId, client, connected, supported });
 }
 
-/** The order's read and save against a given host client, for the hook above and fixtures. */
-export function useAccountOrderWithClient({
+/** The status read against a given host client, for the hook above and fixtures. */
+export function useAccountOrderStatusWithClient({
   serverId,
   client,
   connected,
   supported,
 }: {
   serverId: string | null;
-  client: OrderClient | null;
+  client: StatusClient | null;
   connected: boolean;
   supported: boolean;
-}): UseAccountOrder {
-  const cache = useQueryClient();
+}): UseAccountOrderStatus {
   const options = useMemo(
     () =>
-      accountOrderQueryOptions({
+      accountOrderStatusQueryOptions({
         serverId,
         client,
         enabled: Boolean(serverId && client && connected && supported),
@@ -98,39 +70,9 @@ export function useAccountOrderWithClient({
     [serverId, client, connected, supported],
   );
   const query = useFetchQuery(options);
-  const [saving, setSaving] = useState(false);
-  // A refused save's message, kept only while the order it reloaded is the one on screen.
-  const [failure, setFailure] = useState<{ message: string; revision: number | null } | null>(null);
-  const revision = query.data?.revision ?? null;
-  const save = useCallback(
-    async (order: AccountOrder | null) => {
-      if (!client) return false;
-      setSaving(true);
-      setFailure(null);
-      try {
-        const next = readAccountOrderState(await client.setAccountOrder(order, revision));
-        cache.setQueryData(options.queryKey, next);
-        return true;
-      } catch (error) {
-        // A stale revision means another device changed it: show theirs before trying again.
-        const message = error instanceof Error ? error.message : String(error);
-        await cache.invalidateQueries({ queryKey: options.queryKey });
-        const reloaded = cache.getQueryData<AccountOrderReading>(options.queryKey);
-        setFailure({ message, revision: reloaded?.revision ?? null });
-        return false;
-      } finally {
-        setSaving(false);
-      }
-    },
-    [cache, client, options.queryKey, revision],
-  );
   return {
     supported,
-    reading: query.data ?? null,
-    loadError: query.error ? query.error.message : null,
-    saving,
-    saveError:
-      failure && failure.revision === (query.data?.revision ?? null) ? failure.message : null,
-    save,
+    status: query.data ?? null,
+    error: query.error ? query.error.message : null,
   };
 }

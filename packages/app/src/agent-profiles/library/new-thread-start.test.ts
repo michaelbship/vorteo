@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { chooseNewThreadStart, newThreadConfigurationReady } from "./new-thread-start";
+import {
+  chooseNewThreadStart,
+  newThreadConfigurationReady,
+  orderedProvidersFromStatus,
+} from "./new-thread-start";
 
 const base = {
   availableProfileIds: ["shared-profile/claude/fable-h", "shared-profile/codex/fast-worker"],
@@ -81,5 +85,29 @@ describe("when Send is ready on a new thread", () => {
       false,
     );
     expect(newThreadConfigurationReady({ availableProviders })).toBe(false);
+  });
+});
+
+describe("the order from the host's account-order status", () => {
+  // The status rows follow the owner's order, which need not match provider id order.
+  const rows = [
+    { providerId: "claude-zeta", account: "acct-z" },
+    { providerId: null, account: "acct-gone" },
+    { providerId: "claude-alpha", account: "acct-a" },
+  ];
+
+  it("keeps the rows' order and skips rows naming no account here", () => {
+    expect(orderedProvidersFromStatus(rows)).toEqual(["claude-zeta", "claude-alpha"]);
+    expect(orderedProvidersFromStatus(null)).toEqual([]);
+  });
+
+  it("starts a brand-new install on the first row, not the first provider id", () => {
+    expect(
+      chooseNewThreadStart({
+        availableProfileIds: [],
+        orderedProviders: orderedProvidersFromStatus(rows),
+        availableProviders: ["claude-alpha", "claude-zeta"],
+      }),
+    ).toEqual({ kind: "first-account", provider: "claude-zeta" });
   });
 });

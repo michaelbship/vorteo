@@ -452,6 +452,19 @@ export class AgentManagerShuttingDownError extends Error {
   }
 }
 
+/**
+ * Thrown by a daemon configured to run no chats (the core's Host daemon, `PASEO_NO_CHATS`). It
+ * holds no provider client, so no request path can start or resume a provider session on it.
+ */
+export class ChatsRefusedError extends Error {
+  constructor() {
+    super(
+      "This daemon runs no chats (PASEO_NO_CHATS is set). Start the chat in a room environment instead.",
+    );
+    this.name = "ChatsRefusedError";
+  }
+}
+
 export { isRestartHoldError, RestartHoldError } from "./restart-hold.js";
 
 export interface RestartCheckpointDeadline {
@@ -798,6 +811,11 @@ function pickPermissionContext(
 }
 
 export interface AgentManagerOptions {
+  /**
+   * The daemon runs no chats: it keeps no provider client and refuses every chat. Set from
+   * `daemonRunsNoChats(process.env)` for the core's Host daemon.
+   */
+  runsNoChats?: boolean;
   /** Overrides PERMISSION_OWNER_ESCALATION_MS; for tests. */
   permissionOwnerEscalationMs?: number;
   getSharedProviderConfig?: () => MutableDaemonConfig;
@@ -1418,6 +1436,11 @@ export class AgentManager {
   private readonly manualQuotaOverrideAgents = new Set<string>();
   private accountQuotaGate: AccountQuotaGate | null = null;
   private accountOrderTurnPreparer?: (agentId: string) => Promise<void>;
+  /** Applies an answer to a daemon-owned question; null leaves the answer to the thread. */
+  private questionInterceptor?: (
+    agentId: string,
+    input: import("./questions/model.js").OwnerAnswerInput,
+  ) => Promise<import("@getpaseo/protocol/agent-questions").AgentQuestion[] | null>;
   private accountOrderClosedThreads?: AccountOrderClosedThreads;
   /** One load per stop or hold episode keeps closed-thread checks from loading every pass. */
   private readonly accountOrderLoadAttempts = new Set<string>();
@@ -1442,6 +1465,65 @@ export class AgentManager {
   ): void {
     this.accountQuotaGate = gate;
     this.autoResumeEnabledLookup = autoResumeEnabled ?? null;
+  }
+
+  setQuestionInterceptor(interceptor: NonNullable<AgentManager["questionInterceptor"]>): void {
+    this.questionInterceptor = interceptor;
+  }
+
+  /** Writes a question the daemon owns on a thread, whether or not the thread is loaded. */
+  async askDaemonQuestion(
+    agentId: string,
+    mutation: import("@getpaseo/protocol/agent-questions").QuestionMutation,
+  ): Promise<void> {
+    const questions = await this.requireRegistry().mutateQuestions(agentId, mutation);
+    this.refreshLiveQuestions(agentId, questions);
+  }
+
+  /**
+   * Saves the owner's answer to a daemon-owned question. The daemon applies it, so it is marked
+   * delivered at once and never sent into the thread.
+   */
+  async closeDaemonQuestion(
+    agentId: string,
+    input: import("./questions/model.js").OwnerAnswerInput,
+  ): Promise<import("@getpaseo/protocol/agent-questions").AgentQuestion[]> {
+    const registry = this.requireRegistry();
+    await registry.answerQuestion(agentId, input);
+    const questions = await registry.markAnswerDelivered(agentId, input.questionId);
+    this.refreshLiveQuestions(agentId, questions);
+    return structuredClone(questions);
+  }
+
+  /** Records a daemon note in a thread's journal, whether or not the thread is loaded. */
+  async appendDaemonJournal(agentId: string, text: string): Promise<void> {
+    await this.requireRegistry().appendJournal(agentId, { entryId: randomUUID(), text });
+    const agent = this.agents.get(agentId);
+    if (!agent) return;
+    agent.journal = await this.readJournal(agentId);
+    this.emitState(agent, { persist: false });
+  }
+
+  /** Queues the one continuation for a stopped thread under its stop's own key. */
+  async queueAccountOrderContinuation(
+    agentId: string,
+    stopKey: string,
+    text: string,
+  ): Promise<boolean> {
+    const queue = this.messageQueueControl?.queueUsageLimitContinuation;
+    if (!queue) return false;
+    await queue.call(this.messageQueueControl, agentId, stopKey, text);
+    return true;
+  }
+
+  private refreshLiveQuestions(
+    agentId: string,
+    questions: import("@getpaseo/protocol/agent-questions").AgentQuestion[],
+  ): void {
+    const agent = this.agents.get(agentId);
+    if (!agent) return;
+    agent.questions = questions;
+    this.emitState(agent, { persist: false });
   }
 
   setAccountOrderTurnPreparer(
@@ -2502,8 +2584,10 @@ export class AgentManager {
 
   readonly assertWorkspaceArchiveAllowed?: AgentManagerOptions["assertWorkspaceArchiveAllowed"];
   private readonly assertThreadArchiveAllowed?: AgentManagerOptions["assertThreadArchiveAllowed"];
+  private readonly runsNoChats: boolean;
 
   constructor(options: AgentManagerOptions) {
+    this.runsNoChats = options.runsNoChats === true;
     this.permissionOwnerEscalationMs =
       options.permissionOwnerEscalationMs ?? PERMISSION_OWNER_ESCALATION_MS;
     this.getSharedProviderConfig = options.getSharedProviderConfig;
@@ -2563,6 +2647,7 @@ export class AgentManager {
   }
 
   registerClient(provider: AgentProvider, client: AgentClient): void {
+    if (this.runsNoChats) return;
     this.governedClientGenerations.set(
       provider,
       (this.governedClientGenerations.get(provider) ?? 0) + 1,
@@ -2575,10 +2660,12 @@ export class AgentManager {
     clients: ProviderClientMap;
     retiredProviders?: readonly AgentProvider[];
   }): void {
-    const providers = new Set([...this.clients.keys(), ...Object.keys(input.clients)]);
+    // A daemon that runs no chats keeps no client, whatever the registry offers.
+    const clients: ProviderClientMap = this.runsNoChats ? {} : input.clients;
+    const providers = new Set([...this.clients.keys(), ...Object.keys(clients)]);
     for (const provider of providers) {
       if (
-        this.clients.get(provider) !== input.clients[provider] ||
+        this.clients.get(provider) !== clients[provider] ||
         this.providerEnabled.get(provider) !== input.providerDefinitions[provider]?.enabled
       ) {
         this.governedClientGenerations.set(
@@ -2597,7 +2684,7 @@ export class AgentManager {
     }
 
     this.clients.clear();
-    for (const [provider, client] of Object.entries(input.clients)) {
+    for (const [provider, client] of Object.entries(clients)) {
       if (client) {
         this.clients.set(provider, client);
       }
@@ -4952,6 +5039,7 @@ export class AgentManager {
     agentId: string | undefined,
     options: CreateAgentOptions,
   ): Promise<ManagedAgent> {
+    if (this.runsNoChats) throw new ChatsRefusedError();
     const parentId = options.labels?.[PARENT_AGENT_ID_LABEL];
     const parent = parentId
       ? (this.agents.get(parentId) ?? (await this.registry?.get(parentId)))
@@ -7121,6 +7209,7 @@ export class AgentManager {
     const queueBusy =
       snapshot.paused || snapshot.items.length > 0 || Boolean(snapshot.deliveryError);
     if (queueBusy || (await queue.restartContinuationHeld?.(agentId))) return false;
+    if (!(await this.providerAllowsIdleRelease(agentId))) return false;
     // Final check, then reserve the agent in the same synchronous step. Run admission
     // (streamAgent, queued delivery) refuses an agent with a reserved run, so no turn can start
     // on a session while it closes; a refused queue item is delivered after the agent reopens.
@@ -7150,6 +7239,27 @@ export class AgentManager {
    */
   isReleasingRuntime(agentId: string): boolean {
     return this.releasingRuntimes.has(agentId);
+  }
+
+  /**
+   * A provider that opts in keeps an idle runtime whose process still runs background work, so
+   * idleness alone never ends it. A failed or slow answer keeps the runtime until the next pass.
+   */
+  private async providerAllowsIdleRelease(agentId: string): Promise<boolean> {
+    const session = this.agents.get(agentId)?.session;
+    if (!session?.canReleaseIdleRuntime) return true;
+    try {
+      return (
+        (await withTimeout(
+          session.canReleaseIdleRuntime(),
+          10_000,
+          `Idle release check timed out for ${agentId}`,
+        )) === true
+      );
+    } catch (error) {
+      this.logger.warn({ err: error, agentId }, "Idle release check failed; keeping the session");
+      return false;
+    }
   }
 
   private isIdleReleasable(agentId: string, expected?: IdleSessionObservation): boolean {
@@ -8937,6 +9047,8 @@ export class AgentManager {
     agentId: string,
     input: import("./questions/model.js").OwnerAnswerInput,
   ): Promise<import("@getpaseo/protocol/agent-questions").AgentQuestion[]> {
+    const intercepted = await this.questionInterceptor?.(agentId, input);
+    if (intercepted) return intercepted;
     const agent = this.requireAgent(agentId);
     if (!this.messageQueueControl?.queueQuestionAnswer)
       throw new QuestionError("unavailable", "This daemon cannot deliver answers to the thread.");
@@ -13488,6 +13600,7 @@ export class AgentManager {
   }
 
   private requireClient(provider: AgentProvider): AgentClient {
+    if (this.runsNoChats) throw new ChatsRefusedError();
     const client = this.clients.get(provider);
     if (!client) {
       throw new Error(`No client registered for provider '${provider}'`);

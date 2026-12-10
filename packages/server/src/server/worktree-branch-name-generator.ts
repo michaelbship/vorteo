@@ -15,6 +15,7 @@ import { buildAgentBranchNameSeed } from "./agent/prompt-attachments.js";
 import { buildMetadataPrompt } from "../utils/build-metadata-prompt.js";
 import type { WorkspaceGitService } from "./workspace-git-service.js";
 import type { ProviderSnapshotManager } from "./agent/provider-snapshot-manager.js";
+import { strictRepositoryIsolation } from "../utils/repository-isolation.js";
 
 interface BranchNameGeneratorLogger {
   info: (obj: object, msg?: string) => void;
@@ -130,6 +131,9 @@ export async function generateBranchNameFromFirstAgentContext(
       providers,
       persistSession: false,
       logger: options.logger,
+      // Under strict repository isolation this agent gets no tools: its prompt carries text the
+      // repository and the owner wrote.
+      lean: strictRepositoryIsolation(),
       agentConfigOverrides: {
         title: "Branch name generator",
         internal: true,

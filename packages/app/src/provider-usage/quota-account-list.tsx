@@ -14,7 +14,7 @@ import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
 import { usePanelStore } from "@/stores/panel-store";
 
-import { AccountOrderSection } from "./account-order-card";
+import { AccountOrderCard } from "./account-order-card";
 import { bestChoice, rankedRows, type BestChoice, type RankedAccount } from "./best-account";
 import { providerConnectionAction } from "./connection-action";
 import { formatAmount } from "./format";
@@ -34,7 +34,7 @@ import {
 } from "./runway";
 import { DayAxis, LaneLabels, ModelGaps, RunwayLane } from "./runway-lane";
 import { usageTone } from "./tone";
-import { useAccountOrder } from "./use-account-order";
+import { useAccountOrderStatus } from "./use-account-order";
 import type { ProviderUsageTone, ProviderUsageView } from "./types";
 
 const OBSERVED_NOTE = "From last limit message";
@@ -68,10 +68,11 @@ export function QuotaAccountList({
   const choice = useMemo(() => bestChoice(rows, now), [rows, now]);
   const ticks = useMemo(() => dayTicks(now), [now]);
   // While the account order is on, its now and next lines replace Best now; never both.
-  const orderOn = useAccountOrder(serverId).reading?.order?.enabled === true;
+  const { status: order } = useAccountOrderStatus(serverId);
+  const orderOn = order?.enabled === true;
   return (
     <View style={styles.list}>
-      <AccountOrderSection serverId={serverId} accounts={accounts} />
+      {order ? <AccountOrderCard status={order} accounts={accounts} /> : null}
       {choice && !orderOn ? <BestNow choice={choice} /> : null}
       <View style={[taskCardStyles.proseInset, styles.axis]}>
         <DayAxis ticks={ticks} />
