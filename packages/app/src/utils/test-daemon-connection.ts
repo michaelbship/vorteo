@@ -36,6 +36,16 @@ export interface DaemonConnectionDependencies<TClient extends DaemonProbeClient>
   createClient(config: DaemonClientConfig): TClient;
 }
 
+/**
+ * Settings every app connection carries, whether `HostRuntime` creates the client or adopts a
+ * probe as the live connection. Each of those configs spreads this so they cannot drift.
+ */
+export const APP_DAEMON_CLIENT_CONFIG = {
+  clientType: "mobile",
+  // Without wire mode the client library downloads the full catalog on every announcement.
+  providerSnapshots: "wire",
+} as const satisfies Partial<DaemonClientConfig>;
+
 const defaultDaemonConnectionDependencies: DaemonConnectionDependencies<DaemonClient> = {
   getClientId: getOrCreateClientId,
   resolveAppVersion,
@@ -153,8 +163,8 @@ export async function buildClientConfig(
   const clientId = await deps.getClientId();
   const desktopTransportFactory = deps.createDesktopTransportFactory();
   const base = {
+    ...APP_DAEMON_CLIENT_CONFIG,
     clientId,
-    clientType: "mobile" as const,
     appVersion: deps.resolveAppVersion() ?? undefined,
     suppressSendErrors: true,
     ...(serverId ? { expectedServerId: serverId } : {}),

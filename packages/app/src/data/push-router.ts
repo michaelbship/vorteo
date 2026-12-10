@@ -11,7 +11,7 @@ import { shareCheckoutDiff } from "@/git/diff-sharing";
 import { orderCheckoutDiffFiles } from "@/git/diff-order";
 import { daemonConfigQueryKey } from "@/data/daemon-config";
 import { daemonPairingOfferQueryKey } from "@/data/daemon-pairing";
-import { type ProviderSnapshotCache } from "@/data/provider-snapshot-cache";
+import { providerSnapshotCache, type ProviderSnapshotCache } from "@/data/provider-snapshot-cache";
 import {
   normalizeProvidersSnapshotCwd,
   fetchProvidersSnapshot,
@@ -177,6 +177,35 @@ export function invalidateServerDataQueriesAfterReconnect(input: {
   }
 }
 
+const SAME_SNAPSHOT_FRESHNESS_LAG_MS = 60_000;
+
+/**
+ * A push with the hash already published changes only per-provider `fetchedAt`, which feeds an
+ * "updated ... ago" label. Hosts can send several a second, so it is applied only once the
+ * published freshness has fallen a minute behind.
+ */
+function isPublishedProvidersSnapshot(
+  queryClient: QueryClient,
+  queryKey: QueryKey,
+  pushed: ProvidersSnapshotUpdateMessage["payload"],
+): boolean {
+  const state = queryClient.getQueryState<{
+    entries: ProviderSnapshotEntry[];
+    snapshotHash?: string;
+  }>(queryKey);
+  const published = state?.data;
+  if (!published || state.status !== "success" || state.isInvalidated) return false;
+  if (!pushed.snapshotHash || pushed.snapshotHash !== published.snapshotHash) return false;
+  const publishedAt = new Map(published.entries.map((entry) => [entry.provider, entry.fetchedAt]));
+  return Object.entries(pushed.fetchedAt ?? {}).every(([provider, fetchedAt]) => {
+    const current = publishedAt.get(provider);
+    return (
+      current !== undefined &&
+      Date.parse(fetchedAt) - Date.parse(current) < SAME_SNAPSHOT_FRESHNESS_LAG_MS
+    );
+  });
+}
+
 export async function applyProvidersSnapshotUpdate(input: {
   serverId: string;
   queryClient: QueryClient;
@@ -187,6 +216,14 @@ export async function applyProvidersSnapshotUpdate(input: {
   const snapshot = { ...input.message.payload, requestId: "providers_snapshot_update" };
   const cwd = normalizeProvidersSnapshotCwd(snapshot.cwd);
   const queryKey = providersSnapshotQueryKey(input.serverId, cwd);
+  const pushedHash = input.message.payload.snapshotHash;
+  if (
+    pushedHash &&
+    isPublishedProvidersSnapshot(input.queryClient, queryKey, input.message.payload) &&
+    // A body evicted from the cache is still restored by the fetch below.
+    (await (input.cache ?? providerSnapshotCache).readHash(input.serverId, pushedHash))
+  )
+    return;
   const previous = input.queryClient.getQueryData<{ entries: ProviderSnapshotEntry[] }>(queryKey);
   let announcement: typeof snapshot | undefined = snapshot;
   void input.queryClient.cancelQueries({ queryKey, exact: true });
