@@ -9,6 +9,7 @@ import { clearArchiveAgentPending } from "@/hooks/use-archive-agent";
 import { queryClient } from "@/data/query-client";
 import { buildDraftStoreKey } from "@/stores/draft-keys";
 import { useDraftStore } from "@/stores/draft-store";
+import type { PendingPermission } from "@/types/shared";
 import { getInitDeferred, getInitKey, rejectInitDeferred } from "@/utils/agent-initialization";
 import { reduceTurnLiveness, type TurnLivenessTransition } from "@/timeline/turn-liveness";
 
@@ -141,12 +142,22 @@ export class AgentStoreProjection {
   }
 
   replacePendingPermissions(agent: Agent): void {
-    const pending = new Map(useSessionStore.getState().sessions[this.serverId]?.pendingPermissions);
-    for (const [key, entry] of pending) if (entry.agentId === agent.id) pending.delete(key);
+    const current = useSessionStore.getState().sessions[this.serverId]?.pendingPermissions;
+    const pending = new Map(current);
+    const previous: PendingPermission[] = [];
+    for (const [key, entry] of pending) {
+      if (entry.agentId !== agent.id) continue;
+      previous.push(entry);
+      pending.delete(key);
+    }
+    const retained = pending.size;
     for (const request of agent.pendingPermissions) {
       const key = derivePendingPermissionKey(agent.id, request);
       pending.set(key, { key, agentId: agent.id, request });
     }
+    // Every agent update lands here, and a store write runs every selector. The key does not
+    // cover a request's content, so unchanged means the same entries in the same order.
+    if (current && equal(previous, Array.from(pending.values()).slice(retained))) return;
     useSessionStore.getState().setPendingPermissions(this.serverId, pending);
   }
 
