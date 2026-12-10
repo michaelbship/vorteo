@@ -342,13 +342,30 @@ export function createGatewayDefinitionsStore(
   warn: (message: string) => void = () => {},
 ) {
   // KNOWN-LIMITATION(gateway-definitions-unreadable): a gateway definitions file that cannot be read when the coordinator starts is moved aside once, and that coordinator runs without gateways until it restarts: their references are unavailable, no gateway can be saved, gateway key checks and withdrawals pause so every key stays on the Host, and the file is never written; restoring it while the coordinator runs has no effect until a restart; accepted because refusing to start would take every other setting down with it, and the settings held at start cannot safely take the gateways back while running; to close: reload the gateway definitions into the running settings service once the file reads again.
-  const readEntries = (): GatewayRevisionEntry[] => {
+  /**
+   * When a read fails: at start, the coordinator pauses its saved gateways until a restart; while
+   * running, it still holds them and writes them to a fresh file on this save. The warning says
+   * which, because restoring the moved file is right in the first case and loses newer changes in
+   * the second.
+   */
+  type ReadContext = "start" | "running-with-gateways" | "running-without-gateways";
+  const unreadableWarning = (context: ReadContext, reason: string, where: string): string => {
+    if (context === "start")
+      return `Gateway definitions could not be read when the coordinator started (${reason}); ${where}. Saved gateways are paused and their keys stay on the Host. To restore them: stop the coordinator, fix the cause, rename the moved file back to gateway-definitions.json, then start the coordinator.`;
+    if (context === "running-with-gateways")
+      return `Gateway definitions could not be read while the coordinator was running (${reason}); ${where}. This coordinator still holds every saved gateway and writes them to a fresh gateway-definitions.json now. Do not restore the moved file, which is older: move it to an archive folder.`;
+    return `Gateway definitions could not be read while the coordinator was running (${reason}); ${where}. This coordinator holds no saved gateway, so nothing is lost. Move the moved file to an archive folder; until then, a restart pauses gateway saving.`;
+  };
+  let lastReadFailed = false;
+  const readEntries = (context: ReadContext): GatewayRevisionEntry[] => {
+    lastReadFailed = false;
     let text: string | null;
     try {
       text = io.read();
       if (text === null) return [];
       return GatewayDefinitionsFileSchema.parse(JSON.parse(text)).entries;
     } catch (error) {
+      lastReadFailed = true;
       let where = "it could not be moved aside and stays in place";
       try {
         where = `it was moved to ${io.moveAside()}`;
@@ -356,11 +373,12 @@ export function createGatewayDefinitionsStore(
         // Left in place: every read fails the same way, and gateways stay unavailable.
       }
       warn(
-        `Gateway definitions could not be read (${error instanceof Error ? error.message : String(error)}); ${where}. Gateways and their key checks are paused until it is restored.`,
+        unreadableWarning(context, error instanceof Error ? error.message : String(error), where),
       );
       return [];
     }
   };
+
   /** Whether saved gateways exist on disk but cannot be read right now. */
   const unreadableNow = (): boolean => {
     let text: string | null;
@@ -406,10 +424,15 @@ export function createGatewayDefinitionsStore(
       if (latched) return undefined;
       if (unreadableNow()) {
         latched = true;
-        readEntries(); // moves an unreadable file aside once, with its warning
+        readEntries("start"); // moves an unreadable file aside once, with its warning
         return undefined;
       }
-      const entries = readEntries();
+      const entries = readEntries("start");
+      // Unreadable between the check and the read: the same pause as above.
+      if (lastReadFailed) {
+        latched = true;
+        return undefined;
+      }
       const digest = stateDigest(stateText);
       const exact = entries.find((entry) => entry.stateSha256 === digest);
       if (exact) {
@@ -446,7 +469,9 @@ export function createGatewayDefinitionsStore(
       }
       // A file that turns unreadable while running is moved aside, and the gateways this
       // coordinator holds are written to a new one: nothing it loaded is lost.
-      const entries = readEntries();
+      const entries = readEntries(
+        hasGateways ? "running-with-gateways" : "running-without-gateways",
+      );
       if (!hasGateways && !entries.length) return null;
       const current = currentStateText === null ? undefined : stateDigest(currentStateText);
       const onDisk = entries.find((existing) => existing.stateSha256 === current);
