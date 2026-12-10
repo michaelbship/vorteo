@@ -4774,14 +4774,16 @@ export const ServerInfoStatusPayloadSchema = z
     // this daemon, so the composer can name it before the owner sends one. Present with
     // `features.ownerCommand`.
     ownerCommandAccount: z.string().optional(),
-    // COMPAT(environmentRuntime): added 2026-12-09; absent on older daemons. What the daemon
-    // itself says it runs as: "host", "docker", "room" or "other". An open string so a later
-    // value never fails parsing; the installation coordinator treats any value it does not
-    // know, and absence, as no evidence.
+    // COMPAT(environmentRuntime): added 2026-12-09; absent on older daemons. Permanent: stays
+    // optional, and absence always means no evidence, so there is no removal date. What the
+    // daemon itself says it runs as: "host", "docker", "room" or "other". An open string so a
+    // later value never fails parsing; the installation coordinator treats any value it does
+    // not know, and absence, as no evidence.
     environmentRuntime: z.string().optional(),
     // COMPAT(chatsRefused): added 2026-12-09; absent on older daemons and on daemons that run
-    // chats. True when the daemon runs no chats (PASEO_NO_CHATS). The installation coordinator
-    // refuses a Host configured with host.chats "refused" that does not say so.
+    // chats. Permanent: stays optional, and absence always means no evidence, so there is no
+    // removal date. True when the daemon runs no chats (PASEO_NO_CHATS). The installation
+    // coordinator refuses a Host configured with host.chats "refused" that does not say so.
     chatsRefused: z.boolean().optional(),
     capabilities: ServerCapabilitiesFromUnknownSchema.optional(),
     // COMPAT(providersSnapshot): added in v0.1.48, remove gating when all clients use snapshot
