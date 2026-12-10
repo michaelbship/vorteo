@@ -2826,13 +2826,23 @@ export function createInstallationServer(
     }
     void testOwnerGateway(input.data, res);
   });
+  /**
+   * The gateway headers of an owner settings answer, read or save alike, so a save's answer never
+   * drops the paused notice. COMPAT(gatewayDefinitionsPaused): added 2026-12-10. A header, never a
+   * body field, so a strict older reader is unaffected; only aware clients get it.
+   */
+  const setGatewaySettingsHeaders = (
+    res: Response,
+    client: ReturnType<typeof ownerSettingsClient>,
+  ) => {
+    if (!client.gatewayAccountsAware) return;
+    res.setHeader("X-Vorteo-Gateway-Accounts", "1");
+    if (settings.gatewayDefinitionsUnavailable())
+      res.setHeader("X-Vorteo-Gateway-Definitions-Unavailable", "1");
+  };
   app.post("/api/installation/owner/settings/read", (req, res) => {
     const client = ownerSettingsClient(req);
-    if (client.gatewayAccountsAware) res.setHeader("X-Vorteo-Gateway-Accounts", "1");
-    // COMPAT(gatewayDefinitionsPaused): added 2026-12-10. A header, never a body field, so a
-    // strict older reader is unaffected; only aware clients get it.
-    if (client.gatewayAccountsAware && settings.gatewayDefinitionsUnavailable())
-      res.setHeader("X-Vorteo-Gateway-Definitions-Unavailable", "1");
+    setGatewaySettingsHeaders(res, client);
     res.json(ownerSettingsSnapshot(settings.snapshot(), client));
   });
   app.post("/api/installation/owner/factory/lean", (req, res, next) => {
@@ -3009,7 +3019,7 @@ export function createInstallationServer(
     void settings
       .update(input, { gatewayAccountsHidden: !client.gatewayAccountsAware })
       .then((snapshot) => {
-        if (client.gatewayAccountsAware) res.setHeader("X-Vorteo-Gateway-Accounts", "1");
+        setGatewaySettingsHeaders(res, client);
         return res.json(ownerSettingsSnapshot(snapshot, client));
       }, next);
   });

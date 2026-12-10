@@ -160,7 +160,9 @@ export function ManagedGatewaySettings({
     ),
     [add, paused],
   );
-  if (!ownerUnlocked || !coordinatorSupported || !hostSupported) return null;
+  // The paused notice needs only the coordinator's answer, so it shows even while the Host is
+  // away; adding a gateway stays off either way.
+  if (!ownerUnlocked || !coordinatorSupported || (!hostSupported && !paused)) return null;
   return (
     <SettingsSection
       title="Model gateways"
@@ -200,7 +202,7 @@ const GATEWAYS_PAUSED_ADD_REASON =
 const GATEWAYS_PAUSED_HINT = [
   "Vorteo could not read the file that stores them when it last started, so they are hidden here. Their keys are still in place.",
   GATEWAYS_PAUSED_ADD_REASON,
-  "To bring them back: stop Vorteo's coordinator, fix the file's permissions, rename gateway-definitions.json.unreadable back to gateway-definitions.json, then start the coordinator again. The coordinator log names the folder.",
+  "To bring them back: stop Vorteo's coordinator, fix the cause the coordinator log names, rename the moved file the log names (normally gateway-definitions.json.unreadable) back to gateway-definitions.json, then start the coordinator again.",
 ].join(" ");
 
 function ManagedGatewayRow({

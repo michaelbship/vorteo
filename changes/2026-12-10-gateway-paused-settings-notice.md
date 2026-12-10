@@ -5,6 +5,9 @@
 ### Fixes
 
 - The known limitation `gateway-unavailable-no-settings-notice` is closed.
+- The notice tells the owner to restore the moved file the coordinator log names (normally `gateway-definitions.json.unreadable`), not a fixed name: when an older copy was never archived, the new one is `gateway-definitions.json.unreadable-<time>`, and restoring the older one would lose every gateway change since. It asks to fix the cause the log names, not only permissions.
+- A settings save's answer carries the paused signal too, so the notice no longer disappears, and "Add model gateway" no longer comes back, for a few seconds after a save.
+- The notice shows while the Host is not connected as well; adding a gateway stays off.
 - On a phone, the "Model gateways" section title no longer truncates beside its button: the button takes its own row under the title, as "Add provider" does.
 
 ### Test notes
