@@ -156,7 +156,9 @@ describe("PresetControls trigger", () => {
     const trigger = container.querySelector('[data-testid="agent-preset-selector"]');
     expect(trigger).not.toBeNull();
     expect(trigger?.textContent).toContain("Antigravity N");
-    expect(trigger?.querySelector('[data-testid="preset-remaining-ring"]')).not.toBeNull();
+    // The ring shows what the thread can still use, so losing the number would fail here.
+    const ring = trigger?.querySelector('[data-testid="preset-remaining-ring"]');
+    expect(ring?.textContent).toContain("52");
     expect(trigger?.querySelector('[data-testid="execution-environment-icon"]')).toBeNull();
   });
 });
