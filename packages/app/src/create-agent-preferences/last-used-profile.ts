@@ -65,7 +65,8 @@ export function useLastUsedProfile() {
     queryKey: QUERY_KEY,
     queryFn: () => readLastUsedProfile(),
     dataShape: "value",
-    staleTimeMs: Infinity,
+    // Launches update it directly (setQueryData); a re-read now and then is cheap and local.
+    staleTimeMs: 60_000,
   });
   const remember = useCallback(
     async (profileId: string | undefined) => {
