@@ -2,6 +2,10 @@
 // statements, so polyfill calls written in index.ts would run only after every
 // imported module had evaluated. Modules that read these globals at load time,
 // such as @xterm/headless reading navigator.userAgent, need them installed here.
+// Keep this the first import: it has to run before any module that loads react-dom/client,
+// and the imports below reach React.
+// oxlint-disable-next-line import/no-unassigned-import -- Turns React's render logging off on import.
+import "./react-render-logging";
 import { polyfillCrypto } from "./crypto";
 import { polyfillNavigator } from "./navigator";
 import { polyfillScreenOrientation } from "./screen-orientation";
