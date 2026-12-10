@@ -90,7 +90,9 @@ export interface ProfileSwitchOptions {
   expectedQuotaModel?: string;
   /** Instructions retained ahead of the carried context, such as a daemon role charter. */
   standingInstructions?: string;
-  actor?: { kind: "agent" | "principal"; id: string; label?: string };
+  actor?: { kind: "agent" | "principal" | "daemon"; id: string; label?: string };
+  /** Presence marks an account-order switch and records the first safe return. */
+  accountOrderReturnAfter?: string | null;
   includeResult?: boolean;
   validateScope?: AgentProfileSwitchInput["validateScope"];
   /** A worker recovery keeps the source tool restrictions and rejects an active reserve. */
@@ -318,7 +320,8 @@ async function prepareCommand(
   const preservedSettings = coordinator
     ? effectiveSwitchSettings(sourceConfig, expectedSource, record)
     : undefined;
-  const frozenWorker = options.workerRecovery ? sourceConfig.profileLaunch : undefined;
+  const preserveProfile = options.workerRecovery || options.accountOrderReturnAfter !== undefined;
+  const frozenWorker = preserveProfile ? sourceConfig.profileLaunch : undefined;
   if (preservedSettings) {
     captureSource({
       ...sourceResult,
@@ -360,7 +363,11 @@ async function prepareCommand(
           }
         : undefined,
     ),
-    reason: target.reason ?? ("manual" as const),
+    reason:
+      options.accountOrderReturnAfter !== undefined
+        ? ("auto" as const)
+        : (target.reason ?? ("manual" as const)),
+    accountOrderReturnAfter: options.accountOrderReturnAfter,
     carriedContextChars: 0,
     carryContext: (context: string) =>
       formatSwitchInstructions({
@@ -391,15 +398,14 @@ function switchTargetConfig(
       "This worker has a quota reserve. Reopen it through the owner's quota controls.",
       "incompatible-target",
     );
+  const keepRestrictions = options.workerRecovery || options.accountOrderReturnAfter !== undefined;
   return {
     provider: target.provider,
     cwd: source.cwd,
     title: source.title,
     mcpServers: source.mcpServers,
-    systemPrompt: options.workerRecovery ? source.systemPrompt : options.standingInstructions,
-    ...(options.workerRecovery
-      ? { toolAccess: source.toolAccess, toolPolicy: source.toolPolicy }
-      : {}),
+    systemPrompt: keepRestrictions ? source.systemPrompt : options.standingInstructions,
+    ...(keepRestrictions ? { toolAccess: source.toolAccess, toolPolicy: source.toolPolicy } : {}),
     ...(target.profileId ? { profileId: target.profileId } : {}),
     ...(target.model ? { model: target.model } : {}),
     ...(target.thinkingOptionId ? { thinkingOptionId: target.thinkingOptionId } : {}),
@@ -410,6 +416,7 @@ function describeActor(
   dependencies: ProfileSwitchDependencies,
   actor: NonNullable<ProfileSwitchOptions["actor"]>,
 ): string {
+  if (actor.kind === "daemon") return "Vorteo";
   if (actor.kind === "agent") {
     const title = dependencies.agentManager.getAgent(actor.id)?.config.title;
     return title ? `Thread “${title}”` : "The requesting thread";

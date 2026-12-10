@@ -1,0 +1,280 @@
+import { isDeepStrictEqual } from "node:util";
+import { localInstallationProvider } from "@getpaseo/protocol/installation-settings";
+import type { MutableDaemonConfig, ProviderUsage } from "@getpaseo/protocol/messages";
+import type { ProviderOverride } from "@getpaseo/protocol/provider-config";
+import type { ProviderUsageListResult } from "../../../services/quota-fetcher/service.js";
+import { safeProviderType } from "../../system-project/launch-selection.js";
+import { usageForLaunchModel } from "../account-pool/model-windows.js";
+import { ProfileSwitchError, type ManagedAgent } from "../agent-manager.js";
+import { filterSelectableAgentModels, type ProviderSnapshotEntry } from "../agent-sdk-types.js";
+import {
+  switchAgentProfileCommand,
+  type ProfileSwitchDependencies,
+} from "../profile-switch/command.js";
+import { normalizeClaudeManifestModelId } from "../providers/claude/model-manifest.js";
+import { claudeSignInMode } from "../providers/claude/sign-in-mode.js";
+import { USAGE_LIMIT_UNKNOWN_RESET_MS } from "../usage-limit/account-quota-gate.js";
+import { hasManagedWorkers } from "../worker-limit.js";
+import type { AccountOrderStore } from "./store.js";
+import { decideMove, type MoveDecision, type RowFacts } from "./walk.js";
+
+interface AccountOrderTurnOptions {
+  store: Pick<AccountOrderStore, "read">;
+  getSettings: () => MutableDaemonConfig;
+  readUsage: () => ProviderUsageListResult | null;
+  readProviders: (cwd: string) => Promise<ProviderSnapshotEntry[]>;
+  switchDependencies: ProfileSwitchDependencies;
+  now?: () => number;
+}
+
+/** Concurrent owner sends share their account check before either continues to normal dispatch. */
+export function createAccountOrderTurnPreparer(options: AccountOrderTurnOptions) {
+  const pending = new Map<string, Promise<void>>();
+  return (agentId: string): Promise<void> => {
+    const current = pending.get(agentId);
+    if (current) return current;
+    const preparation = prepareAccountOrderTurn(options, agentId)
+      .catch((error: unknown) => {
+        options.switchDependencies.logger.warn(
+          { agentId, errorName: error instanceof Error ? error.name : "unknown" },
+          "Could not prepare an automatic account move",
+        );
+      })
+      .finally(() => pending.delete(agentId));
+    pending.set(agentId, preparation);
+    return preparation;
+  };
+}
+
+function ordinaryIdleThread(agent: ManagedAgent): boolean {
+  const { config } = agent;
+  const idle = agent.lifecycle === "idle" || agent.lifecycle === "error";
+  const managed =
+    agent.internal || agent.owner || agent.workerGovernance || config.controllerExecutionId;
+  const protectedTurn =
+    config.quotaReserve || config.quotaPausedAt || hasManagedWorkers(config.profileLaunch);
+  const optedOut = config.usageLimitHold?.optOut || config.usageLimitHold?.gaveUp;
+  return idle && !managed && !protectedTurn && !optedOut && agent.pendingPermissions.size === 0;
+}
+
+function accountCooldowns(agent: ManagedAgent, nowMs: number): ReadonlyMap<string, number> {
+  const cooldowns = new Map<string, number>();
+  for (const { marker, accountOrderReturnAfter } of agent.profileSwitches ?? []) {
+    if (marker.reason !== "auto" || accountOrderReturnAfter === undefined) continue;
+    // Without a verified reset, the earlier account can still be selected manually.
+    const reset = accountOrderReturnAfter === null ? Infinity : Date.parse(accountOrderReturnAfter);
+    const provider = marker.from.provider;
+    if (reset > nowMs) cooldowns.set(provider, Math.max(reset, cooldowns.get(provider) ?? 0));
+  }
+  return cooldowns;
+}
+
+async function prepareAccountOrderTurn(options: AccountOrderTurnOptions, agentId: string) {
+  const { agentManager } = options.switchDependencies;
+  const agent = agentManager.getAgent(agentId);
+  if (!agent || !ordinaryIdleThread(agent) || agentManager.hasInFlightRun(agentId)) return;
+  const reading = await options.store.read();
+  if (reading.kind !== "stored" || !reading.order.enabled) return;
+
+  const settings = options.getSettings();
+  const providerType = safeProviderType(agent.provider, settings);
+  const model = agent.runtimeInfo?.model ?? agent.config.model;
+  if (!model || providerType !== "claude" || normalizeClaudeManifestModelId(model) !== model)
+    return;
+  const source = settings.providers?.[agent.provider];
+  if (!isDirectClaudeBinding(source) || agent.config.featureValues?.fast_mode === true) return;
+  const usage = options.readUsage();
+  if (!usage) return;
+  const nowMs = (options.now ?? Date.now)();
+  const leftUntil = accountCooldowns(agent, nowMs);
+  if (leftUntil.has(agent.provider)) return;
+
+  const providers = await options.readProviders(agent.cwd);
+  const rows = await readOwnerSendRows({
+    options,
+    references: reading.order.rows.map(({ account }) => account),
+    agent,
+    model,
+    settings,
+    source,
+    usage,
+    providers,
+    nowMs,
+  });
+  const thread = { providerId: agent.provider, providerType, model, leftUntil };
+  const decision = decideMove({ order: reading.order, rows, thread, nowMs });
+  if (decision.kind !== "move" || agentManager.hasInFlightRun(agentId)) return;
+  await applyOwnerMove(options, { agent, source, settings, revision: reading.revision, decision });
+}
+
+interface OwnerMove {
+  agent: ManagedAgent;
+  source: ProviderOverride;
+  settings: MutableDaemonConfig;
+  revision: number;
+  decision: Extract<MoveDecision, { kind: "move" }>;
+}
+
+async function applyOwnerMove(
+  options: AccountOrderTurnOptions,
+  { agent, source, settings, revision, decision }: OwnerMove,
+) {
+  const { agentManager, logger } = options.switchDependencies;
+  const agentId = agent.id;
+  const target = decision.toProviderId;
+  const targetBinding = structuredClone(settings.providers?.[target]);
+  const sourceBinding = structuredClone(source);
+  const label = settings.providers?.[agent.provider]?.label ?? agent.provider;
+  const explanation =
+    decision.why === "out"
+      ? `${label} reached its usage limit. The owner's account order selected the next eligible subscription.`
+      : `${label} had ${decision.binding?.remainingPct ?? 0}% left in the limiting quota window. The owner's account order selected the next eligible subscription.`;
+  const result = await switchAgentProfileCommand(
+    options.switchDependencies,
+    { agentId, provider: target, model: decision.model, explanation },
+    {
+      includeResult: true,
+      actor: { kind: "daemon", id: "account-order" },
+      accountOrderReturnAfter: decision.fromResetsAt,
+      expectedQuotaModel: decision.model,
+      async validateScope({ provider }) {
+        const latest = await options.store.read();
+        const current = options.getSettings().providers ?? {};
+        const expectedOrder = latest.kind === "stored" && latest.revision === revision;
+        const expectedSource =
+          provider === agent.provider && isDeepStrictEqual(current[provider], sourceBinding);
+        const live = agentManager.getAgent(agentId);
+        const eligible =
+          live &&
+          ordinaryIdleThread(live) &&
+          (live.runtimeInfo?.model ?? live.config.model) === decision.model &&
+          live.config.featureValues?.fast_mode !== true;
+        if (
+          !expectedOrder ||
+          !expectedSource ||
+          !eligible ||
+          !isDeepStrictEqual(current[target], targetBinding)
+        )
+          throw new ProfileSwitchError("The account order or route changed.", "source-changed");
+      },
+    },
+  );
+  if (result.outcome !== "switched")
+    logger.info({ agentId, refusalCode: result.refusalCode }, "Automatic account move refused");
+}
+
+interface OwnerSendRowsInput {
+  options: AccountOrderTurnOptions;
+  references: readonly string[];
+  agent: ManagedAgent;
+  model: string;
+  settings: MutableDaemonConfig;
+  source: ProviderOverride;
+  usage: ProviderUsageListResult;
+  providers: readonly ProviderSnapshotEntry[];
+  nowMs: number;
+}
+
+async function readOwnerSendRows(input: OwnerSendRowsInput): Promise<RowFacts[]> {
+  const { options, references, agent, model, settings, source, usage, providers, nowMs } = input;
+  const overrides = settings.providers ?? {};
+  return (
+    await Promise.all(
+      references.map(async (ref): Promise<RowFacts | null> => {
+        const providerId = localInstallationProvider(ref, overrides);
+        const provider = providers.find((entry) => entry.provider === providerId);
+        if (!providerId || !provider || safeProviderType(providerId, settings) !== "claude")
+          return null;
+        const override = overrides[providerId];
+        if (!isDirectClaudeBinding(override)) return null;
+        const sameBinding =
+          source.installationAccountId === override.installationAccountId ||
+          source.env?.CLAUDE_CONFIG_DIR === override.env?.CLAUDE_CONFIG_DIR;
+        if (sameBinding && providerId !== agent.provider) return null;
+        const measurement = usage.providers.find((entry) => entry.providerId === providerId);
+        const exactModel = filterSelectableAgentModels(provider.models).some(
+          ({ id }) => id === model,
+        )
+          ? model
+          : null;
+        const ready =
+          provider.enabled &&
+          provider.status === "ready" &&
+          !measurement?.authRecovery &&
+          measurement?.credentialsMissing !== true;
+        const route = isMeasuredSubscription(measurement) ? "subscription" : "manual";
+        const stop =
+          providerId === agent.provider
+            ? sourceStop(agent, nowMs)
+            : await destinationStop(
+                options.switchDependencies.agentManager,
+                providerId,
+                model,
+                ready && route === "subscription",
+              );
+        return {
+          ref,
+          providerId,
+          providerType: "claude",
+          ready,
+          exactModel,
+          route,
+          usage: modelUsage(measurement, model),
+          stop,
+        };
+      }),
+    )
+  ).filter((row) => row !== null);
+}
+
+function modelUsage(reading: ProviderUsage | undefined, model: string): RowFacts["usage"] {
+  if (reading?.status !== "available" || !reading.fetchedAt) return null;
+  return {
+    fetchedAt: reading.fetchedAt,
+    windows: usageForLaunchModel(reading, "claude", model).windows,
+  };
+}
+
+function isDirectClaudeBinding(
+  override: ProviderOverride | undefined,
+): override is ProviderOverride {
+  const env = override?.env;
+  return Boolean(
+    override?.installationAccountId &&
+    !override.removed &&
+    override.enabled !== false &&
+    !override.command &&
+    env?.CLAUDE_CONFIG_DIR &&
+    claudeSignInMode(env) === "full" &&
+    (!env.ANTHROPIC_BASE_URL || env.ANTHROPIC_BASE_URL === "https://api.anthropic.com"),
+  );
+}
+
+function isMeasuredSubscription(reading: ProviderUsage | undefined): boolean {
+  return (
+    reading?.status === "available" &&
+    /^(?:Pro|Max)(?: |$)/.test(reading.planLabel ?? "") &&
+    reading.details?.some(({ id, value }) => id === "extra_usage" && value === "Disabled") === true
+  );
+}
+
+function sourceStop(agent: ManagedAgent, nowMs: number): RowFacts["stop"] {
+  const hold = agent.config.usageLimitHold;
+  if (!hold || hold.releasedAt) return null;
+  const end = hold.resetsAt
+    ? Date.parse(hold.resetsAt)
+    : Date.parse(hold.stoppedAt) + USAGE_LIMIT_UNKNOWN_RESET_MS;
+  return end > nowMs ? { resetsAt: hold.resetsAt ?? null } : null;
+}
+
+async function destinationStop(
+  manager: ProfileSwitchDependencies["agentManager"],
+  provider: string,
+  model: string,
+  mayQualify: boolean,
+): Promise<RowFacts["stop"]> {
+  if (!mayQualify) return null;
+  const verdict = await manager.isAccountQuotaAllowed(provider, model);
+  if (verdict.allowed || verdict.source === "usage_telemetry") return null;
+  return { resetsAt: verdict.resetsAt ?? null };
+}

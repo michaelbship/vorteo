@@ -316,6 +316,8 @@ export interface AgentProfileSwitchInput {
   /** Fully resolved launch configuration for the target account and profile. */
   config: AgentSessionConfig;
   reason: ProfileSwitchTimelineItem["reason"];
+  /** Server-local cooldown for automatic moves. */
+  accountOrderReturnAfter?: string | null;
   carriedContextChars: number;
   /** Effective source settings captured before profile resolution. */
   preservedSettings?: Pick<AgentSessionConfig, "modeId" | "thinkingOptionId" | "featureValues">;
@@ -1222,6 +1224,7 @@ export class AgentManager {
   >();
   private readonly manualQuotaOverrideAgents = new Set<string>();
   private accountQuotaGate: AccountQuotaGate | null = null;
+  private accountOrderTurnPreparer?: (agentId: string) => Promise<void>;
   private readonly now: () => number;
   private quotaReserveObservationReader:
     | ((
@@ -1243,6 +1246,14 @@ export class AgentManager {
   ): void {
     this.accountQuotaGate = gate;
     this.autoResumeEnabledLookup = autoResumeEnabled ?? null;
+  }
+
+  setAccountOrderTurnPreparer(prepare: (agentId: string) => Promise<void>): void {
+    this.accountOrderTurnPreparer = prepare;
+  }
+
+  async prepareAccountOrderTurn(agentId: string): Promise<void> {
+    await this.accountOrderTurnPreparer?.(agentId);
   }
 
   resolveProviderType(provider: AgentProvider): string {
@@ -5591,6 +5602,9 @@ export class AgentManager {
 
     const record: ProfileSwitchRecord = {
       switchedAt: new Date().toISOString(),
+      ...(input.accountOrderReturnAfter === undefined
+        ? {}
+        : { accountOrderReturnAfter: input.accountOrderReturnAfter }),
       marker: {
         type: "profile_switch",
         switchId: randomUUID(),

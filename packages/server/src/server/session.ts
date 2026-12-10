@@ -2622,6 +2622,10 @@ export class Session {
     return this.principalId ?? "owner";
   }
 
+  private isOwnerAccountOrderSend(): boolean {
+    return isOwnerAppClient(this.clientType) && !this.isServicePrincipal();
+  }
+
   private isServicePrincipal(): boolean {
     return this.principalId?.startsWith("service:") === true;
   }
@@ -5564,6 +5568,7 @@ export class Session {
         prompt,
         messageId,
         runOptions,
+        applyAccountOrder: this.isOwnerAccountOrderSend(),
         // A typed or spoken message from the human answers any permission the
         // agent is blocked on.
         clearPendingPermissions: true,
@@ -10952,6 +10957,7 @@ export class Session {
           activeTurnBehavior: msg.activeTurnBehavior ?? "interrupt",
           runOptions: msg.origin ? { origin: msg.origin } : undefined,
           sessionMode: msg.sessionMode,
+          applyAccountOrder: !msg.origin && this.isOwnerAccountOrderSend(),
           // A service message must not answer the owner's pending approvals for them.
           clearPendingPermissions: !this.isServicePrincipal(),
           logger: this.sessionLogger,
