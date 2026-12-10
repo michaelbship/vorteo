@@ -142,6 +142,20 @@ test.each([
     true,
   ],
   [
+    "a plain-systemd room loopback forwarder",
+    "http://127.0.0.1:6771",
+    "container-agent",
+    "room",
+    true,
+  ],
+  [
+    "the Docker gate route refused in room mode",
+    "http://host.docker.internal:6770",
+    "container-agent",
+    "room",
+    false,
+  ],
+  [
     "HTTPS outside gate mode",
     "https://host.docker.internal:6770",
     "container-agent",

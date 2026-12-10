@@ -1033,6 +1033,22 @@ describe("a message while agy waits on background work", () => {
     },
   };
 
+  interface FakeAgy {
+    /** The work ends this long after the first prompt; agy then reacts in the waiting prompt. */
+    doneAfterMs?: number;
+    /** agy answers the waiting prompt with an error, instead of end_turn, when a new one arrives. */
+    oldPromptErrors?: boolean;
+    /** agy refuses a new prompt and keeps the waiting one. */
+    refusesNewPrompt?: boolean;
+    /** agy reacts to the finished work but keeps its prompt open until session/cancel. */
+    holdsReaction?: boolean;
+    /** The background tool reports a line of output this often while it runs. */
+    progressEveryMs?: number;
+  }
+
+  // The thread goes idle half a second after agy's reply settles, so these waits are longer.
+  const slow = { timeout: 5_000 };
+
   function promptResult(events: ProviderEvent[], clientMessageId: string) {
     return events.find(
       (event) =>
@@ -1040,18 +1056,41 @@ describe("a message while agy waits on background work", () => {
     );
   }
 
-  async function waitingSession(tool: keyof typeof backgroundTools) {
+  function turnEvents(events: ProviderEvent[]) {
+    return events.flatMap((event) =>
+      event.type === "session.turn" ? [`${event.turnId} ${event.state}`] : [],
+    );
+  }
+
+  function agentTurns(events: ProviderEvent[]) {
+    return turnEvents(events).filter((turn) => turn.startsWith("acp:agent:"));
+  }
+
+  async function waitingSession(tool: keyof typeof backgroundTools, fake: FakeAgy = {}) {
     const { directory, launch } = await launchAgent(`
+      const { appendFileSync } = require("node:fs");
       const { createInterface } = require("node:readline");
       const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
       const tool = ${JSON.stringify(backgroundTools[tool])};
+      const fake = ${JSON.stringify(fake)};
       let waitingId = null;
       let promptCount = 0;
       let cancelCount = 0;
+      let done = false;
+      const update = (update) => send({ method: "session/update", params: { sessionId: "agy-session", update } });
+      const text = (text) => update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
+      const finish = () => {
+        if (done || waitingId === null) return;
+        done = true;
+        update({ sessionUpdate: "tool_call_update", toolCallId: "bg", status: "completed" });
+        text(" background done, cancels=" + cancelCount);
+        if (fake.holdsReaction) return;
+        update({ sessionUpdate: "usage_update", used: 30, size: 1000 });
+        send({ id: waitingId, result: { stopReason: "end_turn" } });
+        waitingId = null;
+      };
       createInterface({ input: process.stdin }).on("line", (line) => {
         const { id, method, params } = JSON.parse(line);
-        const update = (update) => send({ method: "session/update", params: { sessionId: "agy-session", update } });
-        const text = (text) => update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
         switch (method) {
           case "initialize":
             send({ id, result: { protocolVersion: 1 } });
@@ -1072,23 +1111,41 @@ describe("a message while agy waits on background work", () => {
               });
               text("started");
               update({ sessionUpdate: "usage_update", used: 10, size: 1000 });
+              setTimeout(finish, fake.doneAfterMs ?? 300);
+              if (fake.progressEveryMs) {
+                let line = 0;
+                const progress = setInterval(() => {
+                  if (done) return clearInterval(progress);
+                  update({
+                    sessionUpdate: "tool_call_update", toolCallId: "bg", status: "in_progress",
+                    content: [{ type: "content", content: { type: "text", text: "progress " + ++line } }],
+                  });
+                }, fake.progressEveryMs);
+              }
               break;
             }
-            if (waitingId !== null) send({ id: waitingId, result: { stopReason: "end_turn" } });
-            waitingId = null;
+            if (fake.refusesNewPrompt) {
+              send({ id, error: { code: -32603, message: "a prompt is already running" } });
+              break;
+            }
+            if (waitingId !== null) {
+              send(fake.oldPromptErrors
+                ? { id: waitingId, error: { code: -32603, message: "prompt superseded" } }
+                : { id: waitingId, result: { stopReason: "end_turn" } });
+            }
+            waitingId = id;
             text("ok: " + params.prompt.map((part) => part.text || "").join(""));
             update({ sessionUpdate: "usage_update", used: 20, size: 1000 });
-            setTimeout(() => {
-              update({ sessionUpdate: "tool_call_update", toolCallId: "bg", status: "completed" });
-              text(" background done, cancels=" + cancelCount);
-              update({ sessionUpdate: "usage_update", used: 30, size: 1000 });
+            if (done) {
               send({ id, result: { stopReason: "end_turn" } });
-            }, 50);
+              waitingId = null;
+            }
             break;
           case "session/cancel":
             cancelCount += 1;
+            appendFileSync(process.env.CAPTURE, "cancel\\n");
             if (waitingId !== null) {
-              update({ sessionUpdate: "tool_call_update", toolCallId: "bg", status: "failed" });
+              if (!done) update({ sessionUpdate: "tool_call_update", toolCallId: "bg", status: "failed" });
               send({ id: waitingId, result: { stopReason: "cancelled" } });
               waitingId = null;
             }
@@ -1102,7 +1159,7 @@ describe("a message while agy waits on background work", () => {
     const connection = await createAntigravityProvider().connect({
       launch,
       versions: [1],
-      capabilities: ["prompt.message", "prompt.steer"],
+      capabilities: ["prompt.message", "prompt.steer", "session.can_stop_runtime"],
     });
     const events: ProviderEvent[] = [];
     connection.onEvent((event) => events.push(event));
@@ -1134,43 +1191,51 @@ describe("a message while agy waits on background work", () => {
           ? [event.item.status]
           : [],
       );
-    return { connection, events, rowStatuses };
+    const cancels = async () =>
+      (await readFile(launch.env.CAPTURE, "utf8").catch(() => "")).split("\n").filter(Boolean)
+        .length;
+    const replied = (text: string) =>
+      events.some(
+        (event) =>
+          event.type === "timeline.item" &&
+          event.item.type === "assistant_message" &&
+          event.item.text.includes(text),
+      );
+    const send = (clientMessageId: string, delivery: "auto" | "steer", text: string) =>
+      connection.send({
+        type: "session.prompt",
+        sessionId: "test-bg",
+        prompt: {
+          clientMessageId,
+          delivery,
+          input: { type: "message", content: [{ type: "text", text }] },
+        },
+      });
+    const canStop = async (requestId: string) => {
+      await connection.send({ type: "session.can_stop_runtime", requestId, sessionId: "test-bg" });
+      const answer = () =>
+        events.find(
+          (event): event is Extract<ProviderEvent, { type: "session.can_stop_runtime" }> =>
+            event.type === "session.can_stop_runtime" && event.requestId === requestId,
+        );
+      await expect.poll(answer).toBeDefined();
+      return answer()!.canStop;
+    };
+    return { connection, events, rowStatuses, cancels, replied, send, canStop };
   }
 
   it.each(["command", "timer"] as const)(
     "delivers the message without cancelling the background %s",
     async (tool) => {
-      const { connection, events, rowStatuses } = await waitingSession(tool);
+      const { connection, events, rowStatuses, replied, send } = await waitingSession(tool);
       try {
-        await connection.send({
-          type: "session.prompt",
-          sessionId: "test-bg",
-          prompt: {
-            clientMessageId: "owner-message",
-            delivery: "steer",
-            input: { type: "message", content: [{ type: "text", text: "How is it going?" }] },
-          },
-        });
+        await send("owner-message", "steer", "How is it going?");
         await expect
           .poll(() => promptResult(events, "owner-message"))
           .toMatchObject({ result: { type: "steer", turnId: "acp:bg-turn" } });
-        await expect
-          .poll(() => events)
-          .toContainEqual({
-            type: "session.turn",
-            sessionId: "test-bg",
-            turnId: "acp:bg-turn",
-            state: "completed",
-          });
+        await expect.poll(() => turnEvents(events), slow).toContain("acp:bg-turn completed");
         // agy got the message as a new prompt, no session/cancel, and the work finished.
-        expect(
-          events.some(
-            (event) =>
-              event.type === "timeline.item" &&
-              event.item.type === "assistant_message" &&
-              event.item.text.includes("background done, cancels=0"),
-          ),
-        ).toBe(true);
+        expect(replied("background done, cancels=0")).toBe(true);
         expect(rowStatuses()).not.toContain("failed");
         expect(rowStatuses().at(-1)).toBe("completed");
       } finally {
@@ -1179,18 +1244,170 @@ describe("a message while agy waits on background work", () => {
     },
   );
 
+  it("carries on with the message when agy answers the old prompt with an error", async () => {
+    const { connection, events, rowStatuses, replied, send } = await waitingSession("command", {
+      oldPromptErrors: true,
+    });
+    try {
+      await send("owner-message", "steer", "How is it going?");
+      await expect.poll(() => turnEvents(events), slow).toContain("acp:bg-turn completed");
+      expect(turnEvents(events)).not.toContain("acp:bg-turn failed");
+      expect(replied("ok: How is it going?")).toBe(true);
+      expect(replied("background done, cancels=0")).toBe(true);
+      expect(rowStatuses()).not.toContain("failed");
+      expect(rowStatuses().at(-1)).toBe("completed");
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it("says at once when agy refuses the message, while the work keeps running", async () => {
+    const { connection, events, rowStatuses, send } = await waitingSession("timer", {
+      refusesNewPrompt: true,
+      doneAfterMs: 3_000,
+    });
+    try {
+      await send("owner-message", "steer", "How is it going?");
+      await expect
+        .poll(() => events, slow)
+        .toContainEqual(
+          expect.objectContaining({
+            type: "session.notice",
+            notice: expect.objectContaining({
+              id: "acp:steer-error:owner-message",
+              title: "Follow-up prompt failed",
+            }),
+          }),
+        );
+      expect(rowStatuses().at(-1)).toBe("running");
+      expect(turnEvents(events)).not.toContain("acp:bg-turn failed");
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it.each(["command", "timer"] as const)(
+    "shows the thread idle while agy waits only on a background %s, and its reaction as an agent-started turn",
+    async (tool) => {
+      const { connection, events, rowStatuses, cancels, replied, send } = await waitingSession(
+        tool,
+        { doneAfterMs: 2_500 },
+      );
+      try {
+        // The visible turn ends while the work and agy's wire prompt keep running.
+        await expect.poll(() => turnEvents(events), slow).toContain("acp:bg-turn completed");
+        expect(rowStatuses().at(-1)).toBe("running");
+
+        // A message to the idle thread starts a turn and reaches agy without a cancel; the thread
+        // goes idle again once agy has answered.
+        await send("owner-message", "auto", "How is it going?");
+        await expect
+          .poll(() => promptResult(events, "owner-message"))
+          .toMatchObject({ result: { type: "turn", turnId: "acp:owner-message" } });
+        await expect.poll(() => turnEvents(events), slow).toContain("acp:owner-message completed");
+        expect(replied("ok: How is it going?")).toBe(true);
+        expect(rowStatuses().at(-1)).toBe("running");
+
+        // agy's reaction to the finished work arrives on its kept prompt as a turn it started.
+        await expect.poll(() => replied("background done, cancels=0"), slow).toBe(true);
+        await expect
+          .poll(() => agentTurns(events), slow)
+          .toEqual([expect.stringMatching(/ started$/), expect.stringMatching(/ completed$/)]);
+        expect(rowStatuses().at(-1)).toBe("completed");
+        expect(await cancels()).toBe(0);
+      } finally {
+        await connection.close();
+      }
+    },
+    15_000,
+  );
+
+  it("goes idle while the background command prints progress", async () => {
+    const { connection, events, rowStatuses, replied, send } = await waitingSession("command", {
+      doneAfterMs: 3_000,
+      progressEveryMs: 20,
+    });
+    try {
+      await expect.poll(() => turnEvents(events), slow).toContain("acp:bg-turn completed");
+      expect(rowStatuses().at(-1)).toBe("running");
+      await send("owner-message", "auto", "How is it going?");
+      await expect.poll(() => turnEvents(events), slow).toContain("acp:owner-message completed");
+      expect(replied("background done")).toBe(false);
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it("has nothing to stop in an idle thread, and Stop still ends an agent-started turn", async () => {
+    const { connection, events, cancels, replied } = await waitingSession("command", {
+      doneAfterMs: 1_500,
+      holdsReaction: true,
+    });
+    try {
+      await expect.poll(() => turnEvents(events), slow).toContain("acp:bg-turn completed");
+      await connection.send({
+        type: "session.interrupt",
+        requestId: "stop-idle",
+        sessionId: "test-bg",
+      });
+      await expect
+        .poll(() => events)
+        .toContainEqual({ type: "request.completed", requestId: "stop-idle" });
+      expect(await cancels()).toBe(0);
+
+      await expect.poll(() => replied("background done, cancels=0"), slow).toBe(true);
+      const agentTurn = agentTurns(events)[0];
+      expect(agentTurn).toMatch(/ started$/);
+      await connection.send({
+        type: "session.interrupt",
+        requestId: "stop-agent",
+        sessionId: "test-bg",
+      });
+      await expect
+        .poll(() => turnEvents(events))
+        .toContain(agentTurn!.replace(/ started$/, " canceled"));
+      expect(await cancels()).toBe(1);
+    } finally {
+      await connection.close();
+    }
+  }, 15_000);
+
+  it("tells the daemon not to stop agy while an idle thread waits on background work", async () => {
+    const { connection, events, canStop } = await waitingSession("timer", { doneAfterMs: 1_500 });
+    try {
+      await expect.poll(() => turnEvents(events), slow).toContain("acp:bg-turn completed");
+      expect(await canStop("while-waiting")).toBe(false);
+      await expect
+        .poll(() => agentTurns(events), slow)
+        .toContainEqual(expect.stringMatching(/ completed$/));
+      expect(await canStop("after-the-work")).toBe(true);
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it("ends the background work when an idle thread is closed", async () => {
+    const { connection, events, rowStatuses } = await waitingSession("timer", {
+      doneAfterMs: 60_000,
+    });
+    try {
+      await expect.poll(() => turnEvents(events), slow).toContain("acp:bg-turn completed");
+      await connection.send({ type: "session.close", requestId: "close-bg", sessionId: "test-bg" });
+      await expect
+        .poll(() => events)
+        .toContainEqual(expect.objectContaining({ type: "session.closed", sessionId: "test-bg" }));
+      expect(rowStatuses().at(-1)).toBe("canceled");
+      expect(turnEvents(events)).toEqual(["acp:bg-turn started", "acp:bg-turn completed"]);
+    } finally {
+      await connection.close();
+    }
+  });
+
   it("still cancels the waiting prompt and its background work on Stop", async () => {
     const { connection, events, rowStatuses } = await waitingSession("command");
     try {
       await connection.send({ type: "session.interrupt", requestId: "stop", sessionId: "test-bg" });
-      await expect
-        .poll(() => events)
-        .toContainEqual({
-          type: "session.turn",
-          sessionId: "test-bg",
-          turnId: "acp:bg-turn",
-          state: "canceled",
-        });
+      await expect.poll(() => turnEvents(events)).toContain("acp:bg-turn canceled");
       expect(rowStatuses()).toContain("failed");
     } finally {
       await connection.close();

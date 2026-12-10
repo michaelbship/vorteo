@@ -325,6 +325,9 @@ export function createAntigravityProvider(usage?: AntigravityUsage): ProviderReg
         // a cancel whenever the prompt only waits on such work.
         sleepsOn: (toolCall) => toolCall.name === "run_command" || toolCall.name === "schedule",
         steerWithoutCancel: true,
+        // Show such a thread idle; agy's reaction when the work ends arrives in the kept prompt
+        // and shows as a turn agy started.
+        idleWhileAsleep: true,
       },
       autoAcceptMode: {
         mode: {

@@ -12,6 +12,7 @@ import {
 import { generateWorkspaceId } from "../workspace-registry-model.js";
 import { readSystemProjectConfig } from "./config.js";
 import { SYSTEM_PROJECT_KIND, systemPaths } from "./manifest.js";
+import { gitProcessEnv } from "../../utils/git-process-env.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -131,7 +132,7 @@ async function defaultRunGit(args: string[], cwd?: string): Promise<void> {
     cwd,
     timeout: 10 * 60_000,
     maxBuffer: 10 * 1024 * 1024,
-    env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+    env: await gitProcessEnv({ cwd, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } }),
   });
 }
 

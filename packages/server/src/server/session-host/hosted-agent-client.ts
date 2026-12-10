@@ -30,6 +30,7 @@ import { FactoryManagedCodexBindingSchema, type FactoryManagedCodexBinding } fro
 import type { HostedOpenRequest } from "./session-contract.js";
 import type { AppliedSeqStore } from "./applied-store.js";
 import { withPaseoMcpAuthToken } from "../agent/runtime-mcp-config.js";
+import { claudeSettingSourcesRestricted } from "../agent/providers/claude/setting-sources.js";
 
 /** What a provider client needs to route eligible sessions through the session host. */
 export interface HostedSessionRouting {
@@ -165,6 +166,11 @@ export function createHostedAgentClient(input: {
 }): AgentClient {
   const { inner, routing } = input;
   const logger = routing.logger.child({ module: "session-host", provider: inner.provider });
+  const hostingEnabled = () => routing.isEnabled();
+  // The session host reads Claude's setting sources from its own environment, which the
+  // installation's switch does not reach (its launchd job carries only HOME and PATH). While the
+  // switch narrows them, Claude runs in the daemon, where it applies.
+  const hostingAllowed = () => inner.provider !== "claude" || !claudeSettingSourcesRestricted();
 
   async function managedBinding(
     config: AgentSessionConfig,
@@ -618,7 +624,11 @@ export function createHostedAgentClient(input: {
       persistSession: options?.persistSession,
       requirePrivateAcceptance,
     };
-    if ((requirePrivateAcceptance || routing.isEnabled()) && isHostable(eligibility)) {
+    if (
+      (requirePrivateAcceptance || hostingEnabled()) &&
+      hostingAllowed() &&
+      isHostable(eligibility)
+    ) {
       const hosted = await open({
         agentId: eligibility.launchContext.agentId,
         config,
@@ -685,7 +695,11 @@ export function createHostedAgentClient(input: {
     const adopted = await adopt(config, launchContext, requirePrivateAcceptance);
     if (adopted) return adopted;
     const eligibility = { config, launchContext, requirePrivateAcceptance };
-    if ((requirePrivateAcceptance || routing.isEnabled()) && isHostable(eligibility)) {
+    if (
+      (requirePrivateAcceptance || hostingEnabled()) &&
+      hostingAllowed() &&
+      isHostable(eligibility)
+    ) {
       const context = eligibility.launchContext;
       const hosted = await open({
         agentId: context.agentId,

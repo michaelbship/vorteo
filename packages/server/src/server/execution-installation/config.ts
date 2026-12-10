@@ -53,6 +53,15 @@ export const SystemdUserServiceSchema = z.strictObject({
     .regex(/^local\.vorteo\.[a-zA-Z0-9.-]+\.service$/),
 });
 
+/** A Linux/NixOS systemd system unit owned by another account; restarted over WebSocket. */
+export const SystemdSystemServiceSchema = z.strictObject({
+  kind: z.literal("systemd-system"),
+  unit: z
+    .string()
+    .max(255)
+    .regex(/^[a-zA-Z0-9._@-]+\.service$/),
+});
+
 const HostDaemonSchema = DaemonConnectionSchema.extend({
   startupValidation: z
     .strictObject({
@@ -63,9 +72,24 @@ const HostDaemonSchema = DaemonConnectionSchema.extend({
     .optional(),
   /** One-time Host launcher update adding the managed release link and root. */
   launcherUpdate: HostLauncherUpdateConfigurationSchema.optional(),
+  /**
+   * `"refused"`: the Host daemon runs no chats (the core of a rooms installation). The Host
+   * daemon must agree by reporting `chatsRefused` (its unit sets `PASEO_NO_CHATS`), or the
+   * coordinator refuses it (`hostChatsProblem`). Omitted keeps chats on the Host as before.
+   */
+  chats: z.literal("refused").optional(),
 });
 
-const ContainerDaemonSchema = DaemonConnectionSchema.extend({
+export const ContainerDaemonSchema = DaemonConnectionSchema.extend({
+  /**
+   * How the non-Host environment is hosted. Omitted means Docker Dev. `"room"` denotes a
+   * Nix/systemd-managed plain room with no Docker engine or Compose project.
+   *
+   * This setting is never trusted alone. The environment's daemon reports what it runs as, and
+   * the coordinator refuses the environment when the two disagree (`container-runtime.ts`). A
+   * room accepts only the settings in `ROOM_REVIEWED_SETTINGS`.
+   */
+  runtime: z.enum(["docker", "room"]).optional(),
   persistentRegistration: DevRegistrationReferenceSchema.optional(),
   factoryRuntimeAdoption: FactoryRuntimeAdoptionConfigurationSchema.optional(),
   engineRestart: EngineRestartConfigurationSchema.optional(),
@@ -87,16 +111,25 @@ const absolutePath = z.string().startsWith("/");
 export const InstallationAccessSchema = z.strictObject({
   remote: z.enum(["tailscale", "none"]),
   /**
-   * Dev in gate mode reaches the coordinator through a gate route: an exact
-   * `hostname:port` that the gate's `routes` list also names, normally
-   * `host.docker.internal:<listenPort>`. The coordinator accepts this authority
-   * only on agent API routes, never for the owner interface.
+   * Dev in gate mode or a plain-systemd room reaches the coordinator through a configured
+   * route: an exact `hostname:port` such as `host.docker.internal:<listenPort>` (Docker gate)
+   * or `127.0.0.1:<forwarderPort>` (systemd room loopback forwarder). The coordinator accepts
+   * this authority only on agent API routes, never for the owner interface, and it is never one
+   * of the authorities the owner interface is served under.
    */
   gateRoute: z
     .strictObject({
       authority: z.string().regex(/^[a-z0-9.-]+:\d{4,5}$/),
       /** Extra IPv4 listen address for Linux Docker bridges; Docker Desktop reaches loopback. */
       listenAddress: z.ipv4().optional(),
+      /**
+       * Required for a plain-systemd room, refused otherwise: a loopback port of its own that
+       * the room's forwarder targets. Only the gate route's agent paths are served on it, only
+       * under exactly `authority` (the forwarder must send it as Host; any other Host is
+       * refused), only the room's own credential is accepted there, and a room's gate route is
+       * served nowhere else.
+       */
+      roomListenPort: z.number().int().min(1024).max(65535).optional(),
     })
     .optional(),
 });
@@ -240,6 +273,7 @@ export const InstallationConfigSchema = z.strictObject({
       launchdService: z.string().regex(/^gui\/\d+\/local\.vorteo\.[a-zA-Z0-9.-]+$/),
     }),
     HostDaemonSchema.extend({ systemdService: SystemdUserServiceSchema }),
+    HostDaemonSchema.extend({ systemdSystemService: SystemdSystemServiceSchema }),
   ]),
   /** Absent for a Host-only installation; then `public.environments` lists only the Host. */
   container: ContainerDaemonSchema.optional(),
@@ -277,6 +311,81 @@ export type ContainerInstallationConfig = InstallationConfig & { container: Cont
 
 export function hasContainer(config: InstallationConfig): config is ContainerInstallationConfig {
   return config.container !== undefined;
+}
+
+/** True when the non-Host environment is a Nix/systemd plain room rather than Docker Dev. */
+export function isPlainSystemdRoom(
+  container: Pick<ContainerDaemonConfig, "runtime"> | undefined,
+): boolean {
+  return container?.runtime === "room";
+}
+
+/**
+ * Every setting a plain-systemd room installation may carry. A room is refused any setting that
+ * is not listed, so maintenance added to the schemas later is off for a room until someone
+ * reviews it and adds it here. Listed: identity, listening, the two daemons' connections, owner
+ * and agent credentials, access, restart policy, and Host-owned sign-in delivery. Not listed:
+ * everything that drives Docker or a Compose project (source updates, registration, engine and
+ * boot-entry maintenance, the Factory gate, supervisor replacement, Dev's deployment folders),
+ * and Host maintenance that has not been reviewed beside a room.
+ */
+export const ROOM_REVIEWED_SETTINGS: ReadonlySet<string> = new Set([
+  "public",
+  "listenPort",
+  "webDistDir",
+  "stateDir",
+  "ownerPasswordFile",
+  "ownerPasswordHash",
+  "hostAgentTokenHash",
+  "containerAgentTokenHash",
+  "host",
+  "container",
+  "access",
+  "deployment",
+  "operationalTelemetryEnabled",
+  "installationLead",
+  "restartApprovalPolicy",
+  "restartHoldAfterDeadline",
+  "restartHoldDeadlineMinutes",
+  "redirectOrigins",
+  "recoveryOrigin",
+  "claudeHostRefresh",
+  "claudeCoordinatorRefresh",
+  "codexHostRefresh",
+  "codexAdoptionRetention",
+  "container.endpoint",
+  "container.password",
+  "container.runtime",
+  "deployment.installRoot",
+  "deployment.sourceDirectory",
+  "deployment.coordinator",
+  "deployment.hostReleaseLink",
+  "deployment.hostHome",
+]);
+
+/** The settings a room installation carries that `ROOM_REVIEWED_SETTINGS` does not list. */
+export function roomConfigurationProblems(config: InstallationConfig): string[] {
+  if (!isPlainSystemdRoom(config.container)) return [];
+  const present = (section: object | undefined, prefix: string) =>
+    Object.entries(section ?? {})
+      .filter(([, value]) => value !== undefined)
+      .map(([key]) => `${prefix}${key}`);
+  return [
+    ...present(config, ""),
+    ...present(config.container, "container."),
+    ...present(config.deployment, "deployment."),
+  ].filter((name) => !ROOM_REVIEWED_SETTINGS.has(name));
+}
+
+/**
+ * True when upgrades rebuild Dev: an installation with Dev whose deployment the installer
+ * manages. Adoption records `containerDirectory` only for such a Dev; an installation not yet
+ * adopted keeps the old behavior until adoption decides. A plain-systemd room is never a Dev
+ * that upgrades rebuild: its files come from outside Vorteo.
+ */
+export function managedDev(config: Pick<InstallationConfig, "container" | "deployment">): boolean {
+  if (config.container === undefined || isPlainSystemdRoom(config.container)) return false;
+  return !config.deployment || config.deployment.containerDirectory !== undefined;
 }
 
 /** Dev settings for container-only paths. Host-only installations refuse them plainly. */
@@ -375,6 +484,7 @@ export function parseInstallationConfig(text: string): InstallationConfig {
     throw new Error("Host and container daemon credentials must be distinct");
   }
   validateEnvironmentSet(config);
+  validateGateRoute(config);
   validateAccess(config);
   return config;
 }
@@ -392,6 +502,62 @@ function validateEnvironmentSet(config: InstallationConfig): void {
     );
   if (!config.container && (config.containerSourceUpdates || config.deployment?.containerDirectory))
     throw new Error("Dev container settings require a configured Dev container");
+  const unreviewed = roomConfigurationProblems(config);
+  if (unreviewed.length)
+    throw new Error(`Settings not reviewed for a plain-systemd room: ${unreviewed.join(", ")}`);
+  validateCoreChats(config);
+}
+
+/**
+ * A room installation's core runs no chats, and a core that runs no chats still renews full
+ * sign-in Claude accounts. Both are refused at load time, so one forgotten setting fails closed.
+ * `host.chats` only makes the coordinator raise the alarm: the Host unit's `PASEO_NO_CHATS` is
+ * the wall.
+ */
+function validateCoreChats(config: InstallationConfig): void {
+  if (isPlainSystemdRoom(config.container) && config.host.chats !== "refused")
+    throw new Error(
+      'A plain-systemd room installation requires host.chats: "refused" (the core runs no chats)',
+    );
+  // With no Host chats nothing else renews a full sign-in Claude account (see
+  // ClaudeOAuthRefresher), so its access token would expire everywhere it is delivered.
+  if (
+    config.host.chats === "refused" &&
+    claudeHostRefreshEnabled(config) &&
+    !claudeCoordinatorRefreshEnabled(config)
+  )
+    throw new Error(
+      'host.chats: "refused" with claudeHostRefresh requires claudeCoordinatorRefresh: true; no Host chat renews the Claude sign-in',
+    );
+}
+
+/** The gate route's authority and listener never overlap what the owner interface is served on. */
+function validateGateRoute(config: InstallationConfig): void {
+  const route = config.access?.gateRoute;
+  if (!route) return;
+  const ownerAuthorities = [
+    `127.0.0.1:${config.listenPort}`,
+    `localhost:${config.listenPort}`,
+    new URL(config.public.origin).host,
+    ...(config.recoveryOrigin ? [new URL(config.recoveryOrigin).host] : []),
+    ...(config.redirectOrigins ?? []).map((origin) => new URL(origin).host),
+  ];
+  if (ownerAuthorities.includes(route.authority))
+    throw new Error("The gate route authority must not be an owner authority");
+  if (!isPlainSystemdRoom(config.container)) {
+    if (route.roomListenPort !== undefined)
+      throw new Error("access.gateRoute.roomListenPort is only for a plain-systemd room");
+    return;
+  }
+  if (route.roomListenPort === undefined)
+    throw new Error("A plain-systemd room's gate route requires access.gateRoute.roomListenPort");
+  if (route.listenAddress !== undefined)
+    throw new Error("A plain-systemd room's gate route listens on loopback only");
+  const taken = [config.host.endpoint, config.container?.endpoint]
+    .map((endpoint) => Number(endpoint?.split(":")[1]))
+    .concat(config.listenPort);
+  if (taken.includes(route.roomListenPort))
+    throw new Error("access.gateRoute.roomListenPort must be a port of its own");
 }
 
 function validateAccess(config: InstallationConfig): void {
