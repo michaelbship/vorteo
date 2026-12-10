@@ -906,6 +906,9 @@ it("wakes and steers an in-flight prompt sleeping on a one-shot schedule timer",
             update({ sessionUpdate: "usage_update", used: 12915, size: 1048576 });
             // Leave session/prompt open while the one-shot timer sleeps, matching agy 1.5.21.
           } else {
+            // A new prompt ends the sleeping one, as agy 1.5.18 does (trace, 10 December 2026).
+            if (pendingPromptId !== null) send({ id: pendingPromptId, result: { stopReason: "end_turn" } });
+            pendingPromptId = null;
             const promptText = params.prompt.map((part) => part.text || "").join("");
             // Run and finish a normal qualifying tool before ending the steered turn so stale
             // post-prompt wire sequence state cannot trigger a deferred settle stall.
@@ -1011,6 +1014,188 @@ it("wakes and steers an in-flight prompt sleeping on a one-shot schedule timer",
   } finally {
     await connection.close();
   }
+});
+
+describe("a message while agy waits on background work", () => {
+  // agy 1.5.18 as traced on 10 December 2026: it backgrounds the tool, replies, sends
+  // usage_update and keeps session/prompt open until the work ends. A new session/prompt ends the
+  // waiting prompt with end_turn and keeps the work; session/cancel kills it.
+  const backgroundTools = {
+    command: {
+      name: "run_command",
+      kind: "execute",
+      rawInput: { CommandLine: "sleep 20; echo bg-done", WaitMsBeforeAsync: 500 },
+    },
+    timer: {
+      name: "schedule",
+      kind: "other",
+      rawInput: { DurationSeconds: 15, Prompt: "Reply: fired." },
+    },
+  };
+
+  function promptResult(events: ProviderEvent[], clientMessageId: string) {
+    return events.find(
+      (event) =>
+        event.type === "session.prompt_result" && event.clientMessageId === clientMessageId,
+    );
+  }
+
+  async function waitingSession(tool: keyof typeof backgroundTools) {
+    const { directory, launch } = await launchAgent(`
+      const { createInterface } = require("node:readline");
+      const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
+      const tool = ${JSON.stringify(backgroundTools[tool])};
+      let waitingId = null;
+      let promptCount = 0;
+      let cancelCount = 0;
+      createInterface({ input: process.stdin }).on("line", (line) => {
+        const { id, method, params } = JSON.parse(line);
+        const update = (update) => send({ method: "session/update", params: { sessionId: "agy-session", update } });
+        const text = (text) => update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
+        switch (method) {
+          case "initialize":
+            send({ id, result: { protocolVersion: 1 } });
+            break;
+          case "session/new":
+            send({ id, result: { sessionId: "agy-session", modes: {
+              currentModeId: "default", availableModes: [{ id: "default", name: "Default" }],
+            } } });
+            update({ sessionUpdate: "available_commands_update", availableCommands: [] });
+            break;
+          case "session/prompt":
+            promptCount += 1;
+            if (promptCount === 1) {
+              waitingId = id;
+              update({
+                sessionUpdate: "tool_call", toolCallId: "bg", name: tool.name, kind: tool.kind,
+                title: "Background work", status: "in_progress", rawInput: tool.rawInput,
+              });
+              text("started");
+              update({ sessionUpdate: "usage_update", used: 10, size: 1000 });
+              break;
+            }
+            if (waitingId !== null) send({ id: waitingId, result: { stopReason: "end_turn" } });
+            waitingId = null;
+            text("ok: " + params.prompt.map((part) => part.text || "").join(""));
+            update({ sessionUpdate: "usage_update", used: 20, size: 1000 });
+            setTimeout(() => {
+              update({ sessionUpdate: "tool_call_update", toolCallId: "bg", status: "completed" });
+              text(" background done, cancels=" + cancelCount);
+              update({ sessionUpdate: "usage_update", used: 30, size: 1000 });
+              send({ id, result: { stopReason: "end_turn" } });
+            }, 50);
+            break;
+          case "session/cancel":
+            cancelCount += 1;
+            if (waitingId !== null) {
+              update({ sessionUpdate: "tool_call_update", toolCallId: "bg", status: "failed" });
+              send({ id: waitingId, result: { stopReason: "cancelled" } });
+              waitingId = null;
+            }
+            break;
+          case "session/close":
+            send({ id, result: {} });
+            break;
+        }
+      });
+    `);
+    const connection = await createAntigravityProvider().connect({
+      launch,
+      versions: [1],
+      capabilities: ["prompt.message", "prompt.steer"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    await connection.send({
+      type: "session.open",
+      requestId: "open-bg",
+      sessionId: "test-bg",
+      history: "skip",
+      config: { cwd: directory, env: {}, mcpServers: {}, settings: {}, persist: false },
+    });
+    await expect
+      .poll(() => events)
+      .toContainEqual(expect.objectContaining({ type: "session.ready", sessionId: "test-bg" }));
+    await connection.send({
+      type: "session.prompt",
+      sessionId: "test-bg",
+      prompt: {
+        clientMessageId: "bg-turn",
+        delivery: "auto",
+        input: { type: "message", content: [{ type: "text", text: "Start it" }] },
+      },
+    });
+    await expect
+      .poll(() => events)
+      .toContainEqual(expect.objectContaining({ type: "session.usage", sessionId: "test-bg" }));
+    const rowStatuses = () =>
+      events.flatMap((event) =>
+        event.type === "timeline.item" && event.item.type === "tool_call" && event.item.id === "bg"
+          ? [event.item.status]
+          : [],
+      );
+    return { connection, events, rowStatuses };
+  }
+
+  it.each(["command", "timer"] as const)(
+    "delivers the message without cancelling the background %s",
+    async (tool) => {
+      const { connection, events, rowStatuses } = await waitingSession(tool);
+      try {
+        await connection.send({
+          type: "session.prompt",
+          sessionId: "test-bg",
+          prompt: {
+            clientMessageId: "owner-message",
+            delivery: "steer",
+            input: { type: "message", content: [{ type: "text", text: "How is it going?" }] },
+          },
+        });
+        await expect
+          .poll(() => promptResult(events, "owner-message"))
+          .toMatchObject({ result: { type: "steer", turnId: "acp:bg-turn" } });
+        await expect
+          .poll(() => events)
+          .toContainEqual({
+            type: "session.turn",
+            sessionId: "test-bg",
+            turnId: "acp:bg-turn",
+            state: "completed",
+          });
+        // agy got the message as a new prompt, no session/cancel, and the work finished.
+        expect(
+          events.some(
+            (event) =>
+              event.type === "timeline.item" &&
+              event.item.type === "assistant_message" &&
+              event.item.text.includes("background done, cancels=0"),
+          ),
+        ).toBe(true);
+        expect(rowStatuses()).not.toContain("failed");
+        expect(rowStatuses().at(-1)).toBe("completed");
+      } finally {
+        await connection.close();
+      }
+    },
+  );
+
+  it("still cancels the waiting prompt and its background work on Stop", async () => {
+    const { connection, events, rowStatuses } = await waitingSession("command");
+    try {
+      await connection.send({ type: "session.interrupt", requestId: "stop", sessionId: "test-bg" });
+      await expect
+        .poll(() => events)
+        .toContainEqual({
+          type: "session.turn",
+          sessionId: "test-bg",
+          turnId: "acp:bg-turn",
+          state: "canceled",
+        });
+      expect(rowStatuses()).toContain("failed");
+    } finally {
+      await connection.close();
+    }
+  });
 });
 
 it("refuses to steer before an assistant reply settles and handles schedule calls with null input", async () => {
@@ -1956,6 +2141,9 @@ describe("antigravity quota classification", () => {
               update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Checking back in 4 hours." } });
               update({ sessionUpdate: "usage_update", used: 12915, size: 1048576 });
             } else {
+              // A new prompt ends the sleeping one, as agy 1.5.18 does (trace, 10 December 2026).
+              if (pendingPromptId !== null) send({ id: pendingPromptId, result: { stopReason: "end_turn" } });
+              pendingPromptId = null;
               update({
                 sessionUpdate: "agent_message_chunk",
                 content: { type: "text", text: "Individual quota reached. Resets in 2h15m." },

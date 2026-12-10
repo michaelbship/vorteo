@@ -386,25 +386,36 @@ function unionGit(paths, args) {
 }
 
 /**
- * The CLI and desktop typecheck against the server's built declarations, and the commit hook's
- * fresh-declarations step rebuilds only protocol and client. A merge that changes server sources
- * would leave the hook's typecheck reading stale declarations, so rebuild them before committing.
- * Build output goes to stderr, keeping stdout for the command's result. A refused build aborts
- * the merge like any other failure.
+ * Packages `npm run build:server` builds whose declarations other workspaces typecheck against:
+ * the CLI and desktop read the server's, the built-in plugins read the plugin SDK's. The commit
+ * hook's fresh-declarations step rebuilds only protocol and client.
+ */
+export const DECLARATION_PACKAGES = [
+  "packages/server/",
+  "packages/plugin/",
+  "packages/highlight/",
+  "packages/relay/",
+  "packages/cli/",
+];
+
+/** Whether a merge touching `files` leaves the hook's typecheck reading stale declarations. */
+export function mergeNeedsDeclarations(files) {
+  return files.some((file) => DECLARATION_PACKAGES.some((prefix) => file.startsWith(prefix)));
+}
+
+/**
+ * A merge that changes any of those packages would leave the commit hook's typecheck reading
+ * stale declarations, so rebuild them before committing. Build output goes to stderr, keeping
+ * stdout for the command's result. A refused build aborts the merge like any other failure.
  */
 function rebuildMergedServer(paths, log) {
-  const changed = git(paths.checkout, [
-    "diff",
-    "--cached",
-    "--name-only",
-    "HEAD",
-    "--",
-    "packages/server/",
-  ]);
-  if (!changed) return;
+  const changed = git(paths.checkout, ["diff", "--cached", "--name-only", "HEAD"])
+    .split("\n")
+    .filter(Boolean);
+  if (!mergeNeedsDeclarations(changed)) return;
   // A merge that also changes dependencies needs them installed before the build can succeed.
   refreshDependencies(paths, log);
-  log("The merge changes server sources; rebuilding server declarations for the commit hook.");
+  log("The merge changes built packages; rebuilding their declarations for the commit hook.");
   execFileSync("nice", ["-n", "10", "npm", "run", "build:server"], {
     cwd: paths.checkout,
     stdio: ["ignore", process.stderr, process.stderr],
