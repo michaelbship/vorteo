@@ -22,9 +22,10 @@ import type {
  * read, so the settings service never sees the difference.
  *
  * While a reference is held back, `state.json` has the setting without it: the primary
- * connection is null (an older coordinator asks the owner to choose), and the lists leave the
- * gateway out. On read a setting gets its gateway references back only if `state.json` still
- * holds exactly what was written for it; an older release's own edit always wins.
+ * connection is null (an older coordinator with Automatic support, such as live/main, then runs
+ * system threads on Automatic), and the lists leave the gateway out. On read, see
+ * `restoreReference`: the primary connection comes back only if the older release left it
+ * unchosen, and the lists get their gateway entries back even after an older release's edit.
  */
 export const GATEWAY_DEFINITIONS_FILE = "gateway-definitions.json";
 
@@ -185,30 +186,84 @@ function mergeList(
   return result;
 }
 
-function mergeSettings(stored: InstallationSettings, split: SplitSettings): InstallationSettings {
-  const merged = structuredClone(stored) as InstallationSettings & Record<string, unknown>;
-  merged.providerDefinitions = mergeList(stored.providerDefinitions, split);
-  const restored = split.gateways.filter((gateway) =>
-    merged.providerDefinitions?.some((entry) => isDeepStrictEqual(entry, gateway)),
-  );
-  // Names of gateways that did not come back: a reference to one stays out.
-  const missing = new Set(
-    [...gatewayNames(split.gateways)].filter((name) => !gatewayNames(restored).has(name)),
-  );
-  for (const reference of split.references) {
-    if (!isDeepStrictEqual(readPath(merged, reference.path), reference.written)) continue;
+/**
+ * Put held gateway items back into a list an older release edited. That release never saw
+ * them, so its edit cannot have meant to remove them: each goes back after the nearest earlier
+ * item of the original list that is still there, unless the list already names it.
+ */
+function withHeldItems(
+  current: readonly unknown[],
+  original: readonly unknown[],
+  held: ReadonlySet<string>,
+): unknown[] {
+  const result = [...current];
+  const present = (name: unknown) => result.some((item) => itemName(item) === name);
+  original.forEach((item, index) => {
+    const name = itemName(item);
+    if (typeof name !== "string" || !held.has(name) || present(name)) return;
+    let at = 0;
+    for (let earlier = index - 1; earlier >= 0; earlier -= 1) {
+      const found = result.findIndex((entry) => itemName(entry) === itemName(original[earlier]));
+      if (found >= 0) {
+        at = found + 1;
+        break;
+      }
+    }
+    result.splice(at, 0, structuredClone(item));
+  });
+  return result;
+}
+
+/**
+ * Restore one held reference.
+ * - The primary connection is one choice: it comes back only if `state.json` still holds the
+ *   null that was written. If the older release chose another primary, that choice stays.
+ * - The exclusion lists (an environment's provider and metadata exclusions, a project's
+ *   provider list) get their gateway entries back even when the older release edited the
+ *   list, which keeps the gateway excluded where the owner excluded it.
+ * - The metadata generation list is an order of preference: the gateway goes back to its
+ *   place among the entries that remain, unless the older release emptied the list, which
+ *   turns metadata generation off.
+ * - A list the older release deleted with its environment or project stays deleted.
+ */
+// KNOWN-LIMITATION(gateway-held-list-edits): after an older release edited a held list, a gateway entry goes back after its nearest earlier surviving neighbour, so its place in the metadata generation order is approximate, and it stays out of a metadata generation list the older release emptied; accepted because that release never saw the gateway and an emptied list means metadata generation was turned off; to close: show restored references in the owner's Settings after an update.
+function restoreReference(
+  merged: Record<string, unknown>,
+  reference: HeldReference,
+  restored: ReadonlySet<string>,
+  missing: ReadonlySet<string>,
+): void {
+  const current = readPath(merged, reference.path);
+  if (isDeepStrictEqual(current, reference.written)) {
     writePath(
       merged,
       reference.path,
       structuredClone(heldValue(reference.path, reference.original, missing)),
     );
+    return;
   }
+  if (reference.path[0] === "primaryConnection") return;
+  if (!Array.isArray(current) || !Array.isArray(reference.original)) return;
+  if (reference.path[0] === "metadataGeneration" && current.length === 0) return;
+  writePath(merged, reference.path, withHeldItems(current, reference.original, restored));
+}
+
+function mergeSettings(stored: InstallationSettings, split: SplitSettings): InstallationSettings {
+  const merged = structuredClone(stored) as InstallationSettings & Record<string, unknown>;
+  merged.providerDefinitions = mergeList(stored.providerDefinitions, split);
+  const restoredGateways = split.gateways.filter((gateway) =>
+    merged.providerDefinitions?.some((entry) => isDeepStrictEqual(entry, gateway)),
+  );
+  // A reference to a gateway that did not come back stays out.
+  const restored = gatewayNames(restoredGateways);
+  const missing = new Set([...gatewayNames(split.gateways)].filter((name) => !restored.has(name)));
+  // Metadata providers come first in the held order, so their exclusions can find them.
+  for (const reference of split.references) restoreReference(merged, reference, restored, missing);
   // A metadata exclusion must name a metadata provider; keep only gateway names still listed.
-  const names = gatewayNames(restored);
   const metadata = new Set(merged.metadataGeneration.providers.map((entry) => entry.provider));
   for (const exclusions of Object.values(merged.resourceExclusions))
     exclusions.metadataProviderIds = exclusions.metadataProviderIds.filter(
-      (id) => !names.has(id) || metadata.has(id),
+      (id) => !restored.has(id) || metadata.has(id),
     );
   return merged;
 }
@@ -264,12 +319,33 @@ export function mergeGatewayDefinitions(
 export interface GatewayDefinitionsFileIo {
   read(): string | null;
   write(text: string): void;
+  /** Keep a copy of the file for recovery before it is replaced. Returns the copy's path. */
+  keepCopy(): string;
 }
 
-export function createGatewayDefinitionsStore(io: GatewayDefinitionsFileIo) {
+export function createGatewayDefinitionsStore(
+  io: GatewayDefinitionsFileIo,
+  warn: (message: string) => void = () => {},
+) {
+  // KNOWN-LIMITATION(gateway-definitions-unreadable): a gateway definitions file that cannot be read or parsed is copied aside and the coordinator starts without gateways, so they and their references are unavailable until the owner restores that file by hand or adds the gateways again; accepted because refusing to start would take every other setting down with it; to close: offer the moved file back in the owner's Settings.
   const readEntries = (): GatewayRevisionEntry[] => {
-    const text = io.read();
-    return text === null ? [] : GatewayDefinitionsFileSchema.parse(JSON.parse(text)).entries;
+    let text: string | null;
+    try {
+      text = io.read();
+      if (text === null) return [];
+      return GatewayDefinitionsFileSchema.parse(JSON.parse(text)).entries;
+    } catch (error) {
+      let where = "no copy could be kept";
+      try {
+        where = `a copy is kept at ${io.keepCopy()}`;
+      } catch {
+        // The next save replaces it without a copy.
+      }
+      warn(
+        `Gateway definitions could not be read (${error instanceof Error ? error.message : String(error)}); ${where}. Gateways are unavailable until it is restored.`,
+      );
+      return [];
+    }
   };
   const writeEntries = (entries: GatewayRevisionEntry[]) =>
     io.write(JSON.stringify(GatewayDefinitionsFileSchema.parse({ version: 1, entries }), null, 2));
@@ -282,13 +358,21 @@ export function createGatewayDefinitionsStore(io: GatewayDefinitionsFileIo) {
      * since the last committed entry, and that entry applies if it is not newer than the state.
      * An entry whose `state.json` never reached the disk never applies.
      */
-    // KNOWN-LIMITATION(gateway-definitions-revision-match): when an older coordinator wrote state.json, the last committed entry is matched by revision only, so after a re-enrollment on the older release that saved past that revision the stored gateways and references come back into the new catalog, and a save committed in the instant before a crash, followed by a rollback before the new coordinator starts again, is not put back; accepted because re-enrollment is a deliberate reset and the crash window is between two synced writes; to close: carry a lineage id in state.json once every supported coordinator accepts one.
+    // KNOWN-LIMITATION(gateway-definitions-revision-match): when an older coordinator wrote state.json, the last committed entry is matched by revision only, so after a re-enrollment on the older release that saved past that revision the stored gateways and references come back into the new catalog, and a save committed in the instant before a crash, followed by a rollback before the new coordinator starts again, is not put back, so a gateway removed by that save comes back as not removed and shows an error because its key was already withdrawn; accepted because re-enrollment is a deliberate reset and the crash window is between two synced writes; to close: carry a lineage id in state.json once every supported coordinator accepts one.
     entryFor(stateText: string, revision: number): GatewayRevisionEntry | undefined {
       const entries = readEntries();
       const digest = stateDigest(stateText);
       const exact = entries.find((entry) => entry.stateSha256 === digest);
       if (exact) {
-        if (!exact.committed) writeEntries([{ ...exact, committed: true }]);
+        // Best effort: the next save marks the entry on disk committed anyway.
+        if (!exact.committed)
+          try {
+            writeEntries([{ ...exact, committed: true }]);
+          } catch (error) {
+            warn(
+              `Gateway definitions could not be marked saved (${error instanceof Error ? error.message : String(error)}); the next settings save retries.`,
+            );
+          }
         return exact;
       }
       const committed = latestCommitted(entries);

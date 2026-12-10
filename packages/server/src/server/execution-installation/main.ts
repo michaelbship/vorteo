@@ -181,6 +181,7 @@ const settings = createInstallationSettings(
   config,
   assertRegistrationReadiness,
   daemonConnections.connect,
+  (message) => logger.warn(message),
 );
 let stopProfileSynchronization: (() => void) | undefined;
 let stopSettingsReconciliation: (() => void) | undefined;

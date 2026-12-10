@@ -51,23 +51,35 @@ function syncFileAndDirectory(file: string): void {
 }
 
 /** The gateway definitions file beside `state.json`; see gateway-definitions-file.ts. */
-export function gatewayDefinitionsStore(directory: string) {
+export function gatewayDefinitionsStore(directory: string, warn?: (message: string) => void) {
   const file = path.join(directory, GATEWAY_DEFINITIONS_FILE);
-  return createGatewayDefinitionsStore({
-    read: () => (existsSync(file) ? readFileSync(file, "utf8") : null),
-    write(text) {
-      writePrivateFileAtomicSync(file, text);
-      syncFileAndDirectory(file);
+  return createGatewayDefinitionsStore(
+    {
+      read: () => (existsSync(file) ? readFileSync(file, "utf8") : null),
+      write(text) {
+        writePrivateFileAtomicSync(file, text);
+        syncFileAndDirectory(file);
+      },
+      keepCopy() {
+        const copy = `${file}.unreadable-${new Date().toISOString().replaceAll(":", "-")}`;
+        writeFileSync(copy, readFileSync(file), { mode: 0o600, flag: "wx" });
+        syncFileAndDirectory(copy);
+        return copy;
+      },
     },
-  });
+    warn,
+  );
 }
 
 /** directory belongs to the protected installation, outside guest writable mounts. */
-export function createSettingsJournal(directory: string): SettingsJournal {
+export function createSettingsJournal(
+  directory: string,
+  warn?: (message: string) => void,
+): SettingsJournal {
   ensurePrivateDirectory(directory);
   syncFileAndDirectory(directory);
   const file = path.join(directory, "state.json");
-  const gateways = gatewayDefinitionsStore(directory);
+  const gateways = gatewayDefinitionsStore(directory, warn);
   const packages = new InstallationSkillPackages(path.join(directory, "skill-packages"));
   return {
     validateSkillCatalog(definitions) {
@@ -112,9 +124,10 @@ export function createInstallationSettings(
   // The coordinator passes shared connections; see daemon-connections.ts.
   connect: (kind: ExecutionEnvironmentKind) => Promise<DaemonClient> = (kind) =>
     connectInstallationDaemon(config, kind),
+  warn?: (message: string) => void,
 ): InstallationSettingsService {
   const assertReady = createInstallationRegistrationAdmission(config, assertRegistrationReadiness);
-  const journal = createSettingsJournal(path.join(config.stateDir, "shared-settings"));
+  const journal = createSettingsJournal(path.join(config.stateDir, "shared-settings"), warn);
   const packages = new InstallationSkillPackages(
     path.join(config.stateDir, "shared-settings/skill-packages"),
   );

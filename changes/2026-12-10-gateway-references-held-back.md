@@ -1,12 +1,12 @@
 ### Fixes
 
 - Rolling the coordinator back after a model gateway was saved no longer fails when a setting names the gateway: the primary connection, an environment's provider or metadata exclusions, a project's provider list, or metadata generation, for a live or a removed gateway. Those references wait beside the gateway definitions, out of the file an older coordinator reads, and come back after the update unless the older release changed that setting meanwhile.
-- While a gateway is held back, the older release has no primary connection and asks the owner to choose one.
+- While a gateway is held back, the older release has no primary connection chosen, so its system threads run on Automatic.
 - A save interrupted between the two settings files can no longer come back after a rollback: each gateway entry now records which shared-settings file it belongs to and whether that file was written.
 
 ### Known limitations
 
-- `gateway-definitions-revision-match`: when an older coordinator wrote the shared settings, the last committed gateway entry is matched by settings revision only. After a re-enrollment on the older release that then saved past that revision, the stored gateways and references come back into the new catalog. A save committed in the instant before a crash, followed by a rollback before the new coordinator starts again, is not put back.
+- `gateway-definitions-revision-match` (the gateway list restore change note gives the full description): when an older coordinator wrote the shared settings, the last committed gateway entry is matched by settings revision only. After a re-enrollment on the older release that then saved past that revision, the stored gateways and references come back into the new catalog. A save committed in the instant before a crash, followed by a rollback before the new coordinator starts again, is not put back.
 
 ### Test notes
 

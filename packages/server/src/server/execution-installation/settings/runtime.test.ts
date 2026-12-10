@@ -23,7 +23,11 @@ import path from "node:path";
 import { expect, test, vi } from "vitest";
 import { z } from "zod";
 import type { InstallationProvider } from "@getpaseo/protocol/installation-provider";
-import { GATEWAY_DEFINITIONS_FILE, splitGatewayDefinitions } from "./gateway-definitions-file.js";
+import {
+  createGatewayDefinitionsStore,
+  GATEWAY_DEFINITIONS_FILE,
+  splitGatewayDefinitions,
+} from "./gateway-definitions-file.js";
 import {
   createSettingsJournal,
   gatewayDefinitionsStore,
@@ -479,7 +483,7 @@ test("gateways and every reference to them stay out of state.json and come back 
       ...full.settings,
       appendSystemPrompt: "Edited after rollback",
       primaryConnection: { providerId: claude.id },
-      projectPolicies: { "/projects/sample": { providerIds: [] } },
+      projectPolicies: { "/projects/sample": { providerIds: [live.id] } },
       providerDefinitions: [
         live,
         claude,
@@ -545,6 +549,119 @@ test("a save that never reached state.json never comes back, in either crash ord
     const after = JSON.parse(readFileSync(state, "utf8"));
     writeFileSync(state, JSON.stringify({ ...after, revision: 4 }), { mode: 0o600 });
     expect(createSettingsJournal(directory).read()?.settings).toEqual(next.settings);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("an older release's edit to a held list keeps the gateway entries the owner put there", async () => {
+  const directory = mkdtempSync(path.join(os.tmpdir(), "installation-settings-"));
+  try {
+    const full = await gatewayState(directory);
+    const state = path.join(directory, "state.json");
+    createSettingsJournal(directory).write(full);
+    // The older release excludes another provider on Host and in the project, and puts codex
+    // first for metadata generation: every held list is edited.
+    const raw = JSON.parse(readFileSync(state, "utf8"));
+    writeFileSync(
+      state,
+      JSON.stringify({
+        ...raw,
+        revision: 3,
+        settings: {
+          ...raw.settings,
+          resourceExclusions: {
+            host: {
+              providerIds: [claude.id],
+              terminalProfileIds: [],
+              metadataProviderIds: ["codex"],
+            },
+          },
+          projectPolicies: { "/projects/sample": { providerIds: [] } },
+          metadataGeneration: { providers: [{ provider: "codex" }, { provider: "claude" }] },
+        },
+      }),
+      { mode: 0o600 },
+    );
+    const read = createSettingsJournal(directory).read();
+    expect(read?.settings?.resourceExclusions.host).toEqual({
+      providerIds: [live.id, removed.id, claude.id],
+      terminalProfileIds: [],
+      metadataProviderIds: [live.bindings.host, "codex"],
+    });
+    expect(read?.settings?.projectPolicies).toEqual({
+      "/projects/sample": { providerIds: [live.id] },
+    });
+    expect(read?.settings?.metadataGeneration.providers).toEqual([
+      { provider: "codex" },
+      { provider: "claude" },
+      { provider: live.bindings.host, model: "studio/haiku" },
+    ]);
+    expect(read?.settings?.primaryConnection).toEqual({ providerId: live.id });
+
+    // An emptied metadata generation list turns it off: the gateway stays out, and so does its
+    // metadata exclusion, which would otherwise name no metadata provider.
+    writeFileSync(
+      state,
+      JSON.stringify({
+        ...raw,
+        revision: 4,
+        settings: { ...raw.settings, metadataGeneration: { providers: [] } },
+      }),
+      { mode: 0o600 },
+    );
+    const emptied = createSettingsJournal(directory).read();
+    expect(emptied?.settings?.metadataGeneration.providers).toEqual([]);
+    expect(emptied?.settings?.resourceExclusions.host.metadataProviderIds).toEqual([]);
+    expect(emptied?.settings?.resourceExclusions.host.providerIds).toEqual([live.id, removed.id]);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("an unreadable gateway file or a failed mark does not stop the settings from loading", async () => {
+  const directory = mkdtempSync(path.join(os.tmpdir(), "installation-settings-"));
+  try {
+    const full = await gatewayState(directory);
+    createSettingsJournal(directory).write(full);
+    const gatewayFile = path.join(directory, GATEWAY_DEFINITIONS_FILE);
+    writeFileSync(gatewayFile, "{ not json", { mode: 0o600 });
+    const warnings: string[] = [];
+    const read = createSettingsJournal(directory, (message) => warnings.push(message)).read();
+    // Gateways and every reference to them are unavailable; the rest of the settings load.
+    expect(read?.settings?.providerDefinitions).toEqual([claude]);
+    expect(read?.settings?.primaryConnection).toBeNull();
+    expect(read?.settings?.appendSystemPrompt).toBe(full.settings.appendSystemPrompt);
+    expect(warnings).toHaveLength(1);
+    const copy = readdirSync(directory).find((name) =>
+      name.startsWith(`${GATEWAY_DEFINITIONS_FILE}.unreadable-`),
+    );
+    expect(copy && readFileSync(path.join(directory, copy), "utf8")).toBe("{ not json");
+
+    // A commit mark that cannot be written during a read is only reported.
+    const { state, entry } = splitGatewayDefinitions(full);
+    const text = JSON.stringify(state, null, 2);
+    let stored: string | null = null;
+    const io = {
+      read: () => stored,
+      write: (value: string) => {
+        stored = value;
+      },
+      keepCopy: () => "unused",
+    };
+    createGatewayDefinitionsStore(io).prepare(entry, text, null);
+    const failing: string[] = [];
+    const store = createGatewayDefinitionsStore(
+      {
+        ...io,
+        write: () => {
+          throw new Error("disk full");
+        },
+      },
+      (message) => failing.push(message),
+    );
+    expect(store.entryFor(text, full.revision)?.settings?.gateways).toEqual([live, removed]);
+    expect(failing).toEqual([expect.stringContaining("disk full")]);
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
