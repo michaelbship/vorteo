@@ -12,6 +12,12 @@ import { RestartHoldError } from "./agent/restart-hold.js";
 import { BlockedTaskReviewService } from "./agent/task-checklist/review-service.js";
 import { ChecklistWakeService } from "./agent/task-checklist/wake-service.js";
 import { AccountQuotaGate } from "./agent/usage-limit/account-quota-gate.js";
+import { AccountOrderStore } from "./agent/account-order/store.js";
+import {
+  createAccountOrderTurnPreparer,
+  hasAccountOrderCandidate,
+  placeNewThread,
+} from "./agent/account-order/owner-send.js";
 import {
   readingFromProviderUsage,
   UsageLimitResumeService,
@@ -1495,6 +1501,7 @@ export async function createPaseoDaemon(
   });
   providerUsageService.startHistorySampling();
   let notifyScheduleQuotaRecovered: ((provider: string) => void) | null = null;
+  const accountOrderStore = new AccountOrderStore({ paseoHome: config.paseoHome });
   const accountQuotaGate = new AccountQuotaGate({
     readCachedUsage: async (options) => {
       if (options?.forceRefresh) {
@@ -1885,6 +1892,20 @@ export async function createPaseoDaemon(
     createPaseoWorktree: createPaseoWorktreeForTools,
     ensureWorkspaceForCreate: ensureWorkspaceForCreateAndBroadcastExternal,
   };
+  const accountOrderTurns = {
+    store: accountOrderStore,
+    getSettings: () => daemonConfigStore.get(),
+    readUsage: () => providerUsageService.peekCachedUsage(),
+    readProviders: (cwd: string) => providerSnapshotManager.listProviders({ cwd, wait: false }),
+    switchDependencies: { ...createAgentCommandDependencies, providerSnapshotManager },
+  };
+  agentManager.setAccountOrderTurnPreparer(createAccountOrderTurnPreparer(accountOrderTurns), {
+    hasCandidate: (record) => hasAccountOrderCandidate(accountOrderTurns, record),
+    placeNewThread: (input) => placeNewThread(accountOrderTurns, input),
+    load: async (agentId) => {
+      await ensureAgentLoaded(agentId, { agentManager, agentStorage, logger });
+    },
+  });
   const createAgent = (input: Parameters<typeof createAgentCommand>[1]) =>
     createAgentCommand(createAgentCommandDependencies, input);
   // Owner-confirmed lead launches (#360) start through the same create path, which re-checks
@@ -2947,6 +2968,7 @@ export async function createPaseoDaemon(
                 daemonStatusRpc: dependencies.serverFeatureOverrides?.daemonStatusRpc,
                 relayConfig: dependencies.serverFeatureOverrides?.relayConfig,
                 startPaused: true,
+                accountOrderStore,
               },
               workspaceAutoName,
               workspaceRuntimeStore,

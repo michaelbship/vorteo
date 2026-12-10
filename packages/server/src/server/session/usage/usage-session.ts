@@ -2,6 +2,11 @@ import type { ListUsageReportsOptions } from "../../plugins/usage-sources/index.
 import type pino from "pino";
 import type { ProviderUsage, UsageReportEntry } from "@getpaseo/protocol/messages";
 import type { SessionInboundMessage, SessionOutboundMessage } from "../../messages.js";
+import {
+  AccountOrderStoreError,
+  accountOrderState,
+  type AccountOrderStore,
+} from "../../agent/account-order/store.js";
 
 export interface UsageSessionOptions {
   emit(message: SessionOutboundMessage): void;
@@ -11,6 +16,10 @@ export interface UsageSessionOptions {
   };
   isEnabled: () => boolean;
   logger: pino.Logger;
+  /** Absent on daemons that do not keep an account order. */
+  accountOrderStore?: Pick<AccountOrderStore, "read" | "write">;
+  /** Only the owner's app may change the account order; agents and the CLI may read it. */
+  isOwnerApp?: () => boolean;
 }
 
 export class UsageSession {
@@ -84,6 +93,70 @@ export class UsageSession {
           requestType: msg.type,
           error: `Failed to list provider usage: ${err.message}`,
           code: "provider_usage_list_failed",
+        },
+      });
+    }
+  }
+
+  async handleAccountOrder(
+    msg: Extract<
+      SessionInboundMessage,
+      {
+        type: "usage.account_order.get.request" | "usage.account_order.set.request";
+      }
+    >,
+  ): Promise<void> {
+    try {
+      const store = this.options.accountOrderStore;
+      if (!store) {
+        throw new AccountOrderStoreError(
+          "unsupported",
+          "This Vorteo does not keep an account order.",
+        );
+      }
+      if (msg.type === "usage.account_order.get.request") {
+        const state = accountOrderState(await store.read());
+        this.options.emit({
+          type: "usage.account_order.get.response",
+          payload: { requestId: msg.requestId, ...state },
+        });
+        return;
+      }
+      if (this.options.isOwnerApp?.() !== true) {
+        this.options.logger.warn(
+          { code: "account_order_refused" },
+          "Account order change refused: not the owner's app",
+        );
+        throw new AccountOrderStoreError(
+          "forbidden",
+          "Only the owner's app can change the account order.",
+        );
+      }
+      const reading = await store.write({
+        order: msg.order,
+        expectedRevision: msg.expectedRevision,
+      });
+      this.options.logger.info(
+        {
+          code: "account_order_saved",
+          revision: reading.kind === "none" ? null : reading.revision,
+        },
+        msg.order === null ? "Account order cleared" : "Account order saved",
+      );
+      this.options.emit({
+        type: "usage.account_order.set.response",
+        payload: { requestId: msg.requestId, ...accountOrderState(reading) },
+      });
+    } catch (error) {
+      const known = error instanceof AccountOrderStoreError;
+      if (!known) this.options.logger.error({ err: error }, "Account order request failed");
+      this.options.emit({
+        type: "rpc_error",
+        payload: {
+          requestId: msg.requestId,
+          requestType: msg.type,
+          code: known ? `account_order_${error.code}` : "account_order_failed",
+          error: known ? error.message : "The account order could not be read or saved.",
         },
       });
     }

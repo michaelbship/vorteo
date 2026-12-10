@@ -1,4 +1,13 @@
 import { expect, test } from "vitest";
+import { MutableDaemonConfigSchema } from "@getpaseo/protocol/messages";
+import type { ProviderUsageListResult } from "../../../services/quota-fetcher/service.js";
+import { createAccountOrderTurnPreparer } from "../account-order/owner-send.js";
+import { AccountOrderStore } from "../account-order/store.js";
+import {
+  sendPromptToAgent,
+  startAgentRun,
+  waitForAgentRunStartWithTimeout,
+} from "../agent-prompt.js";
 import { createAgentCommand } from "../create-agent/create.js";
 import { buildClaudeFeatures } from "../providers/claude/feature-definitions.js";
 import { getClaudeManifestModels } from "../providers/claude/model-manifest.js";
@@ -156,8 +165,10 @@ class FakeSession implements AgentSession {
   private readonly listeners = new Set<(event: AgentStreamEvent) => void>();
   private turnId: string | undefined;
   private turns = 0;
+  beforeTurn?: () => void;
 
   async startTurn(prompt: AgentPromptInput, options?: { clientMessageId?: string }) {
+    this.beforeTurn?.();
     this.onProviderCall();
     if (typeof prompt === "string")
       this.history.push({
@@ -265,6 +276,10 @@ class FakeSession implements AgentSession {
     this.mode = modeId;
   }
 
+  tryHandleOutOfBand(prompt: AgentPromptInput) {
+    return prompt === "/pause-fixture" ? { run: async () => {} } : null;
+  }
+
   getPendingPermissions() {
     return [];
   }
@@ -316,6 +331,7 @@ class FakeClient implements AgentClient {
   /** Set for a provider whose own command keeps a goal inside the native session. */
   nativeGoalCommand?: string;
   readNativeGoal?: AgentClient["readNativeGoal"];
+  beforeTurn?: () => void;
 
   constructor(readonly provider: AgentProvider) {}
 
@@ -361,6 +377,7 @@ class FakeClient implements AgentClient {
     );
     session.script = this.script;
     if (this.goalStore) session.goals = storedGoals(this.goalStore, session.id);
+    session.beforeTurn = this.beforeTurn;
     this.sessions.push(session);
     return session;
   }
@@ -4241,5 +4258,177 @@ test.each<[string, GoalMove]>([
     await manager.closeAgent(agent.id);
   } finally {
     cleanup();
+  }
+});
+
+test("an idle owner send records the automatic account move before dispatch", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "account-order-owner-send-"));
+  const logger = createTestLogger();
+  const storage = new TestStorage(join(workdir, "agents"), logger);
+  await storage.initialize();
+  const home = new FakeClient("claude");
+  const studio = new FakeClient("claude-studio");
+  const paid = new FakeClient("claude-paid");
+  const model = "claude-opus-4-6";
+  for (const client of [home, paid, studio]) {
+    client.catalog.models = [{ provider: client.provider, id: model, label: "Model" }];
+  }
+  const manager = new AgentManager({
+    clients: { claude: home, "claude-paid": paid, "claude-studio": studio },
+    providerDefinitions: {
+      claude: { enabled: true },
+      "claude-paid": { enabled: true, derivedFromProviderId: "claude" },
+      "claude-studio": { enabled: true, derivedFromProviderId: "claude" },
+    },
+    registry: storage,
+    logger,
+  });
+  const now = Date.parse("2026-12-09T18:00:00.000Z");
+  const resetsAt = new Date(now + 90 * 60_000).toISOString();
+  const settings = MutableDaemonConfigSchema.parse({
+    mcp: { injectIntoAgents: false },
+    providers: {
+      claude: {
+        installationAccountId: "22222222-2222-4222-8222-222222222222",
+        env: { VORTEO_CLAUDE_SIGN_IN: "full", CLAUDE_CONFIG_DIR: join(workdir, "home") },
+      },
+      "claude-paid": {
+        extends: "claude",
+        installationAccountId: "33333333-3333-4333-8333-333333333333",
+        env: { VORTEO_CLAUDE_SIGN_IN: "full", CLAUDE_CONFIG_DIR: join(workdir, "paid") },
+      },
+      "claude-studio": {
+        extends: "claude",
+        installationAccountId: "11111111-1111-4111-8111-111111111111",
+        env: { VORTEO_CLAUDE_SIGN_IN: "full", CLAUDE_CONFIG_DIR: workdir },
+      },
+    },
+  });
+  const order = new AccountOrderStore({ paseoHome: workdir });
+  await order.write({
+    expectedRevision: null,
+    order: {
+      version: 1,
+      enabled: true,
+      rows: [
+        { account: "claude" },
+        { account: "installation-account/33333333-3333-4333-8333-333333333333" },
+        { account: "installation-account/11111111-1111-4111-8111-111111111111" },
+      ],
+      afterLast: "wait",
+    },
+  });
+  const fetchedAt = new Date(now).toISOString();
+  const readUsage = (): ProviderUsageListResult => ({
+    fetchedAt,
+    providers: [home, paid, studio].map(({ provider }, index) => ({
+      providerId: provider,
+      displayName: provider,
+      status: "available",
+      planLabel: "Max 20x",
+      fetchedAt,
+      windows: [{ id: "weekly", label: "Weekly", remainingPct: index === 0 ? 1 : 30, resetsAt }],
+      details: [
+        {
+          id: "extra_usage",
+          label: "Extra usage",
+          value: provider === paid.provider ? "Enabled" : "Disabled",
+        },
+      ],
+    })),
+  });
+  manager.setAccountOrderTurnPreparer(
+    createAccountOrderTurnPreparer({
+      store: order,
+      getSettings: () => settings,
+      readUsage,
+      readProviders: async () =>
+        [home, paid, studio].map(({ provider, catalog }) => ({
+          provider,
+          enabled: true,
+          status: "ready",
+          models: catalog.models,
+        })),
+      now: () => now,
+      switchDependencies: {
+        agentManager: manager,
+        agentStorage: storage,
+        logger,
+        getSharedProviderConfig: () => settings,
+        providerSnapshotManager: {
+          async listModels() {
+            return [];
+          },
+          async resolveCreateConfig(input) {
+            return { modeId: input.requestedMode, featureValues: input.featureValues };
+          },
+          async *readSessionHistory() {},
+        },
+      },
+    }),
+  );
+  try {
+    const agent = await manager.createAgent(
+      { provider: "claude", cwd: workdir, model },
+      undefined,
+      {},
+    );
+    await manager.flush();
+    expect(
+      await startAgentRun(manager, agent.id, "/pause-fixture", logger, { applyAccountOrder: true }),
+    ).toEqual({ disposition: "out_of_band" });
+    expect(studio.sessions).toHaveLength(0);
+    await startAgentRun(manager, agent.id, "A system prompt", logger);
+    await waitForAgentRunStartWithTimeout(manager, agent.id);
+    expect(manager.getAgent(agent.id)?.provider).toBe("claude");
+    expect(studio.sessions).toHaveLength(0);
+
+    expect(
+      await startAgentRun(manager, agent.id, "Don’t replace the active turn", logger, {
+        applyAccountOrder: true,
+        activeTurnBehavior: "steer",
+        deferWhenBusy: true,
+      }),
+    ).toEqual({ disposition: "deferred" });
+    expect(studio.sessions).toHaveLength(0);
+    home.sessions[0]?.completeTurn("Original turn finished");
+    await manager.waitForAgentEvent(agent.id);
+    await manager.flush();
+
+    let persistedBeforeDispatch: ReturnType<AgentStorage["get"]> | undefined;
+    studio.beforeTurn = () => {
+      persistedBeforeDispatch = storage.get(agent.id);
+    };
+    await sendPromptToAgent({
+      agentManager: manager,
+      agentStorage: storage,
+      agentId: agent.id,
+      prompt: "Continue",
+      applyAccountOrder: true,
+      logger,
+    });
+    await waitForAgentRunStartWithTimeout(manager, agent.id);
+    expect(manager.getAgent(agent.id)?.provider).toBe("claude-studio");
+    expect(paid.sessions).toHaveLength(0);
+    expect(await persistedBeforeDispatch).toMatchObject({
+      provider: "claude-studio",
+      profileSwitches: [
+        {
+          accountOrderReturnAfter: resetsAt,
+          marker: {
+            reason: "auto",
+            from: { provider: "claude" },
+            to: { provider: "claude-studio", model },
+          },
+        },
+      ],
+    });
+    expect(manager.getAgent(agent.id)?.journal?.at(-1)?.text).toContain("1% left");
+    studio.sessions[0]?.completeTurn();
+    await manager.waitForAgentEvent(agent.id);
+    await manager.closeAgent(agent.id);
+    await manager.flush();
+  } finally {
+    rmSync(workdir, { recursive: true, force: true });
   }
 });

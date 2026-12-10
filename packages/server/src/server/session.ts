@@ -370,6 +370,7 @@ import type { ForgeService } from "../services/forge-service.js";
 import type { ProviderUsageService } from "../services/quota-fetcher/service.js";
 import type { ProviderQuotaObservationService } from "../services/quota-fetcher/governor-service.js";
 import type { ProviderResetService } from "../services/quota-fetcher/reset-service.js";
+import type { AccountOrderStore } from "./agent/account-order/store.js";
 import {
   activeWorkspaceRecords,
   resolveWorkspaceRootAgent,
@@ -743,6 +744,8 @@ export interface SessionOptions {
   providerQuotaObservationService?: Pick<ProviderQuotaObservationService, "read">;
   providerResetService?: ProviderResetService;
   providerLoginService?: ProviderLoginService;
+  /** The owner's account order; absent on daemons that do not keep one. */
+  accountOrderStore?: AccountOrderStore;
   hubExecutionAgents?: HubExecutionAgents;
   hubRelationships?: HubRelationshipManagement;
   servicePrincipals?: ServicePrincipalManagement;
@@ -1137,6 +1140,7 @@ export class Session {
       providerQuotaObservationService,
       providerResetService,
       providerLoginService,
+      accountOrderStore,
       serviceProxy,
       scriptRuntimeStore,
       workspaceSetupObservation,
@@ -1362,6 +1366,8 @@ export class Session {
       emit: (msg) => this.emit(msg),
       runtime: pluginRuntime,
       logger: this.sessionLogger,
+      accountOrderStore,
+      isOwnerApp: () => isOwnerAppClient(this.clientType),
     });
     this.speechModelsSession = new SpeechModelsSession({
       emit: (msg) => this.emit(msg),
@@ -2658,6 +2664,10 @@ export class Session {
   /** The principal recorded as issuer of service principals this session creates. */
   private actorPrincipalId(): string {
     return this.principalId ?? "owner";
+  }
+
+  private isOwnerAccountOrderSend(): boolean {
+    return isOwnerAppClient(this.clientType) && !this.isServicePrincipal();
   }
 
   private isServicePrincipal(): boolean {
@@ -4169,6 +4179,9 @@ export class Session {
         return this.providerCatalogSession.handleProviderQuotaObservationRequest(msg);
       case "usage.list_reports.request":
         return this.usageSession.handleListReports(msg);
+      case "usage.account_order.get.request":
+      case "usage.account_order.set.request":
+        return this.usageSession.handleAccountOrder(msg);
       default:
         return this.dispatchProviderAccountMessage(msg);
     }
@@ -5823,6 +5836,7 @@ export class Session {
         prompt,
         messageId,
         runOptions,
+        applyAccountOrder: this.isOwnerAccountOrderSend(),
         // A typed or spoken message from the human answers any permission the
         // agent is blocked on.
         clearPendingPermissions: true,
@@ -11559,6 +11573,7 @@ export class Session {
           activeTurnBehavior: msg.activeTurnBehavior ?? "interrupt",
           runOptions: msg.origin ? { origin: msg.origin } : undefined,
           sessionMode: msg.sessionMode,
+          applyAccountOrder: !msg.origin && this.isOwnerAccountOrderSend(),
           // A service message must not answer the owner's pending approvals for them.
           clearPendingPermissions: !this.isServicePrincipal(),
           logger: this.sessionLogger,

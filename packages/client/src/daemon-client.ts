@@ -28,6 +28,7 @@ import {
   ChunkedTransport,
   ChunkedTransportProtocolError,
 } from "@getpaseo/protocol/chunked-transport";
+import type { AccountOrderWire } from "@getpaseo/protocol/account-order";
 import {
   HOST_ROUTE_OPCODE,
   encodeHostRouteFrame,
@@ -7612,6 +7613,20 @@ export class DaemonClient {
     return this.sendNamespacedCorrelatedSessionRequest<"provider.reset.confirm.response">({
       message: { type: "provider.reset.confirm.request", providerId, accountId, operationId },
       timeout: 120_000,
+    });
+  }
+
+  // COMPAT(accountOrder): only daemons advertising `accountOrder` answer these.
+  async getAccountOrder() {
+    return this.sendNamespacedCorrelatedSessionRequest<"usage.account_order.get.response">({
+      message: { type: "usage.account_order.get.request" },
+    });
+  }
+
+  /** Replaces the order, or clears it with null; `expectedRevision` is the revision last read. */
+  async setAccountOrder(order: AccountOrderWire | null, expectedRevision: number | null) {
+    return this.sendNamespacedCorrelatedSessionRequest<"usage.account_order.set.response">({
+      message: { type: "usage.account_order.set.request", order, expectedRevision },
     });
   }
 
