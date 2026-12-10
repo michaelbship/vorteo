@@ -3094,6 +3094,11 @@ test("the Host executor keeps terminals only through the checked shutdown and a 
       pid = 200;
       return {} as Awaited<ReturnType<DaemonClient["shutdownServer"]>>;
     }),
+    vi.spyOn(DaemonClient.prototype, "restartServer").mockImplementation(async (reason) => {
+      events.push(`restartServer ${String(reason)}`);
+      pid = 200;
+      return {} as Awaited<ReturnType<DaemonClient["restartServer"]>>;
+    }),
     vi.spyOn(hostServiceCommands, "run").mockImplementation(async (file, args) => {
       events.push([file, ...args].join(" "));
       // A replacing command starts a new worker; a plain kickstart finds it already running.
@@ -3141,6 +3146,36 @@ test("the Host executor keeps terminals only through the checked shutdown and a 
     const linux = await run(systemd, true);
     expect(linux.events).toEqual(["/usr/bin/systemctl --user restart vorteo-test.service"]);
     expect(linux.outcomes).toMatchObject([{ terminals: "not-attempted" }]);
+    // A Host under a system unit of another account: the coordinator has no rights over the
+    // unit, so it asks the Host daemon once over its own connection and runs no service manager.
+    const systemUnit = {
+      ...launchd,
+      host: {
+        ...hostWithoutLaunchd,
+        systemdSystemService: { kind: "systemd-system", unit: "vorteo-host.service" },
+      },
+    } as unknown as InstallationConfig;
+    expect((await run(systemUnit, false)).events).toEqual([
+      "restartServer owner_approved_installation_restart",
+    ]);
+    expect((await run(systemUnit, true)).events).toEqual([
+      "restartServer owner_approved_installation_restart",
+    ]);
+    // A Host that does not answer is not started by a coordinator that cannot start it.
+    probeFails = true;
+    await expect(run(systemUnit, false)).rejects.toThrow("did not answer in time");
+    expect(events).toEqual([]);
+    // A configured room whose daemon does not say it is a room is refused at the connection,
+    // before anything is asked of it.
+    const room = {
+      ...launchd,
+      container: { ...launchd.container, runtime: "room" },
+    } as InstallationConfig;
+    events = [];
+    await expect(
+      createInstallationRestartExecutor(room).restart("container-daemon"),
+    ).rejects.toThrow("configured as a plain-systemd room");
+    expect(events.filter((event) => event.startsWith("restartServer"))).toEqual([]);
   } finally {
     for (const spy of spies) spy.mockRestore();
     await rm(root, { recursive: true, force: true });

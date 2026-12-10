@@ -97,8 +97,11 @@ test.each([
 });
 
 const GATE = { PASEO_NETWORK_MODE: "gate" };
+const ROOM = { PASEO_NETWORK_MODE: "room" };
 test.each([
   ["the gate route in gate mode", "http://host.docker.internal:6770", GATE, true],
+  ["a plain-systemd room loopback forwarder in room mode", "http://127.0.0.1:6771", ROOM, true],
+  ["the Docker gate host refused in room mode", "http://host.docker.internal:6770", ROOM, false],
   ["HTTPS to the gate host in any mode", "https://host.docker.internal:6770", {}, true],
   ["the gate route outside gate mode", "http://host.docker.internal:6770", {}, false],
   ["another plain-HTTP host in gate mode", "http://gate:6770", GATE, false],
