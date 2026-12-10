@@ -6,11 +6,17 @@ import {
   readInstallationConfig,
   hostLaunchdService,
   InstallationConfigSchema,
+  InstallationDeploymentSchema,
+  ContainerDaemonSchema,
   isPlainSystemdRoom,
+  managedDev,
+  roomConfigurationProblems,
+  ROOM_REVIEWED_SETTINGS,
   claudeHostRefreshEnabled,
   daemonTargets,
   remoteAccess,
   codexHostRefreshEnabled,
+  type InstallationConfig,
 } from "./config.js";
 import { managedServices } from "./service-control.js";
 
@@ -251,12 +257,6 @@ describe("Host-only, local-only and deployment configuration", () => {
       access,
     });
     expect(parsed.access).toEqual(access);
-    const roomAccess = {
-      remote: "tailscale" as const,
-      gateRoute: { authority: "127.0.0.1:6771" },
-    };
-    const roomParsed = await read({ ...input, access: roomAccess });
-    expect(roomParsed.access).toEqual(roomAccess);
     await expect(
       read({ ...input, access: { remote: "tailscale", gateRoute: { authority: "http://gate" } } }),
     ).rejects.toThrow();
@@ -307,7 +307,101 @@ describe("Host-only, local-only and deployment configuration", () => {
         container: { ...base.container, runtime: "room" },
         deployment: { ...deployment, containerDirectory: "/srv/vorteo/container" },
       }),
-    ).rejects.toThrow("Docker maintenance settings are not supported for a plain-systemd room");
+    ).rejects.toThrow(
+      "Settings not reviewed for a plain-systemd room: deployment.containerDirectory",
+    );
+  });
+
+  test("a room accepts only reviewed settings, so maintenance added later is refused by default", async () => {
+    const base = config(launchd);
+    const room = { ...base, container: { ...base.container, runtime: "room" } };
+    const deployment = { installRoot: "/srv/vorteo", sourceDirectory: "/srv/vorteo/source" };
+    // The four settings the first refusal list missed, through the real loader.
+    await expect(
+      read({
+        ...room,
+        container: {
+          ...room.container,
+          supervisorMaintenance: {
+            node: "/srv/vorteo/node",
+            script: "/srv/vorteo/replace-supervisor.mjs",
+            sha256: "c".repeat(64),
+          },
+        },
+      }),
+    ).rejects.toThrow(/plain-systemd room: container\.supervisorMaintenance/);
+    await expect(
+      read({ ...room, deployment: { ...deployment, containerHome: "/srv/vorteo/dev-home" } }),
+    ).rejects.toThrow(/plain-systemd room: deployment\.containerHome/);
+
+    // Every setting the schemas know, present and future, is refused unless it is on the
+    // reviewed list. The lists are read from the schemas, so a new setting lands here unreviewed.
+    const parsed = InstallationConfigSchema.parse(room);
+    const shapes = {
+      "": Object.keys(InstallationConfigSchema.shape),
+      "container.": Object.keys(ContainerDaemonSchema.shape),
+      "deployment.": Object.keys(InstallationDeploymentSchema.shape),
+    };
+    for (const [prefix, keys] of Object.entries(shapes))
+      for (const key of keys) {
+        const name = `${prefix}${key}`;
+        const candidate: Record<string, unknown> = structuredClone(parsed);
+        const section = prefix.slice(0, -1);
+        if (prefix === "") candidate[key] ??= {};
+        else candidate[section] = { ...(candidate[section] as object), [key]: {} };
+        const refused = roomConfigurationProblems(
+          candidate as unknown as InstallationConfig,
+        ).includes(name);
+        expect([name, refused]).toEqual([name, !ROOM_REVIEWED_SETTINGS.has(name)]);
+      }
+    for (const name of [
+      "containerSourceUpdates",
+      "container.supervisorMaintenance",
+      "container.persistentRegistration",
+      "container.factoryRuntimeAdoption",
+      "container.engineRestart",
+      "container.engineRecovery",
+      "container.bootEntrySwitch",
+      "container.factoryGate",
+      "deployment.containerDirectory",
+      "deployment.containerHome",
+    ])
+      expect(ROOM_REVIEWED_SETTINGS.has(name)).toBe(false);
+    // A Docker Dev is untouched by the room rule.
+    expect(roomConfigurationProblems(InstallationConfigSchema.parse(base))).toEqual([]);
+
+    // Upgrades never count a room as a Dev they rebuild, with or without a deployment record.
+    expect(managedDev(parsed)).toBe(false);
+    expect(managedDev({ ...parsed, deployment })).toBe(false);
+    expect(managedDev(InstallationConfigSchema.parse(base))).toBe(true);
+  });
+
+  test("a room reaches the coordinator on its own listener, never under an owner authority", async () => {
+    const base = config(launchd);
+    const room = { ...base, container: { ...base.container, runtime: "room" } };
+    const access = (gateRoute: Record<string, unknown>) => ({ remote: "tailscale", gateRoute });
+    // The coordinator's own loopback authorities serve the owner interface.
+    for (const authority of ["127.0.0.1:4000", "localhost:4000"])
+      await expect(read({ ...base, access: access({ authority }) })).rejects.toThrow(
+        "The gate route authority must not be an owner authority",
+      );
+    const route = { authority: "127.0.0.1:6790", roomListenPort: 4001 };
+    expect((await read({ ...room, access: access(route) })).access?.gateRoute).toEqual(route);
+    // A room without its own listener would share the owner's, so it is refused.
+    await expect(
+      read({ ...room, access: access({ authority: "127.0.0.1:6790" }) }),
+    ).rejects.toThrow("A plain-systemd room's gate route requires access.gateRoute.roomListenPort");
+    for (const roomListenPort of [4000, 1, 2])
+      await expect(
+        read({ ...room, access: access({ ...route, roomListenPort }) }),
+      ).rejects.toThrow();
+    await expect(
+      read({ ...room, access: access({ ...route, listenAddress: "172.17.0.1" }) }),
+    ).rejects.toThrow("A plain-systemd room's gate route listens on loopback only");
+    // Docker Dev keeps the gate's shared listener.
+    await expect(read({ ...base, access: access(route) })).rejects.toThrow(
+      "access.gateRoute.roomListenPort is only for a plain-systemd room",
+    );
   });
 });
 

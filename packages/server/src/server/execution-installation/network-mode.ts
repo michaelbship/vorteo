@@ -1,16 +1,22 @@
+import { access } from "node:fs/promises";
+
 /**
  * Daemon network environment modes read from `PASEO_NETWORK_MODE`.
  *
- * - `host`: `PASEO_NETWORK_MODE` is unset or blank (native Host daemon).
- * - `gate`: Docker Dev container behind the network gate (`PASEO_NETWORK_MODE=gate`).
- * - `room`: Plain-systemd non-Docker room behind a room gate (`PASEO_NETWORK_MODE=room`).
- * - `other`: Any other non-empty `PASEO_NETWORK_MODE` value (treated as non-Host, non-gate).
+ * - `host`: `PASEO_NETWORK_MODE` is unset or the empty string (native Host daemon).
+ * - `gate`: Docker Dev container behind the network gate (exactly `gate`).
+ * - `room`: Plain-systemd non-Docker room behind a room gate (exactly `room`).
+ * - `other`: Any other value, including blank, padded and misspelt ones. It is a non-Host
+ *   environment with no Docker gate route and no room standing.
+ *
+ * The reading is closed: nothing but a missing variable makes a daemon the Host, and a value is
+ * never repaired by trimming or case folding into a mode with more reach.
  */
 export type DaemonNetworkMode = "host" | "gate" | "room" | "other";
 
 export function daemonNetworkMode(env: NodeJS.ProcessEnv = process.env): DaemonNetworkMode {
-  const raw = env.PASEO_NETWORK_MODE?.trim();
-  if (!raw) return "host";
+  const raw = env.PASEO_NETWORK_MODE;
+  if (raw === undefined || raw === "") return "host";
   if (raw === "gate") return "gate";
   if (raw === "room") return "room";
   return "other";
@@ -27,4 +33,46 @@ export function isNonHostNetworkMode(env: NodeJS.ProcessEnv = process.env): bool
 /** True only for Docker Dev containers in gate mode (`PASEO_NETWORK_MODE=gate`). */
 export function isDockerGateMode(env: NodeJS.ProcessEnv = process.env): boolean {
   return daemonNetworkMode(env) === "gate";
+}
+
+/**
+ * What this daemon runs as, reported in `server_info.environmentRuntime` so the installation
+ * coordinator can compare it with its own `container.runtime` setting:
+ *
+ * - `room`: exactly `PASEO_NETWORK_MODE=room`.
+ * - `docker`: the Docker gate mode, or a container marker file. Docker Dev in Tailscale mode
+ *   runs without the mode variable, so the marker is its only evidence.
+ * - `host`: no mode variable and no container marker.
+ * - `other`: any other mode value outside a container.
+ *
+ * Room mode wins over a marker: a room that also looks like a container is still a room.
+ * `containerMarker` is undefined until the marker files have been looked for; a daemon that
+ * needs the answer then reports nothing, which the coordinator reads as no evidence.
+ */
+export type DaemonEnvironmentRuntime = "host" | "docker" | "room" | "other";
+
+const CONTAINER_MARKERS = ["/.dockerenv", "/run/.containerenv"];
+
+/** Whether a container runtime left its marker file in this filesystem. */
+export async function containerMarkerPresent(): Promise<boolean> {
+  const found = await Promise.all(
+    CONTAINER_MARKERS.map((marker) =>
+      access(marker).then(
+        () => true,
+        () => false,
+      ),
+    ),
+  );
+  return found.includes(true);
+}
+
+export function daemonEnvironmentRuntime(
+  env: NodeJS.ProcessEnv,
+  containerMarker: boolean | undefined,
+): DaemonEnvironmentRuntime | undefined {
+  const mode = daemonNetworkMode(env);
+  if (mode === "room") return "room";
+  if (mode === "gate" || containerMarker === true) return "docker";
+  if (containerMarker === undefined) return undefined;
+  return mode === "host" ? "host" : "other";
 }

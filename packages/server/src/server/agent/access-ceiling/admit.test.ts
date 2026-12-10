@@ -17,6 +17,10 @@ import type { AgentClient, AgentMode, AgentSession } from "../agent-sdk-types.js
 import { AgentStorage } from "../agent-storage.js";
 import { createPaseoToolCatalog } from "../tools/paseo-tools.js";
 import {
+  daemonEnvironmentRuntime,
+  daemonNetworkMode,
+} from "../../execution-installation/network-mode.js";
+import {
   ALLOWED_MESSAGE,
   beginCeilingReport,
   daemonEnvironment,
@@ -90,10 +94,28 @@ describe("access ceiling input derivation", () => {
       id: "srv-gate",
     });
     expect(daemonEnvironment("srv-host", {})).toEqual({ kind: "host", id: "srv-host" });
-    expect(daemonEnvironment("srv-host", { PASEO_NETWORK_MODE: "   " })).toEqual({
+    // Only a truly unset or empty variable is the Host. Blank, padded and unknown values are a
+    // non-Host environment, and a padded value is never the Docker gate either.
+    expect(daemonEnvironment("srv-host", { PASEO_NETWORK_MODE: "" })).toEqual({
       kind: "host",
       id: "srv-host",
     });
+    for (const value of ["   ", "\t", " room ", "Room", "rom", "host"])
+      expect(daemonEnvironment("srv-odd", { PASEO_NETWORK_MODE: value })).toEqual({
+        kind: "container",
+        id: "srv-odd",
+      });
+    expect(daemonNetworkMode({ PASEO_NETWORK_MODE: " gate " })).toBe("other");
+    expect(daemonNetworkMode({ PASEO_NETWORK_MODE: " room " })).toBe("other");
+    // What the daemon reports to the installation coordinator. A room says so even when it
+    // also looks like a container; a unit that lost its variable never passes for Docker.
+    expect(daemonEnvironmentRuntime({ PASEO_NETWORK_MODE: "room" }, true)).toBe("room");
+    expect(daemonEnvironmentRuntime({ PASEO_NETWORK_MODE: "gate" }, false)).toBe("docker");
+    expect(daemonEnvironmentRuntime({}, true)).toBe("docker");
+    expect(daemonEnvironmentRuntime({}, false)).toBe("host");
+    expect(daemonEnvironmentRuntime({ PASEO_NETWORK_MODE: " room " }, false)).toBe("other");
+    // Before the marker files have been looked for, a daemon that needs them says nothing.
+    expect(daemonEnvironmentRuntime({}, undefined)).toBeUndefined();
   });
 
   // One row per way daemon state makes a mode authoritative or not. Assertions never come from

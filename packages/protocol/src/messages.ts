@@ -4503,6 +4503,11 @@ export const ServerInfoStatusPayloadSchema = z
     desktopManaged: z.boolean().optional(),
     // COMPAT(projectsRoot): added 2026-10-22; absent on daemons without a Projects folder.
     projectsRoot: z.string().optional(),
+    // COMPAT(environmentRuntime): added 2026-12-09; absent on older daemons. What the daemon
+    // itself says it runs as: "host", "docker", "room" or "other". An open string so a later
+    // value never fails parsing; the installation coordinator treats any value it does not
+    // know, and absence, as no evidence.
+    environmentRuntime: z.string().optional(),
     capabilities: ServerCapabilitiesFromUnknownSchema.optional(),
     // COMPAT(providersSnapshot): added in v0.1.48, remove gating when all clients use snapshot
     features: z

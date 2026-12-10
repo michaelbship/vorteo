@@ -6,7 +6,11 @@ import {
   BrokerDeploymentPersistenceUncertain,
 } from "./preview-broker-deployment-workflow.js";
 import { coordinatorDispatchStatuses } from "./coordinator-bootstrap-dispatch-status.js";
-import { localInstallationOrigin, localInstallationEnvironments } from "./local-access.js";
+import {
+  arrivedOnRoomListener,
+  localInstallationOrigin,
+  localInstallationEnvironments,
+} from "./local-access.js";
 import {
   AgentActionRequestSchema,
   QueuedAgentActionDecisionSchema,
@@ -139,6 +143,7 @@ import {
 } from "./restarts.js";
 import {
   daemonTargets,
+  isPlainSystemdRoom,
   requireEnvironmentDaemon,
   restartHoldDeadlineMs,
   type InstallationConfig,
@@ -1028,11 +1033,15 @@ export function createInstallationServer(
   // Dev in gate mode reaches agent routes through the gate's named route. That
   // authority never serves the owner interface, owner routes or HTML.
   const gateAuthority = shape.gateAuthority;
+  // A plain-systemd room reaches the same routes, but only on its own listener: its forwarder is
+  // a loopback client that chooses its Host header, so the listener is what bounds it.
+  const roomListener = (req: Request) => arrivedOnRoomListener(config, req);
   const isGateRouteRequest = (req: Request) =>
     gateAuthority !== undefined &&
     req.headers.host === gateAuthority &&
     req.path.startsWith("/api/installation/") &&
-    !req.path.startsWith("/api/installation/owner");
+    !req.path.startsWith("/api/installation/owner") &&
+    roomListener(req) === isPlainSystemdRoom(config.container);
   const redirectHosts = new Set(
     (config.redirectOrigins ?? []).map((origin) => new URL(origin).host),
   );
@@ -1057,7 +1066,8 @@ export function createInstallationServer(
     ]);
     const isLocalHost =
       host === `127.0.0.1:${config.listenPort}` || host === `localhost:${config.listenPort}`;
-    const refused = !allowedHosts.has(host) || (isLocalHost && !localOrigin(req));
+    const refused =
+      roomListener(req) || !allowedHosts.has(host) || (isLocalHost && !localOrigin(req));
     if (refused && !isGateRouteRequest(req)) {
       res.sendStatus(403);
       return;

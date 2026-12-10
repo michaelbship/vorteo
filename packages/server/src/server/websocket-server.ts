@@ -1,6 +1,10 @@
 import { SidebarStateStore } from "./sidebar-state/store.js";
 import { dashboardScopedHistoryAvailable } from "./dashboard-scope-history.js";
 import { bootstrapReviewFeatures } from "./execution-installation/coordinator-bootstrap-session.js";
+import {
+  containerMarkerPresent,
+  daemonEnvironmentRuntime,
+} from "./execution-installation/network-mode.js";
 import { serializeLegacyChecklistMessage } from "./agent/task-checklist/compatibility.js";
 import { QueueAttachmentStore } from "./message-queue/attachments.js";
 import { createAgentQueueDelivery } from "./message-queue/agent-delivery.js";
@@ -692,6 +696,7 @@ export class VoiceAssistantWebSocketServer {
     | ((workspaceId: string, oldBranch: string | null, newBranch: string | null) => void)
     | null;
   private serverCapabilities: ServerCapabilities | undefined;
+  private containerMarker: boolean | undefined;
   private readonly coordinatorBootstrap: SessionOptions["coordinatorBootstrap"];
   private readonly maintenanceRestart: SessionOptions["maintenanceRestart"];
   private readonly runtimeMetrics = new WebSocketRuntimeMetricsWindow();
@@ -797,6 +802,11 @@ export class VoiceAssistantWebSocketServer {
     this.advertiseRelayConfig = wsConfig.relayConfig !== false;
     this.connectionLifecycle = wsConfig.startPaused === true ? "starting" : "accepting";
     this.serverId = serverId;
+    // Read once at startup; until then `environmentRuntime` is omitted where it needs the answer.
+    void containerMarkerPresent().then((present) => {
+      this.containerMarker = present;
+      return present;
+    });
     this.daemonVersion = requireDaemonVersion(daemonVersion);
     this.credentialSource = auth;
     this.daemonRuntimeConfig = daemonRuntimeConfig;
@@ -2403,6 +2413,7 @@ export class VoiceAssistantWebSocketServer {
 
   private buildServerInfoStatusPayload(session: Session): ServerInfoStatusPayload {
     const leanAvailable = this.pluginRuntime?.supportsLeanFactoryReads?.() === true;
+    const environmentRuntime = daemonEnvironmentRuntime(process.env, this.containerMarker);
     return {
       status: "server_info",
       protocolVersion: WS_PROTOCOL_VERSION,
@@ -2417,6 +2428,9 @@ export class VoiceAssistantWebSocketServer {
       ...(this.daemonRuntimeConfig?.projectsFolder
         ? { projectsRoot: this.daemonRuntimeConfig.projectsFolder.root }
         : {}),
+      // COMPAT(environmentRuntime): added 2026-12-09. The installation coordinator compares
+      // this with its own configuration before it treats the environment as Docker Dev.
+      ...(environmentRuntime ? { environmentRuntime } : {}),
       ...(this.serverCapabilities ? { capabilities: this.serverCapabilities } : {}),
       features: {
         // COMPAT(workspaceTitleSuggestions): added in v0.7.2, remove gate after 2027-03-10.

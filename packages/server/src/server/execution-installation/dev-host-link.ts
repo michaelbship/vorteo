@@ -3,6 +3,7 @@ import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { ExecutionEnvironmentKind } from "@getpaseo/protocol/execution-installation";
 import type { Logger } from "pino";
 import { isPlainSystemdRoom, type ContainerDaemonConfig } from "./config.js";
+import { ContainerRuntimeError, dockerDevEvidenceProblem } from "./container-runtime.js";
 
 /**
  * Saves Dev as a connected host on the Host daemon, so Host agents delegate to Dev through
@@ -14,7 +15,7 @@ export const DEV_HOST_SOURCE_KEY = "vorteo-installation-dev";
 const FINGERPRINT = "vorteo.connection-sha256";
 
 interface LinkClient extends Pick<DaemonClient, "listHosts" | "addHost" | "updateHost" | "close"> {
-  getLastServerInfoMessage(): { sourceId?: string } | null;
+  getLastServerInfoMessage(): { sourceId?: string; environmentRuntime?: string } | null;
 }
 
 interface DevTarget {
@@ -31,14 +32,27 @@ export function devHostConnection(target: DevTarget): string {
 
 export function createDevHostLinkRuntime(input: {
   container: DevTarget | undefined;
-  /** Explicit off switch; plain-systemd rooms are always off regardless of this flag. */
-  enabled?: boolean;
   connect(kind: ExecutionEnvironmentKind): Promise<LinkClient>;
   assertReady?(): void;
   logger: Pick<Logger, "info">;
 }) {
+  /** What the environment's daemon says it is. Nothing is written on this connection. */
+  async function reportedRuntime(): Promise<string | undefined> {
+    const environment = await input.connect("container");
+    try {
+      return environment.getLastServerInfoMessage()?.environmentRuntime;
+    } finally {
+      await environment.close();
+    }
+  }
+
   async function reconcile(): Promise<void> {
-    if (!input.container || input.enabled === false || isPlainSystemdRoom(input.container)) return;
+    if (!input.container) return;
+    // Off unless the daemon itself says it is a Docker container. The setting alone decides
+    // nothing: left out for a room, it would hand the room's password to every Host agent.
+    const problem = dockerDevEvidenceProblem(input.container, await reportedRuntime());
+    if (problem) throw new ContainerRuntimeError(problem);
+    if (isPlainSystemdRoom(input.container)) return;
     input.assertReady?.();
     const connection = devHostConnection(input.container);
     // Reads never return the saved connection, so a hash shows when Dev's password changed.

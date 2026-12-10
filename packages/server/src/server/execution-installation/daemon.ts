@@ -50,6 +50,7 @@ import type {
   ExecutionEnvironmentKind,
 } from "@getpaseo/protocol/execution-installation";
 import { hostLaunchdService, type InstallationConfig } from "./config.js";
+import { assertContainerRuntime } from "./container-runtime.js";
 import type { RestartExecutor } from "./restarts.js";
 import {
   describeTerminalOutcome,
@@ -222,6 +223,13 @@ export async function connectInstallationDaemon(
   });
   try {
     await client.connect();
+    // Every coordinator path to the environment passes here, so this is where a room that the
+    // configuration calls Docker, or a configured room that does not say so, is refused.
+    if (kind === "container" && config.container)
+      assertContainerRuntime(
+        config.container,
+        client.getLastServerInfoMessage()?.environmentRuntime,
+      );
     return client;
   } catch (error) {
     await client.close();

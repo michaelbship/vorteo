@@ -74,10 +74,14 @@ const HostDaemonSchema = DaemonConnectionSchema.extend({
   launcherUpdate: HostLauncherUpdateConfigurationSchema.optional(),
 });
 
-const ContainerDaemonSchema = DaemonConnectionSchema.extend({
+export const ContainerDaemonSchema = DaemonConnectionSchema.extend({
   /**
-   * How the non-Host environment is hosted. Defaults to `"docker"` when omitted.
-   * `"room"` denotes a Nix/systemd-managed plain room with no Docker engine or Compose project.
+   * How the non-Host environment is hosted. Omitted means Docker Dev. `"room"` denotes a
+   * Nix/systemd-managed plain room with no Docker engine or Compose project.
+   *
+   * This setting is never trusted alone. The environment's daemon reports what it runs as, and
+   * the coordinator refuses the environment when the two disagree (`container-runtime.ts`). A
+   * room accepts only the settings in `ROOM_REVIEWED_SETTINGS`.
    */
   runtime: z.enum(["docker", "room"]).optional(),
   persistentRegistration: DevRegistrationReferenceSchema.optional(),
@@ -104,13 +108,20 @@ export const InstallationAccessSchema = z.strictObject({
    * Dev in gate mode or a plain-systemd room reaches the coordinator through a configured
    * route: an exact `hostname:port` such as `host.docker.internal:<listenPort>` (Docker gate)
    * or `127.0.0.1:<forwarderPort>` (systemd room loopback forwarder). The coordinator accepts
-   * this authority only on agent API routes, never for the owner interface.
+   * this authority only on agent API routes, never for the owner interface, and it is never one
+   * of the authorities the owner interface is served under.
    */
   gateRoute: z
     .strictObject({
       authority: z.string().regex(/^[a-z0-9.-]+:\d{4,5}$/),
-      /** Extra IPv4 listen address for Linux Docker bridges; Docker Desktop and systemd rooms reach loopback. */
+      /** Extra IPv4 listen address for Linux Docker bridges; Docker Desktop reaches loopback. */
       listenAddress: z.ipv4().optional(),
+      /**
+       * Required for a plain-systemd room, refused otherwise: a loopback port of its own that
+       * the room's forwarder targets. Only the gate route's agent paths are served on it,
+       * whatever Host header arrives, and a room's gate route is served nowhere else.
+       */
+      roomListenPort: z.number().int().min(1024).max(65535).optional(),
     })
     .optional(),
 });
@@ -301,6 +312,74 @@ export function isPlainSystemdRoom(
   return container?.runtime === "room";
 }
 
+/**
+ * Every setting a plain-systemd room installation may carry. A room is refused any setting that
+ * is not listed, so maintenance added to the schemas later is off for a room until someone
+ * reviews it and adds it here. Listed: identity, listening, the two daemons' connections, owner
+ * and agent credentials, access, restart policy, and Host-owned sign-in delivery. Not listed:
+ * everything that drives Docker or a Compose project (source updates, registration, engine and
+ * boot-entry maintenance, the Factory gate, supervisor replacement, Dev's deployment folders),
+ * and Host maintenance that has not been reviewed beside a room.
+ */
+export const ROOM_REVIEWED_SETTINGS: ReadonlySet<string> = new Set([
+  "public",
+  "listenPort",
+  "webDistDir",
+  "stateDir",
+  "ownerPasswordFile",
+  "ownerPasswordHash",
+  "hostAgentTokenHash",
+  "containerAgentTokenHash",
+  "host",
+  "container",
+  "access",
+  "deployment",
+  "operationalTelemetryEnabled",
+  "installationLead",
+  "restartApprovalPolicy",
+  "restartHoldAfterDeadline",
+  "restartHoldDeadlineMinutes",
+  "redirectOrigins",
+  "recoveryOrigin",
+  "claudeHostRefresh",
+  "claudeCoordinatorRefresh",
+  "codexHostRefresh",
+  "codexAdoptionRetention",
+  "container.endpoint",
+  "container.password",
+  "container.runtime",
+  "deployment.installRoot",
+  "deployment.sourceDirectory",
+  "deployment.coordinator",
+  "deployment.hostReleaseLink",
+  "deployment.hostHome",
+]);
+
+/** The settings a room installation carries that `ROOM_REVIEWED_SETTINGS` does not list. */
+export function roomConfigurationProblems(config: InstallationConfig): string[] {
+  if (!isPlainSystemdRoom(config.container)) return [];
+  const present = (section: object | undefined, prefix: string) =>
+    Object.entries(section ?? {})
+      .filter(([, value]) => value !== undefined)
+      .map(([key]) => `${prefix}${key}`);
+  return [
+    ...present(config, ""),
+    ...present(config.container, "container."),
+    ...present(config.deployment, "deployment."),
+  ].filter((name) => !ROOM_REVIEWED_SETTINGS.has(name));
+}
+
+/**
+ * True when upgrades rebuild Dev: an installation with Dev whose deployment the installer
+ * manages. Adoption records `containerDirectory` only for such a Dev; an installation not yet
+ * adopted keeps the old behavior until adoption decides. A plain-systemd room is never a Dev
+ * that upgrades rebuild: its files come from outside Vorteo.
+ */
+export function managedDev(config: Pick<InstallationConfig, "container" | "deployment">): boolean {
+  if (config.container === undefined || isPlainSystemdRoom(config.container)) return false;
+  return !config.deployment || config.deployment.containerDirectory !== undefined;
+}
+
 /** Dev settings for container-only paths. Host-only installations refuse them plainly. */
 export function requireContainer(config: InstallationConfig): ContainerDaemonConfig {
   if (!config.container) throw new Error("This installation has no Dev container");
@@ -397,6 +476,7 @@ export function parseInstallationConfig(text: string): InstallationConfig {
     throw new Error("Host and container daemon credentials must be distinct");
   }
   validateEnvironmentSet(config);
+  validateGateRoute(config);
   validateAccess(config);
   return config;
 }
@@ -414,16 +494,38 @@ function validateEnvironmentSet(config: InstallationConfig): void {
     );
   if (!config.container && (config.containerSourceUpdates || config.deployment?.containerDirectory))
     throw new Error("Dev container settings require a configured Dev container");
-  if (
-    isPlainSystemdRoom(config.container) &&
-    (config.containerSourceUpdates ||
-      config.deployment?.containerDirectory ||
-      config.container?.engineRestart ||
-      config.container?.engineRecovery ||
-      config.container?.bootEntrySwitch ||
-      config.container?.factoryGate)
-  )
-    throw new Error("Docker maintenance settings are not supported for a plain-systemd room");
+  const unreviewed = roomConfigurationProblems(config);
+  if (unreviewed.length)
+    throw new Error(`Settings not reviewed for a plain-systemd room: ${unreviewed.join(", ")}`);
+}
+
+/** The gate route's authority and listener never overlap what the owner interface is served on. */
+function validateGateRoute(config: InstallationConfig): void {
+  const route = config.access?.gateRoute;
+  if (!route) return;
+  const ownerAuthorities = [
+    `127.0.0.1:${config.listenPort}`,
+    `localhost:${config.listenPort}`,
+    new URL(config.public.origin).host,
+    ...(config.recoveryOrigin ? [new URL(config.recoveryOrigin).host] : []),
+    ...(config.redirectOrigins ?? []).map((origin) => new URL(origin).host),
+  ];
+  if (ownerAuthorities.includes(route.authority))
+    throw new Error("The gate route authority must not be an owner authority");
+  if (!isPlainSystemdRoom(config.container)) {
+    if (route.roomListenPort !== undefined)
+      throw new Error("access.gateRoute.roomListenPort is only for a plain-systemd room");
+    return;
+  }
+  if (route.roomListenPort === undefined)
+    throw new Error("A plain-systemd room's gate route requires access.gateRoute.roomListenPort");
+  if (route.listenAddress !== undefined)
+    throw new Error("A plain-systemd room's gate route listens on loopback only");
+  const taken = [config.host.endpoint, config.container?.endpoint]
+    .map((endpoint) => Number(endpoint?.split(":")[1]))
+    .concat(config.listenPort);
+  if (taken.includes(route.roomListenPort))
+    throw new Error("access.gateRoute.roomListenPort must be a port of its own");
 }
 
 function validateAccess(config: InstallationConfig): void {

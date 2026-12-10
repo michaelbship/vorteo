@@ -58,13 +58,24 @@ function fakeHostDaemon() {
   return { hosts, calls, client };
 }
 
+/** The Host's fake daemon, and an environment daemon that reports what it runs as. */
+function connectTo(
+  daemon: ReturnType<typeof fakeHostDaemon>,
+  environmentRuntime: string | undefined,
+) {
+  return async (kind: "host" | "container") =>
+    kind === "host"
+      ? daemon.client
+      : { ...daemon.client, getLastServerInfoMessage: () => ({ environmentRuntime }) };
+}
+
 describe("Dev connected host registration", () => {
   test("saves Dev once, follows a password change and keeps the owner's opt-out", async () => {
     const daemon = fakeHostDaemon();
     const container = { endpoint: "127.0.0.1:7777", password: "first" };
     const link = createDevHostLinkRuntime({
       container,
-      connect: async () => daemon.client,
+      connect: connectTo(daemon, "docker"),
       logger: { info: () => {} },
     });
 
@@ -98,32 +109,44 @@ describe("Dev connected host registration", () => {
     const daemon = fakeHostDaemon();
     await createDevHostLinkRuntime({
       container: undefined,
-      connect: async () => daemon.client,
+      connect: connectTo(daemon, "docker"),
       logger: { info: () => {} },
     }).reconcile();
     expect(daemon.calls).toEqual([]);
   });
 
-  test("never writes credentials to Host hosts.json for a plain-systemd room or when explicitly disabled", async () => {
+  test("never saves a room's password on the Host, whatever the coordinator's configuration says", async () => {
+    // Each row: the coordinator's `container.runtime` and the mode the daemon itself reports.
+    // Only a daemon that reports a Docker mode under a Docker configuration is ever linked.
+    const rows: { runtime?: "docker" | "room"; reported: string | undefined; refusal: RegExp }[] = [
+      // The setting was left out, or says Docker, and the daemon is a room.
+      { reported: "room", refusal: /reports plain-systemd room mode/ },
+      { runtime: "docker", reported: "room", refusal: /reports plain-systemd room mode/ },
+      // An older daemon, or a unit without its mode variable: the coordinator cannot tell.
+      { reported: undefined, refusal: /does not report its environment runtime/ },
+      { runtime: "docker", reported: "host", refusal: /reports Host mode/ },
+      { reported: "other", refusal: /reports an unknown environment runtime/ },
+      { runtime: "room", reported: "docker", refusal: /configured as a plain-systemd room/ },
+      { runtime: "room", reported: undefined, refusal: /configured as a plain-systemd room/ },
+    ];
+    for (const row of rows) {
+      const daemon = fakeHostDaemon();
+      const link = createDevHostLinkRuntime({
+        container: { endpoint: "127.0.0.1:7777", password: "room-secret", runtime: row.runtime },
+        connect: connectTo(daemon, row.reported),
+        logger: { info: () => {} },
+      });
+      await expect(link.reconcile()).rejects.toThrow(row.refusal);
+      expect(daemon.calls).toEqual([]);
+      expect(daemon.hosts).toHaveLength(1);
+    }
+    // A matching room is quietly off: nothing to refuse and nothing written.
     const daemon = fakeHostDaemon();
-    let connected = false;
-    const connect = async () => {
-      connected = true;
-      return daemon.client;
-    };
     await createDevHostLinkRuntime({
       container: { endpoint: "127.0.0.1:7777", password: "room-secret", runtime: "room" },
-      connect,
+      connect: connectTo(daemon, "room"),
       logger: { info: () => {} },
     }).reconcile();
-    await createDevHostLinkRuntime({
-      container: { endpoint: "127.0.0.1:7777", password: "dev-secret" },
-      enabled: false,
-      connect,
-      logger: { info: () => {} },
-    }).reconcile();
-    expect(connected).toBe(false);
     expect(daemon.calls).toEqual([]);
-    expect(daemon.hosts).toHaveLength(1);
   });
 });

@@ -1301,6 +1301,7 @@ async function fixture(
     request,
     root,
     calls,
+    app,
     drain: app.drainRestarts,
     url: `http://127.0.0.1:${address.port}`,
   };
@@ -5117,6 +5118,56 @@ test("the gate route authority reaches agent routes only", async () => {
     headers: { Host: "elsewhere.docker.internal:7000" },
   });
   expect(other.status).toBe(403);
+});
+
+test("a room's listener serves agent routes only, whatever Host the room sends", async () => {
+  // A plain-systemd room's forwarder is a loopback client on the coordinator's machine, so
+  // the listener it arrives on, not its Host header or address, is what bounds it.
+  let config: InstallationConfig | undefined;
+  const f = await fixture(
+    undefined,
+    undefined,
+    undefined,
+    false,
+    false,
+    undefined,
+    undefined,
+    undefined,
+    (initial) => {
+      config = initial;
+      initial.container = { ...initial.container!, runtime: "room" };
+      initial.access = {
+        remote: "tailscale",
+        gateRoute: { authority: "127.0.0.1:6790", roomListenPort: 6790 },
+      };
+    },
+  );
+  const listener: Server = await new Promise((resolve) => {
+    const started = f.app.listen(0, "127.0.0.1", () => resolve(started));
+  });
+  cleanups.push(() => new Promise<void>((resolve) => listener.close(() => resolve())));
+  const address = listener.address();
+  if (!address || typeof address === "string" || !config) throw new Error("Missing room listener");
+  config.access!.gateRoute!.roomListenPort = address.port;
+  const send = (base: string, host: string, route: string, method = "GET") =>
+    requestWithHost(`${base}${route}`, {
+      method,
+      headers: { Host: host, "Content-Type": "application/json" },
+      ...(method === "POST" ? { body: "{}" } : {}),
+    });
+  const roomUrl = `http://127.0.0.1:${address.port}`;
+  const ownerPort = new URL(f.url).port;
+  expect((await send(roomUrl, "127.0.0.1:6790", "/api/installation/health")).status).toBe(200);
+  // The owner's authorities are refused on the room's listener: no page, no sign-in.
+  for (const host of [`localhost:${ownerPort}`, `127.0.0.1:${ownerPort}`, "owner.example.test"]) {
+    expect([host, (await send(roomUrl, host, "/")).status]).toEqual([host, 403]);
+    expect((await send(roomUrl, host, "/api/installation/owner/unlock", "POST")).status).toBe(403);
+    expect((await send(roomUrl, host, "/api/installation/health")).status).toBe(403);
+  }
+  expect((await send(roomUrl, "127.0.0.1:6790", "/")).status).toBe(403);
+  // The room's authority means nothing on the owner's listener.
+  expect((await send(f.url, "127.0.0.1:6790", "/api/installation/health")).status).toBe(403);
+  expect((await send(f.url, `localhost:${ownerPort}`, "/")).status).toBe(200);
 });
 
 test("full maintenance delegation implies cancellation-only management of exact retained work", async () => {
