@@ -22,6 +22,7 @@ import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import type { Theme } from "@/styles/theme";
 
 const palette = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
+const calmPalette = (theme: Theme) => ({ color: theme.colors.foregroundExtraMuted });
 
 const icons = {
   files: withUnistyles(Files),
@@ -43,7 +44,15 @@ const icons = {
 };
 
 /** Decorative heading marks share the task progress chart's footprint, or the 14px sidebar slot. */
-export function TaskCardIcon({ kind, size = 18 }: { kind: keyof typeof icons; size?: number }) {
+export function TaskCardIcon({
+  kind,
+  size = 18,
+  calm = false,
+}: {
+  kind: keyof typeof icons;
+  size?: number;
+  calm?: boolean;
+}) {
   const Icon = icons[kind];
   return (
     <View
@@ -52,7 +61,7 @@ export function TaskCardIcon({ kind, size = 18 }: { kind: keyof typeof icons; si
       aria-hidden
       importantForAccessibility="no-hide-descendants"
     >
-      <Icon size={size} uniProps={palette} />
+      <Icon size={size} uniProps={calm ? calmPalette : palette} />
     </View>
   );
 }

@@ -2,7 +2,10 @@
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { beforeEach, afterEach, expect, it, vi } from "vitest";
-import { SharedQueueAttachments } from "./shared-attachments";
+import {
+  clearSharedAttachmentThumbnailCacheForTests,
+  SharedQueueAttachments,
+} from "./shared-attachments";
 import { LegacyQueueImport } from "./legacy-import";
 import { legacyImportOperationId } from "./legacy";
 import { useSessionStore } from "@/stores/session-store";
@@ -42,11 +45,35 @@ vi.mock("@/stores/download-store", () => ({
   useDownloadStore: { getState: () => ({ startDownload: state.download }) },
 }));
 vi.mock("react-native", () => ({
+  Image: ({
+    source,
+    accessibilityLabel,
+  }: {
+    source: { uri: string };
+    accessibilityLabel?: string;
+  }) => <img src={source.uri} alt={accessibilityLabel ?? ""} data-testid="shared-image" />,
   ScrollView: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
   View: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
   Text: ({ children }: { children: React.ReactNode }) => <span>{children}</span>,
 }));
 vi.mock("react-native-unistyles", () => ({ StyleSheet: { create: () => ({}) } }));
+vi.mock("@/components/attachment-pill", () => ({
+  AttachmentFrame: ({
+    children,
+    onPress,
+    accessibilityLabel,
+    testID,
+  }: {
+    children: React.ReactNode;
+    onPress?: () => void;
+    accessibilityLabel?: string;
+    testID?: string;
+  }) => (
+    <button type="button" onClick={onPress} aria-label={accessibilityLabel} data-testid={testID}>
+      {children}
+    </button>
+  ),
+}));
 vi.mock("@/components/ui/button", () => ({
   Button: ({
     children,
@@ -64,7 +91,7 @@ vi.mock("@/components/ui/button", () => ({
 }));
 vi.mock("@/components/attachment-lightbox", () => ({
   AttachmentLightbox: ({ source }: { source: { uri: string } | null }) =>
-    source ? <img src={source.uri} alt="Shared preview" /> : null,
+    source ? <img src={source.uri} alt="Shared preview" data-testid="shared-lightbox" /> : null,
 }));
 
 let root: Root;
@@ -76,15 +103,27 @@ const attachment = {
   size: 3,
   kind: "image" as const,
 };
+const fileAttachment = {
+  id: "notes",
+  fileName: "notes.txt",
+  mimeType: "text/plain",
+  size: 12,
+  kind: "file" as const,
+};
 const presentation = { attachments: [attachment] };
-async function render() {
+const filePresentation = { attachments: [fileAttachment] };
+async function render(
+  targetPresentation: React.ComponentProps<
+    typeof SharedQueueAttachments
+  >["presentation"] = presentation,
+) {
   await act(async () =>
     root.render(
       <SharedQueueAttachments
         serverId="host"
         agentId="agent"
         messageId="stable-queue-id"
-        presentation={presentation}
+        presentation={targetPresentation}
       />,
     ),
   );
@@ -93,6 +132,7 @@ beforeEach(() => {
   vi.stubGlobal("React", React);
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.clearAllMocks();
+  clearSharedAttachmentThumbnailCacheForTests();
   state.imports.length = 0;
   state.flush.mockResolvedValue(undefined);
   state.get.mockResolvedValue({
@@ -116,41 +156,57 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-it("shows captured attachments without fetching until opened", async () => {
+it("renders captured image attachments as clickable thumbnails and opens the lightbox from cache", async () => {
   await render();
-  expect(container.textContent).toContain("photo.png");
-  expect(state.get).not.toHaveBeenCalled();
-});
-it("loads a captured image by stable queue identity only when opened", async () => {
-  await render();
-  await act(async () => container.querySelector("button")!.click());
+  expect(state.get).toHaveBeenCalledTimes(1);
   expect(state.get).toHaveBeenCalledWith({
     agentId: "agent",
     messageId: "stable-queue-id",
     attachmentId: "image",
   });
   expect(state.read).toHaveBeenCalledWith("/captured", "content", undefined, 4);
-  expect(container.querySelector("img")?.getAttribute("src")).toBe("data:image/png;base64,YWJj");
+  const thumb = container.querySelector('[data-testid="shared-image"]');
+  expect(thumb?.getAttribute("src")).toBe("data:image/png;base64,YWJj");
+  expect(container.querySelector('[data-testid="shared-lightbox"]')).toBeNull();
+
+  await act(async () =>
+    (
+      container.querySelector(
+        '[data-testid="shared-attachment-thumbnail-image"]',
+      ) as HTMLButtonElement
+    ).click(),
+  );
+  expect(container.querySelector('[data-testid="shared-lightbox"]')?.getAttribute("src")).toBe(
+    "data:image/png;base64,YWJj",
+  );
+  // Opening the lightbox reuses the already-loaded thumbnail without re-fetching.
+  expect(state.get).toHaveBeenCalledTimes(1);
 });
-it("reports host errors without trying an unchecked file path", async () => {
+it("falls back cleanly to filename without error toast on thumbnail load failure, then reports error on click", async () => {
   state.get.mockResolvedValue({ file: null, error: { message: "Attachment was removed" } });
   await render();
+  expect(state.reportError).not.toHaveBeenCalled();
+  expect(container.textContent).toContain("photo.png");
+
   await act(async () => container.querySelector("button")!.click());
   expect(state.reportError).toHaveBeenCalledWith(new Error("Attachment was removed"));
   expect(container.textContent).not.toContain("Attachment was removed");
   expect(state.read).not.toHaveBeenCalled();
 });
-it("uses the existing download flow with captured attachment metadata", async () => {
+it("keeps non-image file attachments deferred until opened and uses the download flow", async () => {
   state.get.mockResolvedValue({
     file: {
-      attachment: { ...attachment, kind: "file", fileName: "notes.txt", mimeType: "text/plain" },
+      attachment: fileAttachment,
       cwd: "/captured",
       path: "content",
       downloadToken: "token",
     },
     error: null,
   });
-  await render();
+  await render(filePresentation);
+  expect(container.textContent).toContain("notes.txt");
+  expect(state.get).not.toHaveBeenCalled();
+
   await act(async () => container.querySelector("button")!.click());
   const request = state.download.mock.calls[0][0];
   expect(request.fileName).toBe("notes.txt");
@@ -163,7 +219,7 @@ it("uses the existing download flow with captured attachment metadata", async ()
   expect(state.get).toHaveBeenLastCalledWith({
     agentId: "agent",
     messageId: "stable-queue-id",
-    attachmentId: "image",
+    attachmentId: "notes",
     download: true,
   });
   expect(state.read).not.toHaveBeenCalled();

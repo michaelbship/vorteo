@@ -1362,3 +1362,242 @@ describe("usage-limit stop lines", () => {
     expect(result.usageLimitStops.runsByHostId.get("stop-2")?.count).toBe(1);
   });
 });
+
+describe("active-turn live work pinning", () => {
+  const thought = (
+    id: string,
+    text: string,
+    status: "loading" | "ready" = "ready",
+  ): StreamItem => ({
+    kind: "thought",
+    id,
+    text,
+    status,
+    timestamp: createTimestamp(10),
+  });
+
+  it("pins the active turn's live expandable work row below mid-turn progress notes while running", () => {
+    const u1 = { ...userMessage("u1", 1), turnId: "turn-active" };
+    const t1 = { ...toolCall("one", "Bash"), turnId: "turn-active" };
+    const t2 = { ...toolCall("two", "Read"), turnId: "turn-active" };
+    const note = {
+      ...assistantMessage("note-1", 4),
+      turnId: "turn-active",
+      text: "Caught and fixed...",
+    };
+
+    const present = createStreamPresentation();
+    const active = present({
+      ...presentationOptions,
+      display: "collapseTurns",
+      isTurnActive: true,
+      activeTurnId: "turn-active",
+      transform: undefined,
+      tail: [u1, t1, t2, note],
+      head: [],
+    });
+
+    expect(rows(active).map((item) => item.id)).toEqual(["u1", "note-1", "tool-one"]);
+    const liveGroup = active.groupsByHostId.get("tool-one");
+    expect(liveGroup?.run.calls.map((call) => call.id)).toEqual(["tool-one", "tool-two"]);
+    expect(liveGroup?.run.isSealed).toBe(false);
+    expect(active.historyGroupUpdatesByHostId.get("tool-one")).toBe(liveGroup);
+  });
+
+  it("consolidates multiple tool bursts and thoughts across mid-turn updates into one stable bottom work row", () => {
+    const u1 = { ...userMessage("u1", 1), turnId: "turn-active" };
+    const t1 = { ...toolCall("one", "Bash"), turnId: "turn-active" };
+    const t2 = { ...toolCall("two", "Read"), turnId: "turn-active" };
+    const note1 = { ...assistantMessage("note-1", 3), turnId: "turn-active", text: "First update" };
+    const t3 = { ...toolCall("three", "Edit"), turnId: "turn-active" };
+    const note2 = {
+      ...assistantMessage("note-2", 5),
+      turnId: "turn-active",
+      text: "Second update",
+    };
+    const liveThought = {
+      ...thought("thought-4", "Checking probe results", "loading"),
+      turnId: "turn-active",
+    };
+
+    const present = createStreamPresentation();
+    const active = present({
+      ...presentationOptions,
+      display: "collapseTurns",
+      isTurnActive: true,
+      activeTurnId: "turn-active",
+      transform: undefined,
+      tail: [u1, t1, t2, note1, t3, note2],
+      head: [liveThought],
+    });
+
+    expect(rows(active).map((item) => item.id)).toEqual(["u1", "note-1", "note-2", "tool-one"]);
+    const liveGroup = active.groupsByHostId.get("tool-one");
+    expect(liveGroup?.run.calls.map((call) => call.id)).toEqual([
+      "tool-one",
+      "tool-two",
+      "tool-three",
+      "thought-4",
+    ]);
+    expect(liveGroup?.isLoading).toBe(true);
+    expect(liveGroup?.run.isSealed).toBe(false);
+    expect(active.readingRowReplacements.get("tool-three")).toBe("tool-one");
+    expect(active.readingRowReplacements.get("thought-4")).toBe("tool-one");
+  });
+
+  it("keeps the live work row pinned below a streaming mid-turn note in head and preserves its host id when settled", () => {
+    const u1 = { ...userMessage("u1", 1), turnId: "turn-active" };
+    const t1 = { ...toolCall("one", "Bash"), turnId: "turn-active" };
+    const t2 = { ...toolCall("two", "Read"), turnId: "turn-active" };
+    const streamingNote = {
+      ...assistantMessage("note-1", 4),
+      turnId: "turn-active",
+      text: "Working on...",
+    };
+
+    const present = createStreamPresentation();
+    const whileStreaming = present({
+      ...presentationOptions,
+      display: "collapseTurns",
+      isTurnActive: true,
+      activeTurnId: "turn-active",
+      transform: undefined,
+      tail: [u1, t1, t2],
+      head: [streamingNote],
+    });
+    expect(rows(whileStreaming).map((item) => item.id)).toEqual(["u1", "note-1", "tool-one"]);
+    expect(whileStreaming.groupsByHostId.get("tool-one")?.run.isSealed).toBe(false);
+
+    const afterSettled = present({
+      ...presentationOptions,
+      display: "collapseTurns",
+      isTurnActive: true,
+      activeTurnId: "turn-active",
+      transform: undefined,
+      tail: [u1, t1, t2, streamingNote],
+      head: [],
+    });
+    expect(rows(afterSettled).map((item) => item.id)).toEqual(["u1", "note-1", "tool-one"]);
+    expect(afterSettled.groupsByHostId.get("tool-one")?.run.calls.map((call) => call.id)).toEqual([
+      "tool-one",
+      "tool-two",
+    ]);
+  });
+
+  it("restores normal turn collapse and chronological order once the turn finishes, and never reorders Full mode", () => {
+    const u1 = { ...userMessage("u1", 1), turnId: "turn-1" };
+    const t1 = { ...toolCall("one", "Bash"), turnId: "turn-1" };
+    const t2 = { ...toolCall("two", "Read"), turnId: "turn-1" };
+    const reply = { ...assistantMessage("reply-1", 4), turnId: "turn-1", text: "All done" };
+
+    const present = createStreamPresentation();
+    const fullActive = present({
+      ...presentationOptions,
+      display: "full",
+      isTurnActive: true,
+      activeTurnId: "turn-1",
+      transform: undefined,
+      tail: [u1, t1, t2, reply],
+      head: [],
+    });
+    expect(rows(fullActive).map((item) => item.id)).toEqual([
+      "u1",
+      "tool-one",
+      "tool-two",
+      "reply-1",
+    ]);
+
+    const collapsedDone = present({
+      ...presentationOptions,
+      display: "collapseTurns",
+      isTurnActive: false,
+      activeTurnId: null,
+      transform: undefined,
+      tail: [u1, t1, t2, reply],
+      head: [],
+    });
+    expect(rows(collapsedDone).map((item) => item.id)).toEqual(["u1", "reply-1"]);
+    expect(collapsedDone.turns.turnsByHostId.has("u1")).toBe(true);
+
+    const overviewDone = present({
+      ...presentationOptions,
+      display: "collapseToolCalls",
+      isTurnActive: false,
+      activeTurnId: null,
+      transform: undefined,
+      tail: [u1, t1, t2, reply],
+      head: [],
+    });
+    expect(rows(overviewDone).map((item) => item.id)).toEqual(["u1", "tool-one", "reply-1"]);
+    expect(overviewDone.groupsByHostId.get("tool-one")?.run.isSealed).toBe(true);
+  });
+
+  it("does not move work out of an earlier completed turn or earlier wakeup segment", () => {
+    const u1 = { ...userMessage("u1", 1), turnId: "turn-old" };
+    const oldT1 = { ...toolCall("old-1", "Bash"), turnId: "turn-old" };
+    const oldT2 = { ...toolCall("old-2", "Read"), turnId: "turn-old" };
+    const oldReply = { ...assistantMessage("old-reply", 4), turnId: "turn-old" };
+
+    const present = createStreamPresentation();
+    const waitingForNewTurn = present({
+      ...presentationOptions,
+      display: "collapseToolCalls",
+      isTurnActive: true,
+      activeTurnId: "turn-new",
+      transform: undefined,
+      tail: [u1, oldT1, oldT2, oldReply],
+      head: [],
+    });
+    expect(rows(waitingForNewTurn).map((item) => item.id)).toEqual([
+      "u1",
+      "tool-old-1",
+      "old-reply",
+    ]);
+
+    const u2 = { ...userMessage("u2", 5), turnId: "turn-new" };
+    const newT1 = { ...toolCall("new-1", "Bash"), turnId: "turn-new" };
+    const newNote = { ...assistantMessage("new-note", 7), turnId: "turn-new" };
+    const activeNewTurn = present({
+      ...presentationOptions,
+      display: "collapseToolCalls",
+      isTurnActive: true,
+      activeTurnId: "turn-new",
+      transform: undefined,
+      tail: [u1, oldT1, oldT2, oldReply, u2, newT1, newNote],
+      head: [],
+    });
+    expect(rows(activeNewTurn).map((item) => item.id)).toEqual([
+      "u1",
+      "tool-old-1",
+      "old-reply",
+      "u2",
+      "new-note",
+      "tool-new-1",
+    ]);
+  });
+
+  it("keeps expanded thoughts inline above when autoExpandReasoning is enabled while still pinning tool calls", () => {
+    const u1 = { ...userMessage("u1", 1), turnId: "turn-active" };
+    const t1 = { ...toolCall("one", "Bash"), turnId: "turn-active" };
+    const t2 = { ...toolCall("two", "Read"), turnId: "turn-active" };
+    const inlineThought = { ...thought("thought-1", "Reasoning visibly"), turnId: "turn-active" };
+
+    const present = createStreamPresentation();
+    const active = present({
+      ...presentationOptions,
+      display: "collapseTurns",
+      isTurnActive: true,
+      activeTurnId: "turn-active",
+      autoExpandReasoning: true,
+      transform: undefined,
+      tail: [u1, t1, t2, inlineThought],
+      head: [],
+    });
+
+    expect(rows(active).map((item) => item.id)).toEqual(["u1", "thought-1", "tool-one"]);
+    expect(active.groupsByHostId.get("tool-one")?.run.calls.map((call) => call.id)).toEqual([
+      "tool-one",
+      "tool-two",
+    ]);
+  });
+});

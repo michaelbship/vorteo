@@ -511,6 +511,11 @@ export const UserMessage = memo(function UserMessage({
             agentId={agentId}
             messageId={queueMessageId}
             presentation={queue}
+            style={
+              hasText || hasImages || hasAttachments
+                ? userMessageStylesheet.imagePreviewSpacing
+                : undefined
+            }
           />
           <MessagePreview>
             {hasImages ? (
@@ -599,27 +604,34 @@ interface AssistantTurnFooterProps {
 
 const assistantTurnFooterStylesheet = StyleSheet.create((theme) => ({
   container: {
+    minHeight: 24,
     flexDirection: "row",
     alignItems: "center",
-    gap: theme.spacing[2],
+    flexWrap: "wrap",
+    gap: theme.spacing[3],
   },
   copyButton: {
     alignSelf: "center",
+    minWidth: 0,
+    minHeight: 0,
     padding: theme.spacing[1],
     paddingTop: theme.spacing[1],
     marginTop: 0,
-    marginLeft: -theme.spacing[1],
+    marginHorizontal: -theme.spacing[1],
   },
   label: {
     flexShrink: 1,
     color: theme.colors.foregroundMuted,
     fontSize: STREAM_METADATA_FONT_SIZE,
+    lineHeight: 24,
+    fontVariant: ["tabular-nums"],
   },
 }));
 
 /**
  * Footer rendered next to the copy button at the end of an assistant turn: when the reply
- * arrived, how long the turn took and, when known, the model that wrote it.
+ * arrived, how long the turn took and, when known, the model that wrote it. It uses the same
+ * uniform row height as the running activity bar.
  */
 export const AssistantTurnFooter = memo(function AssistantTurnFooter({
   getContent,
@@ -843,6 +855,7 @@ export const TurnCopyButton = memo(function TurnCopyButton({
   return (
     <Pressable
       onPress={handleCopy}
+      hitSlop={10}
       style={pressableStyle}
       accessibilityRole="button"
       accessibilityLabel={

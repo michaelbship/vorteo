@@ -12,11 +12,23 @@ import { hoverStyle } from "@/styles/hover";
 import {
   TASK_CARD_ICON_CENTER,
   TASK_CARD_TOUCH_ICON_CENTER,
+  TaskCardHeaderHoverContext,
   taskCardStyles,
 } from "./task-card-styles";
 
 const Down = withUnistyles(ChevronDown, (theme) => ({ color: theme.colors.foregroundMuted }));
 const Right = withUnistyles(ChevronRight, (theme) => ({ color: theme.colors.foregroundMuted }));
+const DownCalm = withUnistyles(ChevronDown, (theme) => ({
+  color: theme.colors.foregroundExtraMuted,
+}));
+const RightCalm = withUnistyles(ChevronRight, (theme) => ({
+  color: theme.colors.foregroundExtraMuted,
+}));
+
+function renderDisclosureArrow(expanded: boolean, sidebarRow?: boolean) {
+  if (expanded) return sidebarRow ? <DownCalm size={16} /> : <Down size={16} />;
+  return sidebarRow ? <RightCalm size={16} /> : <Right size={16} />;
+}
 
 function renderTrailing(trailing: ReactNode, compact: boolean) {
   return compact ? null : trailing;
@@ -92,6 +104,49 @@ function triggerStyle({
   ];
 }
 
+function renderCountBadge(count: ReactNode, countLayout: { compact: boolean; narrow: boolean }) {
+  return count ? (
+    <CompactCountBadgeContext value={countLayout}>{count}</CompactCountBadgeContext>
+  ) : null;
+}
+
+function CardDisclosureTrailingMetadata({
+  trailing,
+  count,
+  countLayout,
+  compactTile,
+  stacked,
+  hideMetadata,
+  testID,
+  onLayout,
+}: {
+  trailing: ReactNode;
+  count: ReactNode;
+  countLayout: { compact: boolean; narrow: boolean };
+  compactTile: boolean;
+  stacked: boolean;
+  hideMetadata: boolean;
+  testID: string;
+  onLayout: (event: LayoutChangeEvent) => void;
+}) {
+  if (!count && !trailing) return null;
+  return (
+    <View
+      onLayout={onLayout}
+      style={[
+        styles.metadata,
+        compactTile && styles.compactMetadata,
+        stacked && styles.stackedMetadata,
+        hideMetadata && styles.collapsed,
+      ]}
+      testID={`${testID}-metadata`}
+    >
+      {renderTrailing(trailing, compactTile)}
+      {renderCountBadge(count, countLayout)}
+    </View>
+  );
+}
+
 /** Counts stay at the trailing edge inside the complete heading hover target, highlighted by CSS hover. */
 export function CardDisclosure({
   title,
@@ -99,6 +154,7 @@ export function CardDisclosure({
   expanded,
   onPress,
   count,
+  countPlacement = "trailing",
   testID,
   icon,
   trailing,
@@ -111,6 +167,8 @@ export function CardDisclosure({
   expanded: boolean;
   onPress: () => void;
   count?: ReactNode;
+  /** Places the count badge at the trailing edge (default) or immediately left of the chevron. */
+  countPlacement?: "trailing" | "beforeArrow";
   testID: string;
   icon: ReactNode;
   trailing?: ReactNode;
@@ -123,6 +181,7 @@ export function CardDisclosure({
 }) {
   const touch = useVortonTouch();
   const tile = useContext(CardTileContext);
+  const parentOwnsHover = useContext(TaskCardHeaderHoverContext);
   const [width, setWidth] = useState(Infinity);
   const [metadataWidth, setMetadataWidth] = useState(0);
   const measure = useCallback((event: LayoutChangeEvent) => {
@@ -143,12 +202,20 @@ export function CardDisclosure({
   );
   const label = status ? `${title} (${status})` : title;
   const indicator = compactTile ? compactIndicator : null;
+  const beforeArrowCount = !indicator && countPlacement === "beforeArrow" ? count : null;
+  const trailingCount = !indicator && countPlacement !== "beforeArrow" ? count : null;
   const accessibilityState = useMemo(() => ({ expanded }), [expanded]);
   return (
     <View style={styles.hoverTarget} onLayout={measure}>
       <CardDisclosureHint enabled={!expanded} label={label}>
         <Pressable
-          style={triggerStyle({ sidebarRow, hoverless, touch, compactTile, stacked })}
+          style={triggerStyle({
+            sidebarRow,
+            hoverless: hoverless || parentOwnsHover,
+            touch,
+            compactTile,
+            stacked,
+          })}
           accessibilityRole="button"
           accessibilityLabel={label}
           aria-expanded={expanded}
@@ -176,24 +243,26 @@ export function CardDisclosure({
               </Text>
             ) : null}
           </TruncatedText>
-          <View testID={`${testID}-arrow`} style={[styles.arrow, compact && styles.collapsed]}>
-            {expanded ? <Down size={16} /> : <Right size={16} />}
-          </View>
-          {!indicator && (count || trailing) ? (
-            <View
-              onLayout={measureMetadata}
-              style={[
-                styles.metadata,
-                compactTile && styles.compactMetadata,
-                stacked && styles.stackedMetadata,
-                hideMetadata && styles.collapsed,
-              ]}
-              testID={`${testID}-metadata`}
-            >
-              {renderTrailing(trailing, compactTile)}
-              <CompactCountBadgeContext value={countLayout}>{count}</CompactCountBadgeContext>
+          {beforeArrowCount ? (
+            <View style={compact && styles.collapsed}>
+              {renderCountBadge(beforeArrowCount, countLayout)}
             </View>
           ) : null}
+          <View testID={`${testID}-arrow`} style={[styles.arrow, compact && styles.collapsed]}>
+            {renderDisclosureArrow(expanded, sidebarRow)}
+          </View>
+          {indicator ? null : (
+            <CardDisclosureTrailingMetadata
+              trailing={trailing}
+              count={trailingCount}
+              countLayout={countLayout}
+              compactTile={compactTile}
+              stacked={stacked}
+              hideMetadata={hideMetadata}
+              testID={testID}
+              onLayout={measureMetadata}
+            />
+          )}
         </Pressable>
       </CardDisclosureHint>
     </View>
@@ -287,7 +356,7 @@ const styles = StyleSheet.create((theme) => ({
     paddingRight: theme.spacing[2],
   },
   sidebarRowTitle: {
-    color: theme.colors.foregroundMuted,
+    color: theme.colors.foregroundExtraMuted,
     fontWeight: theme.fontWeight.normal,
   },
   touchTrigger: { paddingLeft: TASK_CARD_TOUCH_ICON_CENTER - 10 },

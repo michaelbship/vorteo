@@ -97,7 +97,7 @@ export function AccountUsageDetails({
   return (
     <>
       <Text
-        style={profileTileStyles.subtitle}
+        style={[profileTileStyles.subtitle, styles.subtitlePassThrough]}
         numberOfLines={1}
         accessibilityLabel={accessibleDescription}
       >
@@ -139,7 +139,11 @@ const styles = StyleSheet.create((theme) => ({
   },
   fill: { height: "100%", backgroundColor: theme.colors.accent },
   criticalFill: { backgroundColor: theme.colors.destructive },
+  subtitlePassThrough: {
+    pointerEvents: "none",
+  },
   reset: {
+    pointerEvents: "auto",
     justifyContent: "center",
     minHeight: Math.ceil(theme.fontSize.base * 1.25),
     flexShrink: 0,

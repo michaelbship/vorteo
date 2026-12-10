@@ -64,7 +64,7 @@ const ThemedPowerOff = withUnistyles(PowerOff);
 const ThemedPlay = withUnistyles(Play);
 const ThemedRotateCw = withUnistyles(RotateCw);
 const ThemedTrash = withUnistyles(Trash2);
-const mutedIcon = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
+const mutedIcon = (theme: Theme) => ({ color: theme.colors.foregroundExtraMuted });
 const dangerIcon = (theme: Theme) => ({ color: theme.colors.statusDanger });
 const DISABLED_STATE = { disabled: true };
 const ENABLED_STATE = { disabled: false };
@@ -967,7 +967,7 @@ const styles = StyleSheet.create((theme) => ({
   dotDead: { backgroundColor: theme.colors.statusDanger },
   dotStopped: { backgroundColor: theme.colors.foregroundExtraMuted },
   title: {
-    color: theme.colors.foregroundMuted,
+    color: theme.colors.foregroundExtraMuted,
     fontSize: theme.fontSize.sm,
     lineHeight: 16,
     fontWeight: theme.fontWeight.normal,
@@ -992,7 +992,7 @@ const styles = StyleSheet.create((theme) => ({
     opacity: 0.65,
   },
   routeChip: {
-    color: theme.colors.accent,
+    color: theme.colors.foregroundExtraMuted,
   },
   statusDead: {
     color: theme.colors.statusDanger,
@@ -1023,11 +1023,11 @@ const styles = StyleSheet.create((theme) => ({
   },
   neutralActionButton: hoverStyle(
     { backgroundColor: theme.colors.surface2, color: theme.colors.foreground },
-    { color: theme.colors.foregroundMuted },
+    { color: theme.colors.foregroundExtraMuted },
   ),
   deleteActionButton: hoverStyle(
     { backgroundColor: theme.colors.surface2, color: theme.colors.statusDanger },
-    { color: theme.colors.foregroundMuted },
+    { color: theme.colors.foregroundExtraMuted },
   ),
   restartActionButton: hoverStyle({ backgroundColor: theme.colors.surface2 }),
   spinnerBox: {

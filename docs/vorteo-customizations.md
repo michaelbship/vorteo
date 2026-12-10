@@ -1,5 +1,73 @@
 # Vorteo customizations beyond Paseo
 
+Release preparation review: assembled 26.12.901 from main after pull request 902 and its change fragment, the owner's all-in-one production release to be installed on VortLab. It supersedes the untagged 26.12.900, which passed its full suite before 902 was added at the owner's request. Preparation changes no product behavior, README overview or onboarding.
+
+Maintenance review (2026-12-09): - Scope: `packages/server/src/server/message-queue/store.ts`, `packages/server/src/server/message-queue/service.ts`, `packages/server/src/server/message-queue/store.test.ts`, and `packages/server/src/server/message-queue/service.test.ts`. - Protocol/wire compatibility: No protocol or persisted-record schema changes; `insertAtFront` is a server-internal option on `MessageQueueStore.mutate`, and existing `QueueOperation` receipts remain unchanged. - Verification: `packages/server` message-queue store, service, delivery, and agent-question tests plus full pre-commit hooks and secret scan.
+
+Release preparation review: assembled 26.12.900 from main after pull request 900 and its change fragment, the owner's all-in-one production release to be installed on VortLab. It supersedes the untagged 26.12.803, whose full suite found the New Workspace environment selector failure 900 fixes. Preparation changes no product behavior, README overview or onboarding.
+
+Maintenance review (2026-12-09): - Scope: `packages/app/src/agent-profiles/profile-selector-tile.tsx`, `packages/app/src/agent-profiles/profile-selector-tile.browser.test.tsx`, and `packages/app/e2e/browser/new-workspace-entry.spec.ts`. - Verification: `profile-selector-tile.test.tsx` (1/1), cold-cache Chromium `profile-selector-tile.browser.test.tsx` (1/1), and full Playwright `e2e/browser/new-workspace-entry.spec.ts --project=browser` (6 passed, 0 failed, 1 fixme skipped).
+
+Release preparation review: assembled 26.12.803 from main after pull requests 886, 887, 890, 891 and 895 through 898 and their 8 change fragments, for the owner's all-in-one production release installed on VortLab. It carries everything prepared as the untagged 26.12.802, plus the release upgrade fixes from 852 and 897 (which supersedes 872). Preparation changes no product behavior, README overview or onboarding.
+
+Maintenance review (2026-12-08): - Scoped to `packages/app/src/composer/input/input.tsx`, `packages/app/src/composer/index.tsx`, and `packages/app/src/agent-profiles/preset-controls.tsx`; no protocol, state, or behavior changes.
+
+Maintenance review (2026-12-08): The 26.12.701 beta upgrade on M2 (job 05df1e0c) failed before its snapshot. `fetchRelease` and `stageHostUpdate` look up the installed Host commit in `deployment.sourceDirectory`, which fetches only release tags, while source-batch installs create that commit in `sourceUpdates.sourceRepository`. The missing object made `merge-base` and `merge-tree` fail, and the check reported it as a conflict. `provideInstalledCommit` now fetches the commit by ref from the source-update repository, first its exact publication pin, then the approved update ref, verifies it is reachable through a scratch ref, and only then pins it at `refs/vorteo-installed/current`; both call sites run it. `releaseContainedTree` checks that both commits exist and names a missing one, and structural conflicts now carry Git's CONFLICT line, which merge-tree prints on stdout. Content verification is unchanged. One test uses separate repositories shaped like M2, each with its own test Git identity because CI runners have none. The live repositories were reproduced read-only in shared scratch clones: the original failure, provisioning, the check (tree equal to the beta), Host staging and the source updater's bundle checks pass under Homebrew Git 2.55 and Apple Git 2.54. README overview and onboarding are unchanged.
+
+Maintenance review (2026-12-08): - Scoped to `QueueEditEditor` (`edit-editor.tsx`) and its unit and browser tests; local draft failure alerts and retry controls remain intact, and the composer-style `+` button keeps `accessibilityLabel="Add images"` and tooltip support.
+
+Maintenance review (2026-12-08): - Scoped to `packages/app/src/composer/input/state.ts`, `state.test.ts`, and `input.tsx`; desktop and empty-draft behavior remain unchanged, and bottom clearance keeps the visible text above the banner's top fade and failure status line.
+
+Maintenance review (2026-12-08): - Scope: `packages/app/src/execution-installation/lab-page-status.web.tsx` and `packages/app/src/execution-installation/lab-page-status.browser.test.tsx`. - Verification: Chromium browser tests covering tap-to-open, drag persistence, lower-right and top-left resize anchoring, and legacy storage migration.
+
+Maintenance review (2026-12-08): Live tweak by b5c7bb79-0aef-49ef-8a99-d1c042787a94: Keep non-role standing and scheduled workspaces visible in the project Standing section for Lean Factory projects instead of folding them into Factory where leanTiles omits them.
+
+Maintenance review (2026-12-08): - Scoped to `SharedQueueAttachments` and `UserMessage`; bounded in-memory URI cache (64 entries / 24 MiB) avoids unbounded growth, load failures fall back silently to a clickable filename button, and non-image files remain deferred until clicked.
+
+Maintenance review (2026-12-08): - Scope: `packages/app/src/composer/tracks.tsx`, `packages/app/src/subagents/track.tsx`, `packages/app/src/composer/tracks-panel.browser.test.tsx`, `packages/app/src/screens/workspace/workspace-tab-menu.ts`, and `packages/app/src/screens/workspace/workspace-tab-menu.test.ts`. - Verification: Chromium browser tests for inline and popover `ComposerTrackRow` trailing actions (verifying zero nested buttons and independent click handling) plus unit tests for unique workspace tab menu keys and subagent track behavior.
+
+Release preparation review: assembled 26.12.802 from main after pull requests 877 and 879 through 885 and 889 and their 9 change fragments, for the owner's production release installed on VortLab. It supersedes the untagged 26.12.801; an earlier 26.12.802 preparation (pull request 888) was withdrawn unmerged when 889's regression surfaced. Preparation changes no product behavior, README overview or onboarding.
+
+Maintenance review (2026-12-08): Pure client UI layout and interaction polish; no maintenance, protocol, or migration changes required.
+
+Maintenance review (2026-12-08): Fixes both full-suite browser test regressions (`plugin-timeline.spec.ts:52` and `terminal-protocol-query.spec.ts:314`); no protocol, state, or migration changes required.
+
+Maintenance review (2026-12-08): - Scoped to `ProfileSelectorTile` (`profile-selector-tile.tsx`); CSS has no `pointer-events: box-none`, so web now applies `pointerEvents: "none"` to non-interactive content wrappers while interactive descendants (such as `AccountUsageDetails`' reset wrapper) opt back in with `pointerEvents: "auto"`. Covered by a Chromium browser hit-testing test.
+
+Maintenance review (2026-12-08): Matches the existing `PressHighlight` sibling press-target pattern used in `SidebarWorkspaceContextMenu`; preserves outer tile `testID`, layout, hover/press styling, and independent click handlers with unit regression coverage (`profile-selector-tile.test.tsx`). No protocol, state, or migration changes required.
+
+Maintenance review (2026-12-08): Extended `RemainingRing` to render optional `children` centered inside the ring while preserving its fallback label; no protocol, state, or migration changes required.
+
+Maintenance review (2026-12-08): Added a focused pure helper `pinActiveTurnWork` in `packages/app/src/agent-stream/active-turn-work.ts` wired into `createStreamPresentation` with O(1) overlay group lookup wrappers and reading-anchor replacement continuity; no protocol, state, or migration changes required.
+
+Maintenance review (2026-12-08): Pure client scroll-tracking fix; no maintenance, protocol, or migration changes required.
+
+Maintenance review (2026-12-08): Pure client sidebar header layout update; no maintenance, protocol, or migration changes required.
+
+Maintenance review (2026-12-08): Shared full-width hover ownership via `TaskCardHeaderHoverContext` in `task-card-styles.ts` without circular imports; no protocol, state, or migration changes required.
+
+Release preparation review: assembled 26.12.801 from main after pull requests 873 through 876 and their 4 change fragments, for the owner's production release installed on VortLab. It supersedes the untagged 26.12.800. Preparation changes no product behavior, README overview or onboarding.
+
+Maintenance review (2026-12-08): Pure UI layout and styling fix; no maintenance or migration changes required.
+
+Maintenance review (2026-12-08): Pure UI spacing and layout fix; no maintenance or migration changes required.
+
+Maintenance review (2026-12-08): Pure client UI enhancement; no maintenance, protocol, or migration changes required.
+
+Maintenance review (2026-12-08): Pure client drag-and-drop event handling fix; no maintenance, protocol, or migration changes required.
+
+Release preparation review: assembled 26.12.800 from main after pull request 870 and its change fragment, for the owner's production release installed on VortLab. It supersedes the untagged 26.12.703, whose full suite found the turn footer test failures 870 fixes. Preparation changes no product behavior, README overview or onboarding.
+
+Maintenance review (2026-12-08): Test-only fixes; no runtime or migration changes required.
+
+Release preparation review: assembled 26.12.703 from main after pull requests 866 through 868 and their 3 change fragments, for the owner's production release installed on VortLab. It supersedes the untagged 26.12.702, whose full suite found the test regressions 868 fixes. Preparation changes no product behavior, README overview or onboarding.
+
+Maintenance review (2026-12-07): No maintenance or migration work required; pure UI display update in AssistantTurnFooter.
+
+Maintenance review (2026-12-07): No maintenance or migration work required; pure UI layout update in Live previews and CardDisclosure.
+
+Maintenance review (2026-12-07): Test-only fixes; no runtime or migration changes required.
+
 Release preparation review: assembled 26.12.702 from main after pull requests 852 through 864 and their 15 change fragments, for the owner's production release installed on VortLab. It includes the untagged 26.12.701 preparation. Preparation changes no product behavior, README overview or onboarding.
 
 Maintenance review (2026-12-07): Added `shouldReserveColumnFade` in `packages/app/src/agent-stream/bottom-overlay-inset.ts` so `COLUMN_FADE_HEIGHT` tail clearance is only reserved when `columns.split && isNative && !inlineCardsHost` (matching `<ColumnFade />` in `columns/layout.tsx`, since web uses a dynamic CSS scroll mask that shrinks to `0 px` at bottom scroll), and updated desktop `WebStreamViewport` bottom padding to `FLOATING_PANEL_INSET * 2`.
