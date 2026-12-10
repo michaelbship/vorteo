@@ -3,6 +3,7 @@ import { z } from "zod";
 import Ajv, { type ErrorObject, type Options as AjvOptions } from "ajv";
 import type { AgentProvider, AgentSessionConfig } from "./agent-sdk-types.js";
 import type { AgentManager } from "./agent-manager.js";
+import { strictRepositoryIsolation } from "../../utils/repository-isolation.js";
 
 export interface StructuredGenerationLogger {
   info: (obj: object, msg?: string) => void;
@@ -136,6 +137,55 @@ function leanMetadataConfig(
     toolAccess: "none",
     ...(overrides.systemPrompt ? {} : { systemPrompt: METADATA_SYSTEM_PROMPT }),
   };
+}
+
+/**
+ * The attempt recorded for a provider that is not tried: unavailable, or unable to drop its tools
+ * for a lean internal call under strict repository isolation. Null when it is tried.
+ */
+async function skippedCandidate(
+  manager: AgentManager,
+  candidate: StructuredGenerationProvider,
+  options: Pick<
+    StructuredAgentGenerationWithFallbackOptions<unknown>,
+    "agentConfigOverrides" | "lean"
+  >,
+): Promise<StructuredGenerationAttempt | null> {
+  const model = candidate.model ?? null;
+  const availability = await manager.getProviderAvailability(candidate.provider);
+  if (!availability.available) {
+    return {
+      provider: candidate.provider,
+      model,
+      available: false,
+      error: availability.error ?? null,
+    };
+  }
+  if (needsToolLessUnderStrict(manager, candidate.provider, options)) {
+    const error = "cannot run without tools under strict repository isolation";
+    return { provider: candidate.provider, model, available: false, error };
+  }
+  return null;
+}
+
+/**
+ * Under strict repository isolation an internal call that asked to run without tools never
+ * falls back to a provider that cannot drop them.
+ */
+function needsToolLessUnderStrict(
+  manager: AgentManager,
+  provider: AgentProvider,
+  options: Pick<
+    StructuredAgentGenerationWithFallbackOptions<unknown>,
+    "agentConfigOverrides" | "lean"
+  >,
+): boolean {
+  return (
+    options.lean === true &&
+    options.agentConfigOverrides?.internal === true &&
+    strictRepositoryIsolation() &&
+    !manager.supportsToolLessLaunch(provider)
+  );
 }
 
 interface SchemaValidator<T> {
@@ -474,17 +524,16 @@ export async function generateStructuredAgentResponseWithFallback<T>(
   const attempts: StructuredGenerationAttempt[] = [];
 
   for (const candidate of providers) {
-    const availabilityEntry = await manager.getProviderAvailability(candidate.provider);
-    if (!availabilityEntry.available) {
-      const reason = availabilityEntry.error ?? "unavailable";
-      attempts.push({
-        provider: candidate.provider,
-        model: candidate.model ?? null,
-        available: false,
-        error: availabilityEntry.error ?? null,
-      });
+    const skipped = await skippedCandidate(manager, candidate, { lean, agentConfigOverrides });
+    if (skipped) {
+      attempts.push(skipped);
       logger?.warn(
-        { provider: candidate.provider, model: candidate.model, schemaName, reason },
+        {
+          provider: candidate.provider,
+          model: candidate.model,
+          schemaName,
+          reason: skipped.error ?? "unavailable",
+        },
         "Structured generation: skipping unavailable provider",
       );
       continue;

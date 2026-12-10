@@ -1,4 +1,5 @@
 import { isAbsolute } from "node:path";
+import { isNonHostNetworkMode } from "../../../execution-installation/network-mode.js";
 import { OWNER_ONLY_FILES } from "../../project/claims.js";
 import { createEvidenceGit, type LeanEvidenceSource } from "../gate-bootstrap.js";
 export interface ObservedApprovalPlan {
@@ -134,7 +135,7 @@ function completeRegularDiff(output: string): string[] | null {
 }
 
 export function createObservedSubmission(options: ObservedSubmissionOptions) {
-  if (options.environment !== "host" || process.env.PASEO_NETWORK_MODE) {
+  if (options.environment !== "host" || isNonHostNetworkMode()) {
     throw new Error("Submission observation requires the native Factory Host.");
   }
   const git = createEvidenceGit(options.gitBinary);

@@ -9,6 +9,7 @@ import {
   installedTopologyObserver,
   verifyManagedMountTopology,
 } from "../../../execution-installation/managed-mount-topology.js";
+import { isNonHostNetworkMode } from "../../../execution-installation/network-mode.js";
 import type { LeanBootstrapDependencies } from "../bootstrap.js";
 import { readFactoryHostHome, readFactoryHostServerId } from "./machine-identity-installation.js";
 import { readHostGateExecutorConfig } from "./gate-executor-config.js";
@@ -35,7 +36,7 @@ type NativeGateBootstrapResult = Pick<
 
 async function verifiedHostRoot(input: NativeGateBootstrapInput) {
   const { clientConfigFile, environment, paseoHome, serverId } = input;
-  if (environment !== "host" || !clientConfigFile || process.env.PASEO_NETWORK_MODE) return null;
+  if (environment !== "host" || !clientConfigFile || isNonHostNetworkMode()) return null;
   const root = dirname(clientConfigFile);
   if (
     (await readFactoryHostHome(root).catch(() => null)) !== paseoHome ||

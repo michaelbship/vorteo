@@ -24,6 +24,7 @@ import { createProviderSessionFactory, type HostedClientFactory } from "./provid
 import { createToolRelay, type ToolRelay } from "./tool-relay.js";
 import { DEFAULT_RELEASE_CHECK_MS, readDurableSessionsSettings } from "./settings.js";
 import { DEFAULT_HANG_TIMEOUT_MS, startSessionHostWatchdog } from "./watchdog.js";
+import { gitProcessEnv } from "../../utils/git-process-env.js";
 
 /** File in the session host directory that receives the service log as JSON lines. */
 export const SESSION_HOST_LOG_FILE_NAME = "host.log";
@@ -198,11 +199,12 @@ async function loadProviderClientFactory(
  * repository, which the Codex adapter already treats as "no repository".
  */
 async function resolveRepoRoot(cwd: string): Promise<string> {
+  const gitEnv = await gitProcessEnv({ cwd, env: { PATH: process.env.PATH ?? "/usr/bin:/bin" } });
   return new Promise((resolve, reject) => {
     execFile(
       "git",
       ["rev-parse", "--show-toplevel"],
-      { cwd, timeout: 5_000, env: { PATH: process.env.PATH ?? "/usr/bin:/bin" } },
+      { cwd, timeout: 5_000, env: gitEnv },
       (error, stdout) => {
         const root = String(stdout).trim();
         if (error || !root) reject(error ?? new Error("Not inside a git repository."));

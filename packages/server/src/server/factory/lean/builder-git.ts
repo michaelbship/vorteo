@@ -10,6 +10,7 @@ import { activeIssueHold } from "./issue-judgment.js";
 import { protectedChanges } from "./protected-paths.js";
 import type { ClaimSnapshot, MachineLeasePort } from "./machines/claims.js";
 import { LEAN_PROTOCOL_MAJOR, type LeanLedger, type LeanStateStore } from "./types.js";
+import { gitProcessEnv } from "../../../utils/git-process-env.js";
 
 export const BUILDER_UPLOAD_LIMIT_BYTES = 4 * 1024 * 1024;
 const MAX_FILES = 128;
@@ -685,7 +686,11 @@ interface GitOptions {
   token?: string;
 }
 
-function git(cwd: string, args: string[], { input, at, token }: GitOptions = {}): Promise<string> {
+async function git(
+  cwd: string,
+  args: string[],
+  { input, at, token }: GitOptions = {},
+): Promise<string> {
   const passthrough = [
     "PATH",
     "HOME",
@@ -729,10 +734,11 @@ function git(cwd: string, args: string[], { input, at, token }: GitOptions = {})
     "-c",
     "credential.helper=!gh auth git-credential",
   ];
+  const gitEnv = await gitProcessEnv({ cwd, env });
   return new Promise((resolve, reject) => {
     const child = spawn("git", [...flags, ...args], {
       cwd,
-      env,
+      env: gitEnv,
       stdio: ["pipe", "pipe", "ignore"],
     });
     const timer = setTimeout(() => child.kill(), 30_000);

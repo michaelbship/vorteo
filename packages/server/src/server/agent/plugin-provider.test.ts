@@ -2124,6 +2124,67 @@ test.each([true, false, "error", "wrong-session", "missing"] as const)(
   },
 );
 
+// Antigravity answers false while an idle thread still waits on a background command or timer;
+// idle release must then keep the process, or the work dies silently after the idle period.
+test.each([
+  { answer: false, released: false },
+  { answer: true, released: true },
+  { answer: "missing", released: true },
+] as const)(
+  "idle release of a plugin agent whose runtime safety answer is $answer",
+  async ({ answer, released }) => {
+    const home = await mkdtemp(join(tmpdir(), "plugin-idle-release-"));
+    const logger = createTestLogger();
+    const storage = new AgentStorage(join(home, "agents"), logger);
+    const harness = createProviderHarness({
+      capabilities:
+        answer === "missing" ? CAPABILITIES : [...CAPABILITIES, "session.can_stop_runtime"],
+      handleInput: async (input, emit) => {
+        if (input.type !== "session.can_stop_runtime") return false;
+        emit({
+          type: "session.can_stop_runtime",
+          requestId: input.requestId,
+          sessionId: input.sessionId,
+          canStop: answer === true,
+        });
+        return true;
+      },
+    });
+    const registry = new PluginAgentClientRegistry(logger);
+    registry.replace([harness.registration]);
+    const manager = new AgentManager({ clients: registry.clients(), registry: storage, logger });
+    manager.setMessageQueueControl({
+      queueRestartContinuation: async () => {},
+      wake() {},
+      pause: async () => {},
+      acceptedHistory: async () => [],
+      reconcileHistory: async () => {},
+      recordProviderMessageId: async () => {},
+      suppressHistoryRestoration: async () => {},
+      read: async (agentId: string) => ({ agentId, revision: 0, paused: false, items: [] }),
+      restartContinuationHeld: async () => false,
+    });
+    const agent = await manager.createAgent(
+      { provider: harness.registration.id, cwd: home },
+      undefined,
+      { workspaceId: undefined },
+    );
+    try {
+      expect(await manager.releaseIdleSession(agent.id)).toBe(released);
+      expect(manager.getAgent(agent.id) === null).toBe(released);
+      if (answer === "missing")
+        expect(harness.inputs.filter((input) => input.type === "session.can_stop_runtime")).toEqual(
+          [],
+        );
+    } finally {
+      await Promise.all(manager.listAgents().map((item) => manager.closeAgent(item.id)));
+      await registry.shutdown();
+      await storage.flush();
+      await rm(home, { recursive: true, force: true });
+    }
+  },
+);
+
 test("plugin without a runtime safety capability uses baseline collection without a query", async () => {
   const home = await mkdtemp(join(tmpdir(), "plugin-baseline-cleanup-"));
   const logger = createTestLogger();

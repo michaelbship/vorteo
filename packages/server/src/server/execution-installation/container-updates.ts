@@ -9,6 +9,7 @@ import { writeLifecycleReceipt } from "./lifecycle-journal.js";
 import { connectInstallationDaemon, createInstallationRegistrationAdmission } from "./daemon.js";
 import type { InstallationConfig, ContainerSourceUpdates } from "./config.js";
 import type { RestartExecutor } from "./restarts.js";
+import { gitProcessEnv } from "../../utils/git-process-env.js";
 
 const execute = promisify(execFile);
 const SelectionSchema = z.object({
@@ -129,12 +130,15 @@ export async function prepareContainerSource({
         cwd: settings.sourceRepository,
         timeout: 120_000,
         maxBuffer: 8192,
-        env: {
-          ...process.env,
-          GIT_CONFIG_COUNT: "1",
-          GIT_CONFIG_KEY_0: "core.hooksPath",
-          GIT_CONFIG_VALUE_0: "/dev/null",
-        },
+        env: await gitProcessEnv({
+          cwd: settings.sourceRepository,
+          env: {
+            ...process.env,
+            GIT_CONFIG_COUNT: "1",
+            GIT_CONFIG_KEY_0: "core.hooksPath",
+            GIT_CONFIG_VALUE_0: "/dev/null",
+          },
+        }),
       })
     ).stdout.trim();
   await git(["bundle", "verify", bundleFile]);

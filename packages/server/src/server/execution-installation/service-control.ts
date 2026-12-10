@@ -4,10 +4,12 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { z } from "zod";
 import {
+  isPlainSystemdRoom,
   ServiceDescriptorSchema,
   SystemdUserServiceSchema,
   type InstallationConfig,
 } from "./config.js";
+import { gitProcessEnv } from "../../utils/git-process-env.js";
 
 /**
  * Stops, starts and restarts the installation's own services for snapshot restore
@@ -33,9 +35,19 @@ export type CommandRunner = (
 const execFileAsync = promisify(execFile);
 
 export const runCommand: CommandRunner = async (command, args, options) => {
+  const git = path.basename(command) === "git";
   const { stdout } = await execFileAsync(command, [...args], {
     timeout: options?.timeoutMs ?? 120_000,
     maxBuffer: options?.maxBuffer ?? 1024 * 1024,
+    // git runs programs a repository can name; it gets the daemon's git environment.
+    ...(git
+      ? {
+          env: await gitProcessEnv({
+            gitPath: command,
+            locationArgs: args[0] === "-C" && args[1] !== undefined ? ["-C", args[1]] : [],
+          }),
+        }
+      : {}),
   });
   return stdout;
 };
@@ -122,11 +134,13 @@ export function managedServices(
 ): ManagedServices | string {
   const coordinator = config.deployment?.coordinator?.service;
   if (!coordinator) return "The installer did not record the coordinator service.";
+  if ("systemdSystemService" in config.host)
+    return "Host runs as a systemd system unit managed outside Vorteo.";
   const host =
     "launchdService" in config.host
       ? { launchdService: config.host.launchdService }
       : { systemdService: config.host.systemdService };
-  if (!config.container) return { coordinator, host };
+  if (!config.container || isPlainSystemdRoom(config.container)) return { coordinator, host };
   // Adoption records no deployment directory for a Dev it does not manage; that Dev is left
   // out, so restores and upgrades never stop, replace or start it.
   const directory = config.deployment?.containerDirectory;

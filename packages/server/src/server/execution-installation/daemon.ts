@@ -50,6 +50,7 @@ import type {
   ExecutionEnvironmentKind,
 } from "@getpaseo/protocol/execution-installation";
 import { hostLaunchdService, type InstallationConfig } from "./config.js";
+import { assertContainerRuntime, assertHostChats } from "./container-runtime.js";
 import type { RestartExecutor } from "./restarts.js";
 import {
   describeTerminalOutcome,
@@ -222,6 +223,16 @@ export async function connectInstallationDaemon(
   });
   try {
     await client.connect();
+    // Every coordinator path to the environment passes here, so this is where a room that the
+    // configuration calls Docker, or a configured room that does not say so, is refused.
+    if (kind === "container" && config.container)
+      assertContainerRuntime(
+        config.container,
+        client.getLastServerInfoMessage()?.environmentRuntime,
+      );
+    // A Host the configuration says runs no chats must say so itself, or it is refused.
+    if (kind === "host" && config.host.chats !== undefined)
+      assertHostChats(config.host, client.getLastServerInfoMessage()?.chatsRefused);
     return client;
   } catch (error) {
     await client.close();
@@ -449,21 +460,47 @@ export function createInstallationRestartExecutor(
     return reportRestartTimeout(config, target);
   }
 
+  async function restartDaemonOverWebSocket(
+    target: RestartJob["target"],
+    kind: ExecutionEnvironmentKind,
+  ): Promise<void> {
+    const client = await connectInstallationDaemon(config, kind);
+    try {
+      // The daemon's supervisor or systemd unit restarts it in place. Never recreate it.
+      assertReady(target);
+      await client.restartServer("owner_approved_installation_restart", undefined, {
+        timeout: 5000,
+      });
+    } catch (error) {
+      const lostReply =
+        error instanceof Error &&
+        "code" in error &&
+        ["DAEMON_CONNECTION_LOST", "DAEMON_REQUEST_TIMEOUT"].includes(String(error.code));
+      if (!lostReply) throw error;
+      // The worker may exit before delivering its acknowledgement. Verify the
+      // replacement instead of either replaying the restart or claiming failure.
+    } finally {
+      await client.close();
+    }
+  }
+
   /** Today's Host replacement. SIGTERM closes every terminal. */
   async function replaceHostService(): Promise<void> {
-    // Restart the installation's own Host service: launchd on macOS, a systemd user unit on Linux.
+    // Restart the installation's own Host service: launchd on macOS, a systemd user unit on Linux,
+    // or over WebSocket when the Host runs as a systemd system unit under another account.
     if ("launchdService" in config.host)
       await hostServiceCommands.run("/bin/launchctl", [
         "kickstart",
         "-k",
         hostLaunchdService(config),
       ]);
-    else
+    else if ("systemdService" in config.host)
       await hostServiceCommands.run("/usr/bin/systemctl", [
         "--user",
         "restart",
         config.host.systemdService.unit,
       ]);
+    else await restartDaemonOverWebSocket("host", "host");
   }
 
   /**
@@ -531,8 +568,8 @@ export function createInstallationRestartExecutor(
       previousPid = await probeDaemonPid(kind);
     } catch (error) {
       if (whenIdle) return null;
-      if (target !== "host") throw error;
-      // The installation owns this launchd service even when its daemon is down.
+      if (target !== "host" || "systemdSystemService" in config.host) throw error;
+      // The installation owns this launchd/systemd-user service even when its daemon is down.
       // Readiness after recovery still requires the pinned identity and credential.
     }
     if (whenIdle) {
@@ -563,24 +600,7 @@ export function createInstallationRestartExecutor(
       }
       await replaceHostService();
     } else {
-      const client = await connectInstallationDaemon(config, kind);
-      try {
-        // The container and its supervisor remain in place. Never recreate it.
-        assertReady(target);
-        await client.restartServer("owner_approved_installation_restart", undefined, {
-          timeout: 5000,
-        });
-      } catch (error) {
-        const lostReply =
-          error instanceof Error &&
-          "code" in error &&
-          ["DAEMON_CONNECTION_LOST", "DAEMON_REQUEST_TIMEOUT"].includes(String(error.code));
-        if (!lostReply) throw error;
-        // The worker may exit before delivering its acknowledgement. Verify the
-        // replacement instead of either replaying the restart or claiming failure.
-      } finally {
-        await client.close();
-      }
+      await restartDaemonOverWebSocket(target, kind);
     }
     return waitForReplacement(target, kind, previousPid);
   }

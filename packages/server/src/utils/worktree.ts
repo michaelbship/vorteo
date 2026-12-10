@@ -41,6 +41,7 @@ import { resolvePaseoHome } from "../server/paseo-home.js";
 import { logicalProjectsPath } from "../server/projects-folder.js";
 import { writeFileAtomic } from "../server/atomic-file.js";
 import { createExternalProcessEnv } from "../server/paseo-env.js";
+import { repositoryCommandsAllowed, withoutDaemonSecrets } from "./repository-commands.js";
 import { parseGitRevParsePath, resolveGitRevParsePath } from "./git-rev-parse-path.js";
 import {
   expandTilde,
@@ -641,7 +642,7 @@ export async function runWorktreeSetupCommands(options: {
 }): Promise<WorktreeSetupCommandResult[]> {
   // Read paseo.json from the worktree (it will have the same content as the source repo)
   const setupCommands = await getWorktreeSetupCommands(options.worktreePath);
-  if (setupCommands.length === 0) {
+  if (setupCommands.length === 0 || !repositoryCommandsAllowed()) {
     return [];
   }
 
@@ -652,7 +653,11 @@ export async function runWorktreeSetupCommands(options: {
       branchName: options.branchName,
       ...(options.repoRootPath ? { repoRootPath: options.repoRootPath } : {}),
     }));
-  const setupEnv = createStringCommandShellEnv(createExternalProcessEnv(process.env, runtimeEnv));
+  // The commands come from the repository, so they get an ordinary environment without the
+  // daemon's own secrets.
+  const setupEnv = createStringCommandShellEnv(
+    withoutDaemonSecrets(createExternalProcessEnv(process.env, runtimeEnv)),
+  );
 
   const results: WorktreeSetupCommandResult[] = [];
   for (const [index, cmd] of setupCommands.entries()) {
@@ -745,7 +750,7 @@ export async function runWorktreeTeardownCommands(options: {
     throw new Error(`Worktree teardown cwd is outside the worktree: ${teardownCwd}`);
   }
   const teardownCommands = await getWorktreeTeardownCommands(teardownCwd);
-  if (teardownCommands.length === 0) {
+  if (teardownCommands.length === 0 || !repositoryCommandsAllowed()) {
     return [];
   }
 
@@ -756,17 +761,19 @@ export async function runWorktreeTeardownCommands(options: {
   const worktreePort = await readPaseoWorktreeRuntimePort(options.worktreePath);
 
   const teardownEnv: NodeJS.ProcessEnv = createStringCommandShellEnv(
-    createExternalProcessEnv(process.env, {
-      // Source checkout path is the original git repo root (shared across worktrees), not the
-      // worktree itself. This allows lifecycle scripts to copy or clean resources using paths
-      // from the source checkout.
-      PASEO_SOURCE_CHECKOUT_PATH: repoRootPath,
-      // Backward-compatible alias.
-      PASEO_ROOT_PATH: repoRootPath,
-      PASEO_WORKTREE_PATH: options.worktreePath,
-      PASEO_BRANCH_NAME: branchName,
-      ...(worktreePort !== null ? { PASEO_WORKTREE_PORT: String(worktreePort) } : {}),
-    }),
+    withoutDaemonSecrets(
+      createExternalProcessEnv(process.env, {
+        // Source checkout path is the original git repo root (shared across worktrees), not the
+        // worktree itself. This allows lifecycle scripts to copy or clean resources using paths
+        // from the source checkout.
+        PASEO_SOURCE_CHECKOUT_PATH: repoRootPath,
+        // Backward-compatible alias.
+        PASEO_ROOT_PATH: repoRootPath,
+        PASEO_WORKTREE_PATH: options.worktreePath,
+        PASEO_BRANCH_NAME: branchName,
+        ...(worktreePort !== null ? { PASEO_WORKTREE_PORT: String(worktreePort) } : {}),
+      }),
+    ),
   );
 
   const results: WorktreeTeardownCommandResult[] = [];

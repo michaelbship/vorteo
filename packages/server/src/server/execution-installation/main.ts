@@ -48,6 +48,7 @@ import {
 } from "./daemon.js";
 import { createInstallationDaemonConnections } from "./daemon-connections.js";
 import { createDevHostLinkRuntime } from "./dev-host-link.js";
+import { ContainerRuntimeError } from "./container-runtime.js";
 import { createInstallationSettings, startSettingsReconciliation } from "./settings/runtime.js";
 
 const configFile = process.argv[2];
@@ -286,23 +287,46 @@ const projectSyncTimer = setInterval(() => {
     .finally(() => (projectSyncRunning = false));
 }, 15_000);
 projectSyncTimer.unref();
-// Host agents reach Dev through an ordinary saved host, so delegated Dev agents report back.
-const devHostLink = createDevHostLinkRuntime({
-  container: config.container,
-  connect: daemonConnections.connect,
-  assertReady: () => assertRegistrationReadiness("host"),
-  logger,
-});
-let devHostLinkRunning = false;
-const devHostLinkTimer = setInterval(() => {
-  if (!synchronizing || devHostLinkRunning) return;
-  devHostLinkRunning = true;
-  void devHostLink
-    .reconcile()
-    .catch(() => logger.warn("Dev connected host registration is pending"))
-    .finally(() => (devHostLinkRunning = false));
-}, 60_000);
-devHostLinkTimer.unref();
+// Host agents reach Docker Dev through an ordinary saved host, so delegated Dev agents report back.
+// The link is off for a plain-systemd room, and off until the environment's daemon itself says
+// it is a Docker container: a room's password is never written into the Host's hosts.json. The
+// same pass compares `container.runtime` with the daemon's report for a room, so a mismatch in
+// either direction is logged as an error, not as routine pending work.
+if (config.container) {
+  const devHostLink = createDevHostLinkRuntime({
+    container: config.container,
+    connect: daemonConnections.connect,
+    assertReady: () => assertRegistrationReadiness("host"),
+    logger,
+  });
+  let devHostLinkRunning = false;
+  let reportedRuntimeProblem: string | undefined;
+  const devHostLinkTimer = setInterval(() => {
+    if (!synchronizing || devHostLinkRunning) return;
+    devHostLinkRunning = true;
+    void devHostLink
+      .reconcile()
+      .then(() => {
+        reportedRuntimeProblem = undefined;
+        return undefined;
+      })
+      .catch((error: unknown) => {
+        if (!(error instanceof ContainerRuntimeError)) {
+          logger.warn("Dev connected host registration is pending");
+          return;
+        }
+        // Loud once per distinct problem; the refusal itself holds on every pass.
+        if (reportedRuntimeProblem === error.message) return;
+        reportedRuntimeProblem = error.message;
+        logger.error(
+          { problem: error.message },
+          "Environment runtime check refused the environment",
+        );
+      })
+      .finally(() => (devHostLinkRunning = false));
+  }, 60_000);
+  devHostLinkTimer.unref();
+}
 // Opt-in: Host-owned refresh for full sign-in Claude accounts (`claudeHostRefresh: true`).
 const claudeOAuth = claudeHostRefreshEnabled(config)
   ? createClaudeOAuthRuntime(config, settings, assertRegistrationReadiness, { setup: claudeSetup })
@@ -440,6 +464,17 @@ gateServer?.on("error", (error) => {
   logger.error({ err: error }, "Installation gate route listener failed");
   process.exitCode = 1;
 });
+// A plain-systemd room's forwarder is a loopback client on this machine, so it gets a listener
+// of its own: the server admits only the gate route's agent paths on it, under exactly the
+// configured authority, with the room's own credential, and never treats it as the local owner. See `arrivedOnRoomListener`.
+const roomListenPort = config.container ? config.access?.gateRoute?.roomListenPort : undefined;
+const roomServer = roomListenPort
+  ? app.listen(roomListenPort, "127.0.0.1", () => logger.info("Installation room listener ready"))
+  : undefined;
+roomServer?.on("error", (error) => {
+  logger.error({ err: error }, "Installation room listener failed");
+  process.exitCode = 1;
+});
 for (const signal of ["SIGINT", "SIGTERM"] as const)
   process.on(signal, () => {
     telemetry.stop();
@@ -458,4 +493,5 @@ for (const signal of ["SIGINT", "SIGTERM"] as const)
     void app.stopLiveDev();
     server.close();
     gateServer?.close();
+    roomServer?.close();
   });

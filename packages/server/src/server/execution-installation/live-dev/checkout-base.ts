@@ -2,8 +2,19 @@ import { execFile } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
+import { gitProcessEnv } from "../../../utils/git-process-env.js";
 
-const run = promisify(execFile);
+const execFileAsync = promisify(execFile);
+
+/** Every command in this module is git; it runs with the daemon's git environment. */
+async function run(
+  command: "git",
+  args: string[],
+  options: { timeout?: number; maxBuffer?: number },
+): Promise<{ stdout: string; stderr: string }> {
+  const locationArgs = args[0] === "-C" && args[1] !== undefined ? ["-C", args[1]] : [];
+  return execFileAsync(command, args, { ...options, env: await gitProcessEnv({ locationArgs }) });
+}
 const FETCH_TIMEOUT_MS = 120_000;
 /** Status requests poll these reads, so they get the short limit the other status reads use. */
 const READ_TIMEOUT_MS = 5_000;

@@ -486,7 +486,9 @@ test("a hosted Claude session launches with its account's memory pool under the 
       'import fs from "node:fs";',
       "const args = process.argv.slice(2);",
       'if (args.includes("--version")) console.log("2.1.330 (Claude Code)");',
-      `else fs.writeFileSync(${JSON.stringify(argvFile)}, JSON.stringify(args));`,
+      // Settings arrive as a private file that is removed when Claude exits, so read it now.
+      'else { const settings = fs.readFileSync(args[args.indexOf("--settings") + 1], "utf8");',
+      `  fs.writeFileSync(${JSON.stringify(argvFile)}, JSON.stringify({ args, settings })); }`,
     ].join("\n"),
     { mode: 0o755 },
   );
@@ -526,8 +528,9 @@ test("a hosted Claude session launches with its account's memory pool under the 
   } finally {
     await session.close();
   }
-  const argv: string[] = JSON.parse(readFileSync(argvFile, "utf8"));
-  expect(JSON.parse(argv[argv.indexOf("--settings") + 1]!)).toEqual({
+  const launch: { args: string[]; settings: string } = JSON.parse(readFileSync(argvFile, "utf8"));
+  expect(launch.args).toContain("--settings");
+  expect(JSON.parse(launch.settings)).toEqual({
     autoMemoryDirectory: await claudeMemoryPoolDirectory({ paseoHome: home, pool: "team", cwd }),
   });
 }, 60_000);

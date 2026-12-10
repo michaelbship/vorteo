@@ -6,7 +6,13 @@ import {
   BrokerDeploymentPersistenceUncertain,
 } from "./preview-broker-deployment-workflow.js";
 import { coordinatorDispatchStatuses } from "./coordinator-bootstrap-dispatch-status.js";
-import { localInstallationOrigin, localInstallationEnvironments } from "./local-access.js";
+import { installationAgentPrincipal, matchesToken } from "./agent-principal.js";
+import { roomReviewedExecutor, roomRouteAllowed } from "./room-maintenance.js";
+import {
+  arrivedOnRoomListener,
+  localInstallationOrigin,
+  localInstallationEnvironments,
+} from "./local-access.js";
 import {
   AgentActionRequestSchema,
   QueuedAgentActionDecisionSchema,
@@ -111,7 +117,7 @@ import { LabUpdateCancelSchema, LabUpdateRequestSchema } from "@getpaseo/protoco
 import { ProfileSharingConflict } from "./profiles/merge.js";
 import { ProviderPreferencesValidationError } from "../agent/provider-preferences/validation.js";
 import type { InstallationProfiles } from "./profiles/service.js";
-import { createHash, timingSafeEqual } from "node:crypto";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, realpathSync } from "node:fs";
 import { RESTART_PROGRESS_FILE, type RestartProgressStore } from "./restart-progress.js";
 import { writePrivateFileAtomicSync } from "../private-files.js";
@@ -140,6 +146,7 @@ import {
 } from "./restarts.js";
 import {
   daemonTargets,
+  isPlainSystemdRoom,
   requireEnvironmentDaemon,
   restartHoldDeadlineMs,
   type InstallationConfig,
@@ -260,12 +267,6 @@ function ownerSettingsClient(req: Request) {
     timeZoneAware: req.get("X-Vorteo-Time-Zone") === "1",
     automaticPrimaryAware: req.get("X-Vorteo-Automatic-Primary") === "1",
   };
-}
-
-function matchesToken(token: string | null, hash: string): boolean {
-  if (!token) return false;
-  const actual = createHash("sha256").update(token).digest();
-  return timingSafeEqual(actual, Buffer.from(hash, "hex"));
 }
 
 function pendingUpdateDetail(job: RestartJob, pendingDetail: string) {
@@ -560,7 +561,7 @@ function serverCoordinatorSettings(
 
 export function createInstallationServer(
   config: InstallationConfig,
-  executor: RestartExecutor,
+  givenExecutor: RestartExecutor,
   logger: Logger,
   profiles: InstallationProfiles = createInstallationProfiles(config),
   settings: InstallationSettingsService = createInstallationSettings(config),
@@ -580,6 +581,9 @@ export function createInstallationServer(
   /** The private restart progress history, read by main.ts at startup. Omitted in tests. */
   restartProgress?: unknown,
 ) {
+  // Every maintenance entry point below reaches the executor through this one view. For a
+  // plain-systemd room it holds only what ROOM_MAINTENANCE_REVIEW lists for a room.
+  const executor = roomReviewedExecutor(config, givenExecutor);
   mkdirSync(config.stateDir, { recursive: true, mode: 0o700 });
   const instructionRequests = new InstructionRequests(
     path.join(config.stateDir, "shared-settings"),
@@ -1032,11 +1036,15 @@ export function createInstallationServer(
   // Dev in gate mode reaches agent routes through the gate's named route. That
   // authority never serves the owner interface, owner routes or HTML.
   const gateAuthority = shape.gateAuthority;
+  // A plain-systemd room reaches the same routes, but only on its own listener: its forwarder is
+  // a loopback client that chooses its Host header, so the listener is what bounds it.
+  const roomListener = (req: Request) => arrivedOnRoomListener(config, req);
   const isGateRouteRequest = (req: Request) =>
     gateAuthority !== undefined &&
     req.headers.host === gateAuthority &&
     req.path.startsWith("/api/installation/") &&
-    !req.path.startsWith("/api/installation/owner");
+    !req.path.startsWith("/api/installation/owner") &&
+    roomListener(req) === isPlainSystemdRoom(config.container);
   const redirectHosts = new Set(
     (config.redirectOrigins ?? []).map((origin) => new URL(origin).host),
   );
@@ -1061,7 +1069,8 @@ export function createInstallationServer(
     ]);
     const isLocalHost =
       host === `127.0.0.1:${config.listenPort}` || host === `localhost:${config.listenPort}`;
-    const refused = !allowedHosts.has(host) || (isLocalHost && !localOrigin(req));
+    const refused =
+      roomListener(req) || !allowedHosts.has(host) || (isLocalHost && !localOrigin(req));
     if (refused && !isGateRouteRequest(req)) {
       res.sendStatus(403);
       return;
@@ -1071,6 +1080,36 @@ export function createInstallationServer(
     res.setHeader("Referrer-Policy", "no-referrer");
     res.setHeader("Cache-Control", "no-store");
     next();
+  });
+  // On a room's listener the room's own credential is the only one accepted. A request there
+  // that carries any other credential, the Host's included, is refused before a route reads it,
+  // so a Host credential that leaked into a room's files gives the room nothing.
+  app.use((req, res, next) => {
+    if (!roomListener(req) || req.header("authorization") === undefined) return next();
+    const principal = installationAgentPrincipal(
+      config,
+      extractHttpBearerToken(req.header("authorization")),
+    );
+    if (principal?.kind !== "container") {
+      res.sendStatus(401);
+      return;
+    }
+    next();
+  });
+  // A room asks only about itself. On the room's listener, and from the room's credential
+  // anywhere, only the routes in ROOM_ROUTES are served; everything else, Host-level requests
+  // included, is refused at once with its reason and never queued for the owner.
+  const roomCaller = (req: Request) =>
+    roomListener(req) ||
+    (isPlainSystemdRoom(config.container) &&
+      installationAgentPrincipal(config, extractHttpBearerToken(req.header("authorization")))
+        ?.kind === "container");
+  app.use((req, res, next) => {
+    if (!roomCaller(req) || roomRouteAllowed(req.method, req.path)) return next();
+    res.status(403).json({
+      error:
+        "A room may ask only about itself: its own restart, its admissions and its sign-in recovery. This request is refused for a room and was not queued.",
+    });
   });
   // Resolve retained child state before startup activation can rewrite the queue.
   app.get("/api/installation/worker-launch-lookup", authenticateUpdate, (req, res, next) => {
@@ -1112,19 +1151,18 @@ export function createInstallationServer(
     }
   });
   let uploads = 0;
-  // A Host-only installation has no Dev agents, so its unused Dev credential never authenticates.
-  const matchesContainerAgent = (token: string | null) =>
-    config.container !== undefined && matchesToken(token, config.containerAgentTokenHash);
+  // Either agent credential resolves to exactly one environment and its server id, in one
+  // place. A Host-only installation's unused Dev credential never authenticates.
+  const agentPrincipal = (req: Request) =>
+    installationAgentPrincipal(config, extractHttpBearerToken(req.header("authorization")));
   const agentRequesters = shape.agentRequesters;
   function authenticateUpdate(req: Request, res: Response, next: NextFunction) {
-    const token = extractHttpBearerToken(req.header("authorization"));
-    const host = matchesToken(token, config.hostAgentTokenHash);
-    const container = matchesContainerAgent(token);
-    if (!host && !container) {
+    const agent = agentPrincipal(req);
+    if (!agent) {
       res.sendStatus(401);
       return;
     }
-    res.locals.updateRequester = host ? "host-agent" : "container-agent";
+    res.locals.updateRequester = agent.requester;
     next();
   }
   // Full maintenance delegation implies cancellation-only management; it never approves.
@@ -1220,7 +1258,7 @@ export function createInstallationServer(
         ...unavailable,
         // The ledger binds the launchd Host service; systemd Hosts have no coordinator maintenance yet.
         reason:
-          "systemdService" in config.host
+          "systemdService" in config.host || "systemdSystemService" in config.host
             ? "Coordinator maintenance is not available on a systemd Host yet."
             : "Update the coordinator to expose its durable maintenance ledger.",
       };
@@ -1784,13 +1822,12 @@ export function createInstallationServer(
     .route("/api/installation/claude/oauth/recovery")
     .all((req, res, next) => {
       res.setHeader("Cache-Control", "no-store");
-      const token = extractHttpBearerToken(req.header("authorization"));
-      if (matchesToken(token, config.hostAgentTokenHash)) res.locals.recoveryEnvironment = "host";
-      else if (matchesContainerAgent(token)) res.locals.recoveryEnvironment = "container";
-      else {
+      const agent = agentPrincipal(req);
+      if (!agent) {
         res.sendStatus(401);
         return;
       }
+      res.locals.recoveryEnvironment = agent.kind;
       next();
     })
     .get((_req, res) => {
@@ -1818,40 +1855,33 @@ export function createInstallationServer(
     });
 
   app.get("/api/installation/profiles/admission", (req, res) => {
-    const token = extractHttpBearerToken(req.header("authorization"));
-    let kind: "host" | "container";
-    if (matchesToken(token, config.hostAgentTokenHash)) kind = "host";
-    else if (matchesContainerAgent(token)) kind = "container";
-    else {
+    const agent = agentPrincipal(req);
+    if (!agent) {
       res.sendStatus(401);
       return;
     }
-    const environment = config.public.environments.find((item) => item.kind === kind);
-    if (!environment || !profiles.snapshot()) {
+    if (!profiles.snapshot()) {
       res.sendStatus(503);
       return;
     }
     res.setHeader("Cache-Control", "no-store");
     res.json({
       installationId: config.public.installationId,
-      environment: kind,
-      serverId: environment.serverId,
-      preferences: profiles.admission(environment.serverId),
+      environment: agent.kind,
+      serverId: agent.serverId,
+      preferences: profiles.admission(agent.serverId),
     });
   });
 
   app.get("/api/installation/settings/admission", (req, res) => {
-    const token = extractHttpBearerToken(req.header("authorization"));
-    let kind: "host" | "container";
-    if (matchesToken(token, config.hostAgentTokenHash)) kind = "host";
-    else if (matchesContainerAgent(token)) kind = "container";
-    else {
+    const agent = agentPrincipal(req);
+    if (!agent) {
       res.sendStatus(401);
       return;
     }
-    const environment = config.public.environments.find((item) => item.kind === kind);
+    const kind = agent.kind;
     const snapshot = settings.snapshot();
-    if (!environment || !snapshot.settings) {
+    if (!snapshot.settings) {
       res.sendStatus(503);
       return;
     }
@@ -1869,7 +1899,7 @@ export function createInstallationServer(
     if (!automaticAware) withoutAutomaticPolicy(snapshot.settings);
     res.json({
       installationId: config.public.installationId,
-      serverId: environment.serverId,
+      serverId: agent.serverId,
       environment: kind,
       revision: snapshot.revision,
       settings: snapshot.settings,
@@ -1884,14 +1914,12 @@ export function createInstallationServer(
     read: async (kind) => readDaemonFactoryList(await connectInstallationDaemon(config, kind)),
   });
   app.post(FACTORY_HOME_ROUTE, (req, res, next) => {
-    const token = extractHttpBearerToken(req.header("authorization"));
-    let kind: "host" | "container";
-    if (matchesToken(token, config.hostAgentTokenHash)) kind = "host";
-    else if (matchesContainerAgent(token)) kind = "container";
-    else {
+    const agent = agentPrincipal(req);
+    if (!agent) {
       res.sendStatus(401);
       return;
     }
+    const kind = agent.kind;
     const request = FactoryHomeRequestSchema.safeParse(req.body);
     if (!request.success) {
       res.sendStatus(400);
@@ -1902,12 +1930,8 @@ export function createInstallationServer(
   });
 
   // Agents may propose shared agent instructions. Request-only credentials never apply them.
-  const instructionRequester = (req: Request): InstructionRequestEnvironment | null => {
-    const token = extractHttpBearerToken(req.header("authorization"));
-    if (matchesToken(token, config.hostAgentTokenHash)) return "host";
-    if (matchesContainerAgent(token)) return "container";
-    return null;
-  };
+  const instructionRequester = (req: Request): InstructionRequestEnvironment | null =>
+    agentPrincipal(req)?.kind ?? null;
   app.post("/api/installation/instruction-requests", (req, res) => {
     const environment = instructionRequester(req);
     if (!environment) {
@@ -2251,15 +2275,20 @@ export function createInstallationServer(
   });
 
   app.post("/api/installation/restart-requests", (req, res) => {
-    const token = extractHttpBearerToken(req.header("authorization"));
-    let requestedBy: "host-agent" | "container-agent";
-    if (matchesToken(token, config.hostAgentTokenHash)) requestedBy = "host-agent";
-    else if (matchesContainerAgent(token)) requestedBy = "container-agent";
-    else {
+    const agent = agentPrincipal(req);
+    if (!agent) {
       res.sendStatus(401);
       return;
     }
+    const requestedBy = agent.requester;
     const input = RestartRequestSchema.parse(req.body);
+    if (roomCaller(req) && (input.target !== "container-daemon" || input.workerLaunchRequest)) {
+      res.status(403).json({
+        error:
+          "A room may request only its own restart. A request for the Host is refused for a room and was not queued.",
+      });
+      return;
+    }
     if (input.workerLaunchRequest && req.query.workerLaunch !== "1") {
       res
         .status(409)
@@ -2300,16 +2329,19 @@ export function createInstallationServer(
   });
 
   app.get("/api/installation/restart-requests/:id", (req, res) => {
-    const token = extractHttpBearerToken(req.header("authorization"));
-    const host = matchesToken(token, config.hostAgentTokenHash);
-    const container = matchesContainerAgent(token);
-    if (!host && !container) {
+    if (!agentPrincipal(req)) {
       res.sendStatus(401);
       return;
     }
     // Both installation credentials can request either target and share its queue.
     // A caller joining an existing request must be able to observe that receipt.
-    const job = restarts.list().find((candidate) => candidate.id === req.params.id);
+    const job = restarts
+      .list()
+      .find(
+        (candidate) =>
+          candidate.id === req.params.id &&
+          (!roomCaller(req) || candidate.target === "container-daemon"),
+      );
     if (!job) {
       res.sendStatus(404);
       return;
