@@ -7630,6 +7630,14 @@ export class DaemonClient {
     });
   }
 
+  // COMPAT(accountOrderStatus): only daemons advertising `accountOrderStatus` answer this.
+  /** What the move rule sees for each row of the order now, judged for `model` when given. */
+  async getAccountOrderStatus(model?: string) {
+    return this.sendNamespacedCorrelatedSessionRequest<"usage.account_order.status.response">({
+      message: { type: "usage.account_order.status.request", ...(model ? { model } : {}) },
+    });
+  }
+
   async listUsageReports(
     options?: {
       agentId?: string;

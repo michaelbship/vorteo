@@ -19,7 +19,7 @@ import { hasManagedWorkers } from "../worker-limit.js";
 import type { AccountOrderStore } from "./store.js";
 import { decideMove, type MoveDecision, type RowFacts } from "./walk.js";
 
-interface AccountOrderTurnOptions {
+export interface AccountOrderTurnOptions {
   store: Pick<AccountOrderStore, "read">;
   getSettings: () => MutableDaemonConfig;
   readUsage: () => ProviderUsageListResult | null;
@@ -32,7 +32,7 @@ interface AccountOrderTurnOptions {
  * What the account check reads about a thread. A live thread and a saved record both provide it,
  * so a closed thread can be checked for a real move before anything loads it.
  */
-interface ThreadView {
+export interface ThreadView {
   id: string;
   provider: string;
   cwd: string;
@@ -51,7 +51,7 @@ interface ThreadView {
   profileSwitches?: ManagedAgent["profileSwitches"];
 }
 
-function liveView(agent: ManagedAgent): ThreadView {
+export function liveView(agent: ManagedAgent): ThreadView {
   return {
     id: agent.id,
     provider: agent.provider,
@@ -164,7 +164,7 @@ export function createAccountOrderTurnPreparer(options: AccountOrderTurnOptions)
   };
 }
 
-function ordinaryThread(thread: ThreadView): boolean {
+export function ordinaryThread(thread: ThreadView): boolean {
   const { config } = thread;
   const managed = thread.internal || thread.managed || config.controllerExecutionId;
   const protectedTurn =
@@ -178,7 +178,7 @@ function ordinaryIdleThread(agent: ManagedAgent): boolean {
   return idle && agent.pendingPermissions.size === 0 && ordinaryThread(liveView(agent));
 }
 
-function accountCooldowns(thread: ThreadView, nowMs: number): ReadonlyMap<string, number> {
+export function accountCooldowns(thread: ThreadView, nowMs: number): ReadonlyMap<string, number> {
   const cooldowns = new Map<string, number>();
   for (const { marker, accountOrderReturnAfter } of thread.profileSwitches ?? []) {
     if (marker.reason !== "auto" || accountOrderReturnAfter === undefined) continue;
@@ -292,67 +292,97 @@ async function applyOwnerMove(
 }
 
 interface OwnerSendRowsInput {
-  options: AccountOrderTurnOptions;
+  options: Pick<AccountOrderTurnOptions, "switchDependencies">;
   references: readonly string[];
-  thread: ThreadView;
+  /** The thread being moved, or null when describing the order without one. */
+  thread: ThreadView | null;
   model: string;
   settings: MutableDaemonConfig;
-  source: ProviderOverride;
+  /** The thread's own binding; null without a thread. */
+  source: ProviderOverride | null;
   usage: ProviderUsageListResult;
   providers: readonly ProviderSnapshotEntry[];
   nowMs: number;
 }
 
+/** A row the mover leaves out before judging it, and why. */
+export interface ExcludedRow {
+  readonly ref: string;
+  readonly providerId: string | null;
+  /** missing: names no account here; unsupported: not a direct Claude full sign-in; same-sign-in: another provider for the thread's own sign-in. */
+  readonly excluded: "missing" | "unsupported" | "same-sign-in";
+}
+
 async function readOwnerSendRows(input: OwnerSendRowsInput): Promise<RowFacts[]> {
+  const rows = await readOrderRows(input);
+  return rows.filter((row): row is RowFacts => !("excluded" in row));
+}
+
+/** The facts the move rule judges, row by row, or why a row is left out. Shared with the status read. */
+export async function readOrderRows(
+  input: OwnerSendRowsInput,
+): Promise<(RowFacts | ExcludedRow)[]> {
   const { options, references, thread, model, settings, source, usage, providers, nowMs } = input;
   const overrides = settings.providers ?? {};
-  return (
-    await Promise.all(
-      references.map(async (ref): Promise<RowFacts | null> => {
-        const providerId = localInstallationProvider(ref, overrides);
-        const provider = providers.find((entry) => entry.provider === providerId);
-        if (!providerId || !provider || safeProviderType(providerId, settings) !== "claude")
-          return null;
-        const override = overrides[providerId];
-        if (!isDirectClaudeBinding(override)) return null;
-        const sameBinding =
-          source.installationAccountId === override.installationAccountId ||
-          source.env?.CLAUDE_CONFIG_DIR === override.env?.CLAUDE_CONFIG_DIR;
-        if (sameBinding && providerId !== thread.provider) return null;
-        const measurement = usage.providers.find((entry) => entry.providerId === providerId);
-        const exactModel = filterSelectableAgentModels(provider.models).some(
-          ({ id }) => id === model,
-        )
-          ? model
-          : null;
-        const ready =
-          provider.enabled &&
-          provider.status === "ready" &&
-          !measurement?.authRecovery &&
-          measurement?.credentialsMissing !== true;
-        const route = isMeasuredSubscription(measurement) ? "subscription" : "manual";
-        const stop =
-          providerId === thread.provider
-            ? sourceStop(thread, nowMs)
-            : await destinationStop(
-                options.switchDependencies.agentManager,
-                providerId,
-                model,
-                ready && route === "subscription",
-              );
-        return {
-          ref,
-          providerId,
-          providerType: "claude",
-          ready,
-          exactModel,
-          route,
-          usage: modelUsage(measurement, model),
-          stop,
-        };
-      }),
-    )
-  ).filter((row) => row !== null);
+  return Promise.all(
+    references.map(async (ref): Promise<RowFacts | ExcludedRow> => {
+      const providerId = localInstallationProvider(ref, overrides);
+      const provider = providers.find((entry) => entry.provider === providerId);
+      const excluded = rowExclusion({ providerId, provider, settings, source, thread });
+      if (excluded || !providerId || !provider)
+        return { ref, providerId, excluded: excluded ?? "missing" };
+      const measurement = usage.providers.find((entry) => entry.providerId === providerId);
+      const ready =
+        provider.enabled &&
+        provider.status === "ready" &&
+        !measurement?.authRecovery &&
+        measurement?.credentialsMissing !== true;
+      const route = isMeasuredSubscription(measurement) ? "subscription" : "manual";
+      const stop =
+        thread && providerId === thread.provider
+          ? sourceStop(thread, nowMs)
+          : await destinationStop(
+              options.switchDependencies.agentManager,
+              providerId,
+              model,
+              ready && route === "subscription",
+            );
+      return {
+        ref,
+        providerId,
+        providerType: "claude",
+        ready,
+        exactModel: offersModel(provider, model) ? model : null,
+        route,
+        usage: modelUsage(measurement, model),
+        stop,
+      };
+    }),
+  );
+}
+
+function offersModel(provider: ProviderSnapshotEntry, model: string): boolean {
+  return filterSelectableAgentModels(provider.models).some(({ id }) => id === model);
+}
+
+/** Why the mover leaves a row out before judging it, or null when it judges it. */
+function rowExclusion(input: {
+  providerId: string | null;
+  provider: ProviderSnapshotEntry | undefined;
+  settings: MutableDaemonConfig;
+  source: ProviderOverride | null;
+  thread: ThreadView | null;
+}): ExcludedRow["excluded"] | null {
+  const { providerId, provider, settings, source, thread } = input;
+  if (!providerId || !provider) return "missing";
+  if (safeProviderType(providerId, settings) !== "claude") return "unsupported";
+  const override = settings.providers?.[providerId];
+  if (!isDirectClaudeBinding(override)) return "unsupported";
+  const sameBinding =
+    source !== null &&
+    (source.installationAccountId === override.installationAccountId ||
+      source.env?.CLAUDE_CONFIG_DIR === override.env?.CLAUDE_CONFIG_DIR);
+  return sameBinding && providerId !== thread?.provider ? "same-sign-in" : null;
 }
 
 function modelUsage(reading: ProviderUsage | undefined, model: string): RowFacts["usage"] {

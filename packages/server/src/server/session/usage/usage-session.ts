@@ -1,5 +1,6 @@
 import type { ListUsageReportsOptions } from "../../plugins/usage-sources/index.js";
 import type pino from "pino";
+import type { AccountOrderStatus } from "@getpaseo/protocol/account-order";
 import type { ProviderUsage, UsageReportEntry } from "@getpaseo/protocol/messages";
 import type { SessionInboundMessage, SessionOutboundMessage } from "../../messages.js";
 import {
@@ -20,6 +21,8 @@ export interface UsageSessionOptions {
   accountOrderStore?: Pick<AccountOrderStore, "read" | "write">;
   /** Only the owner's app may change the account order; agents and the CLI may read it. */
   isOwnerApp?: () => boolean;
+  /** What the move rule sees for each row; absent on daemons that do not report it. */
+  readAccountOrderStatus?: (model?: string) => Promise<AccountOrderStatus>;
 }
 
 export class UsageSession {
@@ -93,6 +96,36 @@ export class UsageSession {
           requestType: msg.type,
           error: `Failed to list provider usage: ${err.message}`,
           code: "provider_usage_list_failed",
+        },
+      });
+    }
+  }
+
+  async handleAccountOrderStatus(
+    msg: Extract<SessionInboundMessage, { type: "usage.account_order.status.request" }>,
+  ): Promise<void> {
+    try {
+      const read = this.options.readAccountOrderStatus;
+      if (!read)
+        throw new AccountOrderStoreError(
+          "unsupported",
+          "This Vorteo does not report the account order's status.",
+        );
+      const status = await read(msg.model);
+      this.options.emit({
+        type: "usage.account_order.status.response",
+        payload: { requestId: msg.requestId, ...status },
+      });
+    } catch (error) {
+      const known = error instanceof AccountOrderStoreError;
+      if (!known) this.options.logger.error({ err: error }, "Account order status failed");
+      this.options.emit({
+        type: "rpc_error",
+        payload: {
+          requestId: msg.requestId,
+          requestType: msg.type,
+          code: known ? `account_order_${error.code}` : "account_order_status_failed",
+          error: known ? error.message : "The account order's status could not be read.",
         },
       });
     }
