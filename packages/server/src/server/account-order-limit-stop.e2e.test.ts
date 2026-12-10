@@ -102,3 +102,53 @@ test.each(["loaded", "closed"] as const)(
     }
   },
 );
+
+test("isolated Host loads a closed stopped thread once per stop when the move is refused", async () => {
+  const startResumes = vi
+    .spyOn(UsageLimitResumeService.prototype, "start")
+    .mockImplementation(() => undefined);
+  const studioPrompts: string[] = [];
+  const fixture = await startAccountOrderHost({
+    studio: { onStartTurn: (prompt) => studioPrompts.push(promptText(prompt)) },
+  });
+  const { host, browser, agent } = fixture;
+  try {
+    const manager = host.daemon.agentManager;
+    const storage = host.daemon.agentStorage;
+    await browser.sendMessage(agent.id, "Emit a usage limit stop");
+    await vi.waitFor(
+      async () => {
+        expect((await storage.get(agent.id))?.config?.usageLimitHold).toBeDefined();
+        expect(manager.hasInFlightRun(agent.id)).toBe(false);
+      },
+      { timeout: 3500 },
+    );
+    await manager.closeAgent(agent.id);
+    await manager.flush();
+    // Studio has room, so the saved record is a real candidate; the switch itself is refused.
+    vi.spyOn(manager, "validateProfileSwitchSettings").mockRejectedValue(
+      new Error("Incompatible target: fixture refusal"),
+    );
+    const resumes = startResumes.mock.contexts[0];
+    if (!resumes) throw new Error("The daemon did not start its usage-limit resume pass");
+
+    await resumes.tick();
+    expect(manager.getAgent(agent.id)?.provider).toBe("claude");
+    await manager.closeAgent(agent.id);
+    await manager.flush();
+    await resumes.tick();
+    await resumes.tick();
+
+    expect(manager.getAgent(agent.id)).toBeNull();
+    expect(studioPrompts).toEqual([]);
+    const stored = await storage.get(agent.id);
+    expect(stored?.provider).toBe("claude");
+    // The stop stays saved for its ordinary reset-time continuation.
+    expect(stored?.config?.usageLimitHold?.releasedAt).toBeUndefined();
+    console.log(
+      "[fixture] Refused move: the closed thread loaded once for this stop, then stayed closed.",
+    );
+  } finally {
+    await fixture.close();
+  }
+});

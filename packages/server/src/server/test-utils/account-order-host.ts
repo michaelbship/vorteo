@@ -159,7 +159,7 @@ export async function startAccountOrderHost(options: { studio?: TestAgentClientO
       modeId: "default",
       model,
     });
-    return { host, browser, agent, quota, close };
+    return { host, browser, agent, quota, workspace, close };
   } catch (error) {
     await close();
     throw error;

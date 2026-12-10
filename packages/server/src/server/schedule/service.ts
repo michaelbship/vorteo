@@ -331,7 +331,12 @@ type ScheduleAgentManager = Pick<
     | "waitForAgentEvent"
     | "waitForAgentClose"
   > &
-  Partial<Pick<AgentManager, "usageLimitedUntil" | "loadForAccountOrder">>;
+  Partial<
+    Pick<
+      AgentManager,
+      "usageLimitedUntil" | "loadForAccountOrder" | "placeNewThreadByAccountOrder" | "appendJournal"
+    >
+  >;
 
 interface ScheduleWorkspaceCreateInput {
   cwd: string;
@@ -1581,9 +1586,50 @@ export class ScheduleService {
     targetAgentId: string | null,
   ): Promise<{ allowed: boolean; resetsAt?: string }> {
     const quota = await this.checkScheduleAccountQuota(provider, model);
-    if (quota.allowed || !targetAgentId) return quota;
-    const moved = await this.followAccountOrder(targetAgentId, provider, schedule);
+    if (quota.allowed) return quota;
+    const moved = targetAgentId
+      ? await this.followAccountOrder(targetAgentId, provider, schedule)
+      : await this.placeNewThread(schedule);
     return moved ? this.checkScheduleAccountQuota(moved.provider, moved.model) : quota;
+  }
+
+  /**
+   * An ordinary new-thread schedule starts on the first eligible account in the owner's order
+   * when its own account is at its limit. Governed schedules keep their own placement policy.
+   */
+  private async placeNewThread(schedule: StoredSchedule) {
+    if (schedule.target.type !== "new-agent" || isProtectedSchedule(schedule)) return null;
+    const { provider, model, cwd, featureValues } = schedule.target.config;
+    try {
+      return (
+        (await this.agentManager.placeNewThreadByAccountOrder?.({
+          provider,
+          model,
+          cwd,
+          featureValues,
+        })) ?? null
+      );
+    } catch (error) {
+      this.logger.warn(
+        { scheduleId: schedule.id, errorName: error instanceof Error ? error.name : "unknown" },
+        "Could not check the account order for a new scheduled thread",
+      );
+      return null;
+    }
+  }
+
+  /** Records why a new scheduled thread started on another account, before its first turn. */
+  private async recordPlacement(
+    agentId: string,
+    placement: { reason: string } | null,
+    scheduleId: string,
+  ) {
+    if (!placement) return;
+    await this.agentManager.appendJournal?.(agentId, {
+      entryId: randomUUID(),
+      text: placement.reason,
+      machineContext: `scheduleId=${scheduleId}\nsource=account-order`,
+    });
   }
 
   /** Moves an existing thread along the owner's account order before its quota would hold the run. */
@@ -1699,7 +1745,8 @@ export class ScheduleService {
         workspaceId: workspace.workspaceId,
         agentId: null,
       });
-      const runConfig = { ...config, cwd: workspace.cwd };
+      const placement = await this.placeNewThread(schedule);
+      const runConfig = withPlacement({ ...config, cwd: workspace.cwd }, placement);
       const created = await this.createAgent({
         kind: "mcp",
         provider: formatScheduleProviderModel(runConfig),
@@ -1729,6 +1776,7 @@ export class ScheduleService {
       if (created.initialPromptError) {
         throw created.initialPromptError;
       }
+      await this.recordPlacement(agent.id, placement, schedule.id);
       const result = await this.agentManager.runAgent(agent.id, schedule.prompt);
       const waitResult = await this.agentManager.waitForAgentEvent(agent.id, {
         waitForActive: true,
@@ -1830,6 +1878,13 @@ function resolveScheduleAgentTitle(
       initialPrompt: prompt,
     }).provisionalTitle ?? ""
   );
+}
+
+function withPlacement<T extends Extract<ScheduleTarget, { type: "new-agent" }>["config"]>(
+  config: T,
+  placement: { provider: string; model: string } | null,
+): T {
+  return placement ? { ...config, provider: placement.provider, model: placement.model } : config;
 }
 
 function formatScheduleProviderModel(

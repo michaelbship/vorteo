@@ -312,11 +312,18 @@ const SWITCH_SEGMENT_MAX_BYTES = 256 * 1024 * 1024;
 /** Saved transcripts read at once; each read holds one thread's history transiently. */
 const SAVED_TIMELINE_CONCURRENT_READS = 2;
 
-/** How the account order reaches threads that are not loaded. */
+/** How the account order reaches threads that are not loaded, and new threads. */
 export interface AccountOrderClosedThreads {
   /** Whether the saved record would move now; reads no provider. */
   hasCandidate(record: StoredAgentRecord): Promise<boolean>;
   load(agentId: string): Promise<void>;
+  /** The first eligible account for a new ordinary thread whose own account is at its limit. */
+  placeNewThread?(input: {
+    provider: string;
+    model: string | null | undefined;
+    cwd: string;
+    featureValues?: Record<string, unknown> | null;
+  }): Promise<{ provider: string; model: string; reason: string } | null>;
 }
 
 export interface AgentProfileSwitchInput {
@@ -1268,6 +1275,13 @@ export class AgentManager {
 
   async prepareAccountOrderTurn(agentId: string): Promise<void> {
     await this.accountOrderTurnPreparer?.(agentId);
+  }
+
+  /** Where a new ordinary thread starts under the owner's account order; null keeps its account. */
+  async placeNewThreadByAccountOrder(
+    input: Parameters<NonNullable<AccountOrderClosedThreads["placeNewThread"]>>[0],
+  ): Promise<{ provider: string; model: string; reason: string } | null> {
+    return (await this.accountOrderClosedThreads?.placeNewThread?.(input)) ?? null;
   }
 
   /**

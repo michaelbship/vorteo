@@ -90,6 +90,61 @@ export async function hasAccountOrderCandidate(
   return evaluated !== null;
 }
 
+function accountLabel(settings: MutableDaemonConfig, provider: string): string {
+  const label = settings.providers?.[provider]?.label;
+  return typeof label === "string" && label ? label : provider;
+}
+
+function moveReason(
+  settings: MutableDaemonConfig,
+  from: string,
+  decision: Extract<MoveDecision, { kind: "move" }>,
+): string {
+  const label = accountLabel(settings, from);
+  return decision.why === "out"
+    ? `${label} reached its usage limit. The owner's account order selected the next eligible subscription.`
+    : `${label} had ${decision.binding?.remainingPct ?? 0}% left in the limiting quota window. The owner's account order selected the next eligible subscription.`;
+}
+
+export interface NewThreadPlacement {
+  provider: string;
+  model: string;
+  /** Recorded on the new thread before its first turn. */
+  reason: string;
+}
+
+/**
+ * Where an ordinary new thread should start when its configured account is at its limit: the
+ * first eligible account in the owner's order, under the same rules as a move. Null keeps the
+ * configured account.
+ */
+export async function placeNewThread(
+  options: AccountOrderTurnOptions,
+  input: {
+    provider: string;
+    model: string | null | undefined;
+    cwd: string;
+    featureValues?: Record<string, unknown> | null;
+  },
+): Promise<NewThreadPlacement | null> {
+  const evaluated = await evaluateMove(options, {
+    id: "",
+    provider: input.provider,
+    cwd: input.cwd,
+    model: input.model,
+    config: { featureValues: input.featureValues ?? undefined },
+    managed: false,
+  });
+  if (!evaluated) return null;
+  const { settings, decision } = evaluated;
+  const to = decision.toProviderId;
+  return {
+    provider: to,
+    model: decision.model,
+    reason: `Vorteo started this scheduled thread on ${accountLabel(settings, to)} (${decision.model}). ${moveReason(settings, input.provider, decision)}`,
+  };
+}
+
 /** Concurrent owner sends share their account check before either continues to normal dispatch. */
 export function createAccountOrderTurnPreparer(options: AccountOrderTurnOptions) {
   const pending = new Map<string, Promise<void>>();
@@ -201,11 +256,7 @@ async function applyOwnerMove(
   const target = decision.toProviderId;
   const targetBinding = structuredClone(settings.providers?.[target]);
   const sourceBinding = structuredClone(source);
-  const label = settings.providers?.[agent.provider]?.label ?? agent.provider;
-  const explanation =
-    decision.why === "out"
-      ? `${label} reached its usage limit. The owner's account order selected the next eligible subscription.`
-      : `${label} had ${decision.binding?.remainingPct ?? 0}% left in the limiting quota window. The owner's account order selected the next eligible subscription.`;
+  const explanation = moveReason(settings, agent.provider, decision);
   const result = await switchAgentProfileCommand(
     options.switchDependencies,
     { agentId, provider: target, model: decision.model, explanation },

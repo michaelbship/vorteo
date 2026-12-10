@@ -16,6 +16,7 @@ import { AccountOrderStore } from "./agent/account-order/store.js";
 import {
   createAccountOrderTurnPreparer,
   hasAccountOrderCandidate,
+  placeNewThread,
 } from "./agent/account-order/owner-send.js";
 import {
   readingFromProviderUsage,
@@ -1885,6 +1886,7 @@ export async function createPaseoDaemon(
   };
   agentManager.setAccountOrderTurnPreparer(createAccountOrderTurnPreparer(accountOrderTurns), {
     hasCandidate: (record) => hasAccountOrderCandidate(accountOrderTurns, record),
+    placeNewThread: (input) => placeNewThread(accountOrderTurns, input),
     load: async (agentId) => {
       await ensureAgentLoaded(agentId, { agentManager, agentStorage, logger });
     },

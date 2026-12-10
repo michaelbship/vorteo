@@ -1,7 +1,8 @@
 import { expect, test, vi } from "vitest";
-import type { AgentStorage } from "./agent/agent-storage.js";
+import type { AgentStorage, StoredAgentRecord } from "./agent/agent-storage.js";
 import { ScheduleService } from "./schedule/service.js";
 import {
+  ACCOUNT_ORDER_FIXTURE_MODEL,
   homeRemainingSeenByOwner,
   startAccountOrderHost,
   timelineOrder,
@@ -152,6 +153,60 @@ test("isolated Host moves a schedule already held on a closed thread once Studio
     expect(markerIndex).toBeGreaterThanOrEqual(0);
     if (reply?.type !== "assistant_message") throw new Error("Missing synthetic reply");
     console.log(`[simulated Studio reply] ${reply.text}`);
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("isolated Host starts a new scheduled thread on Studio when Home is at its limit", async () => {
+  let readBeforeReply: (() => Promise<StoredAgentRecord[]>) | undefined;
+  let recordsBeforeReply: Promise<StoredAgentRecord[]> | undefined;
+  const fixture = await startAccountOrderHost({
+    studio: {
+      onStartTurn: () => {
+        recordsBeforeReply ??= readBeforeReply?.();
+      },
+    },
+  });
+  const { host, browser, quota, workspace } = fixture;
+  try {
+    const storage = host.daemon.agentStorage;
+    readBeforeReply = () => storage.list();
+    quota.homeRemaining = 0;
+    console.log("[fixture quota] Home: 0% remaining. Studio: 30% remaining.");
+    const created = await browser.scheduleCreate({
+      prompt: "Start the fixture task.",
+      cadence: { type: "cron", expression: "0 * * * *", timezone: "UTC" },
+      target: {
+        type: "new-agent",
+        config: { provider: "claude", model: ACCOUNT_ORDER_FIXTURE_MODEL, cwd: workspace },
+      },
+      maxRuns: 1,
+      runOnCreate: true,
+    });
+    const scheduleId = created.schedule?.id;
+    if (!scheduleId) throw new Error(created.error ?? "The schedule was not created");
+    await vi.waitFor(() => expect(recordsBeforeReply).toBeInstanceOf(Promise), {
+      timeout: 5000,
+    });
+    const started = (await recordsBeforeReply)?.find(
+      (record) => record.labels["paseo.schedule-id"] === scheduleId,
+    );
+    expect(started?.provider).toBe("claude-studio");
+    const reason = started?.journal?.at(-1)?.text;
+    expect(reason).toContain("Vorteo started this scheduled thread on Studio");
+    expect(reason).toContain("Home reached its usage limit");
+    console.log(`[actual journal record before the first turn, synthetic accounts] ${reason}`);
+    // Let the run settle before the fixture's folder is removed.
+    await vi.waitFor(
+      async () => {
+        const runs = (await browser.scheduleInspect({ id: scheduleId })).schedule?.runs ?? [];
+        expect(runs.length).toBeGreaterThan(0);
+        expect(runs.every((run) => run.status !== "running")).toBe(true);
+      },
+      { timeout: 5000 },
+    );
+    await host.daemon.agentManager.flush();
   } finally {
     await fixture.close();
   }
