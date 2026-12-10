@@ -215,6 +215,8 @@ import {
   AccountOrderSetRequestSchema,
   AccountOrderGetResponseSchema,
   AccountOrderSetResponseSchema,
+  AccountOrderStatusRequestSchema,
+  AccountOrderStatusResponseSchema,
 } from "./account-order.js";
 import { TerminalActivitySchema } from "./terminal-activity.js";
 import { CLIENT_CAPS } from "./client-capabilities.js";
@@ -4175,6 +4177,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   ProviderResetConfirmRequestSchema,
   AccountOrderGetRequestSchema,
   AccountOrderSetRequestSchema,
+  AccountOrderStatusRequestSchema,
   CodexAccountCreateRequestSchema,
   ClaudeAccountCreateRequestSchema,
   ClaudeAccountUpgradeRequestSchema,
@@ -4707,6 +4710,9 @@ export const ServerInfoStatusPayloadSchema = z
         // COMPAT(accountOrder): added 2026-12-08, remove gate after 2027-06-08. The daemon
         // stores the owner's account order (usage.account_order.get/set).
         accountOrder: z.boolean().optional(),
+        // COMPAT(accountOrderStatus): added 2026-12-09, remove gate after 2027-06-09. The daemon
+        // reports what its move rule sees for each row (usage.account_order.status).
+        accountOrderStatus: z.boolean().optional(),
         providerAccountLogin: z.boolean().optional(),
         codexAccountCreation: z.boolean().optional(),
         claudeAccountCreation: z.boolean().optional(),
@@ -8611,6 +8617,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   ProviderResetConfirmResponseSchema,
   AccountOrderGetResponseSchema,
   AccountOrderSetResponseSchema,
+  AccountOrderStatusResponseSchema,
   UsageListReportsUpdateMessageSchema,
   UsageListReportsResponseMessageSchema,
   ListCommandsResponseSchema,

@@ -13,6 +13,7 @@ import { BlockedTaskReviewService } from "./agent/task-checklist/review-service.
 import { ChecklistWakeService } from "./agent/task-checklist/wake-service.js";
 import { AccountQuotaGate } from "./agent/usage-limit/account-quota-gate.js";
 import { AccountOrderStore } from "./agent/account-order/store.js";
+import { readAccountOrderStatus } from "./agent/account-order/status.js";
 import {
   createAccountOrderTurnPreparer,
   hasAccountOrderCandidate,
@@ -2950,6 +2951,8 @@ export async function createPaseoDaemon(
                 relayConfig: dependencies.serverFeatureOverrides?.relayConfig,
                 startPaused: true,
                 accountOrderStore,
+                readAccountOrderStatus: (model?: string) =>
+                  readAccountOrderStatus(accountOrderTurns, model),
               },
               workspaceAutoName,
               workspaceRuntimeStore,
