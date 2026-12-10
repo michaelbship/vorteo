@@ -19,6 +19,8 @@ import {
   type InstallationConfig,
 } from "./config.js";
 import { managedServices } from "./service-control.js";
+import { installationAgentPrincipal } from "./agent-principal.js";
+import { createHash } from "node:crypto";
 
 const SYSTEMD_SERVICE = {
   kind: "systemd-user",
@@ -402,6 +404,39 @@ describe("Host-only, local-only and deployment configuration", () => {
     await expect(read({ ...base, access: access(route) })).rejects.toThrow(
       "access.gateRoute.roomListenPort is only for a plain-systemd room",
     );
+  });
+
+  test("an agent credential speaks for exactly one environment, named by the configuration", async () => {
+    const hash = (token: string) => createHash("sha256").update(token).digest("hex");
+    const base = {
+      ...config(launchd),
+      hostAgentTokenHash: hash("host-token"),
+      containerAgentTokenHash: hash("room-token"),
+    };
+    const room = await read({ ...base, container: { ...base.container, runtime: "room" } });
+    // A room's credential is the room and nothing else; no input but the token decides.
+    expect(installationAgentPrincipal(room, "room-token")).toEqual({
+      kind: "container",
+      requester: "container-agent",
+      serverId: "dev",
+    });
+    expect(installationAgentPrincipal(room, "host-token")).toEqual({
+      kind: "host",
+      requester: "host-agent",
+      serverId: "host",
+    });
+    for (const token of [null, "", "room-token ", hash("room-token")])
+      expect(installationAgentPrincipal(room, token)).toBeNull();
+    // Without the environment the credential is nobody, even though its hash is still configured.
+    const { container: _container, ...alone } = base;
+    const hostOnlyConfig = await read({
+      ...alone,
+      public: { ...alone.public, environments: [alone.public.environments[0]] },
+    });
+    expect(installationAgentPrincipal(hostOnlyConfig, "room-token")).toBeNull();
+    expect(
+      installationAgentPrincipal({ ...room, public: hostOnlyConfig.public }, "room-token"),
+    ).toBeNull();
   });
 });
 

@@ -6,6 +6,7 @@ import {
   BrokerDeploymentPersistenceUncertain,
 } from "./preview-broker-deployment-workflow.js";
 import { coordinatorDispatchStatuses } from "./coordinator-bootstrap-dispatch-status.js";
+import { installationAgentPrincipal, matchesToken } from "./agent-principal.js";
 import {
   arrivedOnRoomListener,
   localInstallationOrigin,
@@ -114,7 +115,7 @@ import { LabUpdateCancelSchema, LabUpdateRequestSchema } from "@getpaseo/protoco
 import { ProfileSharingConflict } from "./profiles/merge.js";
 import { ProviderPreferencesValidationError } from "../agent/provider-preferences/validation.js";
 import type { InstallationProfiles } from "./profiles/service.js";
-import { createHash, timingSafeEqual } from "node:crypto";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, realpathSync } from "node:fs";
 import { RESTART_PROGRESS_FILE, type RestartProgressStore } from "./restart-progress.js";
 import { writePrivateFileAtomicSync } from "../private-files.js";
@@ -264,12 +265,6 @@ function ownerSettingsClient(req: Request) {
     timeZoneAware: req.get("X-Vorteo-Time-Zone") === "1",
     automaticPrimaryAware: req.get("X-Vorteo-Automatic-Primary") === "1",
   };
-}
-
-function matchesToken(token: string | null, hash: string): boolean {
-  if (!token) return false;
-  const actual = createHash("sha256").update(token).digest();
-  return timingSafeEqual(actual, Buffer.from(hash, "hex"));
 }
 
 function pendingUpdateDetail(job: RestartJob, pendingDetail: string) {
@@ -1118,19 +1113,18 @@ export function createInstallationServer(
     }
   });
   let uploads = 0;
-  // A Host-only installation has no Dev agents, so its unused Dev credential never authenticates.
-  const matchesContainerAgent = (token: string | null) =>
-    config.container !== undefined && matchesToken(token, config.containerAgentTokenHash);
+  // Either agent credential resolves to exactly one environment and its server id, in one
+  // place. A Host-only installation's unused Dev credential never authenticates.
+  const agentPrincipal = (req: Request) =>
+    installationAgentPrincipal(config, extractHttpBearerToken(req.header("authorization")));
   const agentRequesters = shape.agentRequesters;
   function authenticateUpdate(req: Request, res: Response, next: NextFunction) {
-    const token = extractHttpBearerToken(req.header("authorization"));
-    const host = matchesToken(token, config.hostAgentTokenHash);
-    const container = matchesContainerAgent(token);
-    if (!host && !container) {
+    const agent = agentPrincipal(req);
+    if (!agent) {
       res.sendStatus(401);
       return;
     }
-    res.locals.updateRequester = host ? "host-agent" : "container-agent";
+    res.locals.updateRequester = agent.requester;
     next();
   }
   // Full maintenance delegation implies cancellation-only management; it never approves.
@@ -1786,13 +1780,12 @@ export function createInstallationServer(
     .route("/api/installation/claude/oauth/recovery")
     .all((req, res, next) => {
       res.setHeader("Cache-Control", "no-store");
-      const token = extractHttpBearerToken(req.header("authorization"));
-      if (matchesToken(token, config.hostAgentTokenHash)) res.locals.recoveryEnvironment = "host";
-      else if (matchesContainerAgent(token)) res.locals.recoveryEnvironment = "container";
-      else {
+      const agent = agentPrincipal(req);
+      if (!agent) {
         res.sendStatus(401);
         return;
       }
+      res.locals.recoveryEnvironment = agent.kind;
       next();
     })
     .get((_req, res) => {
@@ -1820,40 +1813,33 @@ export function createInstallationServer(
     });
 
   app.get("/api/installation/profiles/admission", (req, res) => {
-    const token = extractHttpBearerToken(req.header("authorization"));
-    let kind: "host" | "container";
-    if (matchesToken(token, config.hostAgentTokenHash)) kind = "host";
-    else if (matchesContainerAgent(token)) kind = "container";
-    else {
+    const agent = agentPrincipal(req);
+    if (!agent) {
       res.sendStatus(401);
       return;
     }
-    const environment = config.public.environments.find((item) => item.kind === kind);
-    if (!environment || !profiles.snapshot()) {
+    if (!profiles.snapshot()) {
       res.sendStatus(503);
       return;
     }
     res.setHeader("Cache-Control", "no-store");
     res.json({
       installationId: config.public.installationId,
-      environment: kind,
-      serverId: environment.serverId,
-      preferences: profiles.admission(environment.serverId),
+      environment: agent.kind,
+      serverId: agent.serverId,
+      preferences: profiles.admission(agent.serverId),
     });
   });
 
   app.get("/api/installation/settings/admission", (req, res) => {
-    const token = extractHttpBearerToken(req.header("authorization"));
-    let kind: "host" | "container";
-    if (matchesToken(token, config.hostAgentTokenHash)) kind = "host";
-    else if (matchesContainerAgent(token)) kind = "container";
-    else {
+    const agent = agentPrincipal(req);
+    if (!agent) {
       res.sendStatus(401);
       return;
     }
-    const environment = config.public.environments.find((item) => item.kind === kind);
+    const kind = agent.kind;
     const snapshot = settings.snapshot();
-    if (!environment || !snapshot.settings) {
+    if (!snapshot.settings) {
       res.sendStatus(503);
       return;
     }
@@ -1871,7 +1857,7 @@ export function createInstallationServer(
     if (!automaticAware) withoutAutomaticPolicy(snapshot.settings);
     res.json({
       installationId: config.public.installationId,
-      serverId: environment.serverId,
+      serverId: agent.serverId,
       environment: kind,
       revision: snapshot.revision,
       settings: snapshot.settings,
@@ -1886,14 +1872,12 @@ export function createInstallationServer(
     read: async (kind) => readDaemonFactoryList(await connectInstallationDaemon(config, kind)),
   });
   app.post(FACTORY_HOME_ROUTE, (req, res, next) => {
-    const token = extractHttpBearerToken(req.header("authorization"));
-    let kind: "host" | "container";
-    if (matchesToken(token, config.hostAgentTokenHash)) kind = "host";
-    else if (matchesContainerAgent(token)) kind = "container";
-    else {
+    const agent = agentPrincipal(req);
+    if (!agent) {
       res.sendStatus(401);
       return;
     }
+    const kind = agent.kind;
     const request = FactoryHomeRequestSchema.safeParse(req.body);
     if (!request.success) {
       res.sendStatus(400);
@@ -1904,12 +1888,8 @@ export function createInstallationServer(
   });
 
   // Agents may propose shared agent instructions. Request-only credentials never apply them.
-  const instructionRequester = (req: Request): InstructionRequestEnvironment | null => {
-    const token = extractHttpBearerToken(req.header("authorization"));
-    if (matchesToken(token, config.hostAgentTokenHash)) return "host";
-    if (matchesContainerAgent(token)) return "container";
-    return null;
-  };
+  const instructionRequester = (req: Request): InstructionRequestEnvironment | null =>
+    agentPrincipal(req)?.kind ?? null;
   app.post("/api/installation/instruction-requests", (req, res) => {
     const environment = instructionRequester(req);
     if (!environment) {
@@ -2253,14 +2233,12 @@ export function createInstallationServer(
   });
 
   app.post("/api/installation/restart-requests", (req, res) => {
-    const token = extractHttpBearerToken(req.header("authorization"));
-    let requestedBy: "host-agent" | "container-agent";
-    if (matchesToken(token, config.hostAgentTokenHash)) requestedBy = "host-agent";
-    else if (matchesContainerAgent(token)) requestedBy = "container-agent";
-    else {
+    const agent = agentPrincipal(req);
+    if (!agent) {
       res.sendStatus(401);
       return;
     }
+    const requestedBy = agent.requester;
     const input = RestartRequestSchema.parse(req.body);
     if (input.workerLaunchRequest && req.query.workerLaunch !== "1") {
       res
@@ -2302,10 +2280,7 @@ export function createInstallationServer(
   });
 
   app.get("/api/installation/restart-requests/:id", (req, res) => {
-    const token = extractHttpBearerToken(req.header("authorization"));
-    const host = matchesToken(token, config.hostAgentTokenHash);
-    const container = matchesContainerAgent(token);
-    if (!host && !container) {
+    if (!agentPrincipal(req)) {
       res.sendStatus(401);
       return;
     }
