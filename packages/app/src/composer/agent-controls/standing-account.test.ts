@@ -3,57 +3,31 @@ import { standingAccount, standingAccountNote, startTarget } from "./standing-ac
 
 const GATEWAY = "gateway-account-studio";
 const offered = ["claude-home", "claude-work", GATEWAY];
-const built = { remembered: "run-on-gateway", workspaceDefault: "default-wins" } as const;
+const decided = { remembered: "run-on-gateway" } as const;
 
 describe("the account a new thread stands on", () => {
-  it("is the workspace default first, then the remembered pay-per-use account", () => {
-    expect(
-      standingAccount({
-        workspaceAccount: "claude-work",
-        rememberedAccount: GATEWAY,
-        offered,
-        decisions: built,
-      }),
-    ).toEqual({ provider: "claude-work", reason: "workspace-default", pinned: true });
-    expect(
-      standingAccount({
-        workspaceAccount: null,
-        rememberedAccount: GATEWAY,
-        offered,
-        decisions: built,
-      }),
-    ).toEqual({ provider: GATEWAY, reason: "remembered", pinned: true });
+  it("is the remembered pay-per-use account", () => {
+    expect(standingAccount({ rememberedAccount: GATEWAY, offered, decisions: decided })).toEqual({
+      provider: GATEWAY,
+      reason: "remembered",
+      pinned: true,
+    });
   });
 
   it("counts an account only while the draft can launch on it", () => {
     expect(
-      standingAccount({
-        workspaceAccount: "claude-gone",
-        rememberedAccount: "gateway-account-gone",
-        offered,
-        decisions: built,
-      }),
+      standingAccount({ rememberedAccount: "gateway-account-gone", offered, decisions: decided }),
     ).toBeUndefined();
   });
 
-  it('"order-decides" restores no account; "order-only" starts there without pinning', () => {
-    const alternatives = { remembered: "order-decides", workspaceDefault: "order-only" } as const;
+  it('"order-decides" restores no account', () => {
     expect(
       standingAccount({
-        workspaceAccount: null,
         rememberedAccount: GATEWAY,
         offered,
-        decisions: alternatives,
+        decisions: { remembered: "order-decides" },
       }),
     ).toBeUndefined();
-    expect(
-      standingAccount({
-        workspaceAccount: "claude-work",
-        rememberedAccount: undefined,
-        offered,
-        decisions: alternatives,
-      }),
-    ).toEqual({ provider: "claude-work", reason: "workspace-default", pinned: false });
   });
 
   it("pins only when the thread starts on the standing account", () => {
@@ -78,11 +52,6 @@ describe("the account a new thread stands on", () => {
     expect(standingAccountNote({ provider: GATEWAY, reason: "remembered" })).toBe(
       "Used last. This account is paid per use.",
     );
-    expect(standingAccountNote({ provider: GATEWAY, reason: "workspace-default" })).toBe(
-      "This workspace's default account. This account is paid per use.",
-    );
-    expect(
-      standingAccountNote({ provider: "claude-work", reason: "workspace-default" }),
-    ).toBeUndefined();
+    expect(standingAccountNote({ provider: "claude-work", reason: "remembered" })).toBeUndefined();
   });
 });
