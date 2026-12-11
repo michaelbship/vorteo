@@ -895,6 +895,8 @@ export class DirectorySync {
     const sequenced = !input.filter && this.supportsAgentDirectoryPagedSync(client);
     let cursor = input.page?.cursor ?? null;
     let subscribe = input.subscribe;
+    // Turns streamed before this read's first request are no newer than the pages it returns.
+    this.agents.beginRead();
     while (true) {
       if (
         sequenced &&

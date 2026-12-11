@@ -113,4 +113,34 @@ describe("AgentStoreProjection", () => {
       "open",
     );
   });
+  // A turn the stream opened before this read began (before a disconnect or daemon restart, or
+  // before a failed read) is no newer than the read's pages, so a page settles it.
+  it("a painted page settles a turn the stream opened before the read began", () => {
+    const serverId = "agent-store-stream-before-read";
+    useSessionStore.getState().initializeSession(serverId, null);
+    const projection = new AgentStoreProjection(serverId);
+    const idle = runningEntry();
+    idle.agent = { ...idle.agent, status: "idle", activeTurn: null };
+    projection.replaceFetched([idle]);
+    // The open chat's stream opens turn-2; then the connection drops and the turn ends offline.
+    projection.applyTurn("agent", {
+      type: "stream_open",
+      turn: { turnId: "turn-2", startedAt: new Date("2026-07-17T00:02:00.000Z") },
+    });
+
+    // The next read (a snapshot read after a daemon restart) paints a page projected after it.
+    projection.beginRead();
+    const finished = runningEntry();
+    finished.agent = {
+      ...finished.agent,
+      status: "idle",
+      activeTurn: null,
+      updatedAt: "2026-07-17T05:00:00.000Z",
+    };
+    projection.upsertFetched([finished]);
+
+    expect(useSessionStore.getState().sessions[serverId]?.agents.get("agent")?.turn.phase).toBe(
+      "idle",
+    );
+  });
 });

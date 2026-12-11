@@ -42,12 +42,18 @@ function mergeSnapshotTurn(previous: Agent | undefined, incoming: Agent): Agent 
 }
 
 export class AgentStoreProjection {
-  // Agents whose turn a timeline stream changed since the last completed read. A page may be
-  // older than that turn; every other agent's turn (the replica cache's, days old on a cold
-  // start) is no newer than the page and settles from it.
+  // Agents whose turn a timeline stream changed since the current read requested its first
+  // page. A page may be older than that turn; every other agent's turn (one streamed before the
+  // request, or the replica cache's, days old on a cold start) is no newer than the page and
+  // settles from it.
   private readonly streamedTurnIds = new Set<string>();
 
   constructor(private readonly serverId: string) {}
+
+  /** Starts a directory read, before it requests its first page. */
+  beginRead(): void {
+    this.streamedTurnIds.clear();
+  }
 
   snapshot(): Map<string, Agent> {
     return useSessionStore.getState().sessions[this.serverId]?.agents ?? new Map();

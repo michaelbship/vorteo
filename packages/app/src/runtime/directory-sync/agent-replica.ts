@@ -65,6 +65,11 @@ export class AgentDirectoryReplica {
     return this.storeProjection.snapshot();
   }
 
+  /** Starts a directory read, before it requests its first page. */
+  beginRead(): void {
+    this.storeProjection.beginRead();
+  }
+
   /** The agents a read or update has given in full, without lean ones painted from the cache. */
   confirmedSnapshot(): Map<string, Agent> {
     const agents = this.storeProjection.snapshot();
