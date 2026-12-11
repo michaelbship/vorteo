@@ -181,7 +181,7 @@ describe("profileLaunchPayer", () => {
     expect(profileLaunchPayer(input as never)).toEqual(expected);
   });
 
-  it("uses quota-gate until Michael answers the Codex payer question", () => {
+  it("uses quota-gate, the default applied while the Codex payer question is open", () => {
     expect(PROFILE_OTHER_PAYER_POLICY).toBe("quota-gate");
   });
 });
