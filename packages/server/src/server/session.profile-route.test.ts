@@ -1360,3 +1360,68 @@ test("standalone daemon (no installation): every account counts, as before", asy
     { provider: "claude", model: OPUS },
   );
 });
+
+// ---------------------------------------------------------------------------------------------
+// Paused gateways (rapid-next, 11 December). While the coordinator's saved gateways are paused
+// (their definitions file was unreadable at its start), the installation binds no gateway here,
+// but the daemon still has the gateway's client and settings entry (its key is kept). A launch
+// must not run on it, and the hold must say what is true: not set up right now, not removed.
+const PAUSED_GATEWAY_TEXT =
+  "Studio isn't set up on this installation right now. Pick another account. If its gateway settings were just restored, restart Vorteo.";
+
+async function pressPausedGateway(setup: SessionSetup) {
+  return (await launchFromSession(
+    "mobile",
+    { ...setup, unbound: [GATEWAY] },
+    {
+      viaAdmission: true,
+      reportFailures: true,
+      request: { provider: GATEWAY, accountChosenByOwner: true },
+    },
+  )) as { created: number; replies: Array<Record<string, unknown>> };
+}
+
+test("paused gateway pressed, profile with models: holds, says it isn't set up right now", async () => {
+  const outcome = await pressPausedGateway(modelsSetup());
+  expect(outcome.created).toBe(0);
+  expect(outcome.replies).toEqual([{ status: "agent_create_failed", error: PAUSED_GATEWAY_TEXT }]);
+});
+
+test("paused gateway pressed, profile with no model: holds, says it isn't set up right now", async () => {
+  const outcome = await pressPausedGateway(inheritSetup());
+  expect(outcome.created).toBe(0);
+  expect(outcome.replies).toEqual([{ status: "agent_create_failed", error: PAUSED_GATEWAY_TEXT }]);
+});
+
+test("paused gateway as the draft's account, profile with no model: the hint doesn't send him to it", async () => {
+  const outcome = (await launchFromSession(
+    "mobile",
+    { ...inheritSetup(), unbound: [GATEWAY] },
+    { viaAdmission: true, reportFailures: true, request: { provider: GATEWAY } },
+  )) as { created: number };
+  expect(outcome.created).toBe(0);
+  expect(failureText(outcome)).toContain(
+    `Plain runs on the account's own model. ${PAUSED_GATEWAY_TEXT}`,
+  );
+  expect(failureText(outcome)).not.toContain("Pick Studio yourself");
+});
+
+test("a removed gateway through admission, neither in settings nor registered: the old message", async () => {
+  const outcome = (await launchFromSession(
+    "mobile",
+    { ...inheritSetup(), turns: pressedGatewayTurns("removed"), unbound: [GATEWAY] },
+    {
+      viaAdmission: true,
+      reportFailures: true,
+      unregistered: [GATEWAY],
+      request: { provider: GATEWAY, accountChosenByOwner: true },
+    },
+  )) as { created: number; replies: Array<Record<string, unknown>> };
+  expect(outcome.created).toBe(0);
+  expect(outcome.replies).toEqual([
+    {
+      status: "agent_create_failed",
+      error: `The account you picked (${GATEWAY}) isn't available any more. Pick another account.`,
+    },
+  ]);
+});

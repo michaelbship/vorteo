@@ -115,7 +115,7 @@ export async function routeNewThreadProfile(input: {
     routableAccounts,
   });
   if (explicitAccount && config.provider)
-    assertPickedAccountReady(profile.id, config.provider, facts, settings);
+    assertPickedAccountReady(profile.id, config.provider, facts, settings, routableAccounts);
   if (unknownCatalogSkipsRouting(profile.id, built.provider, facts, logger)) return built;
   const route = resolveSavedProfileRoute(profile, {
     ...facts,
@@ -164,7 +164,7 @@ async function checkInheritLaunch(input: Parameters<typeof assertInheritMayPay>[
     excludedAccounts,
     routableAccounts: input.routableAccounts,
   });
-  assertPickedAccountReady(profile.id, built.provider, facts, settings);
+  assertPickedAccountReady(profile.id, built.provider, facts, settings, input.routableAccounts);
 }
 
 const PICKED_NOT_READY: Record<NotReadyCause, string> = {
@@ -183,9 +183,12 @@ function assertPickedAccountReady(
   providerId: string,
   facts: RouteFacts,
   settings: MutableDaemonConfig | undefined,
+  routableAccounts: readonly string[] | undefined,
 ): void {
   if (facts.catalogLoading?.includes(providerId)) return;
   const name = settings ? accountLabel(settings, providerId) : providerId;
+  if (gatewayNotBoundHere(providerId, settings, routableAccounts))
+    throw pickedRefusal(profileId, gatewayNotSetUpMessage(name));
   const picked = facts.accounts.find((account) => account.providerId === providerId);
   if (!picked) throw pickedRefusal(profileId, accountGoneMessage(providerId, settings));
   if (picked.ready) return;
@@ -224,6 +227,26 @@ export function assertLaunchAccountConfigured(
     accountGoneMessage(providerId, settings),
     "account-not-configured",
   );
+}
+
+/**
+ * A gateway this daemon still has (its settings entry, not removed, and its client) that the
+ * installation does not bind here right now: its saved gateways are paused because their
+ * definitions file could not be read when the coordinator started. A removed gateway has neither
+ * an entry nor a client and is refused by the launch check with the removed-account message.
+ */
+function gatewayNotBoundHere(
+  providerId: string,
+  settings: MutableDaemonConfig | undefined,
+  routableAccounts: readonly string[] | undefined,
+): boolean {
+  if (!settings || !routableAccounts || routableAccounts.includes(providerId)) return false;
+  const entry = settings.providers?.[providerId] as { removed?: boolean } | undefined;
+  return Boolean(entry && entry.removed !== true && isGatewayAccount(providerId, settings));
+}
+
+function gatewayNotSetUpMessage(name: string): string {
+  return `${name} isn't set up on this installation right now. Pick another account. If its gateway settings were just restored, restart Vorteo.`;
 }
 
 /**
@@ -305,6 +328,17 @@ async function assertInheritMayPay(input: {
   // An excluded draft account is refused by the launch check with its own message.
   if (input.excludedAccounts.includes(providerId)) return;
   if (config.accountChosenByOwner) return;
+  const name = labelOf(
+    settings,
+    installationProviderReference(providerId, settings.providers ?? {}),
+  );
+  // A paused gateway is not used, and the hint never sends the owner to it.
+  if (gatewayNotBoundHere(providerId, settings, input.routableAccounts))
+    throw new ProfileRouteHoldError(
+      profile.id,
+      `${profile.name} runs on the account's own model. ${gatewayNotSetUpMessage(name)}`,
+      { kind: "hold", reason: "no-route", models: [], earliestResetAt: null },
+    );
   if (profileModels(profile).some((entry) => entry.provider === providerId)) return;
   const providerType = resolveProviderType(providerId, settings.providers ?? {});
   const facts = await input.readFacts({
@@ -315,10 +349,6 @@ async function assertInheritMayPay(input: {
     routableAccounts: input.routableAccounts,
   });
   if (!facts.subscriptionTypes?.includes(providerType)) return;
-  const name = labelOf(
-    settings,
-    installationProviderReference(providerId, settings.providers ?? {}),
-  );
   throw new ProfileRouteHoldError(
     profile.id,
     `${profile.name} runs on the account's own model. ${name} is pay-per-use. Pick ${name} yourself to pay for it per use.`,
