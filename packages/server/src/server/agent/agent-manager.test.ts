@@ -9459,6 +9459,49 @@ test("setLabels does not skip a resend while a failed move has not been broadcas
   }
 });
 
+// A broadcast that saves nothing (as after a usage-hold or background-work update) leaves the
+// stored record behind a failed move; only a save marks the live agent stored again.
+test("a label resend still saves a failed move after a broadcast that saved nothing", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-label-resend-quiet-broadcast-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const manager = new AgentManager({
+    clients: { codex: new TestAgentClient() },
+    registry: storage,
+    logger,
+  });
+  try {
+    const snapshot = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: "ws-a",
+    });
+    await manager.setLabels(snapshot.id, { team: "infra" });
+    await manager.flush();
+    const saveFailure = vi
+      .spyOn(storage, "applySnapshot")
+      .mockRejectedValueOnce(new Error("disk full"));
+    await expect(
+      manager.moveAgent(snapshot.id, {
+        from: "ws-a",
+        to: { workspaceId: "ws-b", cwd: workdir },
+        at: new Date().toISOString(),
+        by: null,
+      }),
+    ).rejects.toThrow("disk full");
+    saveFailure.mockRestore();
+    // A broadcast that does not save the live agent (usage hold cleared from the stored record).
+    await manager.updateUsageLimitHold(snapshot.id, () => null);
+    expect(manager.getAgent(snapshot.id)?.workspaceId).toBe("ws-b");
+    expect((await storage.get(snapshot.id))?.workspaceId).toBe("ws-a");
+
+    await manager.setLabels(snapshot.id, { team: "infra" });
+    await manager.flush();
+
+    expect((await storage.get(snapshot.id))?.workspaceId).toBe("ws-b");
+  } finally {
+    await manager.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
 // Review (rv-probe, re-review): the skip awaits registry.flush(), which waits for every agent's
 // queued writes. A slow or stuck save of one agent then holds another agent's label resend, and
 // that agent's lifecycle lane, although the stale writer the flush guards against can only be
