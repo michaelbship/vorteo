@@ -6,7 +6,7 @@ import {
   type ProfileModelEntry,
 } from "@getpaseo/protocol/agent-profile";
 import { sharedProfileType } from "@getpaseo/protocol/profile-library-migration";
-import type { AgentProfileValue } from "../internal/profile-form-model";
+import { unchangedSubmitValue, type AgentProfileValue } from "../internal/profile-form-model";
 
 /**
  * Pure edits for the Settings > Profiles editor. Every model change goes through
@@ -227,7 +227,8 @@ export function modelFields(value: AgentProfileValue): Partial<ProfileModelEntry
 
 /**
  * What a save from the reused profile page changes. "Edit details" changes only the
- * profile-wide fields, never a model and never an account id; a model's page changes that model.
+ * profile-wide fields the owner changed, never a model and never an account id; a model's page
+ * changes that model.
  */
 export function applySubEditorSave(
   profile: AgentProfile,
@@ -236,8 +237,15 @@ export function applySubEditorSave(
   value: AgentProfileValue,
 ): AgentProfile {
   if (target?.kind === "details") {
+    // Only what the owner changed on the page: a field left as it was keeps what it had, and one
+    // that was absent (inheriting a default) is not pinned to the page's default. A cleared field
+    // differs from the start, so it is written (and removed).
+    const start: Partial<AgentProfileValue> = unchangedSubmitValue(profile) ?? {};
     const fields: Record<string, unknown> = {};
-    for (const key of WIDE_FIELDS) fields[key] = value[key];
+    for (const key of WIDE_FIELDS) {
+      if (JSON.stringify(value[key]) !== JSON.stringify(start[key])) fields[key] = value[key];
+    }
+    if (Object.keys(fields).length === 0) return profile;
     return updateProfileFields(profile, fields as Partial<ProfileWideFields>);
   }
   return updateModel(profile, index, modelFields(value));
