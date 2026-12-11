@@ -14,6 +14,9 @@ const PROBE_TIMEOUT_MS = 2000;
 // what identity cannot see, such as `chmod +x` on a file already on PATH or a removed interpreter.
 const PATH_LOOKUP_TTL_MS = 60_000;
 const PROBE_TTL_MS = 5 * 60_000;
+// A version-manager shim (volta, mise, asdf) keeps its file while the version it selects changes
+// through configuration the daemon cannot know about, so reported versions recheck sooner.
+const VERSION_OUTPUT_TTL_MS = 60_000;
 const MAX_SYMLINK_DEPTH = 40;
 
 /** Common per-user and package-manager bin folders searched on POSIX when a daemon PATH omits them. */
@@ -182,7 +185,7 @@ function hasPathSeparator(value: string): boolean {
 
 const pathLookups = createProbeCache<string[]>({ ttlMs: PATH_LOOKUP_TTL_MS });
 const executableProbes = createProbeCache<boolean>({ ttlMs: PROBE_TTL_MS });
-const versionOutputs = createProbeCache<VersionOutput>({ ttlMs: PROBE_TTL_MS });
+const versionOutputs = createProbeCache<VersionOutput>({ ttlMs: VERSION_OUTPUT_TTL_MS });
 
 function searchedPath(env?: ProcessEnvRecord): string | undefined {
   return env === undefined ? process.env.PATH : env.PATH;
@@ -308,8 +311,11 @@ export interface VersionOutput {
 }
 
 /**
- * Runs a `--version`-style command, reusing its output while the executable file is unchanged.
- * Failures are not cached. A command that is not an absolute path runs every time.
+ * Runs a `--version`-style command, reusing its output for up to a minute while the command file
+ * and every argument that is an absolute path are unchanged. A changed command or such argument,
+ * such as the script of `node /path/cli.js`, is seen on the next check; a version a shim selects
+ * through files it reads itself is seen once the minute ends. Failures are not cached. A command
+ * that is not an absolute path runs every time.
  */
 export async function readVersionOutput(
   command: string,
@@ -327,10 +333,22 @@ export async function readVersionOutput(
       env.PATH ?? null,
       execOptions.cwd ?? null,
     ]),
-    identity: () => fileIdentity(command),
+    identity: () => versionIdentity(command, args),
     probe: (probeSignal) => execCommand(command, args, { ...execOptions, signal: probeSignal }),
     signal,
   });
+}
+
+async function versionIdentity(command: string, args: string[]): Promise<string | null> {
+  const commandIdentity = await fileIdentity(command);
+  if (commandIdentity === null) return null;
+  // A missing path argument still has an identity, so its later creation is seen.
+  const argIdentities = await Promise.all(
+    args
+      .filter((arg) => isAbsolute(arg))
+      .map(async (arg) => (await fileIdentity(arg)) ?? "missing"),
+  );
+  return JSON.stringify([commandIdentity, ...argIdentities]);
 }
 
 /**

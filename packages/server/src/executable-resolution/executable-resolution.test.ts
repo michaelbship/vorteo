@@ -18,6 +18,7 @@ import {
   executableExists,
   fallbackExecutableDirs,
   findExecutable,
+  readVersionOutput,
 } from "./executable-resolution.js";
 import { windowsExecutableResolution } from "./windows.js";
 import { isPlatform } from "../test-utils/platform.js";
@@ -417,6 +418,18 @@ describe("findExecutable", () => {
       }),
     ).resolves.toBeNull();
     expect(probeExecutable).not.toHaveBeenCalled();
+  });
+});
+
+describe("readVersionOutput", () => {
+  test("sees an upgrade of the script an interpreter command runs on the next check", async () => {
+    const cli = path.join(makeTempDir(), "cli.js");
+    const read = () => readVersionOutput(process.execPath, [cli, "--version"], {});
+    writeFileSync(cli, 'console.log("1.0.0");\n');
+    await expect(read()).resolves.toMatchObject({ stdout: "1.0.0\n" });
+
+    writeFileSync(cli, 'console.log("1.0.10");\n');
+    await expect(read()).resolves.toMatchObject({ stdout: "1.0.10\n" });
   });
 });
 
