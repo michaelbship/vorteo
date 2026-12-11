@@ -22,6 +22,14 @@ export const LastUsedProfileSchema = z
      * thread on a pay-per-use account (such as a model gateway) leaves it unchanged.
      */
     subscription: z.string().min(1).optional(),
+    /**
+     * The account the most recent new thread ran on, kept only when that was a pay-per-use
+     * account (a model gateway): under "Last used overall" the next thread opens there. A launch
+     * on any other account clears it. Added 11 December in the same version 1: the key is new on
+     * the profiles branch and is read by no installed build; the schema passes unknown keys, so
+     * an earlier profiles build keeps it.
+     */
+    overallAccount: z.string().min(1).optional(),
   })
   .passthrough();
 export type LastUsedProfile = z.infer<typeof LastUsedProfileSchema>;
@@ -79,8 +87,23 @@ export async function recordLastUsedProfile(
     if (profileId) next[half] = profileId;
     else delete next[half];
   }
+  if (provider && isPayPerUseProvider(provider)) next.overallAccount = provider;
+  else delete next.overallAccount;
   await storage.setItem(LAST_USED_PROFILE_STORAGE_KEY, JSON.stringify(next));
   return next;
+}
+
+/**
+ * The pay-per-use account the last new thread ran on, when "New threads open on" is "Last used
+ * overall"; "Last used subscription" never restores one.
+ */
+export function rememberedAccountFor(
+  lastUsed: LastUsedProfile | undefined,
+  setting: NewThreadProvider | undefined,
+): string | undefined {
+  if (setting === "subscription") return undefined;
+  const account = lastUsed?.overallAccount;
+  return account && isPayPerUseProvider(account) ? account : undefined;
 }
 
 /** The remembered profile the "New threads open on" setting picks. */

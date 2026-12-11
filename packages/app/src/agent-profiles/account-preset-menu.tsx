@@ -70,6 +70,8 @@ interface AccountPresetMenuProps {
   compact: boolean;
   disabled: boolean;
   currentProvider?: string;
+  /** One short line under the accounts, for a standing pay-per-use choice (a new thread). */
+  accountNote?: string;
   currentModel?: string | null;
   currentThinkingOptionId?: string | null;
   onInspect: (id: string) => void;
@@ -137,6 +139,7 @@ export function AccountPresetMenu(props: AccountPresetMenuProps) {
         renderBadge={props.renderBadge}
         renderAccountDetails={props.renderAccountDetails}
         isAccountLoading={props.isAccountLoading}
+        note={props.accountNote}
       />
     ),
     [accounts, account, props, inspectAccount],
@@ -284,7 +287,9 @@ function AccountList({
   renderBadge,
   renderAccountDetails,
   isAccountLoading,
+  note,
 }: {
+  note?: string;
   singleLine?: boolean;
   accounts: AccountPresets[];
   account: AccountPresets | undefined;
@@ -317,6 +322,11 @@ function AccountList({
           />
         </ChooserReveal>
       ))}
+      {note ? (
+        <Text style={styles.summary} testID="preset-account-note">
+          {note}
+        </Text>
+      ) : null}
       {loading ? <ProfileLoading label="Loading accounts" /> : null}
       {error ? (
         <Text style={styles.empty} accessibilityRole="alert">
