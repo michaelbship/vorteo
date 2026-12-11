@@ -794,16 +794,30 @@ describe("a catalog still loading is not a model the account does not offer", ()
 });
 
 describe("a gateway still loading is unknown, not missing", () => {
-  it("no subscription offers the model and an unnamed gateway is loading: not a hold, not routed", async () => {
+  it("a subscription of the type is configured, an unnamed gateway is loading: holds with the pick hint", async () => {
+    // Under the literal rule this gateway could never run unchosen, so its loading changes nothing.
     const options = world({
       order: ["claude-work", "gateway-account-studio"],
       providers: [entry("claude-work", [SONNET]), entry("gateway-account-studio", [], "loading")],
       readings: [claudeReading("claude-work", 10, 10)],
     });
-    expect(await launch(options, opusOnly, undefined, { provider: "claude-work" })).toEqual({
-      ...built,
-      model: opusOnly.model,
+    expect(
+      await failMessage(launch(options, opusOnly, undefined, { provider: "claude-work" })),
+    ).toBe(
+      "No account can run Opus only right now. claude-opus-4-6: no account offers it. Pick Studio yourself to pay for it per use.",
+    );
+  });
+
+  it("no subscription of the type configured, an unnamed gateway is loading: not a hold, not routed", async () => {
+    // The gateway might run it once loaded (the kept exception), so the launch is not explained.
+    const options = world({
+      order: ["gateway-account-studio"],
+      providers: [entry("gateway-account-studio", [], "loading")],
+      readings: [],
     });
+    expect(
+      await launch(options, opusOnly, undefined, { provider: "gateway-account-studio" }),
+    ).toEqual({ ...built, model: opusOnly.model });
   });
 });
 

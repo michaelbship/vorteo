@@ -137,6 +137,8 @@ interface SessionSetup {
   extraSettings?: Record<string, unknown>;
   /** What the launch's project excludes (local account ids, profile identities); via admission. */
   projectPolicy?: { accounts?: string[]; profileIds?: string[] };
+  /** Daemon accounts the installation does not bind (e.g. a built-in provider entry); via admission. */
+  unbound?: string[];
 }
 
 const plannerSetup: SessionSetup = {
@@ -286,7 +288,7 @@ async function launchFromSession(
   const agentManager = new AgentManager({
     // A removed account's client is gone from a real daemon too.
     clients: Object.fromEntries(
-      ["claude-work", "claude-home", "codex-work", GATEWAY, "antigravity"]
+      ["claude-work", "claude-home", "codex-work", GATEWAY, "antigravity", "claude"]
         .filter((id) => !options.unregistered?.includes(id))
         .map((id) => [id, createTestAgentClient(id)]),
     ),
@@ -302,6 +304,7 @@ async function launchFromSession(
         providers: setup.turns.getSettings().providers as Record<string, { label?: string }>,
         cwd,
         projectPolicy: setup.projectPolicy,
+        unbound: setup.unbound,
       })
     : null;
   const snapshots = createProviderSnapshotManagerStub();
@@ -375,6 +378,7 @@ async function launchFromSession(
         cwd: factsCwd,
         explicitAccount,
         excludedAccounts,
+        routableAccounts,
       }) => {
         if (options.factsReads) options.factsReads.count += 1;
         return readProfileRouteFacts({
@@ -383,6 +387,7 @@ async function launchFromSession(
           cwd: factsCwd,
           explicitAccount,
           excludedAccounts,
+          routableAccounts,
           readCatalog: setup.readCatalog as never,
         });
       },
@@ -580,15 +585,18 @@ async function startAdmissionStub(input: {
   providers: Record<string, { label?: string }>;
   cwd: string;
   projectPolicy?: { accounts?: string[]; profileIds?: string[] };
+  unbound?: string[];
 }) {
   const token = "admission-stub-token";
   const reads: string[] = [];
-  const providerDefinitions = Object.entries(input.providers).map(([id, provider]) => ({
-    id: `managed/${id}`,
-    providerType: "claude",
-    bindings: { [input.binding.serverId]: id },
-    policy: { label: provider.label ?? id },
-  }));
+  const providerDefinitions = Object.entries(input.providers)
+    .filter(([id]) => !input.unbound?.includes(id))
+    .map(([id, provider]) => ({
+      id: `managed/${id}`,
+      providerType: "claude",
+      bindings: { [input.binding.serverId]: id },
+      policy: { label: provider.label ?? id },
+    }));
   const handler = (request: IncomingMessage, response: ServerResponse) => {
     const url = new URL(request.url ?? "/", "http://127.0.0.1");
     reads.push(url.pathname);
@@ -1219,4 +1227,109 @@ test("a removed gateway, neither in settings nor registered, is still refused by
       error: `The account you picked (${GATEWAY}) isn't available any more. Pick another account.`,
     },
   ]);
+});
+
+// Gate finding (final gate, 11 December): an unnamed gateway still loading beside a configured
+// subscription of its type must not leave the launch unrouted; under the literal rule it could
+// never run unchosen, so the launch holds and says how to use the gateway on purpose.
+test("a loading gateway beside a configured subscription: holds with the pick hint, not unrouted", async () => {
+  const outOfOpusGatewayLoading = {
+    ...moneyTurns(100),
+    readUsage: () => ({
+      fetchedAt: iso(-1),
+      providers: [claudeReading("claude-work", 100), claudeReading("claude-home", 100)],
+    }),
+    readProviders: async () => [
+      entry("claude-work"),
+      entry("claude-home"),
+      { ...entry(GATEWAY), status: "loading", models: [] },
+    ],
+  } as unknown as AccountOrderTurnOptions;
+  const outcome = (await launchFromSession(
+    "mobile",
+    { ...plannerSetup, turns: outOfOpusGatewayLoading },
+    { reportFailures: true },
+  )) as { created: number; replies: Array<Record<string, unknown>> };
+  expect(outcome.created).toBe(0);
+  expect(failureText(outcome)).toContain("Work and Home are out");
+  expect(failureText(outcome)).toContain("Pick Studio yourself to pay for it per use.");
+});
+
+// Gate finding (final gate, 11 December): an installation daemon's own built-in provider entries
+// (claude, codex, …) sit in its account order but the installation never binds them, so a launch
+// there is refused. Routing on an installation daemon considers only the accounts bound for it.
+test("installation: an unbound built-in entry is never routed to; signed-out subscriptions hold", async () => {
+  const withBuiltin = { ...moneyProviders, claude: { label: "Claude" } };
+  const signedOutWithBuiltin = {
+    ...moneyTurns(10),
+    store: {
+      read: async (): Promise<AccountOrderReading> => ({
+        kind: "stored",
+        revision: 1,
+        order: {
+          version: 1,
+          enabled: true,
+          afterLast: "wait",
+          rows: [
+            { account: "claude-work" },
+            { account: "claude-home" },
+            { account: "claude" },
+            { account: GATEWAY },
+          ],
+        },
+      }),
+    },
+    getSettings: () => ({ providers: withBuiltin }),
+    readUsage: () => ({
+      fetchedAt: iso(-1),
+      providers: [
+        { ...claudeReading("claude-work", 10), authRecovery: { instructions: "Sign in again." } },
+        { ...claudeReading("claude-home", 10), authRecovery: { instructions: "Sign in again." } },
+      ],
+    }),
+    readProviders: async () => [
+      entry("claude-work"),
+      entry("claude-home"),
+      entry("claude"),
+      entry(GATEWAY),
+    ],
+  } as unknown as AccountOrderTurnOptions;
+  const outcome = (await launchFromSession(
+    "mobile",
+    { ...plannerSetup, turns: signedOutWithBuiltin, unbound: ["claude"] },
+    { viaAdmission: true, reportFailures: true },
+  )) as { created: number; replies: Array<Record<string, unknown>> };
+  expect(outcome.created).toBe(0);
+  expect(failureText(outcome)).toContain("Work and Home are signed out");
+  expect(failureText(outcome)).toContain("Pick Studio yourself to pay for it per use.");
+  expect(failureText(outcome)).not.toContain("Claude");
+});
+
+test("standalone daemon (no installation): every account counts, as before", async () => {
+  // No installation binding, so no admission read and no bound list: the built-in entry is an
+  // ordinary account here and routing uses it like any other.
+  const builtinFirst = {
+    ...moneyTurns(100),
+    store: {
+      read: async (): Promise<AccountOrderReading> => ({
+        kind: "stored",
+        revision: 1,
+        order: {
+          version: 1,
+          enabled: true,
+          afterLast: "wait",
+          rows: [{ account: "claude" }, { account: "claude-work" }],
+        },
+      }),
+    },
+    getSettings: () => ({ providers: { ...providers, claude: { label: "Claude" } } }),
+    readUsage: () => ({
+      fetchedAt: iso(-1),
+      providers: [claudeReading("claude", 10), claudeReading("claude-work", 100)],
+    }),
+    readProviders: async () => [entry("claude"), entry("claude-work")],
+  } as unknown as AccountOrderTurnOptions;
+  expect(await launchFromSession("mobile", { ...plannerSetup, turns: builtinFirst })).toMatchObject(
+    { provider: "claude", model: OPUS },
+  );
 });

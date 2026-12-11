@@ -12,6 +12,12 @@ export interface ProjectExclusions {
   readonly accounts: readonly string[];
   /** Profile identities the project excludes (profilePolicyIdentity form, and workflow/<id>). */
   readonly profileIds: readonly string[];
+  /**
+   * The local accounts the installation binds for this server (its shared account definitions,
+   * not removed). Only these can launch here; a daemon's own built-in provider entries, which
+   * the installation never binds, are refused by the launch check.
+   */
+  readonly boundAccounts: readonly string[];
 }
 
 export type ReadProjectExclusions = (cwd: string) => Promise<ProjectExclusions | null>;
@@ -32,11 +38,16 @@ export async function readProjectExclusions(
     const authority = await readInstallationSettingsForLaunch(settings, reader);
     if (!authority) return null;
     const policy = await readProjectPolicy(authority, cwd);
-    const accounts = (authority.settings.providerDefinitions ?? []).flatMap((definition) => {
+    const definitions = authority.settings.providerDefinitions ?? [];
+    const accounts = definitions.flatMap((definition) => {
       const local = definition.bindings[authority.serverId];
       return local && policy.providerIds.includes(definition.id) ? [local] : [];
     });
-    return { accounts, profileIds: policy.profileIds };
+    const boundAccounts = definitions.flatMap((definition) => {
+      const local = definition.bindings[authority.serverId];
+      return local && !definition.removed ? [local] : [];
+    });
+    return { accounts, profileIds: policy.profileIds, boundAccounts };
   } catch {
     return null;
   }

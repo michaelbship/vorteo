@@ -142,6 +142,12 @@ export interface ProfileFactsInput {
   readonly deadlineMs?: number;
   /** Local accounts the launch's project excludes: skipped, and never counted as subscriptions. */
   readonly excludedAccounts?: readonly string[];
+  /**
+   * On an installation daemon, the only local accounts that can launch here (bound for it by the
+   * installation). Others, such as the daemon's own built-in provider entries, are neither
+   * candidates nor subscriptions. Absent on a standalone daemon: every account counts.
+   */
+  readonly routableAccounts?: readonly string[];
 }
 
 /**
@@ -219,9 +225,11 @@ async function readFactsBefore(
   // Wait only for what this profile can use: accounts of the provider types its entries name, and
   // a gateway an entry names; a slow or signed-out provider it never mentions delays nothing.
   // An account the project excludes is never waited for, named or counted.
-  const usable = references.filter(
-    (ref) => !input.excludedAccounts?.includes(localInstallationProvider(ref, overrides) ?? ""),
-  );
+  const routable = (id: string) => !input.routableAccounts || input.routableAccounts.includes(id);
+  const usable = references.filter((ref) => {
+    const id = localInstallationProvider(ref, overrides) ?? "";
+    return !input.excludedAccounts?.includes(id) && routable(id);
+  });
   const { needed, unnamedGateways } = accountsTheProfileCanUse(usable, input.choices, settings);
   const loading = (entries: readonly ProviderSnapshotEntry[], ids = needed) =>
     ids.filter((id) => entries.find((entry) => entry.provider === id)?.status === "loading");
@@ -246,21 +254,24 @@ async function readFactsBefore(
   const waitedMs = Date.now() - startedMs;
   const nowMs = (options.now ?? Date.now)();
   const accounts = await Promise.all(
-    references.map((ref) =>
-      accountFacts({
-        ref,
-        providerId: localInstallationProvider(ref, overrides),
-        providers,
-        settings,
-        usage: usage?.providers ?? [],
-        choices: input.choices,
-        policy: input.policy ?? PROFILE_OTHER_PAYER_POLICY,
-        options,
-        excluded:
-          input.excludedAccounts?.includes(localInstallationProvider(ref, overrides) ?? "") ===
-          true,
-      }),
-    ),
+    references
+      // An account the installation does not bind here can never launch: not a candidate.
+      .filter((ref) => routable(localInstallationProvider(ref, overrides) ?? ""))
+      .map((ref) =>
+        accountFacts({
+          ref,
+          providerId: localInstallationProvider(ref, overrides),
+          providers,
+          settings,
+          usage: usage?.providers ?? [],
+          choices: input.choices,
+          policy: input.policy ?? PROFILE_OTHER_PAYER_POLICY,
+          options,
+          excluded:
+            input.excludedAccounts?.includes(localInstallationProvider(ref, overrides) ?? "") ===
+            true,
+        }),
+      ),
   );
   const wanted = new Set(input.choices.map((choice) => choice.model));
   // Turned-off subscription accounts of a type the profile can use are not in the order (the
@@ -269,7 +280,7 @@ async function readFactsBefore(
     const id = provider.provider;
     if (provider.enabled || !isConfiguredAccount(provider, settings)) return [];
     if (isGatewayAccount(id, settings) || needed.includes(id)) return [];
-    if (input.excludedAccounts?.includes(id)) return [];
+    if (input.excludedAccounts?.includes(id) || !routable(id)) return [];
     if (!accountsTheProfileCanUse([id], input.choices, settings).needed.length) return [];
     return [installationProviderReference(id, overrides)];
   });
@@ -281,7 +292,8 @@ async function readFactsBefore(
           (provider) =>
             isConfiguredAccount(provider, settings) &&
             !isGatewayAccount(provider.provider, settings) &&
-            !input.excludedAccounts?.includes(provider.provider),
+            !input.excludedAccounts?.includes(provider.provider) &&
+            routable(provider.provider),
         )
         .map((provider) => safeProviderType(provider.provider, settings)),
     ),

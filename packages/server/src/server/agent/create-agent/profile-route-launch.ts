@@ -25,6 +25,8 @@ export type ReadProfileRouteFacts = (input: {
   cwd?: string;
   /** Local accounts the launch's project excludes: skipped, and never counted as subscriptions. */
   excludedAccounts?: readonly string[];
+  /** On an installation daemon, the only local accounts that can launch here (bound for it). */
+  routableAccounts?: readonly string[];
   /** The account the owner picked for this launch; only it is read. */
   explicitAccount?: string | null;
 }) => Promise<
@@ -85,11 +87,20 @@ export async function routeNewThreadProfile(input: {
   const built = withoutLaunchFlags(input.built);
   const profile = routableProfile(config.profileId, settings);
   if (!profile || !readFacts) return built;
-  const excludedAccounts = await projectStepsAside(input.readExclusions, config, built, profile);
-  if (excludedAccounts === null) return built;
+  const project = await projectStepsAside(input.readExclusions, config, built, profile);
+  if (project === null) return built;
+  const { excludedAccounts, routableAccounts } = project;
   const models = profileModelsForRoute(profile);
   if (!models) {
-    await checkInheritLaunch({ profile, built, config, settings, readFacts, excludedAccounts });
+    await checkInheritLaunch({
+      profile,
+      built,
+      config,
+      settings,
+      readFacts,
+      excludedAccounts,
+      routableAccounts,
+    });
     return built;
   }
   const explicitAccount =
@@ -101,6 +112,7 @@ export async function routeNewThreadProfile(input: {
     cwd: built.cwd,
     explicitAccount,
     excludedAccounts,
+    routableAccounts,
   });
   if (explicitAccount && config.provider)
     assertPickedAccountReady(profile.id, config.provider, facts, settings);
@@ -110,7 +122,10 @@ export async function routeNewThreadProfile(input: {
     explicitAccount,
     currentProviderType: null,
   });
-  if (route.kind === "hold" && gatewayMayStillOffer(profile.id, built.provider, facts, logger))
+  if (
+    route.kind === "hold" &&
+    gatewayMayStillOffer(profile.id, built.provider, facts, settings, logger)
+  )
     return built;
   if (route.kind === "hold") {
     const text = describeHold(profile, route, {
@@ -120,6 +135,7 @@ export async function routeNewThreadProfile(input: {
       nowMs: facts.nowMs,
       pickedAccount: explicitAccount,
       turnedOff: facts.subscriptionsTurnedOff,
+      gatewaysToPick: facts.gatewaysLoading,
     });
     throw new ProfileRouteHoldError(profile.id, text, route);
   }
@@ -146,6 +162,7 @@ async function checkInheritLaunch(input: Parameters<typeof assertInheritMayPay>[
     cwd: built.cwd,
     explicitAccount: installationProviderReference(built.provider, providers),
     excludedAccounts,
+    routableAccounts: input.routableAccounts,
   });
   assertPickedAccountReady(profile.id, built.provider, facts, settings);
 }
@@ -246,7 +263,10 @@ async function projectStepsAside(
   config: { profileId?: string; provider?: string; accountChosenByOwner?: boolean },
   built: AgentSessionConfig,
   profile: AgentProfile,
-): Promise<readonly string[] | null> {
+): Promise<{
+  excludedAccounts: readonly string[];
+  routableAccounts: readonly string[] | undefined;
+} | null> {
   const exclusions = (await readExclusions?.(built.cwd)) ?? null;
   const excludedProfile = profileExcluded(exclusions, {
     requested: config.profileId,
@@ -257,7 +277,10 @@ async function projectStepsAside(
   const excludedPick = Boolean(
     config.accountChosenByOwner && config.provider && accounts.includes(config.provider),
   );
-  return excludedProfile || excludedPick ? null : accounts;
+  if (excludedProfile || excludedPick) return null;
+  // On an installation daemon only the accounts the installation binds here can launch; a
+  // standalone daemon (no exclusions read) keeps every account, as before.
+  return { excludedAccounts: accounts, routableAccounts: exclusions?.boundAccounts };
 }
 
 /**
@@ -274,6 +297,7 @@ async function assertInheritMayPay(input: {
   settings: MutableDaemonConfig | undefined;
   readFacts: ReadProfileRouteFacts;
   excludedAccounts: readonly string[];
+  routableAccounts?: readonly string[];
 }): Promise<void> {
   const { profile, built, config, settings } = input;
   const providerId = built.provider;
@@ -288,6 +312,7 @@ async function assertInheritMayPay(input: {
     cwd: built.cwd,
     explicitAccount: null,
     excludedAccounts: input.excludedAccounts,
+    routableAccounts: input.routableAccounts,
   });
   if (!facts.subscriptionTypes?.includes(providerType)) return;
   const name = labelOf(
@@ -332,11 +357,18 @@ function gatewayMayStillOffer(
   profileId: string,
   provider: string,
   facts: RouteFacts,
+  settings: MutableDaemonConfig | undefined,
   logger: ProfileRouteLog | undefined,
 ): boolean {
-  if (!facts.gatewaysLoading?.length) return false;
+  // Under the literal rule an unchosen gateway never runs while a subscription of its type is
+  // configured here, so only a gateway of a type with none may still change the answer.
+  const types = new Set(facts.subscriptionTypes ?? []);
+  const mayRun = (facts.gatewaysLoading ?? []).filter(
+    (id) => !types.has(resolveProviderType(id, settings?.providers ?? {})),
+  );
+  if (!mayRun.length) return false;
   logger?.info(
-    { profileId, provider, gatewaysLoading: facts.gatewaysLoading },
+    { profileId, provider, gatewaysLoading: mayRun },
     "Profile launch not routed: a gateway that might run it is still loading",
   );
   return true;
@@ -446,6 +478,8 @@ export interface HoldLabels {
   nowMs?: number;
   /** Subscription accounts the profile could use that are turned off; a hold names them. */
   turnedOff?: readonly string[];
+  /** Unnamed gateways still loading: the hold says how to use one on purpose. */
+  gatewaysToPick?: readonly string[];
   /** The account the owner picked for this launch; a hold then names it. */
   pickedAccount?: string | null;
 }
@@ -488,7 +522,11 @@ export function describeHold(
   const off = labels.turnedOff?.length
     ? ` ${joinNames(labels.turnedOff.map(account))} ${labels.turnedOff.length === 1 ? "is" : "are"} turned off.`
     : "";
-  return `No account can run ${profile.name} right now. ${lines.join(" ")}${off}${reset}${pickToPay(route, account)}`;
+  const gateway = labels.gatewaysToPick?.[0];
+  const pick =
+    pickToPay(route, account) ||
+    (gateway ? ` ${PICK_TO_PAY["pay-per-use"]!(account(gateway))}` : "");
+  return `No account can run ${profile.name} right now. ${lines.join(" ")}${off}${reset}${pick}`;
 }
 
 /** " Pick Work yourself to use its extra usage." when an account was skipped only for cost. */
