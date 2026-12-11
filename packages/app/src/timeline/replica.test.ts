@@ -15,8 +15,11 @@ import {
   createTimelineReplica,
   createViewedTimelineOwner,
   type TimelineReplicaStorage,
+  type TimelineResponsePayload,
   type ViewedTimelineOwner,
+  type ViewedTimelineOwnerPorts,
 } from "./viewed-timeline-sync";
+import { planTimelineCatchUpAfter, planTimelineTailFetch } from "./timeline-sync-plan";
 
 const SERVER_ID = "timeline-replica-host";
 const AGENT_ID = "agent-1";
@@ -758,6 +761,283 @@ describe("SQLite baseline restoration", () => {
       release();
       await preparation;
       database.close();
+    }
+  });
+});
+
+describe("timeline retention", () => {
+  interface DaemonEvent {
+    seq: number;
+    type: "user_message" | "assistant_message";
+    text: string;
+    messageId: string;
+  }
+
+  type ForwardRequest = Parameters<ViewedTimelineOwnerPorts["fetchPage"]>[1];
+
+  /** A daemon that projects each message's chunks into one row, as projected fetches do. */
+  function createDaemon() {
+    const events = new Map<string, DaemonEvent[]>();
+    let subscribed: string[] = [];
+    let owner: ViewedTimelineOwner | null = null;
+
+    function page(agentId: string, request: ForwardRequest): TimelineResponsePayload {
+      const log = events.get(agentId) ?? [];
+      const after = request.direction === "after" ? request.cursor.seq : 0;
+      const rows: TimelineResponsePayload["entries"] = [];
+      for (const event of log) {
+        const last = rows.at(-1);
+        if (last && "messageId" in last.item && last.item.messageId === event.messageId) {
+          last.item = { ...last.item, text: last.item.text + event.text };
+          last.seqEnd = event.seq;
+          last.sourceSeqRanges = [{ startSeq: last.seqStart, endSeq: event.seq }];
+          last.collapsed = ["assistant_merge"];
+          continue;
+        }
+        rows.push({
+          provider: "codex",
+          item: { type: event.type, text: event.text, messageId: event.messageId },
+          timestamp: "2026-12-11T10:00:00.000Z",
+          seqStart: event.seq,
+          seqEnd: event.seq,
+          sourceSeqRanges: [{ startSeq: event.seq, endSeq: event.seq }],
+          collapsed: [],
+        });
+      }
+      const entries = rows.filter((row) => row.seqEnd > after);
+      const lastSeq = log.at(-1)?.seq ?? 0;
+      return {
+        requestId: `${request.direction}-${agentId}-${lastSeq}`,
+        agentId,
+        agent: null,
+        direction: request.direction,
+        projection: "projected",
+        reset: false,
+        epoch: "epoch-1",
+        window: { minSeq: 1, maxSeq: lastSeq, nextSeq: lastSeq + 1 },
+        startCursor: entries[0] ? { epoch: "epoch-1", seq: Math.max(after + 1, 1) } : null,
+        endCursor: lastSeq > 0 ? { epoch: "epoch-1", seq: lastSeq } : null,
+        entries,
+        error: null,
+        hasNewer: false,
+        hasOlder: false,
+        staleCursor: false,
+        gap: false,
+      };
+    }
+
+    function fetch(agentId: string, request: ForwardRequest) {
+      const response = page(agentId, request);
+      owner?.flushStreamAgent(agentId);
+      owner?.applyTimelineResponse(response);
+      return Promise.resolve({ hasNewer: false, endCursor: response.endCursor });
+    }
+
+    return {
+      page,
+      get subscribed() {
+        return subscribed;
+      },
+      attach(next: ViewedTimelineOwner) {
+        owner = next;
+      },
+      append(agentId: string, event: DaemonEvent) {
+        events.set(agentId, [...(events.get(agentId) ?? []), event]);
+      },
+      /** Sends a live event, including one already on the wire when the subscription ends. */
+      deliver(agentId: string, event: DaemonEvent) {
+        this.append(agentId, event);
+        owner?.enqueueStreamEvent(agentId, {
+          event: {
+            type: "timeline",
+            provider: "codex",
+            item: { type: event.type, text: event.text, messageId: event.messageId },
+          } as AgentStreamEventPayload,
+          seq: event.seq,
+          epoch: "epoch-1",
+          timestamp: new Date("2026-12-11T10:00:01.000Z"),
+        });
+        owner?.flushStreamAgent(agentId);
+      },
+      ports: {
+        observe: (agentIds: string[]) => {
+          subscribed = agentIds;
+          return { ready: Promise.resolve(), release: async () => undefined };
+        },
+        readCursor: () => undefined,
+        fetchPage: fetch,
+        fetchLatestTail: (agentId: string) => fetch(agentId, { ...planTimelineTailFetch() }),
+        reportError: (error: unknown) => {
+          throw error;
+        },
+      } satisfies ViewedTimelineOwnerPorts,
+    };
+  }
+
+  function loadedRows(agentId: string) {
+    const session = useSessionStore.getState().sessions[SERVER_ID];
+    return [
+      ...(session?.agentStreamTail.get(agentId) ?? []),
+      ...(session?.agentStreamHead.get(agentId) ?? []),
+    ].map((row) => ({ kind: row.kind, text: "text" in row ? row.text : null }));
+  }
+
+  async function open(owner: ViewedTimelineOwner, agentId: string): Promise<void> {
+    owner.replaceVisibleAgentIds("workspace", [agentId]);
+    await expect.poll(() => owner.getAgentTimelineStatus(agentId)).toBe("ready");
+  }
+
+  async function openOtherChats(
+    owner: ViewedTimelineOwner,
+    daemon: ReturnType<typeof createDaemon>,
+    count: number,
+  ): Promise<void> {
+    for (let index = 0; index < count; index += 1) {
+      const agentId = `other-${String(index).padStart(2, "0")}`;
+      daemon.append(agentId, {
+        seq: 1,
+        type: "assistant_message",
+        text: agentId,
+        messageId: agentId,
+      });
+      await open(owner, agentId);
+    }
+  }
+
+  function createRetentionWorld() {
+    useSessionStore.getState().initializeSession(SERVER_ID, null);
+    const sqlite = createSqliteCache();
+    sqlite.cache.setHosts([SERVER_ID]);
+    const daemon = createDaemon();
+    const owner = createViewedTimelineOwner({
+      serverId: SERVER_ID,
+      replica: createTimelineReplica({
+        serverId: SERVER_ID,
+        storage: sqlite.cache,
+        prepareAgent: async () => undefined,
+      }),
+      replaceDemandedAgentIds: () => undefined,
+      ports: daemon.ports,
+    });
+    daemon.attach(owner);
+    owner.setConnected(true);
+    return {
+      daemon,
+      owner,
+      close() {
+        owner.dispose();
+        sqlite.database.close();
+      },
+    };
+  }
+
+  it("releases a chat mid-turn and reopens it with every row exactly once", async () => {
+    const { daemon, owner, close } = createRetentionWorld();
+    try {
+      daemon.append(AGENT_ID, {
+        seq: 1,
+        type: "user_message",
+        text: "Question",
+        messageId: "question",
+      });
+      daemon.append(AGENT_ID, {
+        seq: 2,
+        type: "assistant_message",
+        text: "Part 1.",
+        messageId: "reply",
+      });
+      await open(owner, AGENT_ID);
+      daemon.deliver(AGENT_ID, {
+        seq: 3,
+        type: "assistant_message",
+        text: " Part 2.",
+        messageId: "reply",
+      });
+      expect(loadedRows(AGENT_ID)).toEqual([
+        { kind: "user_message", text: "Question" },
+        { kind: "assistant_message", text: "Part 1. Part 2." },
+      ]);
+
+      await openOtherChats(owner, daemon, 13);
+      expect(daemon.subscribed).not.toContain(AGENT_ID);
+      expect(loadedRows(AGENT_ID)).toEqual([]);
+
+      // Already on the wire when the subscription ended, and a page requested before release.
+      daemon.deliver(AGENT_ID, {
+        seq: 4,
+        type: "assistant_message",
+        text: " Part 3.",
+        messageId: "reply",
+      });
+      owner.applyTimelineResponse(
+        daemon.page(AGENT_ID, planTimelineCatchUpAfter({ epoch: "epoch-1", seq: 2 })),
+      );
+      expect(loadedRows(AGENT_ID)).toEqual([]);
+      expect(
+        selectAgentTimelineState(useSessionStore.getState().sessions[SERVER_ID], AGENT_ID).status,
+      ).toBe("cold");
+
+      daemon.append(AGENT_ID, {
+        seq: 5,
+        type: "assistant_message",
+        text: " END",
+        messageId: "reply",
+      });
+      await open(owner, AGENT_ID);
+      expect(daemon.subscribed).toContain(AGENT_ID);
+      expect(loadedRows(AGENT_ID)).toEqual([
+        { kind: "user_message", text: "Question" },
+        { kind: "assistant_message", text: "Part 1. Part 2. Part 3. END" },
+      ]);
+    } finally {
+      close();
+    }
+  });
+
+  it("keeps a chat whose rows hold locally stored images", async () => {
+    const { daemon, owner, close } = createRetentionWorld();
+    try {
+      daemon.append(AGENT_ID, {
+        seq: 1,
+        type: "assistant_message",
+        text: "Hello",
+        messageId: "hello",
+      });
+      await open(owner, AGENT_ID);
+      const image = {
+        id: "local-image",
+        mimeType: "image/png",
+        storageType: "web-indexeddb" as const,
+        storageKey: "local-image",
+        createdAt: 0,
+      };
+      const tail = useSessionStore.getState().sessions[SERVER_ID]!.agentStreamTail.get(AGENT_ID)!;
+      useSessionStore.getState().setAgentStreamState(SERVER_ID, AGENT_ID, {
+        tail: [
+          ...tail,
+          {
+            kind: "user_message",
+            id: "sent",
+            clientMessageId: "sent",
+            messageId: "sent",
+            text: "Look",
+            timestamp: new Date("2026-12-11T10:00:02.000Z"),
+            images: [image],
+          },
+        ],
+      });
+
+      await openOtherChats(owner, daemon, 14);
+      expect(daemon.subscribed).not.toContain("other-00");
+      expect(daemon.subscribed).toContain(AGENT_ID);
+      const retained = useSessionStore
+        .getState()
+        .sessions[SERVER_ID]!.agentStreamTail.get(AGENT_ID);
+      expect(
+        retained?.flatMap((row) => (row.kind === "user_message" ? (row.images ?? []) : [])),
+      ).toEqual([image]);
+    } finally {
+      close();
     }
   });
 });

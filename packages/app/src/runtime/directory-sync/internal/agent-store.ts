@@ -256,12 +256,7 @@ export class AgentStoreProjection {
     this.removeFromDirectory(agentId);
     // Only entity deletion destroys the transcript. A filtered active-list
     // response can arrive after a fresh history response for an archived agent.
-    const store = useSessionStore.getState();
-    const removeKey = withoutAgent(agentId);
-    store.setAgentTimelineCursor(this.serverId, removeKey);
-    store.setAgentAuthoritativeHistoryApplied(this.serverId, agentId, false);
-    store.setAgentStreamTail(this.serverId, removeKey);
-    store.clearAgentStreamHead(this.serverId, agentId);
+    useSessionStore.getState().evictAgentTimeline(this.serverId, [agentId]);
   }
 
   archive(agentId: string, archivedAt: string): Agent | null {

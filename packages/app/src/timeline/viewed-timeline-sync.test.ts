@@ -1192,6 +1192,37 @@ test("reconnect restores open demand and reopening a closed chat fetches again",
   expect(reopened.agentIds).toEqual(["agent-a", "agent-b"]);
 });
 
+test("evicting chats releases their subscriptions in one rewrite and reopening loads one again", async () => {
+  const world = new TimelineWorld();
+  world.sync.setConnected(true);
+  for (const agentId of ["agent-a", "agent-b", "agent-c"]) {
+    world.show("workspace", [agentId]);
+    (await world.nextMembership()).succeed();
+    (await world.nextFetch(agentId)).respond({ hasNewer: false });
+    await vi.waitFor(() => expect(world.sync.getAgentTimelineStatus(agentId)).toBe("ready"));
+  }
+  expect(world.sync.listLoadedTimelines()).toEqual([
+    { agentId: "agent-a", lastVisible: 2, isBusy: false },
+    { agentId: "agent-b", lastVisible: 3, isBusy: false },
+    { agentId: "agent-c", lastVisible: 3, isBusy: true },
+  ]);
+
+  world.sync.evict(["agent-a", "agent-b"]);
+  const released = await world.nextMembership();
+  expect(released.agentIds).toEqual(["agent-c"]);
+  released.succeed();
+  world.expectNoPendingMembership();
+  expect(world.sync.getAgentTimelineStatus("agent-a")).toBe("pending");
+
+  world.show("workspace", ["agent-a"]);
+  const reopened = await world.nextMembership();
+  expect(reopened.agentIds).toEqual(["agent-a", "agent-c"]);
+  reopened.succeed();
+  expect((await world.nextFetch("agent-a")).request).toMatchObject({ direction: "tail" });
+  expect(world.cacheRequests.filter((agentId) => agentId === "agent-a")).toHaveLength(2);
+  world.sync.dispose();
+});
+
 test("disposing a view releases its pending observation before bootstrap completes", async () => {
   const world = new TimelineWorld();
   world.sync.replaceVisibleAgentIds("workspace", ["agent-a"]);

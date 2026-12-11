@@ -614,6 +614,8 @@ interface SessionStoreActions {
       acknowledgedClientMessageIds: string[];
     },
   ) => void;
+  /** Drops loaded timelines back to never-loaded; the agents stay in the directory. */
+  evictAgentTimeline: (serverId: string, agentIds: readonly string[]) => void;
 
   // Initializing agents
   setInitializingAgents: (
@@ -1536,6 +1538,41 @@ export const useSessionStore = create<SessionStore>()(
                 agentAuthoritativeHistoryApplied: nextAuthoritative,
                 agentHistorySyncGeneration: nextSyncGeneration,
                 messageSubmissions,
+              },
+            },
+          };
+        });
+      },
+
+      evictAgentTimeline: (serverId, agentIds) => {
+        set((prev) => {
+          const session = prev.sessions[serverId];
+          if (!session) return prev;
+          const withoutAgents = <T>(current: Map<string, T>): Map<string, T> => {
+            if (!agentIds.some((agentId) => current.has(agentId))) return current;
+            const next = new Map(current);
+            for (const agentId of agentIds) next.delete(agentId);
+            return next;
+          };
+          return {
+            ...prev,
+            sessions: {
+              ...prev.sessions,
+              [serverId]: {
+                ...session,
+                agentStreamTail: withoutAgents(session.agentStreamTail),
+                agentStreamHead: withoutAgents(session.agentStreamHead),
+                agentTimelineCursor: withoutAgents(session.agentTimelineCursor),
+                agentTimelineHasOlder: withoutAgents(session.agentTimelineHasOlder),
+                agentTimelineHasNewer: withoutAgents(session.agentTimelineHasNewer),
+                agentTimelineOlderFetchInFlight: withoutAgents(
+                  session.agentTimelineOlderFetchInFlight,
+                ),
+                agentAuthoritativeHistoryApplied: withoutAgents(
+                  session.agentAuthoritativeHistoryApplied,
+                ),
+                // An agent with no generation reads as never synchronized, like one never opened.
+                agentHistorySyncGeneration: withoutAgents(session.agentHistorySyncGeneration),
               },
             },
           };
