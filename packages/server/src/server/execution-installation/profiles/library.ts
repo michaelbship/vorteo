@@ -164,8 +164,10 @@ function legacyWorkflow(input: {
   const defaults = group.defaults as Record<string, unknown>;
   const record = workflow as Record<string, unknown>;
   for (const key of Object.keys(record)) {
-    // Values the group supplies stay inherited unless the stored workflow already set them.
-    if (prior && key in prior) continue;
+    // Values the group supplies stay inherited unless the stored workflow already set them. A
+    // model is never dropped: a profile with no model of its own has none in the list, so a
+    // model here is one the owner pinned, even when it equals the group's default model.
+    if (key === "model" || (prior && key in prior)) continue;
     if (key in defaults && isDeepStrictEqual(defaults[key], record[key])) delete record[key];
   }
   if (isDeepStrictEqual(record.featureValues, {})) delete record.featureValues;
