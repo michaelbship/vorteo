@@ -33,6 +33,7 @@ import {
   type WorkspaceServiceSummary,
 } from "@/components/sidebar/workspace-meta-row";
 import { WorkspaceHoverCard } from "@/components/workspace-hover-card";
+import { useRetainedPanelActive } from "@/components/retained-panel";
 import type { HostBadgeModel } from "@/hosts/appearance";
 import type { SidebarWorkspaceEntry } from "@/hooks/use-sidebar-workspaces-list";
 import {
@@ -121,6 +122,18 @@ export function SidebarWorkspaceRowFrame({
   );
 }
 
+/**
+ * Rows in a collapsed group or an inactive panel stay mounted, so a row asks the host for each
+ * task's queue and sub-agents only once it is first shown. It keeps them afterwards: hiding the
+ * row again must not unsubscribe and ask again when it reopens.
+ */
+function useRowShown(): boolean {
+  const active = useRetainedPanelActive();
+  const [shown, setShown] = useState(active);
+  if (active && !shown) setShown(true);
+  return shown;
+}
+
 function WorkspaceActivityBadges({
   serverId,
   workspaceId,
@@ -130,12 +143,13 @@ function WorkspaceActivityBadges({
   workspaceId: string;
   visible: boolean;
 }) {
+  const shown = useRowShown();
   if (!visible) return null;
   return (
     <>
       <WorkspaceOpenQuestionCount serverId={serverId} workspaceId={workspaceId} />
-      <WorkspaceQueueCount serverId={serverId} workspaceId={workspaceId} />
-      <WorkspaceSubagentCount serverId={serverId} workspaceId={workspaceId} />
+      <WorkspaceQueueCount serverId={serverId} workspaceId={workspaceId} shown={shown} />
+      <WorkspaceSubagentCount serverId={serverId} workspaceId={workspaceId} shown={shown} />
     </>
   );
 }

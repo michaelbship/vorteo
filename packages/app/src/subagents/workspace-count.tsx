@@ -12,7 +12,12 @@ import {
 } from "./select";
 import { refreshProviderSubagents, useProviderSubagentStore } from "./provider-store";
 
-export function useWorkspaceSubagentCount(serverId: string, workspaceId: string): number {
+/** `shown` false leaves the row's sub-agent lists unrequested until it turns true; see the sidebar row. */
+export function useWorkspaceSubagentCount(
+  serverId: string,
+  workspaceId: string,
+  shown = true,
+): number {
   const pending = usePendingArchiveAgentIds(serverId);
   const parents = useSessionStore(
     useShallow((state) => {
@@ -61,21 +66,23 @@ export function useWorkspaceSubagentCount(serverId: string, workspaceId: string)
     ),
   );
   useEffect(() => {
-    if (!client || !supported) return;
+    if (!client || !supported || !shown) return;
     for (const parent of parents)
       void refreshProviderSubagents(client, serverId, parent).catch(() => undefined);
-  }, [client, supported, serverId, parents]);
+  }, [client, supported, shown, serverId, parents]);
   return managedCount + providerCount;
 }
 
 export function WorkspaceSubagentCount({
   serverId,
   workspaceId,
+  shown,
 }: {
   serverId: string;
   workspaceId: string;
+  shown: boolean;
 }) {
-  const count = useWorkspaceSubagentCount(serverId, workspaceId);
+  const count = useWorkspaceSubagentCount(serverId, workspaceId, shown);
   return count ? (
     <CountBadge
       label={`A${count}`}
