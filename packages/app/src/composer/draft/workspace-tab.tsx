@@ -1,5 +1,8 @@
 import { queryClient } from "@/data/query-client";
-import { rememberLaunchedProfile } from "@/create-agent-preferences/last-used-profile";
+import {
+  launchedProfile,
+  rememberLaunchedProfile,
+} from "@/create-agent-preferences/last-used-profile";
 import { transferTaskAttachments } from "@/task-environments/attachments";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { useTaskEnvironment } from "@/task-environments/use-task-environment";
@@ -228,7 +231,8 @@ async function submitDraftCreateRequest(input: {
   };
   const creation = useWorkspaceDraftSubmissionStore.getState().creationByDraftId[input.draftId];
   const result = creation ? await creation.retry(options) : await client.createAgent(options);
-  void rememberLaunchedProfile(queryClient, config.profileId, provider);
+  // What the daemon created, which routing may have put on another account or profile.
+  void rememberLaunchedProfile(queryClient, ...launchedProfile(result, config.profileId, provider));
 
   return {
     agentId: result.id,

@@ -38,10 +38,26 @@ export interface LastUsedProfileStorage {
 export async function readLastUsedProfile(
   storage: LastUsedProfileStorage = AsyncStorage,
 ): Promise<LastUsedProfile> {
+  if (await storesLaterVersion(storage)) return EMPTY;
   return (
     (await readValidatedJson(storage, LAST_USED_PROFILE_STORAGE_KEY, LastUsedProfileSchema)) ??
     EMPTY
   );
+}
+
+/**
+ * A value written by a later app (a version above 1). This app reads it as nothing remembered
+ * and never writes over it, so a rollback does not erase what the later app keeps.
+ */
+async function storesLaterVersion(storage: LastUsedProfileStorage): Promise<boolean> {
+  const raw = await storage.getItem(LAST_USED_PROFILE_STORAGE_KEY).catch(() => null);
+  if (!raw) return false;
+  try {
+    const version = (JSON.parse(raw) as { version?: unknown } | null)?.version;
+    return typeof version === "number" && version > 1;
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -54,6 +70,7 @@ export async function recordLastUsedProfile(
   provider: string | undefined,
   storage: LastUsedProfileStorage = AsyncStorage,
 ): Promise<LastUsedProfile> {
+  if (await storesLaterVersion(storage)) return EMPTY;
   const current = await readLastUsedProfile(storage);
   const next: LastUsedProfile = { ...current, version: 1 };
   const halves: ("overall" | "subscription")[] =
@@ -99,4 +116,16 @@ export async function rememberLaunchedProfile(
   provider: string | undefined,
 ): Promise<void> {
   queryClient.setQueryData(QUERY_KEY, await recordLastUsedProfile(profileId, provider));
+}
+
+/**
+ * The profile and account the daemon actually created. A daemon that predates the profile field
+ * on the created agent omits it; then the request's profile stands.
+ */
+export function launchedProfile(
+  created: { provider?: string; profile?: { id: string } } | null | undefined,
+  requestedProfileId: string | undefined,
+  requestedProvider: string | undefined,
+): [profileId: string | undefined, provider: string | undefined] {
+  return [created?.profile?.id ?? requestedProfileId, created?.provider ?? requestedProvider];
 }

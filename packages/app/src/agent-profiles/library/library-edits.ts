@@ -6,6 +6,7 @@ import {
   type ProfileModelEntry,
 } from "@getpaseo/protocol/agent-profile";
 import { sharedProfileType } from "@getpaseo/protocol/profile-library-migration";
+import type { AgentProfileValue } from "../internal/profile-form-model";
 
 /**
  * Pure edits for the Settings > Profiles editor. Every model change goes through
@@ -193,4 +194,51 @@ export function addModelChoices(
     choices.push({ provider, label: `New ${name} model` });
   }
   return choices;
+}
+
+/** Which part of a profile the reused profile page is editing. */
+export type SubEditorTarget = { kind: "details" } | { kind: "model"; index: number } | null;
+
+export const WIDE_FIELDS = [
+  "name",
+  "nickname",
+  "icon",
+  "color",
+  "notes",
+  "instructions",
+  "skillPolicy",
+  "workerProfileId",
+  "workerProfileIds",
+  "workerAccount",
+  "maxWorkers",
+  "uncappedWorkers",
+  "excludedEnvironments",
+] as const satisfies readonly (keyof ProfileWideFields)[];
+
+export function modelFields(value: AgentProfileValue): Partial<ProfileModelEntry> {
+  return {
+    provider: value.provider,
+    model: value.model ?? "",
+    modeId: value.modeId ?? "",
+    thinkingOptionId: value.thinkingOptionId ?? "",
+    ...(value.featureValues ? { featureValues: value.featureValues } : {}),
+  };
+}
+
+/**
+ * What a save from the reused profile page changes. "Edit details" changes only the
+ * profile-wide fields, never a model and never an account id; a model's page changes that model.
+ */
+export function applySubEditorSave(
+  profile: AgentProfile,
+  target: SubEditorTarget,
+  index: number,
+  value: AgentProfileValue,
+): AgentProfile {
+  if (target?.kind === "details") {
+    const fields: Record<string, unknown> = {};
+    for (const key of WIDE_FIELDS) fields[key] = value[key];
+    return updateProfileFields(profile, fields as Partial<ProfileWideFields>);
+  }
+  return updateModel(profile, index, modelFields(value));
 }

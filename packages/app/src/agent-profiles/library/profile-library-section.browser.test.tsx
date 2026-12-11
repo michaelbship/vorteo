@@ -3,6 +3,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, expect, test, vi } from "vitest";
 import { page } from "vitest/browser";
+import { Dimensions } from "react-native";
 import {
   profileModels,
   withProfileModels,
@@ -189,6 +190,9 @@ async function mount(width: number, height: number) {
   // so wait for it and announce it before mounting.
   await expect.poll(() => window.innerWidth).toBe(width);
   window.dispatchEvent(new Event("resize"));
+  // The section picks list-or-editor from this width on its first render; mount only once the
+  // width it reads is the new one.
+  await expect.poll(() => Dimensions.get("window").width).toBe(width);
   container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
@@ -306,4 +310,101 @@ test("a new Claude model names the provider type, so the account order decides t
   const worker = stored().profiles.find((p) => p.id === "shared-profile/codex/fast-worker")!;
   expect(profileModels(worker).at(-1)).toEqual({ provider: "claude" });
   await page.screenshot({ path: `${CAPTURES}-8-new-claude-model.png` });
+});
+
+// S5: two tabs edit the same profile. The second save must not overwrite the first.
+const TAB_STYLE = { flex: 1 };
+async function mountTwo(width: number, height: number) {
+  vi.stubGlobal("React", React);
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  await page.viewport(width, height);
+  await expect.poll(() => window.innerWidth).toBe(width);
+  window.dispatchEvent(new Event("resize"));
+  // The section picks list-or-editor from this width on its first render; mount only once the
+  // width it reads is the new one.
+  await expect.poll(() => Dimensions.get("window").width).toBe(width);
+  container = document.createElement("div");
+  container.style.display = "flex";
+  container.style.gap = "16px";
+  document.body.appendChild(container);
+  root = createRoot(container);
+  const cache = () => new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  await act(async () => {
+    root!.render(
+      <>
+        <div style={TAB_STYLE} data-testid="tab-a">
+          <QueryClientProvider client={cache()}>
+            <ProfileLibrarySection serverId="srv_demo" />
+          </QueryClientProvider>
+        </div>
+        <div style={TAB_STYLE} data-testid="tab-b">
+          <QueryClientProvider client={cache()}>
+            <ProfileLibrarySection serverId="srv_demo" />
+          </QueryClientProvider>
+        </div>
+      </>,
+    );
+  });
+}
+
+async function sameProfileEditedTwice(label: string) {
+  const tabA = page.getByTestId("tab-a");
+  const tabB = page.getByTestId("tab-b");
+  // Tab B moves Astra first on Planner and saves.
+  await tabB.getByTestId("profile-model-1").getByRole("button", { name: "Move up" }).click();
+  await tabB.getByTestId("profile-library-save").click();
+  await expect.poll(() => fake.saves).toBe(1);
+  const savedByB = structuredClone(stored().profiles[0]!);
+  expect(profileModels(savedByB)[0]?.model).toBe("astra");
+  // Tab A sees no edit of its own: nothing to save, but it knows Planner changed elsewhere.
+  await expect.element(tabA.getByTestId("profile-library-save")).toBeDisabled();
+  await expect.element(tabA.getByTestId("profile-library-load-latest")).toBeVisible();
+  // Tab A edits its stale copy and tries to save: refused, nothing written.
+  await tabA.getByTestId("profile-model-2").getByRole("button", { name: "Move up" }).click();
+  await tabA.getByTestId("profile-library-save").click();
+  await expect
+    .element(tabA.getByTestId("profile-library-message"))
+    .toHaveTextContent(/changed elsewhere since you opened it/i);
+  expect(fake.saves).toBe(1);
+  expect(stored().profiles[0]).toEqual(savedByB);
+  await page.screenshot({ path: `${CAPTURES}-${label}-changed-elsewhere.png` });
+  // Tab A loads the latest version and makes its change again on top: both changes survive.
+  await tabA.getByTestId("profile-library-load-latest").click();
+  await expect.element(tabA.getByTestId("profile-library-save")).toBeDisabled();
+  await tabA.getByTestId("profile-model-2").getByRole("button", { name: "Move up" }).click();
+  await tabA.getByTestId("profile-library-save").click();
+  await expect.poll(() => fake.saves).toBe(2);
+  expect(profileModels(stored().profiles[0]!).map((entry) => entry.model)).toEqual([
+    "astra",
+    "neon",
+    "fable-5.2",
+  ]);
+  // After its own save, tab A is clean again and does not call its own change "elsewhere".
+  await expect.element(tabA.getByTestId("profile-library-save")).toBeDisabled();
+  await expect.element(tabA.getByTestId("profile-library-load-latest")).not.toBeInTheDocument();
+}
+
+test("wide: two editors on the same profile; the second save does not overwrite the first", async () => {
+  fake.library = seed();
+  fake.revision = 1;
+  fake.saves = 0;
+  await mountTwo(1600, 900);
+  await expect
+    .element(page.getByTestId("tab-a").getByTestId("profile-library-editor"))
+    .toBeVisible();
+  await sameProfileEditedTwice("9-wide");
+});
+
+test("phone: two editors on the same profile; the second save does not overwrite the first", async () => {
+  fake.library = seed();
+  fake.revision = 1;
+  fake.saves = 0;
+  await mountTwo(390, 844);
+  for (const tab of ["tab-a", "tab-b"]) {
+    await page
+      .getByTestId(tab)
+      .getByTestId("profile-library-row-shared-profile/claude/planner")
+      .click();
+  }
+  await sameProfileEditedTwice("10-phone");
 });

@@ -1,6 +1,6 @@
 ### Features
 
-- A brand-new install can start a thread straight away: with nothing used yet on this device, a new thread starts on the first account in the owner's account order, on that account's own default model and settings, and Send works without choosing anything. A device that has used a provider before keeps starting on it, and a workspace default account still wins.
+- A brand-new install can start a thread straight away: with nothing used yet on this device, a new thread starts on the first account in the owner's account order, on that account's own default model and settings, and Send works without choosing anything. A device that has used a provider before keeps starting on it. A workspace default account sets the account; the remembered profile still comes first there, then that account's default profile.
 
 ### Known limitations
 

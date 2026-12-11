@@ -17,6 +17,7 @@ import {
   replaceProfile,
   updateModel,
   updateProfileFields,
+  applySubEditorSave,
 } from "./library-edits";
 
 const planner: AgentProfile = {
@@ -156,5 +157,37 @@ describe("Add a model choices", () => {
       { provider: "codex", label: "New Codex model" },
       { provider: "gateway-account-studio", label: "New Studio model" },
     ]);
+  });
+});
+
+describe('"Edit details" saves (S9)', () => {
+  // What the reused profile page hands back: the edited name, and its model section as shown,
+  // whose Provider picker lists account ids.
+  const fromPage = {
+    ...planner,
+    name: "Planner (renamed)",
+    provider: "claude-work",
+    model: "fable-5.2",
+    modeId: "default",
+    thinkingOptionId: "",
+  };
+
+  it("changes only the profile-wide fields, never model 1 or an account id", () => {
+    const saved = applySubEditorSave(planner, { kind: "details" }, 0, fromPage as never);
+    expect(saved.name).toBe("Planner (renamed)");
+    expect(profileModels(saved)).toEqual(profileModels(planner));
+    expect(JSON.stringify(saved)).not.toContain("claude-work");
+  });
+
+  it("a model's own page still changes that model", () => {
+    const saved = applySubEditorSave(planner, { kind: "model", index: 1 }, 1, {
+      ...fromPage,
+      provider: "codex",
+      model: "astra",
+      modeId: "full-access",
+      thinkingOptionId: "low",
+    } as never);
+    expect(profileModels(saved)[1]).toMatchObject({ provider: "codex", thinkingOptionId: "low" });
+    expect(profileModels(saved)[0]).toEqual(profileModels(planner)[0]);
   });
 });

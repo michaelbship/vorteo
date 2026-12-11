@@ -2048,10 +2048,13 @@ export function DraftAgentControls({
   const { preferences: newThreadPreferences } = useFormPreferences();
   const newThreadSetting = newThreadPreferences.newThreadProvider;
   const appliedDefaultRef = useRef<string | null>(null);
+  // The server and account this draft started on through the first-account rule, if it did.
+  const firstAccountStartRef = useRef<string | null>(null);
   // Nothing used yet on this device: the first account in the owner's order, on its defaults.
   useEffect(() => {
     if (!presetPicker?.applyAccountDefaults || selectedProvider || selectedProfileId) return;
-    // A workspace default account is the owner's own choice and wins (the effect below).
+    // A workspace default account is the owner's own choice; the effect below starts the draft
+    // there, on the remembered profile if there is one, else that account's default profile.
     if (isModelLoading || settingsLoading || lastUsedLoading) return;
     if (settings.workspaceDefaults.account) return;
     const start = newThreadStartFor(accountOrder, {
@@ -2064,7 +2067,10 @@ export function DraftAgentControls({
     if (appliedDefaultRef.current === key) return;
     appliedDefaultRef.current = key;
     if (start.kind === "profile") presetPicker.applyProfile(start.profileId, {});
-    else presetPicker.applyAccountDefaults(start.provider);
+    else {
+      firstAccountStartRef.current = `${modelSelectorServerId}:${start.provider}`;
+      presetPicker.applyAccountDefaults(start.provider);
+    }
   }, [
     accountOrder,
     isModelLoading,
@@ -2085,6 +2091,9 @@ export function DraftAgentControls({
     if (lastUsedLoading) return;
     const defaults = settings.workspaceDefaults;
     if (!selectedProvider && !defaults.account) return;
+    // A first session started on the first account's own defaults (option C); a profile here
+    // would replace them. Once the owner changes account, that account's default applies.
+    if (firstAccountStartRef.current === `${modelSelectorServerId}:${selectedProvider}`) return;
     const remembered = rememberedProfileId(
       lastUsedProfileFor(lastUsed, newThreadSetting),
       presetPicker.rows,

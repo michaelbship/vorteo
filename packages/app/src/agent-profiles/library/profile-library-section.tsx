@@ -1,7 +1,7 @@
 import { resolveProviderType } from "@getpaseo/protocol/provider-preferences";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { isPayPerUseProvider } from "@/create-agent-preferences/preferences";
-import { useCallback, useMemo, useState, type ReactElement } from "react";
+import { useCallback, useMemo, useState, type ReactElement, type ReactNode } from "react";
 import { Text, useWindowDimensions, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import {
@@ -38,9 +38,8 @@ import {
   removeModel,
   removeModelBlocker,
   replaceProfile,
-  updateModel,
-  updateProfileFields,
-  type ProfileWideFields,
+  applySubEditorSave,
+  type SubEditorTarget,
 } from "./library-edits";
 
 const WIDE_LAYOUT = 900;
@@ -215,40 +214,67 @@ function ProfileListRow(props: {
   );
 }
 
-type EditorTarget = { kind: "details" } | { kind: "model"; index: number } | null;
+type EditorTarget = SubEditorTarget;
 
 function ProfileEditor(
   props: ViewProps & { profile: AgentProfile; onBack: (() => void) | undefined },
 ): ReactElement {
+  // The copy the owner's draft started from. The list refetches every few seconds, so
+  // `props.profile` is the latest copy; comparing with it would count other tabs' edits as the
+  // owner's, and saving over it would lose them.
+  const [base, setBase] = useState(props.profile);
   const [draft, setDraft] = useState(props.profile);
   const [target, setTarget] = useState<EditorTarget>(null);
   const [message, setMessage] = useState<string | undefined>();
   const [saving, setSaving] = useState(false);
   const { entries } = useProvidersSnapshot(props.serverId, { cwd: null });
   const typeOf = useProviderTypeOf(props.serverId);
-  const dirty = JSON.stringify(draft) !== JSON.stringify(props.profile);
+  const dirty = !sameProfile(draft, base);
+  const changedElsewhere = !sameProfile(props.profile, base);
   const isDefault = props.library.defaultProfileId === draft.id;
 
+  /** Saves the list; the list as stored when the coordinator took it, else null. */
   const run = useCallback(
-    async (next: ProfileLibrary) => {
+    async (next: ProfileLibrary): Promise<ProfileLibrary | null> => {
       setSaving(true);
       setMessage(undefined);
       try {
-        await props.save(props.revision, next);
+        return storedLibrary(await props.save(props.revision, next)) ?? next;
       } catch (error) {
         setMessage(saveErrorMessage(error));
+        return null;
       } finally {
         setSaving(false);
       }
     },
     [props],
   );
-  // Saves apply the owner's draft on top of the latest list, so an older app's edit to
-  // another profile survives a conflict.
-  const saveDraft = useCallback(
-    () => void run(replaceProfile(props.library, draft)),
-    [run, props.library, draft],
+  // Once saved, the copy as stored is what later edits start from.
+  const saveAndRebase = useCallback(
+    async (profile: AgentProfile) => {
+      const stored = await run(replaceProfile(props.library, profile));
+      const saved = stored ? findProfile(stored, profile.id) : undefined;
+      if (!saved) return;
+      setBase(saved);
+      setDraft(saved);
+    },
+    [run, props.library],
   );
+  // Saves apply the owner's draft on top of the latest list, so an edit to another profile
+  // elsewhere survives. An edit to this same profile elsewhere is never overwritten: the owner
+  // sees it and starts again from the latest copy.
+  const saveDraft = useCallback(() => {
+    if (changedElsewhere) {
+      setMessage(PROFILE_CHANGED_ELSEWHERE);
+      return;
+    }
+    void saveAndRebase(draft);
+  }, [draft, changedElsewhere, saveAndRebase]);
+  const loadLatest = useCallback(() => {
+    setBase(props.profile);
+    setDraft(props.profile);
+    setMessage(undefined);
+  }, [props.profile]);
   const setDefault = useCallback(
     () => void run(makeDefault(props.library, draft.id)),
     [run, props.library, draft.id],
@@ -285,6 +311,11 @@ function ProfileEditor(
           {message}
         </Text>
       ) : null}
+      {changedElsewhere ? (
+        <Button variant="ghost" onPress={loadLatest} testID="profile-library-load-latest">
+          Load the latest version
+        </Button>
+      ) : null}
       <View style={styles.actions}>
         <Button onPress={saveDraft} disabled={!dirty || saving} testID="profile-library-save">
           Save
@@ -312,6 +343,21 @@ function ProfileEditor(
       />
     </View>
   );
+}
+
+/** Shown instead of saving when this profile itself changed elsewhere since the owner opened it. */
+export const PROFILE_CHANGED_ELSEWHERE =
+  "This profile was changed elsewhere since you opened it. Nothing was saved. Load the latest version, then make your change again.";
+
+/** The shared list in a save's answer, when the answer carries one. */
+function storedLibrary(answer: unknown): ProfileLibrary | undefined {
+  const library = (answer as { profileLibrary?: ProfileLibrary } | null | undefined)
+    ?.profileLibrary;
+  return library && Array.isArray(library.profiles) ? library : undefined;
+}
+
+function sameProfile(left: AgentProfile, right: AgentProfile): boolean {
+  return JSON.stringify(left) === JSON.stringify(right);
 }
 
 function saveErrorMessage(error: unknown): string {
@@ -547,35 +593,10 @@ function DetailsCard({ profile, onEdit }: { profile: AgentProfile; onEdit: () =>
   );
 }
 
-const WIDE_FIELDS = [
-  "name",
-  "nickname",
-  "icon",
-  "color",
-  "notes",
-  "instructions",
-  "skillPolicy",
-  "workerProfileId",
-  "workerProfileIds",
-  "workerAccount",
-  "maxWorkers",
-  "uncappedWorkers",
-  "excludedEnvironments",
-] as const satisfies readonly (keyof ProfileWideFields)[];
-
-function modelFields(value: AgentProfileValue): Partial<ProfileModelEntry> {
-  return {
-    provider: value.provider,
-    model: value.model ?? "",
-    modeId: value.modeId ?? "",
-    thinkingOptionId: value.thinkingOptionId ?? "",
-    ...(value.featureValues ? { featureValues: value.featureValues } : {}),
-  };
-}
-
 // KNOWN-LIMITATION(details-edit-first-model): "Edit details" opens today's whole profile page,
-// whose model section edits the profile's first model; accepted because it reuses the tested
-// form instead of a second copy of its fields; to close: give the page a details-only scope.
+// which still shows the first model's fields; a details save keeps only the profile-wide fields
+// and the page says so under the model fields; accepted because it reuses the tested form
+// instead of a second copy of its fields; to close: give the page a details-only scope.
 /**
  * Reuses today's profile page. Details: the whole form, whose model section is the first
  * model. One model: the same page in its model-only ("defaults") scope.
@@ -601,13 +622,7 @@ function ProfileSubEditor(props: {
   }, [profile, entry]);
   const apply = useCallback(
     async (value: AgentProfileValue) => {
-      let next = updateModel(profile, index, modelFields(value));
-      if (target?.kind === "details") {
-        const fields: Record<string, unknown> = {};
-        for (const key of WIDE_FIELDS) fields[key] = value[key];
-        next = updateProfileFields(next, fields as Partial<ProfileWideFields>);
-      }
-      onChange(next);
+      onChange(applySubEditorSave(profile, target, index, value));
       onClose();
     },
     [profile, index, target, onChange, onClose],
@@ -628,7 +643,17 @@ function ProfileSubEditor(props: {
       onBack={onClose}
       onSave={apply}
       sharedScope={scope}
+      modelDetails={target.kind === "details" ? detailsModelNote : undefined}
     />
+  );
+}
+
+/** Under the model fields of "Edit details": they are not what this page saves. */
+function detailsModelNote(): ReactNode {
+  return (
+    <Text style={settingsStyles.rowHint} testID="profile-library-details-model-note">
+      Models are edited in their own rows. Model changes on this page are not saved.
+    </Text>
   );
 }
 
