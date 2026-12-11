@@ -145,6 +145,10 @@ async function launchFromSession(
     /** Runs beside the owner's create request (to move fake time while the launch waits). */
     whileLaunching?: () => Promise<void>;
     infoLogged?: unknown[][];
+    /** Fields of the owner's create request beyond provider, cwd and profile. */
+    request?: { accountChosenByOwner?: boolean; clientMessageId?: string };
+    /** The same request sent again (the app's retry), each after its own preparation. */
+    retries?: Array<() => void>;
   } = {},
 ) {
   const workdir = mkdtempSync(path.join(tmpdir(), "session-profile-route-"));
@@ -196,6 +200,35 @@ async function launchFromSession(
     featureValues,
   }));
   const emitted: unknown[] = [];
+  const ownerRequest = (requestId: string) => ({
+    type: "create_agent_request" as const,
+    requestId,
+    config: {
+      provider: "claude-work",
+      cwd,
+      profileId: setup.profileId,
+      ...(options.request?.accountChosenByOwner ? { accountChosenByOwner: true } : {}),
+    },
+    attachments: [],
+    ...(options.request?.clientMessageId
+      ? { clientMessageId: options.request.clientMessageId }
+      : {}),
+  });
+  /** What the app reads back: each create's status, error, and the created agent's account and profile. */
+  const replies = () =>
+    emitted.flatMap((message) => {
+      const payload = (message as { type?: string; payload?: Record<string, unknown> }).payload;
+      if ((message as { type?: string }).type !== "status" || !payload) return [];
+      if (payload.status !== "agent_created" && payload.status !== "agent_create_failed") return [];
+      const agent = payload.agent as { provider?: string; profile?: { id: string } } | undefined;
+      return [
+        {
+          status: payload.status,
+          ...(payload.error ? { error: payload.error } : {}),
+          ...(agent ? { provider: agent.provider, profileId: agent.profile?.id } : {}),
+        },
+      ];
+    });
   try {
     const session = new Session({
       workspaceRuntimeStore: createWorkspaceRuntimeStore(),
@@ -207,7 +240,8 @@ async function launchFromSession(
       principalId: "owner",
       clientType,
       permissions: OWNER_PERMISSIONS,
-      appVersion: null,
+      // A current app: it sees every account, as the message-id create path checks.
+      appVersion: "26.12.901",
       onMessage: (message) => emitted.push(message),
       logger: asSessionLogger(logger),
       downloadTokenStore: asDownloadTokenStore(),
@@ -261,25 +295,31 @@ async function launchFromSession(
         }),
     } as ConstructorParameters<typeof Session>[0]);
 
+    // As a connecting app does: its connection is registered with its app version, which the
+    // message-id create path reads to decide which accounts that client can see.
+    const connection = {};
+    session.updateClientCapabilities(null, connection, "26.12.901");
     await Promise.all([
-      session.handleMessage({
-        type: "create_agent_request",
-        requestId: "req-owner-planner",
-        config: { provider: "claude-work", cwd, profileId: setup.profileId },
-        attachments: [],
-      }),
+      session.handleMessage(ownerRequest("req-owner-planner"), connection),
       options.whileLaunching?.(),
     ]);
+    for (const [index, prepare] of (options.retries ?? []).entries()) {
+      prepare();
+      await session.handleMessage(ownerRequest(`req-owner-retry-${index + 1}`), connection);
+    }
     if (options.asWorkerOfOwnerLaunch) {
       // The owner's thread then creates a worker through the same session, as a subagent does.
       const [parent] = agentManager.listAgents();
-      await session.handleMessage({
-        type: "create_agent_request",
-        requestId: "req-worker",
-        config: { provider: "claude-work", cwd, profileId: setup.profileId },
-        attachments: [],
-        callerAgentId: parent!.id,
-      });
+      await session.handleMessage(
+        {
+          type: "create_agent_request",
+          requestId: "req-worker",
+          config: { provider: "claude-work", cwd, profileId: setup.profileId },
+          attachments: [],
+          callerAgentId: parent!.id,
+        },
+        connection,
+      );
       const worker = agentManager.listAgents().find((agent) => agent.id !== parent!.id);
       expect(worker).toBeDefined();
       return {
@@ -295,10 +335,23 @@ async function launchFromSession(
     const failures = emitted.filter((message) =>
       JSON.stringify(message).includes("agent_create_failed"),
     );
-    if (options.reportFailures) return { created: created.length, failures };
+    if (options.reportFailures) {
+      await agentStorage.flush();
+      const stored = JSON.stringify(await agentStorage.list());
+      return {
+        created: created.length,
+        failures,
+        replies: replies(),
+        // The per-launch flag must reach neither a live agent's config nor its stored record.
+        flagKept:
+          created.some((agent) => "accountChosenByOwner" in (agent.config ?? {})) ||
+          stored.includes("accountChosenByOwner"),
+      };
+    }
     expect(failures).toEqual([]);
     expect(created).toHaveLength(1);
     return {
+      replies: replies(),
       provider: created[0]?.provider,
       model: created[0]?.config.model,
       modeId: created[0]?.config.modeId,
@@ -527,4 +580,76 @@ test("an account the profile cannot use, stuck loading, delays nothing", async (
   // Planner names only Claude: the Codex catalog is never waited for.
   expect(created).toMatchObject({ provider: "claude-home", model: OPUS });
   expect(asked).toEqual([]);
+});
+
+test("the create reply names the account and profile the launch ran on (what the app remembers)", async () => {
+  // Routed: Work is out of Opus, so Home runs it, and the reply says so.
+  const routed = await launchFromSession("mobile");
+  expect(routed.replies).toEqual([
+    { status: "agent_created", provider: "claude-home", profileId: plannerSetup.profileId },
+  ]);
+});
+
+test("after the routing deadline the reply names the account the app named and the profile", async () => {
+  let catalogAsked!: () => void;
+  const asked = new Promise<void>((resolve) => (catalogAsked = resolve));
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  try {
+    const unrouted = await launchFromSession(
+      "mobile",
+      {
+        ...plannerSetup,
+        turns: withCatalog(async () => [loadingEntry("claude-work"), loadingEntry("claude-home")]),
+        readCatalog: () => {
+          catalogAsked();
+          return new Promise(() => {});
+        },
+      },
+      {
+        whileLaunching: async () => {
+          await asked;
+          await vi.advanceTimersByTimeAsync(PROFILE_ROUTE_DEADLINE_MS);
+        },
+      },
+    );
+    expect(unrouted.replies).toEqual([
+      { status: "agent_created", provider: "claude-work", profileId: plannerSetup.profileId },
+    ]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("a retry of an owner-picked launch is judged like the first, and the pick is never stored", async () => {
+  // The app's retry resends the same message (same clientMessageId) with the owner's pick kept.
+  // Work is out of Opus: the first try and its retry both hold on Work, never moving to Home.
+  // Then Work has room again and the next retry runs there.
+  let workOpusUsed = 100;
+  const changing = {
+    ...turns,
+    readUsage: () => ({
+      fetchedAt: iso(-1),
+      providers: [claudeReading("claude-work", workOpusUsed), claudeReading("claude-home", 10)],
+    }),
+  } as unknown as AccountOrderTurnOptions;
+  const outcome = (await launchFromSession(
+    "mobile",
+    { ...plannerSetup, turns: changing },
+    {
+      reportFailures: true,
+      request: { accountChosenByOwner: true, clientMessageId: "msg-retry-1" },
+      retries: [() => {}, () => (workOpusUsed = 10)],
+    },
+  )) as { created: number; replies: Array<Record<string, unknown>>; flagKept: boolean };
+  expect(outcome.replies).toHaveLength(3);
+  expect(outcome.replies[0]).toMatchObject({ status: "agent_create_failed" });
+  expect(String(outcome.replies[0]!.error)).toContain("Work");
+  expect(outcome.replies[1]).toEqual(outcome.replies[0]);
+  expect(outcome.replies[2]).toEqual({
+    status: "agent_created",
+    provider: "claude-work",
+    profileId: plannerSetup.profileId,
+  });
+  expect(outcome.created).toBe(1);
+  expect(outcome.flagKept).toBe(false);
 });

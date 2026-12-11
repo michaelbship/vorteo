@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   LAST_USED_PROFILE_STORAGE_KEY,
+  launchedProfile,
   lastUsedProfileFor,
   readLastUsedProfile,
   recordLastUsedProfile,
@@ -79,5 +80,44 @@ describe("last used overall or on a subscription", () => {
       lastUsedProfileFor(lastUsed, "overall"),
       lastUsedProfileFor(lastUsed, "subscription"),
     ]).toEqual(["p-sub", "p-gateway", "p-sub"]);
+  });
+});
+
+describe("a later app's last-used value (N12)", () => {
+  it("is left untouched: read as nothing remembered, and never written over", async () => {
+    const later = JSON.stringify({
+      version: 2,
+      overall: "shared-profile/claude/planner",
+      extra: 1,
+    });
+    const storage = memoryStorage({ [LAST_USED_PROFILE_STORAGE_KEY]: later });
+    expect(await readLastUsedProfile(storage)).toEqual({ version: 1 });
+    await recordLastUsedProfile("shared-profile/codex/fast-worker", "codex", storage);
+    expect(storage.items.get(LAST_USED_PROFILE_STORAGE_KEY)).toBe(later);
+  });
+});
+
+describe("what a launch remembers (S4)", () => {
+  it("records the account and profile the daemon created, not the request's", () => {
+    // The composer asked for Work; routing created the agent on Home, on the same profile.
+    expect(
+      launchedProfile(
+        { provider: "claude-home", profile: { id: "shared-profile/claude/planner" } },
+        "shared-profile/claude/planner",
+        "claude-work",
+      ),
+    ).toEqual(["shared-profile/claude/planner", "claude-home"]);
+    // A gateway route created with no profile: the profile half is forgotten, as for any
+    // launch on an account's defaults.
+    expect(launchedProfile({ provider: "gateway-account-studio" }, undefined, "claude")).toEqual([
+      undefined,
+      "gateway-account-studio",
+    ]);
+  });
+
+  it("keeps the request's profile when an older daemon omits it on the created agent", () => {
+    expect(
+      launchedProfile({ provider: "claude-work" }, "shared-profile/claude/planner", "claude-work"),
+    ).toEqual(["shared-profile/claude/planner", "claude-work"]);
   });
 });

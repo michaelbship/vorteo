@@ -66,3 +66,19 @@ describe("profile library requests", () => {
     );
   });
 });
+
+describe("the save contract with the coordinator (S6)", () => {
+  it("says changed elsewhere for a 409 and shows a sharing refusal's sentence as is", async () => {
+    const save = { expectedRevision: 4, library };
+    await expect(
+      requestProfileLibrary(save, reply(409, { error: "Revision 3 is stale" })),
+    ).rejects.toBeInstanceOf(ProfileLibraryChanged);
+    const sentence = "Update every environment before changing a worker team.";
+    const refused = requestProfileLibrary(
+      save,
+      reply(400, { error: sentence, code: "profile_sharing_refused" }),
+    );
+    await expect(refused).rejects.toBeInstanceOf(ProfileLibraryRefused);
+    await expect(refused).rejects.toThrow(sentence);
+  });
+});

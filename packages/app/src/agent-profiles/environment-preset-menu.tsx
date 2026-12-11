@@ -1,3 +1,4 @@
+import { pressedAccount, withPressedAccount } from "./internal/owner-account-choice";
 import { isProviderSelectable, areProvidersDetecting } from "./provider-availability";
 import { resolveProviderType } from "@getpaseo/protocol/provider-preferences";
 import { useAppSettings } from "@/hooks/use-settings";
@@ -209,10 +210,13 @@ export function EnvironmentPresetMenu(props: EnvironmentPresetMenuProps) {
     (id: string) => setInspectedByServer((current) => ({ ...current, [serverId ?? ""]: id })),
     [serverId],
   );
+  // The account the owner pressed in this menu, if any. A profile applied on that account (the
+  // account menu's Activate, or a press in the inline list) is the owner's choice of account.
+  const pressedProvider = pressedAccount(accountByServer, serverId);
   const apply = useCallback(
     (id: string, choices?: LaunchChoices) => {
       if (sameEnvironment) {
-        props.onApply(id, choices);
+        props.onApply(id, withPressedAccount(choices, pressedProvider));
         return;
       }
       const profile = definitions?.find((item) => item.id === id);
@@ -226,7 +230,7 @@ export function EnvironmentPresetMenu(props: EnvironmentPresetMenuProps) {
         props.onClose();
       }
     },
-    [sameEnvironment, props, definitions, serverId],
+    [sameEnvironment, props, definitions, serverId, pressedProvider],
   );
   // Pressing "Use account defaults" is the owner choosing that account for this thread.
   const { applyAccountDefaults } = props.profiles;
