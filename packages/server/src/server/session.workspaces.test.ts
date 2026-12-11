@@ -4130,6 +4130,54 @@ test("a resumed read never continues with a later cursor's kept changes", async 
   );
 });
 
+// Only an updated_at sort can move an agent before the cursor; any other would repeat it.
+test("a created_at read whose kept pages expired lists each agent once", async () => {
+  const { directory, read } = createPagedAgentDirectory(7);
+  vi.useFakeTimers();
+  try {
+    const sort = [{ key: "created_at", direction: "desc" }];
+    const pages = [await read({ sort, page: { limit: 3 } })];
+    await vi.advanceTimersByTimeAsync(30_000);
+    // agent-0 was on the first page; streaming output raises its updatedAt, but created_at
+    // never changes, so it still sorts before the cursor.
+    directory.agents[0] = { ...directory.agents[0], updatedAt: new Date().toISOString() };
+    while (pages.at(-1)!.pageInfo.nextCursor) {
+      pages.push(
+        await read({ sort, page: { limit: 3, cursor: pages.at(-1)!.pageInfo.nextCursor } }),
+      );
+    }
+    // The CLI's fetchAllAgents (paseo ls, scope active, created_at desc) concatenates pages.
+    const ids = pages.flatMap((page) => agentIdsFromEntries(page.entries));
+    expect(ids).toEqual(directory.agents.map((agent) => agent.id));
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+// The moved check compares updatedAt with the daemon's wall clock, which can step back.
+test("a fallback still returns a moved agent after the clock steps back", async () => {
+  const { directory, read } = createPagedAgentDirectory(7);
+  vi.useFakeTimers();
+  try {
+    const pages = [await read({ sync: {}, pagedSync: true, page: { limit: 3 } })];
+    // Four other reads on this session (windows, CLI calls) push this read out of the store.
+    for (let index = 0; index < 4; index += 1) await read({ page: { limit: 3 } });
+    await vi.advanceTimersByTimeAsync(1_000);
+    // The wall clock steps back 5 s (NTP correction). Streamed output then raises agent-5's
+    // updatedAt to the corrected time: still far newer than every agent, so it sorts first.
+    vi.setSystemTime(Date.now() - 5_000);
+    directory.agents[5] = { ...directory.agents[5], updatedAt: new Date().toISOString() };
+    while (pages.at(-1)!.pageInfo.nextCursor) {
+      pages.push(await read({ page: { limit: 3, cursor: pages.at(-1)!.pageInfo.nextCursor } }));
+    }
+    expect(new Set(pages.flatMap((page) => agentIdsFromEntries(page.entries)))).toEqual(
+      new Set(directory.agents.map((agent) => agent.id)),
+    );
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 test("legacy unscoped fetch_agents keeps global workspace behavior", async () => {
   const session = createSessionForWorkspaceTests();
   const legacyRoot = path.resolve("/tmp/legacy");

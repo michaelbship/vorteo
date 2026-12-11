@@ -486,6 +486,10 @@ function beginAgentDeleteIfSupported(agentStorage: AgentStorage, agentId: string
 }
 
 const FETCH_AGENTS_SORT_KEYS = ["status_priority", "created_at", "updated_at", "title"] as const;
+// A paged read's fallback repeats agents updated this long before its cursor's projection too:
+// the daemon's wall clock can step back (NTP) between the projection and an agent's update.
+// A repeated agent costs the client nothing; a skipped one is removed when the read commits.
+const AGENT_PAGE_MOVED_CLOCK_MARGIN_MS = 10_000;
 
 export function resolveWaitForFinishError(options: {
   status: "permission" | "error" | "idle";
@@ -8456,11 +8460,15 @@ export class Session {
     const moved: FetchAgentsResponseEntry[] = [];
     // An agent changed since the projection this cursor came from may now sort before it, and
     // a rise in `updatedAt` alone (streamed output) reaches no subscriber. It comes with this
-    // page, so a client committing the read as the whole directory never drops it.
-    const startedAt = parseAgentPageProjectedAt(cursorToken);
+    // page, so a client committing the read as the whole directory never drops it. Only
+    // a sort that includes `updated_at` moves such an agent; any other would list it twice.
+    const startedAt = sort.some((spec) => spec.key === "updated_at")
+      ? parseAgentPageProjectedAt(cursorToken)
+      : null;
+    const movedSince = startedAt === null ? null : startedAt - AGENT_PAGE_MOVED_CLOCK_MARGIN_MS;
     for (const entry of listed) {
       if (this.agentsPager.compareWithCursor(entry.agent, cursor, sort) > 0) entries.push(entry);
-      else if (startedAt !== null && Date.parse(entry.agent.updatedAt) >= startedAt) {
+      else if (movedSince !== null && Date.parse(entry.agent.updatedAt) >= movedSince) {
         moved.push(entry);
       }
     }

@@ -17,7 +17,8 @@ export async function fetchAllAgents(
   client: AgentDirectoryClient,
   options: Omit<FetchAgentsOptions, "page" | "sort" | "subscribe"> = {},
 ): Promise<AgentSnapshotPayload[]> {
-  const agents: AgentSnapshotPayload[] = [];
+  // A daemon may repeat an agent on a later page; the later copy is newer.
+  const agents = new Map<string, AgentSnapshotPayload>();
   let cursor: string | undefined;
   // createdAt never changes, so agents cannot move past the cursor while the pages are read.
   do {
@@ -26,8 +27,8 @@ export async function fetchAllAgents(
       sort: [{ key: "created_at", direction: "desc" }],
       page: { limit: 200, ...(cursor ? { cursor } : {}) },
     });
-    agents.push(...payload.entries.map((entry) => entry.agent));
+    for (const { agent } of payload.entries) agents.set(agent.id, agent);
     cursor = payload.pageInfo.nextCursor ?? undefined;
   } while (cursor);
-  return agents;
+  return [...agents.values()];
 }
