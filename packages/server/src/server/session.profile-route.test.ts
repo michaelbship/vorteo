@@ -1425,3 +1425,25 @@ test("a removed gateway through admission, neither in settings nor registered: t
     },
   ]);
 });
+
+// Review N1 (rapid-next, 11 December): a launch that carries no profile cannot run on a paused
+// gateway's kept key either. The installation's provider admission refuses an account the
+// installation does not bind on this server, before anything launches.
+test("paused gateway, a create with no profile: refused by provider admission, nothing launched", async () => {
+  const outcome = (await launchFromSession(
+    "mobile",
+    { ...inheritSetup(), unbound: [GATEWAY] },
+    {
+      viaAdmission: true,
+      reportFailures: true,
+      request: { provider: GATEWAY, withoutProfile: true },
+    },
+  )) as { created: number; replies: Array<Record<string, unknown>> };
+  expect(outcome.created).toBe(0);
+  expect(outcome.replies).toEqual([
+    {
+      status: "agent_create_failed",
+      error: "The provider needs a unique shared catalog binding in this environment.",
+    },
+  ]);
+});
