@@ -4,7 +4,7 @@ import {
   localInstallationProvider,
 } from "@getpaseo/protocol/installation-settings";
 import type { MutableDaemonConfig, ProviderUsage } from "@getpaseo/protocol/messages";
-import { safeProviderType } from "../../system-project/launch-selection.js";
+import { primaryConnection, safeProviderType } from "../../system-project/launch-selection.js";
 import { usageForLaunchModel } from "../account-pool/model-windows.js";
 import type { ProviderSnapshotEntry } from "../agent-sdk-types.js";
 import { destinationStop, offersModel, type AccountOrderTurnOptions } from "./owner-send.js";
@@ -110,7 +110,8 @@ function hasCreditsBalance(reading: ProviderUsage | undefined): boolean {
   );
 }
 
-function isGatewayAccount(providerId: string, settings: MutableDaemonConfig): boolean {
+/** A model gateway account: every turn is paid per use. */
+export function isGatewayAccount(providerId: string, settings: MutableDaemonConfig): boolean {
   const override = settings.providers?.[providerId] as { gateway?: unknown } | undefined;
   return override?.gateway !== undefined || providerId.startsWith("gateway-account-");
 }
@@ -139,6 +140,8 @@ export interface ProfileFactsInput {
   }) => Promise<readonly ProviderSnapshotEntry[]>;
   /** One deadline for everything read before the launch: the catalog wait and the usage read. */
   readonly deadlineMs?: number;
+  /** Local accounts the launch's project excludes: skipped, and never counted as subscriptions. */
+  readonly excludedAccounts?: readonly string[];
 }
 
 /**
@@ -164,7 +167,7 @@ function startDeadline(ms: number) {
 
 /** Reads the order and every account's facts for one profile launch. */
 export async function readProfileRouteFacts(input: ProfileFactsInput): Promise<
-  Pick<ProfileRouteInput, "order" | "accounts" | "nowMs" | "subscriptionModels"> & {
+  Pick<ProfileRouteInput, "order" | "accounts" | "nowMs" | "subscriptionTypes"> & {
     modelLabels: Record<string, string>;
     /**
      * Accounts the profile could use whose catalog was still loading at the deadline. Their models
@@ -215,7 +218,11 @@ async function readFactsBefore(
     );
   // Wait only for what this profile can use: accounts of the provider types its entries name, and
   // a gateway an entry names; a slow or signed-out provider it never mentions delays nothing.
-  const { needed, unnamedGateways } = accountsTheProfileCanUse(references, input.choices, settings);
+  // An account the project excludes is never waited for, named or counted.
+  const usable = references.filter(
+    (ref) => !input.excludedAccounts?.includes(localInstallationProvider(ref, overrides) ?? ""),
+  );
+  const { needed, unnamedGateways } = accountsTheProfileCanUse(usable, input.choices, settings);
   const loading = (entries: readonly ProviderSnapshotEntry[], ids = needed) =>
     ids.filter((id) => entries.find((entry) => entry.provider === id)?.status === "loading");
   const waitFor = loading(providers);
@@ -249,6 +256,9 @@ async function readFactsBefore(
         choices: input.choices,
         policy: input.policy ?? PROFILE_OTHER_PAYER_POLICY,
         options,
+        excluded:
+          input.excludedAccounts?.includes(localInstallationProvider(ref, overrides) ?? "") ===
+          true,
       }),
     ),
   );
@@ -259,14 +269,23 @@ async function readFactsBefore(
     const id = provider.provider;
     if (provider.enabled || !isConfiguredAccount(provider, settings)) return [];
     if (isGatewayAccount(id, settings) || needed.includes(id)) return [];
+    if (input.excludedAccounts?.includes(id)) return [];
     if (!accountsTheProfileCanUse([id], input.choices, settings).needed.length) return [];
     return [installationProviderReference(id, overrides)];
   });
-  const subscriptionModels = [...wanted].filter((model) =>
-    providers.some((provider) =>
-      offeredBySubscription(provider, model, settings, usage?.providers ?? [], input),
+  // Provider types with a subscription account configured here, ready or not (the literal rule).
+  const subscriptionTypes = [
+    ...new Set(
+      providers
+        .filter(
+          (provider) =>
+            isConfiguredAccount(provider, settings) &&
+            !isGatewayAccount(provider.provider, settings) &&
+            !input.excludedAccounts?.includes(provider.provider),
+        )
+        .map((provider) => safeProviderType(provider.provider, settings)),
     ),
-  );
+  ];
   const modelLabels: Record<string, string> = {};
   for (const provider of providers) {
     for (const model of provider.models ?? []) {
@@ -278,7 +297,7 @@ async function readFactsBefore(
     accounts: accounts.flatMap((account) => (account ? [account] : [])),
     nowMs,
     modelLabels,
-    subscriptionModels,
+    subscriptionTypes,
     catalogLoading,
     gatewaysLoading,
     subscriptionsTurnedOff,
@@ -314,35 +333,6 @@ function accountsTheProfileCanUse(
       (isGatewayAccount(id, settings) ? unnamedGateways : needed).push(id);
   }
   return { needed, unnamedGateways };
-}
-
-/**
- * A subscription account (`plan` or `metered`) on this Host, in the order or not, that may offer
- * the model: the test for using an unnamed gateway (accountVerdict's one exception, as the app's
- * first-thread rule skips a gateway unless nothing else can launch). Readiness does not matter:
- * a subscription that is signed out, failing or turned off still exists, so the launch holds and
- * says so rather than spending gateway money the owner did not choose. Only a catalog that is
- * ready and lacks the model says it does not offer it.
- */
-function offeredBySubscription(
-  provider: ProviderSnapshotEntry,
-  model: string,
-  settings: MutableDaemonConfig,
-  usage: readonly ProviderUsage[],
-  input: ProfileFactsInput,
-): boolean {
-  const providerId = provider.provider;
-  if (!isConfiguredAccount(provider, settings)) return false;
-  const reading = usage.find((entry) => entry.providerId === providerId);
-  if (provider.status === "ready" && !offersModel(provider, model)) return false;
-  const { payer } = profileLaunchPayer({
-    providerType: safeProviderType(providerId, settings),
-    gateway: isGatewayAccount(providerId, settings),
-    pinned: false,
-    reading,
-    policy: input.policy ?? PROFILE_OTHER_PAYER_POLICY,
-  });
-  return payer === "plan" || payer === "metered";
 }
 
 /**
@@ -389,6 +379,7 @@ async function accountFacts(input: {
   choices: readonly ProfileModelChoice[];
   policy: OtherPayerPolicy;
   options: AccountOrderTurnOptions;
+  excluded: boolean;
 }): Promise<ProfileAccountFacts | null> {
   const { providerId, settings } = input;
   const provider = input.providers.find((entry) => entry.provider === providerId);
@@ -438,8 +429,10 @@ async function accountFacts(input: {
     providerType,
     ready,
     ...(cause ? { notReady: cause } : {}),
+    ...(input.excluded ? { excludedByProject: true } : {}),
     payer: payer.payer,
     models,
     pinnedByProfile: payer.pinnedByProfile,
+    ...(primaryConnection(settings)?.provider === providerId ? { primaryConnection: true } : {}),
   };
 }

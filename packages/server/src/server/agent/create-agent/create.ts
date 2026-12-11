@@ -1,4 +1,5 @@
 import { routeNewThreadProfile, type ReadProfileRouteFacts } from "./profile-route-launch.js";
+import { readProjectExclusions } from "./project-exclusions.js";
 import { randomUUID } from "node:crypto";
 import { QuotaReserveAdmissionError } from "../quota-reserve/admission.js";
 import { assertInstallationProviderLaunch } from "../../execution-installation/settings/provider-admission.js";
@@ -784,6 +785,8 @@ async function resolveSessionCreateAgent(
     settings: profileSettings,
     // Having a facts reader is not a reason to route; only the owner's opt-in is.
     readFacts: input.routeProfile === true ? dependencies.readProfileRouteFacts : undefined,
+    readExclusions: (cwd) =>
+      readProjectExclusions(profileSettings, dependencies.installationSettingsReader, cwd),
     logger: dependencies.logger,
   });
   const resolvedCreateConfig = await dependencies.providerSnapshotManager.resolveCreateConfig({

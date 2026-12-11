@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { expect, test, vi } from "vitest";
+import { afterAll, expect, test, vi } from "vitest";
 import { withProfileModels, type ProfileLibrary } from "@getpaseo/protocol/agent-profile";
 import { MutableDaemonConfigSchema } from "@getpaseo/protocol/messages";
 import { Session } from "./session.js";
@@ -15,9 +15,10 @@ import {
 import type { AccountOrderTurnOptions } from "./agent/account-order/owner-send.js";
 import type { AccountOrderReading } from "./agent/account-order/shared-order.js";
 import { createTestAgentClient } from "./test-utils/fake-agent-client.js";
-import { createServer } from "node:http";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { writeFileSync } from "node:fs";
 import { readInstallationSettings } from "./execution-installation/settings/projection.js";
+import { profilePolicyIdentity } from "@getpaseo/protocol/provider-preferences";
 import { createNoopWorkspaceGitService } from "./test-utils/workspace-git-service-stub.js";
 import { FileBackedProjectRegistry, FileBackedWorkspaceRegistry } from "./workspace-registry.js";
 import { createWorkspaceRuntimeStore } from "./workspace-runtime-store/index.js";
@@ -84,6 +85,8 @@ const providers = {
   "claude-work": { extends: "claude", label: "Work" },
   "claude-home": { extends: "claude", label: "Home" },
 };
+/** A model gateway on this Host (pay-per-use), used by the money-rule tests. */
+const GATEWAY = "gateway-account-studio";
 
 /** The owner's order is Work then Home; Work is out of Opus, Home has room. */
 const turns = {
@@ -130,6 +133,10 @@ interface SessionSetup {
   profileId: string;
   /** As bootstrap wires it: waits for the named accounts' catalogs (wait: true). */
   readCatalog?: (input: { cwd: string; providers: string[] }) => Promise<readonly unknown[]>;
+  /** Daemon settings beside providers and profiles (for example the primary connection). */
+  extraSettings?: Record<string, unknown>;
+  /** What the launch's project excludes (local account ids, profile identities); via admission. */
+  projectPolicy?: { accounts?: string[]; profileIds?: string[] };
 }
 
 const plannerSetup: SessionSetup = {
@@ -144,13 +151,15 @@ function ownerCreateRequest(
   requestId: string,
   cwd: string,
   profileId: string,
-  request: { accountChosenByOwner?: boolean; clientMessageId?: string } | undefined,
+  request:
+    | { accountChosenByOwner?: boolean; clientMessageId?: string; provider?: string }
+    | undefined,
 ) {
   return {
     type: "create_agent_request" as const,
     requestId,
     config: {
-      provider: "claude-work",
+      provider: request?.provider ?? "claude-work",
       cwd,
       profileId,
       ...(request?.accountChosenByOwner ? { accountChosenByOwner: true } : {}),
@@ -226,6 +235,7 @@ function daemonSettings(setup: SessionSetup, viaAdmission: boolean) {
         : preferences,
     }),
     ...(setup.library && !viaAdmission ? { profileLibrary: setup.library } : {}),
+    ...setup.extraSettings,
   };
   return { settings, preferences, binding };
 }
@@ -240,7 +250,9 @@ async function launchFromSession(
     whileLaunching?: () => Promise<void>;
     infoLogged?: unknown[][];
     /** Fields of the owner's create request beyond provider, cwd and profile. */
-    request?: { accountChosenByOwner?: boolean; clientMessageId?: string };
+    request?: { accountChosenByOwner?: boolean; clientMessageId?: string; provider?: string };
+    /** Counts the route facts reads (a launch that steps aside makes none). */
+    factsReads?: { count: number };
     /** The same request sent again (the app's retry), each after its own preparation. */
     retries?: Array<() => void>;
     /**
@@ -268,6 +280,7 @@ async function launchFromSession(
       "claude-work": createTestAgentClient("claude-work"),
       "claude-home": createTestAgentClient("claude-home"),
       "codex-work": createTestAgentClient("codex-work"),
+      [GATEWAY]: createTestAgentClient(GATEWAY),
     },
     registry: agentStorage,
     logger: asSessionLogger(logger),
@@ -279,7 +292,8 @@ async function launchFromSession(
         preferences,
         library: setup.library,
         providers: setup.turns.getSettings().providers as Record<string, { label?: string }>,
-        workdir,
+        cwd,
+        projectPolicy: setup.projectPolicy,
       })
     : null;
   const snapshots = createProviderSnapshotManagerStub();
@@ -348,14 +362,22 @@ async function launchFromSession(
       providerSnapshotManager: snapshots.manager,
       terminalManager: null,
       // As bootstrap.ts wires it.
-      readProfileRouteFacts: async ({ choices, cwd: factsCwd, explicitAccount }) =>
-        readProfileRouteFacts({
+      readProfileRouteFacts: async ({
+        choices,
+        cwd: factsCwd,
+        explicitAccount,
+        excludedAccounts,
+      }) => {
+        if (options.factsReads) options.factsReads.count += 1;
+        return readProfileRouteFacts({
           options: setup.turns,
           choices,
           cwd: factsCwd,
           explicitAccount,
+          excludedAccounts,
           readCatalog: setup.readCatalog as never,
-        }),
+        });
+      },
     } as ConstructorParameters<typeof Session>[0]);
 
     // As a connecting app does: its connection is registered with its app version, which the
@@ -548,7 +570,8 @@ async function startAdmissionStub(input: {
   preferences: Record<string, unknown>;
   library: ProfileLibrary | undefined;
   providers: Record<string, { label?: string }>;
-  workdir: string;
+  cwd: string;
+  projectPolicy?: { accounts?: string[]; profileIds?: string[] };
 }) {
   const token = "admission-stub-token";
   const reads: string[] = [];
@@ -558,7 +581,7 @@ async function startAdmissionStub(input: {
     bindings: { [input.binding.serverId]: id },
     policy: { label: provider.label ?? id },
   }));
-  const server = createServer((request, response) => {
+  const handler = (request: IncomingMessage, response: ServerResponse) => {
     const url = new URL(request.url ?? "/", "http://127.0.0.1");
     reads.push(url.pathname);
     if (request.headers.authorization !== `Bearer ${token}`) {
@@ -592,28 +615,72 @@ async function startAdmissionStub(input: {
           providerDefinitions,
           // A migrated installation: an empty shared skill list.
           skillLibrary: [],
+          ...(input.projectPolicy
+            ? {
+                projectPolicies: {
+                  [input.cwd]: {
+                    ...(input.projectPolicy.accounts
+                      ? { providerIds: input.projectPolicy.accounts.map((id) => `managed/${id}`) }
+                      : {}),
+                    ...(input.projectPolicy.profileIds
+                      ? { profileIds: input.projectPolicy.profileIds }
+                      : {}),
+                  },
+                },
+              }
+            : {}),
         },
       });
     response.writeHead(404).end();
-  });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const { port } = server.address() as { port: number };
-  const clientConfig = path.join(input.workdir, "installation-client.json");
-  writeFileSync(
-    clientConfig,
-    JSON.stringify({ origin: `http://127.0.0.1:${port}`, token, kind: "host-agent" }),
-  );
+  };
+  // One server and one client config for the whole file: the daemon's admission readers are
+  // created once per process from VORTEO_INSTALLATION_CLIENT_CONFIG and then kept, as in a daemon.
+  const shared = await sharedAdmissionServer(token);
+  shared.handler = handler;
   const previous = process.env.VORTEO_INSTALLATION_CLIENT_CONFIG;
-  process.env.VORTEO_INSTALLATION_CLIENT_CONFIG = clientConfig;
+  process.env.VORTEO_INSTALLATION_CLIENT_CONFIG = shared.clientConfig;
   return {
     reads,
     stop: async () => {
+      shared.handler = null;
       if (previous === undefined) delete process.env.VORTEO_INSTALLATION_CLIENT_CONFIG;
       else process.env.VORTEO_INSTALLATION_CLIENT_CONFIG = previous;
-      await new Promise<void>((resolve) => server.close(() => resolve()));
     },
   };
 }
+
+let admissionServer:
+  | {
+      server: Server;
+      clientConfig: string;
+      handler: ((request: IncomingMessage, response: ServerResponse) => void) | null;
+    }
+  | undefined;
+
+async function sharedAdmissionServer(token: string) {
+  if (admissionServer) return admissionServer;
+  const state: NonNullable<typeof admissionServer> = {
+    server: createServer((request, response) => {
+      if (state.handler) state.handler(request, response);
+      else response.writeHead(503).end();
+    }),
+    clientConfig: path.join(mkdtempSync(path.join(tmpdir(), "admission-stub-")), "client.json"),
+    handler: null,
+  };
+  await new Promise<void>((resolve) => state.server.listen(0, "127.0.0.1", resolve));
+  const { port } = state.server.address() as { port: number };
+  writeFileSync(
+    state.clientConfig,
+    JSON.stringify({ origin: `http://127.0.0.1:${port}`, token, kind: "host-agent" }),
+  );
+  admissionServer = state;
+  return state;
+}
+
+afterAll(async () => {
+  if (admissionServer)
+    await new Promise<void>((resolve) => admissionServer!.server.close(() => resolve()));
+});
 
 function loadingEntry(provider: string) {
   return { ...entry(provider), status: "loading", models: [] };
@@ -794,4 +861,172 @@ test("R-S2: the list reaches routing through installation admission, not the dae
     provider: "claude-home",
     model: OPUS,
   });
+});
+
+// ---------------------------------------------------------------------------------------------
+// The money rule at the door (recheck, 11 December). "Chosen" = accountChosenByOwner on the
+// request, or the profile entry names the account, or it is the installation's primary
+// connection. An unchosen pay-per-use account never runs while a subscription of its type is
+// configured here, whether or not the profile names models.
+const moneyProviders = {
+  ...providers,
+  [GATEWAY]: { extends: "claude", label: "Studio", gateway: { plainHttp: true } },
+};
+function moneyTurns(workOpusUsed = 100): AccountOrderTurnOptions {
+  return {
+    ...turns,
+    store: {
+      read: async (): Promise<AccountOrderReading> => ({
+        kind: "stored",
+        revision: 1,
+        order: {
+          version: 1,
+          enabled: true,
+          afterLast: "wait",
+          rows: [{ account: "claude-work" }, { account: "claude-home" }, { account: GATEWAY }],
+        },
+      }),
+    },
+    getSettings: () => ({ providers: moneyProviders }),
+    readUsage: () => ({
+      fetchedAt: iso(-1),
+      providers: [claudeReading("claude-work", workOpusUsed), claudeReading("claude-home", 10)],
+    }),
+    readProviders: async () => [entry("claude-work"), entry("claude-home"), entry(GATEWAY)],
+  } as unknown as AccountOrderTurnOptions;
+}
+/** A profile with no model of its own: it runs on the draft account's own model. */
+const plain = withProfileModels(
+  { id: "shared-profile/claude/plain", name: "Plain", provider: "claude" },
+  [{ provider: "claude" }],
+);
+const inheritSetup = (extraSettings?: Record<string, unknown>): SessionSetup => ({
+  turns: moneyTurns(),
+  library: { ...library, profiles: [plain] },
+  workflow: { id: "plain", name: "Plain" },
+  profileId: plain.id,
+  ...(extraSettings ? { extraSettings } : {}),
+});
+const modelsSetup = (workOpusUsed = 100): SessionSetup => ({
+  ...plannerSetup,
+  turns: moneyTurns(workOpusUsed),
+});
+const failureText = (outcome: unknown) =>
+  JSON.stringify((outcome as { failures: unknown[] }).failures);
+
+test("inherit profile on an unpicked gateway, a subscription configured: holds and says how to pay", async () => {
+  const outcome = (await launchFromSession("mobile", inheritSetup(), {
+    reportFailures: true,
+    request: { provider: GATEWAY },
+  })) as { created: number };
+  expect(outcome.created).toBe(0);
+  expect(failureText(outcome)).toContain(
+    "Plain runs on the account's own model. Studio is pay-per-use. Pick Studio yourself to pay for it per use.",
+  );
+});
+
+test("inherit profile on the gateway the owner picked: runs there", async () => {
+  expect(
+    await launchFromSession("mobile", inheritSetup(), {
+      request: { provider: GATEWAY, accountChosenByOwner: true },
+    }),
+  ).toMatchObject({ provider: GATEWAY });
+});
+
+test("inherit profile, unpicked, on the gateway that is the primary connection: runs there", async () => {
+  expect(
+    await launchFromSession("mobile", inheritSetup({ primaryConnection: { provider: GATEWAY } }), {
+      request: { provider: GATEWAY },
+    }),
+  ).toMatchObject({ provider: GATEWAY });
+});
+
+test("inherit profile, unpicked gateway, the primary connection is a subscription: holds", async () => {
+  const outcome = (await launchFromSession(
+    "mobile",
+    inheritSetup({ primaryConnection: { provider: "claude-home" } }),
+    { reportFailures: true, request: { provider: GATEWAY } },
+  )) as { created: number };
+  expect(outcome.created).toBe(0);
+  expect(failureText(outcome)).toContain("Studio is pay-per-use");
+});
+
+test("a profile with models, the gateway picked by the owner: runs on the gateway", async () => {
+  expect(
+    await launchFromSession("mobile", modelsSetup(), {
+      request: { provider: GATEWAY, accountChosenByOwner: true },
+    }),
+  ).toMatchObject({ provider: GATEWAY, model: OPUS });
+});
+
+test("a profile with models, the gateway filled in but not picked: a subscription with room runs it", async () => {
+  // Work is out of Opus, Home has room: Home, never the gateway.
+  expect(
+    await launchFromSession("mobile", modelsSetup(), { request: { provider: GATEWAY } }),
+  ).toMatchObject({ provider: "claude-home", model: OPUS });
+});
+
+test("a flagged launch (for example the workspace default account) stays on its account", async () => {
+  // Both have room; the order would pick Work; the flagged Home stays.
+  expect(
+    await launchFromSession("mobile", modelsSetup(10), {
+      request: { provider: "claude-home", accountChosenByOwner: true },
+    }),
+  ).toMatchObject({ provider: "claude-home", model: OPUS });
+  // Work, flagged, is out of Opus: the launch holds naming Work, never moving to Home.
+  const held = (await launchFromSession("mobile", modelsSetup(100), {
+    reportFailures: true,
+    request: { provider: "claude-work", accountChosenByOwner: true },
+  })) as { created: number };
+  expect(held.created).toBe(0);
+  expect(failureText(held)).toContain("Work is out");
+});
+
+// Project exclusions, read through installation admission as a real Host daemon reads them.
+test("the project excludes Work, Work has room: routing skips it and runs on Home", async () => {
+  expect(
+    await launchFromSession(
+      "mobile",
+      { ...modelsSetup(10), projectPolicy: { accounts: ["claude-work"] } },
+      { viaAdmission: true },
+    ),
+  ).toMatchObject({ provider: "claude-home", model: OPUS });
+});
+
+test("the project excludes every subscription: the gateway it allows runs", async () => {
+  expect(
+    await launchFromSession(
+      "mobile",
+      { ...modelsSetup(10), projectPolicy: { accounts: ["claude-work", "claude-home"] } },
+      { viaAdmission: true },
+    ),
+  ).toMatchObject({ provider: GATEWAY, model: OPUS });
+});
+
+test("the owner picks an account the project excludes: the existing refusal, unchanged", async () => {
+  const outcome = await launchFromSession(
+    "mobile",
+    { ...modelsSetup(10), projectPolicy: { accounts: ["claude-work"] } },
+    {
+      viaAdmission: true,
+      reportFailures: true,
+      request: { provider: "claude-work", accountChosenByOwner: true },
+    },
+  );
+  expect(failureText(outcome)).toContain(
+    "This project excludes the selected account. Change it in the project's settings under Exclusions.",
+  );
+});
+
+test("the project excludes the profile: refused as today, before routing reads anything", async () => {
+  const factsReads = { count: 0 };
+  const outcome = await launchFromSession(
+    "mobile",
+    { ...modelsSetup(10), projectPolicy: { profileIds: [profilePolicyIdentity(planner.id)] } },
+    { viaAdmission: true, reportFailures: true, factsReads },
+  );
+  expect(failureText(outcome)).toContain(
+    "This project excludes the selected profile. Change it in the project's settings under Exclusions.",
+  );
+  expect(factsReads.count).toBe(0);
 });

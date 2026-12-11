@@ -45,6 +45,10 @@ export interface ProfileAccountFacts {
    * (for example a model gateway, never chosen otherwise). Set only by the facts reader.
    */
   readonly pinnedByProfile?: boolean;
+  /** The installation's primary connection, the owner's standing choice. Set by the facts reader. */
+  readonly primaryConnection?: boolean;
+  /** The launch's project excludes this account; the launch check would refuse it. */
+  readonly excludedByProject?: boolean;
 }
 
 /**
@@ -89,15 +93,18 @@ export interface ProfileRouteInput {
   readonly currentProviderType: string | null;
   readonly nowMs: number;
   /**
-   * The models some subscription account (`plan` or `metered`) on this Host may offer, in or out
-   * of the order, whether or not it is ready now: a signed-out or failing subscription still
-   * counts, so a gateway is never used unchosen just because a subscription is not ready. When
+   * The provider types with a subscription account (not pay-per-use) configured on this Host, in
+   * or out of the order, ready or not. An unnamed, unpicked gateway runs only for a type with
+   * none (the owner's rule, 11 December: a paid gateway is used only by an explicit choice; a
+   * subscription that is signed out, or whose catalog lacks the model, is not a choice). When
    * absent it is taken from `accounts`.
    */
-  readonly subscriptionModels?: readonly string[];
+  readonly subscriptionTypes?: readonly string[];
 }
 
 export type AccountRejection =
+  | "excluded"
+  | "not-offered"
   | "not-ready"
   | "may-substitute"
   | "needs-explicit-choice"
@@ -154,9 +161,7 @@ export function resolveProfileRoute(input: ProfileRouteInput): ProfileRoute {
     ? input.accounts.filter(({ ref }) => ref === input.explicitAccount)
     : orderedAccounts(input.order, input.accounts);
   if (candidates.length === 0) return hold("unknown-account", [], null);
-  const subscriptionModels = new Set(
-    input.subscriptionModels ?? modelsOfferedBySubscription(input.accounts),
-  );
+  const subscriptionTypes = new Set(input.subscriptionTypes ?? subscriptionTypesOf(input.accounts));
 
   const passedOver: ModelOutcome[] = [];
   let earliestReset = Infinity;
@@ -178,7 +183,9 @@ export function resolveProfileRoute(input: ProfileRouteInput): ProfileRoute {
         capacity: capacityOf(rowFacts(account, offer), input.nowMs),
         pickedByOwner: explicit,
         namedByProfile: account.pinnedByProfile === true,
-        noSubscriptionOffers: !subscriptionModels.has(model),
+        chosenBySetting: account.primaryConnection === true,
+        excludedByProject: account.excludedByProject === true,
+        noSubscriptionOffers: !subscriptionTypes.has(account.providerType),
       });
       const run = runOn(account, offer, input, passedOver);
       if (verdict.kind === "eligible") return run;
@@ -193,7 +200,11 @@ export function resolveProfileRoute(input: ProfileRouteInput): ProfileRoute {
         ...(verdict.reason === "not-ready" && account.notReady ? { cause: account.notReady } : {}),
       });
     }
-    passedOver.push({ model, offered: rejected.length > 0, accounts: rejected });
+    passedOver.push({
+      model,
+      offered: rejected.length > 0,
+      accounts: withNotOffered(rejected, candidates, provider, model),
+    });
   }
   // Nothing has room, but an account that is only nearly out (the 1% rule), or a metered one whose
   // usage is unknown, would start today.
@@ -221,14 +232,40 @@ function runOn(
   };
 }
 
-/** Subscription accounts, ready or not, and the models they may offer (see subscriptionModels). */
-function modelsOfferedBySubscription(accounts: readonly ProfileAccountFacts[]): string[] {
+/** The provider types of the subscription accounts among `accounts` (see subscriptionTypes). */
+function subscriptionTypesOf(accounts: readonly ProfileAccountFacts[]): string[] {
   return accounts
-    .filter(({ payer }) => payer === "plan" || payer === "metered")
-    .flatMap(({ models }) => models.map(({ model }) => model));
+    .filter(({ payer }) => payer !== "pay-per-use")
+    .map(({ providerType }) => providerType);
+}
+
+/**
+ * When a gateway was refused only because it is pay-per-use, the subscriptions of its type that
+ * lack the model are named too ("Home doesn't offer it"), so the owner sees why the gateway did
+ * not run and that picking it is the way. Other holds list only the accounts that offer it.
+ */
+function withNotOffered(
+  rejected: readonly { account: string; reason: AccountRejection; cause?: NotReadyCause }[],
+  candidates: readonly ProfileAccountFacts[],
+  provider: string | undefined,
+  model: string,
+): { account: string; reason: AccountRejection; cause?: NotReadyCause }[] {
+  if (!rejected.some(({ reason }) => reason === "pay-per-use")) return [...rejected];
+  const lacking = candidates.filter(
+    (account) =>
+      account.payer !== "pay-per-use" &&
+      servesProvider(account, provider) &&
+      !account.models.some((offered) => offered.model === model),
+  );
+  return [
+    ...lacking.map(({ ref }) => ({ account: ref, reason: "not-offered" as const })),
+    ...rejected,
+  ];
 }
 
 export interface VerdictInput {
+  /** The launch's project excludes this account. */
+  readonly excludedByProject?: boolean;
   readonly payer: AccountPayer;
   /** Enabled, signed in, ready and available in this environment. */
   readonly ready: boolean;
@@ -240,7 +277,12 @@ export interface VerdictInput {
   readonly pickedByOwner: boolean;
   /** The profile entry names this account. */
   readonly namedByProfile: boolean;
-  /** No subscription account on this Host offers the model at all (not merely all out). */
+  /**
+   * The owner's standing setting chose this account: it is the installation's primary
+   * connection (system-project/launch-selection.ts primaryConnection). Counts as his choice.
+   */
+  readonly chosenBySetting: boolean;
+  /** No subscription account of this account's provider type is configured on this Host. */
   readonly noSubscriptionOffers: boolean;
 }
 
@@ -257,7 +299,7 @@ export type AccountVerdict =
     }
   | {
       readonly kind: "skip";
-      readonly reason: Exclude<AccountRejection, "low" | "metered-unknown">;
+      readonly reason: Exclude<AccountRejection, "low" | "metered-unknown" | "not-offered">;
       readonly resetAtMs: number | null;
     };
 
@@ -268,11 +310,13 @@ export type AccountVerdict =
  */
 export function accountVerdict(input: VerdictInput): AccountVerdict {
   const skip = (
-    reason: Exclude<AccountRejection, "low" | "metered-unknown">,
+    reason: Exclude<AccountRejection, "low" | "metered-unknown" | "not-offered">,
     resetAtMs: number | null = null,
   ) => ({ kind: "skip", reason, resetAtMs }) as const;
+  if (input.excludedByProject) return skip("excluded");
   if (!input.ready) return skip("not-ready");
-  const chosen = input.pickedByOwner || input.namedByProfile;
+  // Chosen: picked for this launch, named by the profile, or set as the primary connection.
+  const chosen = input.pickedByOwner || input.namedByProfile || input.chosenBySetting;
   if (input.payer === "named-only" && !chosen) return skip("needs-explicit-choice");
   // A gateway is used unchosen only when no subscription on this Host offers the model, as the
   // first-thread rule does: an install whose only account for it is a gateway chose it then.
@@ -295,9 +339,7 @@ export function accountVerdict(input: VerdictInput): AccountVerdict {
     // At 1% left a metered account (extra usage on, or an API-key sign-in) would almost surely
     // run into paid usage, so it needs the owner's choice, like one that is out.
     if (input.payer === "metered") {
-      return input.pickedByOwner || input.namedByProfile
-        ? { kind: "eligible" }
-        : skip("extra-usage", capacity.resetAtMs);
+      return chosen ? { kind: "eligible" } : skip("extra-usage", capacity.resetAtMs);
     }
     // KNOWN-LIMITATION(profile-route-nearly-out-last-resort): a subscription with extra usage off
     // at or below 1% left (the mover's rule) runs only when no account can run any of the

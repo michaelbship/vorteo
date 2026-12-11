@@ -8,6 +8,10 @@ import type {
   ProfileRouteInput,
 } from "../account-order/profile-route.js";
 import { profileModelsForRoute, resolveSavedProfileRoute } from "../account-order/profile-route.js";
+import { isGatewayAccount } from "../account-order/profile-facts.js";
+import { profileExcluded, type ReadProjectExclusions } from "./project-exclusions.js";
+import { primaryConnection } from "../../system-project/launch-selection.js";
+import { resolveProviderType } from "@getpaseo/protocol/provider-preferences";
 import { ProfileLaunchError } from "./profile.js";
 import { accountLabel } from "../account-order/owner-send.js";
 import {
@@ -19,10 +23,12 @@ import {
 export type ReadProfileRouteFacts = (input: {
   choices: readonly ProfileModelChoice[];
   cwd?: string;
+  /** Local accounts the launch's project excludes: skipped, and never counted as subscriptions. */
+  excludedAccounts?: readonly string[];
   /** The account the owner picked for this launch; only it is read. */
   explicitAccount?: string | null;
 }) => Promise<
-  Pick<ProfileRouteInput, "order" | "accounts" | "nowMs" | "subscriptionModels"> & {
+  Pick<ProfileRouteInput, "order" | "accounts" | "nowMs" | "subscriptionTypes"> & {
     /** Catalog labels for the profile's model ids, for the owner-facing hold text. */
     modelLabels?: Record<string, string>;
     /** The owner's time zone (IANA name) for the reset time in that text; absent: UTC, named. */
@@ -70,23 +76,32 @@ export async function routeNewThreadProfile(input: {
   built: AgentSessionConfig;
   settings: MutableDaemonConfig | undefined;
   readFacts: ReadProfileRouteFacts | undefined;
+  /** The project's exclusions for the launch's folder; read before anything else routing reads. */
+  readExclusions?: ReadProjectExclusions;
   logger?: ProfileRouteLog;
 }): Promise<AgentSessionConfig> {
   const { config, settings, readFacts, logger } = input;
   // The flag describes this launch only: it never reaches the agent, its record or a replay.
   const built = withoutLaunchFlags(input.built);
-  const library = (settings as { profileLibrary?: Parameters<typeof resolveProfileReference>[0] })
-    ?.profileLibrary;
-  if (!config.profileId || !library || !readFacts) return built;
-  const profile = resolveProfileReference(library, config.profileId, settings?.providers ?? {});
-  if (!profile) return built;
+  const profile = routableProfile(config.profileId, settings);
+  if (!profile || !readFacts) return built;
+  const excludedAccounts = await projectStepsAside(input.readExclusions, config, built, profile);
+  if (excludedAccounts === null) return built;
   const models = profileModelsForRoute(profile);
-  if (!models) return built;
+  if (!models) {
+    await assertInheritMayPay({ profile, built, config, settings, readFacts, excludedAccounts });
+    return built;
+  }
   const explicitAccount =
     config.accountChosenByOwner && config.provider
       ? installationProviderReference(config.provider, settings?.providers ?? {})
       : null;
-  const facts = await readFacts({ choices: models.models, cwd: built.cwd, explicitAccount });
+  const facts = await readFacts({
+    choices: models.models,
+    cwd: built.cwd,
+    explicitAccount,
+    excludedAccounts,
+  });
   if (unknownCatalogSkipsRouting(profile.id, built.provider, facts, logger)) return built;
   const route = resolveSavedProfileRoute(profile, {
     ...facts,
@@ -110,6 +125,84 @@ export async function routeNewThreadProfile(input: {
 }
 
 type RouteFacts = Awaited<ReturnType<ReadProfileRouteFacts>>;
+
+/** The list profile a launch names, when the daemon has the list; otherwise nothing is routed. */
+function routableProfile(
+  profileId: string | undefined,
+  settings: MutableDaemonConfig | undefined,
+): AgentProfile | undefined {
+  const library = (settings as { profileLibrary?: Parameters<typeof resolveProfileReference>[0] })
+    ?.profileLibrary;
+  if (!profileId || !library) return undefined;
+  return resolveProfileReference(library, profileId, settings?.providers ?? {});
+}
+
+/**
+ * The accounts the launch's project excludes, or null when routing must step aside: the project
+ * excludes the profile, or the account the owner picked. The launch check after routing then
+ * refuses with its own message, at once, before anything else routing would read or wait for.
+ */
+async function projectStepsAside(
+  readExclusions: ReadProjectExclusions | undefined,
+  config: { profileId?: string; provider?: string; accountChosenByOwner?: boolean },
+  built: AgentSessionConfig,
+  profile: AgentProfile,
+): Promise<readonly string[] | null> {
+  const exclusions = (await readExclusions?.(built.cwd)) ?? null;
+  const excludedProfile = profileExcluded(exclusions, {
+    requested: config.profileId,
+    profileId: built.profileLaunch?.profile.id ?? profile.id,
+    workflowId: built.profileLaunch?.workflowId,
+  });
+  const accounts = exclusions?.accounts ?? [];
+  const excludedPick = Boolean(
+    config.accountChosenByOwner && config.provider && accounts.includes(config.provider),
+  );
+  return excludedProfile || excludedPick ? null : accounts;
+}
+
+/**
+ * A profile with no model of its own is not routed: it runs on the draft's account and that
+ * account's own model. The money rule still holds for it: an unpicked, unnamed pay-per-use
+ * account (a model gateway) does not run when a subscription of its provider type is configured
+ * here. Then the launch holds and says how to pay on purpose. Nothing else is judged, so every
+ * other launch of such a profile starts as it does today.
+ */
+async function assertInheritMayPay(input: {
+  profile: AgentProfile;
+  built: AgentSessionConfig;
+  config: { provider?: string; accountChosenByOwner?: boolean };
+  settings: MutableDaemonConfig | undefined;
+  readFacts: ReadProfileRouteFacts;
+  excludedAccounts: readonly string[];
+}): Promise<void> {
+  const { profile, built, config, settings } = input;
+  const providerId = built.provider;
+  if (!settings || !providerId || !isGatewayAccount(providerId, settings)) return;
+  // An excluded draft account is refused by the launch check with its own message.
+  if (input.excludedAccounts.includes(providerId)) return;
+  if (config.accountChosenByOwner) return;
+  // The installation's primary connection is the owner's standing choice of account.
+  if (primaryConnection(settings)?.provider === providerId) return;
+  if (profileModels(profile).some((entry) => entry.provider === providerId)) return;
+  const providerType = resolveProviderType(providerId, settings.providers ?? {});
+  const facts = await input.readFacts({
+    choices: [{ model: built.model ?? "", provider: providerType }],
+    cwd: built.cwd,
+    explicitAccount: null,
+    excludedAccounts: input.excludedAccounts,
+  });
+  if (!facts.subscriptionTypes?.includes(providerType)) return;
+  const name = labelOf(
+    settings,
+    installationProviderReference(providerId, settings.providers ?? {}),
+  );
+  throw new ProfileRouteHoldError(
+    profile.id,
+    `${profile.name} runs on the account's own model. ${name} is pay-per-use. Pick ${name} yourself to pay for it per use.`,
+    { kind: "hold", reason: "no-route", models: [], earliestResetAt: null },
+  );
+}
 
 /** Logs a long wait, and says whether a catalog still loading leaves the launch unrouted. */
 function unknownCatalogSkipsRouting(
@@ -222,6 +315,8 @@ function launchRecordFor(
 
 /** Each reason as the owner reads it, for one account and for several. */
 const REASONS: Record<string, readonly [string, string]> = {
+  excluded: ["is excluded by this project", "are excluded by this project"],
+  "not-offered": ["doesn't offer it", "don't offer it"],
   "not-ready": ["isn't ready", "aren't ready"],
   "may-substitute": ["may serve a different model", "may serve a different model"],
   "needs-explicit-choice": ["needs you to choose it", "need you to choose them"],

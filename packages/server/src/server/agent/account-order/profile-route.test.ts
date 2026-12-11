@@ -175,12 +175,32 @@ describe("demo: Planner allows Opus then Sonnet; order is Personal then Endgame"
     expect(chosen).toMatchObject({ kind: "run", account: "nixy", explicit: true });
   });
 
-  test("a gateway-only model runs on the gateway, as the first-thread rule does", () => {
+  test("literal rule: a gateway-only model holds while a subscription of the type is configured", () => {
+    // The owner's rule (11 December): a paid gateway runs only by an explicit choice; the
+    // subscription lacking the model is not one.
     const gatewayOnly: ProfileModels = { kind: "single", models: [{ model: "nixy/glm-test" }] };
     const accounts = [
       account("personal", [offer(SONNET, 60)]),
       account("nixy", [offer("nixy/glm-test", null)], { payer: "pay-per-use" }),
     ];
+    expect(resolve(gatewayOnly, accounts)).toMatchObject({
+      kind: "hold",
+      models: [
+        {
+          model: "nixy/glm-test",
+          offered: true,
+          accounts: [
+            { account: "personal", reason: "not-offered" },
+            { account: "nixy", reason: "pay-per-use" },
+          ],
+        },
+      ],
+    });
+  });
+
+  test("with no subscription of the type configured, a gateway-only model runs on the gateway", () => {
+    const gatewayOnly: ProfileModels = { kind: "single", models: [{ model: "nixy/glm-test" }] };
+    const accounts = [account("nixy", [offer("nixy/glm-test", null)], { payer: "pay-per-use" })];
     expect(resolve(gatewayOnly, accounts)).toMatchObject({ kind: "run", account: "nixy" });
   });
 });
@@ -346,6 +366,7 @@ describe("accountVerdict: one account, one model (the coordinator's rule, 10 Dec
     capacity: room,
     pickedByOwner: false,
     namedByProfile: false,
+    chosenBySetting: false,
     noSubscriptionOffers: false,
   };
   const ELIGIBLE = { kind: "eligible" };
@@ -463,6 +484,31 @@ describe("accountVerdict: one account, one model (the coordinator's rule, 10 Dec
       "Codex under pinned-only, named by the profile: eligible",
       { payer: "named-only", namedByProfile: true },
       ELIGIBLE,
+    ],
+    [
+      "pay-per-use, a subscription of the type configured, nobody chose it: skipped",
+      { payer: "pay-per-use" },
+      skip("pay-per-use"),
+    ],
+    [
+      "pay-per-use, the installation's primary connection (the owner's standing choice): eligible",
+      { payer: "pay-per-use", chosenBySetting: true },
+      ELIGIBLE,
+    ],
+    [
+      "metered and nearly out, the installation's primary connection: eligible",
+      { payer: "metered", capacity: low, chosenBySetting: true },
+      ELIGIBLE,
+    ],
+    [
+      "metered, usage unknown, the installation's primary connection: eligible",
+      { payer: "metered", capacity: unknown, chosenBySetting: true },
+      ELIGIBLE,
+    ],
+    [
+      "excluded by the launch's project: skipped, whatever else is true",
+      { excludedByProject: true, pickedByOwner: true, capacity: room },
+      skip("excluded"),
     ],
   ];
   test.each(rows)("%s", (_label, input, expected) => {

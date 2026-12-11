@@ -665,16 +665,15 @@ describe("S2: extra usage and pay-per-use are spent only by the owner's choice",
     expect(await launch(options, opusOnly)).toMatchObject({ provider: "claude-work" });
   });
 
-  it("a gateway is used, in order, when no subscription on this Host offers the model", async () => {
+  it("literal rule: a subscription of the type is configured but lacks the model: holds, naming both", async () => {
     const options = world({
       order: ["claude-work", "gateway-account-studio"],
       providers: [entry("claude-work", [SONNET]), entry("gateway-account-studio", [OPUS])],
       readings: [claudeReading("claude-work", 10, 0)],
     });
-    expect(await launch(options, opusOnly)).toMatchObject({
-      provider: "gateway-account-studio",
-      model: OPUS,
-    });
+    expect(await failMessage(launch(options, opusOnly))).toBe(
+      "No account can run Opus only right now. Opus: Work doesn't offer it; Studio is pay-per-use. Pick Studio yourself to pay for it per use.",
+    );
   });
 });
 

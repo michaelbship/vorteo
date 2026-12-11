@@ -1946,12 +1946,14 @@ export async function createPaseoDaemon(
     choices,
     cwd,
     explicitAccount,
+    excludedAccounts,
   }) => ({
     ...(await readProfileRouteFacts({
       options: accountOrderTurns,
       choices,
       cwd,
       explicitAccount,
+      excludedAccounts,
       // A fresh read when the cache is empty or stale; concurrent launches share the service's
       // in-flight request. The facts reader bounds it and the catalog wait by one deadline.
       readFreshUsage: () => providerUsageService.listUsage(),
