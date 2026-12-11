@@ -486,10 +486,6 @@ function beginAgentDeleteIfSupported(agentStorage: AgentStorage, agentId: string
 }
 
 const FETCH_AGENTS_SORT_KEYS = ["status_priority", "created_at", "updated_at", "title"] as const;
-// A paged read's fallback repeats agents updated this long before its cursor's projection too:
-// the daemon's wall clock can step back (NTP) between the projection and an agent's update.
-// A repeated agent costs the client nothing; a skipped one is removed when the read commits.
-const AGENT_PAGE_MOVED_CLOCK_MARGIN_MS = 10_000;
 
 export function resolveWaitForFinishError(options: {
   status: "permission" | "error" | "idle";
@@ -8392,8 +8388,8 @@ export class Session {
    *
    * Every window on one origin shares this session, so reads interleave and two of them can
    * end a page on the same agent. Each issued cursor therefore carries a ticket after a `.`
-   * (never in base64url, so never in a plain pager cursor): when its projection was taken, and
-   * a random id, so only the read that issued it can take its kept rest.
+   * (never in base64url, so never in a plain pager cursor): a random id, so only the read that
+   * issued it can take its kept rest. Earlier tickets also held a time; nothing reads it.
    */
   private async readFetchAgentsPage(request: FetchAgentsRequestMessage): Promise<{
     entries: FetchAgentsResponseEntry[];
@@ -8409,14 +8405,14 @@ export class Session {
     ]);
     const cursorToken = request.page?.cursor;
     const kept = cursorToken ? this.agentPages.take(`${readKey}\n${cursorToken}`) : null;
-    const { entries, moved, projectedAt, sync } = kept
-      ? { entries: kept, moved: [], projectedAt: parseAgentPageProjectedAt(cursorToken) }
+    const { entries, moved, sync } = kept
+      ? { entries: kept, moved: [] }
       : await this.projectFetchAgentsPages(request, sort, cursorToken);
 
     const limit = request.page?.limit ?? 200;
     const pagedEntries = entries.slice(0, limit);
     const hasMore = entries.length > limit;
-    const ticket = `${(projectedAt ?? Date.now()).toString(36)}.${randomBytes(9).toString("base64url")}`;
+    const ticket = randomBytes(9).toString("base64url");
     const nextCursor =
       hasMore && pagedEntries.length > 0
         ? `${this.agentsPager.encode(pagedEntries[pagedEntries.length - 1].agent, sort)}.${ticket}`
@@ -8440,39 +8436,33 @@ export class Session {
   ): Promise<{
     entries: FetchAgentsResponseEntry[];
     moved: FetchAgentsResponseEntry[];
-    projectedAt: number;
     sync?: FetchAgentsResponsePayload["sync"];
   }> {
-    const projectedAt = Date.now();
     if (request.sync && !cursorToken) {
       const read = await this.readAgentDirectorySync(request);
       const entries = read.entries.sort((left, right) =>
         this.agentsPager.compare(left.agent, right.agent, sort),
       );
-      return { entries, moved: [], projectedAt, sync: read.sync };
+      return { entries, moved: [], sync: read.sync };
     }
     const cursor = cursorToken ? this.decodeAgentCursor(cursorToken, sort) : null;
     const listed = (
       await this.listFetchAgentsEntries({ ...request, page: { limit: Number.MAX_SAFE_INTEGER } })
     ).entries;
-    if (!cursor) return { entries: listed, moved: [], projectedAt };
+    if (!cursor) return { entries: listed, moved: [] };
     const entries: FetchAgentsResponseEntry[] = [];
     const moved: FetchAgentsResponseEntry[] = [];
-    // An agent changed since the projection this cursor came from may now sort before it, and
-    // a rise in `updatedAt` alone (streamed output) reaches no subscriber. It comes with this
-    // page, so a client committing the read as the whole directory never drops it. Only
-    // a sort that includes `updated_at` moves such an agent; any other would list it twice.
-    const startedAt = sort.some((spec) => spec.key === "updated_at")
-      ? parseAgentPageProjectedAt(cursorToken)
-      : null;
-    const movedSince = startedAt === null ? null : startedAt - AGENT_PAGE_MOVED_CLOCK_MARGIN_MS;
+    // Any sort key but `created_at` can change, so an agent listed after this cursor may now
+    // sort before it, and a rise in `updatedAt` alone (streamed output) reaches no subscriber.
+    // Without the read's projection, nothing tells which agents moved: every agent at or before
+    // the cursor comes with this page, so a client committing the read as the whole directory
+    // never drops one. Clients merge pages by agent id, so the repeats cost only bytes.
+    const canMove = sort.some((spec) => spec.key !== "created_at");
     for (const entry of listed) {
       if (this.agentsPager.compareWithCursor(entry.agent, cursor, sort) > 0) entries.push(entry);
-      else if (movedSince !== null && Date.parse(entry.agent.updatedAt) >= movedSince) {
-        moved.push(entry);
-      }
+      else if (canMove) moved.push(entry);
     }
-    return { entries, moved, projectedAt };
+    return { entries, moved };
   }
 
   private readonly agentsPager = new SortablePager<
@@ -12157,12 +12147,6 @@ export class Session {
 
     this.workspaceGitObserver.dispose();
   }
-}
-
-// The projection time a paged read's cursor carries after its pager cursor; null without one.
-function parseAgentPageProjectedAt(cursorToken: string | undefined): number | null {
-  const projectedAt = Number.parseInt(cursorToken?.split(".")[1] ?? "", 36);
-  return Number.isFinite(projectedAt) ? projectedAt : null;
 }
 
 interface CloneRepositoryInput {

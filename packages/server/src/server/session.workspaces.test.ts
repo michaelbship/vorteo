@@ -4025,16 +4025,18 @@ test("kept paged reads expire on a timer, fall back after expiry, and are releas
     await vi.advanceTimersByTimeAsync(30_000);
     expect(keptReads()).toBe(0);
 
-    // Its cursor still continues, from a projection of what follows it.
+    // Its cursor still continues, from a projection of what follows it. An updated-time sort
+    // can move agents, so the agents at or before the cursor come again after the page.
     const second = await read({ page: { limit: 3, cursor: first.pageInfo.nextCursor } });
-    expect(agentIdsFromEntries(second.entries)).toEqual(["agent-3", "agent-4", "agent-5"]);
+    const fallbackPage = ["agent-3", "agent-4", "agent-5", "agent-0", "agent-1", "agent-2"];
+    expect(agentIdsFromEntries(second.entries)).toEqual(fallbackPage);
     expect(directory.projections).toBe(2);
     expect(keptReads()).toBe(1);
     // A pager cursor without a ticket, as an older daemon issued, continues the same way.
     const untagged = first.pageInfo.nextCursor!.split(".")[0];
     expect(untagged).not.toBe(first.pageInfo.nextCursor);
     const resumed = await read({ page: { limit: 3, cursor: untagged } });
-    expect(agentIdsFromEntries(resumed.entries)).toEqual(["agent-3", "agent-4", "agent-5"]);
+    expect(agentIdsFromEntries(resumed.entries)).toEqual(fallbackPage);
     expect(keptReads()).toBe(2);
 
     await session.cleanup();
@@ -4169,6 +4171,58 @@ test("a fallback still returns a moved agent after the clock steps back", async 
     directory.agents[5] = { ...directory.agents[5], updatedAt: new Date().toISOString() };
     while (pages.at(-1)!.pageInfo.nextCursor) {
       pages.push(await read({ page: { limit: 3, cursor: pages.at(-1)!.pageInfo.nextCursor } }));
+    }
+    expect(new Set(pages.flatMap((page) => agentIdsFromEntries(page.entries)))).toEqual(
+      new Set(directory.agents.map((agent) => agent.id)),
+    );
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+// The fallback reads no clock, so a large step back (resume from sleep, a corrected drift) skips
+// no moved agent either.
+test("a fallback still returns a moved agent after the clock steps back a minute", async () => {
+  const { directory, read } = createPagedAgentDirectory(7);
+  vi.useFakeTimers();
+  try {
+    const pages = [await read({ sync: {}, pagedSync: true, page: { limit: 3 } })];
+    for (let index = 0; index < 4; index += 1) await read({ page: { limit: 3 } });
+    await vi.advanceTimersByTimeAsync(1_000);
+    vi.setSystemTime(Date.now() - 60_000);
+    directory.agents[5] = { ...directory.agents[5], updatedAt: new Date().toISOString() };
+    while (pages.at(-1)!.pageInfo.nextCursor) {
+      pages.push(await read({ page: { limit: 3, cursor: pages.at(-1)!.pageInfo.nextCursor } }));
+    }
+    expect(new Set(pages.flatMap((page) => agentIdsFromEntries(page.entries)))).toEqual(
+      new Set(directory.agents.map((agent) => agent.id)),
+    );
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+// A title (or status_priority) sort can move an agent too, although updated_at is not in it.
+test("a title read whose kept pages expired still lists a renamed agent", async () => {
+  const { directory, read } = createPagedAgentDirectory(7);
+  directory.agents.forEach((agent, index) => {
+    directory.agents[index] = { ...agent, title: `t-${index}` };
+  });
+  vi.useFakeTimers();
+  try {
+    const sort = [{ key: "title", direction: "asc" }];
+    const pages = [await read({ sort, page: { limit: 3 } })];
+    await vi.advanceTimersByTimeAsync(30_000);
+    // agent-6 is renamed so it sorts first, before the cursor of the first page.
+    directory.agents[6] = {
+      ...directory.agents[6],
+      title: "a-renamed",
+      updatedAt: new Date().toISOString(),
+    };
+    while (pages.at(-1)!.pageInfo.nextCursor) {
+      pages.push(
+        await read({ sort, page: { limit: 3, cursor: pages.at(-1)!.pageInfo.nextCursor } }),
+      );
     }
     expect(new Set(pages.flatMap((page) => agentIdsFromEntries(page.entries)))).toEqual(
       new Set(directory.agents.map((agent) => agent.id)),
