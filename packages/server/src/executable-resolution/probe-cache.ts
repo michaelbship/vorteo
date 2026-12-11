@@ -1,10 +1,14 @@
 import { stat } from "node:fs/promises";
+import { performance } from "node:perf_hooks";
 
 const MAX_ENTRIES = 256;
 
 interface CachedProbe<T> {
   identity: string;
   value: T;
+  /** Order in which the probe started, so a slower older probe cannot replace a newer answer. */
+  sequence: number;
+  /** On the monotonic clock: a wall clock set back must not stretch the recheck. */
   expiresAt: number;
 }
 
@@ -30,38 +34,58 @@ export interface ProbeCache<T> {
 
 /**
  * Caches spawned probes while what they depend on is unchanged, up to `ttlMs` as a backstop.
- * Concurrent reads of one key share one probe, which is aborted only when every waiter has.
- * Failures (thrown probes and values `isCacheable` rejects) are never cached.
+ * Concurrent reads of one key that saw the same identity share one probe, which is aborted only
+ * when every waiter has; a read that saw another identity, such as one made just after an
+ * upgrade, starts its own. Failures (thrown probes and values `isCacheable` rejects) are never
+ * cached.
  */
 export function createProbeCache<T>(options: { ttlMs: number }): ProbeCache<T> {
   const entries = new Map<string, CachedProbe<T>>();
   const inFlight = new Map<string, InFlightProbe<T>>();
+  let nextSequence = 0;
 
-  async function load(input: ProbeCacheRead<T>, signal: AbortSignal): Promise<T> {
-    const identity = await input.identity();
-    const cached = entries.get(input.key);
-    if (cached && cached.identity === identity && Date.now() < cached.expiresAt) {
-      return cached.value;
-    }
-    entries.delete(input.key);
+  async function load(
+    input: ProbeCacheRead<T>,
+    identity: string | null,
+    signal: AbortSignal,
+  ): Promise<T> {
+    const sequence = nextSequence++;
     const value = await input.probe(signal);
-    if (identity !== null && (input.isCacheable?.(value) ?? true)) {
-      entries.set(input.key, { identity, value, expiresAt: Date.now() + options.ttlMs });
+    const current = entries.get(input.key);
+    if (
+      identity !== null &&
+      (input.isCacheable?.(value) ?? true) &&
+      (!current || current.sequence < sequence)
+    ) {
+      entries.delete(input.key);
+      entries.set(input.key, {
+        identity,
+        value,
+        sequence,
+        expiresAt: performance.now() + options.ttlMs,
+      });
       if (entries.size > MAX_ENTRIES) entries.delete(entries.keys().next().value!);
     }
     return value;
   }
 
-  function read(input: ProbeCacheRead<T>): Promise<T> {
-    let flight = inFlight.get(input.key);
+  async function read(input: ProbeCacheRead<T>): Promise<T> {
+    const identity = await input.identity();
+    input.signal?.throwIfAborted();
+    const cached = entries.get(input.key);
+    if (cached && cached.identity === identity && performance.now() < cached.expiresAt) {
+      return cached.value;
+    }
+    const flightKey = JSON.stringify([input.key, identity]);
+    let flight = inFlight.get(flightKey);
     // A probe every waiter abandoned is ending; a new waiter starts its own.
     if (!flight || flight.controller.signal.aborted) {
       const controller = new AbortController();
-      const promise = load(input, controller.signal).finally(() => {
-        if (inFlight.get(input.key) === flight) inFlight.delete(input.key);
+      const promise = load(input, identity, controller.signal).finally(() => {
+        if (inFlight.get(flightKey) === flight) inFlight.delete(flightKey);
       });
       flight = { promise, controller, abortableWaiters: 0 };
-      inFlight.set(input.key, flight);
+      inFlight.set(flightKey, flight);
     }
     return wait(flight, input.signal);
   }

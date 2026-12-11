@@ -431,6 +431,19 @@ describe("readVersionOutput", () => {
     writeFileSync(cli, 'console.log("1.0.10");\n');
     await expect(read()).resolves.toMatchObject({ stdout: "1.0.10\n" });
   });
+
+  test("tells an overlay that removes a variable from one that leaves it", async () => {
+    const cli = path.join(makeTempDir(), "cli.js");
+    writeFileSync(cli, 'console.log(process.env.PASEO_VERSION_CHANNEL ?? "stable");\n');
+    const baseEnv = { ...process.env, PASEO_VERSION_CHANNEL: "beta" };
+    const read = (envOverlay: Record<string, string | undefined>) =>
+      readVersionOutput(process.execPath, [cli], { baseEnv, envOverlay });
+
+    await expect(read({})).resolves.toMatchObject({ stdout: "beta\n" });
+    await expect(read({ PASEO_VERSION_CHANNEL: undefined })).resolves.toMatchObject({
+      stdout: "stable\n",
+    });
+  });
 });
 
 describe("executableExists", () => {

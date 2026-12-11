@@ -2503,45 +2503,32 @@ export async function resolveClaudeBinary(
   );
 }
 
-// Keyed by executable path and invalidated when the file changes, so an upgrade is seen at once.
-const claudeExecutableVersions = new Map<string, { file: string; version: string | null }>();
-
 /**
  * Claude Code's version for one executable, which may differ from the one the catalog probed:
  * a session host or a provider command can launch another installation. Null when it cannot be
- * determined, such as a wrapper that prints its own version.
+ * determined, such as a wrapper that prints its own version. Output is reused as the catalog's
+ * is (readVersionOutput): a changed file is seen at once, a version a shim selects within a
+ * minute, and a failed run is retried on the next call.
  */
 export async function claudeExecutableVersion(
   executable: string,
   runtimeSettings?: ProviderRuntimeSettings,
 ): Promise<string | null> {
-  let file: string;
+  let output: string;
   try {
-    const info = await promises.stat(executable);
-    file = `${info.dev}:${info.ino}:${info.size}:${info.mtimeMs}:${info.ctimeMs}`;
-  } catch {
-    return null;
-  }
-  const cached = claudeExecutableVersions.get(executable);
-  if (cached?.file === file) return cached.version;
-  let output = "";
-  try {
-    const { stdout, stderr } = await execCommand(executable, ["--version"], {
+    const { stdout, stderr } = await readVersionOutput(executable, ["--version"], {
       cwd: await getProviderProbeCwd(),
       ...createProviderEnvSpec({ runtimeSettings }),
       timeout: 5_000,
     });
     output = `${stdout}\n${stderr}`;
   } catch {
-    // Cached as unknown like a wrapper's output, so a hanging executable costs one timeout,
-    // not one per launch; replacing or upgrading the file probes again.
+    return null;
   }
   const parsed = /\d+\.\d+\.\d+\s+\(Claude Code\)/i.test(output)
     ? parseClaudeCodeVersion(output)
     : null;
-  const version = parsed ? parsed.join(".") : null;
-  claudeExecutableVersions.set(executable, { file, version });
-  return version;
+  return parsed ? parsed.join(".") : null;
 }
 
 /**

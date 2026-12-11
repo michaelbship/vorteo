@@ -1,9 +1,10 @@
 import { getProviderProbeCwd } from "../utils/provider-probe-cwd.js";
+import { createHash } from "node:crypto";
 import { constants, existsSync } from "node:fs";
 import { access, lstat, readlink } from "node:fs/promises";
 import { homedir } from "node:os";
-import { delimiter, isAbsolute, resolve } from "node:path";
-import type { ProcessEnvRecord } from "../server/paseo-env.js";
+import { delimiter, isAbsolute, join, resolve } from "node:path";
+import { createExternalProcessEnv, type ProcessEnvRecord } from "../server/paseo-env.js";
 import { execCommand } from "../utils/spawn.js";
 import which from "which";
 import { windowsExecutableResolution } from "./windows.js";
@@ -195,13 +196,42 @@ async function enumerateCandidates(name: string, env?: ProcessEnvRecord): Promis
   const pathValue = searchedPath(env);
   return pathLookups.read({
     key: JSON.stringify([name, pathValue ?? null, env?.PATHEXT ?? null]),
-    identity: () =>
-      directoriesIdentity((pathValue ?? "").split(delimiter).filter((entry) => entry.trim())),
+    identity: () => pathLookupIdentity(name, pathValue, env?.PATHEXT),
     probe: () =>
       process.platform !== "win32" && existsSync("/usr/bin/which")
         ? enumerateCandidatesViaSystemWhich(name, env)
         : enumerateCandidatesViaLibrary(name, env),
   });
+}
+
+/**
+ * Changes when an entry of a searched directory is added, removed or renamed, and when a file the
+ * lookup would find at `dir/name` appears, changes or goes, such as the target of a dangling bin
+ * symlink being installed, which leaves the directory as it was. An empty PATH entry is the
+ * current directory, as it is for `which`; Windows also searches the current directory first.
+ */
+async function pathLookupIdentity(
+  name: string,
+  pathValue: string | undefined,
+  pathExt: string | undefined,
+): Promise<string> {
+  const entries = pathValue === undefined ? [] : pathValue.split(delimiter);
+  const directories = [
+    ...(process.platform === "win32" ? ["."] : []),
+    ...entries.map((entry) => entry || "."),
+  ];
+  const names =
+    process.platform === "win32"
+      ? ["", ...(pathExt || process.env.PATHEXT || ".EXE;.CMD;.BAT;.COM").split(";")].map(
+          (extension) => name + extension,
+        )
+      : [name];
+  const files = await Promise.all(
+    directories.flatMap((directory) =>
+      names.map(async (file) => (await fileIdentity(join(directory, file))) ?? "missing"),
+    ),
+  );
+  return JSON.stringify([await directoriesIdentity(directories), files]);
 }
 
 async function enumerateCandidatesViaSystemWhich(
@@ -324,19 +354,35 @@ export async function readVersionOutput(
 ): Promise<VersionOutput> {
   const { signal, ...execOptions } = options;
   if (!isAbsolute(command)) return execCommand(command, args, options);
-  const env = execOptions.env ?? execOptions.baseEnv ?? process.env;
   return versionOutputs.read({
-    key: JSON.stringify([
-      command,
-      args,
-      execOptions.envOverlay ?? null,
-      env.PATH ?? null,
-      execOptions.cwd ?? null,
-    ]),
+    key: versionOutputKey(command, args, execOptions),
     identity: () => versionIdentity(command, args),
     probe: (probeSignal) => execCommand(command, args, { ...execOptions, signal: probeSignal }),
     signal,
   });
+}
+
+/**
+ * Everything that can change a successful run's output: the command, its arguments, directory,
+ * shell and encoding, and the environment the child receives, built as execCommand builds it, so
+ * a variable an overlay removes is told apart from one it leaves alone. Timeouts and buffer
+ * limits only turn a run into a failure, which is never cached.
+ */
+function versionOutputKey(
+  command: string,
+  args: string[],
+  options: Omit<ExecCommandOptions, "signal">,
+): string {
+  const { baseEnv, env, envOverlay, envMode, cwd, shell, encoding } = options;
+  const resolvedBaseEnv = env ?? baseEnv ?? process.env;
+  // Undefined values are not passed to the child; JSON leaves them out too.
+  const childEnv =
+    envMode === "internal"
+      ? { ...resolvedBaseEnv, ...envOverlay }
+      : createExternalProcessEnv(resolvedBaseEnv, ...(envOverlay ? [envOverlay] : []));
+  return createHash("sha256")
+    .update(JSON.stringify([command, args, cwd ?? null, shell ?? null, encoding ?? null, childEnv]))
+    .digest("hex");
 }
 
 async function versionIdentity(command: string, args: string[]): Promise<string | null> {
