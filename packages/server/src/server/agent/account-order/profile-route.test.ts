@@ -366,7 +366,6 @@ describe("accountVerdict: one account, one model (the coordinator's rule, 10 Dec
     capacity: room,
     pickedByOwner: false,
     namedByProfile: false,
-    chosenBySetting: false,
     noSubscriptionOffers: false,
   };
   const ELIGIBLE = { kind: "eligible" };
@@ -489,21 +488,6 @@ describe("accountVerdict: one account, one model (the coordinator's rule, 10 Dec
       "pay-per-use, a subscription of the type configured, nobody chose it: skipped",
       { payer: "pay-per-use" },
       skip("pay-per-use"),
-    ],
-    [
-      "pay-per-use, the installation's primary connection (the owner's standing choice): eligible",
-      { payer: "pay-per-use", chosenBySetting: true },
-      ELIGIBLE,
-    ],
-    [
-      "metered and nearly out, the installation's primary connection: eligible",
-      { payer: "metered", capacity: low, chosenBySetting: true },
-      ELIGIBLE,
-    ],
-    [
-      "metered, usage unknown, the installation's primary connection: eligible",
-      { payer: "metered", capacity: unknown, chosenBySetting: true },
-      ELIGIBLE,
     ],
     [
       "excluded by the launch's project: skipped, whatever else is true",

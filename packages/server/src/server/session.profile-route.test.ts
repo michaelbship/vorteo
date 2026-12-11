@@ -933,12 +933,65 @@ test("inherit profile on the gateway the owner picked: runs there", async () => 
   ).toMatchObject({ provider: GATEWAY });
 });
 
-test("inherit profile, unpicked, on the gateway that is the primary connection: runs there", async () => {
-  expect(
-    await launchFromSession("mobile", inheritSetup({ primaryConnection: { provider: GATEWAY } }), {
-      request: { provider: GATEWAY },
+test("X1: inherit profile, unpicked, on the gateway that is the primary connection: holds", async () => {
+  // The primary connection is where system threads start, not consent to bill the owner's own.
+  const outcome = (await launchFromSession(
+    "mobile",
+    inheritSetup({ primaryConnection: { provider: GATEWAY } }),
+    { reportFailures: true, request: { provider: GATEWAY } },
+  )) as { created: number };
+  expect(outcome.created).toBe(0);
+  expect(failureText(outcome)).toContain("Pick Studio yourself to pay for it per use.");
+});
+
+test("X1: primary connection = the gateway, Work and Home out, unpicked: holds with the pick hint", async () => {
+  const outOfOpus = {
+    ...moneyTurns(100),
+    // The daemon reads routing settings from the same config store as everything else.
+    getSettings: () => ({ providers: moneyProviders, primaryConnection: { provider: GATEWAY } }),
+    readUsage: () => ({
+      fetchedAt: iso(-1),
+      providers: [claudeReading("claude-work", 100), claudeReading("claude-home", 100)],
     }),
-  ).toMatchObject({ provider: GATEWAY });
+  } as unknown as AccountOrderTurnOptions;
+  const outcome = (await launchFromSession(
+    "mobile",
+    {
+      ...plannerSetup,
+      turns: outOfOpus,
+      extraSettings: { primaryConnection: { provider: GATEWAY } },
+    },
+    { reportFailures: true },
+  )) as { created: number };
+  expect(outcome.created).toBe(0);
+  expect(failureText(outcome)).toContain("Pick Studio yourself to pay for it per use.");
+});
+
+test("X1: primary connection = the gateway, Home signed out, Work out, unpicked: holds", async () => {
+  const signedOutHome = {
+    ...moneyTurns(100),
+    // The daemon reads routing settings from the same config store as everything else.
+    getSettings: () => ({ providers: moneyProviders, primaryConnection: { provider: GATEWAY } }),
+    readUsage: () => ({
+      fetchedAt: iso(-1),
+      providers: [
+        claudeReading("claude-work", 100),
+        { ...claudeReading("claude-home", 10), authRecovery: { instructions: "Sign in again." } },
+      ],
+    }),
+  } as unknown as AccountOrderTurnOptions;
+  const outcome = (await launchFromSession(
+    "mobile",
+    {
+      ...plannerSetup,
+      turns: signedOutHome,
+      extraSettings: { primaryConnection: { provider: GATEWAY } },
+    },
+    { reportFailures: true },
+  )) as { created: number };
+  expect(outcome.created).toBe(0);
+  expect(failureText(outcome)).toContain("Home is signed out");
+  expect(failureText(outcome)).toContain("Pick Studio yourself to pay for it per use.");
 });
 
 test("inherit profile, unpicked gateway, the primary connection is a subscription: holds", async () => {

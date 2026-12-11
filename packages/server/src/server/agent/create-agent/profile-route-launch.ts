@@ -10,7 +10,6 @@ import type {
 import { profileModelsForRoute, resolveSavedProfileRoute } from "../account-order/profile-route.js";
 import { isGatewayAccount } from "../account-order/profile-facts.js";
 import { profileExcluded, type ReadProjectExclusions } from "./project-exclusions.js";
-import { primaryConnection } from "../../system-project/launch-selection.js";
 import { resolveProviderType } from "@getpaseo/protocol/provider-preferences";
 import { ProfileLaunchError } from "./profile.js";
 import { accountLabel } from "../account-order/owner-send.js";
@@ -182,8 +181,6 @@ async function assertInheritMayPay(input: {
   // An excluded draft account is refused by the launch check with its own message.
   if (input.excludedAccounts.includes(providerId)) return;
   if (config.accountChosenByOwner) return;
-  // The installation's primary connection is the owner's standing choice of account.
-  if (primaryConnection(settings)?.provider === providerId) return;
   if (profileModels(profile).some((entry) => entry.provider === providerId)) return;
   const providerType = resolveProviderType(providerId, settings.providers ?? {});
   const facts = await input.readFacts({

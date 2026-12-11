@@ -4,7 +4,7 @@ import {
   localInstallationProvider,
 } from "@getpaseo/protocol/installation-settings";
 import type { MutableDaemonConfig, ProviderUsage } from "@getpaseo/protocol/messages";
-import { primaryConnection, safeProviderType } from "../../system-project/launch-selection.js";
+import { safeProviderType } from "../../system-project/launch-selection.js";
 import { usageForLaunchModel } from "../account-pool/model-windows.js";
 import type { ProviderSnapshotEntry } from "../agent-sdk-types.js";
 import { destinationStop, offersModel, type AccountOrderTurnOptions } from "./owner-send.js";
@@ -433,6 +433,5 @@ async function accountFacts(input: {
     payer: payer.payer,
     models,
     pinnedByProfile: payer.pinnedByProfile,
-    ...(primaryConnection(settings)?.provider === providerId ? { primaryConnection: true } : {}),
   };
 }

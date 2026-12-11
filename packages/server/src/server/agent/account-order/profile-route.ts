@@ -45,8 +45,6 @@ export interface ProfileAccountFacts {
    * (for example a model gateway, never chosen otherwise). Set only by the facts reader.
    */
   readonly pinnedByProfile?: boolean;
-  /** The installation's primary connection, the owner's standing choice. Set by the facts reader. */
-  readonly primaryConnection?: boolean;
   /** The launch's project excludes this account; the launch check would refuse it. */
   readonly excludedByProject?: boolean;
 }
@@ -183,7 +181,6 @@ export function resolveProfileRoute(input: ProfileRouteInput): ProfileRoute {
         capacity: capacityOf(rowFacts(account, offer), input.nowMs),
         pickedByOwner: explicit,
         namedByProfile: account.pinnedByProfile === true,
-        chosenBySetting: account.primaryConnection === true,
         excludedByProject: account.excludedByProject === true,
         noSubscriptionOffers: !subscriptionTypes.has(account.providerType),
       });
@@ -277,11 +274,6 @@ export interface VerdictInput {
   readonly pickedByOwner: boolean;
   /** The profile entry names this account. */
   readonly namedByProfile: boolean;
-  /**
-   * The owner's standing setting chose this account: it is the installation's primary
-   * connection (system-project/launch-selection.ts primaryConnection). Counts as his choice.
-   */
-  readonly chosenBySetting: boolean;
   /** No subscription account of this account's provider type is configured on this Host. */
   readonly noSubscriptionOffers: boolean;
 }
@@ -315,8 +307,10 @@ export function accountVerdict(input: VerdictInput): AccountVerdict {
   ) => ({ kind: "skip", reason, resetAtMs }) as const;
   if (input.excludedByProject) return skip("excluded");
   if (!input.ready) return skip("not-ready");
-  // Chosen: picked for this launch, named by the profile, or set as the primary connection.
-  const chosen = input.pickedByOwner || input.namedByProfile || input.chosenBySetting;
+  // Chosen: picked by the owner for this launch, or named by the profile. The installation's
+  // primary connection is not a choice here: it is the account system threads start on, not
+  // consent to bill the owner's own threads (reviewer X1, 11 December).
+  const chosen = input.pickedByOwner || input.namedByProfile;
   if (input.payer === "named-only" && !chosen) return skip("needs-explicit-choice");
   // A gateway is used unchosen only when no subscription on this Host offers the model, as the
   // first-thread rule does: an install whose only account for it is a gateway chose it then.
