@@ -7,7 +7,7 @@
 ### Known limitations
 
 - No image of any form loads from a question's explanation, in the card or the Factory panel: an inline or reference-style image, one with any title or with its address on the next line, and an HTML `<img>` all show as a link to the picture. Raw HTML follows the chat renderer: simple tags such as `<b>` and `<a>` become formatting, others are dropped. Pictures belong on options. (`question-why-no-images-raw-html`)
-- Whether an explanation is Markdown is a guess from its text: a line break, a list line, a heading, `**bold**`, code or a link. An older question with a line break therefore loses its sentence split, and a stray `**` or backtick pair in prose is read as formatting. Single `*` and `_` are not counted, so "Matches _.txt and _.md files." reads as written. (`question-structure-misreadings`)
+- Whether an explanation is Markdown is a guess from its text: a line break, a list line, a heading, `**bold**`, code or a link. An older question with a line break therefore loses its sentence split, and a stray `**` or backtick pair in prose is read as formatting. Single `*` and `_` are not counted, so `Matches *.txt and *.md files.` reads as written. (`question-structure-misreadings`)
 - When a written answer's recommended default has a line break, its field is multi-line, so Enter adds a line instead of sending; the Send button still sends. (`question-default-newline-enter`)
 
 ### Test notes

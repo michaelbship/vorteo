@@ -271,13 +271,21 @@ export function prepareMarkdownSource(
     }
     return false;
   }
+  /** What stands in for a node the engine must not get, or null to keep it. */
+  function withheldText(node: Nodes, start: number, end: number): string | null {
+    // Raw HTML the HTML pass left alone (a <video>, an <iframe>) could become remote media.
+    if (options.noImages && node.type === "html") return "";
+    if (hasUnsafeTarget(node)) return escapeMarkdownText(source.slice(start, end));
+    return null;
+  }
   function visit(node: Nodes, previous?: Nodes) {
     const position = node.position;
     if (position?.start.offset !== undefined && position.end.offset !== undefined) {
       const start = position.start.offset;
       const end = position.end.offset;
-      if (hasUnsafeTarget(node)) {
-        edits.push({ start, end, text: escapeMarkdownText(source.slice(start, end)) });
+      const withheld = withheldText(node, start, end);
+      if (withheld !== null) {
+        edits.push({ start, end, text: withheld });
         return;
       }
       if (node.type === "paragraph") splitStandaloneImages(node, start, end);

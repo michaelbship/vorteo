@@ -250,19 +250,27 @@ const IMAGE_FORMS: [string, string][] = [
   ["destination on the next line", `Look:\n\n![x](\n${PROBE})`],
   ["after an escaped backtick", `Look:\n\n\\\`![x](${PROBE})\``],
   ["after mixed fences", `\`\`\`\n~~~\n\`\`\`\n<img src="${PROBE}">\n![y](${PROBE})`],
+  ["HTML video", `Look:\n\n<video src="${PROBE}"></video>`],
+  ["HTML iframe", `Look:\n\n<iframe src="${PROBE}"></iframe>`],
 ];
 
 /** Records every image load or fetch the page starts toward the probe host. */
 function watchProbe() {
   const seen: string[] = [];
-  const descriptor = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, "src")!;
-  Object.defineProperty(HTMLImageElement.prototype, "src", {
-    ...descriptor,
-    set(value: string) {
-      if (String(value).includes("qm-probe.test")) seen.push(`img ${value}`);
-      descriptor.set!.call(this, value);
-    },
-  });
+  // Every element kind that can fetch from its src attribute.
+  const kinds = [HTMLImageElement, HTMLMediaElement, HTMLIFrameElement, HTMLSourceElement];
+  const descriptors = kinds.map(
+    (kind) => [kind, Object.getOwnPropertyDescriptor(kind.prototype, "src")!] as const,
+  );
+  for (const [kind, descriptor] of descriptors) {
+    Object.defineProperty(kind.prototype, "src", {
+      ...descriptor,
+      set(value: string) {
+        if (String(value).includes("qm-probe.test")) seen.push(`${kind.name} ${value}`);
+        descriptor.set!.call(this, value);
+      },
+    });
+  }
   const fetchBefore = window.fetch;
   window.fetch = (input, init) => {
     if (String(input instanceof Request ? input.url : input).includes("qm-probe.test"))
@@ -271,8 +279,15 @@ function watchProbe() {
   };
   return {
     seen,
+    /** Requests the page actually made, however they started (an attribute set by markup too). */
+    requests: () =>
+      performance
+        .getEntriesByType("resource")
+        .map((entry) => entry.name)
+        .filter((name) => name.includes("qm-probe.test")),
     stop() {
-      Object.defineProperty(HTMLImageElement.prototype, "src", descriptor);
+      for (const [kind, descriptor] of descriptors)
+        Object.defineProperty(kind.prototype, "src", descriptor);
       window.fetch = fetchBefore;
     },
   };
@@ -288,8 +303,11 @@ describe("no image loads from a question's why", () => {
         await expect.element(scope).toBeVisible();
         // Give any image load a moment to start.
         await new Promise((resolve) => setTimeout(resolve, 300));
-        expect(scope.element().querySelectorAll("img")).toHaveLength(0);
+        expect(scope.element().querySelectorAll("img, video, audio, iframe, source")).toHaveLength(
+          0,
+        );
         expect(probe.seen).toEqual([]);
+        expect(probe.requests()).toEqual([]);
       } finally {
         probe.stop();
       }

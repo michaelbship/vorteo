@@ -75,7 +75,8 @@ function imagesIn(markdown: string): string[] {
   const found: string[] = [];
   const walk = (node: Nodes) => {
     if (node.type === "image" || node.type === "imageReference") found.push(node.type);
-    if (node.type === "html" && /<img/i.test(node.value)) found.push("html img");
+    if (node.type === "html" && /<(img|video|iframe|audio|source)\b/i.test(node.value))
+      found.push("html media");
     if ("children" in node) node.children.forEach(walk);
   };
   walk(
@@ -102,6 +103,21 @@ describe("no image loads from a question's why", () => {
       const source = cardSource(why);
       expect(imagesIn(source)).toEqual([]);
       expect(source).toContain("qm-probe.test/p.png");
+    });
+  }
+});
+
+// Other remote media in raw HTML: never handed to the engine, which could load it.
+describe("no video or frame loads from a question's why", () => {
+  const PROBE = "https://qm-probe.test/v.mp4";
+  for (const [name, why] of [
+    ["HTML <video>", `Look:\n\n<video src="${PROBE}"></video>`],
+    ["HTML <iframe>", `Look:\n\n<iframe src="${PROBE}"></iframe>`],
+  ] as const) {
+    it(`${name}: dropped`, () => {
+      const source = cardSource(why);
+      expect(imagesIn(source)).toEqual([]);
+      expect(source).not.toContain("qm-probe.test");
     });
   }
 });
