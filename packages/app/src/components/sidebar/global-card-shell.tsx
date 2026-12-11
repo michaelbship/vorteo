@@ -29,8 +29,9 @@ import { computeGlobalCardBudget, type GlobalCardAllocation } from "./global-car
 export const SidebarHeightContext = createContext<number | null>(null);
 
 /** Cards that span every thread and account, as opposed to the focused tab's right-hand cards. */
-export type GlobalCardKind = "globalPreviews" | "globalQuestions" | "globalQuota";
+export type GlobalCardKind = "globalSystem" | "globalPreviews" | "globalQuestions" | "globalQuota";
 export const GLOBAL_CARD_KINDS: readonly GlobalCardKind[] = [
+  "globalSystem",
   "globalPreviews",
   "globalQuestions",
   "globalQuota",
@@ -119,6 +120,32 @@ export function useGlobalCardDisclosure(kind: GlobalCardKind) {
   return [expanded, toggle] as const;
 }
 
+/**
+ * Where a section header puts its count: inside the disclosure, or at the trailing edge with
+ * the folded tag and the header actions.
+ */
+function headerParts(input: {
+  expanded: boolean;
+  foldedTag: ReactNode | undefined;
+  showActions: boolean;
+  countBeforeArrow: boolean;
+  badge: ReactNode;
+  actions: ReactNode | undefined;
+}): { disclosureCount: ReactNode | undefined; trailing: ReactNode | null } {
+  const tag = input.expanded ? null : (input.foldedTag ?? null);
+  if (!input.showActions && !tag) return { disclosureCount: input.badge, trailing: null };
+  return {
+    disclosureCount: input.countBeforeArrow ? input.badge : undefined,
+    trailing: (
+      <>
+        {tag}
+        {input.countBeforeArrow ? null : input.badge}
+        {input.showActions ? input.actions : null}
+      </>
+    ),
+  };
+}
+
 const SectionContext = createContext(false);
 
 /**
@@ -150,6 +177,7 @@ export function GlobalCard({
   countPlacement = "trailing",
   actions,
   actionsOnlyWhenExpanded = false,
+  foldedTag,
   testID,
   children,
 }: {
@@ -163,6 +191,8 @@ export function GlobalCard({
   actions?: ReactNode;
   /** Only render header action buttons while the section accordion is expanded. */
   actionsOnlyWhenExpanded?: boolean;
+  /** A short tag beside the count while the section is folded, such as "Update ready". */
+  foldedTag?: ReactNode;
   testID: string;
   children: ReactNode;
 }) {
@@ -245,6 +275,14 @@ export function GlobalCard({
   );
   const showActions = Boolean(actions && (!actionsOnlyWhenExpanded || expanded));
   const countBeforeArrow = countPlacement === "beforeArrow";
+  const header = headerParts({
+    expanded,
+    foldedTag,
+    showActions,
+    countBeforeArrow,
+    badge,
+    actions,
+  });
   return (
     <View style={styles.sectionContainer} testID={`${testID}-section`}>
       <SidebarSectionRule testID={`${testID}-rule`} lineHidden={!showTopCutLine}>
@@ -276,15 +314,12 @@ export function GlobalCard({
                 onPress={toggle}
                 sidebarRow
                 hoverless
-                count={countBeforeArrow || !showActions ? badge : undefined}
+                count={header.disclosureCount}
                 countPlacement={countPlacement}
                 testID={`${testID}-toggle`}
               />
-              {showActions ? (
-                <View style={styles.headerTrailing}>
-                  {countBeforeArrow ? null : badge}
-                  {actions}
-                </View>
+              {header.trailing ? (
+                <View style={styles.headerTrailing}>{header.trailing}</View>
               ) : null}
             </View>
           </TaskCardHeader>
