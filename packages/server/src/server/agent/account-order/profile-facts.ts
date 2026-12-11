@@ -35,11 +35,11 @@ export type OtherPayerPolicy =
   | "pinned-only";
 
 // KNOWN-LIMITATION(profile-codex-payer): "quota-gate" (same as today's direct Codex launch) is
-// the default that applied on 10 Dec at 4:15 pm Pacific because the owner's question went
-// unanswered; accepted because it keeps today's behaviour; to close: the question stays open and
-// the owner may still choose "no-credits" (only while the account holds no credits balance) or
-// "pinned-only" (only when the profile names the account): change this one value, which the test
-// table in profile-facts.test.ts already covers for all three.
+// Michael's choice of 11 Dec (option 1, "Use the Codex plan"): a profile may start a Codex
+// account without the owner picking it, under the plan's quota gate, never on credits; accepted
+// because it is the owner's decision and keeps today's behaviour; to close: a later Settings
+// switch (feat/paid-usage) adds credits use, chosen by the owner; "no-credits" and "pinned-only"
+// remain one-value changes, which the test table in profile-facts.test.ts covers for all three.
 export const PROFILE_OTHER_PAYER_POLICY: OtherPayerPolicy = "quota-gate";
 
 export interface PayerInput {
