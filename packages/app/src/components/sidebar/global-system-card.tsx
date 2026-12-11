@@ -53,6 +53,8 @@ export function GlobalSystemCard({ onBeforeNavigate }: { onBeforeNavigate?: () =
       count={count}
       countLabel={label}
       foldedTag={waiting ? UPDATE_READY_TAG : undefined}
+      // The install card's buttons stay in view: up to half the sidebar while it shows.
+      maxBodyShare={update ? 0.5 : undefined}
       testID="global-system-card"
     >
       {update ? (
@@ -80,12 +82,19 @@ export function GlobalSystemCard({ onBeforeNavigate }: { onBeforeNavigate?: () =
   );
 }
 
-const UPDATE_READY_TAG = <UpdateReadyTag />;
+// "Update ready", shortened to "Update" before the title truncates; `measure` has no test id.
+const UPDATE_READY_TAG = {
+  full: <UpdateReadyTag label="Update ready" testID="global-system-update-ready" />,
+  short: <UpdateReadyTag label="Update" testID="global-system-update-ready" />,
+  measure: <UpdateReadyTag label="Update ready" />,
+};
 
-function UpdateReadyTag() {
+function UpdateReadyTag({ label, testID }: { label: string; testID?: string }) {
   return (
-    <View style={styles.tag} testID="global-system-update-ready">
-      <Text style={styles.tagText}>Update ready</Text>
+    <View style={styles.tag} testID={testID}>
+      <Text style={styles.tagText} numberOfLines={1}>
+        {label}
+      </Text>
     </View>
   );
 }

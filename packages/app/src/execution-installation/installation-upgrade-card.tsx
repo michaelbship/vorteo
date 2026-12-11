@@ -440,6 +440,17 @@ const DECISION_LABELS: Partial<Record<UpgradeDecision["decision"], string>> = {
   reject: "Skip this release",
 };
 
+/** The sidebar row's shorter words; each button's accessible name keeps the full wording. */
+const ROW_LABELS: Partial<Record<UpgradeDecision["decision"], string>> = {
+  "approve-after-work": "After current work",
+  reject: "Skip",
+};
+
+/** The sidebar row puts Install now first, as the primary choice. */
+function rowOrder(decisions: readonly UpgradeDecision["decision"][]) {
+  return decisions.toSorted((a, b) => Number(b === "approve") - Number(a === "approve"));
+}
+
 /**
  * Install after current work, Install now and Skip this release for a pending upgrade, and
  * Install now for one waiting on current work. Coordinators without an update policy accept
@@ -450,11 +461,17 @@ export function UpgradeDecisionButtons({
   upgrade,
   status,
   statusButton,
+  row = false,
 }: {
   client: InstallationClient;
   upgrade: InstallationUpgrade;
   status: UpgradeStatus;
   statusButton?: ReactNode;
+  /**
+   * The sidebar System section: the decisions on one row, Install now first, in shorter words;
+   * handlers, confirmations and accessible names stay the same.
+   */
+  row?: boolean;
 }) {
   const controlSize = useVortonTouch() ? "md" : "sm";
   const { decide } = useInstallationUpgradeActions(client);
@@ -477,6 +494,31 @@ export function UpgradeDecisionButtons({
     [canWait, decide, status.container, status.upgrades, upgrade],
   );
   if (decisions.length === 0 && !statusButton) return null;
+  if (row) {
+    return (
+      <View style={styles.decisions}>
+        <View style={styles.rowDecisions}>
+          {rowOrder(decisions).map((decision) => {
+            const label = DECISION_LABELS[decision] ?? (canWait ? "Install now" : "Install");
+            return (
+              <DecisionButton
+                key={decision}
+                decision={decision}
+                primary={decision === "approve"}
+                size={controlSize}
+                label={ROW_LABELS[decision] ?? label}
+                accessibilityLabel={label}
+                pending={decide.isPending}
+                loading={decide.isPending && decide.variables?.decision === decision}
+                onChoose={choose}
+              />
+            );
+          })}
+        </View>
+        {decide.error ? <SettingsStatusLine message={toErrorMessage(decide.error)} /> : null}
+      </View>
+    );
+  }
   const multipleSidebarDecisions = Boolean(statusButton && decisions.length > 1);
   return (
     <View style={styles.decisions}>
@@ -518,6 +560,7 @@ function DecisionButton({
   primary,
   size,
   label,
+  accessibilityLabel,
   pending,
   loading,
   onChoose,
@@ -526,6 +569,8 @@ function DecisionButton({
   primary: boolean;
   size: "sm" | "md";
   label: string;
+  /** Set when the visible words are shorter than the decision's full name. */
+  accessibilityLabel?: string;
   pending: boolean;
   loading: boolean;
   onChoose: (decision: UpgradeDecision["decision"]) => Promise<void>;
@@ -535,7 +580,8 @@ function DecisionButton({
     <Button
       variant={primary ? "default" : "outline"}
       size={size}
-      leftIcon={decision === "approve" ? Download : undefined}
+      leftIcon={decision === "approve" && !accessibilityLabel ? Download : undefined}
+      accessibilityLabel={accessibilityLabel}
       onPress={press}
       disabled={pending}
       loading={loading}
@@ -703,6 +749,8 @@ const styles = StyleSheet.create((theme) => ({
   security: { flexDirection: "row" },
   link: { flexDirection: "row" },
   statusAction: { marginRight: "auto" },
+  // Wraps only where even the short words cannot share one line.
+  rowDecisions: { flexDirection: "row", flexWrap: "wrap", gap: theme.spacing[2], minWidth: 0 },
   sidebarDecisions: {
     flexDirection: "row",
     flexWrap: "wrap",

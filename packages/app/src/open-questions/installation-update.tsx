@@ -96,13 +96,13 @@ export function InstallationUpdateItem({
     >
       {entry.kind === "question" && compact ? (
         <>
-          <CompactUpdateQuestion upgrade={upgrade} status={status} version={version} />
-          <UpgradeDecisionButtons
-            statusButton={statusButton}
-            client={client}
+          <CompactUpdateQuestion
             upgrade={upgrade}
             status={status}
+            version={version}
+            showStatus={showStatus}
           />
+          <UpgradeDecisionButtons client={client} upgrade={upgrade} status={status} row />
         </>
       ) : null}
       {entry.kind === "question" && !compact ? (
@@ -157,17 +157,20 @@ const EXPANDED = { expanded: true };
 const FOLDED = { expanded: false };
 
 /**
- * The update question in a few lines: the title, one summary line, one muted line of facts, and
- * the release card's full text behind Details. Nothing the full card shows is out of reach.
+ * The update question in a few lines: the title, one summary line, one muted line of facts, a
+ * row of links (Release notes, Status, Details), and the release card's full text behind
+ * Details. Nothing the full card shows is out of reach.
  */
 function CompactUpdateQuestion({
   upgrade,
   status,
   version,
+  showStatus,
 }: {
   upgrade: InstallationUpdateState["entry"]["upgrade"];
   status: UpgradeStatus;
   version: string;
+  showStatus: () => void;
 }) {
   const [details, setDetails] = useState(false);
   const toggleDetails = useCallback(() => setDetails((open) => !open), []);
@@ -193,6 +196,15 @@ function CompactUpdateQuestion({
             Release notes
           </Button>
         ) : null}
+        <Button
+          variant="ghost"
+          size="sm"
+          onPress={showStatus}
+          accessibilityLabel="View status"
+          testID="global-installation-update-status"
+        >
+          Status
+        </Button>
         <Button
           variant="ghost"
           size="sm"

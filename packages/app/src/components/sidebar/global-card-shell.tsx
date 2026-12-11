@@ -15,7 +15,7 @@ import { ScrollView } from "@/components/ui/scroll-view";
 import { StyleSheet } from "react-native-unistyles";
 import { useWindowDimensions } from "@/appearance/interface-geometry";
 import { DraggedCardHeightHandle, useDraggedCardHeight } from "@/components/card-height-handle";
-import { CardDisclosure } from "@/agent-stream/card-disclosure";
+import { CardDisclosure, type DisclosureTitleTag } from "@/agent-stream/card-disclosure";
 import { TaskCard, TaskCardHeader } from "@/agent-stream/task-card";
 import { CountBadge } from "@/components/ui/count-badge";
 import { usePanelStore } from "@/stores/panel-store";
@@ -49,8 +49,13 @@ interface GlobalCardLayout {
   /** Expanded cards whose body currently overflows and scrolls. */
   scrolling: ReadonlySet<GlobalCardKind>;
   setScrolling: (kind: GlobalCardKind, scrolling: boolean) => void;
-  /** Trailing non-collapsible update rows rendered inside the global section stack. */
+  /**
+   * Trailing non-collapsible update rows rendered inside the global section stack. Nothing sets
+   * it since the update card moved into the System section (11 December); kept, harmless.
+   */
   setTrailingContentShown: (shown: boolean) => void;
+  /** A card's own cap as a share of the sidebar height, replacing the default share. */
+  reportBodyShare: (kind: GlobalCardKind, share: number | undefined) => void;
   /** Per-card allocated height ceiling and drag limit from the shared sidebar budget. */
   allocations: Partial<Record<GlobalCardKind, GlobalCardAllocation>>;
   reportDraggedHeight: (kind: GlobalCardKind, height: number | undefined) => void;
@@ -64,6 +69,7 @@ export const GlobalCardLayoutContext = createContext<GlobalCardLayout>({
   scrolling: new Set(),
   setScrolling: () => {},
   setTrailingContentShown: () => {},
+  reportBodyShare: () => {},
   allocations: {},
   reportDraggedHeight: () => {},
   reportContentHeight: () => {},
@@ -122,25 +128,21 @@ export function useGlobalCardDisclosure(kind: GlobalCardKind) {
 
 /**
  * Where a section header puts its count: inside the disclosure, or at the trailing edge with
- * the folded tag and the header actions.
+ * the header actions.
  */
 function headerParts(input: {
-  expanded: boolean;
-  foldedTag: ReactNode | undefined;
   showActions: boolean;
   countBeforeArrow: boolean;
   badge: ReactNode;
   actions: ReactNode | undefined;
 }): { disclosureCount: ReactNode | undefined; trailing: ReactNode | null } {
-  const tag = input.expanded ? null : (input.foldedTag ?? null);
-  if (!input.showActions && !tag) return { disclosureCount: input.badge, trailing: null };
+  if (!input.showActions) return { disclosureCount: input.badge, trailing: null };
   return {
     disclosureCount: input.countBeforeArrow ? input.badge : undefined,
     trailing: (
       <>
-        {tag}
         {input.countBeforeArrow ? null : input.badge}
-        {input.showActions ? input.actions : null}
+        {input.actions}
       </>
     ),
   };
@@ -178,6 +180,7 @@ export function GlobalCard({
   actions,
   actionsOnlyWhenExpanded = false,
   foldedTag,
+  maxBodyShare,
   testID,
   children,
 }: {
@@ -191,8 +194,13 @@ export function GlobalCard({
   actions?: ReactNode;
   /** Only render header action buttons while the section accordion is expanded. */
   actionsOnlyWhenExpanded?: boolean;
-  /** A short tag beside the count while the section is folded, such as "Update ready". */
-  foldedTag?: ReactNode;
+  /**
+   * A tag after the title while the section is folded, such as "Update ready"; its short wording
+   * shows when the header is too narrow for it and the whole title.
+   */
+  foldedTag?: DisclosureTitleTag;
+  /** Lets the open body grow to this share of the sidebar height instead of the default. */
+  maxBodyShare?: number;
   testID: string;
   children: ReactNode;
 }) {
@@ -206,6 +214,7 @@ export function GlobalCard({
     allocations,
     reportDraggedHeight,
     reportContentHeight,
+    reportBodyShare,
   } = useContext(GlobalCardLayoutContext);
   const sidebarHeight = useContext(SidebarHeightContext);
   // Draw a top cut line only when the global section directly above this one is scrolling.
@@ -241,6 +250,11 @@ export function GlobalCard({
     return () => reportContentHeight(kind, undefined);
   }, [kind, reportContentHeight]);
 
+  useLayoutEffect(() => {
+    reportBodyShare(kind, maxBodyShare);
+    return () => reportBodyShare(kind, undefined);
+  }, [kind, maxBodyShare, reportBodyShare]);
+
   const bodyOverflows = expanded && bodyHeight > 0 && bodyContentHeight > bodyHeight + 1;
   useLayoutEffect(() => {
     setScrolling(kind, bodyOverflows);
@@ -251,6 +265,9 @@ export function GlobalCard({
     sidebarHeight: sidebarHeight ?? windowHeight,
     shownCount: Math.max(1, shown.size),
   });
+  const ownMaxBodyHeight = maxBodyShare
+    ? Math.max(maxBodyHeight, Math.round((sidebarHeight ?? windowHeight) * maxBodyShare))
+    : maxBodyHeight;
   const allocation = allocations[kind];
   const effectiveMaxHeight = allocation ? allocation.maxHeight : fallbackBudget;
   const maxDraggableHeight = allocation ? allocation.maxDraggable : fallbackBudget;
@@ -259,9 +276,9 @@ export function GlobalCard({
   const bodyStyle = useMemo(
     () =>
       dragged.height === undefined
-        ? { maxHeight: Math.min(maxBodyHeight, effectiveMaxHeight) }
+        ? { maxHeight: Math.min(ownMaxBodyHeight, effectiveMaxHeight) }
         : { height: Math.min(dragged.height, effectiveMaxHeight) },
-    [dragged.height, effectiveMaxHeight, maxBodyHeight],
+    [dragged.height, effectiveMaxHeight, ownMaxBodyHeight],
   );
   const onBodyLayout = useCallback((event: LayoutChangeEvent) => {
     setBodyHeight(event.nativeEvent.layout.height);
@@ -276,8 +293,6 @@ export function GlobalCard({
   const showActions = Boolean(actions && (!actionsOnlyWhenExpanded || expanded));
   const countBeforeArrow = countPlacement === "beforeArrow";
   const header = headerParts({
-    expanded,
-    foldedTag,
     showActions,
     countBeforeArrow,
     badge,
@@ -316,6 +331,7 @@ export function GlobalCard({
                 hoverless
                 count={header.disclosureCount}
                 countPlacement={countPlacement}
+                titleTag={expanded ? undefined : foldedTag}
                 testID={`${testID}-toggle`}
               />
               {header.trailing ? (

@@ -152,10 +152,88 @@ it("shows an Update ready tag and the unchanged badge only while folded", async 
 
   await fold();
   await expect.element(page.getByTestId("global-system-update-ready")).toBeVisible();
-  await expect
-    .element(page.getByTestId("global-system-update-ready"))
-    .toHaveTextContent("Update ready");
+  await expect.element(page.getByTestId("global-system-update-ready")).toHaveTextContent(/^Update/);
   await expect.element(page.getByTestId("global-system-card-count")).toHaveTextContent("1");
+});
+
+for (const width of [300, 390, 440]) {
+  it(`shortens the folded tag before the title at ${width} px`, async () => {
+    usePanelStore.getState().setSupportingCardExpanded("globalSystem" as never, false, "sidebar");
+    node!.style.width = `${width}px`;
+    act(() => root!.render(<SidebarStatusRows />));
+    const tag = page.getByTestId("global-system-update-ready");
+    await expect.element(tag).toBeVisible();
+    const title = byTestId("global-system-card-toggle-title")!;
+    const truncated = () => title.scrollWidth > title.clientWidth + 1;
+    // Let the measurement settle, then hold the rule: the title is cut only behind "Update".
+    await expect
+      .poll(() => (truncated() ? byTestId("global-system-update-ready")?.textContent : "ok"))
+      .not.toBe("Update ready");
+    if (byTestId("global-system-update-ready")?.textContent === "Update ready") {
+      expect(truncated()).toBe(false);
+    }
+    if (width === 440) {
+      // Michael's sidebar width: the whole title and the whole tag, as drawn.
+      await expect.element(tag).toHaveTextContent("Update ready");
+      expect(truncated()).toBe(false);
+    }
+    await page.screenshot({ path: `.vitest-screenshots/system-section-folded-${width}.png` });
+  });
+}
+
+it("keeps the three decisions and Open System health in view in a 440 px sidebar, 900 px tall", async () => {
+  mocks.attention = {
+    items: [
+      {
+        id: "storage",
+        label: "Storage",
+        status: "Disk nearly full",
+        count: 1,
+        pane: "system.overview",
+        settingId: "maintenance.storage",
+      },
+    ],
+    count: 2,
+    label: "System needs attention (2)",
+    locked: false,
+  };
+  // Michael's sidebar: 440 px wide in a desktop window 900 px tall. (A window only 440 px wide
+  // would count as a phone and use the larger touch controls.)
+  await page.viewport(1280, 900);
+  node!.style.width = "440px";
+  act(() => root!.render(<SidebarStatusRows />));
+  const install = page.getByRole("button", { name: "Install now" });
+  await expect.element(install).toBeVisible();
+  // Wait for the section to take its measured height.
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  const body = byTestId("global-system-card-body-scroll")!;
+  const scrolls = [body, ...body.querySelectorAll("*")].filter(
+    (element) => element instanceof HTMLElement && element.scrollHeight > element.clientHeight + 1,
+  );
+  expect(scrolls).toHaveLength(0);
+  const bodyRect = body.getBoundingClientRect();
+  const decisions = ["Install now", "Install after current work", "Skip this release"].map((name) =>
+    page.getByRole("button", { name }).element().getBoundingClientRect(),
+  );
+  const health = byTestId("global-system-open-health")!.getBoundingClientRect();
+  for (const rect of [...decisions, health]) {
+    expect(rect.bottom).toBeLessThanOrEqual(Math.min(bodyRect.bottom, 900) + 0.5);
+    expect(rect.top).toBeGreaterThanOrEqual(bodyRect.top - 0.5);
+  }
+  // One row, as drawn: Install now first, then After current work, then Skip.
+  expect(new Set(decisions.map((rect) => Math.round(rect.top))).size).toBe(1);
+  expect(decisions[0].left).toBeLessThan(decisions[1].left);
+  expect(decisions[1].left).toBeLessThan(decisions[2].left);
+  await expect
+    .element(page.getByRole("button", { name: "Install after current work" }))
+    .toHaveTextContent("After current work");
+  await expect
+    .element(page.getByRole("button", { name: "Skip this release" }))
+    .toHaveTextContent("Skip");
+  // View status is a link in the link row, beside Release notes and Details.
+  await expect
+    .element(page.getByRole("button", { name: "View status" }))
+    .toHaveTextContent("Status");
 });
 
 it("stays folded when a newer release arrives", async () => {

@@ -65,16 +65,20 @@ function desiredBodyHeight<K extends string>({
 export function allocateGlobalCardHeights<K extends string>({
   totalBodyBudget,
   defaultMaxBodyHeight,
+  maxBodyHeights = {},
   expandedKinds,
   draggedHeights,
   contentHeights,
 }: {
   totalBodyBudget: number;
   defaultMaxBodyHeight: number;
+  /** A larger cap for one card, such as the System section while it holds the install card. */
+  maxBodyHeights?: Partial<Record<K, number>>;
   expandedKinds: readonly K[];
   draggedHeights: Partial<Record<K, number>>;
   contentHeights: Partial<Record<K, number>>;
 }): Record<K, GlobalCardAllocation> {
+  const capOf = (kind: K) => maxBodyHeights[kind] ?? defaultMaxBodyHeight;
   const result = {} as Record<K, GlobalCardAllocation>;
   if (expandedKinds.length === 0) return result;
 
@@ -83,7 +87,12 @@ export function allocateGlobalCardHeights<K extends string>({
   for (const kind of expandedKinds) {
     desired.set(
       kind,
-      desiredBodyHeight({ kind, defaultMaxBodyHeight, draggedHeights, contentHeights }),
+      desiredBodyHeight({
+        kind,
+        defaultMaxBodyHeight: capOf(kind),
+        draggedHeights,
+        contentHeights,
+      }),
     );
   }
 
@@ -124,7 +133,7 @@ export function allocateGlobalCardHeights<K extends string>({
     const isDragged = draggedHeights[kind] !== undefined;
     // Auto-sized cards keep `maxHeight` capped at both default share and remaining room so they
     // grow naturally up to their share without pushing past the shared budget.
-    const maxHeight = isDragged ? ownAllocated : Math.min(defaultMaxBodyHeight, maxDraggable);
+    const maxHeight = isDragged ? ownAllocated : Math.min(capOf(kind), maxDraggable);
     result[kind] = { maxHeight, maxDraggable };
   }
 
