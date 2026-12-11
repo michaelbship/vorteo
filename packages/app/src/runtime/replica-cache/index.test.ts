@@ -1714,4 +1714,134 @@ describe("directory record", () => {
     // The host is either wholly gone, read cold, or whole: never a cursor over a partial directory.
     if (restored.checkpoint?.workspaces) expect(restored.workspaces.size).toBe(6);
   });
+
+  it("never stores a cursor with agent rows older than it", async () => {
+    const storage = new MemoryStorage();
+    const cache = createCache(storage);
+    cache.commitDirectoryMutations(SERVER_ID, [
+      { kind: "agent", type: "upsert", id: "agent-1", value: agent("agent-1") },
+    ]);
+    cache.setAgentResume(SERVER_ID, cursor(40), ["agent-1"]);
+    await cache.flush();
+
+    // An unrelated directory write starts; it pauses on its record check.
+    const unrelated = workspace("workspace-1");
+    cache.commitDirectoryMutations(SERVER_ID, [
+      { kind: "workspace", type: "upsert", id: unrelated.id, value: unrelated },
+    ]);
+    const gate = deferred();
+    storage.readGate = gate.promise;
+    let reading = false;
+    storage.onRead = () => {
+      reading = true;
+    };
+    const first = cache.flush();
+    await expect.poll(() => reading).toBe(true);
+
+    // A read completes meanwhile: agent-1 changed before seq 41, and the cursor moves to 41.
+    cache.commitDirectoryMutations(SERVER_ID, [
+      {
+        kind: "agent",
+        type: "upsert",
+        id: "agent-1",
+        value: { ...agent("agent-1"), title: "Renamed before seq 41" },
+      },
+    ]);
+    cache.setAgentResume(SERVER_ID, cursor(41), ["agent-1"]);
+    storage.readGate = null;
+    storage.onRead = null;
+    gate.resolve();
+    await first;
+
+    // The page closes before the next write. A reload resumes from what is stored: the cursor
+    // written with the stored rows, so the rename is read again.
+    const restored = await createCache(storage).readDirectory(SERVER_ID);
+    expect(restored.agentResume?.agents.get("agent-1")?.title).toBe("Cached agent");
+    expect(restored.agentResume?.cursor).toEqual(cursor(40));
+  });
+});
+
+describe("timeline eviction", () => {
+  const chat = (agentId: string, fill: string, endSeq = 12) => ({
+    ...timeline(fill.repeat(2_000)),
+    agentId,
+    items: [
+      { ...timelineItem(fill.repeat(2_000)), timelineCursor: { epoch: "epoch-1", seq: endSeq } },
+    ],
+    range: { epoch: "epoch-1", startSeq: 1, endSeq },
+  });
+
+  /** A budget that holds two of these chats and not three. */
+  async function twoChatBudget(): Promise<number> {
+    const sizing = new MemoryStorage();
+    const sizer = createCache(sizing);
+    sizer.commitTimeline(SERVER_ID, "sizing", chat("sizing", "s"));
+    await sizer.flush();
+    const one = storedBytes(sizing);
+    return one * 2 + Math.floor(one / 2);
+  }
+
+  it("rewrites an unchanged timeline another tab's eviction deleted", async () => {
+    const maxBytes = await twoChatBudget();
+    const storage = new MemoryStorage();
+    const seed = createCache(storage);
+    seed.commitTimeline(SERVER_ID, "agent-1", chat("agent-1", "a"));
+    seed.commitTimeline(SERVER_ID, "agent-2", chat("agent-2", "b"));
+    await seed.flush();
+
+    const tabA = createCache(storage, maxBytes);
+    const tabB = createCache(storage, maxBytes);
+    // Tab A refreshes agent-1, so agent-2 is the oldest timeline in its index.
+    tabA.commitTimeline(SERVER_ID, "agent-1", chat("agent-1", "a"));
+    await tabA.flush();
+    const fresh = chat("agent-2", "B", 20);
+    tabB.commitTimeline(SERVER_ID, "agent-2", fresh);
+    await tabB.flush();
+    // Tab A's third chat evicts agent-2 by its own write order.
+    tabA.commitTimeline(SERVER_ID, "agent-3", chat("agent-3", "c"));
+    await tabA.flush();
+
+    // Tab B commits the same history again, which its index says is stored.
+    tabB.commitTimeline(SERVER_ID, "agent-2", fresh);
+    await tabB.flush();
+
+    expect(await createCache(storage).readTimeline(SERVER_ID, "agent-2")).toEqual(fresh);
+  });
+
+  it("evicts the least recently written timeline after a reload", async () => {
+    const maxBytes = await twoChatBudget();
+    const written = new MemoryStorage();
+    const session = createCache(written);
+    session.commitTimeline(SERVER_ID, "zeta", chat("zeta", "z"));
+    await session.flush();
+    session.commitTimeline(SERVER_ID, "alpha", chat("alpha", "a"));
+    await session.flush();
+
+    // IndexedDB returns rows in key order, not write order.
+    const storage = new MemoryStorage();
+    for (const [key, row] of [...written.rows].sort(([left], [right]) => (left < right ? -1 : 1))) {
+      storage.rows.set(key, row);
+    }
+    const reloaded = createCache(storage, maxBytes);
+    reloaded.commitTimeline(SERVER_ID, "opened", chat("opened", "o"));
+    await reloaded.flush();
+
+    expect(await reloaded.readTimeline(SERVER_ID, "alpha")).toEqual(chat("alpha", "a"));
+    expect(await reloaded.readTimeline(SERVER_ID, "zeta")).toBeUndefined();
+  });
+
+  it("does not evict the timeline a read is waiting for", async () => {
+    const maxBytes = await twoChatBudget();
+    const storage = new MemoryStorage();
+    const cache = createCache(storage, maxBytes);
+    cache.commitTimeline(SERVER_ID, "reopened", chat("reopened", "x"));
+    await cache.flush();
+    cache.commitTimeline(SERVER_ID, "other", chat("other", "y"));
+    await cache.flush();
+    // A live chat's write is still waiting when the oldest chat is read; the read flushes it.
+    cache.commitTimeline(SERVER_ID, "live", chat("live", "z"));
+
+    expect(await cache.readTimeline(SERVER_ID, "reopened")).toEqual(chat("reopened", "x"));
+    expect(await cache.readTimeline(SERVER_ID, "other")).toBeUndefined();
+  });
 });
