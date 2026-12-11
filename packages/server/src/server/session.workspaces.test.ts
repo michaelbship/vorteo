@@ -1695,6 +1695,79 @@ test("agent_update placement does not refresh git snapshots", async () => {
   });
 });
 
+// An older client can resend a label the agent already has. That write is neither persisted nor
+// broadcast; only its sender, whose view must be stale, gets the agent back.
+test("a label write that changes nothing updates only its sender and is not persisted", async () => {
+  const workdir = mkdtempSync(path.join(tmpdir(), "paseo-noop-label-write-"));
+  const logger = asSessionLogger(createTestLogger());
+  const storage = new AgentStorage(path.join(workdir, "agents"), logger);
+  const manager = new AgentManager({
+    clients: { codex: new CreateAgentTestClient() },
+    registry: storage,
+    logger,
+  });
+  const project = createPersistedProjectRecord({
+    projectId: "proj-repo-running",
+    rootPath: REPO_CWD,
+    kind: "non_git",
+    displayName: "repo",
+    createdAt: "2026-03-01T12:00:00.000Z",
+    updatedAt: "2026-03-01T12:00:00.000Z",
+  });
+  const [sender, other] = [[], []].map((messages: SessionOutboundMessage[]) => {
+    const session = createSessionForWorkspaceTests({
+      liveAgentManager: manager,
+      agentStorage: { get: (id: string) => storage.get(id) },
+      onMessage: (message) => messages.push(message),
+    });
+    session.projectRegistry.get = async (id: string) => (id === project.projectId ? project : null);
+    return { session, messages };
+  });
+  const agentUpdates = (messages: SessionOutboundMessage[]) =>
+    messages.flatMap((message) => (message.type === "agent_update" ? [message.payload] : []));
+  try {
+    const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: "ws-repo-running",
+    });
+    for (const { session } of [sender, other]) {
+      await activateAgentUpdatesSubscription(session, "sub-agents", {});
+    }
+    const write = (requestId: string) =>
+      sender.session.handleMessage({
+        type: "update_agent_request",
+        requestId,
+        agentId: agent.id,
+        labels: { team: "infra" },
+      });
+    await write("first");
+    await manager.flush();
+    await vi.waitFor(() => expect(agentUpdates(other.messages)).not.toHaveLength(0));
+
+    sender.messages.length = 0;
+    other.messages.length = 0;
+    const persist = vi.spyOn(storage, "applySnapshot");
+    await write("again");
+    await manager.flush();
+    await vi.waitFor(() => expect(agentUpdates(sender.messages)).not.toHaveLength(0));
+    await waitForImmediate();
+
+    expect(findByType(sender.messages, "update_agent_response")?.payload).toMatchObject({
+      requestId: "again",
+      accepted: true,
+    });
+    expect(agentUpdates(sender.messages).at(-1)).toMatchObject({
+      kind: "upsert",
+      agent: { id: agent.id, labels: { team: "infra" } },
+    });
+    expect(agentUpdates(other.messages)).toEqual([]);
+    expect(persist).not.toHaveBeenCalled();
+  } finally {
+    for (const agent of manager.listAgents()) await manager.closeAgent(agent.id);
+    await manager.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
 test("agent_update emits remove when the agent has no workspaceId", async () => {
   const emitted: SessionOutboundMessage[] = [];
   const getSnapshot = vi.fn(async () => {

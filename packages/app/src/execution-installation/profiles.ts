@@ -2,6 +2,7 @@ import { useOwnerAccess } from "./owner-access";
 import { useCallback } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useFetchQuery } from "@/data/query";
+import { pollingInterval } from "@/runtime/polling";
 import {
   InstallationProfilesSnapshotSchema,
   type InstallationProfilesPatch,
@@ -40,7 +41,7 @@ export function useInstallationProfiles() {
     queryKey: ["installation-profiles", installation?.installationId],
     queryFn: () => requestProfiles(),
     enabled: installation !== null && owner.status === "unlocked",
-    refetchInterval: 5000,
+    refetchInterval: pollingInterval({ activeMs: 5000, idleMs: 60_000 }),
     retry: false,
     dataShape: "value",
     staleTimeMs: 5000,

@@ -117,6 +117,7 @@ import { TaskCardIcon } from "@/agent-stream/task-card-icon";
 import { useTranslation } from "react-i18next";
 
 import { getHostRuntimeStore, useHostRegistryLoaded } from "@/runtime/host-runtime";
+import { startPolling, type PollCadence } from "@/runtime/polling";
 import { useSessionStore } from "@/stores/session-store";
 import { useVortonTouch } from "@/vorton-touch";
 import { CONTROL_HEIGHTS } from "@/components/ui/control-geometry";
@@ -348,6 +349,14 @@ export function InstallationControls({ requestId = null }: { requestId?: string 
   return <InstallationPanel model={model} requestId={requestId} />;
 }
 
+/** An approved restart can finish while the owner watches without input; keep its pace. */
+function installationCadence(model: InstallationPanelModel): PollCadence {
+  const restarting = model
+    .getState()
+    .jobs.some((job) => job.status === "approved" || job.status === "running");
+  return { activeMs: 5000, idleMs: restarting ? 5000 : 60_000 };
+}
+
 // Session restoration stays app-wide. New devices sign in on the welcome page;
 // incoming restart requests never interrupt another screen or open a dialog.
 export function InstallationSessionHost() {
@@ -372,13 +381,15 @@ function InstallationSession({ model }: { model: InstallationPanelModel }) {
     void getBootstrapPanel()?.refresh();
     void getPreclaimRecoveryPanel()?.refresh();
     void getClaimedRecoveryPanel()?.refresh();
-    const timer = setInterval(() => {
-      void model.refresh();
-      void getBootstrapPanel()?.refresh(true);
-      void getPreclaimRecoveryPanel()?.refresh(true);
-      void getClaimedRecoveryPanel()?.refresh(true);
-    }, 5000);
-    return () => clearInterval(timer);
+    return startPolling(
+      () => {
+        void model.refresh();
+        void getBootstrapPanel()?.refresh(true);
+        void getPreclaimRecoveryPanel()?.refresh(true);
+        void getClaimedRecoveryPanel()?.refresh(true);
+      },
+      () => installationCadence(model),
+    );
   }, [model]);
   useEffect(() => {
     if (!state.initialized || state.busy || !state.visible) return;

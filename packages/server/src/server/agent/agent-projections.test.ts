@@ -447,6 +447,36 @@ describe("toAgentPayload", () => {
     });
   });
 
+  it("leaves system prompts out of wire persistence while the stored record keeps them", () => {
+    const agent = createManagedAgent({
+      persistence: {
+        provider: "claude",
+        sessionId: "persist-prompts",
+        nativeHandle: "persist-prompts",
+        metadata: {
+          cwd: "/tmp/project",
+          model: "claude-test",
+          systemPrompt: "Agent instructions.",
+          daemonAppendSystemPrompt: "Daemon instructions.",
+        },
+      },
+    });
+    const record = toStoredAgentRecord(agent);
+
+    expect(record.persistence?.metadata).toMatchObject({
+      systemPrompt: "Agent instructions.",
+      daemonAppendSystemPrompt: "Daemon instructions.",
+    });
+    for (const payload of [toAgentPayload(agent), buildStoredAgentPayload(record, ["claude"])]) {
+      expect(payload.persistence).toEqual({
+        provider: "claude",
+        sessionId: "persist-prompts",
+        nativeHandle: "persist-prompts",
+        metadata: { cwd: "/tmp/project", model: "claude-test" },
+      });
+    }
+  });
+
   it("drops the injected tool server and its token from stored persistence", () => {
     const record = toStoredAgentRecord(
       createManagedAgent({

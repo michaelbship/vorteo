@@ -581,6 +581,10 @@ function projectPersistenceHandleForWire(
     return projected;
   }
   delete projected.metadata.mcpServers;
+  // Prompts are the bulk of every snapshot and no client reads them. Resuming a stored agent
+  // takes its prompt from the record, and every launch recomposes the daemon prompt.
+  delete projected.metadata.systemPrompt;
+  delete projected.metadata.daemonAppendSystemPrompt;
   if (Object.keys(projected.metadata).length === 0) {
     delete projected.metadata;
   }
