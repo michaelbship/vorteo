@@ -119,6 +119,34 @@ function createCache(storage: MemoryStorage, maxBytes?: number): ReplicaCache {
   return cache;
 }
 
+function storedBytes(storage: MemoryStorage): number {
+  return [...storage.rows.values()].reduce(
+    (total, row) => total + Buffer.byteLength(row.payload),
+    0,
+  );
+}
+
+/** Whether any string reachable from the cache, other than through its row store, contains text. */
+function cacheRetainsText(cache: ReplicaCache, text: string): boolean {
+  const seen = new Set<unknown>();
+  const pending: unknown[] = Object.entries(cache)
+    .filter(([key]) => key !== "rowStore")
+    .map(([, value]) => value);
+  while (pending.length > 0) {
+    const value = pending.pop();
+    if (typeof value === "string") {
+      if (value.includes(text)) return true;
+      continue;
+    }
+    if (typeof value !== "object" || value === null || seen.has(value)) continue;
+    seen.add(value);
+    if (value instanceof Map) pending.push(...value.keys(), ...value.values());
+    else if (value instanceof Set) pending.push(...value.values());
+    else pending.push(...Object.values(value));
+  }
+  return false;
+}
+
 function requireTimelineRow(storage: MemoryStorage): ReplicaRow {
   const row = [...storage.rows.values()].find((candidate) => candidate.kind === "timeline");
   if (!row) throw new Error("timeline row was not written");
@@ -670,6 +698,53 @@ describe("ReplicaCache", () => {
     expect(storage.writes).toBe(initialWrites + 1);
     expect(storage.changes.at(-1)?.upserts.map((row) => row.kind)).toEqual(["timeline"]);
     expect(await cache.readTimeline(SERVER_ID, "agent-1")).toEqual(timeline("New reply"));
+
+    // The stored index keeps no payload copies, after writing or after loading from storage.
+    const reopened = createCache(storage);
+    reopened.replaceDirectoryBaseline(SERVER_ID, baseline);
+    reopened.commitTimeline(SERVER_ID, "agent-1", timeline("New reply"));
+    await reopened.flush();
+    expect(storage.writes).toBe(initialWrites + 1);
+    expect(cacheRetainsText(cache, "New reply")).toBe(false);
+    expect(cacheRetainsText(reopened, "New reply")).toBe(false);
+    expect(cacheRetainsText(reopened, "/repo/paseo")).toBe(false);
+    reopened.commitTimeline(SERVER_ID, "agent-1", timeline("Newer reply"));
+    await reopened.flush();
+    expect(storage.writes).toBe(initialWrites + 2);
+    expect(await createCache(storage).readTimeline(SERVER_ID, "agent-1")).toEqual(
+      timeline("Newer reply"),
+    );
+  });
+
+  it("evicts the least recently written timelines and keeps the written host's directory", async () => {
+    const otherServerId = "other-host";
+    const hostIds = [SERVER_ID, otherServerId];
+    const fill = async (cache: ReplicaCache) => {
+      cache.setHosts(hostIds);
+      commitDirectory(cache, SERVER_ID, directory());
+      cache.commitTimeline(SERVER_ID, "agent-1", timeline("x".repeat(1_000)));
+      await cache.flush();
+      cache.commitTimeline(otherServerId, "agent-1", timeline("y".repeat(1_000)));
+      await cache.flush();
+    };
+    const sizing = new MemoryStorage();
+    await fill(new ReplicaCache(sizing, noLegacyCleanup));
+    const storage = new MemoryStorage();
+    const cache = new ReplicaCache(storage, {
+      ...noLegacyCleanup,
+      maxBytes: storedBytes(sizing) + 500,
+    });
+    await fill(cache);
+    const newest = { ...timeline("z".repeat(1_000)), agentId: "agent-2" };
+
+    cache.commitTimeline(SERVER_ID, "agent-2", newest);
+    await cache.flush();
+
+    expect(await cache.readTimeline(SERVER_ID, "agent-1")).toBeUndefined();
+    expect(await cache.readTimeline(SERVER_ID, "agent-2")).toEqual(newest);
+    expect(await cache.readTimeline(otherServerId, "agent-1")).toEqual(timeline("y".repeat(1_000)));
+    expect(await cache.readDirectory(SERVER_ID)).toEqual(directory());
+    expect(storedBytes(storage)).toBeLessThanOrEqual(storedBytes(sizing) + 500);
   });
 
   for (const flushRefresh of [true, false]) {

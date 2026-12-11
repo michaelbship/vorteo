@@ -919,11 +919,26 @@ function pendingRowKey(key: ReplicaRowKey): string {
   return `${key.serverId}\u0000${rowKey(key)}`;
 }
 
-// Budget accounting runs over every stored row of a touched host on each persist. Rows are
-// immutable once stored, so their size is computed once. The count itself avoids the JS Buffer
-// polyfill, which materialises the whole byte array just to measure it.
-const rowBytesCache = new WeakMap<ReplicaRow, number>();
+interface RowDigest {
+  bytes: number;
+  hash: number;
+}
 
+/**
+ * What the stored index keeps per row instead of its payload, which only the row store holds:
+ * size for the budget, a digest to skip rewriting an unchanged row, and write order for eviction.
+ */
+interface StoredRowEntry extends RowDigest {
+  kind: ReplicaRowKind;
+  id: string;
+  written: number;
+}
+
+// Rows are immutable once materialized, so a persist digests each one once.
+const rowDigestCache = new WeakMap<ReplicaRow, RowDigest>();
+
+// The count avoids the JS Buffer polyfill, which materialises the whole byte array just to
+// measure it.
 function utf8ByteLength(text: string): number {
   let bytes = 0;
   for (let index = 0; index < text.length; index += 1) {
@@ -938,12 +953,44 @@ function utf8ByteLength(text: string): number {
   return bytes;
 }
 
-function rowBytes(row: ReplicaRow): number {
-  let bytes = rowBytesCache.get(row);
-  if (bytes === undefined) {
-    bytes = utf8ByteLength(row.payload);
-    rowBytesCache.set(row, bytes);
+// A 53-bit content hash (cyrb53). A false match would skip a changed write, so a row counts as
+// unchanged only with the same key, size and hash: about a 2^-53 chance per comparison of two
+// different payloads. It runs as its own loop because merging it into the byte count is slower.
+function contentHash(text: string): number {
+  let h1 = 0xdeadbeef;
+  let h2 = 0x41c6ce57;
+  for (let index = 0; index < text.length; index += 1) {
+    const code = text.charCodeAt(index);
+    h1 = Math.imul(h1 ^ code, 2654435761);
+    h2 = Math.imul(h2 ^ code, 1597334677);
   }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507);
+  h1 ^= Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507);
+  h2 ^= Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return 4294967296 * (2097151 & h2) + (h1 >>> 0);
+}
+
+function digestPayload(payload: string): RowDigest {
+  return { bytes: utf8ByteLength(payload), hash: contentHash(payload) };
+}
+
+function rowDigest(row: ReplicaRow): RowDigest {
+  let digest = rowDigestCache.get(row);
+  if (digest === undefined) {
+    digest = digestPayload(row.payload);
+    rowDigestCache.set(row, digest);
+  }
+  return digest;
+}
+
+function storedRowEntry(row: ReplicaRow, digest: RowDigest, written: number): StoredRowEntry {
+  return { kind: row.kind, id: row.id, bytes: digest.bytes, hash: digest.hash, written };
+}
+
+function sumRowBytes(rows: Iterable<RowDigest>): number {
+  let bytes = 0;
+  for (const row of rows) bytes += row.bytes;
   return bytes;
 }
 
@@ -1030,9 +1077,10 @@ function matchesReplicaRead(read: ReplicaRead, row: ReplicaRowKey): boolean {
 export class ReplicaCache {
   private readonly activeServerIds = new Set<string>();
   private readonly activeReads = new Set<ReplicaRead>();
-  private readonly storedRows = new Map<string, Map<string, ReplicaRow>>();
+  private readonly storedRows = new Map<string, Map<string, StoredRowEntry>>();
   private readonly hostBytes = new Map<string, number>();
   private readonly hostWriteOrder = new Map<string, true>();
+  private rowWriteSequence = 0;
   private pendingUpserts = new Map<string, StructuredReplicaUpsert>();
   private pendingDeletes = new Map<string, ReplicaRowKey>();
   private pendingBaselines = new Set<string>();
@@ -1332,13 +1380,13 @@ export class ReplicaCache {
     this.invalidateHostReads(newServerId);
     const rows = this.storedRows.get(oldServerId);
     if (rows) {
-      const newRows = this.storedRows.get(newServerId) ?? new Map<string, ReplicaRow>();
+      const newRows = this.storedRows.get(newServerId) ?? new Map<string, StoredRowEntry>();
       this.totalBytes -=
         (this.hostBytes.get(oldServerId) ?? 0) + (this.hostBytes.get(newServerId) ?? 0);
       this.storedRows.delete(oldServerId);
-      for (const [key, row] of rows) newRows.set(key, { ...row, serverId: newServerId });
+      for (const [key, row] of rows) newRows.set(key, row);
       this.storedRows.set(newServerId, newRows);
-      const bytes = [...newRows.values()].reduce((sum, row) => sum + rowBytes(row), 0);
+      const bytes = sumRowBytes(newRows.values());
       this.hostBytes.delete(oldServerId);
       this.hostBytes.set(newServerId, bytes);
       this.totalBytes += bytes;
@@ -1379,17 +1427,25 @@ export class ReplicaCache {
           await this.prepareStore();
           await this.ensureStoredIndex();
           const changes = this.materializePendingChanges(pending);
-          const { changes: boundedChanges, evicted } = await this.fitChangesToBudget(changes);
+          const {
+            changes: boundedChanges,
+            evictions,
+            evicted,
+          } = await this.fitChangesToBudget(changes);
           // Unchanged refreshes still participate in eviction priority and bookkeeping.
           // Deduplicate only the physical write after fitting the full logical changes.
           const upserts = boundedChanges.upserts.filter((row) => {
             const stored = this.storedRows.get(row.serverId)?.get(rowKey(row));
-            return stored?.payload !== row.payload;
+            const digest = rowDigest(row);
+            return stored?.bytes !== digest.bytes || stored.hash !== digest.hash;
           });
-          if (upserts.length > 0 || boundedChanges.deletes.length > 0) {
-            await this.rowStore.apply({ upserts, deletes: boundedChanges.deletes });
+          // Evicted rows leave in the same transaction, so a reader sees each one whole or absent.
+          const deletes = [...boundedChanges.deletes, ...evictions];
+          if (upserts.length > 0 || deletes.length > 0) {
+            await this.rowStore.apply({ upserts, deletes });
           }
           this.applyStoredChanges(boundedChanges);
+          this.forgetStoredRows(evictions);
           for (const serverId of pending.baselines) {
             if (!evicted.has(serverId)) this.invalidatedHosts.delete(serverId);
           }
@@ -1499,7 +1555,8 @@ export class ReplicaCache {
       );
       for (const row of this.storedRows.get(serverId)?.values() ?? []) {
         if (row.kind !== "timeline" && !replacementKeys.has(rowKey(row))) {
-          deletes.set(pendingRowKey(row), row);
+          const key = { serverId, kind: row.kind, id: row.id };
+          deletes.set(pendingRowKey(key), key);
         }
       }
     }
@@ -1567,17 +1624,17 @@ export class ReplicaCache {
       const previous = rows?.get(rowKey(key));
       if (previous) {
         rows?.delete(rowKey(key));
-        this.adjustHostBytes(key.serverId, -rowBytes(previous));
+        this.adjustHostBytes(key.serverId, -previous.bytes);
       }
       touchedServerIds.add(key.serverId);
     }
     for (const row of changes.upserts) {
-      const rows = this.storedRows.get(row.serverId) ?? new Map<string, ReplicaRow>();
+      const rows = this.storedRows.get(row.serverId) ?? new Map<string, StoredRowEntry>();
       const previous = rows.get(rowKey(row));
-      const previousBytes = previous ? rowBytes(previous) : 0;
-      rows.set(rowKey(row), row);
+      const entry = storedRowEntry(row, rowDigest(row), (this.rowWriteSequence += 1));
+      rows.set(rowKey(row), entry);
       this.storedRows.set(row.serverId, rows);
-      this.adjustHostBytes(row.serverId, rowBytes(row) - previousBytes);
+      this.adjustHostBytes(row.serverId, entry.bytes - (previous?.bytes ?? 0));
       touchedServerIds.add(row.serverId);
     }
     for (const serverId of touchedServerIds) {
@@ -1586,6 +1643,18 @@ export class ReplicaCache {
       } else {
         this.touchHost(serverId);
       }
+    }
+  }
+
+  /** Drops evicted rows from the index without counting their hosts as recently written. */
+  private forgetStoredRows(keys: readonly ReplicaRowKey[]): void {
+    for (const key of keys) {
+      const rows = this.storedRows.get(key.serverId);
+      const previous = rows?.get(rowKey(key));
+      if (!rows || !previous) continue;
+      rows.delete(rowKey(key));
+      this.adjustHostBytes(key.serverId, -previous.bytes);
+      if (rows.size === 0) this.removeStoredHost(key.serverId);
     }
   }
 
@@ -1599,14 +1668,16 @@ export class ReplicaCache {
     this.hostWriteOrder.set(serverId, true);
   }
 
-  private async fitChangesToBudget(
-    changes: ReplicaRowChanges,
-  ): Promise<{ changes: ReplicaRowChanges; evicted: Set<string> }> {
+  private async fitChangesToBudget(changes: ReplicaRowChanges): Promise<{
+    changes: ReplicaRowChanges;
+    evictions: ReplicaRowKey[];
+    evicted: Set<string>;
+  }> {
     const touchedServerIds = new Set<string>();
     for (const key of changes.deletes) touchedServerIds.add(key.serverId);
     for (const row of changes.upserts) touchedServerIds.add(row.serverId);
 
-    const projectedRows = new Map<string, Map<string, ReplicaRow>>();
+    const projectedRows = new Map<string, Map<string, StoredRowEntry>>();
     const projectedBytes = new Map(this.hostBytes);
     for (const serverId of touchedServerIds) {
       projectedRows.set(serverId, new Map(this.storedRows.get(serverId)));
@@ -1614,21 +1685,35 @@ export class ReplicaCache {
     for (const key of changes.deletes) {
       projectedRows.get(key.serverId)?.delete(rowKey(key));
     }
+    // Rows in this write rank after every stored row.
+    let written = this.rowWriteSequence;
     for (const row of changes.upserts) {
-      projectedRows.get(row.serverId)?.set(rowKey(row), row);
+      written += 1;
+      projectedRows
+        .get(row.serverId)
+        ?.set(rowKey(row), storedRowEntry(row, rowDigest(row), written));
     }
     for (const [serverId, rows] of projectedRows) {
-      projectedBytes.set(
-        serverId,
-        [...rows.values()].reduce((sum, row) => sum + rowBytes(row), 0),
+      projectedBytes.set(serverId, sumRowBytes(rows.values()));
+    }
+
+    let projectedTotal = [...projectedBytes.values()].reduce((sum, bytes) => sum + bytes, 0);
+    const evictedTimelines = new Map<string, ReplicaRowKey>();
+    if (projectedTotal > this.maxBytes) {
+      projectedTotal = this.evictOldestTimelines(
+        projectedRows,
+        projectedBytes,
+        projectedTotal,
+        evictedTimelines,
       );
     }
 
+    // Directory rows and their checkpoint are only coherent together, so a host that still does
+    // not fit is wiped whole as a last resort: hosts not being written first, oldest first.
     const writeOrder = [...this.hostWriteOrder.keys()].filter(
       (serverId) => !touchedServerIds.has(serverId),
     );
     writeOrder.push(...touchedServerIds);
-    let projectedTotal = [...projectedBytes.values()].reduce((sum, bytes) => sum + bytes, 0);
     const evicted = new Set<string>();
     while (projectedTotal > this.maxBytes) {
       const serverId = writeOrder.shift();
@@ -1644,11 +1729,47 @@ export class ReplicaCache {
 
     return {
       changes: {
-        upserts: changes.upserts.filter((row) => !evicted.has(row.serverId)),
+        upserts: changes.upserts.filter(
+          (row) => !evicted.has(row.serverId) && !evictedTimelines.has(pendingRowKey(row)),
+        ),
         deletes: changes.deletes.filter((key) => !evicted.has(key.serverId)),
       },
+      // A timeline written in this change but never stored needs no delete.
+      evictions: [...evictedTimelines.values()].filter(
+        (key) => !evicted.has(key.serverId) && this.storedRows.get(key.serverId)?.has(rowKey(key)),
+      ),
       evicted,
     };
+  }
+
+  /**
+   * Evicts timelines, least recently written first, from any host until the projection fits:
+   * a missing timeline only costs that chat a fetch, while a host's directory keeps its next
+   * load warm. Returns the projected total that remains.
+   */
+  private evictOldestTimelines(
+    projectedRows: ReadonlyMap<string, ReadonlyMap<string, StoredRowEntry>>,
+    projectedBytes: Map<string, number>,
+    projectedTotal: number,
+    evictedTimelines: Map<string, ReplicaRowKey>,
+  ): number {
+    const timelines: Array<{ serverId: string; row: StoredRowEntry }> = [];
+    for (const serverId of projectedBytes.keys()) {
+      const rows = projectedRows.get(serverId) ?? this.storedRows.get(serverId);
+      for (const row of rows?.values() ?? []) {
+        if (row.kind === "timeline") timelines.push({ serverId, row });
+      }
+    }
+    timelines.sort((left, right) => left.row.written - right.row.written);
+    let total = projectedTotal;
+    for (const { serverId, row } of timelines) {
+      if (total <= this.maxBytes) break;
+      total -= row.bytes;
+      projectedBytes.set(serverId, (projectedBytes.get(serverId) ?? 0) - row.bytes);
+      const key = { serverId, kind: row.kind, id: row.id };
+      evictedTimelines.set(pendingRowKey(key), key);
+    }
+    return total;
   }
 
   private removeStoredHost(serverId: string): void {
@@ -1702,8 +1823,18 @@ export class ReplicaCache {
           await this.rowStore.deleteHost(host.serverId);
           continue;
         }
-        const rows = new Map(host.rows.map((row) => [rowKey(row), row]));
-        const bytes = host.rows.reduce((sum, row) => sum + rowBytes(row), 0);
+        // Keep only each row's digest; the payloads loaded here are released after counting.
+        // Write order is not stored, so loaded rows rank in store order, older than any row
+        // written or refreshed after loading.
+        const rows = new Map<string, StoredRowEntry>();
+        for (const row of host.rows) {
+          this.rowWriteSequence += 1;
+          rows.set(
+            rowKey(row),
+            storedRowEntry(row, digestPayload(row.payload), this.rowWriteSequence),
+          );
+        }
+        const bytes = sumRowBytes(rows.values());
         this.storedRows.set(host.serverId, rows);
         this.hostBytes.set(host.serverId, bytes);
         this.totalBytes += bytes;
