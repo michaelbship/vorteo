@@ -12,7 +12,7 @@ import {
 import { DaemonConfigStore } from "../../server/daemon-config-store.js";
 import { loadPersistedConfig, savePersistedConfig } from "../../server/persisted-config.js";
 import { ProviderOverrideSchema } from "@getpaseo/protocol/provider-config";
-import { createHostKeyStore } from "../../server/host-keys/host-key-store.js";
+import { createHostKeyStore, hostKeyFile } from "../../server/host-keys/host-key-store.js";
 import { createCodexAccount, createGatewayAccount } from "./create-account.js";
 import { claudeGatewayEnvironment } from "../../server/agent/providers/claude/gateway-auth.js";
 
@@ -315,6 +315,7 @@ it("creates a gateway binding with its own folder, the mark, its address and the
       accountId: account.providerId,
       keys,
       folder: path.join(f.paseoHome, "gateway-accounts", account.providerId),
+      keyFile: hostKeyFile(f.paseoHome, account.providerId),
     },
     binding.env as Record<string, string>,
   );

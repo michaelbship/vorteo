@@ -6,7 +6,8 @@ import type { ChildProcess } from "node:child_process";
 import pino from "pino";
 import type { Options, Query } from "@anthropic-ai/claude-agent-sdk";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { createHostKeyStore } from "../../../host-keys/host-key-store.js";
+import { spawnSync } from "node:child_process";
+import { createHostKeyStore, hostKeyFile } from "../../../host-keys/host-key-store.js";
 import * as spawn from "../../../../utils/spawn.js";
 import { ClaudeAgentClient } from "./agent.js";
 import { claudeQuery } from "./query.js";
@@ -88,7 +89,12 @@ async function gatewayClient(binary: string, withKey = true) {
     logger: pino({ level: "silent" }),
     resolveBinary: async () => binary,
     runtimeSettings: { env: { ANTHROPIC_BASE_URL: GATEWAY_ADDRESS, CLAUDE_CONFIG_DIR: home } },
-    gateway: { accountId: GATEWAY, keys, folder: home },
+    gateway: {
+      accountId: GATEWAY,
+      keys,
+      folder: home,
+      keyFile: hostKeyFile(path.join(scratch, "daemon"), GATEWAY),
+    },
   });
   return { client, home };
 }
@@ -104,7 +110,11 @@ const INHERITED = {
   CLAUDE_CODE_API_KEY_UNLISTED_SYNTHETIC: "synthetic-inherited-unlisted-b6d1",
 };
 
-test("a gateway launch carries its key and address only in the scrubbed environment", async () => {
+/** Runs a pinned key helper command as Claude Code does (through the shell). */
+const runHelper = (command: string) =>
+  spawnSync("/bin/sh", ["-c", command], { encoding: "utf8", env: { PATH: process.env.PATH } });
+
+test("a gateway launch carries its key only through the pinned key helper, never in its environment, command line or files", async () => {
   for (const [name, value] of Object.entries(INHERITED)) vi.stubEnv(name, value);
   const { binary, read } = await captureBinary();
   const { client, home } = await gatewayClient(binary);
@@ -120,15 +130,14 @@ test("a gateway launch carries its key and address only in the scrubbed environm
     await session.close();
   }
   const captured = await read();
-  expect(captured.env.ANTHROPIC_AUTH_TOKEN).toBe(GATEWAY_KEY);
+  expect(captured.env.ANTHROPIC_AUTH_TOKEN ?? "").toBe("");
   expect(captured.env.ANTHROPIC_BASE_URL).toBe(GATEWAY_ADDRESS);
   // The scrubbed environment blanks every credential the daemon inherited.
   for (const value of Object.values(INHERITED))
     expect(Object.values(captured.env).filter((entry) => entry.includes(value))).toEqual([]);
-  // Exactly one environment variable holds the key.
-  expect(Object.values(captured.env).filter((value) => value.includes(GATEWAY_KEY))).toHaveLength(
-    1,
-  );
+  // No environment variable holds the key (live test, 11 December: the flag settings' blank
+  // emptied a key passed that way, and Claude Code said "Not logged in").
+  expect(Object.values(captured.env).filter((value) => value.includes(GATEWAY_KEY))).toEqual([]);
   // Nothing secret, and not the address, on the command line.
   expect(
     captured.argv.filter(
@@ -148,9 +157,70 @@ test("a gateway launch carries its key and address only in the scrubbed environm
   }
   expect(mcpConfig!.content).toContain(AGENT_TOKEN);
   expect(mcpConfig!.content).not.toContain(GATEWAY_ADDRESS);
-  expect(JSON.parse(settings!.content).env).toMatchObject({ ANTHROPIC_BASE_URL: GATEWAY_ADDRESS });
+  const pinned = JSON.parse(settings!.content) as {
+    env: Record<string, string>;
+    apiKeyHelper: string;
+  };
+  expect(pinned.env).toMatchObject({
+    ANTHROPIC_BASE_URL: GATEWAY_ADDRESS,
+    ANTHROPIC_AUTH_TOKEN: "",
+    ANTHROPIC_API_KEY: "",
+  });
+  // The key helper names the key file, never the key; run as Claude Code runs it, it prints
+  // exactly the key and nothing else.
+  const keyFile = hostKeyFile(path.join(scratch, "daemon"), GATEWAY)!;
+  expect(pinned.apiKeyHelper).toContain(keyFile);
+  expect(pinned.apiKeyHelper).not.toContain(GATEWAY_KEY);
+  const helped = runHelper(pinned.apiKeyHelper);
+  expect({ status: helped.status, stdout: helped.stdout, stderr: helped.stderr }).toEqual({
+    status: 0,
+    stdout: GATEWAY_KEY,
+    stderr: "",
+  });
   // The private folder goes away with the Claude process.
   expect(await launchFolders()).toEqual([]);
+});
+
+test("the key helper refuses, silently, a key for another address, a file others can read, or a link", async () => {
+  const { binary, read } = await captureBinary();
+  const { client } = await gatewayClient(binary);
+  const session = await client.createSession({
+    provider: "claude",
+    cwd: scratch,
+    model: "claude-opus-5-5",
+  });
+  try {
+    await session.startTurn("hello");
+  } finally {
+    await session.close();
+  }
+  const helper = (
+    JSON.parse((await read()).files["--settings"]!.content) as { apiKeyHelper: string }
+  ).apiKeyHelper;
+  const keyFile = hostKeyFile(path.join(scratch, "daemon"), GATEWAY)!;
+  const refused = (command: string) => {
+    const result = runHelper(command);
+    expect({
+      status: result.status === 0 ? 0 : "non-zero",
+      stdout: result.stdout,
+      stderr: result.stderr,
+    }).toEqual({
+      status: "non-zero",
+      stdout: "",
+      stderr: "",
+    });
+  };
+  // The address Claude Code sends to must be the one the key was saved for.
+  refused(helper.replace(GATEWAY_ADDRESS, "https://elsewhere.example.test"));
+  // A key file anyone else can read is not handed out.
+  await fs.chmod(keyFile, 0o644);
+  refused(helper);
+  await fs.chmod(keyFile, 0o600);
+  // Nor a link in the key file's place.
+  const moved = `${keyFile}.moved`;
+  await fs.rename(keyFile, moved);
+  await fs.symlink(moved, keyFile);
+  refused(helper);
 });
 
 test("an ordinary Claude launch keeps live/main's private files and gets no gateway variable", async () => {
