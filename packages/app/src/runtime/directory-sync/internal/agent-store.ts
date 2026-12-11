@@ -117,7 +117,11 @@ export class AgentStoreProjection {
     };
   }
 
-  /** Applies one page of an unfinished fetch as upserts, exactly as `replaceFetched` will. */
+  /**
+   * Applies one page of an unfinished fetch as upserts. A known agent keeps its turn: the page
+   * may be older than a turn the timeline stream opened or closed since, and the agent update
+   * that would correct it waits with the read; the completing commit merges the turn instead.
+   */
   upsertFetched(entries: FetchAgentsEntry[]): Array<{ previous?: Agent; agent: Agent }> {
     const { agents: fetched, pendingPermissions } = buildAgentDirectoryState({
       serverId: this.serverId,
@@ -129,7 +133,7 @@ export class AgentStoreProjection {
       let next: Map<string, Agent> | null = null;
       for (const [agentId, fetchedAgent] of fetched) {
         const existing = current.get(agentId);
-        const merged = mergeSnapshotTurn(existing, fetchedAgent);
+        const merged = existing ? { ...fetchedAgent, turn: existing.turn } : fetchedAgent;
         const agent = existing && equal(existing, merged) ? existing : merged;
         accepted.push({ previous: existing, agent });
         if (agent === existing) continue;
