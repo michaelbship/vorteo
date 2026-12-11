@@ -1,7 +1,10 @@
 import type { AccountOrder } from "@getpaseo/protocol/account-order";
 import { describe, expect, test } from "vitest";
+import type { Capacity } from "./walk.js";
 import {
+  accountVerdict,
   resolveProfileRoute,
+  type VerdictInput,
   type OfferedModel,
   type ProfileAccountFacts,
   type ProfileModels,
@@ -39,7 +42,7 @@ function account(
     providerId: ref,
     providerType: "claude",
     ready: true,
-    route: "subscription",
+    payer: "plan",
     models,
     ...extra,
   };
@@ -147,22 +150,38 @@ describe("demo: Planner allows Opus then Sonnet; order is Personal then Endgame"
     expect(route).toMatchObject({ kind: "hold", reason: "no-route", earliestResetAt: at(120) });
   });
 
-  test("a gateway-only model holds without an explicit choice and runs with one", () => {
+  test("a gateway is skipped while a subscription offers the model, and runs when picked", () => {
+    const gatewayModel: ProfileModels = { kind: "single", models: [{ model: "nixy/glm-test" }] };
+    const accounts = [
+      account("personal", [offer("nixy/glm-test", 0)]),
+      account("nixy", [offer("nixy/glm-test", null)], { payer: "pay-per-use" }),
+    ];
+    const held = demo("Gateway model, a subscription offers it", resolve(gatewayModel, accounts));
+    expect(held).toMatchObject({
+      kind: "hold",
+      models: [
+        {
+          accounts: [
+            { account: "personal", reason: "out" },
+            { account: "nixy", reason: "pay-per-use" },
+          ],
+        },
+      ],
+    });
+    const chosen = demo(
+      "Gateway model, owner picked nixy",
+      resolve(gatewayModel, accounts, { explicitAccount: "nixy" }),
+    );
+    expect(chosen).toMatchObject({ kind: "run", account: "nixy", explicit: true });
+  });
+
+  test("a gateway-only model runs on the gateway, as the first-thread rule does", () => {
     const gatewayOnly: ProfileModels = { kind: "single", models: [{ model: "nixy/glm-test" }] };
     const accounts = [
       account("personal", [offer(SONNET, 60)]),
-      account("nixy", [offer("nixy/glm-test", null)], { route: "manual" }),
+      account("nixy", [offer("nixy/glm-test", null)], { payer: "pay-per-use" }),
     ];
-    const held = demo("Gateway-only model, no explicit choice", resolve(gatewayOnly, accounts));
-    expect(held).toMatchObject({
-      kind: "hold",
-      models: [{ accounts: [{ account: "nixy", reason: "needs-explicit-choice" }] }],
-    });
-    const chosen = demo(
-      "Gateway-only model, owner picked nixy",
-      resolve(gatewayOnly, accounts, { explicitAccount: "nixy" }),
-    );
-    expect(chosen).toMatchObject({ kind: "run", account: "nixy", explicit: true });
+    expect(resolve(gatewayOnly, accounts)).toMatchObject({ kind: "run", account: "nixy" });
   });
 });
 
@@ -207,33 +226,32 @@ test("a gateway that guarantees the model and is metered runs automatically", ()
   expect(route).toMatchObject({ kind: "run", account: "gateway", modelGuaranteed: true });
 });
 
-test("unmeasured and not-ready accounts are passed over", () => {
+test("not-ready accounts are passed over; unmeasured and stale ones are eligible", () => {
+  // KNOWN-LIMITATION(profile-route-unknown-usage-eligible) in profile-route.ts.
   const route = resolve(fastWorker, [
     account("cold", [offer(OPUS, 60)], { ready: false }),
     account("unmetered", [offer(OPUS, null)]),
-    account("stale", [{ ...offer(OPUS, 60), usage: { fetchedAt: at(-60), windows: [] } }]),
     account("good", [offer(OPUS, 60)]),
   ]);
-  expect(route).toMatchObject({
-    kind: "run",
-    account: "good",
-    passedOver: [],
-  });
-  const none = resolve(fastWorker, [
+  expect(route).toMatchObject({ kind: "run", account: "unmetered", passedOver: [] });
+  const stale = resolve(fastWorker, [
     account("cold", [offer(OPUS, 60)], { ready: false }),
-    account("unmetered", [offer(OPUS, null)]),
+    account("stale", [{ ...offer(OPUS, 0), usage: { fetchedAt: at(-60), windows: [] } }]),
   ]);
+  expect(stale).toMatchObject({ kind: "run", account: "stale" });
+  const none = resolve(fastWorker, [account("cold", [offer(OPUS, 60)], { ready: false })]);
   expect(none).toMatchObject({
     kind: "hold",
-    models: [
-      {
-        accounts: [
-          { account: "cold", reason: "not-ready" },
-          { account: "unmetered", reason: "unmeasured" },
-        ],
-      },
-    ],
+    models: [{ accounts: [{ account: "cold", reason: "not-ready" }] }],
   });
+});
+
+test("an account only nearly out is a last resort after every model of the profile", () => {
+  const route = resolve(planner, [
+    account("personal", [offer(OPUS, 1), offer(SONNET, 0)]),
+    account("endgame", [offer(OPUS, 0), offer(SONNET, 0)]),
+  ]);
+  expect(route).toMatchObject({ kind: "run", account: "personal", model: OPUS });
 });
 
 test("a recorded stop makes the model unusable on that account", () => {
@@ -244,7 +262,7 @@ test("a recorded stop makes the model unusable on that account", () => {
   expect(route).toMatchObject({ kind: "run", account: "endgame" });
 });
 
-test("an enabled order sets precedence and leaves out unlisted accounts", () => {
+test("the order sets precedence and leaves out unlisted accounts", () => {
   const accounts = [
     account("personal", [offer(OPUS, 50)]),
     account("endgame", [offer(OPUS, 50)]),
@@ -256,9 +274,23 @@ test("an enabled order sets precedence and leaves out unlisted accounts", () => 
   expect(
     resolve(fastWorker, [account("spare", [offer(OPUS, 50)])], { order: order(["personal"]) }),
   ).toMatchObject({ kind: "hold", reason: "unknown-account" });
-  expect(resolve(fastWorker, accounts, { order: order(["spare"], false) })).toMatchObject({
-    account: "personal",
-  });
+});
+
+test("with moves off the order's rows still set precedence for a new thread", () => {
+  // "Move in order" governs only automatic moves of running threads, never routing.
+  const accounts = [
+    account("personal", [offer(OPUS, 50)]),
+    account("endgame", [offer(OPUS, 50)]),
+    account("spare", [offer(OPUS, 50)]),
+  ];
+  expect(
+    resolve(fastWorker, accounts, { order: order(["spare", "endgame", "personal"], false) }),
+  ).toMatchObject({ kind: "run", account: "spare" });
+  expect(
+    resolve(fastWorker, [account("spare", [offer(OPUS, 50)])], {
+      order: order(["personal"], false),
+    }),
+  ).toMatchObject({ kind: "hold", reason: "unknown-account" });
 });
 
 test("reports a provider crossing for an existing thread", () => {
@@ -289,5 +321,137 @@ test("a profile with no models holds", () => {
   expect(resolve({ kind: "multi", models: [] }, [account("personal", [])])).toMatchObject({
     kind: "hold",
     reason: "no-models",
+  });
+});
+
+describe("accountVerdict: one account, one model (the coordinator's rule, 10 December)", () => {
+  const room: Capacity = { kind: "room" };
+  const unknown: Capacity = { kind: "unmeasured" };
+  const out: Capacity = {
+    kind: "limited",
+    exhausted: true,
+    binding: null,
+    resetAtMs: NOW + 60_000,
+  };
+  const low: Capacity = {
+    kind: "limited",
+    exhausted: false,
+    binding: null,
+    resetAtMs: NOW + 60_000,
+  };
+  const base: VerdictInput = {
+    payer: "plan",
+    ready: true,
+    guaranteed: true,
+    capacity: room,
+    pickedByOwner: false,
+    namedByProfile: false,
+    noSubscriptionOffers: false,
+  };
+  const ELIGIBLE = { kind: "eligible" };
+  const skip = (reason: string, resetAtMs: number | null = null) => ({
+    kind: "skip",
+    reason,
+    resetAtMs,
+  });
+  const rows: [string, Partial<VerdictInput>, unknown][] = [
+    ["not ready: skipped", { ready: false }, skip("not-ready")],
+    [
+      "known stop or exhausted: skipped with its reason",
+      { capacity: out },
+      skip("out", NOW + 60_000),
+    ],
+    [
+      "known stop on the account the owner picked: still skipped",
+      { capacity: out, pickedByOwner: true },
+      skip("out", NOW + 60_000),
+    ],
+    ["known room: eligible", { capacity: room }, ELIGIBLE],
+    ["unknown (no, stale or no readings at all): eligible", { capacity: unknown }, ELIGIBLE],
+    [
+      "nearly out (1% rule), extra usage off: only a last resort",
+      { capacity: low },
+      { kind: "last-resort", reason: "low", resetAtMs: NOW + 60_000 },
+    ],
+    [
+      "nearly out, metered, not picked: skipped, it would cost money",
+      { payer: "metered", capacity: low },
+      skip("extra-usage", NOW + 60_000),
+    ],
+    [
+      "nearly out, metered, owner picked it: eligible",
+      { payer: "metered", capacity: low, pickedByOwner: true },
+      ELIGIBLE,
+    ],
+    [
+      "nearly out, metered, named by the profile entry: eligible",
+      { payer: "metered", capacity: low, namedByProfile: true },
+      ELIGIBLE,
+    ],
+    ["extra usage on, plan has room: eligible", { payer: "metered", capacity: room }, ELIGIBLE],
+    ["extra usage on, plan unknown: eligible", { payer: "metered", capacity: unknown }, ELIGIBLE],
+    [
+      "extra usage on, plan out: skipped, it would cost money",
+      { payer: "metered", capacity: out },
+      skip("extra-usage", NOW + 60_000),
+    ],
+    [
+      "extra usage on, plan out, owner picked it: eligible",
+      { payer: "metered", capacity: out, pickedByOwner: true },
+      ELIGIBLE,
+    ],
+    [
+      "pay-per-use, not named, a subscription offers the model: skipped",
+      { payer: "pay-per-use", guaranteed: false },
+      skip("pay-per-use"),
+    ],
+    [
+      "pay-per-use named by the profile entry: eligible",
+      { payer: "pay-per-use", namedByProfile: true },
+      ELIGIBLE,
+    ],
+    [
+      "pay-per-use the owner picked: eligible",
+      { payer: "pay-per-use", pickedByOwner: true, guaranteed: false },
+      ELIGIBLE,
+    ],
+    [
+      "pay-per-use, no subscription on this Host offers the model: eligible, as today",
+      { payer: "pay-per-use", guaranteed: false, noSubscriptionOffers: true },
+      ELIGIBLE,
+    ],
+    [
+      "pay-per-use named but out: skipped",
+      { payer: "pay-per-use", namedByProfile: true, capacity: out },
+      skip("out", NOW + 60_000),
+    ],
+    [
+      "alias that may serve another model, not chosen: skipped",
+      { guaranteed: false },
+      skip("may-substitute"),
+    ],
+    [
+      "Codex under quota-gate with no measured windows: eligible",
+      { payer: "plan", capacity: unknown },
+      ELIGIBLE,
+    ],
+    [
+      "Codex under pinned-only or no-credits, not named: skipped",
+      { payer: "named-only" },
+      skip("needs-explicit-choice"),
+    ],
+    [
+      "Codex under pinned-only, no subscription offers the model: still skipped",
+      { payer: "named-only", noSubscriptionOffers: true },
+      skip("needs-explicit-choice"),
+    ],
+    [
+      "Codex under pinned-only, named by the profile: eligible",
+      { payer: "named-only", namedByProfile: true },
+      ELIGIBLE,
+    ],
+  ];
+  test.each(rows)("%s", (_label, input, expected) => {
+    expect(accountVerdict({ ...base, ...input })).toEqual(expected);
   });
 });

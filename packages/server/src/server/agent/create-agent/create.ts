@@ -89,7 +89,10 @@ export interface CreateAgentCommandDependencies {
   pickTeamWorkerAccount?: (input: TeamWorkerAccountRequest) => Promise<TeamWorkerAccountChoice>;
   getAgentProfiles?: () => readonly AgentProfile[];
   getSharedProviderConfig?: () => MutableDaemonConfig;
-  /** Account facts for routing a new thread's multi-model profile; absent keeps today's launch. */
+  /**
+   * Account facts for routing a new thread's profile. Used only for an input that sets
+   * `routeProfile`; absent keeps today's launch.
+   */
   readProfileRouteFacts?: ReadProfileRouteFacts;
   installationProfileReader?: InstallationProfileReader;
   installationProfilesAdmitted?: boolean;
@@ -119,6 +122,12 @@ export type EnsureWorkspaceForCreate = (
 export interface CreateAgentFromSessionInput {
   onCreated?: CreateAgentFromMcpInput["onCreated"];
   kind: "session";
+  /**
+   * A brand-new thread the owner starts from the app: its profile picks the account and model
+   * by the owner's order. Only the app's own create requests set it; Factory, MCP, schedules,
+   * lead launches, re-creates and profile switches never do, so they keep their account.
+   */
+  routeProfile?: boolean;
   origin?: AgentRunOptions["origin"];
   onAgentReady?: (agent: ManagedAgent) => Promise<void>;
   agentId?: string;
@@ -773,7 +782,8 @@ async function resolveSessionCreateAgent(
       { installationProfilesAdmitted: dependencies.installationProfilesAdmitted },
     ),
     settings: profileSettings,
-    readFacts: dependencies.readProfileRouteFacts,
+    // Having a facts reader is not a reason to route; only the owner's opt-in is.
+    readFacts: input.routeProfile === true ? dependencies.readProfileRouteFacts : undefined,
   });
   const resolvedCreateConfig = await dependencies.providerSnapshotManager.resolveCreateConfig({
     cwd: builtSessionConfig.cwd,

@@ -241,6 +241,7 @@ interface WebSocketServerConfig {
   relayConfig?: boolean;
   startPaused?: boolean;
   readAccountOrderStatus?: (model?: string) => Promise<AccountOrderStatus>;
+  readProfileRouteFacts?: SessionOptions["readProfileRouteFacts"];
 }
 
 type WebSocketRuntimeMetrics = SessionRuntimeMetrics & CheckoutDiffMetrics;
@@ -719,6 +720,7 @@ export class VoiceAssistantWebSocketServer {
   private readonly readAccountOrderStatus:
     | ((model?: string) => Promise<AccountOrderStatus>)
     | undefined;
+  private readonly readProfileRouteFacts: SessionOptions["readProfileRouteFacts"];
   private readonly runtimeMetrics = new WebSocketRuntimeMetricsWindow();
   private lastRuntimeMetricsSnapshot: WebSocketRuntimeDiagnosticPayload | null = null;
   private runtimeMetricsInterval: ReturnType<typeof setInterval> | null = null;
@@ -819,6 +821,7 @@ export class VoiceAssistantWebSocketServer {
     this.coordinatorBootstrap = wsConfig.coordinatorBootstrap;
     this.maintenanceRestart = wsConfig.maintenanceRestart;
     this.readAccountOrderStatus = wsConfig.readAccountOrderStatus;
+    this.readProfileRouteFacts = wsConfig.readProfileRouteFacts;
     this.advertiseDaemonStatusRpc = wsConfig.daemonStatusRpc !== false;
     this.advertiseRelayConfig = wsConfig.relayConfig !== false;
     this.connectionLifecycle = wsConfig.startPaused === true ? "starting" : "accepting";
@@ -2136,6 +2139,7 @@ export class VoiceAssistantWebSocketServer {
       providerResetService: this.providerResetService,
       providerLoginService: this.providerLoginService,
       readAccountOrderStatus: this.readAccountOrderStatus,
+      readProfileRouteFacts: this.readProfileRouteFacts,
       hubExecutionAgents: options.hubExecutionAgents,
       hubRelationships: options.hubRelationships,
       servicePrincipals: options.servicePrincipals,

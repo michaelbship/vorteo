@@ -148,9 +148,13 @@ function resolveProfileSelectionWithLibrary(
   settings?: AdmittedProfileConfig,
 ) {
   // KNOWN-LIMITATION(library-after-legacy): the list is consulted only when the per-provider
-  // lookup reports "not found", so launches still follow the per-provider data first; accepted
-  // because both hold the same model for every id older readers know; to close: the resolver
-  // (feat/profile-resolver) resolves through the list first.
+  // lookup reports "not found", so a launch takes its settings from the per-provider data first,
+  // and that data holds only one model: for a profile with several models, only the profile
+  // route (routeNewThreadProfile, for a new thread the owner starts from the app) reads the
+  // list's later models and sets the account, model, mode, thinking and features from the entry
+  // it chooses; Factory, MCP, schedules and re-creates run the per-provider model; accepted
+  // because those launches name their account and keep today's behaviour; to close: resolve
+  // every launch through the list first and keep the per-provider data for older readers only.
   try {
     return resolveProfileSelection(config, profiles, settings);
   } catch (error) {

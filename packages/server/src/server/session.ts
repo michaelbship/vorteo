@@ -373,6 +373,7 @@ import type { ProviderUsageService } from "../services/quota-fetcher/service.js"
 import type { ProviderQuotaObservationService } from "../services/quota-fetcher/governor-service.js";
 import type { ProviderResetService } from "../services/quota-fetcher/reset-service.js";
 import type { AccountOrderStatus } from "@getpaseo/protocol/account-order";
+import type { ReadProfileRouteFacts } from "./agent/create-agent/profile-route-launch.js";
 import {
   activeWorkspaceRecords,
   resolveWorkspaceRootAgent,
@@ -748,6 +749,8 @@ export interface SessionOptions {
   providerLoginService?: ProviderLoginService;
   /** What the move rule sees for each row of the order; absent on daemons that do not report it. */
   readAccountOrderStatus?: (model?: string) => Promise<AccountOrderStatus>;
+  /** Facts for routing the profile of a new thread the owner starts from the app. */
+  readProfileRouteFacts?: ReadProfileRouteFacts;
   hubExecutionAgents?: HubExecutionAgents;
   hubRelationships?: HubRelationshipManagement;
   servicePrincipals?: ServicePrincipalManagement;
@@ -964,6 +967,7 @@ export class Session {
   private readonly authorization: SessionAuthorization;
   private readonly ownerEvidence: TaskOwnerEvidenceStore;
   private readonly principalId: string | null | undefined;
+  private readonly readProfileRouteFacts: ReadProfileRouteFacts | undefined;
   /** How each socket's own transport admission authenticated it; never request data. */
   private readonly sourceCredentials = new WeakMap<object, SessionCredentialKind | null>();
   private readonly clientType: SessionOptions["clientType"];
@@ -1172,6 +1176,7 @@ export class Session {
     this.servicePrincipals = options.servicePrincipals ?? null;
     this.principalLabel = options.principalLabel;
     this.principalId = options.principalId;
+    this.readProfileRouteFacts = options.readProfileRouteFacts;
     this.clientType = options.clientType;
     this.ownerEvidence = new TaskOwnerEvidenceStore(paseoHome);
 
@@ -2669,6 +2674,19 @@ export class Session {
 
   private isOwnerAccountOrderSend(): boolean {
     return isOwnerAppClient(this.clientType) && !this.isServicePrincipal();
+  }
+
+  /**
+   * Only a new thread the owner starts from the app follows its profile's route; a request from
+   * an agent (local caller or delegated from another daemon), a CLI or a service keeps the
+   * account it names. Same test as the owner's account-order send.
+   */
+  // KNOWN-LIMITATION(profile-route-cli-unrouted): a create request from the command-line client
+  // keeps the account it names and is not routed by the profile; accepted because the CLI names
+  // its account explicitly, the way an owner's pick does; to close: let the CLI ask for routing
+  // (for example an --account-order flag that sends no account).
+  private isOwnerAppNewThread(msg: CreateAgentRequestMessage): boolean {
+    return !msg.callerAgentId && !msg.origin && this.isOwnerAccountOrderSend();
   }
 
   private isServicePrincipal(): boolean {
@@ -6503,9 +6521,11 @@ export class Session {
           getSharedProviderConfig: () => this.daemonConfigStore.get(),
           validateSharedConfiguration: (selection) =>
             this.providerSnapshotManager.validateAgentConfiguration(selection),
+          readProfileRouteFacts: this.readProfileRouteFacts,
         },
         {
           kind: "session",
+          routeProfile: this.isOwnerAppNewThread(msg),
           onAgentReady: async (agent) => {
             createdAgentId = agent.id;
             await onAgentReady?.(await this.buildAgentPayload(agent));

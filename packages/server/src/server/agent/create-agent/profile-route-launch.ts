@@ -22,10 +22,10 @@ export type ReadProfileRouteFacts = (input: {
   /** The account the owner picked for this launch; only it is read. */
   explicitAccount?: string | null;
 }) => Promise<
-  Pick<ProfileRouteInput, "order" | "accounts" | "nowMs"> & {
+  Pick<ProfileRouteInput, "order" | "accounts" | "nowMs" | "subscriptionModels"> & {
     /** Catalog labels for the profile's model ids, for the owner-facing hold text. */
     modelLabels?: Record<string, string>;
-    /** The owner's time zone (IANA name), for the reset time in that text. */
+    /** The owner's time zone (IANA name) for the reset time in that text; absent: UTC, named. */
     timeZone?: string;
   }
 >;
@@ -84,6 +84,7 @@ export async function routeNewThreadProfile(input: {
       model: (model) => facts.modelLabels?.[model] ?? model,
       timeZone: facts.timeZone,
       nowMs: facts.nowMs,
+      pickedAccount: explicitAccount,
     });
     throw new ProfileRouteHoldError(profile.id, text, route);
   }
@@ -102,7 +103,14 @@ function applyRoute(
         candidate.provider === route.providerId ||
         candidate.provider === route.providerType),
   );
-  const next: AgentSessionConfig = { ...built, provider: route.providerId, model: route.model };
+  const next: AgentSessionConfig = {
+    ...built,
+    provider: route.providerId,
+    model: route.model,
+    ...(built.profileLaunch
+      ? { profileLaunch: launchRecordFor(built.profileLaunch, route, entry) }
+      : {}),
+  };
   // The chosen model's own permissions and speed; its provider's defaults when it names none.
   delete next.modeId;
   delete next.thinkingOptionId;
@@ -115,14 +123,60 @@ function applyRoute(
   };
 }
 
+/**
+ * The launch record names the entry that runs, not the profile's first entry: its provider type,
+ * and the profile's model fields (provider, model, mode, thinking, features) set from that entry.
+ * Profile-wide fields (id, name, instructions, its model list, workers) stay as they are.
+ */
+function launchRecordFor(
+  launch: NonNullable<AgentSessionConfig["profileLaunch"]>,
+  route: Extract<ProfileRoute, { kind: "run" }>,
+  entry: ReturnType<typeof profileModels>[number] | undefined,
+): NonNullable<AgentSessionConfig["profileLaunch"]> {
+  // KNOWN-LIMITATION(profile-route-launch-record-workflow): when the chosen entry is of another
+  // provider type, the record keeps `workflowId` and `configurationRevision` of the per-provider
+  // workflow the launch was resolved from (the first entry's type), so project policy still
+  // matches the profile by that workflow; accepted because they identify the profile, not the
+  // model that runs; to close: resolve every launch through the profile list
+  // (library-after-legacy) and drop the per-provider workflow identity.
+  const profile: AgentProfile = {
+    ...launch.profile,
+    provider: route.providerId,
+    model: route.model,
+  };
+  delete profile.modeId;
+  delete profile.thinkingOptionId;
+  delete profile.featureValues;
+  return {
+    ...launch,
+    ...(launch.providerType === undefined ? {} : { providerType: route.providerType }),
+    profile: {
+      ...profile,
+      ...(entry?.modeId ? { modeId: entry.modeId } : {}),
+      ...(entry?.thinkingOptionId ? { thinkingOptionId: entry.thinkingOptionId } : {}),
+      ...(entry?.featureValues ? { featureValues: entry.featureValues } : {}),
+    },
+  };
+}
+
 /** Each reason as the owner reads it, for one account and for several. */
 const REASONS: Record<string, readonly [string, string]> = {
   "not-ready": ["isn't ready", "aren't ready"],
   "may-substitute": ["may serve a different model", "may serve a different model"],
   "needs-explicit-choice": ["needs you to choose it", "need you to choose them"],
-  unmeasured: ["has no usage reading", "have no usage readings"],
+  "pay-per-use": ["is pay-per-use", "are pay-per-use"],
+  "extra-usage": [
+    "is out of its plan and would use extra usage",
+    "are out of their plans and would use extra usage",
+  ],
   low: ["is nearly out", "are nearly out"],
   out: ["is out", "are out"],
+};
+
+/** How the owner can spend money on purpose, for the first account skipped only for cost. */
+const PICK_TO_PAY: Record<string, (name: string) => string> = {
+  "extra-usage": (name) => `Pick ${name} yourself to use its extra usage.`,
+  "pay-per-use": (name) => `Pick ${name} yourself to pay for it per use.`,
 };
 
 export interface HoldLabels {
@@ -130,6 +184,8 @@ export interface HoldLabels {
   model?: (model: string) => string;
   timeZone?: string;
   nowMs?: number;
+  /** The account the owner picked for this launch; a hold then names it. */
+  pickedAccount?: string | null;
 }
 
 /**
@@ -145,10 +201,14 @@ export function describeHold(
   const model = labels.model ?? ((id: string) => id);
   if (route.reason === "needs-model") return `${profile.name} names no model to start with.`;
   if (route.reason === "no-models") return `${profile.name} has no models.`;
+  const picked = labels.pickedAccount ? account(labels.pickedAccount) : null;
   if (route.reason === "unknown-account")
-    return `No account in your order can run ${profile.name}.`;
+    return picked
+      ? `${picked} isn't available to run ${profile.name}.`
+      : `No account in your order can run ${profile.name}.`;
   const lines = route.models.map((outcome) => {
-    if (!outcome.offered) return `${model(outcome.model)}: no account offers it.`;
+    if (!outcome.offered)
+      return `${model(outcome.model)}: ${picked ? `${picked} doesn't offer` : "no account offers"} it.`;
     const byReason = new Map<string, string[]>();
     for (const { account: ref, reason } of outcome.accounts) {
       byReason.set(reason, [...(byReason.get(reason) ?? []), account(ref)]);
@@ -162,7 +222,19 @@ export function describeHold(
   const reset = route.earliestResetAt
     ? ` Earliest reset: ${resetTime(route.earliestResetAt, labels.timeZone, labels.nowMs)}.`
     : "";
-  return `No account can run ${profile.name} right now. ${lines.join(" ")}${reset}`;
+  return `No account can run ${profile.name} right now. ${lines.join(" ")}${reset}${pickToPay(route, account)}`;
+}
+
+/** " Pick Work yourself to use its extra usage." when an account was skipped only for cost. */
+function pickToPay(
+  route: Extract<ProfileRoute, { kind: "hold" }>,
+  account: (ref: string) => string,
+): string {
+  for (const outcome of route.models) {
+    const costly = outcome.accounts.find(({ reason }) => PICK_TO_PAY[reason]);
+    if (costly) return ` ${PICK_TO_PAY[costly.reason](account(costly.account))}`;
+  }
+  return "";
 }
 
 function joinNames(names: readonly string[]): string {
@@ -170,10 +242,14 @@ function joinNames(names: readonly string[]): string {
   return `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
 }
 
-/** "7:00 pm" today, "Fri 7:00 pm" on another day, in the owner's time zone. */
+/**
+ * "7:00 pm" today, "Fri 7:00 pm" on another day, in the owner's time zone. With no owner time
+ * zone set it names UTC ("7:00 pm UTC") rather than silently using the server's clock zone.
+ */
 function resetTime(iso: string, timeZone: string | undefined, nowMs = Date.now()): string {
   const at = new Date(iso);
-  const zone = timeZone || undefined;
+  const zone = timeZone || "UTC";
+  const suffix = timeZone ? "" : " UTC";
   const day = (date: Date) =>
     new Intl.DateTimeFormat("en-US", { timeZone: zone, dateStyle: "short" }).format(date);
   const time = new Intl.DateTimeFormat("en-US", {
@@ -184,9 +260,9 @@ function resetTime(iso: string, timeZone: string | undefined, nowMs = Date.now()
     .format(at)
     // Node separates the period with a narrow no-break space; the owner reads "7:00 pm".
     .replace(/\s(AM|PM)$/u, (_match, period: string) => ` ${period.toLowerCase()}`);
-  if (day(at) === day(new Date(nowMs))) return time;
+  if (day(at) === day(new Date(nowMs))) return `${time}${suffix}`;
   const weekday = new Intl.DateTimeFormat("en-US", { timeZone: zone, weekday: "short" }).format(at);
-  return `${weekday} ${time}`;
+  return `${weekday} ${time}${suffix}`;
 }
 
 /** The account's own label from settings, as the mover names accounts to the owner. */

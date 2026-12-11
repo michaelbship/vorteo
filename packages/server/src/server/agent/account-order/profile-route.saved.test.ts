@@ -47,7 +47,7 @@ function account(ref: string, models: readonly OfferedModel[]): ProfileAccountFa
     providerId: ref,
     providerType: "claude",
     ready: true,
-    route: "subscription",
+    payer: "plan",
     models,
   };
 }

@@ -6,7 +6,8 @@ import {
   type OtherPayerPolicy,
 } from "./profile-facts.js";
 
-// The one decision: may a profile launch use this account without the owner picking it now.
+// The one classification: who pays when a profile launch uses this account (accountVerdict
+// in profile-route.ts judges the rest).
 const max = {
   providerId: "claude-work",
   displayName: "Work",
@@ -40,18 +41,21 @@ type Row = [
     reading: unknown;
     policy: OtherPayerPolicy;
   },
-  expected: { automatic: boolean; pinnedByProfile: boolean },
+  expected: { payer: string; pinnedByProfile: boolean },
 ];
 
-const AUTO = { automatic: true, pinnedByProfile: false };
-const MANUAL = { automatic: false, pinnedByProfile: false };
-const PINNED = { automatic: false, pinnedByProfile: true };
+const PLAN = { payer: "plan", pinnedByProfile: false };
+const METERED = { payer: "metered", pinnedByProfile: false };
+const PAY_PER_USE = { payer: "pay-per-use", pinnedByProfile: false };
+const GATEWAY_NAMED = { payer: "pay-per-use", pinnedByProfile: true };
+const NAMED_ONLY = { payer: "named-only", pinnedByProfile: false };
+const NAMED = { payer: "named-only", pinnedByProfile: true };
 
 const table: Row[] = [
   [
     "Claude measured subscription",
     { providerType: "claude", gateway: false, pinned: false, reading: max, policy: "quota-gate" },
-    AUTO,
+    PLAN,
   ],
   [
     "Claude with extra usage on",
@@ -62,7 +66,7 @@ const table: Row[] = [
       reading: { ...max, details: [{ id: "extra_usage", label: "x", value: "Enabled" }] },
       policy: "quota-gate",
     },
-    MANUAL,
+    METERED,
   ],
   [
     "Claude API key (no plan)",
@@ -73,10 +77,10 @@ const table: Row[] = [
       reading: { ...max, planLabel: null },
       policy: "quota-gate",
     },
-    MANUAL,
+    METERED,
   ],
   [
-    "Claude pinned is still the mover's rule",
+    "Claude with no reading yet (cold cache) is metered, never pinned",
     {
       providerType: "claude",
       gateway: false,
@@ -84,7 +88,7 @@ const table: Row[] = [
       reading: undefined,
       policy: "pinned-only",
     },
-    MANUAL,
+    METERED,
   ],
   [
     "gateway not named by the profile",
@@ -95,7 +99,7 @@ const table: Row[] = [
       reading: undefined,
       policy: "quota-gate",
     },
-    MANUAL,
+    PAY_PER_USE,
   ],
   [
     "gateway named by the profile",
@@ -106,7 +110,7 @@ const table: Row[] = [
       reading: undefined,
       policy: "quota-gate",
     },
-    PINNED,
+    GATEWAY_NAMED,
   ],
   [
     "Codex, quota-gate, credits",
@@ -117,7 +121,7 @@ const table: Row[] = [
       reading: codex(50),
       policy: "quota-gate",
     },
-    AUTO,
+    PLAN,
   ],
   [
     "Codex, no-credits, credits",
@@ -128,7 +132,7 @@ const table: Row[] = [
       reading: codex(50),
       policy: "no-credits",
     },
-    MANUAL,
+    NAMED_ONLY,
   ],
   [
     "Codex, no-credits, zero credits",
@@ -139,7 +143,7 @@ const table: Row[] = [
       reading: codex(0),
       policy: "no-credits",
     },
-    AUTO,
+    PLAN,
   ],
   [
     "Codex, no-credits, no balance",
@@ -150,7 +154,7 @@ const table: Row[] = [
       reading: codex(null),
       policy: "no-credits",
     },
-    AUTO,
+    PLAN,
   ],
   [
     "Codex, pinned-only, not pinned",
@@ -161,7 +165,7 @@ const table: Row[] = [
       reading: codex(null),
       policy: "pinned-only",
     },
-    MANUAL,
+    NAMED_ONLY,
   ],
   [
     "Codex, pinned-only, pinned",
@@ -172,7 +176,7 @@ const table: Row[] = [
       reading: codex(null),
       policy: "pinned-only",
     },
-    PINNED,
+    NAMED,
   ],
 ];
 

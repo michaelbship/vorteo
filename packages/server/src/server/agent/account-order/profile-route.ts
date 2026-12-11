@@ -4,19 +4,15 @@ import {
   profileModelSelection,
   type AgentProfile,
 } from "@getpaseo/protocol/agent-profile";
-import { capacityOf, type RowFacts } from "./walk.js";
+import { capacityOf, type Capacity, type RowFacts } from "./walk.js";
 
 /**
  * Chooses the account and model for a profile's turn. Model order comes first (owner decision,
  * 9 December 2026): for each model the profile allows, in the profile's order, walk the accounts
- * in the owner's order and take the first that offers exactly that model and can use it now.
+ * in the owner's order and take the first that may run exactly that model now (accountVerdict).
  * Only when no account can run a model does the next model get a turn. A profile with one model
- * is therefore exact: it runs that model or holds.
- *
- * Eligibility reuses the account-order selector's facts: ready, exact model, a subscription
- * route, and fresh measured capacity above the 1% rule. A route that is paid, of unknown billing,
- * unmetered or may substitute another model is never chosen automatically; it needs the owner's
- * explicit choice of that account. The caller owns launch, switching and any context handoff.
+ * is therefore exact: it runs that model or holds. The caller owns launch, switching and any
+ * context handoff.
  */
 
 export interface OfferedModel {
@@ -35,8 +31,8 @@ export interface ProfileAccountFacts {
   readonly providerType: string;
   /** Enabled, signed in, ready and available in this environment. */
   readonly ready: boolean;
-  /** Unknown billing and paid routes require an explicit choice. */
-  readonly route: RowFacts["route"];
+  /** Who pays when this account runs, as accountVerdict judges it. */
+  readonly payer: AccountPayer;
   /** The models this account's catalog actually offers. */
   readonly models: readonly OfferedModel[];
   /**
@@ -45,6 +41,16 @@ export interface ProfileAccountFacts {
    */
   readonly pinnedByProfile?: boolean;
 }
+
+/**
+ * - `plan`: a subscription measured by its plan (a Claude Pro or Max plan with extra usage off),
+ *   or another provider under the "quota-gate" payer policy.
+ * - `metered`: a Claude sign-in that may spend money past its plan: extra usage on, an API key,
+ *   or any Claude sign-in the mover calls "manual" (the two cannot be told apart reliably).
+ * - `pay-per-use`: a model gateway; every turn costs money.
+ * - `named-only`: another provider the payer policy admits only when the profile names it.
+ */
+export type AccountPayer = "plan" | "metered" | "pay-per-use" | "named-only";
 
 export interface ProfileModelChoice {
   readonly model: string;
@@ -65,7 +71,10 @@ export interface ProfileModels {
 }
 
 export interface ProfileRouteInput {
-  /** The owner's account order. When absent or switched off, `accounts` is taken in its given order. */
+  /**
+   * The owner's account order, used whether or not moves are on. When absent, `accounts` is
+   * taken in its given order.
+   */
   readonly order: AccountOrder | null;
   readonly accounts: readonly ProfileAccountFacts[];
   readonly profile: ProfileModels;
@@ -74,13 +83,19 @@ export interface ProfileRouteInput {
   /** The provider type the thread runs on now; null for a new thread. */
   readonly currentProviderType: string | null;
   readonly nowMs: number;
+  /**
+   * The models some ready subscription account (`plan` or `metered`) on this Host offers, in or
+   * out of the order. When absent it is taken from `accounts`.
+   */
+  readonly subscriptionModels?: readonly string[];
 }
 
 export type AccountRejection =
   | "not-ready"
   | "may-substitute"
   | "needs-explicit-choice"
-  | "unmeasured"
+  | "pay-per-use"
+  | "extra-usage"
   | "low"
   | "out";
 
@@ -126,40 +141,136 @@ export function resolveProfileRoute(input: ProfileRouteInput): ProfileRoute {
     ? input.accounts.filter(({ ref }) => ref === input.explicitAccount)
     : orderedAccounts(input.order, input.accounts);
   if (candidates.length === 0) return hold("unknown-account", [], null);
+  const subscriptionModels = new Set(
+    input.subscriptionModels ?? modelsOfferedBySubscription(input.accounts),
+  );
 
   const passedOver: ModelOutcome[] = [];
   let earliestReset = Infinity;
+  let lastResort: Extract<ProfileRoute, { kind: "run" }> | null = null;
   for (const { model, provider } of models) {
     const rejected: { account: string; reason: AccountRejection }[] = [];
     for (const account of candidates) {
-      if (!servesProvider(account, provider)) continue;
-      const offer = account.models.find((offered) => offered.model === model);
+      const offer = servesProvider(account, provider)
+        ? account.models.find((offered) => offered.model === model)
+        : undefined;
       if (!offer) continue;
-      const check = checkRoute(
-        account,
-        offer,
-        explicit || account.pinnedByProfile === true,
-        input.nowMs,
-      );
-      if (check.reason === null) {
-        return {
-          kind: "run",
-          account: account.ref,
-          providerId: account.providerId,
-          providerType: account.providerType,
-          model,
-          explicit,
-          modelGuaranteed: offer.guaranteed,
-          crossesProvider: crossesProvider(input.currentProviderType, account.providerType),
-          passedOver,
-        };
-      }
-      earliestReset = Math.min(earliestReset, check.resetAtMs ?? Infinity);
-      rejected.push({ account: account.ref, reason: check.reason });
+      const verdict = accountVerdict({
+        payer: account.payer,
+        ready: account.ready,
+        guaranteed: offer.guaranteed,
+        capacity: capacityOf(rowFacts(account, offer), input.nowMs),
+        pickedByOwner: explicit,
+        namedByProfile: account.pinnedByProfile === true,
+        noSubscriptionOffers: !subscriptionModels.has(model),
+      });
+      const run = runOn(account, offer, input, passedOver);
+      if (verdict.kind === "eligible") return run;
+      if (verdict.kind === "last-resort") lastResort ??= run;
+      earliestReset = Math.min(earliestReset, verdict.resetAtMs ?? Infinity);
+      rejected.push({ account: account.ref, reason: verdict.reason });
     }
     passedOver.push({ model, offered: rejected.length > 0, accounts: rejected });
   }
+  // Nothing has room, but an account that is only nearly out (the 1% rule) would start today.
+  if (lastResort) return lastResort;
   return hold("no-route", passedOver, isoTime(earliestReset));
+}
+
+function runOn(
+  account: ProfileAccountFacts,
+  offer: OfferedModel,
+  input: ProfileRouteInput,
+  passedOver: readonly ModelOutcome[],
+): Extract<ProfileRoute, { kind: "run" }> {
+  return {
+    kind: "run",
+    account: account.ref,
+    providerId: account.providerId,
+    providerType: account.providerType,
+    model: offer.model,
+    explicit: input.explicitAccount !== null,
+    modelGuaranteed: offer.guaranteed,
+    crossesProvider: crossesProvider(input.currentProviderType, account.providerType),
+    passedOver: [...passedOver],
+  };
+}
+
+function modelsOfferedBySubscription(accounts: readonly ProfileAccountFacts[]): string[] {
+  return accounts
+    .filter(({ ready, payer }) => ready && (payer === "plan" || payer === "metered"))
+    .flatMap(({ models }) => models.map(({ model }) => model));
+}
+
+export interface VerdictInput {
+  readonly payer: AccountPayer;
+  /** Enabled, signed in, ready and available in this environment. */
+  readonly ready: boolean;
+  /** False for a gateway alias that may silently serve a different model. */
+  readonly guaranteed: boolean;
+  /** For this model, from the account's reading and any recorded stop (walk.ts capacityOf). */
+  readonly capacity: Capacity;
+  /** The owner picked this account for the launch (accountChosenByOwner). */
+  readonly pickedByOwner: boolean;
+  /** The profile entry names this account. */
+  readonly namedByProfile: boolean;
+  /** No subscription account on this Host offers the model at all (not merely all out). */
+  readonly noSubscriptionOffers: boolean;
+}
+
+export type AccountVerdict =
+  | { readonly kind: "eligible" }
+  /** Nearly out (the 1% rule): used only when no account can run any of the profile's models. */
+  | { readonly kind: "last-resort"; readonly reason: "low"; readonly resetAtMs: number | null }
+  | {
+      readonly kind: "skip";
+      readonly reason: Exclude<AccountRejection, "low">;
+      readonly resetAtMs: number | null;
+    };
+
+/**
+ * May a profile launch use this account for this model (the owner's rule, 10 December 2026):
+ * never make a launch that works today fail, and never spend pay-per-use money the owner did not
+ * choose. The launch quota gate keeps the last word, as for any launch today.
+ */
+export function accountVerdict(input: VerdictInput): AccountVerdict {
+  const skip = (reason: Exclude<AccountRejection, "low">, resetAtMs: number | null = null) =>
+    ({ kind: "skip", reason, resetAtMs }) as const;
+  if (!input.ready) return skip("not-ready");
+  const chosen = input.pickedByOwner || input.namedByProfile;
+  if (input.payer === "named-only" && !chosen) return skip("needs-explicit-choice");
+  // A gateway is used unchosen only when no subscription on this Host offers the model, as the
+  // first-thread rule does: an install whose only account for it is a gateway chose it then.
+  const admitted = chosen || (input.payer === "pay-per-use" && input.noSubscriptionOffers);
+  if (input.payer === "pay-per-use" && !admitted) return skip("pay-per-use");
+  if (!input.guaranteed && !admitted) return skip("may-substitute");
+
+  const { capacity } = input;
+  // KNOWN-LIMITATION(profile-route-unknown-usage-eligible): an account with no reading, a stale
+  // reading, or a provider that has no usage readings at all is eligible after one bounded fresh
+  // read, so a profile launch may start on an account that turns out to be out; accepted because
+  // it is what every launch does today (the quota gate allows when there is no reading) and a
+  // launch right after a restart must not hold on an empty cache; to close: give every provider
+  // a usage reading that is kept fresh, then skip unknown accounts while a measured one has room.
+  if (capacity.kind !== "limited") return { kind: "eligible" };
+  if (!capacity.exhausted) {
+    // At 1% left a metered account (extra usage on, or an API-key sign-in) would almost surely
+    // run into paid usage, so it needs the owner's choice, like one that is out.
+    if (input.payer === "metered") {
+      return input.pickedByOwner || input.namedByProfile
+        ? { kind: "eligible" }
+        : skip("extra-usage", capacity.resetAtMs);
+    }
+    // KNOWN-LIMITATION(profile-route-nearly-out-last-resort): a subscription with extra usage off
+    // at or below 1% left (the mover's rule) runs only when no account can run any of the
+    // profile's models; accepted because it cannot cost money and a launch there works today, so
+    // it must not hold; to close: let the owner choose, per profile, to wait instead.
+    return { kind: "last-resort", reason: "low", resetAtMs: capacity.resetAtMs };
+  }
+  // Past its plan a metered account spends money: only when the owner picked it.
+  if (input.payer === "metered")
+    return input.pickedByOwner ? { kind: "eligible" } : skip("extra-usage", capacity.resetAtMs);
+  return skip("out", capacity.resetAtMs);
 }
 
 function allowedModels(profile: ProfileModels): readonly ProfileModelChoice[] {
@@ -204,38 +315,17 @@ export function resolveSavedProfileRoute(
   return resolveProfileRoute({ ...input, profile: models });
 }
 
-/** Accounts in the owner's order. An enabled order leaves out every account it does not list. */
+/**
+ * Accounts in the owner's order, which leaves out every account it does not list. Whether moves
+ * are on (`enabled`) does not matter here: it governs only automatic moves of running threads.
+ */
 function orderedAccounts(
   order: AccountOrder | null,
   accounts: readonly ProfileAccountFacts[],
 ): readonly ProfileAccountFacts[] {
-  if (!order?.enabled) return accounts;
+  if (!order) return accounts;
   const byRef = new Map(accounts.map((account) => [account.ref, account]));
   return order.rows.flatMap(({ account }) => byRef.get(account) ?? []);
-}
-
-interface RouteCheck {
-  readonly reason: AccountRejection | null;
-  readonly resetAtMs: number | null;
-}
-
-function checkRoute(
-  account: ProfileAccountFacts,
-  offer: OfferedModel,
-  explicit: boolean,
-  nowMs: number,
-): RouteCheck {
-  const pass: RouteCheck = { reason: null, resetAtMs: null };
-  if (!account.ready) return { reason: "not-ready", resetAtMs: null };
-  if (!explicit && !offer.guaranteed) return { reason: "may-substitute", resetAtMs: null };
-  if (!explicit && account.route !== "subscription")
-    return { reason: "needs-explicit-choice", resetAtMs: null };
-
-  const capacity = capacityOf(rowFacts(account, offer), nowMs);
-  if (capacity.kind === "room") return pass;
-  if (capacity.kind === "unmeasured")
-    return explicit ? pass : { reason: "unmeasured", resetAtMs: null };
-  return { reason: capacity.exhausted ? "out" : "low", resetAtMs: capacity.resetAtMs };
 }
 
 function rowFacts(account: ProfileAccountFacts, offer: OfferedModel): RowFacts {
@@ -245,7 +335,8 @@ function rowFacts(account: ProfileAccountFacts, offer: OfferedModel): RowFacts {
     providerType: account.providerType,
     ready: account.ready,
     exactModel: offer.guaranteed ? offer.model : null,
-    route: account.route,
+    // capacityOf reads only the usage and the stop; who pays is judged by accountVerdict.
+    route: account.payer === "plan" ? "subscription" : "manual",
     usage: offer.usage,
     stop: offer.stop,
   };

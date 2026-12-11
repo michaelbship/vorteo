@@ -816,6 +816,9 @@ const AgentSessionConfigSchema = z.object({
   // COMPAT(accountChosenByOwner): added 2026-12-10. The owner pressed this account for this new
   // thread, so a profile launch uses it rather than the account order. Describes one launch only:
   // never stored or replayed. Older daemons drop it and launch as before; older apps never send it.
+  // Only a new thread the owner starts from the app (create_agent_request or agent.create.request
+  // from an owner app client, with no calling agent) is routed at all; a CLI client's request and
+  // any request from an agent keep the account they name.
   accountChosenByOwner: z.boolean().optional(),
 });
 

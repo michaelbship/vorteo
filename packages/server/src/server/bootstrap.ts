@@ -1,4 +1,8 @@
-import { readProfileRouteFacts } from "./agent/account-order/profile-facts.js";
+import {
+  PROFILE_FRESH_USAGE_TIMEOUT_MS,
+  boundedFreshUsage,
+  readProfileRouteFacts,
+} from "./agent/account-order/profile-facts.js";
 import { parseGitHubRemoteUrl } from "@getpaseo/protocol/git-remote";
 import { daemonRunsNoChats } from "./execution-installation/network-mode.js";
 import {
@@ -1939,14 +1943,24 @@ export async function createPaseoDaemon(
     readProviders: (cwd: string) => providerSnapshotManager.listProviders({ cwd, wait: false }),
     switchDependencies: { ...createAgentCommandDependencies, providerSnapshotManager },
   };
-  // New threads on a multi-model profile start where the profile's model order and the owner's
-  // account order say; the facts are read separately from the mover's own rows.
+  // New threads the owner starts from the app on a profile start where the profile's model order
+  // and the owner's account order say; the facts are read separately from the mover's own rows.
+  // Having the reader routes nothing by itself: only a create input with `routeProfile` is routed.
   createAgentCommandDependencies.readProfileRouteFacts = async ({
     choices,
     cwd,
     explicitAccount,
   }) => ({
-    ...(await readProfileRouteFacts({ options: accountOrderTurns, choices, cwd, explicitAccount })),
+    ...(await readProfileRouteFacts({
+      options: accountOrderTurns,
+      choices,
+      cwd,
+      explicitAccount,
+      // One bounded read when the cache is empty or stale; concurrent launches share the
+      // service's in-flight request, and a slow provider never holds the launch.
+      readFreshUsage: () =>
+        boundedFreshUsage(() => providerUsageService.listUsage(), PROFILE_FRESH_USAGE_TIMEOUT_MS),
+    })),
     timeZone: effectiveTimeZoneName(daemonConfigStore.get().timeZone) ?? undefined,
   });
   const endOfOrderDecisions = startEndOfOrderDecisions({
@@ -3031,6 +3045,8 @@ export async function createPaseoDaemon(
                 startPaused: true,
                 readAccountOrderStatus: (model?: string) =>
                   readAccountOrderStatus(accountOrderTurns, model),
+                // The owner's app launches route through the session's own create path.
+                readProfileRouteFacts: createAgentCommandDependencies.readProfileRouteFacts,
               },
               workspaceAutoName,
               workspaceRuntimeStore,

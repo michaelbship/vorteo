@@ -128,7 +128,8 @@ export function withProfileModels(
 
 /**
  * The installation-wide profile list. One list replaces the per-provider workflow
- * groups; `defaultProfileId` is preselected in new threads. `aliases` maps earlier
+ * groups; `defaultProfileId` marks the owner's default profile (nothing preselects it yet; see
+ * the KNOWN-LIMITATION below). `aliases` maps earlier
  * profile ids to their profile here so old threads and callers keep resolving.
  */
 export const ProfileLibrarySchema = z
@@ -136,10 +137,10 @@ export const ProfileLibrarySchema = z
     version: z.literal(2),
     profiles: z.array(AgentProfileSchema),
     // KNOWN-LIMITATION(first-session-profile): nothing reads defaultProfileId to preselect a
-    // profile, and the first-session rule (Michael, 10 December: start on the first account in
-    // the account order, on its defaults) is not wired yet; accepted because the new-thread
-    // wiring is a later step; to close: wire it in the new-thread list and let Send accept
-    // account defaults without a saved profile.
+    // profile in a new thread; accepted because the first-session rule (Michael, 10 December,
+    // wired in cc820afc2) already starts a thread with nothing used yet on the first
+    // subscription account in the order, on its own defaults, so Send works without a profile;
+    // to close: preselect defaultProfileId in the app's new-thread start before that rule.
     defaultProfileId: z.string().nullable(),
     aliases: z.record(z.string(), z.string()),
   })
