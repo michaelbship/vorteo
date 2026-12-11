@@ -230,6 +230,7 @@ import type { AgentContextBreakdown } from "@getpaseo/protocol/agent-context";
 import { toContextBreakdown } from "./context-breakdown.js";
 import { terminateWithTreeKill } from "../../../../utils/tree-kill.js";
 import { execCommand } from "../../../../utils/spawn.js";
+import { readVersionOutput } from "../../../../executable-resolution/executable-resolution.js";
 import { composeSystemPromptParts } from "../../system-prompt.js";
 import { resolveClaudeSettingSources } from "./setting-sources.js";
 
@@ -2594,7 +2595,7 @@ export async function resolveClaudeCodeVersion(
     throw new Error("Claude binary not found while resolving Claude Code version");
   }
   const executable = availability.resolvedPath ?? launch.command;
-  const { stdout, stderr } = await execCommand(executable, [...launch.args, "--version"], {
+  const { stdout, stderr } = await readVersionOutput(executable, [...launch.args, "--version"], {
     cwd: await getProviderProbeCwd(),
     ...createProviderEnvSpec({ runtimeSettings }),
     timeout: 5_000,

@@ -7,8 +7,13 @@ import type { ProcessEnvRecord } from "../server/paseo-env.js";
 import { execCommand } from "../utils/spawn.js";
 import which from "which";
 import { windowsExecutableResolution } from "./windows.js";
+import { createProbeCache, directoriesIdentity, fileIdentity } from "./probe-cache.js";
 
 const PROBE_TIMEOUT_MS = 2000;
+// File and directory identity catch installs, upgrades and removals at once; these only bound
+// what identity cannot see, such as `chmod +x` on a file already on PATH or a removed interpreter.
+const PATH_LOOKUP_TTL_MS = 60_000;
+const PROBE_TTL_MS = 5 * 60_000;
 const MAX_SYMLINK_DEPTH = 40;
 
 /** Common per-user and package-manager bin folders searched on POSIX when a daemon PATH omits them. */
@@ -175,11 +180,25 @@ function hasPathSeparator(value: string): boolean {
   return value.includes("/") || value.includes("\\");
 }
 
+const pathLookups = createProbeCache<string[]>({ ttlMs: PATH_LOOKUP_TTL_MS });
+const executableProbes = createProbeCache<boolean>({ ttlMs: PROBE_TTL_MS });
+const versionOutputs = createProbeCache<VersionOutput>({ ttlMs: PROBE_TTL_MS });
+
+function searchedPath(env?: ProcessEnvRecord): string | undefined {
+  return env === undefined ? process.env.PATH : env.PATH;
+}
+
 async function enumerateCandidates(name: string, env?: ProcessEnvRecord): Promise<string[]> {
-  if (process.platform !== "win32" && existsSync("/usr/bin/which")) {
-    return enumerateCandidatesViaSystemWhich(name, env);
-  }
-  return enumerateCandidatesViaLibrary(name, env);
+  const pathValue = searchedPath(env);
+  return pathLookups.read({
+    key: JSON.stringify([name, pathValue ?? null, env?.PATHEXT ?? null]),
+    identity: () =>
+      directoriesIdentity((pathValue ?? "").split(delimiter).filter((entry) => entry.trim())),
+    probe: () =>
+      process.platform !== "win32" && existsSync("/usr/bin/which")
+        ? enumerateCandidatesViaSystemWhich(name, env)
+        : enumerateCandidatesViaLibrary(name, env),
+  });
 }
 
 async function enumerateCandidatesViaSystemWhich(
@@ -231,6 +250,21 @@ export async function probeExecutable(
 ): Promise<boolean> {
   const { probeTimeoutMs: timeoutMs = PROBE_TIMEOUT_MS, env } =
     typeof options === "number" ? { probeTimeoutMs: options } : options;
+  // A relative path resolves against the probe directory, not the path stat would read.
+  if (!isAbsolute(executablePath)) return runProbe(executablePath, timeoutMs, env);
+  return executableProbes.read({
+    key: JSON.stringify([executablePath, searchedPath(env) ?? null]),
+    identity: () => fileIdentity(executablePath),
+    probe: () => runProbe(executablePath, timeoutMs, env),
+    isCacheable: (available) => available,
+  });
+}
+
+async function runProbe(
+  executablePath: string,
+  timeoutMs: number,
+  env: ProcessEnvRecord | undefined,
+): Promise<boolean> {
   try {
     await execCommand(executablePath, ["--version"], {
       cwd: await getProviderProbeCwd(),
@@ -264,6 +298,39 @@ function classifyProbeError(error: unknown): boolean {
     return false;
   }
   return false;
+}
+
+type ExecCommandOptions = NonNullable<Parameters<typeof execCommand>[2]>;
+
+export interface VersionOutput {
+  stdout: string;
+  stderr: string;
+}
+
+/**
+ * Runs a `--version`-style command, reusing its output while the executable file is unchanged.
+ * Failures are not cached. A command that is not an absolute path runs every time.
+ */
+export async function readVersionOutput(
+  command: string,
+  args: string[],
+  options: ExecCommandOptions,
+): Promise<VersionOutput> {
+  const { signal, ...execOptions } = options;
+  if (!isAbsolute(command)) return execCommand(command, args, options);
+  const env = execOptions.env ?? execOptions.baseEnv ?? process.env;
+  return versionOutputs.read({
+    key: JSON.stringify([
+      command,
+      args,
+      execOptions.envOverlay ?? null,
+      env.PATH ?? null,
+      execOptions.cwd ?? null,
+    ]),
+    identity: () => fileIdentity(command),
+    probe: (probeSignal) => execCommand(command, args, { ...execOptions, signal: probeSignal }),
+    signal,
+  });
 }
 
 /**
