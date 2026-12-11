@@ -1,11 +1,13 @@
 import { describe, expect, test } from "vitest";
 import {
+  profileModelSelection,
   profileModels,
   withProfileModels,
   type ProfileLibrary,
 } from "@getpaseo/protocol/agent-profile";
 import type { ProviderPreferences, SharedProviderPreferences } from "@getpaseo/protocol/messages";
 import { resolveProfileLaunch } from "../../agent/create-agent/profile.js";
+import { routeNewThreadProfile } from "../../agent/create-agent/profile-route-launch.js";
 import { PersistedConfigSchema } from "../../persisted-config.js";
 import { ProfileLibraryInvalid } from "./library.js";
 import { ProfileSharingConflict } from "./merge.js";
@@ -518,11 +520,9 @@ describe("fix round 1: storage and migration", () => {
     const id = "shared-profile/claude/follower";
     const entry = () =>
       profileModels(service.ownerProfileLibrary()!.profiles.find((p) => p.id === id)!)[0];
-    // The list shows the values it inherits today.
-    expect(entry()).toMatchObject({
-      model: "claude-haiku-5-5",
-      thinkingOptionId: "medium",
-    });
+    // The list keeps the model out (inherit); the other launch fields show the group's values.
+    expect(entry().model).toBeUndefined();
+    expect(entry()).toMatchObject({ modeId: "default", thinkingOptionId: "medium" });
     // A newer app saves the list: the groups still store nothing for Follower, so it inherits.
     const library = structuredClone(service.ownerProfileLibrary() as ProfileLibrary);
     library.aliases["old-follower-id"] = id;
@@ -551,7 +551,12 @@ describe("fix round 1: storage and migration", () => {
       thinkingOptionId: "low",
       featureValues: { fastMode: false },
     };
-    expect(entry()).toMatchObject(followed);
+    expect(entry().model).toBeUndefined();
+    expect(entry()).toMatchObject({
+      modeId: followed.modeId,
+      thinkingOptionId: followed.thinkingOptionId,
+      featureValues: followed.featureValues,
+    });
     // Launches follow, by the groups and by the list.
     const admitted = {
       mcp: { injectIntoAgents: false },
@@ -744,4 +749,105 @@ describe("fix round 1: N10: the server refuses lists the resolver or editor cann
     expect(error).toBeInstanceOf(ProfileLibraryInvalid);
     expect(error).toMatchObject({ profileId: "shared-profile/claude/planner" });
   });
+});
+
+test("a profile with no model of its own stays inherit in the list while its group names a default model", async () => {
+  const journal = new Journal();
+  // The Claude group names a default model; two profiles set none of their own.
+  journal.state.providers.claude.defaults = { modeId: "default", model: "claude-sonnet-5-5" };
+  journal.state.providers.claude.workflows.push({
+    id: "migrated-plain",
+    name: "Migrated plain",
+    provider: "claude",
+  });
+  const service = restart(journal);
+  // One saved through the editor's list save (the PUT route calls patchLibrary).
+  const library = structuredClone(service.ownerProfileLibrary() as ProfileLibrary);
+  library.profiles.push(
+    withProfileModels(
+      { id: "shared-profile/claude/gate-plain", name: "Plain", provider: "claude" },
+      [{ provider: "claude" }],
+    ),
+  );
+  await service.patchLibrary({ expectedRevision: journal.state.revision, library });
+  const lists = {
+    stored: journal.library,
+    owner: service.ownerProfileLibrary(),
+    daemon: service.profileLibrary("host"),
+    restarted: restart(journal).ownerProfileLibrary(),
+  };
+  for (const [where, list] of Object.entries(lists)) {
+    for (const id of ["shared-profile/claude/gate-plain", "shared-profile/claude/migrated-plain"]) {
+      const profile = list?.profiles.find((candidate) => candidate.id === id);
+      expect({ where, id, model: profile && profileModels(profile)[0].model }).toEqual({
+        where,
+        id,
+        model: undefined,
+      });
+      expect(profile && profileModelSelection(profile)).toBe("inherit");
+    }
+  }
+  // The groups keep both inheriting, and a launch still runs the group's default model.
+  for (const id of ["gate-plain", "migrated-plain"]) {
+    const stored = journal.state.providers.claude.workflows.find((w) => w.id === id);
+    expect(stored).not.toHaveProperty("model");
+  }
+  const admitted = {
+    mcp: { injectIntoAgents: false },
+    providers: {},
+    sharedProviderPreferences: service.admission("host"),
+    profileLibrary: service.profileLibrary("host"),
+  };
+  const launch = resolveProfileLaunch(
+    { provider: "claude", profileId: "shared-profile/claude/gate-plain", cwd: "/work" },
+    [],
+    0,
+    admitted as never,
+    "host",
+  );
+  expect(launch.model).toBe("claude-sonnet-5-5");
+});
+
+test("the daemon's list delivers a no-model profile as inherit, so the profile route does not route it", async () => {
+  const journal = new Journal();
+  journal.state.providers.claude.defaults = { modeId: "default", model: "claude-sonnet-5-5" };
+  const service = restart(journal);
+  const library = structuredClone(service.ownerProfileLibrary() as ProfileLibrary);
+  library.profiles.push(
+    withProfileModels(
+      { id: "shared-profile/claude/gate-plain", name: "Plain", provider: "claude" },
+      [{ provider: "claude" }],
+    ),
+  );
+  await service.patchLibrary({ expectedRevision: journal.state.revision, library });
+  // What the daemon holds after admission with ?profileLibrary=1.
+  const reader: InstallationProfileReader = {
+    read: async () => ({
+      ...service.admission("host"),
+      profileLibrary: service.profileLibrary("host"),
+    }),
+  };
+  const local = { mcp: { injectIntoAgents: false }, providers: {} };
+  const settings = await readInstallationProfileConfig(
+    { ...local, sharedProviderPreferences: service.admission("host") } as never,
+    reader,
+  );
+  const delivered = settings.profileLibrary?.profiles.find(
+    (profile) => profile.id === "shared-profile/claude/gate-plain",
+  );
+  expect(delivered && profileModels(delivered)[0]).not.toHaveProperty("model");
+  // The route reads no account facts for it and returns the launch unchanged.
+  const reads: unknown[] = [];
+  const built = { provider: "claude", model: "claude-sonnet-5-5", cwd: "/work" };
+  const routed = await routeNewThreadProfile({
+    config: { profileId: "shared-profile/claude/gate-plain", provider: "claude" },
+    built: built as never,
+    settings: settings as never,
+    readFacts: async (input) => {
+      reads.push(input);
+      throw new Error("a no-model profile is not routed");
+    },
+  });
+  expect(reads).toEqual([]);
+  expect(routed).toMatchObject(built);
 });

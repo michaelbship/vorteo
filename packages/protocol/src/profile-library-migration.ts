@@ -62,7 +62,11 @@ export function migrateToProfileLibrary(
   const issues: ProfileMigrationIssue[] = [];
   const aliases = preferences ? collectAliases(preferences, providers, issues) : {};
 
-  const shared = preferences ? sharedProfileDefinitions(preferences, providers) : [];
+  const shared = preferences
+    ? sharedProfileDefinitions(preferences, providers).map((profile) =>
+        withoutGroupModel(profile, preferences),
+      )
+    : [];
   const local = (input.agentProfiles ?? []).filter((profile) => {
     if (preferences?.legacyProfiles[profile.id]) return false;
     if (preferences?.installation) {
@@ -164,6 +168,29 @@ function reportListIssues(
       issues.push({ profileId: profile.id, reason: "duplicate-name" });
     }
   }
+}
+
+/**
+ * A workflow that names no model of its own inherits one: the list keeps it as a profile with no
+ * model ("inherit"), not as one pinned to its group's default model. Launches still resolve the
+ * group's default through the per-provider groups; routing reads the list and must see inherit.
+ * The other launch fields (mode, reasoning, features) keep the group's values, which the profile
+ * route applies from the list entry and which follow the group on every reconcile.
+ */
+function withoutGroupModel(
+  profile: AgentProfile,
+  preferences: SharedProviderPreferences,
+): AgentProfile {
+  const type = sharedProfileType(profile.id);
+  const workflowId = profile.id.split("/")[2];
+  if (type === undefined || workflowId === undefined) return profile;
+  const own = preferences.providers[type]?.workflows.find(
+    (workflow) => workflow.id === decodeURIComponent(workflowId),
+  );
+  if (!own || own.model?.trim()) return profile;
+  const inherit = { ...profile };
+  delete inherit.model;
+  return inherit;
 }
 
 /** The provider type a `shared-profile/<type>/<workflow>` id names, or undefined. */
