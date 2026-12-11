@@ -306,7 +306,7 @@ Owner settings requests opt into this marker with `X-Vorteo-Provider-Removal: 1`
 
 ## Account chosen by the owner
 
-`COMPAT(accountChosenByOwner)`: the optional `accountChosenByOwner: true` on a new thread's create config says the owner pressed that account in the new-thread Account step. A profile launch then tries the profile's models, in order, on that account only, and holds with a readable reason when none can run; without it, the owner's account order decides. The flag describes one launch: the daemon removes it from the config before creating the agent, so it is never stored and never replayed by a restart, reload, switch or schedule. An older daemon strips the unknown key and launches as before; an older app never sends it, so its launches follow the order. No capability gate is needed because the older behaviour is the safe default.
+`COMPAT(accountChosenByOwner)`: the optional `accountChosenByOwner: true` on a new thread's create config says the owner pressed that account in the new-thread Account step. A profile launch then tries the profile's models, in order, on that account only, and holds with a readable reason when none can run; without it, the owner's account order decides. The flag describes one launch: the daemon removes it from the config before creating the agent, so it is never stored and never replayed by a restart, reload, switch or schedule. An older daemon strips the unknown key and launches as before; an older app never sends it, so its launches follow the order. No capability gate is needed because the older behaviour is the safe default. Only owner app create requests without a calling agent are routed; CLI and agent requests keep the account they name.
 
 ## Installation profile list
 
