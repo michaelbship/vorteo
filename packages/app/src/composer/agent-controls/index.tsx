@@ -162,6 +162,8 @@ interface ControlledAgentControlsProps {
 export interface DraftAgentControlsProps {
   project?: DraftAgentProfileControls["project"];
   selectedProfileId?: string;
+  /** The owner chose this draft's account (a press in the menu); start effects stand aside. */
+  accountChosenByOwner?: boolean;
   providerDefinitions: AgentProviderDefinition[];
   selectedProvider: AgentProvider | null;
   modeOptions: AgentMode[];
@@ -1964,6 +1966,7 @@ export const AgentControls = memo(function AgentControls({
 
 export function DraftAgentControls({
   selectedProfileId,
+  accountChosenByOwner,
   providerDefinitions,
   selectedProvider,
   modeOptions,
@@ -2089,6 +2092,9 @@ export function DraftAgentControls({
   useEffect(() => {
     if (!presetPicker || selectedProfileId || isModelLoading || settingsLoading) return;
     if (lastUsedLoading) return;
+    // The owner chose this account (an account press, perhaps on its own defaults because no
+    // saved profile fits it): a default profile here would replace that choice and drop the flag.
+    if (accountChosenByOwner) return;
     const defaults = settings.workspaceDefaults;
     if (!selectedProvider && !defaults.account) return;
     // A first session started on the first account's own defaults (option C); a profile here
@@ -2127,6 +2133,7 @@ export function DraftAgentControls({
     lastUsed,
     lastUsedLoading,
     newThreadSetting,
+    accountChosenByOwner,
   ]);
   const profileActions = resolveAgentProfileEditorActions(agentProfiles !== null, profileEditor);
 

@@ -822,6 +822,7 @@ function ReadyAccountChoices({ account, inspected, rows, heading, ...props }: Ac
               inspected={inspected}
               definition={definition}
               empty={rows.length === 0}
+              accountProvider={account.provider}
             />
           </View>
         </DetailScrollView>
@@ -841,15 +842,39 @@ function ProfileSummary(
     inspected: AgentProfilePickerRow | undefined;
     definition: AgentProfile | undefined;
     empty: boolean;
+    accountProvider: string;
   },
 ) {
+  const { onAccountDefaults, accountProvider } = props;
+  const useDefaults = useCallback(
+    () => onAccountDefaults?.(accountProvider),
+    [onAccountDefaults, accountProvider],
+  );
   return (
     <ChooserReveal
       key={`${props.serverId}:${props.inspected?.id}`}
       sweep
       style={styles.profileDetails}
     >
-      {props.empty ? (
+      {props.empty && onAccountDefaults ? (
+        // A new thread: pressing the account already started it on the account's defaults.
+        <View style={styles.choices}>
+          <Text style={styles.summary} testID="preset-no-compatible-profiles">
+            No saved profiles match this account’s available models and reasoning levels, so the
+            thread starts with the account default model and settings. Manage profiles to review
+            their requirements.
+          </Text>
+          <Button
+            variant="outline"
+            disabled={props.disabled}
+            onPress={useDefaults}
+            testID="preset-account-defaults"
+          >
+            Use account defaults
+          </Button>
+        </View>
+      ) : null}
+      {props.empty && !onAccountDefaults ? (
         <Text style={styles.summary} testID="preset-no-compatible-profiles">
           No saved profiles match this account’s available models and reasoning levels. Manage
           profiles to review their requirements.

@@ -166,12 +166,12 @@ export function EnvironmentPresetMenu(props: EnvironmentPresetMenuProps) {
       sameEnvironment,
     ],
   );
-  const defaultProviders = useMemo(
+  // Accounts a new thread may start on with the account's own default model and settings.
+  const accountDefaultsReady = useMemo(
     () =>
       (entries ?? [])
-        .filter((entry) => {
-          const type = resolveProviderType(entry.provider, config?.providers ?? {});
-          return (
+        .filter(
+          (entry) =>
             sameEnvironment &&
             definitions !== null &&
             !isLoading &&
@@ -183,16 +183,11 @@ export function EnvironmentPresetMenu(props: EnvironmentPresetMenuProps) {
             isProfileAllowed(projectPolicy, {
               id: "",
               provider: entry.provider,
-            }) &&
-            !(definitions ?? []).some(
-              (profile) => profile.provider === type || profile.provider === entry.provider,
-            )
-          );
-        })
+            }),
+        )
         .map((entry) => entry.provider),
     [
       entries,
-      config,
       definitions,
       projectPolicy,
       isLoading,
@@ -201,6 +196,17 @@ export function EnvironmentPresetMenu(props: EnvironmentPresetMenuProps) {
       environmentKind,
       sameEnvironment,
     ],
+  );
+  // Of those, the accounts whose type has no saved profile at all: they offer only their defaults.
+  const defaultProviders = useMemo(
+    () =>
+      accountDefaultsReady.filter((provider) => {
+        const type = resolveProviderType(provider, config?.providers ?? {});
+        return !(definitions ?? []).some(
+          (profile) => profile.provider === type || profile.provider === provider,
+        );
+      }),
+    [accountDefaultsReady, config, definitions],
   );
   const selectedId = sameEnvironment ? props.selectedId : undefined;
   const inspectedId = inspectedByServer[serverId ?? ""] ?? selectedId;
@@ -257,7 +263,9 @@ export function EnvironmentPresetMenu(props: EnvironmentPresetMenuProps) {
         const profile = defaultProfile(compatible, preferredId);
         // The owner pressed this account: mark it so the launch carries the choice.
         if (profile) apply(profile.id, { provider, chosenByOwner: true });
-        else if (sameEnvironment && defaultProviders.includes(provider))
+        // No saved profile fits this account (a gateway whose catalog lacks their models, say):
+        // pressing it still selects it, on the account's own defaults.
+        else if (accountDefaultsReady.includes(provider))
           props.profiles.applyAccountDefaults?.(provider, { chosenByOwner: true });
       } else if (!accountIndependent) {
         const account = accounts.find((item) => item.provider === provider);
@@ -283,8 +291,7 @@ export function EnvironmentPresetMenu(props: EnvironmentPresetMenuProps) {
       definitions,
       config,
       settings,
-      sameEnvironment,
-      defaultProviders,
+      accountDefaultsReady,
       props.profiles,
       apply,
     ],
