@@ -19,6 +19,11 @@ export interface ClaudeGatewayAccount {
   plainHttp?: boolean;
   /** The account's own Claude folder under the daemon home. Without it the account cannot start. */
   folder?: string;
+  /**
+   * The account's key file in the host key store (`hostKeyFile`), which the launch's key helper
+   * reads. Without it the account cannot start.
+   */
+  keyFile?: string;
   /** Where its models come from: the gateway's own list. */
   source?: GatewaySource;
   /** Model ids from the gateway's list that this account leaves out. */
@@ -63,11 +68,51 @@ const CREDENTIAL_PREFIXES = [
 
 /** What a gateway launch adds to Claude Code's environment and pins in its flag settings. */
 export interface ClaudeGatewayLaunch {
-  /** Applied last to the process environment. Holds the key. */
+  /** Applied last to the process environment. Never the key. */
   env: Record<string, string>;
   /** Pinned in the inline flag settings, which rank above settings files. Never the key. */
   settingsEnv: Record<string, string>;
+  /** Pinned in the flag settings: the command that prints the key. Never the key itself. */
+  apiKeyHelper: string;
   key: string;
+}
+
+/**
+ * The key helper Claude Code runs to get the gateway key. It prints the key only when the file
+ * passes the host key store's own checks (a regular file of this user that nobody else can
+ * read, not a link, with one name) and holds a key for the address Claude Code is sending to.
+ * It prints nothing else and exits non-zero on any doubt, so no part of a key reaches a log.
+ * Plain script code without single quotes, run with `node -e`; arguments are the file and the
+ * address.
+ */
+const GATEWAY_KEY_HELPER_SOURCE = [
+  "try{",
+  'const fs=require("node:fs");const c=fs.constants;',
+  "const file=process.argv[1];const asked=process.argv[2];",
+  "const norm=(a)=>{try{const u=new URL(String(a).trim());",
+  'if(u.protocol!=="https:"&&u.protocol!=="http:")return null;',
+  "if(u.username||u.password||u.search||u.hash)return null;",
+  'return u.protocol+"//"+u.host+u.pathname.replace(/\\/+$/,"")}catch(e){return null}};',
+  "const fd=fs.openSync(file,c.O_RDONLY|c.O_NOFOLLOW|c.O_NONBLOCK);",
+  "const st=fs.fstatSync(fd);",
+  "if(!st.isFile()||st.nlink!==1||st.uid!==process.getuid()||(st.mode&0o077)!==0)process.exit(1);",
+  'const r=JSON.parse(fs.readFileSync(fd,"utf8"));fs.closeSync(fd);',
+  "const saved=norm(r&&r.address);",
+  'if(typeof r.key!=="string"||!r.key||saved===null||saved!==norm(asked))process.exit(1);',
+  "process.stdout.write(r.key);",
+  "}catch(e){process.exit(1)}",
+].join("");
+
+/** One shell word, whatever it holds. */
+function shellWord(value: string): string {
+  return `'${value.replaceAll("'", `'\\''`)}'`;
+}
+
+/** The shell command Claude Code runs as `apiKeyHelper` for a gateway account. */
+export function gatewayKeyHelperCommand(keyFile: string, address: string): string {
+  return [process.execPath, "-e", GATEWAY_KEY_HELPER_SOURCE, keyFile, address]
+    .map(shellWord)
+    .join(" ");
 }
 
 /**
@@ -94,7 +139,8 @@ export async function claudeGatewayEnvironment(
       "This model gateway's address is plain http on another machine, which this account does not allow.",
     );
   }
-  if (!account.keys) throw new ClaudeGatewayError("This host cannot read model gateway keys.");
+  if (!account.keys || !account.keyFile)
+    throw new ClaudeGatewayError("This host cannot read model gateway keys.");
   const found = await account.keys.keyFor(account.accountId, address);
   if (found.outcome === "missing") {
     throw new ClaudeGatewayError("This model gateway account has no key on this host.");
@@ -106,16 +152,21 @@ export async function claudeGatewayEnvironment(
   }
   // Claude Code adds `/v1/...` itself, as the model list does, so a pasted `/v1` is dropped.
   const base = normalizeGatewayAddress(found.address) ?? found.address;
+  // Every credential variable stays blank in the flag settings, which rank above the account's
+  // user settings, a repository's project settings and the process environment. The key comes
+  // only from the pinned key helper, which those cannot replace: a settings file's `env` would
+  // otherwise override a key in the environment, and an empty one there is "Not logged in".
+  // KNOWN-LIMITATION(gateway-key-helper-readable): a tool the agent runs, as the daemon's user, can still run the key helper or read the key file, as it could read the key from the environment before; accepted because the account is the owner's own and the key is out of the environment, the command line and every launch file; to close: run gateway agents under a separate user or sandbox that cannot read the host key store.
+  // KNOWN-LIMITATION(gateway-key-withdrawal-delay): Claude Code keeps a helper's key for up to five minutes (its helper refresh), so an open session can still use a withdrawn key for that long; accepted because withdrawal removes the key file, the next refresh then finds nothing, and the gateway can also revoke the key; to close: close gateway sessions when their key is withdrawn.
   const settingsEnv = { ...CLAUDE_GATEWAY_PINNED_ENVIRONMENT, ANTHROPIC_BASE_URL: base };
   return {
     env: {
       ...settingsEnv,
       CLAUDE_CONFIG_DIR: folder,
       CLAUDE_SECURESTORAGE_CONFIG_DIR: join(folder, ".vorteo-auth", "secure"),
-      // KNOWN-LIMITATION(gateway-key-in-agent-env): the key is in the Claude Code environment, so tools the agent runs can read it, and an open session keeps it after withdrawal; accepted because Claude Code takes a gateway key only from its environment and the account is the owner's own; to close: supply the key through an apiKeyHelper that reads the key file, and close gateway sessions when a key is withdrawn.
-      ANTHROPIC_AUTH_TOKEN: found.key,
     },
     settingsEnv,
+    apiKeyHelper: gatewayKeyHelperCommand(account.keyFile, found.address),
     key: found.key,
   };
 }

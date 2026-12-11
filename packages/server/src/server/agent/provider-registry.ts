@@ -28,7 +28,7 @@ import {
 import { normalizeAgentModelDefinition } from "./agent-sdk-types.js";
 import { runProviderRefreshActivity } from "./provider-refresh-deadline.js";
 import type { WorkspaceGitService } from "../workspace-git-service.js";
-import type { HostKeyStore } from "../host-keys/host-key-store.js";
+import { hostKeyFile, type HostKeyStore } from "../host-keys/host-key-store.js";
 import type { GatewaySource } from "../gateway/gateway-source.js";
 import type { ManagedProcessRegistry } from "../managed-processes/managed-processes.js";
 import type {
@@ -231,6 +231,7 @@ const PROVIDER_CLIENT_FACTORIES: Record<string, ProviderClientFactory> = {
           keys: options?.hostKeys,
           plainHttp: custom.gateway.plainHttp,
           folder: root ? path.join(root, custom.id) : undefined,
+          keyFile: options?.paseoHome ? hostKeyFile(options.paseoHome, custom.id) : undefined,
           source: options?.gatewaySource,
           hiddenModels: custom.gateway.hiddenModels,
         }

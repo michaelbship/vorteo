@@ -9,7 +9,7 @@ import type { Query } from "@anthropic-ai/claude-agent-sdk";
 import { ClaudeAgentClient } from "./agent.js";
 import { claudeSetupTokenStore, markClaudeAccountFullSignIn } from "./setup-token-runtime.js";
 import type { ClaudeQueryInput } from "./query.js";
-import { createHostKeyStore } from "../../../host-keys/host-key-store.js";
+import { createHostKeyStore, hostKeyFile } from "../../../host-keys/host-key-store.js";
 
 beforeEach(() => vi.stubEnv("VORTEO_INSTALLATION_CLIENT_CONFIG", undefined));
 afterEach(() => vi.unstubAllEnvs());
@@ -146,7 +146,12 @@ test.each(["create", "resume"] as const)(
       runtimeSettings: {
         env: { ANTHROPIC_BASE_URL: `${GATEWAY_ADDRESS}/v1`, CLAUDE_CONFIG_DIR: home },
       },
-      gateway: { accountId: GATEWAY, keys, folder: home },
+      gateway: {
+        accountId: GATEWAY,
+        keys,
+        folder: home,
+        keyFile: hostKeyFile(daemonHome, GATEWAY),
+      },
     });
     const config = { provider: "claude" as const, cwd: daemonHome };
     const sessionId = "11111111-1111-4111-8111-111111111111";
@@ -169,6 +174,12 @@ test.each(["create", "resume"] as const)(
         const options = queryFactory.mock.calls[0]![0].options;
         expect(options.resume).toBe(operation === "resume" ? sessionId : undefined);
         const keyDigest = createHash("sha256").update(GATEWAY_KEY).digest("hex");
+        // The key reaches Claude Code only through the pinned key helper, which names the key
+        // file, never the key (live test, 11 December).
+        expect(options.settings).toMatchObject({
+          apiKeyHelper: expect.stringContaining(hostKeyFile(daemonHome, GATEWAY)!),
+        });
+        expect(JSON.stringify(options.settings)).not.toContain(GATEWAY_KEY);
         // Use the real spawn callback and a Node stand-in that only reports assertions.
         const child = options.spawnClaudeCodeProcess!({
           command: operation === "resume" ? "node" : process.execPath,
@@ -178,7 +189,8 @@ test.each(["create", "resume"] as const)(
             const env = process.env;
             process.stdout.write(JSON.stringify({
               endpoint: env.ANTHROPIC_BASE_URL === ${JSON.stringify(GATEWAY_ADDRESS)},
-              token: createHash("sha256").update(env.ANTHROPIC_AUTH_TOKEN ?? "").digest("hex") === ${JSON.stringify(keyDigest)},
+              tokenBlank: (env.ANTHROPIC_AUTH_TOKEN ?? "") === "",
+              keyInNoVariable: Object.values(env).every((value) => createHash("sha256").update(value ?? "").digest("hex") !== ${JSON.stringify(keyDigest)}),
               accountFolder: env.CLAUDE_CONFIG_DIR === ${JSON.stringify(home)},
               subscriptionCredentialCleared: env.ANTHROPIC_API_KEY === "",
               cloudCredentialCleared: env.AWS_BEARER_TOKEN_BEDROCK === "",
@@ -198,7 +210,8 @@ test.each(["create", "resume"] as const)(
         expect(code).toBe(0);
         expect(reported).toEqual({
           endpoint: true,
-          token: true,
+          tokenBlank: true,
+          keyInNoVariable: true,
           accountFolder: true,
           subscriptionCredentialCleared: true,
           cloudCredentialCleared: true,
@@ -234,7 +247,7 @@ test("a gateway account launches with its own key, for its own address, and no o
         ANTHROPIC_API_KEY: "sk-ant-api-synthetic-inherited",
       },
     },
-    gateway: { accountId: GATEWAY, keys, folder: home },
+    gateway: { accountId: GATEWAY, keys, folder: home, keyFile: hostKeyFile(daemonHome, GATEWAY) },
   });
   const session = await client.createSession({ provider: "claude", cwd: home });
   const internal = session as unknown as {
@@ -252,7 +265,7 @@ test("a gateway account launches with its own key, for its own address, and no o
     const options = queryFactory.mock.calls[0]![0].options;
     expect(options.env).toMatchObject({
       ANTHROPIC_BASE_URL: GATEWAY_ADDRESS,
-      ANTHROPIC_AUTH_TOKEN: GATEWAY_KEY,
+      ANTHROPIC_AUTH_TOKEN: "",
       ANTHROPIC_API_KEY: "",
       CLAUDE_CODE_OAUTH_TOKEN: "",
       CLAUDE_CONFIG_DIR: home,
@@ -264,9 +277,12 @@ test("a gateway account launches with its own key, for its own address, and no o
     expect(options.settings).toMatchObject({
       env: {
         ANTHROPIC_BASE_URL: GATEWAY_ADDRESS,
+        ANTHROPIC_AUTH_TOKEN: "",
         ANTHROPIC_API_KEY: "",
         CLAUDE_CODE_OAUTH_TOKEN: "",
       },
+      // The key reaches Claude Code only through this helper, which names the key file.
+      apiKeyHelper: expect.stringContaining(hostKeyFile(daemonHome, GATEWAY)!),
     });
     expect(JSON.stringify(options.settings)).not.toContain(GATEWAY_KEY);
     // Nothing Anthropic-side applies to a gateway, so usage readers get nothing.
@@ -295,7 +311,12 @@ test("a gateway account does not start when its address changed or it shares a C
         queryFactory,
         resolveBinary: async () => "/not-executed",
         runtimeSettings: { env },
-        gateway: { accountId: GATEWAY, keys, folder: home },
+        gateway: {
+          accountId: GATEWAY,
+          keys,
+          folder: home,
+          keyFile: hostKeyFile(daemonHome, GATEWAY),
+        },
       });
       const session = await client.createSession({ provider: "claude", cwd: home });
       try {
@@ -336,7 +357,7 @@ test("a gateway account on plain http to another machine does not start without 
     runtimeSettings: {
       env: { ANTHROPIC_BASE_URL: "http://gw.example.test", CLAUDE_CONFIG_DIR: home },
     },
-    gateway: { accountId: GATEWAY, keys, folder: home },
+    gateway: { accountId: GATEWAY, keys, folder: home, keyFile: hostKeyFile(daemonHome, GATEWAY) },
   });
   const session = await client.createSession({ provider: "claude", cwd: home });
   try {
@@ -364,7 +385,7 @@ test("a gateway account's availability, catalog and diagnostic start no Claude C
     discoverModels: discoverModels as never,
     resolveBinary: async () => "/not-executed",
     runtimeSettings: { env: { ANTHROPIC_BASE_URL: GATEWAY_ADDRESS, CLAUDE_CONFIG_DIR: home } },
-    gateway: { accountId: GATEWAY, keys, folder: home },
+    gateway: { accountId: GATEWAY, keys, folder: home, keyFile: hostKeyFile(daemonHome, GATEWAY) },
   });
   try {
     // Available is the key store's answer, not a Claude sign-in probe.
