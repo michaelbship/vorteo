@@ -1,3 +1,6 @@
+import { resolveProviderType } from "@getpaseo/protocol/provider-preferences";
+import { useDaemonConfig } from "@/hooks/use-daemon-config";
+import { isPayPerUseProvider } from "@/create-agent-preferences/preferences";
 import { useCallback, useMemo, useState, type ReactElement } from "react";
 import { Text, useWindowDimensions, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
@@ -25,6 +28,7 @@ import { AgentProfilesSection } from "../settings/agent-profiles-section";
 import type { AgentProfileValue } from "../internal/profile-form-model";
 import {
   addModel,
+  addModelChoices,
   findProfile,
   groupProfiles,
   makeDefault,
@@ -76,8 +80,15 @@ function ProfileLibraryView(props: ViewProps): ReactElement {
   const open = openId ? findProfile(props.library, openId) : undefined;
   const close = useCallback(() => setOpenId(undefined), []);
   const { entries } = useProvidersSnapshot(props.serverId, { cwd: null });
+  const typeOf = useProviderTypeOf(props.serverId);
   const list = (
-    <ProfileList library={props.library} entries={entries} openId={openId} onOpen={setOpenId} />
+    <ProfileList
+      library={props.library}
+      entries={entries}
+      typeOf={typeOf}
+      openId={openId}
+      onOpen={setOpenId}
+    />
   );
   const editor = open ? (
     <ProfileEditor key={open.id} {...props} profile={open} onBack={wide ? undefined : close} />
@@ -99,11 +110,13 @@ function ProfileLibraryView(props: ViewProps): ReactElement {
 function ProfileList({
   library,
   entries,
+  typeOf,
   openId,
   onOpen,
 }: {
   library: ProfileLibrary;
   entries: readonly ProviderSnapshotEntry[] | undefined;
+  typeOf: (provider: string) => string;
   openId: string | undefined;
   onOpen: (id: string) => void;
 }): ReactElement {
@@ -115,6 +128,7 @@ function ProfileList({
         profiles={groups.multiModel}
         library={library}
         entries={entries}
+        typeOf={typeOf}
         openId={openId}
         onOpen={onOpen}
       />
@@ -123,6 +137,7 @@ function ProfileList({
         profiles={groups.singleModel}
         library={library}
         entries={entries}
+        typeOf={typeOf}
         openId={openId}
         onOpen={onOpen}
       />
@@ -135,6 +150,7 @@ function ProfileGroup(props: {
   profiles: AgentProfile[];
   library: ProfileLibrary;
   entries: readonly ProviderSnapshotEntry[] | undefined;
+  typeOf: (provider: string) => string;
   openId: string | undefined;
   onOpen: (id: string) => void;
 }): ReactElement | null {
@@ -150,6 +166,7 @@ function ProfileGroup(props: {
             key={profile.id}
             profile={profile}
             entries={props.entries}
+            typeOf={props.typeOf}
             isDefault={props.library.defaultProfileId === profile.id}
             selected={props.openId === profile.id}
             onOpen={props.onOpen}
@@ -163,6 +180,7 @@ function ProfileGroup(props: {
 function ProfileListRow(props: {
   profile: AgentProfile;
   entries: readonly ProviderSnapshotEntry[] | undefined;
+  typeOf: (provider: string) => string;
   isDefault: boolean;
   selected: boolean;
   onOpen: (id: string) => void;
@@ -173,7 +191,7 @@ function ProfileListRow(props: {
   const first = models[0]!;
   const chip = describeModel(
     first,
-    props.entries?.find((item) => item.provider === first.provider),
+    findProviderEntry(props.entries, first.provider, props.typeOf),
   ).chip;
   const press = useCallback(() => onOpen(profile.id), [onOpen, profile.id]);
   const state = useMemo(() => ({ selected: props.selected }), [props.selected]);
@@ -207,6 +225,7 @@ function ProfileEditor(
   const [message, setMessage] = useState<string | undefined>();
   const [saving, setSaving] = useState(false);
   const { entries } = useProvidersSnapshot(props.serverId, { cwd: null });
+  const typeOf = useProviderTypeOf(props.serverId);
   const dirty = JSON.stringify(draft) !== JSON.stringify(props.profile);
   const isDefault = props.library.defaultProfileId === draft.id;
 
@@ -252,6 +271,8 @@ function ProfileEditor(
         {draft.notes ? ` · ${draft.notes}` : ""}
       </Text>
       <ModelsCard
+        serverId={props.serverId}
+        typeOf={typeOf}
         profile={draft}
         library={props.library}
         entries={entries}
@@ -300,6 +321,8 @@ function saveErrorMessage(error: unknown): string {
 }
 
 function ModelsCard(props: {
+  serverId: string;
+  typeOf: (provider: string) => string;
   profile: AgentProfile;
   library: ProfileLibrary;
   entries: readonly ProviderSnapshotEntry[] | undefined;
@@ -321,12 +344,13 @@ function ModelsCard(props: {
             entry={entry}
             index={index}
             count={models.length}
-            providerEntry={props.entries?.find((item) => item.provider === entry.provider)}
+            providerEntry={findProviderEntry(props.entries, entry.provider, props.typeOf)}
             onChange={props.onChange}
             onEdit={props.onEdit}
           />
         ))}
         <AddModel
+          serverId={props.serverId}
           profile={props.profile}
           library={props.library}
           entries={props.entries}
@@ -433,6 +457,7 @@ function ModelRow(props: {
 }
 
 function AddModel(props: {
+  serverId: string;
   profile: AgentProfile;
   library: ProfileLibrary;
   entries: readonly ProviderSnapshotEntry[] | undefined;
@@ -440,16 +465,15 @@ function AddModel(props: {
   onEdit: (target: EditorTarget) => void;
 }): ReactElement {
   const { profile, library, onChange, onEdit } = props;
+  const typeOf = useProviderTypeOf(props.serverId);
   const options = useMemo(
     () => [
-      ...(props.entries ?? [])
-        .filter((entry) => entry.enabled !== false && entry.status !== "unavailable")
-        .map((entry) => ({
-          id: `provider:${entry.provider}`,
-          value: `provider:${entry.provider}`,
-          label: `New ${entry.label ?? entry.provider} model`,
-          testID: `profile-library-add-provider:${entry.provider}`,
-        })),
+      ...addModelChoices(props.entries ?? [], typeOf, isPayPerUseProvider).map((choice) => ({
+        id: `provider:${choice.provider}`,
+        value: `provider:${choice.provider}`,
+        label: choice.label,
+        testID: `profile-library-add-provider:${choice.provider}`,
+      })),
       ...library.profiles
         .filter((item) => item.id !== profile.id)
         .map((item) => ({
@@ -459,7 +483,7 @@ function AddModel(props: {
           testID: `profile-library-add-copy:${item.id}`,
         })),
     ],
-    [props.entries, library.profiles, profile.id],
+    [props.entries, library.profiles, profile.id, typeOf],
   );
   const choose = useCallback(
     (value: string | null) => {
@@ -632,3 +656,34 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.spacing[2],
   },
 }));
+
+/** An account's provider type, from the daemon's account settings. */
+function useProviderTypeOf(serverId: string): (provider: string) => string {
+  const { config } = useDaemonConfig(serverId);
+  return useCallback(
+    (provider: string) => {
+      try {
+        return resolveProviderType(provider, config?.providers ?? {});
+      } catch {
+        // A loop in the account settings: show the account as its own type, as the daemon does.
+        return provider;
+      }
+    },
+    [config],
+  );
+}
+
+/**
+ * The catalog entry for a model's provider. A model names a provider TYPE (any account of it
+ * may run it) or one account (a gateway), so a type falls back to the first account of that type.
+ */
+function findProviderEntry(
+  entries: readonly ProviderSnapshotEntry[] | undefined,
+  provider: string,
+  typeOf: (provider: string) => string,
+): ProviderSnapshotEntry | undefined {
+  return (
+    entries?.find((entry) => entry.provider === provider) ??
+    entries?.find((entry) => entry.status !== "unavailable" && typeOf(entry.provider) === provider)
+  );
+}

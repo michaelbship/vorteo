@@ -6,6 +6,7 @@ import {
 } from "@getpaseo/protocol/agent-profile";
 import {
   addModel,
+  addModelChoices,
   groupProfiles,
   makeDefault,
   modelChipLabel,
@@ -127,5 +128,33 @@ describe("profile library edits", () => {
     expect(modelChipLabel({ provider: "claude" }, { model: "Fable 5.2", speed: "High" })).toBe(
       "Fable 5.2 · High",
     );
+  });
+});
+
+describe("Add a model choices", () => {
+  const types: Record<string, string> = {
+    "claude-work": "claude",
+    "claude-home": "claude",
+    "codex-work": "codex",
+    "gateway-account-studio": "claude",
+  };
+  it("offers one choice per provider type, and each gateway by its own name", () => {
+    expect(
+      addModelChoices(
+        [
+          { provider: "claude-work", label: "Work" },
+          { provider: "claude-home", label: "Home" },
+          { provider: "codex-work", label: "Codex" },
+          { provider: "gateway-account-studio", label: "Studio" },
+          { provider: "claude-old", label: "Old", status: "unavailable" },
+        ],
+        (provider) => types[provider] ?? provider,
+        (provider) => provider.startsWith("gateway-account-"),
+      ),
+    ).toEqual([
+      { provider: "claude", label: "New Claude model" },
+      { provider: "codex", label: "New Codex model" },
+      { provider: "gateway-account-studio", label: "New Studio model" },
+    ]);
   });
 });

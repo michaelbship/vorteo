@@ -162,3 +162,35 @@ export function modelChipLabel(
   const speed = labels.speed ?? entry.thinkingOptionId;
   return speed ? `${model} · ${speed}` : model;
 }
+
+const TYPE_LABELS: Record<string, string> = { claude: "Claude", codex: "Codex" };
+
+export interface AddModelChoice {
+  /** What the new entry stores: a provider type, or a gateway's own account id. */
+  provider: string;
+  label: string;
+}
+
+/**
+ * "Add a model" choices. A model from an ordinary account names its provider TYPE, so the owner's
+ * account order decides which account runs it. A model gateway is only ever used when a profile
+ * names it, so a gateway choice names that gateway's own account.
+ */
+export function addModelChoices(
+  entries: readonly { provider: string; label?: string; enabled?: boolean; status?: string }[],
+  typeOf: (provider: string) => string,
+  isGateway: (provider: string) => boolean,
+): AddModelChoice[] {
+  const choices: AddModelChoice[] = [];
+  const seen = new Set<string>();
+  for (const entry of entries) {
+    if (entry.enabled === false || entry.status === "unavailable") continue;
+    const gateway = isGateway(entry.provider);
+    const provider = gateway ? entry.provider : typeOf(entry.provider);
+    if (seen.has(provider)) continue;
+    seen.add(provider);
+    const name = gateway ? (entry.label ?? entry.provider) : (TYPE_LABELS[provider] ?? provider);
+    choices.push({ provider, label: `New ${name} model` });
+  }
+  return choices;
+}

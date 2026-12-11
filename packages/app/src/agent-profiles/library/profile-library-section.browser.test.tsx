@@ -29,6 +29,19 @@ vi.mock("expo-router", () => ({
 // the shared lucide test stub lacks; this walkthrough opens neither, so plain stand-ins.
 vi.mock("../settings/agent-profile-page", () => ({ AgentProfilePage: () => null }));
 vi.mock("../settings/agent-profiles-section", () => ({ AgentProfilesSection: () => null }));
+vi.mock("@/hooks/use-daemon-config", () => ({
+  useDaemonConfig: () => ({
+    config: {
+      providers: {
+        "claude-work": { extends: "claude", label: "Work" },
+        "claude-home": { extends: "claude", label: "Home" },
+        "gateway-account-studio": { extends: "claude", label: "Studio", gateway: { id: "studio" } },
+      },
+    },
+    isLoading: false,
+    patchConfig: vi.fn(),
+  }),
+}));
 vi.mock("@/hooks/use-providers-snapshot", () => ({
   useProvidersSnapshot: () => ({
     entries: [
@@ -49,6 +62,27 @@ vi.mock("@/hooks/use-providers-snapshot", () => ({
         modes: [{ id: "full-access", label: "full access" }],
       },
       { provider: "antigravity", status: "unavailable", enabled: true, label: "Antigravity" },
+      {
+        provider: "claude-work",
+        status: "ready",
+        enabled: true,
+        label: "Work",
+        models: [{ provider: "claude-work", id: "fable-5.2", label: "Fable 5.2" }],
+      },
+      {
+        provider: "claude-home",
+        status: "ready",
+        enabled: true,
+        label: "Home",
+        models: [{ provider: "claude-home", id: "fable-5.2", label: "Fable 5.2" }],
+      },
+      {
+        provider: "gateway-account-studio",
+        status: "ready",
+        enabled: true,
+        label: "Studio",
+        models: [{ provider: "gateway-account-studio", id: "fable-5.2", label: "Fable 5.2" }],
+      },
     ],
     isLoading: false,
   }),
@@ -249,4 +283,27 @@ test("phone: the list first, then one profile", async () => {
   await page.getByTestId("profile-library-row-shared-profile/claude/fable-h").click();
   await expect.element(page.getByTestId("profile-library-editor")).toBeVisible();
   await page.screenshot({ path: `${CAPTURES}-7-phone-profile.png` });
+});
+
+test("a new Claude model names the provider type, so the account order decides the account", async () => {
+  fake.library = seed();
+  fake.revision = 1;
+  fake.saves = 0;
+  await mount(1280, 900);
+  await page.getByTestId("profile-library-row-shared-profile/codex/fast-worker").click();
+  await page.getByTestId("profile-library-add-model").click();
+  // One choice for every Claude account, and the gateway by its own name.
+  await expect.element(page.getByTestId("profile-library-add-provider:claude")).toBeVisible();
+  await expect
+    .element(page.getByTestId("profile-library-add-provider:gateway-account-studio"))
+    .toBeVisible();
+  await expect
+    .element(page.getByTestId("profile-library-add-provider:claude-work"))
+    .not.toBeInTheDocument();
+  await page.getByTestId("profile-library-add-provider:claude").click();
+  await page.getByTestId("profile-library-save").click();
+  await expect.poll(() => fake.saves).toBe(1);
+  const worker = stored().profiles.find((p) => p.id === "shared-profile/codex/fast-worker")!;
+  expect(profileModels(worker).at(-1)).toEqual({ provider: "claude" });
+  await page.screenshot({ path: `${CAPTURES}-8-new-claude-model.png` });
 });
