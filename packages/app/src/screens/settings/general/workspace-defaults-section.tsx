@@ -73,10 +73,9 @@ export function WorkspaceDefaultsSection() {
     (value: string) => void save({ environment: value || null }),
     [save],
   );
-  const changeAccount = useCallback(
-    (value: string) => void save({ account: value || null }),
-    [save],
-  );
+  // No default account: a new thread follows the account order and "New threads open on"
+  // (Michael, 11 December, b5d1f3a7). A stored one stays untouched for older builds;
+  // KNOWN-LIMITATION(workspace-default-account-ignored) is at the draft's read in agent-controls.
   const { preferences, updatePreferences } = useFormPreferences();
   const changeNewThreadProvider = useCallback(
     (newThreadProvider: NewThreadProvider) => {
@@ -91,7 +90,7 @@ export function WorkspaceDefaultsSection() {
     <SettingsSection
       title="New workspace"
       status={problem}
-      info="Choose the environment and account for new workspaces, and a default profile for each account. Explicit workspace selections take precedence."
+      info="Choose the environment for new workspaces, and a default profile for each account. Explicit workspace selections take precedence."
     >
       <SettingsCard>
         <SettingsSelect
@@ -99,13 +98,6 @@ export function WorkspaceDefaultsSection() {
           value={defaults.environment ?? ""}
           options={[{ value: "", label: "Automatic" }, ...environments]}
           onValueChange={changeEnvironment}
-          disabled={pending}
-        />
-        <SettingsSelect
-          label="Default account"
-          value={defaults.account ?? ""}
-          options={[{ value: "", label: "Automatic" }, ...accounts]}
-          onValueChange={changeAccount}
           disabled={pending}
         />
         <SettingsSelect

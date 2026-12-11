@@ -346,7 +346,6 @@ beforeEach(() => {
     "gateway-account-studio",
   ];
   standingAccountDecisions.remembered = "run-on-gateway";
-  standingAccountDecisions.workspaceDefault = "default-wins";
   env.refusals = {};
   cache = undefined;
 });
@@ -356,7 +355,6 @@ afterEach(() => {
   container?.remove();
   vi.unstubAllGlobals();
   standingAccountDecisions.remembered = "run-on-gateway";
-  standingAccountDecisions.workspaceDefault = "default-wins";
 });
 
 describe("a first new thread", () => {
@@ -433,9 +431,9 @@ describe("a first new thread", () => {
   });
 });
 
-// The owner's standing choices: the pay-per-use account the last thread ran on, under "Last used
-// overall", and the workspace default account. Each is sent as accountChosenByOwner: true; the
-// reason ("remembered", "workspace-default") stays in the draft controls.
+// The owner's standing choice: the pay-per-use account the last thread ran on, under "Last used
+// overall". It is sent as accountChosenByOwner: true; the reason ("remembered") stays in the
+// draft controls.
 const GATEWAY = "gateway-account-studio";
 
 /** A first thread on the gateway: pressed in the menu, sent, recorded as the daemon reports it. */
@@ -583,57 +581,49 @@ describe("the remembered pay-per-use account", () => {
   });
 });
 
-describe("the workspace default account", () => {
-  test("a new thread opens on it as the owner's pick, ahead of the account order", async () => {
+// Since 11 December (b5d1f3a7) a workspace default account is not used: a stored one is ignored,
+// and the account order and "New threads open on" decide.
+describe("a stored workspace default account", () => {
+  test("is ignored: the account order decides, without the owner's pick", async () => {
     env.settings = { workspaceDefaults: { account: "claude-work", profilesByAccount: {} } };
     await mountDraft("draft:workspace");
-    await expect.poll(() => latest?.composerState?.selectedProvider).toBe("claude-work");
-    expect(composer().accountChosenByOwner).toBe(true);
-    // A subscription account needs no line.
-    await expect.element(page.getByTestId("preset-account-note")).not.toBeInTheDocument();
+    await expect.poll(() => latest?.composerState?.selectedProvider).toBe("claude-home");
+    expect(composer().accountChosenByOwner).toBe(false);
     const request = await createRequest();
-    expect(request.config).toMatchObject({ provider: "claude-work", accountChosenByOwner: true });
+    expect(request.config).toMatchObject({ provider: "claude-home" });
+    expect(request.config).not.toHaveProperty("accountChosenByOwner");
   });
 
-  test("it wins over the remembered pay-per-use account", async () => {
+  test("does not override the remembered pay-per-use account", async () => {
     await launchOnGateway();
     env.settings = { workspaceDefaults: { account: "claude-work", profilesByAccount: {} } };
     await nextDraft("draft:workspace");
-    await expect.poll(() => composer().selectedProvider).toBe("claude-work");
+    await expect.poll(() => composer().selectedProvider).toBe(GATEWAY);
     expect(composer().accountChosenByOwner).toBe(true);
-  });
-
-  test("a pay-per-use workspace default says so", async () => {
-    env.settings = { workspaceDefaults: { account: GATEWAY, profilesByAccount: {} } };
-    await mountDraft("draft:workspace");
-    await expect.poll(() => latest?.composerState?.selectedProvider).toBe(GATEWAY);
     await expect
       .element(page.getByTestId("preset-account-note"))
-      .toHaveTextContent("This workspace's default account. This account is paid per use.");
+      .toHaveTextContent("Used last. This account is paid per use.");
   });
 
-  test("with no workspace default the flag is absent, as today", async () => {
+  test("a stored pay-per-use one is neither used nor shown", async () => {
+    env.settings = { workspaceDefaults: { account: GATEWAY, profilesByAccount: {} } };
+    await mountDraft("draft:workspace");
+    await expect.poll(() => latest?.composerState?.selectedProvider).toBe("claude-home");
+    expect(composer().accountChosenByOwner).toBe(false);
+    await expect.element(page.getByTestId("preset-account-note")).not.toBeInTheDocument();
+  });
+
+  test("with no workspace default the flag is absent, as before", async () => {
     await mountDraft("draft:workspace");
     await expect.poll(() => latest?.composerState?.selectedProvider).toBe("claude-home");
     expect(composer().accountChosenByOwner).toBe(false);
   });
 
-  test("a workspace default that is gone falls back, without the owner's pick", async () => {
+  test("one that is gone changes nothing, without the owner's pick", async () => {
     env.settings = { workspaceDefaults: { account: "claude-gone", profilesByAccount: {} } };
     await mountDraft("draft:workspace");
     await expect.poll(() => latest?.composerState?.selectedProvider).toBeTruthy();
     expect(composer().accountChosenByOwner).toBe(false);
     expect((await createRequest()).config).not.toHaveProperty("accountChosenByOwner");
-  });
-
-  test('switch "order-only": the draft opens on it, without the flag or a line', async () => {
-    standingAccountDecisions.workspaceDefault = "order-only";
-    env.settings = { workspaceDefaults: { account: "claude-work", profilesByAccount: {} } };
-    await mountDraft("draft:workspace");
-    await expect.poll(() => latest?.composerState?.selectedProvider).toBe("claude-work");
-    expect(composer().accountChosenByOwner).toBe(false);
-    const request = await createRequest();
-    expect(request.config).toMatchObject({ provider: "claude-work" });
-    expect(request.config).not.toHaveProperty("accountChosenByOwner");
   });
 });
