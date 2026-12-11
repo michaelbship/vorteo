@@ -1,3 +1,4 @@
+import { routeNewThreadProfile, type ReadProfileRouteFacts } from "./profile-route-launch.js";
 import { randomUUID } from "node:crypto";
 import { QuotaReserveAdmissionError } from "../quota-reserve/admission.js";
 import { assertInstallationProviderLaunch } from "../../execution-installation/settings/provider-admission.js";
@@ -88,6 +89,8 @@ export interface CreateAgentCommandDependencies {
   pickTeamWorkerAccount?: (input: TeamWorkerAccountRequest) => Promise<TeamWorkerAccountChoice>;
   getAgentProfiles?: () => readonly AgentProfile[];
   getSharedProviderConfig?: () => MutableDaemonConfig;
+  /** Account facts for routing a new thread's multi-model profile; absent keeps today's launch. */
+  readProfileRouteFacts?: ReadProfileRouteFacts;
   installationProfileReader?: InstallationProfileReader;
   installationProfilesAdmitted?: boolean;
   installationSettingsReader?: InstallationSettingsReader;
@@ -758,14 +761,20 @@ async function resolveSessionCreateAgent(
   const trimmedPrompt = (input.initialGoal?.objective ?? input.initialPrompt)?.trim();
   if (input.initialGoal && !input.initialGoal.objective?.trim())
     throw new Error("A new goal requires an objective");
-  const builtSessionConfig = resolveProfileLaunch(
-    input.config,
-    dependencies.getAgentProfiles?.() ?? [],
-    Date.now(),
-    dependencies.getSharedProviderConfig?.(),
-    undefined,
-    { installationProfilesAdmitted: dependencies.installationProfilesAdmitted },
-  );
+  const profileSettings = dependencies.getSharedProviderConfig?.();
+  const builtSessionConfig = await routeNewThreadProfile({
+    config: input.config,
+    built: resolveProfileLaunch(
+      input.config,
+      dependencies.getAgentProfiles?.() ?? [],
+      Date.now(),
+      profileSettings,
+      undefined,
+      { installationProfilesAdmitted: dependencies.installationProfilesAdmitted },
+    ),
+    settings: profileSettings,
+    readFacts: dependencies.readProfileRouteFacts,
+  });
   const resolvedCreateConfig = await dependencies.providerSnapshotManager.resolveCreateConfig({
     cwd: builtSessionConfig.cwd,
     provider: builtSessionConfig.provider,

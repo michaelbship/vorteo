@@ -39,6 +39,11 @@ export interface ProfileAccountFacts {
   readonly route: RowFacts["route"];
   /** The models this account's catalog actually offers. */
   readonly models: readonly OfferedModel[];
+  /**
+   * The profile itself names this account, which counts as the owner's explicit choice of it
+   * (for example a model gateway, never chosen otherwise). Set only by the facts reader.
+   */
+  readonly pinnedByProfile?: boolean;
 }
 
 export interface ProfileModelChoice {
@@ -130,7 +135,12 @@ export function resolveProfileRoute(input: ProfileRouteInput): ProfileRoute {
       if (!servesProvider(account, provider)) continue;
       const offer = account.models.find((offered) => offered.model === model);
       if (!offer) continue;
-      const check = checkRoute(account, offer, explicit, input.nowMs);
+      const check = checkRoute(
+        account,
+        offer,
+        explicit || account.pinnedByProfile === true,
+        input.nowMs,
+      );
       if (check.reason === null) {
         return {
           kind: "run",
