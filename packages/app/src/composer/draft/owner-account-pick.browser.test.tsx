@@ -1,7 +1,7 @@
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { page } from "vitest/browser";
 
 // S3 at the door the app really uses. The real new-thread draft (useAgentInputDraft, its form
@@ -12,6 +12,20 @@ import { page } from "vitest/browser";
 const env = vi.hoisted(() => ({
   created: [] as unknown[],
   calls: [] as string[],
+  settings: { workspaceDefaults: { account: null as string | null, profilesByAccount: {} } },
+  formPreferences: {} as Record<string, unknown>,
+  lastUsed: { version: 1 } as Record<string, unknown>,
+  lastUsedItems: new Map<string, string>(),
+  providers: [
+    "claude-home",
+    "claude-work",
+    "codex-team",
+    "gateway-studio",
+    "gateway-account-studio",
+  ],
+  snapshot: null as unknown,
+  /** Set by a test: the fake daemon's refusal of a create for an account it no longer has. */
+  refusal: null as string | null,
   profiles: [
     {
       id: "shared-profile/claude/fable-h",
@@ -36,6 +50,8 @@ const fakeClient = vi.hoisted(
         if (key === "createAgent")
           return async (options: { config: { provider: string; profileId?: string } }) => {
             env.created.push(options);
+            if (env.refusal && !env.providers.includes(options.config.provider))
+              throw new Error(env.refusal);
             return {
               id: "agent-1",
               provider: options.config.provider,
@@ -85,6 +101,9 @@ vi.mock("@/hooks/use-daemon-config", () => ({
         "claude-work": { extends: "claude", label: "Work" },
         "codex-team": { extends: "codex", label: "Team" },
         "gateway-studio": { extends: "claude", label: "Studio", gateway: { id: "studio" } },
+        // A pay-per-use gateway (the app's rule: a gateway-account- id) whose catalog fits the
+        // shared Claude profiles.
+        "gateway-account-studio": { extends: "claude", label: "Nixy", gateway: { id: "nixy" } },
       },
     },
     isLoading: false,
@@ -115,8 +134,9 @@ vi.mock("@/hooks/use-providers-snapshot", async (importOriginal) => {
     // A gateway whose catalog has none of the shared Claude profiles' models.
     entry("gateway-studio", "Studio", "studio-large"),
   ];
-  const result = {
-    entries,
+  const all = [...entries, entry("gateway-account-studio", "Nixy", "fable-5.2")];
+  const snapshotOf = () => ({
+    entries: all.filter((item) => env.providers.includes(item.provider)),
     isLoading: false,
     isFetching: false,
     isRefreshing: false,
@@ -124,10 +144,19 @@ vi.mock("@/hooks/use-providers-snapshot", async (importOriginal) => {
     supportsSnapshot: true,
     refresh: async () => undefined,
     refetchIfStale: () => undefined,
+  });
+  let key = "";
+  // One stable object while the providers stay the same, as the real query returns.
+  const current = () => {
+    if (key !== env.providers.join()) {
+      key = env.providers.join();
+      env.snapshot = snapshotOf();
+    }
+    return env.snapshot;
   };
   return {
     ...(await importOriginal<typeof import("@/hooks/use-providers-snapshot")>()),
-    useProvidersSnapshot: () => result,
+    useProvidersSnapshot: () => current(),
   };
 });
 vi.mock("@/agent-profiles/internal/use-agent-profiles", () => ({
@@ -151,33 +180,45 @@ vi.mock("@/agent-profiles/use-preset-data", () => ({
   }),
 }));
 vi.mock("@/hooks/use-settings", async (importOriginal) => {
-  const settings = { workspaceDefaults: { account: null, profilesByAccount: {} } };
   return {
     ...(await importOriginal<typeof import("@/hooks/use-settings")>()),
-    useAppSettings: () => ({ settings, isLoading: false }),
+    useAppSettings: () => ({ settings: env.settings, isLoading: false }),
   };
 });
 vi.mock("@/hooks/use-form-preferences", async (importOriginal) => {
-  const preferences = {};
-  const result = {
-    preferences,
-    isLoading: false,
-    updatePreferences: async () => preferences,
-  };
+  let result = { preferences: {}, isLoading: false, updatePreferences: async () => ({}) };
   return {
     ...(await importOriginal<typeof import("@/hooks/use-form-preferences")>()),
-    useFormPreferences: () => result,
+    useFormPreferences: () => {
+      if (result.preferences !== env.formPreferences) {
+        const preferences = env.formPreferences;
+        result = { preferences, isLoading: false, updatePreferences: async () => preferences };
+      }
+      return result;
+    },
   };
 });
 vi.mock("@/provider-usage/use-account-order", () => ({
   useAccountOrderStatus: () => ({ supported: false, status: null, error: null }),
 }));
 vi.mock("@/create-agent-preferences/last-used-profile", async (importOriginal) => {
-  const lastUsed = { version: 1 };
+  const actual =
+    await importOriginal<typeof import("@/create-agent-preferences/last-used-profile")>();
+  const storage = {
+    getItem: async (key: string) => env.lastUsedItems.get(key) ?? null,
+    setItem: async (key: string, value: string) => void env.lastUsedItems.set(key, value),
+    removeItem: async (key: string) => void env.lastUsedItems.delete(key),
+  };
   return {
-    ...(await importOriginal<typeof import("@/create-agent-preferences/last-used-profile")>()),
-    useLastUsedProfile: () => ({ lastUsed, isLoading: false }),
-    rememberLaunchedProfile: async () => undefined,
+    ...actual,
+    useLastUsedProfile: () => ({ lastUsed: env.lastUsed, isLoading: false }),
+    rememberLaunchedProfile: async (
+      _client: unknown,
+      profileId: string | undefined,
+      provider: string | undefined,
+    ) => {
+      env.lastUsed = await actual.recordLastUsedProfile(profileId, provider, storage);
+    },
   };
 });
 // The real toast module imports ToastAndroid, which React Native for web lacks.
@@ -207,14 +248,15 @@ vi.mock("expo-router", () => {
 import { useAgentInputDraft } from "./input-draft";
 import { submitDraftCreateRequest } from "./workspace-tab";
 import { DraftAgentControls } from "@/composer/agent-controls";
+import { standingAccountDecisions } from "@/composer/agent-controls/standing-account";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 
 type Draft = ReturnType<typeof useAgentInputDraft>;
 let latest: Draft | null = null;
 
-function NewThread() {
+function NewThread({ draftKey = "draft:owner-account-pick" }: { draftKey?: string }) {
   const draft = useAgentInputDraft({
-    draftKey: "draft:owner-account-pick",
+    draftKey,
     composer: { initialServerId: "srv-1", isVisible: true, lockedWorkingDir: "/work" },
   });
   latest = draft;
@@ -229,11 +271,10 @@ function composer() {
   return state;
 }
 
-/** The create request the workspace tab sends for this draft, through its own submit path. */
-async function createRequest(): Promise<{ config: Record<string, unknown> }> {
-  env.created.length = 0;
+/** The workspace tab's own submit path for this draft. */
+function submitDraft() {
   const state = composer();
-  await submitDraftCreateRequest({
+  return submitDraftCreateRequest({
     attempt: { clientMessageId: "message-1" },
     draftId: "draft:owner-account-pick",
     text: "hello",
@@ -246,6 +287,12 @@ async function createRequest(): Promise<{ config: Record<string, unknown> }> {
     hostDisconnectedMessage: "disconnected",
     selectModelMessage: "select a model",
   });
+}
+
+/** The create request the workspace tab sends for this draft, through its own submit path. */
+async function createRequest(): Promise<{ config: Record<string, unknown> }> {
+  env.created.length = 0;
+  await submitDraft();
   expect(env.created).toHaveLength(1);
   return env.created[0] as { config: Record<string, unknown> };
 }
@@ -253,7 +300,7 @@ async function createRequest(): Promise<{ config: Record<string, unknown> }> {
 let root: Root | undefined;
 let container: HTMLDivElement | undefined;
 
-beforeEach(async () => {
+async function mountDraft(draftKey: string) {
   vi.stubGlobal("React", React);
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   latest = null;
@@ -261,83 +308,313 @@ beforeEach(async () => {
   container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
-  const cache = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  await renderDraft(draftKey);
+}
+
+let cache: QueryClient | undefined;
+async function renderDraft(draftKey: string) {
+  cache ??= new QueryClient({ defaultOptions: { queries: { retry: false } } });
   await act(async () => {
     root!.render(
-      <QueryClientProvider client={cache}>
-        <NewThread />
+      <QueryClientProvider client={cache!}>
+        <NewThread draftKey={draftKey} />
       </QueryClientProvider>,
     );
   });
-  // The start rule puts a new draft on the first account's own defaults.
-  await expect.poll(() => latest?.composerState?.selectedProvider).toBe("claude-home");
+}
+
+/** The next new thread: the first one is closed, a fresh draft opens. */
+async function nextDraft(draftKey: string) {
+  act(() => root?.unmount());
+  container?.remove();
+  await mountDraft(draftKey);
+}
+
+beforeEach(() => {
+  env.settings = { workspaceDefaults: { account: null, profilesByAccount: {} } };
+  env.formPreferences = {};
+  env.lastUsed = { version: 1 };
+  env.lastUsedItems.clear();
+  env.providers = [
+    "claude-home",
+    "claude-work",
+    "codex-team",
+    "gateway-studio",
+    "gateway-account-studio",
+  ];
+  standingAccountDecisions.remembered = "run-on-gateway";
+  standingAccountDecisions.workspaceDefault = "default-wins";
+  env.refusal = null;
+  cache = undefined;
 });
 
 afterEach(() => {
   act(() => root?.unmount());
   container?.remove();
   vi.unstubAllGlobals();
+  standingAccountDecisions.remembered = "run-on-gateway";
+  standingAccountDecisions.workspaceDefault = "default-wins";
 });
 
-test("an account the start rule filled in is not the owner's pick", async () => {
-  expect(composer().accountChosenByOwner).toBe(false);
-  const request = await createRequest();
-  expect(request.config.provider).toBe("claude-home");
-  expect(request.config).not.toHaveProperty("accountChosenByOwner");
-});
+describe("a first new thread", () => {
+  beforeEach(async () => {
+    await mountDraft("draft:owner-account-pick");
+    // The start rule puts a new draft on the first account's own defaults.
+    await expect.poll(() => latest?.composerState?.selectedProvider).toBe("claude-home");
+  });
 
-test("pressing an account in the menu makes it the owner's pick, and the request carries it", async () => {
-  await page.getByTestId("preset-account-claude-work").click();
-  await expect.poll(() => composer().selectedProvider).toBe("claude-work");
-  expect(composer().accountChosenByOwner).toBe(true);
-  const request = await createRequest();
-  expect(request.config).toMatchObject({ provider: "claude-work", accountChosenByOwner: true });
-});
+  test("an account the start rule filled in is not the owner's pick", async () => {
+    expect(composer().accountChosenByOwner).toBe(false);
+    const request = await createRequest();
+    expect(request.config.provider).toBe("claude-home");
+    expect(request.config).not.toHaveProperty("accountChosenByOwner");
+  });
 
-test("a profile pressed after the owner pressed its account keeps the pick", async () => {
-  await page.getByTestId("preset-account-claude-work").click();
-  await expect.poll(() => composer().selectedProvider).toBe("claude-work");
-  await page.getByTestId("preset-row-shared-profile/claude/planner").click();
-  await expect.poll(() => composer().selectedProfileId).toBe("shared-profile/claude/planner");
-  expect(composer().selectedProvider).toBe("claude-work");
-  expect(composer().accountChosenByOwner).toBe(true);
-  const request = await createRequest();
-  expect(request.config).toMatchObject({
-    provider: "claude-work",
-    profileId: "shared-profile/claude/planner",
-    accountChosenByOwner: true,
+  test("pressing an account in the menu makes it the owner's pick, and the request carries it", async () => {
+    await page.getByTestId("preset-account-claude-work").click();
+    await expect.poll(() => composer().selectedProvider).toBe("claude-work");
+    expect(composer().accountChosenByOwner).toBe(true);
+    const request = await createRequest();
+    expect(request.config).toMatchObject({ provider: "claude-work", accountChosenByOwner: true });
+  });
+
+  test("a profile pressed after the owner pressed its account keeps the pick", async () => {
+    await page.getByTestId("preset-account-claude-work").click();
+    await expect.poll(() => composer().selectedProvider).toBe("claude-work");
+    await page.getByTestId("preset-row-shared-profile/claude/planner").click();
+    await expect.poll(() => composer().selectedProfileId).toBe("shared-profile/claude/planner");
+    expect(composer().selectedProvider).toBe("claude-work");
+    expect(composer().accountChosenByOwner).toBe(true);
+    const request = await createRequest();
+    expect(request.config).toMatchObject({
+      provider: "claude-work",
+      profileId: "shared-profile/claude/planner",
+      accountChosenByOwner: true,
+    });
+  });
+
+  test("a profile pressed on the account the start rule chose is not an account pick", async () => {
+    await page.getByTestId("preset-row-shared-profile/claude/planner").click();
+    await expect.poll(() => composer().selectedProfileId).toBe("shared-profile/claude/planner");
+    expect(composer().accountChosenByOwner).toBe(false);
+    const request = await createRequest();
+    expect(request.config).toMatchObject({ profileId: "shared-profile/claude/planner" });
+    expect(request.config).not.toHaveProperty("accountChosenByOwner");
+  });
+
+  test("an account with no saved profiles starts on its defaults as the owner's pick", async () => {
+    await page.getByTestId("preset-account-codex-team").click();
+    await expect.poll(() => composer().selectedProvider).toBe("codex-team");
+    expect(composer().accountChosenByOwner).toBe(true);
+    // "Use account defaults" on the same account keeps it the owner's pick.
+    await page.getByTestId("preset-account-defaults").click();
+    expect(composer().accountChosenByOwner).toBe(true);
+    const request = await createRequest();
+    expect(request.config).toMatchObject({ provider: "codex-team", accountChosenByOwner: true });
+  });
+
+  test("a gateway account no saved profile fits is selected on its defaults as the owner's pick", async () => {
+    await page.getByTestId("preset-account-gateway-studio").click();
+    await expect.poll(() => composer().selectedProvider).toBe("gateway-studio");
+    expect(composer().selectedProfileId).toBeUndefined();
+    expect(composer().accountChosenByOwner).toBe(true);
+    await expect
+      .element(page.getByTestId("preset-no-compatible-profiles"))
+      .toHaveTextContent(/starts with the account default model and settings/);
+    const request = await createRequest();
+    expect(request.config).toMatchObject({
+      provider: "gateway-studio",
+      accountChosenByOwner: true,
+    });
+    expect(request.config).not.toHaveProperty("profileId");
   });
 });
 
-test("a profile pressed on the account the start rule chose is not an account pick", async () => {
-  await page.getByTestId("preset-row-shared-profile/claude/planner").click();
-  await expect.poll(() => composer().selectedProfileId).toBe("shared-profile/claude/planner");
-  expect(composer().accountChosenByOwner).toBe(false);
-  const request = await createRequest();
-  expect(request.config).toMatchObject({ profileId: "shared-profile/claude/planner" });
-  expect(request.config).not.toHaveProperty("accountChosenByOwner");
+// The owner's standing choices: the pay-per-use account the last thread ran on, under "Last used
+// overall", and the workspace default account. Each is sent as accountChosenByOwner: true; the
+// reason ("remembered", "workspace-default") stays in the draft controls.
+const GATEWAY = "gateway-account-studio";
+
+/** A first thread on the gateway: pressed in the menu, sent, recorded as the daemon reports it. */
+async function launchOnGateway() {
+  await mountDraft("draft:first");
+  await expect.poll(() => latest?.composerState?.selectedProvider).toBeTruthy();
+  await page.getByTestId(`preset-account-${GATEWAY}`).click();
+  await expect.poll(() => composer().selectedProvider).toBe(GATEWAY);
+  await createRequest();
+  // The workspace tab records the launch without waiting for it; wait for it here.
+  await expect.poll(() => env.lastUsed).toMatchObject({ overallAccount: GATEWAY });
+}
+
+describe("the remembered pay-per-use account", () => {
+  test("the next thread opens on the gateway with its profile, as the owner's pick", async () => {
+    // As in the live trace: the last-used account already fills the gateway in.
+    env.formPreferences = { provider: GATEWAY };
+    await launchOnGateway();
+    await nextDraft("draft:second");
+    await expect.poll(() => composer().selectedProfileId).toBe(env.lastUsed.overall);
+    expect(composer().selectedProvider).toBe(GATEWAY);
+    expect(composer().accountChosenByOwner).toBe(true);
+    await expect
+      .element(page.getByTestId("preset-account-note"))
+      .toHaveTextContent("Used last. This account is paid per use.");
+    const request = await createRequest();
+    expect(request.config).toMatchObject({ provider: GATEWAY, accountChosenByOwner: true });
+  });
+
+  test("it also holds when the start rule opens the draft", async () => {
+    await launchOnGateway();
+    await nextDraft("draft:second");
+    await expect.poll(() => composer().selectedProvider).toBe(GATEWAY);
+    expect(composer().accountChosenByOwner).toBe(true);
+  });
+
+  test("under Last used subscription the next thread opens on a subscription account", async () => {
+    env.formPreferences = { newThreadProvider: "subscription" };
+    await launchOnGateway();
+    await nextDraft("draft:second");
+    await expect.poll(() => composer().selectedProvider).toBeTruthy();
+    expect(composer().selectedProvider).not.toBe(GATEWAY);
+    expect(composer().accountChosenByOwner).toBe(false);
+    expect((await createRequest()).config).not.toHaveProperty("accountChosenByOwner");
+  });
+
+  test("a thread on a subscription account clears it; the start rule decides as before", async () => {
+    await launchOnGateway();
+    await nextDraft("draft:subscription");
+    await page.getByTestId("preset-account-claude-work").click();
+    await expect.poll(() => composer().selectedProvider).toBe("claude-work");
+    await createRequest();
+    await expect.poll(() => env.lastUsed).not.toHaveProperty("overallAccount");
+    await nextDraft("draft:third");
+    await expect.poll(() => composer().selectedProfileId).toBeTruthy();
+    expect(composer().accountChosenByOwner).toBe(false);
+    expect((await createRequest()).config).not.toHaveProperty("accountChosenByOwner");
+  });
+
+  test("a remembered gateway that is gone falls back, without the owner's pick", async () => {
+    await launchOnGateway();
+    env.providers = env.providers.filter((provider) => provider !== GATEWAY);
+    await nextDraft("draft:second");
+    await expect.poll(() => composer().selectedProvider).toBeTruthy();
+    expect(composer().selectedProvider).not.toBe(GATEWAY);
+    expect(composer().accountChosenByOwner).toBe(false);
+    expect((await createRequest()).config).not.toHaveProperty("accountChosenByOwner");
+  });
+
+  // No automatic refill exists after a standing choice: the form treats an applied profile's
+  // account as chosen and never re-resolves it. The draft leaves the account only by a press.
+  test("a press elsewhere clears the line, and the flag follows the press", async () => {
+    await launchOnGateway();
+    await nextDraft("draft:second");
+    await expect.element(page.getByTestId("preset-account-note")).toBeVisible();
+    await page.getByTestId("preset-account-claude-work").click();
+    await expect.poll(() => composer().selectedProvider).toBe("claude-work");
+    expect(composer().accountChosenByOwner).toBe(true);
+    await expect.element(page.getByTestId("preset-account-note")).not.toBeInTheDocument();
+    const request = await createRequest();
+    expect(request.config).toMatchObject({ provider: "claude-work", accountChosenByOwner: true });
+  });
+
+  test("a new draft decides afresh from what was last launched, not from the last draft", async () => {
+    await launchOnGateway();
+    await nextDraft("draft:second");
+    await page.getByTestId("preset-account-claude-work").click();
+    await expect.poll(() => composer().selectedProvider).toBe("claude-work");
+    // Left without sending: the last launch is still the gateway, so the next draft stands there.
+    await nextDraft("draft:third");
+    await expect.poll(() => composer().selectedProvider).toBe(GATEWAY);
+    await expect.element(page.getByTestId("preset-account-note")).toBeVisible();
+    // Sent on Work: the gateway is forgotten, and the next draft follows the start rule.
+    await page.getByTestId("preset-account-claude-work").click();
+    await expect.poll(() => composer().selectedProvider).toBe("claude-work");
+    await createRequest();
+    await expect.poll(() => env.lastUsed).not.toHaveProperty("overallAccount");
+    await nextDraft("draft:fourth");
+    await expect.poll(() => composer().selectedProfileId).toBeTruthy();
+    expect(composer().accountChosenByOwner).toBe(false);
+  });
+
+  test("Send on a draft whose remembered gateway has vanished goes nowhere else", async () => {
+    await launchOnGateway();
+    await nextDraft("draft:second");
+    await expect.poll(() => composer().selectedProvider).toBe(GATEWAY);
+    env.providers = env.providers.filter((provider) => provider !== GATEWAY);
+    await renderDraft("draft:second");
+    // The draft stays on the gateway; the app sends the owner's pick and shows the daemon's
+    // answer as it is (the workspace tab reports a create error with its message). The wording
+    // here stands in for the daemon's refusal.
+    env.refusal = "The account Nixy is no longer available. Choose another account.";
+    env.created.length = 0;
+    await expect(submitDraft()).rejects.toThrow(env.refusal);
+    expect(env.created).toHaveLength(1);
+    expect((env.created[0] as { config: Record<string, unknown> }).config).toMatchObject({
+      provider: GATEWAY,
+      accountChosenByOwner: true,
+    });
+  });
+
+  test('switch "order-decides": the profile only, the account left to the order', async () => {
+    standingAccountDecisions.remembered = "order-decides";
+    await launchOnGateway();
+    await nextDraft("draft:second");
+    await expect.poll(() => composer().selectedProfileId).toBe(env.lastUsed.overall);
+    expect(composer().accountChosenByOwner).toBe(false);
+    expect((await createRequest()).config).not.toHaveProperty("accountChosenByOwner");
+  });
 });
 
-test("an account with no saved profiles starts on its defaults as the owner's pick", async () => {
-  await page.getByTestId("preset-account-codex-team").click();
-  await expect.poll(() => composer().selectedProvider).toBe("codex-team");
-  expect(composer().accountChosenByOwner).toBe(true);
-  // "Use account defaults" on the same account keeps it the owner's pick.
-  await page.getByTestId("preset-account-defaults").click();
-  expect(composer().accountChosenByOwner).toBe(true);
-  const request = await createRequest();
-  expect(request.config).toMatchObject({ provider: "codex-team", accountChosenByOwner: true });
-});
+describe("the workspace default account", () => {
+  test("a new thread opens on it as the owner's pick, ahead of the account order", async () => {
+    env.settings = { workspaceDefaults: { account: "claude-work", profilesByAccount: {} } };
+    await mountDraft("draft:workspace");
+    await expect.poll(() => latest?.composerState?.selectedProvider).toBe("claude-work");
+    expect(composer().accountChosenByOwner).toBe(true);
+    // A subscription account needs no line.
+    await expect.element(page.getByTestId("preset-account-note")).not.toBeInTheDocument();
+    const request = await createRequest();
+    expect(request.config).toMatchObject({ provider: "claude-work", accountChosenByOwner: true });
+  });
 
-test("a gateway account no saved profile fits is selected on its defaults as the owner's pick", async () => {
-  await page.getByTestId("preset-account-gateway-studio").click();
-  await expect.poll(() => composer().selectedProvider).toBe("gateway-studio");
-  expect(composer().selectedProfileId).toBeUndefined();
-  expect(composer().accountChosenByOwner).toBe(true);
-  await expect
-    .element(page.getByTestId("preset-no-compatible-profiles"))
-    .toHaveTextContent(/starts with the account default model and settings/);
-  const request = await createRequest();
-  expect(request.config).toMatchObject({ provider: "gateway-studio", accountChosenByOwner: true });
-  expect(request.config).not.toHaveProperty("profileId");
+  test("it wins over the remembered pay-per-use account", async () => {
+    await launchOnGateway();
+    env.settings = { workspaceDefaults: { account: "claude-work", profilesByAccount: {} } };
+    await nextDraft("draft:workspace");
+    await expect.poll(() => composer().selectedProvider).toBe("claude-work");
+    expect(composer().accountChosenByOwner).toBe(true);
+  });
+
+  test("a pay-per-use workspace default says so", async () => {
+    env.settings = { workspaceDefaults: { account: GATEWAY, profilesByAccount: {} } };
+    await mountDraft("draft:workspace");
+    await expect.poll(() => latest?.composerState?.selectedProvider).toBe(GATEWAY);
+    await expect
+      .element(page.getByTestId("preset-account-note"))
+      .toHaveTextContent("This workspace's default account. This account is paid per use.");
+  });
+
+  test("with no workspace default the flag is absent, as today", async () => {
+    await mountDraft("draft:workspace");
+    await expect.poll(() => latest?.composerState?.selectedProvider).toBe("claude-home");
+    expect(composer().accountChosenByOwner).toBe(false);
+  });
+
+  test("a workspace default that is gone falls back, without the owner's pick", async () => {
+    env.settings = { workspaceDefaults: { account: "claude-gone", profilesByAccount: {} } };
+    await mountDraft("draft:workspace");
+    await expect.poll(() => latest?.composerState?.selectedProvider).toBeTruthy();
+    expect(composer().accountChosenByOwner).toBe(false);
+    expect((await createRequest()).config).not.toHaveProperty("accountChosenByOwner");
+  });
+
+  test('switch "order-only": the draft opens on it, without the flag or a line', async () => {
+    standingAccountDecisions.workspaceDefault = "order-only";
+    env.settings = { workspaceDefaults: { account: "claude-work", profilesByAccount: {} } };
+    await mountDraft("draft:workspace");
+    await expect.poll(() => latest?.composerState?.selectedProvider).toBe("claude-work");
+    expect(composer().accountChosenByOwner).toBe(false);
+    const request = await createRequest();
+    expect(request.config).toMatchObject({ provider: "claude-work" });
+    expect(request.config).not.toHaveProperty("accountChosenByOwner");
+  });
 });

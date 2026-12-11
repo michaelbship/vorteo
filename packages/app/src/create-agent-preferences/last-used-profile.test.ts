@@ -5,7 +5,9 @@ import {
   lastUsedProfileFor,
   readLastUsedProfile,
   recordLastUsedProfile,
+  rememberedAccountFor,
 } from "./last-used-profile";
+import * as atB83e25ed2 from "./last-used-profile.b83e25ed2";
 
 function memoryStorage(initial: Record<string, string> = {}) {
   const items = new Map(Object.entries(initial));
@@ -119,5 +121,52 @@ describe("what a launch remembers (S4)", () => {
     expect(
       launchedProfile({ provider: "claude-work" }, "shared-profile/claude/planner", "claude-work"),
     ).toEqual(["shared-profile/claude/planner", "claude-work"]);
+  });
+});
+
+describe("the pay-per-use account the last thread ran on", () => {
+  const GATEWAY = "gateway-account-studio";
+
+  it("is kept with the overall half when the thread ran on a pay-per-use account", async () => {
+    const storage = memoryStorage();
+    await recordLastUsedProfile("shared-profile/claude/default", GATEWAY, storage);
+    const value = await readLastUsedProfile(storage);
+    expect(value).toMatchObject({
+      overall: "shared-profile/claude/default",
+      overallAccount: GATEWAY,
+    });
+    expect(rememberedAccountFor(value, "overall")).toBe(GATEWAY);
+    expect(rememberedAccountFor(value, undefined)).toBe(GATEWAY);
+    // "Last used subscription" never restores a pay-per-use account.
+    expect(rememberedAccountFor(value, "subscription")).toBeUndefined();
+  });
+
+  it("is cleared by a thread that ran on a subscription account", async () => {
+    const storage = memoryStorage();
+    await recordLastUsedProfile("shared-profile/claude/default", GATEWAY, storage);
+    await recordLastUsedProfile("shared-profile/claude/default", "claude-home", storage);
+    const value = await readLastUsedProfile(storage);
+    expect(value).not.toHaveProperty("overallAccount");
+    expect(rememberedAccountFor(value, "overall")).toBeUndefined();
+  });
+
+  it("is not written over a value from a later app", async () => {
+    const later = JSON.stringify({ version: 2, overall: "x", somethingNew: true });
+    const storage = memoryStorage({ [LAST_USED_PROFILE_STORAGE_KEY]: later });
+    await recordLastUsedProfile("shared-profile/claude/default", GATEWAY, storage);
+    expect(storage.items.get(LAST_USED_PROFILE_STORAGE_KEY)).toBe(later);
+  });
+
+  it("is accepted and kept by the version-1 store as it was at b83e25ed2", async () => {
+    const storage = memoryStorage();
+    await recordLastUsedProfile("shared-profile/claude/default", GATEWAY, storage);
+    // That earlier profiles build reads the new value and records a thread of its own.
+    expect((await atB83e25ed2.readLastUsedProfile(storage)).overallAccount).toBe(GATEWAY);
+    await atB83e25ed2.recordLastUsedProfile("shared-profile/claude/planner", GATEWAY, storage);
+    const value = await readLastUsedProfile(storage);
+    expect(value).toMatchObject({
+      overall: "shared-profile/claude/planner",
+      overallAccount: GATEWAY,
+    });
   });
 });

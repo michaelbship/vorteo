@@ -39,6 +39,8 @@ import { useHostRuntimeConnectionStatuses } from "@/runtime/host-runtime";
 
 interface EnvironmentPresetMenuProps {
   inline?: boolean;
+  /** One short line under the accounts, for a standing pay-per-use choice (a new thread). */
+  accountNote?: string;
   serverId: string | null;
   profiles: AgentProfilePicker;
   selectedId?: string;
@@ -413,6 +415,7 @@ export function EnvironmentPresetMenu(props: EnvironmentPresetMenuProps) {
       )}
       error={availabilityError}
       currentProvider={sameEnvironment ? props.currentProvider : undefined}
+      accountNote={onlyHere(sameEnvironment, props.accountNote)}
       currentModel={sameEnvironment ? props.currentModel : undefined}
       currentThinkingOptionId={sameEnvironment ? props.currentThinkingOptionId : undefined}
       onInspect={inspectProfile}
@@ -436,4 +439,9 @@ function isPresetListLoading(
   detecting: boolean,
 ): boolean {
   return initialLoading || profilesLoading || (accountCount === 0 && detecting);
+}
+
+/** A value about the draft's own environment, hidden while another environment is inspected. */
+function onlyHere<T>(sameEnvironment: boolean, value: T | undefined): T | undefined {
+  return sameEnvironment ? value : undefined;
 }

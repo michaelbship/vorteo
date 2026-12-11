@@ -164,6 +164,8 @@ function PresetStatusIcon({
 
 interface PresetControlsProps {
   inline?: boolean;
+  /** One short line under the accounts, for a standing pay-per-use choice (a new thread). */
+  accountNote?: string;
   serverId: string | null;
   profiles: AgentProfilePicker;
   selectedProfileId?: string;
@@ -281,6 +283,7 @@ function useSaveOwnSettings(
 
 export function PresetControls({
   inline = false,
+  accountNote,
   serverId,
   profiles,
   selectedProfileId: storedProfileId,
@@ -458,6 +461,7 @@ export function PresetControls({
       >
         <EnvironmentPresetMenu
           inline
+          accountNote={accountNote}
           now={now}
           serverId={serverId}
           profiles={profiles}
