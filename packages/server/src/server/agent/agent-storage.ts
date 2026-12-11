@@ -1499,7 +1499,8 @@ export class AgentStorage {
     this.daemonExecutionKeysByAgentId.delete(agentId);
   }
 
-  private async waitForPendingWrite(agentId: string): Promise<void> {
+  /** Resolves once the writes already queued for this agent have landed or failed. */
+  async waitForPendingWrite(agentId: string): Promise<void> {
     await (this.pendingWrites.get(agentId) ?? Promise.resolve()).catch(() => undefined);
   }
 }

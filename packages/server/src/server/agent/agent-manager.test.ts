@@ -9407,6 +9407,108 @@ test("setLabels saves a resent label while an older record write for the agent i
   }
 });
 
+// Review (rv-probe, re-review): moveAgentUnlocked changes live labels and workspace before a save
+// that can fail and did not set the not-broadcast mark. Without the skip, a resend of an applied
+// label would persist and broadcast the moved agent; with it, other windows and storage keep the
+// old placement until some later save and broadcast.
+test("setLabels does not skip a resend while a failed move has not been broadcast", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-label-resend-failed-move-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const manager = new AgentManager({
+    clients: { codex: new TestAgentClient() },
+    registry: storage,
+    logger,
+  });
+  const states: Array<{ workspaceId: string | undefined; labels: Record<string, string> }> = [];
+  try {
+    const snapshot = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: "ws-a",
+    });
+    await manager.setLabels(snapshot.id, { team: "infra" });
+    await manager.flush();
+    manager.subscribe(
+      (event) => {
+        if (event.type === "agent_state")
+          states.push({ workspaceId: event.agent.workspaceId, labels: { ...event.agent.labels } });
+      },
+      { replayState: false },
+    );
+    const saveFailure = vi
+      .spyOn(storage, "applySnapshot")
+      .mockRejectedValueOnce(new Error("disk full"));
+    await expect(
+      manager.moveAgent(snapshot.id, {
+        from: "ws-a",
+        to: { workspaceId: "ws-b", cwd: workdir },
+        at: new Date().toISOString(),
+        by: null,
+      }),
+    ).rejects.toThrow("disk full");
+    saveFailure.mockRestore();
+    expect(manager.getAgent(snapshot.id)?.workspaceId).toBe("ws-b");
+    expect(states).toEqual([]);
+
+    await manager.setLabels(snapshot.id, { team: "infra" });
+    await manager.flush();
+
+    expect(states.at(-1)?.workspaceId).toBe("ws-b");
+    expect((await storage.get(snapshot.id))?.workspaceId).toBe("ws-b");
+  } finally {
+    await manager.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+// Review (rv-probe, re-review): the skip awaits registry.flush(), which waits for every agent's
+// queued writes. A slow or stuck save of one agent then holds another agent's label resend, and
+// that agent's lifecycle lane, although the stale writer the flush guards against can only be
+// queued for the agent being written. Without the skip the resend waits only for its own queue.
+test("a label resend does not wait for another agent's queued save", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-label-resend-other-agent-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const manager = new AgentManager({
+    clients: { codex: new TestAgentClient() },
+    registry: storage,
+    logger,
+  });
+  const held: Array<() => void> = [];
+  try {
+    const slow = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    const labelled = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    await manager.setLabels(labelled.id, { team: "infra" });
+    await manager.flush();
+    const writes = storage as unknown as {
+      writeRecord(record: StoredAgentRecord): Promise<void>;
+    };
+    const writeRecord = writes.writeRecord.bind(storage);
+    vi.spyOn(writes, "writeRecord").mockImplementation(async (record) => {
+      if (record.id === slow.id) await new Promise<void>((resolve) => held.push(resolve));
+      await writeRecord(record);
+    });
+    const slowWrite = manager.setLabels(slow.id, { phase: "saving" });
+    await vi.waitFor(() => expect(held).toHaveLength(1));
+
+    const resend = manager.setLabels(labelled.id, { team: "infra" }).then(() => "done");
+    const outcome = await Promise.race([
+      resend,
+      new Promise<string>((resolve) => setTimeout(() => resolve("still waiting"), 300)),
+    ]);
+    held[0]();
+    await Promise.all([slowWrite, resend]);
+
+    expect(outcome).toBe("done");
+  } finally {
+    for (const release of held) release();
+    vi.restoreAllMocks();
+    await manager.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
 test("detachAgent removes relationship lifecycle labels from a live agent and emits state", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-detach-live-"));
   const storagePath = join(workdir, "agents");
