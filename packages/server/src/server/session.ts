@@ -8385,6 +8385,11 @@ export class Session {
    * directory once and keeps the rest for the cursor it issues; a continuation whose read
    * expired projects what follows its cursor again. With `pagedSync`, a first page carrying
    * `sync` pages the sequenced read and returns its `sync` metadata on that page only.
+   *
+   * Every window on one origin shares this session, so reads interleave and two of them can
+   * end a page on the same agent. Each issued cursor therefore carries a ticket after a `.`
+   * (never in base64url, so never in a plain pager cursor): when its projection was taken, and
+   * a random id, so only the read that issued it can take its kept rest.
    */
   private async readFetchAgentsPage(request: FetchAgentsRequestMessage): Promise<{
     entries: FetchAgentsResponseEntry[];
@@ -8399,36 +8404,67 @@ export class Session {
       sort,
     ]);
     const cursorToken = request.page?.cursor;
-    let entries = cursorToken ? this.agentPages.take(`${readKey}\n${cursorToken}`) : null;
-    let sync: FetchAgentsResponsePayload["sync"];
-    if (!entries && request.sync && !cursorToken) {
-      const read = await this.readAgentDirectorySync(request);
-      entries = read.entries.sort((left, right) =>
-        this.agentsPager.compare(left.agent, right.agent, sort),
-      );
-      sync = read.sync;
-    } else if (!entries) {
-      entries = (
-        await this.listFetchAgentsEntries({
-          ...request,
-          page: { limit: Number.MAX_SAFE_INTEGER, cursor: cursorToken },
-        })
-      ).entries;
-    }
+    const kept = cursorToken ? this.agentPages.take(`${readKey}\n${cursorToken}`) : null;
+    const { entries, moved, projectedAt, sync } = kept
+      ? { entries: kept, moved: [], projectedAt: parseAgentPageProjectedAt(cursorToken) }
+      : await this.projectFetchAgentsPages(request, sort, cursorToken);
 
     const limit = request.page?.limit ?? 200;
     const pagedEntries = entries.slice(0, limit);
     const hasMore = entries.length > limit;
+    const ticket = `${(projectedAt ?? Date.now()).toString(36)}.${randomBytes(9).toString("base64url")}`;
     const nextCursor =
       hasMore && pagedEntries.length > 0
-        ? this.agentsPager.encode(pagedEntries[pagedEntries.length - 1].agent, sort)
+        ? `${this.agentsPager.encode(pagedEntries[pagedEntries.length - 1].agent, sort)}.${ticket}`
         : null;
-    if (nextCursor) this.agentPages.keep(`${readKey}\n${nextCursor}`, entries.slice(limit));
+    // A read finishing after cleanup keeps nothing: nobody continues it.
+    if (nextCursor && !this.isCleanedUp) {
+      this.agentPages.keep(`${readKey}\n${nextCursor}`, entries.slice(limit));
+    }
     return {
-      entries: pagedEntries,
+      entries: moved.length > 0 ? [...pagedEntries, ...moved] : pagedEntries,
       pageInfo: { nextCursor, prevCursor: cursorToken ?? null, hasMore },
       ...(sync ? { sync } : {}),
     };
+  }
+
+  /** Projects and sorts what a paged read serves from: all of it, or what follows its cursor. */
+  private async projectFetchAgentsPages(
+    request: FetchAgentsRequestMessage,
+    sort: SortSpec<FetchAgentsRequestSort["key"]>[],
+    cursorToken: string | undefined,
+  ): Promise<{
+    entries: FetchAgentsResponseEntry[];
+    moved: FetchAgentsResponseEntry[];
+    projectedAt: number;
+    sync?: FetchAgentsResponsePayload["sync"];
+  }> {
+    const projectedAt = Date.now();
+    if (request.sync && !cursorToken) {
+      const read = await this.readAgentDirectorySync(request);
+      const entries = read.entries.sort((left, right) =>
+        this.agentsPager.compare(left.agent, right.agent, sort),
+      );
+      return { entries, moved: [], projectedAt, sync: read.sync };
+    }
+    const cursor = cursorToken ? this.decodeAgentCursor(cursorToken, sort) : null;
+    const listed = (
+      await this.listFetchAgentsEntries({ ...request, page: { limit: Number.MAX_SAFE_INTEGER } })
+    ).entries;
+    if (!cursor) return { entries: listed, moved: [], projectedAt };
+    const entries: FetchAgentsResponseEntry[] = [];
+    const moved: FetchAgentsResponseEntry[] = [];
+    // An agent changed since the projection this cursor came from may now sort before it, and
+    // a rise in `updatedAt` alone (streamed output) reaches no subscriber. It comes with this
+    // page, so a client committing the read as the whole directory never drops it.
+    const startedAt = parseAgentPageProjectedAt(cursorToken);
+    for (const entry of listed) {
+      if (this.agentsPager.compareWithCursor(entry.agent, cursor, sort) > 0) entries.push(entry);
+      else if (startedAt !== null && Date.parse(entry.agent.updatedAt) >= startedAt) {
+        moved.push(entry);
+      }
+    }
+    return { entries, moved, projectedAt };
   }
 
   private readonly agentsPager = new SortablePager<
@@ -8460,7 +8496,8 @@ export class Session {
 
   private decodeAgentCursor(token: string, sort: SortSpec<FetchAgentsRequestSort["key"]>[]) {
     try {
-      return this.agentsPager.decode(token, sort);
+      // A paged read's ticket follows the pager cursor after a `.`; see readFetchAgentsPage.
+      return this.agentsPager.decode(token.split(".", 1)[0], sort);
     } catch (error) {
       if (error instanceof CursorError) {
         throw new SessionRequestError("invalid_cursor", error.message);
@@ -12098,6 +12135,7 @@ export class Session {
     this.unsubscribeWorkspaceMutations?.();
     this.unsubscribeWorkspaceMutations = null;
     this.agentUpdates.dispose();
+    this.agentPages.clear();
     await this.hubExecutionController?.cleanup();
     if (this.unsubscribeTerminalWorkspaceContributionEvents) {
       this.unsubscribeTerminalWorkspaceContributionEvents();
@@ -12111,6 +12149,12 @@ export class Session {
 
     this.workspaceGitObserver.dispose();
   }
+}
+
+// The projection time a paged read's cursor carries after its pager cursor; null without one.
+function parseAgentPageProjectedAt(cursorToken: string | undefined): number | null {
+  const projectedAt = Number.parseInt(cursorToken?.split(".")[1] ?? "", 36);
+  return Number.isFinite(projectedAt) ? projectedAt : null;
 }
 
 interface CloneRepositoryInput {

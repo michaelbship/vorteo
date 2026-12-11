@@ -89,10 +89,12 @@ export class AgentDirectory {
 /**
  * Keeps the rest of one paged directory read, keyed by the cursor its last page issued, so
  * later pages are served from the projection the first page sorted instead of projecting the
- * whole directory again. Reads expire and the oldest are dropped, so abandoned reads do not leak.
+ * whole directory again. Reads expire on a timer and the oldest are dropped, so abandoned reads
+ * do not leak; `clear` releases them all when the session ends.
  */
 export class AgentDirectoryPages<T> {
   private readonly reads = new Map<string, { entries: T[]; expiresAt: number }>();
+  private expiryTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(private readonly options: { ttlMs: number; maxReads: number }) {}
 
@@ -101,6 +103,7 @@ export class AgentDirectoryPages<T> {
     const read = this.reads.get(key);
     if (!read) return null;
     this.reads.delete(key);
+    this.scheduleExpiry();
     return read.entries;
   }
 
@@ -112,6 +115,12 @@ export class AgentDirectoryPages<T> {
       if (this.reads.size <= this.options.maxReads) break;
       this.reads.delete(oldest);
     }
+    this.scheduleExpiry();
+  }
+
+  clear(): void {
+    this.reads.clear();
+    this.scheduleExpiry();
   }
 
   private prune(): void {
@@ -119,5 +128,23 @@ export class AgentDirectoryPages<T> {
     for (const [key, read] of this.reads) {
       if (read.expiresAt <= now) this.reads.delete(key);
     }
+  }
+
+  // One unref'd timer for the next expiry, so kept reads never hold the daemon open.
+  private scheduleExpiry(): void {
+    if (this.expiryTimer) clearTimeout(this.expiryTimer);
+    this.expiryTimer = null;
+    let next = Infinity;
+    for (const read of this.reads.values()) next = Math.min(next, read.expiresAt);
+    if (next === Infinity) return;
+    this.expiryTimer = setTimeout(
+      () => {
+        this.expiryTimer = null;
+        this.prune();
+        this.scheduleExpiry();
+      },
+      Math.max(0, next - Date.now()),
+    );
+    this.expiryTimer.unref?.();
   }
 }

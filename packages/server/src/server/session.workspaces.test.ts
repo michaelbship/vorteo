@@ -3961,7 +3961,9 @@ test("a paged fetch_agents read projects the directory once and pages as before"
   // Each page matches what a page-by-page projection of the same directory returns.
   for (const page of pages) {
     const { requestId: _requestId, ...served } = page;
-    expect(served).toEqual(
+    // A served cursor adds its read's ticket after the pager cursor.
+    const nextCursor = served.pageInfo.nextCursor?.split(".")[0] ?? null;
+    expect({ ...served, pageInfo: { ...served.pageInfo, nextCursor } }).toEqual(
       await session.listFetchAgentsEntries({
         type: "fetch_agents_request",
         requestId: "expected",
@@ -4008,6 +4010,124 @@ test("a paged sequenced read returns a cursor that later resumes with only chang
   });
   expect(agentIdsFromEntries(resumed.entries)).toEqual(["agent-1", "agent-4"]);
   expect(resumed.pageInfo.hasMore).toBe(false);
+});
+
+test("kept paged reads expire on a timer, fall back after expiry, and are released on cleanup", async () => {
+  const { session, directory, read } = createPagedAgentDirectory(7);
+  const keptReads = () =>
+    (session as unknown as { agentPages: { reads: Map<string, unknown> } }).agentPages.reads.size;
+  vi.useFakeTimers();
+  try {
+    const first = await read({ page: { limit: 3 } });
+    expect(keptReads()).toBe(1);
+
+    // Nothing else reads, yet the abandoned read is gone once it expires.
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(keptReads()).toBe(0);
+
+    // Its cursor still continues, from a projection of what follows it.
+    const second = await read({ page: { limit: 3, cursor: first.pageInfo.nextCursor } });
+    expect(agentIdsFromEntries(second.entries)).toEqual(["agent-3", "agent-4", "agent-5"]);
+    expect(directory.projections).toBe(2);
+    expect(keptReads()).toBe(1);
+    // A pager cursor without a ticket, as an older daemon issued, continues the same way.
+    const untagged = first.pageInfo.nextCursor!.split(".")[0];
+    expect(untagged).not.toBe(first.pageInfo.nextCursor);
+    const resumed = await read({ page: { limit: 3, cursor: untagged } });
+    expect(agentIdsFromEntries(resumed.entries)).toEqual(["agent-3", "agent-4", "agent-5"]);
+    expect(keptReads()).toBe(2);
+
+    await session.cleanup();
+    expect(keptReads()).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("a continuation whose kept read expired still returns agents that moved before its cursor", async () => {
+  const { directory, read } = createPagedAgentDirectory(7);
+  vi.useFakeTimers();
+  try {
+    const pages = [await read({ sync: {}, pagedSync: true, page: { limit: 3 } })];
+    await vi.advanceTimersByTimeAsync(30_000);
+    // Streamed output raises agent-5's updatedAt without an agent_update; it now sorts first.
+    directory.agents[5] = { ...directory.agents[5], updatedAt: new Date().toISOString() };
+    while (pages.at(-1)!.pageInfo.nextCursor) {
+      pages.push(await read({ page: { limit: 3, cursor: pages.at(-1)!.pageInfo.nextCursor } }));
+    }
+    // The client commits these pages as the whole directory.
+    expect(new Set(pages.flatMap((page) => agentIdsFromEntries(page.entries)))).toEqual(
+      new Set(directory.agents.map((agent) => agent.id)),
+    );
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+// Windows on one origin share a client id, so their reads interleave on one Session.
+test("a snapshot read never continues with another read's kept changes-only pages", async () => {
+  const { directory, read, readAllPages } = createPagedAgentDirectory(10);
+  const first = await readAllPages({ sync: {}, pagedSync: true }, 3);
+  const cursor = first[0].sync!;
+  for (const index of [0, 1, 2, 3, 4]) {
+    directory.agents[index] = { ...directory.agents[index], title: `changed ${index}` };
+  }
+
+  // Window B reloads and reads a snapshot; window A reconnects and resumes from its cursor.
+  const snapshotPages = [await read({ sync: {}, pagedSync: true, page: { limit: 3 } })];
+  const resumed = await read({
+    sync: { generation: cursor.generation, afterSeq: cursor.headSeq },
+    pagedSync: true,
+    page: { limit: 3 },
+  });
+  expect(resumed.sync?.mode).toBe("changes");
+  // Both first pages end on the same agent.
+  expect(resumed.entries.at(-1)!.agent.id).toBe(snapshotPages[0].entries.at(-1)!.agent.id);
+
+  while (snapshotPages.at(-1)!.pageInfo.nextCursor) {
+    snapshotPages.push(
+      await read({ page: { limit: 3, cursor: snapshotPages.at(-1)!.pageInfo.nextCursor } }),
+    );
+  }
+  // Window B commits this as the whole directory and removes every agent it lacks.
+  expect(snapshotPages.flatMap((page) => agentIdsFromEntries(page.entries))).toHaveLength(10);
+});
+
+test("a resumed read never continues with a later cursor's kept changes", async () => {
+  const { directory, read, readAllPages } = createPagedAgentDirectory(10);
+  const first = await readAllPages({ sync: {}, pagedSync: true }, 3);
+  const older = first[0].sync!;
+  for (const index of [3, 4]) {
+    directory.agents[index] = { ...directory.agents[index], title: `early ${index}` };
+  }
+  // Window B completes a read here, so its cursor is past agents 3 and 4's changes.
+  const middle = (await readAllPages({ sync: {}, pagedSync: true }, 3))[0].sync!;
+  for (const index of [0, 1, 2, 5]) {
+    directory.agents[index] = { ...directory.agents[index], title: `late ${index}` };
+  }
+
+  const pagesA = [
+    await read({
+      sync: { generation: older.generation, afterSeq: older.headSeq },
+      pagedSync: true,
+      page: { limit: 3 },
+    }),
+  ];
+  const pageB = await read({
+    sync: { generation: middle.generation, afterSeq: middle.headSeq },
+    pagedSync: true,
+    page: { limit: 3 },
+  });
+  // Both first pages end on the same agent.
+  expect(pageB.entries.at(-1)!.agent.id).toBe(pagesA[0].entries.at(-1)!.agent.id);
+  while (pagesA.at(-1)!.pageInfo.nextCursor) {
+    pagesA.push(await read({ page: { limit: 3, cursor: pagesA.at(-1)!.pageInfo.nextCursor } }));
+  }
+  // Window A moves its cursor past agents 3 and 4 without ever receiving their changes.
+  expect(pagesA.flatMap((page) => agentIdsFromEntries(page.entries)).sort()).toEqual(
+    ["agent-0", "agent-1", "agent-2", "agent-3", "agent-4", "agent-5"].sort(),
+  );
 });
 
 test("legacy unscoped fetch_agents keeps global workspace behavior", async () => {
