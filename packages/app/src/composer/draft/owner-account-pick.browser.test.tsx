@@ -84,6 +84,7 @@ vi.mock("@/hooks/use-daemon-config", () => ({
         "claude-home": { extends: "claude", label: "Home" },
         "claude-work": { extends: "claude", label: "Work" },
         "codex-team": { extends: "codex", label: "Team" },
+        "gateway-studio": { extends: "claude", label: "Studio", gateway: { id: "studio" } },
       },
     },
     isLoading: false,
@@ -111,6 +112,8 @@ vi.mock("@/hooks/use-providers-snapshot", async (importOriginal) => {
     entry("claude-home", "Home", "fable-5.2"),
     entry("claude-work", "Work", "fable-5.2"),
     entry("codex-team", "Team", "astra"),
+    // A gateway whose catalog has none of the shared Claude profiles' models.
+    entry("gateway-studio", "Studio", "studio-large"),
   ];
   const result = {
     entries,
@@ -324,4 +327,17 @@ test("an account with no saved profiles starts on its defaults as the owner's pi
   expect(composer().accountChosenByOwner).toBe(true);
   const request = await createRequest();
   expect(request.config).toMatchObject({ provider: "codex-team", accountChosenByOwner: true });
+});
+
+test("a gateway account no saved profile fits is selected on its defaults as the owner's pick", async () => {
+  await page.getByTestId("preset-account-gateway-studio").click();
+  await expect.poll(() => composer().selectedProvider).toBe("gateway-studio");
+  expect(composer().selectedProfileId).toBeUndefined();
+  expect(composer().accountChosenByOwner).toBe(true);
+  await expect
+    .element(page.getByTestId("preset-no-compatible-profiles"))
+    .toHaveTextContent(/starts with the account default model and settings/);
+  const request = await createRequest();
+  expect(request.config).toMatchObject({ provider: "gateway-studio", accountChosenByOwner: true });
+  expect(request.config).not.toHaveProperty("profileId");
 });
