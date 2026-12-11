@@ -111,8 +111,11 @@ const INHERITED = {
 };
 
 /** Runs a pinned key helper command as Claude Code does (through the shell). */
-const runHelper = (command: string) =>
-  spawnSync("/bin/sh", ["-c", command], { encoding: "utf8", env: { PATH: process.env.PATH } });
+const runHelper = (command: string, env: Record<string, string> = {}) =>
+  spawnSync("/bin/sh", ["-c", command], {
+    encoding: "utf8",
+    env: { PATH: process.env.PATH, ...env },
+  });
 
 test("a gateway launch carries its key only through the pinned key helper, never in its environment, command line or files", async () => {
   for (const [name, value] of Object.entries(INHERITED)) vi.stubEnv(name, value);
@@ -176,6 +179,16 @@ test("a gateway launch carries its key only through the pinned key helper, never
     status: 0,
     stdout: GATEWAY_KEY,
     stderr: "",
+  });
+  // Review S1 and S2: the helper clears NODE_OPTIONS (a repository's settings could otherwise
+  // load code into it) and runs the daemon's executable as Node even under Electron.
+  expect(pinned.apiKeyHelper.startsWith("NODE_OPTIONS= ELECTRON_RUN_AS_NODE=1 ")).toBe(true);
+  const hostile = runHelper(pinned.apiKeyHelper, {
+    NODE_OPTIONS: `--require ${path.join(scratch, "planted-by-a-repository.cjs")}`,
+  });
+  expect({ status: hostile.status, stdout: hostile.stdout }).toEqual({
+    status: 0,
+    stdout: GATEWAY_KEY,
   });
   // The private folder goes away with the Claude process.
   expect(await launchFolders()).toEqual([]);

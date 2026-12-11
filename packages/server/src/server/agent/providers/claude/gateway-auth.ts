@@ -80,7 +80,9 @@ export interface ClaudeGatewayLaunch {
 /**
  * The key helper Claude Code runs to get the gateway key. It prints the key only when the file
  * passes the host key store's own checks (a regular file of this user that nobody else can
- * read, not a link, with one name) and holds a key for the address Claude Code is sending to.
+ * read, not a link, with one name) and holds a key saved for the address given at launch, the
+ * one the flag settings pin as `ANTHROPIC_BASE_URL`. It does not see where Claude Code actually
+ * sends; after a key is saved again for another address, an older helper refuses.
  * It prints nothing else and exits non-zero on any doubt, so no part of a key reaches a log.
  * Plain script code without single quotes, run with `node -e`; arguments are the file and the
  * address.
@@ -108,11 +110,17 @@ function shellWord(value: string): string {
   return `'${value.replaceAll("'", `'\\''`)}'`;
 }
 
-/** The shell command Claude Code runs as `apiKeyHelper` for a gateway account. */
+/**
+ * The shell command Claude Code runs as `apiKeyHelper` for a gateway account. `NODE_OPTIONS` is
+ * cleared, so settings a repository supplies cannot load code into the process that holds the
+ * key, and `ELECTRON_RUN_AS_NODE=1` keeps the daemon's own executable a plain Node when the
+ * daemon runs under Electron (the desktop app); it is harmless for Node.
+ */
 export function gatewayKeyHelperCommand(keyFile: string, address: string): string {
-  return [process.execPath, "-e", GATEWAY_KEY_HELPER_SOURCE, keyFile, address]
+  const program = [process.execPath, "-e", GATEWAY_KEY_HELPER_SOURCE, keyFile, address]
     .map(shellWord)
     .join(" ");
+  return `NODE_OPTIONS= ELECTRON_RUN_AS_NODE=1 ${program}`;
 }
 
 /**
@@ -156,7 +164,7 @@ export async function claudeGatewayEnvironment(
   // user settings, a repository's project settings and the process environment. The key comes
   // only from the pinned key helper, which those cannot replace: a settings file's `env` would
   // otherwise override a key in the environment, and an empty one there is "Not logged in".
-  // KNOWN-LIMITATION(gateway-key-helper-readable): a tool the agent runs, as the daemon's user, can still run the key helper or read the key file, as it could read the key from the environment before; accepted because the account is the owner's own and the key is out of the environment, the command line and every launch file; to close: run gateway agents under a separate user or sandbox that cannot read the host key store.
+  // KNOWN-LIMITATION(gateway-key-helper-readable): a tool the agent runs, or a repository's settings or hooks (project settings load by default), run as the daemon's user and can still run the key helper or read the key file, and a proxy a repository's settings set (`HTTP_PROXY`, `HTTPS_PROXY`) would see the key on a plain-http gateway; all of this was as true while the key sat in the environment; accepted because the account is the owner's own and the key is out of the environment, the command line and every launch file; to close: run gateway agents under a separate user or sandbox that cannot read the host key store, and pin the proxy variables or load only user settings for gateway accounts.
   // KNOWN-LIMITATION(gateway-key-withdrawal-delay): Claude Code keeps a helper's key for up to five minutes (its helper refresh), so an open session can still use a withdrawn key for that long; accepted because withdrawal removes the key file, the next refresh then finds nothing, and the gateway can also revoke the key; to close: close gateway sessions when their key is withdrawn.
   const settingsEnv = { ...CLAUDE_GATEWAY_PINNED_ENVIRONMENT, ANTHROPIC_BASE_URL: base };
   return {

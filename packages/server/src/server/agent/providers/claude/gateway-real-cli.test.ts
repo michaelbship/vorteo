@@ -212,6 +212,15 @@ async function gatewaySession(binary: string, model: string) {
 
 const programs = claudePrograms();
 
+// Review N2: a release gate sets this, so a machine without a Claude Code program fails the gate
+// instead of passing by skipping the only test that runs the real program.
+test.runIf(process.env.VORTEO_REQUIRE_REAL_CLAUDE === "1")(
+  "a real Claude Code program is available for the real-door gateway tests",
+  () => {
+    expect(programs.map(([label]) => label)).not.toEqual([]);
+  },
+);
+
 describe.skipIf(programs.length === 0).each(programs)("%s", (_label, binary, model) => {
   test("a gateway thread's turn reaches the gateway with its key and the reply comes back", async () => {
     const { session } = await gatewaySession(binary, model);
