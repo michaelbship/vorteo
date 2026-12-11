@@ -39,7 +39,8 @@ function MarkdownDescription({
   testID?: string;
 }) {
   const markdown = useMemo(() => questionMarkdown(why), [why]);
-  const body = <MarkdownRenderer text={markdown} compact muted />;
+  // An agent's text: no image of any form loads; each shows as a link to it.
+  const body = <MarkdownRenderer text={markdown} compact muted noImages />;
   return (
     <View testID={testID}>
       {shorthand === undefined ? (

@@ -46,6 +46,12 @@ vi.mock("@/agent-stream/use-card-disclosure", () => ({
 vi.mock("@/utils/open-external-url", () => ({
   openExternalUrl: mocks.openExternalUrl,
 }));
+// A fenced code block shows its code. The real block takes its box from a theme mapping that the
+// test stub's withUnistyles drops (loose end test-stub-withunistyles-drops-mapping), so it
+// cannot render here; chat renders it in the app.
+vi.mock("@/components/highlighted-code-block", () => ({
+  HighlightedCodeBlock: ({ code }: { code: string }) => <pre>{code}</pre>,
+}));
 
 import { OpenQuestion } from "./card";
 import { OwnerQuestion } from "@/screens/factory/owner-answer-panel";
@@ -232,6 +238,77 @@ describe("a question's why in Markdown", () => {
 
 const PANEL_MARKDOWN = { id: "e1", question: "Ship it?", why: WHY_NESTED };
 const PANEL_LEGACY = { id: "e2", question: "Ship it?", why: WHY_DENSE_REFERENCES };
+
+// Agent text must not load a remote image on the owner's device: every form Markdown accepts.
+const PROBE = "https://qm-probe.test/p.png";
+const IMAGE_FORMS: [string, string][] = [
+  ["inline", `Look:\n\n![x](${PROBE})`],
+  ["HTML img", `Look:\n\n<img src="${PROBE}" alt="x">`],
+  ["reference-style", `Look:\n\n![x][1]\n\n[1]: ${PROBE}`],
+  ["single-quoted title", `Look:\n\n![x](${PROBE} 'a')`],
+  ["parenthesised title", `Look:\n\n![x](${PROBE} (a))`],
+  ["destination on the next line", `Look:\n\n![x](\n${PROBE})`],
+  ["after an escaped backtick", `Look:\n\n\\\`![x](${PROBE})\``],
+  ["after mixed fences", `\`\`\`\n~~~\n\`\`\`\n<img src="${PROBE}">\n![y](${PROBE})`],
+];
+
+/** Records every image load or fetch the page starts toward the probe host. */
+function watchProbe() {
+  const seen: string[] = [];
+  const descriptor = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, "src")!;
+  Object.defineProperty(HTMLImageElement.prototype, "src", {
+    ...descriptor,
+    set(value: string) {
+      if (String(value).includes("qm-probe.test")) seen.push(`img ${value}`);
+      descriptor.set!.call(this, value);
+    },
+  });
+  const fetchBefore = window.fetch;
+  window.fetch = (input, init) => {
+    if (String(input instanceof Request ? input.url : input).includes("qm-probe.test"))
+      seen.push(`fetch ${String(input)}`);
+    return fetchBefore(input, init);
+  };
+  return {
+    seen,
+    stop() {
+      Object.defineProperty(HTMLImageElement.prototype, "src", descriptor);
+      window.fetch = fetchBefore;
+    },
+  };
+}
+
+describe("no image loads from a question's why", () => {
+  for (const [name, why] of IMAGE_FORMS) {
+    it(`${name}: no image element and no request`, async () => {
+      const probe = watchProbe();
+      try {
+        await mount(card(question("q-image", why)), 1280, 1000);
+        const scope = page.getByTestId("open-question-why-q-image");
+        await expect.element(scope).toBeVisible();
+        // Give any image load a moment to start.
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        expect(scope.element().querySelectorAll("img")).toHaveLength(0);
+        expect(probe.seen).toEqual([]);
+      } finally {
+        probe.stop();
+      }
+    });
+  }
+});
+
+describe("ordinary prose stays prose", () => {
+  it("single * and _ keep the earlier layout, with no italics", async () => {
+    const why = "Matches *.txt and *.md files.";
+    await mount(card(question("q-glob", why)), 1280, 1000);
+    const scope = page.getByTestId("open-question-why-q-glob").element();
+    expect(scope.textContent).toBe(why);
+    const italic = Array.from(scope.querySelectorAll<HTMLElement>("*")).filter(
+      (element) => getComputedStyle(element).fontStyle === "italic",
+    );
+    expect(italic).toEqual([]);
+  });
+});
 
 describe("the Factory owner panel reads the same", () => {
   it("Markdown", async () => {

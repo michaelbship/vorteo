@@ -136,6 +136,10 @@ function TextAnswer({
     (question.input?.kind === "text" && question.input.multiline === true) ||
     recommended.length > MULTILINE_THRESHOLD ||
     // A line break in the default shows as one: a single-line input would drop it.
+    // KNOWN-LIMITATION(question-default-newline-enter): with a line break in the recommended
+    // default the field is multi-line, so Enter adds a line instead of sending; accepted because
+    // a single-line field would drop the owner's line breaks, and the Send button still
+    // sends; to close: send on Enter and add a line on Shift+Enter in multi-line answer fields.
     recommended.includes("\n");
   const composed = composeTextAnswer(question, draft);
   const edited = composed.source === "edited";

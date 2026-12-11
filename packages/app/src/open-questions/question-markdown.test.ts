@@ -1,4 +1,9 @@
 import { describe, expect, it } from "vitest";
+import { fromMarkdown } from "mdast-util-from-markdown";
+import { gfmTable } from "micromark-extension-gfm-table";
+import { gfmTableFromMarkdown } from "mdast-util-gfm-table";
+import type { Nodes } from "mdast";
+import { prepareMarkdownSource } from "@/components/markdown/source";
 import { formatQuestionDescriptionBlocks } from "./forge-references";
 import { hasMarkdownStructure, questionMarkdown } from "./question-markdown";
 import {
@@ -24,6 +29,11 @@ describe("which `why` texts are Markdown", () => {
     expect(hasMarkdownStructure("See [the plan](https://example.com).")).toBe(true);
   });
 
+  it("reads single * and _ as text, not emphasis", () => {
+    expect(hasMarkdownStructure("Matches *.txt and *.md files.")).toBe(false);
+    expect(hasMarkdownStructure("Set _paused_ in the config.")).toBe(false);
+  });
+
   it("keeps a single unstructured paragraph on the earlier layout", () => {
     expect(hasMarkdownStructure(WHY_LEGACY_PARAGRAPH)).toBe(false);
     expect(hasMarkdownStructure("Approve #840 for factory:ready? It fixes snake_case_names.")).toBe(
@@ -40,23 +50,6 @@ describe("which `why` texts are Markdown", () => {
 });
 
 describe("the Markdown the card renders", () => {
-  it("shows raw HTML as text and keeps URL autolinks", () => {
-    expect(questionMarkdown('Click <a href="x">here</a> or <https://example.com>.')).toBe(
-      'Click &lt;a href="x">here&lt;/a> or <https://example.com>.',
-    );
-  });
-
-  it("turns an image into a link to it; media belong on options", () => {
-    expect(questionMarkdown("Before: ![the old card](https://example.com/a.png)")).toBe(
-      "Before: [the old card](https://example.com/a.png)",
-    );
-  });
-
-  it("leaves code as written", () => {
-    expect(questionMarkdown("Run `<b>` and ![x](y) here")).toBe("Run `<b>` and [x](y) here");
-    expect(questionMarkdown("```\n<div>![x](y)</div>\n```")).toBe("```\n<div>![x](y)</div>\n```");
-  });
-
   it("keeps the earlier round bullet as a list item, at any depth", () => {
     expect(questionMarkdown("Lead-in:\n• one\n  • two")).toBe("Lead-in:\n- one\n  - two");
   });
@@ -70,4 +63,45 @@ describe("the Markdown the card renders", () => {
     ])
       expect(questionMarkdown(why)).toBe(why);
   });
+});
+
+/** The source the card hands the Markdown engine, as the card prepares it. */
+function cardSource(why: string): string {
+  return prepareMarkdownSource(questionMarkdown(why), undefined, { noImages: true }).render();
+}
+
+/** Image nodes, and HTML that still holds an <img>, in a parse of `markdown`. */
+function imagesIn(markdown: string): string[] {
+  const found: string[] = [];
+  const walk = (node: Nodes) => {
+    if (node.type === "image" || node.type === "imageReference") found.push(node.type);
+    if (node.type === "html" && /<img/i.test(node.value)) found.push("html img");
+    if ("children" in node) node.children.forEach(walk);
+  };
+  walk(
+    fromMarkdown(markdown, { extensions: [gfmTable()], mdastExtensions: [gfmTableFromMarkdown()] }),
+  );
+  return found;
+}
+
+// Agent text must not load a remote image on the owner's device, in any form Markdown accepts.
+describe("no image loads from a question's why", () => {
+  const PROBE = "https://qm-probe.test/p.png";
+  const FORMS: [string, string][] = [
+    ["inline", `![x](${PROBE})`],
+    ["HTML <img>", `<img src="${PROBE}" alt="x">`],
+    ["reference-style", `![x][1]\n\n[1]: ${PROBE}`],
+    ["single-quoted title", `![x](${PROBE} 'a')`],
+    ["parenthesised title", `![x](${PROBE} (a))`],
+    ["destination on the next line", `![x](\n${PROBE})`],
+    ["after an escaped backtick", `\\\`![x](${PROBE})\``],
+    ["after mixed fences", `\`\`\`\n~~~\n\`\`\`\n<img src="${PROBE}">\n![y](${PROBE})`],
+  ];
+  for (const [name, why] of FORMS) {
+    it(`${name}: shown as a link, never as an image`, () => {
+      const source = cardSource(why);
+      expect(imagesIn(source)).toEqual([]);
+      expect(source).toContain("qm-probe.test/p.png");
+    });
+  }
 });

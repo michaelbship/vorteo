@@ -139,6 +139,12 @@ export function prepareMarkdownSource(
     commandNames?: ReadonlySet<string>;
     /** Regex source for forge references such as `#12`; see `@/git/forge-shorthand`. */
     forgeReferencePattern?: string;
+    /**
+     * Show no image at all: every image (inline, reference-style, or HTML `<img>`, which the
+     * HTML pass turns into one) becomes a link to its target, or its alt text for `data:`.
+     * For text written by agents on owner surfaces, such as an Open question. Off by default.
+     */
+    noImages?: boolean;
   } = {},
 ) {
   source = normalizeMarkdownHtml(source);
@@ -182,6 +188,10 @@ export function prepareMarkdownSource(
     end: number,
   ) {
     const target = node.type === "image" ? node : definitions.get(node.identifier);
+    if (options.noImages) {
+      edits.push({ start, end, text: imageAsLink(node.alt ?? "", target?.url) });
+      return;
+    }
     if (
       target &&
       options.supportsSvg === false &&
@@ -345,6 +355,13 @@ export function prepareMarkdownSource(
       return result;
     },
   };
+}
+
+/** An image as a link to its target (no image is loaded), or as its alt text for `data:`. */
+function imageAsLink(alt: string, url: string | undefined): string {
+  const label = escapeMarkdownText(alt.trim() || "image");
+  if (!url || /^\s*data:/i.test(url)) return label;
+  return `[${label}](<${url.trim().replace(/[\s<>]/g, (character) => encodeURIComponent(character))}>)`;
 }
 
 function escapeMarkdownText(text: string): string {

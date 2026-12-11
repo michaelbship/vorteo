@@ -6,7 +6,14 @@
 
 ### Known limitations
 
-- Raw HTML in an explanation is shown as text, and an image in it is shown as a link to the image; pictures belong on options.
+- No image of any form loads from a question's explanation, in the card or the Factory panel: an inline or reference-style image, one with any title or with its address on the next line, and an HTML `<img>` all show as a link to the picture. Raw HTML follows the chat renderer: simple tags such as `<b>` and `<a>` become formatting, others are dropped. Pictures belong on options. (`question-why-no-images-raw-html`)
+- Whether an explanation is Markdown is a guess from its text: a line break, a list line, a heading, `**bold**`, code or a link. An older question with a line break therefore loses its sentence split, and a stray `**` or backtick pair in prose is read as formatting. Single `*` and `_` are not counted, so "Matches _.txt and _.md files." reads as written. (`question-structure-misreadings`)
+- When a written answer's recommended default has a line break, its field is multi-line, so Enter adds a line instead of sending; the Send button still sends. (`question-default-newline-enter`)
+
+### Test notes
+
+- Image safety is enforced by the Markdown renderer on its own parse tree: a `noImages` option, off by default so chat is unchanged, that the question card and the Factory panel set. Each image form has a unit test that parses the prepared source back and finds no image, and a browser test that renders it on the card and sees no image element and no request to the test host.
+- In the first commit's red run, two of the browser tests failed because the new component export and provider did not exist on the base ("Element type is invalid"), not because of the rendering. The other red results were behaviour.
 
 ### Rollback
 
@@ -14,4 +21,4 @@
 
 ## Maintenance review
 
-App: the card's description renders through the app's existing Markdown renderer (the one chat messages and plan cards use), fed the question's own forge shorthand through a new ForgeShorthandValueProvider; an agent's text is made safe first (raw HTML escaped outside code, images turned into links, the earlier round bullet read as a list). Unstructured text keeps the earlier formatter. Server: only the update_questions tool's descriptions and the question guidance text change, plus the matching field description in the protocol schema; no wire or stored-format change.
+App: the card's description renders through the app's existing Markdown renderer (the one chat messages and plan cards use), fed the question's own forge shorthand through a new ForgeShorthandValueProvider; the earlier round bullet is read as a list. Unstructured text keeps the earlier formatter. Images are refused by the renderer itself (`noImages` in prepareMarkdownSource, which sees every image node after its HTML pass turns `<img>` into one), not by a separate line check. Server: only the update_questions tool's descriptions and the question guidance text change, plus the matching field description in the protocol schema; no wire or stored-format change.

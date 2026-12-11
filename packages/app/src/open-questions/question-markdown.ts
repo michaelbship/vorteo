@@ -1,14 +1,22 @@
 /**
  * A question's `why` is Markdown when it has any structure: a line break, a list line, a
- * heading, emphasis, inline code or a link. A single unstructured paragraph (most older
- * questions) keeps the card's earlier layout, which splits a long paragraph at sentence breaks.
+ * heading, bold, inline code or a link. A single unstructured paragraph (most older questions)
+ * keeps the card's earlier layout. Single `*` and `_` do not count: in ordinary prose they are
+ * wildcards and names ("Matches *.txt and *.md files."), not emphasis.
+ *
+ * KNOWN-LIMITATION(question-structure-misreadings): the test is a heuristic; any line break, or a
+ * line that starts like a list item ("1. ", "- "), makes the whole text Markdown, so an older
+ * multi-line question loses the earlier sentence split and a stray `**`, backtick pair or
+ * `[x](y)` in prose is read as formatting; accepted because agents are now told to write `why`
+ * as Markdown and the earlier questions read the same or better; to close: ask agents for an
+ * explicit format field on the question, or parse once and keep the earlier layout when the
+ * tree has only one plain paragraph.
  */
 const STRUCTURE = [
   /\n/,
   /^\s*([-*+•]|\d+[.)])\s+\S/m,
   /^#{1,6}\s+\S/m,
   /(\*\*|__)\S[\s\S]*?\S\1/,
-  /(^|[\s(])[*_][^*_\s][^*_]*[*_](?=[\s).,;:!?]|$)/,
   /`[^`\n]+`/,
   /\[[^\]\n]+\]\([^)\s]+\)/,
 ];
@@ -18,45 +26,18 @@ export function hasMarkdownStructure(why: string): boolean {
   return STRUCTURE.some((pattern) => pattern.test(text));
 }
 
-const FENCE = /^\s*(```|~~~)/;
-const CODE_SPAN = /(`+)[^`]*?\1/g;
-// A `<` that starts raw HTML. URL autolinks such as <https://example.com> stay links.
-const RAW_HTML_OPEN = /<(?!(?:https?|mailto):[^\s<>]*>)/g;
-const IMAGE = /!\[([^\]\n]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g;
-const ROUND_BULLET = /^(\s*)•\s+/;
-
-/** One line outside code: no raw HTML, no images (media belong on options), "•" as a list. */
-function safeLine(line: string): string {
-  const bullet = line.replace(ROUND_BULLET, "$1- ");
-  let result = "";
-  let last = 0;
-  for (const span of bullet.matchAll(CODE_SPAN)) {
-    result += safeProse(bullet.slice(last, span.index));
-    result += span[0];
-    last = span.index + span[0].length;
-  }
-  return result + safeProse(bullet.slice(last));
-}
-
-function safeProse(text: string): string {
-  return text.replace(IMAGE, "[$1]($2)").replace(RAW_HTML_OPEN, "&lt;");
-}
+const ROUND_BULLET = /^(\s*)•\s+/gm;
 
 /**
- * The Markdown the card renders for a question's `why`. Agent text is not trusted: raw HTML is
- * shown as text and an image becomes a link to it. Code (spans and fenced blocks) is left as is.
+ * The Markdown the card renders for a question's `why`: the earlier round bullet ("•") is read
+ * as a list item. Safety is not done here but by the renderer on its own parse tree: the card
+ * renders with `noImages`, so no image of any form loads (see prepareMarkdownSource).
+ *
+ * KNOWN-LIMITATION(question-why-no-images-raw-html): an image in `why` shows as a link to it, and
+ * raw HTML follows the chat renderer (simple tags such as <b> and <a> become Markdown, others are
+ * dropped); accepted because agents write `why` from pages nobody checked, and options carry
+ * pictures; to close: an owner setting to show images from trusted hosts, if ever wanted.
  */
 export function questionMarkdown(why: string): string {
-  let inFence = false;
-  return why
-    .trim()
-    .split("\n")
-    .map((line) => {
-      if (FENCE.test(line)) {
-        inFence = !inFence;
-        return line;
-      }
-      return inFence ? line : safeLine(line);
-    })
-    .join("\n");
+  return why.trim().replace(ROUND_BULLET, "$1- ");
 }
