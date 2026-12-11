@@ -1,4 +1,8 @@
-import { routeNewThreadProfile, type ReadProfileRouteFacts } from "./profile-route-launch.js";
+import {
+  assertLaunchAccountConfigured,
+  routeNewThreadProfile,
+  type ReadProfileRouteFacts,
+} from "./profile-route-launch.js";
 import { readProjectExclusions } from "./project-exclusions.js";
 import { randomUUID } from "node:crypto";
 import { QuotaReserveAdmissionError } from "../quota-reserve/admission.js";
@@ -772,6 +776,10 @@ async function resolveSessionCreateAgent(
   if (input.initialGoal && !input.initialGoal.objective?.trim())
     throw new Error("A new goal requires an objective");
   const profileSettings = dependencies.getSharedProviderConfig?.();
+  // The owner's new app thread: an account removed since the draft opened is refused by name
+  // before the profile is resolved (resolving it would blame the profile's workflow instead).
+  if (input.routeProfile === true)
+    assertLaunchAccountConfigured(input.config.profileId, input.config.provider, profileSettings);
   const builtSessionConfig = await routeNewThreadProfile({
     config: input.config,
     built: resolveProfileLaunch(

@@ -1083,3 +1083,102 @@ test("the project excludes the profile: refused as today, before routing reads a
   );
   expect(factsReads.count).toBe(0);
 });
+
+// ---------------------------------------------------------------------------------------------
+// F1 to F3 (11 December): an account the owner pressed that is turned off, signed out or no
+// longer configured is refused with its real cause, naming it; no launch, never another account.
+// Measured before the fix (6fed01567): profiles-fix-r2-2026-12-11/logs/probe-removed-gateway.result.txt
+function pressedGatewaySettings(state: "off" | "removed" | "signed-out") {
+  if (state === "removed") return providers;
+  if (state === "off")
+    return { ...moneyProviders, [GATEWAY]: { ...moneyProviders[GATEWAY], enabled: false } };
+  return moneyProviders;
+}
+function pressedGatewayEntries(state: "off" | "removed" | "signed-out") {
+  if (state === "removed") return [];
+  if (state === "off")
+    return [{ ...entry(GATEWAY), enabled: false, status: "unavailable", models: [] }];
+  return [entry(GATEWAY)];
+}
+function pressedGatewayTurns(state: "off" | "removed" | "signed-out"): AccountOrderTurnOptions {
+  const signedOut =
+    state === "signed-out"
+      ? [{ ...claudeReading(GATEWAY, 10), authRecovery: { instructions: "Sign in again." } }]
+      : [];
+  return {
+    ...moneyTurns(100),
+    getSettings: () => ({ providers: pressedGatewaySettings(state) }),
+    readUsage: () => ({
+      fetchedAt: iso(-1),
+      providers: [
+        claudeReading("claude-work", 100),
+        claudeReading("claude-home", 10),
+        ...signedOut,
+      ],
+    }),
+    readProviders: async () => [
+      entry("claude-work"),
+      entry("claude-home"),
+      ...pressedGatewayEntries(state),
+    ],
+  } as unknown as AccountOrderTurnOptions;
+}
+
+async function pressGateway(state: "off" | "removed" | "signed-out", kind: "models" | "inherit") {
+  const base = kind === "models" ? modelsSetup() : inheritSetup();
+  const turnsFor = pressedGatewayTurns(state);
+  // The daemon's own settings take their accounts from these too (removed or turned off there).
+  const setup: SessionSetup = { ...base, turns: turnsFor };
+  return (await launchFromSession("mobile", setup, {
+    reportFailures: true,
+    request: { provider: GATEWAY, accountChosenByOwner: true },
+  })) as { created: number; replies: Array<Record<string, unknown>> };
+}
+
+test("F1: a pressed gateway that is turned off, profile with models: refused, named, no launch", async () => {
+  const outcome = await pressGateway("off", "models");
+  expect(outcome.created).toBe(0);
+  expect(outcome.replies).toEqual([
+    { status: "agent_create_failed", error: "Studio is turned off." },
+  ]);
+});
+
+test("F2: a pressed gateway that is turned off, profile with no model: refused, never launched", async () => {
+  const outcome = await pressGateway("off", "inherit");
+  expect(outcome.created).toBe(0);
+  expect(outcome.replies).toEqual([
+    { status: "agent_create_failed", error: "Studio is turned off." },
+  ]);
+});
+
+test("F3: a pressed gateway removed since the draft opened, profile with models: refused by name", async () => {
+  const outcome = await pressGateway("removed", "models");
+  expect(outcome.created).toBe(0);
+  // A removed account has no label left on this daemon, so its id names it
+  // (KNOWN-LIMITATION(removed-account-named-by-id)).
+  expect(outcome.replies).toEqual([
+    {
+      status: "agent_create_failed",
+      error: `The account you picked (${GATEWAY}) isn't available any more. Pick another account.`,
+    },
+  ]);
+});
+
+test("F3: a pressed gateway removed since the draft opened, profile with no model: refused by name", async () => {
+  const outcome = await pressGateway("removed", "inherit");
+  expect(outcome.created).toBe(0);
+  expect(outcome.replies).toEqual([
+    {
+      status: "agent_create_failed",
+      error: `The account you picked (${GATEWAY}) isn't available any more. Pick another account.`,
+    },
+  ]);
+});
+
+test("F1: a pressed gateway that is signed out: refused, named, no launch", async () => {
+  const outcome = await pressGateway("signed-out", "models");
+  expect(outcome.created).toBe(0);
+  expect(outcome.replies).toEqual([
+    { status: "agent_create_failed", error: "Studio is signed out." },
+  ]);
+});

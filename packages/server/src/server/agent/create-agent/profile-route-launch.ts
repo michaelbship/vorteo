@@ -10,6 +10,8 @@ import type {
 import { profileModelsForRoute, resolveSavedProfileRoute } from "../account-order/profile-route.js";
 import { isGatewayAccount } from "../account-order/profile-facts.js";
 import { profileExcluded, type ReadProjectExclusions } from "./project-exclusions.js";
+import { BUILTIN_PROVIDER_IDS } from "@getpaseo/protocol/provider-manifest";
+import type { NotReadyCause } from "../account-order/profile-route.js";
 import { resolveProviderType } from "@getpaseo/protocol/provider-preferences";
 import { ProfileLaunchError } from "./profile.js";
 import { accountLabel } from "../account-order/owner-send.js";
@@ -88,7 +90,7 @@ export async function routeNewThreadProfile(input: {
   if (excludedAccounts === null) return built;
   const models = profileModelsForRoute(profile);
   if (!models) {
-    await assertInheritMayPay({ profile, built, config, settings, readFacts, excludedAccounts });
+    await checkInheritLaunch({ profile, built, config, settings, readFacts, excludedAccounts });
     return built;
   }
   const explicitAccount =
@@ -101,6 +103,8 @@ export async function routeNewThreadProfile(input: {
     explicitAccount,
     excludedAccounts,
   });
+  if (explicitAccount && config.provider)
+    assertPickedAccountReady(profile.id, config.provider, facts, settings);
   if (unknownCatalogSkipsRouting(profile.id, built.provider, facts, logger)) return built;
   const route = resolveSavedProfileRoute(profile, {
     ...facts,
@@ -124,6 +128,101 @@ export async function routeNewThreadProfile(input: {
 }
 
 type RouteFacts = Awaited<ReturnType<ReadProfileRouteFacts>>;
+
+/**
+ * A profile with no model of its own is not routed. A pressed account is still judged first
+ * (refused when turned off, signed out, failing or gone); an unpressed one meets the money rule.
+ */
+async function checkInheritLaunch(input: Parameters<typeof assertInheritMayPay>[0]): Promise<void> {
+  const { profile, built, config, settings, readFacts, excludedAccounts } = input;
+  if (!config.accountChosenByOwner || !built.provider) {
+    await assertInheritMayPay(input);
+    return;
+  }
+  const providers = settings?.providers ?? {};
+  const facts = await readFacts({
+    choices: [
+      { model: built.model ?? "", provider: resolveProviderType(built.provider, providers) },
+    ],
+    cwd: built.cwd,
+    explicitAccount: installationProviderReference(built.provider, providers),
+    excludedAccounts,
+  });
+  assertPickedAccountReady(profile.id, built.provider, facts, settings);
+}
+
+const PICKED_NOT_READY: Record<NotReadyCause, string> = {
+  "turned-off": "is turned off.",
+  "signed-out": "is signed out.",
+  error: "has an error.",
+};
+
+/**
+ * The account the owner pressed is judged first: one that is turned off, signed out, failing or
+ * gone is refused with that cause, naming it. No launch, and never another account. A catalog
+ * that is only still loading is not a refusal (the launch then runs unrouted on it, as today).
+ */
+function assertPickedAccountReady(
+  profileId: string,
+  providerId: string,
+  facts: RouteFacts,
+  settings: MutableDaemonConfig | undefined,
+): void {
+  if (facts.catalogLoading?.includes(providerId)) return;
+  const name = settings ? accountLabel(settings, providerId) : providerId;
+  const picked = facts.accounts.find((account) => account.providerId === providerId);
+  if (!picked) throw pickedRefusal(profileId, accountGoneMessage(providerId, settings));
+  if (picked.ready) return;
+  const cause = picked.notReady ? PICKED_NOT_READY[picked.notReady] : "isn't ready.";
+  throw pickedRefusal(profileId, `${name} ${cause}`);
+}
+
+function pickedRefusal(profileId: string, message: string): ProfileRouteHoldError {
+  return new ProfileRouteHoldError(profileId, message, {
+    kind: "hold",
+    reason: "unknown-account",
+    models: [],
+    earliestResetAt: null,
+  });
+}
+
+/**
+ * Before the profile is resolved: the account a new thread names must still be configured here.
+ * Otherwise resolving a remembered profile for it would fail with a misleading workflow error.
+ */
+export function assertLaunchAccountConfigured(
+  profileId: string | undefined,
+  providerId: string | undefined,
+  settings: MutableDaemonConfig | undefined,
+): void {
+  if (!providerId || !settings) return;
+  const override = settings.providers?.[providerId] as { removed?: boolean } | undefined;
+  const configured = override
+    ? override.removed !== true
+    : (BUILTIN_PROVIDER_IDS as readonly string[]).includes(providerId);
+  if (configured) return;
+  throw new ProfileLaunchError(
+    profileId ?? "",
+    accountGoneMessage(providerId, settings),
+    "account-not-configured",
+  );
+}
+
+/**
+ * "Work isn't available any more. Pick another account." while this daemon still knows the
+ * account's label; otherwise the account is named by its id, in a sentence that still reads.
+ */
+function accountGoneMessage(providerId: string, settings: MutableDaemonConfig | undefined): string {
+  const label = settings ? accountLabel(settings, providerId) : providerId;
+  // KNOWN-LIMITATION(removed-account-named-by-id): a removed account has no label left on the
+  // daemon, so the refusal names it by its id ("The account you picked (gateway-account-…) isn't
+  // available any more."); accepted because the refusal itself is right and names the account
+  // the owner can recognise from his draft; to close: the app sends the label it last showed
+  // with the request, or the coordinator keeps the labels of removed accounts.
+  if (label === providerId)
+    return `The account you picked (${providerId}) isn't available any more. Pick another account.`;
+  return `${label} isn't available any more. Pick another account.`;
+}
 
 /** The list profile a launch names, when the daemon has the list; otherwise nothing is routed. */
 function routableProfile(

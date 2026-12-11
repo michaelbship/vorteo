@@ -399,7 +399,10 @@ async function accountFacts(input: {
   const models: OfferedModel[] = [];
   // A subscription that is not ready and has no ready catalog may offer any of the models: list
   // them, so a hold names it and why ("Home is signed out") instead of leaving it out.
-  const catalogUnknown = !ready && !gateway && provider.status !== "ready";
+  // A gateway the profile names is judged like a subscription here, so a hold says it is turned
+  // off rather than that it "doesn't offer" the model.
+  const catalogUnknown =
+    !ready && (!gateway || payer.pinnedByProfile) && provider.status !== "ready";
   for (const model of wanted) {
     if (!catalogUnknown && !offersModel(provider, model)) continue;
     models.push({
