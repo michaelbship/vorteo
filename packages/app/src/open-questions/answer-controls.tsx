@@ -134,7 +134,9 @@ function TextAnswer({
   const setDraft = useCallback((value: string) => setText(value), [setText]);
   const multiline =
     (question.input?.kind === "text" && question.input.multiline === true) ||
-    recommended.length > MULTILINE_THRESHOLD;
+    recommended.length > MULTILINE_THRESHOLD ||
+    // A line break in the default shows as one: a single-line input would drop it.
+    recommended.includes("\n");
   const composed = composeTextAnswer(question, draft);
   const edited = composed.source === "edited";
   const send = useCallback(() => {
