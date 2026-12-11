@@ -139,6 +139,12 @@ export function prepareMarkdownSource(
     commandNames?: ReadonlySet<string>;
     /** Regex source for forge references such as `#12`; see `@/git/forge-shorthand`. */
     forgeReferencePattern?: string;
+    /**
+     * Show no image at all: every image (inline, reference-style, or HTML `<img>`, which the
+     * HTML pass turns into one) becomes a link to its target, or its alt text for `data:`.
+     * For text written by agents on owner surfaces, such as an Open question. Off by default.
+     */
+    noImages?: boolean;
   } = {},
 ) {
   source = normalizeMarkdownHtml(source);
@@ -182,6 +188,10 @@ export function prepareMarkdownSource(
     end: number,
   ) {
     const target = node.type === "image" ? node : definitions.get(node.identifier);
+    if (options.noImages) {
+      edits.push({ start, end, text: imageAsLink(node.alt ?? "", target?.url) });
+      return;
+    }
     if (
       target &&
       options.supportsSvg === false &&
@@ -261,13 +271,21 @@ export function prepareMarkdownSource(
     }
     return false;
   }
+  /** What stands in for a node the engine must not get, or null to keep it. */
+  function withheldText(node: Nodes, start: number, end: number): string | null {
+    // Raw HTML the HTML pass left alone (a <video>, an <iframe>) could become remote media.
+    if (options.noImages && node.type === "html") return "";
+    if (hasUnsafeTarget(node)) return escapeMarkdownText(source.slice(start, end));
+    return null;
+  }
   function visit(node: Nodes, previous?: Nodes) {
     const position = node.position;
     if (position?.start.offset !== undefined && position.end.offset !== undefined) {
       const start = position.start.offset;
       const end = position.end.offset;
-      if (hasUnsafeTarget(node)) {
-        edits.push({ start, end, text: escapeMarkdownText(source.slice(start, end)) });
+      const withheld = withheldText(node, start, end);
+      if (withheld !== null) {
+        edits.push({ start, end, text: withheld });
         return;
       }
       if (node.type === "paragraph") splitStandaloneImages(node, start, end);
@@ -345,6 +363,13 @@ export function prepareMarkdownSource(
       return result;
     },
   };
+}
+
+/** An image as a link to its target (no image is loaded), or as its alt text for `data:`. */
+function imageAsLink(alt: string, url: string | undefined): string {
+  const label = escapeMarkdownText(alt.trim() || "image");
+  if (!url || /^\s*data:/i.test(url)) return label;
+  return `[${label}](<${url.trim().replace(/[\s<>]/g, (character) => encodeURIComponent(character))}>)`;
 }
 
 function escapeMarkdownText(text: string): string {
