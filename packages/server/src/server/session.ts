@@ -4955,7 +4955,8 @@ export class Session {
     );
 
     // A live agent's label write that changes nothing is not broadcast (AgentManager.writeLabels).
-    // Its sender's view of the agent is stale, so this session alone gets the agent back.
+    // Its sender's view of the agent is stale, so this session alone gets the agent back. A retry
+    // after a failed save is saved and broadcast as well; the sender's extra copy is harmless.
     const liveBefore = this.agentManager.getAgent(agentId);
     const resendsLabels =
       !name?.trim() && labels !== undefined && Object.keys(labels).length > 0 && liveBefore

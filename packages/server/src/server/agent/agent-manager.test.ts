@@ -9281,6 +9281,42 @@ test("setLabels merges and persists labels", async () => {
   });
 });
 
+test("setLabels saves and broadcasts a retry of a write whose save failed", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-label-retry-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const manager = new AgentManager({
+    clients: { codex: new TestAgentClient() },
+    registry: storage,
+    logger,
+  });
+  const labelStates: Record<string, string>[] = [];
+  try {
+    const snapshot = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    await manager.flush();
+    manager.subscribe(
+      (event) => {
+        if (event.type === "agent_state") labelStates.push({ ...event.agent.labels });
+      },
+      { replayState: false },
+    );
+    const writeFailure = vi
+      .spyOn(storage, "applySnapshot")
+      .mockRejectedValueOnce(new Error("disk full"));
+    await expect(manager.setLabels(snapshot.id, { team: "infra" })).rejects.toThrow("disk full");
+    writeFailure.mockRestore();
+
+    await manager.setLabels(snapshot.id, { team: "infra" });
+
+    expect((await storage.get(snapshot.id))?.labels).toEqual({ team: "infra" });
+    expect(labelStates.at(-1)).toEqual({ team: "infra" });
+  } finally {
+    await manager.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
 test("detachAgent removes relationship lifecycle labels from a live agent and emits state", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-detach-live-"));
   const storagePath = join(workdir, "agents");

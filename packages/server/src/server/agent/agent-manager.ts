@@ -8010,9 +8010,12 @@ export class AgentManager {
       await this.assertControllerSettled(liveAgent);
       // Clients resend labels the agent already has. Such a write is neither persisted nor
       // broadcast; the session answers its sender with the agent (Session.handleUpdateAgentRequest).
+      // A failed save leaves the live labels ahead of the stored record, so a retry saves again.
       if (isLabelPatchApplied(liveAgent.labels, patch)) {
         const record = this.registry ? await this.registry.get(agentId) : null;
-        return { record, live: true };
+        const isStored =
+          !this.registry || (record !== null && isLabelPatchApplied(record.labels, patch));
+        if (isStored) return { record, live: true };
       }
       liveAgent.labels = applyLabelPatch(liveAgent.labels, patch);
       this.touchUpdatedAt(liveAgent);
