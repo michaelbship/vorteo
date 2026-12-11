@@ -15,6 +15,9 @@ import {
 import type { AccountOrderTurnOptions } from "./agent/account-order/owner-send.js";
 import type { AccountOrderReading } from "./agent/account-order/shared-order.js";
 import { createTestAgentClient } from "./test-utils/fake-agent-client.js";
+import { createServer } from "node:http";
+import { writeFileSync } from "node:fs";
+import { readInstallationSettings } from "./execution-installation/settings/projection.js";
 import { createNoopWorkspaceGitService } from "./test-utils/workspace-git-service-stub.js";
 import { FileBackedProjectRegistry, FileBackedWorkspaceRegistry } from "./workspace-registry.js";
 import { createWorkspaceRuntimeStore } from "./workspace-runtime-store/index.js";
@@ -136,6 +139,97 @@ const plannerSetup: SessionSetup = {
   profileId: "shared-profile/claude/planner",
 };
 
+/** The owner's create request for the profile, as the app sends it (Work filled in). */
+function ownerCreateRequest(
+  requestId: string,
+  cwd: string,
+  profileId: string,
+  request: { accountChosenByOwner?: boolean; clientMessageId?: string } | undefined,
+) {
+  return {
+    type: "create_agent_request" as const,
+    requestId,
+    config: {
+      provider: "claude-work",
+      cwd,
+      profileId,
+      ...(request?.accountChosenByOwner ? { accountChosenByOwner: true } : {}),
+    },
+    attachments: [],
+    ...(request?.clientMessageId ? { clientMessageId: request.clientMessageId } : {}),
+  };
+}
+
+/** The account, model and launch settings of a created agent, as the daemon holds them. */
+function agentSummary(
+  agent:
+    | {
+        provider: string;
+        config: Partial<Record<"model" | "modeId" | "thinkingOptionId" | "profileLaunch", unknown>>;
+      }
+    | undefined,
+) {
+  return {
+    provider: agent?.provider,
+    model: agent?.config.model,
+    modeId: agent?.config.modeId,
+    thinkingOptionId: agent?.config.thinkingOptionId,
+    profileLaunch: agent?.config.profileLaunch,
+  };
+}
+
+/** What the app reads back: each create's status, error, and the created agent's account and profile. */
+function repliesOf(emitted: readonly unknown[]) {
+  return emitted.flatMap((message) => {
+    const payload = (message as { type?: string; payload?: Record<string, unknown> }).payload;
+    if ((message as { type?: string }).type !== "status" || !payload) return [];
+    if (payload.status !== "agent_created" && payload.status !== "agent_create_failed") return [];
+    const agent = payload.agent as { provider?: string; profile?: { id: string } } | undefined;
+    return [
+      {
+        status: payload.status,
+        ...(payload.error ? { error: payload.error } : {}),
+        ...(agent ? { provider: agent.provider, profileId: agent.profile?.id } : {}),
+      },
+    ];
+  });
+}
+
+/** The daemon's own settings: with the list in them, or (via admission) bound to an installation. */
+function daemonSettings(setup: SessionSetup, viaAdmission: boolean) {
+  const preferences = {
+    version: 1,
+    revision: 1,
+    legacyProfiles: {},
+    providers: {
+      claude: {
+        defaults: {},
+        preferredModels: [],
+        preferredThinkingOptions: [],
+        defaultWorkflowId: null,
+        workflows: [{ provider: "claude", ...setup.workflow }],
+      },
+    },
+  };
+  const binding = {
+    installationId: "6a1d6c52-5a4e-4b8e-9d3a-0c1f2e3d4b5a",
+    serverId: "test-server",
+    environment: "host" as const,
+    revision: 1,
+  };
+  const settings = {
+    ...MutableDaemonConfigSchema.parse({
+      mcp: { injectIntoAgents: false },
+      providers: setup.turns.getSettings().providers,
+      sharedProviderPreferences: viaAdmission
+        ? { ...preferences, installation: binding }
+        : preferences,
+    }),
+    ...(setup.library && !viaAdmission ? { profileLibrary: setup.library } : {}),
+  };
+  return { settings, preferences, binding };
+}
+
 async function launchFromSession(
   clientType: "mobile" | "cli",
   setup = plannerSetup,
@@ -149,6 +243,12 @@ async function launchFromSession(
     request?: { accountChosenByOwner?: boolean; clientMessageId?: string };
     /** The same request sent again (the app's retry), each after its own preparation. */
     retries?: Array<() => void>;
+    /**
+     * Deliver the profile list as a real admitted Host daemon gets it: through installation
+     * admission (a loopback coordinator stub read by the real admission readers), not in the
+     * daemon's own config.
+     */
+    viaAdmission?: boolean;
   } = {},
 ) {
   const workdir = mkdtempSync(path.join(tmpdir(), "session-profile-route-"));
@@ -172,27 +272,16 @@ async function launchFromSession(
     registry: agentStorage,
     logger: asSessionLogger(logger),
   });
-  const settings = {
-    ...MutableDaemonConfigSchema.parse({
-      mcp: { injectIntoAgents: false },
-      providers: setup.turns.getSettings().providers,
-      sharedProviderPreferences: {
-        version: 1,
-        revision: 1,
-        legacyProfiles: {},
-        providers: {
-          claude: {
-            defaults: {},
-            preferredModels: [],
-            preferredThinkingOptions: [],
-            defaultWorkflowId: null,
-            workflows: [{ provider: "claude", ...setup.workflow }],
-          },
-        },
-      },
-    }),
-    ...(setup.library ? { profileLibrary: setup.library } : {}),
-  };
+  const { settings, preferences, binding } = daemonSettings(setup, options.viaAdmission === true);
+  const admission = options.viaAdmission
+    ? await startAdmissionStub({
+        binding,
+        preferences,
+        library: setup.library,
+        providers: setup.turns.getSettings().providers as Record<string, { label?: string }>,
+        workdir,
+      })
+    : null;
   const snapshots = createProviderSnapshotManagerStub();
   // The provider's own resolution keeps the requested mode, as a real catalog with that mode does.
   snapshots.resolveCreateConfig.mockImplementation(async ({ requestedMode, featureValues }) => ({
@@ -200,35 +289,9 @@ async function launchFromSession(
     featureValues,
   }));
   const emitted: unknown[] = [];
-  const ownerRequest = (requestId: string) => ({
-    type: "create_agent_request" as const,
-    requestId,
-    config: {
-      provider: "claude-work",
-      cwd,
-      profileId: setup.profileId,
-      ...(options.request?.accountChosenByOwner ? { accountChosenByOwner: true } : {}),
-    },
-    attachments: [],
-    ...(options.request?.clientMessageId
-      ? { clientMessageId: options.request.clientMessageId }
-      : {}),
-  });
-  /** What the app reads back: each create's status, error, and the created agent's account and profile. */
-  const replies = () =>
-    emitted.flatMap((message) => {
-      const payload = (message as { type?: string; payload?: Record<string, unknown> }).payload;
-      if ((message as { type?: string }).type !== "status" || !payload) return [];
-      if (payload.status !== "agent_created" && payload.status !== "agent_create_failed") return [];
-      const agent = payload.agent as { provider?: string; profile?: { id: string } } | undefined;
-      return [
-        {
-          status: payload.status,
-          ...(payload.error ? { error: payload.error } : {}),
-          ...(agent ? { provider: agent.provider, profileId: agent.profile?.id } : {}),
-        },
-      ];
-    });
+  const ownerRequest = (requestId: string) =>
+    ownerCreateRequest(requestId, cwd, setup.profileId, options.request);
+  const replies = () => repliesOf(emitted);
   try {
     const session = new Session({
       workspaceRuntimeStore: createWorkspaceRuntimeStore(),
@@ -323,11 +386,7 @@ async function launchFromSession(
       const worker = agentManager.listAgents().find((agent) => agent.id !== parent!.id);
       expect(worker).toBeDefined();
       return {
-        provider: worker?.provider,
-        model: worker?.config.model,
-        modeId: worker?.config.modeId,
-        thinkingOptionId: worker?.config.thinkingOptionId,
-        profileLaunch: worker?.config.profileLaunch,
+        ...agentSummary(worker),
       };
     }
 
@@ -352,13 +411,10 @@ async function launchFromSession(
     expect(created).toHaveLength(1);
     return {
       replies: replies(),
-      provider: created[0]?.provider,
-      model: created[0]?.config.model,
-      modeId: created[0]?.config.modeId,
-      thinkingOptionId: created[0]?.config.thinkingOptionId,
-      profileLaunch: created[0]?.config.profileLaunch,
+      ...agentSummary(created[0]),
     };
   } finally {
+    await admission?.stop();
     agentManager.prepareForShutdown();
     await Promise.all(agentManager.listAgents().map((agent) => agentManager.closeAgent(agent.id)));
     await agentManager.flushForShutdown();
@@ -482,6 +538,83 @@ test("with no profile list served, an id only the list knows is refused clearly"
 
 // Just after a daemon start (or in a folder not read yet) every enabled account's catalog is
 // "loading" until its warm-up ends; bootstrap's readCatalog waits for the warm-up (wait: true).
+/**
+ * A loopback coordinator that answers the two admission reads a Host daemon makes for a launch
+ * (profiles with the list, and settings with the account definitions bound to this server).
+ * The daemon reads it through VORTEO_INSTALLATION_CLIENT_CONFIG, as the launcher configures it.
+ */
+async function startAdmissionStub(input: {
+  binding: { installationId: string; serverId: string; environment: "host"; revision: number };
+  preferences: Record<string, unknown>;
+  library: ProfileLibrary | undefined;
+  providers: Record<string, { label?: string }>;
+  workdir: string;
+}) {
+  const token = "admission-stub-token";
+  const reads: string[] = [];
+  const providerDefinitions = Object.entries(input.providers).map(([id, provider]) => ({
+    id: `managed/${id}`,
+    providerType: "claude",
+    bindings: { [input.binding.serverId]: id },
+    policy: { label: provider.label ?? id },
+  }));
+  const server = createServer((request, response) => {
+    const url = new URL(request.url ?? "/", "http://127.0.0.1");
+    reads.push(url.pathname);
+    if (request.headers.authorization !== `Bearer ${token}`) {
+      response.writeHead(401).end();
+      return;
+    }
+    const send = (body: unknown) =>
+      response.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(body));
+    const identity = {
+      installationId: input.binding.installationId,
+      serverId: input.binding.serverId,
+      environment: input.binding.environment,
+    };
+    if (url.pathname === "/api/installation/profiles/admission")
+      return send({
+        ...identity,
+        preferences: input.preferences,
+        ...(input.library && url.searchParams.get("profileLibrary") === "1"
+          ? { profileLibrary: input.library }
+          : {}),
+      });
+    if (url.pathname === "/api/installation/settings/admission")
+      return send({
+        ...identity,
+        revision: input.binding.revision,
+        installationInstructions: "",
+        settings: {
+          ...readInstallationSettings(
+            MutableDaemonConfigSchema.parse({ mcp: { injectIntoAgents: false } }),
+          ),
+          providerDefinitions,
+          // A migrated installation: an empty shared skill list.
+          skillLibrary: [],
+        },
+      });
+    response.writeHead(404).end();
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address() as { port: number };
+  const clientConfig = path.join(input.workdir, "installation-client.json");
+  writeFileSync(
+    clientConfig,
+    JSON.stringify({ origin: `http://127.0.0.1:${port}`, token, kind: "host-agent" }),
+  );
+  const previous = process.env.VORTEO_INSTALLATION_CLIENT_CONFIG;
+  process.env.VORTEO_INSTALLATION_CLIENT_CONFIG = clientConfig;
+  return {
+    reads,
+    stop: async () => {
+      if (previous === undefined) delete process.env.VORTEO_INSTALLATION_CLIENT_CONFIG;
+      else process.env.VORTEO_INSTALLATION_CLIENT_CONFIG = previous;
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    },
+  };
+}
+
 function loadingEntry(provider: string) {
   return { ...entry(provider), status: "loading", models: [] };
 }
@@ -652,4 +785,13 @@ test("a retry of an owner-picked launch is judged like the first, and the pick i
   });
   expect(outcome.created).toBe(1);
   expect(outcome.flagKept).toBe(false);
+});
+
+test("R-S2: the list reaches routing through installation admission, not the daemon's own config", async () => {
+  // The daemon's config holds no list; only the admission answer carries it. Work is out of
+  // Opus, so a routed launch runs on Home; without the list it would stay on Work.
+  expect(await launchFromSession("mobile", plannerSetup, { viaAdmission: true })).toMatchObject({
+    provider: "claude-home",
+    model: OPUS,
+  });
 });

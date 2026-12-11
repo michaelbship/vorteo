@@ -389,7 +389,21 @@ describe("accountVerdict: one account, one model (the coordinator's rule, 10 Dec
       ELIGIBLE,
     ],
     ["extra usage on, plan has room: eligible", { payer: "metered", capacity: room }, ELIGIBLE],
-    ["extra usage on, plan unknown: eligible", { payer: "metered", capacity: unknown }, ELIGIBLE],
+    [
+      "R-S1: metered (extra usage on, setup-token, API key), usage unknown: only a last resort",
+      { payer: "metered", capacity: unknown },
+      { kind: "last-resort", reason: "metered-unknown", resetAtMs: null },
+    ],
+    [
+      "R-S1: metered, usage unknown, picked by the owner: eligible",
+      { payer: "metered", capacity: unknown, pickedByOwner: true },
+      ELIGIBLE,
+    ],
+    [
+      "R-S1: metered, usage unknown, named by the profile: eligible",
+      { payer: "metered", capacity: unknown, namedByProfile: true },
+      ELIGIBLE,
+    ],
     [
       "extra usage on, plan out: skipped, it would cost money",
       { payer: "metered", capacity: out },
@@ -453,5 +467,39 @@ describe("accountVerdict: one account, one model (the coordinator's rule, 10 Dec
   ];
   test.each(rows)("%s", (_label, input, expected) => {
     expect(accountVerdict({ ...base, ...input })).toEqual(expected);
+  });
+});
+
+describe("R-S1: a metered account with unknown usage is only a last resort", () => {
+  const meteredUnknown = (ref: string) => account(ref, [offer(OPUS, null)], { payer: "metered" });
+  test("an account with known room later in the order runs first", () => {
+    const route = resolve(
+      fastWorker,
+      [meteredUnknown("work"), account("home", [offer(OPUS, 60)])],
+      {
+        order: order(["work", "home"]),
+      },
+    );
+    expect(route).toMatchObject({ kind: "run", account: "home" });
+  });
+  test("with no other account that can run, it still runs", () => {
+    const route = resolve(fastWorker, [meteredUnknown("work")], { order: order(["work"]) });
+    expect(route).toMatchObject({ kind: "run", account: "work" });
+  });
+  test("a nearly-out plan, which cannot cost money, goes before it", () => {
+    const route = resolve(
+      fastWorker,
+      [meteredUnknown("work"), account("home", [offer(OPUS, 0.5)])],
+      {
+        order: order(["work", "home"]),
+      },
+    );
+    expect(route).toMatchObject({ kind: "run", account: "home" });
+  });
+  test("a later model with known room runs before it", () => {
+    const route = resolve(planner, [meteredUnknown("work"), account("home", [offer(SONNET, 60)])], {
+      order: order(["work", "home"]),
+    });
+    expect(route).toMatchObject({ kind: "run", account: "home", model: SONNET });
   });
 });

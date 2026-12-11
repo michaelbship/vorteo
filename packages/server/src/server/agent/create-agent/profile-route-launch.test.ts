@@ -678,6 +678,95 @@ describe("S2: extra usage and pay-per-use are spent only by the owner's choice",
   });
 });
 
+describe("R-B1: a subscription that is not ready never hands the launch to a gateway", () => {
+  const signedOut = (reading: ReturnType<typeof claudeReading>) => ({
+    ...reading,
+    authRecovery: { reason: "expired" },
+  });
+
+  it("subscription signed out, a gateway offers the model: holds and names it; gateway not used", async () => {
+    const options = world({
+      order: ["claude-home", "gateway-account-studio"],
+      providers: [entry("claude-home", [OPUS]), entry("gateway-account-studio", [OPUS])],
+      readings: [signedOut(claudeReading("claude-home", 10, 10))],
+    });
+    expect(await failMessage(launch(options, opusOnly))).toBe(
+      "No account can run Opus only right now. Opus: Home is signed out; Studio is pay-per-use. Pick Studio yourself to pay for it per use.",
+    );
+  });
+
+  it("subscription catalog in error, a gateway offers the model: holds and names it", async () => {
+    const options = world({
+      order: ["claude-home", "gateway-account-studio"],
+      providers: [entry("claude-home", [], "error"), entry("gateway-account-studio", [OPUS])],
+      readings: [claudeReading("claude-home", 10, 10)],
+    });
+    expect(await failMessage(launch(options, opusOnly))).toBe(
+      "No account can run Opus only right now. Opus: Home has an error; Studio is pay-per-use. Pick Studio yourself to pay for it per use.",
+    );
+  });
+
+  it("subscription turned off (so not in the order), a gateway offers the model: holds and names it", async () => {
+    const options = world({
+      order: ["gateway-account-studio"],
+      providers: [
+        { ...entry("claude-home", [OPUS]), enabled: false },
+        entry("gateway-account-studio", [OPUS]),
+      ],
+      readings: [],
+    });
+    expect(await failMessage(launch(options, opusOnly))).toBe(
+      "No account can run Opus only right now. Opus: Studio is pay-per-use. Home is turned off. Pick Studio yourself to pay for it per use.",
+    );
+  });
+
+  it("the owner picks the gateway: it runs there", async () => {
+    const options = world({
+      order: ["claude-home", "gateway-account-studio"],
+      providers: [entry("claude-home", [OPUS]), entry("gateway-account-studio", [OPUS])],
+      readings: [signedOut(claudeReading("claude-home", 10, 10))],
+    });
+    expect(
+      await launch(options, opusOnly, undefined, {
+        provider: "gateway-account-studio",
+        accountChosenByOwner: true,
+      }),
+    ).toMatchObject({ provider: "gateway-account-studio", model: OPUS });
+  });
+
+  it("no subscription account of the type at all: the gateway runs (the kept exception)", async () => {
+    const options = world({
+      order: ["gateway-account-studio"],
+      providers: [entry("gateway-account-studio", [OPUS])],
+      readings: [],
+    });
+    expect(await launch(options, opusOnly)).toMatchObject({
+      provider: "gateway-account-studio",
+      model: OPUS,
+    });
+  });
+});
+
+describe("R-S1: a metered account with unknown usage never takes a launch from one with room", () => {
+  it("Work (metered: no reading, so not a measured plan) then Home (plan, room): Home", async () => {
+    const options = world({
+      order: ["claude-work", "claude-home"],
+      providers: [entry("claude-work", [OPUS]), entry("claude-home", [OPUS])],
+      readings: [claudeReading("claude-home", 10, 0)],
+    });
+    expect(await launch(options, opusOnly)).toMatchObject({ provider: "claude-home" });
+  });
+
+  it("Work alone, metered and unknown: it still runs (nothing that works today holds)", async () => {
+    const options = world({
+      order: ["claude-work"],
+      providers: [entry("claude-work", [OPUS])],
+      readings: [],
+    });
+    expect(await launch(options, opusOnly)).toMatchObject({ provider: "claude-work" });
+  });
+});
+
 describe("a catalog still loading is not a model the account does not offer", () => {
   it("ready catalogs without the model: the hold says no account offers it", async () => {
     const options = world({

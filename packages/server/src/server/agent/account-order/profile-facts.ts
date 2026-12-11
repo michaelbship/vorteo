@@ -11,6 +11,7 @@ import { destinationStop, offersModel, type AccountOrderTurnOptions } from "./ow
 import type { ProviderUsageListResult } from "../../../services/quota-fetcher/service.js";
 import type {
   AccountPayer,
+  NotReadyCause,
   OfferedModel,
   ProfileAccountFacts,
   ProfileModelChoice,
@@ -175,6 +176,8 @@ export async function readProfileRouteFacts(input: ProfileFactsInput): Promise<
      * for, but a hold must not blame "no account offers it" while one of them might.
      */
     gatewaysLoading: string[];
+    /** Subscription accounts of a type the profile can use that are turned off (outside the order). */
+    subscriptionsTurnedOff: string[];
     /** How long the reads waited (catalog and usage together). */
     waitedMs: number;
   }
@@ -250,6 +253,15 @@ async function readFactsBefore(
     ),
   );
   const wanted = new Set(input.choices.map((choice) => choice.model));
+  // Turned-off subscription accounts of a type the profile can use are not in the order (the
+  // order leaves out accounts that are off), so a hold names them apart.
+  const subscriptionsTurnedOff = providers.flatMap((provider) => {
+    const id = provider.provider;
+    if (provider.enabled || !isConfiguredAccount(provider, settings)) return [];
+    if (isGatewayAccount(id, settings) || needed.includes(id)) return [];
+    if (!accountsTheProfileCanUse([id], input.choices, settings).needed.length) return [];
+    return [installationProviderReference(id, overrides)];
+  });
   const subscriptionModels = [...wanted].filter((model) =>
     providers.some((provider) =>
       offeredBySubscription(provider, model, settings, usage?.providers ?? [], input),
@@ -269,6 +281,7 @@ async function readFactsBefore(
     subscriptionModels,
     catalogLoading,
     gatewaysLoading,
+    subscriptionsTurnedOff,
     waitedMs,
   };
 }
@@ -304,9 +317,12 @@ function accountsTheProfileCanUse(
 }
 
 /**
- * A ready account on this Host, in the order or not, that offers the model and is paid by a
- * subscription (`plan` or `metered`); the test for using an unnamed gateway, as the app's
- * first-thread rule (new-thread-start.ts) skips a gateway unless nothing else can launch.
+ * A subscription account (`plan` or `metered`) on this Host, in the order or not, that may offer
+ * the model: the test for using an unnamed gateway (accountVerdict's one exception, as the app's
+ * first-thread rule skips a gateway unless nothing else can launch). Readiness does not matter:
+ * a subscription that is signed out, failing or turned off still exists, so the launch holds and
+ * says so rather than spending gateway money the owner did not choose. Only a catalog that is
+ * ready and lacks the model says it does not offer it.
  */
 function offeredBySubscription(
   provider: ProviderSnapshotEntry,
@@ -316,8 +332,9 @@ function offeredBySubscription(
   input: ProfileFactsInput,
 ): boolean {
   const providerId = provider.provider;
+  if (!isConfiguredAccount(provider, settings)) return false;
   const reading = usage.find((entry) => entry.providerId === providerId);
-  if (!isReady(provider, reading) || !offersModel(provider, model)) return false;
+  if (provider.status === "ready" && !offersModel(provider, model)) return false;
   const { payer } = profileLaunchPayer({
     providerType: safeProviderType(providerId, settings),
     gateway: isGatewayAccount(providerId, settings),
@@ -326,6 +343,32 @@ function offeredBySubscription(
     policy: input.policy ?? PROFILE_OTHER_PAYER_POLICY,
   });
   return payer === "plan" || payer === "metered";
+}
+
+/**
+ * An account the owner has on this Host: not removed, and either enabled or an account of its
+ * own (a built-in provider switched off, as an installation does with built-ins, is not one).
+ */
+function isConfiguredAccount(
+  provider: ProviderSnapshotEntry,
+  settings: MutableDaemonConfig,
+): boolean {
+  const override = settings.providers?.[provider.provider] as
+    | { removed?: boolean; extends?: string }
+    | undefined;
+  if (override?.removed) return false;
+  return provider.enabled || override?.extends !== undefined;
+}
+
+/** Why an account is not ready, in words the owner can act on; undefined when not known. */
+function notReadyCause(
+  provider: ProviderSnapshotEntry,
+  reading: ProviderUsage | undefined,
+): NotReadyCause | undefined {
+  if (!provider.enabled) return "turned-off";
+  if (reading?.authRecovery || reading?.credentialsMissing === true) return "signed-out";
+  if (provider.status === "error") return "error";
+  return undefined;
 }
 
 function isReady(provider: ProviderSnapshotEntry, reading: ProviderUsage | undefined): boolean {
@@ -363,8 +406,11 @@ async function accountFacts(input: {
   });
   const wanted = [...new Set(input.choices.map((choice) => choice.model))];
   const models: OfferedModel[] = [];
+  // A subscription that is not ready and has no ready catalog may offer any of the models: list
+  // them, so a hold names it and why ("Home is signed out") instead of leaving it out.
+  const catalogUnknown = !ready && !gateway && provider.status !== "ready";
   for (const model of wanted) {
-    if (!offersModel(provider, model)) continue;
+    if (!catalogUnknown && !offersModel(provider, model)) continue;
     models.push({
       model,
       // A gateway may serve another model under the same name unless the profile pinned it.
@@ -385,11 +431,13 @@ async function accountFacts(input: {
       ),
     });
   }
+  const cause = ready ? undefined : notReadyCause(provider, reading);
   return {
     ref: input.ref,
     providerId,
     providerType,
     ready,
+    ...(cause ? { notReady: cause } : {}),
     payer: payer.payer,
     models,
     pinnedByProfile: payer.pinnedByProfile,

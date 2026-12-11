@@ -25,12 +25,17 @@ export interface OfferedModel {
   readonly stop: RowFacts["stop"];
 }
 
+/** Why an account cannot run now, in words the owner can act on. */
+export type NotReadyCause = "signed-out" | "turned-off" | "error";
+
 export interface ProfileAccountFacts {
   readonly ref: string;
   readonly providerId: string;
   readonly providerType: string;
   /** Enabled, signed in, ready and available in this environment. */
   readonly ready: boolean;
+  /** Why an account that is not ready isn't, when known; the hold names it to the owner. */
+  readonly notReady?: NotReadyCause;
   /** Who pays when this account runs, as accountVerdict judges it. */
   readonly payer: AccountPayer;
   /** The models this account's catalog actually offers. */
@@ -84,8 +89,10 @@ export interface ProfileRouteInput {
   readonly currentProviderType: string | null;
   readonly nowMs: number;
   /**
-   * The models some ready subscription account (`plan` or `metered`) on this Host offers, in or
-   * out of the order. When absent it is taken from `accounts`.
+   * The models some subscription account (`plan` or `metered`) on this Host may offer, in or out
+   * of the order, whether or not it is ready now: a signed-out or failing subscription still
+   * counts, so a gateway is never used unchosen just because a subscription is not ready. When
+   * absent it is taken from `accounts`.
    */
   readonly subscriptionModels?: readonly string[];
 }
@@ -97,13 +104,19 @@ export type AccountRejection =
   | "pay-per-use"
   | "extra-usage"
   | "low"
+  | "metered-unknown"
   | "out";
 
 export interface ModelOutcome {
   readonly model: string;
   /** False when no considered account offers this model; it is skipped. */
   readonly offered: boolean;
-  readonly accounts: readonly { readonly account: string; readonly reason: AccountRejection }[];
+  readonly accounts: readonly {
+    readonly account: string;
+    readonly reason: AccountRejection;
+    /** For `not-ready`: why, when known. */
+    readonly cause?: NotReadyCause;
+  }[];
 }
 
 type HoldReason = "needs-model" | "no-models" | "unknown-account" | "no-route";
@@ -147,9 +160,12 @@ export function resolveProfileRoute(input: ProfileRouteInput): ProfileRoute {
 
   const passedOver: ModelOutcome[] = [];
   let earliestReset = Infinity;
-  let lastResort: Extract<ProfileRoute, { kind: "run" }> | null = null;
+  // Last resorts, used only when no account can run any of the profile's models: a plan that is
+  // nearly out first (it cannot cost money), then a metered account whose usage is unknown.
+  let lastResortLow: Extract<ProfileRoute, { kind: "run" }> | null = null;
+  let lastResortMetered: Extract<ProfileRoute, { kind: "run" }> | null = null;
   for (const { model, provider } of models) {
-    const rejected: { account: string; reason: AccountRejection }[] = [];
+    const rejected: { account: string; reason: AccountRejection; cause?: NotReadyCause }[] = [];
     for (const account of candidates) {
       const offer = servesProvider(account, provider)
         ? account.models.find((offered) => offered.model === model)
@@ -166,14 +182,23 @@ export function resolveProfileRoute(input: ProfileRouteInput): ProfileRoute {
       });
       const run = runOn(account, offer, input, passedOver);
       if (verdict.kind === "eligible") return run;
-      if (verdict.kind === "last-resort") lastResort ??= run;
+      if (verdict.kind === "last-resort") {
+        if (verdict.reason === "low") lastResortLow ??= run;
+        else lastResortMetered ??= run;
+      }
       earliestReset = Math.min(earliestReset, verdict.resetAtMs ?? Infinity);
-      rejected.push({ account: account.ref, reason: verdict.reason });
+      rejected.push({
+        account: account.ref,
+        reason: verdict.reason,
+        ...(verdict.reason === "not-ready" && account.notReady ? { cause: account.notReady } : {}),
+      });
     }
     passedOver.push({ model, offered: rejected.length > 0, accounts: rejected });
   }
-  // Nothing has room, but an account that is only nearly out (the 1% rule) would start today.
-  if (lastResort) return lastResort;
+  // Nothing has room, but an account that is only nearly out (the 1% rule), or a metered one whose
+  // usage is unknown, would start today.
+  if (lastResortLow) return lastResortLow;
+  if (lastResortMetered) return lastResortMetered;
   return hold("no-route", passedOver, isoTime(earliestReset));
 }
 
@@ -196,9 +221,10 @@ function runOn(
   };
 }
 
+/** Subscription accounts, ready or not, and the models they may offer (see subscriptionModels). */
 function modelsOfferedBySubscription(accounts: readonly ProfileAccountFacts[]): string[] {
   return accounts
-    .filter(({ ready, payer }) => ready && (payer === "plan" || payer === "metered"))
+    .filter(({ payer }) => payer === "plan" || payer === "metered")
     .flatMap(({ models }) => models.map(({ model }) => model));
 }
 
@@ -220,11 +246,18 @@ export interface VerdictInput {
 
 export type AccountVerdict =
   | { readonly kind: "eligible" }
-  /** Nearly out (the 1% rule): used only when no account can run any of the profile's models. */
-  | { readonly kind: "last-resort"; readonly reason: "low"; readonly resetAtMs: number | null }
+  /**
+   * Used only when no account can run any of the profile's models: nearly out (the 1% rule), or
+   * metered with unknown usage (it may already be past its plan and spending extra usage).
+   */
+  | {
+      readonly kind: "last-resort";
+      readonly reason: "low" | "metered-unknown";
+      readonly resetAtMs: number | null;
+    }
   | {
       readonly kind: "skip";
-      readonly reason: Exclude<AccountRejection, "low">;
+      readonly reason: Exclude<AccountRejection, "low" | "metered-unknown">;
       readonly resetAtMs: number | null;
     };
 
@@ -234,8 +267,10 @@ export type AccountVerdict =
  * choose. The launch quota gate keeps the last word, as for any launch today.
  */
 export function accountVerdict(input: VerdictInput): AccountVerdict {
-  const skip = (reason: Exclude<AccountRejection, "low">, resetAtMs: number | null = null) =>
-    ({ kind: "skip", reason, resetAtMs }) as const;
+  const skip = (
+    reason: Exclude<AccountRejection, "low" | "metered-unknown">,
+    resetAtMs: number | null = null,
+  ) => ({ kind: "skip", reason, resetAtMs }) as const;
   if (!input.ready) return skip("not-ready");
   const chosen = input.pickedByOwner || input.namedByProfile;
   if (input.payer === "named-only" && !chosen) return skip("needs-explicit-choice");
@@ -247,12 +282,15 @@ export function accountVerdict(input: VerdictInput): AccountVerdict {
 
   const { capacity } = input;
   // KNOWN-LIMITATION(profile-route-unknown-usage-eligible): an account with no reading, a stale
-  // reading, or a provider that has no usage readings at all is eligible after one bounded fresh
-  // read, so a profile launch may start on an account that turns out to be out; accepted because
-  // it is what every launch does today (the quota gate allows when there is no reading) and a
-  // launch right after a restart must not hold on an empty cache; to close: give every provider
-  // a usage reading that is kept fresh, then skip unknown accounts while a measured one has room.
-  if (capacity.kind !== "limited") return { kind: "eligible" };
+  // reading, or a provider that has no usage readings at all is eligible after the bounded fresh
+  // read, so a profile launch may start on an account that turns out to be out; a metered Claude
+  // account (extra usage on, a setup-token sign-in without the detail, an API key) with unknown
+  // usage is only a last resort, but then, with every other account out, a launch can still land
+  // on it and spend extra usage Vorteo has not seen; accepted because it is what every launch
+  // does today (the quota gate allows when there is no reading) and a launch right after a
+  // restart must not hold on an empty cache; to close: give every provider a usage reading that
+  // is kept fresh, then skip unknown accounts while a measured one has room.
+  if (capacity.kind !== "limited") return roomOrUnknown(input, capacity, chosen);
   if (!capacity.exhausted) {
     // At 1% left a metered account (extra usage on, or an API-key sign-in) would almost surely
     // run into paid usage, so it needs the owner's choice, like one that is out.
@@ -271,6 +309,19 @@ export function accountVerdict(input: VerdictInput): AccountVerdict {
   if (input.payer === "metered")
     return input.pickedByOwner ? { kind: "eligible" } : skip("extra-usage", capacity.resetAtMs);
   return skip("out", capacity.resetAtMs);
+}
+
+/** Known room is eligible; so is unknown usage, except on a metered account nobody chose. */
+function roomOrUnknown(
+  input: VerdictInput,
+  capacity: Exclude<Capacity, { kind: "limited" }>,
+  chosen: boolean,
+): AccountVerdict {
+  // Unknown usage on a metered account may already be extra usage: never ahead of an account
+  // with known room, and never taking the launch from one that can run it.
+  if (capacity.kind === "unmeasured" && input.payer === "metered" && !chosen)
+    return { kind: "last-resort", reason: "metered-unknown", resetAtMs: null };
+  return { kind: "eligible" };
 }
 
 function allowedModels(profile: ProfileModels): readonly ProfileModelChoice[] {

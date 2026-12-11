@@ -31,6 +31,8 @@ export type ReadProfileRouteFacts = (input: {
     catalogLoading?: string[];
     /** Unnamed gateways of a type the profile names, still loading (not waited for). */
     gatewaysLoading?: string[];
+    /** Subscription accounts the profile could use that are turned off (outside the order). */
+    subscriptionsTurnedOff?: string[];
     /** How long the reads before the launch waited. */
     waitedMs?: number;
   }
@@ -100,6 +102,7 @@ export async function routeNewThreadProfile(input: {
       timeZone: facts.timeZone,
       nowMs: facts.nowMs,
       pickedAccount: explicitAccount,
+      turnedOff: facts.subscriptionsTurnedOff,
     });
     throw new ProfileRouteHoldError(profile.id, text, route);
   }
@@ -228,6 +231,13 @@ const REASONS: Record<string, readonly [string, string]> = {
     "are out of their plans and would use extra usage",
   ],
   low: ["is nearly out", "are nearly out"],
+  "metered-unknown": [
+    "has no usage reading and may use extra usage",
+    "have no usage reading and may use extra usage",
+  ],
+  "not-ready:signed-out": ["is signed out", "are signed out"],
+  "not-ready:turned-off": ["is turned off", "are turned off"],
+  "not-ready:error": ["has an error", "have errors"],
   out: ["is out", "are out"],
 };
 
@@ -242,6 +252,8 @@ export interface HoldLabels {
   model?: (model: string) => string;
   timeZone?: string;
   nowMs?: number;
+  /** Subscription accounts the profile could use that are turned off; a hold names them. */
+  turnedOff?: readonly string[];
   /** The account the owner picked for this launch; a hold then names it. */
   pickedAccount?: string | null;
 }
@@ -268,8 +280,9 @@ export function describeHold(
     if (!outcome.offered)
       return `${model(outcome.model)}: ${picked ? `${picked} doesn't offer` : "no account offers"} it.`;
     const byReason = new Map<string, string[]>();
-    for (const { account: ref, reason } of outcome.accounts) {
-      byReason.set(reason, [...(byReason.get(reason) ?? []), account(ref)]);
+    for (const { account: ref, reason, cause } of outcome.accounts) {
+      const key = cause ? `${reason}:${cause}` : reason;
+      byReason.set(key, [...(byReason.get(key) ?? []), account(ref)]);
     }
     const parts = [...byReason].map(([reason, names]) => {
       const [one, many] = REASONS[reason] ?? [reason, reason];
@@ -280,7 +293,10 @@ export function describeHold(
   const reset = route.earliestResetAt
     ? ` Earliest reset: ${resetTime(route.earliestResetAt, labels.timeZone, labels.nowMs)}.`
     : "";
-  return `No account can run ${profile.name} right now. ${lines.join(" ")}${reset}${pickToPay(route, account)}`;
+  const off = labels.turnedOff?.length
+    ? ` ${joinNames(labels.turnedOff.map(account))} ${labels.turnedOff.length === 1 ? "is" : "are"} turned off.`
+    : "";
+  return `No account can run ${profile.name} right now. ${lines.join(" ")}${off}${reset}${pickToPay(route, account)}`;
 }
 
 /** " Pick Work yourself to use its extra usage." when an account was skipped only for cost. */
