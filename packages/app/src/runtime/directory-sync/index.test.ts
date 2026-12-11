@@ -39,6 +39,11 @@ class FakeDirectoryClient {
     return false;
   }
 
+  pagedAgentSync = false;
+  supportsAgentDirectoryPagedSync(): boolean {
+    return this.pagedAgentSync;
+  }
+
   supportsWorkspaceLabels = false;
   listWorkspaceLabelsCalls = 0;
   fetchAgentsCalls = 0;
@@ -844,10 +849,11 @@ describe("DirectorySync session readiness", () => {
     directory.dispose();
   });
 
-  it("reconciles agent changes on top of the accepted cached baseline", async () => {
+  it("reads a snapshot over cached agents instead of resuming a saved agent cursor", async () => {
     const serverId = "cached-agent-changes";
     serverIds.add(serverId);
     const client = new FakeDirectoryClient();
+    client.pagedAgentSync = true;
     const cachedAgent = createAgent(serverId, "cached-agent");
     const releaseNetwork = client.holdAgentFetch();
     const directory = new DirectorySync(
@@ -890,14 +896,13 @@ describe("DirectorySync session readiness", () => {
       requestId: "agents",
       entries: [],
       pageInfo: { hasMore: false, nextCursor: null, prevCursor: null },
-      sync: { generation: "g", headSeq: 7, mode: "changes", removals: [] },
+      sync: { generation: "g", headSeq: 7, mode: "snapshot", removals: [] },
     });
     await refresh;
 
-    expect(client.lastAgentOptions).toMatchObject({
-      sync: { generation: "g", afterSeq: 7 },
-    });
-    expect(useSessionStore.getState().sessions[serverId]?.agents.has(cachedAgent.id)).toBe(true);
+    // Cached rows lack pending permissions, modes and usage, so a resume would keep them that way.
+    expect(client.lastAgentOptions).toMatchObject({ pagedSync: true });
+    expect(client.lastAgentOptions).toHaveProperty("sync", {});
     directory.dispose();
   });
 
@@ -1092,60 +1097,6 @@ describe("DirectorySync session readiness", () => {
     expect(useSessionStore.getState().sessions[serverId]?.agents.has(cachedAgent.id)).toBe(false);
     directory.dispose();
   });
-
-  it("uses the saved agent sequence while bounding the bootstrap page", async () => {
-    const serverId = "agent-list-sequence-page";
-    serverIds.add(serverId);
-    const client = new FakeDirectoryClient();
-    const directory = new DirectorySync(
-      serverId,
-      {
-        onAgentStoppedRunning: () => undefined,
-        markAgentLoading: () => undefined,
-        markAgentReady: () => undefined,
-        markAgentError: () => undefined,
-      },
-      {
-        readAgent: async () => undefined,
-        readWorkspace: async () => undefined,
-        readDirectory: async () => ({
-          agents: new Map(),
-          workspaces: new Map(),
-          projects: new Map(),
-          checkpoint: { agents: { generation: "generation", afterSeq: 12 } },
-        }),
-        commitDirectoryMutations: () => undefined,
-      },
-    );
-    directory.connectionChanged({
-      client: client as unknown as DaemonClient,
-      status: "online",
-      source: { clientGeneration: 1, connectionEpoch: 1 },
-    });
-    const store = useSessionStore.getState();
-    store.initializeSession(serverId, client as unknown as DaemonClient, 1);
-    store.updateSessionServerInfo(serverId, {
-      serverId,
-      hostname: null,
-      version: "test",
-      features: { directorySync: true, workspaceMultiplicity: true },
-    });
-
-    await directory.refreshAgents({
-      subscribe: {},
-      page: { limit: 200 },
-    });
-
-    expect(client.lastAgentOptions).toEqual({
-      scope: "active",
-      sort: [{ key: "updated_at", direction: "desc" }],
-      subscribe: {},
-      page: { limit: 200 },
-      sync: { generation: "generation", afterSeq: 12 },
-    });
-    directory.dispose();
-  });
-
   it("waits for workspace capability metadata before choosing the workspace protocol", async () => {
     const serverId = "workspace-metadata";
     const { client, directory } = createDirectory(serverId);
@@ -2005,7 +1956,178 @@ it.each(["before", "during", "before-metadata", "damaged"] as const)(
 );
 
 describe("agent directory pagination and stale cursor recovery", () => {
-  it("paginates cold agent bootstrap at limit 15 without sending an empty sync cursor", async () => {
+  const AGENT_QUERY = { scope: "active", sort: [{ key: "updated_at", direction: "desc" }] };
+
+  class ScriptedAgentClient extends FakeDirectoryClient {
+    readonly agentQueries: unknown[] = [];
+    readonly agentResponses: AgentFetchResult[] = [];
+
+    override async fetchAgents(options?: unknown): Promise<AgentFetchResult> {
+      this.fetchAgentsCalls += 1;
+      this.lastAgentOptions = options;
+      this.agentQueries.push(options);
+      const response = this.agentResponses.shift();
+      if (!response) throw new Error("unexpected agent read");
+      return response;
+    }
+  }
+
+  function connectSequencedDirectory(
+    serverId: string,
+    client: FakeDirectoryClient,
+    checkpoints?: DirectoryCheckpointStorage,
+  ): DirectorySync {
+    serverIds.add(serverId);
+    client.pagedAgentSync = true;
+    const directory = new DirectorySync(
+      serverId,
+      {
+        onAgentStoppedRunning: () => undefined,
+        markAgentLoading: () => undefined,
+        markAgentReady: () => undefined,
+        markAgentError: () => undefined,
+      },
+      checkpoints,
+    );
+    reconnect(directory, client, 1);
+    const store = useSessionStore.getState();
+    store.initializeSession(serverId, client as unknown as DaemonClient, 1);
+    store.updateSessionServerInfo(serverId, {
+      serverId,
+      hostname: null,
+      version: "test",
+      features: { directorySync: true, workspaceMultiplicity: true, projectList: true },
+    });
+    return directory;
+  }
+
+  function reconnect(directory: DirectorySync, client: FakeDirectoryClient, epoch: number): void {
+    directory.connectionChanged({
+      client: client as unknown as DaemonClient,
+      status: "online",
+      source: { clientGeneration: 1, connectionEpoch: epoch },
+    });
+  }
+
+  function agentPage(
+    serverId: string,
+    agents: Array<[id: string, title: string]>,
+    nextCursor: string | null,
+    sync?: AgentFetchResult["sync"],
+  ): AgentFetchResult {
+    return {
+      requestId: "agents",
+      entries: agents.map(([id, title]) => ({
+        agent: { ...projectAgentSnapshot(createAgent(serverId, id)), title },
+        project: deriveProjectPlacementFromCwd("/repo"),
+      })),
+      pageInfo: { hasMore: nextCursor !== null, nextCursor, prevCursor: null },
+      ...(sync ? { sync } : {}),
+    };
+  }
+
+  async function completeSequencedRead(
+    directory: DirectorySync,
+    client: FakeDirectoryClient,
+    cursor: { generation: string; headSeq: number },
+  ): Promise<void> {
+    client.holdAgentFetch()({
+      requestId: "agents",
+      entries: [],
+      pageInfo: { hasMore: false, nextCursor: null, prevCursor: null },
+      sync: { ...cursor, mode: "snapshot", removals: [] },
+    });
+    await directory.refreshAgents({ subscribe: {} });
+  }
+
+  it("pages a sequenced agent read and resumes a reconnect with only the changed agents", async () => {
+    const serverId = "sequenced-agent-resume";
+    const client = new ScriptedAgentClient();
+    const directory = connectSequencedDirectory(serverId, client);
+    client.agentResponses.push(
+      agentPage(
+        serverId,
+        [
+          ["agent-a", "A"],
+          ["agent-b", "B"],
+        ],
+        "cursor-2",
+        {
+          generation: "g",
+          headSeq: 40,
+          mode: "snapshot",
+          reason: "no_cursor",
+          removals: [],
+        },
+      ),
+      agentPage(serverId, [["agent-c", "C"]], null),
+    );
+    await directory.refreshAgents({ subscribe: {} });
+
+    expect(client.agentQueries).toEqual([
+      { ...AGENT_QUERY, subscribe: {}, page: { limit: 15 }, sync: {}, pagedSync: true },
+      { ...AGENT_QUERY, page: { limit: 15, cursor: "cursor-2" } },
+    ]);
+
+    reconnect(directory, client, 2);
+    client.agentResponses.push(
+      agentPage(serverId, [["agent-b", "B changed"]], "cursor-2", {
+        generation: "g",
+        headSeq: 45,
+        mode: "changes",
+        removals: [{ id: "agent-c", seq: 44 }],
+      }),
+      agentPage(serverId, [["agent-d", "D"]], null),
+    );
+    await directory.refreshAgents({ subscribe: {} });
+
+    expect(client.agentQueries.slice(2)).toEqual([
+      {
+        ...AGENT_QUERY,
+        subscribe: {},
+        page: { limit: 15 },
+        sync: { generation: "g", afterSeq: 40 },
+        pagedSync: true,
+      },
+      { ...AGENT_QUERY, page: { limit: 15, cursor: "cursor-2" } },
+    ]);
+    const agents = useSessionStore.getState().sessions[serverId]?.agents;
+    expect(Array.from(agents?.keys() ?? []).sort()).toEqual(["agent-a", "agent-b", "agent-d"]);
+    expect(agents?.get("agent-a")?.title).toBe("A");
+    expect(agents?.get("agent-b")?.title).toBe("B changed");
+    directory.dispose();
+  });
+
+  it("resumes from the last read, never from a later live update's sequence", async () => {
+    const serverId = "sequenced-agent-live-gap";
+    const client = new FakeDirectoryClient();
+    const directory = connectSequencedDirectory(serverId, client);
+    await completeSequencedRead(directory, client, { generation: "g", headSeq: 10 });
+
+    // Sequence 11 changed another agent without a push to this window (another reader's read
+    // sequenced it); a live update numbered past it must not move the resume point over it.
+    client.emit({
+      type: "agent_update",
+      payload: {
+        kind: "upsert",
+        agent: projectAgentSnapshot(createAgent(serverId, "agent-b")),
+        project: deriveProjectPlacementFromCwd("/repo"),
+        generation: "g",
+        seq: 12,
+      },
+    });
+    expect(useSessionStore.getState().sessions[serverId]?.agents.has("agent-b")).toBe(true);
+    reconnect(directory, client, 2);
+    await directory.refreshAgents({ subscribe: {} });
+
+    expect(client.lastAgentOptions).toMatchObject({
+      sync: { generation: "g", afterSeq: 10 },
+      pagedSync: true,
+    });
+    directory.dispose();
+  });
+
+  it("sends today's unsequenced first page to a daemon without paged sequenced reads", async () => {
     const serverId = "cold-agent-paginated";
     serverIds.add(serverId);
     const client = new FakeDirectoryClient();
@@ -2040,120 +2162,30 @@ describe("agent directory pagination and stale cursor recovery", () => {
     expect(client.lastAgentOptions).not.toHaveProperty("sync");
     directory.dispose();
   });
-
-  it("skips a stale cached agent cursor when live workspace sync reports a newer generation", async () => {
-    const serverId = "stale-agent-generation";
-    serverIds.add(serverId);
-    const client = new FakeDirectoryClient();
-    const releaseWorkspaces = client.holdWorkspaceFetch();
-    const directory = new DirectorySync(
-      serverId,
-      {
-        onAgentStoppedRunning: () => undefined,
-        markAgentLoading: () => undefined,
-        markAgentReady: () => undefined,
-        markAgentError: () => undefined,
-      },
-      {
-        readAgent: async () => undefined,
-        readWorkspace: async () => undefined,
-        readDirectory: async () => ({
-          agents: new Map(),
-          workspaces: new Map(),
-          projects: new Map(),
-          checkpoint: {
-            agents: { generation: "old-gen", afterSeq: 9 },
-            workspaces: { generation: "old-gen", afterSeq: 2 },
-          },
-        }),
-        commitDirectoryMutations: () => undefined,
-      },
-    );
-    directory.connectionChanged({
-      client: client as unknown as DaemonClient,
-      status: "online",
-      source: { clientGeneration: 1, connectionEpoch: 1 },
-    });
-    const store = useSessionStore.getState();
-    store.initializeSession(serverId, client as unknown as DaemonClient, 1);
-    store.updateSessionServerInfo(serverId, {
-      serverId,
-      hostname: null,
-      version: "test",
-      features: { directorySync: true, workspaceMultiplicity: true, projectList: true },
-    });
-
-    const workspaceRefresh = directory.refreshWorkspaces({ subscribe: true });
-    await expect.poll(() => client.fetchWorkspacesCalls).toBe(1);
-    releaseWorkspaces({
-      requestId: "workspaces",
-      entries: [],
-      emptyProjects: [],
-      pageInfo: { hasMore: false, nextCursor: null, prevCursor: null },
-      sync: { generation: "new-gen", headSeq: 3, mode: "snapshot", removals: [] },
-    });
-    await workspaceRefresh;
-    await directory.refreshAgents({ subscribe: {} });
-
-    expect(client.lastAgentOptions).toEqual({
-      scope: "active",
-      sort: [{ key: "updated_at", direction: "desc" }],
-      subscribe: {},
-      page: { limit: 15 },
-    });
-    expect(client.lastAgentOptions).not.toHaveProperty("sync");
-    directory.dispose();
-  });
-
-  it("avoids sending a stale cached agent cursor during concurrent refreshAll", async () => {
+  it("reads a snapshot when a reconnect finds a newer daemon generation", async () => {
     const serverId = "concurrent-stale-agent-generation";
-    serverIds.add(serverId);
     const client = new FakeDirectoryClient();
-    const releaseWorkspaces = client.holdWorkspaceFetch();
     const writes: Array<{ checkpoint?: DirectoryCheckpoint }> = [];
-    const directory = new DirectorySync(
-      serverId,
-      {
-        onAgentStoppedRunning: () => undefined,
-        markAgentLoading: () => undefined,
-        markAgentReady: () => undefined,
-        markAgentError: () => undefined,
+    const directory = connectSequencedDirectory(serverId, client, {
+      readAgent: async () => undefined,
+      readWorkspace: async () => undefined,
+      readDirectory: async () => ({
+        agents: new Map(),
+        workspaces: new Map(),
+        projects: new Map(),
+      }),
+      commitDirectoryMutations: (_id, _mutations, checkpoint) => {
+        writes.push({ checkpoint });
       },
-      {
-        readAgent: async () => undefined,
-        readWorkspace: async () => undefined,
-        readDirectory: async () => ({
-          agents: new Map(),
-          workspaces: new Map(),
-          projects: new Map(),
-          checkpoint: {
-            agents: { generation: "old-gen", afterSeq: 9 },
-            workspaces: { generation: "old-gen", afterSeq: 2 },
-          },
-        }),
-        commitDirectoryMutations: (_id, _mutations, checkpoint) => {
-          writes.push({ checkpoint });
-        },
-      },
-    );
-    directory.connectionChanged({
-      client: client as unknown as DaemonClient,
-      status: "online",
-      source: { clientGeneration: 1, connectionEpoch: 1 },
     });
-    const store = useSessionStore.getState();
-    store.initializeSession(serverId, client as unknown as DaemonClient, 1);
-    store.updateSessionServerInfo(serverId, {
-      serverId,
-      hostname: null,
-      version: "test",
-      features: { directorySync: true, workspaceMultiplicity: true, projectList: true },
-    });
+    await completeSequencedRead(directory, client, { generation: "old-gen", headSeq: 9 });
+    reconnect(directory, client, 2);
+    const releaseWorkspaces = client.holdWorkspaceFetch();
 
     const refresh = directory.refreshAll();
     await expect.poll(() => client.fetchWorkspacesCalls).toBe(1);
-    // Agent fetch must wait for workspace page 1 generation before using the cached cursor.
-    expect(client.fetchAgentsCalls).toBe(0);
+    // Agent fetch must wait for workspace page 1 generation before using the saved cursor.
+    expect(client.fetchAgentsCalls).toBe(1);
 
     releaseWorkspaces({
       requestId: "workspaces",
@@ -2164,19 +2196,18 @@ describe("agent directory pagination and stale cursor recovery", () => {
     });
     await refresh;
 
-    expect(client.fetchAgentsCalls).toBe(1);
+    expect(client.fetchAgentsCalls).toBe(2);
     expect(client.lastAgentOptions).toEqual({
-      scope: "active",
-      sort: [{ key: "updated_at", direction: "desc" }],
+      ...AGENT_QUERY,
       subscribe: {},
       page: { limit: 15 },
+      sync: {},
+      pagedSync: true,
     });
-    expect(client.lastAgentOptions).not.toHaveProperty("sync");
-    // Stale agent cursor should be cleared once the paginated snapshot commits.
-    expect(writes.at(-1)?.checkpoint?.agents).toBeUndefined();
+    // Agent cursors describe agents fetched in this session and never reach the cache.
+    expect(writes.some((write) => write.checkpoint?.agents)).toBe(false);
     directory.dispose();
   });
-
   it("paginates across multiple cold pages at limit 15 without sync or duplicate subscribe", async () => {
     const serverId = "cold-multi-page";
     serverIds.add(serverId);
@@ -2254,50 +2285,16 @@ describe("agent directory pagination and stale cursor recovery", () => {
 
   it("does not blacklist a healthy agent sync cursor when an overlapping refresh supersedes it", async () => {
     const serverId = "overlapping-agent-sync";
-    serverIds.add(serverId);
     const client = new FakeDirectoryClient();
+    const directory = connectSequencedDirectory(serverId, client);
+    await completeSequencedRead(directory, client, { generation: "healthy-gen", headSeq: 5 });
     const releaseFirst = client.holdAgentFetch();
-    const directory = new DirectorySync(
-      serverId,
-      {
-        onAgentStoppedRunning: () => undefined,
-        markAgentLoading: () => undefined,
-        markAgentReady: () => undefined,
-        markAgentError: () => undefined,
-      },
-      {
-        readAgent: async () => undefined,
-        readWorkspace: async () => undefined,
-        readDirectory: async () => ({
-          agents: new Map(),
-          workspaces: new Map(),
-          projects: new Map(),
-          checkpoint: {
-            agents: { generation: "healthy-gen", afterSeq: 5 },
-          },
-        }),
-        commitDirectoryMutations: () => undefined,
-      },
-    );
-    directory.connectionChanged({
-      client: client as unknown as DaemonClient,
-      status: "online",
-      source: { clientGeneration: 1, connectionEpoch: 1 },
-    });
-    const store = useSessionStore.getState();
-    store.initializeSession(serverId, client as unknown as DaemonClient, 1);
-    store.updateSessionServerInfo(serverId, {
-      serverId,
-      hostname: null,
-      version: "test",
-      features: { directorySync: true, workspaceMultiplicity: true },
-    });
 
     const first = directory.refreshAgents({ subscribe: {} });
-    await expect.poll(() => client.fetchAgentsCalls).toBe(1);
+    await expect.poll(() => client.fetchAgentsCalls).toBe(2);
     const releaseSecond = client.holdAgentFetch();
     const second = directory.refreshAgents({ subscribe: {} });
-    await expect.poll(() => client.fetchAgentsCalls).toBe(2);
+    await expect.poll(() => client.fetchAgentsCalls).toBe(3);
     releaseFirst({
       requestId: "agents-stale",
       entries: [],
@@ -2320,54 +2317,21 @@ describe("agent directory pagination and stale cursor recovery", () => {
     directory.dispose();
   });
 
-  it("rejects an agent sync cursor generation that disconnects in flight so reconnect paginates cleanly", async () => {
+  it("rejects an agent sync cursor generation that disconnects in flight so reconnect reads a snapshot", async () => {
     const serverId = "failed-agent-sync-recovery";
-    serverIds.add(serverId);
     const client = new FakeDirectoryClient();
+    const directory = connectSequencedDirectory(serverId, client);
+    await completeSequencedRead(directory, client, { generation: "stale-gen", headSeq: 5 });
     const releaseFirst = client.holdAgentFetch();
-    const directory = new DirectorySync(
-      serverId,
-      {
-        onAgentStoppedRunning: () => undefined,
-        markAgentLoading: () => undefined,
-        markAgentReady: () => undefined,
-        markAgentError: () => undefined,
-      },
-      {
-        readAgent: async () => undefined,
-        readWorkspace: async () => undefined,
-        readDirectory: async () => ({
-          agents: new Map(),
-          workspaces: new Map(),
-          projects: new Map(),
-          checkpoint: {
-            agents: { generation: "stale-gen", afterSeq: 5 },
-          },
-        }),
-        commitDirectoryMutations: () => undefined,
-      },
-    );
-    directory.connectionChanged({
-      client: client as unknown as DaemonClient,
-      status: "online",
-      source: { clientGeneration: 1, connectionEpoch: 1 },
-    });
-    const store = useSessionStore.getState();
-    store.initializeSession(serverId, client as unknown as DaemonClient, 1);
-    store.updateSessionServerInfo(serverId, {
-      serverId,
-      hostname: null,
-      version: "test",
-      features: { directorySync: true, workspaceMultiplicity: true },
-    });
 
     const firstAttempt = directory.refreshAgents({ subscribe: {} });
-    await expect.poll(() => client.fetchAgentsCalls).toBe(1);
+    await expect.poll(() => client.fetchAgentsCalls).toBe(2);
     expect(client.lastAgentOptions).toMatchObject({
       sync: { generation: "stale-gen", afterSeq: 5 },
+      pagedSync: true,
     });
 
-    // Simulate the socket dropping while waiting on the oversized sync response.
+    // Simulate the socket dropping while waiting on the sequenced read.
     directory.connectionChanged({
       client: client as unknown as DaemonClient,
       status: "offline",
@@ -2380,7 +2344,7 @@ describe("agent directory pagination and stale cursor recovery", () => {
     });
     await expect(firstAttempt).rejects.toThrow();
 
-    // Reconnect: the rejected generation must not be sent again; paginate instead.
+    // Reconnect: the rejected generation must not be sent again; read a snapshot instead.
     directory.connectionChanged({
       client: client as unknown as DaemonClient,
       status: "online",
@@ -2389,12 +2353,12 @@ describe("agent directory pagination and stale cursor recovery", () => {
     await directory.refreshAgents({ subscribe: {} });
 
     expect(client.lastAgentOptions).toEqual({
-      scope: "active",
-      sort: [{ key: "updated_at", direction: "desc" }],
+      ...AGENT_QUERY,
       subscribe: {},
       page: { limit: 15 },
+      sync: {},
+      pagedSync: true,
     });
-    expect(client.lastAgentOptions).not.toHaveProperty("sync");
     directory.dispose();
   });
 
