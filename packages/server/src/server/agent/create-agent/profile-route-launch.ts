@@ -503,7 +503,9 @@ export function describeHold(
       ? `${picked} isn't available to run ${profile.name}.`
       : `No account in your order can run ${profile.name}.`;
   const lines = route.models.map((outcome) => {
-    if (!outcome.offered)
+    // Nothing offers it, and nothing that might is still loading: say so plainly. When a gateway
+    // is still loading, the subscriptions that lack the model are named instead (below).
+    if (!outcome.offered && outcome.accounts.length === 0)
       return `${model(outcome.model)}: ${picked ? `${picked} doesn't offer` : "no account offers"} it.`;
     const byReason = new Map<string, string[]>();
     for (const { account: ref, reason, cause } of outcome.accounts) {
@@ -523,9 +525,12 @@ export function describeHold(
     ? ` ${joinNames(labels.turnedOff.map(account))} ${labels.turnedOff.length === 1 ? "is" : "are"} turned off.`
     : "";
   const gateway = labels.gatewaysToPick?.[0];
+  // A gateway still loading has not been checked: say that, rather than that it lacks the model.
   const pick =
     pickToPay(route, account) ||
-    (gateway ? ` ${PICK_TO_PAY["pay-per-use"]!(account(gateway))}` : "");
+    (gateway
+      ? ` ${account(gateway)} is still loading and is pay-per-use; pick it yourself to use it.`
+      : "");
   return `No account can run ${profile.name} right now. ${lines.join(" ")}${off}${reset}${pick}`;
 }
 

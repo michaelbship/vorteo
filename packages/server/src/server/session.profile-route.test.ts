@@ -1252,7 +1252,34 @@ test("a loading gateway beside a configured subscription: holds with the pick hi
   )) as { created: number; replies: Array<Record<string, unknown>> };
   expect(outcome.created).toBe(0);
   expect(failureText(outcome)).toContain("Work and Home are out");
-  expect(failureText(outcome)).toContain("Pick Studio yourself to pay for it per use.");
+  expect(failureText(outcome)).toContain(
+    "Studio is still loading and is pay-per-use; pick it yourself to use it.",
+  );
+});
+
+test("subscriptions ready without the model, the gateway still loading: says exactly that", async () => {
+  // Loading is not "doesn't offer": the subscriptions that lack the model are named, and the
+  // gateway is said to be still loading (coordinator, 11 December).
+  const lackOpusGatewayLoading = {
+    ...moneyTurns(10),
+    readProviders: async () => [
+      { ...entry("claude-work"), models: [{ provider: "claude-work", id: SONNET, label: SONNET }] },
+      { ...entry("claude-home"), models: [{ provider: "claude-home", id: SONNET, label: SONNET }] },
+      { ...entry(GATEWAY), status: "loading", models: [] },
+    ],
+  } as unknown as AccountOrderTurnOptions;
+  const outcome = (await launchFromSession(
+    "mobile",
+    { ...plannerSetup, turns: lackOpusGatewayLoading },
+    { reportFailures: true },
+  )) as { created: number; replies: Array<Record<string, unknown>> };
+  expect(outcome.created).toBe(0);
+  expect(outcome.replies).toEqual([
+    {
+      status: "agent_create_failed",
+      error: `No account can run Planner right now. ${OPUS}: Work and Home don't offer it. Studio is still loading and is pay-per-use; pick it yourself to use it.`,
+    },
+  ]);
 });
 
 // Gate finding (final gate, 11 December): an installation daemon's own built-in provider entries

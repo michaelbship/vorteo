@@ -98,6 +98,12 @@ export interface ProfileRouteInput {
    * absent it is taken from `accounts`.
    */
   readonly subscriptionTypes?: readonly string[];
+  /**
+   * Unnamed gateways of a type the profile names whose catalog is still loading. They are not
+   * candidates, but a hold names the subscriptions that lack a model beside them, so "still
+   * loading" is never reported as "no account offers it".
+   */
+  readonly gatewaysLoading?: readonly string[];
 }
 
 export type AccountRejection =
@@ -200,7 +206,7 @@ export function resolveProfileRoute(input: ProfileRouteInput): ProfileRoute {
     passedOver.push({
       model,
       offered: rejected.length > 0,
-      accounts: withNotOffered(rejected, candidates, provider, model),
+      accounts: withNotOffered(rejected, candidates, provider, model, input.gatewaysLoading),
     });
   }
   // Nothing has room, but an account that is only nearly out (the 1% rule), or a metered one whose
@@ -246,8 +252,11 @@ function withNotOffered(
   candidates: readonly ProfileAccountFacts[],
   provider: string | undefined,
   model: string,
+  gatewaysLoading: readonly string[] | undefined,
 ): { account: string; reason: AccountRejection; cause?: NotReadyCause }[] {
-  if (!rejected.some(({ reason }) => reason === "pay-per-use")) return [...rejected];
+  const gatewayLoading = (gatewaysLoading?.length ?? 0) > 0;
+  if (!gatewayLoading && !rejected.some(({ reason }) => reason === "pay-per-use"))
+    return [...rejected];
   const lacking = candidates.filter(
     (account) =>
       account.payer !== "pay-per-use" &&

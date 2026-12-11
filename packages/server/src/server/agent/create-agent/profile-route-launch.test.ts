@@ -804,7 +804,7 @@ describe("a gateway still loading is unknown, not missing", () => {
     expect(
       await failMessage(launch(options, opusOnly, undefined, { provider: "claude-work" })),
     ).toBe(
-      "No account can run Opus only right now. claude-opus-4-6: no account offers it. Pick Studio yourself to pay for it per use.",
+      "No account can run Opus only right now. claude-opus-4-6: Work doesn't offer it. Studio is still loading and is pay-per-use; pick it yourself to use it.",
     );
   });
 
