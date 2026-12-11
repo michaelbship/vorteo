@@ -21,7 +21,7 @@ import {
   type ProfileSharingJournal,
   type ProfileSharingState,
 } from "./service.js";
-import { ProfileSharingConflict, mergeProfileEdits } from "./merge.js";
+import { ProfileSaveRefused, ProfileSharingConflict, mergeProfileEdits } from "./merge.js";
 import { planProviderPreferencesMigration } from "../../agent/provider-preferences/migration.js";
 import { validateProviderPreferences } from "../../agent/provider-preferences/validation.js";
 
@@ -398,7 +398,7 @@ test("retains workflows referenced by legacy launches in an offline environment"
   providers.codex.workflows.pop();
   await expect(
     service.patch({ expectedRevision: snapshot.revision, providers }),
-  ).rejects.toBeInstanceOf(ProfileSharingConflict);
+  ).rejects.toBeInstanceOf(ProfileSaveRefused);
   expect(service.snapshot()).toEqual(snapshot);
 });
 
@@ -903,7 +903,7 @@ test("deletion rejects a concrete shared launch alias even without a legacy prof
   );
   await expect(
     service.patch({ expectedRevision: snapshot.revision, providers }),
-  ).rejects.toBeInstanceOf(ProfileSharingConflict);
+  ).rejects.toBeInstanceOf(ProfileSaveRefused);
   expect(service.snapshot()).toEqual(snapshot);
 });
 
@@ -930,7 +930,7 @@ test("deletion rejects a surviving worker reference and allows removing the unre
   );
   await expect(
     service.patch({ expectedRevision: added.revision, providers: deletedWorker }),
-  ).rejects.toBeInstanceOf(ProfileSharingConflict);
+  ).rejects.toBeInstanceOf(ProfileSaveRefused);
   expect(service.snapshot()).toEqual(added);
   const deletedBoth = await service.patch({
     expectedRevision: added.revision,
@@ -979,7 +979,7 @@ test("deletion rejects a concrete default worker binding until the binding is re
   delete missingWorker.pi;
   await expect(
     service.patch({ expectedRevision: added.revision, providers: missingWorker }),
-  ).rejects.toBeInstanceOf(ProfileSharingConflict);
+  ).rejects.toBeInstanceOf(ProfileSaveRefused);
   expect(service.snapshot()).toEqual(added);
   delete missingWorker.codex.defaults.workerProfileId;
   const deleted = await service.patch({
@@ -1227,7 +1227,7 @@ test("coordinator refuses a new explicit worker account until every environment 
   providers.codex.workflows[0].workerAccount = "installation-account/new-worker";
   await expect(
     service.patch({ expectedRevision: snapshot.revision, providers }),
-  ).rejects.toBeInstanceOf(ProfileSharingConflict);
+  ).rejects.toBeInstanceOf(ProfileSaveRefused);
   expect(service.snapshot()).toEqual(snapshot);
 });
 
