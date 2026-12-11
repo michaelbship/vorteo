@@ -329,13 +329,9 @@ export class DirectorySync {
     this.revision += 1;
     this.workspaceRevision += 1;
     if (this.workspaceTransactions.record(source, delta)) return;
+    // As for agents, a live update's sequence does not prove that every earlier change reached
+    // this window, so only reads move the workspace and project cursors.
     this.applyWorkspaceDelta(delta);
-    if (delta.kind !== "script_status")
-      this.noteLiveCursor(
-        "projectId" in delta || "project" in delta ? "projects" : "workspaces",
-        delta,
-      );
-    this.persistCheckpoint();
   }
 
   private observeDirectoryEvents(): void {
@@ -518,7 +514,11 @@ export class DirectorySync {
   ): Promise<Awaited<ReturnType<DaemonClient["fetchAgentTimeline"]>>> {
     const { client } = this.requireOnline();
     const token = this.agents.captureTimeline(agentId);
-    const page = await fetchAgentTimelineOnce(client, agentId, request);
+    // The epoch the caller applies the page under; a page from before a release is dropped.
+    const releaseEpoch = useSessionStore
+      .getState()
+      .sessions[this.serverId]?.viewedTimelineSync?.readReleaseEpoch();
+    const page = await fetchAgentTimelineOnce(client, agentId, request, releaseEpoch);
     if (page.agent && this.agents.submitTimelineAgent(token, page.agent)) {
       this.revision += 1;
       this.persistCheckpoint();
@@ -1107,11 +1107,6 @@ export class DirectorySync {
     for (const [entity, cursor] of Object.entries(completion.snapshot.syncCursors ?? {})) {
       if (cursor) this.writeCursor(entity as "projects" | "workspaces", cursor);
     }
-    for (const delta of completion.deltas) {
-      if (delta.kind === "script_status") continue;
-      const entity = "projectId" in delta || "project" in delta ? "projects" : "workspaces";
-      this.noteLiveCursor(entity, delta);
-    }
     this.persistCheckpoint();
   }
 
@@ -1157,17 +1152,6 @@ export class DirectorySync {
     snapshot.syncMode = sync.mode;
     snapshot.syncRemovals.push(...sync.removals);
     snapshot.syncCursor = { generation: sync.generation, afterSeq: sync.headSeq };
-  }
-
-  private noteLiveCursor(
-    entity: keyof DirectoryCheckpoint,
-    payload: { generation?: string; seq?: number },
-  ): void {
-    if (!payload.generation || payload.seq === undefined) return;
-    this.writeCursor(entity, {
-      generation: payload.generation,
-      afterSeq: payload.seq,
-    });
   }
 
   private readCursors(): DirectoryCheckpoint {

@@ -6,10 +6,15 @@ type TimelinePage = Awaited<ReturnType<TimelineClient["fetchAgentTimeline"]>>;
 
 const inFlightByClient = new WeakMap<object, Map<string, Promise<TimelinePage>>>();
 
+/**
+ * Shares one request among identical reads. Reads requested under different chat release epochs
+ * never share one: a page requested before a release is dropped when it lands after it.
+ */
 export function fetchAgentTimelineOnce(
   client: TimelineClient,
   agentId: string,
   request: TimelineRequest,
+  releaseEpoch?: number,
 ): Promise<TimelinePage> {
   let inFlight = inFlightByClient.get(client);
   if (!inFlight) {
@@ -17,7 +22,7 @@ export function fetchAgentTimelineOnce(
     inFlightByClient.set(client, inFlight);
   }
 
-  const key = `${agentId}:${JSON.stringify(request)}`;
+  const key = `${agentId}:${releaseEpoch ?? ""}:${JSON.stringify(request)}`;
   const existing = inFlight.get(key);
   if (existing) return existing;
 

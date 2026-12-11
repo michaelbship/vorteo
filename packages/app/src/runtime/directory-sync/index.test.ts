@@ -2375,6 +2375,40 @@ describe("agent directory pagination and stale cursor recovery", () => {
     directory.dispose();
   });
 
+  it("resumes workspaces from the last read, never from a later live update's sequence", async () => {
+    const serverId = "sequenced-workspace-live-gap";
+    const client = new FakeDirectoryClient();
+    const directory = connectSequencedDirectory(serverId, client);
+    const read = (headSeq: number): WorkspaceFetchResult => ({
+      requestId: "workspaces",
+      entries: [createWorkspaceEntry("workspace-a")],
+      emptyProjects: [],
+      pageInfo: { hasMore: false, nextCursor: null, prevCursor: null },
+      sync: { generation: "g", headSeq, mode: "snapshot", removals: [] },
+    });
+    client.holdWorkspaceFetch()(read(10));
+    await directory.refreshWorkspaces({ subscribe: true });
+
+    // Sequence 11 changed workspace-a without a push to this window (another reader's read
+    // sequenced it); a live update numbered past it must not move the resume point over it.
+    client.emit({
+      type: "workspace_update",
+      payload: {
+        kind: "upsert",
+        workspace: createWorkspaceEntry("workspace-b"),
+        generation: "g",
+        seq: 12,
+      },
+    });
+    expect(useSessionStore.getState().sessions[serverId]?.workspaces.has("workspace-b")).toBe(true);
+    reconnect(directory, client, 2);
+    client.holdWorkspaceFetch()(read(12));
+    await directory.refreshWorkspaces({ subscribe: true });
+
+    expect(client.lastWorkspaceOptions).toMatchObject({ sync: { generation: "g", afterSeq: 10 } });
+    directory.dispose();
+  });
+
   it("sends today's unsequenced first page to a daemon without paged sequenced reads", async () => {
     const serverId = "cold-agent-paginated";
     serverIds.add(serverId);
