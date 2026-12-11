@@ -139,6 +139,14 @@ function resolveLaunchProfile(
   return autoSubmitConfig ? autoSubmitConfig.profileId : selectedProfileId;
 }
 
+/** An auto-submitted launch brings its own account, so the owner's press does not apply. */
+function resolveAccountChosenByOwner(
+  autoSubmitConfig: AutoSubmitConfig | null,
+  accountChosenByOwner?: boolean,
+) {
+  return !autoSubmitConfig && accountChosenByOwner === true;
+}
+
 async function submitDraftCreateRequest(input: {
   attempt: Pick<DraftCreateAttempt, "clientMessageId" | "goal">;
   draftId: string;
@@ -153,6 +161,7 @@ async function submitDraftCreateRequest(input: {
   composerState: {
     selectedProvider: string | null;
     selectedProfileId?: string;
+    accountChosenByOwner?: boolean;
     selectedMode: string;
     modeOptions: readonly { id: string }[];
     effectiveModeId: string;
@@ -199,6 +208,10 @@ async function submitDraftCreateRequest(input: {
     thinkingOptionId:
       autoSubmitConfig?.thinkingOptionId ?? (composerState.effectiveThinkingOptionId || undefined),
     featureValues: autoSubmitConfig?.featureValues ?? composerState.featureValues,
+    accountChosenByOwner: resolveAccountChosenByOwner(
+      autoSubmitConfig,
+      composerState.accountChosenByOwner,
+    ),
   });
 
   const attachmentsArray = Array.isArray(attachments) ? attachments : undefined;

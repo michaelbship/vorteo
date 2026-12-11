@@ -1941,8 +1941,12 @@ export async function createPaseoDaemon(
   };
   // New threads on a multi-model profile start where the profile's model order and the owner's
   // account order say; the facts are read separately from the mover's own rows.
-  createAgentCommandDependencies.readProfileRouteFacts = async ({ choices, cwd }) => ({
-    ...(await readProfileRouteFacts({ options: accountOrderTurns, choices, cwd })),
+  createAgentCommandDependencies.readProfileRouteFacts = async ({
+    choices,
+    cwd,
+    explicitAccount,
+  }) => ({
+    ...(await readProfileRouteFacts({ options: accountOrderTurns, choices, cwd, explicitAccount })),
     timeZone: effectiveTimeZoneName(daemonConfigStore.get().timeZone) ?? undefined,
   });
   const endOfOrderDecisions = startEndOfOrderDecisions({

@@ -1032,6 +1032,7 @@ async function createWorkspaceChatAgent(input: CreateChatAgentInput): Promise<Su
       model: composerState.effectiveModelId || undefined,
       thinkingOptionId: composerState.effectiveThinkingOptionId || undefined,
       featureValues: composerState.featureValues,
+      accountChosenByOwner: composerState.accountChosenByOwner,
     }),
     initialPrompt: text,
     initialGoal: payload.goal,

@@ -217,14 +217,22 @@ export function EnvironmentPresetMenu(props: EnvironmentPresetMenuProps) {
       }
       const profile = definitions?.find((item) => item.id === id);
       if (profile && serverId && props.profiles.applyDestinationProfile) {
+        // The owner's-choice mark belongs to this draft's launch, not to a profile.
+        const { chosenByOwner: _chosen, ...overrides } = choices ?? {};
         props.profiles.applyDestinationProfile(serverId, {
           ...profile,
-          ...choices,
+          ...overrides,
         });
         props.onClose();
       }
     },
     [sameEnvironment, props, definitions, serverId],
+  );
+  // Pressing "Use account defaults" is the owner choosing that account for this thread.
+  const { applyAccountDefaults } = props.profiles;
+  const applyOwnDefaults = useCallback(
+    (provider: string) => applyAccountDefaults?.(provider, { chosenByOwner: true }),
+    [applyAccountDefaults],
   );
   const inspectAccount = useCallback(
     (provider: string) => {
@@ -243,9 +251,10 @@ export function EnvironmentPresetMenu(props: EnvironmentPresetMenuProps) {
         const reference = installationProviderReference(provider, config?.providers ?? {});
         const preferredId = settings.workspaceDefaults.profilesByAccount[reference];
         const profile = defaultProfile(compatible, preferredId);
-        if (profile) apply(profile.id, { provider });
+        // The owner pressed this account: mark it so the launch carries the choice.
+        if (profile) apply(profile.id, { provider, chosenByOwner: true });
         else if (sameEnvironment && defaultProviders.includes(provider))
-          props.profiles.applyAccountDefaults?.(provider);
+          props.profiles.applyAccountDefaults?.(provider, { chosenByOwner: true });
       } else if (!accountIndependent) {
         const account = accounts.find((item) => item.provider === provider);
         const matchingId =
@@ -375,7 +384,7 @@ export function EnvironmentPresetMenu(props: EnvironmentPresetMenuProps) {
       onEnvironment={selectEnvironment}
       accounts={accounts}
       defaultProviders={defaultProviders}
-      onAccountDefaults={props.profiles.applyAccountDefaults}
+      onAccountDefaults={props.profiles.applyAccountDefaults ? applyOwnDefaults : undefined}
       definitions={definitions ?? []}
       entries={entries}
       activeProfileId={props.activeProfileId}

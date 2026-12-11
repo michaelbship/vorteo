@@ -813,6 +813,10 @@ const AgentSessionConfigSchema = z.object({
   // COMPAT(agentToolAccess): added 2026-11-04, remove gate after 2027-05-04. Owner-only and
   // creation-only; "none" launches a Claude-family agent that cannot call any tool.
   toolAccess: z.literal("none").optional(),
+  // COMPAT(accountChosenByOwner): added 2026-12-10. The owner pressed this account for this new
+  // thread, so a profile launch uses it rather than the account order. Describes one launch only:
+  // never stored or replayed. Older daemons drop it and launch as before; older apps never send it.
+  accountChosenByOwner: z.boolean().optional(),
 });
 
 const AgentPermissionUpdateSchema = z.record(z.string(), z.unknown());

@@ -31,3 +31,16 @@ it("lets the daemon resolve profile permissions instead of sending a stale draft
     }),
   ).toEqual({ provider: "codex", profileId: "p", cwd: "/repo" });
 });
+
+it("carries the owner's account choice only when the owner pressed the account", () => {
+  const base = { provider: "codex", cwd: "/repo" } as const;
+
+  expect(buildWorkspaceDraftAgentConfig({ ...base, accountChosenByOwner: true })).toEqual({
+    ...base,
+    accountChosenByOwner: true,
+  });
+  expect(
+    buildWorkspaceDraftAgentConfig({ ...base, accountChosenByOwner: false }),
+  ).not.toHaveProperty("accountChosenByOwner");
+  expect(buildWorkspaceDraftAgentConfig(base)).not.toHaveProperty("accountChosenByOwner");
+});

@@ -10,12 +10,17 @@ import type {
 import { profileModelsForRoute, resolveSavedProfileRoute } from "../account-order/profile-route.js";
 import { ProfileLaunchError } from "./profile.js";
 import { accountLabel } from "../account-order/owner-send.js";
-import { localInstallationProvider } from "@getpaseo/protocol/installation-settings";
+import {
+  installationProviderReference,
+  localInstallationProvider,
+} from "@getpaseo/protocol/installation-settings";
 
 /** Reads the order and account facts for one profile launch (see account-order/profile-facts). */
 export type ReadProfileRouteFacts = (input: {
   choices: readonly ProfileModelChoice[];
   cwd?: string;
+  /** The account the owner picked for this launch; only it is read. */
+  explicitAccount?: string | null;
 }) => Promise<
   Pick<ProfileRouteInput, "order" | "accounts" | "nowMs"> & {
     /** Catalog labels for the profile's model ids, for the owner-facing hold text. */
@@ -41,33 +46,36 @@ export class ProfileRouteHoldError extends ProfileLaunchError {
 }
 
 /**
- * A NEW thread on a multi-model profile from the shared list starts on the first of its models,
- * in the profile's order, that an account in the owner's order can run now (model order first).
- * Nothing else changes: single-model profiles, explicit accounts and existing threads launch as
- * before, and this never moves an existing thread.
+ * A NEW thread on a profile from the shared list starts on the first of its models, in the
+ * profile's order, that an account in the owner's order can run now (model order first); a
+ * single-model profile is a list of one. An account the owner picked for this thread
+ * (`accountChosenByOwner`) is the only account tried. A profile that inherits its model, and
+ * launches without a library profile, are unchanged. This never moves an existing thread.
  */
-// KNOWN-LIMITATION(single-model-profiles-unrouted): single-model profiles keep today's launch on
-// their own provider; accepted because that is today's behaviour and the quota gate still holds
-// an exhausted account; to close: route them too once the owner wants an exact model to wait
-// for any account that offers it.
 export async function routeNewThreadProfile(input: {
-  config: { profileId?: string };
+  config: { profileId?: string; provider?: string; accountChosenByOwner?: boolean };
   built: AgentSessionConfig;
   settings: MutableDaemonConfig | undefined;
   readFacts: ReadProfileRouteFacts | undefined;
 }): Promise<AgentSessionConfig> {
-  const { config, built, settings, readFacts } = input;
+  const { config, settings, readFacts } = input;
+  // The flag describes this launch only: it never reaches the agent, its record or a replay.
+  const built = withoutLaunchFlags(input.built);
   const library = (settings as { profileLibrary?: Parameters<typeof resolveProfileReference>[0] })
     ?.profileLibrary;
   if (!config.profileId || !library || !readFacts) return built;
   const profile = resolveProfileReference(library, config.profileId, settings?.providers ?? {});
-  if (!profile || profileModels(profile).length < 2) return built;
+  if (!profile) return built;
   const models = profileModelsForRoute(profile);
   if (!models) return built;
-  const facts = await readFacts({ choices: models.models, cwd: built.cwd });
+  const explicitAccount =
+    config.accountChosenByOwner && config.provider
+      ? installationProviderReference(config.provider, settings?.providers ?? {})
+      : null;
+  const facts = await readFacts({ choices: models.models, cwd: built.cwd, explicitAccount });
   const route = resolveSavedProfileRoute(profile, {
     ...facts,
-    explicitAccount: null,
+    explicitAccount,
     currentProviderType: null,
   });
   if (route.kind === "hold") {
@@ -186,4 +194,12 @@ function labelOf(settings: MutableDaemonConfig | undefined, ref: string): string
   if (!settings) return ref;
   const providerId = localInstallationProvider(ref, settings.providers ?? {});
   return providerId ? accountLabel(settings, providerId) : ref;
+}
+
+/** Removes per-launch flags a spread would otherwise carry into the agent's config. */
+function withoutLaunchFlags(config: AgentSessionConfig): AgentSessionConfig {
+  if (!("accountChosenByOwner" in config)) return config;
+  const next = { ...config } as AgentSessionConfig & { accountChosenByOwner?: boolean };
+  delete next.accountChosenByOwner;
+  return next;
 }

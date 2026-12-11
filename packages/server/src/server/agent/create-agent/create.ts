@@ -762,10 +762,6 @@ async function resolveSessionCreateAgent(
   if (input.initialGoal && !input.initialGoal.objective?.trim())
     throw new Error("A new goal requires an objective");
   const profileSettings = dependencies.getSharedProviderConfig?.();
-  // KNOWN-LIMITATION(profile-launch-ignores-picked-account): a multi-model profile follows the
-  // owner's account order even when the owner deliberately picked an account for this thread;
-  // accepted because a launch carries no "the owner picked this account" signal yet; to close:
-  // an accountChosenByOwner flag on the create config, read here as the resolver's explicit account.
   const builtSessionConfig = await routeNewThreadProfile({
     config: input.config,
     built: resolveProfileLaunch(

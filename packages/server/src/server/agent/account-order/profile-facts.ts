@@ -105,6 +105,8 @@ export interface ProfileFactsInput {
   readonly choices: readonly ProfileModelChoice[];
   readonly cwd?: string;
   readonly policy?: OtherPayerPolicy;
+  /** The account the owner picked for this launch; then only it is read. */
+  readonly explicitAccount?: string | null;
 }
 
 /** Reads the order and every account's facts for one profile launch. */
@@ -121,9 +123,13 @@ export async function readProfileRouteFacts(
   const providers = await options.readProviders(input.cwd ?? homedir());
   const usage = options.readUsage();
   const overrides = settings.providers ?? {};
-  const references = order?.enabled
-    ? order.rows.map(({ account }) => account)
-    : providers.map(({ provider }) => installationProviderReference(provider, overrides));
+  let references: string[];
+  if (input.explicitAccount) references = [input.explicitAccount];
+  else if (order?.enabled) references = order.rows.map(({ account }) => account);
+  else
+    references = providers.map(({ provider }) =>
+      installationProviderReference(provider, overrides),
+    );
   const accounts = await Promise.all(
     references.map((ref) =>
       accountFacts({

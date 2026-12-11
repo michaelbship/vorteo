@@ -15,7 +15,7 @@ import { useProviderIcon } from "@/components/provider-icons";
 import { AgentProfileGlyph } from "./internal/agent-profile-glyph";
 import { resolveAgentProfileIconKey } from "./internal/profile-appearance";
 import { usePresetData } from "./use-preset-data";
-import type { AgentProfilePicker } from "./internal/use-agent-profile-picker";
+import type { AgentProfilePicker, ProfileApplyChoices } from "./internal/use-agent-profile-picker";
 import { useAgentProfiles } from "./internal/use-agent-profiles";
 import { NEW_WORKSPACE_CARD_HEIGHT, useIsCompactFormFactor } from "@/constants/layout";
 import { useVortonTouch } from "@/vorton-touch";
@@ -436,10 +436,7 @@ export function PresetControls({
   const fit = usePickerFit(desktopPlacement, anchorRef, setOpen);
   const show = fit.show;
   const select = useCallback(
-    (
-      id: string,
-      choices?: Partial<Pick<AgentProfile, "provider" | "model" | "thinkingOptionId">>,
-    ) => {
+    (id: string, choices?: ProfileApplyChoices) => {
       if (disabled || profiles.isApplying) return;
       profiles.applyProfile(id, choices);
       setOpen(false);

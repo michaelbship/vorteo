@@ -11,6 +11,8 @@ export interface LaunchChoices {
   provider?: string;
   model?: string;
   thinkingOptionId?: string;
+  /** The owner pressed this account; automatic fills never set it. */
+  chosenByOwner?: boolean;
 }
 
 interface ChoiceOption {

@@ -76,7 +76,7 @@ function entry(provider: string, models: string[], status = "ready") {
 }
 
 function world(input: {
-  order: string[];
+  order: string[] | null;
   providers: ReturnType<typeof entry>[];
   readings: unknown[];
   overrides?: Record<string, unknown>;
@@ -92,10 +92,17 @@ function world(input: {
   };
   return {
     store: {
-      read: async () => ({
-        kind: "stored",
-        order: { version: 1, enabled: true, rows: input.order.map((account) => ({ account })) },
-      }),
+      read: async () =>
+        input.order === null
+          ? { kind: "empty" }
+          : {
+              kind: "stored",
+              order: {
+                version: 1,
+                enabled: true,
+                rows: input.order.map((account) => ({ account })),
+              },
+            },
     },
     getSettings: () => settings,
     readUsage: () => ({ fetchedAt: iso(-1), providers: input.readings }),
@@ -131,16 +138,17 @@ async function launch(
   options: AccountOrderTurnOptions,
   profile = planner,
   policy?: OtherPayerPolicy,
+  extra: { provider?: string; accountChosenByOwner?: boolean } = {},
 ) {
   return routeNewThreadProfile({
-    config: { profileId: profile.id },
+    config: { profileId: profile.id, ...extra },
     built: { ...built, model: profileModelsModel(profile) },
     settings: {
       ...(options.getSettings() as object),
       profileLibrary: { ...library, profiles: [profile] },
     } as never,
-    readFacts: async ({ choices, cwd }) => ({
-      ...(await readProfileRouteFacts({ options, choices, cwd, policy })),
+    readFacts: async ({ choices, cwd, explicitAccount }) => ({
+      ...(await readProfileRouteFacts({ options, choices, cwd, policy, explicitAccount })),
       timeZone: "America/Los_Angeles",
     }),
   });
@@ -204,16 +212,6 @@ describe("step 5c demo: a new thread on a two-model profile", () => {
         { model: SONNET, accounts: [{ account: "claude-work", reason: "out" }] },
       ],
     });
-  });
-
-  it("launches a single-model profile exactly as before", async () => {
-    const single = withProfileModels(
-      { id: "shared-profile/claude/fable-h", name: "Fable H", provider: "claude" },
-      [{ provider: "claude", model: OPUS }],
-    );
-    const options = world({ order: [], providers: [], readings: [] });
-    const config = await launch(options, single);
-    expect(config.provider).toBe("claude");
   });
 });
 
@@ -287,5 +285,89 @@ describe("the hold message the owner reads", () => {
     expect(text).toBe(
       "No account can run Planner right now. Opus: no account offers it. Earliest reset: Fri 7:00 pm.",
     );
+  });
+});
+
+describe("step 5d demo: a single-model profile follows the account order", () => {
+  // A migrated profile stores its model's provider as the provider type (one profile for every
+  // account of that type), so the owner's order names the account.
+  const fableH = withProfileModels(
+    { id: "shared-profile/claude/fable-h", name: "Fable H", provider: "claude" },
+    [{ provider: "claude", model: OPUS, thinkingOptionId: "high" }],
+  );
+  const both = (homeUsed: number, workUsed: number) =>
+    world({
+      order: ["claude-home", "claude-work"],
+      providers: [entry("claude-home", [OPUS]), entry("claude-work", [OPUS])],
+      readings: [
+        claudeReading("claude-home", homeUsed, 0),
+        claudeReading("claude-work", workUsed, 0),
+      ],
+    });
+  const pickWork = { provider: "claude-work", accountChosenByOwner: true };
+
+  it("starts on the first account in the order with room", async () => {
+    const config = await launch(both(10, 10), fableH);
+    console.log(`DEMO 5d: Fable H, order Home then Work, both have room -> ${config.provider}`);
+    expect(config).toMatchObject({
+      provider: "claude-home",
+      model: OPUS,
+      thinkingOptionId: "high",
+    });
+  });
+
+  it("moves to the next account when the first is out", async () => {
+    const config = await launch(both(100, 10), fableH);
+    console.log(`DEMO 5d: Home out -> ${config.provider}`);
+    expect(config).toMatchObject({ provider: "claude-work", model: OPUS });
+  });
+
+  it("holds with the readable message when every account is out, with no other model", async () => {
+    const error = await launch(both(100, 100), fableH).catch((caught: unknown) => caught);
+    console.log(`DEMO 5d: both out -> ${(error as Error).message}`);
+    expect((error as Error).message).toBe(
+      "No account can run Fable H right now. Opus: Home and Work are out. Earliest reset: 7:00 pm.",
+    );
+  });
+
+  it("uses the account the owner picked, even when an earlier one in the order has room", async () => {
+    const config = await launch(both(10, 10), fableH, undefined, pickWork);
+    console.log(`DEMO 5d: owner picked Work, Home has room -> ${config.provider}`);
+    expect(config).toMatchObject({ provider: "claude-work", model: OPUS });
+  });
+
+  it("holds, naming the picked account, rather than switching to another", async () => {
+    const error = await launch(both(10, 100), fableH, undefined, pickWork).catch(
+      (caught: unknown) => caught,
+    );
+    expect((error as Error).message).toBe(
+      "No account can run Fable H right now. Opus: Work is out. Earliest reset: 7:00 pm.",
+    );
+  });
+
+  it("follows the order when the account was filled in automatically", async () => {
+    const config = await launch(both(10, 10), fableH, undefined, { provider: "claude-work" });
+    expect(config.provider).toBe("claude-home");
+  });
+
+  it("with no saved order, uses the Settings order of accounts", async () => {
+    const options = world({
+      order: null,
+      providers: [entry("claude-work", [OPUS]), entry("claude-home", [OPUS])],
+      readings: [claudeReading("claude-work", 10, 0), claudeReading("claude-home", 10, 0)],
+    });
+    expect((await launch(options, fableH)).provider).toBe("claude-work");
+  });
+
+  it("never lets the per-launch flag reach the agent's config", async () => {
+    const routed = await launch(both(10, 10), fableH, undefined, pickWork);
+    expect("accountChosenByOwner" in routed).toBe(false);
+    const unrouted = await routeNewThreadProfile({
+      config: pickWork,
+      built: { ...built, accountChosenByOwner: true } as AgentSessionConfig,
+      settings: undefined,
+      readFacts: undefined,
+    });
+    expect("accountChosenByOwner" in unrouted).toBe(false);
   });
 });
