@@ -2350,6 +2350,8 @@ export class AgentManager {
   private readonly runtimeCleanupIdentities = new WeakMap<AgentSession, object>();
   private readonly collectingRuntimes = new Set<string>();
   private readonly lifecycleMutationTails = new Map<string, Promise<void>>();
+  /** Live agents whose labels changed in a label write whose save failed, until state is broadcast. */
+  private readonly labelsNotBroadcast = new Set<string>();
   private readonly pendingCancellations = new Map<string, Promise<unknown>>();
   /** Threads whose running turn has produced model output on a session still unconfirmed. */
   private readonly carriedTurnOutput = new Set<string>();
@@ -8010,8 +8012,11 @@ export class AgentManager {
       await this.assertControllerSettled(liveAgent);
       // Clients resend labels the agent already has. Such a write is neither persisted nor
       // broadcast; the session answers its sender with the agent (Session.handleUpdateAgentRequest).
-      // A failed save leaves the live labels ahead of the stored record, so a retry saves again.
-      if (isLabelPatchApplied(liveAgent.labels, patch)) {
+      // A failed save leaves the live labels ahead of the stored record and of every other window,
+      // which learns labels only from a broadcast, so a retry saves and broadcasts again until one
+      // does. Queued saves land first: one built from an older record can put old labels back.
+      if (isLabelPatchApplied(liveAgent.labels, patch) && !this.labelsNotBroadcast.has(agentId)) {
+        await this.registry?.flush();
         const record = this.registry ? await this.registry.get(agentId) : null;
         const isStored =
           !this.registry || (record !== null && isLabelPatchApplied(record.labels, patch));
@@ -8019,7 +8024,12 @@ export class AgentManager {
       }
       liveAgent.labels = applyLabelPatch(liveAgent.labels, patch);
       this.touchUpdatedAt(liveAgent);
-      await this.persistSnapshot(liveAgent);
+      try {
+        await this.persistSnapshot(liveAgent);
+      } catch (error) {
+        this.labelsNotBroadcast.add(agentId);
+        throw error;
+      }
       this.emitState(liveAgent, { persist: false });
       const record = this.registry ? await this.registry.get(agentId) : null;
       return { record, live: true };
@@ -10983,6 +10993,7 @@ export class AgentManager {
     }
     this.agents.delete(agent.id);
     this.previousStatuses.delete(agent.id);
+    this.labelsNotBroadcast.delete(agent.id);
     if (agent.unsubscribeSession) {
       agent.unsubscribeSession();
       agent.unsubscribeSession = null;
@@ -12729,6 +12740,7 @@ export class AgentManager {
       "agent.manager.emit_state",
     );
 
+    this.labelsNotBroadcast.delete(agent.id);
     this.dispatch({
       type: "agent_state",
       agent: { ...agent },
