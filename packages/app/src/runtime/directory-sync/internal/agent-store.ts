@@ -42,6 +42,11 @@ function mergeSnapshotTurn(previous: Agent | undefined, incoming: Agent): Agent 
 }
 
 export class AgentStoreProjection {
+  // Agents whose turn a timeline stream changed since the last completed read. A page may be
+  // older than that turn; every other agent's turn (the replica cache's, days old on a cold
+  // start) is no newer than the page and settles from it.
+  private readonly streamedTurnIds = new Set<string>();
+
   constructor(private readonly serverId: string) {}
 
   snapshot(): Map<string, Agent> {
@@ -118,9 +123,9 @@ export class AgentStoreProjection {
   }
 
   /**
-   * Applies one page of an unfinished fetch as upserts. A known agent keeps its turn: the page
-   * may be older than a turn the timeline stream opened or closed since, and the agent update
-   * that would correct it waits with the read; the completing commit merges the turn instead.
+   * Applies one page of an unfinished fetch as upserts. An agent whose turn the timeline stream
+   * opened or closed during the read keeps it: the page may be older, and the agent update that
+   * would correct it waits with the read; the completing commit merges the turn instead.
    */
   upsertFetched(entries: FetchAgentsEntry[]): Array<{ previous?: Agent; agent: Agent }> {
     const { agents: fetched, pendingPermissions } = buildAgentDirectoryState({
@@ -133,7 +138,10 @@ export class AgentStoreProjection {
       let next: Map<string, Agent> | null = null;
       for (const [agentId, fetchedAgent] of fetched) {
         const existing = current.get(agentId);
-        const merged = existing ? { ...fetchedAgent, turn: existing.turn } : fetchedAgent;
+        const merged =
+          existing && this.streamedTurnIds.has(agentId)
+            ? { ...fetchedAgent, turn: existing.turn }
+            : mergeSnapshotTurn(existing, fetchedAgent);
         const agent = existing && equal(existing, merged) ? existing : merged;
         accepted.push({ previous: existing, agent });
         if (agent === existing) continue;
@@ -205,6 +213,7 @@ export class AgentStoreProjection {
       samePendingPermissions(previous, pendingPermissions) ? previous : new Map(pendingPermissions),
     );
     store.setHasHydratedAgents(this.serverId, true);
+    this.streamedTurnIds.clear();
     return agents;
   }
 
@@ -296,6 +305,7 @@ export class AgentStoreProjection {
       next.set(agentId, accepted);
       return next;
     });
+    if (accepted) this.streamedTurnIds.add(agentId);
     return accepted;
   }
 }

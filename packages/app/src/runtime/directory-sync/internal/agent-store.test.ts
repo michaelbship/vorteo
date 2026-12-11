@@ -63,4 +63,54 @@ describe("AgentStoreProjection", () => {
       "idle",
     );
   });
+
+  // On a cold start every agent in the store came from the replica
+  // cache, whose turns can be days old; the first read is a snapshot read and paints its pages.
+  it("a painted page settles the turn of an agent that only the cache knew", () => {
+    const serverId = "agent-store-cached-turn";
+    useSessionStore.getState().initializeSession(serverId, null);
+    const projection = new AgentStoreProjection(serverId);
+    // The app last saw this agent running and cached it so.
+    const cached = projection.replaceFetched([runningEntry()]).get("agent")!;
+    useSessionStore.getState().setAgents(serverId, new Map());
+    projection.commitCached(new Map([["agent", cached]]));
+
+    // The agent finished long ago; the first page of the cold start's read says so.
+    const finished = runningEntry();
+    finished.agent = {
+      ...finished.agent,
+      status: "idle",
+      activeTurn: null,
+      updatedAt: "2026-07-17T05:00:00.000Z",
+    };
+    projection.upsertFetched([finished]);
+
+    // The sidebar shows a thread running exactly while its turn is open.
+    expect(useSessionStore.getState().sessions[serverId]?.agents.get("agent")?.turn.phase).toBe(
+      "idle",
+    );
+  });
+
+  it("a painted page shows a turn that started after the cache was written", () => {
+    const serverId = "agent-store-cached-idle";
+    useSessionStore.getState().initializeSession(serverId, null);
+    const projection = new AgentStoreProjection(serverId);
+    const idle = runningEntry();
+    idle.agent = { ...idle.agent, status: "idle", activeTurn: null };
+    const cached = projection.replaceFetched([idle]).get("agent")!;
+    useSessionStore.getState().setAgents(serverId, new Map());
+    projection.commitCached(new Map([["agent", cached]]));
+
+    const running = runningEntry();
+    running.agent = {
+      ...running.agent,
+      activeTurn: { turnId: "turn-2", startedAt: "2026-07-17T05:00:00.000Z" },
+      updatedAt: "2026-07-17T05:00:01.000Z",
+    };
+    projection.upsertFetched([running]);
+
+    expect(useSessionStore.getState().sessions[serverId]?.agents.get("agent")?.turn.phase).toBe(
+      "open",
+    );
+  });
 });
