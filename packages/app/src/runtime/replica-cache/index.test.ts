@@ -35,6 +35,10 @@ class MemoryStorage implements ReplicaRowStore {
   persistentWriteFailure: Error | null = null;
   readGate: Promise<void> | null = null;
   onRead: (() => void) | null = null;
+  applyGate: Promise<void> | null = null;
+  onApply: (() => void) | null = null;
+  readAllGate: Promise<void> | null = null;
+  onReadAll: (() => void) | null = null;
   /** Throws once a read goes past this count, so a non-terminating read loop fails the test. */
   readLimit: number | null = null;
 
@@ -68,6 +72,8 @@ class MemoryStorage implements ReplicaRowStore {
   }
 
   async readAll(): Promise<ReplicaHostRows[]> {
+    this.onReadAll?.();
+    await this.readAllGate;
     const hosts = new Map<string, ReplicaRow[]>();
     for (const row of this.rows.values()) {
       const rows = hosts.get(row.serverId) ?? [];
@@ -78,6 +84,8 @@ class MemoryStorage implements ReplicaRowStore {
   }
 
   async apply(changes: ReplicaRowChanges): Promise<void> {
+    this.onApply?.();
+    await this.applyGate;
     this.writes += 1;
     if (this.persistentWriteFailure) throw this.persistentWriteFailure;
     if (this.nextWriteFailure) {
@@ -605,6 +613,7 @@ describe("ReplicaCache", () => {
     expect(storage.changes[0]?.upserts.map(({ kind, id }) => ({ kind, id }))).toEqual([
       { kind: "agent", id: "changed-agent" },
       { kind: "checkpoint", id: "singleton" },
+      { kind: "checkpoint", id: "directory" },
     ]);
     expect(storage.changes[0]?.deletes).toEqual([]);
   });
@@ -802,7 +811,7 @@ describe("ReplicaCache", () => {
 
     expect(storage.writes).toBe(initialWrites + 1);
     expect(storage.changes.at(-1)).toMatchObject({
-      upserts: [],
+      upserts: [{ serverId: SERVER_ID, kind: "checkpoint", id: "directory" }],
       deletes: [{ serverId: SERVER_ID, kind: "agent", id: "removed-agent" }],
     });
     const reader = createCache(storage);
@@ -945,7 +954,7 @@ describe("ReplicaCache", () => {
     };
 
     expect(await cache.readAgent(SERVER_ID, "agent-1")).toBeUndefined();
-    expect(storage.reads).toHaveLength(2);
+    expect(storage.reads.filter((read) => read.kinds.includes("agent"))).toHaveLength(2);
   });
 
   it("never reads a timeline older than an accepted deferred replacement", async () => {
@@ -1215,7 +1224,10 @@ describe("ReplicaCache", () => {
 
     expect(storage.changes.at(-1)).toMatchObject({
       deletes: [{ serverId: SERVER_ID, kind: "agent", id: "agent-1" }],
-      upserts: [{ serverId: SERVER_ID, kind: "checkpoint", id: "singleton" }],
+      upserts: [
+        { serverId: SERVER_ID, kind: "checkpoint", id: "singleton" },
+        { serverId: SERVER_ID, kind: "checkpoint", id: "directory" },
+      ],
     });
     expect((await createCache(storage).readDirectory(SERVER_ID)).checkpoint).toEqual({
       projects: { generation: "g", afterSeq: 4 },
@@ -1248,7 +1260,10 @@ describe("ReplicaCache", () => {
     });
     expect(storage.changes.at(-1)).toMatchObject({
       deletes: [{ serverId: SERVER_ID, kind: "agent", id: "agent-1" }],
-      upserts: [{ serverId: SERVER_ID, kind: "checkpoint", id: "singleton" }],
+      upserts: [
+        { serverId: SERVER_ID, kind: "checkpoint", id: "singleton" },
+        { serverId: SERVER_ID, kind: "checkpoint", id: "directory" },
+      ],
     });
     const reopened = await createCache(storage).readDirectory(SERVER_ID);
     expect(reopened.checkpoint).toEqual({
@@ -1266,6 +1281,7 @@ describe("ReplicaCache", () => {
     expect(storage.changes).toHaveLength(1);
     expect(storage.changes[0]?.upserts.map((row) => row.kind).sort()).toEqual([
       "agent",
+      "checkpoint",
       "checkpoint",
       "project",
       "workspace",
@@ -1331,7 +1347,7 @@ describe("ReplicaCache", () => {
         .filter((row) => row.serverId === SERVER_ID)
         .map((row) => row.kind)
         .sort(),
-    ).toEqual(["agent", "checkpoint", "project", "workspace"]);
+    ).toEqual(["agent", "checkpoint", "checkpoint", "project", "workspace"]);
   });
 
   it("runs legacy cleanup once when storage is first used", async () => {
@@ -1400,7 +1416,8 @@ describe("ReplicaCache", () => {
         const { cache, expectReads } = await streamingCache();
 
         expect((await cache.readWorkspace(SERVER_ID, "workspace-1"))?.workspace.name).toBe("main");
-        expectReads(2, 1);
+        // A directory write first checks that its host's stored directory record is the one it knows.
+        expectReads(kind === "directory" ? 3 : 2, 1);
         await cache.flush();
       });
 
@@ -1466,4 +1483,235 @@ it("retains semantic agent messages across disk-cache reconstruction", async () 
   writer.commitTimeline(SERVER_ID, "agent-1", value);
   await writer.flush();
   expect(await createCache(storage).readTimeline(SERVER_ID, "agent-1")).toEqual(value);
+});
+
+describe("directory record", () => {
+  const cursor = (afterSeq: number) => ({ generation: "g", afterSeq });
+
+  function workspace(id: string, name = id) {
+    return normalizeWorkspaceDescriptor({
+      ...workspacePayload(),
+      id,
+      workspaceDirectory: `/repo/${id}`,
+      name,
+    });
+  }
+
+  function withWorkspaces(ids: string[], afterSeq: number, renamed?: string) {
+    const value = directory({ workspaces: cursor(afterSeq), projects: cursor(afterSeq) });
+    value.workspaces = new Map(
+      ids.map((id) => [id, workspace(id, id === renamed ? `${id} renamed` : id)]),
+    );
+    return value;
+  }
+
+  function saveAgents(cache: ReplicaCache, agents: Agent[], afterSeq: number): void {
+    cache.commitDirectoryMutations(
+      SERVER_ID,
+      agents.map((value) => ({ kind: "agent", type: "upsert", id: value.id, value })),
+    );
+    cache.setAgentResume(
+      SERVER_ID,
+      cursor(afterSeq),
+      agents.map((value) => value.id),
+    );
+  }
+
+  it("offers the saved agent cursor only over complete agent rows this build wrote", async () => {
+    const storage = new MemoryStorage();
+    const writer = createCache(storage);
+    const waiting = {
+      ...agent("agent-1"),
+      pendingPermissions: [
+        { id: "permission", provider: "codex" as const, name: "shell", kind: "tool" as const },
+      ],
+    };
+    saveAgents(writer, [waiting], 40);
+    await writer.flush();
+
+    const restored = await createCache(storage).readDirectory(SERVER_ID);
+    expect(restored.agentResume?.cursor).toEqual(cursor(40));
+    expect(restored.agentResume?.agents.get("agent-1")?.pendingPermissions).toHaveLength(1);
+    // The painted copy is the lean one, as before a read confirms it.
+    expect(restored.agents.get("agent-1")?.pendingPermissions).toEqual([]);
+
+    // An older build rewrites the row in its lean format.
+    const key = `${SERVER_ID}:agent:agent-1`;
+    const stored = JSON.parse(storage.rows.get(key)!.payload);
+    const lean = {
+      snapshot: {
+        id: "agent-1",
+        provider: "codex",
+        cwd: stored.snapshot.cwd,
+        workspaceId: stored.snapshot.workspaceId,
+        model: null,
+        thinkingOptionId: null,
+        createdAt: stored.snapshot.createdAt,
+        updatedAt: stored.snapshot.updatedAt,
+        lastUserMessageAt: stored.snapshot.lastUserMessageAt,
+        status: "idle",
+        capabilities: stored.snapshot.capabilities,
+        currentModeId: null,
+        availableModes: [],
+        pendingPermissions: [],
+        persistence: null,
+        title: "Cached agent",
+        labels: {},
+      },
+      turn: { phase: "idle" },
+      projectPlacement: null,
+      lastActivityAt: stored.lastActivityAt,
+    };
+    storage.rows.set(key, { ...storage.rows.get(key)!, payload: JSON.stringify(lean) });
+
+    const downgraded = await createCache(storage).readDirectory(SERVER_ID);
+    expect(downgraded.agents.get("agent-1")?.title).toBe("Cached agent");
+    expect(downgraded.agentResume).toBeUndefined();
+  });
+
+  it("does not save an agent cursor whose write failed or before its rows", async () => {
+    const storage = new MemoryStorage();
+    const cache = createCache(storage);
+    cache.setAgentResume(SERVER_ID, cursor(40), ["agent-1"]);
+    await cache.flush();
+    expect((await createCache(storage).readDirectory(SERVER_ID)).agentResume).toBeUndefined();
+
+    storage.nextWriteFailure = new Error("disk busy");
+    saveAgents(cache, [agent("agent-1")], 40);
+    await cache.flush();
+    expect(storage.rows.size).toBe(0);
+
+    await cache.flush();
+    expect((await createCache(storage).readDirectory(SERVER_ID)).agentResume?.cursor).toEqual(
+      cursor(40),
+    );
+  });
+
+  it("drops the agent cursor when another tab changed the rows a stale tab writes over", async () => {
+    const storage = new MemoryStorage();
+    const tabA = createCache(storage);
+    saveAgents(tabA, [agent("agent-1")], 40);
+    await tabA.flush();
+
+    // Tab B loads the shared store and writes a newer agent with its own cursor.
+    const tabB = createCache(storage);
+    expect((await tabB.readDirectory(SERVER_ID)).agentResume?.cursor).toEqual(cursor(40));
+    saveAgents(tabB, [agent("agent-1"), agent("agent-2")], 41);
+    await tabB.flush();
+
+    // Tab A, whose index predates tab B's write, saves a later cursor over what it knows.
+    saveAgents(tabA, [{ ...agent("agent-1"), title: "Tab A" }], 42);
+    await tabA.flush();
+
+    const restored = await createCache(storage).readDirectory(SERVER_ID);
+    expect(restored.agentResume).toBeUndefined();
+    expect([...restored.agents.keys()].sort()).toEqual(["agent-1", "agent-2"]);
+  });
+
+  it("keeps no cursor over directory rows another tab deleted", async () => {
+    const storage = new MemoryStorage();
+    const tabB = createCache(storage);
+    tabB.replaceDirectoryBaseline(SERVER_ID, withWorkspaces(["w1", "w2"], 10));
+    await tabB.flush();
+
+    // Tab A removes the host, deleting its rows.
+    const tabA = createCache(storage);
+    tabA.setHosts([]);
+    await tabA.flush();
+
+    // Tab B keeps the host live: one workspace changes, its cursor advances, a full refresh lands.
+    tabB.commitDirectoryMutations(
+      SERVER_ID,
+      [{ kind: "workspace", type: "upsert", id: "w2", value: workspace("w2", "w2 renamed") }],
+      { workspaces: cursor(11), projects: cursor(11) },
+    );
+    await tabB.flush();
+    tabB.replaceDirectoryBaseline(SERVER_ID, withWorkspaces(["w1", "w2"], 11, "w2"));
+    await tabB.flush();
+
+    const restored = await createCache(storage).readDirectory(SERVER_ID);
+    expect(restored.checkpoint?.workspaces).toEqual(cursor(11));
+    expect([...restored.workspaces.keys()].sort()).toEqual(["w1", "w2"]);
+  });
+
+  it("forgets rows written for a host removed while the write was in flight", async () => {
+    const storage = new MemoryStorage();
+    const cache = createCache(storage);
+    cache.replaceDirectoryBaseline(SERVER_ID, withWorkspaces(["w1", "w2"], 10));
+    const release = deferred();
+    storage.applyGate = release.promise;
+    let applying = false;
+    storage.onApply = () => {
+      applying = true;
+    };
+    const firstWrite = cache.flush();
+    await expect.poll(() => applying).toBe(true);
+
+    // The host is removed while its write is in flight, then paired again.
+    cache.setHosts([]);
+    storage.applyGate = null;
+    release.resolve();
+    await firstWrite;
+    await cache.flush();
+    expect(storage.rows.size).toBe(0);
+    cache.setHosts([SERVER_ID]);
+
+    cache.replaceDirectoryBaseline(SERVER_ID, withWorkspaces(["w1", "w2"], 11));
+    await cache.flush();
+
+    const restored = await createCache(storage).readDirectory(SERVER_ID);
+    expect(restored.checkpoint?.workspaces).toEqual(cursor(11));
+    expect([...restored.workspaces.keys()].sort()).toEqual(["w1", "w2"]);
+  });
+
+  it("does not write a wiped host's directory changes queued before the wipe", async () => {
+    const otherServerId = "other-host";
+    const big = (prefix: string) => {
+      const value = withWorkspaces(
+        Array.from({ length: 6 }, (_, index) => `${prefix}${index}`),
+        10,
+      );
+      for (const [id, entry] of value.workspaces) {
+        value.workspaces.set(id, { ...entry, name: "n".repeat(600) });
+      }
+      return value;
+    };
+    const sizing = new MemoryStorage();
+    const sizer = createCache(sizing);
+    sizer.replaceDirectoryBaseline(SERVER_ID, big("b"));
+    await sizer.flush();
+    // Either host's directory fits alone; both together do not.
+    const maxBytes = Math.floor(storedBytes(sizing) * 1.5);
+
+    const storage = new MemoryStorage();
+    const previous = createCache(storage);
+    previous.replaceDirectoryBaseline(SERVER_ID, big("b"));
+    await previous.flush();
+
+    // After a reload, the first write loads the index; a live update for the cached host arrives.
+    const cache = new ReplicaCache(storage, { ...noLegacyCleanup, maxBytes });
+    cache.setHosts([otherServerId, SERVER_ID]);
+    const releaseIndex = deferred();
+    storage.readAllGate = releaseIndex.promise;
+    let loading = false;
+    storage.onReadAll = () => {
+      loading = true;
+    };
+    cache.replaceDirectoryBaseline(otherServerId, big("a"));
+    const first = cache.flush();
+    await expect.poll(() => loading).toBe(true);
+    cache.commitDirectoryMutations(
+      SERVER_ID,
+      [{ kind: "workspace", type: "upsert", id: "b0", value: workspace("b0", "renamed") }],
+      { workspaces: cursor(11), projects: cursor(11) },
+    );
+    storage.readAllGate = null;
+    releaseIndex.resolve();
+    await first;
+    await cache.flush();
+
+    const restored = await createCache(storage).readDirectory(SERVER_ID);
+    // The host is either wholly gone, read cold, or whole: never a cursor over a partial directory.
+    if (restored.checkpoint?.workspaces) expect(restored.workspaces.size).toBe(6);
+  });
 });

@@ -62,6 +62,8 @@ interface AgentSnapshot {
   syncMode?: "snapshot" | "changes";
   syncCursor?: DirectoryCursor;
   syncRemovals: Array<{ id: string; seq: number }>;
+  // The cached agents a changes-only read resumes over, when it resumes from the saved cursor.
+  resumeBase?: ReadonlyMap<string, Agent>;
 }
 
 interface WorkspaceRefreshSnapshot extends WorkspaceDirectorySnapshot {
@@ -121,6 +123,11 @@ export interface DirectoryCheckpointStorage {
     checkpoint?: DirectoryCheckpoint,
   ): void;
   replaceDirectoryBaseline?(serverId: string, directory: CachedDirectory): void;
+  setAgentResume?(
+    serverId: string,
+    cursor: DirectoryCursor | null,
+    agentIds: Iterable<string>,
+  ): void;
 }
 
 export interface RefreshAgentDirectoryInput {
@@ -176,10 +183,13 @@ export class DirectorySync {
   private workspaceGenerationReady: Promise<void> | null = null;
   private resolveWorkspaceGenerationReady: (() => void) | null = null;
   private readonly rejectedAgentSyncGenerations = new Set<string>();
-  // Cached agent rows are a lean projection (no pending permissions, modes, usage or
-  // persistence), so a changes-only read may resume only over agents fetched in this session;
-  // the agent cursor is kept in memory and never persisted.
+  // Where a changes-only agent read resumes: the cursor of this session's last completed read,
+  // over the agents it read, or before one completes, the cursor saved with the cached rows, over
+  // `agentResumeBase`, the complete agents stored with it. The cursor is saved with the agent rows
+  // it describes, in the same cache transaction, and never moves on a live update.
   private agentCursor: DirectoryCursor | null = null;
+  private agentResumeBase: ReadonlyMap<string, Agent> | null = null;
+  private agentDirectoryRead = false;
 
   constructor(
     private readonly serverId: string,
@@ -472,8 +482,15 @@ export class DirectorySync {
       this.agents.commitCached(cached.agents);
       this.workspaces.commitCached(cached);
       if (this.revision === revision) {
+        // Older builds saved an agent cursor here, paired with lean rows.
         const { agents: _lean, ...cursors } = cached.checkpoint ?? {};
         this.cursors = cursors;
+      }
+      if (cached.agentResume && !this.agentDirectoryRead && this.agentCursor === null) {
+        this.agentCursor = cached.agentResume.cursor;
+        this.agentResumeBase = cached.agentResume.agents;
+        // Keeps the saved cursor with the agent rows this session writes before it reads.
+        this.saveAgentCursor();
       }
       this.cacheAccepted = true;
     })();
@@ -553,13 +570,20 @@ export class DirectorySync {
       const skipRows = !persistRows && completion.snapshot.syncMode !== "changes";
       const previousIds = skipRows ? new Set(this.agents.snapshot().keys()) : null;
       const agents = this.commitAgentSnapshot(completion.snapshot, completion.deltas, !skipRows);
-      this.keepAgentCursor(completion.snapshot);
+      this.keepAgentCursor(completion.snapshot, input.filter === undefined);
+      // A refresh that leaves its rows to the directory baseline saves the cursor with them.
+      if (!skipRows) this.saveAgentCursor();
       this.callbacks.markAgentReady();
       return {
         agents,
         subscriptionId: completion.snapshot.subscriptionId,
         ...(previousIds
-          ? { persistSkippedRows: () => this.agents.persistSnapshot(previousIds) }
+          ? {
+              persistSkippedRows: () => {
+                this.agents.persistSnapshot(previousIds);
+                this.saveAgentCursor();
+              },
+            }
           : {}),
       };
     } catch (error) {
@@ -713,10 +737,12 @@ export class DirectorySync {
       throw error;
     }
     this.checkpoints?.replaceDirectoryBaseline?.(this.serverId, {
-      agents: this.agents.snapshot(),
+      // Lean agents painted from the cache since the read would lose their stored runtime state.
+      agents: this.agents.confirmedSnapshot(),
       ...this.workspaces.snapshot(),
       checkpoint: this.cursors,
     });
+    this.saveAgentCursor();
     if (this.getOnlineConnection()) await this.connectWorkspaceLabels();
   }
 
@@ -774,9 +800,22 @@ export class DirectorySync {
     return saved;
   }
 
+  /** The cursor a read sends; resuming from the saved cursor merges over the agents saved with it. */
+  private beginAgentSync(
+    snapshot: AgentSnapshot,
+    includeBackground: boolean,
+  ): Partial<DirectoryCursor> {
+    const syncCursor = this.resolveAgentSyncCursor(includeBackground);
+    if (syncCursor.generation && this.agentResumeBase) snapshot.resumeBase = this.agentResumeBase;
+    return syncCursor;
+  }
+
   private rejectAgentSyncCursor(generation: string): void {
     this.rejectedAgentSyncGenerations.add(generation);
-    if (this.agentCursor?.generation === generation) this.agentCursor = null;
+    if (this.agentCursor?.generation !== generation) return;
+    this.agentCursor = null;
+    this.agentResumeBase = null;
+    this.saveAgentCursor();
   }
 
   private async fetchAgentsPage(
@@ -867,7 +906,9 @@ export class DirectorySync {
         this.assertAgentTransactionCurrent(client, source, transaction);
       }
       const syncCursor =
-        sequenced && cursor === null ? this.resolveAgentSyncCursor(includeBackground) : undefined;
+        sequenced && cursor === null
+          ? this.beginAgentSync(transaction.snapshot, includeBackground)
+          : undefined;
       const query = this.buildAgentPageQuery(input, includeBackground, cursor, syncCursor);
       let payload: FetchAgentsPayload;
       try {
@@ -970,16 +1011,35 @@ export class DirectorySync {
     persistRows: boolean,
   ): Map<string, Agent> {
     return snapshot.syncMode === "changes"
-      ? this.agents.commitChanges(snapshot.entries, snapshot.syncRemovals, deltas)
+      ? this.agents.commitChanges(
+          snapshot.entries,
+          snapshot.syncRemovals,
+          deltas,
+          snapshot.resumeBase,
+        )
       : this.agents.commitSnapshot(snapshot.entries, deltas, persistRows);
   }
 
   // Only a completed read moves the cursor; it also clears an earlier rejection of its generation.
-  private keepAgentCursor(snapshot: AgentSnapshot): void {
+  private keepAgentCursor(snapshot: AgentSnapshot, wholeDirectory: boolean): void {
     if (snapshot.syncCursor) {
       this.agentCursor = snapshot.syncCursor;
       this.rejectedAgentSyncGenerations.delete(snapshot.syncCursor.generation);
     } else if (snapshot.syncMode !== "changes") this.agentCursor = null;
+    // The store now holds what the read gave, so later resumes build on it, not the cache.
+    this.agentResumeBase = null;
+    if (wholeDirectory) this.agentDirectoryRead = true;
+  }
+
+  /**
+   * Saves the agent cursor with the agent rows committed so far. It covers the agents read in
+   * full and, before this session's first read, the cached agents it resumes over; other agent
+   * rows, such as cached agents painted after a read, are deleted with it.
+   */
+  private saveAgentCursor(): void {
+    const agentIds = new Set(this.agents.confirmedSnapshot().keys());
+    for (const agentId of this.agentResumeBase?.keys() ?? []) agentIds.add(agentId);
+    this.checkpoints?.setAgentResume?.(this.serverId, this.agentCursor, agentIds);
   }
 
   private async fetchProjectSnapshot(

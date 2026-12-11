@@ -391,6 +391,103 @@ describe("AgentDirectoryReplica", () => {
     store.clearSession(serverId);
   });
 
+  it("keeps every field of an unchanged agent through a changes-only read", () => {
+    const serverId = "agent-replica-round-trip";
+    const store = useSessionStore.getState();
+    store.initializeSession(serverId, null as unknown as DaemonClient);
+    const replica = new AgentDirectoryReplica(
+      serverId,
+      () => undefined,
+      () => undefined,
+    );
+    const full: AgentSnapshotPayload = {
+      ...payload("everything"),
+      journal: [
+        {
+          id: "00000000-0000-4000-8000-000000000001",
+          sequence: 1,
+          timestamp: "2026-07-17T00:00:30.000Z",
+          text: "note",
+        },
+      ],
+      questions: [
+        {
+          id: "00000000-0000-4000-8000-000000000002",
+          question: "Which?",
+          why: "Because",
+          recommendedDefault: "This",
+          askedAt: "2026-07-17T00:00:40.000Z",
+          askedBy: "agent",
+          status: "open",
+        },
+      ],
+      tasks: [{ text: "task", completed: false, status: "in_progress" }],
+      goalState: {
+        status: "ready",
+        goal: null,
+        observedAt: "2026-07-17T00:00:50.000Z",
+      },
+      hosted: false,
+      createdByAgentId: "creator",
+      permissionWatchedByCreator: true,
+      backgroundWork: [
+        {
+          id: "bg",
+          kind: "command",
+          status: "running",
+          title: "watch",
+          startedAt: "2026-07-17T00:00:10.000Z",
+        },
+      ],
+      profile: { id: "p", name: "Profile" },
+      quotaPausedAt: "2026-07-17T00:00:20.000Z",
+      failedCarrySwitchId: "switch",
+      historyLookup: { switchId: "switch", scope: "all" },
+      usageLimitHold: { stoppedAt: "2026-07-17T00:00:25.000Z", attempts: 1 },
+      workspaceId: "workspace",
+      model: "gpt",
+      defaultModelId: "gpt",
+      features: [{ type: "toggle", id: "fast", label: "Fast", value: true }],
+      thinkingOptionId: "high",
+      status: "running",
+      activeTurn: { turnId: "turn-1", startedAt: "2026-07-17T00:00:55.000Z" },
+      lastUserMessageAt: "2026-07-17T00:00:55.000Z",
+      currentModeId: "plan",
+      availableModes: [{ id: "plan", label: "Plan" }],
+      pendingPermissions: [
+        { id: "perm", provider: "codex", name: "shell", kind: "tool", title: "ls" },
+      ],
+      persistence: { provider: "codex", sessionId: "session" },
+      runtimeInfo: { provider: "codex", sessionId: "session", model: "gpt" },
+      lastUsage: { inputTokens: 10, outputTokens: 5 },
+      lastError: "boom",
+      labels: { team: "a" },
+      requiresAttention: true,
+      attentionReason: "permission",
+      attentionTimestamp: "2026-07-17T00:00:58.000Z",
+      archivedAt: null,
+      providerUnavailable: false,
+    };
+    const agent = () => useSessionStore.getState().sessions[serverId]?.agents.get("agent");
+    replica.commitSnapshot([entry(full)], [], false);
+    const read = agent();
+
+    replica.commitChanges([], [], []);
+    expect(agent()).toEqual(read);
+
+    // A reload resumes over the stored complete agent instead of the store's.
+    store.clearSession(serverId);
+    store.initializeSession(serverId, null as unknown as DaemonClient);
+    const reloaded = new AgentDirectoryReplica(
+      serverId,
+      () => undefined,
+      () => undefined,
+    );
+    reloaded.commitChanges([], [], [], new Map([["agent", read!]]));
+    expect(agent()).toEqual(read);
+    store.clearSession(serverId);
+  });
+
   it("writes pending permissions only when an agent update changes them", () => {
     const serverId = "agent-replica-pending-permissions";
     const store = useSessionStore.getState();

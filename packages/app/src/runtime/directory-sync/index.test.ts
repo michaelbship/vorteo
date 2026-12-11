@@ -2098,6 +2098,254 @@ describe("agent directory pagination and stale cursor recovery", () => {
     directory.dispose();
   });
 
+  it("does not resume over cached agents committed after the cursor's read", async () => {
+    const serverId = "review-late-cache-ghost";
+    const client = new ScriptedAgentClient();
+    let releaseCache!: (
+      value: Awaited<ReturnType<DirectoryCheckpointStorage["readDirectory"]>>,
+    ) => void;
+    const cacheRead = new Promise<Awaited<ReturnType<DirectoryCheckpointStorage["readDirectory"]>>>(
+      (resolve) => {
+        releaseCache = resolve;
+      },
+    );
+    const ghost = createAgent(serverId, "deleted-agent");
+    const directory = connectSequencedDirectory(serverId, client, {
+      readAgent: async () => undefined,
+      readWorkspace: async () => undefined,
+      readDirectory: () => cacheRead,
+      commitDirectoryMutations: () => undefined,
+    });
+    const agents = () => useSessionStore.getState().sessions[serverId]?.agents;
+
+    // An agent screen alone reads the directory without waiting for the cache.
+    client.agentResponses.push(
+      agentPage(serverId, [["agent-a", "A"]], null, {
+        generation: "g",
+        headSeq: 10,
+        mode: "snapshot",
+        removals: [],
+      }),
+    );
+    directory.setAgentRouteDemand(["agent-a"]);
+    await directory.refreshDemand();
+    expect(Array.from(agents()?.keys() ?? [])).toEqual(["agent-a"]);
+
+    // The sidebar asks for the directory later; the cache read lands after the completed read.
+    directory.setDemand({}, true);
+    releaseCache({
+      agents: new Map([[ghost.id, ghost]]),
+      workspaces: new Map(),
+      projects: new Map(),
+    });
+    await expect.poll(() => agents()?.has("deleted-agent")).toBe(true);
+
+    // A reconnect resumes from the cursor; nothing changed, so nothing removes the cached ghost.
+    client.agentResponses.push(
+      agentPage(serverId, [], null, {
+        generation: "g",
+        headSeq: 11,
+        mode: "changes",
+        removals: [],
+      }),
+    );
+    reconnect(directory, client, 2);
+    await directory.refreshDemand();
+    expect(client.agentQueries.at(-1)).toMatchObject({ sync: { generation: "g", afterSeq: 10 } });
+    expect(agents()?.has("deleted-agent")).toBe(false);
+    directory.dispose();
+  });
+
+  function reloadSequencedDirectory(serverId: string, cache: ReplicaCache) {
+    useSessionStore.getState().clearSession(serverId);
+    cache.setHosts([serverId]);
+    const client = new ScriptedAgentClient();
+    return { client, directory: connectSequencedDirectory(serverId, client, cache) };
+  }
+
+  function agentEntry(serverId: string, id: string, fields: Record<string, unknown> = {}) {
+    return {
+      agent: { ...projectAgentSnapshot(createAgent(serverId, id)), title: id, ...fields },
+      project: deriveProjectPlacementFromCwd("/repo"),
+    };
+  }
+
+  it("resumes a reload from the cached agents and their saved cursor", async () => {
+    const serverId = "reload-agent-resume";
+    const sqlite = createSqliteCache();
+    sqlite.cache.setHosts([serverId]);
+    const permission = {
+      id: "permission",
+      provider: "codex" as const,
+      name: "shell",
+      kind: "tool" as const,
+      title: "Run ls",
+    };
+    const first = new ScriptedAgentClient();
+    let directory = connectSequencedDirectory(serverId, first, sqlite.cache);
+    first.agentResponses.push({
+      requestId: "agents",
+      entries: [
+        agentEntry(serverId, "agent-a", {
+          pendingPermissions: [permission],
+          requiresAttention: true,
+          attentionReason: "permission",
+          defaultModelId: "model",
+        }),
+        agentEntry(serverId, "agent-b"),
+      ],
+      pageInfo: { hasMore: false, nextCursor: null, prevCursor: null },
+      sync: { generation: "g", headSeq: 40, mode: "snapshot", removals: [] },
+    });
+    await directory.refreshAgents({ subscribe: {} });
+    const session = () => useSessionStore.getState().sessions[serverId];
+    const read = session()?.agents.get("agent-a");
+    expect(read?.pendingPermissions).toHaveLength(1);
+    await sqlite.cache.flush();
+    directory.dispose();
+
+    // A reload with nothing changed receives no agents, and ends as the full read did.
+    let cache = sqlite.reopen();
+    let reload = reloadSequencedDirectory(serverId, cache);
+    directory = reload.directory;
+    reload.client.agentResponses.push(
+      agentPage(serverId, [], null, {
+        generation: "g",
+        headSeq: 40,
+        mode: "changes",
+        removals: [],
+      }),
+    );
+    await directory.refreshAgents({ subscribe: {} });
+    expect(reload.client.agentQueries[0]).toMatchObject({
+      sync: { generation: "g", afterSeq: 40 },
+      pagedSync: true,
+    });
+    expect(session()?.agents.get("agent-a")).toEqual(read);
+    expect([...(session()?.pendingPermissions.keys() ?? [])]).toEqual(["agent-a:permission"]);
+    expect(session()?.hasHydratedAgents).toBe(true);
+    await cache.flush();
+    directory.dispose();
+
+    // The next reload receives a new agent and a removal.
+    cache = sqlite.reopen();
+    reload = reloadSequencedDirectory(serverId, cache);
+    directory = reload.directory;
+    reload.client.agentResponses.push(
+      agentPage(serverId, [["agent-c", "C"]], null, {
+        generation: "g",
+        headSeq: 42,
+        mode: "changes",
+        removals: [{ id: "agent-b", seq: 41 }],
+      }),
+    );
+    await directory.refreshAgents({ subscribe: {} });
+    expect(reload.client.agentQueries[0]).toMatchObject({
+      sync: { generation: "g", afterSeq: 40 },
+    });
+    expect([...(session()?.agents.keys() ?? [])].sort()).toEqual(["agent-a", "agent-c"]);
+    expect(session()?.agents.get("agent-a")).toEqual(read);
+    directory.dispose();
+  });
+
+  it("saves a refresh's agent cursor only with the baseline that writes its rows", async () => {
+    const serverId = "reload-agent-baseline-window";
+    const sqlite = createSqliteCache();
+    sqlite.cache.setHosts([serverId]);
+    const client = new ScriptedAgentClient();
+    const directory = connectSequencedDirectory(serverId, client, sqlite.cache);
+    client.agentResponses.push(
+      agentPage(serverId, [["agent-a", "A"]], null, {
+        generation: "g",
+        headSeq: 40,
+        mode: "snapshot",
+        removals: [],
+      }),
+    );
+    await directory.refreshAgents({ subscribe: {} });
+    await sqlite.cache.flush();
+    const savedCursor = async () => {
+      const cache = sqlite.reopen();
+      cache.setHosts([serverId]);
+      return (await cache.readDirectory(serverId)).agentResume?.cursor;
+    };
+    expect(await savedCursor()).toEqual({ generation: "g", afterSeq: 40 });
+
+    // A refresh reads every agent again, but leaves their rows to the baseline after workspaces.
+    reconnect(directory, client, 2);
+    const releaseProjects = client.holdProjectFetch();
+    client.agentResponses.push(
+      agentPage(serverId, [["agent-a", "A renamed"]], null, {
+        generation: "g",
+        headSeq: 50,
+        mode: "snapshot",
+        removals: [],
+      }),
+    );
+    const refresh = directory.refreshAll();
+    await expect.poll(() => client.agentQueries.length).toBe(2);
+    await expect.poll(() => client.listProjectsCalls).toBe(1);
+    // A live update and the write timer land before the baseline.
+    client.emit({
+      type: "agent_update",
+      payload: {
+        kind: "upsert",
+        agent: { ...projectAgentSnapshot(createAgent(serverId, "agent-b")), title: "B" },
+        project: deriveProjectPlacementFromCwd("/repo"),
+        generation: "g",
+        seq: 51,
+      },
+    });
+    await sqlite.cache.flush();
+    expect(await savedCursor()).toEqual({ generation: "g", afterSeq: 40 });
+
+    releaseProjects({ requestId: "projects", projects: [] });
+    await refresh;
+    await sqlite.cache.flush();
+    expect(await savedCursor()).toEqual({ generation: "g", afterSeq: 50 });
+    directory.dispose();
+  });
+
+  it("drops a rejected agent cursor from the cache so a reload reads every agent", async () => {
+    const serverId = "reload-agent-rejected";
+    const sqlite = createSqliteCache();
+    sqlite.cache.setHosts([serverId]);
+    const client = new FakeDirectoryClient();
+    const directory = connectSequencedDirectory(serverId, client, sqlite.cache);
+    await completeSequencedRead(directory, client, { generation: "g", headSeq: 5 });
+    await sqlite.cache.flush();
+    const releaseFirst = client.holdAgentFetch();
+    reconnect(directory, client, 2);
+    const attempt = directory.refreshAgents({ subscribe: {} });
+    await expect.poll(() => client.fetchAgentsCalls).toBe(2);
+    directory.connectionChanged({
+      client: client as unknown as DaemonClient,
+      status: "offline",
+      source: { clientGeneration: 1, connectionEpoch: 3 },
+    });
+    releaseFirst({
+      requestId: "agents",
+      entries: [],
+      pageInfo: { hasMore: false, nextCursor: null, prevCursor: null },
+    });
+    await expect(attempt).rejects.toThrow();
+    await sqlite.cache.flush();
+    directory.dispose();
+
+    const reload = reloadSequencedDirectory(serverId, sqlite.reopen());
+    reload.client.agentResponses.push(
+      agentPage(serverId, [], null, {
+        generation: "g",
+        headSeq: 6,
+        mode: "snapshot",
+        removals: [],
+      }),
+    );
+    await reload.directory.refreshAgents({ subscribe: {} });
+    expect(reload.client.agentQueries[0]).toHaveProperty("sync", {});
+    reload.directory.dispose();
+  });
+
   it("resumes from the last read, never from a later live update's sequence", async () => {
     const serverId = "sequenced-agent-live-gap";
     const client = new FakeDirectoryClient();
