@@ -134,6 +134,11 @@ export interface RefreshAgentDirectoryResult {
   subscriptionId: string | null;
 }
 
+interface AgentRefreshCompletion extends RefreshAgentDirectoryResult {
+  // Set when the commit left its replica rows to a directory baseline.
+  persistSkippedRows?: () => void;
+}
+
 export class DirectorySync {
   private readonly agentTransactions = new DirectoryTransactionOwner<
     AgentSnapshot,
@@ -506,7 +511,8 @@ export class DirectorySync {
   private async refreshAgentsInternal(
     input: RefreshAgentDirectoryInput,
     loadDirectoryCache: boolean,
-  ): Promise<RefreshAgentDirectoryResult> {
+    persistRows = true,
+  ): Promise<AgentRefreshCompletion> {
     if (loadDirectoryCache) {
       this.primeAgentTransactionForCacheLoad();
       await this.loadCachedDirectory();
@@ -537,11 +543,19 @@ export class DirectorySync {
         throw new DirectoryRefreshSupersededError("agent completion was superseded");
       }
       this.revision += 1;
-      const agents = this.commitAgentSnapshot(completion.snapshot, completion.deltas);
+      const skipRows = !persistRows && completion.snapshot.syncMode !== "changes";
+      const previousIds = skipRows ? new Set(this.agents.snapshot().keys()) : null;
+      const agents = this.commitAgentSnapshot(completion.snapshot, completion.deltas, !skipRows);
       this.persistAgentCursors(completion.snapshot, completion.deltas);
       this.persistCheckpoint();
       this.callbacks.markAgentReady();
-      return { agents, subscriptionId: completion.snapshot.subscriptionId };
+      return {
+        agents,
+        subscriptionId: completion.snapshot.subscriptionId,
+        ...(previousIds
+          ? { persistSkippedRows: () => this.agents.persistSnapshot(previousIds) }
+          : {}),
+      };
     } catch (error) {
       const deltas = this.agentTransactions.fail(transaction);
       if (deltas) for (const delta of deltas) this.agents.applyDelta(delta);
@@ -680,10 +694,18 @@ export class DirectorySync {
 
   async refreshAll(): Promise<void> {
     this.beginWorkspaceGenerationWait();
-    await Promise.all([
-      this.refreshAgents({ subscribe: {} }),
-      this.refreshWorkspaces({ subscribe: true }),
-    ]);
+    // The baseline below rewrites every agent row, so the agent commit leaves its rows to it.
+    const agents = this.refreshAgentsInternal({ subscribe: {} }, true, false);
+    try {
+      await Promise.all([agents, this.refreshWorkspaces({ subscribe: true })]);
+    } catch (error) {
+      // No baseline follows a failed refresh, so a completed agent commit writes its own rows.
+      void agents.then(
+        (completion) => completion.persistSkippedRows?.(),
+        () => undefined,
+      );
+      throw error;
+    }
     this.checkpoints?.replaceDirectoryBaseline?.(this.serverId, {
       agents: this.agents.snapshot(),
       ...this.workspaces.snapshot(),
@@ -864,9 +886,23 @@ export class DirectorySync {
       this.recordAgentSync(transaction.snapshot, payload.sync);
       const { hasMore, nextCursor } = resolveAgentNextPage(payload.pageInfo as AgentPageInfo);
       if (!hasMore || !nextCursor) break;
+      this.paintAgentPage(client, source, transaction, payload.entries);
       cursor = nextCursor;
       subscribe = undefined;
     }
+  }
+
+  // Paints every page but the last as it arrives; the completion commit applies removals.
+  private paintAgentPage(
+    client: DaemonClient,
+    source: DirectorySourceToken,
+    transaction: DirectoryTransaction<AgentSnapshot, AgentDirectoryDelta>,
+    entries: FetchAgentsEntry[],
+  ): void {
+    if (transaction.snapshot.syncMode === "changes" || !this.hasMatchingSession(client, source)) {
+      return;
+    }
+    this.agents.commitPage(entries, transaction.deltas);
   }
 
   private assertAgentTransactionCurrent(
@@ -922,10 +958,11 @@ export class DirectorySync {
   private commitAgentSnapshot(
     snapshot: AgentSnapshot,
     deltas: readonly AgentDirectoryDelta[],
+    persistRows: boolean,
   ): Map<string, Agent> {
     return snapshot.syncMode === "changes"
       ? this.agents.commitChanges(snapshot.entries, snapshot.syncRemovals, deltas)
-      : this.agents.commitSnapshot(snapshot.entries, deltas);
+      : this.agents.commitSnapshot(snapshot.entries, deltas, persistRows);
   }
 
   private persistAgentCursors(

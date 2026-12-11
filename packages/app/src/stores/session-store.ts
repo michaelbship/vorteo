@@ -451,6 +451,8 @@ export interface SessionState {
 
   // Hydration status
   hasHydratedAgents: boolean;
+  // Agents painted from the cache or an unfinished fetch; removals still wait for hydration.
+  hasAgentDirectorySnapshot: boolean;
   hasHydratedWorkspaces: boolean;
   hasWorkspaceDirectorySnapshot: boolean;
 
@@ -681,6 +683,7 @@ interface SessionStoreActions {
 
   // Hydration
   setHasHydratedAgents: (serverId: string, hydrated: boolean) => void;
+  setHasAgentDirectorySnapshot: (serverId: string, available: boolean) => void;
   setHasHydratedWorkspaces: (serverId: string, hydrated: boolean) => void;
   setHasWorkspaceDirectorySnapshot: (serverId: string, available: boolean) => void;
 
@@ -705,6 +708,7 @@ function createInitialSessionState(
     viewedTimelineSync: null,
     serverInfo: null,
     hasHydratedAgents: false,
+    hasAgentDirectorySnapshot: false,
     hasHydratedWorkspaces: false,
     hasWorkspaceDirectorySnapshot: false,
     isPlayingAudio: false,
@@ -1904,6 +1908,20 @@ export const useSessionStore = create<SessionStore>()(
             sessions: {
               ...prev.sessions,
               [serverId]: { ...session, hasHydratedAgents: hydrated },
+            },
+          };
+        });
+      },
+
+      setHasAgentDirectorySnapshot: (serverId, available) => {
+        set((prev) => {
+          const session = prev.sessions[serverId];
+          if (!session || session.hasAgentDirectorySnapshot === available) return prev;
+          return {
+            ...prev,
+            sessions: {
+              ...prev.sessions,
+              [serverId]: { ...session, hasAgentDirectorySnapshot: available },
             },
           };
         });

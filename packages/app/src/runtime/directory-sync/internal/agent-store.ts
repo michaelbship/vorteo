@@ -22,6 +22,15 @@ function withoutAgent(agentId: string) {
   };
 }
 
+function samePendingPermissions(
+  left: ReadonlyMap<string, PendingPermission>,
+  right: ReadonlyMap<string, PendingPermission>,
+): boolean {
+  if (left.size !== right.size) return false;
+  for (const [key, entry] of left) if (!equal(entry, right.get(key))) return false;
+  return true;
+}
+
 function mergeSnapshotTurn(previous: Agent | undefined, incoming: Agent): Agent {
   if (!previous) return incoming;
   const activeTurn =
@@ -49,6 +58,7 @@ export class AgentStoreProjection {
     for (const [agentId, agent] of this.snapshot()) merged.set(agentId, agent);
     for (const agent of merged.values()) this.publishActivity(agent);
     useSessionStore.getState().setAgents(this.serverId, merged);
+    useSessionStore.getState().setHasAgentDirectorySnapshot(this.serverId, true);
     return merged;
   }
 
@@ -107,6 +117,52 @@ export class AgentStoreProjection {
     };
   }
 
+  /** Applies one page of an unfinished fetch as upserts, exactly as `replaceFetched` will. */
+  upsertFetched(entries: FetchAgentsEntry[]): Array<{ previous?: Agent; agent: Agent }> {
+    const { agents: fetched, pendingPermissions } = buildAgentDirectoryState({
+      serverId: this.serverId,
+      entries,
+    });
+    const store = useSessionStore.getState();
+    const accepted: Array<{ previous?: Agent; agent: Agent }> = [];
+    store.setAgents(this.serverId, (current) => {
+      let next: Map<string, Agent> | null = null;
+      for (const [agentId, fetchedAgent] of fetched) {
+        const existing = current.get(agentId);
+        const merged = mergeSnapshotTurn(existing, fetchedAgent);
+        const agent = existing && equal(existing, merged) ? existing : merged;
+        accepted.push({ previous: existing, agent });
+        if (agent === existing) continue;
+        next ??= new Map(current);
+        next.set(agentId, agent);
+      }
+      return next ?? current;
+    });
+    for (const { agent } of accepted) {
+      if (agent.archivedAt) {
+        clearArchiveAgentPending({ queryClient, serverId: this.serverId, agentId: agent.id });
+      }
+      this.publishActivity(agent);
+    }
+    store.setAgentDetails(this.serverId, (previous) => {
+      let next: Map<string, Agent> | null = null;
+      for (const agentId of fetched.keys()) {
+        if (!previous.has(agentId)) continue;
+        next ??= new Map(previous);
+        next.delete(agentId);
+      }
+      return next ?? previous;
+    });
+    store.setPendingPermissions(this.serverId, (current) => {
+      const next = new Map(current);
+      for (const [key, entry] of current) if (fetched.has(entry.agentId)) next.delete(key);
+      for (const [key, entry] of pendingPermissions) next.set(key, entry);
+      return samePendingPermissions(current, next) ? current : next;
+    });
+    store.setHasAgentDirectorySnapshot(this.serverId, true);
+    return accepted;
+  }
+
   replaceFetched(entries: FetchAgentsEntry[]): Map<string, Agent> {
     const { agents: fetched, pendingPermissions } = buildAgentDirectoryState({
       serverId: this.serverId,
@@ -114,15 +170,20 @@ export class AgentStoreProjection {
     });
     const store = useSessionStore.getState();
     const current = store.sessions[this.serverId]?.agents ?? new Map<string, Agent>();
-    const agents = new Map<string, Agent>();
+    let agents = new Map<string, Agent>();
+    let unchanged = fetched.size === current.size;
     for (const [agentId, fetchedAgent] of fetched) {
       const existing = current.get(agentId);
       const merged = mergeSnapshotTurn(existing, fetchedAgent);
-      agents.set(agentId, existing && equal(existing, merged) ? existing : merged);
+      const agent = existing && equal(existing, merged) ? existing : merged;
+      agents.set(agentId, agent);
+      if (agent !== existing) unchanged = false;
       if (fetchedAgent.archivedAt) {
         clearArchiveAgentPending({ queryClient, serverId: this.serverId, agentId });
       }
     }
+    // Pages already painted these agents; an identical directory keeps the store untouched.
+    if (unchanged) agents = current;
     store.setAgents(this.serverId, agents);
     store.setAgentDetails(this.serverId, (previous) => {
       let next: Map<string, Agent> | null = null;
@@ -136,7 +197,9 @@ export class AgentStoreProjection {
     store.setAgentLastActivityBatch(
       new Map(Array.from(agents.values(), (agent) => [agent.id, agent.lastActivityAt])),
     );
-    store.setPendingPermissions(this.serverId, new Map(pendingPermissions));
+    store.setPendingPermissions(this.serverId, (previous) =>
+      samePendingPermissions(previous, pendingPermissions) ? previous : new Map(pendingPermissions),
+    );
     store.setHasHydratedAgents(this.serverId, true);
     return agents;
   }

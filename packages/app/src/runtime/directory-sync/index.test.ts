@@ -2397,4 +2397,156 @@ describe("agent directory pagination and stale cursor recovery", () => {
     expect(client.lastAgentOptions).not.toHaveProperty("sync");
     directory.dispose();
   });
+
+  it("paints each agent page as it arrives and removes missing agents after the last page", async () => {
+    const serverId = "progressive-agent-pages";
+    serverIds.add(serverId);
+    const pages: Array<(result: AgentFetchResult) => void> = [];
+    class PagedClient extends FakeDirectoryClient {
+      override fetchAgents(options?: unknown): Promise<AgentFetchResult> {
+        this.fetchAgentsCalls += 1;
+        this.lastAgentOptions = options;
+        return new Promise((resolve) => pages.push(resolve));
+      }
+    }
+    const client = new PagedClient();
+    const page = (ids: string[], nextCursor: string | null): AgentFetchResult => ({
+      requestId: "agents",
+      entries: ids.map((id) => ({
+        agent: projectAgentSnapshot(createAgent(serverId, id)),
+        project: deriveProjectPlacementFromCwd("/repo"),
+      })),
+      pageInfo: { hasMore: nextCursor !== null, nextCursor, prevCursor: null },
+    });
+    const agentRows: DirectoryReplicaMutation[] = [];
+    const baselines: string[][] = [];
+    const cachedAgent = createAgent(serverId, "removed-agent");
+    const directory = new DirectorySync(
+      serverId,
+      {
+        onAgentStoppedRunning: () => undefined,
+        markAgentLoading: () => undefined,
+        markAgentReady: () => undefined,
+        markAgentError: () => undefined,
+      },
+      {
+        readAgent: async () => undefined,
+        readWorkspace: async () => undefined,
+        readDirectory: async () => ({
+          agents: new Map([[cachedAgent.id, cachedAgent]]),
+          workspaces: new Map(),
+          projects: new Map(),
+        }),
+        commitDirectoryMutations: (_serverId, mutations) =>
+          agentRows.push(...mutations.filter((mutation) => mutation.kind === "agent")),
+        replaceDirectoryBaseline: (_serverId, cached) =>
+          baselines.push(Array.from(cached.agents.keys()).sort()),
+      },
+    );
+    directory.connectionChanged({
+      client: client as unknown as DaemonClient,
+      status: "online",
+      source: { clientGeneration: 1, connectionEpoch: 1 },
+    });
+    const store = useSessionStore.getState();
+    store.initializeSession(serverId, client as unknown as DaemonClient, 1);
+    store.updateSessionServerInfo(serverId, {
+      serverId,
+      hostname: null,
+      version: "test",
+      features: { workspaceMultiplicity: true },
+    });
+    const session = () => useSessionStore.getState().sessions[serverId];
+
+    const refresh = directory.refreshAll();
+    await expect.poll(() => pages.length).toBe(1);
+    expect(session()?.agents.has("removed-agent")).toBe(true);
+    expect(session()?.hasHydratedAgents).toBe(false);
+
+    pages[0]?.(page(["agent-1"], "cursor-2"));
+    await expect.poll(() => pages.length).toBe(2);
+    expect(session()?.agents.has("agent-1")).toBe(true);
+    expect(session()?.agents.has("removed-agent")).toBe(true);
+    // Folding may use this painted directory; tab reconciliation still waits for hydration.
+    expect(session()?.hasAgentDirectorySnapshot).toBe(true);
+    expect(session()?.hasHydratedAgents).toBe(false);
+
+    pages[1]?.(page(["agent-2"], null));
+    await refresh;
+    expect(Array.from(session()?.agents.keys() ?? []).sort()).toEqual(["agent-1", "agent-2"]);
+    expect(session()?.hasHydratedAgents).toBe(true);
+    expect(agentRows).toEqual([]);
+    expect(baselines).toEqual([["agent-1", "agent-2"]]);
+    directory.dispose();
+  });
+
+  it("keeps a live agent update that is newer than a later page", async () => {
+    const serverId = "progressive-agent-live-update";
+    serverIds.add(serverId);
+    const pages: Array<(result: AgentFetchResult) => void> = [];
+    class PagedClient extends FakeDirectoryClient {
+      override fetchAgents(options?: unknown): Promise<AgentFetchResult> {
+        this.fetchAgentsCalls += 1;
+        this.lastAgentOptions = options;
+        return new Promise((resolve) => pages.push(resolve));
+      }
+    }
+    const client = new PagedClient();
+    const snapshot = (id: string, title: string, updatedAt: string) => ({
+      ...projectAgentSnapshot(createAgent(serverId, id)),
+      title,
+      updatedAt,
+    });
+    const page = (
+      agents: ReturnType<typeof snapshot>[],
+      nextCursor: string | null,
+    ): AgentFetchResult => ({
+      requestId: "agents",
+      entries: agents.map((agent) => ({ agent, project: deriveProjectPlacementFromCwd("/repo") })),
+      pageInfo: { hasMore: nextCursor !== null, nextCursor, prevCursor: null },
+    });
+    const directory = new DirectorySync(serverId, {
+      onAgentStoppedRunning: () => undefined,
+      markAgentLoading: () => undefined,
+      markAgentReady: () => undefined,
+      markAgentError: () => undefined,
+    });
+    directory.connectionChanged({
+      client: client as unknown as DaemonClient,
+      status: "online",
+      source: { clientGeneration: 1, connectionEpoch: 1 },
+    });
+    const store = useSessionStore.getState();
+    store.initializeSession(serverId, client as unknown as DaemonClient, 1);
+    store.updateSessionServerInfo(serverId, {
+      serverId,
+      hostname: null,
+      version: "test",
+      features: { workspaceMultiplicity: true },
+    });
+    const title = (id: string) =>
+      useSessionStore.getState().sessions[serverId]?.agents.get(id)?.title;
+
+    const refresh = directory.refreshAgents({ subscribe: {} });
+    await expect.poll(() => pages.length).toBe(1);
+    pages[0]?.(page([snapshot("agent-1", "Page", "2026-08-26T00:00:01.000Z")], "cursor-2"));
+    await expect.poll(() => pages.length).toBe(2);
+    client.emit({
+      type: "agent_update",
+      payload: {
+        kind: "upsert",
+        agent: snapshot("agent-2", "Live", "2026-08-26T00:00:03.000Z"),
+        project: deriveProjectPlacementFromCwd("/repo"),
+      },
+    });
+    pages[1]?.(page([snapshot("agent-2", "Page", "2026-08-26T00:00:02.000Z")], "cursor-3"));
+    await expect.poll(() => pages.length).toBe(3);
+    expect(title("agent-2")).toBe("Live");
+
+    pages[2]?.(page([snapshot("agent-3", "Page", "2026-08-26T00:00:01.000Z")], null));
+    await refresh;
+    expect(title("agent-2")).toBe("Live");
+    expect(title("agent-3")).toBe("Page");
+    directory.dispose();
+  });
 });

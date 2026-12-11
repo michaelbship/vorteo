@@ -18,6 +18,7 @@ import {
   buildSidebarWorkspaceEntries,
   buildSidebarWorkspacePlacementModel,
   collectManagedWorkspacePlacements,
+  selectSidebarHierarchySessions,
   type SidebarHierarchySession,
   buildSidebarProjectsFromStructure,
   computeSidebarOrderUpdates,
@@ -1066,7 +1067,7 @@ function workerSidebarFixture() {
       [origin.id, origin],
       [execution.id, execution],
     ]),
-    hasHydratedAgents: true,
+    hasAgentDirectory: true,
     client: null,
     isConnected: false,
     supportsWorkspaceTerminals: true,
@@ -1112,7 +1113,7 @@ describe("managed worker sidebar placement", () => {
       ],
     });
     for (const hydrated of [false, true, false, true]) {
-      fixture.session.hasHydratedAgents = hydrated;
+      fixture.session.hasAgentDirectory = hydrated;
       const model = buildSidebarWorkspacePlacementModel({
         projects: fixture.projects,
         managedWorkspaces: collectManagedWorkspacePlacements({
@@ -1391,9 +1392,30 @@ describe("managed worker sidebar placement", () => {
     ]);
     expect(model.workspaces[0]?.managedWorkspaceIds).toEqual(["execution", "nested"]);
   });
+  it("folds workers from cached agents before the authoritative fetch completes", () => {
+    const fixture = workerSidebarFixture();
+    const sessions = selectSidebarHierarchySessions(
+      {
+        srv: {
+          agents: fixture.agents,
+          workspaces: fixture.session.workspaces,
+          hasHydratedAgents: false,
+          hasAgentDirectorySnapshot: true,
+          client: null,
+          serverInfo: null,
+        },
+      },
+      ["srv"],
+    );
+    expect(
+      collectManagedWorkspacePlacements({ projects: fixture.projects, sessions }).map(
+        (placement) => [placement.workspaceKey, placement.parentWorkspaceKey],
+      ),
+    ).toEqual([["srv:execution", "srv:origin"]]);
+  });
   it("retains original placement while the agent directory is incomplete", () => {
     const fixture = workerSidebarFixture();
-    fixture.session.hasHydratedAgents = false;
+    fixture.session.hasAgentDirectory = false;
     expect(
       collectManagedWorkspacePlacements({
         projects: fixture.projects,

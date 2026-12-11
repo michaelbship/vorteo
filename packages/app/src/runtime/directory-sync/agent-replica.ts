@@ -122,6 +122,31 @@ export class AgentDirectoryReplica {
     return accepted;
   }
 
+  /**
+   * Paints one page of an unfinished fetch on top of the live updates buffered so far.
+   * Agents missing from the directory are removed only by `commitSnapshot` after the last page.
+   */
+  commitPage(entries: FetchAgentsEntry[], deltas: readonly AgentDirectoryDelta[]): void {
+    const pageIds = new Set(entries.map((entry) => entry.agent.id));
+    const reconciled = reconcileAgentDirectory({ snapshot: entries, deltas }).filter((entry) =>
+      pageIds.has(entry.agent.id),
+    );
+    for (const { previous, agent } of this.storeProjection.upsertFetched(reconciled)) {
+      if (!this.members.has(agent.id)) {
+        this.members.add(agent.id);
+        this.advance(agent.id);
+      }
+      if (previous?.turn.phase === "open" && agent.turn.phase === "idle") {
+        this.onStoppedRunning(agent.id);
+      }
+    }
+  }
+
+  /** Writes the agent rows a `commitSnapshot(..., false)` skipped; `previousIds` preceded it. */
+  persistSnapshot(previousIds: ReadonlySet<string>): void {
+    this.persist(this.snapshotRows(previousIds, this.storeProjection.snapshot()));
+  }
+
   commitSnapshot(
     entries: FetchAgentsEntry[],
     deltas: readonly AgentDirectoryDelta[],
@@ -151,15 +176,20 @@ export class AgentDirectoryReplica {
         this.onStoppedRunning(agentId);
       }
     }
-    if (persist) {
-      this.persist([
-        ...Array.from(previous.keys())
-          .filter((agentId) => !agents.has(agentId))
-          .map((id): DirectoryReplicaMutation => ({ kind: "agent", type: "delete", id })),
-        ...Array.from(agents.values(), (value) => this.agentUpsert(value)),
-      ]);
-    }
+    if (persist) this.persist(this.snapshotRows(new Set(previous.keys()), agents));
     return agents;
+  }
+
+  private snapshotRows(
+    previousIds: ReadonlySet<string>,
+    agents: ReadonlyMap<string, Agent>,
+  ): DirectoryReplicaMutation[] {
+    return [
+      ...Array.from(previousIds)
+        .filter((agentId) => !agents.has(agentId))
+        .map((id): DirectoryReplicaMutation => ({ kind: "agent", type: "delete", id })),
+      ...Array.from(agents.values(), (value) => this.agentUpsert(value)),
+    ];
   }
 
   commitChanges(

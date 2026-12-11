@@ -296,7 +296,8 @@ export interface SidebarHierarchySession {
   serverId: string;
   agents: ReadonlyMap<string, Agent>;
   workspaces: Map<string, WorkspaceDescriptor>;
-  hasHydratedAgents: boolean;
+  // Cached or partly fetched agents are enough to fold; the next page or hydration corrects it.
+  hasAgentDirectory: boolean;
   client: SessionState["client"];
   isConnected: boolean;
   supportsWorkspaceTerminals: boolean;
@@ -304,7 +305,12 @@ export interface SidebarHierarchySession {
 
 type HierarchySessionSource = Pick<
   SessionState,
-  "agents" | "workspaces" | "hasHydratedAgents" | "client" | "serverInfo"
+  | "agents"
+  | "workspaces"
+  | "hasHydratedAgents"
+  | "hasAgentDirectorySnapshot"
+  | "client"
+  | "serverInfo"
 >;
 
 export function selectSidebarHierarchySessions(
@@ -319,7 +325,7 @@ export function selectSidebarHierarchySessions(
         serverId,
         agents: session.agents,
         workspaces: session.workspaces,
-        hasHydratedAgents: session.hasHydratedAgents,
+        hasAgentDirectory: session.hasHydratedAgents || session.hasAgentDirectorySnapshot,
         client: session.client,
         isConnected: session.client?.isConnected === true,
         supportsWorkspaceTerminals: session.serverInfo?.features?.workspaceTerminals === true,
@@ -341,7 +347,7 @@ export function sidebarHierarchySessionsEqual(
         session.serverId === other.serverId &&
         session.agents === other.agents &&
         session.workspaces === other.workspaces &&
-        session.hasHydratedAgents === other.hasHydratedAgents &&
+        session.hasAgentDirectory === other.hasAgentDirectory &&
         session.client === other.client &&
         session.isConnected === other.isConnected &&
         session.supportsWorkspaceTerminals === other.supportsWorkspaceTerminals
@@ -373,7 +379,7 @@ export function collectManagedWorkspacePlacements(input: {
   );
   const placements: ManagedWorkspacePlacement[] = [];
   for (const session of input.sessions) {
-    if (!session.hasHydratedAgents) continue;
+    if (!session.hasAgentDirectory) continue;
     const presentations = getAgentPresentationIndex(session.agents, session.workspaces);
     const agentsByWorkspace = new Map<string, Agent[]>();
     for (const agent of session.agents.values()) {
