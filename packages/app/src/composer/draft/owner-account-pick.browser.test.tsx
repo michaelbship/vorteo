@@ -24,8 +24,11 @@ const env = vi.hoisted(() => ({
     "gateway-account-studio",
   ],
   snapshot: null as unknown,
-  /** Set by a test: the fake daemon's refusal of a create for an account it no longer has. */
-  refusal: null as string | null,
+  /**
+   * Set by a test: the fake daemon's refusal of a create on an account, in the daemon's own words
+   * (feat/profiles-fix-launch 284e3c8e7: a pressed account is judged first, never another tried).
+   */
+  refusals: {} as Record<string, string>,
   profiles: [
     {
       id: "shared-profile/claude/fable-h",
@@ -50,8 +53,8 @@ const fakeClient = vi.hoisted(
         if (key === "createAgent")
           return async (options: { config: { provider: string; profileId?: string } }) => {
             env.created.push(options);
-            if (env.refusal && !env.providers.includes(options.config.provider))
-              throw new Error(env.refusal);
+            const refusal = env.refusals[options.config.provider];
+            if (refusal) throw new Error(refusal);
             return {
               id: "agent-1",
               provider: options.config.provider,
@@ -344,7 +347,7 @@ beforeEach(() => {
   ];
   standingAccountDecisions.remembered = "run-on-gateway";
   standingAccountDecisions.workspaceDefault = "default-wins";
-  env.refusal = null;
+  env.refusals = {};
   cache = undefined;
 });
 
@@ -535,23 +538,39 @@ describe("the remembered pay-per-use account", () => {
     expect(composer().accountChosenByOwner).toBe(false);
   });
 
-  test("Send on a draft whose remembered gateway has vanished goes nowhere else", async () => {
-    await launchOnGateway();
-    await nextDraft("draft:second");
-    await expect.poll(() => composer().selectedProvider).toBe(GATEWAY);
-    env.providers = env.providers.filter((provider) => provider !== GATEWAY);
-    await renderDraft("draft:second");
-    // The draft stays on the gateway; the app sends the owner's pick and shows the daemon's
-    // answer as it is (the workspace tab reports a create error with its message). The wording
-    // here stands in for the daemon's refusal.
-    env.refusal = "The account Nixy is no longer available. Choose another account.";
+  /** Send on the second draft, standing on the gateway, after the daemon's state has changed. */
+  async function sendRefused(message: string) {
+    env.refusals[GATEWAY] = message;
     env.created.length = 0;
-    await expect(submitDraft()).rejects.toThrow(env.refusal);
+    // The app sends the owner's pick and shows the daemon's answer as it is (the workspace tab
+    // reports a create error with its message); it tries no other account.
+    await expect(submitDraft()).rejects.toThrow(message);
     expect(env.created).toHaveLength(1);
     expect((env.created[0] as { config: Record<string, unknown> }).config).toMatchObject({
       provider: GATEWAY,
       accountChosenByOwner: true,
     });
+  }
+
+  test("Send after the remembered gateway was removed is refused, and nothing launches elsewhere", async () => {
+    await launchOnGateway();
+    await nextDraft("draft:second");
+    await expect.poll(() => composer().selectedProvider).toBe(GATEWAY);
+    env.providers = env.providers.filter((provider) => provider !== GATEWAY);
+    await renderDraft("draft:second");
+    // The draft stays on the gateway (no automatic refill after a standing choice).
+    expect(composer().selectedProvider).toBe(GATEWAY);
+    // A removed account has no label left on the daemon, so it is named by its id.
+    await sendRefused(
+      "The account you picked (gateway-account-studio) isn't available any more. Pick another account.",
+    );
+  });
+
+  test("Send after the remembered gateway was turned off is refused, and nothing launches elsewhere", async () => {
+    await launchOnGateway();
+    await nextDraft("draft:second");
+    await expect.poll(() => composer().selectedProvider).toBe(GATEWAY);
+    await sendRefused("Nixy is turned off.");
   });
 
   test('switch "order-decides": the profile only, the account left to the order', async () => {
