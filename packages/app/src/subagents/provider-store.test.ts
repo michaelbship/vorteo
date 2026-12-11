@@ -1,5 +1,5 @@
 import { DaemonConnectionError } from "@getpaseo/client/internal/daemon-client";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import type { ProviderSubagentDescriptorPayload } from "@getpaseo/protocol/messages";
 import {
   observeProviderSubagentTimeline,
@@ -22,7 +22,29 @@ afterEach(() => {
   });
 });
 
+/** Live child events are kept only while a pane watches the child; this one never loads history. */
+function watchChild(subagentId = SUBAGENT_ID): () => void {
+  return observeProviderSubagentTimeline({
+    client: { fetchProviderSubagentTimeline: () => new Promise<never>(() => undefined) },
+    serverId: SERVER_ID,
+    parentAgentId: PARENT_ID,
+    subagentId,
+    limit: 100,
+    reportError: () => undefined,
+  });
+}
+
+function keepChildWatched(): void {
+  let stopWatching = () => undefined as void;
+  beforeEach(() => {
+    stopWatching = watchChild();
+  });
+  afterEach(() => stopWatching());
+}
+
 describe("provider subagent client store", () => {
+  keepChildWatched();
+
   test("builds a shared stream model from ordered provider updates", () => {
     const subagents = useProviderSubagentStore.getState();
     subagents.applyUpdate(SERVER_ID, {
@@ -498,6 +520,7 @@ describe("provider subagent client store", () => {
 });
 
 describe("projected child history", () => {
+  keepChildWatched();
   const key = providerSubagentKey(SERVER_ID, PARENT_ID, SUBAGENT_ID);
   const timestamp = "2026-09-14T00:00:00.000Z";
   const current = () => useProviderSubagentStore.getState().timelines.get(key)!;
@@ -729,6 +752,115 @@ describe("projected child history", () => {
     expect([...current().tail, ...current().head]).toHaveLength(1);
     expect(JSON.stringify(current()).length).toBeLessThan(1_000_000);
     expect(current().lastSeq).toBe(2000);
+  });
+});
+
+describe("child timeline retention", () => {
+  const timestamp = "2026-12-11T00:00:00.000Z";
+  const keyOf = (subagentId: string) => providerSubagentKey(SERVER_ID, PARENT_ID, subagentId);
+  const textOf = (subagentId: string) => {
+    const timeline = useProviderSubagentStore.getState().timelines.get(keyOf(subagentId));
+    return [...(timeline?.tail ?? []), ...(timeline?.head ?? [])]
+      .map((item) => (item.kind === "assistant_message" ? item.text : ""))
+      .join("");
+  };
+  function stream(subagentId: string, seq: number, value: string) {
+    useProviderSubagentStore.getState().applyUpdate(SERVER_ID, {
+      kind: "timeline",
+      parentAgentId: PARENT_ID,
+      subagentId,
+      provider: "codex",
+      epoch: "e",
+      seq,
+      timestamp,
+      item: { type: "assistant_message", messageId: "m", text: value },
+    });
+  }
+  /** A daemon whose tail read returns everything streamed so far as one projected row. */
+  const daemon = {
+    text: new Map<string, string>(),
+    async fetchProviderSubagentTimeline(_parentAgentId: string, subagentId: string) {
+      const value = daemon.text.get(subagentId) ?? "";
+      return {
+        requestId: "r",
+        parentAgentId: PARENT_ID,
+        subagentId,
+        provider: "codex" as const,
+        epoch: "e",
+        direction: "tail" as const,
+        projection: "projected" as const,
+        reset: false,
+        staleCursor: false,
+        gap: false,
+        window: { minSeq: 1, maxSeq: value.length, nextSeq: value.length + 1 },
+        startCursor: { epoch: "e", seq: 1 },
+        endCursor: { epoch: "e", seq: value.length },
+        hasOlder: false,
+        hasNewer: false,
+        error: null,
+        rows: [
+          {
+            seq: value.length,
+            seqStart: 1,
+            seqEnd: value.length,
+            timestamp,
+            item: { type: "assistant_message" as const, messageId: "m", text: value },
+          },
+        ],
+      };
+    },
+  };
+  function daemonStream(subagentId: string, value: string) {
+    const next = (daemon.text.get(subagentId) ?? "") + value;
+    daemon.text.set(subagentId, next);
+    stream(subagentId, next.length, value);
+  }
+  function open(subagentId: string) {
+    return observeProviderSubagentTimeline({
+      client: daemon,
+      serverId: SERVER_ID,
+      parentAgentId: PARENT_ID,
+      subagentId,
+      limit: 100,
+      reportError: (error) => {
+        throw error;
+      },
+    });
+  }
+
+  test("keeps only watched children's live output and reloads a closed child completely", async () => {
+    daemonStream("watched", "A");
+    let close = open("watched");
+    await expect.poll(() => textOf("watched")).toBe("A");
+    daemonStream("watched", "B");
+    for (const value of ["x", "y", "z"]) daemonStream("unwatched", value);
+    expect(textOf("watched")).toBe("AB");
+    expect(useProviderSubagentStore.getState().timelines.has(keyOf("unwatched"))).toBe(false);
+
+    // A closed child stays for a quick reopen until its output moves on without a watcher.
+    close();
+    expect(textOf("watched")).toBe("AB");
+    daemonStream("watched", "C");
+    expect(useProviderSubagentStore.getState().timelines.has(keyOf("watched"))).toBe(false);
+    close = open("watched");
+    await expect.poll(() => textOf("watched")).toBe("ABC");
+    daemonStream("watched", "D");
+    expect(textOf("watched")).toBe("ABCD");
+    close();
+
+    // Only the most recently closed children stay.
+    for (let index = 0; index < 8; index++) {
+      const subagentId = `recent-${index}`;
+      daemonStream(subagentId, "R");
+      const closeRecent = open(subagentId);
+      await expect.poll(() => textOf(subagentId)).toBe("R");
+      closeRecent();
+    }
+    expect(useProviderSubagentStore.getState().timelines.has(keyOf("watched"))).toBe(false);
+    expect(textOf("recent-0")).toBe("R");
+
+    useProviderSubagentStore.getState().clearTimelines(SERVER_ID);
+    expect(useProviderSubagentStore.getState().timelines.size).toBe(0);
   });
 });
 

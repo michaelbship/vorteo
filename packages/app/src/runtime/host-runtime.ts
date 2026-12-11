@@ -77,6 +77,7 @@ import {
 } from "@/stores/session-store";
 import type { TurnLivenessTransition } from "@/timeline/turn-liveness";
 import { useWorkspaceSetupStore } from "@/stores/workspace-setup-store";
+import { useProviderSubagentStore } from "@/subagents/provider-store";
 import { invalidateCheckoutGitQueriesForServer } from "@/git/query-keys";
 import { queryClient } from "@/data/query-client";
 import { mountMessageQueueClient } from "@/message-queue/runtime";
@@ -2690,6 +2691,7 @@ export class HostRuntimeStore {
   private clearHostReplica(serverId: string): void {
     queryClient.removeQueries({ queryKey: dashboardHistoryKey(serverId) });
     useSessionStore.getState().clearSession(serverId);
+    useProviderSubagentStore.getState().clearTimelines(serverId);
     useWorkspaceSetupStore.getState().clearServer(serverId);
   }
 

@@ -37,6 +37,8 @@ interface ProviderSubagentState {
     parentAgentId: string,
     subagents: ProviderSubagentDescriptorPayload[],
   ): void;
+  /** Drops a host's child timelines when its session is cleared. */
+  clearTimelines(serverId: string): void;
   applyUpdate(
     serverId: string,
     payload: Extract<
@@ -123,6 +125,11 @@ export async function resyncProviderSubagents(
   serverId: string,
 ): Promise<void> {
   const serverPrefix = `${serverId}\0`;
+  // A closed child may have missed output while the feed was down; reopening it refetches.
+  for (const key of retainedTimelines) {
+    if (key.startsWith(serverPrefix)) retainedTimelines.delete(key);
+  }
+  pruneUnwatchedTimelines();
   const parentAgentIds = [...useProviderSubagentStore.getState().trackedParents]
     .filter((key) => key.startsWith(serverPrefix))
     .map((key) => key.slice(serverPrefix.length, -1));
@@ -134,6 +141,51 @@ export async function resyncProviderSubagents(
       ),
     ),
   );
+}
+
+/**
+ * Panes watching each child. Every child's live output reaches every client, so only watched
+ * children, and a few recently closed ones, keep a timeline; opening a child fetches its history.
+ */
+const timelineWatchers = new Map<string, number>();
+/** Closed children whose timeline is still complete, least recently closed first. */
+const retainedTimelines = new Set<string>();
+const RETAINED_TIMELINE_LIMIT = 8;
+
+function watchTimeline(key: string): void {
+  timelineWatchers.set(key, (timelineWatchers.get(key) ?? 0) + 1);
+  retainedTimelines.delete(key);
+}
+
+function unwatchTimeline(key: string): void {
+  const watchers = (timelineWatchers.get(key) ?? 1) - 1;
+  if (watchers > 0) {
+    timelineWatchers.set(key, watchers);
+    return;
+  }
+  timelineWatchers.delete(key);
+  const timeline = useProviderSubagentStore.getState().timelines.get(key);
+  // Without history or with a known gap, the copy is incomplete; reopening refetches instead.
+  if (timeline?.cursor !== undefined && !timeline.needsRefresh) retainedTimelines.add(key);
+  pruneUnwatchedTimelines();
+}
+
+function pruneUnwatchedTimelines(): void {
+  useProviderSubagentStore.setState((state) => {
+    for (const key of retainedTimelines) {
+      if (!state.timelines.has(key)) retainedTimelines.delete(key);
+    }
+    for (const key of retainedTimelines) {
+      if (retainedTimelines.size <= RETAINED_TIMELINE_LIMIT) break;
+      retainedTimelines.delete(key);
+    }
+    const timelines = new Map(
+      [...state.timelines].filter(
+        ([key]) => timelineWatchers.has(key) || retainedTimelines.has(key),
+      ),
+    );
+    return timelines.size === state.timelines.size ? state : { timelines };
+  });
 }
 
 const EMPTY_TIMELINE: ProviderSubagentTimelineState = {
@@ -229,6 +281,17 @@ export const useProviderSubagentStore = create<ProviderSubagentState>((set) => (
       return { descriptors, timelines, hiddenFromTrack };
     });
   },
+  clearTimelines(serverId) {
+    set((state) => {
+      const prefix = `${serverId}\0`;
+      for (const key of retainedTimelines) {
+        if (key.startsWith(prefix)) retainedTimelines.delete(key);
+      }
+      return {
+        timelines: new Map([...state.timelines].filter(([key]) => !key.startsWith(prefix))),
+      };
+    });
+  },
   applyUpdate(serverId, payload) {
     set((state) => {
       if (payload.kind === "upsert") {
@@ -262,6 +325,14 @@ export const useProviderSubagentStore = create<ProviderSubagentState>((set) => (
       }
       const key = providerSubagentKey(serverId, payload.parentAgentId, payload.subagentId);
       const existing = state.timelines.get(key);
+      if (!timelineWatchers.has(key)) {
+        // A closed child's copy would now fall behind; reopening it fetches the current history.
+        if (!existing) return state;
+        retainedTimelines.delete(key);
+        const timelines = new Map(state.timelines);
+        timelines.delete(key);
+        return { timelines };
+      }
       if (existing?.epoch && existing.epoch !== payload.epoch) {
         return state;
       }
@@ -307,6 +378,8 @@ export const useProviderSubagentStore = create<ProviderSubagentState>((set) => (
     set((state) => {
       const key = providerSubagentKey(serverId, payload.parentAgentId, payload.subagentId);
       const existing = state.timelines.get(key);
+      // An older page that lands after its pane closed would start a partial copy.
+      if (!existing && !timelineWatchers.has(key)) return state;
       const current = existing ?? EMPTY_TIMELINE;
       // Normalize optional wire metadata at the child timeline boundary. Legacy
       // notices are complete singleton items; history always comes from a projected host.
@@ -381,6 +454,8 @@ export function observeProviderSubagentTimeline({
   reportError: (error: unknown) => void;
 }): () => void {
   const key = providerSubagentKey(serverId, parentAgentId, subagentId);
+  // Watch before the first read, so live output that arrives meanwhile is kept and merged.
+  watchTimeline(key);
   let active = true;
   let fetching = false;
   const refresh = async () => {
@@ -417,5 +492,6 @@ export function observeProviderSubagentTimeline({
   return () => {
     active = false;
     unsubscribe();
+    unwatchTimeline(key);
   };
 }
