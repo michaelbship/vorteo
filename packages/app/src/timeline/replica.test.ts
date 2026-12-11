@@ -10,7 +10,8 @@ import type { AgentStreamEventPayload } from "@getpaseo/protocol/messages";
 import type { CachedTimeline } from "@/runtime/replica-cache";
 import { selectAgentTimelineState, useSessionStore } from "@/stores/session-store";
 import { useCreateFlowStore, type PendingCreateAttempt } from "@/stores/create-flow-store";
-import type { StreamItem } from "@/types/stream";
+import type { StreamItem, UserMessageItem } from "@/types/stream";
+import type { QueuePresentation } from "@getpaseo/protocol/message-queue";
 import {
   createTimelineReplica,
   createViewedTimelineOwner,
@@ -826,15 +827,20 @@ describe("timeline retention", () => {
       };
     }
 
+    const requests: Array<{ agentId: string; direction: string }> = [];
     function fetch(agentId: string, request: ForwardRequest) {
+      requests.push({ agentId, direction: request.direction });
+      // As the host runtime does: the release epoch is taken when the page is requested.
+      const requestedAtReleaseEpoch = owner?.readReleaseEpoch();
       const response = page(agentId, request);
       owner?.flushStreamAgent(agentId);
-      owner?.applyTimelineResponse(response);
+      owner?.applyTimelineResponse(response, requestedAtReleaseEpoch);
       return Promise.resolve({ hasNewer: false, endCursor: response.endCursor });
     }
 
     return {
       page,
+      requests,
       get subscribed() {
         return subscribed;
       },
@@ -904,26 +910,36 @@ describe("timeline retention", () => {
     }
   }
 
-  function createRetentionWorld() {
+  function createRetentionWorld(options: { connect?: boolean; seed?: CachedTimeline } = {}) {
     useSessionStore.getState().initializeSession(SERVER_ID, null);
     const sqlite = createSqliteCache();
     sqlite.cache.setHosts([SERVER_ID]);
+    if (options.seed) sqlite.cache.commitTimeline(SERVER_ID, options.seed.agentId, options.seed);
+    const commits: string[] = [];
     const daemon = createDaemon();
     const owner = createViewedTimelineOwner({
       serverId: SERVER_ID,
       replica: createTimelineReplica({
         serverId: SERVER_ID,
-        storage: sqlite.cache,
+        storage: {
+          readTimeline: (serverId, agentId) => sqlite.cache.readTimeline(serverId, agentId),
+          commitTimeline: (serverId, agentId, timeline) => {
+            commits.push(agentId);
+            sqlite.cache.commitTimeline(serverId, agentId, timeline);
+          },
+        },
         prepareAgent: async () => undefined,
       }),
       replaceDemandedAgentIds: () => undefined,
       ports: daemon.ports,
     });
     daemon.attach(owner);
-    owner.setConnected(true);
+    if (options.connect !== false) owner.setConnected(true);
     return {
       daemon,
       owner,
+      sqlite,
+      commits,
       close() {
         owner.dispose();
         sqlite.database.close();
@@ -947,6 +963,10 @@ describe("timeline retention", () => {
         messageId: "reply",
       });
       await open(owner, AGENT_ID);
+      useSessionStore.getState().setAgentStreamState(SERVER_ID, AGENT_ID, {
+        taskSnapshot: [{ id: "task", text: "Write tests", completed: false }] as never,
+      });
+      expect(useSessionStore.getState().sessions[SERVER_ID]!.agentTasks.has(AGENT_ID)).toBe(true);
       daemon.deliver(AGENT_ID, {
         seq: 3,
         type: "assistant_message",
@@ -961,6 +981,8 @@ describe("timeline retention", () => {
       await openOtherChats(owner, daemon, 13);
       expect(daemon.subscribed).not.toContain(AGENT_ID);
       expect(loadedRows(AGENT_ID)).toEqual([]);
+      // The checklist derived from the released rows goes with them.
+      expect(useSessionStore.getState().sessions[SERVER_ID]!.agentTasks.has(AGENT_ID)).toBe(false);
 
       // Already on the wire when the subscription ended, and a page requested before release.
       daemon.deliver(AGENT_ID, {
@@ -994,48 +1016,167 @@ describe("timeline retention", () => {
     }
   });
 
-  it("keeps a chat whose rows hold locally stored images", async () => {
+  const image = {
+    id: "local-image",
+    mimeType: "image/png",
+    storageType: "web-indexeddb" as const,
+    storageKey: "local-image",
+    createdAt: 0,
+  };
+  const attachments: UserMessageItem["attachments"] = [
+    {
+      type: "uploaded_file",
+      id: "file-1",
+      fileName: "spec.pdf",
+      mimeType: "application/pdf",
+      size: 10,
+      path: "/tmp/spec.pdf",
+    },
+  ] as UserMessageItem["attachments"];
+  const queue: QueuePresentation = {
+    attachments: [
+      { kind: "file", id: "queued-file", fileName: "notes.md", mimeType: "text/markdown", size: 4 },
+    ],
+  };
+
+  // Neither the daemon nor the replica keeps these, so releasing the chat would lose them.
+  it.each([
+    { name: "locally stored images", presentation: { images: [image] } },
+    { name: "attachments this client sent", presentation: { attachments } },
+    { name: "a delivered queue item's attachments", presentation: { queue } },
+  ])("keeps a chat whose sent message holds $name", async ({ presentation }) => {
     const { daemon, owner, close } = createRetentionWorld();
     try {
       daemon.append(AGENT_ID, {
         seq: 1,
+        type: "user_message",
+        text: "Review this",
+        messageId: "question",
+      });
+      daemon.append(AGENT_ID, {
+        seq: 2,
         type: "assistant_message",
-        text: "Hello",
-        messageId: "hello",
+        text: "Looking.",
+        messageId: "reply",
       });
       await open(owner, AGENT_ID);
-      const image = {
-        id: "local-image",
-        mimeType: "image/png",
-        storageType: "web-indexeddb" as const,
-        storageKey: "local-image",
-        createdAt: 0,
-      };
       const tail = useSessionStore.getState().sessions[SERVER_ID]!.agentStreamTail.get(AGENT_ID)!;
       useSessionStore.getState().setAgentStreamState(SERVER_ID, AGENT_ID, {
-        tail: [
-          ...tail,
-          {
-            kind: "user_message",
-            id: "sent",
-            clientMessageId: "sent",
-            messageId: "sent",
-            text: "Look",
-            timestamp: new Date("2026-12-11T10:00:02.000Z"),
-            images: [image],
-          },
-        ],
+        tail: tail.map(
+          (row): StreamItem =>
+            row.kind === "user_message"
+              ? Object.assign({}, row, { clientMessageId: "sent" }, presentation)
+              : row,
+        ),
       });
+      const sentMessage = () =>
+        [
+          ...(useSessionStore.getState().sessions[SERVER_ID]?.agentStreamTail.get(AGENT_ID) ?? []),
+          ...(useSessionStore.getState().sessions[SERVER_ID]?.agentStreamHead.get(AGENT_ID) ?? []),
+        ].find((row): row is UserMessageItem => row.kind === "user_message");
+      expect(sentMessage()).toMatchObject(presentation);
 
       await openOtherChats(owner, daemon, 14);
       expect(daemon.subscribed).not.toContain("other-00");
       expect(daemon.subscribed).toContain(AGENT_ID);
-      const retained = useSessionStore
-        .getState()
-        .sessions[SERVER_ID]!.agentStreamTail.get(AGENT_ID);
-      expect(
-        retained?.flatMap((row) => (row.kind === "user_message" ? (row.images ?? []) : [])),
-      ).toEqual([image]);
+
+      await open(owner, AGENT_ID);
+      expect(sentMessage()?.text).toBe("Review this");
+      expect(sentMessage()).toMatchObject(presentation);
+    } finally {
+      close();
+    }
+  });
+
+  it("keeps the stored resume range of a chat released before it caught up", async () => {
+    const seed = cachedTimeline();
+    const { daemon, owner, sqlite, close } = createRetentionWorld({ connect: false, seed });
+    try {
+      await sqlite.cache.flush();
+      // Offline: the chat paints from the replica and waits to catch up.
+      const loadedAgentIds = () => owner.listLoadedTimelines().map((chat) => chat.agentId);
+      for (const agentId of [
+        AGENT_ID,
+        ...Array.from({ length: 13 }, (_, index) => `other-${index}`),
+      ]) {
+        owner.replaceVisibleAgentIds("workspace", [agentId]);
+        await expect.poll(loadedAgentIds).toContain(agentId);
+      }
+      expect(loadedAgentIds()).not.toContain(AGENT_ID);
+      await sqlite.cache.flush();
+      // Nothing changed, so the seed it reopens from keeps its range and older history.
+      expect(await sqlite.cache.readTimeline(SERVER_ID, AGENT_ID)).toEqual(seed);
+
+      daemon.append(AGENT_ID, {
+        seq: 4,
+        type: "assistant_message",
+        text: "cached",
+        messageId: "cached",
+      });
+      daemon.append(AGENT_ID, { seq: 5, type: "assistant_message", text: "new", messageId: "new" });
+      owner.setConnected(true);
+      await open(owner, AGENT_ID);
+      expect(daemon.requests.find((request) => request.agentId === AGENT_ID)?.direction).toBe(
+        "after",
+      );
+    } finally {
+      close();
+    }
+  });
+
+  it("does not rewrite a synchronized chat that is unchanged since its last commit", async () => {
+    const { daemon, owner, commits, close } = createRetentionWorld();
+    try {
+      daemon.append(AGENT_ID, { seq: 1, type: "assistant_message", text: "Hi", messageId: "hi" });
+      await open(owner, AGENT_ID);
+      owner.replaceVisibleAgentIds("workspace", []);
+      const committed = commits.length;
+      owner.evict([AGENT_ID]);
+      expect(commits).toHaveLength(committed);
+    } finally {
+      close();
+    }
+  });
+
+  it("drops a page requested before release that lands after the reopened chat caught up", async () => {
+    const { daemon, owner, close } = createRetentionWorld();
+    try {
+      daemon.append(AGENT_ID, { seq: 1, type: "user_message", text: "Q", messageId: "q" });
+      daemon.append(AGENT_ID, { seq: 2, type: "assistant_message", text: "A1", messageId: "a1" });
+      await open(owner, AGENT_ID);
+      // Requested before release (return to tail, a replacement refresh); its answer is late.
+      const requestedAtReleaseEpoch = owner.readReleaseEpoch();
+      const oldTailPage = daemon.page(AGENT_ID, planTimelineTailFetch());
+      await openOtherChats(owner, daemon, 13);
+      expect(daemon.subscribed).not.toContain(AGENT_ID);
+      daemon.append(AGENT_ID, { seq: 3, type: "user_message", text: "Q2", messageId: "q2" });
+      daemon.append(AGENT_ID, { seq: 4, type: "assistant_message", text: "A2", messageId: "a2" });
+      await open(owner, AGENT_ID);
+      const cursor = () =>
+        useSessionStore.getState().sessions[SERVER_ID]?.agentTimelineCursor.get(AGENT_ID)?.endSeq;
+      expect(cursor()).toBe(4);
+
+      owner.flushStreamAgent(AGENT_ID);
+      owner.applyTimelineResponse(oldTailPage, requestedAtReleaseEpoch);
+      expect({ cursor: cursor(), rows: loadedRows(AGENT_ID).length }).toEqual({
+        cursor: 4,
+        rows: 4,
+      });
+    } finally {
+      close();
+    }
+  });
+
+  it("bounds the released chats it guards, keeping the most recent", async () => {
+    const { daemon, owner, close } = createRetentionWorld();
+    try {
+      const released = Array.from({ length: 300 }, (_, index) => `released-${index}`);
+      owner.evict(released);
+      const lateEvent = { seq: 1, type: "assistant_message" as const, text: "late" };
+      daemon.deliver(released[0]!, { ...lateEvent, messageId: "first" });
+      daemon.deliver(released.at(-1)!, { ...lateEvent, messageId: "last" });
+      expect(loadedRows(released[0]!)).toEqual([{ kind: "assistant_message", text: "late" }]);
+      expect(loadedRows(released.at(-1)!)).toEqual([]);
     } finally {
       close();
     }

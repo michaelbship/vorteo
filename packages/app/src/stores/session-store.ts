@@ -1562,6 +1562,8 @@ export const useSessionStore = create<SessionStore>()(
                 ...session,
                 agentStreamTail: withoutAgents(session.agentStreamTail),
                 agentStreamHead: withoutAgents(session.agentStreamHead),
+                // Derived from the rows; repainting the timeline derives it again.
+                agentTasks: withoutAgents(session.agentTasks),
                 agentTimelineCursor: withoutAgents(session.agentTimelineCursor),
                 agentTimelineHasOlder: withoutAgents(session.agentTimelineHasOlder),
                 agentTimelineHasNewer: withoutAgents(session.agentTimelineHasNewer),

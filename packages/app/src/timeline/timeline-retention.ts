@@ -21,9 +21,11 @@ const MAX_CHARACTERS = 16_000_000;
 const TIMELINES_AFTER_EVICTION = 8;
 const CHARACTERS_AFTER_EVICTION = 12_000_000;
 
-/** Fewer loaded timelines than an eviction leaves need no periodic review. */
-export function needsRetentionReview(loadedTimelineCount: number): boolean {
-  return loadedTimelineCount > TIMELINES_AFTER_EVICTION;
+/** Less than an eviction leaves, in timelines and in text, needs no periodic review. */
+export function needsRetentionReview(timelines: readonly LoadedTimeline[]): boolean {
+  if (timelines.length > TIMELINES_AFTER_EVICTION) return true;
+  const characters = timelines.reduce((total, timeline) => total + timeline.characters, 0);
+  return characters > CHARACTERS_AFTER_EVICTION;
 }
 
 /** The least recently visible unprotected timelines to release, once over budget. */
@@ -74,28 +76,60 @@ export interface WorkspaceTabLayouts {
   sheetsByWorkspace: Record<string, readonly SheetTab[]>;
 }
 
+/** A tab a pane showed; a settled tab was still active once the task that focused it ended. */
+interface RecentTab {
+  tabId: string;
+  settled: boolean;
+}
+
 /** Chats whose panels may be mounted, and each pane's recently active tabs, newest first. */
 export interface MountedChats {
   agentIds: ReadonlySet<string>;
-  recentTabIdsByPane: ReadonlyMap<string, readonly string[]>;
+  recentTabsByPane: ReadonlyMap<string, readonly RecentTab[]>;
 }
 
 export const NO_MOUNTED_CHATS: MountedChats = {
   agentIds: new Set(),
-  recentTabIdsByPane: new Map(),
+  recentTabsByPane: new Map(),
 };
 
-// `use-mounted-tab-set.ts` keeps a pane's three most recently active tabs mounted. Its hook sees
-// only rendered focus changes while this sees every store write, so it remembers two more.
+// `use-mounted-tab-set.ts` keeps a pane's three most recently rendered active tabs mounted. React
+// renders every focus that is still current when its task ends, but not a focus replaced within
+// the same task, so only settled tabs can push an older tab out of its set. Two more than its
+// cap keep a margin.
 const REMEMBERED_TABS_PER_PANE = 5;
 
-/** A superset of the chats that workspace panes and sheets keep mounted. */
+/** The pane's recent tabs once `active` shows, keeping each until enough settled tabs follow it. */
+function recordRecentTabs(
+  previous: readonly RecentTab[],
+  open: ReadonlySet<string>,
+  active: string | undefined,
+  settle: boolean,
+): RecentTab[] {
+  const current = previous[0];
+  const settled = settle || (current?.tabId === active && current.settled);
+  const earlier = previous.filter((recent) => recent.tabId !== active && open.has(recent.tabId));
+  const recent: RecentTab[] = [];
+  let newerSettled = 0;
+  for (const entry of active ? [{ tabId: active, settled }, ...earlier] : earlier) {
+    if (newerSettled >= REMEMBERED_TABS_PER_PANE) break;
+    recent.push(entry);
+    if (entry.settled) newerSettled += 1;
+  }
+  return recent;
+}
+
+/**
+ * A superset of the chats that workspace panes and sheets keep mounted. Record every layout
+ * write; once the task that wrote it has ended, record the layout again as `settled`.
+ */
 export function recordMountedChats(
   previous: MountedChats,
   layouts: WorkspaceTabLayouts,
+  options: { settled?: boolean } = {},
 ): MountedChats {
   const agentIds = new Set<string>();
-  const recentTabIdsByPane = new Map<string, readonly string[]>();
+  const recentTabsByPane = new Map<string, readonly RecentTab[]>();
   for (const [workspaceKey, layout] of Object.entries(layouts.layoutByWorkspace)) {
     const agentIdByTabId = new Map<string, string>();
     for (const tab of collectAllTabs(layout.root)) {
@@ -107,12 +141,14 @@ export function recordMountedChats(
       // A pane without a valid focus shows its first tab.
       const active =
         pane.focusedTabId && open.has(pane.focusedTabId) ? pane.focusedTabId : pane.tabIds[0];
-      const earlier = (previous.recentTabIdsByPane.get(paneKey) ?? []).filter(
-        (tabId) => tabId !== active && open.has(tabId),
+      const recent = recordRecentTabs(
+        previous.recentTabsByPane.get(paneKey) ?? [],
+        open,
+        active,
+        options.settled === true,
       );
-      const recent = (active ? [active, ...earlier] : earlier).slice(0, REMEMBERED_TABS_PER_PANE);
-      recentTabIdsByPane.set(paneKey, recent);
-      for (const tabId of recent) {
+      recentTabsByPane.set(paneKey, recent);
+      for (const { tabId } of recent) {
         const agentId = agentIdByTabId.get(tabId);
         if (agentId) agentIds.add(agentId);
       }
@@ -121,5 +157,5 @@ export function recordMountedChats(
   for (const sheets of Object.values(layouts.sheetsByWorkspace)) {
     for (const { tab } of sheets) if (tab.target.kind === "agent") agentIds.add(tab.target.agentId);
   }
-  return { agentIds, recentTabIdsByPane };
+  return { agentIds, recentTabsByPane };
 }
