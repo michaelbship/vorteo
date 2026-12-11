@@ -85,3 +85,39 @@ export class AgentDirectory {
       .filter((agent) => this.deps.isProviderVisible(agent.provider));
   }
 }
+
+/**
+ * Keeps the rest of one paged directory read, keyed by the cursor its last page issued, so
+ * later pages are served from the projection the first page sorted instead of projecting the
+ * whole directory again. Reads expire and the oldest are dropped, so abandoned reads do not leak.
+ */
+export class AgentDirectoryPages<T> {
+  private readonly reads = new Map<string, { entries: T[]; expiresAt: number }>();
+
+  constructor(private readonly options: { ttlMs: number; maxReads: number }) {}
+
+  take(key: string): T[] | null {
+    this.prune();
+    const read = this.reads.get(key);
+    if (!read) return null;
+    this.reads.delete(key);
+    return read.entries;
+  }
+
+  keep(key: string, entries: T[]): void {
+    this.prune();
+    this.reads.delete(key);
+    this.reads.set(key, { entries, expiresAt: Date.now() + this.options.ttlMs });
+    for (const oldest of this.reads.keys()) {
+      if (this.reads.size <= this.options.maxReads) break;
+      this.reads.delete(oldest);
+    }
+  }
+
+  private prune(): void {
+    const now = Date.now();
+    for (const [key, read] of this.reads) {
+      if (read.expiresAt <= now) this.reads.delete(key);
+    }
+  }
+}

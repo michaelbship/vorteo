@@ -62,7 +62,7 @@ import {
   OwnerCommandRefusal,
   type OwnerCommandService,
 } from "./owner-command/owner-command-service.js";
-import { AgentDirectory } from "./agent/directory.js";
+import { AgentDirectory, AgentDirectoryPages } from "./agent/directory.js";
 import { ConnectedHostSession } from "./connected-hosts/index.js";
 import type { ConnectedHosts } from "./connected-hosts/index.js";
 import { searchTimeline } from "./agent/chat-search/index.js";
@@ -8363,6 +8363,74 @@ export class Session {
     };
   }
 
+  private readFetchAgents(request: FetchAgentsRequestMessage) {
+    // Active-scope reads already place every agent, so paging a kept projection is cheaper
+    // there; other paged reads stop after their page as before.
+    if (request.page && request.scope === "active" && (!request.sync || request.pagedSync)) {
+      return this.readFetchAgentsPage(request);
+    }
+    return request.sync
+      ? this.readAgentDirectorySync(request)
+      : this.listFetchAgentsEntries(request);
+  }
+
+  // Later pages of a paged read come from the projection its first page sorted.
+  private readonly agentPages = new AgentDirectoryPages<FetchAgentsResponseEntry>({
+    ttlMs: 30_000,
+    maxReads: 4,
+  });
+
+  /**
+   * One page of a paged `fetch_agents` read. The first page projects and sorts the whole
+   * directory once and keeps the rest for the cursor it issues; a continuation whose read
+   * expired projects what follows its cursor again. With `pagedSync`, a first page carrying
+   * `sync` pages the sequenced read and returns its `sync` metadata on that page only.
+   */
+  private async readFetchAgentsPage(request: FetchAgentsRequestMessage): Promise<{
+    entries: FetchAgentsResponseEntry[];
+    pageInfo: FetchAgentsResponsePageInfo;
+    sync?: FetchAgentsResponsePayload["sync"];
+  }> {
+    const sort = this.agentsPager.normalizeSort(request.sort);
+    const readKey = JSON.stringify([
+      request.scope ?? null,
+      request.includeBackground === true,
+      request.filter ?? null,
+      sort,
+    ]);
+    const cursorToken = request.page?.cursor;
+    let entries = cursorToken ? this.agentPages.take(`${readKey}\n${cursorToken}`) : null;
+    let sync: FetchAgentsResponsePayload["sync"];
+    if (!entries && request.sync && !cursorToken) {
+      const read = await this.readAgentDirectorySync(request);
+      entries = read.entries.sort((left, right) =>
+        this.agentsPager.compare(left.agent, right.agent, sort),
+      );
+      sync = read.sync;
+    } else if (!entries) {
+      entries = (
+        await this.listFetchAgentsEntries({
+          ...request,
+          page: { limit: Number.MAX_SAFE_INTEGER, cursor: cursorToken },
+        })
+      ).entries;
+    }
+
+    const limit = request.page?.limit ?? 200;
+    const pagedEntries = entries.slice(0, limit);
+    const hasMore = entries.length > limit;
+    const nextCursor =
+      hasMore && pagedEntries.length > 0
+        ? this.agentsPager.encode(pagedEntries[pagedEntries.length - 1].agent, sort)
+        : null;
+    if (nextCursor) this.agentPages.keep(`${readKey}\n${nextCursor}`, entries.slice(limit));
+    return {
+      entries: pagedEntries,
+      pageInfo: { nextCursor, prevCursor: cursorToken ?? null, hasMore },
+      ...(sync ? { sync } : {}),
+    };
+  }
+
   private readonly agentsPager = new SortablePager<
     AgentSnapshotPayload,
     FetchAgentsRequestSort["key"]
@@ -9062,9 +9130,7 @@ export class Session {
         this.refreshObservationProducers();
       }
 
-      const payload = request.sync
-        ? await this.readAgentDirectorySync(request)
-        : await this.listFetchAgentsEntries(request);
+      const payload = await this.readFetchAgents(request);
       const snapshotUpdatedAtByAgentId = new Map<string, number>();
       for (const entry of payload.entries) {
         const parsedUpdatedAt = Date.parse(entry.agent.updatedAt);

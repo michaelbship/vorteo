@@ -4348,6 +4348,42 @@ test("rejects internal workspace creation and internal listings before sending o
   expect(olderMock.sent).toHaveLength(0);
 });
 
+test("sends a paged sequenced agent read only to hosts that page it", async () => {
+  const query = { scope: "active" as const, page: { limit: 15 }, sync: {}, pagedSync: true };
+  const connectWith = async (features: Record<string, boolean>) => {
+    const mock = createMockTransport();
+    const client = new DaemonClient({
+      url: "ws://test",
+      clientId: "clsk_unit_test",
+      logger: createMockLogger(),
+      reconnect: { enabled: false },
+      transportFactory: () => mock.transport,
+    });
+    clients.push(client);
+    const connectPromise = client.connect();
+    mock.triggerOpen({ features });
+    await connectPromise;
+    return { client, mock };
+  };
+
+  // An older host would drop pagedSync and answer with the whole directory in one frame.
+  const older = await connectWith({});
+  expect(older.client.supportsAgentDirectoryPagedSync()).toBe(false);
+  await expect(older.client.fetchAgents(query)).rejects.toThrow(
+    "Update the host to page sequenced agent reads.",
+  );
+  await expect(older.client.observeAgents(query).ready).rejects.toThrow(
+    "Update the host to page sequenced agent reads.",
+  );
+  expect(older.mock.sent).toHaveLength(0);
+
+  const current = await connectWith({ agentDirectoryPagedSync: true });
+  void current.client.fetchAgents(query).catch(() => undefined);
+  expect(current.mock.sent.map((frame) => parseSentFrame(frame))).toEqual([
+    expect.objectContaining({ type: "fetch_agents_request", ...query }),
+  ]);
+});
+
 test("sends structured attachments with create_agent_request", async () => {
   const logger = createMockLogger();
   const mock = createMockTransport();

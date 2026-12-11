@@ -1854,6 +1854,11 @@ export const FetchAgentsRequestMessageSchema = z.object({
     .optional(),
   // COMPAT(directorySync): added in v0.3.x, remove optional after 2027-02-12.
   sync: DirectorySyncRequestSchema.optional(),
+  // COMPAT(agentDirectoryPagedSync): added 2026-12-11, remove gate after 2027-06-11.
+  // With `sync` on a first page, the sequenced read honours `page`; an older daemon
+  // would drop this and answer with one unpaginated frame, so clients send it only when
+  // `server_info.features.agentDirectoryPagedSync` is true.
+  pagedSync: z.boolean().optional(),
 });
 
 const WorkspaceStateBucketSchema = z.enum([
@@ -4834,6 +4839,8 @@ export const ServerInfoStatusPayloadSchema = z
         providersSnapshotCwd: z.boolean().optional(),
         // COMPAT(directorySync): added in v0.3.x, remove gate after 2027-02-12.
         directorySync: z.boolean().optional(),
+        // COMPAT(agentDirectoryPagedSync): added 2026-12-11, remove gate after 2027-06-11.
+        agentDirectoryPagedSync: z.boolean().optional(),
         // COMPAT(workspaceLabels): added in v0.5.0, remove after 2027-08-14.
         workspaceLabels: z.boolean().optional(),
         workspaceLabelNeutralColors: z.boolean().optional(),

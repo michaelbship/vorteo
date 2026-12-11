@@ -3878,6 +3878,138 @@ test("active-scoped fetch_agents pages within active scope instead of global his
   expect(secondPage.pageInfo.hasMore).toBe(false);
 });
 
+function createPagedAgentDirectory(count: number) {
+  const session = createSessionForWorkspaceTests();
+  const now = "2026-03-01T12:00:00.000Z";
+  const project = createPersistedProjectRecord({
+    projectId: "proj-paged",
+    rootPath: "/tmp/paged",
+    kind: "non_git",
+    displayName: "paged",
+    createdAt: now,
+    updatedAt: now,
+  });
+  const workspace = createPersistedWorkspaceRecord({
+    workspaceId: "ws-paged",
+    projectId: project.projectId,
+    cwd: "/tmp/paged",
+    kind: "directory",
+    displayName: "paged",
+    createdAt: now,
+    updatedAt: now,
+  });
+  const agents = Array.from({ length: count }, (_, index) =>
+    makeAgent({
+      id: `agent-${index}`,
+      cwd: "/tmp/paged",
+      workspaceId: "ws-paged",
+      status: "idle",
+      updatedAt: new Date(Date.parse(now) - index * 60_000).toISOString(),
+    }),
+  );
+  const directory = { agents, projections: 0 };
+  const emitted: SessionOutboundMessage[] = [];
+  session.projectRegistry.list = async () => [project];
+  session.projectRegistry.get = async () => project;
+  session.workspaceRegistry.list = async () => [workspace];
+  session.listAgentPayloads = async () => {
+    directory.projections += 1;
+    return directory.agents.map((agent) => ({ ...agent }));
+  };
+  session.emit = (message) => {
+    if (isSessionOutboundMessage(message)) emitted.push(message);
+  };
+  const read = async (request: Record<string, unknown>) => {
+    await session.handleMessage({
+      type: "fetch_agents_request",
+      requestId: `read-${emitted.length}`,
+      scope: "active",
+      includeBackground: true,
+      ...request,
+    });
+    const message = emitted.at(-1);
+    if (message?.type !== "fetch_agents_response") throw new Error("no fetch_agents_response");
+    return message.payload;
+  };
+  const readAllPages = async (
+    first: Record<string, unknown>,
+    limit: number,
+    afterFirstPage?: () => void,
+  ) => {
+    const pages = [await read({ ...first, page: { limit } })];
+    afterFirstPage?.();
+    while (pages.at(-1)!.pageInfo.nextCursor) {
+      pages.push(await read({ page: { limit, cursor: pages.at(-1)!.pageInfo.nextCursor } }));
+    }
+    return pages;
+  };
+  return { session, directory, read, readAllPages };
+}
+
+test("a paged fetch_agents read projects the directory once and pages as before", async () => {
+  const { session, directory, readAllPages } = createPagedAgentDirectory(7);
+
+  const pages = await readAllPages({}, 3);
+
+  expect(directory.projections).toBe(1);
+  expect(pages.map((page) => agentIdsFromEntries(page.entries))).toEqual([
+    ["agent-0", "agent-1", "agent-2"],
+    ["agent-3", "agent-4", "agent-5"],
+    ["agent-6"],
+  ]);
+  expect(pages.some((page) => "sync" in page)).toBe(false);
+  // Each page matches what a page-by-page projection of the same directory returns.
+  for (const page of pages) {
+    const { requestId: _requestId, ...served } = page;
+    expect(served).toEqual(
+      await session.listFetchAgentsEntries({
+        type: "fetch_agents_request",
+        requestId: "expected",
+        scope: "active",
+        includeBackground: true,
+        page: {
+          limit: 3,
+          ...(page.pageInfo.prevCursor ? { cursor: page.pageInfo.prevCursor } : {}),
+        },
+      }),
+    );
+  }
+});
+
+test("a paged sequenced read returns a cursor that later resumes with only changed agents", async () => {
+  const { directory, read, readAllPages } = createPagedAgentDirectory(7);
+
+  // One agent changes while the client pages, after the first page was served.
+  const pages = await readAllPages({ sync: {}, pagedSync: true }, 3, () => {
+    directory.agents[4] = { ...directory.agents[4], title: "changed while paging" };
+  });
+  expect(pages.map((page) => agentIdsFromEntries(page.entries))).toEqual([
+    ["agent-0", "agent-1", "agent-2"],
+    ["agent-3", "agent-4", "agent-5"],
+    ["agent-6"],
+  ]);
+  expect(directory.projections).toBe(1);
+  const cursor = pages[0].sync!;
+  expect(cursor).toMatchObject({ mode: "snapshot", removals: [] });
+  expect(pages.slice(1).some((page) => "sync" in page)).toBe(false);
+
+  // Another changes and one is removed after the read finished.
+  directory.agents[1] = { ...directory.agents[1], title: "changed later" };
+  directory.agents.splice(6, 1);
+
+  const resumed = await read({
+    sync: { generation: cursor.generation, afterSeq: cursor.headSeq },
+    pagedSync: true,
+    page: { limit: 3 },
+  });
+  expect(resumed.sync).toMatchObject({
+    mode: "changes",
+    removals: [{ id: "agent-6", seq: expect.any(Number) }],
+  });
+  expect(agentIdsFromEntries(resumed.entries)).toEqual(["agent-1", "agent-4"]);
+  expect(resumed.pageInfo.hasMore).toBe(false);
+});
+
 test("legacy unscoped fetch_agents keeps global workspace behavior", async () => {
   const session = createSessionForWorkspaceTests();
   const legacyRoot = path.resolve("/tmp/legacy");

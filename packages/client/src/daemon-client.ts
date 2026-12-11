@@ -1593,6 +1593,7 @@ function buildFetchAgentsRequest(
     ...(options?.page ? { page: options.page } : {}),
     ...(options?.subscribe ? { subscribe: options.subscribe } : {}),
     ...(options?.sync ? { sync: options.sync } : {}),
+    ...(options?.pagedSync ? { pagedSync: true } : {}),
     ...(options?.includeBackground !== undefined
       ? { includeBackground: options.includeBackground }
       : {}),
@@ -2939,6 +2940,9 @@ export class DaemonClient {
         if (query.type === "workspace.setup.subscribe.request")
           this.requireWorkspaceSetupObservation();
         if (query.type === "plugin.rpc.subscribe.request") this.requirePluginSubscriptions();
+        // Checked on every start: a restored subscription may reach an older daemon.
+        if (query.type === "fetch_agents_request" && query.pagedSync)
+          this.requireAgentDirectoryPagedSync();
         const requestId = this.createRequestId(options?.requestId);
         const request = SessionInboundMessageSchema.parse({ ...query, requestId });
         try {
@@ -3040,6 +3044,7 @@ export class DaemonClient {
   ): Promise<FetchAgentsPayload & { subscription?: OwnedSubscription<FetchAgentsPayload> }> {
     if (options?.includeBackground || options?.filter?.includeBackground)
       this.requireBackgroundWorkspaces();
+    if (options?.pagedSync) this.requireAgentDirectoryPagedSync();
     if (options?.subscribe) {
       if (options.subscribe.subscriptionId !== undefined)
         throw new Error("Subscription IDs are assigned by the host");
@@ -3775,6 +3780,18 @@ export class DaemonClient {
 
   supportsBackgroundWorkspaces(): boolean {
     return this.lastServerInfoMessage?.features?.backgroundWorkspaces === true;
+  }
+
+  // COMPAT(agentDirectoryPagedSync): added 2026-12-11, remove gate after 2027-06-11.
+  // An older daemon drops `pagedSync` and answers `sync` with the whole directory in one frame.
+  private requireAgentDirectoryPagedSync(): void {
+    if (!this.supportsAgentDirectoryPagedSync()) {
+      throw new Error("Update the host to page sequenced agent reads.");
+    }
+  }
+
+  supportsAgentDirectoryPagedSync(): boolean {
+    return this.lastServerInfoMessage?.features?.agentDirectoryPagedSync === true;
   }
 
   async createAgent(options: CreateAgentRequestOptions): Promise<AgentSnapshotPayload> {

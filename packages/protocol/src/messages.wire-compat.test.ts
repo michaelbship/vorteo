@@ -3,6 +3,7 @@ import { z } from "zod";
 import { UsageLimitHoldSchema } from "./usage-limit.js";
 import {
   CreateAgentRequestMessageSchema,
+  FetchAgentsRequestMessageSchema,
   MutableDaemonConfigSchema,
   MutableDaemonConfigPatchSchema,
   UsageReportEntrySchema,
@@ -852,6 +853,40 @@ test("history lookup fields stay optional in both directions", () => {
   const response = {
     type: "agent.history_lookup.disable.response",
     payload: { requestId: "request", agentId: "agent", accepted: true, error: null },
+  };
+  expect(SessionOutboundMessageSchema.parse(response)).toEqual(response);
+});
+
+test("a paged sequenced agent read is an optional request field behind a server feature", () => {
+  const firstPage = {
+    type: "fetch_agents_request",
+    requestId: "request",
+    scope: "active",
+    includeBackground: true,
+    page: { limit: 15 },
+    sync: {},
+    pagedSync: true,
+  };
+  expect(SessionInboundMessageSchema.parse(firstPage)).toEqual(firstPage);
+  // An older daemon drops the field and reads `sync` unpaginated, so clients gate on the feature.
+  const { pagedSync: _paged, ...older } = firstPage;
+  expect(FetchAgentsRequestMessageSchema.omit({ pagedSync: true }).parse(firstPage)).toEqual(older);
+  expect(SessionInboundMessageSchema.parse(older)).toEqual(older);
+  const info = { status: "server_info", serverId: "server", hostname: null, version: null };
+  expect(
+    ServerInfoStatusPayloadSchema.parse({ ...info, features: { agentDirectoryPagedSync: true } })
+      .features,
+  ).toEqual({ agentDirectoryPagedSync: true });
+  expect(ServerInfoStatusPayloadSchema.parse({ ...info, features: {} }).features).toEqual({});
+  // The page that answers it carries the existing optional `sync` metadata.
+  const response = {
+    type: "fetch_agents_response",
+    payload: {
+      requestId: "request",
+      entries: [],
+      pageInfo: { nextCursor: "next", prevCursor: null, hasMore: true },
+      sync: { generation: "g:background", headSeq: 355, mode: "snapshot", removals: [] },
+    },
   };
   expect(SessionOutboundMessageSchema.parse(response)).toEqual(response);
 });
