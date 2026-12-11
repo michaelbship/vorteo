@@ -8,7 +8,10 @@ import { Session } from "./session.js";
 import { OWNER_PERMISSIONS } from "./authorization/index.js";
 import { AgentManager } from "./agent/agent-manager.js";
 import { AgentStorage } from "./agent/agent-storage.js";
-import { readProfileRouteFacts } from "./agent/account-order/profile-facts.js";
+import {
+  PROFILE_ROUTE_DEADLINE_MS,
+  readProfileRouteFacts,
+} from "./agent/account-order/profile-facts.js";
 import type { AccountOrderTurnOptions } from "./agent/account-order/owner-send.js";
 import type { AccountOrderReading } from "./agent/account-order/shared-order.js";
 import { createTestAgentClient } from "./test-utils/fake-agent-client.js";
@@ -122,6 +125,8 @@ interface SessionSetup {
   library: ProfileLibrary | undefined;
   workflow: Record<string, unknown>;
   profileId: string;
+  /** As bootstrap wires it: waits for the named accounts' catalogs (wait: true). */
+  readCatalog?: (input: { cwd: string; providers: string[] }) => Promise<readonly unknown[]>;
 }
 
 const plannerSetup: SessionSetup = {
@@ -134,7 +139,13 @@ const plannerSetup: SessionSetup = {
 async function launchFromSession(
   clientType: "mobile" | "cli",
   setup = plannerSetup,
-  options: { asWorkerOfOwnerLaunch?: boolean; reportFailures?: boolean } = {},
+  options: {
+    asWorkerOfOwnerLaunch?: boolean;
+    reportFailures?: boolean;
+    /** Runs beside the owner's create request (to move fake time while the launch waits). */
+    whileLaunching?: () => Promise<void>;
+    infoLogged?: unknown[][];
+  } = {},
 ) {
   const workdir = mkdtempSync(path.join(tmpdir(), "session-profile-route-"));
   const cwd = path.join(workdir, "project");
@@ -143,7 +154,7 @@ async function launchFromSession(
     child: () => logger,
     trace: vi.fn(),
     debug: vi.fn(),
-    info: vi.fn(),
+    info: vi.fn((...args: unknown[]) => options.infoLogged?.push(args)),
     warn: vi.fn(),
     error: vi.fn(),
   };
@@ -246,15 +257,19 @@ async function launchFromSession(
           choices,
           cwd: factsCwd,
           explicitAccount,
+          readCatalog: setup.readCatalog as never,
         }),
     } as ConstructorParameters<typeof Session>[0]);
 
-    await session.handleMessage({
-      type: "create_agent_request",
-      requestId: "req-owner-planner",
-      config: { provider: "claude-work", cwd, profileId: setup.profileId },
-      attachments: [],
-    });
+    await Promise.all([
+      session.handleMessage({
+        type: "create_agent_request",
+        requestId: "req-owner-planner",
+        config: { provider: "claude-work", cwd, profileId: setup.profileId },
+        attachments: [],
+      }),
+      options.whileLaunching?.(),
+    ]);
     if (options.asWorkerOfOwnerLaunch) {
       // The owner's thread then creates a worker through the same session, as a subagent does.
       const [parent] = agentManager.listAgents();
@@ -410,4 +425,106 @@ test("with no profile list served, an id only the list knows is refused clearly"
   expect(outcome.created).toBe(0);
   expect(outcome.failures).toHaveLength(1);
   expect(JSON.stringify(outcome.failures)).toContain("Selected profile not found.");
+});
+
+// Just after a daemon start (or in a folder not read yet) every enabled account's catalog is
+// "loading" until its warm-up ends; bootstrap's readCatalog waits for the warm-up (wait: true).
+function loadingEntry(provider: string) {
+  return { ...entry(provider), status: "loading", models: [] };
+}
+function withCatalog(readProviders: () => Promise<unknown[]>): AccountOrderTurnOptions {
+  return { ...turns, readProviders } as unknown as AccountOrderTurnOptions;
+}
+
+test("a catalog still loading at the launch is waited for, then the launch is routed", async () => {
+  const asked: string[][] = [];
+  const created = await launchFromSession("mobile", {
+    ...plannerSetup,
+    turns: withCatalog(async () => [loadingEntry("claude-work"), loadingEntry("claude-home")]),
+    readCatalog: async ({ providers: wanted }) => {
+      asked.push(wanted);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      return [entry("claude-work"), entry("claude-home")];
+    },
+  });
+  // Work is out of Opus and Home has room, as soon as the catalogs are known.
+  expect(created).toMatchObject({ provider: "claude-home", model: OPUS });
+  expect(asked).toEqual([["claude-work", "claude-home"]]);
+});
+
+test("a catalog that never loads leaves the launch unrouted on the named account after the deadline", async () => {
+  let catalogAsked!: () => void;
+  const asked = new Promise<void>((resolve) => (catalogAsked = resolve));
+  const infoLogged: unknown[][] = [];
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  try {
+    const created = await launchFromSession(
+      "mobile",
+      {
+        ...plannerSetup,
+        turns: withCatalog(async () => [loadingEntry("claude-work"), loadingEntry("claude-home")]),
+        readCatalog: () => {
+          catalogAsked();
+          return new Promise(() => {});
+        },
+      },
+      {
+        infoLogged,
+        whileLaunching: async () => {
+          await asked;
+          await vi.advanceTimersByTimeAsync(PROFILE_ROUTE_DEADLINE_MS);
+        },
+      },
+    );
+    // Not a hold that says no account offers Opus: the app's account, as before profiles.
+    expect(created).toMatchObject({ provider: "claude-work", model: OPUS });
+    const skipped = infoLogged.find(([, message]) => String(message).includes("not routed"));
+    expect(skipped?.[0]).toMatchObject({
+      catalogLoading: ["claude-work", "claude-home"],
+      waitedMs: PROFILE_ROUTE_DEADLINE_MS,
+    });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("an account the profile cannot use, stuck loading, delays nothing", async () => {
+  const asked: string[][] = [];
+  const created = await launchFromSession("mobile", {
+    ...plannerSetup,
+    turns: {
+      ...turns,
+      store: {
+        read: async (): Promise<AccountOrderReading> => ({
+          kind: "stored",
+          revision: 1,
+          order: {
+            version: 1,
+            enabled: true,
+            afterLast: "wait",
+            rows: [
+              { account: "codex-work" },
+              { account: "claude-work" },
+              { account: "claude-home" },
+            ],
+          },
+        }),
+      },
+      getSettings: () => ({
+        providers: { ...providers, "codex-work": { extends: "codex", label: "Codex" } },
+      }),
+      readProviders: async () => [
+        { ...loadingEntry("codex-work"), models: [] },
+        entry("claude-work"),
+        entry("claude-home"),
+      ],
+    } as unknown as AccountOrderTurnOptions,
+    readCatalog: async ({ providers: wanted }) => {
+      asked.push(wanted);
+      return new Promise(() => {});
+    },
+  });
+  // Planner names only Claude: the Codex catalog is never waited for.
+  expect(created).toMatchObject({ provider: "claude-home", model: OPUS });
+  expect(asked).toEqual([]);
 });

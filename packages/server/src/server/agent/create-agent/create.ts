@@ -784,6 +784,7 @@ async function resolveSessionCreateAgent(
     settings: profileSettings,
     // Having a facts reader is not a reason to route; only the owner's opt-in is.
     readFacts: input.routeProfile === true ? dependencies.readProfileRouteFacts : undefined,
+    logger: dependencies.logger,
   });
   const resolvedCreateConfig = await dependencies.providerSnapshotManager.resolveCreateConfig({
     cwd: builtSessionConfig.cwd,

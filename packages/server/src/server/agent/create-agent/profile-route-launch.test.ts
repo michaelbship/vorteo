@@ -12,11 +12,7 @@ import { createAgentCommand, type CreateAgentCommandDependencies } from "./creat
 import { withProfileModels, type ProfileLibrary } from "@getpaseo/protocol/agent-profile";
 import type { AgentSessionConfig } from "../agent-sdk-types.js";
 import type { ProviderUsageListResult } from "../../../services/quota-fetcher/service.js";
-import {
-  boundedFreshUsage,
-  readProfileRouteFacts,
-  type OtherPayerPolicy,
-} from "../account-order/profile-facts.js";
+import { readProfileRouteFacts, type OtherPayerPolicy } from "../account-order/profile-facts.js";
 import type { AccountOrderTurnOptions } from "../account-order/owner-send.js";
 import type { AccountOrderReading } from "../account-order/shared-order.js";
 import {
@@ -163,9 +159,10 @@ async function launch(
     provider?: string;
     accountChosenByOwner?: boolean;
     readFreshUsage?: () => Promise<ProviderUsageListResult | null>;
+    deadlineMs?: number;
   } = {},
 ) {
-  const { readFreshUsage, ...config } = extra;
+  const { readFreshUsage, deadlineMs, ...config } = extra;
   return routeNewThreadProfile({
     config: { profileId: profile.id, ...config },
     built: { ...built, model: profileModelsModel(profile) },
@@ -181,6 +178,7 @@ async function launch(
         policy,
         explicitAccount,
         readFreshUsage,
+        deadlineMs,
       })),
       timeZone: "America/Los_Angeles",
     }),
@@ -575,23 +573,14 @@ describe("S2: an unknown reading never holds a launch that works today", () => {
       providers: [entry("claude-work", [OPUS])],
       readings: null,
     });
-    const readFreshUsage = () =>
-      boundedFreshUsage(() => new Promise<ProviderUsageListResult>(() => {}), 20);
-    expect(await launch(options, opusOnly, undefined, { readFreshUsage })).toMatchObject({
+    // The launch's one deadline (shortened here) ends the wait.
+    const readFreshUsage = () => new Promise<ProviderUsageListResult>(() => {});
+    expect(
+      await launch(options, opusOnly, undefined, { readFreshUsage, deadlineMs: 20 }),
+    ).toMatchObject({
       provider: "claude-work",
       model: OPUS,
     });
-  });
-
-  it("boundedFreshUsage answers null on a timeout or a failure, and the reading otherwise", async () => {
-    const reading = { fetchedAt: iso(0), providers: [] } as ProviderUsageListResult;
-    expect(await boundedFreshUsage(async () => reading, 1_000)).toBe(reading);
-    expect(await boundedFreshUsage(() => new Promise(() => {}), 10)).toBeNull();
-    expect(
-      await boundedFreshUsage(async () => {
-        throw new Error("usage fetch failed");
-      }, 1_000),
-    ).toBeNull();
   });
 
   it("an install whose only Claude account is an API key launches", async () => {
@@ -685,6 +674,47 @@ describe("S2: extra usage and pay-per-use are spent only by the owner's choice",
     expect(await launch(options, opusOnly)).toMatchObject({
       provider: "gateway-account-studio",
       model: OPUS,
+    });
+  });
+});
+
+describe("a catalog still loading is not a model the account does not offer", () => {
+  it("ready catalogs without the model: the hold says no account offers it", async () => {
+    const options = world({
+      order: ["claude-work", "claude-home"],
+      providers: [entry("claude-work", [SONNET]), entry("claude-home", [SONNET])],
+      readings: [claudeReading("claude-work", 10, 10), claudeReading("claude-home", 10, 10)],
+    });
+    expect(await failMessage(launch(options, opusOnly))).toBe(
+      // No ready catalog lists Opus, so the message has only its id for a label.
+      "No account can run Opus only right now. claude-opus-4-6: no account offers it.",
+    );
+  });
+
+  it("catalogs still loading at the deadline: the launch is not routed and runs as named", async () => {
+    const options = world({
+      order: ["claude-work", "claude-home"],
+      providers: [entry("claude-work", [], "loading"), entry("claude-home", [], "loading")],
+      readings: [claudeReading("claude-work", 10, 10), claudeReading("claude-home", 10, 10)],
+    });
+    // No waiting reader here: the catalog is as loading as it was. The app's own config stands.
+    expect(await launch(options, opusOnly, undefined, { provider: "claude-work" })).toEqual({
+      ...built,
+      model: opusOnly.model,
+    });
+  });
+});
+
+describe("a gateway still loading is unknown, not missing", () => {
+  it("no subscription offers the model and an unnamed gateway is loading: not a hold, not routed", async () => {
+    const options = world({
+      order: ["claude-work", "gateway-account-studio"],
+      providers: [entry("claude-work", [SONNET]), entry("gateway-account-studio", [], "loading")],
+      readings: [claudeReading("claude-work", 10, 10)],
+    });
+    expect(await launch(options, opusOnly, undefined, { provider: "claude-work" })).toEqual({
+      ...built,
+      model: opusOnly.model,
     });
   });
 });

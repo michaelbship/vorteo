@@ -123,49 +123,83 @@ export interface ProfileFactsInput {
   /** The account the owner picked for this launch; then only it is read. */
   readonly explicitAccount?: string | null;
   /**
-   * One bounded fresh usage read, used only when the cached reading is missing or stale (as in
-   * the first minutes after a restart). It answers null when it could not read in time.
+   * A fresh usage read, used only when the cached reading is missing or stale (as in the first
+   * minutes after a restart). It is bounded by the launch's one deadline (`deadlineMs`).
    */
   readonly readFreshUsage?: () => Promise<ProviderUsageListResult | null>;
+  /**
+   * Waits for these accounts' catalogs in `cwd` (the snapshot's own warm-up) and returns their
+   * entries. Used only for accounts the profile can use whose catalog is still loading, and
+   * bounded by the launch's one deadline. Without it, the catalog is read as it is now.
+   */
+  readonly readCatalog?: (input: {
+    cwd: string;
+    providers: string[];
+  }) => Promise<readonly ProviderSnapshotEntry[]>;
+  /** One deadline for everything read before the launch: the catalog wait and the usage read. */
+  readonly deadlineMs?: number;
 }
 
-/** How long a profile launch waits for a fresh usage reading before it goes on without one. */
-export const PROFILE_FRESH_USAGE_TIMEOUT_MS = 3_000;
-
 /**
- * Races a usage read against a timer: the reading, or null on a timeout or a failure. Never
- * hangs. A burst of launches shares one read when `read` shares its in-flight request
- * (ProviderUsageService.listUsage does).
+ * How long a profile launch may wait, in total, for the catalogs and usage it needs (a real Claude
+ * or Codex catalog can take seconds after a restart). What is still unknown then follows its own
+ * fallback: a catalog still loading leaves the launch unrouted, unknown usage counts as eligible.
  */
-export async function boundedFreshUsage(
-  read: () => Promise<ProviderUsageListResult>,
-  timeoutMs: number,
-): Promise<ProviderUsageListResult | null> {
+export const PROFILE_ROUTE_DEADLINE_MS = 10_000;
+
+/** One shared timer: every read raced against it ends by the same moment. */
+function startDeadline(ms: number) {
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const timeout = new Promise<null>((resolve) => {
-    timer = setTimeout(() => resolve(null), timeoutMs);
+  const expired = new Promise<null>((resolve) => {
+    timer = setTimeout(() => resolve(null), ms);
     timer.unref?.();
   });
-  try {
-    return await Promise.race([read().catch(() => null), timeout]);
-  } finally {
-    clearTimeout(timer);
-  }
+  return {
+    race: <T>(read: Promise<T>): Promise<T | null> =>
+      Promise.race([read.catch(() => null), expired]),
+    clear: () => clearTimeout(timer),
+  };
 }
 
 /** Reads the order and every account's facts for one profile launch. */
 export async function readProfileRouteFacts(input: ProfileFactsInput): Promise<
   Pick<ProfileRouteInput, "order" | "accounts" | "nowMs" | "subscriptionModels"> & {
     modelLabels: Record<string, string>;
+    /**
+     * Accounts the profile could use whose catalog was still loading at the deadline. Their models
+     * are unknown, not missing: the caller must not explain a hold with "no account offers it".
+     */
+    catalogLoading: string[];
+    /**
+     * Gateways of a type the profile names, not named by it, still loading. They are not waited
+     * for, but a hold must not blame "no account offers it" while one of them might.
+     */
+    gatewaysLoading: string[];
+    /** How long the reads waited (catalog and usage together). */
+    waitedMs: number;
   }
 > {
+  const startedMs = Date.now();
+  const deadline = startDeadline(input.deadlineMs ?? PROFILE_ROUTE_DEADLINE_MS);
+  try {
+    return await readFactsBefore(input, deadline, startedMs);
+  } finally {
+    deadline.clear();
+  }
+}
+
+async function readFactsBefore(
+  input: ProfileFactsInput,
+  deadline: ReturnType<typeof startDeadline>,
+  startedMs: number,
+) {
   const { options } = input;
   const reading = await options.store.read();
   const order = reading.kind === "stored" ? reading.order : null;
   const settings = options.getSettings();
-  const nowMs = (options.now ?? Date.now)();
-  const providers = await options.readProviders(input.cwd ?? homedir());
-  const usage = options.readUsage() ?? (await input.readFreshUsage?.().catch(() => null)) ?? null;
+  const cwd = input.cwd ?? homedir();
+  // The mover's own read: whatever the catalog holds now, without waiting.
+  let providers = await options.readProviders(cwd);
   const overrides = settings.providers ?? {};
   let references: string[];
   if (input.explicitAccount) references = [input.explicitAccount];
@@ -176,6 +210,31 @@ export async function readProfileRouteFacts(input: ProfileFactsInput): Promise<
     references = providers.map(({ provider }) =>
       installationProviderReference(provider, overrides),
     );
+  // Wait only for what this profile can use: accounts of the provider types its entries name, and
+  // a gateway an entry names; a slow or signed-out provider it never mentions delays nothing.
+  const { needed, unnamedGateways } = accountsTheProfileCanUse(references, input.choices, settings);
+  const loading = (entries: readonly ProviderSnapshotEntry[], ids = needed) =>
+    ids.filter((id) => entries.find((entry) => entry.provider === id)?.status === "loading");
+  const waitFor = loading(providers);
+  const cached = options.readUsage();
+  const waitForCatalog = async () =>
+    waitFor.length > 0 && input.readCatalog
+      ? deadline.race(input.readCatalog({ cwd, providers: waitFor }))
+      : null;
+  const readUsageIfUnknown = async () => {
+    if (cached || !input.readFreshUsage) return null;
+    return deadline.race(input.readFreshUsage());
+  };
+  const [catalog, fresh] = await Promise.all([waitForCatalog(), readUsageIfUnknown()]);
+  if (catalog) {
+    const latest = new Map(catalog.map((entry) => [entry.provider, entry]));
+    providers = providers.map((entry) => latest.get(entry.provider) ?? entry);
+  }
+  const usage = cached ?? fresh ?? null;
+  const catalogLoading = loading(providers);
+  const gatewaysLoading = loading(providers, unnamedGateways);
+  const waitedMs = Date.now() - startedMs;
+  const nowMs = (options.now ?? Date.now)();
   const accounts = await Promise.all(
     references.map((ref) =>
       accountFacts({
@@ -208,7 +267,40 @@ export async function readProfileRouteFacts(input: ProfileFactsInput): Promise<
     nowMs,
     modelLabels,
     subscriptionModels,
+    catalogLoading,
+    gatewaysLoading,
+    waitedMs,
   };
+}
+
+/**
+ * The local accounts, among `references`, that could serve one of the profile's entries: an entry
+ * that names a provider type admits that type's accounts (not gateways, which run only when an
+ * entry names them); an entry that names an account admits it; an entry without a provider admits
+ * every account but gateways. Gateways of an admitted type that no entry names are listed apart.
+ */
+function accountsTheProfileCanUse(
+  references: readonly string[],
+  choices: readonly ProfileModelChoice[],
+  settings: MutableDaemonConfig,
+): { needed: string[]; unnamedGateways: string[] } {
+  const overrides = settings.providers ?? {};
+  const named = new Set(choices.flatMap((choice) => (choice.provider ? [choice.provider] : [])));
+  const anyType = choices.some((choice) => !choice.provider);
+  // A provider type resolves to itself; an account id resolves to its type and admits only itself.
+  const types = new Set(
+    [...named].filter((provider) => safeProviderType(provider, settings) === provider),
+  );
+  const needed: string[] = [];
+  const unnamedGateways: string[] = [];
+  for (const ref of references) {
+    const id = localInstallationProvider(ref, overrides);
+    if (!id) continue;
+    if (named.has(id) || named.has(ref)) needed.push(id);
+    else if (anyType || types.has(safeProviderType(id, settings)))
+      (isGatewayAccount(id, settings) ? unnamedGateways : needed).push(id);
+  }
+  return { needed, unnamedGateways };
 }
 
 /**

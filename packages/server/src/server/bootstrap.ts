@@ -1,8 +1,4 @@
-import {
-  PROFILE_FRESH_USAGE_TIMEOUT_MS,
-  boundedFreshUsage,
-  readProfileRouteFacts,
-} from "./agent/account-order/profile-facts.js";
+import { readProfileRouteFacts } from "./agent/account-order/profile-facts.js";
 import { parseGitHubRemoteUrl } from "@getpaseo/protocol/git-remote";
 import { daemonRunsNoChats } from "./execution-installation/network-mode.js";
 import {
@@ -1956,10 +1952,13 @@ export async function createPaseoDaemon(
       choices,
       cwd,
       explicitAccount,
-      // One bounded read when the cache is empty or stale; concurrent launches share the
-      // service's in-flight request, and a slow provider never holds the launch.
-      readFreshUsage: () =>
-        boundedFreshUsage(() => providerUsageService.listUsage(), PROFILE_FRESH_USAGE_TIMEOUT_MS),
+      // A fresh read when the cache is empty or stale; concurrent launches share the service's
+      // in-flight request. The facts reader bounds it and the catalog wait by one deadline.
+      readFreshUsage: () => providerUsageService.listUsage(),
+      // Waits for the catalogs of only the accounts this profile can use; the mover's own
+      // readProviders (accountOrderTurns) stays a no-wait read.
+      readCatalog: ({ cwd: catalogCwd, providers }) =>
+        providerSnapshotManager.listProviders({ cwd: catalogCwd, providers, wait: true }),
     })),
     timeZone: effectiveTimeZoneName(daemonConfigStore.get().timeZone) ?? undefined,
   });

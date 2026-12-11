@@ -27,8 +27,19 @@ export type ReadProfileRouteFacts = (input: {
     modelLabels?: Record<string, string>;
     /** The owner's time zone (IANA name) for the reset time in that text; absent: UTC, named. */
     timeZone?: string;
+    /** Accounts the profile could use whose catalog was still loading at the launch deadline. */
+    catalogLoading?: string[];
+    /** Unnamed gateways of a type the profile names, still loading (not waited for). */
+    gatewaysLoading?: string[];
+    /** How long the reads before the launch waited. */
+    waitedMs?: number;
   }
 >;
+
+/** Where a routing decision that the owner may ask about is written (the daemon log). */
+export interface ProfileRouteLog {
+  info(fields: Record<string, unknown>, message: string): void;
+}
 
 /**
  * No account can run any of the profile's models now. The message is for the owner; `hold`
@@ -57,8 +68,9 @@ export async function routeNewThreadProfile(input: {
   built: AgentSessionConfig;
   settings: MutableDaemonConfig | undefined;
   readFacts: ReadProfileRouteFacts | undefined;
+  logger?: ProfileRouteLog;
 }): Promise<AgentSessionConfig> {
-  const { config, settings, readFacts } = input;
+  const { config, settings, readFacts, logger } = input;
   // The flag describes this launch only: it never reaches the agent, its record or a replay.
   const built = withoutLaunchFlags(input.built);
   const library = (settings as { profileLibrary?: Parameters<typeof resolveProfileReference>[0] })
@@ -73,11 +85,14 @@ export async function routeNewThreadProfile(input: {
       ? installationProviderReference(config.provider, settings?.providers ?? {})
       : null;
   const facts = await readFacts({ choices: models.models, cwd: built.cwd, explicitAccount });
+  if (unknownCatalogSkipsRouting(profile.id, built.provider, facts, logger)) return built;
   const route = resolveSavedProfileRoute(profile, {
     ...facts,
     explicitAccount,
     currentProviderType: null,
   });
+  if (route.kind === "hold" && gatewayMayStillOffer(profile.id, built.provider, facts, logger))
+    return built;
   if (route.kind === "hold") {
     const text = describeHold(profile, route, {
       account: (ref) => labelOf(settings, ref),
@@ -89,6 +104,49 @@ export async function routeNewThreadProfile(input: {
     throw new ProfileRouteHoldError(profile.id, text, route);
   }
   return applyRoute(profile, built, route);
+}
+
+type RouteFacts = Awaited<ReturnType<ReadProfileRouteFacts>>;
+
+/** Logs a long wait, and says whether a catalog still loading leaves the launch unrouted. */
+function unknownCatalogSkipsRouting(
+  profileId: string,
+  provider: string,
+  facts: RouteFacts,
+  logger: ProfileRouteLog | undefined,
+): boolean {
+  if ((facts.waitedMs ?? 0) > 1_000)
+    logger?.info(
+      { profileId, waitedMs: facts.waitedMs },
+      "Profile launch waited for account catalogs or usage before routing",
+    );
+  if (!facts.catalogLoading?.length) return false;
+  // KNOWN-LIMITATION(profile-route-catalog-loading): when an account this profile could use is
+  // still loading its catalog at the launch deadline (just after a daemon start, or in a folder
+  // not read yet), the launch skips routing and runs on the account the app named, as before
+  // profiles; accepted because its models are unknown, not missing, and a launch that works
+  // today must not fail or be explained wrongly; to close: route once the catalog is ready by
+  // holding the launch in the app with a "still loading" state.
+  logger?.info(
+    { profileId, provider, catalogLoading: facts.catalogLoading, waitedMs: facts.waitedMs },
+    "Profile launch not routed: account catalogs still loading at the deadline",
+  );
+  return true;
+}
+
+/** A gateway that may yet offer the model is unknown, not missing: no hold that says otherwise. */
+function gatewayMayStillOffer(
+  profileId: string,
+  provider: string,
+  facts: RouteFacts,
+  logger: ProfileRouteLog | undefined,
+): boolean {
+  if (!facts.gatewaysLoading?.length) return false;
+  logger?.info(
+    { profileId, provider, gatewaysLoading: facts.gatewaysLoading },
+    "Profile launch not routed: a gateway that might run it is still loading",
+  );
+  return true;
 }
 
 function applyRoute(
