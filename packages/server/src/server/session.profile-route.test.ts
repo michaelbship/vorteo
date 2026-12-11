@@ -118,7 +118,8 @@ const library: ProfileLibrary = {
 
 interface SessionSetup {
   turns: AccountOrderTurnOptions;
-  library: ProfileLibrary;
+  /** Absent while the coordinator cannot read the list (it then serves none to daemons). */
+  library: ProfileLibrary | undefined;
   workflow: Record<string, unknown>;
   profileId: string;
 }
@@ -133,7 +134,7 @@ const plannerSetup: SessionSetup = {
 async function launchFromSession(
   clientType: "mobile" | "cli",
   setup = plannerSetup,
-  options: { asWorkerOfOwnerLaunch?: boolean } = {},
+  options: { asWorkerOfOwnerLaunch?: boolean; reportFailures?: boolean } = {},
 ) {
   const workdir = mkdtempSync(path.join(tmpdir(), "session-profile-route-"));
   const cwd = path.join(workdir, "project");
@@ -175,7 +176,7 @@ async function launchFromSession(
         },
       },
     }),
-    profileLibrary: setup.library,
+    ...(setup.library ? { profileLibrary: setup.library } : {}),
   };
   const snapshots = createProviderSnapshotManagerStub();
   // The provider's own resolution keeps the requested mode, as a real catalog with that mode does.
@@ -279,6 +280,7 @@ async function launchFromSession(
     const failures = emitted.filter((message) =>
       JSON.stringify(message).includes("agent_create_failed"),
     );
+    if (options.reportFailures) return { created: created.length, failures };
     expect(failures).toEqual([]);
     expect(created).toHaveLength(1);
     return {
@@ -381,4 +383,31 @@ test("a profile crossing provider type runs its Codex entry when the Claude entr
     thinkingOptionId: "xhigh",
     profileLaunch: { providerType: "codex", profile: { provider: "codex-work", model: "astra" } },
   });
+});
+
+test("with no profile list served, the owner's launch of a per-provider profile is not routed", async () => {
+  // The coordinator could not read library.json, so admission carries no list: the launch runs
+  // the per-provider profile on the account the app named, as before profiles.
+  expect(await launchFromSession("mobile", { ...plannerSetup, library: undefined })).toMatchObject({
+    provider: "claude-work",
+    model: OPUS,
+  });
+});
+
+test("with no profile list served, an id only the list knows is refused clearly", async () => {
+  // An earlier id the list recorded for Planner. With the list it launches (and is routed)...
+  const earlier = "shared-profile/claude/old-planner";
+  const withList = { ...library, aliases: { [earlier]: planner.id } };
+  expect(
+    await launchFromSession("mobile", { ...plannerSetup, library: withList, profileId: earlier }),
+  ).toMatchObject({ provider: "claude-home", model: OPUS });
+  // ...and without it the daemon refuses it with the plain reason, never an exception.
+  const outcome = (await launchFromSession(
+    "mobile",
+    { ...plannerSetup, library: undefined, profileId: earlier },
+    { reportFailures: true },
+  )) as { created: number; failures: unknown[] };
+  expect(outcome.created).toBe(0);
+  expect(outcome.failures).toHaveLength(1);
+  expect(JSON.stringify(outcome.failures)).toContain("Selected profile not found.");
 });

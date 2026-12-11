@@ -11,6 +11,7 @@ import {
   sharedProfileType,
 } from "@getpaseo/protocol/profile-library-migration";
 import { canonicalProfileId } from "@getpaseo/protocol/provider-preferences";
+import { BUILTIN_PROVIDER_IDS } from "@getpaseo/protocol/provider-manifest";
 
 export class ProfileLibraryInvalid extends Error {
   constructor(
@@ -19,6 +20,20 @@ export class ProfileLibraryInvalid extends Error {
   ) {
     super(message);
     this.name = "ProfileLibraryInvalid";
+  }
+}
+
+/**
+ * The stored list could not be read when the coordinator started (a later version, or a
+ * damaged file). It stays untouched until a restart finds it readable, so no list is saved.
+ */
+export class ProfileListUnavailable extends Error {
+  readonly code = "profile_list_unavailable";
+  constructor() {
+    super(
+      "The shared profile list can't be read, so it can't be saved. Restore the file and restart Vorteo; per-provider profiles can still be edited meanwhile.",
+    );
+    this.name = "ProfileListUnavailable";
   }
 }
 
@@ -37,7 +52,7 @@ export function projectLibraryToProviders(
   library: ProfileLibrary,
   previous: Readonly<Record<string, ProviderPreferences>>,
 ): Record<string, ProviderPreferences> {
-  assertLibrary(library);
+  assertLibrary(library, previous);
   const groups: Record<string, ProviderPreferences> = {};
   for (const [type, group] of Object.entries(previous)) {
     groups[type] = { ...structuredClone(group), workflows: [] };
@@ -71,14 +86,48 @@ export function projectLibraryToProviders(
   return groups;
 }
 
-function assertLibrary(library: ProfileLibrary): void {
+function decodable(segment: string): boolean {
+  try {
+    decodeURIComponent(segment);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Refuses what the per-provider groups, the resolver or the editor cannot represent. */
+function assertLibrary(
+  library: ProfileLibrary,
+  previous: Readonly<Record<string, ProviderPreferences>>,
+): void {
+  const knownTypes = new Set<string>([...Object.keys(previous), ...BUILTIN_PROVIDER_IDS]);
   const ids = new Set<string>();
   for (const profile of library.profiles) {
-    if (sharedProfileType(profile.id) === undefined)
+    if (!profile.id.split("/").every(decodable))
+      throw new ProfileLibraryInvalid(profile.id, "This profile id is not valid.");
+    const type = sharedProfileType(profile.id);
+    if (type === undefined)
       throw new ProfileLibraryInvalid(profile.id, "A shared profile id names its provider type.");
+    if (!knownTypes.has(type))
+      throw new ProfileLibraryInvalid(
+        profile.id,
+        `No environment has a provider of type "${type}" for this profile.`,
+      );
+    if (profile.name.trim() === "")
+      throw new ProfileLibraryInvalid(profile.id, "Give this profile a name.");
     if (ids.has(profile.id))
       throw new ProfileLibraryInvalid(profile.id, "Profile ids must be unique.");
     ids.add(profile.id);
+    const models = new Set<string>();
+    for (const entry of profileModels(profile)) {
+      const key = `${entry.provider}\u0000${entry.model ?? ""}`;
+      if (models.has(key))
+        throw new ProfileLibraryInvalid(
+          profile.id,
+          `${profile.name} lists ${entry.model ?? "the same model"} twice. Keep each model once.`,
+        );
+      models.add(key);
+    }
     // KNOWN-LIMITATION(profile-provider-fixed-by-id): a profile must keep at least one model
     // from the provider type in its id, so it cannot move wholly to another provider; accepted
     // because ids must stay unchanged and older readers file it under that provider; to close:

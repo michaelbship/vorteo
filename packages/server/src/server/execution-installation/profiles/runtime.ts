@@ -15,6 +15,7 @@ import { writePrivateFileAtomicSync } from "../../private-files.js";
 import type { InstallationConfig } from "../config.js";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { ExecutionEnvironmentKind } from "@getpaseo/protocol/execution-installation";
+import { z } from "zod";
 import { ProfileLibrarySchema } from "@getpaseo/protocol/agent-profile";
 import { connectInstallationDaemon, createInstallationRegistrationAdmission } from "../daemon.js";
 import {
@@ -104,13 +105,25 @@ export function createInstallationProfiles(
         writePrivateFileAtomicSync(file, JSON.stringify(state, null, 2));
         syncReceipt(file);
       },
-      readLibrary: () =>
-        existsSync(libraryFile)
-          ? ProfileLibrarySchema.parse(JSON.parse(readFileSync(libraryFile, "utf8")))
-          : null,
+      readLibrary() {
+        if (!existsSync(libraryFile)) return null;
+        try {
+          return ProfileLibrarySchema.parse(JSON.parse(readFileSync(libraryFile, "utf8")));
+        } catch (error) {
+          throw new Error(`${libraryFile}: ${unreadableCause(error)}`, { cause: error });
+        }
+      },
       writeLibrary(library) {
         writePrivateFileAtomicSync(libraryFile, JSON.stringify(library, null, 2));
         syncReceipt(libraryFile);
+      },
+      writeMigrationIssues(record) {
+        const records = path.join(directory, "migration-issues");
+        mkdirSync(records, { recursive: true, mode: 0o700 });
+        const name = `${record.createdAt.replaceAll(":", "-")}-${randomUUID()}.json`;
+        const receipt = path.join(records, name);
+        writeFileSync(receipt, JSON.stringify(record, null, 2), { mode: 0o600, flag: "wx" });
+        syncReceipt(receipt);
       },
       backup(configs) {
         const backups = path.join(directory, "backups");
@@ -125,11 +138,25 @@ export function createInstallationProfiles(
   );
 }
 
+/** What made the stored list unreadable, in one line and without its contents. */
+function unreadableCause(error: unknown): string {
+  if (error instanceof SyntaxError) return "it is not complete JSON";
+  if (error instanceof z.ZodError) {
+    const [issue] = error.issues;
+    const where = issue?.path.join(".") || "the file";
+    return `this version cannot read it (${where}: ${issue?.message ?? "unexpected content"})`;
+  }
+  return error instanceof Error ? error.message : String(error);
+}
+
 export function startProfileSynchronization(
   profiles: InstallationProfiles,
   logger: Logger,
 ): () => void {
   let running = false;
+  const announce = () => {
+    for (const notice of profiles.takeNotices()) logger.warn(notice);
+  };
   async function synchronize() {
     if (running) return;
     running = true;
@@ -141,8 +168,10 @@ export function startProfileSynchronization(
       );
     } finally {
       running = false;
+      announce();
     }
   }
+  announce();
   const controller = new AbortController();
   async function poll() {
     try {

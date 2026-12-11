@@ -114,8 +114,8 @@ import {
 } from "./installation-type.js";
 import { createLabSelfUpdateRuntime } from "./lab-self-update-runtime.js";
 import { LabUpdateCancelSchema, LabUpdateRequestSchema } from "@getpaseo/protocol/lab-self-update";
-import { ProfileSharingConflict } from "./profiles/merge.js";
-import { ProfileLibraryInvalid } from "./profiles/library.js";
+import { ProfileSaveRefused, ProfileSharingConflict } from "./profiles/merge.js";
+import { ProfileLibraryInvalid, ProfileListUnavailable } from "./profiles/library.js";
 import { ProviderPreferencesValidationError } from "../agent/provider-preferences/validation.js";
 import type { InstallationProfiles } from "./profiles/service.js";
 import { createHash } from "node:crypto";
@@ -579,6 +579,18 @@ function serverCoordinatorSettings(
     followJob: (id) => releaseRuntime?.coordinatorFollow.job(id) ?? null,
     warn: (message) => input.logger.warn(message),
   });
+}
+
+/**
+ * A profile save that saving again cannot fix answers 400 with the reason; 409 stays for a
+ * stale revision only.
+ */
+function profileRefusal(error: unknown): Record<string, string> | null {
+  if (error instanceof ProfileLibraryInvalid)
+    return { error: error.message, profileId: error.profileId };
+  if (error instanceof ProfileSaveRefused || error instanceof ProfileListUnavailable)
+    return { error: error.message, code: error.code };
+  return null;
 }
 
 export function createInstallationServer(
@@ -1887,15 +1899,16 @@ export function createInstallationServer(
       return;
     }
     res.setHeader("Cache-Control", "no-store");
+    // COMPAT(profileLibrary): added 2026-12-09. Older daemons parse admission strictly. No
+    // list while the stored one is unreadable; the daemon then resolves by the groups.
+    const library =
+      req.query.profileLibrary === "1" ? profiles.profileLibrary(agent.serverId) : undefined;
     res.json({
       installationId: config.public.installationId,
       environment: agent.kind,
       serverId: agent.serverId,
       preferences: profiles.admission(agent.serverId),
-      // COMPAT(profileLibrary): added 2026-12-09. Older daemons parse admission strictly.
-      ...(req.query.profileLibrary === "1"
-        ? { profileLibrary: profiles.profileLibrary(agent.serverId) }
-        : {}),
+      ...(library ? { profileLibrary: library } : {}),
     });
   });
 
@@ -3775,8 +3788,9 @@ export function createInstallationServer(
       res.status(502).json({ error: error.message });
       return;
     }
-    if (error instanceof ProfileLibraryInvalid) {
-      res.status(400).json({ error: error.message, profileId: error.profileId });
+    const refusal = profileRefusal(error);
+    if (refusal) {
+      res.status(400).json(refusal);
       return;
     }
     if (error instanceof InstallationSettingsInvalidUpdate) {

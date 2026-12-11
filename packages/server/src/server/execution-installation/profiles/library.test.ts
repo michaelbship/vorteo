@@ -12,6 +12,7 @@ import { ProfileSharingConflict } from "./merge.js";
 import { readInstallationProfileConfig, type InstallationProfileReader } from "./admission.js";
 import {
   InstallationProfiles,
+  type ProfileEnvironment,
   type ProfileSharingJournal,
   type ProfileSharingState,
 } from "./service.js";
@@ -341,5 +342,406 @@ describe("saving the list from a client that reads it", () => {
       service.patchLibrary({ expectedRevision: before.revision, library }),
     ).rejects.toBeInstanceOf(ProfileLibraryInvalid);
     expect(journal.state).toEqual(before);
+  });
+});
+
+describe("fix round 1: storage and migration", () => {
+  const twoModels = (library: ProfileLibrary) => {
+    const next = structuredClone(library);
+    next.profiles[0] = withProfileModels(next.profiles[0], [
+      ...profileModels(next.profiles[0]),
+      { provider: "codex", model: "gpt-6.2-sol", modeId: "auto" },
+    ]);
+    return next;
+  };
+
+  test("S10: an older app's change of the default survives the next save by a newer app", async () => {
+    const journal = new Journal();
+    const service = restart(journal);
+    // A newer app makes Fast worker the default.
+    const first = structuredClone(service.ownerProfileLibrary() as ProfileLibrary);
+    first.defaultProfileId = "shared-profile/claude/fast-worker";
+    await service.patchLibrary({
+      expectedRevision: journal.state.revision,
+      library: first,
+    });
+    expect(journal.state.providers.claude.defaultWorkflowId).toBe("fast-worker");
+    // An older app sets Planner back as the Claude default, and changes the Codex default.
+    const groups = structuredClone(journal.state.providers);
+    groups.claude.defaultWorkflowId = "planner";
+    groups.codex.workflows.push({
+      id: "reviewer",
+      name: "Reviewer",
+      provider: "codex",
+    });
+    groups.codex.defaultWorkflowId = "reviewer";
+    await service.patch({
+      expectedRevision: journal.state.revision,
+      providers: groups,
+    });
+    expect(service.ownerProfileLibrary()?.defaultProfileId).toBe("shared-profile/claude/planner");
+    // A newer app re-reads and saves something else: the older app's default stays.
+    const reread = service.ownerProfileLibrary() as ProfileLibrary;
+    await service.patchLibrary({
+      expectedRevision: journal.state.revision,
+      library: twoModels(reread),
+    });
+    expect(journal.state.providers.claude.defaultWorkflowId).toBe("planner");
+    // A per-provider default of another provider is not the overall default.
+    expect(journal.state.providers.codex.defaultWorkflowId).toBe("reviewer");
+    expect(restart(journal).ownerProfileLibrary()?.defaultProfileId).toBe(
+      "shared-profile/claude/planner",
+    );
+  });
+
+  test("N8: a list save whose state write fails leaves the list as it was", async () => {
+    const journal = new Journal();
+    const service = restart(journal);
+    const before = journal.readLibrary();
+    const write = journal.write.bind(journal);
+    journal.write = () => {
+      throw new Error("The disk is full.");
+    };
+    await expect(
+      service.patchLibrary({
+        expectedRevision: journal.state.revision,
+        library: twoModels(service.ownerProfileLibrary() as ProfileLibrary),
+      }),
+    ).rejects.toThrow("The disk is full.");
+    journal.write = write;
+    expect(journal.library).toEqual(before);
+    expect(service.ownerProfileLibrary()).toEqual(before);
+    expect(restart(journal).ownerProfileLibrary()).toEqual(before);
+  });
+
+  test("S6: a refusal that will never succeed is not a revision conflict", async () => {
+    const journal = new Journal();
+    // An environment whose daemon predates worker teams.
+    const older: ProfileEnvironment = {
+      serverId: "host",
+      kind: "host",
+      workerTeams: false,
+      read: async () => {
+        throw new Error("not read by a save");
+      },
+      patch: async () => {
+        throw new Error("not patched by a save");
+      },
+    };
+    const service = new InstallationProfiles(journal, [older], installation.installationId);
+    const groups = structuredClone(journal.state.providers);
+    groups.claude.workflows[0].workerProfileIds = ["shared-profile/claude/fast-worker"];
+    const refusal = await service
+      .patch({ expectedRevision: journal.state.revision, providers: groups })
+      .then(
+        () => null,
+        (error: unknown) => error,
+      );
+    expect(refusal).not.toBeInstanceOf(ProfileSharingConflict);
+    expect(refusal).toMatchObject({
+      code: "profile_sharing_refused",
+      message: "Update every environment before changing a worker team.",
+    });
+    // Deleting a profile an environment's earlier id still names is refused the same way.
+    const pruned = structuredClone(journal.state.providers);
+    pruned.claude.workflows.splice(0, 1);
+    pruned.claude.defaultWorkflowId = "fast-worker";
+    const retained = await service
+      .patch({ expectedRevision: journal.state.revision, providers: pruned })
+      .then(
+        () => null,
+        (error: unknown) => error,
+      );
+    expect(retained).not.toBeInstanceOf(ProfileSharingConflict);
+    expect(retained).toMatchObject({ code: "profile_sharing_refused" });
+    expect((retained as Error).message).toMatch(/Planner|planner/);
+    // A stale revision is still the one conflict.
+    await expect(
+      service.patch({
+        expectedRevision: journal.state.revision - 1,
+        providers: groups,
+      }),
+    ).rejects.toBeInstanceOf(ProfileSharingConflict);
+  });
+
+  test("S7: migration issues are kept and announced once, when the list is first written", () => {
+    const journal = new Journal();
+    const binding = journal.state.sources.host.projection?.legacyProfiles[
+      "planner-on-work-account"
+    ] as { model?: string | null };
+    // An old account-bound id that pinned its own model.
+    binding.model = "claude-sonnet-5-5";
+    const kept: unknown[] = [];
+    Object.assign(journal, {
+      writeMigrationIssues: (record: unknown) => kept.push(structuredClone(record)),
+    });
+    const service = restart(journal);
+    expect(kept).toHaveLength(1);
+    const issues = (kept[0] as { issues: Array<{ profileId: string; reason: string }> }).issues;
+    expect(issues).toEqual(
+      expect.arrayContaining([
+        {
+          profileId: "shared-profile/claude/planner",
+          reason: "default-chosen-by-order",
+        },
+        {
+          profileId: "planner-on-work-account",
+          reason: "legacy-override-dropped",
+        },
+      ]),
+    );
+    const notices = service.takeNotices();
+    expect(notices).toHaveLength(1);
+    expect(notices[0]).toMatch(/default-chosen-by-order/);
+    expect(service.takeNotices()).toEqual([]);
+    // Later starts neither record nor announce them again.
+    expect(restart(journal).takeNotices()).toEqual([]);
+    expect(kept).toHaveLength(1);
+  });
+
+  test("M1: a setting a profile inherits from its provider's defaults keeps following them", async () => {
+    const journal = new Journal();
+    // Claude's per-provider defaults set every launch field; Follower sets none of them.
+    const claude = journal.state.providers.claude;
+    claude.defaults = {
+      model: "claude-haiku-5-5",
+      modeId: "default",
+      thinkingOptionId: "medium",
+      featureValues: { fastMode: true },
+    };
+    claude.workflows.push({
+      id: "follower",
+      name: "Follower",
+      provider: "claude",
+    });
+    const service = restart(journal);
+    const id = "shared-profile/claude/follower";
+    const entry = () =>
+      profileModels(service.ownerProfileLibrary()!.profiles.find((p) => p.id === id)!)[0];
+    // The list shows the values it inherits today.
+    expect(entry()).toMatchObject({
+      model: "claude-haiku-5-5",
+      thinkingOptionId: "medium",
+    });
+    // A newer app saves the list: the groups still store nothing for Follower, so it inherits.
+    const library = structuredClone(service.ownerProfileLibrary() as ProfileLibrary);
+    library.aliases["old-follower-id"] = id;
+    await service.patchLibrary({
+      expectedRevision: journal.state.revision,
+      library,
+    });
+    const stored = () => journal.state.providers.claude.workflows.find((w) => w.id === "follower");
+    for (const field of ["model", "modeId", "thinkingOptionId", "featureValues"])
+      expect(stored()).not.toHaveProperty(field);
+    // The owner changes the provider defaults.
+    const groups = structuredClone(journal.state.providers);
+    groups.claude.defaults = {
+      model: "claude-sonnet-5-5",
+      modeId: "plan",
+      thinkingOptionId: "low",
+      featureValues: { fastMode: false },
+    };
+    await service.patch({
+      expectedRevision: journal.state.revision,
+      providers: groups,
+    });
+    const followed = {
+      model: "claude-sonnet-5-5",
+      modeId: "plan",
+      thinkingOptionId: "low",
+      featureValues: { fastMode: false },
+    };
+    expect(entry()).toMatchObject(followed);
+    // Launches follow, by the groups and by the list.
+    const admitted = {
+      mcp: { injectIntoAgents: false },
+      providers: {},
+      sharedProviderPreferences: service.admission("host"),
+      profileLibrary: service.profileLibrary("host"),
+    };
+    for (const profileId of [id, "old-follower-id"]) {
+      const launch = resolveProfileLaunch(
+        { provider: "claude", profileId, cwd: "/work" },
+        [],
+        0,
+        admitted as never,
+        "host",
+      );
+      expect(launch).toMatchObject(followed);
+    }
+    // A further list save still stores nothing for Follower.
+    await service.patchLibrary({
+      expectedRevision: journal.state.revision,
+      library: service.ownerProfileLibrary() as ProfileLibrary,
+    });
+    for (const field of ["model", "modeId", "thinkingOptionId", "featureValues"])
+      expect(stored()).not.toHaveProperty(field);
+  });
+
+  describe("N9: a list this build cannot read", () => {
+    class Unreadable extends Journal {
+      unreadable = true;
+      readLibrary() {
+        if (this.unreadable) throw new Error("library.json: version 3 is not supported");
+        return super.readLibrary();
+      }
+    }
+
+    test("the coordinator starts without the list, never writes it, and refuses a list save", async () => {
+      const journal = new Unreadable();
+      const service = restart(journal);
+      expect(service.ownerProfileLibrary()).toBeNull();
+      expect(service.profileLibrary("host")).toBeUndefined();
+      const notices = service.takeNotices();
+      expect(notices).toHaveLength(1);
+      expect(notices[0]).toContain("library.json: version 3 is not supported");
+      // Per-provider saves still work and never touch the list.
+      const groups = structuredClone(journal.state.providers);
+      groups.claude.workflows[0].name = "Planner 2";
+      groups.claude.defaultWorkflowId = "fast-worker";
+      await service.patch({
+        expectedRevision: journal.state.revision,
+        providers: groups,
+      });
+      expect(journal.state.providers.claude.workflows[0].name).toBe("Planner 2");
+      await expect(
+        service.patchLibrary({
+          expectedRevision: journal.state.revision,
+          library: {
+            version: 2,
+            defaultProfileId: null,
+            aliases: {},
+            profiles: [],
+          },
+        }),
+      ).rejects.toMatchObject({ code: "profile_list_unavailable" });
+      expect(journal.libraryWrites).toBe(0);
+    });
+
+    test("a daemon given no list launches a multi-model id on its per-provider profile and refuses a list-only id", async () => {
+      const journal = new Unreadable();
+      journal.unreadable = false;
+      const ready = restart(journal);
+      // Before the list became unreadable it gave Planner a second model and an earlier id.
+      const library = twoModels(ready.ownerProfileLibrary() as ProfileLibrary);
+      library.aliases["old-planner-id"] = "shared-profile/claude/planner";
+      await ready.patchLibrary({
+        expectedRevision: journal.state.revision,
+        library,
+      });
+      journal.unreadable = true;
+      const service = restart(journal);
+      const config = {
+        mcp: { injectIntoAgents: false },
+        providers: {},
+        sharedProviderPreferences: service.admission("host"),
+        ...(service.profileLibrary("host")
+          ? { profileLibrary: service.profileLibrary("host") }
+          : {}),
+      };
+      const launch = { provider: "claude", cwd: "/work" };
+      const planner = resolveProfileLaunch(
+        { ...launch, profileId: "shared-profile/claude/planner" },
+        [],
+        0,
+        config as never,
+        "host",
+      );
+      expect(planner.model).toBe("claude-opus-5-5");
+      let refusal: unknown = null;
+      try {
+        resolveProfileLaunch(
+          { ...launch, profileId: "old-planner-id" },
+          [],
+          0,
+          config as never,
+          "host",
+        );
+      } catch (error) {
+        refusal = error;
+      }
+      expect(refusal).toMatchObject({ message: "Selected profile not found." });
+    });
+  });
+});
+
+describe("fix round 1: N10: the server refuses lists the resolver or editor cannot handle", () => {
+  async function save(edit: (library: ProfileLibrary) => void): Promise<unknown> {
+    const journal = new Journal();
+    const service = restart(journal);
+    const library = structuredClone(service.ownerProfileLibrary() as ProfileLibrary);
+    edit(library);
+    const before = {
+      state: structuredClone(journal.state),
+      library: journal.readLibrary(),
+    };
+    const outcome = await service
+      .patchLibrary({ expectedRevision: before.state.revision, library })
+      .then(
+        () => null,
+        (error: unknown) => error,
+      );
+    if (outcome instanceof ProfileLibraryInvalid) {
+      expect(journal.state).toEqual(before.state);
+      expect(journal.library).toEqual(before.library);
+    }
+    return outcome;
+  }
+  const added = (id: string, provider: string) =>
+    withProfileModels({ id, name: "Added", provider }, [{ provider, model: "some-model" }]);
+
+  test("an empty or blank name", async () => {
+    const error = await save((library) => {
+      library.profiles[1].name = "  ";
+    });
+    expect(error).toBeInstanceOf(ProfileLibraryInvalid);
+    expect(error).toMatchObject({
+      profileId: "shared-profile/claude/fast-worker",
+    });
+  });
+
+  test("a malformed % escape is a refusal, not a crash", async () => {
+    for (const id of ["shared-profile/claude/half%E0%A4%A", "shared-profile/cla%zzude/x"]) {
+      const error = await save((library) => {
+        library.profiles.push(added(id, "claude"));
+      });
+      expect(error).toBeInstanceOf(ProfileLibraryInvalid);
+      expect(error).toMatchObject({ profileId: id });
+    }
+  });
+
+  test("an id whose provider type is unknown", async () => {
+    const error = await save((library) => {
+      library.profiles.push(added("shared-profile/no-such-provider/helper", "no-such-provider"));
+    });
+    expect(error).toBeInstanceOf(ProfileLibraryInvalid);
+    expect(error).toMatchObject({
+      profileId: "shared-profile/no-such-provider/helper",
+    });
+    // A built-in provider without a group yet is known.
+    expect(
+      await save((library) => {
+        library.profiles.push(added("shared-profile/opencode/helper", "opencode"));
+      }),
+    ).toBeNull();
+  });
+
+  test("the same model twice in one profile", async () => {
+    const error = await save((library) => {
+      library.profiles[0] = withProfileModels(library.profiles[0], [
+        {
+          provider: "claude",
+          model: "claude-opus-5-5",
+          thinkingOptionId: "high",
+        },
+        {
+          provider: "claude",
+          model: "claude-opus-5-5",
+          thinkingOptionId: "low",
+        },
+      ]);
+    });
+    expect(error).toBeInstanceOf(ProfileLibraryInvalid);
+    expect(error).toMatchObject({ profileId: "shared-profile/claude/planner" });
   });
 });

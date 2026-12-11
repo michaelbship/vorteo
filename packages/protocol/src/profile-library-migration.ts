@@ -67,8 +67,12 @@ export function migrateToProfileLibrary(
     if (preferences?.legacyProfiles[profile.id]) return false;
     if (preferences?.installation) {
       // KNOWN-LIMITATION(hidden-local-profiles): daemon-local profiles that installation-managed
-      // preferences already hide from launches are reported, not migrated; accepted because they
-      // cannot launch today either; to close: offer to import them in the Settings editor.
+      // preferences already hide from launches are not migrated; the coordinator builds the list
+      // from the per-provider groups and never passes them here, so it does not report them
+      // either; they stay in each environment's config.json and in the import backups under
+      // shared-profiles/backups; a caller that passes them gets a `hidden-by-installation` issue
+      // each; accepted because they cannot launch today either; to close: offer to import them
+      // in the Settings editor.
       issues.push({ profileId: profile.id, reason: "hidden-by-installation" });
       return false;
     }
@@ -227,8 +231,9 @@ function collectAliases(
     ) {
       // KNOWN-LIMITATION(legacy-override-dropped): an old account-bound id that pinned its own
       // model or effort resolves to its workflow's model; accepted because no such binding exists
-      // on Michael's installation and the case is reported by id; to close: carry the override as
-      // a separate profile if one ever appears.
+      // on Michael's installation and the case is reported by id: the coordinator logs it once and
+      // keeps it in shared-profiles/migration-issues/ when it first creates the list; to close:
+      // carry the override as a separate profile if one ever appears.
       issues.push({ profileId: id, reason: "legacy-override-dropped" });
     }
   }
@@ -254,7 +259,9 @@ function chooseDefault(input: {
   }
   // KNOWN-LIMITATION(default-by-list-order): with several per-provider defaults and no overall
   // one, the stored order of the groups decides; accepted because Michael confirmed the result
-  // (Fable H) for his installation; to close: ask the owner the first time the list is created.
+  // (Fable H) for his installation, and the choice is reported as `default-chosen-by-order`
+  // (logged once and kept in shared-profiles/migration-issues/ when the coordinator first creates
+  // the list); to close: ask the owner the first time the list is created.
   const candidates = [...localDefaults, ...groupDefaults];
   const chosen = candidates[0] ?? input.shared[0] ?? input.local[0];
   if (!chosen) return null;
@@ -265,12 +272,31 @@ function chooseDefault(input: {
 }
 
 /**
+ * The stored default, unless an older writer changed it: they see the overall default only as
+ * the `defaultWorkflowId` of its provider type's group, which a list save keeps equal to it.
+ * A group default that names another profile was set by such a writer, so it wins.
+ */
+function keptDefault(
+  stored: ProfileLibrary,
+  ids: ReadonlySet<string>,
+  preferences: SharedProviderPreferences | undefined,
+): string | null {
+  const id = stored.defaultProfileId;
+  if (!id || !ids.has(id)) return null;
+  const type = sharedProfileType(id);
+  const groupDefault = type === undefined ? null : preferences?.providers[type]?.defaultWorkflowId;
+  if (type === undefined || !groupDefault) return id;
+  const adopted = sharedProfileId(type, groupDefault);
+  return ids.has(adopted) ? adopted : id;
+}
+
+/**
  * Brings a stored library up to date with the per-provider groups, which older daemons,
  * apps and coordinators still read and write. Those writers see each profile as its first
- * model only, so their edits win for everything they can see: the profile-level fields
- * and the first model. The library keeps what they cannot see: further models, its order,
- * its default and earlier ids. A profile they deleted is dropped; one they added is
- * appended. With nothing stored this is the first migration.
+ * model only, so their edits win for everything they can see: the profile-level fields,
+ * the first model, and the overall default as their group default. The library keeps what
+ * they cannot see: further models, its order and earlier ids. A profile they deleted is
+ * dropped; one they added is appended. With nothing stored this is the first migration.
  */
 export function reconcileProfileLibrary(
   stored: ProfileLibrary | null | undefined,
@@ -303,9 +329,7 @@ export function reconcileProfileLibrary(
   ];
   const ids = new Set(profiles.map((profile) => profile.id));
   const defaultProfileId =
-    stored.defaultProfileId && ids.has(stored.defaultProfileId)
-      ? stored.defaultProfileId
-      : migrated.library.defaultProfileId;
+    keptDefault(stored, ids, input.sharedProviderPreferences) ?? migrated.library.defaultProfileId;
   for (const profile of profiles) {
     delete profile.isDefault;
     if (profile.id === defaultProfileId) profile.isDefault = true;
