@@ -150,7 +150,8 @@ function resolveAccountChosenByOwner(
   return !autoSubmitConfig && accountChosenByOwner === true;
 }
 
-async function submitDraftCreateRequest(input: {
+/** Exported for the mounted test of the owner's account pick (owner-account-pick.browser.test.tsx). */
+export async function submitDraftCreateRequest(input: {
   attempt: Pick<DraftCreateAttempt, "clientMessageId" | "goal">;
   draftId: string;
   text: string;

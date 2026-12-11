@@ -191,3 +191,37 @@ describe('"Edit details" saves (S9)', () => {
     expect(profileModels(saved)[0]).toEqual(profileModels(planner)[0]);
   });
 });
+
+describe('"Edit details" saves only what the owner changed (S9, real form shape)', () => {
+  // What the real profile page hands back for Planner when the owner changes only the name: the
+  // form fills every profile-wide field with its own default.
+  const realPage = {
+    name: "Planner (renamed)",
+    nickname: "",
+    provider: "claude",
+    model: "fable-5.2",
+    modeId: "bypassPermissions",
+    thinkingOptionId: "high",
+    instructions: "",
+    excludedEnvironments: [],
+    workerProfileId: "",
+    workerAccount: undefined,
+    maxWorkers: 2,
+    uncappedWorkers: false,
+  };
+
+  it("writes the new name and nothing else: no default is pinned where the profile had none", () => {
+    const saved = applySubEditorSave(planner, { kind: "details" }, 0, realPage as never);
+    expect(JSON.stringify(saved)).toBe(JSON.stringify({ ...planner, name: "Planner (renamed)" }));
+  });
+
+  it("removes a field the owner cleared", () => {
+    const withNotes = { ...planner, notes: "vague problems" };
+    const saved = applySubEditorSave(withNotes, { kind: "details" }, 0, {
+      ...realPage,
+      name: "Planner",
+    } as never);
+    expect(saved).not.toHaveProperty("notes");
+    expect(JSON.stringify(saved)).toBe(JSON.stringify(planner));
+  });
+});

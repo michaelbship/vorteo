@@ -26,8 +26,8 @@ vi.mock("expo-router", () => ({
   usePathname: () => "/settings/profiles",
   useLocalSearchParams: () => ({}),
 }));
-// The reused per-profile page and the per-provider fallback load the profile glyph, whose icons
-// the shared lucide test stub lacks; this walkthrough opens neither, so plain stand-ins.
+// The reused per-profile page and the per-provider fallback are driven in
+// profile-library-details.browser.test.tsx; this walkthrough opens neither, so plain stand-ins.
 vi.mock("../settings/agent-profile-page", () => ({ AgentProfilePage: () => null }));
 vi.mock("../settings/agent-profiles-section", () => ({ AgentProfilesSection: () => null }));
 vi.mock("@/hooks/use-daemon-config", () => ({
@@ -314,7 +314,11 @@ test("a new Claude model names the provider type, so the account order decides t
 
 // S5: two tabs edit the same profile. The second save must not overwrite the first.
 const TAB_STYLE = { flex: 1 };
+// At phone width each tab keeps the whole phone width, side by side, so a picture of one tab
+// shows what the owner sees on a phone.
+const PHONE_TAB_STYLE = { flex: "0 0 auto", width: 390 };
 async function mountTwo(width: number, height: number) {
+  const tabStyle = width <= 390 ? PHONE_TAB_STYLE : TAB_STYLE;
   vi.stubGlobal("React", React);
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   await page.viewport(width, height);
@@ -332,12 +336,12 @@ async function mountTwo(width: number, height: number) {
   await act(async () => {
     root!.render(
       <>
-        <div style={TAB_STYLE} data-testid="tab-a">
+        <div style={tabStyle} data-testid="tab-a">
           <QueryClientProvider client={cache()}>
             <ProfileLibrarySection serverId="srv_demo" />
           </QueryClientProvider>
         </div>
-        <div style={TAB_STYLE} data-testid="tab-b">
+        <div style={tabStyle} data-testid="tab-b">
           <QueryClientProvider client={cache()}>
             <ProfileLibrarySection serverId="srv_demo" />
           </QueryClientProvider>
@@ -367,7 +371,9 @@ async function sameProfileEditedTwice(label: string) {
     .toHaveTextContent(/changed elsewhere since you opened it/i);
   expect(fake.saves).toBe(1);
   expect(stored().profiles[0]).toEqual(savedByB);
-  await page.screenshot({ path: `${CAPTURES}-${label}-changed-elsewhere.png` });
+  // Wide: both tabs side by side. Phone: tab A alone, the refused editor as a phone shows it.
+  const picture = { path: `${CAPTURES}-${label}-changed-elsewhere.png` };
+  await (label.endsWith("phone") ? tabA.screenshot(picture) : page.screenshot(picture));
   // Tab A loads the latest version and makes its change again on top: both changes survive.
   await tabA.getByTestId("profile-library-load-latest").click();
   await expect.element(tabA.getByTestId("profile-library-save")).toBeDisabled();
