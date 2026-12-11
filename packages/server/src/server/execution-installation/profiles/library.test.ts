@@ -8,6 +8,7 @@ import {
 import type { ProviderPreferences, SharedProviderPreferences } from "@getpaseo/protocol/messages";
 import { resolveProfileLaunch } from "../../agent/create-agent/profile.js";
 import { routeNewThreadProfile } from "../../agent/create-agent/profile-route-launch.js";
+import { profileModelsForRoute } from "../../agent/account-order/profile-route.js";
 import { PersistedConfigSchema } from "../../persisted-config.js";
 import { ProfileLibraryInvalid } from "./library.js";
 import { ProfileSharingConflict } from "./merge.js";
@@ -850,4 +851,98 @@ test("the daemon's list delivers a no-model profile as inherit, so the profile r
   });
   expect(reads).toEqual([]);
   expect(routed).toMatchObject(built);
+});
+
+describe("G1: a model the owner pins that equals the group's default model stays pinned", () => {
+  const OPUS = "claude-opus-5-5";
+  const SONNET = "claude-sonnet-5-5";
+  async function saved(edit: (library: ProfileLibrary) => void) {
+    const journal = new Journal();
+    journal.state.providers.claude.defaults = { modeId: "default", model: OPUS };
+    journal.state.providers.claude.workflows.push({
+      id: "was-plain",
+      name: "Was plain",
+      provider: "claude",
+    });
+    const service = restart(journal);
+    const library = structuredClone(service.ownerProfileLibrary() as ProfileLibrary);
+    edit(library);
+    await service.patchLibrary({ expectedRevision: journal.state.revision, library });
+    const lists = {
+      stored: journal.library,
+      owner: service.ownerProfileLibrary(),
+      daemon: service.profileLibrary("host"),
+      restarted: restart(journal).ownerProfileLibrary(),
+    };
+    return { journal, lists };
+  }
+  const models = (list: ProfileLibrary | null | undefined, id: string) => {
+    const profile = list?.profiles.find((candidate) => candidate.id === id);
+    return profile ? profileModelsForRoute(profile)?.models.map((entry) => entry.model) : null;
+  };
+
+  test("a new profile [default, other] keeps its first model, and the route tries it first", async () => {
+    const id = "shared-profile/claude/ordered";
+    const { journal, lists } = await saved((library) => {
+      library.profiles.push(
+        withProfileModels({ id, name: "Ordered", provider: "claude" }, [
+          { provider: "claude", model: OPUS },
+          { provider: "claude", model: SONNET },
+        ]),
+      );
+    });
+    for (const [where, list] of Object.entries(lists))
+      expect({ where, models: models(list, id) }).toEqual({ where, models: [OPUS, SONNET] });
+    const stored = journal.state.providers.claude.workflows.find((w) => w.id === "ordered");
+    expect(stored?.model).toBe(OPUS);
+  });
+
+  test("a single-model pin equal to the default stays pinned, also on a profile that inherited before", async () => {
+    const id = "shared-profile/claude/pinned";
+    const { journal, lists } = await saved((library) => {
+      library.profiles.push(
+        withProfileModels({ id, name: "Pinned", provider: "claude" }, [
+          { provider: "claude", model: OPUS },
+        ]),
+      );
+      for (const [index, profile] of library.profiles.entries()) {
+        if (profile.id !== "shared-profile/claude/was-plain") continue;
+        library.profiles[index] = withProfileModels(profile, [{ provider: "claude", model: OPUS }]);
+      }
+    });
+    for (const [where, list] of Object.entries(lists)) {
+      for (const pinned of [id, "shared-profile/claude/was-plain"]) {
+        const profile = list?.profiles.find((candidate) => candidate.id === pinned);
+        expect({ where, pinned, selection: profile && profileModelSelection(profile) }).toEqual({
+          where,
+          pinned,
+          selection: "exact",
+        });
+        expect(models(list, pinned)).toEqual([OPUS]);
+      }
+    }
+    for (const workflowId of ["pinned", "was-plain"])
+      expect(journal.state.providers.claude.workflows.find((w) => w.id === workflowId)?.model).toBe(
+        OPUS,
+      );
+  });
+
+  test("a profile saved with no model still stays inherit", async () => {
+    const id = "shared-profile/claude/plain";
+    const { journal, lists } = await saved((library) => {
+      library.profiles.push(
+        withProfileModels({ id, name: "Plain", provider: "claude" }, [{ provider: "claude" }]),
+      );
+    });
+    for (const [where, list] of Object.entries(lists)) {
+      const profile = list?.profiles.find((candidate) => candidate.id === id);
+      expect({ where, selection: profile && profileModelSelection(profile) }).toEqual({
+        where,
+        selection: "inherit",
+      });
+    }
+    expect(
+      journal.state.providers.claude.workflows.find((w) => w.id === "plain"),
+    ).not.toHaveProperty("model");
+  });
 });
