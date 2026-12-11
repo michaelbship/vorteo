@@ -1,5 +1,6 @@
 import type { ProviderSnapshotEntry } from "@getpaseo/protocol/agent-types";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
+import { pollingInterval } from "@/runtime/polling";
 
 // Shared workflows name a provider family; reset credits belong to configured accounts.
 export function resetProviderIds(
@@ -23,7 +24,10 @@ export function providerResetQueryOptions(input: {
       return (await input.client.readProviderReset(input.providerId)).view;
     },
     enabled: input.enabled,
-    refetchInterval: input.enabled && input.poll ? 60_000 : (false as const),
+    refetchInterval:
+      input.enabled && input.poll
+        ? pollingInterval({ activeMs: 60_000, idleMs: 300_000 })
+        : (false as const),
     dataShape: "value" as const,
     staleTimeMs: 60_000,
     retry: false as const,
