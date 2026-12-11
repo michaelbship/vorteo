@@ -779,7 +779,12 @@ async function resolveSessionCreateAgent(
   // The owner's new app thread: an account removed since the draft opened is refused by name
   // before the profile is resolved (resolving it would blame the profile's workflow instead).
   if (input.routeProfile === true)
-    assertLaunchAccountConfigured(input.config.profileId, input.config.provider, profileSettings);
+    assertLaunchAccountConfigured(
+      input.config.profileId,
+      input.config.provider,
+      profileSettings,
+      (id) => dependencies.agentManager.getRegisteredProviderIds().includes(id),
+    );
   const builtSessionConfig = await routeNewThreadProfile({
     config: input.config,
     built: resolveProfileLaunch(

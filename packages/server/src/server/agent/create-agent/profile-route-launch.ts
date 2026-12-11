@@ -10,7 +10,6 @@ import type {
 import { profileModelsForRoute, resolveSavedProfileRoute } from "../account-order/profile-route.js";
 import { isGatewayAccount } from "../account-order/profile-facts.js";
 import { profileExcluded, type ReadProjectExclusions } from "./project-exclusions.js";
-import { BUILTIN_PROVIDER_IDS } from "@getpaseo/protocol/provider-manifest";
 import type { NotReadyCause } from "../account-order/profile-route.js";
 import { resolveProviderType } from "@getpaseo/protocol/provider-preferences";
 import { ProfileLaunchError } from "./profile.js";
@@ -187,19 +186,21 @@ function pickedRefusal(profileId: string, message: string): ProfileRouteHoldErro
 }
 
 /**
- * Before the profile is resolved: the account a new thread names must still be configured here.
+ * Before the profile is resolved: the account a new thread names must still exist here.
  * Otherwise resolving a remembered profile for it would fail with a misleading workflow error.
+ * An account with its own settings entry exists unless removed; any other one exists when the
+ * daemon has a client registered for it (built-in and plugin-provided providers, such as
+ * Antigravity, have no settings entry until the owner changes one; the launch uses that client).
  */
 export function assertLaunchAccountConfigured(
   profileId: string | undefined,
   providerId: string | undefined,
   settings: MutableDaemonConfig | undefined,
+  registered: (providerId: string) => boolean,
 ): void {
   if (!providerId || !settings) return;
   const override = settings.providers?.[providerId] as { removed?: boolean } | undefined;
-  const configured = override
-    ? override.removed !== true
-    : (BUILTIN_PROVIDER_IDS as readonly string[]).includes(providerId);
+  const configured = override ? override.removed !== true : registered(providerId);
   if (configured) return;
   throw new ProfileLaunchError(
     profileId ?? "",

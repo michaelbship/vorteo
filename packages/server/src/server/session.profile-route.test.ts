@@ -146,14 +146,20 @@ const plannerSetup: SessionSetup = {
   profileId: "shared-profile/claude/planner",
 };
 
+interface OwnerRequestFields {
+  accountChosenByOwner?: boolean;
+  clientMessageId?: string;
+  provider?: string;
+  /** A launch on an account's own defaults, with no profile. */
+  withoutProfile?: boolean;
+}
+
 /** The owner's create request for the profile, as the app sends it (Work filled in). */
 function ownerCreateRequest(
   requestId: string,
   cwd: string,
   profileId: string,
-  request:
-    | { accountChosenByOwner?: boolean; clientMessageId?: string; provider?: string }
-    | undefined,
+  request: OwnerRequestFields | undefined,
 ) {
   return {
     type: "create_agent_request" as const,
@@ -161,7 +167,7 @@ function ownerCreateRequest(
     config: {
       provider: request?.provider ?? "claude-work",
       cwd,
-      profileId,
+      ...(request?.withoutProfile ? {} : { profileId }),
       ...(request?.accountChosenByOwner ? { accountChosenByOwner: true } : {}),
     },
     attachments: [],
@@ -250,7 +256,9 @@ async function launchFromSession(
     whileLaunching?: () => Promise<void>;
     infoLogged?: unknown[][];
     /** Fields of the owner's create request beyond provider, cwd and profile. */
-    request?: { accountChosenByOwner?: boolean; clientMessageId?: string; provider?: string };
+    request?: OwnerRequestFields;
+    /** Accounts whose client is gone from the daemon (removed since the draft opened). */
+    unregistered?: string[];
     /** Counts the route facts reads (a launch that steps aside makes none). */
     factsReads?: { count: number };
     /** The same request sent again (the app's retry), each after its own preparation. */
@@ -276,12 +284,12 @@ async function launchFromSession(
   };
   const agentStorage = new AgentStorage(path.join(workdir, "agents"), asSessionLogger(logger));
   const agentManager = new AgentManager({
-    clients: {
-      "claude-work": createTestAgentClient("claude-work"),
-      "claude-home": createTestAgentClient("claude-home"),
-      "codex-work": createTestAgentClient("codex-work"),
-      [GATEWAY]: createTestAgentClient(GATEWAY),
-    },
+    // A removed account's client is gone from a real daemon too.
+    clients: Object.fromEntries(
+      ["claude-work", "claude-home", "codex-work", GATEWAY, "antigravity"]
+        .filter((id) => !options.unregistered?.includes(id))
+        .map((id) => [id, createTestAgentClient(id)]),
+    ),
     registry: agentStorage,
     logger: asSessionLogger(logger),
   });
@@ -1132,6 +1140,7 @@ async function pressGateway(state: "off" | "removed" | "signed-out", kind: "mode
   return (await launchFromSession("mobile", setup, {
     reportFailures: true,
     request: { provider: GATEWAY, accountChosenByOwner: true },
+    ...(state === "removed" ? { unregistered: [GATEWAY] } : {}),
   })) as { created: number; replies: Array<Record<string, unknown>> };
 }
 
@@ -1180,5 +1189,34 @@ test("F1: a pressed gateway that is signed out: refused, named, no launch", asyn
   expect(outcome.created).toBe(0);
   expect(outcome.replies).toEqual([
     { status: "agent_create_failed", error: "Studio is signed out." },
+  ]);
+});
+
+// F1 follow-up (reviewer, final pass): an account with no settings entry exists when the daemon
+// has a client registered for it, as plugin-provided providers (Antigravity) do; only an account
+// with neither an entry nor a client is refused as gone.
+test("a plugin-provided account with no settings entry launches, as it does today", async () => {
+  const created = await launchFromSession("mobile", plannerSetup, {
+    request: { provider: "antigravity", withoutProfile: true },
+  });
+  expect(created).toMatchObject({ provider: "antigravity" });
+});
+
+test("a removed gateway, neither in settings nor registered, is still refused by name", async () => {
+  const outcome = (await launchFromSession(
+    "mobile",
+    { ...inheritSetup(), turns: pressedGatewayTurns("removed") },
+    {
+      reportFailures: true,
+      unregistered: [GATEWAY],
+      request: { provider: GATEWAY, accountChosenByOwner: true },
+    },
+  )) as { created: number; replies: Array<Record<string, unknown>> };
+  expect(outcome.created).toBe(0);
+  expect(outcome.replies).toEqual([
+    {
+      status: "agent_create_failed",
+      error: `The account you picked (${GATEWAY}) isn't available any more. Pick another account.`,
+    },
   ]);
 });
