@@ -2086,6 +2086,57 @@ test("the Automatic switch round-trips for new readers and is hidden and protect
   expect(current.settings.providerDefinitions[0].policy.automaticPrimary).toBe(false);
 });
 
+test("only a gateway-aware settings reader learns that saved gateways are paused", async () => {
+  const host = new SettingsEnvironmentFake("host-id");
+  const journal = new SettingsJournalFake();
+  let paused = true;
+  const settings = new InstallationSettingsService(
+    Object.assign(journal, { gatewaysUnavailable: () => paused }),
+    [host],
+  );
+  await settings.reconcile();
+  const { url } = await fixture(undefined, settings);
+  const headers = {
+    Host: "owner.example.test",
+    Origin: "https://owner.example.test",
+    Authorization: "Bearer owner-test-password",
+    "Content-Type": "application/json",
+  };
+  const read = (requestHeaders: Record<string, string>) =>
+    requestWithHost(`${url}/api/installation/owner/settings/read`, {
+      method: "POST",
+      headers: requestHeaders,
+      body: "{}",
+    });
+  const aware = await read({ ...headers, "X-Vorteo-Gateway-Accounts": "1" });
+  expect(aware.headers.get("X-Vorteo-Gateway-Definitions-Unavailable")).toBe("1");
+  // An older client gets neither header, and the same body.
+  const legacy = await read(headers);
+  expect(legacy.headers.get("X-Vorteo-Gateway-Definitions-Unavailable")).toBeNull();
+  expect(await legacy.json()).toEqual(await aware.json());
+  // A save's answer carries it too, so the notice stays up after any save.
+  const save = (requestHeaders: Record<string, string>) =>
+    requestWithHost(`${url}/api/installation/owner/settings`, {
+      method: "PATCH",
+      headers: requestHeaders,
+      body: JSON.stringify({
+        expectedRevision: settings.snapshot().revision,
+        settings: { appendSystemPrompt: `Saved while paused ${settings.snapshot().revision}` },
+      }),
+    });
+  const awareSave = await save({ ...headers, "X-Vorteo-Gateway-Accounts": "1" });
+  expect(awareSave.status).toBe(200);
+  expect(awareSave.headers.get("X-Vorteo-Gateway-Definitions-Unavailable")).toBe("1");
+  const legacySave = await save(headers);
+  expect(legacySave.status).toBe(200);
+  expect(legacySave.headers.get("X-Vorteo-Gateway-Definitions-Unavailable")).toBeNull();
+  paused = false;
+  const resumed = await read({ ...headers, "X-Vorteo-Gateway-Accounts": "1" });
+  expect(resumed.headers.get("X-Vorteo-Gateway-Definitions-Unavailable")).toBeNull();
+  const resumedSave = await save({ ...headers, "X-Vorteo-Gateway-Accounts": "1" });
+  expect(resumedSave.headers.get("X-Vorteo-Gateway-Definitions-Unavailable")).toBeNull();
+});
+
 test("only gateway-aware settings readers receive the gateway definition", async () => {
   const host = new SettingsEnvironmentFake("host-id");
   host.config.providers = { mock: { enabled: true } };

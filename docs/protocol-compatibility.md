@@ -540,6 +540,12 @@ client saves the provider catalog, the coordinator puts each hidden gateway defi
 nearest earlier entry the client kept, so ordinary edits save; a catalog from such a client that
 names a gateway itself is refused with reason `provider`. Marked `COMPAT(gatewayAccounts)`.
 
+While a coordinator's saved gateways are paused, because their definitions file could not be read
+when it started, it answers an aware owner settings read or save with
+`X-Vorteo-Gateway-Definitions-Unavailable: 1` as well. It is a response header, never a body field,
+so strict older readers are unaffected; an older app ignores it, and an older coordinator never
+sends it. Nothing is stored. Marked `COMPAT(gatewayDefinitionsPaused)`.
+
 `server_info.features.installationGatewayAccounts` opts daemons into receiving this strict definition
 in projection. Marked `COMPAT(installationGatewayAccounts)`. Only a compatible daemon prepares the
 managed gateway binding against its current definition.

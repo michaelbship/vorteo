@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
+import { View } from "react-native";
+import { StyleSheet } from "react-native-unistyles";
 import type { InstallationEnvironment } from "@getpaseo/protocol/execution-installation";
 import type { InstallationSettingsUpdate } from "@getpaseo/protocol/installation-settings";
 import { SettingsCard, SettingsRow, SettingsSection } from "@/components/settings";
 import { Button } from "@/components/ui/button";
+import { useIsCompactFormFactor } from "@/constants/layout";
 import { useFetchQuery } from "@/data/query";
 import { requestProviderSecrets } from "@/execution-installation/provider-secrets";
 import { readExecutionInstallation } from "@/execution-installation/policy";
@@ -66,6 +69,10 @@ export function ManagedGatewaySettings({
   const [form, setForm] = useState<GatewayFormSnapshot | null>(null);
   const runtimes = useMemo(() => [host, dev].filter((runtime) => runtime !== null), [host, dev]);
   const coordinatorSupported = snapshot.gatewayAccountsSupported === true;
+  const paused = snapshot.gatewayDefinitionsPaused === true;
+  // On a phone the section title keeps the whole line, and the button takes its own row below it,
+  // as "Add provider" does above: a title beside it would truncate.
+  const compact = useIsCompactFormFactor();
   const hostSupported = host?.connected === true && host.supported && host.test;
   const queryClient = useQueryClient();
   const installationId = readExecutionInstallation()?.installationId;
@@ -141,15 +148,34 @@ export function ManagedGatewaySettings({
 
   const addAction = useMemo(
     () => (
-      <Button variant="outline" onPress={add} testID="add-managed-gateway">
+      <Button
+        variant="outline"
+        onPress={add}
+        disabled={paused}
+        accessibilityHint={paused ? GATEWAYS_PAUSED_ADD_REASON : undefined}
+        testID="add-managed-gateway"
+      >
         Add model gateway
       </Button>
     ),
-    [add],
+    [add, paused],
   );
-  if (!ownerUnlocked || !coordinatorSupported || !hostSupported) return null;
+  // The paused notice needs only the coordinator's answer, so it shows even while the Host is
+  // away; adding a gateway stays off either way.
+  if (!ownerUnlocked || !coordinatorSupported || (!hostSupported && !paused)) return null;
   return (
-    <SettingsSection title="Model gateways" testID="managed-gateways" trailing={addAction}>
+    <SettingsSection
+      title="Model gateways"
+      testID="managed-gateways"
+      trailing={compact ? undefined : addAction}
+    >
+      {compact ? <View style={styles.compactActions}>{addAction}</View> : null}
+      {paused ? (
+        // Always shown in full, at every width: the disabled button has no hover-only reason.
+        <SettingsCard testID="managed-gateways-paused">
+          <SettingsRow label="Your saved model gateways are paused" hint={GATEWAYS_PAUSED_HINT} />
+        </SettingsCard>
+      ) : null}
       {accounts.length ? (
         <SettingsCard>
           {accounts.map((account) => (
@@ -169,6 +195,15 @@ export function ManagedGatewaySettings({
     </SettingsSection>
   );
 }
+
+const GATEWAYS_PAUSED_ADD_REASON =
+  "Adding a gateway is turned off until your saved gateways are back.";
+
+const GATEWAYS_PAUSED_HINT = [
+  "Vorteo could not read the file that stores them when it last started, so they are hidden here. Their keys are still in place.",
+  GATEWAYS_PAUSED_ADD_REASON,
+  "To bring them back: stop Vorteo's coordinator, fix the cause the coordinator log names, rename the moved file the log names (normally gateway-definitions.json.unreadable) back to gateway-definitions.json, then start the coordinator again.",
+].join(" ");
 
 function ManagedGatewayRow({
   account,
@@ -191,3 +226,11 @@ function ManagedGatewayRow({
     </SettingsRow>
   );
 }
+
+const styles = StyleSheet.create((theme) => ({
+  compactActions: {
+    flexDirection: "row",
+    justifyContent: "flex-end",
+    marginBottom: theme.spacing[3],
+  },
+}));

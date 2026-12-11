@@ -1,6 +1,8 @@
 import { expect, test, vi } from "vitest";
 import {
   createManagedGatewayAdapter,
+  GATEWAY_DEFINITIONS_PAUSED_HEADER,
+  gatewayDefinitionsPaused,
   supportsManagedGatewaySettings,
   type ManagedGatewayReadback,
   type ManagedGatewayTransport,
@@ -63,6 +65,16 @@ function fixture() {
 test("checks the response capability and reads Host and an older Dev independently", async () => {
   const { adapter, transport } = fixture();
   expect(supportsManagedGatewaySettings(new Headers())).toBe(false);
+  // The paused header counts only beside the gateway capability.
+  expect(gatewayDefinitionsPaused(new Headers({ [GATEWAY_DEFINITIONS_PAUSED_HEADER]: "1" }))).toBe(
+    false,
+  );
+  expect(
+    gatewayDefinitionsPaused(
+      new Headers({ "X-Vorteo-Gateway-Accounts": "1", [GATEWAY_DEFINITIONS_PAUSED_HEADER]: "1" }),
+    ),
+  ).toBe(true);
+  expect(gatewayDefinitionsPaused(new Headers({ "X-Vorteo-Gateway-Accounts": "1" }))).toBe(false);
   expect(supportsManagedGatewaySettings(new Headers({ "X-Vorteo-Gateway-Accounts": "1" }))).toBe(
     true,
   );
