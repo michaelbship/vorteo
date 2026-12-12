@@ -1,4 +1,8 @@
-import type { InstallationUpgrade } from "@getpaseo/protocol/installation-upgrades";
+import type { InstallationUpgrade, UpgradeStatus } from "@getpaseo/protocol/installation-upgrades";
+import {
+  failedUpgradeResolution,
+  failedUpgradeTitle,
+} from "@/execution-installation/installation-upgrades-model";
 import {
   byTarget,
   byTargetAndOperation,
@@ -171,6 +175,29 @@ export function upgradesNeedingReview(
   return recordsNeedingReview(upgrades, upgradeTarget);
 }
 
+/**
+ * The Health row for upgrades that need the owner. One failed update names its release and what
+ * clears it, as its card does; several are counted by status.
+ */
+function upgradeItem(
+  upgrades: readonly InstallationUpgrade[],
+  upgradeStatus: UpgradeStatus | null | undefined,
+): SystemHealthItem | null {
+  const open = upgradesNeedingReview(upgrades);
+  if (!open.length) return null;
+  const failure = open.length === 1 && open[0].status === "failed" ? open[0] : null;
+  return {
+    id: "upgrades",
+    label: failure ? failedUpgradeTitle(failure) : plural(open.length, "Vorteo update"),
+    status: failure ? failedUpgradeResolution(failure, upgradeStatus) : jobStatus(open),
+    count: open.length,
+    pane: "system.overview",
+    card: "upgrades",
+    cardHost: "updates",
+    needsUnlock: true,
+  };
+}
+
 type PublicSummary = NonNullable<InstallationSystemState["restartSummary"]>;
 
 const PUBLIC_SERVICES: ReadonlyArray<{
@@ -239,6 +266,8 @@ function lockedItems(summary: PublicSummary | null | undefined): SystemHealthIte
 export function systemHealthItems(
   state: InstallationSystemState | null,
   upgrades: readonly InstallationUpgrade[] = [],
+  /** The upgrade status the upgrades came from, so a lone failure can say what clears it. */
+  upgradeStatus?: UpgradeStatus | null,
 ): SystemHealthItem[] {
   if (!state) return [];
   if (!state.unlocked) return lockedItems(state.restartSummary);
@@ -264,18 +293,8 @@ export function systemHealthItems(
       cardInSheet: queue.id === "restarts" && jobs.some((job) => job.status !== "failed"),
     });
   }
-  const unacknowledged = upgradesNeedingReview(upgrades);
-  if (unacknowledged.length)
-    items.push({
-      id: "upgrades",
-      label: plural(unacknowledged.length, "Vorteo upgrade"),
-      status: jobStatus(unacknowledged),
-      count: unacknowledged.length,
-      pane: "system.overview",
-      card: "upgrades",
-      cardHost: "updates",
-      needsUnlock: true,
-    });
+  const upgrade = upgradeItem(upgrades, upgradeStatus);
+  if (upgrade) items.push(upgrade);
   for (const service of state.enrollmentStatus?.services ?? []) {
     if (service.readiness !== "blocked") continue;
     items.push({

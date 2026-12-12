@@ -3419,7 +3419,8 @@ function SystemAttentionNoticeBody({
   // The Health list's rows: the installation rows read here, plus the provider, primary
   // connection and update rows the list last published. No provider query runs from here.
   const extras = useHealthExtrasCount();
-  const count = systemHealthItems(state, upgradesStillOpen(upgrades.data)).length + extras;
+  const count =
+    systemHealthItems(state, upgradesStillOpen(upgrades.data), upgrades.data).length + extras;
   const label = `System needs attention (${count})`;
   const badge = useMemo(
     () => (
