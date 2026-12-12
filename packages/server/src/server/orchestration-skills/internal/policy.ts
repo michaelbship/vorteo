@@ -41,11 +41,13 @@ interface SkillCaptureOptions {
 const INHERITED_SKILLS: SkillPolicy = { mode: "inherit", include: [], exclude: [] };
 
 // Keep local replacements out of persisted config so every reopening rechecks the original selectors.
-const localSkillSnapshots = new WeakMap<AgentSessionConfig, SkillSnapshot>();
+const localSkillSnapshots = new WeakMap<AgentSessionConfig, LocalSkillSnapshot>();
 
 export function sessionSkillSnapshot(config: AgentSessionConfig): SkillSnapshot | undefined {
   return (
-    localSkillSnapshots.get(config) ?? config.skillSnapshot ?? config.profileLaunch?.skillSnapshot
+    localSkillSnapshots.get(config)?.snapshot ??
+    config.skillSnapshot ??
+    config.profileLaunch?.skillSnapshot
   );
 }
 
@@ -201,8 +203,12 @@ interface VerifySkillSnapshotOptions {
   logger?: SkillSnapshotLogger;
 }
 
-interface ResolvedSkillSnapshot {
+interface LocalSkillSnapshot {
   snapshot: SkillSnapshot;
+  pending: FrozenSkill[];
+}
+
+interface ResolvedSkillSnapshot extends LocalSkillSnapshot {
   dropped: string[];
 }
 
@@ -220,11 +226,13 @@ export async function verifySkillSnapshot(
       "This restricted task has no verified skill snapshot. Recreate it with the reviewed profile.",
     );
 
+  const provider = recorded.provider;
   let inventory: Promise<SkillInventory> | undefined;
   function currentInventory(): Promise<SkillInventory> {
     return (inventory ??= inventorySkills({
       cwd: config.cwd,
       claudeConfigDir: options.claudeConfigDir,
+      provider,
     }));
   }
 
@@ -237,7 +245,15 @@ export async function verifySkillSnapshot(
         candidate.providers.includes(recorded.provider) &&
         !candidate.issues.length,
     );
-    return copy ? (copy.resolvedPath ?? copy.path) : undefined;
+    if (current.roots.some((root) => root.status === "error"))
+      throw incompleteSkillDiscovery(skill.name);
+    if (copy) return copy.resolvedPath ?? copy.path;
+    for (const candidate of current.skills) {
+      if (!candidate.issues.length) continue;
+      const names = await claimedNames(candidate);
+      if (!names || names.includes(skill.name)) throw incompleteSkillDiscovery(skill.name);
+    }
+    return undefined;
   });
 
   const { snapshot } = resolved;
@@ -302,7 +318,7 @@ async function verifyRemappedClaudeSelectors(
   if (!first) return;
   const commands = await commandNames(roots);
   if (!commands || current.roots.some((root) => root.status === "error"))
-    throw ambiguousClaudeSkill(first.name);
+    throw incompleteSkillDiscovery(first.name);
   const selected = new Map(remapped.map((skill) => [skill.name, skill.sha256]));
   for (const name of commands) {
     if (selected.has(name)) throw ambiguousClaudeSkill(name);
@@ -310,13 +326,21 @@ async function verifyRemappedClaudeSelectors(
   for (const candidate of current.skills) {
     if (!candidate.providers.includes("claude")) continue;
     const names = await claimedNames(candidate);
-    if (!names) throw ambiguousClaudeSkill(first.name);
+    if (!names) throw incompleteSkillDiscovery(first.name);
     for (const name of names) {
       const hash = selected.get(name);
-      if (hash && (candidate.issues.length || hash !== candidate.sha256))
-        throw ambiguousClaudeSkill(name);
+      if (!hash) continue;
+      if (candidate.issues.length) throw incompleteSkillDiscovery(name);
+      if (hash !== candidate.sha256) throw ambiguousClaudeSkill(name);
     }
   }
+}
+
+function incompleteSkillDiscovery(name: string): SkillLibraryError {
+  return new SkillLibraryError(
+    "incomplete_inventory",
+    `Skill discovery is incomplete. Retry before changing the selection for ${name}.`,
+  );
 }
 
 function ambiguousClaudeSkill(name: string): SkillLibraryError {
@@ -330,11 +354,13 @@ function ambiguousClaudeSkill(name: string): SkillLibraryError {
 export async function resolveSkillSnapshot(
   config: AgentSessionConfig,
   snapshot: SkillSnapshot,
-  findCopy: (skill: FrozenSkill) => Promise<string | undefined>,
+  findCopy: (skill: FrozenSkill, phase: "recorded" | "pending") => Promise<string | undefined>,
 ): Promise<ResolvedSkillSnapshot> {
   const restricted = isRestricted(config.profileLaunch?.profile.skillPolicy);
   const skills: FrozenSkill[] = [];
   const dropped: string[] = [];
+  const pending: FrozenSkill[] = [];
+  const retryOnRefresh = snapshot.provider === "codex";
   let changed = false;
   for (const skill of snapshot.skills) {
     const hash = await readPackage(skill.path).then(
@@ -355,7 +381,7 @@ export async function resolveSkillSnapshot(
       );
 
     changed = true;
-    const copy = await findCopy(skill);
+    const copy = await findCopy(skill, "recorded");
     if (copy) {
       skills.push({ ...skill, path: copy });
       continue;
@@ -366,8 +392,21 @@ export async function resolveSkillSnapshot(
         `Skill ${skill.name} was recorded on another computer and is not installed here; recreate the task or install it.`,
       );
     dropped.push(skill.name);
+    if (retryOnRefresh) pending.push(skill);
   }
-  return { snapshot: changed ? { ...snapshot, skills } : snapshot, dropped };
+
+  // Codex can update its filter on the same connection as catalog visibility changes.
+  // Claude's allowlist belongs to its running query, so it retries omissions on reopen.
+  for (const skill of localSkillSnapshots.get(config)?.pending ?? []) {
+    const copy = await findCopy(skill, "pending");
+    if (copy) {
+      skills.push({ ...skill, path: copy });
+      changed = true;
+    } else {
+      pending.push(skill);
+    }
+  }
+  return { snapshot: changed ? { ...snapshot, skills } : snapshot, dropped, pending };
 }
 
 export function applySkillSnapshot(
@@ -381,14 +420,20 @@ export function applySkillSnapshot(
       "skill_snapshot_changed",
       "The session skill selection changed during verification. Retry the request.",
     );
-  const { snapshot, dropped } = resolved;
+  const { snapshot, dropped, pending } = resolved;
   if (snapshot === recorded) return;
-  localSkillSnapshots.set(config, snapshot);
-  if (dropped.length)
+  localSkillSnapshots.set(config, { snapshot, pending });
+  if (dropped.length) {
+    const names = dropped.join(", ");
+    const guidance =
+      snapshot.provider === "codex"
+        ? "They return once the same packages appear in the skill catalog."
+        : "Reopen the thread once the same packages are available to use them.";
     logger?.warn(
       { skills: dropped, provider: snapshot.provider },
-      "Skills recorded on another computer are not installed here; this thread continues without them. Recreate the task to use this computer's skills.",
+      `Recorded skills are unavailable: ${names}. This thread continues without them. ${guidance}`,
     );
+  }
 }
 
 async function bundledSkillNames(

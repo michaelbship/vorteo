@@ -4207,10 +4207,10 @@ export class CodexAppServerAgentSession implements AgentSession {
           if (typeof entry?.name !== "string" || typeof entry.path !== "string") return [];
           return [{ name: entry.name, path: entry.path }];
         });
-      const resolved = await resolveSkillSnapshot(this.config, recorded, async (skill) => {
+      const resolved = await resolveSkillSnapshot(this.config, recorded, async (skill, phase) => {
         const [copy] = await equivalentCodexSkillPaths(skill, catalog);
         if (copy) return path.dirname(copy);
-        if (catalogIncomplete)
+        if (catalogIncomplete && phase === "recorded")
           throw new SkillLibraryError(
             "incomplete_inventory",
             `Codex skill discovery is incomplete. Retry before changing the selection for ${skill.name}.`,

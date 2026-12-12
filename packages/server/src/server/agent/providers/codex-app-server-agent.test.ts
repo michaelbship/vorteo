@@ -10281,7 +10281,7 @@ test("concurrent first goal mutations create only one native thread", async () =
   }
 });
 
-test.each(["catalog-only copy", "account copy"])(
+test.each(["catalog-only copy", "account copy", "delayed catalog copy"])(
   "passes moved thread skills from the refreshed Codex catalog to the turn: %s",
   async (scenario) => {
     const root = await realpath(await mkdtemp(path.join(tmpdir(), "codex-moved-skills-")));
@@ -10295,6 +10295,9 @@ test.each(["catalog-only copy", "account copy"])(
     const localSkill = path.join(catalogDir, "moved-example");
     const hiddenSkill = path.join(codexHome, "skills", "missing-skill");
     let projected = false;
+    const delayed = scenario === "delayed catalog copy";
+    let listed = !delayed;
+    let incomplete = false;
     const localFile = path.join(localSkill, "SKILL.md");
     const unrelatedFile = path.join(codexHome, "skills", "unrelated", "SKILL.md");
     let session: CodexAppServerAgentSession | undefined;
@@ -10326,13 +10329,13 @@ test.each(["catalog-only copy", "account copy"])(
             projected = true;
           }
           const skills = [{ name: "unrelated", path: unrelatedFile, enabled: true }];
-          if (existsSync(localFile))
+          if (listed && existsSync(localFile))
             skills.unshift({ name: "moved-example", path: localFile, enabled: true });
           return {
             data: [
               {
                 cwd,
-                errors: [],
+                errors: incomplete ? ["Catalog refresh pending"] : [],
                 skills,
               },
             ],
@@ -10367,29 +10370,35 @@ test.each(["catalog-only copy", "account copy"])(
         { codexHome },
         false,
       );
+      if (delayed) {
+        await session.connect();
+        incomplete = true;
+      }
       await session.startTurn("Use the saved skill selection");
+      const selected = { path: localFile, enabled: true };
+      const ignored = { path: unrelatedFile, enabled: false };
+      const firstFilter = delayed ? [ignored] : [selected, ignored];
       expect(
         native.requests().find((request) => request.method === "turn/start")?.params,
-      ).toMatchObject({
-        config: {
-          skills: {
-            config: [
-              { path: localFile, enabled: true },
-              { path: unrelatedFile, enabled: false },
-            ],
-          },
-        },
-      });
+      ).toMatchObject({ config: { skills: { config: firstFilter } } });
       const completed = waitForNextEvent(session, "turn_completed");
       native.completeTurn();
       await completed;
-      renameSync(localSkill, stagedSkill);
-      await session.startTurn("Continue after the package is removed");
+      let secondFilter = [ignored];
+      if (delayed) {
+        listed = true;
+        incomplete = false;
+        secondFilter = [selected, ignored];
+      } else {
+        renameSync(localSkill, stagedSkill);
+      }
+      await session.startTurn("Continue after the catalog changes");
       expect(
         native.requests().findLast((request) => request.method === "turn/start")?.params,
-      ).toMatchObject({
-        config: { skills: { config: [{ path: unrelatedFile, enabled: false }] } },
-      });
+      ).toMatchObject({ config: { skills: { config: secondFilter } } });
+      expect(native.requests().filter((request) => request.method === "initialize")).toHaveLength(
+        1,
+      );
       native.assertNoErrors();
     } finally {
       await session?.close();

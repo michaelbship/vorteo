@@ -1,4 +1,14 @@
-import { chmod, mkdtemp, mkdir, writeFile, rm, cp, symlink, realpath } from "node:fs/promises";
+import {
+  chmod,
+  mkdtemp,
+  mkdir,
+  writeFile,
+  rm,
+  cp,
+  symlink,
+  realpath,
+  rename,
+} from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -586,6 +596,69 @@ it("keeps a moved inherited thread working and never widens its selection", asyn
   expect(warn).toHaveBeenCalledTimes(1);
   expect(await verifySkillSnapshot(config, { logger: { warn } })).toEqual(["example"]);
   expect(warn).toHaveBeenCalledTimes(1);
+});
+
+it("refuses to drop a moved skill when an inventory root cannot be read", async () => {
+  const { home, config } = await setup();
+  await captureSkillPolicy(config, "claude", { home });
+  const snapshot = config.profileLaunch!.skillSnapshot!;
+  snapshot.skills[0].path = path.join(home, "previous-host", "example");
+  config.skillSnapshot = snapshot;
+  delete config.profileLaunch;
+  const skillsDir = path.join(home, ".claude", "skills");
+  const parked = path.join(home, "offline-skills");
+  const account = path.join(home, "account");
+  await mkdir(account);
+  await writeFile(path.join(account, "skills"), "A file where a skill folder should be");
+  await rename(skillsDir, parked);
+
+  await expect(verifySkillSnapshot(config, { claudeConfigDir: account })).rejects.toMatchObject({
+    code: "incomplete_inventory",
+  });
+  expect(sessionSkillSnapshot(config)).toBe(snapshot);
+
+  await rename(path.join(account, "skills"), path.join(account, "broken-root"));
+  await mkdir(path.join(account, "skills", "example", "SKILL.md"), { recursive: true });
+  await expect(verifySkillSnapshot(config, { claudeConfigDir: account })).rejects.toMatchObject({
+    code: "incomplete_inventory",
+  });
+  await rename(path.join(account, "skills"), path.join(account, "broken-package"));
+  await rename(path.join(account, "broken-root"), path.join(account, "skills"));
+
+  await rename(parked, skillsDir);
+  await expect(verifySkillSnapshot(config, { claudeConfigDir: account })).rejects.toMatchObject({
+    code: "incomplete_inventory",
+  });
+  await mkdir(path.join(home, ".agents"));
+  await writeFile(path.join(home, ".agents", "skills"), "Broken Codex-only root");
+  await expect(verifySkillSnapshot(config)).resolves.toEqual(["example"]);
+  await expect(verifySkillSnapshot(config, { claudeConfigDir: account })).rejects.toMatchObject({
+    code: "incomplete_inventory",
+  });
+});
+
+it("retries a dropped Claude skill when the thread is reopened", async () => {
+  const { home, config, directory } = await setup();
+  await captureSkillPolicy(config, "claude", { home });
+  config.skillSnapshot = config.profileLaunch!.skillSnapshot!;
+  delete config.profileLaunch;
+  config.skillSnapshot.skills[0].path = path.join(home, "previous-host", "example");
+  const parked = path.join(home, "offline-example");
+  await rename(directory, parked);
+
+  const logger = { warn: vi.fn() };
+  await expect(verifySkillSnapshot(config, { logger })).resolves.toEqual([]);
+  const active = sessionSkillSnapshot(config);
+  await rename(parked, directory);
+  await expect(verifySkillSnapshot(config, { logger })).resolves.toEqual([]);
+  expect(sessionSkillSnapshot(config)).toBe(active);
+  expect(logger.warn).toHaveBeenCalledExactlyOnceWith(
+    { skills: ["example"], provider: "claude" },
+    expect.any(String),
+  );
+
+  const reopened: AgentSessionConfig = JSON.parse(JSON.stringify(config));
+  await expect(verifySkillSnapshot(reopened)).resolves.toEqual(["example"]);
 });
 
 it("preserves the recorded moved skill path when a restricted profile is saved and reopened", async () => {
