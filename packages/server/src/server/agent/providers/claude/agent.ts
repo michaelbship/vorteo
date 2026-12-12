@@ -5049,6 +5049,10 @@ class ClaudeAgentSession implements AgentSession {
    * The list is for display. Reading it shares the pump that drives the turn, so a failure here
    * is logged and dropped; it must never surface as a failed stream.
    */
+  getBackgroundWork(): AgentBackgroundWorkItem[] {
+    return this.backgroundWork.list();
+  }
+
   private readBackgroundWork(
     read: (source: ClaudeBackgroundWork) => AgentBackgroundWorkItem[] | null,
   ): AgentStreamEvent[] {

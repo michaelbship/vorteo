@@ -67,6 +67,7 @@ import { createTerminalManager } from "../terminal/terminal-manager.js";
 
 import { AgentManager, type AgentManagerEvent, type ManagedAgent } from "./agent/agent-manager.js";
 import { InMemoryAgentTimelineStore } from "./agent/agent-timeline-store.js";
+import { ControlledSession } from "./test-utils/controlled-provider-session.js";
 import { ProviderSnapshotManager } from "./agent/provider-snapshot-manager.js";
 import { buildProviderRegistry } from "./agent/provider-registry.js";
 import { claudeProjectDirSync } from "./agent/providers/claude/project-dir.js";
@@ -3114,6 +3115,74 @@ test.each([false, true])(
     });
   },
 );
+
+test("saved timeline reads return the Lost background work from the closing update", async () => {
+  const home = mkdtempSync(path.join(tmpdir(), "saved-background-work-"));
+  const logger = createTestLogger();
+  const config: AgentSessionConfig = { provider: "codex", cwd: home };
+  const provider = new ControlledSession(config);
+  const client = new CreateAgentTestClient();
+  client.createSession = async () => provider;
+  const storage = new AgentStorage(path.join(home, "agents"), logger);
+  const manager = new AgentManager({ clients: { codex: client }, registry: storage, logger });
+  const agent = await manager.createAgent(config, undefined, { workspaceId: undefined });
+  const providers = createProviderSnapshotManagerStub();
+  providers.listRegisteredProviderIds.mockReturnValue(["codex"]);
+  providers.manager.readSessionHistory = async function* () {
+    yield {
+      type: "timeline",
+      provider: "codex",
+      item: { type: "assistant_message", text: "Saved answer" },
+    };
+  };
+  const emitted: SessionOutboundMessage[] = [];
+  const session = createSessionForWorkspaceTests({
+    liveAgentManager: manager,
+    providerSnapshotManager: providers.manager,
+    agentStorage: { get: (agentId: string) => storage.get(agentId) },
+    onMessage: (message) => emitted.push(message),
+  });
+  let closing: ManagedAgent | undefined;
+  const unsubscribe = manager.subscribe(
+    (event) => {
+      if (event.type === "agent_state" && event.agent.lifecycle === "closed") closing = event.agent;
+    },
+    { agentId: agent.id, replayState: false },
+  );
+  const running = {
+    id: "watch",
+    kind: "monitor",
+    status: "running",
+    title: "Watch the build",
+    startedAt: "2026-12-12T08:00:00.000Z",
+  };
+  try {
+    provider.emit({ type: "background_work", provider: "codex", items: [running] });
+    await expect.poll(() => manager.getAgent(agent.id)?.backgroundWork).toEqual([running]);
+    const runningRevision = manager.getAgent(agent.id)!.updatedAt;
+    await manager.closeAgent(agent.id);
+    expect(closing?.updatedAt.getTime()).toBeGreaterThan(runningRevision.getTime());
+    expect(closing?.backgroundWork).toEqual([
+      { ...running, status: "lost", endedAt: expect.any(String) },
+    ]);
+    expect(await storage.get(agent.id)).not.toHaveProperty("backgroundWork");
+
+    await session.handleMessage({
+      type: "fetch_agent_timeline_request",
+      requestId: "saved-background",
+      agentId: agent.id,
+    });
+    expect(findByType(emitted, "fetch_agent_timeline_response")?.payload).toMatchObject({
+      error: null,
+      agent: { id: agent.id, backgroundWork: closing?.backgroundWork },
+    });
+  } finally {
+    unsubscribe();
+    await manager.closeAgent(agent.id);
+    await manager.flush();
+    rmSync(home, { recursive: true, force: true });
+  }
+});
 
 test("timeline polling reads saved history without resuming and backs off failed reads", async () => {
   const record = makeStoredAgent({

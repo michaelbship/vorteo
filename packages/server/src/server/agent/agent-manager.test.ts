@@ -10267,6 +10267,10 @@ test("prioritizes running background work and limits outcomes even on closure", 
     status: "completed",
     endedAt: new Date(Date.parse(running[index].startedAt) + (10 - index) * 1000).toISOString(),
   }));
+  const extraRunning = finished.map((item) => ({ ...item, status: "running", endedAt: null }));
+  expect(boundBackgroundWork([...running, ...extraRunning]).map((item) => item.id)).toEqual(
+    [...running, ...extraRunning].slice(-50).map((item) => item.id),
+  );
   const bounded = boundBackgroundWork([...running, ...finished]);
   expect(bounded).toHaveLength(50);
   expect(bounded.filter((item) => item.status === "running")).toEqual(running);
@@ -19689,12 +19693,26 @@ async function idleReleaseFixture() {
   return { manager, storage, queue, agent, session, close, cleanup };
 }
 
-test("releasing an idle agent closes its provider session and the agent reopens on demand", async () => {
+test("releasing an idle agent with finished work preserves its activity and reopens on demand", async () => {
   const fixture = await idleReleaseFixture();
+  const completed = {
+    id: "build",
+    kind: "command",
+    status: "completed",
+    title: "Build the project",
+    startedAt: "2026-12-12T08:00:00.000Z",
+    endedAt: "2026-12-12T08:01:00.000Z",
+  };
   try {
+    fixture.session.pushEvent({ type: "background_work", provider: "codex", items: [completed] });
+    const current = () => fixture.manager.getAgent(fixture.agent.id);
+    await expect.poll(() => current()?.backgroundWork).toEqual([completed]);
+    const beforeRelease = current()!.updatedAt.toISOString();
     expect(await fixture.manager.releaseIdleSession(fixture.agent.id)).toBe(true);
     expect(fixture.close).toHaveBeenCalledTimes(1);
-    expect(fixture.manager.getAgent(fixture.agent.id)).toBeNull();
+    expect(current()).toBeNull();
+    const closed = await fixture.storage.get(fixture.agent.id);
+    expect(closed).toMatchObject({ updatedAt: beforeRelease, lastActivityAt: beforeRelease });
     const reopened = await ensureAgentLoaded(fixture.agent.id, {
       agentManager: fixture.manager,
       agentStorage: fixture.storage,

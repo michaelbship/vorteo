@@ -14,9 +14,10 @@ export const BACKGROUND_WORK_LIMITS = {
 
 /** Clips display text, marking what was cut the way Claude Code marks its own clipped text. */
 export function clipBackgroundWorkText(value: string, limit: number): string {
-  return value.length <= limit
-    ? value
-    : `${value.slice(0, limit)}… [+${value.length - limit} chars]`;
+  if (value.length <= limit) return value;
+  // A provider report can cross both the host and worker bounds.
+  if (/^… \[\+\d{1,16} chars\]$/.test(value.slice(limit))) return value;
+  return `${value.slice(0, limit)}… [+${value.length - limit} chars]`;
 }
 
 function clipOptional<T extends string | null | undefined>(value: T, limit: number): T {
@@ -29,7 +30,7 @@ function selectBackgroundWork(
 ): AgentBackgroundWorkItem[] {
   const running = items.filter((item) => item.status === "running");
   if (running.length >= BACKGROUND_WORK_LIMITS.items)
-    return running.slice(0, BACKGROUND_WORK_LIMITS.items);
+    return running.slice(-BACKGROUND_WORK_LIMITS.items);
   const ended = items.filter((item) => item.status !== "running");
   const remaining = Math.min(
     BACKGROUND_WORK_LIMITS.ended,

@@ -227,11 +227,7 @@ import {
   setAgentModeCommand,
   updateAgentCommand,
 } from "./agent/lifecycle-command.js";
-import {
-  buildStoredAgentPayload,
-  projectAgentSnapshotSummary,
-  toAgentPayload,
-} from "./agent/agent-projections.js";
+import { projectAgentSnapshotSummary, toAgentPayload } from "./agent/agent-projections.js";
 import { assertPluginTimelineDataSize } from "./agent/agent-timeline-content.js";
 import { parsePluginClientId } from "./plugins/plugin-session-identity.js";
 import { buildAgentForkContextAttachment } from "./agent/activity-curator.js";
@@ -2460,7 +2456,7 @@ export class Session {
       this.providerSnapshotManager.listRegisteredProviderIds({ enabledOnly: true }),
     ),
   ): AgentSnapshotPayload {
-    return buildStoredAgentPayload(record, registeredProviderIds);
+    return this.agentManager.projectStoredAgent(record, registeredProviderIds);
   }
 
   private isProviderVisibleToClient(provider: string): boolean {

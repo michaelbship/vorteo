@@ -1847,6 +1847,159 @@ describe("DirectorySync workspace labels", () => {
   });
 });
 
+it("hydrates unchanged background work from the first timeline read after a cold start", async () => {
+  const serverId = "cached-background-work";
+  serverIds.add(serverId);
+  const { cache, database, reopen } = createSqliteCache();
+  const agent = createAgent(serverId, "agent-1");
+  const running = {
+    id: "watch",
+    kind: "monitor",
+    status: "running",
+    title: "Watch the build",
+    startedAt: agent.updatedAt.toISOString(),
+  };
+  const live = { ...agent, backgroundWork: [running] };
+  const cursor = { generation: "g", afterSeq: 7 };
+  cache.setHosts([serverId]);
+  cache.replaceDirectoryBaseline(serverId, {
+    agents: new Map([[agent.id, live]]),
+    projects: new Map(),
+    workspaces: new Map(),
+    checkpoint: { agents: cursor },
+  });
+  await cache.flush();
+
+  const restoredCache = reopen();
+  restoredCache.setHosts([serverId]);
+  const client = new FakeDirectoryClient();
+  client.serverInfoFeatures = {
+    directorySync: true,
+    directorySyncPagination: true,
+    agentDirectorySummary: true,
+    agentBackgroundWork: true,
+    timelineOmitAgent: true,
+  };
+  const readTimeline = client.fetchAgentTimeline.bind(client);
+  let completeTimeline!: () => void;
+  const pendingTimeline = new Promise<void>((resolve) => {
+    completeTimeline = resolve;
+  });
+  client.fetchAgentTimeline = async (id, request) => {
+    const page = await readTimeline(id, request);
+    await pendingTimeline;
+    return { ...page, agent: projectAgentSnapshot(live) };
+  };
+  const daemon = client as unknown as DaemonClient;
+  useSessionStore.getState().initializeSession(serverId, daemon, 1);
+  const directory = new DirectorySync(
+    serverId,
+    {
+      onAgentStoppedRunning: () => undefined,
+      markAgentLoading: () => undefined,
+      markAgentReady: () => undefined,
+      markAgentError: () => undefined,
+    },
+    restoredCache,
+  );
+  const current = () => useSessionStore.getState().sessions[serverId]?.agents.get(agent.id);
+
+  try {
+    await directory.restoreCachedDirectory();
+    expect(current()?.id).toBe(agent.id);
+    expect(current()?.backgroundWork).toBeUndefined();
+    directory.connectionChanged({
+      client: daemon,
+      status: "online",
+      source: { clientGeneration: 1, connectionEpoch: 1 },
+    });
+    const reply = client.holdAgentFetch();
+    const refresh = directory.refreshAgents({ subscribe: {} });
+    const timeline = directory.fetchTimeline(agent.id, {
+      direction: "tail",
+      limit: 20,
+      projection: "projected",
+    });
+    reply({
+      requestId: "unchanged-agents",
+      entries: [],
+      pageInfo: { hasMore: false, nextCursor: null, prevCursor: null },
+      sync: {
+        generation: cursor.generation,
+        headSeq: cursor.afterSeq,
+        mode: "changes",
+        removals: [],
+      },
+    });
+    await refresh;
+    expect(client.lastAgentOptions).toMatchObject({ sync: cursor, projection: "summary" });
+    expect(current()?.updatedAt).toEqual(agent.updatedAt);
+    expect(current()?.backgroundWork).toBeUndefined();
+
+    completeTimeline();
+    await timeline;
+    expect(client.timelineRequests[0]?.request).not.toMatchObject({ includeAgent: false });
+    expect(current()?.backgroundWork).toEqual([running]);
+  } finally {
+    completeTimeline();
+    directory.dispose();
+    await restoredCache.flush();
+    database.close();
+  }
+});
+
+it("keeps a restored monitor when a second caller shares a pending timeline read", async () => {
+  const serverId = "coalesced-background-work";
+  const { client, directory } = createDirectory(serverId);
+  client.serverInfoFeatures = { agentBackgroundWork: true, agentDirectorySummary: true };
+  const store = useSessionStore.getState();
+  store.initializeSession(serverId, client as unknown as DaemonClient, 1);
+  const saved = createAgent(serverId, "agent-1");
+  const monitor = {
+    id: "watch",
+    kind: "monitor",
+    status: "running",
+    title: "Watch the build",
+    startedAt: saved.updatedAt.toISOString(),
+  };
+  let releaseReply!: () => void;
+  const held = new Promise<void>((resolve) => {
+    releaseReply = resolve;
+  });
+  const read = client.fetchAgentTimeline.bind(client);
+  client.fetchAgentTimeline = async (id, request) => {
+    const page = await read(id, request);
+    await held;
+    return { ...page, agent: projectAgentSnapshot(saved) };
+  };
+  try {
+    await directory.refreshAgents({ subscribe: {} });
+    directory.acceptAgent(saved);
+    const request = { direction: "tail", limit: 20, projection: "projected" } as const;
+    const first = directory.fetchTimeline(saved.id, request);
+    client.emit({
+      type: "agent_update",
+      payload: {
+        kind: "upsert",
+        agent: projectAgentSnapshot({ ...saved, backgroundWork: [monitor] }),
+        project: deriveProjectPlacementFromCwd(saved.cwd),
+      },
+    });
+    const current = () => store.getSession(serverId)?.agents.get(saved.id);
+    expect(current()?.backgroundWork).toEqual([monitor]);
+    const second = directory.fetchTimeline(saved.id, request);
+    releaseReply();
+    await Promise.all([first, second]);
+    expect(client.timelineRequests).toHaveLength(1);
+    expect(current()?.backgroundWork, "the monitor survives both timeline replies").toEqual([
+      monitor,
+    ]);
+  } finally {
+    releaseReply();
+    directory.dispose();
+  }
+});
+
 it.each(["before", "during", "before-metadata", "damaged"] as const)(
   "retains unchanged workspaces across route/full demand and restart (cache: %s)",
   async (timing) => {

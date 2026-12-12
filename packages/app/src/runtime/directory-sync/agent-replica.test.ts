@@ -380,6 +380,47 @@ describe("AgentDirectoryReplica", () => {
     expect(replica.snapshot().get(agent.id)?.backgroundWork).toBeUndefined();
   });
 
+  it("preserves equal-time background work changes against an in-flight timeline reply", () => {
+    const serverId = "agent-replica-host-adoption";
+    const store = useSessionStore.getState();
+    store.initializeSession(serverId, null);
+    const replica = new AgentDirectoryReplica(
+      serverId,
+      () => undefined,
+      () => undefined,
+    );
+    const saved = payload("saved thread");
+    const running = {
+      id: "watch",
+      kind: "monitor",
+      title: null,
+      startedAt: saved.updatedAt,
+      status: "running",
+    };
+    const restored = { ...saved, backgroundWork: [running] };
+    const current = () => replica.snapshot().get(saved.id);
+    replica.commitSnapshot([entry(saved)], []);
+    const pending = replica.captureTimeline(saved.id);
+    replica.applyDelta({ kind: "upsert", ...entry(restored) }, { summary: true });
+    replica.submitTimelineAgent(pending, { ...saved, title: "timeline detail" });
+    expect(current()).toMatchObject({
+      title: "timeline detail",
+      backgroundWork: restored.backgroundWork,
+    });
+
+    const closed = {
+      ...saved,
+      backgroundWork: [{ ...running, status: "lost" }],
+    };
+    // The saved client replica has no closed rows, even while a pending timeline reply does.
+    replica.commitSnapshot([entry(saved)], []);
+    const beforeReopen = replica.captureTimeline(saved.id);
+    replica.commitSnapshot([entry(saved)], [], true, { summary: true });
+    replica.submitTimelineAgent(beforeReopen, closed);
+    expect(current()?.backgroundWork).toBeUndefined();
+    store.clearSession(serverId);
+  });
+
   it("keeps membership authoritative across remove, stale timeline, and re-add", () => {
     const serverId = "agent-replica";
     const store = useSessionStore.getState();

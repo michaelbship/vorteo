@@ -482,7 +482,13 @@ export type AgentStreamEvent =
    * The provider's complete current list of background work, sent whenever it changes. It
    * replaces the previous list; a missed event cannot leave a stale row behind.
    */
-  | { type: "background_work"; provider: AgentProvider; items: AgentBackgroundWorkItem[] }
+  | {
+      type: "background_work";
+      provider: AgentProvider;
+      items: AgentBackgroundWorkItem[];
+      /** The worker sampled the attached host instead of receiving a provider report. */
+      fromHostSnapshot?: true;
+    }
   | { type: "thread_started"; sessionId: string; provider: AgentProvider }
   | { type: "turn_started"; provider: AgentProvider; turnId?: string }
   | { type: "turn_completed"; provider: AgentProvider; usage?: AgentUsage; turnId?: string }
@@ -904,6 +910,8 @@ export interface AgentSession {
    * An optional additional veto: missing methods use daemon baseline eligibility;
    * implemented checks that reject or return false keep the runtime resident. */
   canStopRuntime?(): Promise<boolean>;
+  /** Current runtime-owned background commands and monitors, when the provider tracks them. */
+  getBackgroundWork?(): AgentBackgroundWorkItem[];
   /**
    * Runtime-only, optional: true while a just-started provider process may still be doing startup
    * work, such as refreshing its sign-in, that stopping it would lose. Idle release and session
