@@ -1,6 +1,4 @@
-import { useSubagentsForParent, useArchiveFinishedSubagents } from "@/subagents";
-import { useHasPluginComposerPills } from "@/plugins";
-import type { TodoEntry } from "@/types/stream";
+import { useAgentPanelRequests } from "./agent-panel-requests";
 import { AgentLoadRecovery, AgentProviderRecoveryFooter } from "@/profile-switch/load-recovery";
 import { useHostFeature } from "@/runtime/host-features";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -1232,16 +1230,8 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
   // The dock lays out fullscreen for the same session the composer edits in.
   const composerEditingSession = useComposerEditingSession("chat");
   const isComposerFullscreen = useComposerFullscreen(composerEditingSession);
-  const subagentRows = useSubagentsForParent({ serverId, parentAgentId: agentId });
-  useSessionStore((state): TodoEntry[] | undefined =>
-    state.sessions[serverId]?.agentTasks.get(agentId),
-  );
-  useArchiveFinishedSubagents({
-    serverId,
-    parentAgentId: agentId,
-    rows: subagentRows,
-  });
-  useHasPluginComposerPills(serverId, workspaceId, agentId);
+  // Requests only: the tracks own the checklist, sub-agent and plugin pill data. See the hook.
+  useAgentPanelRequests(serverId, agentId);
   const hasActiveComposer = !agentState.archivedAt && !isArchivingCurrentAgent;
   const parentAgentId = useParentAgentId(serverId, agentId);
   // With a composer the parent is a pill above it; without one, the box takes the composer's place.
