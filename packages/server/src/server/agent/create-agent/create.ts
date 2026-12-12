@@ -488,10 +488,14 @@ async function admitAndCreateAgent(
     input.kind === "session" ? input.agentId : undefined,
     resolved.createOptions,
   );
-  // The owner pressed this account for the new thread: its later turns may go past the plan on
-  // readable paid usage under every "When a plan runs out" setting (account-quota-gate.ts).
+  // The owner pressed this account for the new thread in his own app: its later turns may go past
+  // the plan on readable paid usage under every "When a plan runs out" setting
+  // (account-quota-gate.ts). Only the owner app's new thread counts (routeProfile, set by
+  // session.ts isOwnerAppNewThread): any session client can send accountChosenByOwner, and from a
+  // command-line client, an agent (callerAgentId) or a schedule it must unlock nothing.
   if (
     input.kind === "session" &&
+    input.routeProfile === true &&
     (input.config as { accountChosenByOwner?: boolean }).accountChosenByOwner === true &&
     snapshot.provider === input.config.provider
   )

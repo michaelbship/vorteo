@@ -64,12 +64,27 @@ test("the projected setting lives in its own file and never in config.json", asy
   expect(restarted.get().paidUsage).toEqual(CHOSEN);
 });
 
-test("a missing or unreadable file is the default", async () => {
-  const paseoHome = tempHome();
-  expect(await readPaidUsageFile(paseoHome)).toEqual({ mode: "per-account", accounts: {} });
-  writeFileSync(path.join(paseoHome, PAID_USAGE_FILE), '{"mode":"spend","accounts":{}}');
-  expect(await readPaidUsageFile(paseoHome)).toEqual({ mode: "per-account", accounts: {} });
+test("a missing file is the default", async () => {
+  expect(await readPaidUsageFile(tempHome())).toEqual({ mode: "per-account", accounts: {} });
 });
+
+for (const [kind, text] of [
+  ["truncated", '{"mode":"keep-go'],
+  ["written by a later version", '{"version":2,"mode":"ask-first","accounts":{}}'],
+] as const)
+  test(`S1: a ${kind} file reads as Wait, with a warning naming it`, async () => {
+    const paseoHome = tempHome();
+    const file = path.join(paseoHome, PAID_USAGE_FILE);
+    writeFileSync(file, text);
+    const warnings: string[] = [];
+    expect(await readPaidUsageFile(paseoHome, (message) => warnings.push(message))).toEqual({
+      mode: "wait",
+      accounts: {},
+    });
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain(file);
+    expect(readFileSync(file, "utf8")).toBe(text);
+  });
 
 test("an older daemon's strict config parser still loads what this daemon wrote", async () => {
   const paseoHome = tempHome();

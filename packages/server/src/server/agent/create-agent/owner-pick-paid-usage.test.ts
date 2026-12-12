@@ -42,6 +42,8 @@ function codexReading(credits: number): ProviderUsage {
 
 async function queuedTurnAdmitted(input: {
   accountChosenByOwner: boolean;
+  /** The owner app's own new thread (session.ts isOwnerAppNewThread); true unless a test says. */
+  routeProfile?: boolean;
   credits: number;
   paidUsage: DaemonPaidUsage;
 }): Promise<boolean> {
@@ -88,6 +90,7 @@ async function queuedTurnAdmitted(input: {
           ...(input.accountChosenByOwner ? { accountChosenByOwner: true } : {}),
         } as never,
         workspaceId: "ws-owner-pick",
+        ...(input.routeProfile === false ? {} : { routeProfile: true }),
         labels: {},
         provisionalTitle: null,
         firstAgentContext: { attachments: [] },
@@ -122,6 +125,17 @@ describe("the owner's own pick may go past the plan", () => {
   test("Wait, Vorteo's own pick: the queued turn waits for the plan", async () => {
     expect(
       await queuedTurnAdmitted({ accountChosenByOwner: false, credits: 12, paidUsage: wait }),
+    ).toBe(false);
+  });
+
+  test("B1: the flag without the owner app's opt-in (CLI, agent, schedule): the queued turn waits", async () => {
+    expect(
+      await queuedTurnAdmitted({
+        accountChosenByOwner: true,
+        routeProfile: false,
+        credits: 12,
+        paidUsage: wait,
+      }),
     ).toBe(false);
   });
 

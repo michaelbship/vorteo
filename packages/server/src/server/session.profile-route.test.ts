@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterAll, expect, test, vi } from "vitest";
+import { afterAll, describe, expect, test, vi } from "vitest";
 import { withProfileModels, type ProfileLibrary } from "@getpaseo/protocol/agent-profile";
 import { MutableDaemonConfigSchema } from "@getpaseo/protocol/messages";
 import { Session } from "./session.js";
@@ -15,6 +15,9 @@ import {
 import type { AccountOrderTurnOptions } from "./agent/account-order/owner-send.js";
 import type { AccountOrderReading } from "./agent/account-order/shared-order.js";
 import { createTestAgentClient } from "./test-utils/fake-agent-client.js";
+import { AccountQuotaGate } from "./agent/usage-limit/account-quota-gate.js";
+import { mayGoPastPlan } from "./agent/account-order/paid-usage.js";
+import type { DaemonPaidUsage } from "@getpaseo/protocol/installation-settings";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { writeFileSync } from "node:fs";
 import { readInstallationSettings } from "./execution-installation/settings/projection.js";
@@ -271,6 +274,14 @@ async function launchFromSession(
      * daemon's own config.
      */
     viaAdmission?: boolean;
+    /**
+     * "When a plan runs out" for the daemon's launch quota gate. Its usage reading has the
+     * launched account's plan used up with Claude extra usage on; after the launch, the created
+     * thread's next queued turn is put through the gate and reported as `queuedTurnRuns`.
+     */
+    paidUsage?: DaemonPaidUsage;
+    /** The worker's create request (asWorkerOfOwnerLaunch) also carries accountChosenByOwner. */
+    workerClaimsOwnerPick?: boolean;
   } = {},
 ) {
   const workdir = mkdtempSync(path.join(tmpdir(), "session-profile-route-"));
@@ -296,6 +307,49 @@ async function launchFromSession(
     logger: asSessionLogger(logger),
   });
   const { settings, preferences, binding } = daemonSettings(setup, options.viaAdmission === true);
+  if (options.paidUsage) {
+    const paidUsage = options.paidUsage;
+    // Wired as bootstrap.ts wires it; every account's plan is used up and extra usage is on.
+    agentManager.setAccountQuotaGate(
+      new AccountQuotaGate({
+        // The gate judges resets against the real clock, so this reading is timed by it too.
+        readCachedUsage: async () => ({
+          fetchedAt: new Date().toISOString(),
+          providers: ["claude-work", "claude-home"].map((providerId) => ({
+            providerId,
+            providerLabel: providerId,
+            status: "available" as const,
+            fetchedAt: new Date().toISOString(),
+            planLabel: "Max 20x",
+            details: [{ id: "extra_usage", label: "Extra usage", value: "Enabled" }],
+            windows: [
+              {
+                id: "weekly",
+                label: "Weekly",
+                usedPct: 100,
+                remainingPct: 0,
+                resetsAt: new Date(Date.now() + 600 * 60_000).toISOString(),
+              },
+            ],
+          })) as never,
+        }),
+        readHeldThreads: (provider) => agentManager.readHeldThreadsForProvider(provider),
+        // These test accounts are Claude accounts (the real daemon resolves them through their
+        // `extends: "claude"`; the test clients register under their own ids).
+        resolveProviderType: (provider) =>
+          provider.startsWith("claude") ? "claude" : agentManager.resolveProviderType(provider),
+        mayGoPastPlan: ({ provider, providerType, usage, ownerPicked }) =>
+          mayGoPastPlan({
+            paidUsage,
+            providerId: provider,
+            providerType,
+            gateway: false,
+            reading: usage,
+            ownerPicked,
+          }),
+      }),
+    );
+  }
   const admission = options.viaAdmission
     ? await startAdmissionStub({
         binding,
@@ -412,7 +466,12 @@ async function launchFromSession(
         {
           type: "create_agent_request",
           requestId: "req-worker",
-          config: { provider: "claude-work", cwd, profileId: setup.profileId },
+          config: {
+            provider: "claude-work",
+            cwd,
+            profileId: setup.profileId,
+            ...(options.workerClaimsOwnerPick ? { accountChosenByOwner: true } : {}),
+          },
           attachments: [],
           callerAgentId: parent!.id,
         },
@@ -422,6 +481,9 @@ async function launchFromSession(
       expect(worker).toBeDefined();
       return {
         ...agentSummary(worker),
+        ...(options.paidUsage
+          ? { queuedTurnRuns: await agentManager.admitQueuedMessageQuota(worker!.id) }
+          : {}),
       };
     }
 
@@ -447,6 +509,9 @@ async function launchFromSession(
     return {
       replies: replies(),
       ...agentSummary(created[0]),
+      ...(options.paidUsage
+        ? { queuedTurnRuns: await agentManager.admitQueuedMessageQuota(created[0]!.id) }
+        : {}),
     };
   } finally {
     await admission?.stop();
@@ -472,6 +537,45 @@ test("an agent creating a worker through the owner's session keeps the account i
   expect(
     await launchFromSession("mobile", plannerSetup, { asWorkerOfOwnerLaunch: true }),
   ).toMatchObject({ provider: "claude-work", model: OPUS });
+});
+
+describe("B1: only the owner's own app tap may take an account past its plan", () => {
+  // Every account's plan is used up and Claude extra usage is on. The request names Work, with
+  // no profile, and claims accountChosenByOwner: only the owner app's own new thread (session.ts
+  // isOwnerAppNewThread, routeProfile) may count as the owner's pick.
+  const WAIT: DaemonPaidUsage = { mode: "wait", accounts: {} };
+  const CLAUDE_PICK: DaemonPaidUsage = { mode: "per-account", accounts: {} };
+  const claim = { accountChosenByOwner: true, withoutProfile: true };
+  for (const [name, paidUsage] of [
+    ["Wait", WAIT],
+    ['Claude on "Only if I pick" (the default)', CLAUDE_PICK],
+  ] as const) {
+    test(`${name}: a command-line client claiming the owner's pick waits`, async () => {
+      expect(
+        await launchFromSession("cli", plannerSetup, { paidUsage, request: claim }),
+      ).toMatchObject({
+        provider: "claude-work",
+        queuedTurnRuns: false,
+      });
+    });
+
+    test(`${name}: a create request with callerAgentId claiming the owner's pick waits`, async () => {
+      expect(
+        await launchFromSession("mobile", plannerSetup, {
+          paidUsage,
+          request: { withoutProfile: true },
+          asWorkerOfOwnerLaunch: true,
+          workerClaimsOwnerPick: true,
+        }),
+      ).toMatchObject({ provider: "claude-work", queuedTurnRuns: false });
+    });
+
+    test(`${name}: the owner app's own tap runs (control)`, async () => {
+      expect(
+        await launchFromSession("mobile", plannerSetup, { paidUsage, request: claim }),
+      ).toMatchObject({ provider: "claude-work", queuedTurnRuns: true });
+    });
+  }
 });
 
 test("a profile crossing provider type runs its Codex entry when the Claude entry is out", async () => {

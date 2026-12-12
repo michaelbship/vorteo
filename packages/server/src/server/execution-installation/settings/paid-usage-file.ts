@@ -78,15 +78,34 @@ export function holdsPaidUsage(held: HeldPaidUsage): boolean {
   return held.settings !== null || Object.keys(held.candidates).length > 0;
 }
 
-/** The kept setting, or none when the file is missing or unreadable. */
-export function parseHeldPaidUsage(text: string | null): HeldPaidUsage {
+/**
+ * The kept setting; none when the file is missing (a fresh install or an upgrade, where the
+ * default applies); "unreadable" when it exists but cannot be read (damaged, or written by a later
+ * version), which must never fall back to the default (see LATCHED_PAID_USAGE).
+ */
+export function parseHeldPaidUsage(text: string | null): HeldPaidUsage | "unreadable" {
   if (text === null) return NO_HELD_PAID_USAGE;
   try {
     const parsed = HeldPaidUsageSchema.safeParse(JSON.parse(text));
-    return parsed.success ? parsed.data : NO_HELD_PAID_USAGE;
+    return parsed.success ? parsed.data : "unreadable";
   } catch {
-    return NO_HELD_PAID_USAGE;
+    return "unreadable";
   }
+}
+
+/**
+ * What the coordinator holds while its paid-usage.json is unreadable: Wait, so nothing goes past
+ * a plan by itself. The file is kept as it is until the owner saves another choice.
+ */
+export const LATCHED_PAID_USAGE: HeldPaidUsage = {
+  version: 1,
+  settings: { mode: "wait", accounts: {} },
+  candidates: {},
+};
+
+/** True when a write would only store the latched Wait again (the owner chose nothing new). */
+export function onlyLatchedPaidUsage(held: HeldPaidUsage): boolean {
+  return JSON.stringify(held) === JSON.stringify(LATCHED_PAID_USAGE);
 }
 
 /** A backup as an older coordinator can read it: no setting anywhere in it. */

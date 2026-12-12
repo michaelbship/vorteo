@@ -888,7 +888,7 @@ export async function createPaseoDaemon(
     // Kept outside config.json; see moves-file.ts.
     accountOrderMoves: await readAccountOrderMovesFile(config.paseoHome),
     // Kept outside config.json; see paid-usage-file.ts.
-    paidUsage: await readPaidUsageFile(config.paseoHome),
+    paidUsage: await readPaidUsageFile(config.paseoHome, (message) => logger.warn(message)),
   };
   const speechService = createSpeechService({
     logger,

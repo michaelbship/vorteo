@@ -1,7 +1,7 @@
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, expect, test } from "vitest";
+import { afterEach, describe, expect, test } from "vitest";
 import { InstallationSettingsSchema } from "@getpaseo/protocol/installation-settings";
 import { PAID_USAGE_SETTINGS_FILE } from "./paid-usage-file.js";
 import { SettingsEnvironmentFake } from "./fakes.js";
@@ -84,13 +84,66 @@ test("rollback, an older coordinator's own edit, then re-upgrade: both edits sur
   expect(upgradedAgain?.settings?.paidUsage).toEqual(KEEP_GOING);
 });
 
-test("an unreadable sidecar is ignored: the setting reads as never set", async () => {
-  const { directory } = await savedWithPaidUsage();
-  writeFileSync(
-    path.join(directory, PAID_USAGE_SETTINGS_FILE),
-    '{"version":1,"settings":{"mode":"spend"}}',
-  );
-  const read = createSettingsJournal(directory).read();
-  expect(read?.settings?.paidUsage).toBeUndefined();
-  expect(read?.settings?.accountOrderMoves).toEqual({ enabled: true, afterLast: "ask" });
+describe("S1: an unreadable sidecar latches Wait and is never silently replaced", () => {
+  const WAIT = { mode: "wait", accounts: {} } as const;
+
+  async function savedWait() {
+    const directory = mkdtempSync(path.join(os.tmpdir(), "installation-settings-paid-"));
+    directories.push(directory);
+    const host = new SettingsEnvironmentFake("host");
+    host.config.paidUsage = { mode: "per-account", accounts: {} };
+    const service = new InstallationSettingsService(createSettingsJournal(directory), [host]);
+    await service.reconcile();
+    await service.update({
+      expectedRevision: service.snapshot().revision,
+      settings: { paidUsage: WAIT },
+    });
+    return { directory, host };
+  }
+
+  for (const [kind, damage] of [
+    ["truncated", (text: string) => text.slice(0, Math.floor(text.length / 2))],
+    ["written by a later version", (text: string) => text.replace('"version": 1', '"version": 2')],
+  ] as const) {
+    test(`a ${kind} file: Wait reaches the daemon, the file stays byte-identical, one warning`, async () => {
+      const { directory, host } = await savedWait();
+      const file = path.join(directory, PAID_USAGE_SETTINGS_FILE);
+      const damaged = damage(readFileSync(file, "utf8"));
+      expect(damaged).not.toBe(readFileSync(file, "utf8"));
+      writeFileSync(file, damaged);
+      // The daemon had been told something else since (as after an upgrade with the default).
+      host.config.paidUsage = { mode: "per-account", accounts: {} };
+      const warnings: string[] = [];
+      const service = new InstallationSettingsService(
+        createSettingsJournal(directory, (message) => warnings.push(message)),
+        [host],
+      );
+      expect(service.snapshot().settings?.paidUsage).toEqual(WAIT);
+      await service.reconcile();
+      expect(host.config.paidUsage).toEqual(WAIT);
+
+      // An unrelated save keeps the damaged file exactly as it was.
+      await service.update({
+        expectedRevision: service.snapshot().revision,
+        settings: { appendSystemPrompt: "Unrelated save" },
+      });
+      expect(readFileSync(file, "utf8")).toBe(damaged);
+      expect(service.snapshot().settings?.paidUsage).toEqual(WAIT);
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]).toContain(file);
+
+      // The owner's own new choice replaces it; the damaged file is kept beside it.
+      const chosen = { mode: "per-account", accounts: {} } as const;
+      await service.update({
+        expectedRevision: service.snapshot().revision,
+        settings: { paidUsage: chosen },
+      });
+      expect(JSON.parse(readFileSync(file, "utf8")).settings).toEqual(chosen);
+      const kept = readdirSync(directory).filter((name) =>
+        name.startsWith(`${PAID_USAGE_SETTINGS_FILE}.unreadable-`),
+      );
+      expect(kept).toHaveLength(1);
+      expect(readFileSync(path.join(directory, kept[0]!), "utf8")).toBe(damaged);
+    });
+  }
 });

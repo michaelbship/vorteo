@@ -16,17 +16,43 @@ import { writePrivateFileAtomicSync } from "../../private-files.js";
  */
 export const PAID_USAGE_FILE = "paid-usage.json";
 
-/** The stored setting, or the default (per account, by kind) when there is none or it is unreadable. */
-export async function readPaidUsageFile(paseoHome: string): Promise<DaemonPaidUsage> {
+/**
+ * The stored setting. Missing (a fresh install, an upgrade): the default, per account by kind.
+ * Unreadable (damaged, or written by a later version): Wait, so nothing goes past a plan by
+ * itself, until the coordinator projects the owner's choice again.
+ */
+export async function readPaidUsageFile(
+  paseoHome: string,
+  warn?: (message: string) => void,
+): Promise<DaemonPaidUsage> {
+  const file = path.join(paseoHome, PAID_USAGE_FILE);
+  let text: string;
   try {
-    const parsed = DaemonPaidUsageSchema.safeParse(
-      JSON.parse(await readFile(path.join(paseoHome, PAID_USAGE_FILE), "utf8")),
-    );
-    if (parsed.success) return parsed.data;
-  } catch {
-    // Missing or unreadable: the default applies until the coordinator projects the setting.
+    text = await readFile(file, "utf8");
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT")
+      return structuredClone(UNSET_PAID_USAGE);
+    return unreadablePaidUsage(file, error, warn);
   }
-  return structuredClone(UNSET_PAID_USAGE);
+  try {
+    const parsed = DaemonPaidUsageSchema.safeParse(JSON.parse(text));
+    if (parsed.success) return parsed.data;
+    return unreadablePaidUsage(file, parsed.error, warn);
+  } catch (error) {
+    return unreadablePaidUsage(file, error, warn);
+  }
+}
+
+function unreadablePaidUsage(
+  file: string,
+  error: unknown,
+  warn: ((message: string) => void) | undefined,
+): DaemonPaidUsage {
+  const cause = error instanceof Error ? error.name : "invalid";
+  (warn ?? ((message: string) => process.stderr.write(`${message}\n`)))(
+    `${file} could not be read (${cause}). "When a plan runs out" is treated as Wait until the coordinator sends the owner's choice again.`,
+  );
+  return { mode: "wait", accounts: {} };
 }
 
 /** Written synchronously inside the config store's write, before the live config changes. */
