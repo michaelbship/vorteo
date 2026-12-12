@@ -2,6 +2,7 @@ import type { PluginRequirements } from "./messages.js";
 import parse from "semver/functions/parse.js";
 import validRange from "semver/ranges/valid.js";
 import satisfies from "semver/functions/satisfies.js";
+import compare from "semver/functions/compare.js";
 
 export function validatePluginRequirements(requirements: PluginRequirements | undefined): void {
   const range = requirements?.paseo;
@@ -46,4 +47,15 @@ export function assertPluginCompatibility(input: PluginCompatibilityInput): void
   throw new Error(
     `Plugin "${input.id}" requires Vorteo ${range}. Your ${input.runtime} is ${input.version}. ${action}`,
   );
+}
+
+/**
+ * Orders two daemon versions for `Array.prototype.sort`, oldest first. A missing or unparsable
+ * version sorts before every valid one, and two of them compare equal.
+ */
+export function compareDaemonVersions(left: string | null, right: string | null): number {
+  const a = left ? parse(left) : null;
+  const b = right ? parse(right) : null;
+  if (!a || !b) return (a ? 1 : 0) - (b ? 1 : 0);
+  return compare(a, b);
 }

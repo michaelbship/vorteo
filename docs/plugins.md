@@ -103,6 +103,13 @@ The `worktree-include` built-in copies gitignored files selected by
 [`.worktreeinclude`](../public-docs/worktrees.md#copy-local-files-with-worktreeinclude)
 before setup and agents, through `worktree.create.after`.
 
+The `classic` built-in adds two themes, Classic Dark and Classic Light, with stock Paseo's palettes
+and compact desktop sizes. Each connected host whose daemon includes it and that may supply client
+plugins offers them in the appearance settings' Plugin themes menu; they change nothing until
+someone picks one. The plugin is client-only, but the runtime starts a
+built-in from its server bundle, so its `index.server.ts` contributes nothing, as Factory's does. A
+client that refuses the optional theme fields gets the same two themes in eight colors.
+
 Desktop packaging ships the entire built-in plugin directory as an external resource,
 including declarations. The external esbuild compiler cannot read Electron's `app.asar`
 filesystem, and packaging dependencies excludes `.d.ts` files needed for import validation.
@@ -861,13 +868,17 @@ The selection persists as `theme: "plugin"` plus a `pluginThemeId` of `<pluginId
 so equal themes on several hosts coalesce the way sidebar contributions do. Two hosts can answer
 that id with different palettes, so picking a theme records its host through
 `rememberPluginContributionHost` and resolution prefers it; a peer connecting or dropping then does
-not repaint the app. Without a preference the sorted registry snapshot decides, so the result is
-stable rather than arrival-ordered. The app resolves that id
+not repaint the app. The preference lives in memory only. Without one, the host running the newest
+daemon decides, so a client connected to an older and a newer daemon shows the newer copy of a
+built-in theme. A valid version beats a missing or unparsable one, and the sorted registry
+snapshot breaks ties, so the result is stable rather than arrival-ordered. Two source revisions
+that report the same version tie. The app resolves that id
 against the installed catalog on every change; an id nothing contributes falls back to the default
 preference instead of painting the reserved slot's placeholder colors.
 
 Existing plugin authors should follow the standalone [v0.8 runtime-entry migration guide](../public-docs/plugins/migration.md).
 
 See `plugin-examples/local-plugin` for a native surface, `plugin-examples/linear` for a complete
-attachment-source example, `plugin-examples/timeline-items` for timeline projection, and
-`plugin-examples/catppuccin` for a theme.
+attachment-source example, `plugin-examples/timeline-items` for timeline projection,
+`plugin-examples/catppuccin` for a theme, and `plugins/classic` for a theme that uses the optional
+fields.

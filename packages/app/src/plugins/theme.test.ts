@@ -369,4 +369,50 @@ describe("collectPluginThemes", () => {
     expect(withoutHostZ[0]?.serverId).toBe("host-a");
     expect(withoutHostZ[0]?.theme.colors.surface0).toBe("#1e1e2e");
   });
+
+  // Every daemon offers the built-in themes, so several hosts usually answer one theme id. The rule,
+  // in order: the host picked this session, else the newest daemon (a valid version beats a missing
+  // one), else registry order. The pick is
+  // module state that a reload clears, so this runs the whole rule in one test on its own theme id.
+  it("picks a theme's host: picked this session, else newest daemon, else registry order", () => {
+    const LATTE_FORK = { ...LATTE, colors: { ...LATTE.colors, background: "#fafafa" } };
+    const plugins = [installed("host-a", [LATTE]), installed("host-z", [LATTE_FORK])];
+    const versions = new Map([
+      ["host-a", "26.12.1006"],
+      ["host-z", "26.12.1100"],
+    ]);
+
+    const newest = collectPluginThemes(plugins, SUPPORTED, versions);
+    expect(newest[0]?.serverId).toBe("host-z");
+    expect(newest[0]?.theme.colors.surface0).toBe("#fafafa");
+
+    // A valid version beats a missing one, whatever the registry order.
+    const unknownFirst = collectPluginThemes(
+      plugins,
+      SUPPORTED,
+      new Map([
+        ["host-a", null],
+        ["host-z", "26.12.1006"],
+      ]),
+    );
+    expect(unknownFirst[0]?.serverId).toBe("host-z");
+
+    // Equal versions, such as two source revisions of one release, keep registry order.
+    const tie = collectPluginThemes(
+      plugins,
+      SUPPORTED,
+      new Map([
+        ["host-a", "26.12.1006"],
+        ["host-z", "26.12.1006"],
+      ]),
+    );
+    expect(tie[0]?.serverId).toBe("host-a");
+
+    const olderHost = collectPluginThemes([installed("host-a", [LATTE])], SUPPORTED, versions);
+    expect(olderHost[0]).toBeDefined();
+    rememberPluginThemeHost(olderHost[0]);
+    const picked = collectPluginThemes(plugins, SUPPORTED, versions);
+    expect(picked[0]?.serverId).toBe("host-a");
+    expect(picked[0]?.theme.colors.surface0).toBe("#eff1f5");
+  });
 });

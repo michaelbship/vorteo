@@ -3,7 +3,10 @@ import { isPluginMessage } from "@getpaseo/plugin/client/host";
 import { useMemo } from "react";
 import { z } from "zod";
 import type { PluginThemeContribution } from "../types";
+import { useShallow } from "zustand/shallow";
+import { compareDaemonVersions } from "@getpaseo/protocol/plugin-requirements";
 import { useHostFeatureMap } from "@/runtime/host-features";
+import { useSessionStore } from "@/stores/session-store";
 import {
   appearanceStatusColors,
   buildDarkSemanticColors,
@@ -249,14 +252,35 @@ function buildPluginTheme(contribution: PluginThemeContribution): Theme {
   return refinePluginTheme(base, contribution);
 }
 
-function selectTarget(id: string, targets: PluginThemeTarget[]): PluginThemeTarget {
+/**
+ * Several hosts can offer the same theme id, and every daemon offers the built-in ones. The host
+ * picked in this session wins, so a peer connecting or dropping does not repaint the app.
+ * Otherwise the host running the newest daemon wins, so a client connected to an older and a newer
+ * daemon shows the newer copy of a built-in theme. A valid version beats a missing or unparsable
+ * one, and registry order breaks ties.
+ */
+function selectTarget(
+  id: string,
+  targets: PluginThemeTarget[],
+  hostVersions: ReadonlyMap<string, string | null>,
+): PluginThemeTarget {
   const preferredHost = getPreferredPluginContributionHost(id);
-  return targets.find((target) => target.serverId === preferredHost) ?? targets[0];
+  const preferred = targets.find((target) => target.serverId === preferredHost);
+  if (preferred) return preferred;
+  return targets.reduce((newest, target) =>
+    compareDaemonVersions(
+      hostVersions.get(target.serverId) ?? null,
+      hostVersions.get(newest.serverId) ?? null,
+    ) > 0
+      ? target
+      : newest,
+  );
 }
 
 export function collectPluginThemes(
   plugins: InstalledPlugin[],
   supportedHosts: ReadonlySet<string>,
+  hostVersions: ReadonlyMap<string, string | null> = new Map(),
 ): PluginThemeOption[] {
   const targetsById = new Map<string, PluginThemeTarget[]>();
   for (const plugin of plugins) {
@@ -271,7 +295,7 @@ export function collectPluginThemes(
   }
 
   return [...targetsById].flatMap(([id, targets]) => {
-    const target = selectTarget(id, targets);
+    const target = selectTarget(id, targets, hostVersions);
     const theme = buildPluginThemeOrSkip(id, target.contribution);
     if (!theme) return [];
     return [
@@ -321,8 +345,18 @@ export function usePluginThemeCatalog(): PluginThemeOption[] {
   );
   // COMPAT(pluginThemes): added in v0.5.0, remove gate after 2027-08-20.
   const support = useHostFeatureMap(serverIds, "pluginThemes");
+  const versions = useSessionStore(
+    useShallow((state) =>
+      serverIds.map((serverId) => state.sessions[serverId]?.serverInfo?.version ?? null),
+    ),
+  );
   return useMemo(
-    () => collectPluginThemes(plugins, supportedThemeHosts(support)),
-    [plugins, support],
+    () =>
+      collectPluginThemes(
+        plugins,
+        supportedThemeHosts(support),
+        new Map(serverIds.map((serverId, index) => [serverId, versions[index] ?? null])),
+      ),
+    [plugins, serverIds, support, versions],
   );
 }
