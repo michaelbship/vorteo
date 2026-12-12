@@ -1,8 +1,5 @@
 import { WorkspaceStatusLine } from "./factory-status";
 import { useTranslation } from "react-i18next";
-import { MarkHint } from "@/components/ui/mark-hint";
-import { getStatusBucketLabel } from "@/hooks/sidebar-status-view-model";
-import { PINNED_EXPLANATION, STATUS_EXPLANATION, WORKSPACE_BUSY_EXPLANATION } from "./explanations";
 import { useProjectFactory } from "./factory-instructions";
 import { useSidebarWidth } from "./sidebar-width";
 import { TrailingActionScrim } from "@/components/ui/trailing-action-scrim";
@@ -21,7 +18,7 @@ import { WorkspaceSubagentCount } from "@/subagents/workspace-count";
 import { useVortonTouch } from "@/vorton-touch";
 
 import { useSidebarActionSize } from "./use-sidebar-action-size";
-import { memo, useMemo, useState, type ReactElement, type ReactNode } from "react";
+import { memo, useMemo, useState, type ReactNode } from "react";
 import { Text, View, type ViewStyle } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { CircleAlert, Folder, FolderGit2, Monitor, Pin } from "lucide-react-native";
@@ -125,10 +122,12 @@ const ThemedPin = withUnistyles(Pin);
 export function SidebarWorkspaceRowFrame({
   workspace,
   isDragging = false,
+  showPinMarker = false,
   children,
 }: {
   workspace: SidebarWorkspaceEntry;
   isDragging?: boolean;
+  showPinMarker?: boolean;
   children: (input: {
     contextMenuOpen: boolean;
     onContextMenuOpenChange: (open: boolean) => void;
@@ -142,6 +141,7 @@ export function SidebarWorkspaceRowFrame({
       prHint={workspace.prHint}
       isDragging={isDragging}
       disabled={contextMenuOpen}
+      showPinMarker={showPinMarker}
     >
       {children({ contextMenuOpen, onContextMenuOpenChange: setContextMenuOpen })}
     </WorkspaceHoverCard>
@@ -235,7 +235,6 @@ export const SidebarWorkspaceRowContent = memo(function SidebarWorkspaceRowConte
               statusBucket={workspace.statusBucket}
               backdrop={backdrop}
               loading={isLoading}
-              explain
               testID={`sidebar-row-project-icon-${workspace.workspaceKey}`}
             />
           ) : (
@@ -248,7 +247,6 @@ export const SidebarWorkspaceRowContent = memo(function SidebarWorkspaceRowConte
               reserveIdleSpace={reserveIdleStatusIndicatorSpace}
               muted={calm}
               lit={!calm}
-              explain
             />
           )}
           <View style={styles.workspaceContentColumn}>
@@ -295,10 +293,7 @@ export function WorkspaceStatusIndicator({
   reserveIdleSpace = true,
   muted = false,
   lit = false,
-  explain = false,
 }: {
-  /** Name the status on hover. Off where the surrounding control already has a tooltip. */
-  explain?: boolean;
   serverId: string;
   workspaceId: string;
   bucket: SidebarWorkspaceEntry["statusBucket"];
@@ -311,19 +306,6 @@ export function WorkspaceStatusIndicator({
 }) {
   const litStyle = lit ? styles.litIcon : undefined;
   const reviewTasks = useWorkspaceReviewTasks(serverId, workspaceId);
-  const { t } = useTranslation();
-  // The review-wait hourglass explains itself; every other mark gets its status's name.
-  const named = (mark: ReactElement) =>
-    explain ? (
-      <MarkHint
-        label={loading ? WORKSPACE_BUSY_EXPLANATION.label : getStatusBucketLabel(bucket, t)}
-        description={loading ? WORKSPACE_BUSY_EXPLANATION.description : STATUS_EXPLANATION[bucket]}
-      >
-        {mark}
-      </MarkHint>
-    ) : (
-      mark
-    );
   // Busy is the only status that moves, and it is the ring rather than a dot for the same
   // reason it is a dot elsewhere: every status in the sidebar sits in this one slot, so busy
   // has to fill it without displacing anything. A row starting up and a row working are both
@@ -331,28 +313,28 @@ export function WorkspaceStatusIndicator({
   // foreground ring, not the colored agent ring: a list full of working agents should hum, not
   // blink blue at you.
   if (loading) {
-    return named(<WorkspaceStatusRing testID="workspace-status-indicator-loading" muted={muted} />);
+    return <WorkspaceStatusRing testID="workspace-status-indicator-loading" muted={muted} />;
   }
 
   if (shouldRenderSyncedStatusLoader({ bucket })) {
-    return named(
+    return (
       <WorkspaceStatusRing
         testID="workspace-status-indicator-running"
         muted={muted}
         lit={lit}
         takesLitStrength
-      />,
+      />
     );
   }
 
   if (bucket === "needs_input") {
-    return named(
+    return (
       <View style={styles.workspaceStatusDot} testID="workspace-status-indicator-needs_input">
         <ThemedCircleAlert
           size={STATUS_INDICATOR_ALERT_SIZE}
           uniProps={muted ? managedAlertMapping : needsInputColorMapping}
         />
-      </View>,
+      </View>
     );
   }
 
@@ -371,10 +353,10 @@ export function WorkspaceStatusIndicator({
   }
 
   if (bucket === "attention") {
-    return named(
+    return (
       <View style={styles.workspaceStatusDot} testID="workspace-status-indicator-attention">
         <View style={[styles.standaloneStatusDot, muted && styles.managedStatusDot]} />
-      </View>,
+      </View>
     );
   }
 
@@ -383,18 +365,14 @@ export function WorkspaceStatusIndicator({
     // workspaces by indentation alone, and with nothing in the leading slot the rail has no
     // edge to read against — a workspace carrying its own glyph starts looking like a project
     // header. The dot is muted to half opacity so it holds the rail without reporting status.
-    return reserveIdleSpace
-      ? named(
-          <View style={styles.workspaceStatusDot} testID="workspace-status-indicator-done">
-            <View style={styles.idleStatusDot} />
-          </View>,
-        )
-      : null;
+    return reserveIdleSpace ? (
+      <View style={styles.workspaceStatusDot} testID="workspace-status-indicator-done">
+        <View style={styles.idleStatusDot} />
+      </View>
+    ) : null;
   }
 
-  return named(
-    <KindStatusIcon bucket={bucket} workspaceKind={workspaceKind} muted={muted} lit={lit} />,
-  );
+  return <KindStatusIcon bucket={bucket} workspaceKind={workspaceKind} muted={muted} lit={lit} />;
 }
 
 /**
@@ -583,11 +561,9 @@ export function SidebarWorkspaceTrailingDetails({
     <View style={styles.trailingDetails}>
       <View style={groupStyle}>
         {showPinMarker ? (
-          <MarkHint asChild {...PINNED_EXPLANATION}>
-            <View testID={`sidebar-workspace-pin-marker-${workspace.workspaceKey}`}>
-              <ThemedPin size={ICON_SIZE.sm} uniProps={foregroundMutedColorMapping} />
-            </View>
-          </MarkHint>
+          <View testID={`sidebar-workspace-pin-marker-${workspace.workspaceKey}`}>
+            <ThemedPin size={ICON_SIZE.sm} uniProps={foregroundMutedColorMapping} />
+          </View>
         ) : null}
         <WorkspaceActivityBadges
           serverId={workspace.serverId}
@@ -607,7 +583,6 @@ export function SidebarWorkspaceTrailingDetails({
         <ExecutionEnvironmentIcon
           serverId={workspace.serverId}
           hostOnly
-          explain
           columnWidth={SIDEBAR_TRAILING_ICON_SLOT}
         />
         <WorkspaceLifecycleIndicators

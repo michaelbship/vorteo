@@ -44,8 +44,93 @@ vi.mock("../owner-answer-panel", () => ({
     return <button type="button">Answer owner request</button>;
   },
 }));
-vi.mock("../overview-kit", () => ({ Panel: ({ children }: { children: ReactNode }) => children }));
-vi.mock("@/components/settings", () => ({ SettingsCard: () => null, SettingsRow: () => null }));
+vi.mock("../overview-kit", () => ({
+  Panel: ({ children }: { children: ReactNode }) => children,
+  FactoryBoard: function MockFactoryBoard({
+    lanes,
+    context,
+  }: {
+    lanes: readonly {
+      lane: string;
+      issues: {
+        number: number;
+        title: string;
+        agents: { agentId: string; serverId: string | null }[];
+      }[];
+    }[];
+    context: {
+      openAgent?: (agentId: string, serverId?: string) => void;
+      machineBadges?: ReadonlyMap<number, string>;
+      onMoveToTop?: (issue: number) => void;
+    };
+  }) {
+    const handlePrioritize = useCallback(
+      (event: React.MouseEvent<HTMLButtonElement>) => {
+        const num = Number(event.currentTarget.dataset.issue);
+        if (Number.isFinite(num)) context.onMoveToTop?.(num);
+      },
+      [context],
+    );
+    const handleOpen = useCallback(
+      (event: React.MouseEvent<HTMLButtonElement>) => {
+        const agentId = event.currentTarget.dataset.agentId;
+        const serverId = event.currentTarget.dataset.serverId || undefined;
+        if (agentId) context.openAgent?.(agentId, serverId);
+      },
+      [context],
+    );
+    const allIssues = lanes.flatMap((group) => group.issues);
+    return (
+      <div data-testid="mock-factory-board">
+        {allIssues.map((issue) => (
+          <div key={issue.number} data-testid={`board-issue-${issue.number}`}>
+            <span>{issue.title}</span>
+            {context.machineBadges?.get(issue.number) ? (
+              <span data-testid={`machine-${issue.number}`}>
+                {context.machineBadges.get(issue.number)}
+              </span>
+            ) : null}
+            {issue.agents.map((agent) => (
+              <button
+                key={agent.agentId}
+                type="button"
+                data-agent-id={agent.agentId}
+                data-server-id={agent.serverId ?? ""}
+                onClick={handleOpen}
+              >
+                Open {agent.agentId}
+              </button>
+            ))}
+            {context.onMoveToTop ? (
+              <button type="button" data-issue={issue.number} onClick={handlePrioritize}>
+                Prioritize #{issue.number}
+              </button>
+            ) : null}
+          </div>
+        ))}
+      </div>
+    );
+  },
+}));
+vi.mock("@/components/settings", () => ({
+  SettingsCard: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
+  SettingsRow: ({ label, trailing }: { label?: string; trailing?: ReactNode }) => (
+    <div>
+      <span>{label}</span>
+      {trailing}
+    </div>
+  ),
+  SettingsSection: ({ children, testID }: { children?: ReactNode; testID?: string }) => (
+    <div data-testid={testID}>{children}</div>
+  ),
+}));
+vi.mock("@/stores/session-store", () => ({
+  useSessionStore: (selector: (store: { sessions: Record<string, unknown> }) => unknown) =>
+    selector({ sessions: {} }),
+}));
+vi.mock("@/utils/navigate-to-agent", () => ({
+  navigateToAgent: vi.fn(),
+}));
 vi.mock("@/components/ui/button", () => ({
   Button: ({ children, onPress }: { children: ReactNode; onPress: () => void }) => (
     <button type="button" onClick={onPress}>
@@ -367,4 +452,60 @@ it("shows no private text for a reply that does not match the contract", async (
   render(<LeanPrivateFollowUps serverId="owner-host" projectId="selected-project" available />);
   await screen.findByText("projectFactory.lean.privateFollowUps.unavailable");
   expect(screen.queryByText("Leak")).toBeNull();
+});
+
+it("renders the Live WIP Floor Board with machine badges and submits factory.lean.reprioritize", async () => {
+  fixture.owner.mockResolvedValue({ output: { priorityOrder: [204] } });
+  fixture.view = {
+    readiness: { ownerActions: true, deliveryActions: true, ownerReprioritize: true },
+    health: { alerts: [], deliveryLock: null },
+    recipe: { valid: true, error: null },
+    machines: [
+      {
+        installation: "srv_m5/selected-project",
+        serverId: "srv_m5",
+        friendlyName: "VortLab M5",
+        freshness: "live",
+        runnersOpen: 1,
+        runnersMax: 2,
+      },
+    ],
+    deliveryQueue: [],
+    inFlight: [
+      {
+        issue: 204,
+        title: "Underwater optics: Depth of Field",
+        stage: "building",
+        installation: "srv_m5/selected-project",
+        waitingOn: null,
+        pr: null,
+        runner: {
+          agentId: "builder-204",
+          role: "lead",
+          serverId: "srv_m5",
+          installation: "srv_m5/selected-project",
+          friendlyName: "VortLab M5",
+        },
+      },
+    ],
+  };
+
+  render(
+    <LeanFactoryOverview
+      serverId="owner-host"
+      projectId="selected-project"
+      name="Mira"
+      state={state}
+      invoke={vi.fn()}
+      active
+    />,
+  );
+
+  expect(screen.getByTestId("mock-factory-board")).toBeTruthy();
+  expect(screen.getByTestId("machine-204").textContent).toBe("VortLab M5");
+  fireEvent.click(screen.getByRole("button", { name: "Prioritize #204" }));
+  expect(fixture.owner).toHaveBeenCalledWith("factory/lean", "", {
+    method: "factory.lean.reprioritize",
+    input: { projectId: "selected-project", issue: 204, position: "top" },
+  });
 });

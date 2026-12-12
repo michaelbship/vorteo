@@ -5,6 +5,7 @@ import { Factory, LockKeyhole, Repeat2, CirclePause } from "lucide-react-native"
 import { router } from "expo-router";
 import { useVortonTouch } from "@/vorton-touch";
 import { Tooltip, TooltipTrigger, TooltipContent, TooltipText } from "@/components/ui/tooltip";
+import { useInsideWorkspaceHoverCard } from "@/components/workspace-hover-card-scope";
 import { useWorkspaceScheduleState } from "./scheduled";
 import type { SidebarWorkspaceEntry } from "@/hooks/use-sidebar-workspaces-list";
 import type { Theme } from "@/styles/theme";
@@ -12,11 +13,6 @@ import { FACTORY_MANAGED_EXPLANATION, useFactoryMembership } from "./factory-mem
 import { SYSTEM_MANAGED_EXPLANATION, useSystemManaged } from "./system-membership";
 import { litToneColor, useSidebarRowTone } from "@/components/sidebar/row-tone";
 import { SIDEBAR_TRAILING_ICON_SLOT } from "@/components/sidebar/trailing-icon-slot";
-import {
-  PROTECTED_EXPLANATION,
-  SCHEDULED_EXPLANATION,
-  SCHEDULE_PAUSED_EXPLANATION,
-} from "@/components/sidebar/explanations";
 
 const Shield = withUnistyles(LockKeyhole);
 const Repeat = withUnistyles(Repeat2);
@@ -81,10 +77,7 @@ export function WorkspaceLifecycleIndicators({
   return (
     <>
       {locked ? (
-        <IndicatorTooltip
-          label={protectedLabel}
-          description={systemManaged ? undefined : PROTECTED_EXPLANATION}
-        >
+        <IndicatorTooltip label={protectedLabel}>
           <View
             style={styles.badgeSlot}
             accessible
@@ -98,10 +91,7 @@ export function WorkspaceLifecycleIndicators({
       ) : null}
       {factory && !hideFactory ? <FactoryIndicator workspaceId={workspace.workspaceId} /> : null}
       {scheduled ? (
-        <IndicatorTooltip
-          label={label}
-          description={scheduled === "paused" ? SCHEDULE_PAUSED_EXPLANATION : SCHEDULED_EXPLANATION}
-        >
+        <IndicatorTooltip label={label}>
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={`${label} workspace. Open schedules`}
@@ -120,20 +110,14 @@ export function WorkspaceLifecycleIndicators({
     </>
   );
 }
-function IndicatorTooltip({
-  label,
-  description,
-  children,
-}: {
-  label: string;
-  description?: string;
-  children: ReactElement;
-}) {
+function IndicatorTooltip({ label, children }: { label: string; children: ReactElement }) {
+  const insideHoverCard = useInsideWorkspaceHoverCard();
+  if (insideHoverCard) return children;
   return (
     <Tooltip>
       <TooltipTrigger asChild>{children}</TooltipTrigger>
       <TooltipContent>
-        <TooltipText label={label} description={description} />
+        <TooltipText label={label} />
       </TooltipContent>
     </Tooltip>
   );

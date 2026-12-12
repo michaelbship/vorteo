@@ -83,7 +83,7 @@ export function SidebarIdentityFooter({
     <>
       {rule ? <SidebarSectionRule /> : null}
       <View style={footerStyle} onLayout={measureRow} testID="sidebar-identity-footer">
-        <MarkHint asChild {...CHECK_FOR_UPDATES_EXPLANATION}>
+        <MarkHint {...CHECK_FOR_UPDATES_EXPLANATION}>
           <PressHighlight
             onPress={openUpdates}
             accessibilityRole="button"

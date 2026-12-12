@@ -180,10 +180,15 @@ for (const [task, incoming, label] of [
       git("commit", "-m", "task fixture");
       git("checkout", "-b", "incoming");
       writeVersion(incoming);
+      stageChangelog(incoming, "Prepared release");
       git("add", ".");
       git("commit", "-m", "incoming fixture");
       git("checkout", "task");
       git("merge", "--no-ff", "--no-commit", "incoming");
+      hook("--check");
+      writeFileSync(path.join(cwd, "feature.txt"), "additional merge change");
+      git("add", "feature.txt");
+      assert.throws(() => hook("--check"), /headed "## Unreleased/);
       writeVersion(task);
       if (task !== incoming && !task.includes("vorteo")) {
         assert.throws(() => run(process.execPath, [script]), /cannot go below/);

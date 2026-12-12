@@ -1,5 +1,4 @@
 import { useEffect } from "react";
-import { queuedMessagesExplanation } from "@/components/sidebar/explanations";
 import { useFetchQueries } from "@/data/query";
 import { useShallow } from "zustand/shallow";
 import { useSessionStore } from "@/stores/session-store";
@@ -10,13 +9,7 @@ import { messageQueueKey, readSharedQueue, watchSharedQueue } from "./runtime";
 
 const ignoreSubscriptionError = () => {};
 
-export function WorkspaceQueueCount({
-  serverId,
-  workspaceId,
-}: {
-  serverId: string;
-  workspaceId: string;
-}) {
+export function useWorkspaceQueueCount(serverId: string, workspaceId: string): number {
   const connected = useHostRuntimeIsConnected(serverId);
   const agentIds = useSessionStore(
     useShallow((state) => {
@@ -45,13 +38,22 @@ export function WorkspaceQueueCount({
       retry: false,
     })),
   );
-  const count = queues.reduce((total, queue) => total + (queue.data?.items.length ?? 0), 0);
+  return queues.reduce((total, queue) => total + (queue.data?.items.length ?? 0), 0);
+}
+
+export function WorkspaceQueueCount({
+  serverId,
+  workspaceId,
+}: {
+  serverId: string;
+  workspaceId: string;
+}) {
+  const count = useWorkspaceQueueCount(serverId, workspaceId);
   if (!count) return null;
   return (
     <SidebarCountBadge
       label={`Q${count}`}
       accessibilityLabel={`${count} queued messages`}
-      hint={queuedMessagesExplanation(count)}
       testID={`workspace-queue-count-${serverId}-${workspaceId}`}
     />
   );

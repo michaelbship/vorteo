@@ -67,13 +67,7 @@ export function SidebarLeadingSlot({
         </View>
       </View>
     );
-    return hint ? (
-      <MarkHint asChild {...hint}>
-        {slot}
-      </MarkHint>
-    ) : (
-      slot
-    );
+    return hint ? <MarkHint {...hint}>{slot}</MarkHint> : slot;
   }
   const showChevron = chevron !== null && !hasIcon;
   return (

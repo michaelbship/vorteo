@@ -5,11 +5,18 @@ import { usePendingArchiveAgentIds } from "@/hooks/use-archive-agent";
 import { useSessionStore } from "@/stores/session-store";
 import type { Theme } from "@/styles/theme";
 import { workspaceOpenQuestionCount } from "./model";
-import { MarkHint } from "@/components/ui/mark-hint";
-import { openQuestionsExplanation } from "@/components/sidebar/explanations";
 
 const QuestionIcon = withUnistyles(MessageCircleQuestion);
 const iconColor = (theme: Theme) => ({ color: theme.colors.statusWarning });
+
+export function useWorkspaceOpenQuestionCount(serverId: string, workspaceId: string): number {
+  const pending = usePendingArchiveAgentIds(serverId);
+  return useSessionStore((state) => {
+    const session = state.sessions[serverId];
+    if (!session?.serverInfo?.features?.agentQuestions) return 0;
+    return workspaceOpenQuestionCount(session.agents.values(), workspaceId, pending);
+  });
+}
 
 /** A warm, static marker: it stays until the owner answers, so it never pulses. */
 export function WorkspaceOpenQuestionCount({
@@ -19,25 +26,18 @@ export function WorkspaceOpenQuestionCount({
   serverId: string;
   workspaceId: string;
 }) {
-  const pending = usePendingArchiveAgentIds(serverId);
-  const count = useSessionStore((state) => {
-    const session = state.sessions[serverId];
-    if (!session?.serverInfo?.features?.agentQuestions) return 0;
-    return workspaceOpenQuestionCount(session.agents.values(), workspaceId, pending);
-  });
+  const count = useWorkspaceOpenQuestionCount(serverId, workspaceId);
   if (!count) return null;
   return (
-    <MarkHint asChild {...openQuestionsExplanation(count)}>
-      <View style={styles.badge} testID={`workspace-open-questions-${serverId}-${workspaceId}`}>
-        <QuestionIcon size={12} uniProps={iconColor} />
-        <Text
-          style={styles.text}
-          accessibilityLabel={`${count} open ${count === 1 ? "question" : "questions"} for you`}
-        >
-          {count}
-        </Text>
-      </View>
-    </MarkHint>
+    <View style={styles.badge} testID={`workspace-open-questions-${serverId}-${workspaceId}`}>
+      <QuestionIcon size={12} uniProps={iconColor} />
+      <Text
+        style={styles.text}
+        accessibilityLabel={`${count} open ${count === 1 ? "question" : "questions"} for you`}
+      >
+        {count}
+      </Text>
+    </View>
   );
 }
 

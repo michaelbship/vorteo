@@ -8,6 +8,7 @@ import {
   restoreFileAtomically,
   runCoordinatorConfigChange,
   runCoordinatorSwap,
+  runDevEnvironmentHandoff,
   runRestore,
   type HandoffPorts,
 } from "./coordinator-handoff.js";
@@ -40,6 +41,10 @@ if (plan.kind === "coordinator-swap") {
   });
   writePrivateFileAtomicSync(plan.outcomeFile, JSON.stringify(outcome, null, 2));
   console.log(`Coordinator handoff ${outcome.status}: ${outcome.detail}`);
+} else if (plan.kind === "dev-environment") {
+  const outcome = await runDevEnvironmentHandoff(plan, ports);
+  writePrivateFileAtomicSync(plan.outcomeFile, JSON.stringify(outcome, null, 2));
+  console.log(`Dev environment activation ${outcome.status}: ${outcome.detail}`);
 } else if (plan.kind === "coordinator-config") {
   const outcome = await runCoordinatorConfigChange(plan, {
     ...ports,

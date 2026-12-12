@@ -12,7 +12,7 @@ import { formatTimeAgo } from "@/utils/time";
 import { canFullscreen, enterFullscreen } from "./fullscreen";
 import { annotationLocation, snapshotUrl, type PreviewLineage } from "./model";
 import { LivePreviewStatus, useLivePreview } from "./live-preview";
-import { ApprovedMark, kindLabel, PreviewThumb, StarRating } from "./parts";
+import { kindLabel, PreviewThumb, StarRating } from "./parts";
 import { SNAPSHOT_FRAME_AVAILABLE, SnapshotFrame } from "./snapshot-frame";
 import type { PreviewsActions } from "./use-previews";
 
@@ -228,10 +228,6 @@ function OwnerControls({
     (rating: number | null) => act({ kind: "rate", versionId: version.id, rating }),
     [act, version.id],
   );
-  const toggleApproved = useCallback(
-    () => act({ kind: "approve", versionId: version.id, approved: !version.approved }),
-    [act, version.approved, version.id],
-  );
   const askRemove = useCallback(() => setConfirmingRemove(true), []);
   const cancelRemove = useCallback(() => setConfirmingRemove(false), []);
   const remove = useCallback(() => {
@@ -241,17 +237,6 @@ function OwnerControls({
   return (
     <View style={styles.row}>
       <StarRating rating={version.rating} disabled={!actions.canAct} onRate={rate} />
-      <Button
-        variant={version.approved ? "secondary" : "outline"}
-        size="md"
-        style={styles.target}
-        disabled={disabled}
-        onPress={toggleApproved}
-        aria-pressed={version.approved}
-        testID="preview-approve"
-      >
-        {version.approved ? "Approved" : "Approve this version"}
-      </Button>
       {confirmingRemove ? (
         <>
           <Button
@@ -333,7 +318,6 @@ function VersionRow({
         <Text style={styles.versionTitle}>{`v${version.number}`}</Text>
         <Text style={styles.meta}>{formatTimeAgo(new Date(version.createdAt))}</Text>
         {version.rating ? <Text style={styles.meta}>{`${version.rating} of 5`}</Text> : null}
-        {version.approved ? <ApprovedMark /> : null}
       </View>
       {version.note ? <Text style={styles.note}>{version.note}</Text> : null}
     </PressHighlight>

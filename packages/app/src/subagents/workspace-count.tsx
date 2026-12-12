@@ -1,5 +1,4 @@
 import { useEffect } from "react";
-import { activeSubagentsExplanation } from "@/components/sidebar/explanations";
 import { useShallow } from "zustand/shallow";
 import { useSessionStore } from "@/stores/session-store";
 import { usePendingArchiveAgentIds } from "@/hooks/use-archive-agent";
@@ -12,13 +11,7 @@ import {
 } from "./select";
 import { refreshProviderSubagents, useProviderSubagentStore } from "./provider-store";
 
-export function WorkspaceSubagentCount({
-  serverId,
-  workspaceId,
-}: {
-  serverId: string;
-  workspaceId: string;
-}) {
+export function useWorkspaceSubagentCount(serverId: string, workspaceId: string): number {
   const pending = usePendingArchiveAgentIds(serverId);
   const parents = useSessionStore(
     useShallow((state) => {
@@ -75,12 +68,21 @@ export function WorkspaceSubagentCount({
     for (const parent of parents)
       void refreshProviderSubagents(client, serverId, parent).catch(() => undefined);
   }, [client, supported, serverId, parents]);
-  const count = managedCount + providerCount;
+  return managedCount + providerCount;
+}
+
+export function WorkspaceSubagentCount({
+  serverId,
+  workspaceId,
+}: {
+  serverId: string;
+  workspaceId: string;
+}) {
+  const count = useWorkspaceSubagentCount(serverId, workspaceId);
   return count ? (
     <CountBadge
       label={`A${count}`}
       accessibilityLabel={`${count} active subagent${count === 1 ? "" : "s"}`}
-      hint={activeSubagentsExplanation(count)}
       testID={`workspace-subagent-count-${serverId}-${workspaceId}`}
     />
   ) : null;

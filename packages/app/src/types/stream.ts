@@ -580,6 +580,64 @@ function reconcileReplacementHeadAgainstTail(
   };
 }
 
+function ensureUniqueReplacementHeadAssistantIds(
+  tail: readonly StreamItem[],
+  head: StreamItem[],
+): StreamItem[] {
+  if (head.length === 0) {
+    return head;
+  }
+  const usedIds = new Set(tail.map((item) => item.id));
+  let usedItems: StreamItem[] | null = null;
+  let changed = false;
+  const nextHead = head.map((item) => {
+    if (item.kind !== "assistant_message" || !usedIds.has(item.id)) {
+      usedIds.add(item.id);
+      usedItems?.push(item);
+      return item;
+    }
+    changed = true;
+    usedItems ??= [...tail];
+    const idSeed = item.text.trim() || item.text;
+    const uniqueId = createAssistantItemId(
+      usedItems,
+      item.messageId,
+      idSeed,
+      item.timestamp,
+      usedIds,
+    );
+    const updated: AssistantMessageItem = { ...item, id: uniqueId };
+    usedIds.add(uniqueId);
+    usedItems.push(updated);
+    return updated;
+  });
+  return changed ? nextHead : head;
+}
+
+function mergeReplacementTailAssistant(
+  reconciledTail: StreamItem[],
+  unreconciledHead: StreamItem[],
+  liveAssistantIndex: number,
+  liveAssistant: AssistantMessageItem,
+  tailAssistant: AssistantMessageItem,
+  text: string,
+): CanonicalStreamReplacementResult {
+  const remainingTail = reconciledTail.slice(0, -1);
+  const mergedId = remainingTail.some((item) => item.id === liveAssistant.id)
+    ? tailAssistant.id
+    : liveAssistant.id;
+  const head = ensureUniqueReplacementHeadAssistantIds(remainingTail, [
+    ...unreconciledHead.slice(0, liveAssistantIndex),
+    { ...liveAssistant, id: mergedId, text },
+    ...unreconciledHead.slice(liveAssistantIndex + 1),
+  ]);
+  return {
+    tail: remainingTail,
+    head,
+    acknowledgedClientMessageIds: [],
+  };
+}
+
 function preserveReplacementHead(
   tail: StreamItem[],
   currentHead: StreamItem[],
@@ -609,7 +667,11 @@ function preserveReplacementHead(
   );
   const liveAssistantIndex = unreconciledHead[0]?.kind === "assistant_message" ? 0 : -1;
   if (liveAssistantIndex < 0) {
-    return { tail: reconciledTail, head: unreconciledHead, acknowledgedClientMessageIds: [] };
+    return {
+      tail: reconciledTail,
+      head: ensureUniqueReplacementHeadAssistantIds(reconciledTail, unreconciledHead),
+      acknowledgedClientMessageIds: [],
+    };
   }
 
   const liveAssistant = unreconciledHead[liveAssistantIndex];
@@ -619,7 +681,11 @@ function preserveReplacementHead(
     !tailAssistant ||
     tailAssistant.kind !== "assistant_message"
   ) {
-    return { tail: reconciledTail, head: unreconciledHead, acknowledgedClientMessageIds: [] };
+    return {
+      tail: reconciledTail,
+      head: ensureUniqueReplacementHeadAssistantIds(reconciledTail, unreconciledHead),
+      acknowledgedClientMessageIds: [],
+    };
   }
 
   const hasNewerCursor =
@@ -639,31 +705,31 @@ function preserveReplacementHead(
     const text = liveAssistant.text.startsWith(tailAssistant.text)
       ? liveAssistant.text
       : `${tailAssistant.text}${liveAssistant.text}`;
-    const head = [
-      ...unreconciledHead.slice(0, liveAssistantIndex),
-      { ...liveAssistant, text },
-      ...unreconciledHead.slice(liveAssistantIndex + 1),
-    ];
+    return mergeReplacementTailAssistant(
+      reconciledTail,
+      unreconciledHead,
+      liveAssistantIndex,
+      liveAssistant,
+      tailAssistant,
+      text,
+    );
+  }
+  if (!liveAssistant.text.startsWith(tailAssistant.text)) {
     return {
-      tail: reconciledTail.slice(0, -1),
-      head,
+      tail: reconciledTail,
+      head: ensureUniqueReplacementHeadAssistantIds(reconciledTail, unreconciledHead),
       acknowledgedClientMessageIds: [],
     };
   }
-  if (!liveAssistant.text.startsWith(tailAssistant.text)) {
-    return { tail: reconciledTail, head: unreconciledHead, acknowledgedClientMessageIds: [] };
-  }
 
-  const head = [
-    ...unreconciledHead.slice(0, liveAssistantIndex),
-    { ...liveAssistant, text: tailAssistant.text },
-    ...unreconciledHead.slice(liveAssistantIndex + 1),
-  ];
-  return {
-    tail: reconciledTail.slice(0, -1),
-    head,
-    acknowledgedClientMessageIds: [],
-  };
+  return mergeReplacementTailAssistant(
+    reconciledTail,
+    unreconciledHead,
+    liveAssistantIndex,
+    liveAssistant,
+    tailAssistant,
+    tailAssistant.text,
+  );
 }
 
 export function replaceWithCanonicalStream(
@@ -1851,13 +1917,13 @@ function finalizeHeadItems(head: StreamItem[]): StreamItem[] {
   });
 }
 
-function getActiveAssistantHeadIndex(head: StreamItem[]): number {
-  for (let index = head.length - 1; index >= 0; index -= 1) {
-    if (head[index]?.kind === "assistant_message") {
-      return index;
-    }
+function appendsToActiveHeadAssistant(head: StreamItem[], event: AgentStreamEventPayload): boolean {
+  const lastHead = head.at(-1);
+  if (lastHead?.kind !== "assistant_message") {
+    return false;
   }
-  return -1;
+  const incomingMessageId = getIncomingAssistantMessageId(event);
+  return incomingMessageId === undefined || lastHead.messageId === incomingMessageId;
 }
 
 function getTailAssistantToResume(params: {
@@ -2127,7 +2193,7 @@ export function applyStreamEvent(params: {
   // For streamable kinds, apply to head
   if (incomingKind !== null && isStreamableKind(incomingKind)) {
     const reservedItemIds =
-      incomingKind === "assistant_message" && getActiveAssistantHeadIndex(nextHead) < 0
+      incomingKind === "assistant_message" && !appendsToActiveHeadAssistant(nextHead, event)
         ? new Set(nextTail.map((item) => item.id))
         : undefined;
     const reduced = reduceStreamUpdate(nextHead, event, timestamp, {

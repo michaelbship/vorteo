@@ -1,16 +1,21 @@
-import { ActionFooter } from "@/components/ui/action-footer";
-import { useCallback, useEffect, useRef, useState, useMemo } from "react";
-import { Text, View } from "react-native";
-import { StyleSheet } from "react-native-unistyles";
-import { ImagePlus, X } from "lucide-react-native";
-import type { QueueItem, QueueAttachment } from "@getpaseo/protocol/message-queue";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Image, Text, View } from "react-native";
+import { StyleSheet, withUnistyles } from "react-native-unistyles";
+import { Plus, X } from "lucide-react-native";
+import type { QueueAttachment, QueueItem } from "@getpaseo/protocol/message-queue";
 import type { PickedImageAttachmentInput } from "@/hooks/image-attachment-picker";
 import { useImageAttachmentPicker } from "@/hooks/use-image-attachment-picker";
 import { useReportActionError } from "@/hooks/use-action-error";
 import { normalizeNativePastedImages } from "@/composer/native-pasted-image";
 import { Button } from "@/components/ui/button";
-import { EditingTextInput } from "@/components/ui/text-input";
+import { PressHighlight } from "@/components/ui/press-highlight";
+import { EditingTextInput, type EditingTextInputHandle } from "@/components/ui/text-input";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { AttachmentLightbox } from "@/components/attachment-lightbox";
+import { AttachmentFrame } from "@/components/attachment-pill";
+import { isWeb } from "@/constants/platform";
+import { hoverStyle } from "@/styles/hover";
+import { ICON_SIZE, type Theme } from "@/styles/theme";
 import { useVortonTouch } from "@/vorton-touch";
 import type { AttachmentMetadata } from "@/attachments/types";
 import type { NativePastedFile } from "@/composer/native-pasted-image";
@@ -22,6 +27,10 @@ import { type QueueEditDraft, draftHasChanges, draftHasContent } from "./edit-dr
 import { queueEditDraftSession, queueEditDraftStorage } from "./edit-draft-runtime";
 import { QueueEditMediaInput } from "./edit-media-input";
 
+const MIN_EDITOR_HEIGHT = 68;
+const MAX_EDITOR_HEIGHT = 240;
+const THUMBNAIL_SIZE = 48;
+
 export function QueueEditEditor({
   draft,
   current,
@@ -31,12 +40,12 @@ export function QueueEditEditor({
 }) {
   const touch = useVortonTouch();
   const size = touch ? "md" : "sm";
+  const buttonIconSize = touch || !isWeb ? ICON_SIZE.lg : ICON_SIZE.md;
   const { refresh } = useQueueEditDrafts();
   const [working, setWorking] = useState(draft);
   const latest = useRef(draft);
   const writes = useRef(Promise.resolve());
-  const pendingWrites = useRef(0);
-  const [persisting, setPersisting] = useState(false);
+  const inputRef = useRef<EditingTextInputHandle | null>(null);
   // Local draft persistence failed; the editor stays locked until the draft is saved again.
   const [unsaved, setUnsaved] = useState(false);
   const [processing, setProcessing] = useState(false);
@@ -46,11 +55,24 @@ export function QueueEditEditor({
   const report = useReportActionError();
   const { pickImages } = useImageAttachmentPicker(report);
   const markUnsaved = useCallback(() => setUnsaved(true), []);
+
+  const syncInputHeight = useCallback(() => {
+    if (!isWeb) return;
+    const node = inputRef.current?.getNativeRef() as unknown as HTMLTextAreaElement | null;
+    if (!node || typeof node.scrollHeight !== "number") return;
+    node.style.height = "auto";
+    const clamped = Math.min(Math.max(node.scrollHeight, MIN_EDITOR_HEIGHT), MAX_EDITOR_HEIGHT);
+    node.style.height = `${clamped}px`;
+    node.style.overflowY = node.scrollHeight > MAX_EDITOR_HEIGHT ? "auto" : "hidden";
+  }, []);
+
+  useLayoutEffect(() => {
+    syncInputHeight();
+  }, [syncInputHeight, working.text]);
+
   const update = useCallback(
     (changes: Partial<Pick<QueueEditDraft, "text" | "attachments" | "localAttachments">>) => {
       setWorking((value) => ({ ...value, ...changes }));
-      pendingWrites.current += 1;
-      setPersisting(true);
       writes.current = writes.current.then(async () => {
         latest.current = await queueEditDraftSession.update(latest.current, {
           ...latest.current,
@@ -58,10 +80,7 @@ export function QueueEditEditor({
         });
         return;
       });
-      void writes.current.catch(markUnsaved).finally(() => {
-        pendingWrites.current -= 1;
-        if (!pendingWrites.current) setPersisting(false);
-      });
+      void writes.current.catch(markUnsaved);
     },
     [markUnsaved],
   );
@@ -148,7 +167,13 @@ export function QueueEditEditor({
       });
     void writes.current.catch(markUnsaved);
   }, [working, markUnsaved]);
-  const changeText = useCallback((text: string) => update({ text }), [update]);
+  const changeText = useCallback(
+    (text: string) => {
+      update({ text });
+      syncInputHeight();
+    },
+    [syncInputHeight, update],
+  );
   const pasteImages = useCallback(
     (files: readonly NativePastedFile[]) => {
       try {
@@ -189,7 +214,10 @@ export function QueueEditEditor({
     (metadata: AttachmentMetadata) => {
       void queueAttachmentStore
         .encodeBase64({ attachment: metadata })
-        .then((base64) => setPreview(`data:${metadata.mimeType};base64,${base64}`))
+        .then((base64) => {
+          setPreview(`data:${metadata.mimeType};base64,${base64}`);
+          return;
+        })
         .catch(report);
     },
     [report],
@@ -198,98 +226,177 @@ export function QueueEditEditor({
   const unavailable = !current || current.delivery.status !== "queued";
   useQueueEditHold({ draft, current, latest, report });
   const disabled = saving || processing || unsaved || !!draft.submissionId;
+  const hasMedia = working.attachments.length > 0 || working.localAttachments.length > 0;
+  const saveDisabled =
+    disabled || unavailable || !draftHasContent(working) || !draftHasChanges(working);
   return (
     <QueueEditMediaInput add={add} disabled={disabled} onError={report}>
       <View style={styles.editor} testID={`queue-edit-draft-${draft.id}`}>
-        {unavailable ? (
-          <Text style={styles.muted}>
-            This message is no longer editable in the queue. Your draft is still saved on this
-            device.
-          </Text>
-        ) : null}
-        {changedElsewhere ? (
-          <Text style={styles.muted}>
-            The message changed on another device. Saving this original revision will preserve your
-            edit as a conflict for review.
-          </Text>
-        ) : null}
-        {draft.submissionId ? (
-          <Text style={styles.muted}>
-            This edit may already be saved. Check its queue synchronization status before discarding
-            this local draft.
-          </Text>
-        ) : null}
-        <EditingTextInput
-          initialValue={working.text}
-          onChangeText={changeText}
-          multiline
-          editable={!saving && !processing && !draft.submissionId}
-          onPasteImages={pasteImages}
-          onPasteError={report}
-          style={styles.input}
-          accessibilityLabel="Edit queued message"
-        />
-        <SharedQueueAttachments
-          serverId={draft.serverId}
-          agentId={draft.agentId}
-          messageId={draft.original.id}
-          presentation={contextPresentation}
-        />
-        <View style={styles.media}>
-          {working.attachments.map((attachment) => (
-            <RemoteMedia
-              key={attachment.id}
-              draft={draft}
-              attachment={attachment}
-              disabled={disabled}
-              remove={removeRemote}
-            />
-          ))}
-          {working.localAttachments.map(({ metadata }) => (
-            <LocalMedia
-              key={metadata.id}
-              metadata={metadata}
-              disabled={disabled}
-              remove={removeLocal}
-              open={openLocal}
-            />
-          ))}
-        </View>
-        <DraftSaveStatus unsaved={unsaved} persisting={persisting || processing} />
-        {unsaved && !latest.current.submissionId ? (
-          <Button size={size} variant="outline" onPress={retryDraft}>
-            Retry saving draft
-          </Button>
-        ) : null}
-        <ActionFooter style={styles.actions}>
-          <Button
+        <View style={styles.surface}>
+          <QueueEditNotices
+            unavailable={unavailable}
+            changedElsewhere={Boolean(changedElsewhere)}
+            hasSubmissionId={Boolean(draft.submissionId)}
+          />
+          <EditingTextInput
+            ref={inputRef}
+            initialValue={working.text}
+            onChangeText={changeText}
+            multiline
+            editable={!saving && !processing && !draft.submissionId}
+            onPasteImages={pasteImages}
+            onPasteError={report}
+            style={styles.input}
+            accessibilityLabel="Edit queued message"
+          />
+          <SharedQueueAttachments
+            serverId={draft.serverId}
+            agentId={draft.agentId}
+            messageId={draft.original.id}
+            presentation={contextPresentation}
+          />
+          {hasMedia ? (
+            <View style={styles.media}>
+              {working.attachments.map((attachment) => (
+                <RemoteMedia
+                  key={attachment.id}
+                  draft={draft}
+                  attachment={attachment}
+                  disabled={disabled}
+                  remove={removeRemote}
+                />
+              ))}
+              {working.localAttachments.map(({ metadata }) => (
+                <LocalMedia
+                  key={metadata.id}
+                  metadata={metadata}
+                  disabled={disabled}
+                  remove={removeLocal}
+                  open={openLocal}
+                />
+              ))}
+            </View>
+          ) : null}
+          {unsaved ? (
+            <View style={styles.errorRow}>
+              <Text style={styles.error} accessibilityRole="alert">
+                This draft could not be saved on this device.
+              </Text>
+              {!latest.current.submissionId ? (
+                <Button size={size} variant="outline" onPress={retryDraft}>
+                  Retry saving draft
+                </Button>
+              ) : null}
+            </View>
+          ) : null}
+          <QueueEditActions
+            touch={touch}
             size={size}
-            variant="ghost"
-            leftIcon={ImagePlus}
+            buttonIconSize={buttonIconSize}
             disabled={disabled}
-            onPress={choose}
-          >
-            Add images
-          </Button>
-          <View style={styles.saveActions}>
-            <Button size={size} variant="outline" disabled={saving || processing} onPress={cancel}>
-              Cancel
-            </Button>
-            <Button
-              size={size}
-              variant="default"
-              disabled={
-                disabled || unavailable || !draftHasContent(working) || !draftHasChanges(working)
-              }
-              onPress={save}
-            >
-              Save
-            </Button>
-          </View>
-        </ActionFooter>
+            cancelDisabled={saving || processing}
+            saveDisabled={saveDisabled}
+            onChoose={choose}
+            onCancel={cancel}
+            onSave={save}
+          />
+        </View>
         <AttachmentLightbox source={source} onClose={closePreview} />
       </View>
     </QueueEditMediaInput>
+  );
+}
+
+function QueueEditNotices({
+  unavailable,
+  changedElsewhere,
+  hasSubmissionId,
+}: {
+  unavailable: boolean;
+  changedElsewhere: boolean;
+  hasSubmissionId: boolean;
+}) {
+  return (
+    <>
+      {unavailable ? (
+        <Text style={styles.muted}>
+          This message is no longer editable in the queue. Your draft is still saved on this device.
+        </Text>
+      ) : null}
+      {changedElsewhere ? (
+        <Text style={styles.muted}>
+          The message changed on another device. Saving this original revision will preserve your
+          edit as a conflict for review.
+        </Text>
+      ) : null}
+      {hasSubmissionId ? (
+        <Text style={styles.muted}>
+          This edit may already be saved. Check its queue synchronization status before discarding
+          this local draft.
+        </Text>
+      ) : null}
+    </>
+  );
+}
+
+function QueueEditActions({
+  touch,
+  size,
+  buttonIconSize,
+  disabled,
+  cancelDisabled,
+  saveDisabled,
+  onChoose,
+  onCancel,
+  onSave,
+}: {
+  touch: boolean;
+  size: "sm" | "md";
+  buttonIconSize: number;
+  disabled: boolean;
+  cancelDisabled: boolean;
+  saveDisabled: boolean;
+  onChoose: () => void;
+  onCancel: () => void;
+  onSave: () => void;
+}) {
+  const attachButtonStyle = useMemo(
+    () => [
+      styles.attachButton,
+      touch && styles.touchAttachButton,
+      disabled ? styles.iconButtonRest : styles.iconButtonHoverable,
+      disabled && styles.buttonDisabled,
+    ],
+    [disabled, touch],
+  );
+  return (
+    <View style={styles.actions}>
+      <Tooltip delayDuration={0} enabledOnDesktop enabledOnMobile={false}>
+        <TooltipTrigger asChild>
+          <PressHighlight
+            accessibilityRole="button"
+            accessibilityLabel="Add images"
+            disabled={disabled}
+            onPress={onChoose}
+            style={attachButtonStyle}
+            testID="queue-edit-add-images"
+          >
+            <ThemedPlus size={buttonIconSize} uniProps={iconInheritedColorMapping} />
+          </PressHighlight>
+        </TooltipTrigger>
+        <TooltipContent side="top" align="center" offset={8}>
+          <Text style={styles.tooltipText}>Add images</Text>
+        </TooltipContent>
+      </Tooltip>
+      <View style={styles.saveActions}>
+        <Button size={size} variant="outline" disabled={cancelDisabled} onPress={onCancel}>
+          Cancel
+        </Button>
+        <Button size={size} variant="default" disabled={saveDisabled} onPress={onSave}>
+          Save
+        </Button>
+      </View>
+    </View>
   );
 }
 /**
@@ -321,21 +428,6 @@ function useQueueEditHold({
   }, [holdable, latest, report]);
 }
 
-function DraftSaveStatus({ unsaved, persisting }: { unsaved: boolean; persisting: boolean }) {
-  if (unsaved) {
-    return (
-      <Text style={styles.error} accessibilityRole="alert">
-        This draft could not be saved on this device.
-      </Text>
-    );
-  }
-  return (
-    <Text style={styles.muted}>
-      {persisting ? "Saving draft on this device..." : "Draft saved on this device"}
-    </Text>
-  );
-}
-
 function RemoteMedia({
   draft,
   attachment,
@@ -353,6 +445,28 @@ function RemoteMedia({
     [draft.original, attachment],
   );
   const onRemove = useCallback(() => remove(attachment.id), [remove, attachment.id]);
+  if (attachment.kind === "image") {
+    return (
+      <View style={styles.thumbnailChip}>
+        <SharedQueueAttachments
+          serverId={draft.serverId}
+          agentId={draft.agentId}
+          messageId={draft.original.id}
+          presentation={presentation}
+        />
+        <PressHighlight
+          onPress={onRemove}
+          disabled={disabled}
+          hitSlop={8}
+          accessibilityRole="button"
+          accessibilityLabel={`Remove ${attachment.fileName}`}
+          style={[styles.removeBadge, disabled && styles.buttonDisabled]}
+        >
+          <ThemedX size={12} uniProps={iconForegroundMutedMapping} />
+        </PressHighlight>
+      </View>
+    );
+  }
   return (
     <View style={styles.attachment}>
       <SharedQueueAttachments
@@ -383,45 +497,186 @@ function LocalMedia({
   remove(metadata: AttachmentMetadata): void;
   open(metadata: AttachmentMetadata): void;
 }) {
-  const touch = useVortonTouch();
+  const [previewUri, setPreviewUri] = useState<string | null>(null);
   const onRemove = useCallback(() => remove(metadata), [remove, metadata]);
   const onOpen = useCallback(() => open(metadata), [open, metadata]);
-  const size = touch ? "md" : "sm";
+  const label = metadata.fileName ?? "image";
+
+  useEffect(() => {
+    let disposed = false;
+    let resolvedUrl: string | null = null;
+    void (async () => {
+      try {
+        const url = await queueAttachmentStore.resolvePreviewUrl({ attachment: metadata });
+        if (disposed) {
+          await queueAttachmentStore.releasePreviewUrl?.({ attachment: metadata, url });
+          return;
+        }
+        resolvedUrl = url;
+        setPreviewUri(url);
+      } catch {
+        if (!disposed) setPreviewUri(null);
+      }
+    })();
+    return () => {
+      disposed = true;
+      if (resolvedUrl) {
+        void queueAttachmentStore.releasePreviewUrl?.({ attachment: metadata, url: resolvedUrl });
+      }
+    };
+  }, [metadata]);
+
+  const imageSource = useMemo(() => (previewUri ? { uri: previewUri } : null), [previewUri]);
+
   return (
-    <View style={styles.attachment}>
-      <Button size={size} variant="ghost" onPress={onOpen}>
-        {metadata.fileName ?? "Image"}
-      </Button>
-      <Button
-        size={size}
-        variant="ghost"
-        leftIcon={X}
-        accessibilityLabel={`Remove ${metadata.fileName ?? "image"}`}
-        disabled={disabled}
+    <View style={styles.thumbnailChip}>
+      <AttachmentFrame onPress={onOpen} accessibilityLabel={`Open ${label}`}>
+        {imageSource ? (
+          <Image source={imageSource} style={styles.thumbnail} accessibilityLabel={label} />
+        ) : (
+          <View style={styles.thumbnailPlaceholder} />
+        )}
+      </AttachmentFrame>
+      <PressHighlight
         onPress={onRemove}
-      />
+        disabled={disabled}
+        hitSlop={8}
+        accessibilityRole="button"
+        accessibilityLabel={`Remove ${label}`}
+        style={[styles.removeBadge, disabled && styles.buttonDisabled]}
+      >
+        <ThemedX size={12} uniProps={iconForegroundMutedMapping} />
+      </PressHighlight>
     </View>
   );
 }
+
+const ThemedPlus = withUnistyles(Plus);
+const ThemedX = withUnistyles(X);
+const iconForegroundMutedMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
+const iconInheritedColorMapping = isWeb
+  ? () => ({ color: "currentColor" })
+  : iconForegroundMutedMapping;
+
 const styles = StyleSheet.create((theme) => ({
-  editor: { gap: theme.spacing[2], paddingTop: theme.spacing[2] },
+  editor: {
+    paddingHorizontal: theme.spacing[2],
+    paddingVertical: theme.spacing[2],
+  },
+  surface: {
+    backgroundColor: theme.colors.surface1,
+    borderWidth: theme.borderWidth[1],
+    borderColor: theme.colors.borderAccent,
+    borderRadius: theme.borderRadius.xl,
+    paddingTop: {
+      xs: theme.spacing[3],
+      md: theme.spacing[4],
+    },
+    paddingBottom: {
+      xs: theme.spacing[2],
+      md: theme.spacing[3],
+    },
+    paddingHorizontal: {
+      xs: theme.spacing[3],
+      md: theme.spacing[4],
+    },
+    gap: theme.spacing[2],
+  },
   input: {
+    width: "100%",
     color: theme.colors.foreground,
-    fontSize: theme.fontSize.base,
-    minHeight: 80,
-    padding: 0,
+    fontSize: theme.fontSize.content,
+    fontWeight: theme.fontWeight.normal,
+    minHeight: MIN_EDITOR_HEIGHT,
+    paddingHorizontal: 0,
+    paddingVertical: theme.spacing[1],
     borderWidth: 0,
     textAlignVertical: "top",
+    ...(isWeb
+      ? ({
+          lineHeight: theme.fontSize.content * 1.4,
+          maxHeight: MAX_EDITOR_HEIGHT,
+          outlineStyle: "none",
+          outlineWidth: 0,
+          outlineColor: "transparent",
+          resize: "none",
+        } as object)
+      : {}),
   },
   muted: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm },
   error: { color: theme.colors.destructive, fontSize: theme.fontSize.sm },
-  media: { flexDirection: "row", flexWrap: "wrap", gap: theme.spacing[2] },
-  attachment: { flexDirection: "row", alignItems: "center" },
-  actions: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: theme.spacing[2] },
-  saveActions: {
+  errorRow: {
+    gap: theme.spacing[2],
+    alignItems: "flex-start",
+  },
+  media: {
     flexDirection: "row",
     flexWrap: "wrap",
-    justifyContent: "flex-end",
+    alignItems: "center",
+    gap: theme.spacing[2],
+    paddingTop: theme.spacing[1],
+  },
+  attachment: { flexDirection: "row", alignItems: "center" },
+  thumbnailChip: {
+    position: "relative",
+    marginTop: 4,
+    marginRight: 4,
+  },
+  thumbnail: {
+    width: THUMBNAIL_SIZE,
+    height: THUMBNAIL_SIZE,
+  },
+  thumbnailPlaceholder: {
+    width: THUMBNAIL_SIZE,
+    height: THUMBNAIL_SIZE,
+    backgroundColor: theme.colors.surface2,
+  },
+  removeBadge: {
+    position: "absolute",
+    top: -6,
+    right: -6,
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    backgroundColor: theme.colors.surface2,
+    borderWidth: theme.borderWidth[1],
+    borderColor: theme.colors.border,
+    alignItems: "center",
+    justifyContent: "center",
+    zIndex: 1,
+  },
+  actions: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
     gap: theme.spacing[2],
   },
+  attachButton: {
+    width: 28,
+    height: 28,
+    borderRadius: theme.borderRadius.full,
+    alignItems: "center",
+    justifyContent: "center",
+    marginLeft: -6,
+  },
+  touchAttachButton: {
+    width: 44,
+    height: 44,
+    minWidth: 44,
+    minHeight: 44,
+    marginLeft: 0,
+  },
+  iconButtonHoverable: hoverStyle(
+    { backgroundColor: theme.colors.surface2, color: theme.colors.foreground },
+    { color: theme.colors.foregroundMuted },
+  ),
+  iconButtonRest: { _web: { color: theme.colors.foregroundMuted } },
+  buttonDisabled: {
+    opacity: 0.5,
+  },
+  tooltipText: {
+    fontSize: theme.fontSize.base,
+    color: theme.colors.popoverForeground,
+  },
+  saveActions: { flexDirection: "row", alignItems: "center", gap: theme.spacing[2] },
 }));

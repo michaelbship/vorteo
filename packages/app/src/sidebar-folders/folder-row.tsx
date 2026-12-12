@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState, type Ref } from "react";
+import { useCallback, useMemo, useState, type ReactNode, type Ref } from "react";
 import { Tooltip, TooltipContent, TooltipText, TooltipTrigger } from "@/components/ui/tooltip";
 import { foldExplanation, hiddenItemsExplanation } from "@/components/sidebar/explanations";
 import { Text, View } from "react-native";
@@ -141,8 +141,8 @@ function FolderKebabMenu({
 }: {
   folder: SidebarFolder;
   scope: SidebarFolderScope;
-  open?: boolean;
-  onOpenChange?: (open: boolean) => void;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
 }) {
   const { t } = useTranslation();
   // The project rows' kebab contract: a fixed, centered box, 44px on touch, so the glyph sits on
@@ -151,8 +151,8 @@ function FolderKebabMenu({
   const style = useMemo(() => [sidebarTrailingActionStyles.kebab, actionSize], [actionSize]);
   return (
     <DropdownMenu compactMode="sheet" open={open} onOpenChange={onOpenChange}>
-      <Tooltip enabledOnDesktop enabledOnMobile={false}>
-        <TooltipTrigger asChild>
+      <Tooltip delayDuration={300} enabledOnDesktop={!open}>
+        <TooltipTrigger asChild passive>
           <DropdownMenuTrigger
             style={style}
             accessibilityRole="button"
@@ -175,7 +175,10 @@ function FolderKebabMenu({
 
 /** The ⋮ menu of a focused folder, whose own row the focused view hides. */
 export function SidebarFolderMenuButton({ folder }: { folder: SidebarFolder }) {
-  return <FolderKebabMenu folder={folder} scope={folder.scope} />;
+  const [open, setOpen] = useState(false);
+  return (
+    <FolderKebabMenu folder={folder} scope={folder.scope} open={open} onOpenChange={setOpen} />
+  );
 }
 
 /**
@@ -189,7 +192,9 @@ export function SidebarFolderRow({
   drag,
   isDragging,
   dragHandleProps,
+  children,
 }: {
+  children?: ReactNode;
   row: SidebarFolderRowModel;
   scope: SidebarFolderScope;
   /** Hierarchy level, which sets the indent; see `sidebarIndent`. */
@@ -314,6 +319,7 @@ export function SidebarFolderRow({
               onOpenChange={setMenuOpen}
             />
           </View>
+          {children}
         </View>
       </View>
       <ContextMenuContent align="start" width={220} testID={`sidebar-folder-context-${folder.id}`}>
