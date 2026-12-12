@@ -49,6 +49,8 @@ export function recordsNeedingReview<T extends ReviewableRecord>(
 ): T[] {
   return records.filter((record) => {
     if (record.stage === "recovery_required") return true;
+    // A helper failure verified as recovered: the coordinator checked the installed helper.
+    if (record.stage === "recovered") return false;
     if (record.status === "pending") return true;
     if (record.status !== "failed") return false;
     if (record.acknowledgedAt || record.resolvedBy) return false;
