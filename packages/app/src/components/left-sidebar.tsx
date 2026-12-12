@@ -7,7 +7,13 @@ import {
   sidebarPresentationWidth,
   useSidebarWidth,
 } from "./sidebar/sidebar-width";
+import {
+  SidebarWorkspaceMetricsContext,
+  sidebarWidthDuringResize,
+  useWorkspaceRowMode,
+} from "./sidebar/workspace-row-budget";
 import { panelHeaderInset, usePanelSpacing } from "@/styles/use-panel-spacing";
+import { densityIconSize } from "@/styles/density";
 import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
 import { hoverStyle } from "@/styles/hover";
 import { isWeb } from "@/constants/platform";
@@ -135,6 +141,7 @@ const DEV_BUILD_LABEL = RAW_DEV_BUILD_LABEL === "Live dev" ? null : RAW_DEV_BUIL
 
 interface SidebarSharedProps {
   theme: SidebarTheme;
+  statusWidth: number;
   workspaceGroups: SidebarWorkspaceGroup[];
   projectIconTargets: SidebarProjectIconTarget[];
   pinnedGroups: PinnedSidebarGroups;
@@ -183,9 +190,11 @@ interface DesktopSidebarProps extends SidebarSharedProps {
 const LeftSidebarBase = memo(function LeftSidebarBase({
   active,
   theme,
+  statusWidth,
 }: {
   active: boolean;
   theme: Theme;
+  statusWidth: number;
 }) {
   useVortonCompatibilityCallout();
   const { t } = useTranslation();
@@ -278,6 +287,7 @@ const LeftSidebarBase = memo(function LeftSidebarBase({
 
   const sharedProps = {
     theme,
+    statusWidth,
     workspaceGroups,
     projectIconTargets,
     pinnedGroups,
@@ -338,7 +348,10 @@ const LeftSidebarBase = memo(function LeftSidebarBase({
 });
 
 const ThemedLeftSidebar = withUnistyles(LeftSidebarBase);
-const sidebarThemeMapping = (theme: Theme) => ({ theme });
+const sidebarThemeMapping = (theme: Theme, runtime: { breakpoint?: string }) => ({
+  theme,
+  statusWidth: densityIconSize(runtime, "md"),
+});
 export function LeftSidebar({ active }: { active: boolean }) {
   return <ThemedLeftSidebar active={active} uniProps={sidebarThemeMapping} />;
 }
@@ -839,6 +852,7 @@ function SidebarToolbar({
 function MobileSidebar({
   active,
   theme,
+  statusWidth,
   workspaceGroups,
   projectIconTargets,
   pinnedGroups,
@@ -909,11 +923,17 @@ function MobileSidebar({
     [closeSidebar],
   );
   const [mobileSidebarHeight, setMobileSidebarHeight] = useState<number | null>(null);
+  const { width: mobileWindowWidth } = useWindowDimensions();
+  const [mobileSidebarWidth, setMobileSidebarWidth] = useState(() =>
+    sidebarPresentationWidth(mobileWindowWidth),
+  );
   const handleMobilePanelLayout = useCallback(
     (event: LayoutChangeEvent) => {
       onPanelLayout(event);
-      const next = Math.round(event.nativeEvent.layout.height);
+      const { height, width } = event.nativeEvent.layout;
+      const next = Math.round(height);
       if (next > 0) setMobileSidebarHeight((current) => (current === next ? current : next));
+      if (width > 0) setMobileSidebarWidth(sidebarPresentationWidth(width));
     },
     [onPanelLayout],
   );
@@ -943,45 +963,49 @@ function MobileSidebar({
         pointerEvents="auto"
       >
         <WindowChromeSafeArea placement="below" />
-        <SidebarHeightContext.Provider value={mobileSidebarHeight}>
-          <SidebarInsetContext.Provider value={spacingInset}>
-            {toolbar}
+        <SidebarPresentation
+          width={mobileSidebarWidth}
+          inset={spacingInset}
+          height={mobileSidebarHeight}
+          fontSize={theme.fontSize.base}
+          statusWidth={statusWidth}
+        >
+          {toolbar}
 
-            <View style={styles.workspaceSection}>
-              {isInitialLoad && !hasActiveHostFilter ? (
-                <>
-                  {navigation}
-                  <SidebarAgentListSkeleton />
-                </>
-              ) : (
-                <SidebarWorkspaceList
-                  collapsedProjectKeys={collapsedProjectKeys}
-                  onToggleProjectCollapsed={toggleProjectCollapsed}
-                  shortcutIndexByWorkspaceKey={shortcutIndexByWorkspaceKey}
-                  groupMode={groupMode}
-                  workspaceGroups={workspaceGroups}
-                  projectIconTargets={projectIconTargets}
-                  pinnedGroups={pinnedGroups}
-                  projects={projects}
-                  hasProjectsBeforeFilter={hasProjectsBeforeFilter}
-                  hasActiveProjectFilter={hasActiveProjectFilter}
-                  workspaceEntriesByKey={workspaceEntriesByKey}
-                  isRefreshing={isManualRefresh && isRevalidating}
-                  onRefresh={handleRefresh}
-                  onWorkspacePress={handleWorkspacePress}
-                  onAddProject={handleOpenProject}
-                  onImportSession={handleImportSession}
-                  parentGestureRef={closeGestureRef}
-                  dragGestureHostActive={active}
-                  listTopComponent={navigation}
-                  listHeaderComponent={undefined}
-                />
-              )}
-            </View>
+          <View style={styles.workspaceSection}>
+            {isInitialLoad && !hasActiveHostFilter ? (
+              <>
+                {navigation}
+                <SidebarAgentListSkeleton />
+              </>
+            ) : (
+              <SidebarWorkspaceList
+                collapsedProjectKeys={collapsedProjectKeys}
+                onToggleProjectCollapsed={toggleProjectCollapsed}
+                shortcutIndexByWorkspaceKey={shortcutIndexByWorkspaceKey}
+                groupMode={groupMode}
+                workspaceGroups={workspaceGroups}
+                projectIconTargets={projectIconTargets}
+                pinnedGroups={pinnedGroups}
+                projects={projects}
+                hasProjectsBeforeFilter={hasProjectsBeforeFilter}
+                hasActiveProjectFilter={hasActiveProjectFilter}
+                workspaceEntriesByKey={workspaceEntriesByKey}
+                isRefreshing={isManualRefresh && isRevalidating}
+                onRefresh={handleRefresh}
+                onWorkspacePress={handleWorkspacePress}
+                onAddProject={handleOpenProject}
+                onImportSession={handleImportSession}
+                parentGestureRef={closeGestureRef}
+                dragGestureHostActive={active}
+                listTopComponent={navigation}
+                listHeaderComponent={undefined}
+              />
+            )}
+          </View>
 
-            <SidebarBottomFooter onBeforeNavigate={closeSidebar} />
-          </SidebarInsetContext.Provider>
-        </SidebarHeightContext.Provider>
+          <SidebarBottomFooter onBeforeNavigate={closeSidebar} />
+        </SidebarPresentation>
       </View>
     </MobilePanelOverlay>
   );
@@ -991,17 +1015,26 @@ function SidebarPresentation({
   width,
   inset,
   height,
+  fontSize,
+  statusWidth,
   children,
 }: {
   width: number;
   inset: number;
   height: number | null;
+  fontSize: number;
+  statusWidth: number;
   children: React.ReactNode;
 }) {
+  const rowMetrics = useMemo(() => ({ fontSize, statusWidth }), [fontSize, statusWidth]);
   return (
     <SidebarWidthContext.Provider value={width}>
       <SidebarHeightContext.Provider value={height}>
-        <SidebarInsetContext.Provider value={inset}>{children}</SidebarInsetContext.Provider>
+        <SidebarInsetContext.Provider value={inset}>
+          <SidebarWorkspaceMetricsContext.Provider value={rowMetrics}>
+            {children}
+          </SidebarWorkspaceMetricsContext.Provider>
+        </SidebarInsetContext.Provider>
       </SidebarHeightContext.Provider>
     </SidebarWidthContext.Provider>
   );
@@ -1009,6 +1042,7 @@ function SidebarPresentation({
 
 function DesktopSidebar({
   theme,
+  statusWidth,
   workspaceGroups,
   projectIconTargets,
   pinnedGroups,
@@ -1036,8 +1070,14 @@ function DesktopSidebar({
   const ownsTopLeft = useOwnsWindowChromeCorner("top-left");
   const hasActiveHostFilter = useSidebarViewStore((state) => state.hostFilters.length > 0);
   const sidebarWidth = usePanelStore((state) => state.sidebarWidth);
+  const rowMode = useWorkspaceRowMode();
+  const titleFontSize = theme.fontSize.base;
+  const resizePresentationWidth = useCallback(
+    (width: number) => sidebarWidthDuringResize(width, titleFontSize, rowMode, statusWidth),
+    [rowMode, statusWidth, titleFontSize],
+  );
   const { sidebarCompact: savedCompact, sidebarNarrow: narrow } = useResponsiveSidebar();
-  const [measuredWidth, setMeasuredWidth] = useState(sidebarPresentationWidth(sidebarWidth));
+  const [measuredWidth, setMeasuredWidth] = useState(() => resizePresentationWidth(sidebarWidth));
   const [resizePressed, setResizePressed] = useState(false);
   const compact = resizePressed ? measuredWidth <= 96 : savedCompact;
   const setCompact = usePanelStore((state) => state.setSidebarCompact);
@@ -1085,11 +1125,11 @@ function DesktopSidebar({
           viewportWidth,
         });
         resizeWidth.value = nextWidth;
-        setMeasuredWidth(sidebarPresentationWidth(nextWidth));
+        setMeasuredWidth(resizePresentationWidth(nextWidth));
       },
       finish: () => setSidebarWidth(nextWidth),
     };
-  }, [visibleSidebarWidth, viewportWidth, resizeWidth, setSidebarWidth]);
+  }, [visibleSidebarWidth, viewportWidth, resizePresentationWidth, resizeWidth, setSidebarWidth]);
   const handlePointerResize = usePointerResize({
     direction: "horizontal",
     begin: beginPointerResize,
@@ -1208,8 +1248,8 @@ function DesktopSidebar({
   );
   const measureSidebar = useCallback(
     (event: LayoutChangeEvent) =>
-      setMeasuredWidth(sidebarPresentationWidth(event.nativeEvent.layout.width)),
-    [],
+      setMeasuredWidth(resizePresentationWidth(event.nativeEvent.layout.width)),
+    [resizePresentationWidth],
   );
   const devBadge = DEV_BUILD_LABEL ? (
     <View
@@ -1253,9 +1293,11 @@ function DesktopSidebar({
     );
   return (
     <SidebarPresentation
-      width={measuredWidth}
+      width={resizePressed ? measuredWidth : sidebarPresentationWidth(visibleSidebarWidth)}
       inset={compact ? 0 : spacingInset}
       height={desktopSidebarHeight}
+      fontSize={titleFontSize}
+      statusWidth={statusWidth}
     >
       <Animated.View
         accessibilityElementsHidden={!active}

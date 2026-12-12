@@ -10,10 +10,12 @@ import { ReviewWaitHourglass } from "./review-wait-hourglass";
 export function ReviewWaitIndicator({
   tasks,
   muted = false,
+  focusable = true,
   slotStyle,
 }: {
   tasks: readonly TodoEntry[];
   muted?: boolean;
+  focusable?: boolean;
   slotStyle: StyleProp<ViewStyle>;
 }) {
   const insideHoverCard = useInsideWorkspaceHoverCard();
@@ -24,7 +26,7 @@ export function ReviewWaitIndicator({
         <View
           style={slotStyle}
           accessible
-          tabIndex={0}
+          tabIndex={focusable ? 0 : -1}
           accessibilityLabel={`${summary.heading}: ${summary.rows.map((row) => row.title).join(", ")}`}
           testID="workspace-status-indicator-review"
         >

@@ -1,24 +1,25 @@
 import { WorkspaceStatusLine } from "./factory-status";
 import { useTranslation } from "react-i18next";
 import { useProjectFactory } from "./factory-instructions";
-import { useSidebarWidth } from "./sidebar-width";
-import { TrailingActionScrim } from "@/components/ui/trailing-action-scrim";
+import { SIDEBAR_OPTIONAL_MARKS_WIDTH, useSidebarWidth } from "./sidebar-width";
 import { WorkspaceLifecycleIndicators } from "@/workspace/lifecycle/indicators";
 import {
   ExecutionEnvironmentIcon,
   useHasExecutionEnvironment,
+  useExecutionEnvironmentKind,
 } from "@/execution-installation/environment-icon";
-import { WorkspaceChecklistProgress } from "@/task-checklist/workspace-progress";
+import {
+  WorkspaceChecklistProgress,
+  useWorkspaceChecklistProgress,
+} from "@/task-checklist/workspace-progress";
 import { ReviewWaitIndicator } from "@/task-checklist/review-wait-indicator";
 import { useWorkspaceReviewTasks } from "@/task-checklist/use-workspace-review-tasks";
 import { showsReviewWait } from "@/task-checklist/review-wait";
 import { WorkspaceQueueCount } from "@/message-queue/workspace-queue-count";
 import { WorkspaceOpenQuestionCount } from "@/open-questions/workspace-count";
 import { WorkspaceSubagentCount } from "@/subagents/workspace-count";
-import { useVortonTouch } from "@/vorton-touch";
 
-import { useSidebarActionSize } from "./use-sidebar-action-size";
-import { memo, useMemo, useState, type ReactNode } from "react";
+import { memo, useContext, useMemo, useState, type ReactNode } from "react";
 import { Text, View, type ViewStyle } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { CircleAlert, Folder, FolderGit2, Monitor, Pin } from "lucide-react-native";
@@ -40,6 +41,7 @@ import {
 } from "@/components/sidebar/workspace-trailing";
 import { useAppSettings } from "@/hooks/use-settings";
 import { densityIconBox } from "@/styles/density";
+import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 import type { SidebarStateBucket } from "@/utils/sidebar-agent-state";
 import { getStatusDotColor } from "@/utils/status-dot-color";
@@ -54,7 +56,6 @@ import { resolveSidebarWorkspacePrimaryLabel } from "@/components/sidebar/sideba
 import { WorkspaceLabelChip } from "@/workspace-labels/chip";
 import { useWorkspaceLabelDefinitions } from "@/workspace-labels";
 import { SIDEBAR_TRAILING_ICON_SLOT } from "./trailing-icon-slot";
-import { revealOnGroupHover } from "@/styles/hover";
 import {
   SIDEBAR_LIT_OPACITY,
   SidebarRowToneContext,
@@ -62,12 +63,33 @@ import {
   useSidebarRowTone,
 } from "./row-tone";
 
-/**
- * CSS hover group for a workspace row. Mark the row's outer hover target with
- * `hoverGroup(SIDEBAR_WORKSPACE_HOVER_GROUP)`; the title and the kebab follow it in CSS, so they
- * settle when the list reflows under a resting cursor. See docs/hover.md.
- */
-export const SIDEBAR_WORKSPACE_HOVER_GROUP = "sidebar-workspace";
+import { useWorkspaceScheduleState } from "@/workspace/lifecycle/scheduled";
+import {
+  FACTORY_MANAGED_EXPLANATION,
+  useFactoryMembership,
+} from "@/workspace/lifecycle/factory-membership";
+import {
+  SYSTEM_MANAGED_EXPLANATION,
+  useSystemManaged,
+} from "@/workspace/lifecycle/system-membership";
+import {
+  resolveWorkspaceRowBudget,
+  SidebarProjectDepthContext,
+  SidebarWorkspaceBudgetContext,
+  SidebarWorkspaceMetricsContext,
+  useSidebarWorkspaceBudget,
+  useWorkspaceRowMode,
+} from "./workspace-row-budget";
+import {
+  SidebarWorkspaceFlexibleDetail,
+  SidebarWorkspaceTrailingMarks,
+} from "./workspace-menu-reveal";
+
+export { SIDEBAR_WORKSPACE_HOVER_GROUP, SIDEBAR_CALM_OPACITY } from "./row-tone";
+export {
+  SidebarWorkspaceMenuReveal,
+  SidebarWorkspaceTrailingActionSlot,
+} from "./workspace-menu-reveal";
 
 /** Rows stay at full strength only when they want the owner's eye. */
 const ATTENTION_BUCKETS = new Set<SidebarWorkspaceEntry["statusBucket"]>([
@@ -90,9 +112,6 @@ export function isSidebarRowCalm(input: {
   if (input.selected || input.hovered) return false;
   return !(input.bucket && ATTENTION_BUCKETS.has(input.bucket));
 }
-
-/** How far calm rows dim icons that have no muted color of their own. */
-export const SIDEBAR_CALM_OPACITY = 0.55;
 
 // The pin marker beside a pinned workspace in its home location.
 const foregroundMutedColorMapping = (theme: Theme) => ({
@@ -123,6 +142,7 @@ export function SidebarWorkspaceRowFrame({
   workspace,
   isDragging = false,
   showPinMarker = false,
+  indentLevel = 0,
   children,
 }: {
   workspace: SidebarWorkspaceEntry;
@@ -131,20 +151,91 @@ export function SidebarWorkspaceRowFrame({
   children: (input: {
     contextMenuOpen: boolean;
     onContextMenuOpenChange: (open: boolean) => void;
+    indentLevel: number;
+    rowInset: number;
   }) => ReactNode;
+  indentLevel?: number;
 }) {
   const [contextMenuOpen, setContextMenuOpen] = useState(false);
+  const { t } = useTranslation();
+  const width = useSidebarWidth();
+  const { fontSize, statusWidth } = useContext(SidebarWorkspaceMetricsContext);
+  const mode = useWorkspaceRowMode();
+  const rootDepth = useContext(SidebarProjectDepthContext);
+  const scheduled = Boolean(useWorkspaceScheduleState(workspace.serverId, workspace.workspaceId));
+  const membership = useFactoryMembership(workspace.serverId, workspace.workspaceId);
+  const systemManaged = useSystemManaged(workspace.serverId, workspace.workspaceId);
+  const host = useExecutionEnvironmentKind(workspace.serverId) === "host";
+  const factoryReview = useFactoryReviewMark(workspace);
+  const protection = membership
+    ? !workspace.factoryMembership?.installationId.startsWith("project-factory:")
+    : workspace.protected === true;
+  const {
+    settings: { sidebarRowItems },
+  } = useAppSettings();
+  const service = selectWorkspaceServiceSummary(workspace.scripts);
+  const optional = width >= SIDEBAR_OPTIONAL_MARKS_WIDTH;
+  const checklist = useWorkspaceChecklistProgress(workspace.serverId, workspace.workspaceId);
+  const checklistShown = sidebarRowItems.activityBadges && checklist && checklist.total > 0;
+  const optionalWidth = optional ? [service, checklistShown].filter(Boolean).length * 24 : 0;
+  const depth = rootDepth.logical + indentLevel;
+  const layout = useMemo(
+    () =>
+      resolveWorkspaceRowBudget({
+        width,
+        fontSize,
+        depth,
+        mode,
+        statusWidth,
+        scheduled,
+        info: { pin: showPinMarker, protection, host, factoryReview },
+        optionalWidth,
+      }),
+    [
+      width,
+      fontSize,
+      depth,
+      mode,
+      statusWidth,
+      scheduled,
+      showPinMarker,
+      protection,
+      host,
+      factoryReview,
+      optionalWidth,
+    ],
+  );
+  const systemProtectionLabel = systemManaged ? SYSTEM_MANAGED_EXPLANATION : "Protected workspace";
+  const protectionLabel = membership ? FACTORY_MANAGED_EXPLANATION : systemProtectionLabel;
+  const budget = useMemo(() => {
+    const infoLabels = {
+      pin: t("sidebar.pinned.title"),
+      protection: protectionLabel,
+      factoryReview: t("projectFactory.reviewBadge"),
+    };
+    const hiddenLabels = layout.hidden
+      .filter((mark) => mark !== "host")
+      .map((mark) => infoLabels[mark]);
+    return { layout, hiddenLabels, checklistProgress: checklist };
+  }, [checklist, layout, protectionLabel, t]);
 
   return (
-    <WorkspaceHoverCard
-      workspace={workspace}
-      prHint={workspace.prHint}
-      isDragging={isDragging}
-      disabled={contextMenuOpen}
-      showPinMarker={showPinMarker}
-    >
-      {children({ contextMenuOpen, onContextMenuOpenChange: setContextMenuOpen })}
-    </WorkspaceHoverCard>
+    <SidebarWorkspaceBudgetContext.Provider value={budget}>
+      <WorkspaceHoverCard
+        workspace={workspace}
+        prHint={workspace.prHint}
+        isDragging={isDragging}
+        disabled={contextMenuOpen}
+        showPinMarker={showPinMarker}
+      >
+        {children({
+          contextMenuOpen,
+          onContextMenuOpenChange: setContextMenuOpen,
+          indentLevel: Math.max(0, layout.depth - rootDepth.applied),
+          rowInset: layout.rowInset,
+        })}
+      </WorkspaceHoverCard>
+    </SidebarWorkspaceBudgetContext.Provider>
   );
 }
 
@@ -212,21 +303,26 @@ export const SidebarWorkspaceRowContent = memo(function SidebarWorkspaceRowConte
   });
 
   const installedEnvironment = useHasExecutionEnvironment(workspace.serverId);
+  const width = useSidebarWidth();
   // Bright text and icons mean something to review, so hover never brightens a row.
   const calm = isSidebarRowCalm({ selected, hovered: false, bucket: workspace.statusBucket });
+  const layout = useSidebarWorkspaceBudget()?.layout;
+  const titleWidth = layout?.titleWidth ?? 48;
+  const titleGap = layout && inlineUnistylesStyle({ gap: layout.titleGap });
   const workspaceBranchTextStyle = useMemo(
     () => [
       styles.workspaceBranchText,
+      { minWidth: titleWidth },
       isCreating && styles.workspaceBranchTextCreating,
       calm && styles.managedText,
     ],
-    [isCreating, calm],
+    [isCreating, calm, titleWidth],
   );
 
   return (
     <SidebarRowToneContext.Provider value={calm ? "calm" : "lit"}>
       <View style={styles.workspaceRowContent}>
-        <View style={[styles.workspaceRowMain, styles.alignedRow]}>
+        <View style={[styles.workspaceRowMain, styles.alignedRow, titleGap]}>
           {leadingProjectName ? (
             <ProjectStatusIndicator
               iconDataUri={leadingProjectIconDataUri}
@@ -247,20 +343,15 @@ export const SidebarWorkspaceRowContent = memo(function SidebarWorkspaceRowConte
               reserveIdleSpace={reserveIdleStatusIndicatorSpace}
               muted={calm}
               lit={!calm}
+              focusPassiveMarks={width >= SIDEBAR_OPTIONAL_MARKS_WIDTH}
             />
           )}
           <View style={styles.workspaceContentColumn}>
-            <View style={[styles.workspaceTitleRow, styles.alignedRow]}>
+            <View style={[styles.workspaceTitleRow, styles.alignedRow, titleGap]}>
               <Text style={workspaceBranchTextStyle} numberOfLines={1}>
                 {workspaceLabel}
               </Text>
-              <View
-                style={[
-                  sidebarWorkspaceRowStyles.rowRight,
-                  styles.alignedActions,
-                  !calm && styles.litTrailing,
-                ]}
-              >
+              <View style={[sidebarWorkspaceRowStyles.rowRight, styles.alignedActions]}>
                 {children}
               </View>
             </View>
@@ -293,6 +384,7 @@ export function WorkspaceStatusIndicator({
   reserveIdleSpace = true,
   muted = false,
   lit = false,
+  focusPassiveMarks = true,
 }: {
   serverId: string;
   workspaceId: string;
@@ -303,6 +395,7 @@ export function WorkspaceStatusIndicator({
   muted?: boolean;
   /** A row that wants attention: neutral icons take the title's color and strength. */
   lit?: boolean;
+  focusPassiveMarks?: boolean;
 }) {
   const litStyle = lit ? styles.litIcon : undefined;
   const reviewTasks = useWorkspaceReviewTasks(serverId, workspaceId);
@@ -345,6 +438,7 @@ export function WorkspaceStatusIndicator({
       <View style={[litStyle, muted && styles.calmIconColor]}>
         <ReviewWaitIndicator
           tasks={reviewTasks}
+          focusable={focusPassiveMarks}
           muted={muted}
           slotStyle={styles.workspaceStatusDot}
         />
@@ -466,8 +560,9 @@ export const sidebarWorkspaceRowStyles = StyleSheet.create((theme) => ({
     flexDirection: "row",
     alignItems: "flex-start",
     gap: theme.spacing[2],
-    flexShrink: 1,
-    minWidth: 0,
+    // Let the label rail give up its intrinsic width before the title truncates.
+    flexShrink: 1000,
+    minWidth: "auto",
   },
   shortcutBadge: {
     minWidth: 18,
@@ -502,7 +597,7 @@ export type SidebarWorkspaceTrailingPresentation = "visible" | "hidden" | "absen
 
 /**
  * Shared visibility for project and status grouping. `showKebab` means the row offers the kebab;
- * `SidebarWorkspaceMenuReveal` keeps it mounted and CSS reveals it while the row is hovered.
+ * `SidebarWorkspaceMenuReveal` gives it a dedicated slot after the trailing marks.
  */
 export function resolveTrailingActionVisibility({
   workspace,
@@ -519,25 +614,21 @@ export function resolveTrailingActionVisibility({
 }): {
   trailingPresentation: SidebarWorkspaceTrailingPresentation;
   showKebab: boolean;
+  /** The row keeps the kebab's place at its edge, so its marks never move. */
+  reserveMenuSpace: boolean;
   renderSlot: boolean;
 } {
   const hasTrailing = hasSidebarWorkspaceTrailing({ workspace, trailing });
-  const showKebab = hasArchiveAction && !isTouchPlatform && !showShortcut;
+  const reserveMenuSpace = hasArchiveAction && !isTouchPlatform;
+  const showKebab = reserveMenuSpace && !showShortcut;
   let trailingPresentation: SidebarWorkspaceTrailingPresentation = "absent";
   if (hasTrailing) trailingPresentation = showShortcut ? "hidden" : "visible";
   return {
     trailingPresentation,
     showKebab,
+    reserveMenuSpace,
     renderSlot: true,
   };
-}
-
-export function SidebarWorkspaceTrailingActionSlot({ children }: { children: ReactNode }) {
-  return (
-    <View style={styles.trailingRail} testID="sidebar-trailing-rail">
-      {children}
-    </View>
-  );
 }
 
 export function SidebarWorkspaceTrailingDetails({
@@ -552,57 +643,84 @@ export function SidebarWorkspaceTrailingDetails({
     settings: { sidebarRowItems },
   } = useAppSettings();
   const width = useSidebarWidth();
-  const service = selectWorkspaceServiceSummary(workspace.scripts);
+  const budget = useSidebarWorkspaceBudget();
+  const layout = budget?.layout;
+  const pin = layout?.info.pin ?? showPinMarker;
+  const showOptionalMarks = width >= SIDEBAR_OPTIONAL_MARKS_WIDTH;
+  const { activityBadges, labels: showLabels } = sidebarRowItems;
+  const { serverId, workspaceId, workspaceKey, scripts } = workspace;
+  const checklist = budget?.checklistProgress;
   const labels = useWorkspaceLabelDefinitions(workspace.serverId, workspace.labels);
-  const calm = useSidebarRowTone() === "calm";
-  // Multi-color marks cannot take the row's one color, so calm rows dim them instead.
-  const groupStyle = [styles.trailingGroup, calm && styles.calmTrailing];
-  return (
-    <View style={styles.trailingDetails}>
-      <View style={groupStyle}>
-        {showPinMarker ? (
-          <View testID={`sidebar-workspace-pin-marker-${workspace.workspaceKey}`}>
-            <ThemedPin size={ICON_SIZE.sm} uniProps={foregroundMutedColorMapping} />
-          </View>
-        ) : null}
-        <WorkspaceActivityBadges
-          serverId={workspace.serverId}
-          workspaceId={workspace.workspaceId}
-          visible={sidebarRowItems.activityBadges && width >= 280}
-        />
-        {sidebarRowItems.labels && labels.length > 0 ? (
-          <View style={styles.customLabels}>
-            {labels.map((label) => (
-              <WorkspaceLabelChip key={label.name} label={label} />
-            ))}
-          </View>
-        ) : null}
-      </View>
+  const leading = useMemo(
+    () =>
+      pin ? (
+        <View style={styles.fixedMark} testID={`sidebar-workspace-pin-marker-${workspaceKey}`}>
+          <ThemedPin size={ICON_SIZE.sm} uniProps={foregroundMutedColorMapping} />
+        </View>
+      ) : null,
+    [pin, workspaceKey],
+  );
+  const showActivityBadges = activityBadges && showOptionalMarks;
+  const activity = useMemo(
+    () =>
+      showActivityBadges ? (
+        <WorkspaceActivityBadges serverId={serverId} workspaceId={workspaceId} visible />
+      ) : null,
+    [serverId, showActivityBadges, workspaceId],
+  );
+  const labelChips = useMemo(
+    () =>
+      showLabels && labels.length > 0
+        ? labels.map((label) => <WorkspaceLabelChip key={label.name} label={label} />)
+        : null,
+    [labels, showLabels],
+  );
+  const showFactoryReview = layout?.info.factoryReview === true;
+  const trailing = useMemo(
+    () => (showFactoryReview ? <FactoryReviewBadge /> : null),
+    [showFactoryReview],
+  );
+  const optionalTrailing = useMemo(() => {
+    if (!showOptionalMarks) return null;
+    const service = selectWorkspaceServiceSummary(scripts);
+    return (
       <>
-        {/* Takes the row's tone, matching the lock and schedule marks beside it. */}
+        {service ? <ServiceItem summary={service} iconOnly /> : null}
+        {activityBadges && checklist ? (
+          <WorkspaceChecklistProgress
+            serverId={serverId}
+            workspaceId={workspaceId}
+            progress={checklist}
+          />
+        ) : null}
+      </>
+    );
+  }, [activityBadges, checklist, scripts, serverId, showOptionalMarks, workspaceId]);
+
+  return (
+    <SidebarWorkspaceTrailingMarks
+      leading={leading}
+      activity={activity}
+      labels={labelChips}
+      trailing={trailing}
+      optionalTrailing={optionalTrailing}
+    >
+      {layout?.info.host !== false ? (
         <ExecutionEnvironmentIcon
           serverId={workspace.serverId}
           hostOnly
           columnWidth={SIDEBAR_TRAILING_ICON_SLOT}
         />
-        <WorkspaceLifecycleIndicators
-          workspace={workspace}
-          hideFactory={Boolean(
-            workspace.factoryMembership?.installationId.startsWith("project-factory:"),
-          )}
-        />
-      </>
-      <View style={groupStyle}>
-        <FactoryReviewBadge workspace={workspace} />
-        {service ? <ServiceItem summary={service} iconOnly /> : null}
-        {sidebarRowItems.activityBadges ? (
-          <WorkspaceChecklistProgress
-            serverId={workspace.serverId}
-            workspaceId={workspace.workspaceId}
-          />
-        ) : null}
-      </View>
-    </View>
+      ) : null}
+      <WorkspaceLifecycleIndicators
+        workspace={workspace}
+        focusPassiveMarks={showOptionalMarks}
+        showProtection={layout?.info.protection ?? true}
+        hideFactory={Boolean(
+          workspace.factoryMembership?.installationId.startsWith("project-factory:"),
+        )}
+      />
+    </SidebarWorkspaceTrailingMarks>
   );
 }
 
@@ -613,11 +731,14 @@ export function SidebarWorkspaceTrailingActionBase({
   presentation: SidebarWorkspaceTrailingPresentation;
   children: ReactNode;
 }) {
+  const lit = useSidebarRowTone() === "lit";
   if (presentation === "absent") return null;
   return (
-    <View style={presentation === "hidden" ? sidebarWorkspaceRowStyles.hidden : undefined}>
+    <SidebarWorkspaceFlexibleDetail
+      style={[lit && styles.litIcon, presentation === "hidden" && sidebarWorkspaceRowStyles.hidden]}
+    >
       {children}
-    </View>
+    </SidebarWorkspaceFlexibleDetail>
   );
 }
 
@@ -634,47 +755,7 @@ export function sidebarMenuBackdrop(
   return "surfaceSidebarHover";
 }
 
-export function SidebarWorkspaceMenuReveal({
-  visible,
-  pinned = false,
-  backdrop,
-  children,
-}: {
-  /** The row offers the kebab. On hover-capable layouts CSS shows it while the row is hovered. */
-  visible: boolean;
-  /** The kebab's menu is open, so the kebab stays shown after the pointer leaves the row. */
-  pinned?: boolean;
-  backdrop: SidebarSurfaceBackdrop;
-  children: ReactNode;
-}) {
-  const actionSize = useSidebarActionSize();
-  const touch = useVortonTouch();
-  // Overlay the trailing content without changing the row's layout.
-  return (
-    <>
-      {touch && visible ? (
-        <View pointerEvents="none" style={[styles.touchMenuSpace, actionSize]} />
-      ) : null}
-      {visible ? (
-        <View
-          testID="sidebar-menu-backdrop"
-          style={[
-            styles.menuEdge,
-            styles.menuBackdrop(backdrop),
-            !touch && !pinned && styles.menuReveal,
-            actionSize,
-          ]}
-        >
-          {!touch ? <TrailingActionScrim backdrop={backdrop} testID="sidebar-menu-fade" /> : null}
-          {children}
-        </View>
-      ) : null}
-    </>
-  );
-}
-
-function FactoryReviewBadge({ workspace }: { workspace: SidebarWorkspaceEntry }) {
-  const { t } = useTranslation();
+function useFactoryReviewMark(workspace: SidebarWorkspaceEntry) {
   const state = useProjectFactory(
     workspace.serverId,
     workspace.projectId ?? "",
@@ -686,53 +767,25 @@ function FactoryReviewBadge({ workspace }: { workspace: SidebarWorkspaceEntry })
   const role = state.data?.roles.find(
     (candidate) => candidate.workspaceId === workspace.workspaceId,
   );
-  return role?.instructions && role.instructions.review !== "none" ? (
-    <Text accessibilityLabel={t("projectFactory.reviewBadge")}>●</Text>
-  ) : null;
+  return Boolean(role?.instructions && role.instructions.review !== "none");
+}
+
+function FactoryReviewBadge() {
+  const { t } = useTranslation();
+  return (
+    <View style={styles.fixedMark}>
+      <Text accessibilityLabel={t("projectFactory.reviewBadge")}>●</Text>
+    </View>
+  );
 }
 
 // The status dot centres on the title's first line, so both share its line height.
 const TITLE_LINE_HEIGHT = 20;
 
 const styles = StyleSheet.create((theme) => ({
-  trailingRail: {
-    position: "relative",
-    flexDirection: "row",
-    alignItems: "center",
-    flexShrink: 1,
-    minWidth: 0,
-  },
-  trailingDetails: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: theme.spacing[1],
-    marginLeft: theme.spacing[1],
-    flexShrink: 1,
-    minWidth: 0,
-  },
-  // Custom names yield before the built-in state badges in a crowded row.
-  customLabels: {
-    flexDirection: "row",
-    gap: theme.spacing[1],
-    flexShrink: 1000,
-    minWidth: 0,
-    overflow: "hidden",
-  },
-  menuBackdrop: (backdrop: SidebarSurfaceBackdrop) => ({
-    backgroundColor: theme.colors[backdrop],
-  }),
-  // Stays mounted so CSS can reveal it on row hover and hide it again when the list moves.
-  menuReveal: revealOnGroupHover(SIDEBAR_WORKSPACE_HOVER_GROUP),
-  touchMenuSpace: { flexShrink: 0, marginLeft: 4 },
-  menuEdge: {
-    position: "absolute",
-    right: 0,
-    alignItems: "flex-end",
-    justifyContent: "center",
-    borderRadius: 0,
-  },
   alignedRow: { alignItems: "center" },
   alignedActions: { alignItems: "center", gap: 4 },
+  fixedMark: { width: SIDEBAR_TRAILING_ICON_SLOT, flexShrink: 0, alignItems: "center" },
   serviceSlot: {
     alignItems: "center",
     justifyContent: "center",
@@ -804,23 +857,20 @@ const styles = StyleSheet.create((theme) => ({
     fontWeight: "400",
     lineHeight: TITLE_LINE_HEIGHT,
     opacity: 0.76,
-    flex: 1,
-    minWidth: theme.spacing[12],
+    flexGrow: 1,
+    flexShrink: 1,
+    flexBasis: "auto",
+    minWidth: 0,
   },
   workspaceBranchTextCreating: {
     opacity: 0.92,
   },
   managedText: { color: theme.colors.foregroundExtraMuted, opacity: 1 },
-  calmTrailing: { opacity: SIDEBAR_CALM_OPACITY },
-  /** A lit row's icons sit at the title's strength; calm icons are already muted by color. */
-  litTrailing: { opacity: SIDEBAR_LIT_OPACITY },
   litIcon: { opacity: SIDEBAR_LIT_OPACITY },
   // A hovered calm row takes the lit look through CSS group hover, matching what the lit styles
   // above paint at rest: the title's color and strength, and the lit icon opacity.
   /** The CSS color a calm `currentColor` icon paints with on web; native colors come from props. */
   calmIconColor: { _web: { color: theme.colors.foregroundExtraMuted } },
-  // Keeps the trailing cluster's spacing when its multi-color marks are grouped for dimming.
-  trailingGroup: { flexDirection: "row", alignItems: "center", gap: theme.spacing[1] },
 
   managedStatusDot: {
     width: STATUS_INDICATOR_FILLED_DOT_SIZE,

@@ -1,3 +1,4 @@
+import { sidebarIndentStyle } from "./indent";
 import { useWorkspaceSessionMenu } from "@/workspace/use-workspace-session-menu";
 import { useSidebarRowDensity } from "@/components/sidebar/use-sidebar-row-density";
 import { useVortonTouch } from "@/vorton-touch";
@@ -280,7 +281,7 @@ function WorkspaceRowBody({
 
   return (
     <SidebarWorkspaceRowFrame workspace={workspace} isDragging={isDragging}>
-      {({ contextMenuOpen, onContextMenuOpenChange }) => {
+      {({ contextMenuOpen, onContextMenuOpenChange, indentLevel, rowInset }) => {
         const isDesktop = !isTouchPlatform;
         const serviceSummary = isDesktop ? selectWorkspaceServiceSummary(workspace.scripts) : null;
         const workspaceRowStyle = getWorkspaceRowStyle({
@@ -321,7 +322,7 @@ function WorkspaceRowBody({
               aria-selected={selected}
               accessibilityRole="button"
               accessibilityState={accessibilityState}
-              style={[workspaceRowStyle, density]}
+              style={[workspaceRowStyle, density, sidebarIndentStyle(indentLevel, rowInset)]}
               highlightStyle={styles.workspaceRowPressed}
               onPressIn={handleWorkspacePressIn}
               onTouchMove={draggable ? interaction.handleTouchMove : undefined}
@@ -410,6 +411,7 @@ function WorkspaceRowTrailingActions({
   const {
     trailingPresentation,
     showKebab: showKebabInSlot,
+    reserveMenuSpace,
     renderSlot,
   } = resolveTrailingActionVisibility({
     workspace,
@@ -436,6 +438,7 @@ function WorkspaceRowTrailingActions({
           <SidebarWorkspaceTrailingDetails workspace={workspace} />
           <SidebarWorkspaceMenuReveal
             visible={kebab.showKebab}
+            reserved={reserveMenuSpace}
             pinned={kebab.menuProps.open}
             backdrop={menuBackdrop}
           >
