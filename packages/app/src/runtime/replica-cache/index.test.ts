@@ -1595,6 +1595,61 @@ describe("directory record", () => {
     );
   });
 
+  it.each([
+    {
+      queued: "a full refresh",
+      // The refresh no longer lists "gone": it was archived on the daemon.
+      queue: (cache: ReplicaCache) =>
+        cache.replaceDirectoryBaseline(SERVER_ID, withWorkspaces(["kept"], 20)),
+      expected: { cursor: cursor(20), workspaces: ["kept"] },
+    },
+    {
+      queued: "the host's removal and pairing again",
+      queue: (cache: ReplicaCache) => {
+        cache.setHosts([]);
+        cache.setHosts([SERVER_ID]);
+      },
+      expected: { cursor: null, workspaces: [] },
+    },
+  ])(
+    "does not restore a failed write's directory changes over $queued queued while it ran",
+    async ({ queue, expected }) => {
+      const storage = new MemoryStorage();
+      const cache = createCache(storage);
+      cache.replaceDirectoryBaseline(SERVER_ID, withWorkspaces(["kept", "gone"], 10));
+      await cache.flush();
+
+      // "gone" is renamed; that save fails while something replaces the host's directory.
+      cache.commitDirectoryMutations(
+        SERVER_ID,
+        [{ kind: "workspace", type: "upsert", id: "gone", value: workspace("gone", "renamed") }],
+        { workspaces: cursor(11), projects: cursor(11) },
+      );
+      const gate = deferred();
+      storage.applyGate = gate.promise;
+      let applying = false;
+      storage.onApply = () => {
+        applying = true;
+      };
+      storage.nextWriteFailure = new Error("transaction aborted");
+      const first = cache.flush();
+      await expect.poll(() => applying).toBe(true);
+      queue(cache);
+      storage.applyGate = null;
+      storage.onApply = null;
+      gate.resolve();
+      await first;
+      await cache.flush();
+
+      const restored = await createCache(storage).readDirectory(SERVER_ID);
+      // A stored cursor vouches for exactly the workspaces stored with it.
+      expect({
+        cursor: restored.checkpoint?.workspaces ?? null,
+        workspaces: [...restored.workspaces.keys()].sort(),
+      }).toEqual(expected);
+    },
+  );
+
   it("drops the agent cursor when another tab changed the rows a stale tab writes over", async () => {
     const storage = new MemoryStorage();
     const tabA = createCache(storage);

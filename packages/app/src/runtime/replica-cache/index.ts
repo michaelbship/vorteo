@@ -1845,7 +1845,7 @@ export class ReplicaCache {
           for (const serverId of unvouched) {
             if (this.activeServerIds.has(serverId)) this.unvouchedHosts.add(serverId);
           }
-          this.restorePendingChanges(pending);
+          this.restorePendingChanges(pending, moves);
           if (this.hasPendingChanges()) this.schedulePersist();
           return false;
         } finally {
@@ -2165,32 +2165,32 @@ export class ReplicaCache {
     }
   }
 
-  private restorePendingChanges(changes: PendingReplicaChanges): void {
+  private restorePendingChanges(
+    changes: PendingReplicaChanges,
+    moves: ReadonlyMap<string, string | null>,
+  ): void {
+    // A host removed or renamed while the write ran dropped its queued changes with it.
+    const restores = (serverId: string) =>
+      this.activeServerIds.has(serverId) && !moves.has(serverId);
+    // A baseline queued while the write ran replaces the directory rows it carried, as
+    // `replaceDirectoryBaseline` replaces queued ones; their timelines still go back.
+    const replaced = new Set(this.pendingBaselines);
+    const restoresRow = (key: ReplicaRowKey) =>
+      restores(key.serverId) &&
+      (key.kind === "timeline" || !replaced.has(key.serverId)) &&
+      !this.pendingUpserts.has(pendingRowKey(key)) &&
+      !this.pendingDeletes.has(pendingRowKey(key));
     for (const serverId of changes.baselines) {
-      if (this.activeServerIds.has(serverId)) this.pendingBaselines.add(serverId);
+      if (restores(serverId)) this.pendingBaselines.add(serverId);
     }
     for (const serverId of changes.agentResumes) {
-      if (this.activeServerIds.has(serverId)) this.pendingAgentResumes.add(serverId);
+      if (restores(serverId)) this.pendingAgentResumes.add(serverId);
     }
     for (const key of changes.deletes) {
-      const pendingKey = pendingRowKey(key);
-      if (
-        this.activeServerIds.has(key.serverId) &&
-        !this.pendingUpserts.has(pendingKey) &&
-        !this.pendingDeletes.has(pendingKey)
-      ) {
-        this.queueDelete(key);
-      }
+      if (restoresRow(key)) this.queueDelete(key);
     }
     for (const row of changes.upserts) {
-      const pendingKey = pendingRowKey(row);
-      if (
-        this.activeServerIds.has(row.serverId) &&
-        !this.pendingUpserts.has(pendingKey) &&
-        !this.pendingDeletes.has(pendingKey)
-      ) {
-        this.queueUpsert(row);
-      }
+      if (restoresRow(row)) this.queueUpsert(row);
     }
   }
 
