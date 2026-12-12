@@ -338,12 +338,19 @@ export function useOwnsWindowChromeCorner(corner: WindowChromeCorner): boolean {
   return windowChromeCornersInclude(corners, corner);
 }
 
-/** How far the window's buttons reach into a corner this surface owns, or 0. */
-export function useOwnedWindowChromeInset(corner: WindowChromeCorner): number {
+/** The window's buttons in a corner this surface owns, in layout pixels, or null. */
+export function useOwnedWindowChromeObstruction(
+  corner: WindowChromeCorner,
+): { width: number; height: number } | null {
   const obstruction = useContext(WindowChromeContext);
   const corners = useContext(WindowChromeCornersContext);
-  if (!windowChromeCornersInclude(corners, corner)) return 0;
-  return (corner === "top-left" ? obstruction.topLeft : obstruction.topRight)?.width ?? 0;
+  if (!windowChromeCornersInclude(corners, corner)) return null;
+  return (corner === "top-left" ? obstruction.topLeft : obstruction.topRight) ?? null;
+}
+
+/** How far the window's buttons reach into a corner this surface owns, or 0. */
+export function useOwnedWindowChromeInset(corner: WindowChromeCorner): number {
+  return useOwnedWindowChromeObstruction(corner)?.width ?? 0;
 }
 
 /** Publishes the measured width of window-level controls drawn beside the top-left window buttons. */

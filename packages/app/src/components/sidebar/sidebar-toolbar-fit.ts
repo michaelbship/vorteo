@@ -25,3 +25,18 @@ export function sidebarToolbarFit(availableWidth: number): number {
 export function sidebarToolbarFixedControlsFit(availableWidth: number): boolean {
   return availableWidth - SIDEBAR_TOOLBAR_GROUP_GAP >= FIXED_BUTTONS * SIDEBAR_TOOLBAR_BUTTON_SIZE;
 }
+
+/**
+ * Whether the toolbar fits beside the window's buttons at the top-left of the window, from the
+ * toolbar's measured width, and how many optional buttons fit there. null keeps the toolbar below
+ * a reserved row: no buttons there, not measured yet, or too narrow for the fixed controls.
+ */
+export function resolveSidebarToolbarBesideWindow(input: {
+  toolbarWidth: number | null;
+  windowInset: number;
+}): { inset: number; fit: number } | null {
+  if (input.windowInset <= 0 || input.toolbarWidth === null) return null;
+  const available = input.toolbarWidth - input.windowInset;
+  if (!sidebarToolbarFixedControlsFit(available)) return null;
+  return { inset: input.windowInset, fit: sidebarToolbarFit(available) };
+}
