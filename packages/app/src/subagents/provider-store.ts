@@ -130,6 +130,11 @@ export async function resyncProviderSubagents(
     if (key.startsWith(serverPrefix)) retainedTimelines.delete(key);
   }
   pruneUnwatchedTimelines();
+  // An open child may have missed output, or failed its first read, while the feed was down.
+  for (const [key, refreshes] of timelineRefreshes) {
+    if (!key.startsWith(serverPrefix)) continue;
+    for (const refresh of refreshes) refresh();
+  }
   const parentAgentIds = [...useProviderSubagentStore.getState().trackedParents]
     .filter((key) => key.startsWith(serverPrefix))
     .map((key) => key.slice(serverPrefix.length, -1));
@@ -151,6 +156,8 @@ const timelineWatchers = new Map<string, number>();
 /** Closed children whose timeline is still complete, least recently closed first. */
 const retainedTimelines = new Set<string>();
 const RETAINED_TIMELINE_LIMIT = 8;
+/** Each open pane's history read, so a resubscribed update feed can catch the pane up once. */
+const timelineRefreshes = new Map<string, Set<() => void>>();
 
 function watchTimeline(key: string): void {
   timelineWatchers.set(key, (timelineWatchers.get(key) ?? 0) + 1);
@@ -470,7 +477,8 @@ export function observeProviderSubagentTimeline({
       if (active) useProviderSubagentStore.getState().replaceTimeline(serverId, payload);
       succeeded = true;
     } catch (error) {
-      // A later stream update or reopening the pane retries a disconnected read.
+      // The resubscribed update feed, a later stream update or reopening the pane retries a
+      // disconnected read.
       if (!(error instanceof DaemonConnectionError)) throw error;
     } finally {
       fetching = false;
@@ -488,10 +496,14 @@ export function observeProviderSubagentTimeline({
   const unsubscribe = useProviderSubagentStore.subscribe((state) => {
     if (state.timelines.get(key)?.needsRefresh) requestRefresh();
   });
+  const refreshes = timelineRefreshes.get(key) ?? new Set<() => void>();
+  timelineRefreshes.set(key, refreshes.add(requestRefresh));
   requestRefresh();
   return () => {
     active = false;
     unsubscribe();
+    refreshes.delete(requestRefresh);
+    if (refreshes.size === 0) timelineRefreshes.delete(key);
     unwatchTimeline(key);
   };
 }

@@ -982,4 +982,75 @@ describe("resyncing after the update feed resubscribes", () => {
     await refreshProviderSubagents(flaky, SERVER_ID, PARENT_ID);
     expect(daemon.requested).toEqual([PARENT_ID]);
   });
+
+  test("a child opened while disconnected loads its history once the update feed resubscribes", async () => {
+    const daemon = fakeDaemon({ [PARENT_ID]: [child(SUBAGENT_ID, PARENT_ID, "completed")] });
+    const key = providerSubagentKey(SERVER_ID, PARENT_ID, SUBAGENT_ID);
+    let connected = false;
+    let reads = 0;
+    const client = {
+      ...daemon.client,
+      async fetchProviderSubagentTimeline() {
+        reads++;
+        if (!connected) throw new DaemonConnectionError("Transport not connected");
+        return {
+          requestId: "r",
+          parentAgentId: PARENT_ID,
+          subagentId: SUBAGENT_ID,
+          provider: "claude" as const,
+          epoch: "e",
+          direction: "tail" as const,
+          projection: "projected" as const,
+          reset: false,
+          staleCursor: false,
+          gap: false,
+          window: { minSeq: 1, maxSeq: 2, nextSeq: 3 },
+          startCursor: { epoch: "e", seq: 1 },
+          endCursor: { epoch: "e", seq: 2 },
+          hasOlder: false,
+          hasNewer: false,
+          error: null,
+          rows: [
+            {
+              seq: 2,
+              seqStart: 1,
+              seqEnd: 2,
+              timestamp: "2026-10-07T10:00:00.000Z",
+              item: { type: "assistant_message" as const, messageId: "m", text: "Done" },
+            },
+          ],
+        };
+      },
+    };
+    await refreshProviderSubagents(client, SERVER_ID, PARENT_ID);
+    const stop = observeProviderSubagentTimeline({
+      client,
+      serverId: SERVER_ID,
+      parentAgentId: PARENT_ID,
+      subagentId: SUBAGENT_ID,
+      limit: 100,
+      reportError: () => undefined,
+    });
+    const text = () => {
+      const timeline = useProviderSubagentStore.getState().timelines.get(key);
+      return [...(timeline?.tail ?? []), ...(timeline?.head ?? [])]
+        .map((item) => (item.kind === "assistant_message" ? item.text : ""))
+        .join("");
+    };
+    try {
+      await expect.poll(() => reads).toBe(1);
+      // The child finished while the connection was down, so no stream update will follow.
+      connected = true;
+      await resyncProviderSubagents(client, SERVER_ID);
+      await expect.poll(text).toBe("Done");
+      useProviderSubagentStore.getState().applyUpdate(SERVER_ID, {
+        kind: "upsert",
+        subagent: child("other-child", PARENT_ID, "running"),
+      });
+      await Promise.resolve();
+      expect(reads).toBe(2);
+    } finally {
+      stop();
+    }
+  });
 });
