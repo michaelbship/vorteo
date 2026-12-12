@@ -89,7 +89,14 @@ describe("workspace title suggestions", () => {
     expect(generate).toHaveBeenCalledTimes(3);
   });
   test("bounds concurrent generation across workspaces", async () => {
-    const { service, generate } = fixture();
+    const { service, source, generate } = fixture();
+    source.mockImplementation(async (workspaceId) => ({
+      sourceId: `${workspaceId}:1`,
+      prompt: `Please fix the keyboard focus issue in ${workspaceId}.`,
+    }));
+    const cached = { ...input, workspaceId: "cached" };
+    await expect(service.suggest(cached)).resolves.toEqual(titles);
+
     let release!: (result: { titles: string[] }) => void;
     generate.mockReturnValue(
       new Promise((resolve) => {
@@ -98,9 +105,14 @@ describe("workspace title suggestions", () => {
     );
     const first = service.suggest(input);
     const second = service.suggest({ ...input, workspaceId: "second" });
-    await expect(service.suggest({ ...input, workspaceId: "third" })).rejects.toThrow("busy");
-    release({ titles });
-    await Promise.all([first, second]);
+    try {
+      await expect(service.suggest({ ...input, workspaceId: "third" })).rejects.toThrow("busy");
+      await expect(service.suggest(cached)).resolves.toEqual(titles);
+      expect(generate).toHaveBeenCalledTimes(3);
+    } finally {
+      release({ titles });
+      await Promise.all([first, second]);
+    }
   });
 });
 
@@ -242,6 +254,29 @@ describe("automatic thread names", () => {
     // Only the opening of a long message is sent.
     expect(subject.callArgs().prompt).toContain("Please make new workspaces and tabs");
     expect(subject.callArgs().prompt).not.toContain("TAIL");
+
+    const refreshed = ["Workspace title chooser", "Metadata writer selection", "Rename title menu"];
+    subject.generate.mockImplementationOnce(async ({ onSucceeded }) => {
+      onSucceeded?.(writer);
+      return { titles: refreshed };
+    });
+    const thread = { agentId: "agent", provider: OWN_ACCOUNT, cwd: "/tmp", regenerate: false };
+    const workspace = { ...input, providerOf: async () => OWN_ACCOUNT };
+    await expect(subject.service.suggestForAgent({ ...thread, regenerate: true })).resolves.toEqual(
+      {
+        titles: refreshed,
+        writer,
+      },
+    );
+    await expect(subject.service.suggestForAgent(thread)).resolves.toEqual({
+      titles: refreshed,
+      writer,
+    });
+    await expect(subject.service.suggestForWorkspace(workspace)).resolves.toEqual({
+      titles: refreshed,
+      writer,
+    });
+    expect(subject.generate).toHaveBeenCalledTimes(2);
   });
 
   test.each([
@@ -464,18 +499,26 @@ describe("automatic thread names", () => {
       "./agent/agent-response-loop.js",
     );
     subject.generate.mockImplementation(actual.generateStructuredAgentResponseWithFallback);
-    const createAgent = vi.fn(async ({ provider }: { provider: string }) => ({ id: provider }));
+    const owned = new Set<string>();
+    let nextId = 0;
+    let cleanupFails = true;
+    const createAgent = vi.fn(async ({ provider }: { provider: string }) => {
+      const id = `${provider}-${++nextId}`;
+      owned.add(id);
+      return { id };
+    });
     const deleteAgentState = vi.fn(async () => {});
     Object.assign(subject.agentManager, {
       getProviderAvailability: async () => ({ available: true, error: null }),
       createAgent,
-      getAgent: () => ({ id: OWN_ACCOUNT }),
-      runAgent: async (agentId: string) => {
-        if (agentId === OWN_ACCOUNT) throw new Error("No response");
+      getAgent: (id: string) => (owned.has(id) ? { id } : null),
+      runAgent: async (id: string) => {
+        if (cleanupFails && id.startsWith(OWN_ACCOUNT)) throw new Error("No response");
         return { finalText: JSON.stringify({ titles: names }) };
       },
-      closeAgent: async (agentId: string) => {
-        if (agentId === OWN_ACCOUNT) throw new Error("Native exit unconfirmed");
+      closeAgent: async (id: string) => {
+        if (cleanupFails && id.startsWith(OWN_ACCOUNT)) throw new Error("Native exit unconfirmed");
+        owned.delete(id);
       },
       deleteAgentState,
     });
@@ -495,6 +538,12 @@ describe("automatic thread names", () => {
       OWN_ACCOUNT,
     ]);
     expect(deleteAgentState).not.toHaveBeenCalled();
+
+    owned.delete(`${OWN_ACCOUNT}-1`);
+    cleanupFails = false;
+    await expect(suggest("agent-3")).resolves.toMatchObject({ titles: names });
+    expect(createAgent).toHaveBeenCalledTimes(3);
+    expect(owned).toEqual(new Set([`${OWN_ACCOUNT}-2`]));
   });
 
   test("names are single-line, visible, unquoted, at most 40 characters and not repeated", () => {

@@ -71,6 +71,16 @@ interface SuggestInput {
   /** The provider of the thread that received the workspace's first message. */
   providerOf?: (agentId: string) => Promise<AgentProvider | null>;
 }
+interface PromptSuggestionRequest {
+  key: string;
+  prompt: string;
+  providers: StructuredGenerationProvider[];
+  deadline: number;
+  toolLess: boolean;
+  regenerate: boolean;
+  workspaceRequest: boolean;
+}
+
 export class WorkspaceTitleSuggestionError extends Error {}
 class NoNamingProviderError extends WorkspaceTitleSuggestionError {}
 /** Rename needs three distinct names; automatic naming can still use the first of fewer. */
@@ -168,13 +178,13 @@ export function cleanNames(titles: readonly string[]): string[] {
  * words is already the tab's name and costs nothing.
  */
 export class WorkspaceTitleSuggestions {
-  /** Rename requests in flight per workspace, bounded so dialogs cannot pile up calls. */
-  private readonly pending = new Map<string, Promise<TitleSuggestions>>();
+  /** Only workspace Rename requests that start a generation count against this limit. */
+  private pendingWorkspaceRequests = 0;
   private readonly cache = new Map<string, TitleSuggestions>();
   private readonly inFlight = new Map<string, Promise<TitleSuggestions>>();
   private readonly waiting: Array<() => void> = [];
   private running = 0;
-  private failedCloses = 0;
+  private readonly failedCloses = new Set<string>();
 
   constructor(private readonly options: Options) {}
 
@@ -192,7 +202,7 @@ export class WorkspaceTitleSuggestions {
       );
     const agentId = source.sourceId.slice(0, source.sourceId.lastIndexOf(":"));
     return this.suggestFromMessage({
-      workspaceId: input.workspaceId,
+      workspaceRequest: true,
       deadline,
       text: source.prompt,
       cwd: input.cwd,
@@ -280,7 +290,7 @@ export class WorkspaceTitleSuggestions {
     cwd: string;
     provider: AgentProvider | null;
     regenerate?: boolean;
-    workspaceId?: string;
+    workspaceRequest?: boolean;
     deadline?: number;
     toolLess?: boolean;
   }): Promise<TitleSuggestions> {
@@ -304,46 +314,36 @@ export class WorkspaceTitleSuggestions {
     const promptKey = createHash("sha256")
       .update(JSON.stringify([prompt, account, config.metadataGeneration, providers]))
       .digest("hex");
-    // Rename can reuse a tool-less request with the same candidates. Background
-    // naming must never join an explicit request that might launch with tools.
+    // Prefer explicit suggestions when opening Rename. Background naming only
+    // uses its own key and cannot join a call that might launch with tools.
     const toolLessKey = promptKey + TOOL_LESS_KEY_SUFFIX;
     const reuseToolLess =
-      !input.regenerate && (this.cache.has(toolLessKey) || this.inFlight.has(toolLessKey));
+      !input.regenerate && !this.hasSuggestion(promptKey) && this.hasSuggestion(toolLessKey);
     const toolLess = input.toolLess === true || reuseToolLess;
-    const key = toolLess ? toolLessKey : promptKey;
-    // Bound workspace dialogs separately after resolving the account and settings.
-    if (!input.workspaceId)
-      return this.suggestForPrompt(key, prompt, providers, deadline, toolLess, input.regenerate);
-    const workspaceKey = JSON.stringify([input.workspaceId, key]);
-    const existing = this.pending.get(workspaceKey);
-    if (existing) return existing;
-    if (this.pending.size >= MAX_CONCURRENT_CALLS) {
-      throw new WorkspaceTitleSuggestionError("Title generation is busy. Try again shortly.");
-    }
-    const pending = this.suggestForPrompt(
-      key,
+    return this.suggestForPrompt({
+      key: toolLess ? toolLessKey : promptKey,
       prompt,
       providers,
       deadline,
       toolLess,
-      input.regenerate,
-    );
-    this.pending.set(workspaceKey, pending);
-    try {
-      return await pending;
-    } finally {
-      this.pending.delete(workspaceKey);
-    }
+      regenerate: input.regenerate === true,
+      workspaceRequest: input.workspaceRequest === true,
+    });
   }
 
-  private async suggestForPrompt(
-    key: string,
-    prompt: string,
-    providers: StructuredGenerationProvider[],
-    deadline: number,
-    toolLess: boolean,
-    regenerate = false,
-  ): Promise<TitleSuggestions> {
+  private hasSuggestion(key: string): boolean {
+    return this.cache.has(key) || this.inFlight.has(key);
+  }
+
+  private async suggestForPrompt({
+    key,
+    prompt,
+    providers,
+    deadline,
+    toolLess,
+    regenerate,
+    workspaceRequest,
+  }: PromptSuggestionRequest): Promise<TitleSuggestions> {
     const inFlight = this.inFlight.get(key);
     if (inFlight) return inFlight;
     const cached = this.cache.get(key);
@@ -351,7 +351,14 @@ export class WorkspaceTitleSuggestions {
       this.remember(key, cached);
       return cached;
     }
-    // Registered before any further wait, so automatic naming and Rename share a call.
+    if (workspaceRequest) {
+      if (this.pendingWorkspaceRequests >= MAX_CONCURRENT_CALLS) {
+        throw new WorkspaceTitleSuggestionError("Title generation is busy. Try again shortly.");
+      }
+      this.pendingWorkspaceRequests += 1;
+    }
+
+    // Register new generation before waiting so matching requests can join it.
     const previous = cached ?? (toolLess ? undefined : this.cache.get(key + TOOL_LESS_KEY_SUFFIX));
     const requestPrompt = previous
       ? `${prompt}\n\nPrefer alternatives to these previous suggestions: ${JSON.stringify(previous.titles)}`
@@ -366,6 +373,7 @@ export class WorkspaceTitleSuggestions {
       return suggestions;
     } finally {
       this.inFlight.delete(key);
+      if (workspaceRequest) this.pendingWorkspaceRequests -= 1;
     }
   }
 
@@ -483,13 +491,22 @@ export class WorkspaceTitleSuggestions {
     else this.running -= 1;
   }
 
+  private releaseClosedAgentSlots(): void {
+    for (const agentId of this.failedCloses) {
+      if (this.options.agentManager.getAgent(agentId)) continue;
+      this.failedCloses.delete(agentId);
+      this.releaseSlot();
+    }
+  }
+
   /** Lookup, waiting for a slot and generation share one deadline. */
   private async withSlot<T>(
     deadline: number,
     run: (signal: AbortSignal) => Promise<T>,
   ): Promise<T> {
     const timeout = () => new WorkspaceTitleSuggestionError("Naming took too long. Try again.");
-    if (this.failedCloses === MAX_CONCURRENT_CALLS) {
+    this.releaseClosedAgentSlots();
+    if (this.failedCloses.size === MAX_CONCURRENT_CALLS) {
       throw new WorkspaceTitleSuggestionError(CLEANUP_FAILURE_MESSAGE);
     }
     if (this.running >= MAX_CONCURRENT_CALLS) {
@@ -519,7 +536,7 @@ export class WorkspaceTitleSuggestions {
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     // Keep the slot until the temporary session closes. A still-owned agent
-    // after a failed close counts against capacity for the lifetime of the service.
+    // after a failed close counts against capacity while the manager owns it.
     const generation = (async () => {
       let release = true;
       try {
@@ -527,7 +544,7 @@ export class WorkspaceTitleSuggestions {
       } catch (error) {
         if (!(error instanceof StructuredAgentCloseError)) throw error;
         release = false;
-        this.failedCloses += 1;
+        this.failedCloses.add(error.agentId);
         this.options.logger.warn({ err: error }, "Title generation could not close its provider");
         throw new WorkspaceTitleSuggestionError(CLEANUP_FAILURE_MESSAGE);
       } finally {

@@ -146,11 +146,11 @@ function TitleSuggestionList({
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
   });
-  const refetch = suggestions.refetch;
-  const regenerate = useCallback(() => {
-    refreshRequested.current = true;
+  const { isError, refetch } = suggestions;
+  const refresh = useCallback(() => {
+    refreshRequested.current = !isError;
     void refetch({ cancelRefetch: false });
-  }, [refetch]);
+  }, [isError, refetch]);
   const showError = suggestions.isError && !suggestions.isFetching;
   const showTitles = !suggestions.isError && !suggestions.isFetching;
   return (
@@ -160,7 +160,7 @@ function TitleSuggestionList({
         <Button
           variant="ghost"
           size="md"
-          onPress={regenerate}
+          onPress={refresh}
           disabled={disabled || suggestions.isFetching}
           testID={`${testIDPrefix}-regenerate`}
         >

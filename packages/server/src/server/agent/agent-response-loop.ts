@@ -64,7 +64,10 @@ export class StructuredAgentFallbackError extends Error {
 
 /** A deadline-bound call must stop rather than fall back while its provider is still owned. */
 export class StructuredAgentCloseError extends Error {
-  constructor(cause: unknown) {
+  constructor(
+    readonly agentId: string,
+    cause: unknown,
+  ) {
     super("Structured generation stopped because provider cleanup failed.", { cause });
     this.name = "StructuredAgentCloseError";
   }
@@ -471,7 +474,7 @@ async function closeStructuredAgent(
     // A close can report a persistence error after the runtime stopped. If the
     // manager still owns the agent, keep its state and propagate the close failure.
     if (requireConfirmedClose && manager.getAgent(agentId))
-      throw new StructuredAgentCloseError(error);
+      throw new StructuredAgentCloseError(agentId, error);
   }
   await manager.deleteAgentState(agentId).catch(() => undefined);
 }

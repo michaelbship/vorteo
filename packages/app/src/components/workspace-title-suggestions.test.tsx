@@ -245,6 +245,7 @@ test("provider failure stays visible and Retry recovers", async () => {
   });
   click("Retry");
   await ready();
+  expect(state.suggest).toHaveBeenLastCalledWith("workspace", false);
   expect(host.textContent).not.toContain("Host disconnected");
 });
 test("save failure preserves the chosen title, reports it and keeps the dialog open", async () => {

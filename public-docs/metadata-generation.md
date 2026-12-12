@@ -29,7 +29,7 @@ Thread and workspace Rename use up to the first 1,500 characters of the message 
 - In **Automatic** mode, suggestions use Haiku on the current Claude account of the thread that received the message. Other threads keep their first-line title.
 - In **Manual** mode, suggestions use the configured models in order, regardless of the thread's account.
 
-Each time you open Rename, the host checks which suggestions it can reuse. When available, the dialog shows the account and model that wrote them. Choose **Change** to open Metadata generation.
+Each time you open Rename, the host checks which suggestions it can reuse. **Regenerate** asks for alternatives. Reopening Rename or choosing **Retry** after an error can reuse the latest available suggestions. When available, the dialog shows the account and model that wrote them. Choose **Change** to open Metadata generation.
 
 A workspace created with a prompt has a separate request for its title and worktree branch name. In Automatic mode the candidates below are limited to the first thread's account, with its selected model as a fallback. Without a known first thread, Automatic skips that request. Manual uses the configured list.
 
