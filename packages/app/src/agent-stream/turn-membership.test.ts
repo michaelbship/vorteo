@@ -71,6 +71,38 @@ function completedFooterIds(layout: ReturnType<typeof layoutFor>["layout"]): str
 }
 
 describe("canonical turn membership", () => {
+  it("keeps command and daemon errors out of the previous reply footer", () => {
+    const { model, layout } = layoutFor(
+      [
+        user("prompt", 0, "first"),
+        { ...assistant("answer", 2, "first"), model: "opus" },
+        runningTool("last-tool", 4, "first"),
+        {
+          kind: "assistant_message",
+          id: "command-error",
+          timestamp: new Date("2026-01-02T00:00:00Z"),
+          text: "[Error] Command failed",
+        },
+        {
+          kind: "assistant_message",
+          id: "system-error",
+          timestamp: new Date("2026-01-02T00:00:01Z"),
+          text: "[System Error] Request rejected",
+        },
+      ],
+      false,
+    );
+
+    expect(model.turnTiming.byItemId.get("answer")).toEqual({
+      completedAt: at(4),
+      durationMs: 4000,
+      model: "opus",
+    });
+    expect(model.turnTiming.byItemId.has("command-error")).toBe(false);
+    expect(model.turnTiming.byItemId.has("system-error")).toBe(false);
+    expect(completedFooterIds(layout)).toEqual(["answer"]);
+  });
+
   it("keeps both reply footers when a switch resumes work without another prompt", () => {
     const { layout } = layoutFor(
       [

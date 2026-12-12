@@ -1,5 +1,9 @@
 import type { StreamItem } from "@/types/stream";
-import { startsNewTurn, isTurnTrigger } from "@/agent-stream/turn-membership";
+import {
+  startsNewTurn,
+  isTurnTrigger,
+  isAssistantErrorNotice,
+} from "@/agent-stream/turn-membership";
 
 export interface TurnTiming {
   completedAt: Date;
@@ -68,16 +72,11 @@ function closeTurn(turn: OpenTurn, into: Map<string, TurnTiming>): void {
   }
 }
 
-/**
- * Whether a row is part of the turn's work, so its time can end the turn. A switch marker is the
- * owner's action between turns. Once a turn has a run identity, a row without one, such as an
- * later owner command, plugin row or daemon notice, cannot extend it. Legacy assistant replies
- * still count as work even when they have no turn ID.
- * Without this, a turn that stopped days ago would appear to have worked until the row arrived.
- */
+// Legacy assistant replies can lack turn IDs. Unrelated commands and notices must
+// not extend an identified run to the time the owner next used the thread.
 function isTurnWork(item: StreamItem, turnId: string | undefined): boolean {
   if (item.kind === "profile_switch") return false;
-  if (item.kind === "assistant_message") return true;
+  if (item.kind === "assistant_message") return !isAssistantErrorNotice(item);
   return turnId === undefined || item.turnId !== undefined || isTurnTrigger(item);
 }
 
@@ -96,10 +95,7 @@ function walkTurns(
       turn.previousItem = item;
       continue;
     }
-    // A new run identity also ends the turn's timing, even where a switch marker keeps the rows
-    // together on screen, so the new run never inherits the stopped run's start. So does a switch
-    // itself: it needs an idle thread and closes its session, so any work after it is a new run,
-    // even when the new session numbers its turns from the start and repeats the old identity.
+    // A switch closes the session. The next run can reuse the stopped run’s ID.
     const changesRun =
       turn.switchedAt !== null ||
       (turn.turnId !== undefined && item.turnId !== undefined && item.turnId !== turn.turnId);

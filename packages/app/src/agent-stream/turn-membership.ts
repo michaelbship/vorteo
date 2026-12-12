@@ -10,13 +10,26 @@ export function continuesTurn(previous: StreamItem | null, next: StreamItem | nu
   return continuesTimelineTurn(previous.turnId, next.turnId, isTurnTrigger(next));
 }
 
+/** Older command handlers and the daemon store errors as anonymous assistant text. */
+export function isAssistantErrorNotice(item: StreamItem): boolean {
+  return (
+    item.kind === "assistant_message" &&
+    item.turnId === undefined &&
+    item.messageId === undefined &&
+    item.model === undefined &&
+    (item.text.startsWith("[Error] ") || item.text.startsWith("[System Error] "))
+  );
+}
+
 /**
  * Every canonical turn owns its response, including system-triggered runs.
  */
 export function continuesResponse(previous: StreamItem | null, next: StreamItem | null): boolean {
   if (!previous || !next) return false;
-  // Switching closes the previous session even when the next reply has no visible prompt.
-  return next?.kind !== "profile_switch" && continuesTurn(previous, next);
+  // A switch or a standalone error leaves the preceding reply with its own footer.
+  return (
+    next.kind !== "profile_switch" && !isAssistantErrorNotice(next) && continuesTurn(previous, next)
+  );
 }
 
 export function isTurnBoundary(previous: StreamItem | null, next: StreamItem | null): boolean {
