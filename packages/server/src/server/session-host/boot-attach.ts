@@ -281,6 +281,36 @@ export async function planHostedStartup(input: {
     return required ? connected : undefined;
   }
 
+  async function forget(agentId: string): Promise<void> {
+    await routing.applied.remove(agentId);
+    await routing.applied.removeOwner(agentId);
+  }
+
+  /**
+   * The account a session was opened for, when its owner was recorded on this host. A session
+   * another account may have opened, including one whose owner is still ambiguous because an open
+   * was unresolved, was left by a worker that died during an account switch before it saved the
+   * record. Adopting it would run the agent's turns on that account under the recorded one, so it
+   * is closed instead and null is returned; the agent resumes on the account it records on demand.
+   */
+  async function keepOwnedSession(
+    agentId: string,
+    recorded: string | undefined,
+    factoryManagedCodex: FactoryManagedCodexBinding | undefined,
+    requirePrivateAcceptance: true | undefined,
+  ): Promise<{ account?: string } | null> {
+    const owner = await routing.applied.readOwner(agentId);
+    if (!owner || owner.hostId !== connected.host.id) return {};
+    if (owner.accounts.every((account) => account === recorded)) return { account: recorded };
+    await closeHosted(connected, agentId, factoryManagedCodex, requirePrivateAcceptance);
+    await forget(agentId);
+    logger.warn(
+      { agentId, recordedAccount: recorded, sessionAccounts: owner.accounts },
+      "Closed a hosted session opened for an account its agent does not record",
+    );
+    return null;
+  }
+
   async function decide(summary: (typeof summaries)[number]): Promise<Outcome> {
     const agentId = summary.sessionId;
     try {
@@ -319,9 +349,16 @@ export async function planHostedStartup(input: {
       const unapplied = summary.lastSeq > afterSeq;
       if (!stored || stored.archivedAt) {
         await closeHosted(connected, agentId, factoryManagedCodex, requirePrivateAcceptance);
-        await routing.applied.remove(agentId);
+        await forget(agentId);
         return "closed";
       }
+      const owned = await keepOwnedSession(
+        agentId,
+        stored.provider,
+        factoryManagedCodex,
+        requirePrivateAcceptance,
+      );
+      if (!owned) return "closed";
       const attached = await attachRunning(
         connected,
         agentId,
@@ -340,7 +377,7 @@ export async function planHostedStartup(input: {
         );
         if (holds === "no") {
           await attached.channel.call({ method: "close" });
-          await routing.applied.remove(agentId);
+          await forget(agentId);
           return "closed";
         }
         outcome = holds === "yes" ? "background" : "deadline";
@@ -350,6 +387,7 @@ export async function planHostedStartup(input: {
         hostId: connected.host.id,
         privateAcceptanceConnection: privateConnection(requirePrivateAcceptance),
         ...(factoryManagedCodex ? { factoryManagedCodex } : {}),
+        ...owned,
       });
       return outcome;
     } catch (error) {
@@ -395,7 +433,35 @@ export async function planHostedStartup(input: {
     await routing.applied.remove(agentId);
     plan.lost.push(agentId);
   }
+  // Owners recorded under an earlier host run name sessions that ended with it. Owners of
+  // unlisted sessions on this host stay: the host does not list an open still in flight, which
+  // can finish after this worker starts. None is reported lost.
+  try {
+    for (const [agentId, owner] of await routing.applied.listOwners()) {
+      if (owner.hostId !== connected.host.id)
+        await routing.applied.removeOwner(agentId, {
+          hostId: owner.hostId,
+          accounts: owner.accounts,
+        });
+    }
+  } catch (error) {
+    logger.warn({ err: error }, "Could not clear owners of hosted sessions that ended");
+  }
   return plan;
+}
+
+/** Stops a session nobody can drive again. Its owner stays until the host closed it. */
+async function stopUnloadable(
+  routing: StartupRouting,
+  agentId: string,
+  channel: HostedSession,
+): Promise<void> {
+  const closed = await channel.call({ method: "close" }).then(
+    () => true,
+    () => false,
+  );
+  await routing.applied.remove(agentId).catch(() => {});
+  if (closed) await routing.applied.removeOwner(agentId).catch(() => {});
 }
 
 /** The agent no longer exists or names a provider this worker cannot run. */
@@ -441,8 +507,7 @@ export async function loadAdoptedAgents(input: {
         input.routing.adoptions.delete(agentId);
         if (failure !== null && isDefinitiveLoadFailure(failure)) {
           // Nobody can ever drive this session again, so stop its provider.
-          await unused.channel.call({ method: "close" }).catch(() => {});
-          await input.routing.applied.remove(agentId).catch(() => {});
+          await stopUnloadable(input.routing, agentId, unused.channel);
         } else {
           // A transient failure: keep the turn running. A later load takes the session over.
           unused.channel.release();
