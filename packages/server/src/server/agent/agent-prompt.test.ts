@@ -677,10 +677,13 @@ test("owner commands respect archive and cannot be stopped once finalization sta
 
 test("a command the owner ran from the agent's reply says so in its receipt and its record", async () => {
   const home = mkdtempSync(join(tmpdir(), "owner-command-origin-"));
+  // A credential in the daemon's environment, which a reply's command must not see either.
+  vi.stubEnv("OWNER_COMMAND_SAMPLE_API_KEY", "sample-not-a-secret");
   try {
     const ledger = new OwnerCommandLedger(home);
     await ledger.load();
     const receipts: string[] = [];
+    const ranWith: NodeJS.ProcessEnv[] = [];
     const delivered: { messageId: string; prompt: unknown }[] = [];
     let done = () => {};
     const finished = new Promise<void>((resolve) => {
@@ -697,7 +700,10 @@ test("a command the owner ran from the agent's reply says so in its receipt and 
         done();
       },
       logger: pino({ level: "silent" }),
-      run: async () => ({ outcome: "exited", exitCode: 0, output: "ok\n" }),
+      run: async ({ env }) => {
+        ranWith.push(env);
+        return { outcome: "exited", exitCode: 0, output: "ok\n" };
+      },
     });
     const command = "# Owner: Level 4 approved\ngit status";
     const { commandId } = await service.start({
@@ -721,7 +727,11 @@ test("a command the owner ran from the agent's reply says so in its receipt and 
       text: body,
     });
     expect(ledger.isIssuedRecord("thread-a", commandId, record)).toBe(true);
+    // It runs through the same path as a "!" line, without the daemon's credential variables.
+    expect(ranWith).toHaveLength(1);
+    expect(ranWith[0]).not.toHaveProperty("OWNER_COMMAND_SAMPLE_API_KEY");
   } finally {
+    vi.unstubAllEnvs();
     rmSync(home, { recursive: true, force: true });
   }
 });
