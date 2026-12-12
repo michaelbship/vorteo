@@ -221,6 +221,80 @@ test("releases an existing Dev wait after disconnection without a replacement", 
   expect(fake.calls).not.toContain("dev-replace sha256:new");
 });
 
+test("updates Dev from the records an installer upgrade leaves for an offline Dev", async () => {
+  // The shapes scripts/installer/upgrade.mjs writes while no coordinator runs: the waiting
+  // upgrade it replaced (supersedeIn) and its own upgrade (recordDeferredDev). Keep them in step.
+  const at = "2026-10-30T11:00:00.000Z";
+  const done = (name: string) => ({
+    name,
+    status: "succeeded",
+    detail: "",
+    startedAt: at,
+    finishedAt: at,
+  });
+  const finished = ["snapshot", "fetch", "host", "coordinator"].map(done);
+  const upgrade = {
+    createdAt: at,
+    approvedAt: at,
+    snapshotId: "20261030T110000000Z",
+    detail: "",
+  };
+  writeFileSync(
+    path.join(directory, "journal.json"),
+    JSON.stringify({
+      version: 1,
+      upgrades: [
+        {
+          ...upgrade,
+          id: "00000000-0000-4000-8000-0000000000b1",
+          revision: "00000000-0000-4000-8000-0000000000c1",
+          release: "release-26.10.2999",
+          sourceCommit: INSTALLED_COMMIT,
+          previousCommit: null,
+          status: "cancelled",
+          steps: [...finished, { name: "dev", status: "skipped", detail: "", startedAt: at }],
+          origin: "update-check",
+          automatic: true,
+          restart: "after-work",
+          private: {
+            hostJobId: "00000000-0000-4000-8000-00000000000a",
+            coordinatorNext: "/releases/old",
+            coordinatorPrevious: "/releases/older",
+            coordinatorLaunchedAt: at,
+            devPreviousImage: "sha256:old",
+            devImage: "sha256:built",
+            devMode: "image",
+          },
+        },
+        {
+          ...upgrade,
+          id: "00000000-0000-4000-8000-0000000000b2",
+          revision: "00000000-0000-4000-8000-0000000000c2",
+          release: "release-26.10.3000",
+          sourceCommit: RELEASE_COMMIT,
+          previousCommit: INSTALLED_COMMIT,
+          status: "succeeded",
+          steps: [...finished, { name: "dev", status: "skipped", detail: "", finishedAt: at }],
+          origin: "owner",
+          private: {},
+          deferredDev: "offline",
+        },
+      ],
+    }),
+  );
+  const fake = fakePorts({ currentCommit: () => RELEASE_COMMIT });
+  const upgrades = new InstallationUpgrades(createUpgradeJournal(directory), fake.ports);
+  for (let i = 0; i < 3; i++) await upgrades.drain();
+  expect(statuses(upgrades)).toEqual({
+    status: "succeeded",
+    steps: ["succeeded", "succeeded", "succeeded", "succeeded", "succeeded"],
+  });
+  expect(fake.calls.filter((call) => !call.startsWith("dev-"))).toEqual([]);
+  expect(fake.calls).toContain("dev-replace sha256:new");
+  expect(fake.calls.at(-1)).toBe("dev-verify");
+  expect(upgrades.list().map((job) => job.status)).toEqual(["succeeded", "cancelled"]);
+});
+
 async function deferredUpgrade() {
   const fake = fakePorts({ devOnline: async () => false });
   const upgrades = new InstallationUpgrades(journal, fake.ports);

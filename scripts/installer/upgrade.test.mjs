@@ -268,7 +268,10 @@ function machine({
         snapshotSources: () => [],
         dockerSnapshotPorts: {},
         createInstallationSnapshots: () => ({
-          take: async () => ({ id: `20261104T00000${++state.snapshots}Z` }),
+          take: async (input) => {
+            state.snapshotInput = input;
+            return { id: `20261104T00000${++state.snapshots}Z` };
+          },
           prune: () => [],
         }),
       },
@@ -586,6 +589,145 @@ describe("upgrade", () => {
   });
 
   const STALE = new Date("2026-10-30T11:00:00Z");
+  const upgradesJournal = (paths) => path.join(paths.coordinatorState, "upgrades", "journal.json");
+  /**
+   * The record release 26.12.1003 leaves when Dev cannot be reached: Host and coordinator moved,
+   * the Dev step waiting, its journal untouched for an hour.
+   */
+  function waitingOnDev(paths, change = {}) {
+    const done = (name) => ({ name, status: "succeeded", detail: "" });
+    writeJson(upgradesJournal(paths), {
+      version: 1,
+      upgrades: [
+        {
+          id: "00000000-0000-4000-8000-0000000000b1",
+          revision: "00000000-0000-4000-8000-0000000000c1",
+          release: "release-26.11.206",
+          sourceCommit: OLD,
+          status: "running",
+          steps: [
+            ...["snapshot", "fetch", "host", "coordinator"].map(done),
+            {
+              name: "dev",
+              status: "running",
+              detail:
+                "Waiting for current Dev work: Cannot verify agent activity. The target may be offline.",
+            },
+          ],
+          restart: "after-work",
+          private: { devMode: "image", devImage: "sha256:built", devPreviousImage: "sha256:old" },
+          ...change,
+        },
+      ],
+    });
+    utimesSync(upgradesJournal(paths), STALE, STALE);
+  }
+  const upgradeRecords = (paths) =>
+    JSON.parse(readFileSync(upgradesJournal(paths), "utf8")).upgrades;
+  const touchedDev = (context) =>
+    context.run.commands().filter((command) => /^docker (?!info)|update\.sh/.test(command));
+
+  test.each([
+    ["Docker is stopped", { rules: [["docker info", new Error("Cannot connect to Docker")]] }],
+    ["Docker runs and Dev's gateway is down", { devHealthy: () => false }],
+  ])(
+    "an upgrade waiting on Dev is replaced and Dev is left for the coordinator when %s",
+    async (_name, offline) => {
+      const { context, state, paths } = machine({ devContainer: true, ...offline });
+      waitingOnDev(paths);
+      const { plan } = await upgradePlan(context);
+      // The new coordinator fails once, and the one rolled back to drops the mark it predates.
+      state.coordinatorStarts = false;
+      expect((await apply(context, plan)).ok).toBe(false);
+      writeJson(upgradesJournal(paths), {
+        version: 1,
+        upgrades: upgradeRecords(paths).map(({ deferredDev: _, ...item }) => item),
+      });
+      state.coordinatorStarts = true;
+      const { ok, failure } = await apply(context, plan);
+      expect(failure).toBeUndefined();
+      expect(ok).toBe(true);
+
+      const [replaced, ...handed] = upgradeRecords(paths);
+      expect(replaced.status).toBe("cancelled");
+      expect(replaced.steps.map((step) => step.status)).toEqual([
+        "succeeded",
+        "succeeded",
+        "succeeded",
+        "succeeded",
+        "skipped",
+      ]);
+      // One record, however often the installer ran, tells the new coordinator to update Dev.
+      expect(handed).toMatchObject([
+        {
+          release: "release-26.11.302",
+          sourceCommit: NEW,
+          previousCommit: OLD,
+          status: "succeeded",
+          deferredDev: "offline",
+          private: {},
+        },
+      ]);
+      expect(handed[0].steps.map((step) => [step.name, step.status])).toEqual([
+        ["snapshot", "succeeded"],
+        ["fetch", "succeeded"],
+        ["host", "succeeded"],
+        ["coordinator", "succeeded"],
+        ["dev", "skipped"],
+      ]);
+      // Host and coordinator moved; Dev, its image and Docker were not touched.
+      expect(describeInstalled(context.root)).toMatchObject({
+        revision: NEW,
+        coordinator: { revision: NEW },
+      });
+      expect(state.snapshotInput.offlineDev).toBe(true);
+      expect(state.devImage).toBe("sha256:old");
+      expect(touchedDev(context)).toEqual([]);
+    },
+  );
+
+  test.each([
+    ["Dev answers, so its agents are only busy", "upgrade-dev-build", {}, {}],
+    [
+      "it has begun replacing Dev",
+      "upgrade-check",
+      { devHealthy: () => false },
+      { devReplacing: true },
+    ],
+    [
+      "it changes as the coordinator stops",
+      "upgrade-coordinator",
+      { devHealthy: () => false, advances: true },
+      {},
+    ],
+  ])(
+    "an upgrade waiting on Dev is left running when %s",
+    async (_name, step, { advances, ...options }, state) => {
+      let paths;
+      // The coordinator advances its record after the installer's last look, before it stops.
+      const advance = () => {
+        const [record] = upgradeRecords(paths);
+        waitingOnDev(paths, { ...record, revision: `${record.revision.slice(0, -1)}9` });
+        return new Error("Could not find service");
+      };
+      const box = machine({
+        devContainer: true,
+        ...options,
+        rules: advances ? [["launchctl print", advance]] : [],
+      });
+      ({ paths } = box);
+      waitingOnDev(paths, { private: { devMode: "image", ...state } });
+      const { plan } = await upgradePlan(box.context);
+      const { ok, failure } = await apply(box.context, plan);
+      expect(ok).toBe(false);
+      expect(failure.step).toBe(step);
+      expect(upgradeRecords(paths)).toMatchObject([{ status: "running" }]);
+      expect(upgradeRecords(paths)[0].steps.at(-1).status).toBe("running");
+      expect(describeInstalled(box.context.root).coordinator.revision).toBe(OLD);
+      expect(touchedDev(box.context)).toEqual([]);
+    },
+  );
+
   // `held` is the reason the refusal gives, or null when the record is replaced.
   test.each([
     [

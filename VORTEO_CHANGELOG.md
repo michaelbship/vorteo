@@ -1,5 +1,12 @@
 # Vorteo changelog
 
+## Unreleased - 2026-12-12
+
+### Installation
+
+- Rerunning the installer now upgrades the Host and coordinator to a release while Docker is stopped or Dev cannot be reached. It leaves Dev, the gate and Docker untouched, and the new coordinator updates Dev once it reconnects and is idle.
+- The installer replaces an upgrade from the interface that waits without end on a Dev it cannot reach, as releases 26.12.1003 through 26.12.1006 do. The waiting upgrade ends as cancelled and keeps its finished steps. An upgrade whose Dev answers, or that has begun replacing Dev, is left running.
+
 ## Unreleased - 2026-12-02
 
 ### Maintenance
