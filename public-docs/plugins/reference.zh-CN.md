@@ -382,7 +382,7 @@ interface UsageAccount {
 }
 
 type UsageScope =
-  | { kind: "global" }
+  | { kind: "global"; switchedOff?: string[] }
   | { kind: "session"; provider: string; model?: string; env: Record<string, string> };
 
 interface UsageSourceRegistration {
@@ -412,6 +412,8 @@ type UsageProblem =
 ```
 
 会话发现只返回该 Agent 运行时使用的那个登录。Agent 弹出框只使用这些输入；它从不尝试来自全局发现或其他 Agent 的登录。对于其他任何 Provider，返回 `[]`。全局发现会列出每个账号，包括已过期的登录。
+
+全局范围的 `switchedOff` 列出在 daemon 设置中已关闭的 Provider。不要返回属于其中任何一个的登录，并保留你的来源覆盖的其他运行环境的登录。`@getpaseo/plugin/server/usage` 中的 `isSwitchedOff(scope, ...providerIds)` 表示全局范围是否关闭了这些 Provider 中的任何一个；对会话范围始终返回 false。较早的 daemon 不发送 `switchedOff`，它们的 SDK 也没有 `isSwitchedOff`，所以需要在这些 daemon 上运行的来源应直接读取 `scope.switchedOff?.includes(id)`，并把缺失的列表视为没有关闭任何 Provider。
 
 从会话的启动环境中解析会话账号。没有登录时返回 `[]`。不要在会话发现中扫描默认存储，也不要在全局发现中扫描 Agent。发现是一种查询，没有 Agent 生命周期钩子。已关闭的 Agent 在恢复之前没有会话范围。
 
@@ -486,7 +488,7 @@ export default function contribute(server: PluginServerContext) {
 
 内置的 Claude 发现优先使用 macOS 钥匙串中的登录，只有当钥匙串为空时才使用 Claude Code 的凭据文件。`CLAUDE_CONFIG_DIR` 选择该文件所在的目录。新的 token 使用 OAuth 资料中的账号和组织 ID；已过期或被拒绝的资料使用存储位置的哈希。Codex 依次优先使用 Codex CLI、OpenCode、Pi 和 OMP，并按保存的元数据或 JWT 声明中的 ChatGPT 账号 ID 分组。Pi 和 OMP 的登录在过期后仍可被发现。OMP 需要 `node:sqlite`。
 
-不带 ID 调用 `usage.list_reports` 时会发现账号。带 ID 调用时，它会刷新已知的账号，而不重新发现身份。如果某个存储切换了账号，现有卡片会显示新登录的配额，直到下一次发现。报告会缓存五分钟；`forceRefresh` 会绕过缓存。条目携带 `id`、`account.label` 和 `fetchedAt`。失败的账号还会携带可选的 `loginErrors` 条目，其中包含 `harness` 和每个登录失败的 `report`。客户端通过 `server_info.features.usageSources` 判断是否启用此功能。较旧的 `provider.usage.list` RPC 会为 0.10 客户端映射同样的报告，并把问题渲染到它的 `error` 字符串中。
+不带 ID 调用 `usage.list_reports` 时会发现账号。带 ID 调用时，它会刷新已知的账号，而不重新发现身份；但如果自上次发现以来已关闭的 Provider 有变化，它会先重新发现。如果某个存储切换了账号，现有卡片会显示新登录的配额，直到下一次发现。报告会缓存五分钟；`forceRefresh` 会绕过缓存。条目携带 `id`、`account.label` 和 `fetchedAt`。失败的账号还会携带可选的 `loginErrors` 条目，其中包含 `harness` 和每个登录失败的 `report`。客户端通过 `server_info.features.usageSources` 判断是否启用此功能。较旧的 `provider.usage.list` RPC 会为 0.10 客户端映射同样的报告，并把问题渲染到它的 `error` 字符串中。
 
 来源图标是一个文件路径，规则与 Provider 图标相同。
 

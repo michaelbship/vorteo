@@ -21,9 +21,16 @@ export interface UsageSource {
   fetch(input: unknown): Promise<unknown>;
 }
 
+/**
+ * Where a login was found: by global discovery under a switched-off setting, or from a loaded
+ * agent's session on a provider. Checked against the current setting before any use.
+ */
+type LoginOrigin = { kind: "global"; switchedOff: string } | { kind: "agent"; provider: string };
+
 interface Login {
   input: unknown;
   harness: string;
+  origin: LoginOrigin;
 }
 
 interface KnownReport {
@@ -35,6 +42,11 @@ interface KnownReport {
 export interface AgentUsageLookup {
   hasAgent(id: string): boolean;
   usageSession(id: string): AgentUsageSession | null;
+  /**
+   * The provider the agent was launched on, such as a connected account's id. The session names
+   * only its harness, which a connected account shares with the base provider. Defaults to that.
+   */
+  usageAccount?(id: string): string | null;
 }
 
 export interface ListUsageReportsOptions {
@@ -56,6 +68,8 @@ export class UsageSourceRegistry {
   private readonly sources = new Map<string, UsageSource>();
   private readonly known = new Map<string, KnownReport>();
   private defaults = new Map<string, KnownReport>();
+  /** The switched-off setting the published global discovery ran with. */
+  private discoveredWith: string | undefined;
   private readonly byAgent = new Map<string, AgentReports>();
   private readonly cache = new Map<string, { at: number; entry: UsageReportEntry }>();
   private readonly successful = new Map<string, NonNullable<UsageReportEntry["lastSuccessful"]>>();
@@ -68,7 +82,7 @@ export class UsageSourceRegistry {
   private readonly restoring: Promise<void>;
   /** Serializes saves so an older write never lands after a newer one. */
   private saving: Promise<void> = Promise.resolve();
-  private readonly pending = new Map<string, Promise<UsageReportEntry>>();
+  private readonly pending = new Map<string, Promise<UsageReportEntry | null>>();
 
   constructor(
     private readonly now: () => number = Date.now,
@@ -78,6 +92,13 @@ export class UsageSourceRegistry {
     private readonly deadlineMs = 20_000,
     /** Where the last good readings persist across restarts; in memory only when absent. */
     private readonly snapshotPath?: string,
+    /**
+     * Providers switched off in the daemon's config, read again at every use. Global discovery
+     * passes them to every source, which leaves their logins alone and keeps the logins of other
+     * harnesses it covers (the Claude source also finds Pi's and OMP's Anthropic logins). Every
+     * login is checked against the current list before it is published or fetched.
+     */
+    private readonly switchedOff: () => readonly string[] = () => [],
   ) {
     this.restoring = this.restore(snapshotPath);
   }
@@ -112,24 +133,75 @@ export class UsageSourceRegistry {
       ids = await this.discoverAgent(options.agentId);
       reports = this.byAgent.get(options.agentId)?.reports ?? new Map();
     } else if (options.reportIds !== undefined) {
+      // Refresh the global logins a by-id read relies on when the setting has changed since.
+      if (this.discoveredWith !== undefined && this.discoveredWith !== this.switchedOffKey())
+        await this.discoverGlobal();
       ids = options.reportIds;
     } else {
-      this.defaults = await this.discover({ kind: "global" }, this.defaults);
-      this.mergeKnown();
+      await this.discoverGlobal();
       ids = [...this.known.keys()];
     }
-    return Promise.all(
+    const policy = this.switchedOffPolicy();
+    const entries = await Promise.all(
       [...new Set(ids)].flatMap((id) => {
-        const known = reports.get(id);
+        const report = reports.get(id);
+        // Checked again at the moment of fetching, against the current setting. A cached or
+        // in-flight reading is keyed by the logins that passed, so it serves only those.
+        const known = report && this.allowed(report, policy);
         if (!known) return [];
         return [
           this.fetchId(id, known, options.forceRefresh).then((entry) => {
-            options.onReport?.(entry);
+            if (entry) options.onReport?.(entry);
             return entry;
           }),
         ];
       }),
     );
+    return entries.filter((entry): entry is UsageReportEntry => entry !== null);
+  }
+
+  private switchedOffKey(): string {
+    return this.switchedOffPolicy().key;
+  }
+
+  private switchedOffPolicy(): { key: string; off: ReadonlySet<string> } {
+    const off = [...this.switchedOff()].sort();
+    return { key: off.join("\n"), off: new Set(off) };
+  }
+
+  /**
+   * The one rule for switched-off providers: a login found by global discovery is used only
+   * under the setting that discovery ran with, and a login from an agent's session only while
+   * that agent's provider is on. Undefined when no login of the report is left.
+   */
+  private allowed(report: KnownReport, policy = this.switchedOffPolicy()): KnownReport | undefined {
+    const logins = report.logins.filter((login) =>
+      login.origin.kind === "global"
+        ? login.origin.switchedOff === policy.key
+        : !policy.off.has(login.origin.provider),
+    );
+    if (logins.length === report.logins.length) return report;
+    const [first, ...rest] = logins;
+    return first ? { ...report, logins: [first, ...rest] } : undefined;
+  }
+
+  private async discoverGlobal(): Promise<void> {
+    // Publish a discovery only under the setting it ran with. A change while it runs (the owner
+    // switches a provider off) starts it again; the logins it found are never published.
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const { key, off } = this.switchedOffPolicy();
+      const switchedOff = [...off];
+      const defaults = await this.discover(
+        switchedOff.length > 0 ? { kind: "global", switchedOff } : { kind: "global" },
+        this.defaults,
+        { kind: "global", switchedOff: key },
+      );
+      if (key !== this.switchedOffKey()) continue;
+      this.defaults = defaults;
+      this.discoveredWith = key;
+      break;
+    }
+    this.mergeKnown();
   }
 
   private pruneAgents(): void {
@@ -147,18 +219,25 @@ export class UsageSourceRegistry {
       this.mergeKnown();
       return [];
     }
+    // A switched-off provider's agent is not asked: its source would read the login to answer.
+    const account = this.agents.usageAccount?.(agentId) ?? session.provider;
+    if (this.switchedOffPolicy().off.has(account)) return [];
     const previous = this.byAgent.get(agentId);
     const sameScope =
       previous?.sessionKey === session.sessionKey &&
       previous.provider === session.provider &&
       previous.model === session.model;
     if (sameScope) return [...previous.reports.keys()];
-    const reports = await this.discover({
-      kind: "session",
-      provider: session.provider,
-      model: session.model,
-      env: session.env,
-    });
+    const reports = await this.discover(
+      {
+        kind: "session",
+        provider: session.provider,
+        model: session.model,
+        env: session.env,
+      },
+      new Map(),
+      { kind: "agent", provider: account },
+    );
     // A query that finishes after a resume must not publish the previous launch's mapping.
     if (this.agents.usageSession(agentId)?.sessionKey !== session.sessionKey) return [];
     this.byAgent.set(agentId, {
@@ -173,12 +252,15 @@ export class UsageSourceRegistry {
 
   private mergeKnown(): void {
     this.known.clear();
+    const policy = this.switchedOffPolicy();
     for (const reports of [
       this.defaults,
       ...[...this.byAgent.values()].map((agent) => agent.reports),
     ]) {
-      for (const [id, report] of reports) {
-        if (this.sources.get(report.source.id) !== report.source) continue;
+      for (const [id, found] of reports) {
+        // Checked before anything is published, against the current setting.
+        const report = this.allowed(found, policy);
+        if (!report || this.sources.get(report.source.id) !== report.source) continue;
         const known = this.known.get(id);
         if (!known) {
           this.known.set(id, { ...report, logins: [...report.logins] });
@@ -213,7 +295,8 @@ export class UsageSourceRegistry {
 
   private async discover(
     scope: UsageScope,
-    previous: ReadonlyMap<string, KnownReport> = new Map(),
+    previous: ReadonlyMap<string, KnownReport>,
+    origin: LoginOrigin,
   ): Promise<Map<string, KnownReport>> {
     const discovered = await Promise.all(
       [...this.sources.values()].map(async (source) => {
@@ -233,7 +316,11 @@ export class UsageSourceRegistry {
             const id = `${source.id}:${account.key}`;
             const known = reports.get(id);
             // COMPAT(usageLoginHarness): added in v0.11.0, remove after 2027-04-05 once plugin floor >= v0.11.0.
-            const login = { input: account.input, harness: account.harness ?? source.label };
+            const login = {
+              input: account.input,
+              harness: account.harness ?? source.label,
+              origin,
+            };
             if (known) {
               if (!known.logins.some((existing) => loginKey(existing) === loginKey(login)))
                 known.logins.push(login);
@@ -242,7 +329,8 @@ export class UsageSourceRegistry {
         } catch (error) {
           this.logger.warn({ sourceId: source.id, err: error }, "Usage source discovery failed");
           // A failed store read does not confirm removal. Session discovery has no previous
-          // mapping because a resumed agent may use a different launch environment.
+          // mapping because a resumed agent may use a different launch environment. Copied logins
+          // keep their origin, so they are not used once the switched-off setting has changed.
           for (const [id, report] of previous) {
             if (report.source === source) reports.set(id, report);
           }
@@ -282,18 +370,27 @@ export class UsageSourceRegistry {
     };
   }
 
-  private fetchId(id: string, known: KnownReport, forceRefresh = false): Promise<UsageReportEntry> {
+  private fetchId(
+    id: string,
+    known: KnownReport,
+    forceRefresh = false,
+  ): Promise<UsageReportEntry | null> {
     // Account identity groups cards; the ordered login set identifies a fetch result.
     const cacheKey = cacheIdentity(id, known);
     const cached = this.cache.get(cacheKey);
     if (!forceRefresh && cached && this.now() - cached.at < this.ttlMs)
       return Promise.resolve(cached.entry);
-    const pending = this.pending.get(cacheKey);
+    // A fetch in flight is shared only under the same switched-off setting: one started under
+    // another setting may be discarded when it finishes, which must not blank this caller's card.
+    const pendingKey = `${cacheKey}\n${this.switchedOffKey()}`;
+    const pending = this.pending.get(pendingKey);
     if (pending) return pending;
     const request = (async () => {
       const fetchedAt = new Date(this.now()).toISOString();
       const outcome = await this.fetchWithFallback(known);
       await this.restoring;
+      // Switched off while the fetch ran: nothing is kept, saved or shown.
+      if (this.allowed(known) !== known) return null;
       const completedAt = new Date(this.now()).toISOString();
       const entry: UsageReportEntry = {
         id,
@@ -325,9 +422,9 @@ export class UsageSourceRegistry {
       }
       return entry;
     })();
-    this.pending.set(cacheKey, request);
+    this.pending.set(pendingKey, request);
     void request.finally(() => {
-      if (this.pending.get(cacheKey) === request) this.pending.delete(cacheKey);
+      if (this.pending.get(pendingKey) === request) this.pending.delete(pendingKey);
     });
     return request;
   }
@@ -441,8 +538,10 @@ function legacyError(report: UsageReport, now: number): string | null {
 }
 
 // Inputs are opaque JSON locators. Canonical equality deduplicates discovery across scopes.
+/** Identifies a login by what it reads; its origin is not part of saved or cached identity. */
 function loginKey(login: Login): string {
-  return JSON.stringify(login, (_key, value) =>
+  const { input, harness } = login;
+  return JSON.stringify({ input, harness }, (_key, value) =>
     value !== null && typeof value === "object" && !Array.isArray(value)
       ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => a.localeCompare(b)))
       : value,

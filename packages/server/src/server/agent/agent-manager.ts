@@ -4386,6 +4386,14 @@ export class AgentManager {
     return agent?.session?.usageSession?.() ?? null;
   }
 
+  /**
+   * The provider an agent was launched on, such as a connected account's id. Its usage session
+   * names only the harness ("codex"), which a connected account shares with the base provider.
+   */
+  usageAccount(id: string): string | null {
+    return this.agents.get(id)?.provider ?? null;
+  }
+
   getAgent(id: string): ManagedAgent | null {
     const agent = this.agents.get(id);
     return agent ? { ...agent } : null;

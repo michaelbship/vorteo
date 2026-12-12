@@ -23,6 +23,7 @@ import { MiniMaxQuotaProvider } from "./providers/minimax.js";
 import { ZaiQuotaProvider } from "./providers/zai.js";
 import { ProviderUsageService } from "./service.js";
 import { createProviderUsageFetchers } from "./manifest.js";
+import { PROVIDER_USAGE_READER_IDS } from "@getpaseo/protocol/provider-manifest";
 import { ClaudeLimitObservations } from "../../server/agent/providers/claude/limit-observation.js";
 
 function writeClaudeCredentials(
@@ -684,6 +685,72 @@ describe("configured Codex usage fetchers", () => {
       if (previousCodexHome === undefined) delete process.env["CODEX_HOME"];
       else process.env["CODEX_HOME"] = previousCodexHome;
     }
+  });
+
+  it("never creates a usage reader for a provider switched off", () => {
+    // A usage reader reads its account in the background every minute, so "off" must mean none.
+    const fetchers = createProviderUsageFetchers({
+      logger: createLogger(),
+      providers: Object.fromEntries(
+        PROVIDER_USAGE_READER_IDS.map((providerId) => [providerId, { enabled: false }]),
+      ),
+    });
+    expect(fetchers.map((fetcher) => fetcher.providerId)).toEqual([]);
+  });
+
+  it("stops showing a provider's cached reading once it is switched off", async () => {
+    let providers: Record<string, { enabled?: boolean }> = { codex: {} };
+    const service = new ProviderUsageService({
+      logger: createLogger(),
+      getProviderConfigs: () => providers,
+      createFetchers: (configs) =>
+        configs?.codex?.enabled === false
+          ? []
+          : [
+              usageFetcher({
+                providerId: "codex",
+                displayName: "Codex",
+                status: "available",
+                planLabel: null,
+                windows: [],
+              }),
+            ],
+    });
+    expect((await service.listUsage()).providers.map((usage) => usage.providerId)).toEqual([
+      "codex",
+    ]);
+    providers = { codex: { enabled: false } };
+    expect(service.peekCachedUsage()).toBeNull();
+    expect((await service.listUsage()).providers).toEqual([]);
+  });
+
+  it("drops a reading that finishes after its provider was switched off", async () => {
+    let providers: Record<string, { enabled?: boolean }> = { codex: {} };
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const reading: ProviderUsage = {
+      providerId: "codex",
+      displayName: "Codex",
+      status: "available",
+      planLabel: null,
+      windows: [],
+    };
+    const service = new ProviderUsageService({
+      logger: createLogger(),
+      getProviderConfigs: () => providers,
+      createFetchers: () => [
+        {
+          providerId: "codex",
+          displayName: "Codex",
+          fetchUsage: async () => (await held, reading),
+        },
+      ],
+    });
+    const pending = service.listUsage({ forceRefresh: true });
+    providers = { codex: { enabled: false } };
+    release();
+    expect((await pending).providers).toEqual([]);
+    expect(service.peekCachedUsage()?.providers ?? []).toEqual([]);
   });
 
   it("omits disabled configured accounts", () => {

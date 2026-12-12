@@ -1466,6 +1466,8 @@ if (args.includes("-p") && args.includes("/usage")) {
     const source = usage.registration();
     const accounts = await source.discover({ kind: "global" });
     expect(accounts).toHaveLength(1);
+    // The plugin keeps running when its provider is switched off, and still remembers this launch.
+    expect(await source.discover({ kind: "global", switchedOff: ["antigravity"] })).toEqual([]);
     expect(await source.discover({ kind: "session", provider: "antigravity", env })).toEqual(
       accounts,
     );

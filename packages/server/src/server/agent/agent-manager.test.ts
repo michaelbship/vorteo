@@ -16156,6 +16156,8 @@ test("usage session is a pure read of the live adapter and disappears on close",
   try {
     expect(manager.usageSession(agent.id)).toBe(descriptor);
     expect(manager.usageSession(agent.id)).toBe(descriptor);
+    // The session names its harness; the account it was launched on comes from the launch.
+    expect(manager.usageAccount(agent.id)).toBe("codex");
   } finally {
     await manager.closeAgent(agent.id);
   }

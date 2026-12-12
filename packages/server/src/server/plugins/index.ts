@@ -147,6 +147,11 @@ export class PluginService {
       dependencies.usageAgents,
       undefined,
       dependencies.usageSnapshotPath,
+      // Every full usage listing tells the sources which providers are switched off.
+      () =>
+        Object.entries(configStore.get().providers ?? {})
+          .filter(([, provider]) => provider?.enabled === false)
+          .map(([providerId]) => providerId),
     );
     this.runtime =
       dependencies.runtime ??

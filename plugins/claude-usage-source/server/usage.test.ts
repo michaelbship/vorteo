@@ -892,6 +892,41 @@ it("discovers a Pi OAuth login independently of the CLI login", async () => {
   }
 });
 
+it("leaves out a switched-off provider's own login and keeps the other harnesses' logins", async () => {
+  const { mkdir, mkdtemp, writeFile, rm } = await import("node:fs/promises");
+  const directory = await mkdtemp(join(tmpdir(), "usage-switched-off-"));
+  try {
+    await mkdir(join(directory, ".claude"), { recursive: true });
+    writeClaudeCredentials(join(directory, ".claude"), "base-login");
+    await mkdir(join(directory, ".pi", "agent"), { recursive: true });
+    await writeFile(
+      join(directory, ".pi", "agent", "auth.json"),
+      JSON.stringify({
+        anthropic: { type: "oauth", access: "fixture-pi", accountId: "pi-account" },
+      }),
+    );
+    const offline: typeof fetch = async () => {
+      throw new Error("offline");
+    };
+    const stores = async (switchedOff: string[]) =>
+      (
+        await discover(
+          { kind: "global", switchedOff },
+          { home: directory, env: {}, platform: "linux" },
+          offline,
+        )
+      )
+        .map((account) => (account.input as UsageInput).route.store)
+        .sort();
+    expect(await stores([])).toEqual(["claude", "pi"]);
+    // Base Claude switched off: its login is never read, Pi's Anthropic login still is.
+    expect(await stores(["claude"])).toEqual(["pi"]);
+    expect(await stores(["pi"])).toEqual(["claude"]);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 it("keeps an expired Keychain login without calling the network and prefers Keychain over the fallback file", async () => {
   const directory = mkdtempSync(join(tmpdir(), "claude-expired-"));
   try {

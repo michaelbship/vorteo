@@ -120,6 +120,8 @@ function createBuiltinUsageFetcher(
   entry: ProviderUsageFetcherManifestEntry,
   options: ProviderUsageFetcherFactoryOptions,
 ): ProviderUsageFetcher | null {
+  // A provider switched off gets no reader, so nothing reads its account on any schedule.
+  if (options.providers?.[entry.providerId]?.enabled === false) return null;
   if (entry.providerId === "claude") {
     return createClaudeFetcher("claude", options.providers?.claude, false, options);
   }
