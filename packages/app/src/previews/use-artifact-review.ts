@@ -32,6 +32,7 @@ export function useArtifactReview({
     staleTimeMs: 0,
     queryKey,
     enabled: gallery !== undefined,
+    networkMode: "always",
     queryFn: async () => {
       if (!gallery) throw new Error("Load the artifacts before tracking review.");
       const versionIds = gallery.versions.map((version) => version.id);
@@ -52,6 +53,7 @@ export function useArtifactReview({
 
   const save = useMutation({
     mutationKey: queryKey,
+    networkMode: "always",
     mutationFn: storage.markSeen,
     onSuccess: () => refreshArtifactReview(queryClient, queryKey),
     onError: reportError,

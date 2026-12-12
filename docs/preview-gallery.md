@@ -17,7 +17,7 @@ A preview is visible only in the workspace it was published in. The Previews car
 
 ## New versions wait for review
 
-A tile in the Artifacts card shows a green Ready to review dot when its newest version is waiting for review. Opening the artifact clears the dot in every thread of the workspace. If the viewer receives a new version while open, it also counts as reviewed. Each device remembers its own review state. The first gallery this device loads for a workspace sets the baseline. Its existing versions stay unmarked.
+A tile in the Artifacts card shows a green Ready to review dot when its newest version is waiting for review. Opening the artifact clears the dot in every thread of the workspace. If the viewer receives a new version while open, it also counts as reviewed. Each device remembers its own review state. Opening an artifact from a loaded gallery also records the review while offline. The first gallery this device loads for a workspace sets the baseline. Its existing versions stay unmarked.
 
 ## Versions are frozen
 
