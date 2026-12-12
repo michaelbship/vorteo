@@ -1,6 +1,6 @@
 ### Fixes
 
-- On web, a menu builds its items once when it opens. It used to build them, measure them and then build them all again before showing the first frame.
+- On web, an anchored menu or flyout no longer mounts its items a second time when it moves into place after being measured. Menus shown as a sheet on narrow screens are unchanged.
 
 ## Maintenance review
 
