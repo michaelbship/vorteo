@@ -77,8 +77,10 @@ type TagSize = "natural" | "actual" | "full" | "slot";
 /**
  * Whether the short tag shows: only when the whole title and the full tag cannot share the room
  * that the title and the tag's slot take together, so the tag shortens before the title truncates.
+ * Without a tag nothing is measured: `titleLayout` is undefined, so a plain disclosure (every
+ * card in the agent stream) stores no width and renders no extra time.
  */
-function useTitleTagFit() {
+function useTitleTagFit(enabled: boolean) {
   const [sizes, setSizes] = useState<Record<TagSize, number>>({
     natural: 0,
     actual: 0,
@@ -99,7 +101,7 @@ function useTitleTagFit() {
   }, []);
   const measured = sizes.natural > 0 && sizes.full > 0 && sizes.slot > 0;
   const short = measured && sizes.natural + sizes.full > sizes.actual + sizes.slot + 0.5;
-  return { on, short };
+  return { on, short, titleLayout: enabled ? on.actual : undefined };
 }
 
 /** The tag after the title, with an unseen copy of the title and full tag to measure them. */
@@ -266,7 +268,7 @@ export function CardDisclosure({
   titleTag?: DisclosureTitleTag;
 }) {
   const touch = useVortonTouch();
-  const tagFit = useTitleTagFit();
+  const tagFit = useTitleTagFit(titleTag !== undefined);
   const tile = useContext(CardTileContext);
   const parentOwnsHover = useContext(TaskCardHeaderHoverContext);
   const [width, setWidth] = useState(Infinity);
@@ -320,7 +322,7 @@ export function CardDisclosure({
               compact && styles.collapsed,
             ]}
             numberOfLines={1}
-            onLayout={tagFit.on.actual}
+            onLayout={tagFit.titleLayout}
             testID={`${testID}-title`}
           >
             {title}
