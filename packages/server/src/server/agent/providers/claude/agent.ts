@@ -14,7 +14,10 @@ import {
   privateAcceptanceLogger,
   protectAcceptanceNativeSession,
 } from "../../private-acceptance-workspace.js";
-import { verifySkillSnapshot } from "../../../orchestration-skills/internal/policy.js";
+import {
+  sessionSkillSnapshot,
+  verifySkillSnapshot,
+} from "../../../orchestration-skills/internal/policy.js";
 import { ClaudeSetupTokenLoginSession } from "./setup-token-login.js";
 import { ClaudeLoginSession } from "./login.js";
 import { CLAUDE_SIGN_IN_ENV, claudeSignInMode } from "./sign-in-mode.js";
@@ -2905,6 +2908,7 @@ class ClaudeAgentSession implements AgentSession {
   >();
   private queryPumpPromise: Promise<void> | null = null;
   private queryRestartNeeded = false;
+  private querySkillSnapshot: ReturnType<typeof sessionSkillSnapshot>;
   private queryCredentialDigest: string | null = null;
   private pendingInterruptAbort = false;
   /**
@@ -3072,7 +3076,10 @@ class ClaudeAgentSession implements AgentSession {
       throw new Error("A foreground turn is already active");
     }
 
-    await verifySkillSnapshot(this.config);
+    await this.verifySessionSkills();
+    if (this.query && sessionSkillSnapshot(this.config) !== this.querySkillSnapshot) {
+      this.queryRestartNeeded = true;
+    }
     const slashCommand = this.resolveSlashCommandInvocation(prompt);
     if (this.config.factoryReviewHead) {
       if (slashCommand) throw new Error("The Factory Reviewer cannot use slash commands.");
@@ -4248,6 +4255,7 @@ class ClaudeAgentSession implements AgentSession {
     const input = createAsyncMessageInput<SDKUserMessage>();
     await this.protectPrivateNativeQuery();
     const options = await this.buildOptions(launchMode);
+    const skillSnapshot = sessionSkillSnapshot(this.config);
     const authEnv = setupToken
       ? claudeSetupTokenEnvironment(setupToken, claudeConfigDir(this.harnessEnvironment))
       : undefined;
@@ -4304,6 +4312,7 @@ class ClaudeAgentSession implements AgentSession {
       throw error;
     }
     this.query = startedQuery;
+    this.querySkillSnapshot = skillSnapshot;
     // The CLI answers the SDK's initialize request once its startup, including any sign-in
     // refresh, is done; it fails if the CLI exits first. The slot bounds a CLI that does neither.
     startSlot.releaseWhen(
@@ -4482,10 +4491,15 @@ class ClaudeAgentSession implements AgentSession {
     this.protectedNativeIds.add(id);
   }
 
-  private async buildOptions(permissionMode: PermissionMode): Promise<ClaudeOptions> {
-    const selectedSkills = await verifySkillSnapshot(this.config, {
-      claudeConfigDir: claudeConfigDir(this.buildSdkEnv()),
+  private verifySessionSkills(): Promise<string[] | undefined> {
+    return verifySkillSnapshot(this.config, {
+      claudeConfigDir: claudeConfigDir(this.harnessEnvironment),
+      logger: this.logger,
     });
+  }
+
+  private async buildOptions(permissionMode: PermissionMode): Promise<ClaudeOptions> {
+    const selectedSkills = await this.verifySessionSkills();
     const { thinking, effort, ultracode } = this.resolveThinkingConfig();
     const appendedSystemPrompt = this.buildAppendedSystemPrompt();
     const providerOptions = applyClaudeToolPolicy(
