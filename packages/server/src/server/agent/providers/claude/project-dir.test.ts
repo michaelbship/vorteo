@@ -5,6 +5,8 @@ import {
   appendFile,
   mkdir,
   mkdtemp,
+  readdir,
+  rename,
   readFile,
   realpath,
   rm,
@@ -13,11 +15,11 @@ import {
   utimes,
   writeFile,
 } from "node:fs/promises";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { basename, dirname, join, relative } from "node:path";
 
 import { getSessionInfo } from "@anthropic-ai/claude-agent-sdk";
-import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { afterAll, beforeAll, describe, expect, test, vi } from "vitest";
 
 import { createTestLogger } from "../../../../test-utils/test-logger.js";
 import { ClaudeAgentClient } from "./agent.js";
@@ -30,8 +32,8 @@ import { carryClaudeSession } from "./session-carry.js";
 // that path. If we write a session file at the path our function computes and
 // the SDK finds it, our encoding matches theirs for that input.
 
-const workspaceRoot = join(homedir(), ".paseo-claude-parity-tests");
-const tmpWorkspaceRoot = join(tmpdir(), "paseo-claude-parity");
+let workspaceRoot: string;
+let tmpWorkspaceRoot: string;
 const createdSessionFiles: string[] = [];
 
 interface ParityCase {
@@ -90,11 +92,15 @@ const cases: ParityCase[] = [
 
 describe("claudeProjectDir parity with Claude Agent SDK", () => {
   beforeAll(async () => {
-    await mkdir(workspaceRoot, { recursive: true });
+    workspaceRoot = await mkdtemp(join(tmpdir(), "claude-parity-"));
+    vi.stubEnv("HOME", workspaceRoot);
+    vi.stubEnv("CLAUDE_CONFIG_DIR", await ensureDir(join(workspaceRoot, ".claude")));
+    tmpWorkspaceRoot = join(workspaceRoot, "temp");
     await mkdir(tmpWorkspaceRoot, { recursive: true });
   });
 
   afterAll(async () => {
+    vi.unstubAllEnvs();
     for (const file of createdSessionFiles) {
       await rm(file, { force: true });
     }
@@ -168,8 +174,11 @@ test("an account switch carries a session's transcript, side folder and checkpoi
     await rm(join(side, "tool-results", "one.txt"));
     await symlink(outside, join(side, "tool-results", "one.txt"));
 
-    // Switching back later replaces the older copy, which the newer transcript continues.
+    // A linked destination cannot receive the new result. Decline the whole transfer.
     await appendFile(transcript, '{"type":"assistant"}\n');
+    await expect(carry()).resolves.toBe(false);
+    expect(await readFile(carried, "utf8")).toBe('{"type":"user"}\n');
+    await rm(join(side, "tool-results", "one.txt"));
     await expect(carry()).resolves.toBe(true);
     expect(await readFile(carried, "utf8")).toBe('{"type":"user"}\n{"type":"assistant"}\n');
     expect(await readFile(outside, "utf8")).toBe("outside the session");
@@ -217,6 +226,55 @@ test("an account switch carries a session's transcript, side folder and checkpoi
       }),
     ).resolves.toBe(true);
     expect(existsSync(join(dirname(carried), linked))).toBe(false);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("a failed checkpoint rename rolls back the transcript and tool results", async () => {
+  const root = await mkdtemp(join(tmpdir(), "paseo-claude-rollback-"));
+  try {
+    const sessionId = randomUUID();
+    const sourceConfigDir = join(root, "source");
+    const targetConfigDir = join(root, "target");
+    const source = join(sourceConfigDir, "projects", "project");
+    const target = join(targetConfigDir, "projects", "project");
+    const transcript = `${sessionId}.jsonl`;
+    await ensureDir(join(source, sessionId));
+    await writeFile(join(source, transcript), "history");
+    await writeFile(join(source, sessionId, "result"), "new");
+    await ensureDir(join(sourceConfigDir, "file-history", sessionId));
+    await writeFile(join(sourceConfigDir, "file-history", sessionId, "checkpoint"), "new");
+    await ensureDir(join(target, sessionId));
+    await writeFile(join(target, sessionId, "result"), "original");
+    const live = join(target, transcript);
+    const result = join(target, sessionId, "result");
+    await writeFile(live, "hist");
+    const contents = async () => (await readdir(targetConfigDir, { recursive: true })).sort();
+    const before = await contents();
+    const observed: string[][] = [];
+    // Observe the actual files at each publication boundary. The last rename fails
+    // because its source is missing, after the other files have been replaced.
+    const publish: typeof rename = async (from, to) => {
+      observed.push([await readFile(live, "utf8"), await readFile(result, "utf8")]);
+      await rename(
+        to === join(targetConfigDir, "file-history", sessionId, "checkpoint")
+          ? join(root, "missing")
+          : from,
+        to,
+      );
+    };
+    await expect(
+      carryClaudeSession({ sessionId, sourceConfigDir, targetConfigDir }, publish),
+    ).rejects.toMatchObject({ code: "ENOENT" });
+    expect(observed).toEqual([
+      ["hist", "original"],
+      ["history", "original"],
+      ["history", "new"],
+    ]);
+    expect(await readFile(live, "utf8")).toBe("hist");
+    expect(await readFile(result, "utf8")).toBe("original");
+    expect(await contents()).toEqual(before);
   } finally {
     await rm(root, { recursive: true, force: true });
   }

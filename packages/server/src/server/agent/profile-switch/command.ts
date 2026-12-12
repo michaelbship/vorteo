@@ -71,6 +71,7 @@ export type ProfileSwitchTarget = Pick<
   | "thinkingOptionId"
   | "reason"
   | "recordedContext"
+  | "expectedSwitchId"
   | "dryRun"
   | "explanation"
 >;
@@ -376,6 +377,7 @@ async function prepareCommand(
     reason: target.reason ?? ("manual" as const),
     carriedContextChars: 0,
     recordedContextOnly: target.recordedContext === true,
+    expectedSwitchId: target.expectedSwitchId,
     carryContext: (context: string) =>
       formatWithFreshBoundary({
         from: describeAccount(settings, from.provider, from.model),

@@ -1,4 +1,5 @@
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, expect, test } from "vitest";
+
 import {
   appendFileSync,
   existsSync,
@@ -14,6 +15,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 
 import { claudeProjectDirSync } from "../agent/providers/claude/project-dir.js";
+import { nativeQA } from "../test-utils/native-session-suite.js";
 import { DaemonClient } from "../test-utils/daemon-client.js";
 import { createTestPaseoDaemon, type TestPaseoDaemon } from "../test-utils/paseo-daemon.js";
 
@@ -31,12 +33,11 @@ function timelineText(entries: ReadonlyArray<{ item: { type: string; text?: stri
     .join("\n");
 }
 
-describe("daemon E2E - Claude history lives in the provider's CLAUDE_CONFIG_DIR", () => {
+nativeQA("daemon E2E - Claude history lives in the provider's CLAUDE_CONFIG_DIR", () => {
   let tempRoot: string;
   let paseoHomeRoot: string;
   let providerConfigDir: string;
   let cwd: string;
-  let prevClaudeConfigDir: string | undefined;
   let daemon: TestPaseoDaemon | undefined;
   let client: DaemonClient | undefined;
 
@@ -74,7 +75,6 @@ describe("daemon E2E - Claude history lives in the provider's CLAUDE_CONFIG_DIR"
     );
 
     // The daemon's own environment does not name the directory; only the provider's env does.
-    prevClaudeConfigDir = process.env.CLAUDE_CONFIG_DIR;
     delete process.env.CLAUDE_CONFIG_DIR;
   });
 
@@ -84,11 +84,6 @@ describe("daemon E2E - Claude history lives in the provider's CLAUDE_CONFIG_DIR"
     client = undefined;
     daemon = undefined;
     rmSync(tempRoot, { recursive: true, force: true });
-    if (prevClaudeConfigDir === undefined) {
-      delete process.env.CLAUDE_CONFIG_DIR;
-    } else {
-      process.env.CLAUDE_CONFIG_DIR = prevClaudeConfigDir;
-    }
   }, 60_000);
 
   async function startDaemon(
@@ -153,7 +148,10 @@ describe("daemon E2E - Claude history lives in the provider's CLAUDE_CONFIG_DIR"
   // No sign-in and no model call: the switch, the copy, the resume and the replay are all local.
   test.each([
     { name: "carries the native session to the target account", decline: null },
-    { name: "starts a new session when the target holds another transcript", decline: "diverged" },
+    {
+      name: "starts a new session when the target holds another transcript",
+      decline: "diverged",
+    },
     { name: "starts a new session when the target talks to another service", decline: "backend" },
   ])(
     "an account switch $name",

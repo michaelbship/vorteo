@@ -2837,6 +2837,8 @@ export const AgentProfileSwitchRequestMessageSchema = z.object({
   // snapshot names a `failedCarrySwitchId`. An older daemon ignores it and carries the session,
   // so clients send it only when `server_info.features` advertises it.
   recordedContext: z.boolean().optional(),
+  // The offer the owner selected. A later failed switch must require a new choice.
+  expectedSwitchId: z.string().optional(),
   dryRun: z.boolean().optional(),
   explanation: z.string().optional(),
   sourceScope: z
