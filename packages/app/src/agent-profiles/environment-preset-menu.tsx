@@ -2,7 +2,8 @@ import { pressedAccount, withPressedAccount } from "./internal/owner-account-cho
 import { isProviderSelectable, areProvidersDetecting } from "./provider-availability";
 import { resolveProviderType } from "@getpaseo/protocol/provider-preferences";
 import { profileLaunchSummary, sharedChoiceState } from "./shared-choices";
-import { defaultProfile } from "./internal/default-profile";
+import { libraryStartProfile } from "./internal/default-profile";
+import { useLibraryStart } from "@/execution-installation/library-start";
 import {
   isSharedWorkflowProfile,
   sharedWorkflowProfileId,
@@ -58,6 +59,7 @@ function supportsEnvironmentSelection(profiles: AgentProfilePicker): boolean {
 }
 
 export function EnvironmentPresetMenu(props: EnvironmentPresetMenuProps) {
+  const libraryStart = useLibraryStart();
   const [inspectedServerId, setServerId] = useState(props.serverId);
   const serverId = props.profiles.selectEnvironment ? props.serverId : inspectedServerId;
   const selectEnvironment = useCallback(
@@ -257,10 +259,11 @@ export function EnvironmentPresetMenu(props: EnvironmentPresetMenuProps) {
             account?.rows.some((row) => row.id === profile.id) &&
             !sharedChoiceState({ profile, choices: {}, entry }).unavailable,
         );
-        // The library's default profile when it fits this account, else the first that fits.
+        // The shared list's one default when it fits this account, else the first that fits in
+        // the list's order; never a per-provider group default (libraryStartProfile).
         // KNOWN-LIMITATION(account-default-profiles-ignored): a stored per-account default is
         // ignored; see providerDefaultProfile in composer/agent-controls.
-        const profile = defaultProfile(compatible);
+        const profile = libraryStartProfile(compatible, libraryStart);
         // The owner pressed this account: mark it so the launch carries the choice.
         if (profile) apply(profile.id, { provider, chosenByOwner: true });
         // No saved profile fits this account (a gateway whose catalog lacks their models, say):
@@ -290,6 +293,7 @@ export function EnvironmentPresetMenu(props: EnvironmentPresetMenuProps) {
       entries,
       definitions,
       accountDefaultsReady,
+      libraryStart,
       props.profiles,
       apply,
     ],
