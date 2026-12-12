@@ -1,9 +1,20 @@
+import { SYSTEM_ERROR_ROW_PREFIX } from "./system-error-row.js";
+
 export class ProviderQuotaExhaustedError extends Error {
   readonly code = "quota_exhausted";
   constructor(message: string) {
     super(message);
     this.name = "ProviderQuotaExhaustedError";
   }
+}
+
+/**
+ * The conversation row for a turn that stopped at a usage limit, as the daemon records it live:
+ * `appendSystemErrorTimelineMessage` over `formatTurnFailedMessage` for a `quota_exhausted`
+ * failure. Clients draw this row as the usage-limit line, so a rebuilt stop must match it.
+ */
+export function usageLimitStopRowText(error: string): string {
+  return `${SYSTEM_ERROR_ROW_PREFIX} ${error.trim()}\n\ncode: quota_exhausted`;
 }
 
 /** Inspect terminal provider errors only. Assistant and tool output can quote the same words. */

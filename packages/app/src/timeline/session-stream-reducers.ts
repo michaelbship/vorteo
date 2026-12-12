@@ -1,5 +1,6 @@
 import type { AgentTimelineItem } from "@getpaseo/protocol/agent-types";
 import type { AgentStreamEventPayload } from "@getpaseo/protocol/messages";
+import { isSystemErrorRow } from "@/agent-stream/quota-notice";
 import { selectAgentTimelineState, useSessionStore } from "@/stores/session-store";
 import type { AssistantMessageItem, StreamItem, TodoEntry } from "@/types/stream";
 import type { TurnLivenessTransition } from "@/timeline/turn-liveness";
@@ -701,6 +702,10 @@ function mergePrependedCanonicalTail(olderTail: StreamItem[], currentTail: Strea
   if (identityMerge) return identityMerge;
 
   if (olderLast?.kind !== "assistant_message" || currentFirst?.kind !== "assistant_message") {
+    return [...olderTail, ...currentTail];
+  }
+
+  if (isSystemErrorRow(olderLast) || isSystemErrorRow(currentFirst)) {
     return [...olderTail, ...currentTail];
   }
 

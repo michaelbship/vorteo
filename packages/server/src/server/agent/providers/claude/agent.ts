@@ -40,6 +40,7 @@ import {
   verifyFactoryReviewInit,
 } from "./factory-review.js";
 import { validateProviderOptions } from "../../provider-options.js";
+import { usageLimitStopRowText } from "../../quota-error.js";
 import type { ChildProcess } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
@@ -4770,6 +4771,9 @@ class ClaudeAgentSession implements AgentSession {
     const unproductive =
       message.subtype !== "success" || message.is_error || message.usage?.output_tokens === 0;
     if (!limit.stopped && !unproductive) return false;
+    // The stop reports Claude Code's limit sentence itself. Left held, the sentence would be
+    // shown as an ordinary reply by the next turn Claude starts by itself.
+    this.withheldErrorReply = [];
     const resultText =
       message.subtype === "success" && typeof message.result === "string"
         ? message.result.trim()
@@ -7629,6 +7633,10 @@ function convertClaudeHistoryEntryPreamble(
   if (entry.isCompactSummary) {
     return { shortCircuit: [] };
   }
+  const limitStop = readUsageLimitStopHistoryItem(entry);
+  if (limitStop) {
+    return { shortCircuit: [limitStop] };
+  }
   if (entry.type === "user" && isSyntheticHistoryUserEntry(entry)) {
     return { shortCircuit: [] };
   }
@@ -7656,6 +7664,32 @@ function convertClaudeHistoryEntryPreamble(
   }
 
   return { proceed: { content } };
+}
+
+/**
+ * Claude Code stores a usage-limit stop as a synthetic, zero-token assistant reply flagged as a
+ * rate-limit API error. Use the live quota stop format when converting that record from the
+ * transcript. The provider flags distinguish a stop from a reply quoting the same words.
+ */
+function readUsageLimitStopHistoryItem(entry: ClaudeHistoryEntry): AgentTimelineItem | null {
+  if (entry.type !== "assistant" || entry.isApiErrorMessage !== true) return null;
+  if (entry.error !== "rate_limit") return null;
+  const content = entry.message?.content;
+  const blocks = Array.isArray(content) ? content : [content];
+  const text = blocks
+    .map((block) =>
+      typeof block === "string" ? block : readTrimmedString(toObjectRecord(block)?.text),
+    )
+    .filter(Boolean)
+    .join("\n")
+    .trim();
+  if (!text) return null;
+  const messageId = readTrimmedString(entry.uuid);
+  return {
+    type: "assistant_message",
+    text: usageLimitStopRowText(text),
+    ...(messageId ? { messageId } : {}),
+  };
 }
 
 function isProviderImageMessage(item: AgentTimelineItem): boolean {

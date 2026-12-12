@@ -70,6 +70,7 @@ import type { AgentToolResult } from "@getpaseo/plugin/server";
 import type { RuntimeCleanupCandidate } from "./idle-runtime-cleanup/index.js";
 import { ensureAgentLoaded } from "./agent-loading.js";
 import { projectTimelineRows, type ProjectedTimelineRow } from "./timeline-projection.js";
+import { SYSTEM_ERROR_ROW_ID_PREFIX, SYSTEM_ERROR_ROW_PREFIX } from "./system-error-row.js";
 import type { PluginLifecycle } from "../plugins/lifecycle/index.js";
 import { describeHookAgent, publishAgentStream } from "../plugins/lifecycle/index.js";
 import type { PluginSessionOpenRequest } from "@getpaseo/plugin/server";
@@ -1025,8 +1026,6 @@ interface AgentMetadataPatch {
   title?: string;
   labels?: AgentLabelPatch;
 }
-
-const SYSTEM_ERROR_PREFIX = "[System Error]";
 
 function normalizePersistenceForConfig(
   handle: AgentPersistenceHandle | null,
@@ -11141,13 +11140,18 @@ export class AgentManager {
       return;
     }
 
-    const text = `${SYSTEM_ERROR_PREFIX} ${normalized}`;
+    const text = `${SYSTEM_ERROR_ROW_PREFIX} ${normalized}`;
     const lastItem = await this.getLastItemFromStores(agent.id);
     if (lastItem?.type === "assistant_message" && lastItem.text === text) {
       return;
     }
 
-    const item: AgentTimelineItem = { type: "assistant_message", text };
+    // Preserve a distinct row identity when timelines are rebuilt or combined across sessions.
+    const item: AgentTimelineItem = {
+      type: "assistant_message",
+      text,
+      messageId: `${SYSTEM_ERROR_ROW_ID_PREFIX}${randomUUID()}`,
+    };
     const row = this.recordTimeline(agent.id, item);
     this.dispatchStream(
       agent.id,
