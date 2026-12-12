@@ -186,6 +186,7 @@ export function toAgentPayload(
     cwd: agent.cwd,
     ...(agent.workspaceId ? { workspaceId: agent.workspaceId } : {}),
     model: agent.config.model ?? null,
+    ...defaultModelField(agent.config),
     thinkingOptionId,
     effectiveThinkingOptionId,
     ...(runtimeInfo ? { runtimeInfo } : {}),
@@ -309,6 +310,7 @@ export function buildStoredAgentPayload(
     cwd: record.cwd,
     ...(record.workspaceId ? { workspaceId: record.workspaceId } : {}),
     model: record.config?.model ?? null,
+    ...defaultModelField(record.config),
     thinkingOptionId: record.config?.thinkingOptionId ?? null,
     effectiveThinkingOptionId: resolveEffectiveThinkingOptionId({
       runtimeInfo,
@@ -530,6 +532,11 @@ function buildSerializableConfig(config: AgentSessionConfig): SerializableAgentC
   return Object.keys(serializable).length ? serializable : null;
 }
 
+/** The default an imported thread was given, sent only when there is one. */
+function defaultModelField(config: { defaultModelId?: string } | null | undefined) {
+  return config?.defaultModelId ? { defaultModelId: config.defaultModelId } : {};
+}
+
 /** Launch and quota state set by the daemon rather than by the agent's provider settings. */
 function copyLaunchState(config: AgentSessionConfig, serializable: SerializableAgentConfig): void {
   if (config.profileLaunch) serializable.profileLaunch = config.profileLaunch;
@@ -543,6 +550,7 @@ function copyLaunchState(config: AgentSessionConfig, serializable: SerializableA
   if (config.toolAccess === "none") serializable.toolAccess = "none";
   if (config.factoryCodexBoundary) serializable.factoryCodexBoundary = config.factoryCodexBoundary;
   if (config.factoryReviewHead) serializable.factoryReviewHead = config.factoryReviewHead;
+  if (config.defaultModelId) serializable.defaultModelId = config.defaultModelId;
 }
 
 function sanitizePendingPermissions(

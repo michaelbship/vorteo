@@ -1,4 +1,5 @@
 import pino from "pino";
+import { ClaudeAuthenticationError } from "./providers/claude/authentication.js";
 import { homedir } from "node:os";
 import { resolve } from "node:path";
 import { describe, expect, test, vi } from "vitest";
@@ -617,6 +618,36 @@ describe("ProviderSnapshotManager public surface", () => {
       expect(entry.error).toMatch(/after 1ms/);
     } finally {
       manager.destroy();
+    }
+  });
+
+  test("rechecks an expired Host credential error on a provider read", async () => {
+    const expiresAt = Date.parse("2026-11-30T00:10:00Z");
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(expiresAt - 1);
+    const isAvailable = vi
+      .fn()
+      .mockRejectedValueOnce(
+        new ClaudeAuthenticationError("HOST_CREDENTIAL_UNAVAILABLE", expiresAt),
+      )
+      .mockRejectedValueOnce(new ClaudeAuthenticationError("SIGN_IN_REQUIRED"));
+    const manager = new ProviderSnapshotManager({
+      logger: createTestLogger(),
+      extraClients: { claude: createExtraClient("claude", { isAvailable }) },
+    });
+    try {
+      await expect(manager.getProvider({ provider: "claude", wait: true })).resolves.toMatchObject({
+        status: "error",
+        hostCredentialUnavailable: true,
+        hostGrantExpiresAt: expiresAt,
+      });
+      vi.setSystemTime(expiresAt);
+      const expired = await manager.getProvider({ provider: "claude", wait: true });
+      expect(expired).not.toHaveProperty("hostCredentialUnavailable");
+      expect(isAvailable).toHaveBeenCalledTimes(2);
+    } finally {
+      manager.destroy();
+      vi.useRealTimers();
     }
   });
 
