@@ -204,6 +204,10 @@ Host agents run as the owner's account, so the ownership, mode and link checks s
 
 #### Release updates
 
+In **Settings → System → Installation preferences**, choose an **Installation wait limit** of 1, 6 or 24 hours, or **Off**. The default is 24 hours. The limit applies to current and future Host and Dev waits before dispatch. The coordinator saves the start of each wait across restarts. A change in the reported work or the reason for waiting starts a new interval. Builds, dispatched restarts, handoffs and rollbacks keep their own safeguards.
+
+During a safe pause, **Cancel remaining steps** keeps completed work and stops this upgrade. **Defer Dev** finishes the Host upgrade and schedules Dev to catch up when online and idle. A wait that expires releases the upgrade queue and leaves a notice with **Retry** in Installation status. Retrying a Host wait requires another approval and snapshot. After a newer Host installation, request a fresh upgrade even if a rollback restored the original commit. Retrying Dev verifies the installed target and waits for idle without reinstalling the Host. Older coordinators omit these controls.
+
 Each installation has an update policy in `<stateDir>/update-policy.json`, edited in Settings: mode `manual` (the default) or `automatic`, and channel `stable` (the default) or `beta`, which also follows stable releases. A minute after the coordinator starts, hourly, and whenever the policy changes, it reads the repository's GitHub Releases and picks the newest installable release on the channel (published, not a draft, with `install.sh`) whose version is above the version in the selected Host release's `package.json`. It offers that release as a pending upgrade carrying the notes' summary, security flag and Factory charter changes ([release notes](release.md#public-release-summaries)).
 
 - One offer per release. A newer release, or a channel change, withdraws an unanswered offer. A release the owner declined, installed or that failed is not offered again; the owner can still start it from Settings.

@@ -918,6 +918,7 @@ export function createReleaseUpgradeRuntime(input: {
     currentCommit,
     // `updates` is created below from these ports; it exists before any upgrade runs.
     automaticAllowed: () => updates?.policy().mode === "automatic",
+    waitLimit: () => (updates ? updates.waitLimit() : "24h"),
     directHost: directHostUpgrades(config),
     async busy(target) {
       try {
@@ -1506,7 +1507,12 @@ export function createReleaseUpgradeRuntime(input: {
           : null,
         container: managedDev(config),
         upgrades: upgrades?.list() ?? [],
-        ...(updates ? { policy: updates.policy(), check: updates.lastCheck() } : {}),
+        ...(updates
+          ? {
+              policy: { waitLimit: "24h" as const, ...updates.policy() },
+              check: updates.lastCheck(),
+            }
+          : {}),
         // Issue #639: `acknowledge` also dismisses a failed upgrade that was not automatic.
         acknowledgesFailures: true,
       };

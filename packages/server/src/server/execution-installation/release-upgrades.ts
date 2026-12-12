@@ -22,6 +22,7 @@ import {
   type UpgradeDecision,
   type UpgradeStep,
   type UpgradeStepName,
+  type UpgradeWaitLimit,
 } from "@getpaseo/protocol/installation-upgrades";
 import { writePrivateFileAtomicSync } from "../private-files.js";
 import type { HandoffOutcome } from "./coordinator-handoff.js";
@@ -144,12 +145,17 @@ export interface UpgradeJournal {
 }
 
 // A deferred upgrade can become active again long after its original request.
-// Keep the latest success and active work in their original order within the cap.
+// Preserve the latest Host change as well as the latest success. A later Dev
+// failure can leave them on different records, and rollback depends on ordering.
 function retainedUpgrades(records: UpgradeRecord[]): UpgradeRecord[] {
   if (records.length <= RETAINED_UPGRADES) return records;
   const installed = records.findLast((record) => record.status === "succeeded");
-  const pinned = (record: UpgradeRecord) => record === installed || upgradeIsActive(record);
-  const keep = new Set(records.filter(pinned));
+  const applied = records.findLast((record) => hostStep(record)?.status === "succeeded");
+  const retry = records.findLast((record) => record.status === "failed" && record.safeWait);
+  const keep = new Set(records.filter(upgradeIsActive));
+  if (installed) keep.add(installed);
+  if (applied) keep.add(applied);
+  if (retry) keep.add(retry);
   for (let index = records.length - 1; index >= 0 && keep.size < RETAINED_UPGRADES; index--)
     keep.add(records[index]);
   return records.filter((record) => keep.has(record));
@@ -208,6 +214,7 @@ export interface UpgradePorts {
   fetchRelease(upgrade: UpgradeJob): Promise<void>;
   /** False once the owner has turned automatic updates off. */
   automaticAllowed(): boolean;
+  waitLimit?(): UpgradeWaitLimit | null;
   /** True when the installer engine, not a restart-queue source update, restarts the Host. */
   directHost: boolean;
   /**
@@ -264,8 +271,14 @@ export interface UpgradePorts {
   logDevTopologyWarning?(detail: string): void;
 }
 
+type SafeWait = NonNullable<UpgradeJob["safeWait"]>;
 type StepResult =
-  | { status: "waiting"; detail?: string; private?: Partial<UpgradePrivate> }
+  | {
+      status: "waiting";
+      pause?: SafeWait["reason"];
+      detail?: string;
+      private?: Partial<UpgradePrivate>;
+    }
   | {
       status: Exclude<UpgradeStep["status"], "pending" | "running">;
       detail: string;
@@ -398,6 +411,116 @@ abstract class UpgradePipeline<Ports extends UpgradePorts = UpgradePorts> {
     return null;
   }
 
+  // Only a completed poll can authorize a stop. A previous poll's revision
+  // cannot cancel a concurrent build, handoff, replacement or rollback.
+  private stopWait(
+    record: UpgradeRecord,
+    action: "cancel-remaining" | "defer-dev" | "expire",
+  ): UpgradeJob {
+    const wait = record.safeWait;
+    if (
+      !wait ||
+      record.status !== "running" ||
+      (action !== "expire" && this.draining) ||
+      (action === "defer-dev" && wait.step !== "dev") ||
+      !record.steps.some((step) => step.name === wait.step && step.status === "running")
+    )
+      throw new RestartRequestError("The step is no longer paused. Refresh and try again.");
+    const defer = action === "defer-dev";
+    const expired = action === "expire";
+    let detail = "Remaining steps cancelled. Completed steps were kept.";
+    if (defer) detail = "Dev deferred. It will update when online and idle.";
+    if (expired)
+      detail =
+        "Installation wait expired. Completed steps were kept. Retry from Installation status.";
+    const finishedAt = this.ports.now().toISOString();
+    return this.projectJob(
+      this.save(record, {
+        status: (
+          { expire: "failed", "defer-dev": "succeeded", "cancel-remaining": "cancelled" } as const
+        )[action],
+        detail,
+        safeWait: expired ? wait : undefined,
+        deferredDev: defer ? "offline" : undefined,
+        private: {
+          ...record.private,
+          ...FORGET_DEV_BUILD,
+          devImage: undefined,
+          devPreviousImage: undefined,
+        },
+        steps: record.steps.map((step) => {
+          if (step.status === "pending") return { ...step, status: "skipped", detail: "Not run." };
+          if (step.status !== "running") return step;
+          return { ...step, status: expired ? "failed" : "skipped", detail, finishedAt };
+        }),
+      }),
+    );
+  }
+
+  private retryWait(record: UpgradeRecord): UpgradeJob {
+    if (record.status !== "failed" || !record.safeWait || this.draining)
+      throw new RestartRequestError("This wait cannot be retried now.");
+    this.refuseActive();
+    this.refuseConflict();
+    // A rollback can restore the same commit without restoring the old
+    // request's position in the installation history.
+    const lastInstall = this.records.findLastIndex((job) => hostStep(job)?.status === "succeeded");
+    if (this.records.indexOf(record) < lastInstall)
+      throw new RestartRequestError(
+        "A later installation replaced this upgrade. Request a new upgrade.",
+      );
+    if (record.safeWait.step === "dev") {
+      if (this.devTargetBlocker({ ...record, deferredDev: "resuming" }))
+        throw new RestartRequestError("Verify the installed Host target before retrying Dev.");
+      return this.projectJob(
+        this.save(record, {
+          status: "running",
+          safeWait: undefined,
+          deferredDev: "resuming",
+          restart: "after-work",
+          detail: "Retrying Dev after current work finishes.",
+          steps: record.steps.map((step) =>
+            step.name === "dev" ? { name: "dev", status: "pending", detail: "" } : step,
+          ),
+        }),
+      );
+    }
+    // A pre-Host timeout must pass normal admission, snapshot and approval again.
+    if (
+      record.safeWait.step !== "host" ||
+      !record.previousCommit ||
+      this.ports.currentCommit() !== record.previousCommit
+    )
+      throw new RestartRequestError("The Host changed. Request a new upgrade.");
+    return this.projectJob(
+      this.save(record, {
+        createdAt: this.ports.now().toISOString(),
+        status: "pending",
+        approvedAt: undefined,
+        restart: undefined,
+        safeWait: undefined,
+        deferredDev: undefined,
+        snapshotId: undefined,
+        private: {},
+        ...(isReleaseUpgrade(record)
+          ? { origin: "owner" as const, automatic: undefined, acknowledgedAt: undefined }
+          : {}),
+        detail: "Review the upgrade before retrying.",
+        steps: UPGRADE_STEPS.map((name) => ({ name, status: "pending", detail: "" })),
+      }),
+    );
+  }
+
+  private waitDecision(record: UpgradeRecord): "hold" | "expire" | "continue" {
+    const wait = record.safeWait;
+    if (!wait || wait.step === "coordinator") return "continue";
+    const limit = this.ports.waitLimit ? this.ports.waitLimit() : "24h";
+    if (limit === null) return "hold";
+    if (limit === "off") return "continue";
+    const elapsed = this.ports.now().getTime() - Date.parse(wait.since);
+    return elapsed >= Number.parseInt(limit, 10) * 3600000 ? "expire" : "continue";
+  }
+
   protected decideJob(
     id: string,
     revision: string,
@@ -407,6 +530,16 @@ abstract class UpgradePipeline<Ports extends UpgradePorts = UpgradePorts> {
     if (!record) throw new RestartRequestError("Upgrade not found");
     if (record.revision !== revision)
       throw new RestartRequestError("The upgrade changed. Review it again.");
+    if (decision === "cancel-remaining" || decision === "defer-dev")
+      return this.stopWait(record, decision);
+    if (decision === "retry-wait") return this.retryWait(record);
+    return this.standardDecision(record, decision);
+  }
+
+  private standardDecision(
+    record: UpgradeRecord,
+    decision: UpgradeDecision["decision"],
+  ): UpgradeJob {
     const now = this.ports.now().toISOString();
     if (
       (decision === "approve" || decision === "approve-after-work") &&
@@ -435,7 +568,11 @@ abstract class UpgradePipeline<Ports extends UpgradePorts = UpgradePorts> {
       record.restart === "after-work"
     )
       return this.projectJob(
-        this.save(record, { restart: "now", detail: "The owner chose to install now." }),
+        this.save(record, {
+          restart: "now",
+          safeWait: undefined,
+          detail: "The owner chose to install now.",
+        }),
       );
     // The owner dismisses a finished automatic upgrade's notice, or any failed upgrade from
     // System Health (#639). Agents never reach this route: release upgrades are owner-only.
@@ -470,6 +607,7 @@ abstract class UpgradePipeline<Ports extends UpgradePorts = UpgradePorts> {
     if (installed === null)
       return {
         status: "waiting",
+        pause: "revision",
         detail: "Waiting to verify the installed Host revision before updating Dev.",
       };
     const job = this.projectJob(record);
@@ -552,6 +690,12 @@ abstract class UpgradePipeline<Ports extends UpgradePorts = UpgradePorts> {
 
   private async advance(input: UpgradeRecord): Promise<boolean> {
     let record = input;
+    const decision = this.waitDecision(record);
+    if (decision === "hold") return false;
+    if (decision === "expire") {
+      this.stopWait(record, "expire");
+      return false;
+    }
     if (record.status === "approved")
       record = this.save(record, { status: "running", detail: "Upgrade running." });
     const index = record.steps.findIndex((step) => !this.finished(step));
@@ -576,15 +720,7 @@ abstract class UpgradePipeline<Ports extends UpgradePorts = UpgradePorts> {
     const latest = this.records.find((item) => item.id === record.id) ?? record;
     const privateState = { ...latest.private, ...result.private };
     if (result.status === "waiting") {
-      // The drain runs every few seconds; a wait that changed nothing is not rewritten.
-      if (!result.private && (!result.detail || result.detail === latest.steps[index]?.detail))
-        return false;
-      this.save(latest, {
-        private: privateState,
-        ...(result.detail
-          ? { steps: this.stepsWith(latest, index, { detail: result.detail }) }
-          : {}),
-      });
+      this.recordWait(latest, index, result);
       return false;
     }
     const steps = this.stepsWith(latest, index, {
@@ -594,6 +730,7 @@ abstract class UpgradePipeline<Ports extends UpgradePorts = UpgradePorts> {
     });
     const failed = result.status === "failed" || result.status === "rolled-back";
     this.save(latest, {
+      safeWait: undefined,
       // A failure skips the steps that would use and drop these keys.
       private: failed ? { ...privateState, ...FORGET_DEV_BUILD } : privateState,
       steps: failed ? this.skipRemaining(steps, index) : steps,
@@ -602,6 +739,35 @@ abstract class UpgradePipeline<Ports extends UpgradePorts = UpgradePorts> {
       ...(failed ? { status: "failed", detail: result.detail } : {}),
     });
     return !failed;
+  }
+
+  private recordWait(
+    record: UpgradeRecord,
+    index: number,
+    result: Extract<StepResult, { status: "waiting" }>,
+  ) {
+    const step = record.steps[index];
+    let safeWait: SafeWait | undefined;
+    if (
+      result.pause &&
+      (step.name === "host" || step.name === "dev" || step.name === "coordinator")
+    ) {
+      safeWait =
+        record.safeWait?.reason === result.pause && step.detail === result.detail
+          ? record.safeWait
+          : { step: step.name, reason: result.pause, since: this.ports.now().toISOString() };
+    }
+    if (
+      safeWait === record.safeWait &&
+      !result.private &&
+      (!result.detail || result.detail === step.detail)
+    )
+      return;
+    this.save(record, {
+      safeWait,
+      private: { ...record.private, ...result.private },
+      ...(result.detail ? { steps: this.stepsWith(record, index, { detail: result.detail }) } : {}),
+    });
   }
 
   private finished(step: UpgradeStep): boolean {
@@ -764,6 +930,12 @@ abstract class UpgradePipeline<Ports extends UpgradePorts = UpgradePorts> {
     return null;
   }
 
+  private clearWaitBeforeDispatch(record: UpgradeRecord): void {
+    if (!record.safeWait) return;
+    const latest = this.records.find((item) => item.id === record.id) ?? record;
+    if (latest.safeWait) this.save(latest, { safeWait: undefined });
+  }
+
   private async runHost(record: UpgradeRecord): Promise<StepResult> {
     const jobId = record.private.hostJobId;
     if (!jobId) {
@@ -817,10 +989,16 @@ abstract class UpgradePipeline<Ports extends UpgradePorts = UpgradePorts> {
       // The restart queue holds new work and waits on its own; the installer engine does not.
       if (record.restart === "after-work" && this.ports.directHost) {
         const busy = await this.ports.busy("host");
-        if (busy) return { status: "waiting", detail: `Waiting for current Host work: ${busy}` };
+        if (busy)
+          return {
+            status: "waiting",
+            pause: "work",
+            detail: `Waiting for current Host work: ${busy}`,
+          };
       }
       const stop = await this.beforeHostRestart(record);
       if (stop) return stop;
+      this.clearWaitBeforeDispatch(record);
       const created = await this.ports.requestHostUpdate(project(record));
       return {
         status: "waiting",
@@ -879,9 +1057,10 @@ abstract class UpgradePipeline<Ports extends UpgradePorts = UpgradePorts> {
           ? this.ports.hostReleaseCleanupRunning()
           : hostReleaseCleanupDeleting() !== null,
       });
-      if (wait) return { status: "waiting", detail: wait };
+      if (wait) return { status: "waiting", pause: "cleanup", detail: wait };
       // Record the launch before it happens: the helper restarts this process.
       const launched = this.save(record, {
+        safeWait: undefined,
         private: {
           ...state,
           coordinatorNext: next,
@@ -912,7 +1091,11 @@ abstract class UpgradePipeline<Ports extends UpgradePorts = UpgradePorts> {
       // Thrown before any swap (preparation or a build), so a retry can start over.
       const latest = this.records.find((item) => item.id === record.id) ?? record;
       if (latest.deferredDev === "resuming" && error instanceof SnapshotBusyError)
-        return { status: "waiting", detail: "Waiting for the current snapshot to finish." };
+        return {
+          status: "waiting",
+          pause: "snapshot",
+          detail: "Waiting for the current snapshot to finish.",
+        };
       if (!latest.private.devReplacing && (await this.offline())) return this.deferDev();
       this.save(latest, { private: { ...latest.private, ...forget } });
       throw error;
@@ -946,6 +1129,7 @@ abstract class UpgradePipeline<Ports extends UpgradePorts = UpgradePorts> {
       if (record.deferredDev === "resuming") {
         await this.ports.snapshotBeforeDev(project(record));
         record = this.save(this.records.find((item) => item.id === record.id) ?? record, {
+          safeWait: undefined,
           deferredDev: "prepared",
         });
         const afterSnapshot = this.devTargetBlocker(record);
@@ -986,7 +1170,12 @@ abstract class UpgradePipeline<Ports extends UpgradePorts = UpgradePorts> {
       const blocked = this.devTargetBlocker(record);
       if (blocked) return blocked;
       if (busy && (await this.offline())) return this.deferDev();
-      if (busy) return { status: "waiting", detail: `Waiting for current Dev work: ${busy}` };
+      if (busy)
+        return {
+          status: "waiting",
+          pause: "work",
+          detail: `Waiting for current Dev work: ${busy}`,
+        };
     }
     // A coordinator that restarted while Dev was being recreated checks what runs now.
     const resumed = state.devReplacing === true && (await this.ports.devImage()) === image;
@@ -1032,7 +1221,7 @@ abstract class UpgradePipeline<Ports extends UpgradePorts = UpgradePorts> {
             ([key, value]) => now.private[key as keyof UpgradePrivate] !== value,
           )
         )
-          this.save(now, { private: { ...now.private, ...changes } });
+          this.save(now, { safeWait: undefined, private: { ...now.private, ...changes } });
       },
     };
   }
@@ -1081,7 +1270,12 @@ abstract class UpgradePipeline<Ports extends UpgradePorts = UpgradePorts> {
       const blocked = this.devTargetBlocker(record);
       if (blocked) return blocked;
       if (busy && (await this.offline())) return this.deferDev();
-      if (busy) return { status: "waiting", detail: `Waiting for current Dev work: ${busy}` };
+      if (busy)
+        return {
+          status: "waiting",
+          pause: "work",
+          detail: `Waiting for current Dev work: ${busy}`,
+        };
     }
     // A coordinator that restarted mid-swap swaps again: the link can be repointed before
     // Dev's daemon restarted, and only the restart proves which release runs.

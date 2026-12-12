@@ -339,6 +339,11 @@ export class ReleaseUpdates {
     return this.current ?? DEFAULT_UPDATE_POLICY;
   }
 
+  // Startup drains may run before the saved policy is available.
+  waitLimit() {
+    return this.current ? (this.current.waitLimit ?? "24h") : null;
+  }
+
   lastCheck(): UpdateCheck {
     return this.last;
   }
@@ -430,7 +435,11 @@ export class ReleaseUpdates {
     // again. The owner can still start it from Settings.
     const seen = this.upgrades
       .list()
-      .some((item) => item.release === latest.release && item.status !== "cancelled");
+      .some(
+        (item) =>
+          item.release === latest.release &&
+          (item.status !== "cancelled" || item.steps.some((step) => step.startedAt)),
+      );
     if (seen) return;
     // A source upgrade or another coordinator job holds release upgrades off; the next check
     // offers the release once it ends. This is not a failed check.

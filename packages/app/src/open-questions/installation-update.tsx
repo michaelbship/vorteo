@@ -79,6 +79,10 @@ export function InstallationUpdateItem({
     [controlSize, showStatus],
   );
   const version = releaseVersionLabel(upgrade.release);
+  let notice = `Automatic update to ${version} failed: ${upgradeFailureDetail(upgrade)}`;
+  if (upgrade.status === "succeeded") notice = `Vorteo updated to ${version} automatically`;
+  if (upgrade.safeWait && upgrade.status === "failed")
+    notice = `Update to ${version} timed out. View status to retry.`;
   return (
     <View
       style={[styles.item, taskCardStyles.proseInset]}
@@ -99,11 +103,7 @@ export function InstallationUpdateItem({
       ) : null}
       {entry.kind === "notice" ? (
         <>
-          <Text style={styles.title}>
-            {upgrade.status === "succeeded"
-              ? `Vorteo updated to ${version} automatically`
-              : `Automatic update to ${version} failed: ${upgradeFailureDetail(upgrade)}`}
-          </Text>
+          <Text style={styles.title}>{notice}</Text>
           <UpgradeAcknowledgeButton statusButton={statusButton} client={client} upgrade={upgrade} />
         </>
       ) : null}
