@@ -13,6 +13,7 @@ import type {
 import {
   claudeConfigRoots,
   inventorySkills,
+  missing,
   readPackage,
   skillMetadata,
   skillRoots,
@@ -39,8 +40,15 @@ interface SkillCaptureOptions {
 }
 const INHERITED_SKILLS: SkillPolicy = { mode: "inherit", include: [], exclude: [] };
 
+// Keep local replacements out of persisted config so every reopening rechecks the original selectors.
+const localSkillSnapshots = new WeakMap<AgentSessionConfig, LocalSkillSnapshot>();
+
 export function sessionSkillSnapshot(config: AgentSessionConfig): SkillSnapshot | undefined {
-  return config.skillSnapshot ?? config.profileLaunch?.skillSnapshot;
+  return (
+    localSkillSnapshots.get(config)?.snapshot ??
+    config.skillSnapshot ??
+    config.profileLaunch?.skillSnapshot
+  );
 }
 
 function installationCandidates(
@@ -84,6 +92,7 @@ async function prepareSkillSelection(
 ) {
   const launch = config.profileLaunch;
   const policy = launch?.profile.skillPolicy ?? INHERITED_SKILLS;
+  localSkillSnapshots.delete(config);
   delete config.skillSnapshot;
   if (launch) delete launch.skillSnapshot;
   if (!options.installation && !isRestricted(policy)) return null;
@@ -183,64 +192,248 @@ export async function captureSkillPolicy(
   else if (launch) launch.skillSnapshot = snapshot;
 }
 
+type FrozenSkill = SkillSnapshot["skills"][number];
+
+interface SkillSnapshotLogger {
+  warn(details: Record<string, unknown>, message: string): void;
+}
+
+interface VerifySkillSnapshotOptions {
+  claudeConfigDir?: string;
+  logger?: SkillSnapshotLogger;
+}
+
+interface LocalSkillSnapshot {
+  snapshot: SkillSnapshot;
+  pending: FrozenSkill[];
+}
+
+interface ResolvedSkillSnapshot extends LocalSkillSnapshot {
+  dropped: string[];
+}
+
+const remappedClaudeSkills = new WeakSet<FrozenSkill>();
+
 export async function verifySkillSnapshot(
   config: AgentSessionConfig,
-  options: { claudeConfigDir?: string } = {},
+  options: VerifySkillSnapshotOptions = {},
 ): Promise<string[] | undefined> {
-  const launch = config.profileLaunch;
-  const snapshot = sessionSkillSnapshot(config);
-  if (!snapshot && !isRestricted(launch?.profile.skillPolicy)) return undefined;
-  if (!snapshot)
+  const recorded = sessionSkillSnapshot(config);
+  if (!recorded && !isRestricted(config.profileLaunch?.profile.skillPolicy)) return undefined;
+  if (!recorded)
     throw new SkillLibraryError(
       "missing_snapshot",
       "This restricted task has no verified skill snapshot. Recreate it with the reviewed profile.",
     );
+
+  const provider = recorded.provider;
+  let inventory: Promise<SkillInventory> | undefined;
+  function currentInventory(): Promise<SkillInventory> {
+    return (inventory ??= inventorySkills({
+      cwd: config.cwd,
+      claudeConfigDir: options.claudeConfigDir,
+      provider,
+    }));
+  }
+
+  const resolved = await resolveSkillSnapshot(config, recorded, async (skill) => {
+    const current = await currentInventory();
+    const copy = current.skills.find(
+      (candidate) =>
+        candidate.sha256 === skill.sha256 &&
+        candidate.name === skill.name &&
+        candidate.providers.includes(recorded.provider) &&
+        !candidate.issues.length,
+    );
+    if (current.roots.some((root) => root.status === "error"))
+      throw incompleteSkillDiscovery(skill.name);
+    if (copy) return copy.resolvedPath ?? copy.path;
+    for (const candidate of current.skills) {
+      if (!candidate.issues.length) continue;
+      const names = await claimedNames(candidate);
+      if (!names || names.includes(skill.name)) throw incompleteSkillDiscovery(skill.name);
+    }
+    return undefined;
+  });
+
+  const { snapshot } = resolved;
+  let builtins = snapshot.builtins ?? [];
+  if (snapshot.provider === "claude" && (snapshot.skills.length || builtins.length)) {
+    builtins = await verifyClaudeSelectors(
+      config,
+      recorded,
+      snapshot,
+      await currentInventory(),
+      options,
+    );
+  }
+  applySkillSnapshot(config, recorded, resolved, options.logger);
+  return [...new Set([...snapshot.skills.map((skill) => skill.name), ...builtins])];
+}
+
+async function verifyClaudeSelectors(
+  config: AgentSessionConfig,
+  recorded: SkillSnapshot,
+  snapshot: SkillSnapshot,
+  current: SkillInventory,
+  options: VerifySkillSnapshotOptions,
+): Promise<string[]> {
+  let builtins = snapshot.builtins ?? [];
+  const baselineRoots = await skillRoots(os.homedir(), config.cwd);
+  const claudeRoots = baselineRoots.filter((root) => root.providers.includes("claude"));
+  if (options.claudeConfigDir) claudeRoots.push(...claudeConfigRoots(options.claudeConfigDir));
+  if (builtins.length) {
+    // A package or command that claims a built-in name is enabled by the same selector.
+    const claimed = await claimedSkillNames(current, claudeRoots);
+    builtins = claimed ? builtins.filter((name) => !claimed.has(name)) : [];
+  }
+
+  const remapped = snapshot.skills.filter(
+    (skill) => remappedClaudeSkills.has(skill) || !recorded.skills.includes(skill),
+  );
+  await verifyRemappedClaudeSelectors(remapped, current, claudeRoots);
+
+  // For packages with a retained launch-time selector, keep the original verification scope.
+  const baseline = baselineRoots.map((root) => root.path);
+  for (const candidate of current.skills) {
+    if (!candidate.providers.includes("claude")) continue;
+    if (!baseline.some((root) => candidate.path.startsWith(root + path.sep))) continue;
+    const selected = snapshot.skills.find((skill) => skill.name === candidate.name);
+    if (selected && candidate.sha256 !== selected.sha256)
+      throw new SkillLibraryError(
+        "ambiguous_skill",
+        `Provider selector ${candidate.name} now refers to a different package. Review the profile before continuing.`,
+      );
+  }
+  for (const skill of remapped) remappedClaudeSkills.add(skill);
+  return builtins;
+}
+
+async function verifyRemappedClaudeSelectors(
+  remapped: FrozenSkill[],
+  current: SkillInventory,
+  roots: SkillRoot[],
+): Promise<void> {
+  const first = remapped[0];
+  if (!first) return;
+  const commands = await commandNames(roots);
+  if (!commands || current.roots.some((root) => root.status === "error"))
+    throw incompleteSkillDiscovery(first.name);
+  const selected = new Map(remapped.map((skill) => [skill.name, skill.sha256]));
+  for (const name of commands) {
+    if (selected.has(name)) throw ambiguousClaudeSkill(name);
+  }
+  for (const candidate of current.skills) {
+    if (!candidate.providers.includes("claude")) continue;
+    const names = await claimedNames(candidate);
+    if (!names) throw incompleteSkillDiscovery(first.name);
+    for (const name of names) {
+      const hash = selected.get(name);
+      if (!hash) continue;
+      if (candidate.issues.length) throw incompleteSkillDiscovery(name);
+      if (hash !== candidate.sha256) throw ambiguousClaudeSkill(name);
+    }
+  }
+}
+
+function incompleteSkillDiscovery(name: string): SkillLibraryError {
+  return new SkillLibraryError(
+    "incomplete_inventory",
+    `Skill discovery is incomplete. Retry before changing the selection for ${name}.`,
+  );
+}
+
+function ambiguousClaudeSkill(name: string): SkillLibraryError {
+  return new SkillLibraryError(
+    "ambiguous_skill",
+    `Cannot verify that provider selector ${name} refers only to its recorded package. Review the profile before continuing.`,
+  );
+}
+
+/** Verify recorded content and resolve missing paths in the provider's own discovery context. */
+export async function resolveSkillSnapshot(
+  config: AgentSessionConfig,
+  snapshot: SkillSnapshot,
+  findCopy: (skill: FrozenSkill, phase: "recorded" | "pending") => Promise<string | undefined>,
+): Promise<ResolvedSkillSnapshot> {
+  const restricted = isRestricted(config.profileLaunch?.profile.skillPolicy);
+  const skills: FrozenSkill[] = [];
+  const dropped: string[] = [];
+  const pending: FrozenSkill[] = [];
+  const retryOnRefresh = snapshot.provider === "codex";
+  let changed = false;
   for (const skill of snapshot.skills) {
-    if ((await readPackage(skill.path)).hash !== skill.sha256)
+    const hash = await readPackage(skill.path).then(
+      (pkg) => pkg.hash,
+      (error: unknown) => {
+        if (missing(error)) return null;
+        throw error;
+      },
+    );
+    if (hash === skill.sha256) {
+      skills.push(skill);
+      continue;
+    }
+    if (hash !== null)
       throw new SkillLibraryError(
         "skill_changed",
         `Skill ${skill.name} changed after launch. Restore its recorded version or recreate this task.`,
       );
-  }
-  let builtins = snapshot.builtins ?? [];
-  if (snapshot.provider === "claude" && (snapshot.skills.length || builtins.length)) {
-    const current = await inventorySkills({
-      cwd: config.cwd,
-      claudeConfigDir: options.claudeConfigDir,
-    });
-    // A package that later claims a built-in name would be enabled by that name, so the
-    // name is turned off instead of admitting an unverified package. Plugin skills claim
-    // their bare name, which Claude's allowlist matches as a ":name" suffix. If any root
-    // could not be read, a claim may be hidden, so no built-ins are kept.
-    const baselineRoots = await skillRoots(os.homedir(), config.cwd);
-    if (builtins.length) {
-      const claudeRoots = [
-        ...baselineRoots,
-        ...(options.claudeConfigDir ? claudeConfigRoots(options.claudeConfigDir) : []),
-      ].filter((root) => root.providers.includes("claude"));
-      const claimed = await claimedSkillNames(current, claudeRoots);
-      builtins = claimed ? builtins.filter((name) => !claimed.has(name)) : [];
+
+    changed = true;
+    const copy = await findCopy(skill, "recorded");
+    if (copy) {
+      skills.push({ ...skill, path: copy });
+      continue;
     }
-    // Config-folder roots join the inventory only to find claims on built-in names; the
-    // package selector check keeps its earlier scope.
-    const baseline = baselineRoots.map((root) => root.path);
-    const packaged = current.skills.filter((skill) =>
-      baseline.some((root) => skill.path.startsWith(root + path.sep)),
+    if (restricted)
+      throw new SkillLibraryError(
+        "skill_not_installed",
+        `Skill ${skill.name} was recorded on another computer and is not installed here; recreate the task or install it.`,
+      );
+    dropped.push(skill.name);
+    if (retryOnRefresh) pending.push(skill);
+  }
+
+  // Codex can update its filter on the same connection as catalog visibility changes.
+  // Claude's allowlist belongs to its running query, so it retries omissions on reopen.
+  for (const skill of localSkillSnapshots.get(config)?.pending ?? []) {
+    const copy = await findCopy(skill, "pending");
+    if (copy) {
+      skills.push({ ...skill, path: copy });
+      changed = true;
+    } else {
+      pending.push(skill);
+    }
+  }
+  return { snapshot: changed ? { ...snapshot, skills } : snapshot, dropped, pending };
+}
+
+export function applySkillSnapshot(
+  config: AgentSessionConfig,
+  recorded: SkillSnapshot,
+  resolved: ResolvedSkillSnapshot,
+  logger?: SkillSnapshotLogger,
+): void {
+  if (sessionSkillSnapshot(config) !== recorded)
+    throw new SkillLibraryError(
+      "skill_snapshot_changed",
+      "The session skill selection changed during verification. Retry the request.",
     );
-    for (const candidate of packaged) {
-      const selected = snapshot.skills.find((skill) => skill.name === candidate.name);
-      if (
-        selected &&
-        candidate.providers.includes("claude") &&
-        candidate.sha256 !== selected.sha256
-      )
-        throw new SkillLibraryError(
-          "ambiguous_skill",
-          `Provider selector ${candidate.name} now refers to a different package. Review the profile before continuing.`,
-        );
-    }
+  const { snapshot, dropped, pending } = resolved;
+  if (snapshot === recorded) return;
+  localSkillSnapshots.set(config, { snapshot, pending });
+  if (dropped.length) {
+    const names = dropped.join(", ");
+    const guidance =
+      snapshot.provider === "codex"
+        ? "They return once the same packages appear in the skill catalog."
+        : "Reopen the thread once the same packages are available to use them.";
+    logger?.warn(
+      { skills: dropped, provider: snapshot.provider },
+      `Recorded skills are unavailable: ${names}. This thread continues without them. ${guidance}`,
+    );
   }
-  return [...new Set([...snapshot.skills.map((skill) => skill.name), ...builtins])];
 }
 
 async function bundledSkillNames(

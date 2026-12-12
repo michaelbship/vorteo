@@ -1,3 +1,4 @@
+import { readPackage } from "../../orchestration-skills/internal/inventory.js";
 import type { AgentPromptInput } from "../agent-sdk-types.js";
 import { afterAll, describe, expect, test, vi } from "vitest";
 import pino from "pino";
@@ -6,7 +7,15 @@ import type { ChildProcessWithoutNullStreams } from "node:child_process";
 
 import { EventEmitter } from "node:events";
 
-import { type Dirent, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  type Dirent,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 
 import { mkdtemp, realpath } from "node:fs/promises";
 
@@ -10271,6 +10280,132 @@ test("concurrent first goal mutations create only one native thread", async () =
     await session.close();
   }
 });
+
+test.each(["catalog-only copy", "account copy", "delayed catalog copy"])(
+  "passes moved thread skills from the refreshed Codex catalog to the turn: %s",
+  async (scenario) => {
+    const root = await realpath(await mkdtemp(path.join(tmpdir(), "codex-moved-skills-")));
+    const cwd = path.join(root, "project");
+    const codexHome = path.join(root, "account");
+    const stagedSkill = path.join(root, "pending", "moved-example");
+    const catalogOnly = scenario === "catalog-only copy";
+    const catalogDir = catalogOnly
+      ? path.join(root, "catalog-only")
+      : path.join(codexHome, "skills");
+    const localSkill = path.join(catalogDir, "moved-example");
+    const hiddenSkill = path.join(codexHome, "skills", "missing-skill");
+    let projected = false;
+    const delayed = scenario === "delayed catalog copy";
+    let listed = !delayed;
+    let incomplete = false;
+    const localFile = path.join(localSkill, "SKILL.md");
+    const unrelatedFile = path.join(codexHome, "skills", "unrelated", "SKILL.md");
+    let session: CodexAppServerAgentSession | undefined;
+    try {
+      mkdirSync(path.join(cwd, ".git"), { recursive: true });
+      mkdirSync(stagedSkill, { recursive: true });
+      mkdirSync(path.dirname(localSkill), { recursive: true });
+      mkdirSync(path.dirname(unrelatedFile), { recursive: true });
+      writeFileSync(
+        path.join(stagedSkill, "SKILL.md"),
+        "---\nname: moved-example\ndescription: test\n---\nTest",
+      );
+      writeFileSync(unrelatedFile, "---\nname: unrelated\ndescription: test\n---\nTest");
+      const { hash } = await readPackage(stagedSkill);
+      let hiddenHash = "0".repeat(64);
+      if (catalogOnly) {
+        mkdirSync(hiddenSkill, { recursive: true });
+        writeFileSync(
+          path.join(hiddenSkill, "SKILL.md"),
+          "---\nname: missing-skill\ndescription: test\n---\nTest",
+        );
+        hiddenHash = (await readPackage(hiddenSkill)).hash;
+      }
+      const native = createFakeCodexAppServer({
+        initialize: () => ({ userAgent: "codex/0.159.2" }),
+        "skills/list": () => {
+          if (!projected) {
+            renameSync(stagedSkill, localSkill);
+            projected = true;
+          }
+          const skills = [{ name: "unrelated", path: unrelatedFile, enabled: true }];
+          if (listed && existsSync(localFile))
+            skills.unshift({ name: "moved-example", path: localFile, enabled: true });
+          return {
+            data: [
+              {
+                cwd,
+                errors: incomplete ? ["Catalog refresh pending"] : [],
+                skills,
+              },
+            ],
+          };
+        },
+      });
+      session = new CodexAppServerAgentSession(
+        createConfig({
+          cwd,
+          skillSnapshot: {
+            capturedAt: "now",
+            provider: "codex",
+            skills: [
+              {
+                identity: "moved-example",
+                name: "moved-example",
+                path: path.join(root, "previous-host", "moved-example"),
+                sha256: hash,
+              },
+              {
+                identity: "missing-skill",
+                name: "missing-skill",
+                path: path.join(root, "previous-host", "missing-skill"),
+                sha256: hiddenHash,
+              },
+            ],
+          },
+        }),
+        null,
+        createTestLogger(),
+        async () => native.child,
+        { codexHome },
+        false,
+      );
+      if (delayed) {
+        await session.connect();
+        incomplete = true;
+      }
+      await session.startTurn("Use the saved skill selection");
+      const selected = { path: localFile, enabled: true };
+      const ignored = { path: unrelatedFile, enabled: false };
+      const firstFilter = delayed ? [ignored] : [selected, ignored];
+      expect(
+        native.requests().find((request) => request.method === "turn/start")?.params,
+      ).toMatchObject({ config: { skills: { config: firstFilter } } });
+      const completed = waitForNextEvent(session, "turn_completed");
+      native.completeTurn();
+      await completed;
+      let secondFilter = [ignored];
+      if (delayed) {
+        listed = true;
+        incomplete = false;
+        secondFilter = [selected, ignored];
+      } else {
+        renameSync(localSkill, stagedSkill);
+      }
+      await session.startTurn("Continue after the catalog changes");
+      expect(
+        native.requests().findLast((request) => request.method === "turn/start")?.params,
+      ).toMatchObject({ config: { skills: { config: secondFilter } } });
+      expect(native.requests().filter((request) => request.method === "initialize")).toHaveLength(
+        1,
+      );
+      native.assertNoErrors();
+    } finally {
+      await session?.close();
+      rmSync(root, { recursive: true, force: true });
+    }
+  },
+);
 
 test("keeps a frozen skill selection when Codex finishes syncing plugin skills later", async () => {
   const session = createSession({
