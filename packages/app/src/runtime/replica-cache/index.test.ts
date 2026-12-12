@@ -1672,56 +1672,85 @@ describe("directory record", () => {
     expect([...restored.workspaces.keys()].sort()).toEqual(["w1", "w2"]);
   });
 
-  it("does not write a wiped host's directory changes queued before the wipe", async () => {
-    const otherServerId = "other-host";
-    const big = (prefix: string) => {
-      const value = withWorkspaces(
-        Array.from({ length: 6 }, (_, index) => `${prefix}${index}`),
-        10,
-      );
-      for (const [id, entry] of value.workspaces) {
-        value.workspaces.set(id, { ...entry, name: "n".repeat(600) });
-      }
-      return value;
-    };
-    const sizing = new MemoryStorage();
-    const sizer = createCache(sizing);
-    sizer.replaceDirectoryBaseline(SERVER_ID, big("b"));
-    await sizer.flush();
-    // Either host's directory fits alone; both together do not.
-    const maxBytes = Math.floor(storedBytes(sizing) * 1.5);
-
-    const storage = new MemoryStorage();
-    const previous = createCache(storage);
-    previous.replaceDirectoryBaseline(SERVER_ID, big("b"));
-    await previous.flush();
-
-    // After a reload, the first write loads the index; a live update for the cached host arrives.
-    const cache = new ReplicaCache(storage, { ...noLegacyCleanup, maxBytes });
-    cache.setHosts([otherServerId, SERVER_ID]);
-    const releaseIndex = deferred();
-    storage.readAllGate = releaseIndex.promise;
-    let loading = false;
-    storage.onReadAll = () => {
-      loading = true;
-    };
-    cache.replaceDirectoryBaseline(otherServerId, big("a"));
-    const first = cache.flush();
-    await expect.poll(() => loading).toBe(true);
-    cache.commitDirectoryMutations(
-      SERVER_ID,
-      [{ kind: "workspace", type: "upsert", id: "b0", value: workspace("b0", "renamed") }],
-      { workspaces: cursor(11), projects: cursor(11) },
+  // Six long workspaces: either host's directory of these fits the budget alone, both do not.
+  function bigDirectory(prefix: string, afterSeq = 10) {
+    const value = withWorkspaces(
+      Array.from({ length: 6 }, (_, index) => `${prefix}${index}`),
+      afterSeq,
     );
-    storage.readAllGate = null;
-    releaseIndex.resolve();
-    await first;
-    await cache.flush();
+    for (const [id, entry] of value.workspaces) {
+      value.workspaces.set(id, { ...entry, name: "n".repeat(600) });
+    }
+    return value;
+  }
 
-    const restored = await createCache(storage).readDirectory(SERVER_ID);
-    // The host is either wholly gone, read cold, or whole: never a cursor over a partial directory.
-    if (restored.checkpoint?.workspaces) expect(restored.workspaces.size).toBe(6);
-  });
+  it.each([
+    {
+      queued: "a live update",
+      queue: (cache: ReplicaCache) =>
+        cache.commitDirectoryMutations(
+          SERVER_ID,
+          [{ kind: "workspace", type: "upsert", id: "b0", value: workspace("b0", "renamed") }],
+          { workspaces: cursor(11), projects: cursor(11) },
+        ),
+      // Only a baseline writes the wiped host's directory again.
+      expected: { cursor: null, workspaces: 0 },
+    },
+    {
+      queued: "a full refresh",
+      queue: (cache: ReplicaCache) =>
+        cache.replaceDirectoryBaseline(SERVER_ID, bigDirectory("b", 20)),
+      // The refresh replaces the host whole, so the next write stores it whole.
+      expected: { cursor: cursor(21), workspaces: 6 },
+    },
+  ])(
+    "keeps a cursor over a host wiped with $queued queued only with its whole directory",
+    async ({ queue, expected }) => {
+      const otherServerId = "other-host";
+      const sizing = new MemoryStorage();
+      const sizer = createCache(sizing);
+      sizer.replaceDirectoryBaseline(SERVER_ID, bigDirectory("b"));
+      await sizer.flush();
+      const maxBytes = Math.floor(storedBytes(sizing) * 1.5);
+
+      const storage = new MemoryStorage();
+      const previous = createCache(storage);
+      previous.replaceDirectoryBaseline(SERVER_ID, bigDirectory("b"));
+      await previous.flush();
+
+      // After a reload, the first write (another host's baseline) loads the index and wipes the
+      // cached host, which it does not touch; a change for the cached host arrives meanwhile.
+      const cache = new ReplicaCache(storage, { ...noLegacyCleanup, maxBytes });
+      cache.setHosts([otherServerId, SERVER_ID]);
+      const releaseIndex = deferred();
+      storage.readAllGate = releaseIndex.promise;
+      let loading = false;
+      storage.onReadAll = () => {
+        loading = true;
+      };
+      cache.replaceDirectoryBaseline(otherServerId, bigDirectory("a"));
+      const first = cache.flush();
+      await expect.poll(() => loading).toBe(true);
+      queue(cache);
+      storage.readAllGate = null;
+      releaseIndex.resolve();
+      await first;
+      await cache.flush();
+      // A later workspace change arrives with its cursor, as the directory sync sends it.
+      cache.commitDirectoryMutations(
+        SERVER_ID,
+        [{ kind: "workspace", type: "upsert", id: "b0", value: workspace("b0", "renamed") }],
+        { workspaces: cursor(21), projects: cursor(21) },
+      );
+      await cache.flush();
+
+      const restored = await createCache(storage).readDirectory(SERVER_ID);
+      expect({
+        cursor: restored.checkpoint?.workspaces ?? null,
+        workspaces: restored.workspaces.size,
+      }).toEqual(expected);
+    },
+  );
 
   it("never stores a cursor with agent rows older than it", async () => {
     const storage = new MemoryStorage();

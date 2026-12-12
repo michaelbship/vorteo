@@ -2295,7 +2295,9 @@ export class ReplicaCache {
       projectedBytes.delete(serverId);
       evicted.add(serverId);
       this.invalidatedHosts.add(serverId);
-      this.dropPendingDirectoryChanges(serverId);
+      // A baseline queued since this write began replaces the host whole, so its queued changes
+      // stay: the next write stores them together, or wipes the host again if they do not fit.
+      if (!this.pendingBaselines.has(serverId)) this.dropPendingDirectoryChanges(serverId);
       if (this.storedRows.has(serverId)) await this.rowStore.deleteHost(serverId);
       this.removeStoredHost(serverId);
     }
