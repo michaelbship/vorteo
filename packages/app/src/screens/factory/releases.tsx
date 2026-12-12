@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Text, View } from "react-native";
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { StyleSheet } from "react-native-unistyles";
 import { AdaptiveModalSheet } from "@/components/adaptive-modal-sheet";
@@ -24,6 +24,7 @@ import {
   afterRecipeGrantError,
   afterResolveError,
   approveRecipeGrant,
+  holdLeanBeta,
   inspectRecipeGrant,
   loadLeanReleases,
   recipeText,
@@ -112,6 +113,15 @@ export function LeanReleases({ serverId, projectId, invoke }: LeanReleasesProps)
 
   return (
     <View style={styles.panels}>
+      {history.pendingBeta ? (
+        <PendingBeta
+          key={JSON.stringify([serverId, projectId, history.pendingBeta.eventId])}
+          serverId={serverId}
+          projectId={projectId}
+          beta={history.pendingBeta}
+          ready={ready}
+        />
+      ) : null}
       <Panel title={t("projectFactory.releases.production")}>
         <SettingsCard>
           {history.production ? (
@@ -190,6 +200,108 @@ export function LeanReleases({ serverId, projectId, invoke }: LeanReleasesProps)
         onConfirm={confirm}
       />
     </View>
+  );
+}
+
+function PendingBeta({
+  serverId,
+  projectId,
+  beta,
+  ready,
+}: {
+  serverId: string;
+  projectId: string;
+  beta: NonNullable<Awaited<ReturnType<typeof loadLeanReleases>>["pendingBeta"]>;
+  ready: boolean;
+}) {
+  const { t, i18n } = useTranslation();
+  const owner = useInstallationOwnerAccess();
+  const client = useQueryClient();
+  const toast = useToast();
+  const canHold = ready && owner.status === "unlocked" && !beta.held;
+  const [confirming, setConfirming] = useState(false);
+  const [problem, setProblem] = useState<DeliveryResolveFailure | null>(null);
+  const hold = useMutation({
+    mutationFn: async () => {
+      if (!canHold) throw new Error("Beta hold is unavailable.");
+      await holdLeanBeta(requestInstallationOwner, projectId, beta.eventId);
+    },
+    // A time-sensitive cancellation must not queue for a later owner session.
+    networkMode: "always",
+    retry: false,
+    onMutate: () => setProblem(null),
+    onSuccess: () => {
+      toast.show(t("projectFactory.lean.betaCancelled"), { variant: "success" });
+    },
+    onError: (error) => setProblem(afterResolveError(error, owner)),
+    onSettled: () => {
+      setConfirming(false);
+      void client.invalidateQueries({ queryKey: ["factoryLeanView", serverId, projectId] });
+      void client.invalidateQueries({ queryKey: ["factoryLeanReleases", serverId, projectId] });
+    },
+  });
+  const { mutate, isPending, isSuccess } = hold;
+  useEffect(() => {
+    if (!canHold) setConfirming(false);
+  }, [canHold]);
+  const press = useCallback(() => {
+    if (!canHold || isPending || isSuccess) return;
+    if (confirming) mutate();
+    else setConfirming(true);
+  }, [canHold, confirming, isPending, isSuccess, mutate]);
+  const back = useCallback(() => setConfirming(false), []);
+
+  let notice: string | null = null;
+  if (problem?.kind === "refused") notice = problem.message;
+  else if (problem) notice = t(`projectFactory.releases.stopped.${problem.kind}`);
+  else if (!ready) notice = t("projectFactory.releases.unavailable");
+  else if (!canHold) notice = t("projectFactory.lean.unlockBeta");
+
+  let label: string = t("projectFactory.lean.holdBeta");
+  if (isPending) label = t("projectFactory.lean.holdingBeta");
+  else if (confirming) label = t("projectFactory.lean.confirmHoldBeta");
+  const time = new Date(beta.shipsAt).toLocaleString(i18n.language);
+  const status = isSuccess
+    ? t("projectFactory.lean.betaCancelled")
+    : t("projectFactory.lean.betaHeld");
+  return (
+    <Panel title={t("projectFactory.lean.pendingBeta")}>
+      <View style={styles.sections}>
+        {beta.version ? (
+          <Text selectable style={styles.label}>
+            {beta.version}
+          </Text>
+        ) : null}
+        <Text selectable style={styles.text}>
+          {t("projectFactory.releases.deliveryRecovery.run", { id: beta.eventId })}
+        </Text>
+        {isSuccess || beta.held ? (
+          <Text style={styles.text}>{status}</Text>
+        ) : (
+          <>
+            <Text style={styles.text}>{t("projectFactory.lean.betaWindow", { time })}</Text>
+            <Text style={styles.text}>{t("projectFactory.lean.holdBetaHint")}</Text>
+            {notice ? (
+              <Text style={styles.text} accessibilityRole="alert">
+                {notice}
+              </Text>
+            ) : null}
+            <Button
+              variant={confirming ? "destructive" : "outline"}
+              disabled={!canHold || isPending}
+              onPress={press}
+            >
+              {label}
+            </Button>
+            {confirming && !isPending ? (
+              <Button variant="ghost" onPress={back}>
+                {t("common.actions.back")}
+              </Button>
+            ) : null}
+          </>
+        )}
+      </View>
+    </Panel>
   );
 }
 

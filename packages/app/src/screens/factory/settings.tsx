@@ -132,7 +132,8 @@ function LeanFactorySettings({
       ) : null}
       {policy.error ? (
         <LeanReadError message={policy.error.message} retry={policy.refetch} />
-      ) : (
+      ) : null}
+      {!policy.error || policy.data ? (
         <SettingsCard>
           <SettingsRow
             label=".github/vorteo-factory.json"
@@ -140,7 +141,8 @@ function LeanFactorySettings({
           />
           {policy.data ? (
             <FactoryPolicyEditor
-              key={policy.data.commit}
+              readFailed={Boolean(policy.error)}
+              presence={view.data?.machines}
               serverId={serverId}
               projectId={projectId}
               policy={policy.data}
@@ -159,7 +161,7 @@ function LeanFactorySettings({
             <SettingsRow key={error.path} label={error.path} hint={error.error} />
           ))}
         </SettingsCard>
-      )}
+      ) : null}
     </SettingsSection>
   );
 }

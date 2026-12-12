@@ -4,7 +4,32 @@ import { pluginSettings } from "./plugin-settings";
 
 export const ko: TranslationResources = {
   previewStatus: previewStatus.ko,
-  projectFactory: en.projectFactory,
+  projectFactory: {
+    ...en.projectFactory,
+    lean: {
+      ...en.projectFactory.lean,
+      policyPrimary: "기본 머신",
+      policyPrimaryHint: "고정된 레인을 포함해 설정된 모든 레인의 기본 머신을 변경합니다.",
+      policyBuilder: "빌더 제공업체",
+      policyBuilderHint: "새 빌드에 사용할 제공업체 유형을 선택하세요.",
+      policyScratch: "테스트 프로젝트는 세 역할 모두에 같은 계정을 사용합니다.",
+      policyChanges: "제안된 변경 사항",
+      policyInvalid: "정책 JSON을 확인하세요. 기본 머신과 빌더 제공업체를 하나씩 지정하세요.",
+      policyStale:
+        "정책이 변경되었거나 새로 고침에 실패했습니다. 편집 내용을 복사한 후 편집기를 닫았다가 다시 여세요.",
+      policyUnavailable: "{{name}}(로컬에서 사용 불가)",
+      pendingBeta: "대기 중인 베타",
+      betaWindow: "가장 빠른 배포 시각 {{time}}",
+      betaHeld: "보류 중",
+      holdBeta: "베타 보류",
+      holdBetaHint:
+        "보류하면 이번 실행이 취소됩니다. 이후 배치에서 새 베타를 대기열에 추가할 수 있습니다.",
+      confirmHoldBeta: "이번 베타 실행 취소",
+      holdingBeta: "취소 중…",
+      betaCancelled: "베타 실행이 취소되었습니다.",
+      unlockBeta: "이 베타를 보류하려면 설치 제어 잠금을 해제하세요.",
+    },
+  },
   factorySetup: en.factorySetup,
   projectHostTarget: en.projectHostTarget,
   vorteoSetup: en.vorteoSetup,

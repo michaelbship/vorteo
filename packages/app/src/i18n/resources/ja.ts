@@ -4,7 +4,34 @@ import { pluginSettings } from "./plugin-settings";
 
 export const ja: TranslationResources = {
   previewStatus: previewStatus.ja,
-  projectFactory: en.projectFactory,
+  projectFactory: {
+    ...en.projectFactory,
+    lean: {
+      ...en.projectFactory.lean,
+      policyPrimary: "プライマリマシン",
+      policyPrimaryHint:
+        "固定されたレーンを含め、設定済みのすべてのレーンのプライマリマシンを変更します。",
+      policyBuilder: "ビルダーのプロバイダー",
+      policyBuilderHint: "新しいビルドに使うプロバイダーの種類を選択します。",
+      policyScratch: "テスト用プロジェクトでは、3 つの役割すべてで同じアカウントを使います。",
+      policyChanges: "変更案",
+      policyInvalid:
+        "ポリシーの JSON を確認してください。プライマリマシンとビルダーのプロバイダーを 1 つずつ指定してください。",
+      policyStale:
+        "ポリシーが変更されたか、更新できませんでした。編集内容をコピーしてから、エディターを開き直してください。",
+      policyUnavailable: "{{name}}（ローカルでは利用不可）",
+      pendingBeta: "待機中のベータ版",
+      betaWindow: "最短の配信日時 {{time}}",
+      betaHeld: "保留中",
+      holdBeta: "ベータ版を保留",
+      holdBetaHint:
+        "保留にすると今回の実行はキャンセルされます。後続のバッチで新しいベータ版をキューに追加できます。",
+      confirmHoldBeta: "今回のベータ版の実行をキャンセル",
+      holdingBeta: "キャンセル中…",
+      betaCancelled: "今回のベータ版の実行をキャンセルしました。",
+      unlockBeta: "このベータ版を保留にするには、インストールの操作ロックを解除してください。",
+    },
+  },
   factorySetup: en.factorySetup,
   projectHostTarget: en.projectHostTarget,
   vorteoSetup: en.vorteoSetup,
