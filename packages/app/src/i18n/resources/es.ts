@@ -35,6 +35,39 @@ export const es: TranslationResources = {
       },
     },
     lean: {
+      prsPerBeta: "Solicitudes de cambio por beta",
+      capacity: "Máximo de Builders simultáneos",
+      capacityHint: "Se aplica al trabajo nuevo de este proyecto en este Host (1–32).",
+      capacityReadOnly: "Este Host no permite editar la capacidad.",
+
+      policyPrimary: "Máquina principal",
+      policyPrimaryHint:
+        "Cambia la máquina principal para todos los canales configurados, incluidos los fijos.",
+      policyBuilder: "Proveedor de Builder",
+      policyBuilderHint: "Elige un tipo de proveedor para las nuevas compilaciones.",
+      policyScratch: "Los proyectos de prueba usan una cuenta para los tres roles.",
+      policyChanges: "Cambios propuestos",
+      policyInvalid:
+        "Revisa el JSON de la política. Usa una sola máquina principal y un solo proveedor de Builder.",
+      policyStale:
+        "La política cambió o no se pudo actualizar. Copia tus cambios, cierra el editor y vuelve a abrirlo.",
+      policyUnavailable: "{{name}} (no disponible en este equipo)",
+      pendingBeta: "Beta pendiente",
+      betaWindow: "Entrega a partir de {{time}}",
+      betaHeld: "En espera",
+      holdBeta: "Detener beta",
+      holdBetaHint:
+        "Detener la beta cancela esta ejecución. Un lote posterior puede poner otra beta en cola.",
+      confirmHoldBeta: "Cancelar esta ejecución de la beta",
+      holdingBeta: "Cancelando…",
+      betaCancelled: "Ejecución de la beta cancelada.",
+      unlockBeta: "Desbloquea los controles de instalación para detener esta beta.",
+
+      editPolicy: "Editar la política de Factory",
+      proposePolicy: "Proponer cambio de política",
+      policyScope:
+        "Los cambios se aplican a todos los Hosts inscritos cuando se integra la propuesta en {{branch}}.",
+
       privateFollowUps: {
         title: "Seguimientos privados",
         locked:

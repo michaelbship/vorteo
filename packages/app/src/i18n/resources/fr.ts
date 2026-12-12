@@ -4,7 +4,34 @@ import { pluginSettings } from "./plugin-settings";
 
 export const fr: TranslationResources = {
   previewStatus: previewStatus.fr,
-  projectFactory: en.projectFactory,
+  projectFactory: {
+    ...en.projectFactory,
+    lean: {
+      ...en.projectFactory.lean,
+      policyPrimary: "Machine principale",
+      policyPrimaryHint:
+        "Change la machine principale de toutes les files configurées, y compris les files épinglées.",
+      policyBuilder: "Fournisseur du Builder",
+      policyBuilderHint: "Choisissez un type de fournisseur pour les prochaines compilations.",
+      policyScratch: "Les projets de test utilisent un seul compte pour les trois rôles.",
+      policyChanges: "Modifications proposées",
+      policyInvalid:
+        "Vérifiez le JSON de la politique. Utilisez une seule machine principale et un seul fournisseur pour le Builder.",
+      policyStale:
+        "La politique a changé ou son actualisation a échoué. Copiez vos modifications, puis fermez et rouvrez l’éditeur.",
+      policyUnavailable: "{{name}} (indisponible en local)",
+      pendingBeta: "Bêta en attente",
+      betaWindow: "Livraison au plus tôt à {{time}}",
+      betaHeld: "En suspens",
+      holdBeta: "Suspendre la bêta",
+      holdBetaHint:
+        "La suspension annule cette exécution. Un lot ultérieur pourra mettre une nouvelle bêta en file d’attente.",
+      confirmHoldBeta: "Annuler cette exécution de la bêta",
+      holdingBeta: "Annulation…",
+      betaCancelled: "Exécution de la bêta annulée.",
+      unlockBeta: "Déverrouillez les commandes d’installation pour suspendre cette bêta.",
+    },
+  },
   factorySetup: en.factorySetup,
   projectHostTarget: en.projectHostTarget,
   vorteoSetup: en.vorteoSetup,

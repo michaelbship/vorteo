@@ -6,6 +6,7 @@ import { CircleAlert, Hourglass } from "lucide-react-native";
 import { StatusRing } from "@/components/status-ring";
 import { MARK_HINT_DELAY_MS, type MarkExplanation } from "@/components/ui/mark-hint";
 import { Tooltip, TooltipContent, TooltipText, TooltipTrigger } from "@/components/ui/tooltip";
+import { useInsideWorkspaceHoverCard } from "@/components/workspace-hover-card-scope";
 import type { Theme } from "@/styles/theme";
 import {
   agentStateWord,
@@ -60,7 +61,7 @@ export function StatusKey({ current }: { current: SidebarStatusKeyState }) {
           <View style={[styles.mark, !entry.current && styles.otherMark]}>
             <KeyMark state={entry.state} />
           </View>
-          <Text style={[styles.label, entry.current && styles.currentLabel]} numberOfLines={1}>
+          <Text style={[styles.label, entry.current && styles.currentLabel]}>
             {agentStateWord(entry.state, t)}
           </Text>
         </View>
@@ -84,6 +85,8 @@ export function StatusHint({
   asChild?: boolean;
   children: ReactElement;
 }) {
+  const insideHoverCard = useInsideWorkspaceHoverCard();
+  if (insideHoverCard) return asChild ? children : <View>{children}</View>;
   return (
     <Tooltip delayDuration={MARK_HINT_DELAY_MS}>
       <TooltipTrigger asChild passive>

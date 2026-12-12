@@ -1,5 +1,10 @@
 import { isWeb } from "@/constants/platform";
 import { WorkspacePreviewRows } from "@/components/workspace-preview-rows";
+import { WorkspaceHoverCardContext } from "@/components/workspace-hover-card-scope";
+import {
+  WorkspaceHoverHostRow,
+  WorkspaceHoverIconRows,
+} from "@/components/workspace-hover-icon-rows";
 
 import { useVortonTouch } from "@/vorton-touch";
 import {
@@ -22,7 +27,6 @@ import {
   Folder,
   FolderTree,
   GitBranch,
-  Server,
 } from "lucide-react-native";
 import { getForgePresentation, normalizeForge } from "@/git/forge";
 import { ForgeBrandIcon } from "@/git/forge-icon";
@@ -38,7 +42,6 @@ import { copyToClipboard } from "@/utils/copy-to-clipboard";
 import { PrBadge } from "@/components/sidebar-workspace-list";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
-import { useHosts } from "@/runtime/host-runtime";
 import { useSidebarFoldersSupported } from "@/sidebar-folders/actions";
 import { EMPTY_SIDEBAR_FOLDER_STATE, useSidebarFolderStore } from "@/sidebar-folders/store";
 import { sidebarWorkspaceAncestry } from "@/sidebar-folders/tree";
@@ -52,6 +55,7 @@ import { CheckPresentationIcon, getCheckPresentationTone } from "@/git/check-pre
 import { buildForgeChecksUrl } from "@/git/forge-url";
 import { useAppSettings } from "@/hooks/use-settings";
 import { FactoryStatusLine, useWorkspaceStatusLine } from "@/components/sidebar/factory-status";
+import { useProjectFactory } from "@/components/sidebar/factory-instructions";
 
 const HOVER_CARD_WIDTH = 260;
 
@@ -60,6 +64,8 @@ interface WorkspaceHoverCardProps {
   prHint: PrHint | null;
   isDragging: boolean;
   disabled?: boolean;
+  /** Whether the sidebar row shows a pin marker in its trailing cluster. */
+  showPinMarker?: boolean;
 }
 
 export function WorkspaceHoverCard({
@@ -67,6 +73,7 @@ export function WorkspaceHoverCard({
   prHint,
   isDragging,
   disabled = false,
+  showPinMarker = false,
   children,
 }: PropsWithChildren<WorkspaceHoverCardProps>): ReactNode {
   const { t } = useTranslation();
@@ -79,7 +86,11 @@ export function WorkspaceHoverCard({
 
   return (
     <HoverCard disabled={isDragging || disabled}>
-      <HoverCardTrigger>{children}</HoverCardTrigger>
+      <HoverCardTrigger>
+        <WorkspaceHoverCardContext.Provider value={!isDragging && !disabled}>
+          {children}
+        </WorkspaceHoverCardContext.Provider>
+      </HoverCardTrigger>
       <HoverCardContent
         placement="right"
         role="menu"
@@ -87,20 +98,40 @@ export function WorkspaceHoverCard({
         testID="workspace-hover-card"
         style={styles.card}
       >
-        <WorkspaceHoverCardContent workspace={workspace} prHint={prHint} />
+        <WorkspaceHoverCardContent
+          workspace={workspace}
+          prHint={prHint}
+          showPinMarker={showPinMarker}
+        />
       </HoverCardContent>
     </HoverCard>
   );
 }
 
-function WorkspaceHoverCardContent({
+export function WorkspaceHoverCardContent({
   workspace,
   prHint,
+  showPinMarker = false,
 }: {
   workspace: SidebarWorkspaceEntry;
   prHint: PrHint | null;
+  showPinMarker?: boolean;
 }): ReactElement {
   const { t } = useTranslation();
+  const factoryState = useProjectFactory(
+    workspace.serverId,
+    workspace.projectId ?? "",
+    Boolean(
+      workspace.factoryMembership?.installationId.startsWith("project-factory:") ||
+      workspace.systemMembership?.role === "optimization-runner",
+    ),
+  );
+  const factoryRole = factoryState.data?.roles.find(
+    (candidate) => candidate.workspaceId === workspace.workspaceId,
+  );
+  const hasFactoryReview = Boolean(
+    factoryRole?.instructions && factoryRole.instructions.review !== "none",
+  );
   return (
     <>
       <View style={styles.cardHeader}>
@@ -109,10 +140,17 @@ function WorkspaceHoverCardContent({
         </Text>
       </View>
       <HoverStatusLineRow workspace={workspace} />
+      <WorkspaceHoverIconRows
+        workspace={workspace}
+        showPinMarker={showPinMarker}
+        hasFactoryReview={hasFactoryReview}
+      />
       {prHint ? <PrBadge hint={prHint} style={styles.cardInfoRow} /> : null}
       {workspace.diffStat ? (
         <View style={styles.cardInfoRow}>
-          <ThemedFileDiff size={12} uniProps={foregroundMutedColorMapping} />
+          <View style={styles.cardInfoIconSlot}>
+            <ThemedFileDiff size={12} uniProps={foregroundMutedColorMapping} />
+          </View>
           <DiffStat
             additions={workspace.diffStat.additions}
             deletions={workspace.diffStat.deletions}
@@ -120,7 +158,7 @@ function WorkspaceHoverCardContent({
         </View>
       ) : null}
       <AncestryRow workspace={workspace} />
-      <HostRow serverId={workspace.serverId} />
+      <WorkspaceHoverHostRow serverId={workspace.serverId} />
       {workspace.currentBranch ? (
         <CopyableInfoRow
           icon={ThemedGitBranch}
@@ -155,18 +193,9 @@ const ThemedGitBranch = withUnistyles(GitBranch);
 const ThemedActivity = withUnistyles(Activity);
 const ThemedFolder = withUnistyles(Folder);
 const ThemedFolderTree = withUnistyles(FolderTree);
-const ThemedServer = withUnistyles(Server);
 const ThemedFileDiff = withUnistyles(FileDiff);
 
 type CardInfoIcon = React.ComponentType<React.ComponentProps<typeof ThemedGitBranch>>;
-
-function HostRow({ serverId }: { serverId: string }): ReactElement | null {
-  const hosts = useHosts();
-  const host = hosts.find((h) => h.serverId === serverId);
-  const label = host?.label?.trim() || serverId;
-
-  return <InfoRow icon={ThemedServer} value={label} testID="hover-card-workspace-host" />;
-}
 
 /**
  * The workspace's place in the sidebar, from its outermost folder through its project, so a
@@ -193,7 +222,9 @@ function AncestryRow({ workspace }: { workspace: SidebarWorkspaceEntry }): React
   );
   return (
     <View style={styles.cardInfoRow}>
-      <ThemedFolderTree size={12} uniProps={foregroundMutedColorMapping} />
+      <View style={styles.cardInfoIconSlot}>
+        <ThemedFolderTree size={12} uniProps={foregroundMutedColorMapping} />
+      </View>
       <Text style={styles.cardInfoText} numberOfLines={2} testID="hover-card-workspace-ancestry">
         {label}
       </Text>
@@ -216,31 +247,14 @@ function HoverStatusLineRow({ workspace }: { workspace: SidebarWorkspaceEntry })
   const status = useWorkspaceStatusLine(workspace, workspaceStatusLine === "hover");
   return status ? (
     <View style={styles.cardInfoRow} testID="hover-card-workspace-status-line">
-      <ThemedActivity size={12} uniProps={foregroundMutedColorMapping} />
+      <View style={styles.cardInfoIconSlot}>
+        <ThemedActivity size={12} uniProps={foregroundMutedColorMapping} />
+      </View>
       <View style={styles.statusLineText}>
         <FactoryStatusLine status={status} />
       </View>
     </View>
   ) : null;
-}
-
-function InfoRow({
-  icon: Icon,
-  value,
-  testID,
-}: {
-  icon: CardInfoIcon;
-  value: string;
-  testID: string;
-}) {
-  return (
-    <View style={styles.cardInfoRow}>
-      <Icon size={12} uniProps={foregroundMutedColorMapping} />
-      <Text style={styles.cardInfoText} numberOfLines={1} testID={testID}>
-        {value}
-      </Text>
-    </View>
-  );
 }
 
 function renderChecksSummaryForgeIcon(icon: string, iconUniProps: typeof foregroundColorMapping) {
@@ -289,9 +303,11 @@ function CopyableInfoRow({
       onPress={handlePress}
     >
       {copied ? (
-        <ThemedCheck size={12} uniProps={foregroundColorMapping} />
+        <View style={styles.cardInfoIconSlot}>
+          <ThemedCheck size={12} uniProps={foregroundColorMapping} />
+        </View>
       ) : (
-        <>
+        <View style={styles.cardInfoIconSlot}>
           <View style={styles.cardInfoIdleIcon}>
             <Icon size={12} uniProps={foregroundMutedColorMapping} />
           </View>
@@ -300,7 +316,7 @@ function CopyableInfoRow({
               <ThemedCopy size={12} uniProps={foregroundColorMapping} />
             </View>
           ) : null}
-        </>
+        </View>
       )}
       <Text style={textStyle} numberOfLines={1} testID={testID}>
         {value}
@@ -438,6 +454,13 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.spacing[1.5],
     paddingHorizontal: theme.spacing[3],
     paddingBottom: theme.spacing[2],
+  },
+  cardInfoIconSlot: {
+    width: 16,
+    minHeight: 16,
+    alignItems: "center",
+    justifyContent: "center",
+    flexShrink: 0,
   },
   cardInfoText: {
     flex: 1,

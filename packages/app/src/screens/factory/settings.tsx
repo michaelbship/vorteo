@@ -12,7 +12,9 @@ import { useDirectoryDemand } from "@/hooks/use-directory-demand";
 import { PLUGIN_SURFACE_MESSAGES } from "@/plugins/surface-contribution";
 import { useHostFeature } from "@/runtime/host-features";
 import { useFactoryPlugin } from "./availability";
-import { useIsLeanFactory, useLeanConfig } from "./lean/lean-factory-queries";
+import { useIsLeanFactory, useLeanConfig, useLeanFactoryReads } from "./lean/lean-factory-queries";
+import { BuilderCapacity } from "./lean/builder-capacity";
+import { FactoryPolicyEditor } from "./lean/policy-editor";
 import { LeanReadError } from "./lean/lean-overview";
 import { FactoryModelsAndRoles } from "./overview-controls";
 import { useProjectNames } from "./overview-sources";
@@ -85,9 +87,14 @@ function FactorySettingsContent({
   state: ProjectFactoryState;
 }) {
   const lean = useIsLeanFactory(scope.serverId, state.mode);
-  if (lean) return <LeanFactorySettings {...scope} />;
+
   return (
-    <FactoryModelsAndRoles serverId={scope.serverId} projectId={scope.projectId} state={state} />
+    <>
+      <FactoryModelsAndRoles serverId={scope.serverId} projectId={scope.projectId} state={state} />
+      {lean ? (
+        <LeanFactorySettings key={JSON.stringify([scope.serverId, scope.projectId])} {...scope} />
+      ) : null}
+    </>
   );
 }
 
@@ -104,17 +111,43 @@ function LeanFactorySettings({
 }) {
   const { t } = useTranslation();
   const canRead = useHostFeature(serverId, "factoryLeanSetup");
-  const policy = useLeanConfig({ serverId, projectId, invoke, enabled: active && canRead });
+  const { view } = useLeanFactoryReads({
+    serverId,
+    projectId,
+    invoke,
+    enabled: active,
+    polling: active,
+  });
+  const policy = useLeanConfig({
+    serverId,
+    projectId,
+    invoke,
+    enabled: active && canRead,
+  });
   return (
     <SettingsSection title={t("projectFactory.lean.policy")}>
+      {view.error ? <LeanReadError message={view.error.message} retry={view.refetch} /> : null}
+      {view.data ? (
+        <BuilderCapacity serverId={serverId} projectId={projectId} view={view.data} />
+      ) : null}
       {policy.error ? (
         <LeanReadError message={policy.error.message} retry={policy.refetch} />
-      ) : (
+      ) : null}
+      {!policy.error || policy.data ? (
         <SettingsCard>
           <SettingsRow
             label=".github/vorteo-factory.json"
             hint={policy.data?.repository ?? t("projectFactory.lean.policyHint")}
           />
+          {policy.data ? (
+            <FactoryPolicyEditor
+              readFailed={Boolean(policy.error)}
+              presence={view.data?.machines}
+              serverId={serverId}
+              projectId={projectId}
+              policy={policy.data}
+            />
+          ) : null}
           {policy.data?.defaultBranch ? (
             <SettingsRow
               label={t("projectFactory.lean.defaultBranch")}
@@ -128,7 +161,7 @@ function LeanFactorySettings({
             <SettingsRow key={error.path} label={error.path} hint={error.error} />
           ))}
         </SettingsCard>
-      )}
+      ) : null}
     </SettingsSection>
   );
 }

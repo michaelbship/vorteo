@@ -10,13 +10,7 @@ import { messageQueueKey, readSharedQueue, watchSharedQueue } from "./runtime";
 
 const ignoreSubscriptionError = () => {};
 
-export function WorkspaceQueueCount({
-  serverId,
-  workspaceId,
-}: {
-  serverId: string;
-  workspaceId: string;
-}) {
+export function useWorkspaceQueueCount(serverId: string, workspaceId: string): number {
   const connected = useHostRuntimeIsConnected(serverId);
   const agentIds = useSessionStore(
     useShallow((state) => {
@@ -45,7 +39,17 @@ export function WorkspaceQueueCount({
       retry: false,
     })),
   );
-  const count = queues.reduce((total, queue) => total + (queue.data?.items.length ?? 0), 0);
+  return queues.reduce((total, queue) => total + (queue.data?.items.length ?? 0), 0);
+}
+
+export function WorkspaceQueueCount({
+  serverId,
+  workspaceId,
+}: {
+  serverId: string;
+  workspaceId: string;
+}) {
+  const count = useWorkspaceQueueCount(serverId, workspaceId);
   if (!count) return null;
   return (
     <SidebarCountBadge

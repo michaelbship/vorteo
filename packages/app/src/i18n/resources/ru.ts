@@ -4,7 +4,35 @@ import { pluginSettings } from "./plugin-settings";
 
 export const ru: TranslationResources = {
   previewStatus: previewStatus.ru,
-  projectFactory: en.projectFactory,
+  projectFactory: {
+    ...en.projectFactory,
+    lean: {
+      ...en.projectFactory.lean,
+      policyPrimary: "Основная машина",
+      policyPrimaryHint:
+        "Меняет основную машину для всех настроенных очередей, включая закреплённые.",
+      policyBuilder: "Провайдер сборщика",
+      policyBuilderHint: "Выберите тип провайдера для новых сборок.",
+      policyScratch: "В тестовых проектах для всех трёх ролей используется одна учётная запись.",
+      policyChanges: "Предлагаемые изменения",
+      policyInvalid:
+        "Проверьте JSON политики. Укажите одну основную машину и одного провайдера сборщика.",
+      policyStale:
+        "Политика изменилась или её не удалось обновить. Скопируйте изменения, закройте редактор и откройте его снова.",
+      policyUnavailable: "{{name}} (недоступен локально)",
+      pendingBeta: "Бета-версия в очереди",
+      betaWindow: "Доставка не раньше {{time}}",
+      betaHeld: "Приостановлено",
+      holdBeta: "Приостановить выпуск бета-версии",
+      holdBetaHint:
+        "Приостановка отменит этот запуск. Следующая партия изменений может добавить новую бета-версию в очередь.",
+      confirmHoldBeta: "Отменить этот запуск бета-версии",
+      holdingBeta: "Отмена…",
+      betaCancelled: "Запуск бета-версии отменён.",
+      unlockBeta:
+        "Разблокируйте управление установкой, чтобы приостановить выпуск этой бета-версии.",
+    },
+  },
   factorySetup: en.factorySetup,
   projectHostTarget: en.projectHostTarget,
   vorteoSetup: en.vorteoSetup,

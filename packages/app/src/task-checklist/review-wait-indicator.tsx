@@ -1,6 +1,7 @@
 import { Text, View, type StyleProp, type ViewStyle } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { useInsideWorkspaceHoverCard } from "@/components/workspace-hover-card-scope";
 import type { TodoEntry } from "@/types/stream";
 import { reviewWaitSummary } from "./review-wait";
 import { ReviewWaitHourglass } from "./review-wait-hourglass";
@@ -16,9 +17,10 @@ export function ReviewWaitIndicator({
   muted?: boolean;
   slotStyle: StyleProp<ViewStyle>;
 }) {
+  const insideHoverCard = useInsideWorkspaceHoverCard();
   const summary = reviewWaitSummary(tasks);
   return (
-    <Tooltip>
+    <Tooltip enabledOnDesktop={!insideHoverCard}>
       <TooltipTrigger asChild>
         <View
           style={slotStyle}

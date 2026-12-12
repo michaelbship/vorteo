@@ -5,6 +5,7 @@ import { useTranslation } from "react-i18next";
 import { StyleSheet } from "react-native-unistyles";
 import { SettingsCard, SettingsCollapsibleRow, SettingsRow } from "@/components/settings";
 import { Button } from "@/components/ui/button";
+import { LinkedText } from "@/components/ui/linked-text";
 import { StatusBadge, type StatusBadgeVariant } from "@/components/ui/status-badge";
 import { Switch } from "@/components/ui/switch";
 import { openFactoryInstructions } from "@/components/sidebar/factory-instructions";
@@ -81,7 +82,7 @@ export function FactoryRunControls({ serverId, projectId, state, controls }: Con
   return (
     <View style={styles.run}>
       <StatusBadge label={label} variant={stateVariant(state)} />
-      {held && drain ? <Text style={styles.text}>{drain.reason}</Text> : null}
+      {held && drain ? <LinkedText style={styles.text}>{drain.reason}</LinkedText> : null}
       {state.state === "on" ? (
         <Button onPress={controls.pause} disabled={off}>
           {t("projectFactory.pauseMenu")}
@@ -97,7 +98,7 @@ export function FactoryRunControls({ serverId, projectId, state, controls }: Con
           {notice}
         </Text>
       ) : null}
-      {state.workers.planning !== undefined ? (
+      {state.mode !== "lean" && state.workers.planning !== undefined ? (
         <View style={styles.switchGroup}>
           <Text style={styles.text}>{t("projectFactory.planning")}</Text>
           <Switch
@@ -123,7 +124,7 @@ export function FactoryControlNotes({ state, controls }: ControlTarget) {
           {t("projectFactory.pausedAt", { time: new Date(state.drain.pausedAt).toLocaleString() })}
         </Text>
       ) : null}
-      {state.reason ? <Text style={styles.text}>{state.reason}</Text> : null}
+      {state.reason ? <LinkedText style={styles.text}>{state.reason}</LinkedText> : null}
       {controls.pending ? <Text style={styles.text}>{t("projectFactory.saving")}</Text> : null}
       {controls.error ? (
         <Text style={styles.error} accessibilityRole="alert">
@@ -157,7 +158,7 @@ export function FactoryModelsAndRoles({
   state,
 }: Omit<ControlTarget, "controls">) {
   const { t } = useTranslation();
-  const assignments = factoryRoleAssignments(state);
+  const assignments = state.mode === "lean" ? null : factoryRoleAssignments(state);
   return (
     <SettingsCard testID="factory-models-and-roles">
       {state.home ? <FactoryHomeRow home={state.home} /> : null}

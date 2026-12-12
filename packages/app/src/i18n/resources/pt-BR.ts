@@ -6,6 +6,31 @@ export const ptBR: TranslationResources = {
   previewStatus: previewStatus["pt-BR"],
   projectFactory: {
     ...en.projectFactory,
+    lean: {
+      ...en.projectFactory.lean,
+      policyPrimary: "Máquina principal",
+      policyPrimaryHint:
+        "Altera a máquina principal de todas as filas configuradas, inclusive as fixadas.",
+      policyBuilder: "Provedor do Builder",
+      policyBuilderHint: "Escolha um tipo de provedor para as próximas compilações.",
+      policyScratch: "Projetos de teste usam uma única conta para as três funções.",
+      policyChanges: "Alterações propostas",
+      policyInvalid:
+        "Confira o JSON da política. Use uma única máquina principal e um único provedor do Builder.",
+      policyStale:
+        "A política mudou ou não pôde ser atualizada. Copie as alterações, feche o editor e abra-o novamente.",
+      policyUnavailable: "{{name}} (indisponível localmente)",
+      pendingBeta: "Versão beta pendente",
+      betaWindow: "Entrega a partir de {{time}}",
+      betaHeld: "Em espera",
+      holdBeta: "Reter versão beta",
+      holdBetaHint:
+        "Reter a versão cancela esta execução. Um lote posterior pode adicionar outra versão beta à fila.",
+      confirmHoldBeta: "Cancelar esta execução da versão beta",
+      holdingBeta: "Cancelando…",
+      betaCancelled: "Execução da versão beta cancelada.",
+      unlockBeta: "Desbloqueie os controles de instalação para reter esta versão beta.",
+    },
     releases: {
       ...en.projectFactory.releases,
       recipeGrant: {

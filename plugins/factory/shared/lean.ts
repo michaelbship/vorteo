@@ -299,6 +299,22 @@ export const FactoryConfigV1Schema = z.looseObject({
       maxSendBacks: z.number().int().nonnegative().optional(),
     })
     .optional(),
+  /**
+   * Automated backlog triage on the primary Host. Opt-in per repository; dispatch still requires
+   * `factory:ready`. Only daemon-verified trusted-author issues with no untrusted edits may be
+   * labeled automatically; third-party or ambiguous issues always require owner confirmation.
+   */
+  triage: z
+    .looseObject({
+      enabled: z.boolean().optional(),
+      /** Minimum minutes between scheduled triage scans. Default 30, minimum 5. */
+      intervalMinutes: z.number().min(5).max(1440).optional(),
+      /** Maximum qualified trusted-author issues labeled `factory:ready` per pass. Default 5. */
+      maxAutoReadyPerPass: z.number().int().min(1).max(20).optional(),
+      /** Labels that keep an issue out of automated triage. */
+      excludeLabels: z.array(z.string().min(1)).max(50).optional(),
+    })
+    .optional(),
   setupChecks: z
     .array(
       z.looseObject({ id: z.string().min(1), enabled: z.boolean(), reason: z.string().optional() }),
@@ -456,6 +472,8 @@ export const FactoryLeanStatusSchema = z.object({
   ),
   /** Plain reasons the Factory is degraded, from the watchdog; empty when healthy. */
   alerts: z.array(z.string()),
+  // COMPAT(factoryLeanReprioritize): older daemons omit local owner issue queue ordering.
+  priorityOrder: z.array(z.number().int().positive()).optional(),
 });
 export type FactoryLeanStatus = z.infer<typeof FactoryLeanStatusSchema>;
 
@@ -534,11 +552,17 @@ export const FactoryLeanViewSchema = z.object({
       ownerPrivateFollowUps: z.literal(true).optional(),
       // COMPAT(factoryLeanRecipeGrant): older Hosts omit owner recipe approval support.
       ownerRecipeGrant: z.literal(true).optional(),
+      // COMPAT(factoryLeanReprioritize): older daemons omit owner issue reprioritization.
+      ownerReprioritize: z.literal(true).optional(),
     })
     .optional(),
   production: FactoryReleaseEventSchema.nullable(),
   betas: z.array(FactoryReleaseEventSchema),
   earlier: z.array(FactoryReleaseEventSchema),
+  // Hosts with an owner-verified local capacity setter report their effective limit.
+  localRunnerLimit: z.number().int().min(0).max(32).optional(),
+  // COMPAT(factoryLeanReprioritize): older daemons omit local owner issue queue ordering.
+  priorityOrder: z.array(z.number().int().positive()).optional(),
   inFlight: z.array(issueLine),
   machines: z.array(FactoryPresenceSchema),
   previews: z.array(
@@ -948,6 +972,19 @@ export const factoryLeanLocalSet = defineRpc({
   output: z.object({ runners: z.number().int(), heavyQueueLimit: z.number().int() }),
 });
 
+/** Owner-only. Reorder local Factory issue priority in the Lean ledger. */
+export const factoryLeanReprioritize = defineRpc({
+  name: "factory.lean.reprioritize",
+  input: z.strictObject({
+    projectId,
+    issue: z.number().int().positive(),
+    position: z.enum(["top", "up", "down", "bottom"]),
+  }),
+  output: z.object({
+    priorityOrder: z.array(z.number().int().positive()),
+  }),
+});
+
 /** Every lean RPC. Registered by the plugin only when the daemon advertises `factoryLean`. */
 export const FACTORY_LEAN_RPCS = [
   factoryLeanStatus,
@@ -973,6 +1010,7 @@ export const FACTORY_LEAN_RPCS = [
   factoryLeanConfigPropose,
   factoryLeanView,
   factoryLeanLocalSet,
+  factoryLeanReprioritize,
 ] as const;
 
 /** Methods reserved for the installation owner app. */
@@ -988,4 +1026,5 @@ export const FACTORY_LEAN_OWNER_ONLY = [
   factoryLeanReleasesPreauthorize.name,
   factoryLeanConfigPropose.name,
   factoryLeanLocalSet.name,
+  factoryLeanReprioritize.name,
 ] as const;
