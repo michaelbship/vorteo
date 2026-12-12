@@ -1521,11 +1521,16 @@ describe("usage-limit stop lines", () => {
     return { ...userMessage(id, seed), clientMessageId: queueId, messageId: queueId };
   };
 
+  const retriedId = "usage-limit-2026-12-05T09:30:00.000Z-0-agent:retry:1";
   const run: StreamItem[] = [
     userMessage("owner", 1),
     assistantMessage("reply", 2),
     stop("stop-1", 3),
-    resume("resume-1", 4, 0),
+    {
+      ...resume("resume-1", 4, 0),
+      clientMessageId: retriedId,
+      messageId: retriedId,
+    },
     stop("stop-2", 5),
     resume("resume-2", 6, 1),
     stop("stop-3", 7),
@@ -1594,10 +1599,10 @@ describe("usage-limit stop lines", () => {
     );
   });
 
-  it("keeps owner messages and the attempt in progress outside a run", () => {
+  it("keeps caller-supplied owner IDs and the attempt in progress outside a run", () => {
     const tail: StreamItem[] = [
       stop("stop-1", 1),
-      userMessage("owner", 2),
+      { ...userMessage("owner", 2), clientMessageId: "usage-limit-investigation" },
       stop("stop-2", 3),
       resume("resume", 4, 0),
     ];

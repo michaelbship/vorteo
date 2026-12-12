@@ -173,16 +173,16 @@ export function isUsageLimitStop(item: StreamItem): boolean {
   return item.kind === "assistant_message" && isQuotaExhaustionMessage(item.text);
 }
 
-// The daemon queues every continuation after a usage limit under this id, whether automatic or
-// from Resume now (`queueUsageLimitContinuation`), and a retry keeps it. Structure, not message
-// text, marks it as the daemon's, as with other machine rows.
-const CONTINUATION_ID_PREFIX = "usage-limit-";
+// The daemon queues a continuation with its stop timestamp, attempt and agent ID.
+// Queue delivery can append a retry suffix to the client message ID.
+const CONTINUATION_ID =
+  /^usage-limit-\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z-\d+-[^:\s]+(?::retry:[1-9]\d*)?$/;
 
 /** The message the daemon sent to continue a thread after a usage limit, not the owner's. */
 export function isUsageLimitContinuation(item: StreamItem): boolean {
   if (item.kind !== "user_message" || item.sender) return false;
-  return [item.clientMessageId, item.messageId].some((id) =>
-    id?.startsWith(CONTINUATION_ID_PREFIX),
+  return [item.clientMessageId, item.messageId].some(
+    (id) => id !== undefined && CONTINUATION_ID.test(id),
   );
 }
 
