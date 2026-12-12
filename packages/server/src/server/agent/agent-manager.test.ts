@@ -27,10 +27,12 @@ import { spawn } from "node:child_process";
 
 import {
   mkdirSync,
+  promises as fsPromises,
   realpathSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
+  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -54,6 +56,7 @@ import {
 } from "./agent-manager.js";
 
 import { AgentStorage, StoredAgentRecord } from "./agent-storage.js";
+import { attachAgentStoragePersistence } from "../persistence-hooks.js";
 
 import { cancelAgentRunCommand } from "./lifecycle-command.js";
 
@@ -8952,6 +8955,623 @@ test("setLabels merges and persists labels", async () => {
     surface: "mobile",
     phase: "1a",
   });
+});
+
+test("setLabels saves and broadcasts a retry of a write whose save failed", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-label-retry-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const manager = new AgentManager({
+    clients: { codex: new TestAgentClient() },
+    registry: storage,
+    logger,
+  });
+  const labelStates: Record<string, string>[] = [];
+  try {
+    const snapshot = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    await manager.flush();
+    manager.subscribe(
+      (event) => {
+        if (event.type === "agent_state") labelStates.push({ ...event.agent.labels });
+      },
+      { replayState: false },
+    );
+    const writeFailure = vi
+      .spyOn(storage, "applySnapshot")
+      .mockRejectedValueOnce(new Error("disk full"));
+    await expect(manager.setLabels(snapshot.id, { team: "infra" })).rejects.toThrow("disk full");
+    writeFailure.mockRestore();
+
+    await manager.setLabels(snapshot.id, { team: "infra" });
+
+    expect((await storage.get(snapshot.id))?.labels).toEqual({ team: "infra" });
+    expect(labelStates.at(-1)).toEqual({ team: "infra" });
+  } finally {
+    await manager.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+// Other windows learn labels only from a broadcast. A save that persists the live agent without
+// emitting it (appendTimelineItem, a thread_started persist, a quota reserve advance) between the
+// failed write and its retry makes the retry look stored; it must still be broadcast.
+test("setLabels broadcasts a retry whose failed write was later saved without a broadcast", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-label-retry-silent-save-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const manager = new AgentManager({
+    clients: { codex: new TestAgentClient() },
+    registry: storage,
+    logger,
+  });
+  const labelStates: Record<string, string>[] = [];
+  try {
+    const snapshot = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    await manager.flush();
+    manager.subscribe(
+      (event) => {
+        if (event.type === "agent_state") labelStates.push({ ...event.agent.labels });
+      },
+      { replayState: false },
+    );
+    const writeFailure = vi
+      .spyOn(storage, "applySnapshot")
+      .mockRejectedValueOnce(new Error("disk full"));
+    await expect(manager.setLabels(snapshot.id, { team: "infra" })).rejects.toThrow("disk full");
+    writeFailure.mockRestore();
+    await manager.appendTimelineItem(snapshot.id, { type: "assistant_message", text: "working" });
+    expect((await storage.get(snapshot.id))?.labels).toEqual({ team: "infra" });
+
+    await manager.setLabels(snapshot.id, { team: "infra" });
+
+    expect(labelStates.at(-1)).toEqual({ team: "infra" });
+  } finally {
+    await manager.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+// A writer on another lane (updateUsageLimitHold, clearQuotaPause) saves a whole record it read
+// while a label save was still queued, so its write puts the old labels back after the label save
+// lands. A resend of the labels must not be skipped while that write is still pending.
+test("setLabels saves a resent label while an older record write for the agent is queued", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-label-resend-queued-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const manager = new AgentManager({
+    clients: { codex: new TestAgentClient() },
+    registry: storage,
+    logger,
+  });
+  try {
+    const snapshot = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    await manager.flush();
+    const writes = storage as unknown as {
+      writeRecord(record: StoredAgentRecord): Promise<void>;
+    };
+    const writeRecord = writes.writeRecord.bind(storage);
+    const held: Array<() => void> = [];
+    const hold = vi.spyOn(writes, "writeRecord").mockImplementation(async (record) => {
+      await new Promise<void>((resolve) => held.push(resolve));
+      await writeRecord(record);
+    });
+    const labelWrite = manager.setLabels(snapshot.id, { team: "infra" });
+    await vi.waitFor(() => expect(held).toHaveLength(1));
+    const holdWrite = manager.updateUsageLimitHold(snapshot.id, () => ({
+      stoppedAt: new Date().toISOString(),
+      attempts: 0,
+    }));
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    held[0]();
+    await labelWrite;
+    await vi.waitFor(() => expect(held).toHaveLength(2));
+    hold.mockRestore();
+
+    const resend = manager.setLabels(snapshot.id, { team: "infra" });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    held[1]();
+    await Promise.all([resend, holdWrite]);
+    await manager.flush();
+
+    expect((await storage.get(snapshot.id))?.labels).toEqual({ team: "infra" });
+  } finally {
+    await manager.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+// markAgentUnread changes the live agent's attention before a save that can fail, and broadcasts
+// only after that save. Skipping a resend of an applied label would leave storage and other
+// windows on the old attention until some later save and broadcast.
+test("setLabels does not skip a resend while a failed attention change has not been broadcast", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-label-resend-failed-save-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const manager = new AgentManager({
+    clients: { codex: new TestAgentClient() },
+    registry: storage,
+    logger,
+  });
+  const states: Array<{ requiresAttention: boolean; labels: Record<string, string> }> = [];
+  try {
+    const snapshot = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: "ws-a",
+    });
+    await manager.setLabels(snapshot.id, { team: "infra" });
+    await manager.flush();
+    manager.subscribe(
+      (event) => {
+        if (event.type === "agent_state")
+          states.push({
+            requiresAttention: event.agent.attention.requiresAttention,
+            labels: { ...event.agent.labels },
+          });
+      },
+      { replayState: false },
+    );
+    const saveFailure = vi
+      .spyOn(storage, "applySnapshot")
+      .mockRejectedValueOnce(new Error("disk full"));
+    await expect(manager.markAgentUnread(snapshot.id)).rejects.toThrow("disk full");
+    saveFailure.mockRestore();
+    expect(manager.getAgent(snapshot.id)?.attention.requiresAttention).toBe(true);
+    expect(states).toEqual([]);
+
+    await manager.setLabels(snapshot.id, { team: "infra" });
+    await manager.flush();
+
+    expect(states.at(-1)?.requiresAttention).toBe(true);
+    expect((await storage.get(snapshot.id))?.requiresAttention).toBe(true);
+  } finally {
+    await manager.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+// A whole-record writer in another lane (the usage-limit hold) reads the stored record while the
+// attention change's save is on disk and writes it back after it. No save failed; the resend saves
+// the live agent because storage is not what a save would write.
+test("a label resend repairs an attention change a stale record write put back", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-label-resend-stale-writer-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const manager = new AgentManager({
+    clients: { codex: new TestAgentClient() },
+    registry: storage,
+    logger,
+  });
+  try {
+    const snapshot = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: "ws-a",
+    });
+    await manager.setLabels(snapshot.id, { team: "infra" });
+    await manager.flush();
+    const internal = storage as unknown as { writeRecord: (r: StoredAgentRecord) => Promise<void> };
+    const realWrite = internal.writeRecord.bind(storage);
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    let entered!: () => void;
+    const attentionWriting = new Promise<void>((resolve) => (entered = resolve));
+    const slow = vi
+      .spyOn(internal, "writeRecord")
+      .mockImplementationOnce(async (record: StoredAgentRecord) => {
+        entered();
+        await gate;
+        return realWrite(record);
+      });
+    const markUnread = manager.markAgentUnread(snapshot.id);
+    await attentionWriting;
+    // The attention save is on disk; the hold update reads the record and queues a write of it.
+    const hold = manager.updateUsageLimitHold(snapshot.id, () => null);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    release();
+    await markUnread;
+    await hold;
+    slow.mockRestore();
+    await manager.flush();
+    expect(manager.getAgent(snapshot.id)?.attention.requiresAttention).toBe(true);
+    // The stale writer put the old attention back, with no failed save.
+    expect((await storage.get(snapshot.id))?.requiresAttention).toBe(false);
+
+    await manager.setLabels(snapshot.id, { team: "infra" });
+    await manager.flush();
+
+    expect((await storage.get(snapshot.id))?.requiresAttention).toBe(true);
+  } finally {
+    await manager.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+// A broadcast that saves nothing (as after a usage-hold or background-work update) leaves the
+// stored record behind a failed save; only a save stores the live agent again.
+test("a label resend still saves a failed attention change after a broadcast that saved nothing", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-label-resend-quiet-broadcast-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const manager = new AgentManager({
+    clients: { codex: new TestAgentClient() },
+    registry: storage,
+    logger,
+  });
+  try {
+    const snapshot = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: "ws-a",
+    });
+    await manager.setLabels(snapshot.id, { team: "infra" });
+    await manager.flush();
+    const saveFailure = vi
+      .spyOn(storage, "applySnapshot")
+      .mockRejectedValueOnce(new Error("disk full"));
+    await expect(manager.markAgentUnread(snapshot.id)).rejects.toThrow("disk full");
+    saveFailure.mockRestore();
+    // A broadcast that does not save the live agent (usage hold cleared from the stored record).
+    await manager.updateUsageLimitHold(snapshot.id, () => null);
+    expect(manager.getAgent(snapshot.id)?.attention.requiresAttention).toBe(true);
+    expect((await storage.get(snapshot.id))?.requiresAttention).toBe(false);
+
+    await manager.setLabels(snapshot.id, { team: "infra" });
+    await manager.flush();
+
+    expect((await storage.get(snapshot.id))?.requiresAttention).toBe(true);
+  } finally {
+    await manager.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+// A journal append writes the sidecar before the record. When the record write then fails, the
+// sidecar holds an entry whose append was refused until the next save rewrites it from the cache.
+// A label resend must make that save, or a reload shows the refused entry.
+test("a label resend repairs a journal sidecar whose record write failed", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-label-resend-journal-"));
+  const storagePath = join(workdir, "agents");
+  const storage = new AgentStorage(storagePath, logger);
+  const manager = new AgentManager({
+    clients: { codex: new TestAgentClient() },
+    registry: storage,
+    logger,
+  });
+  try {
+    const snapshot = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: "ws-a",
+    });
+    await manager.setLabels(snapshot.id, { team: "infra" });
+    await manager.flush();
+    const recordPath = (storage as unknown as { pathById: Map<string, string> }).pathById.get(
+      snapshot.id,
+    )!;
+    // A directory in place of the record file makes the record write fail after the sidecar.
+    renameSync(recordPath, `${recordPath}.saved`);
+    mkdirSync(recordPath);
+    try {
+      await expect(
+        manager.appendJournal(snapshot.id, {
+          entryId: "11111111-1111-4111-8111-111111111111",
+          text: "Refused entry",
+        }),
+      ).rejects.toThrow();
+    } finally {
+      rmSync(recordPath, { recursive: true, force: true });
+      renameSync(`${recordPath}.saved`, recordPath);
+    }
+    expect((await storage.get(snapshot.id))?.journal ?? []).toEqual([]);
+
+    await manager.setLabels(snapshot.id, { team: "infra" });
+    await manager.flush();
+
+    const reloaded = new AgentStorage(storagePath, logger);
+    expect((await reloaded.get(snapshot.id))?.journal ?? []).toEqual([]);
+  } finally {
+    await manager.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+// The stored record a save builds shares nested objects with the live agent. An in-place edit of
+// one of them changes the cached record too, so the skip must compare with what was written, not
+// with the cached object, or a resend leaves the edit unsaved. What was written must also be judged
+// when the main file is serialized: a journal write stores its sidecar first, and an edit made
+// meanwhile reaches the main file.
+test("a label resend saves a live change made in place on a shared object", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-label-resend-in-place-"));
+  const storagePath = join(workdir, "agents");
+  const storage = new AgentStorage(storagePath, logger);
+  const manager = new AgentManager({
+    clients: { codex: new TestAgentClient() },
+    registry: storage,
+    logger,
+  });
+  try {
+    const snapshot = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: "ws-a",
+    });
+    await manager.setLabels(snapshot.id, { team: "infra" });
+    await manager.flush();
+    const live = (
+      manager as unknown as { agents: Map<string, { labels: Record<string, string> }> }
+    ).agents.get(snapshot.id)!;
+    live.labels.owner = "ops";
+
+    await manager.setLabels(snapshot.id, { team: "infra" });
+    await manager.flush();
+
+    expect((await new AgentStorage(storagePath, logger).get(snapshot.id))?.labels).toEqual({
+      team: "infra",
+      owner: "ops",
+    });
+
+    // The label changes in place while a journal append's sidecar write is held, so the main file
+    // stores the changed value; the change is then undone in place and a label resend arrives.
+    const realWriteFile = fsPromises.writeFile.bind(fsPromises);
+    let releaseSidecar!: () => void;
+    const sidecarHeld = new Promise<void>((resolve) => (releaseSidecar = resolve));
+    let sidecarEntered!: () => void;
+    const sidecarWriting = new Promise<void>((resolve) => (sidecarEntered = resolve));
+    const holdSidecar = vi
+      .spyOn(fsPromises, "writeFile")
+      .mockImplementation(async (...args: Parameters<typeof fsPromises.writeFile>) => {
+        if (String(args[0]).includes("agent-journals")) {
+          sidecarEntered();
+          await sidecarHeld;
+        }
+        return realWriteFile(...args);
+      });
+    const append = manager.appendJournal(snapshot.id, {
+      entryId: "22222222-2222-4222-8222-222222222222",
+      text: "Progress",
+    });
+    await sidecarWriting;
+    live.labels.owner = "infra-lead";
+    releaseSidecar();
+    await append;
+    holdSidecar.mockRestore();
+    live.labels.owner = "ops";
+
+    await manager.setLabels(snapshot.id, { team: "infra" });
+    await manager.flush();
+
+    const reloaded = new AgentStorage(storagePath, logger);
+    expect((await reloaded.get(snapshot.id))?.labels).toEqual({ team: "infra", owner: "ops" });
+  } finally {
+    await manager.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+// The skip waits only for the written agent's queued saves, not for every agent's: a slow or stuck
+// save of one agent must not hold another agent's label resend and that agent's lifecycle lane.
+test("a label resend does not wait for another agent's queued save", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-label-resend-other-agent-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const manager = new AgentManager({
+    clients: { codex: new TestAgentClient() },
+    registry: storage,
+    logger,
+  });
+  const held: Array<() => void> = [];
+  try {
+    const slow = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    const labelled = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    await manager.setLabels(labelled.id, { team: "infra" });
+    await manager.flush();
+    const writes = storage as unknown as {
+      writeRecord(record: StoredAgentRecord): Promise<void>;
+    };
+    const writeRecord = writes.writeRecord.bind(storage);
+    vi.spyOn(writes, "writeRecord").mockImplementation(async (record) => {
+      if (record.id === slow.id) await new Promise<void>((resolve) => held.push(resolve));
+      await writeRecord(record);
+    });
+    const slowWrite = manager.setLabels(slow.id, { phase: "saving" });
+    await vi.waitFor(() => expect(held).toHaveLength(1));
+
+    const resend = manager.setLabels(labelled.id, { team: "infra" }).then(() => "done");
+    const outcome = await Promise.race([
+      resend,
+      new Promise<string>((resolve) => setTimeout(() => resolve("still waiting"), 300)),
+    ]);
+    held[0]();
+    await Promise.all([slowWrite, resend]);
+
+    expect(outcome).toBe("done");
+  } finally {
+    for (const release of held) release();
+    vi.restoreAllMocks();
+    await manager.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+// Old clients resend the open-tab label of sub-agent tabs, typically while those workers run. Every
+// stream event moves the live agent's updatedAt without a save, so a skip that compares updatedAt
+// never matches while a turn streams: each resend saves and broadcasts, and each broadcast makes
+// every old window resend again. The production persistence hook is attached, as in bootstrap.
+test("label resends to a streaming agent are neither saved nor broadcast", async () => {
+  const session = new SteeringTestSession({ provider: "codex", cwd: process.cwd() });
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-label-resend-streaming-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const manager = new AgentManager({
+    clients: {
+      codex: new (class extends TestAgentClient {
+        override async createSession(): Promise<AgentSession> {
+          return session;
+        }
+      })(),
+    },
+    registry: storage,
+    logger,
+  });
+  const detach = attachAgentStoragePersistence(logger, manager, storage);
+  try {
+    const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: "ws-a",
+    });
+    await manager.setLabels(agent.id, { team: "infra" });
+    const run = (async () => {
+      for await (const _event of manager.streamAgent(agent.id, "work", {
+        clientMessageId: "work",
+      })) {
+      }
+    })();
+    await manager.waitForAgentRunStart(agent.id);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    await manager.flush();
+
+    const internal = manager as unknown as {
+      writeLabels: (...args: unknown[]) => Promise<unknown>;
+    };
+    const writeLabels = internal.writeLabels.bind(manager);
+    let inLabelWrite = false;
+    vi.spyOn(internal, "writeLabels").mockImplementation(async (...args: unknown[]) => {
+      inLabelWrite = true;
+      try {
+        return await writeLabels(...args);
+      } finally {
+        inLabelWrite = false;
+      }
+    });
+    let labelBroadcasts = 0;
+    manager.subscribe(
+      (event) => {
+        if (event.type === "agent_state" && event.agent.id === agent.id && inLabelWrite)
+          labelBroadcasts += 1;
+      },
+      { replayState: false },
+    );
+    for (let index = 0; index < 20; index += 1) {
+      session.pushEvent({
+        type: "timeline",
+        provider: "codex",
+        turnId: "active-turn-1",
+        item: { type: "assistant_message", text: `chunk ${index}` },
+      });
+      await new Promise((resolve) => setTimeout(resolve, 2));
+      await manager.setLabels(agent.id, { team: "infra" });
+    }
+    expect(manager.getAgent(agent.id)?.lifecycle).toBe("running");
+    expect(labelBroadcasts).toBe(0);
+
+    session.pushEvent({ type: "turn_completed", provider: "codex", turnId: "active-turn-1" });
+    await run;
+  } finally {
+    detach();
+    vi.restoreAllMocks();
+    await manager.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+// After a daemon restart the stored record is the one parsed from disk, not the object a save
+// built. At most the first resend may save; later resends must match.
+test("after a restart, label resends to a loaded agent save at most once", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-label-resend-restart-"));
+  const first = new AgentStorage(join(workdir, "agents"), logger);
+  const before = new AgentManager({
+    clients: { codex: new TestAgentClient() },
+    registry: first,
+    logger,
+  });
+  const detachFirst = attachAgentStoragePersistence(logger, before, first);
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const manager = new AgentManager({
+    clients: { codex: new TestAgentClient() },
+    registry: storage,
+    logger,
+  });
+  const detach = attachAgentStoragePersistence(logger, manager, storage);
+  try {
+    const created = await before.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: "ws-a",
+    });
+    await before.setLabels(created.id, { team: "infra" });
+    for await (const _event of before.streamAgent(created.id, "hello", { clientMessageId: "m1" })) {
+    }
+    await before.flush();
+    detachFirst();
+
+    await storage.initialize();
+    await ensureAgentLoaded(created.id, { agentManager: manager, agentStorage: storage, logger });
+    await manager.flush();
+    let broadcasts = 0;
+    manager.subscribe(
+      (event) => {
+        if (event.type === "agent_state" && event.agent.id === created.id) broadcasts += 1;
+      },
+      { replayState: false },
+    );
+    for (let index = 0; index < 3; index += 1) {
+      await manager.setLabels(created.id, { team: "infra" });
+      await manager.flush();
+    }
+    expect(broadcasts).toBeLessThanOrEqual(1);
+  } finally {
+    detach();
+    await manager.flush();
+    await before.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+// A team pause that set its message only on saved and broadcast copies left the live agent without
+// it, so the live agent's next save (here a label resend) erased it from storage and every window.
+test("a label resend keeps a team-paused idle worker's pause message", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "paseo-quota-stop-label-resend-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const sessions: SteeringTestSession[] = [];
+  class QuotaClient extends TestAgentClient {
+    override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+      const session = new SteeringTestSession(config);
+      sessions.push(session);
+      return session;
+    }
+  }
+  const manager = new AgentManager({
+    clients: { codex: new QuotaClient() },
+    registry: storage,
+    logger,
+  });
+  try {
+    const root = await manager.createAgent(
+      {
+        provider: "codex",
+        cwd: workdir,
+        profileLaunch: {
+          profile: { id: "team", name: "Team", provider: "codex", maxWorkers: 1 },
+          worker: { id: "worker", name: "Worker", provider: "codex", model: "gpt-5.4" },
+        },
+      },
+      undefined,
+      { workspaceId: undefined },
+    );
+    const idleChild = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+      labels: { [PARENT_AGENT_ID_LABEL]: root.id },
+    });
+    sessions[0].pushEvent({
+      type: "turn_failed",
+      provider: "codex",
+      code: "quota_exhausted",
+      error: "Quota exhausted",
+    });
+    await vi.waitFor(async () =>
+      expect((await storage.get(idleChild.id))?.lastError).toContain("Team paused"),
+    );
+    await manager.flush();
+    expect(manager.getAgent(idleChild.id)?.lastError).toContain("Team paused");
+
+    await manager.setLabels(idleChild.id, { [PARENT_AGENT_ID_LABEL]: root.id });
+    await manager.flush();
+
+    expect((await storage.get(idleChild.id))?.lastError).toContain("Team paused");
+  } finally {
+    await manager.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  }
 });
 
 test("detachAgent removes relationship lifecycle labels from a live agent and emits state", async () => {

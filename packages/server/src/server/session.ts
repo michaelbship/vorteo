@@ -4896,6 +4896,8 @@ export class Session {
       "session: update_agent_request",
     );
 
+    // The connection that sent the request; other tabs can share this session.
+    const requester = this.delivery.currentSource;
     try {
       const result = await updateAgentCommand(
         { agentManager: this.agentManager },
@@ -4915,6 +4917,16 @@ export class Session {
         return;
       }
 
+      // A label write that changed nothing was neither saved nor broadcast
+      // (AgentManager.writeLabels). The sender's view of the agent is stale, so only the sending
+      // connection's agent subscriptions get it back.
+      const live = result.labelWriteSkipped ? this.agentManager.getAgent(agentId) : null;
+      if (live && requester) {
+        void this.agentUpdates.refreshLiveAgent(
+          live,
+          new Set(this.delivery.subscriptionIds(requester, "agents")),
+        );
+      }
       this.emit({
         type: "update_agent_response",
         payload: { requestId, agentId, accepted: true, error: null },
