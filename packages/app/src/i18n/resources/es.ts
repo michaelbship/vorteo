@@ -40,6 +40,29 @@ export const es: TranslationResources = {
       capacityHint: "Se aplica al trabajo nuevo de este proyecto en este Host (1–32).",
       capacityReadOnly: "Este Host no permite editar la capacidad.",
 
+      policyPrimary: "Máquina principal",
+      policyPrimaryHint:
+        "Cambia la máquina principal para todos los canales configurados, incluidos los fijos.",
+      policyBuilder: "Proveedor de Builder",
+      policyBuilderHint: "Elige un tipo de proveedor para las nuevas compilaciones.",
+      policyScratch: "Los proyectos de prueba usan una cuenta para los tres roles.",
+      policyChanges: "Cambios propuestos",
+      policyInvalid:
+        "Revisa el JSON de la política. Usa una sola máquina principal y un solo proveedor de Builder.",
+      policyStale:
+        "La política cambió o no se pudo actualizar. Copia tus cambios, cierra el editor y vuelve a abrirlo.",
+      policyUnavailable: "{{name}} (no disponible en este equipo)",
+      pendingBeta: "Beta pendiente",
+      betaWindow: "Entrega a partir de {{time}}",
+      betaHeld: "En espera",
+      holdBeta: "Detener beta",
+      holdBetaHint:
+        "Detener la beta cancela esta ejecución. Un lote posterior puede poner otra beta en cola.",
+      confirmHoldBeta: "Cancelar esta ejecución de la beta",
+      holdingBeta: "Cancelando…",
+      betaCancelled: "Ejecución de la beta cancelada.",
+      unlockBeta: "Desbloquea los controles de instalación para detener esta beta.",
+
       editPolicy: "Editar la política de Factory",
       proposePolicy: "Proponer cambio de política",
       policyScope:
@@ -426,6 +449,8 @@ export const es: TranslationResources = {
     empty: "Aún no hay sesiones",
     noMatches: "No hay sesiones que coincidan",
     tooManyMatches: "Demasiadas coincidencias: acota la búsqueda",
+    messageSearchPartial_one: "No se pudo buscar en el texto de 1 sesión",
+    messageSearchPartial_other: "No se pudo buscar en el texto de {{count}} sesiones",
     hostLoadFailed: "{{host}}: No se pudo cargar el historial",
     searchPlaceholder: "Buscar en el historial",
     actions: {
@@ -435,6 +460,10 @@ export const es: TranslationResources = {
   },
   agentList: {
     fallbackTitle: "Nueva sesión",
+    messageMatch: {
+      user: "Tú:",
+      assistant: "Respuesta:",
+    },
     dateSections: {
       recent: "Reciente",
       today: "Hoy",
@@ -1387,7 +1416,8 @@ export const es: TranslationResources = {
       failed: "Con error",
       readyToReview: "Para revisar",
       working: "En ejecución",
-      done: "Terminado",
+      done: "Inactivo",
+      waiting: "En espera",
     },
     display: {
       showBackground: "Mostrar espacios en segundo plano",
@@ -2256,6 +2286,7 @@ export const es: TranslationResources = {
     pillLabelMany: "{{count}} subagentes",
     pillLabelWorking: "{{count}} en ejecución",
     pillLabelFailed: "{{count}} con error",
+    finishedCount: "{{count}} finalizados",
     pillLabelNeedsInputOne: "1 necesita datos",
     pillLabelNeedsInputMany: "{{count}} necesitan datos",
     pillLabelReadyToReview: "{{count}} para revisar",
@@ -2265,6 +2296,36 @@ export const es: TranslationResources = {
     archiveTooltip: "Subagente de archivo",
     archiveFinishedAction: "Quitar finalizados",
     archiveFinishedRetry: "Reintentar ({{failed}}/{{total}})",
+  },
+  backgroundWork: {
+    title: "Trabajo en segundo plano",
+    runningCount: "{{count}} en ejecución",
+    info: "Comandos y monitores que este agente dejó en ejecución al terminar su turno. Cuando uno termina o informa de algo, se avisa al agente y este hilo se reactiva solo. Se detienen si el entorno de ejecución del agente se reinicia.",
+    kind: {
+      command: "Comando en segundo plano",
+      monitor: "Monitor",
+      other: "Tarea en segundo plano",
+    },
+    status: {
+      running: "En ejecución",
+      completed: "Terminado",
+      failed: "Falló",
+      stopped: "Detenido",
+      lost: "Perdido",
+      other: "Desconocido",
+    },
+    explain: {
+      commandRunning:
+        "Sigue en ejecución. Cuando termine, se avisará al agente y este hilo se reactivará solo.",
+      monitorRunning:
+        "Vigilando. Cada nuevo informe reactiva este hilo para que el agente pueda reaccionar.",
+      otherRunning: "Sigue en ejecución. Se avisará al agente cuando termine.",
+      completed: "Terminó sin errores. El agente tiene el resultado.",
+      failed: "Terminó con un error. Se avisó al agente.",
+      stopped: "Se detuvo a propósito. No es un error.",
+      lost: "El entorno de ejecución del agente se reinició y esto terminó con él. Pide al agente que lo inicie de nuevo si aún lo necesitas.",
+      other: "Esta versión de la aplicación no reconoce su estado.",
+    },
   },
   panels: {
     draft: {
@@ -2326,6 +2387,33 @@ export const es: TranslationResources = {
       subtitle: "Archivos del espacio de trabajo",
       tooltip: "Explorar archivos del espacio de trabajo",
       chooseFile: "Elige un archivo",
+    },
+    sharedFiles: {
+      incomplete: "No se pudo leer el historial de algunos hilos.",
+      label: "Archivos compartidos",
+      subtitle: "Archivos compartidos en este espacio de trabajo",
+      tooltip: "Explorar los archivos compartidos en los hilos de este espacio de trabajo",
+      filterLabel: "Tipo",
+      filterAll: "Todos",
+      filterImages: "Imágenes",
+      filterFiles: "Archivos",
+      searchPlaceholder: "Buscar archivos compartidos",
+      clearSearch: "Borrar búsqueda",
+      emptyTitle: "Aún no hay archivos compartidos",
+      emptyDescription:
+        "Aquí aparecen los archivos que subes y los que los agentes enlazan en sus respuestas.",
+      noMatches: "Ningún archivo coincide",
+      unsupported: "Actualiza este host para ver los archivos compartidos.",
+      loadFailed: "No se pudieron cargar los archivos compartidos.",
+      retry: "Reintentar",
+      fromYou: "Tú",
+      fromAgent: "Agente",
+      detail: "{{sender}} · {{thread}}",
+      missing: "{{sender}} · {{thread}} · ya no está en el host",
+      open: "Abrir {{name}}",
+      openThread: "Abrir el hilo {{thread}}",
+      untitledThread: "Hilo sin título",
+      truncated: "Solo se muestran los archivos más recientes.",
     },
     pullRequest: {
       label: "Solicitud de extracción",

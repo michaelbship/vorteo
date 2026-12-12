@@ -66,6 +66,10 @@ Lean mode takes two owner decisions: a merged repository policy, and a confirmat
 
 **Policy.** `.github/vorteo-factory.json` on the default branch must set `"mode": "lean"`, name the primary installation, and set `runners.placement` to `"host"`. Placement is explicit: until it is `"host"`, Lean waits and starts no Builders, and `"dev"` placement is not supported in this version. Review and merge the policy like any other change.
 
+On the installation Host, open **Edit Factory policy** in Factory settings. Choose a primary machine and a Builder provider or edit the JSON directly. Review the changes and unlock the owner controls to propose a pull request. If the default branch advances, copy your draft and reopen the editor before proposing.
+
+**Pending beta.** In Releases, check the run and its earliest delivery time. **Hold beta** asks you to confirm cancellation of that run. A later batch can queue a new beta.
+
 **`vorteo factory setup [path]`.** Run it with the repository checkout on the selected daemon, the current directory by default. It needs a daemon that advertises Lean setup. It registers the checkout as a project, refuses a checkout whose Factory runs another mode, reads the merged policy and the project's Factory state, and prints one next step:
 
 | Status                | Next step                                                                                             |

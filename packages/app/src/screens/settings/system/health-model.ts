@@ -12,6 +12,7 @@ import {
 import type { HealthDismissalQueue } from "@getpaseo/protocol/health-dismissals";
 import type { HealthCard, HealthCardHost } from "@/execution-installation/health-cards";
 import { restartOwnerState } from "@/execution-installation/owner-waiting";
+import { sessionHostFailureResolved } from "@/execution-installation/session-host-review";
 import { currentSystemRestarts, type InstallationSystemState } from "./system-adapter-model";
 
 /**
@@ -140,7 +141,11 @@ const QUEUES: readonly QueueDefinition[] = [
     id: "session-host",
     dismissalQueue: "session-host",
     noun: "session host request",
-    jobs: (state) => state.sessionHost?.jobs ?? [],
+    // A failure the live status shows was resolved without a new request no longer counts.
+    jobs: (state) =>
+      (state.sessionHost?.jobs ?? []).filter(
+        (job) => !sessionHostFailureResolved(job, state.sessionHost?.status),
+      ),
     targetKey: byTargetAndOperation as TargetKey<ReviewableJob>,
     card: "session-host",
     pane: "system.overview",

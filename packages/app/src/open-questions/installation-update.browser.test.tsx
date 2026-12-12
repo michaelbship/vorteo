@@ -29,6 +29,7 @@ vi.mock("./card", () => ({
 }));
 vi.mock("./expanded-modal", () => ({ ExpandedOpenQuestionsModal: () => null }));
 vi.mock("@/previews/global-live-previews-card", () => ({ GlobalLivePreviewsCard: () => null }));
+vi.mock("@/agent-profiles/model-release-notices", () => ({ ModelReleaseNotices: () => null }));
 vi.mock("./approval-item", () => ({ ApprovalItem: () => null }));
 vi.mock("expo-router", () => ({ useRouter: () => ({ push: mocks.push }) }));
 vi.mock("@/runtime/host-runtime", () => ({ useHosts: () => [] }));
@@ -200,6 +201,37 @@ it("keeps View status and all pending upgrade decisions accessible in a narrow s
     expect(mocks.decide).toHaveBeenCalledWith({
       upgrade: mocks.upgrade,
       decision: "reject",
+    });
+  } finally {
+    act(() => root.unmount());
+    node.remove();
+  }
+});
+
+it("confirms cancellation and deferral separately on a narrow sidebar without forcing Dev", async () => {
+  Object.assign(mocks.upgrade, {
+    safeWait: { step: "dev", reason: "work", since: mocks.upgrade.createdAt },
+  });
+  const node = document.createElement("div");
+  node.style.width = "280px";
+  document.body.append(node);
+  const root = createRoot(node);
+  try {
+    act(() => root.render(<SidebarStatusRows />));
+    const cancel = page.getByRole("button", { name: "Cancel remaining steps" });
+    await cancel.click();
+    expect(mocks.decide).not.toHaveBeenCalled();
+    mocks.confirm.mockResolvedValueOnce(true);
+    await cancel.click();
+    expect(mocks.decide).toHaveBeenCalledWith({
+      upgrade: mocks.upgrade,
+      decision: "cancel-remaining",
+    });
+    mocks.confirm.mockResolvedValueOnce(true);
+    await page.getByRole("button", { name: "Defer Dev" }).click();
+    expect(mocks.decide).toHaveBeenLastCalledWith({
+      upgrade: mocks.upgrade,
+      decision: "defer-dev",
     });
   } finally {
     act(() => root.unmount());
