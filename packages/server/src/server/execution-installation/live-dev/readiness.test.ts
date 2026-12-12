@@ -1,10 +1,11 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import {
-  checkoutContains,
+  checkoutContainment,
   LiveCheckoutSourceMissing,
   liveCheckoutBase,
   readInstalledRevision,
@@ -13,6 +14,7 @@ import pino from "pino";
 import type { InstallationConfig } from "../config.js";
 import { liveBlocker, liveDevRequirements, type LiveDevFacts } from "./readiness.js";
 import { createLiveDev } from "./service.js";
+import { copyVerifiedLabSource, labBuildSourceBlocker } from "../lab-self-update-runtime.js";
 
 const REVISION = "6ec897ce7bb1c9af5b07677c8c2be48957863c8b";
 
@@ -24,7 +26,7 @@ const SERVING: LiveDevFacts = {
   releaseProblem: null,
   sourceDirectory: "/fixture/source",
   checkoutExists: true,
-  checkoutHasInstalled: true,
+  checkoutHasInstalled: "yes",
   preparation: { state: "idle", sourceMissing: false },
   prepared: true,
   server: { state: "ready", detail: null },
@@ -67,7 +69,7 @@ describe("live dev readiness", () => {
   });
 
   it("keeps a Lab live when its checkout lacks the installed build, and says so", () => {
-    const requirements = liveDevRequirements({ ...SERVING, checkoutHasInstalled: false });
+    const requirements = liveDevRequirements({ ...SERVING, checkoutHasInstalled: "no" });
     expect(liveBlocker(requirements)).toBeNull();
     expect(requirements.find((requirement) => requirement.id === "source")?.detail).toBeTruthy();
   });
@@ -129,11 +131,11 @@ describe("live checkout starting point", () => {
 
   it("reads a commit the live checkout does not hold as not contained", async () => {
     const { origin, source, published } = installation();
-    await expect(checkoutContains(source, published, published)).resolves.toBe(true);
+    await expect(checkoutContainment(source, published, published)).resolves.toBe("yes");
     git(origin, "commit", "--quiet", "--allow-empty", "-m", "built elsewhere");
     await expect(
-      checkoutContains(source, git(origin, "rev-parse", "HEAD"), published),
-    ).resolves.toBe(false);
+      checkoutContainment(source, git(origin, "rev-parse", "HEAD"), published),
+    ).resolves.toBe("no");
   });
 
   it("checks the reported checkout revision when HEAD moves after the status read", async () => {
@@ -141,7 +143,62 @@ describe("live checkout starting point", () => {
     git(source, "commit", "--quiet", "--allow-empty", "-m", "new installed build");
     const installed = git(source, "rev-parse", "HEAD");
 
-    await expect(checkoutContains(source, installed, reportedHead)).resolves.toBe(false);
+    await expect(checkoutContainment(source, installed, reportedHead)).resolves.toBe("no");
+  });
+
+  it("refuses to copy a moved checkout under the Lab build lock", async () => {
+    const { source: checkout, published: previous } = installation();
+    const root = path.dirname(checkout);
+    const hostReleaseLink = path.join(root, "host-release");
+    const lock = path.join(root, "lock");
+    mkdirSync(hostReleaseLink);
+    git(checkout, "commit", "--quiet", "--allow-empty", "-m", "installed build");
+    const installed = git(checkout, "rev-parse", "HEAD");
+    const marker = path.join(hostReleaseLink, ".installer-release.json");
+    writeFileSync(marker, JSON.stringify({ revision: installed }));
+    const source = { checkout, hostReleaseLink, expectedHead: installed, lock };
+    let copies = 0;
+    async function copy() {
+      expect(existsSync(path.join(lock, "owner.json"))).toBe(true);
+      copies++;
+    }
+
+    await expect(labBuildSourceBlocker(source)).resolves.toBeNull();
+    git(checkout, "checkout", "--quiet", "--detach", previous);
+    await expect(copyVerifiedLabSource(source, copy)).rejects.toThrow(/changed after its revision/);
+    expect(copies).toBe(0);
+
+    git(checkout, "checkout", "--quiet", "main");
+    writeFileSync(marker, "{damaged");
+    await expect(copyVerifiedLabSource(source, copy)).rejects.toThrow(/could not be verified/);
+    expect(copies).toBe(0);
+    writeFileSync(marker, JSON.stringify({ revision: installed }));
+    await copyVerifiedLabSource(source, copy);
+    expect(copies).toBe(1);
+  });
+
+  it("requires the installed commit object even when the checkout is shallow", async () => {
+    const { origin, published } = installation();
+    git(origin, "commit", "--quiet", "--allow-empty", "-m", "newer checkout");
+    const root = path.dirname(origin);
+    const checkout = path.join(root, "shallow");
+    git(root, "clone", "--quiet", "--depth", "1", pathToFileURL(origin).href, checkout);
+    const head = git(checkout, "rev-parse", "HEAD");
+    await expect(checkoutContainment(checkout, published, head)).resolves.toBe("no");
+    git(checkout, "fetch", "--quiet", "--depth", "1", "origin", published);
+    await expect(checkoutContainment(checkout, published, head)).resolves.toBe("probably-not");
+  });
+
+  it("refuses a provably older checkout even when its history is shallow", async () => {
+    const { origin, published } = installation();
+    const root = path.dirname(origin);
+    const checkout = path.join(root, "shallow");
+    git(root, "clone", "--quiet", "--depth", "1", pathToFileURL(origin).href, checkout);
+    git(origin, "commit", "--quiet", "--allow-empty", "-m", "installed upgrade");
+    const installed = git(origin, "rev-parse", "HEAD");
+    git(checkout, "fetch", "--quiet", "origin", installed);
+    expect(git(checkout, "rev-parse", "--is-shallow-repository")).toBe("true");
+    await expect(checkoutContainment(checkout, installed, published)).resolves.toBe("no");
   });
 
   it("refuses a commit that arrived without its history", async () => {
@@ -150,7 +207,7 @@ describe("live checkout starting point", () => {
     git(origin, "commit", "--quiet", "--allow-empty", "-m", "third");
     const tip = git(origin, "rev-parse", "HEAD");
     const root = path.dirname(origin);
-    git(root, "clone", "--quiet", "--depth", "1", `file://${origin}`, "shallow");
+    git(root, "clone", "--quiet", "--depth", "1", pathToFileURL(origin).href, "shallow");
     // What the on-screen fix does when pointed at a shallow checkout by mistake.
     git(source, "fetch", "--quiet", path.join(root, "shallow"), tip);
     git(source, "remote", "remove", "origin");

@@ -97,6 +97,11 @@ export interface LabUpdatePorts {
   now(): Date;
   /** Why lab self-updates cannot run here now (Stable type included), or null. */
   blocker(): Promise<string | null>;
+  /**
+   * Why a new build must not start though lab self-updates can run, or null. A rollback builds
+   * nothing and is not asked.
+   */
+  buildBlocker(expectedHead?: string | null): Promise<string | null>;
   /** Another lifecycle operation that must finish first, such as a release upgrade, or null. */
   conflict(): string | null;
   /** Reads the live checkout's HEAD, branch and dirty files, with their claimants. */
@@ -245,6 +250,9 @@ export class LabSelfUpdates {
     return this.exclusive(async () => {
       const blocker = await this.ports.blocker();
       if (blocker) throw new RestartRequestError(blocker);
+      // A rollback reselects releases that already exist; only a new build reads the checkout.
+      const buildBlocker = input.rollbackOf ? null : await this.ports.buildBlocker();
+      if (buildBlocker) throw new RestartRequestError(buildBlocker);
       const conflict = this.ports.conflict();
       if (conflict) throw new RestartRequestError(conflict);
       if (this.activeRecord())
@@ -475,6 +483,8 @@ export class LabSelfUpdates {
     const blocker = await this.ports.blocker();
     if (blocker) return { status: "failed", detail: blocker };
     const source = await this.ports.inspectSource();
+    const sourceBlocker = await this.ports.buildBlocker(source.head);
+    if (sourceBlocker) return { status: "failed", detail: sourceBlocker };
     const withSource = await this.save(this.latest(record.id), { source });
     const entry: LabBuild = { controller: new AbortController() };
     this.builds.set(record.id, entry);

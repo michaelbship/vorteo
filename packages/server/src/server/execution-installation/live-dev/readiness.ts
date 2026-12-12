@@ -1,4 +1,5 @@
 import type { LiveDevRequirement, LiveDevServerState } from "@getpaseo/protocol/live-dev";
+import type { Containment } from "./checkout-base.js";
 
 /**
  * What the coordinator observed about live mode. Gathering is the service's job; judging it is
@@ -15,8 +16,8 @@ export interface LiveDevFacts {
   /** The installation's source folder, where a new live checkout starts. */
   sourceDirectory: string | null;
   checkoutExists: boolean;
-  /** Whether the live checkout's HEAD contains the installed commit; null when unknown. */
-  checkoutHasInstalled: boolean | null;
+  /** Whether the live checkout's HEAD contains the installed commit; null when not asked. */
+  checkoutHasInstalled: Containment | null;
   preparation: {
     state: "idle" | "running" | "failed";
     /** The installed commit was found neither in the source folder nor on its origin. */
@@ -43,10 +44,15 @@ function sourceRequirement(facts: LiveDevFacts): Verdict {
   if (!revision) return MET;
   if (facts.checkoutExists) {
     // The live interface is being served either way, so this is a note, not a blocker.
-    if (facts.checkoutHasInstalled === false)
+    if (facts.checkoutHasInstalled === "probably-not")
       return {
         met: true,
-        detail: `The live checkout does not contain the installed build (${short(revision)}), so the live interface can differ from the running daemon. When that build is on main, bring it in with live-dev sync. A lab self-update is not a remedy: it would rebuild the daemon from the live checkout's older code.`,
+        detail: `The live checkout may not contain the installed build (${short(revision)}); its history here is too short to be sure. If the installer upgraded this installation since the checkout was last synced, bring that build in with live-dev sync before a lab self-update.`,
+      };
+    if (facts.checkoutHasInstalled === "no")
+      return {
+        met: true,
+        detail: `The live checkout does not contain the installed build (${short(revision)}), so the live interface can differ from the running daemon. Bring it in with live-dev sync when that build is on main, otherwise by promoting a local branch made at that commit. Until then a lab self-update is refused, because it would rebuild the daemon from the live checkout's older code.`,
       };
     return MET;
   }

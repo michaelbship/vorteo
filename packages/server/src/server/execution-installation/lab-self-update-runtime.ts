@@ -24,6 +24,7 @@ import {
   type CoordinatorSwapPlan,
 } from "./coordinator-handoff.js";
 import { removeReleaseTree } from "./host-release-retention.js";
+import { checkoutContainment, readInstalledRevision } from "./live-dev/checkout-base.js";
 import { reportedInstallationType } from "./installation-type.js";
 import {
   createLabUpdateJournal,
@@ -288,6 +289,50 @@ function gitOutput(checkout: string, args: string[]): Promise<string> {
   });
 }
 
+interface LabBuildSource {
+  checkout: string;
+  hostReleaseLink: string;
+  expectedHead?: string | null;
+}
+
+/** A build must use the recorded checkout revision and include the installed revision. */
+export async function labBuildSourceBlocker(input: LabBuildSource): Promise<string | null> {
+  const head = (await gitOutput(input.checkout, ["rev-parse", "HEAD"]).catch(() => "")).trim();
+  if (!COMMIT.test(head))
+    return "The live checkout revision could not be read. Check the checkout and request the update again.";
+  if (input.expectedHead !== undefined && input.expectedHead !== head)
+    return "The live checkout changed after its revision was recorded. Request the lab self-update again.";
+
+  const installed = await readInstalledRevision(input.hostReleaseLink).catch(() => null);
+  if (!installed)
+    return "The installed Host build could not be verified. Check the selected release in Installation controls before requesting a new update.";
+  const containment = await checkoutContainment(input.checkout, installed, head);
+  if (containment === "unknown")
+    return "Git could not verify the live checkout history. Check the checkout and request the update again.";
+  if (containment !== "no") return null;
+  return `The live checkout does not contain the installed build (${installed.slice(0, 12)}). Bring the installed build into the live checkout with live-dev sync when it is on main, or use live-dev promote with a local branch at the installed revision.`;
+}
+
+interface LockedLabBuildSource extends LabBuildSource {
+  lock: string;
+  expectedHead: string | null | undefined;
+}
+
+/** Verify the source again while Git writes are excluded, immediately before copying the checkout. */
+export async function copyVerifiedLabSource(
+  input: LockedLabBuildSource,
+  copy: () => Promise<unknown>,
+): Promise<void> {
+  await withLiveLock(input.lock, async () => {
+    const blocker = await labBuildSourceBlocker({
+      ...input,
+      expectedHead: input.expectedHead ?? null,
+    });
+    if (blocker) throw new RestartRequestError(blocker);
+    await copy();
+  });
+}
+
 /** Paths with uncommitted changes in `git status --porcelain=v1 -z` output. */
 function dirtyPaths(porcelain: string): string[] {
   const entries = porcelain.split("\0").filter(Boolean);
@@ -349,6 +394,15 @@ export function createLabSelfUpdateRuntime(input: {
       return "The installation type record is unreadable. Choose Stable or Lab again in Installation settings.";
     if (type.type !== "lab") return "Lab self-updates run only when the installation type is Lab.";
     return null;
+  }
+
+  async function buildBlocker(expectedHead?: string | null): Promise<string | null> {
+    if (!live || !hostLink) return null;
+    return labBuildSourceBlocker({
+      checkout: live.checkout,
+      hostReleaseLink: hostLink,
+      expectedHead,
+    });
   }
 
   async function inspectSource(): Promise<NonNullable<LabUpdate["source"]>> {
@@ -426,8 +480,14 @@ export function createLabSelfUpdateRuntime(input: {
         : step("cp", ["-a", "--reflink=auto", from, to], log, releases);
     try {
       // Copy-on-write: dependencies and earlier build output come along at metadata cost.
-      await withLiveLock(path.join(live.root, "lock"), () =>
-        clone(live.checkout, release, "clone.log"),
+      await copyVerifiedLabSource(
+        {
+          lock: path.join(live.root, "lock"),
+          checkout: live.checkout,
+          hostReleaseLink: hostLink,
+          expectedHead: update.source?.head,
+        },
+        () => clone(live.checkout, release, "clone.log"),
       );
       // The worktree's .git file points at the live checkout's index; never share it.
       await rm(path.join(release, ".git"), { recursive: true, force: true });
@@ -582,6 +642,7 @@ export function createLabSelfUpdateRuntime(input: {
     // Two readiness windows (new release, then rollback) plus restart slack.
     coordinatorDeadlineMs: COORDINATOR_READY_TIMEOUT_MS * 2 + 60_000,
     prune,
+    buildBlocker,
   };
 
   const updates = new LabSelfUpdates(createLabUpdateJournal(directory), ports);

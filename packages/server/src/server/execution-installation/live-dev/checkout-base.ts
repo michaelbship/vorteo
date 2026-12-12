@@ -107,28 +107,44 @@ async function isShallow(repository: string): Promise<boolean | null> {
   }
 }
 
-/**
- * Whether the reported checkout commit contains `revision`. A commit the repository does not hold is not
- * contained. Null when Git cannot tell: it timed out, or the clone is shallow and the commit may
- * sit behind the cut in its history, where Git answers "not an ancestor" for one that is.
- */
-export async function checkoutContains(
+/** A shallow boundary can hide an ancestor that is present in the object database. */
+export type Containment = "yes" | "no" | "probably-not" | "unknown";
+
+async function isAncestor(
   checkout: string,
-  revision: string,
-  head: string,
+  ancestor: string,
+  descendant: string,
 ): Promise<boolean | null> {
-  const present = await repositoryHasCommit(checkout, revision);
-  if (present !== true) return present;
   try {
-    await run("git", ["-C", checkout, "merge-base", "--is-ancestor", revision, head], {
+    await run("git", ["-C", checkout, "merge-base", "--is-ancestor", ancestor, descendant], {
       timeout: READ_TIMEOUT_MS,
     });
     return true;
   } catch (error) {
-    const notAncestor = isRecord(error) && error.code === 1;
-    if (!notAncestor) return null;
-    return (await isShallow(checkout)) === false ? false : null;
+    return isRecord(error) && error.code === 1 ? false : null;
   }
+}
+
+export async function checkoutContainment(
+  checkout: string,
+  revision: string,
+  head: string,
+): Promise<Containment> {
+  const present = await repositoryHasCommit(checkout, revision);
+  if (present === null) return "unknown";
+  if (!present) return "no";
+
+  const contained = await isAncestor(checkout, revision, head);
+  if (contained === null) return "unknown";
+  if (contained) return "yes";
+  const shallow = await isShallow(checkout);
+  if (shallow === null) return "unknown";
+  if (!shallow) return "no";
+
+  // A checkout can prove it is behind the installed build even with a shallow boundary.
+  const behind = await isAncestor(checkout, head, revision);
+  if (behind === null) return "unknown";
+  return behind ? "no" : "probably-not";
 }
 
 /**
