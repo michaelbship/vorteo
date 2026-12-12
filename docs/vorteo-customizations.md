@@ -4178,7 +4178,7 @@ October 12, 2026: Sidebar dragging reaches a 48px icon rail with a near-minimum 
 
 The collapsed sidebar places expand, search, schedules and history above project tiles. Its only bottom control is the overflow menu, which includes Settings and Add project.
 
-Left project and status lists inherit the panel inset without an extra fixed horizontal gutter. Both sidebars use zero adaptive inset through 300px, increasing to 8px at 420px; compact highlights reach the inside border.
+Left project and status lists inherit the panel inset without an extra fixed horizontal gutter. Both sidebars use zero adaptive inset through 300px, increasing to 8px at 420px; compact highlights reach the inside border. Sidebar controls, workspace tabs and floating panels share theme dimensions for styles and layout calculations.
 
 The sidebar toggle has two desktop states: the saved normal width and compact icon rail. Dragging remains continuous with snapping near the rail. Below the existing 720px viewport breakpoint, touch and pointer devices both use the top-toolbar button and full mobile overlay; the old intermediate-width preference is ignored.
 

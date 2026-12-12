@@ -1,7 +1,10 @@
 import { createContext, useContext, useMemo, useState, type ReactNode } from "react";
 import type { LayoutChangeEvent } from "react-native";
-import { VORTON_HEADER_HEIGHT } from "@/constants/layout";
 import { FLOATING_PANEL_INSET } from "@/styles/floating-panel";
+import { SIDEBAR_TOUCH_CONTROL_HEIGHT, useThemeDimension } from "@/appearance/shape";
+import { SPACING, VORTON_SHAPE } from "@/styles/theme";
+import { useVortonTouch } from "@/vorton-touch";
+import { panelHeaderInset, usePanelSpacing } from "./use-panel-spacing";
 
 /** The floating sidebar's border, above its padding. */
 const SIDEBAR_BORDER_WIDTH = 1;
@@ -10,14 +13,16 @@ const SIDEBAR_BORDER_WIDTH = 1;
  * Where the sidebar's toolbar rule falls from the window's top: the floating panel's offset, its
  * border, its animated inset, then the toolbar. Page headers end exactly there.
  */
-function pageHeaderHeightFor(inset: number): number {
-  return FLOATING_PANEL_INSET + SIDEBAR_BORDER_WIDTH + inset + VORTON_HEADER_HEIGHT;
+function pageHeaderHeightFor(
+  inset: number,
+  controlHeight = VORTON_SHAPE.sidebarControlHeight,
+): number {
+  return FLOATING_PANEL_INSET + SIDEBAR_BORDER_WIDTH + inset + controlHeight + SPACING[1];
 }
-import { panelHeaderInset, usePanelSpacing } from "./use-panel-spacing";
 
 const SidebarSpacingContext = createContext({
   inset: 2,
-  headerHeight: VORTON_HEADER_HEIGHT + 4,
+  headerHeight: VORTON_SHAPE.headerHeight + 4,
   pageHeaderHeight: pageHeaderHeightFor(2),
   onLayout: (_event: LayoutChangeEvent) => {},
   setCompact: (_compact: boolean) => {},
@@ -27,15 +32,19 @@ const SidebarSpacingContext = createContext({
 export function SidebarSpacingProvider({ children }: { children: ReactNode }) {
   const { inset, onLayout } = usePanelSpacing();
   const [compact, setCompact] = useState(false);
+  const headerHeight = useThemeDimension("headerHeight");
+  const sidebarControlHeight = useThemeDimension("sidebarControlHeight");
+  const touch = useVortonTouch();
+  const controlHeight = touch ? SIDEBAR_TOUCH_CONTROL_HEIGHT : sidebarControlHeight;
   const value = useMemo(
     () => ({
       inset,
-      headerHeight: VORTON_HEADER_HEIGHT + (compact ? 0 : panelHeaderInset(inset) * 2),
-      pageHeaderHeight: pageHeaderHeightFor(inset),
+      headerHeight: headerHeight + (compact ? 0 : panelHeaderInset(inset) * 2),
+      pageHeaderHeight: pageHeaderHeightFor(inset, controlHeight),
       onLayout,
       setCompact,
     }),
-    [inset, onLayout, compact],
+    [inset, onLayout, compact, headerHeight, controlHeight],
   );
   return <SidebarSpacingContext.Provider value={value}>{children}</SidebarSpacingContext.Provider>;
 }

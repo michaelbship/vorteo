@@ -19,6 +19,7 @@ import { ThemePreviewGrid } from "@/screens/settings/appearance/theme-preview-gr
 import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
 import { useOpenNewWorkspace } from "@/hooks/use-open-new-workspace";
 import { useVortonTouch } from "@/vorton-touch";
+import { SIDEBAR_TOUCH_CONTROL_HEIGHT } from "@/appearance/shape";
 
 import { router, usePathname } from "expo-router";
 import { useVortonCompatibilityCallout } from "./vorton-compatibility-callout";
@@ -74,11 +75,7 @@ import type { Theme } from "@/styles/theme";
 import { Button } from "@/components/ui/button";
 import { CompactProjectRail } from "./sidebar/compact-project-rail";
 import { SIDEBAR_TOOLBAR_GROUP_GAP, sidebarToolbarFit } from "./sidebar/sidebar-toolbar-fit";
-import {
-  FLOATING_PANEL_RADIUS,
-  FLOATING_PANEL_CONTROL_HEIGHT,
-  floatingPanelStyles,
-} from "@/styles/floating-panel";
+import { floatingPanelStyles } from "@/styles/floating-panel";
 import { COMPACT_RAIL_MARGIN, SIDEBAR_OUTER_GAP } from "@/stores/panel-store/state";
 import { TitlebarDragRegion } from "@/components/desktop/titlebar-drag-region";
 
@@ -577,10 +574,26 @@ function SidebarToolbar({
   const width = useSidebarWidth();
   // Start from the panel width so the first frame is close, then follow the toolbar's real width.
   // Only the fitting button count is stored, so dragging rerenders when a button appears or hides.
-  const [fit, setFit] = useState(() => sidebarToolbarFit(width - SIDEBAR_TOOLBAR_GROUP_GAP * 2));
-  const measureToolbar = useCallback((event: LayoutChangeEvent) => {
-    setFit(sidebarToolbarFit(event.nativeEvent.layout.width));
-  }, []);
+  const toolbarButtonSize = touch ? SIDEBAR_TOUCH_CONTROL_HEIGHT : theme.shape.sidebarControlHeight;
+  const toolbarWidth = useRef(width - SIDEBAR_TOOLBAR_GROUP_GAP * 2);
+  const [fit, setFit] = useState(() =>
+    sidebarToolbarFit({ availableWidth: toolbarWidth.current, buttonSize: toolbarButtonSize }),
+  );
+  const measureToolbar = useCallback(
+    (event: LayoutChangeEvent) => {
+      toolbarWidth.current = event.nativeEvent.layout.width;
+      setFit(
+        sidebarToolbarFit({ availableWidth: toolbarWidth.current, buttonSize: toolbarButtonSize }),
+      );
+    },
+    [toolbarButtonSize],
+  );
+  // An appearance change resizes the buttons without resizing the toolbar.
+  useEffect(() => {
+    setFit(
+      sidebarToolbarFit({ availableWidth: toolbarWidth.current, buttonSize: toolbarButtonSize }),
+    );
+  }, [toolbarButtonSize]);
   const {
     showHistory,
     showSchedules,
@@ -897,11 +910,11 @@ function MobileSidebar({
         height:
           insetsTop +
           spacingInset +
-          (touch ? 44 : FLOATING_PANEL_CONTROL_HEIGHT) +
+          (touch ? 44 : theme.shape.sidebarControlHeight) +
           theme.spacing[1],
       }),
     ],
-    [insetsTop, spacingInset, touch, theme.spacing],
+    [insetsTop, spacingInset, touch, theme.spacing, theme.shape.sidebarControlHeight],
   );
 
   const navigation = useMemo(
@@ -1402,14 +1415,14 @@ const styles = StyleSheet.create((theme) => ({
   sidebarToolbar: {
     paddingHorizontal: 0,
     gap: 0,
-    height: FLOATING_PANEL_CONTROL_HEIGHT + theme.spacing[1],
+    height: theme.shape.sidebarControlHeight + theme.spacing[1],
     paddingTop: 0,
     paddingBottom: theme.spacing[1],
     borderTopWidth: 0,
     borderBottomWidth: 0,
     borderBottomColor: "transparent",
   },
-  touchToolbar: { height: 44 + theme.spacing[1] },
+  touchToolbar: { height: SIDEBAR_TOUCH_CONTROL_HEIGHT + theme.spacing[1] },
   scrollingNavGroup: {
     gap: 2,
     paddingBottom: theme.spacing[1.5],
@@ -1444,15 +1457,15 @@ const styles = StyleSheet.create((theme) => ({
     paddingVertical: theme.spacing[1.5],
   },
   footerIconButton: {
-    borderRadius: FLOATING_PANEL_RADIUS,
-    width: FLOATING_PANEL_CONTROL_HEIGHT,
-    height: FLOATING_PANEL_CONTROL_HEIGHT,
+    borderRadius: theme.shape.controlRadius,
+    width: theme.shape.sidebarControlHeight,
+    height: theme.shape.sidebarControlHeight,
     alignItems: "center",
     justifyContent: "center",
     paddingVertical: theme.spacing[1],
     paddingHorizontal: theme.spacing[1],
   },
-  touchIconButton: { width: 44, height: 44 },
+  touchIconButton: { width: SIDEBAR_TOUCH_CONTROL_HEIGHT, height: SIDEBAR_TOUCH_CONTROL_HEIGHT },
   // The rows' quiet hover and selected fills, so toolbar icons never outshine the list.
   footerIconHoverable: hoverStyle({ backgroundColor: theme.colors.surfaceSidebarHover }),
   footerIconTint: hoverStyle(
@@ -1461,11 +1474,11 @@ const styles = StyleSheet.create((theme) => ({
   ),
   hoveredIconButton: {
     backgroundColor: theme.colors.surfaceSidebarHover,
-    borderRadius: FLOATING_PANEL_RADIUS,
+    borderRadius: theme.shape.controlRadius,
   },
   activeIconButton: {
     backgroundColor: theme.colors.surfaceSidebarSelected,
-    borderRadius: FLOATING_PANEL_RADIUS,
+    borderRadius: theme.shape.controlRadius,
   },
   tooltipRow: {
     flexDirection: "row",

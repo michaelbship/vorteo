@@ -245,6 +245,23 @@ const darkStatusDotColors = {
   statusDotRunning: "#5caaf6",
 };
 
+// Signal tokens — the small status marks beside a title: a diff stat, a CI or service footnote,
+// a merged pull-request glyph, the context meter. The built-in appearances keep them in the text
+// tones, so a row's marks read as one quiet line. `artworkFilter` is the CSS filter over a
+// project's own icon artwork.
+function quietSignalColors(muted: string, extraMuted: string) {
+  return {
+    footnoteSuccess: extraMuted,
+    footnoteDanger: extraMuted,
+    footnoteWarning: extraMuted,
+    glyphSuccess: muted,
+    glyphDanger: muted,
+    glyphWarning: muted,
+    glyphMerged: muted,
+    artworkFilter: "grayscale(1)",
+  };
+}
+
 export interface LightThemeConfig {
   surface0: string;
   surface1: string;
@@ -305,6 +322,7 @@ export function buildLightSemanticColors(tint: LightThemeConfig) {
     foreground: tint.foreground,
     foregroundMuted: tint.foregroundMuted,
     foregroundExtraMuted: tint.foregroundExtraMuted,
+    ...quietSignalColors(tint.foregroundMuted, tint.foregroundExtraMuted),
 
     border: tint.border,
     divider: internalDividerColor(tint.border),
@@ -418,6 +436,7 @@ export function buildDarkSemanticColors(tint: DarkThemeConfig) {
     foreground,
     foregroundMuted: tint.foregroundMuted,
     foregroundExtraMuted: tint.foregroundExtraMuted,
+    ...quietSignalColors(tint.foregroundMuted, tint.foregroundExtraMuted),
 
     border: tint.border,
     divider: internalDividerColor(tint.border),
@@ -557,10 +576,45 @@ export const DEFAULT_MONO_FONT_STACK: string = Platform.select({
   web: "SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', 'Courier New', monospace",
 });
 
+// Shape tokens — the sizes and corners of the chrome around content. Each field names exactly what
+// it moves; controls not listed keep their own sizes. Every built-in appearance uses `VORTON_SHAPE`.
+export interface ThemeShape {
+  /** Corner radius of the floating panels (sidebar, card column) and the conversation task cards. */
+  panelRadius: number;
+  /** Corner radius of icon buttons, toolbar and sidebar footer buttons, split buttons and the settings search field. */
+  controlRadius: number;
+  /** Height of the sidebar toolbar and footer buttons and the settings search field. */
+  sidebarControlHeight: number;
+  /** Height of the top toolbar: the workspace tab row, the settings sidebar header and the card column header. */
+  headerHeight: number;
+  /** Height of the split buttons in the top toolbar (commit, open in editor) and the workspace menu target. */
+  splitButtonHeight: number;
+  /** Height of a workspace tab. */
+  tabHeight: number;
+  /** Corner radius of a workspace tab. */
+  tabRadius: number;
+  /** Horizontal padding inside a workspace tab. */
+  tabPaddingHorizontal: number;
+  /** Gap between a workspace tab's icon and its label. The gap between tabs is fixed. */
+  tabContentGap: number;
+}
+
+export const VORTON_SHAPE: ThemeShape = {
+  panelRadius: 16,
+  controlRadius: 16,
+  sidebarControlHeight: 44,
+  headerHeight: 48,
+  splitButtonHeight: 40,
+  tabHeight: 44,
+  tabRadius: BORDER_RADIUS.full,
+  tabPaddingHorizontal: 12,
+  tabContentGap: 10,
+};
+
 // Chat and markdown content column; the appearance updater patches the user's width in.
 export const DEFAULT_CONTENT_MAX_WIDTH = 820;
 
-// `fontSize`, `fontFamily`, `lineHeight`, and `contentMaxWidth` are deliberately widened to plain
+// `fontSize`, `fontFamily`, `lineHeight`, `shape`, and `contentMaxWidth` are deliberately widened to plain
 // `number`/`string` (not narrowed by `as const`) so the appearance updater can patch
 // them at runtime via `UnistylesRuntime.updateTheme`. The remaining tokens keep their
 // literal types.
@@ -569,6 +623,7 @@ interface CommonTheme {
   fontSize: Record<keyof typeof FONT_SIZE, number>;
   fontFamily: { ui: string; mono: string; display: string };
   appearance: AppearanceDefinition | null;
+  shape: ThemeShape;
   lineHeight: Record<keyof typeof LINE_HEIGHT, number>;
   contentMaxWidth: number;
   iconSize: typeof ICON_SIZE;
@@ -587,6 +642,7 @@ const commonTheme: CommonTheme = {
     display: DEFAULT_UI_FONT_STACK,
   },
   appearance: null,
+  shape: VORTON_SHAPE,
   lineHeight: LINE_HEIGHT,
   contentMaxWidth: DEFAULT_CONTENT_MAX_WIDTH,
   iconSize: ICON_SIZE,
