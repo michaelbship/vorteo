@@ -3,6 +3,19 @@ import type { WorkspaceRegistry } from "../workspace-registry.js";
 import type { AgentManager, ManagedAgent } from "./agent-manager.js";
 import type { AgentStorage, StoredAgentRecord } from "./agent-storage.js";
 
+interface AgentDirectoryFilter {
+  labels?: Record<string, string>;
+  includeArchived?: boolean;
+  includeBackground?: boolean;
+  includeUnavailablePersisted?: boolean;
+}
+
+/** Live agents and durable records an agent listing chooses from. */
+interface AgentDirectorySources {
+  live: ManagedAgent[];
+  stored: StoredAgentRecord[];
+}
+
 /** Public agent discovery owns workspace visibility for live and durable records. */
 export class AgentDirectory {
   constructor(
@@ -46,13 +59,22 @@ export class AgentDirectory {
     return !(await this.deps.workspaces.get(agent.workspaceId))?.background;
   }
 
-  async list(filter?: {
-    labels?: Record<string, string>;
-    includeArchived?: boolean;
-    includeBackground?: boolean;
-    includeUnavailablePersisted?: boolean;
-  }): Promise<AgentSnapshotPayload[]> {
-    const live = this.deps.manager.listAgents();
+  async list(filter?: AgentDirectoryFilter): Promise<AgentSnapshotPayload[]> {
+    return this.listAmong(
+      { live: this.deps.manager.listAgents(), stored: await this.deps.storage.list() },
+      filter,
+    );
+  }
+
+  /**
+   * What `list` lists among only these agents, so a caller that looks agents up by id projects
+   * just those. A record whose agent is live is listed as the live agent.
+   */
+  async listAmong(
+    agents: AgentDirectorySources,
+    filter?: AgentDirectoryFilter,
+  ): Promise<AgentSnapshotPayload[]> {
+    const live = agents.live.filter((agent) => !agent.internal);
     const liveIds = new Set(live.map((agent) => agent.id));
     const labels = Object.entries(filter?.labels ?? {});
     const backgroundIds = new Set(
@@ -70,7 +92,7 @@ export class AgentDirectory {
       (filter?.includeArchived || !agent.archivedAt) &&
       (filter?.includeBackground || !agent.workspaceId || !backgroundIds.has(agent.workspaceId)) &&
       labels.every(([key, value]) => agent.labels?.[key] === value);
-    const stored = (await this.deps.storage.list())
+    const stored = agents.stored
       .filter((record) => !record.internal && !liveIds.has(record.id) && matches(record))
       .filter(
         (record) =>
@@ -87,11 +109,12 @@ export class AgentDirectory {
 }
 
 /**
- * Keeps the rest of one paged directory read, keyed by the cursor its last page issued, so
- * later pages are served from the projection the first page sorted instead of projecting the
- * whole directory again. Reads expire on a timer, and the oldest are dropped once more than
- * `maxReads` reads or `maxEntries` entries in all are kept (the newest read always stays), so
- * abandoned reads do not leak; `clear` releases them all when the session ends.
+ * Keeps the rest of one paged directory read, keyed by the cursor its last page issued: the
+ * order the first page sorted, as agent ids, so later pages project only their own agents
+ * instead of projecting and sorting the whole directory again. Reads expire on a timer, and the
+ * oldest are dropped once more than `maxReads` reads or `maxEntries` entries in all are kept
+ * (the newest read always stays), so abandoned reads do not leak; `clear` releases them all
+ * when the session ends.
  */
 export class AgentDirectoryPages<T> {
   private readonly reads = new Map<string, { entries: T[]; expiresAt: number }>();

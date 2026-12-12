@@ -531,6 +531,10 @@ type FetchAgentsResponsePayload = Extract<
 >["payload"];
 type FetchAgentsResponseEntry = FetchAgentsResponsePayload["entries"][number];
 type FetchAgentsResponsePageInfo = FetchAgentsResponsePayload["pageInfo"];
+/** The agents a kept paged read lists next, by id (see readFetchAgentsPage). */
+interface KeptAgentPage {
+  ids: readonly string[];
+}
 type AgentUpdatesFilter = FetchAgentsRequestFilter;
 type CreateAgentRequestMessage = Extract<SessionInboundMessage, { type: "create_agent_request" }>;
 
@@ -8074,6 +8078,31 @@ export class Session {
     return this.agentDirectory.list(filter);
   }
 
+  /** What `listAgentPayloads` lists among only these agents, looked up by id, in their order. */
+  private async listAgentPayloadsAmong(
+    ids: readonly string[],
+    filter: Parameters<AgentDirectory["list"]>[0],
+  ): Promise<AgentSnapshotPayload[]> {
+    const live: ManagedAgent[] = [];
+    const stored: StoredAgentRecord[] = [];
+    for (const id of ids) {
+      const agent = this.agentManager.getAgent(id);
+      if (agent) {
+        live.push(agent);
+        continue;
+      }
+      const record = await this.agentStorage.get(id);
+      if (record) stored.push(record);
+    }
+    const listed = new Map(
+      (await this.agentDirectory.listAmong({ live, stored }, filter)).map((agent) => [
+        agent.id,
+        agent,
+      ]),
+    );
+    return ids.flatMap((id) => listed.get(id) ?? []);
+  }
+
   private async resolveAgentIdentifier(
     identifier: string,
   ): Promise<{ ok: true; agentId: string } | { ok: false; notFound: boolean; error: string }> {
@@ -8274,7 +8303,14 @@ export class Session {
     return matchedEntries;
   }
 
-  private async listFetchAgentsEntries(request: AgentDirectoryRequestMessage): Promise<{
+  /**
+   * With `kept`, lists only those agents, in that order rather than sorted, and ignores any
+   * cursor: the next page of a kept paged read (see projectKeptFetchAgentsPage).
+   */
+  private async listFetchAgentsEntries(
+    request: AgentDirectoryRequestMessage,
+    kept?: KeptAgentPage,
+  ): Promise<{
     entries: FetchAgentsResponseEntry[];
     pageInfo: FetchAgentsResponsePageInfo;
     searchTruncated?: boolean;
@@ -8287,13 +8323,18 @@ export class Session {
     const scope = request.type === "fetch_agents_request" ? request.scope : undefined;
     const sort = this.agentsPager.normalizeSort(request.sort);
 
-    let agents = await this.listAgentPayloads({
-      labels: filter?.labels,
-      includeArchived: filter?.includeArchived,
-      includeBackground:
-        filter?.includeBackground ||
-        (request.type === "fetch_agents_request" && request.includeBackground),
-      includeUnavailablePersisted: true,
+    let agents = await this.listFetchAgentsCandidates({
+      request,
+      filter: {
+        labels: filter?.labels,
+        includeArchived: filter?.includeArchived,
+        includeBackground:
+          filter?.includeBackground ||
+          (request.type === "fetch_agents_request" && request.includeBackground),
+        includeUnavailablePersisted: true,
+      },
+      sort,
+      kept,
     });
     const activePlacementsByWorkspaceId =
       scope === "active" ? await this.buildActiveProjectPlacementsByWorkspaceId() : null;
@@ -8326,20 +8367,10 @@ export class Session {
     };
 
     const search = agentDirectorySearchQuery(request);
-    let candidates = [...agents];
-    candidates.sort((left, right) => this.agentsPager.compare(left, right, sort));
-    const cursorToken = request.page?.cursor;
-    if (cursorToken) {
-      const cursor = this.decodeAgentCursor(cursorToken, sort);
-      candidates = candidates.filter(
-        (agent) => this.agentsPager.compareWithCursor(agent, cursor, sort) > 0,
-      );
-    }
-
     const limit = request.page?.limit ?? 200;
 
     const matchedEntries = await this.collectFetchAgentsEntries({
-      candidates,
+      candidates: agents,
       limit,
       getPlacement,
       filter,
@@ -8363,6 +8394,29 @@ export class Session {
     };
   }
 
+  /**
+   * What a directory read pages through, in page order: the directory sorted, after the
+   * request's cursor when it has one, or with `kept` only those agents, in that order.
+   */
+  private async listFetchAgentsCandidates(input: {
+    request: AgentDirectoryRequestMessage;
+    filter: Parameters<AgentDirectory["list"]>[0];
+    sort: SortSpec<FetchAgentsRequestSort["key"]>[];
+    kept: KeptAgentPage | undefined;
+  }): Promise<AgentSnapshotPayload[]> {
+    if (input.kept) return this.listAgentPayloadsAmong(input.kept.ids, input.filter);
+    let candidates = [...(await this.listAgentPayloads(input.filter))];
+    candidates.sort((left, right) => this.agentsPager.compare(left, right, input.sort));
+    const cursorToken = input.request.page?.cursor;
+    if (cursorToken) {
+      const cursor = this.decodeAgentCursor(cursorToken, input.sort);
+      candidates = candidates.filter(
+        (agent) => this.agentsPager.compareWithCursor(agent, cursor, input.sort) > 0,
+      );
+    }
+    return candidates;
+  }
+
   private readFetchAgents(request: FetchAgentsRequestMessage) {
     // Active-scope reads already place every agent, so paging a kept projection is cheaper
     // there; other paged reads stop after their page as before.
@@ -8374,20 +8428,21 @@ export class Session {
       : this.listFetchAgentsEntries(request);
   }
 
-  // Later pages of a paged read come from the projection its first page sorted. Every window on
-  // one origin shares this session, so the bound is on entries kept in all: enough for many
-  // windows reading a large directory at once without evicting each other's reads.
-  private readonly agentPages = new AgentDirectoryPages<FetchAgentsResponseEntry>({
+  // Later pages of a paged read follow the order its first page sorted, kept as agent ids: a few
+  // bytes per agent. Every window on one origin shares this session, so the bounds are far above
+  // many windows reading a large directory at once and only stop a client that never finishes.
+  private readonly agentPages = new AgentDirectoryPages<string>({
     ttlMs: 30_000,
-    maxReads: 64,
-    maxEntries: 4096,
+    maxReads: 256,
+    maxEntries: 262_144,
   });
 
   /**
    * One page of a paged `fetch_agents` read. The first page projects and sorts the whole
-   * directory once and keeps the rest for the cursor it issues; a continuation whose read
-   * expired projects what follows its cursor again. With `pagedSync`, a first page carrying
-   * `sync` pages the sequenced read and returns its `sync` metadata on that page only.
+   * directory once and keeps the order of the rest for the cursor it issues; a continuation
+   * projects only its page's agents, and one whose read expired projects what follows its cursor
+   * again. With `pagedSync`, a first page carrying `sync` pages the sequenced read and returns its
+   * `sync` metadata on that page only.
    *
    * Every window on one origin shares this session, so reads interleave and two of them can
    * end a page on the same agent. Each issued cursor therefore carries a ticket after a `.`
@@ -8407,12 +8462,15 @@ export class Session {
       sort,
     ]);
     const cursorToken = request.page?.cursor;
-    const kept = cursorToken ? this.agentPages.take(`${readKey}\n${cursorToken}`) : null;
-    const { entries, moved, sync } = kept
-      ? { entries: kept, moved: [] }
+    const limit = request.page?.limit ?? 200;
+    const keptIds = cursorToken ? this.agentPages.take(`${readKey}\n${cursorToken}`) : null;
+    const { entries, moved, sync } = keptIds
+      ? {
+          entries: await this.projectKeptFetchAgentsPage({ request, ids: keptIds, limit }),
+          moved: [],
+        }
       : await this.projectFetchAgentsPages(request, sort, cursorToken);
 
-    const limit = request.page?.limit ?? 200;
     const pagedEntries = entries.slice(0, limit);
     const hasMore = entries.length > limit;
     const ticket = randomBytes(9).toString("base64url");
@@ -8422,13 +8480,41 @@ export class Session {
         : null;
     // A read finishing after cleanup keeps nothing: nobody continues it.
     if (nextCursor && !this.isCleanedUp) {
-      this.agentPages.keep(`${readKey}\n${nextCursor}`, entries.slice(limit));
+      const order = keptIds ?? entries.map((entry) => entry.agent.id);
+      const last = order.indexOf(pagedEntries[pagedEntries.length - 1].agent.id);
+      this.agentPages.keep(`${readKey}\n${nextCursor}`, order.slice(last + 1));
     }
     return {
       entries: moved.length > 0 ? [...pagedEntries, ...moved] : pagedEntries,
       pageInfo: { nextCursor, prevCursor: cursorToken ?? null, hasMore },
       ...(sync ? { sync } : {}),
     };
+  }
+
+  /**
+   * The next page of a kept read, and one agent more when more follow: projects only the agents
+   * its rest lists next, in that order. An agent removed, archived or filtered out since is
+   * skipped for the next one. One created since is not listed; it reaches the client through the
+   * subscription the first page opened, as later changes do. One whose sort key changed keeps its
+   * place in this read and comes as it is now; clients merge pages by agent id.
+   */
+  private async projectKeptFetchAgentsPage(read: {
+    request: FetchAgentsRequestMessage;
+    ids: string[];
+    limit: number;
+  }): Promise<FetchAgentsResponseEntry[]> {
+    const entries: FetchAgentsResponseEntry[] = [];
+    let next = 0;
+    while (next < read.ids.length && entries.length <= read.limit) {
+      const ids = read.ids.slice(next, next + read.limit + 1 - entries.length);
+      next += ids.length;
+      const listed = await this.listFetchAgentsEntries(
+        { ...read.request, page: { limit: Number.MAX_SAFE_INTEGER } },
+        { ids },
+      );
+      entries.push(...listed.entries);
+    }
+    return entries;
   }
 
   /** Projects and sorts what a paged read serves from: all of it, or what follows its cursor. */

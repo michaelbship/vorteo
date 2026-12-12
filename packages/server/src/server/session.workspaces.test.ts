@@ -54,6 +54,7 @@ import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
 import { createTestLogger } from "../test-utils/test-logger.js";
 
 import { Session, SessionOptions } from "./session.js";
+import { AgentDirectoryPages } from "./agent/directory.js";
 
 import { OWNER_PERMISSIONS } from "./authorization/index.js";
 
@@ -208,6 +209,7 @@ interface SessionTestAccess {
   handleMessage(message: unknown, source?: object): Promise<unknown>;
   handleCreatePaseoWorktreeRequest(params: unknown): Promise<unknown>;
   listAgentPayloads(...args: unknown[]): Promise<unknown[]>;
+  listAgentPayloadsAmong(ids: readonly string[], ...args: unknown[]): Promise<unknown[]>;
   listFetchWorkspacesEntries(params: unknown): Promise<ListFetchResult>;
   listFetchAgentsEntries(params: unknown): Promise<ListFetchResult>;
   resolveAgentIdentifier(identifier: string): Promise<unknown>;
@@ -3878,16 +3880,18 @@ test("active-scoped fetch_agents pages within active scope instead of global his
   expect(secondPage.pageInfo.hasMore).toBe(false);
 });
 
-function createPagedAgentDirectory(count: number) {
+const PAGED_NOW = "2026-03-01T12:00:00.000Z";
+
+// A session whose agents all sit in one active workspace, with helpers for paged reads.
+function createPagedAgentSession() {
   const session = createSessionForWorkspaceTests();
-  const now = "2026-03-01T12:00:00.000Z";
   const project = createPersistedProjectRecord({
     projectId: "proj-paged",
     rootPath: "/tmp/paged",
     kind: "non_git",
     displayName: "paged",
-    createdAt: now,
-    updatedAt: now,
+    createdAt: PAGED_NOW,
+    updatedAt: PAGED_NOW,
   });
   const workspace = createPersistedWorkspaceRecord({
     workspaceId: "ws-paged",
@@ -3895,27 +3899,13 @@ function createPagedAgentDirectory(count: number) {
     cwd: "/tmp/paged",
     kind: "directory",
     displayName: "paged",
-    createdAt: now,
-    updatedAt: now,
+    createdAt: PAGED_NOW,
+    updatedAt: PAGED_NOW,
   });
-  const agents = Array.from({ length: count }, (_, index) =>
-    makeAgent({
-      id: `agent-${index}`,
-      cwd: "/tmp/paged",
-      workspaceId: "ws-paged",
-      status: "idle",
-      updatedAt: new Date(Date.parse(now) - index * 60_000).toISOString(),
-    }),
-  );
-  const directory = { agents, projections: 0 };
   const emitted: SessionOutboundMessage[] = [];
   session.projectRegistry.list = async () => [project];
   session.projectRegistry.get = async () => project;
   session.workspaceRegistry.list = async () => [workspace];
-  session.listAgentPayloads = async () => {
-    directory.projections += 1;
-    return directory.agents.map((agent) => ({ ...agent }));
-  };
   session.emit = (message) => {
     if (isSessionOutboundMessage(message)) emitted.push(message);
   };
@@ -3942,6 +3932,33 @@ function createPagedAgentDirectory(count: number) {
       pages.push(await read({ page: { limit, cursor: pages.at(-1)!.pageInfo.nextCursor } }));
     }
     return pages;
+  };
+  return { session, read, readAllPages };
+}
+
+function createPagedAgentDirectory(count: number) {
+  const { session, read, readAllPages } = createPagedAgentSession();
+  const agents = Array.from({ length: count }, (_, index) =>
+    makeAgent({
+      id: `agent-${index}`,
+      cwd: "/tmp/paged",
+      workspaceId: "ws-paged",
+      status: "idle",
+      updatedAt: new Date(Date.parse(PAGED_NOW) - index * 60_000).toISOString(),
+    }),
+  );
+  // `projections` counts whole-directory projections; `projectedAgents` every agent projected.
+  const directory = { agents, projections: 0, projectedAgents: 0 };
+  session.listAgentPayloads = async () => {
+    directory.projections += 1;
+    directory.projectedAgents += directory.agents.length;
+    return directory.agents.map((agent) => ({ ...agent }));
+  };
+  session.listAgentPayloadsAmong = async (ids) => {
+    const byId = new Map(directory.agents.map((agent) => [agent.id, agent]));
+    const projected = ids.flatMap((id) => byId.get(id) ?? []);
+    directory.projectedAgents += projected.length;
+    return structuredClone(projected);
   };
   return { session, directory, read, readAllPages };
 }
@@ -4162,9 +4179,8 @@ test("a fallback still returns a moved agent after the clock steps back", async 
   vi.useFakeTimers();
   try {
     const pages = [await read({ sync: {}, pagedSync: true, page: { limit: 3 } })];
-    // Four other reads on this session (windows, CLI calls) push this read out of the store.
-    for (let index = 0; index < 4; index += 1) await read({ page: { limit: 3 } });
-    await vi.advanceTimersByTimeAsync(1_000);
+    // The read expires, so its next page falls back to projecting the directory again.
+    await vi.advanceTimersByTimeAsync(30_000);
     // The wall clock steps back 5 s (NTP correction). Streamed output then raises agent-5's
     // updatedAt to the corrected time: still far newer than every agent, so it sorts first.
     vi.setSystemTime(Date.now() - 5_000);
@@ -4172,6 +4188,7 @@ test("a fallback still returns a moved agent after the clock steps back", async 
     while (pages.at(-1)!.pageInfo.nextCursor) {
       pages.push(await read({ page: { limit: 3, cursor: pages.at(-1)!.pageInfo.nextCursor } }));
     }
+    expect(directory.projections).toBe(2);
     expect(new Set(pages.flatMap((page) => agentIdsFromEntries(page.entries)))).toEqual(
       new Set(directory.agents.map((agent) => agent.id)),
     );
@@ -4187,13 +4204,13 @@ test("a fallback still returns a moved agent after the clock steps back a minute
   vi.useFakeTimers();
   try {
     const pages = [await read({ sync: {}, pagedSync: true, page: { limit: 3 } })];
-    for (let index = 0; index < 4; index += 1) await read({ page: { limit: 3 } });
-    await vi.advanceTimersByTimeAsync(1_000);
+    await vi.advanceTimersByTimeAsync(30_000);
     vi.setSystemTime(Date.now() - 60_000);
     directory.agents[5] = { ...directory.agents[5], updatedAt: new Date().toISOString() };
     while (pages.at(-1)!.pageInfo.nextCursor) {
       pages.push(await read({ page: { limit: 3, cursor: pages.at(-1)!.pageInfo.nextCursor } }));
     }
+    expect(directory.projections).toBe(2);
     expect(new Set(pages.flatMap((page) => agentIdsFromEntries(page.entries)))).toEqual(
       new Set(directory.agents.map((agent) => agent.id)),
     );
@@ -4234,30 +4251,163 @@ test("a title read whose kept pages expired still lists a renamed agent", async 
 
 // Every window on one origin shares this session, so several windows reading at once (as all do
 // when they reconnect after a daemon restart) must not evict each other's kept reads: a
-// continuation whose read was evicted repeats every agent before its cursor.
-test("five interleaved paged reads stay within twice the directory each", async () => {
-  const count = 150;
-  const { read } = createPagedAgentDirectory(count);
-  const readers = 5;
-  const cursors: (string | null | undefined)[] = Array.from({ length: readers }, () => undefined);
-  const received = Array.from({ length: readers }, () => 0);
-  const ids = Array.from({ length: readers }, () => new Set<string>());
-  let active = readers;
-  while (active > 0) {
-    active = 0;
-    for (let reader = 0; reader < readers; reader += 1) {
-      const cursor = cursors[reader];
-      if (cursor === null) continue;
-      const page = await read({ page: cursor ? { limit: 15, cursor } : { limit: 15 } });
-      received[reader] += page.entries.length;
-      for (const id of agentIdsFromEntries(page.entries)) ids[reader].add(id);
-      cursors[reader] = page.pageInfo.nextCursor;
-      if (page.pageInfo.nextCursor) active += 1;
+// continuation whose read was evicted projects the directory again and repeats every agent at or
+// before its cursor. Kept reads hold agent ids, so neither many windows nor many agents evict.
+test.each([
+  { count: 355, readers: 16 },
+  { count: 3000, readers: 2 },
+])(
+  "$readers interleaved paged reads of $count agents each receive the directory once",
+  async ({ count, readers }) => {
+    const { directory, read } = createPagedAgentDirectory(count);
+    const cursors: (string | null | undefined)[] = Array.from({ length: readers }, () => undefined);
+    const received = Array.from({ length: readers }, () => 0);
+    const ids = Array.from({ length: readers }, () => new Set<string>());
+    let active = readers;
+    while (active > 0) {
+      active = 0;
+      for (let reader = 0; reader < readers; reader += 1) {
+        const cursor = cursors[reader];
+        if (cursor === null) continue;
+        const page = await read({ page: cursor ? { limit: 15, cursor } : { limit: 15 } });
+        received[reader] += page.entries.length;
+        for (const id of agentIdsFromEntries(page.entries)) ids[reader].add(id);
+        cursors[reader] = page.pageInfo.nextCursor;
+        if (page.pageInfo.nextCursor) active += 1;
+      }
     }
+    for (const set of ids) expect(set.size).toBe(count);
+    expect(received).toEqual(Array.from({ length: readers }, () => count));
+    expect(directory.projections).toBe(readers);
+    // After the first page's projection, each page projects only its own agents and one more.
+    expect(directory.projectedAgents).toBeLessThanOrEqual(
+      readers * (2 * count + Math.ceil(count / 15)),
+    );
+  },
+);
+
+// A continuation looks up only the agents its kept read lists next, as they are now.
+test("later pages of a kept read skip agents gone since its first page and never come back empty", async () => {
+  const { session, readAllPages } = createPagedAgentSession();
+  const storedAgent = (id: string, minutesAgo: number) =>
+    makeStoredAgent({
+      id,
+      cwd: "/tmp/paged",
+      workspaceId: "ws-paged",
+      updatedAt: new Date(Date.parse(PAGED_NOW) - minutesAgo * 60_000).toISOString(),
+    });
+  const records = new Map<string, StoredAgentRecord>();
+  for (let index = 0; index < 12; index += 1) {
+    records.set(`agent-${index}`, storedAgent(`agent-${index}`, index));
   }
-  for (const set of ids) expect(set.size).toBe(count);
-  for (const total of received) expect(total).toBeLessThanOrEqual(2 * count);
+  // agent-9 is also live, so the agent manager projects it.
+  const live = makeManagedAgent({
+    id: "agent-9",
+    cwd: "/tmp/paged",
+    workspaceId: "ws-paged",
+    lifecycle: "running",
+    updatedAt: records.get("agent-9")!.updatedAt,
+  }) as unknown as ManagedAgent;
+  session.agentStorage.list = async () => [...records.values()];
+  session.agentStorage.get = async (id: string) => records.get(id) ?? null;
+  const listAgents = vi.fn(() => [live]);
+  session.agentManager.listAgents = listAgents;
+  session.agentManager.getAgent = (id: string) => (id === live.id ? live : null);
+
+  const pages = await readAllPages({}, 3, () => {
+    // After the first page, agents 3 to 5 are removed, agent 6 is archived, agent 8 is renamed
+    // and a new agent is created; the new one reaches the client through its subscription.
+    for (const id of ["agent-3", "agent-4", "agent-5"]) records.delete(id);
+    records.set("agent-6", { ...records.get("agent-6")!, archivedAt: PAGED_NOW });
+    records.set("agent-8", { ...records.get("agent-8")!, title: "renamed while paging" });
+    records.set("agent-new", storedAgent("agent-new", -1));
+  });
+
+  expect(pages.map((page) => agentIdsFromEntries(page.entries))).toEqual([
+    ["agent-0", "agent-1", "agent-2"],
+    ["agent-7", "agent-8", "agent-9"],
+    ["agent-10", "agent-11"],
+  ]);
+  expect(pages.map((page) => page.pageInfo.hasMore)).toEqual([true, true, false]);
+  expect(pages[1].entries.map((entry) => [entry.agent.title, entry.agent.status])).toEqual([
+    [null, "closed"],
+    ["renamed while paging", "closed"],
+    [null, "running"],
+  ]);
+  // Only the first page listed the whole directory.
+  expect(listAgents).toHaveBeenCalledTimes(1);
 });
+
+// Accounting: the running total always equals the kept entries, through take, keep (also of an
+// existing key), expiry, eviction, clear and reads larger than the cap.
+test("AgentDirectoryPages keeps its running entry count exact under random operations", async () => {
+  vi.useFakeTimers();
+  try {
+    let seed = 12345;
+    const random = () => {
+      seed = (seed * 1103515245 + 12345) % 2147483648;
+      return seed / 2147483648;
+    };
+    for (const options of [
+      { ttlMs: 30_000, maxReads: 64, maxEntries: 4096 },
+      { ttlMs: 1_000, maxReads: 3, maxEntries: 50 },
+      { ttlMs: 500, maxReads: 1, maxEntries: 0 },
+    ]) {
+      const pages = new AgentDirectoryPages<number>(options);
+      const inner = pages as unknown as {
+        reads: Map<string, { entries: number[]; expiresAt: number }>;
+        keptEntries: number;
+        expiryTimer: unknown;
+      };
+      const keys = Array.from({ length: 80 }, (_, index) => `k${index}`);
+      for (let step = 0; step < 5_000; step += 1) {
+        const op = random();
+        const key = keys[Math.floor(random() * keys.length)];
+        let newest: number | null = null;
+        if (op < 0.45) {
+          const size = random() < 0.05 ? Math.floor(random() * 6000) : Math.floor(random() * 400);
+          pages.keep(
+            key,
+            Array.from({ length: size }, (_, index) => index),
+          );
+          newest = size;
+          expect(inner.reads.has(key)).toBe(true);
+          expect([...inner.reads.keys()].at(-1)).toBe(key);
+        } else if (op < 0.8) {
+          const had = inner.reads.get(key);
+          const now = Date.now();
+          const taken = pages.take(key);
+          expect(taken).toBe(had && had.expiresAt > now ? had.entries : null);
+          expect(inner.reads.has(key)).toBe(false);
+        } else if (op < 0.98) {
+          await vi.advanceTimersByTimeAsync(Math.floor(random() * options.ttlMs * 0.6));
+        } else {
+          pages.clear();
+        }
+        let sum = 0;
+        for (const read of inner.reads.values()) sum += read.entries.length;
+        expect(inner.keptEntries).toBe(sum);
+        expect(inner.keptEntries).toBeGreaterThanOrEqual(0);
+        expect(inner.reads.size).toBeLessThanOrEqual(options.maxReads);
+        if (newest !== null)
+          expect(inner.keptEntries).toBeLessThanOrEqual(Math.max(options.maxEntries, newest));
+        else if (inner.reads.size > 1) {
+          // Without a keep, only removals happen; several reads together stay within the cap.
+          expect(inner.keptEntries).toBeLessThanOrEqual(options.maxEntries);
+        }
+        // One timer exactly when something is kept; nothing kept outlives its expiry.
+        expect(inner.expiryTimer !== null).toBe(inner.reads.size > 0);
+        expect(vi.getTimerCount()).toBe(inner.reads.size > 0 ? 1 : 0);
+        const now = Date.now();
+        for (const read of inner.reads.values()) expect(read.expiresAt).toBeGreaterThan(now - 1);
+      }
+      pages.clear();
+      expect(vi.getTimerCount()).toBe(0);
+    }
+  } finally {
+    vi.useRealTimers();
+  }
+}, 120_000);
 
 test("legacy unscoped fetch_agents keeps global workspace behavior", async () => {
   const session = createSessionForWorkspaceTests();
