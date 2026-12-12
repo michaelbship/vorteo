@@ -418,6 +418,8 @@ Maintenance review (2026-11-27): The executor and adapters are covered by one fo
 
 Maintenance review (2026-11-27): The merge gate requires recorded account eligibility to accept a same-account review. Installed owner promotion and rollback remain unavailable until the Host can verify the owner's release action.
 
+Maintenance review (2026-12-02): Schedule quota checks and change subscriptions share the same store. The WebSocket server advertises dashboard history alongside the new wire capabilities.
+
 Release preparation review: assembled 26.11.2800 from the frozen follow-up source and five change fragments. Preparation changes no product behavior, README overview or onboarding. Public notes cover the full release since stable 26.11.2100; the changelog preserves the beta-only 26.11.2700 entry unchanged.
 
 Successful provider reconnect dialogs show the connected account and a primary Done button. Account management remains available from Connection.

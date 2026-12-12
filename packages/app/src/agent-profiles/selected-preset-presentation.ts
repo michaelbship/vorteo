@@ -30,14 +30,15 @@ export function selectedPresetPresentation(input: SelectionInput) {
   const account = selectedAccountCaption(input, providerId);
   const resetLabel = selectedResetLabel(input, providerId);
   const accountLabel = account?.caption;
+  const settings = input.conversation && conversationLabel(input, accountLabel);
   const triggerLabel = input.conversation
-    ? conversationLabel(input, accountLabel) || emptyLabel
+    ? settings || emptyLabel
     : profileTriggerLabel(input, fullName, definition, accountLabel, resetLabel);
   const reading = quotaReading(input.view, providerId, input.now);
   const { remaining, statusLabel } = reading;
   const showWarning = Boolean(input.selectedProfileId) && Boolean(reading.authRecovery);
   const showRing = Boolean(input.selectedProfileId) && Boolean(reading.window);
-  let accessibilityLabel = captionAccessibility(input, triggerLabel, fullName, account?.name);
+  let accessibilityLabel = captionAccessibility(input, triggerLabel, fullName, settings, account);
   if (account && !input.conversation) accessibilityLabel += `, account ${account.name}`;
   if (resetLabel) accessibilityLabel += `, ${resetLabel} available`;
   if (showWarning) accessibilityLabel += ", account disconnected, open profiles to reconnect";
@@ -49,11 +50,13 @@ function captionAccessibility(
   input: SelectionInput,
   triggerLabel: string,
   fullName: string,
-  accountName?: string,
+  settings: string | undefined,
+  account: ReturnType<typeof selectedAccountCaption>,
 ) {
   if (input.conversation) {
-    const settings = conversationLabel(input, accountName);
-    return settings ? `Choose profile, current configuration: ${settings}` : "Choose profile";
+    if (!settings) return "Choose profile";
+    const detail = account && account.name !== account.caption ? `, account ${account.name}` : "";
+    return `Choose profile, current configuration: ${settings}${detail}`;
   }
   return input.selectedProfileId ? `Profile (${fullName}, ${triggerLabel})` : "Choose profile";
 }

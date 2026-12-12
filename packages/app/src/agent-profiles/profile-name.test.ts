@@ -118,7 +118,7 @@ it.each([
     expect(result.triggerLabel).toBe(caption);
     expect(result.accessibilityLabel).toBe(
       caption.includes("Sol")
-        ? `Choose profile, current configuration: Codex 3 (Christian) · Sol · ${level}`
+        ? `Choose profile, current configuration: ${caption}, account Codex 3 (Christian)`
         : "Profile (Low, C3 L · Low), account Codex 3 (Christian)",
     );
   },
