@@ -339,6 +339,8 @@ export const ja: TranslationResources = {
     empty: "セッションがまだありません",
     noMatches: "一致するセッションはありません",
     tooManyMatches: "一致が多すぎます — 検索条件を絞ってください",
+    messageSearchPartial_one: "1 件のセッションはメッセージ本文を検索できませんでした",
+    messageSearchPartial_other: "{{count}} 件のセッションはメッセージ本文を検索できませんでした",
     hostLoadFailed: "{{host}}: 履歴を読み込めませんでした",
     searchPlaceholder: "履歴を検索",
     actions: {
@@ -348,6 +350,10 @@ export const ja: TranslationResources = {
   },
   agentList: {
     fallbackTitle: "新しいセッション",
+    messageMatch: {
+      user: "あなた:",
+      assistant: "返信:",
+    },
     dateSections: {
       recent: "最近",
       today: "今日",
@@ -2212,6 +2218,33 @@ export const ja: TranslationResources = {
       subtitle: "ワークスペースのファイル",
       tooltip: "ワークスペースのファイルを参照",
       chooseFile: "ファイルを選択",
+    },
+    sharedFiles: {
+      incomplete: "一部のスレッドの履歴を読み取れませんでした。",
+      label: "共有ファイル",
+      subtitle: "このワークスペースで共有されたファイル",
+      tooltip: "このワークスペースのスレッドで共有されたファイルを参照",
+      filterLabel: "種類",
+      filterAll: "すべて",
+      filterImages: "画像",
+      filterFiles: "ファイル",
+      searchPlaceholder: "共有ファイルを検索",
+      clearSearch: "検索をクリア",
+      emptyTitle: "共有ファイルはまだありません",
+      emptyDescription:
+        "アップロードしたファイルと、エージェントが返信でリンクしたファイルがここに表示されます。",
+      noMatches: "一致するファイルがありません",
+      unsupported: "共有ファイルを表示するには、このホストを更新してください。",
+      loadFailed: "共有ファイルを読み込めませんでした。",
+      retry: "再試行",
+      fromYou: "あなた",
+      fromAgent: "エージェント",
+      detail: "{{sender}} · {{thread}}",
+      missing: "{{sender}} · {{thread}} · ホスト上に存在しません",
+      open: "{{name}} を開く",
+      openThread: "スレッド「{{thread}}」を開く",
+      untitledThread: "無題のスレッド",
+      truncated: "最新のファイルのみ表示しています。",
     },
     pullRequest: {
       label: "プルリクエスト",

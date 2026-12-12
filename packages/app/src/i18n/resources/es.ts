@@ -449,6 +449,8 @@ export const es: TranslationResources = {
     empty: "Aún no hay sesiones",
     noMatches: "No hay sesiones que coincidan",
     tooManyMatches: "Demasiadas coincidencias: acota la búsqueda",
+    messageSearchPartial_one: "No se pudo buscar en el texto de 1 sesión",
+    messageSearchPartial_other: "No se pudo buscar en el texto de {{count}} sesiones",
     hostLoadFailed: "{{host}}: No se pudo cargar el historial",
     searchPlaceholder: "Buscar en el historial",
     actions: {
@@ -458,6 +460,10 @@ export const es: TranslationResources = {
   },
   agentList: {
     fallbackTitle: "Nueva sesión",
+    messageMatch: {
+      user: "Tú:",
+      assistant: "Respuesta:",
+    },
     dateSections: {
       recent: "Reciente",
       today: "Hoy",
@@ -2349,6 +2355,33 @@ export const es: TranslationResources = {
       subtitle: "Archivos del espacio de trabajo",
       tooltip: "Explorar archivos del espacio de trabajo",
       chooseFile: "Elige un archivo",
+    },
+    sharedFiles: {
+      incomplete: "No se pudo leer el historial de algunos hilos.",
+      label: "Archivos compartidos",
+      subtitle: "Archivos compartidos en este espacio de trabajo",
+      tooltip: "Explorar los archivos compartidos en los hilos de este espacio de trabajo",
+      filterLabel: "Tipo",
+      filterAll: "Todos",
+      filterImages: "Imágenes",
+      filterFiles: "Archivos",
+      searchPlaceholder: "Buscar archivos compartidos",
+      clearSearch: "Borrar búsqueda",
+      emptyTitle: "Aún no hay archivos compartidos",
+      emptyDescription:
+        "Aquí aparecen los archivos que subes y los que los agentes enlazan en sus respuestas.",
+      noMatches: "Ningún archivo coincide",
+      unsupported: "Actualiza este host para ver los archivos compartidos.",
+      loadFailed: "No se pudieron cargar los archivos compartidos.",
+      retry: "Reintentar",
+      fromYou: "Tú",
+      fromAgent: "Agente",
+      detail: "{{sender}} · {{thread}}",
+      missing: "{{sender}} · {{thread}} · ya no está en el host",
+      open: "Abrir {{name}}",
+      openThread: "Abrir el hilo {{thread}}",
+      untitledThread: "Hilo sin título",
+      truncated: "Solo se muestran los archivos más recientes.",
     },
     pullRequest: {
       label: "Solicitud de extracción",

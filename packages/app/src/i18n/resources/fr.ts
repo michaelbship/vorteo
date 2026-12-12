@@ -339,6 +339,8 @@ export const fr: TranslationResources = {
     empty: "Aucune session pour l’instant",
     noMatches: "Aucune session correspondante",
     tooManyMatches: "Trop de résultats — affinez la recherche",
+    messageSearchPartial_one: "Le texte d'1 session n'a pas pu être recherché",
+    messageSearchPartial_other: "Le texte de {{count}} sessions n'a pas pu être recherché",
     hostLoadFailed: "{{host}} : impossible de charger l’historique",
     searchPlaceholder: "Rechercher dans l’historique",
     actions: {
@@ -348,6 +350,10 @@ export const fr: TranslationResources = {
   },
   agentList: {
     fallbackTitle: "Nouvelle session",
+    messageMatch: {
+      user: "Vous :",
+      assistant: "Réponse :",
+    },
     dateSections: {
       recent: "Récents",
       today: "Aujourd’hui",
@@ -2240,6 +2246,33 @@ export const fr: TranslationResources = {
       subtitle: "Fichiers de l’espace de travail",
       tooltip: "Parcourir les fichiers de l’espace de travail",
       chooseFile: "Choisissez un fichier",
+    },
+    sharedFiles: {
+      incomplete: "Impossible de lire l’historique de certaines conversations.",
+      label: "Fichiers partagés",
+      subtitle: "Fichiers partagés dans cet espace de travail",
+      tooltip: "Parcourir les fichiers partagés dans les fils de cet espace de travail",
+      filterLabel: "Type",
+      filterAll: "Tous",
+      filterImages: "Images",
+      filterFiles: "Fichiers",
+      searchPlaceholder: "Rechercher dans les fichiers partagés",
+      clearSearch: "Effacer la recherche",
+      emptyTitle: "Aucun fichier partagé pour l’instant",
+      emptyDescription:
+        "Les fichiers que vous envoyez et ceux que les agents lient dans leurs réponses apparaissent ici.",
+      noMatches: "Aucun fichier ne correspond",
+      unsupported: "Mettez à jour cet hôte pour afficher les fichiers partagés.",
+      loadFailed: "Impossible de charger les fichiers partagés.",
+      retry: "Réessayer",
+      fromYou: "Vous",
+      fromAgent: "Agent",
+      detail: "{{sender}} · {{thread}}",
+      missing: "{{sender}} · {{thread}} · n’est plus sur l’hôte",
+      open: "Ouvrir {{name}}",
+      openThread: "Ouvrir le fil {{thread}}",
+      untitledThread: "Fil sans titre",
+      truncated: "Seuls les fichiers les plus récents sont affichés.",
     },
     pullRequest: {
       label: "Pull request",
