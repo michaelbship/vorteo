@@ -2333,6 +2333,98 @@ test("successive worker recoveries replace the record and preserve standing inst
   }
 });
 
+test("recorded-context recoveries keep one handoff record, and a native carry keeps it", async () => {
+  const { manager, storage, workdir, codex, second, cleanup } = await fixture();
+  const standing = "Profile rules.";
+  const agent = await manager.createAgent(
+    { provider: codex.provider, cwd: workdir, systemPrompt: standing },
+    undefined,
+    { workspaceId: undefined },
+  );
+  const owner = await ownerQueue(manager, storage, workdir);
+  const base = switchDependencies(manager, storage);
+  const dependencies = {
+    ...base,
+    providerSnapshotManager: { ...base.providerSnapshotManager, async *readSessionHistory() {} },
+  };
+  const lastSwitchNative = async () =>
+    (await storage.get(agent.id))?.profileSwitches?.at(-1)?.marker.nativeSession === true;
+  const switchTo = async (client: FakeClient, recover?: string) => {
+    const result = await switchAgentProfileCommand(
+      dependencies,
+      {
+        agentId: agent.id,
+        provider: client.provider,
+        ...(recover ? { recordedContext: true, expectedSwitchId: recover } : {}),
+      },
+      { includeResult: true, standingInstructions: standing },
+    );
+    await manager.flush();
+    expect(result.outcome).toBe("switched");
+    return manager.getAgent(agent.id)?.config.systemPrompt ?? "";
+  };
+  const records = (prompt: string) => ({
+    handoffs: prompt.match(/^<profile-switch-handoff-[0-9a-f]{32}>$/gm)?.length ?? 0,
+    contexts: prompt.match(/^<recorded-context(?:-[0-9a-f]{32})?>$/gm)?.length ?? 0,
+    standing: prompt.split(standing).length - 1,
+  });
+  const one = { handoffs: 1, contexts: 1, standing: 1 };
+  try {
+    await manager.appendTimelineItem(agent.id, { type: "user_message", text: "fix the parser" });
+    await manager.appendTimelineItem(agent.id, {
+      type: "assistant_message",
+      text: "parser fixed",
+    });
+    // A switch without native carry leaves a bounded handoff.
+    const first = await switchTo(second);
+    expect(await lastSwitchNative()).toBe(false);
+    expect(records(first)).toEqual(one);
+    expect(recordedContext(first)).toContain("fix the parser");
+
+    for (const client of [codex, second]) {
+      client.locateNativeSession = async (handle) => ({
+        handle,
+        home: `/accounts/${client.provider}`,
+        backend: "codex",
+      });
+      client.carryNativeSession = async (source) => ({
+        ...source.handle,
+        provider: client.provider,
+      });
+    }
+
+    // Twice: a native carry the target account refuses, then "continue with recorded context".
+    let prompt = first;
+    for (const [round, target] of [codex, second].entries()) {
+      const carried = await switchTo(target);
+      expect(await lastSwitchNative()).toBe(true);
+      expect(readCarriedInstructions(carried)).toBe(readCarriedInstructions(prompt));
+      target.script.outcomes.push({ fail: "invalid_encrypted_content" });
+      await owner.send(agent.id, `round ${round + 1}`);
+      const offer = offeredSwitch(manager, agent.id);
+      if (!offer) throw new Error("Expected the recorded-context offer");
+      prompt = await switchTo(target, offer);
+      expect(records(prompt)).toEqual(one);
+      expect(target.created.at(-1)?.systemPrompt).toBe(prompt);
+      const record = recordedContext(prompt);
+      expect(record).toContain("fix the parser");
+      expect(record).toContain(`round ${round + 1}`);
+      expect(record).not.toContain("profile-switch-handoff");
+    }
+
+    // A native carry keeps the handoff in force, still one record.
+    const final = await switchTo(codex);
+    expect(await lastSwitchNative()).toBe(true);
+    expect(records(final)).toEqual(one);
+    expect(readCarriedInstructions(final)).toBe(readCarriedInstructions(prompt));
+    expect(recordedContext(final)).toContain("fix the parser");
+  } finally {
+    owner.queue.close();
+    await manager.closeAgent(agent.id);
+    cleanup();
+  }
+});
+
 test("carried switch markers fall where their switches happened and drop no history", async () => {
   const at = (second: number | null, text: string): AgentStreamEvent => ({
     type: "timeline",
