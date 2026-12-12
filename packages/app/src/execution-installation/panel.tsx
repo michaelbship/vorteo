@@ -2504,6 +2504,37 @@ function DeliveryModeSettingBody({ model }: { model: InstallationPanelModel }) {
   return <DeliveryModeCard state={state} />;
 }
 
+/** What a Lab is serving, or the one thing that stops it, then any notes. */
+function LiveServingLines({ status }: { status: LiveDevStatus }) {
+  // The coordinator orders the list, so the first unmet requirement is the one to fix.
+  const unmet = status.requirements?.find((requirement) => !requirement.met);
+  // A met requirement with a detail is a note: live mode runs, and something is worth knowing.
+  const notes = (status.requirements ?? []).filter(
+    (requirement) => requirement.met && requirement.detail,
+  );
+  // A coordinator without the list still reports an address it cannot use.
+  const unavailable = !unmet && !status.available ? status.reason : null;
+  return (
+    <>
+      {unmet ? (
+        <Text style={styles.text} testID="delivery-mode-blocker">
+          {`Not live yet. ${unmet.detail ?? `${unmet.label} is pending.`}`}
+        </Text>
+      ) : (
+        <Text style={styles.text} testID="delivery-mode-server">
+          {status.server.detail ?? LIVE_SERVER_TEXT[status.server.state]}
+        </Text>
+      )}
+      {unavailable ? <Text style={styles.text}>{unavailable}</Text> : null}
+      {notes.map((note) => (
+        <Text key={note.id} style={styles.text} testID={`delivery-mode-note-${note.id}`}>
+          {note.detail}
+        </Text>
+      ))}
+    </>
+  );
+}
+
 /**
  * Live development status. Lab serves the Host's live checkout and Stable the published
  * interface, so the installation type is the only switch; this card reports what is served.
@@ -2520,12 +2551,10 @@ function DeliveryModeCard({ state }: { state: ReturnType<InstallationPanelModel[
           ? (labPageDescription() ?? "This Lab serves the live interface to signed-in browsers.")
           : "Off. Every browser runs the published interface. Choose Lab as the installation type to turn on live development."}
       </Text>
-      {live ? (
-        <Text style={styles.text} testID="delivery-mode-server">
-          {status.server.detail ?? LIVE_SERVER_TEXT[status.server.state]}
-        </Text>
+      {live ? <LiveServingLines status={status} /> : null}
+      {!live && !status.available && status.reason ? (
+        <Text style={styles.text}>{status.reason}</Text>
       ) : null}
-      {!status.available && status.reason ? <Text style={styles.text}>{status.reason}</Text> : null}
       {!live && status.available ? (
         <Text style={styles.text}>
           Live development runs uncommitted edits by Host agents in your signed-in browser without a

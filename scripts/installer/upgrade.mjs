@@ -643,11 +643,52 @@ async function check(s) {
   };
 }
 
+/**
+ * An upgrade may build from a checkout other than the installation's own source folder. The
+ * installed commit is then fetched into that folder under its own ref, because a Lab starts its
+ * live checkout there from the installed build. Not fatal: live dev readiness reports a commit
+ * that is still missing, and the upgrade itself does not need it. One ref is kept per upgrade.
+ */
+async function recordInstalledSource(s) {
+  const { plan, install, context } = s;
+  const own = install.plan.paths.source;
+  if (path.resolve(own) === path.resolve(plan.paths.source)) return null;
+  if (!existsSync(path.join(own, ".git"))) return null;
+  const revision = plan.to.revision;
+  const ref = `refs/vorteo/installed/${revision}`;
+  const gitPath = context.which("git") ?? install.plan.executables.git;
+  try {
+    // Fetching from a shallow build checkout needs --update-shallow. It is passed only when the
+    // source folder is shallow already, because it would cut a full folder's history. A full
+    // folder then gets no ref from a shallow checkout, which the check below reports.
+    const shallow =
+      (await context.run(gitPath, ["-C", own, "rev-parse", "--is-shallow-repository"])).trim() ===
+      "true";
+    await context.run(gitPath, [
+      "-C",
+      own,
+      "fetch",
+      "--no-tags",
+      "--no-prune",
+      ...(shallow ? ["--update-shallow"] : []),
+      plan.paths.source,
+      `+${revision}:${ref}`,
+    ]);
+    // Fails when the fetch left no ref behind.
+    await context.run(gitPath, ["-C", own, "rev-parse", "--verify", "--quiet", ref]);
+    return null;
+  } catch {
+    return ` The source folder ${own} could not record commit ${revision}; a Lab cannot start its live checkout until it holds that commit.`;
+  }
+}
+
 async function releaseStep(s) {
   const { plan, install, context } = s;
   const marker = path.join(plan.release, ".installer-release.json");
+  // Before the skip, so a resumed or prebuilt upgrade records its commit too.
+  const unrecorded = await recordInstalledSource(s);
   if (readJson(marker)?.revision === plan.to.revision)
-    return { skip: "The new release is already built." };
+    return { skip: `The new release is already built.${unrecorded ?? ""}` };
   // A build that stopped part way leaves a folder without its marker; start it again.
   rmSync(plan.release, { recursive: true, force: true });
   const nodeDirectory = path.dirname(install.plan.executables.node);
@@ -667,7 +708,7 @@ async function releaseStep(s) {
       }),
   });
   writeJson(marker, { revision: plan.to.revision, builtAt: context.now().toISOString() });
-  return { message: `Built ${label(plan.to)} in ${plan.release}.` };
+  return { message: `Built ${label(plan.to)} in ${plan.release}.${unrecorded ?? ""}` };
 }
 
 async function snapshot(s) {

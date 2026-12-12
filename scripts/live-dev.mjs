@@ -179,11 +179,22 @@ function claimOwner(claims, file) {
 export function status(paths) {
   const claims = readClaims(paths);
   const dirty = dirtyFiles(paths.checkout);
+  let mainTip = null;
+  try {
+    mainTip = git(paths.checkout, ["rev-parse", "--verify", "--quiet", "refs/remotes/origin/main"]);
+  } catch (error) {
+    // A tag-only clone has no tracking ref until the first sync.
+    if (error.status !== 1) throw error;
+  }
+  const aheadOfMain =
+    mainTip === null
+      ? null
+      : Number(git(paths.checkout, ["rev-list", "--count", `${mainTip}..HEAD`]));
   return {
     checkout: paths.checkout,
     branch: currentBranch(paths) ?? "(detached)",
     head: git(paths.checkout, ["rev-parse", "--short", "HEAD"]),
-    aheadOfMain: Number(git(paths.checkout, ["rev-list", "--count", "origin/main..HEAD"])),
+    aheadOfMain,
     claims,
     edits: dirty.map((file) => ({ file, claimedBy: claimOwner(claims, file) })),
     busy: readJson(path.join(paths.lock, "owner.json"), null),

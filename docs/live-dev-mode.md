@@ -15,6 +15,22 @@ The coordinator serves the interface and Installation controls, so live mode liv
 
 A signed-in owner on the normal HTTPS address automatically moves from a published page to the live interface when the coordinator can serve it. The app reloads the current URL, retaining the workspace or settings route. The explicit safe-interface choice and local recovery address stay static.
 
+## Readiness
+
+Choosing Lab is not enough to see the live interface; the coordinator needs five things, in this order. `live-dev/query` returns them as `requirements`, each with `met` and a `detail`. A requirement behind an unmet one reports that it waits, so the first unmet entry is the one to fix. A met requirement can carry a `detail` too: a note about something that does not stop the live interface.
+
+1. **Installation type is Lab.**
+2. **Address the dev server admits.** The same rule as `available`: the canonical or recovery origin is a `*.ts.net` HTTPS origin.
+3. **Installed build available to start from.** A new live checkout starts from the installed Host revision. The coordinator checks the installer marker, the source-update receipt, then the legacy commit-named release directory. It fetches a missing commit from `origin`. If that search fails, Settings shows the commit and where to fetch it. The checkout starts automatically once the commit arrives. A legacy release with no recorded revision uses `origin/main`. If the selected release or its revision cannot be read, Settings explains why preparation cannot proceed.
+4. **Live checkout prepared.**
+5. **Live dev server running.**
+
+An existing live checkout is never moved. When its `HEAD` does not contain the installed commit, as after an installer upgrade until `live-dev sync` runs, the third requirement stays met and carries a note: the live interface is served and can differ from the daemon. A lab self-update is not a remedy for that, because it rebuilds the daemon from the checkout's older code. In a shallow clone Git cannot always tell whether a commit is contained; then no note is shown.
+
+An installer upgrade built from a checkout other than the installation's source folder fetches the installed commit into that folder as `refs/vorteo/installed/<commit>` and checks the ref exists. A failed fetch does not fail the upgrade; the step says so and readiness reports the missing commit when a Lab next starts. Rerunning the installer at the commit that is already installed plans no release step and records nothing.
+
+`installation-type/query` adds `liveBlocker`: the first unmet requirement's detail when the type is Lab, otherwise null. The reply to a type change is judged from the type just written. General settings show it under the installation type as "Lab is not live yet" and refresh it while it lasts, the Live development card names the requirement and shows any notes, and System health counts a Lab whose address cannot run live mode.
+
 ## The safe interface
 
 A broken live edit must never lock the owner out of the interface they use to fix it.
@@ -30,7 +46,7 @@ A broken live edit must never lock the owner out of the interface they use to fi
 
 - **Tweak.** Agents edit files in the live checkout directly for one-off changes; Fast Refresh shows them immediately. `live-dev claim --by <thread>` records an advisory claim on the files an agent is editing, and `status` shows claims so two agents do not edit the same file at once. `live-dev release --by <thread> [<file>...]` hands back the named files, or the whole claim when no files are given. `live-dev commit --by <thread> -m <message> [--note <line>]` writes a change fragment with the changelog line and inventory review itself, commits it with the claimed edits on `live/main` through the repository hooks, and releases the claim. A refused commit leaves the edits in place.
 - **Promote.** `live-dev promote <branch>` merges a local task branch into `live/main`. It refuses remote refs, refuses while anyone's uncommitted edits are present, and checks the merge in memory first, so a conflict never writes markers into the watched tree. The changelog and inventory merge as a union, since release preparations and older commits add entries at the top; change fragments are separate files and need no union.
-- **Sync.** `live-dev sync` merges `origin/main` into `live/main` under the same rules.
+- **Sync.** `live-dev sync` merges `origin/main` into `live/main` under the same rules. In a tag-only clone, `live-dev status` reports no ahead count until the tracking ref exists.
 - **Dependencies.** After each change the command compares the shared dependency cache key, which ignores workspace version bumps, with the key recorded at the last successful install. When it differs, it reinstalls and rebuilds, then asks the coordinator to restart the dev server by writing `<host>/live/restart-request`. Every install, including the first preparation, builds the server stack as well as the app dependencies, because the commit hook typechecks `packages/cli` against the server's built declarations. The coordinator only restarts its own child in response.
 - **Version.** After `commit`, `promote`, `sync` and `prepare`, the command writes the gitignored `packages/app/src/utils/live-revision.local.json`: the app version and how many commits the live branch carries past the commit that set it. The sidebar footer reads it through Metro's `require.context` and shows `v<version>+N`, updating through Fast Refresh. `live-dev revision` rewrites it on demand. Uncommitted edits do not count. Static exports never have the file, so Reliable mode shows the plain version.
 - **Delivery.** `live/main` reaches GitHub `main` through the build role's usual pull request, the same day. The build role merges `origin/main` back with `live-dev sync` afterwards.
@@ -64,4 +80,4 @@ On an installation whose [type](execution-installation.md#installation-type-and-
 
 ## Compatibility
 
-New owner routes and the `liveDev` capability field are additions. Older interfaces never call them and see the static interface. Reliable mode behaves exactly as before. The state file is absent on existing installations, which reads as Reliable. The installation type, lab update routes and the `labSelfUpdate` capability are additions too: an absent `installation-type.json` reads as Stable, which refuses lab self-updates, and a coordinator without them answers 404.
+New owner routes and the `liveDev` capability field are additions. Older interfaces never call them and see the static interface. Status responses may add the ordered requirements and the first Lab blocker. Older clients ignore those optional fields. Newer clients use the existing status when the coordinator omits them. Reliable mode behaves exactly as before. The state file is absent on existing installations, which reads as Reliable. The `requirements` list and `liveBlocker` are optional additions; an interface that predates them shows the status as before. The installation type, lab update routes and the `labSelfUpdate` capability are additions too: an absent `installation-type.json` reads as Stable, which refuses lab self-updates, and a coordinator without them answers 404.

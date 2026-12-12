@@ -1,3 +1,4 @@
+import { execFileSync, spawnSync } from "node:child_process";
 import {
   utimesSync,
   existsSync,
@@ -9,6 +10,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import { devNull } from "node:os";
 import path from "node:path";
 import { describe, expect, test } from "vitest";
 import { detect } from "./detect.mjs";
@@ -498,6 +500,64 @@ describe("upgrade", () => {
       });
     },
   );
+
+  test("an upgrade built from another checkout records its commit in the installation's source folder", async () => {
+    const env = { ...process.env, GIT_CONFIG_GLOBAL: devNull, GIT_CONFIG_NOSYSTEM: "1" };
+    const realGit = (...args) =>
+      execFileSync(
+        "git",
+        [
+          "-c",
+          "user.name=Fixture",
+          "-c",
+          "user.email=fixture@example.invalid",
+          "-c",
+          "commit.gpgsign=false",
+          "-c",
+          `core.hooksPath=${devNull}`,
+          ...args,
+        ],
+        { encoding: "utf8", env },
+      ).trim();
+    let revision;
+    const { context, paths } = machine({
+      rules: [
+        ["git -C", (args) => realGit(...args)],
+        [
+          "tar -xf",
+          (args) => {
+            const target = args[3];
+            if (!target.endsWith(revision)) return;
+            writeJson(path.join(target, "package.json"), { version: "26.11.302" });
+            for (const file of [INSTALLATION_SKILL, AGENT_SCRIPT]) {
+              mkdirSync(path.dirname(path.join(target, file)), { recursive: true });
+              writeFileSync(path.join(target, file), "INSTALLATION_SETTINGS_URL\n");
+            }
+          },
+        ],
+      ],
+    });
+    realGit("-C", paths.source, "init", "--quiet", "--initial-branch=main");
+    realGit("-C", paths.source, "commit", "--quiet", "--allow-empty", "-m", "original");
+    const original = realGit("-C", paths.source, "rev-parse", "HEAD");
+    const elsewhere = path.join(context.home, "upgrade-checkout");
+    realGit("clone", "--quiet", paths.source, elsewhere);
+    realGit("-C", elsewhere, "commit", "--quiet", "--allow-empty", "-m", "new build");
+    revision = realGit("-C", elsewhere, "rev-parse", "HEAD");
+    const { plan } = await upgradePlan(context, { source: elsewhere, revision });
+    const { ok, failure } = await apply(context, plan);
+    expect(failure).toBeUndefined();
+    expect(ok).toBe(true);
+
+    const ref = `refs/vorteo/installed/${revision}`;
+    const installed = spawnSync(
+      "git",
+      ["-C", paths.source, "rev-parse", "--verify", "--quiet", ref],
+      { encoding: "utf8", env },
+    );
+    expect(installed.stdout.trim()).toBe(revision);
+    expect(realGit("-C", paths.source, "rev-list", ref).split("\n")).toEqual([revision, original]);
+  });
 
   test("a coordinator that does not start returns to the previous release, and a rerun resumes", async () => {
     const box = machine({ coordinatorStarts: false });
