@@ -390,4 +390,102 @@ describe("AgentDirectoryReplica", () => {
     expect(useSessionStore.getState().sessions[serverId]?.agents.has("agent")).toBe(true);
     store.clearSession(serverId);
   });
+
+  it("writes pending permissions only when an agent update changes them", () => {
+    const serverId = "agent-replica-pending-permissions";
+    const store = useSessionStore.getState();
+    store.initializeSession(serverId, null as unknown as DaemonClient);
+    const replica = new AgentDirectoryReplica(
+      serverId,
+      () => undefined,
+      () => undefined,
+    );
+    const pending = () => useSessionStore.getState().sessions[serverId]?.pendingPermissions;
+    const request = (id: string, title: string) => ({
+      id,
+      provider: "codex" as const,
+      name: "shell",
+      kind: "tool" as const,
+      title,
+      input: { filter: { toString: "summary" } },
+    });
+    let revision = 0;
+    const update = (requests: ReturnType<typeof request>[]) =>
+      replica.applyDelta({
+        kind: "upsert",
+        agent: { ...payload(`revision ${++revision}`), pendingPermissions: requests },
+        project: entry(payload("project")).project,
+      });
+    let writes = 0;
+    const unsubscribe = useSessionStore.subscribe((state, previous) => {
+      if (
+        state.sessions[serverId]?.pendingPermissions !==
+        previous.sessions[serverId]?.pendingPermissions
+      ) {
+        writes += 1;
+      }
+    });
+
+    // Each update carries fresh request objects, so identity cannot stand in for equality.
+    update([]);
+    update([]);
+    expect(writes).toBe(0);
+
+    update([request("one", "Run ls")]);
+    expect(writes).toBe(1);
+    update([request("one", "Run ls")]);
+    expect(writes).toBe(1);
+
+    update([request("one", "Run rm")]);
+    expect(writes).toBe(2);
+    expect(pending()?.get("agent:one")?.request.title).toBe("Run rm");
+
+    update([request("one", "Run rm"), request("two", "Run cat")]);
+    expect(writes).toBe(3);
+    expect(Array.from(pending()?.keys() ?? [])).toEqual(["agent:one", "agent:two"]);
+
+    update([]);
+    expect(writes).toBe(4);
+    expect(pending()?.size).toBe(0);
+
+    unsubscribe();
+    store.clearSession(serverId);
+  });
+
+  it("replaces a pending permission when different agent and request IDs share a key", () => {
+    const serverId = "agent-replica-permission-key";
+    const store = useSessionStore.getState();
+    store.initializeSession(serverId, null);
+    const replica = new AgentDirectoryReplica(
+      serverId,
+      () => undefined,
+      () => undefined,
+    );
+
+    function upsert(agentId: string, requestId: string) {
+      const agent = {
+        ...payload("Check index"),
+        id: agentId,
+        pendingPermissions: [
+          {
+            id: requestId,
+            provider: "codex" as const,
+            name: "read",
+            kind: "tool" as const,
+          },
+        ],
+      };
+      replica.applyDelta({ kind: "upsert", agent, project: entry(agent).project });
+    }
+
+    try {
+      upsert("worker", "child:ask");
+      upsert("worker:child", "ask");
+      expect(
+        useSessionStore.getState().sessions[serverId]?.pendingPermissions.get("worker:child:ask"),
+      ).toMatchObject({ agentId: "worker:child", request: { id: "ask" } });
+    } finally {
+      store.clearSession(serverId);
+    }
+  });
 });
