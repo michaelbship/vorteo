@@ -1,6 +1,10 @@
 import type { LiveDevRequirement, LiveDevServerState } from "@getpaseo/protocol/live-dev";
 import type { Containment } from "./checkout-base.js";
 
+export function missingLabReleaseRevision(component: "Host" | "coordinator"): string {
+  return `The installed ${component} build has no recorded source commit. Run an installer upgrade to a build with a recorded source commit before requesting a Lab self-update.`;
+}
+
 /**
  * What the coordinator observed about live mode. Gathering is the service's job; judging it is
  * here, so every screen that explains live mode reads one list. See docs/live-dev-mode.md.
@@ -40,8 +44,8 @@ function short(revision: string): string {
 function sourceRequirement(facts: LiveDevFacts): Verdict {
   if (facts.releaseProblem) return { met: facts.checkoutExists, detail: facts.releaseProblem };
   const revision = facts.installedRevision;
-  // A release that names no commit starts from `main`, as it always did.
-  if (!revision) return MET;
+  // Older releases still serve the interface. The separate self-update guard needs ancestry.
+  if (!revision) return { met: true, detail: missingLabReleaseRevision("Host") };
   if (facts.checkoutExists) {
     // The live interface is being served either way, so this is a note, not a blocker.
     if (facts.checkoutHasInstalled === "probably-not")

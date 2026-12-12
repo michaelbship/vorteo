@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -14,7 +14,11 @@ import pino from "pino";
 import type { InstallationConfig } from "../config.js";
 import { liveBlocker, liveDevRequirements, type LiveDevFacts } from "./readiness.js";
 import { createLiveDev } from "./service.js";
-import { copyVerifiedLabSource, labBuildSourceBlocker } from "../lab-self-update-runtime.js";
+import {
+  copyVerifiedLabSource,
+  labBuildSourceBlocker,
+  labReleaseChangeBlocker,
+} from "../lab-self-update-runtime.js";
 
 const REVISION = "6ec897ce7bb1c9af5b07677c8c2be48957863c8b";
 
@@ -72,6 +76,19 @@ describe("live dev readiness", () => {
     const requirements = liveDevRequirements({ ...SERVING, checkoutHasInstalled: "no" });
     expect(liveBlocker(requirements)).toBeNull();
     expect(requirements.find((requirement) => requirement.id === "source")?.detail).toBeTruthy();
+  });
+
+  it("explains why an unnamed installed release blocks self-updates while Lab is serving", () => {
+    const requirements = liveDevRequirements({
+      ...SERVING,
+      installedRevision: null,
+      checkoutHasInstalled: null,
+    });
+    expect(liveBlocker(requirements)).toBeNull();
+    expect(requirements.find(({ id }) => id === "server")?.met).toBe(true);
+    expect(requirements.find(({ id }) => id === "source")?.detail ?? "").toMatch(
+      /installer.*recorded source commit/i,
+    );
   });
 
   it("gives a Stable installation no blocker, because Stable is a choice", () => {
@@ -156,7 +173,13 @@ describe("live checkout starting point", () => {
     const installed = git(checkout, "rev-parse", "HEAD");
     const marker = path.join(hostReleaseLink, ".installer-release.json");
     writeFileSync(marker, JSON.stringify({ revision: installed }));
-    const source = { checkout, hostReleaseLink, expectedHead: installed, lock };
+    const source = {
+      checkout,
+      hostReleaseLink,
+      coordinatorReleaseLink: hostReleaseLink,
+      expectedHead: installed,
+      lock,
+    };
     let copies = 0;
     async function copy() {
       expect(existsSync(path.join(lock, "owner.json"))).toBe(true);
@@ -175,6 +198,119 @@ describe("live checkout starting point", () => {
     writeFileSync(marker, JSON.stringify({ revision: installed }));
     await copyVerifiedLabSource(source, copy);
     expect(copies).toBe(1);
+  });
+
+  it("refuses a newer installed coordinator even when the Host build is contained", async () => {
+    const { origin, source: checkout, published: head } = installation();
+    git(origin, "commit", "--quiet", "--allow-empty", "-m", "new coordinator");
+    const coordinatorCommit = git(origin, "rev-parse", "HEAD");
+    const hostReleaseLink = path.join(path.dirname(checkout), "host-release");
+    const coordinatorReleaseLink = path.join(path.dirname(checkout), "coordinator-release");
+    mkdirSync(hostReleaseLink);
+    mkdirSync(coordinatorReleaseLink);
+    writeFileSync(
+      path.join(hostReleaseLink, ".installer-release.json"),
+      JSON.stringify({ revision: head }),
+    );
+    writeFileSync(
+      path.join(coordinatorReleaseLink, ".installer-release.json"),
+      JSON.stringify({ revision: coordinatorCommit }),
+    );
+    const source = { checkout, hostReleaseLink, coordinatorReleaseLink };
+    expect((await labBuildSourceBlocker(source)) ?? "").toMatch(/coordinator build/i);
+
+    git(checkout, "pull", "--quiet", "--ff-only");
+    await expect(labBuildSourceBlocker(source)).resolves.toBeNull();
+  });
+
+  it("records the dirty files observed immediately before the locked Lab copy", async () => {
+    const { source: checkout, published: expectedHead } = installation();
+    const root = path.dirname(checkout);
+    const hostReleaseLink = path.join(root, "installed");
+    const lock = path.join(root, "lock");
+    mkdirSync(hostReleaseLink);
+    writeFileSync(
+      path.join(hostReleaseLink, ".installer-release.json"),
+      JSON.stringify({ revision: expectedHead }),
+    );
+    const source = {
+      checkout,
+      hostReleaseLink,
+      coordinatorReleaseLink: hostReleaseLink,
+      expectedHead,
+      lock,
+    };
+    await expect(labBuildSourceBlocker(source)).resolves.toBeNull();
+    writeFileSync(path.join(checkout, "new-file.txt"), "Fixture file saved before copying");
+    const result = await copyVerifiedLabSource(source, async () => {
+      expect(existsSync(path.join(lock, "owner.json"))).toBe(true);
+    });
+
+    expect(result).toMatchObject({
+      source: { head: expectedHead, dirty: [{ file: "new-file.txt", claimedBy: null }] },
+    });
+  });
+
+  it("revalidates both installed revisions at the Host cutover and the coordinator handoff", async () => {
+    const { source, published } = installation();
+    const root = path.dirname(source);
+    const hostReleaseLink = path.join(root, "host-release");
+    const coordinatorReleaseLink = path.join(root, "coordinator-release");
+    const release = path.join(root, "lab-candidate");
+    const marker = ".installer-release.json";
+    for (const directory of [hostReleaseLink, coordinatorReleaseLink, release])
+      mkdirSync(directory);
+    writeFileSync(path.join(hostReleaseLink, marker), JSON.stringify({ revision: published }));
+    writeFileSync(
+      path.join(coordinatorReleaseLink, marker),
+      JSON.stringify({ revision: published }),
+    );
+    writeFileSync(
+      path.join(release, marker),
+      JSON.stringify({
+        revision: published,
+        lab: {
+          verifiedInstalled: {
+            host: { release: realpathSync(hostReleaseLink), revision: published },
+            coordinator: { release: realpathSync(coordinatorReleaseLink), revision: published },
+          },
+        },
+      }),
+    );
+    const selection = {
+      release,
+      hostReleaseLink,
+      coordinatorReleaseLink,
+      component: "host" as const,
+      previous: hostReleaseLink,
+    };
+    await expect(labReleaseChangeBlocker(selection)).resolves.toBeNull();
+
+    const newer = "a".repeat(40);
+    writeFileSync(path.join(coordinatorReleaseLink, marker), JSON.stringify({ revision: newer }));
+    await expect(labReleaseChangeBlocker(selection)).resolves.toMatch(
+      /installed coordinator build changed/,
+    );
+    writeFileSync(
+      path.join(coordinatorReleaseLink, marker),
+      JSON.stringify({ revision: published }),
+    );
+    writeFileSync(path.join(hostReleaseLink, marker), JSON.stringify({ revision: newer }));
+    await expect(labReleaseChangeBlocker(selection)).resolves.toMatch(
+      /installed Host build changed/,
+    );
+
+    const coordinatorSelection = {
+      ...selection,
+      component: "coordinator" as const,
+      previous: coordinatorReleaseLink,
+    };
+    expect((await labReleaseChangeBlocker(coordinatorSelection)) ?? "").toMatch(
+      /installed Host build changed/,
+    );
+    await expect(
+      labReleaseChangeBlocker({ ...coordinatorSelection, hostReleaseLink: release }),
+    ).resolves.toBeNull();
   });
 
   it("requires the installed commit object even when the checkout is shallow", async () => {
@@ -232,6 +368,10 @@ describe("live checkout starting point", () => {
     const unnamed = await readInstalledRevision(source);
     expect(unnamed).toBeNull();
     await expect(liveCheckoutBase(source, unnamed)).resolves.toBe("origin/main");
+    const input = { checkout: source, hostReleaseLink: source, coordinatorReleaseLink: source };
+    await expect(labBuildSourceBlocker(input)).resolves.toMatch(
+      /installer.*recorded source commit/i,
+    );
   });
 });
 
