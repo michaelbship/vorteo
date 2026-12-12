@@ -199,7 +199,8 @@ describe("generateStructuredAgentResponseWithFallback", () => {
       ]),
       { supportsToolLessLaunch: (provider: string) => provider.startsWith("claude") },
     );
-    const configs: Array<{ provider: string; toolAccess?: string; systemPrompt?: string }> = [];
+    const configs: Array<{ provider: string; leanMetadata?: boolean; systemPrompt?: string }> = [];
+    const writers: unknown[] = [];
     const generate = (options: { lean?: boolean; internal?: boolean }) =>
       generateStructuredAgentResponseWithFallback({
         manager,
@@ -208,9 +209,10 @@ describe("generateStructuredAgentResponseWithFallback", () => {
         providers: [{ provider: "claude-account-1", model: "haiku" }, { provider: "codex" }],
         agentConfigOverrides: { title: "Metadata", internal: options.internal },
         lean: options.lean,
+        onSucceeded: (candidate) => writers.push(candidate),
         runner: async (runOptions) => {
-          const { provider, toolAccess, systemPrompt } = runOptions.agentConfig;
-          configs.push({ provider, toolAccess, systemPrompt });
+          const { provider, leanMetadata, systemPrompt } = runOptions.agentConfig;
+          configs.push({ provider, leanMetadata, systemPrompt });
           if (provider !== "codex") throw new Error("Claude unavailable");
           return { summary: "ok" };
         },
@@ -219,12 +221,14 @@ describe("generateStructuredAgentResponseWithFallback", () => {
     await generate({ lean: true, internal: true });
     // Commit, branch and pull request text keep the ordinary launch.
     await generate({ internal: true });
+    // The caller learns which provider wrote the response, after the first one failed.
+    expect(writers).toEqual([{ provider: "codex" }, { provider: "codex" }]);
 
     expect(configs).toEqual([
-      { provider: "claude-account-1", toolAccess: "none", systemPrompt: METADATA_SYSTEM_PROMPT },
-      { provider: "codex", toolAccess: undefined, systemPrompt: undefined },
-      { provider: "claude-account-1", toolAccess: undefined, systemPrompt: undefined },
-      { provider: "codex", toolAccess: undefined, systemPrompt: undefined },
+      { provider: "claude-account-1", leanMetadata: true, systemPrompt: METADATA_SYSTEM_PROMPT },
+      { provider: "codex", leanMetadata: undefined, systemPrompt: undefined },
+      { provider: "claude-account-1", leanMetadata: undefined, systemPrompt: undefined },
+      { provider: "codex", leanMetadata: undefined, systemPrompt: undefined },
     ]);
   });
 
@@ -244,10 +248,11 @@ describe("generateStructuredAgentResponseWithFallback", () => {
         }),
       cancelAgentRun: async (agentId: string) => {
         calls.push(`cancel ${agentId}`);
-        finishRun();
+        return { status: "refused" };
       },
       closeAgent: async (agentId: string) => {
         calls.push(`close ${agentId}`);
+        finishRun();
       },
       deleteAgentState: async () => undefined,
     } as unknown as AgentManager;
@@ -265,7 +270,9 @@ describe("generateStructuredAgentResponseWithFallback", () => {
     await expect.poll(() => calls).toEqual(["create claude-account-1"]);
     controller.abort();
 
-    await expect(generation).rejects.toThrow();
+    const rejected = expect(generation).rejects.toThrow();
+    await expect.poll(() => calls.at(-1)).toBe("close agent-claude-account-1");
+    await rejected;
     expect(calls).toEqual([
       "create claude-account-1",
       "cancel agent-claude-account-1",

@@ -54,7 +54,7 @@ import {
   upgradeClaudeAccount,
 } from "../services/provider-login/create-account.js";
 import type { ProviderLoginService } from "../services/provider-login/service.js";
-import { TitleSuggestionError } from "./thread-naming.js";
+import { WorkspaceTitleSuggestionError } from "./workspace-title-suggestions.js";
 import { type WorkspaceRuntimeStore } from "./workspace-runtime-store/index.js";
 import type { AgentMessageDelivery } from "./agent/agent-messages/index.js";
 import { AgentDirectory } from "./agent/directory.js";
@@ -370,7 +370,7 @@ import {
   type CreatePaseoWorktreeInput,
   type CreatePaseoWorktreeResult,
 } from "./paseo-worktree-service.js";
-import { WorkspaceAutoName } from "./workspace-auto-name.js";
+import { pendingFirstThread, type FirstThread, WorkspaceAutoName } from "./workspace-auto-name.js";
 import {
   createPaseoWorktreeWorkflow as createWorktreeWorkflow,
   type CreatePaseoWorktreeWorkflowResult,
@@ -5079,7 +5079,7 @@ export class Session {
         });
         return;
       }
-      const titles = await this.workspaceAutoName.threadNaming.suggestForWorkspace({
+      const { titles, writer } = await this.workspaceAutoName.titleSuggestions.suggestForWorkspace({
         workspaceId,
         cwd: workspace.cwd,
         regenerate: request.regenerate === true,
@@ -5094,6 +5094,7 @@ export class Session {
           workspaceId,
           requestId,
           titles,
+          writer,
           error: null,
         },
       });
@@ -5105,7 +5106,7 @@ export class Session {
           requestId,
           titles: [],
           error:
-            error instanceof TitleSuggestionError
+            error instanceof WorkspaceTitleSuggestionError
               ? error.message
               : "Could not generate title suggestions. Check the host's metadata provider and try again.",
         },
@@ -5117,10 +5118,14 @@ export class Session {
     request: Extract<SessionInboundMessage, { type: "agent.title.suggest.request" }>,
   ): Promise<void> {
     const { agentId, requestId } = request;
-    const reply = (titles: string[], error: string | null) =>
+    const reply = (
+      titles: string[],
+      error: string | null,
+      writer: { provider: string; model: string | null } | null = null,
+    ) =>
       this.emit({
         type: "agent.title.suggest.response",
-        payload: { requestId, agentId, titles, error },
+        payload: { requestId, agentId, titles, writer, error },
       });
     try {
       const record = await this.agentStorage.get(agentId);
@@ -5128,20 +5133,20 @@ export class Session {
         reply([], "Agent not found");
         return;
       }
-      const titles = await this.workspaceAutoName.threadNaming.suggestForAgent({
+      const { titles, writer } = await this.workspaceAutoName.titleSuggestions.suggestForAgent({
         agentId,
         provider: record.provider,
         cwd: record.cwd,
         regenerate: request.regenerate === true,
       });
-      reply(titles, null);
+      reply(titles, null, writer);
     } catch (error) {
-      if (!(error instanceof TitleSuggestionError)) {
+      if (!(error instanceof WorkspaceTitleSuggestionError)) {
         this.sessionLogger.warn({ err: error, agentId }, "Agent name suggestions failed");
       }
       reply(
         [],
-        error instanceof TitleSuggestionError
+        error instanceof WorkspaceTitleSuggestionError
           ? error.message
           : "Could not generate name suggestions. Check the host's metadata provider and try again.",
       );
@@ -5801,6 +5806,7 @@ export class Session {
         throw new Error("Session is not authorized to create an agent");
       }
       const agentInput = request.agent;
+      const naming = agentInput ? pendingFirstThread() : undefined;
       const creation = await this.creationService.create(
         {
           kind: "workspace",
@@ -5820,6 +5826,7 @@ export class Session {
                   : request.firstAgentContext,
               },
               id,
+              naming?.firstThread,
             );
             const workspace = await this.workspaceRegistry.get(descriptor.id);
             return {
@@ -5844,7 +5851,7 @@ export class Session {
                   isAbsolute(relativeCwd)
                 )
                   throw new Error("Agent directory must be inside the workspace source");
-                return this.createSessionAgent(
+                const created = await this.createSessionAgent(
                   {
                     ...agentInput,
                     type: "create_agent_request",
@@ -5858,6 +5865,8 @@ export class Session {
                   id,
                   onReady,
                 );
+                naming?.bind(created.agent);
+                return created;
               }
             : undefined,
         },
@@ -6177,7 +6186,9 @@ export class Session {
           await this.gitMutation.checkoutExistingBranch(config.cwd, legacyGit.baseBranch);
         }
       }
+      const naming = pendingFirstThread();
       const createdWorktree = await this.createAgentLifecycleDispatch.createWorktreeForRequest({
+        firstThread: naming.firstThread,
         cwd: config.cwd,
         target: worktree,
         git: msg.git,
@@ -6253,6 +6264,7 @@ export class Session {
         },
       );
       createdAgentId = snapshot.id;
+      naming.bind(snapshot);
       // `snapshot` predates the initial prompt; subscribers keep the last state they receive.
       await this.agentUpdates.forwardLiveAgent(
         this.agentManager.getAgent(snapshot.id) ?? liveSnapshot,
@@ -6264,7 +6276,10 @@ export class Session {
             cwd: resolvedIntent.config.cwd,
             firstAgentContext,
           },
-          { currentSelection: this.getFocusedAgentSelectionForCwd(resolvedIntent.config.cwd) },
+          {
+            firstThread: naming.firstThread,
+            currentSelection: this.getFocusedAgentSelectionForCwd(resolvedIntent.config.cwd),
+          },
         );
       }
       this.scheduleCreatedAgentNaming({
@@ -9226,6 +9241,7 @@ export class Session {
   private async createRequestedWorkspace(
     request: Extract<SessionInboundMessage, { type: "workspace.create.request" }>,
     workspaceId?: string,
+    firstThread?: Promise<FirstThread>,
   ): Promise<WorkspaceDescriptorPayload> {
     if (request.internal)
       throw new Error(
@@ -9242,13 +9258,14 @@ export class Session {
       creationRequest = { ...transformed, type, requestId };
     }
     return creationRequest.source.kind === "directory"
-      ? this.handleWorkspaceCreateLocal(creationRequest, workspaceId)
-      : this.handleWorkspaceCreateWorktree(creationRequest, workspaceId);
+      ? this.handleWorkspaceCreateLocal(creationRequest, workspaceId, firstThread)
+      : this.handleWorkspaceCreateWorktree(creationRequest, workspaceId, firstThread);
   }
 
   private async handleWorkspaceCreateLocal(
     request: Extract<SessionInboundMessage, { type: "workspace.create.request" }>,
     workspaceId?: string,
+    firstThread?: Promise<FirstThread>,
   ): Promise<WorkspaceDescriptorPayload> {
     if (request.source.kind !== "directory") {
       throw new Error("Unexpected workspace source");
@@ -9297,7 +9314,7 @@ export class Session {
           cwd: workspace.cwd,
           firstAgentContext,
         },
-        { currentSelection: this.getFocusedAgentSelectionForCwd(workspace.cwd) },
+        { firstThread, currentSelection: this.getFocusedAgentSelectionForCwd(workspace.cwd) },
       );
     }
     return descriptor;
@@ -9306,6 +9323,7 @@ export class Session {
   private async handleWorkspaceCreateWorktree(
     request: Extract<SessionInboundMessage, { type: "workspace.create.request" }>,
     workspaceId?: string,
+    firstThread?: Promise<FirstThread>,
   ): Promise<WorkspaceDescriptorPayload> {
     if (request.source.kind !== "worktree") {
       throw new Error("Unexpected workspace source");
@@ -9340,9 +9358,12 @@ export class Session {
         background: request.background,
         callerWorkspaceId: this.getCallerWorkspaceId(request.callerAgentId),
       },
-      source.baseBranch
-        ? { resolveDefaultBranch: async () => source.baseBranch as string }
-        : undefined,
+      {
+        firstThread,
+        resolveDefaultBranch: source.baseBranch
+          ? async () => source.baseBranch as string
+          : undefined,
+      },
     );
 
     const descriptor = await this.describeCreatedWorktreeWorkspace(result);
@@ -9955,6 +9976,7 @@ export class Session {
   private async createPaseoWorktreeWorkflow(
     input: CreatePaseoWorktreeInput,
     options?: {
+      firstThread?: Promise<FirstThread>;
       resolveDefaultBranch?: (repoRoot: string) => Promise<string>;
     },
   ): Promise<CreatePaseoWorktreeWorkflowResult> {
@@ -9967,6 +9989,7 @@ export class Session {
         warmWorkspaceGitData: (workspace) => this.warmWorkspaceGitDataForWorkspace(workspace),
         autoNameWorkspaceBranchForFirstAgent: (autoNameInput) =>
           this.workspaceAutoName.scheduleForWorktree(autoNameInput, {
+            firstThread: options?.firstThread,
             currentSelection: this.getFocusedAgentSelectionForCwd(autoNameInput.workspace.cwd),
           }),
         startWorkspaceSetup: (workspaceId, operation) =>
@@ -10978,7 +11001,7 @@ export class Session {
     // Only a person's own request: not another agent, daemon or service.
     const startedByPerson = !input.request.callerAgentId && !input.request.origin;
     if (!input.prompt || !startedByPerson || input.chosenTitle?.trim()) return;
-    this.workspaceAutoName.threadNaming.scheduleForAgent({
+    this.workspaceAutoName.titleSuggestions.scheduleForAgent({
       agentId: input.agentId,
       provider: input.provider,
       workspaceId: input.workspaceId,
@@ -10999,21 +11022,22 @@ export class Session {
       logger: this.sessionLogger,
     });
     const stored = await this.agentStorage.get(agentId);
-    if (stored && !stored.title && !stored.lastUserMessageAt) {
-      const { provisionalTitle } = resolveCreateAgentTitles({ initialPrompt: text });
-      if (provisionalTitle) await this.agentManager.setTitle(agentId, provisionalTitle);
-      // The first message a person typed into a thread that already existed names it, and its
-      // workspace while that has no title and no other thread. Relayed messages carry an origin.
-      if (provisionalTitle && !stored.internal && !origin) {
-        this.workspaceAutoName.threadNaming.scheduleForAgent({
-          agentId,
-          provider: stored.provider,
-          workspaceId: stored.workspaceId ?? null,
-          cwd: stored.cwd,
-          text,
-          provisionalTitle,
-        });
-      }
+    if (!stored || stored.title || stored.lastUserMessageAt) return;
+    const { provisionalTitle } = resolveCreateAgentTitles({ initialPrompt: text });
+    // A rename made at the same moment wins over the first-line title and the name after it.
+    if (!provisionalTitle || !(await this.agentManager.setTitleIfUnset(agentId, provisionalTitle)))
+      return;
+    // The first message a person typed into a thread that already existed names it, and its
+    // workspace while that has no title and no other thread. Relayed messages carry an origin.
+    if (!stored.internal && !origin) {
+      this.workspaceAutoName.titleSuggestions.scheduleForAgent({
+        agentId,
+        provider: stored.provider,
+        workspaceId: stored.workspaceId ?? null,
+        cwd: stored.cwd,
+        text,
+        provisionalTitle,
+      });
     }
   }
 

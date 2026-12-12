@@ -4448,16 +4448,31 @@ class ClaudeAgentSession implements AgentSession {
   private isLeanInternalLaunch(): boolean {
     return (
       this.config.internal === true &&
-      this.config.toolAccess === "none" &&
+      this.config.leanMetadata === true &&
       !claudeCommandAddsArguments(this.runtimeSettings)
     );
   }
 
   private applyToolAccess(base: ClaudeOptions): ClaudeOptions {
-    if (this.config.toolAccess !== "none") return base;
-    if (this.config.internal === true && !this.isLeanInternalLaunch()) return base;
-    assertToolLessClaudeCommand(this.runtimeSettings);
-    return applyToolLessClaudeOptions(base);
+    if (this.config.toolAccess === "none") {
+      assertToolLessClaudeCommand(this.runtimeSettings);
+      return applyToolLessClaudeOptions(base);
+    }
+    if (this.isLeanInternalLaunch()) return applyToolLessClaudeOptions(base);
+    if (this.config.internal && this.config.leanMetadata) this.logLeanFallbackOnce();
+    return base;
+  }
+
+  private leanFallbackLogged = false;
+
+  /** A lean call that takes the full launch costs as much as before lean calls; say so once. */
+  private logLeanFallbackOnce(): void {
+    if (this.leanFallbackLogged) return;
+    this.leanFallbackLogged = true;
+    this.logger.info(
+      { title: this.config.title },
+      "Lean metadata call takes the full Claude launch because the provider command adds arguments",
+    );
   }
 
   private buildAppendedSystemPrompt(): string {

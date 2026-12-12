@@ -4476,6 +4476,18 @@ export class AgentManager {
   }
 
   /**
+   * Sets a thread's first title only while it has none, in the lane renames use, so a rename
+   * made at the same moment keeps its name.
+   */
+  async setTitleIfUnset(agentId: string, title: string): Promise<boolean> {
+    return this.runLifecycleMutation(agentId, async () => {
+      if ((await this.registry?.get(agentId))?.title || !title.trim()) return false;
+      await this.updateAgentMetadataUnlocked(agentId, { title });
+      return true;
+    });
+  }
+
+  /**
    * Replaces an automatic title only while the stored title is still `expected`. It shares the
    * lane that renames use, so a rename made while a name was being generated always wins.
    */
@@ -11809,7 +11821,7 @@ export class AgentManager {
       env: options.env,
       purpose: options.purpose,
     });
-    if (toolLess) {
+    if (toolLess || (storedConfig.internal && storedConfig.leanMetadata)) {
       if (options.purpose !== "history") this.assertToolLessProvider(storedConfig.provider);
       const launchConfig = this.applyDaemonAppendSystemPrompt(storedConfig);
       return { storedConfig, launchConfig, paseoToolPolicy: { enabled: false } };
