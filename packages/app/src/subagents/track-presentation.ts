@@ -5,6 +5,7 @@ import type { ComposerTrackPillSegment } from "@/composer/tracks";
 import type { SidebarStateBucket } from "@/utils/sidebar-agent-state";
 import { deriveSidebarStateBucket, STATUS_BUCKET_ORDER } from "@/utils/sidebar-agent-state";
 import type { SubagentRow } from "./select";
+import { orderCardRows } from "@/card-list/order";
 import { isFinishedSubagent } from "./archive-finished";
 import { providerSubagentLifecycleStatus } from "./provider-store";
 
@@ -77,11 +78,91 @@ export function subagentRowGroup(row: SubagentRow): SubagentRowGroup {
  */
 export type GroupedSubagentRows = Record<SubagentRowGroup, SubagentRow[]>;
 
-/** Splits rows by group. Each group keeps the order it was given, which is creation order. */
-export function groupSubagentRows(rows: readonly SubagentRow[]): GroupedSubagentRows {
+/**
+ * The best time a single snapshot gives for when a row entered its state. A working row uses its
+ * turn's start; a stopped one its last activity; a working provider row its creation and a stopped
+ * one the provider's last reported change. Last activity and the provider's change also move when
+ * nothing about the state changes (a rename, a progress report), so the card keeps the first time
+ * it saw for as long as the row stays in that state; see `retainSubagentEnteredAt`.
+ */
+export function subagentEnteredStateAt(
+  row: SubagentRow,
+  bucket: SidebarStateBucket | null,
+): Date | null {
+  if (row.kind === "provider") {
+    return bucket === "running" ? row.createdAt : (row.updatedAt ?? null);
+  }
+  if (bucket === "running" && row.turn.phase === "open") {
+    return row.turn.startedAt ?? row.lastActivityAt ?? null;
+  }
+  return row.lastActivityAt ?? null;
+}
+
+/** The state a row is in, as a key that changes exactly when the row changes state. */
+export function subagentRowBand(row: SubagentRow): string {
+  return buildSubagentRowPresentationData(row).statusBucket ?? "none";
+}
+
+/** The state each row was last seen in, and the time the card kept for its entry into it. */
+export type SubagentEnteredAt = ReadonlyMap<
+  string,
+  { bucket: SidebarStateBucket | null; enteredAt: Date | null }
+>;
+
+/**
+ * Carries each row's entry time forward while it stays in the same state, so a rename or a
+ * progress report cannot move it. A row seen for the first time, or in a new state, takes the
+ * snapshot's time. On first sight that is the most a snapshot can say: a row already renamed
+ * before the card opened is placed by that later time. Rows that left the list are dropped.
+ */
+export function retainSubagentEnteredAt(
+  previous: SubagentEnteredAt,
+  rows: readonly SubagentRow[],
+): SubagentEnteredAt {
+  const next = new Map<string, { bucket: SidebarStateBucket | null; enteredAt: Date | null }>();
+  for (const row of rows) {
+    const key = subagentRowKey(row);
+    const bucket = buildSubagentRowPresentationData(row).statusBucket;
+    const kept = previous.get(key);
+    if (kept && kept.bucket === bucket) {
+      next.set(key, kept);
+      continue;
+    }
+    next.set(key, { bucket, enteredAt: subagentEnteredStateAt(row, bucket) });
+  }
+  return next;
+}
+
+/**
+ * Splits rows by group, then orders each the way every card list is ordered: a request before a
+ * failure, and inside each state the newest first, by when the row entered it. Pass the times the
+ * card kept (`retainSubagentEnteredAt`) so a row moves only when its state changes; without them,
+ * each row's snapshot time is used.
+ */
+export function groupSubagentRows(
+  rows: readonly SubagentRow[],
+  enteredAt?: SubagentEnteredAt,
+): GroupedSubagentRows {
   const groups: GroupedSubagentRows = { needsYou: [], working: [], finished: [] };
   for (const row of rows) groups[subagentRowGroup(row)].push(row);
-  return groups;
+  const orderOf = (row: SubagentRow) => {
+    const bucket = buildSubagentRowPresentationData(row).statusBucket;
+    const kept = enteredAt?.get(subagentRowKey(row));
+    return { bucket, enteredAt: kept ? kept.enteredAt : subagentEnteredStateAt(row, bucket) };
+  };
+  return {
+    needsYou: orderCardRows(groups.needsYou, orderOf),
+    working: orderCardRows(groups.working, orderOf),
+    finished: orderCardRows(groups.finished, orderOf),
+  };
+}
+
+/**
+ * The key a row is known by across renders, the same one its list item uses. The prefix keeps it
+ * apart from the fold line's key in the same list.
+ */
+export function subagentRowKey(row: SubagentRow): string {
+  return row.kind === "paseo" ? `row:${row.address.serverId}:${row.id}` : `row:${row.id}`;
 }
 
 /**

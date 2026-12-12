@@ -63,9 +63,16 @@ import {
   countFinishedSubagents,
   pageSubagentRows,
   groupSubagentRows,
+  resolveRowLabel,
+  retainSubagentEnteredAt,
+  subagentRowBand,
   subagentRowGroup,
+  subagentRowKey,
+  type SubagentEnteredAt,
   type SubagentRowGroup,
 } from "./track-presentation";
+import { useBandChangeTints } from "@/card-list/band-change";
+import { CardRowTint } from "@/card-list/row-tint";
 
 const ThemedX = withUnistyles(X);
 const ThemedArchive = withUnistyles(Archive);
@@ -232,8 +239,17 @@ function SubagentsGroup({
     }
   }, [kind, onArchiveFinished, rows, serverId, t]);
   const title = kind === "paseo" ? t("subagents.workersTitle") : t("subagents.providerTitle");
-  const groups = useMemo(() => groupSubagentRows(rows), [rows]);
+  const enteredAt = useRetainedSubagentEnteredAt(rows);
+  const groups = useMemo(() => groupSubagentRows(rows, enteredAt), [rows, enteredAt]);
   const [finishedOpen, setFinishedOpen] = useState(false);
+  // Ordered by what the reader would do about a row: act on it, watch it, or ignore it.
+  const page = pageSubagentRows(groups, visibleCount, finishedOpen);
+  const { tints, foldTintId, newestFinishedLabel } = useSubagentGroupMotion(
+    rows,
+    groups,
+    page.showFold && !finishedOpen,
+    expanded,
+  );
   const toggleFinished = useCallback(() => setFinishedOpen((value) => !value), []);
   // Finished over total, the way the Tasks card counts: a bare total cannot say how many are live.
   // The same rows the fold names, so a failed worker is never counted as finished.
@@ -291,16 +307,15 @@ function SubagentsGroup({
   );
   const renderRow = (row: SubagentRow) => (
     <SubagentsTrackRow
-      key={row.kind === "paseo" ? `row:${row.address.serverId}:${row.id}` : `row:${row.id}`}
+      key={subagentRowKey(row)}
       inline={inline}
       row={row}
+      tintId={tints.get(subagentRowKey(row)) ?? null}
       serverId={serverId}
       sheetTabId={inline ? null : (rowActions.sheetTabFor?.(row)?.tab.tabId ?? null)}
       {...rowActions}
     />
   );
-  // Ordered by what the reader would do about a row: act on it, watch it, or ignore it.
-  const page = pageSubagentRows(groups, visibleCount, finishedOpen);
   // Keep all visible worker rows in one keyed list as they move between groups.
   const body = expanded ? (
     <View>
@@ -311,6 +326,8 @@ function SubagentsGroup({
             key="finished-fold"
             inline={inline}
             count={groups.finished.length}
+            newestLabel={newestFinishedLabel}
+            tintId={foldTintId}
             expanded={finishedOpen}
             onPress={toggleFinished}
           />
@@ -348,22 +365,79 @@ function SubagentsGroup({
 }
 
 /**
+ * The time the card kept for each row's entry into its state, carried forward while the row stays
+ * in that state, so a rename or a progress report cannot move it.
+ */
+function useRetainedSubagentEnteredAt(rows: readonly SubagentRow[]): SubagentEnteredAt {
+  const [kept, setKept] = useState(() => ({
+    rows,
+    enteredAt: retainSubagentEnteredAt(new Map(), rows),
+  }));
+  if (kept.rows === rows) return kept.enteredAt;
+  const enteredAt = retainSubagentEnteredAt(kept.enteredAt, rows);
+  setKept({ rows, enteredAt });
+  return enteredAt;
+}
+
+/**
+ * A row that moves to another group while the card is open is tinted for a moment, so the eye can
+ * follow it; a row that moves out of sight into the folded finished rows tints the fold line
+ * instead, and the fold line names the row that finished last. Each move has its own number, so
+ * a later move starts the tint again.
+ */
+function useSubagentGroupMotion(
+  rows: readonly SubagentRow[],
+  groups: ReturnType<typeof groupSubagentRows>,
+  foldHidesFinished: boolean,
+  visible: boolean,
+) {
+  const bands = useMemo(
+    () => new Map(rows.map((row) => [subagentRowKey(row), subagentRowBand(row)])),
+    [rows],
+  );
+  const tints = useBandChangeTints(bands, visible);
+  let foldTintId: number | null = null;
+  if (foldHidesFinished) {
+    for (const row of groups.finished) {
+      const move = tints.get(subagentRowKey(row));
+      if (move !== undefined && (foldTintId === null || move > foldTintId)) foldTintId = move;
+    }
+  }
+  const newestFinished = groups.finished[0];
+  const newestFinishedLabel = newestFinished
+    ? resolveRowLabel(buildSubagentRowPresentationData(newestFinished).label)
+    : null;
+  return { tints, foldTintId, newestFinishedLabel };
+}
+
+/**
  * The line finished rows fold behind while something is still live. It is a row, not a divider:
  * it sits on the same rail and opens the rows in place.
  */
 function FinishedFoldRow({
   inline,
   count,
+  newestLabel,
+  tintId,
   expanded,
   onPress,
 }: {
   inline?: boolean;
   count: number;
+  /** The finished row that finished last, so the folded line says what just ended. */
+  newestLabel?: string | null;
+  /** The latest move into the folded rows, while its tint lasts. */
+  tintId?: number | null;
   expanded: boolean;
   onPress: () => void;
 }): ReactElement {
   const { t } = useTranslation();
-  const label = t("subagents.finishedCount", { count });
+  const countLabel = t("subagents.finishedCount", { count });
+  const label = newestLabel ? `${countLabel} · ${newestLabel}` : countLabel;
+  const underlay = useMemo(
+    () => (tintId == null ? undefined : <CardRowTint key={tintId} bucket="done" />),
+    [tintId],
+  );
   const Chevron = expanded ? ThemedChevronDown : ThemedChevronRight;
   const chevron = <Chevron size={ROW_ICON_SIZE} uniProps={quietIconColorMapping} />;
   return (
@@ -375,6 +449,7 @@ function FinishedFoldRow({
       closeOnSelect={false}
       testID="subagents-track-finished-fold"
       onPress={onPress}
+      underlay={underlay}
     >
       {inline ? (
         <TaskCardRowIcon style={styles.quietIconColor}>{chevron}</TaskCardRowIcon>
@@ -514,12 +589,15 @@ interface SubagentsTrackRowProps {
   sheetTabId: string | null;
   onArchiveSubagent: (address: AgentAddress) => void;
   onDetachSubagent?: (address: AgentAddress) => void;
+  /** The move that just took the row to another group; it washes briefly so the eye can follow. */
+  tintId?: number | null;
 }
 
 export function SubagentsTrackRow({
   inline,
   serverId,
   row,
+  tintId = null,
   onOpenSubagent,
   onOpenProviderSubagent,
   sheetTabId,
@@ -687,6 +765,12 @@ export function SubagentsTrackRow({
     ],
   );
 
+  const statusBucket = presentation.statusBucket;
+  const underlay = useMemo(
+    () => (tintId === null ? undefined : <CardRowTint key={tintId} bucket={statusBucket} />),
+    [statusBucket, tintId],
+  );
+
   return (
     <ComposerTrackRow
       accessibilityLabel={displayLabel}
@@ -698,6 +782,7 @@ export function SubagentsTrackRow({
       opensPage={sheetTabId ?? undefined}
       onPress={handlePress}
       trailing={trailingActions}
+      underlay={underlay}
     >
       {renderRow}
     </ComposerTrackRow>

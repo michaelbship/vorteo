@@ -227,6 +227,11 @@ export interface ComposerTrackRowProps {
    * row frame and hover group, so action buttons never nest inside a `<button>` element.
    */
   trailing?: ReactNode;
+  /**
+   * A non-interactive layer drawn behind the whole row frame, trailing controls included, such as
+   * a brief tint. It must fill the frame absolutely and ignore presses.
+   */
+  underlay?: ReactNode;
   disabled?: boolean;
   /** Set on a row that folds other rows, so assistive technology hears whether they are shown. */
   expanded?: boolean;
@@ -273,6 +278,7 @@ function MenuTrackRow(props: ComposerTrackRowProps): ReactElement {
 function TrackRowContent({
   children,
   trailing,
+  underlay,
   onPress,
   inline,
   opensPage,
@@ -292,6 +298,7 @@ function TrackRowContent({
       if (inline) {
         return (
           <TaskCardRow>
+            {underlay}
             {content}
             {trailing}
           </TaskCardRow>
@@ -302,12 +309,13 @@ function TrackRowContent({
       else if (hoverable) rowStyle = [styles.row, styles.rowHoverable];
       return (
         <View style={rowStyle}>
+          {underlay}
           {content}
           {trailing}
         </View>
       );
     },
-    [children, inline, trailing],
+    [children, inline, trailing, underlay],
   );
   const renderPressed = useCallback(
     ({ pressed }: { pressed: boolean }) => renderRow(pressed, true),
@@ -350,6 +358,7 @@ function TrackRowContent({
       return (
         <View style={styles.rowHoverGroup}>
           <TaskCardRow>
+            {underlay}
             {trigger}
             {trailing}
           </TaskCardRow>
@@ -362,6 +371,7 @@ function TrackRowContent({
     return (
       <View style={styles.rowHoverGroup}>
         <View style={rowStyle}>
+          {underlay}
           {trigger}
           {trailing}
         </View>
