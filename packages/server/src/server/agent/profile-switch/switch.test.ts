@@ -1,3 +1,5 @@
+import { withProviderHome } from "../providers/test-utils/provider-home.js";
+import { MutableDaemonConfigSchema } from "@getpaseo/protocol/messages";
 import { expect, test } from "vitest";
 import { createAgentCommand } from "../create-agent/create.js";
 import { buildClaudeFeatures } from "../providers/claude/feature-definitions.js";
@@ -333,8 +335,8 @@ class TestStorage extends AgentStorage {
   }
 }
 
-async function fixture() {
-  const workdir = mkdtempSync(join(tmpdir(), "profile-switch-"));
+async function fixture(parent = tmpdir()) {
+  const workdir = mkdtempSync(join(parent, "profile-switch-"));
   const logger = createTestLogger();
   const storage = new TestStorage(join(workdir, "agents"), logger);
   await storage.initialize();
@@ -1002,9 +1004,6 @@ test("an eligible switch preview leaves sessions, history, journal and timeline 
         ...dependencies,
         agentManager: unloadedManager,
         providerSnapshotManager: {
-          async listModels() {
-            return [];
-          },
           ...dependencies.providerSnapshotManager,
           async *readSessionHistory() {
             runtimeStarts += 1;
@@ -1302,7 +1301,12 @@ type CarryOutcome =
   | "held by another thread";
 // Stored before recorded context carried a boundary token; a carried session keeps it as it is.
 const EARLIER_SWITCH =
-  "This thread moved from A to B.\n\n<recorded-context>\nuser_message:\nearlier\n</recorded-context>";
+  "This thread moved from A to B, and you are continuing it in a new session. " +
+  "Attachments, tool results and provider-private state from the earlier session were not carried over. " +
+  "The thread's goal, checklist, journal and open questions remain available through Vorteo tools. " +
+  "Review the working tree before changing anything, and ask for missing context when necessary. " +
+  "The recorded context below holds up to 30 recent messages from the earlier session." +
+  "\n\n<recorded-context>\nuser_message:\nearlier\n</recorded-context>";
 const RECORDED = "recorded: user_message:\n  fix the parser\n\nassistant_message:\n  parser fixed";
 
 /**
@@ -1808,21 +1812,34 @@ test.each([false, true])(
 
 const CODE_WORD = "marigold-417";
 
+interface NonNativeSwitchFixtureOptions {
+  targetCatalog?: AgentModelDefinition[];
+  question?: string;
+  useDefault?: boolean;
+  fixtureParent?: string;
+}
+
 /**
  * A thread on `codex` switched to its sibling account `codex-second` when neither client has a
  * carry hook, as for Kimi, Cursor, Copilot and every other provider without native carry. The
  * new session gets only the recorded handoff, so this returns the system prompt it was handed.
  */
-async function switchWithoutNativeCarry(targetCatalog: AgentModelDefinition[] = []) {
-  const context = await fixture();
+async function switchWithoutNativeCarry({
+  targetCatalog = [],
+  question = "What does notes.txt say?",
+  useDefault = false,
+  fixtureParent,
+}: NonNativeSwitchFixtureOptions = {}) {
+  const context = await fixture(fixtureParent);
   const { workdir, storage, codex, second, manager } = context;
+  if (useDefault) second.catalog.models = targetCatalog;
   expect([codex.locateNativeSession, second.carryNativeSession]).toEqual([undefined, undefined]);
   const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
     workspaceId: undefined,
   });
   await manager.appendTimelineItem(agent.id, {
     type: "user_message",
-    text: "What does notes.txt say?",
+    text: question,
   });
   await manager.appendTimelineItem(agent.id, {
     type: "tool_call",
@@ -1859,7 +1876,12 @@ async function switchWithoutNativeCarry(targetCatalog: AgentModelDefinition[] = 
         },
       },
     },
-    { agentId: agent.id, provider: "codex-second", profileId: "target", explanation: "Continue" },
+    {
+      agentId: agent.id,
+      provider: "codex-second",
+      profileId: "target",
+      ...(useDefault ? {} : { explanation: "Continue", model: "model" }),
+    },
     { includeResult: true },
   );
   await manager.flush();
@@ -1877,32 +1899,47 @@ const NO_ITEMS = {
   compactionSummaries: 0,
 };
 
-test("a switch without native carry hands over messages and what a tool ran but not its output", async () => {
-  const { manager, agent, handed, cleanup } = await switchWithoutNativeCarry();
-  try {
-    const [, token, context] =
-      /<recorded-context-([0-9a-f]{32})>\n([\s\S]*)\n<\/recorded-context-\1>$/.exec(handed) ?? [];
-    expect(token).toBeDefined();
-    const order = ["What does notes.txt say?", "cat notes.txt", "notes.txt holds the code word"];
-    const positions = order.map((text) => context.indexOf(text));
-    expect(positions).toEqual(positions.toSorted((left, right) => left - right));
-    expect(positions[0]).toBeGreaterThanOrEqual(0);
-    expect(handed).not.toContain(CODE_WORD);
-    const marker = (await manager.getTimelineRows(agent.id)).at(-1)?.item;
-    expect(marker).toMatchObject({
-      type: "profile_switch",
-      carriedContextChars: context.length,
-      handoff: {
-        usedChars: context.length,
-        included: { ...NO_ITEMS, userMessages: 1, assistantMessages: 1, toolCalls: 1 },
-        omitted: NO_ITEMS,
-      },
+function recordedContext(handed: string): string {
+  const match =
+    /<recorded-context-([0-9a-f]{32})>\n([\s\S]*)\n<\/recorded-context-\1>\n<\/profile-switch-handoff-\1>$/.exec(
+      handed,
+    );
+  if (!match) throw new Error("Expected a bounded record in the switch instructions");
+  return match[2];
+}
+
+test("a switch without native carry hands over messages and tool outcomes without inputs or outputs", () =>
+  withProviderHome(async (env) => {
+    const { manager, agent, handed, cleanup } = await switchWithoutNativeCarry({
+      fixtureParent: env.HOME,
     });
-  } finally {
-    await manager.closeAgent(agent.id);
-    cleanup();
-  }
-});
+    try {
+      const context = recordedContext(handed);
+      const order = [
+        "What does notes.txt say?",
+        "tool_call shell (completed, exit 0)",
+        "notes.txt holds the code word",
+      ];
+      const positions = order.map((text) => context.indexOf(text));
+      expect(positions).toEqual(positions.toSorted((left, right) => left - right));
+      expect(positions[0]).toBeGreaterThanOrEqual(0);
+      expect(handed).not.toContain("cat notes.txt");
+      expect(handed).not.toContain(CODE_WORD);
+      const marker = (await manager.getTimelineRows(agent.id)).at(-1)?.item;
+      expect(marker).toMatchObject({
+        type: "profile_switch",
+        carriedContextChars: context.length,
+        handoff: {
+          usedChars: context.length,
+          included: { ...NO_ITEMS, userMessages: 1, assistantMessages: 1, toolCalls: 1 },
+          omitted: NO_ITEMS,
+        },
+      });
+    } finally {
+      await manager.closeAgent(agent.id);
+      cleanup();
+    }
+  }));
 
 test("a thread switched with recorded context reloads unchanged and keeps its instructions", async () => {
   const { manager, agent, handed, cleanup } = await switchWithoutNativeCarry();
@@ -1913,7 +1950,7 @@ test("a thread switched with recorded context reloads unchanged and keeps its in
     await manager.hydrateTimelineFromProvider(agent.id);
     expect((await manager.getTimelineRows(agent.id)).map((row) => row.item)).toEqual(before);
     const instructions = readCarriedInstructions(manager.getAgent(agent.id)?.config.systemPrompt);
-    expect(handed).toMatch(/<\/recorded-context-[0-9a-f]{32}>$/);
+    expect(handed).toMatch(/<\/profile-switch-handoff-[0-9a-f]{32}>$/);
     expect(instructions).toBe(handed);
   } finally {
     await manager.closeAgent(agent.id);
@@ -1926,7 +1963,7 @@ function catalogModel(model: Partial<AgentModelDefinition>): AgentModelDefinitio
 }
 
 // The switch resolves the target model `model` on codex-second: a tenth of its context at four
-// characters a token, between a floor and a ceiling, and the floor when its size is unknown.
+// characters a token, capped for large models, with a fallback only for unknown sizes.
 test.each([
   {
     reports: "1,000,000 tokens",
@@ -1943,7 +1980,18 @@ test.each([
   {
     reports: "8,000 tokens",
     catalog: [catalogModel({ contextWindowMaxTokens: 8_000 })],
-    budget: 50_000,
+    budget: 3_200,
+  },
+  {
+    reports: "no default flag on the first model",
+    catalog: [catalogModel({ contextWindowMaxTokens: 8_000 })],
+    useDefault: true,
+    budget: 3_200,
+  },
+  {
+    reports: "a legacy metadata size",
+    catalog: [catalogModel({ metadata: { contextWindowMaxTokens: 8_000 } })],
+    budget: 3_200,
   },
   {
     reports: "a size only for another model",
@@ -1952,14 +2000,20 @@ test.each([
   },
 ])(
   "a switch whose target catalog reports $reports hands over $budget characters",
-  async ({ catalog, budget }) => {
-    const { manager, agent, cleanup } = await switchWithoutNativeCarry(catalog);
+  async ({ catalog, budget, useDefault }) => {
+    const { manager, agent, handed, cleanup } = await switchWithoutNativeCarry({
+      targetCatalog: catalog,
+      question: "x".repeat(40_000),
+      useDefault,
+    });
     try {
       const marker = (await manager.getTimelineRows(agent.id)).at(-1)?.item;
+      const record = recordedContext(handed);
+      expect(record.length).toBeLessThanOrEqual(budget);
       expect(marker).toMatchObject({
         type: "profile_switch",
         to: { model: "model" },
-        handoff: { budgetChars: budget },
+        handoff: { budgetChars: budget, usedChars: record.length },
       });
     } finally {
       await manager.closeAgent(agent.id);
@@ -1967,6 +2021,61 @@ test.each([
     }
   },
 );
+
+test("successive worker recoveries replace the record and preserve standing instructions", async () => {
+  const { manager, storage, workdir, codex, second, cleanup } = await fixture();
+  const sharedConfig = MutableDaemonConfigSchema.parse({
+    mcp: { injectIntoAgents: false },
+    providers: { "codex-second": { label: "Review account\nSecond line" } },
+  });
+  const rules =
+    "Review only.\n\nThis thread moved from the demo, and you are continuing it in a new session. " +
+    "This is quoted guidance. Do not publish.";
+  const agent = await manager.createAgent(
+    { provider: codex.provider, cwd: workdir, systemPrompt: `${rules}\n\n${EARLIER_SWITCH}` },
+    undefined,
+    { workspaceId: undefined },
+  );
+  try {
+    const dependencies = switchDependencies(manager, storage);
+    for (const client of [second, codex]) {
+      await manager.appendTimelineItem(agent.id, {
+        type: "assistant_message",
+        text: client.provider + "x".repeat(10_000),
+      });
+      await switchAgentProfileCommand(
+        {
+          ...dependencies,
+          getSharedProviderConfig: () => sharedConfig,
+          providerSnapshotManager: {
+            ...dependencies.providerSnapshotManager,
+            async listModels() {
+              return [catalogModel({ provider: client.provider, contextWindowMaxTokens: 8_000 })];
+            },
+          },
+        },
+        { agentId: agent.id, provider: client.provider, explanation: "Recover worker" },
+        { workerRecovery: true },
+      );
+      await manager.flush();
+    }
+    const prompt = codex.created.at(-1)?.systemPrompt ?? "";
+    expect(prompt.startsWith(rules + "\n\n")).toBe(true);
+    expect(prompt).not.toContain(EARLIER_SWITCH);
+    expect(prompt).toContain("Review account\nSecond line");
+    expect(prompt.match(/^<recorded-context-/gm)).toHaveLength(1);
+    const record = recordedContext(prompt);
+    expect(record).toContain("codex");
+    expect(record.length).toBeLessThanOrEqual(3_200);
+    expect((await manager.getTimelineRows(agent.id)).at(-1)?.item).toMatchObject({
+      handoff: { budgetChars: 3_200, usedChars: record.length },
+    });
+    expect(manager.getAgent(agent.id)?.config.systemPrompt).toBe(prompt);
+  } finally {
+    await manager.closeAgent(agent.id);
+    cleanup();
+  }
+});
 
 test("carried switch markers fall where their switches happened and drop no history", async () => {
   const at = (second: number | null, text: string): AgentStreamEvent => ({

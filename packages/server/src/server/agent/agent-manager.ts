@@ -136,6 +136,7 @@ import {
   type AgentRunResult,
   type AgentSession,
   type AgentSessionConfig,
+  type AgentModelDefinition,
   type SteerResult,
   type AgentStreamEvent,
   type AgentTimelineItem,
@@ -353,8 +354,8 @@ export interface AgentProfileSwitchInput {
    * it: start a new session with recorded context, as a switch that cannot carry does.
    */
   recordedContextOnly?: boolean;
-  /** The target model's context size in tokens, when known; it sets the recorded context's budget. */
-  targetContextWindowTokens?: number;
+  /** Cached catalog from switch admission. The launch model is resolved during preparation. */
+  targetModels?: readonly AgentModelDefinition[];
   /** Captured without resuming the unavailable source account. Rechecked under the lifecycle lock. */
   storedSource?: { record: StoredAgentRecord; rows: AgentTimelineRow[] };
 }
@@ -5608,12 +5609,11 @@ export class AgentManager {
               projectTimelineRows({ rows: sourceRows, mode: "projected" }).map(
                 (entry) => entry.item,
               ),
-              handoffBudgetChars(input.targetContextWindowTokens),
+              handoffBudgetChars(input.targetModels ?? [], launchConfig.model),
             );
       let instructions: string | undefined;
       if (nativeSession) instructions = readCarriedInstructions(source.config.systemPrompt);
       else if (handoff !== null) instructions = input.carryContext?.(handoff.text);
-      // A worker recovery already keeps the source's whole system prompt.
       const withInstructions = (config: AgentSessionConfig): AgentSessionConfig =>
         instructions && !config.systemPrompt?.includes(instructions)
           ? {

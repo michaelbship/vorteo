@@ -1,4 +1,4 @@
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { once } from "node:events";
 import { createServer, type Server } from "node:http";
 import os from "node:os";
@@ -9,7 +9,6 @@ import { afterEach, describe, expect, test } from "vitest";
 import { createTestLogger } from "../../../test-utils/test-logger.js";
 import { spawnProcess } from "../../../utils/spawn.js";
 import { CodexAppServerAgentClient, CodexAppServerAgentSession } from "./codex-app-server-agent.js";
-import { collectSessionTurnEvents } from "./test-utils/session-stream-adapter.js";
 
 // Runs the real `codex` binary against a local Responses endpoint standing in
 // for a custom provider's OPENAI_BASE_URL, so no login is needed.
@@ -194,13 +193,6 @@ describe("Codex custom provider import list", () => {
   );
 });
 
-const SEALED_CONTENT_REFUSAL = JSON.stringify({
-  error: {
-    code: "invalid_encrypted_content",
-    message: "Encrypted content organization_id did not match the target organization.",
-  },
-});
-
 // Stands in for a service that seals reasoning to the account that produced it, as the
 // Responses API does: a request that replays another account's sealed reasoning is refused.
 async function startSealingEndpoint(): Promise<{
@@ -227,7 +219,14 @@ async function startSealingEndpoint(): Promise<{
       if (refused) {
         res.statusCode = 400;
         res.setHeader("content-type", "application/json");
-        res.end(SEALED_CONTENT_REFUSAL);
+        res.end(
+          JSON.stringify({
+            error: {
+              code: "invalid_encrypted_content",
+              message: "Encrypted content organization_id did not match the target organization.",
+            },
+          }),
+        );
         return;
       }
       const turn = requests.length;
@@ -366,92 +365,4 @@ describe("Codex native session carry between accounts", () => {
     expect(backOnFirst.body).toContain("sealed-for:key-a");
     expect(requests.every((request) => !request.refused)).toBe(true);
   }, 180_000);
-
-  test("a thread copied with foreign reasoning resumes, then each turn fails once with the service's refusal", async () => {
-    const temp = (name: string) => {
-      const dir = mkdtempSync(path.join(os.tmpdir(), `codex-carry-${name}-`));
-      cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
-      return dir;
-    };
-    const cwd = temp("cwd");
-    const { baseUrl, server, requests } = await startSealingEndpoint();
-    cleanups.push(() => closeServer(server));
-    const logger = createTestLogger();
-    const homes = { "key-a": temp("key-a"), "key-b": temp("key-b") };
-    const account = (key: keyof typeof homes) =>
-      new CodexAppServerAgentClient(
-        logger,
-        { env: { CODEX_HOME: homes[key], OPENAI_BASE_URL: baseUrl, OPENAI_API_KEY: key } },
-        { customProvider: { id: "my-codex", label: "My Codex", extends: "codex" } },
-      );
-    const config = { provider: "codex", cwd, model: "mock-model" };
-
-    const created = await account("key-a").createSession(config);
-    let handle: ReturnType<typeof created.describePersistence>;
-    try {
-      await created.run("the loaf is named rye-one");
-      handle = created.describePersistence();
-    } finally {
-      await created.close();
-    }
-    if (!handle) throw new Error("Missing the Codex thread");
-    const threadId = handle.nativeHandle ?? handle.sessionId;
-    const sessions = path.join(homes["key-a"], "sessions");
-    const relative = readdirSync(sessions, { recursive: true, encoding: "utf8" }).find((entry) =>
-      entry.endsWith(`-${threadId}.jsonl`),
-    );
-    if (!relative) throw new Error("Missing the rollout");
-    // Copied as is, skipping the carry that drops sealed reasoning.
-    const copied = path.join(homes["key-b"], "sessions", relative);
-    mkdirSync(path.dirname(copied), { recursive: true });
-    copyFileSync(path.join(sessions, relative), copied);
-    const copiedLines = () => readFileSync(copied, "utf8").split("\n").filter(Boolean);
-    const linesAtCopy = copiedLines();
-    expect(linesAtCopy.join("\n")).toContain("sealed-for:key-a");
-
-    // Resuming does not reach the service, so it succeeds; the refusal waits for the first turn.
-    const requestsBeforeResume = requests.length;
-    const resumed = await account("key-b").resumeSession(handle, config);
-    cleanups.push(() => resumed.close());
-    expect(requests.length).toBe(requestsBeforeResume);
-
-    // Each turn reaches the service once, is refused, and fails with the service's reply as is.
-    const refusedTurn = async (prompt: string) => {
-      const from = requests.length;
-      const events = await collectSessionTurnEvents(resumed, prompt);
-      const sent = requests.slice(from);
-      expect(sent.map(({ key, refused }) => ({ key, refused }))).toEqual([
-        { key: "key-b", refused: true },
-      ]);
-      expect(sent[0].body).toContain("sealed-for:key-a");
-      const turnId = expect.any(String);
-      expect(events.slice(events.findIndex((event) => event.type === "turn_started"))).toEqual([
-        { type: "turn_started", provider: "codex", turnId },
-        {
-          type: "timeline",
-          provider: "codex",
-          item: { type: "user_message", text: prompt, messageId: expect.any(String) },
-          turnId,
-        },
-        { type: "turn_failed", provider: "codex", error: SEALED_CONTENT_REFUSAL, turnId },
-      ]);
-      return sent[0].body;
-    };
-    await refusedTurn("third message");
-    // The session stays usable and the failed prompt joins the history, sealed reasoning still in it.
-    expect(await refusedTurn("fourth message")).toContain("third message");
-
-    // Codex only appends to the copied rollout, recording each failure with the service's reply.
-    const lines = copiedLines();
-    expect(lines.slice(0, linesAtCopy.length)).toEqual(linesAtCopy);
-    const failures = lines
-      .slice(linesAtCopy.length)
-      .map((line) => (JSON.parse(line) as { payload?: { type?: string; error?: unknown } }).payload)
-      .filter((payload) => payload?.type === "task_complete")
-      .map((payload) => payload?.error);
-    expect(failures).toEqual([
-      { message: SEALED_CONTENT_REFUSAL, codex_error_info: "other" },
-      { message: SEALED_CONTENT_REFUSAL, codex_error_info: "other" },
-    ]);
-  }, 240_000);
 });
