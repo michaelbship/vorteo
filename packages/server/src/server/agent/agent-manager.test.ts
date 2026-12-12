@@ -26,10 +26,12 @@ import { spawn } from "node:child_process";
 
 import {
   mkdirSync,
+  promises as fsPromises,
   realpathSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
+  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -9103,6 +9105,125 @@ test("a label resend still saves a failed attention change after a broadcast tha
     await manager.flush();
 
     expect((await storage.get(snapshot.id))?.requiresAttention).toBe(true);
+  } finally {
+    await manager.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+// A journal append writes the sidecar before the record. When the record write then fails, the
+// sidecar holds an entry whose append was refused until the next save rewrites it from the cache.
+// A label resend must make that save, or a reload shows the refused entry.
+test("a label resend repairs a journal sidecar whose record write failed", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-label-resend-journal-"));
+  const storagePath = join(workdir, "agents");
+  const storage = new AgentStorage(storagePath, logger);
+  const manager = new AgentManager({
+    clients: { codex: new TestAgentClient() },
+    registry: storage,
+    logger,
+  });
+  try {
+    const snapshot = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: "ws-a",
+    });
+    await manager.setLabels(snapshot.id, { team: "infra" });
+    await manager.flush();
+    const recordPath = (storage as unknown as { pathById: Map<string, string> }).pathById.get(
+      snapshot.id,
+    )!;
+    // A directory in place of the record file makes the record write fail after the sidecar.
+    renameSync(recordPath, `${recordPath}.saved`);
+    mkdirSync(recordPath);
+    try {
+      await expect(
+        manager.appendJournal(snapshot.id, {
+          entryId: "11111111-1111-4111-8111-111111111111",
+          text: "Refused entry",
+        }),
+      ).rejects.toThrow();
+    } finally {
+      rmSync(recordPath, { recursive: true, force: true });
+      renameSync(`${recordPath}.saved`, recordPath);
+    }
+    expect((await storage.get(snapshot.id))?.journal ?? []).toEqual([]);
+
+    await manager.setLabels(snapshot.id, { team: "infra" });
+    await manager.flush();
+
+    const reloaded = new AgentStorage(storagePath, logger);
+    expect((await reloaded.get(snapshot.id))?.journal ?? []).toEqual([]);
+  } finally {
+    await manager.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+// The stored record a save builds shares nested objects with the live agent. An in-place edit of
+// one of them changes the cached record too, so the skip must compare with what was written, not
+// with the cached object, or a resend leaves the edit unsaved. What was written must also be judged
+// when the main file is serialized: a journal write stores its sidecar first, and an edit made
+// meanwhile reaches the main file.
+test("a label resend saves a live change made in place on a shared object", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-label-resend-in-place-"));
+  const storagePath = join(workdir, "agents");
+  const storage = new AgentStorage(storagePath, logger);
+  const manager = new AgentManager({
+    clients: { codex: new TestAgentClient() },
+    registry: storage,
+    logger,
+  });
+  try {
+    const snapshot = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: "ws-a",
+    });
+    await manager.setLabels(snapshot.id, { team: "infra" });
+    await manager.flush();
+    const live = (
+      manager as unknown as { agents: Map<string, { labels: Record<string, string> }> }
+    ).agents.get(snapshot.id)!;
+    live.labels.owner = "ops";
+
+    await manager.setLabels(snapshot.id, { team: "infra" });
+    await manager.flush();
+
+    expect((await new AgentStorage(storagePath, logger).get(snapshot.id))?.labels).toEqual({
+      team: "infra",
+      owner: "ops",
+    });
+
+    // The label changes in place while a journal append's sidecar write is held, so the main file
+    // stores the changed value; the change is then undone in place and a label resend arrives.
+    const realWriteFile = fsPromises.writeFile.bind(fsPromises);
+    let releaseSidecar!: () => void;
+    const sidecarHeld = new Promise<void>((resolve) => (releaseSidecar = resolve));
+    let sidecarEntered!: () => void;
+    const sidecarWriting = new Promise<void>((resolve) => (sidecarEntered = resolve));
+    const holdSidecar = vi
+      .spyOn(fsPromises, "writeFile")
+      .mockImplementation(async (...args: Parameters<typeof fsPromises.writeFile>) => {
+        if (String(args[0]).includes("agent-journals")) {
+          sidecarEntered();
+          await sidecarHeld;
+        }
+        return realWriteFile(...args);
+      });
+    const append = manager.appendJournal(snapshot.id, {
+      entryId: "22222222-2222-4222-8222-222222222222",
+      text: "Progress",
+    });
+    await sidecarWriting;
+    live.labels.owner = "infra-lead";
+    releaseSidecar();
+    await append;
+    holdSidecar.mockRestore();
+    live.labels.owner = "ops";
+
+    await manager.setLabels(snapshot.id, { team: "infra" });
+    await manager.flush();
+
+    const reloaded = new AgentStorage(storagePath, logger);
+    expect((await reloaded.get(snapshot.id))?.labels).toEqual({ team: "infra", owner: "ops" });
   } finally {
     await manager.flush();
     rmSync(workdir, { recursive: true, force: true });

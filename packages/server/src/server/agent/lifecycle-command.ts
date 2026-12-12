@@ -36,7 +36,7 @@ export interface LifecycleAgentManager {
       title?: string;
       labels?: Record<string, string>;
     },
-  ): Promise<void>;
+  ): Promise<{ labelWriteSkipped: boolean } | void>;
 }
 
 export interface LifecycleAgentStorage {
@@ -167,6 +167,8 @@ export async function closeAgentCommand(
 export interface UpdateAgentResult {
   accepted: boolean;
   error: string | null;
+  /** A live thread already had the labels, so no other view was updated. */
+  labelWriteSkipped?: boolean;
 }
 
 export async function updateAgentCommand(
@@ -187,7 +189,7 @@ export async function updateAgentCommand(
     };
   }
 
-  await dependencies.agentManager.updateAgentMetadata(input.agentId, {
+  const outcome = await dependencies.agentManager.updateAgentMetadata(input.agentId, {
     ...(title ? { title } : {}),
     ...(labels ? { labels } : {}),
   });
@@ -195,6 +197,7 @@ export async function updateAgentCommand(
   return {
     accepted: true,
     error: null,
+    ...(outcome?.labelWriteSkipped ? { labelWriteSkipped: true } : {}),
   };
 }
 

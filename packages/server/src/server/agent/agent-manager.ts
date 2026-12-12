@@ -1027,6 +1027,8 @@ function limitAgentStreamEventContent(event: AgentStreamEvent): AgentStreamEvent
 interface WriteLabelsResult {
   record: StoredAgentRecord | null;
   live: boolean;
+  /** The live agent already had the labels, so nothing was saved or broadcast. */
+  skipped?: true;
 }
 
 interface AgentMetadataPatch {
@@ -1114,10 +1116,7 @@ function applyLabelPatch(
 }
 
 /** True when applying the patch would leave the labels as they are. */
-export function isLabelPatchApplied(
-  labels: Record<string, string>,
-  patch: AgentLabelPatch,
-): boolean {
+function isLabelPatchApplied(labels: Record<string, string>, patch: AgentLabelPatch): boolean {
   return Object.entries(patch).every(([key, value]) =>
     value === null ? !Object.hasOwn(labels, key) : labels[key] === value,
   );
@@ -7001,9 +7000,9 @@ export class AgentManager {
       // windows learn state only from a broadcast, so an agent whose failed save was never
       // broadcast is not skipped either.
       if (isLabelPatchApplied(liveAgent.labels, patch) && !this.stateNotBroadcast.has(agentId)) {
-        if (!this.registry) return { record: null, live: true };
+        if (!this.registry) return { record: null, live: true, skipped: true };
         if (await this.registry.isSnapshotStored(liveAgent, this.broadcastUpdatedAt.get(agentId))) {
-          return { record: await this.registry.get(agentId), live: true };
+          return { record: await this.registry.get(agentId), live: true, skipped: true };
         }
       }
       liveAgent.labels = applyLabelPatch(liveAgent.labels, patch);
@@ -7414,14 +7413,18 @@ export class AgentManager {
     await this.unarchiveSnapshot(matched.id);
   }
 
+  /**
+   * Updates a thread's title and labels. labelWriteSkipped is true when a live thread already had
+   * the labels and nothing was saved or broadcast, so the caller's view must be refreshed directly.
+   */
   async updateAgentMetadata(
     agentId: string,
     updates: {
       title?: string;
       labels?: Record<string, string>;
     },
-  ): Promise<void> {
-    await this.runLifecycleMutation(agentId, () =>
+  ): Promise<{ labelWriteSkipped: boolean }> {
+    return this.runLifecycleMutation(agentId, () =>
       this.updateAgentMetadataUnlocked(agentId, updates),
     );
   }
@@ -7455,19 +7458,19 @@ export class AgentManager {
       title?: string;
       labels?: Record<string, string>;
     },
-  ): Promise<void> {
+  ): Promise<{ labelWriteSkipped: boolean }> {
     const liveAgent = this.getAgent(agentId);
     if (liveAgent) {
       if (updates.title) {
         await this.setTitle(agentId, updates.title);
       }
-      if (updates.labels) {
-        await this.writeLabels(agentId, updates.labels);
-      }
-      return;
+      const labelWrite = updates.labels ? await this.writeLabels(agentId, updates.labels) : null;
+      // A title change was broadcast, which already refreshes every view.
+      return { labelWriteSkipped: labelWrite?.skipped === true && !updates.title };
     }
 
     await this.writeStoredMetadata(agentId, updates);
+    return { labelWriteSkipped: false };
   }
 
   private async runLifecycleMutation<T>(agentId: string, mutation: () => Promise<T>): Promise<T> {

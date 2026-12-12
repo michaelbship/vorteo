@@ -40,7 +40,7 @@ import {
   type ChecklistMutationInput,
 } from "./task-checklist/model.js";
 import { SkillSnapshotSchema } from "@getpaseo/protocol/skill-library";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { promises as fs, type Dirent } from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -59,7 +59,7 @@ import {
 } from "./lead-launch/model.js";
 import { SwitchHistoryStore } from "./profile-switch/history-store.js";
 
-import { writeJsonFileAtomic } from "../atomic-file.js";
+import { writeFileAtomic, writeJsonFileAtomic } from "../atomic-file.js";
 import { AgentFeatureSchema, AgentStatusSchema } from "../messages.js";
 import { toStoredAgentRecord } from "./agent-projections.js";
 import type { ManagedAgent } from "./agent-manager.js";
@@ -261,6 +261,12 @@ export class AgentStorage {
   private daemonExecutionKeysByAgentId: Map<string, string> = new Map();
   // Entries already durable in each agent's journal sidecar. Journals are append-only.
   private persistedJournalLength: Map<string, number> = new Map();
+  /**
+   * Digest of each record as this process last wrote it (storedRecordDigest). The cached record
+   * shares nested objects with the live thread, so an in-place edit would change both; the digest
+   * keeps what was actually written.
+   */
+  private writtenRecordDigests: Map<string, string> = new Map();
   // Agents whose journal cannot be migrated safely this run: the journal file could not be
   // read, a corrupt file could not be preserved, or inline entries conflict with it. Each
   // maps to the inline journal loaded from the record, which record writes keep verbatim.
@@ -1184,6 +1190,15 @@ export class AgentStorage {
     return tracked;
   }
 
+  /**
+   * True when writing this record would also rewrite the journal sidecar: its journal differs from
+   * the persisted one, or an earlier sidecar write is not known to have been committed.
+   */
+  private isJournalWritePending(record: StoredAgentRecord): boolean {
+    if (this.unavailableJournals.has(record.id)) return false;
+    return (record.journal?.length ?? 0) !== (this.persistedJournalLength.get(record.id) ?? 0);
+  }
+
   private async writeRecord(record: StoredAgentRecord): Promise<void> {
     const agentId = record.id;
     const nextPath = this.buildRecordPath(record);
@@ -1191,23 +1206,28 @@ export class AgentStorage {
 
     const { journal, ...withoutJournal } = record;
     const journalLength = journal?.length ?? 0;
+    // The record shares nested objects with the live thread, so the main file's contents and its
+    // digest are taken in one synchronous step: the digest describes exactly what is written.
+    let digest = "";
+    const writeMainRecord = (value: object): Promise<void> => {
+      const text = JSON.stringify(value, null, 2);
+      digest = storedRecordDigest(withoutJournal);
+      return writeFileAtomic(nextPath, text);
+    };
     if (this.unavailableJournals.has(agentId)) {
       // Migration is blocked; keep the inline journal exactly as it was loaded.
       const inline = this.unavailableJournals.get(agentId);
-      await writeJsonFileAtomic(
-        nextPath,
-        inline ? { ...withoutJournal, journal: inline } : withoutJournal,
-      );
-    } else if (journalLength !== (this.persistedJournalLength.get(agentId) ?? 0)) {
+      await writeMainRecord(inline ? { ...withoutJournal, journal: inline } : withoutJournal);
+    } else if (this.isJournalWritePending(record)) {
       // The sidecar goes first so a crash before the record write loses nothing.
       // Until the record commits, the sidecar may hold an entry the cache rejected,
       // so mark it unknown and let the next write restore it from the cache.
       this.persistedJournalLength.set(agentId, -1);
       await writeJsonFileAtomic(this.journalPath(agentId), journal ?? []);
-      await writeJsonFileAtomic(nextPath, withoutJournal);
+      await writeMainRecord(withoutJournal);
       this.persistedJournalLength.set(agentId, journalLength);
     } else {
-      await writeJsonFileAtomic(nextPath, withoutJournal);
+      await writeMainRecord(withoutJournal);
     }
     this.addIndexedPath(agentId, nextPath);
 
@@ -1220,6 +1240,7 @@ export class AgentStorage {
       this.removeIndexedPath(agentId, previousPath);
     }
 
+    this.writtenRecordDigests.set(agentId, digest);
     this.cache.set(agentId, record);
     this.indexOwner(record);
     this.pathById.set(agentId, nextPath);
@@ -1259,6 +1280,7 @@ export class AgentStorage {
     await fs.rm(this.switchHistoryDir(agentId), { recursive: true, force: true });
     await fs.rm(this.journalPath(agentId), { force: true });
     this.persistedJournalLength.delete(agentId);
+    this.writtenRecordDigests.delete(agentId);
     this.unavailableJournals.delete(agentId);
 
     this.cache.delete(agentId);
@@ -1278,11 +1300,12 @@ export class AgentStorage {
   }
 
   /**
-   * True when applySnapshot(agent, options) queued now would leave the stored record exactly as it
-   * is apart from updatedAt and lastActivityAt, and the stored updatedAt is not older than
-   * minUpdatedAt. It is judged in this agent's write queue, where that save would run, by building
-   * the record that save would write; it writes nothing. A missing record or a failed queued write
-   * is false.
+   * True when applySnapshot(agent, options) queued now would write the record this process last
+   * wrote, apart from updatedAt and lastActivityAt, would not rewrite the journal sidecar, and the
+   * stored updatedAt is not older than minUpdatedAt. It is judged in this agent's write queue,
+   * where that save would run, by building the record that save would write and comparing its
+   * digest with the written one; it writes nothing. A missing record, a record not written by this
+   * process since it loaded, or a failed queued write is false.
    */
   async isSnapshotStored(
     agent: ManagedAgent,
@@ -1299,12 +1322,13 @@ export class AgentStorage {
       // without a save, so stored ones already trail a running agent; a skipped save differs from
       // a save only in not advancing them. minUpdatedAt still catches a stale writer that put back
       // a record older only in them.
+      // A save would also repair a journal sidecar whose last write may not have committed.
+      const written = this.writtenRecordDigests.get(agent.id);
       stored =
+        written !== undefined &&
+        !this.isJournalWritePending(record) &&
         (minUpdatedAt === undefined || Date.parse(existing.updatedAt) >= minUpdatedAt.getTime()) &&
-        isSameStoredValue(
-          { ...record, updatedAt: undefined, lastActivityAt: undefined },
-          { ...existing, updatedAt: undefined, lastActivityAt: undefined },
-        );
+        storedRecordDigest(record) === written;
       return null;
     }).catch(() => undefined);
     return stored;
@@ -1345,6 +1369,7 @@ export class AgentStorage {
     this.daemonAgentIdsByExecution.clear();
     this.daemonExecutionKeysByAgentId.clear();
     this.persistedJournalLength.clear();
+    this.writtenRecordDigests.clear();
     this.unavailableJournals.clear();
 
     try {
@@ -1647,34 +1672,20 @@ function completeRecordWrite({ record, existing, options }: OwnedRecordFields): 
 }
 
 /**
- * Deep equality of records as their JSON stores them: a property set to undefined is absent. Values
- * that are not plain objects or arrays compare strictly.
+ * Digest of a record as its file stores it, without the journal (kept in its own file) and the two
+ * activity times streaming advances without a save. Records built the same way digest the same; a
+ * record built another way may order its keys differently, which only costs one extra save.
  */
-function isSameStoredValue(a: unknown, b: unknown): boolean {
-  if (a === b) return true;
-  if (!isPlainJsonContainer(a) || !isPlainJsonContainer(b)) return isDeepStrictEqual(a, b);
-  if (Array.isArray(a) || Array.isArray(b)) {
-    return (
-      Array.isArray(a) &&
-      Array.isArray(b) &&
-      a.length === b.length &&
-      a.every((value, index) => isSameStoredValue(value, b[index]))
-    );
-  }
-  const first = a as Record<string, unknown>;
-  const second = b as Record<string, unknown>;
-  const keys = Object.keys(first).filter((key) => first[key] !== undefined);
-  return (
-    keys.length === Object.keys(second).filter((key) => second[key] !== undefined).length &&
-    keys.every((key) => Object.hasOwn(second, key) && isSameStoredValue(first[key], second[key]))
-  );
-}
-
-function isPlainJsonContainer(value: unknown): value is object {
-  if (typeof value !== "object" || value === null) return false;
-  if (Array.isArray(value)) return true;
-  const prototype = Object.getPrototypeOf(value);
-  return prototype === Object.prototype || prototype === null;
+function storedRecordDigest(
+  record: Omit<StoredAgentRecord, "journal"> & { journal?: unknown },
+): string {
+  const comparable = {
+    ...record,
+    journal: undefined,
+    updatedAt: undefined,
+    lastActivityAt: undefined,
+  };
+  return createHash("sha256").update(JSON.stringify(comparable)).digest("hex");
 }
 
 interface RecordMutationOptions {

@@ -2479,7 +2479,9 @@ export async function createPaseoDaemon(
       return workspace;
     },
     agents: {
-      setLabels: (agentId, labels) => agentManager.updateAgentMetadata(agentId, { labels }),
+      setLabels: async (agentId, labels) => {
+        await agentManager.updateAgentMetadata(agentId, { labels });
+      },
       setSystemPrompt: (agentId, systemPrompt) =>
         agentManager.setStoredSystemPrompt(agentId, systemPrompt),
       sendPrompt: async (agentId, prompt, options) => {
