@@ -55,6 +55,7 @@ import { AgentStorage, StoredAgentRecord } from "./agent-storage.js";
 import { cancelAgentRunCommand } from "./lifecycle-command.js";
 
 import { QuotaReservePolling } from "./quota-reserve/polling.js";
+import { usageLimitStopRowText } from "./quota-error.js";
 import { AccountQuotaGate } from "./usage-limit/account-quota-gate.js";
 
 import { ProviderUsageService } from "../../services/quota-fetcher/service.js";
@@ -3302,6 +3303,16 @@ test("a usage limit holds a standalone thread for its reset without pausing it",
     expect(() => manager.assertQuotaNotPaused(agent.id)).not.toThrow();
     expect(await manager.usageLimitedUntil("claude")).toBe(
       Date.parse(resetsAt) > Date.now() ? resetsAt : null,
+    );
+
+    // A Claude transcript replay uses this same row text.
+    await vi.waitFor(() =>
+      expect(manager.getTimeline(agent.id)).toContainEqual(
+        expect.objectContaining({
+          type: "assistant_message",
+          text: usageLimitStopRowText("You've hit your session limit"),
+        }),
+      ),
     );
 
     // A reset credit ends the wait; Don't resume and Resume now are the owner's controls.
