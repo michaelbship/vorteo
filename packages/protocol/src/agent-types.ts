@@ -128,7 +128,7 @@ export interface ProviderSnapshotEntry {
   source?: "builtin" | "custom";
   error?: string;
   /** The coordinator verified the sign-in but the Host cannot use its credential. */
-  hostCredentialUnavailable?: true;
+  hostCredentialUnavailable?: boolean;
   /** Coordinator-observed expiry in epoch milliseconds. Missing expiry gives no current evidence. */
   hostGrantExpiresAt?: number;
   models?: AgentModelDefinition[];

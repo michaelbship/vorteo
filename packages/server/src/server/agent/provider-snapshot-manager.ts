@@ -1054,7 +1054,13 @@ export class ProviderSnapshotManager {
       catalogs.set(provider, catalog);
     }
     this.publishTargets([snapshotCwd]);
-    if (!force && (catalog.load || (catalog.result && !catalog.stale))) return catalog.load;
+    const cachedEntry = catalog.result?.entry;
+    const hostGrantExpired =
+      cachedEntry?.hostCredentialUnavailable &&
+      cachedEntry.hostGrantExpiresAt !== undefined &&
+      cachedEntry.hostGrantExpiresAt <= Date.now();
+    if (!force && (catalog.load || (cachedEntry && !catalog.stale && !hostGrantExpired)))
+      return catalog.load;
     catalog.stale = false;
 
     const current = catalog;

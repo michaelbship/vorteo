@@ -155,7 +155,7 @@ export interface ProviderSnapshotEntry {
   enabled: boolean;
   source?: "builtin" | "custom";
   error?: string;
-  hostCredentialUnavailable?: true;
+  hostCredentialUnavailable?: boolean;
   /** Coordinator-observed expiry in epoch milliseconds. Missing expiry gives no current evidence. */
   hostGrantExpiresAt?: number;
   models?: AgentModelDefinition[];

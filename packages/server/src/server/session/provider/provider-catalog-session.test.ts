@@ -29,7 +29,7 @@ type SnapshotChangeHandler = (transition: ProviderSnapshotTransition) => void;
 
 interface MakeOptions {
   usage?: Pick<ProviderUsageService, "listUsage">;
-  hostSignedIn?: (providerId: string) => Promise<boolean>;
+  hostSignedIn?: (providerId: string) => Promise<boolean | undefined>;
   quota?: Pick<ProviderQuotaObservationService, "read">;
   reset?: ProviderResetService;
   visibleProviders?: Set<string>;
@@ -494,15 +494,15 @@ describe("ProviderCatalogSession", () => {
     expect(await list("older")).not.toHaveProperty("automaticPrimary");
   });
 
-  it("stops masking missing credentials on the same account at Host grant expiry", async ({
+  it("rechecks a Host access error once when newer usage or sign-out supersedes it", async ({
     onTestFinished,
   }) => {
-    const expiresAt = Date.parse("2026-11-30T00:00:02Z");
+    const expiresAt = Date.parse("2026-11-30T00:10:00Z");
     vi.useFakeTimers({ toFake: ["Date"] });
     onTestFinished(() => {
       vi.useRealTimers();
     });
-    vi.setSystemTime(expiresAt - 2_000);
+    vi.setSystemTime(Date.parse("2026-11-30T00:00:00Z"));
     const hostError =
       "This Claude account is signed in, but the Host cannot load its current credential.";
     const missingSignIn = {
@@ -536,6 +536,7 @@ describe("ProviderCatalogSession", () => {
     const getCachedGlobalSnapshot = vi.fn(() => current);
     const hostSignedIn = vi.fn(async (_providerId: string) => true);
     const getSnapshot = vi.fn();
+    const refreshSettingsSnapshot = vi.fn(async () => {});
     const listUsage = vi
       .fn()
       .mockResolvedValueOnce({ fetchedAt: "2026-11-30T00:00:00Z", providers: [blocked, signedOut] })
@@ -546,7 +547,7 @@ describe("ProviderCatalogSession", () => {
       }));
     const { subsystem, emitted } = makeSubsystem({
       hostSignedIn,
-      snapshot: { getCachedGlobalSnapshot, getSnapshot },
+      snapshot: { getCachedGlobalSnapshot, getSnapshot, refreshSettingsSnapshot },
       usage: { listUsage },
     });
 
@@ -558,7 +559,7 @@ describe("ProviderCatalogSession", () => {
       type: "provider.usage.list.request",
       requestId: "recovered",
     });
-    vi.setSystemTime(expiresAt - 500);
+    vi.setSystemTime(Date.parse("2026-11-30T00:00:02Z"));
     const poll = async (requestId: string) => {
       await subsystem.handleProviderUsageListRequest({
         type: "provider.usage.list.request",
@@ -567,6 +568,7 @@ describe("ProviderCatalogSession", () => {
       });
     };
     await poll("missing-after-success");
+    expect(refreshSettingsSnapshot).toHaveBeenCalledExactlyOnceWith({ providers: ["personal"] });
 
     // Another readiness check establishes a new diagnosis, then the owner disconnects.
     current = structuredClone(snapshot);
@@ -575,14 +577,12 @@ describe("ProviderCatalogSession", () => {
     await poll("still-missing");
 
     current = structuredClone(snapshot);
-    vi.setSystemTime(expiresAt);
-    for (const forceRefresh of [false, true]) {
-      await subsystem.handleProviderUsageListRequest({
-        type: "provider.usage.list.request",
-        requestId: forceRefresh ? "forced" : "poll",
-        forceRefresh,
-      });
-    }
+    hostSignedIn.mockImplementationOnce(async () => {
+      current = createProviderSnapshot([{ provider: "personal", status: "ready", enabled: true }]);
+      return true;
+    });
+    await poll("replaced-during-check");
+
     expect(
       emitted
         .filter((item) => item.type === "provider.usage.list.response")
@@ -604,10 +604,202 @@ describe("ProviderCatalogSession", () => {
       [blocked],
       [blocked],
       [blocked],
-      [blocked],
     ]);
-    expect(hostSignedIn.mock.calls).toEqual([["personal"], ["personal"]]);
+    expect(hostSignedIn.mock.calls).toEqual([["personal"], ["personal"], ["personal"]]);
+    expect(refreshSettingsSnapshot.mock.calls).toEqual([
+      [{ providers: ["personal"] }],
+      [{ providers: ["personal"] }],
+    ]);
     expect(getSnapshot).not.toHaveBeenCalled();
+  });
+
+  it("rechecks an expired Host access error once and keeps the missing-credential reply", async () => {
+    const expiresAt = Date.now();
+    const blocked = {
+      providerId: "claude-account-example",
+      displayName: "Claude",
+      status: "unavailable" as const,
+      planLabel: null,
+      windows: [],
+      credentialsMissing: true,
+    };
+    const snapshot = createProviderSnapshot([
+      {
+        provider: blocked.providerId,
+        status: "error",
+        enabled: true,
+        hostCredentialUnavailable: true,
+        hostGrantExpiresAt: expiresAt,
+        error: "Host access error",
+      },
+    ]);
+    const hostSignedIn = vi.fn(async () => true);
+    const refreshSettingsSnapshot = vi.fn(async () => {});
+    const { subsystem, emitted } = makeSubsystem({
+      hostSignedIn,
+      snapshot: { getCachedGlobalSnapshot: () => snapshot, refreshSettingsSnapshot },
+      usage: {
+        listUsage: async () => ({ fetchedAt: new Date().toISOString(), providers: [blocked] }),
+      },
+    });
+    for (const forceRefresh of [false, true]) {
+      await subsystem.handleProviderUsageListRequest({
+        type: "provider.usage.list.request",
+        requestId: "expired",
+        forceRefresh,
+      });
+    }
+    expect(
+      emitted
+        .filter((item) => item.type === "provider.usage.list.response")
+        .map((item) => item.payload.providers),
+    ).toEqual([[blocked], [blocked]]);
+    expect(hostSignedIn).not.toHaveBeenCalled();
+    expect(refreshSettingsSnapshot).toHaveBeenCalledExactlyOnceWith({
+      providers: [blocked.providerId],
+    });
+  });
+
+  it("keeps the current Host access diagnosis through a coordinator timeout", async ({
+    onTestFinished,
+  }) => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const start = Date.parse("2026-11-30T00:00:00Z");
+    vi.setSystemTime(start);
+    const blocked = {
+      providerId: "claude-account-example",
+      displayName: "Claude",
+      status: "unavailable" as const,
+      planLabel: null,
+      windows: [],
+      credentialsMissing: true,
+    };
+    const snapshot = createProviderSnapshot([
+      {
+        provider: blocked.providerId,
+        status: "error",
+        enabled: true,
+        hostCredentialUnavailable: true,
+        hostGrantExpiresAt: start + 600_000,
+        error: "Host access error",
+      },
+    ]);
+    const hostSignedIn = vi
+      .fn<() => Promise<boolean | undefined>>()
+      .mockResolvedValueOnce(true)
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce(false);
+    const refreshSettingsSnapshot = vi.fn(async () => {});
+    const { subsystem, emitted } = makeSubsystem({
+      hostSignedIn,
+      snapshot: { getCachedGlobalSnapshot: () => snapshot, refreshSettingsSnapshot },
+      usage: {
+        listUsage: async () => ({ fetchedAt: new Date().toISOString(), providers: [blocked] }),
+      },
+    });
+    const poll = (forceRefresh = false) =>
+      subsystem.handleProviderUsageListRequest({
+        type: "provider.usage.list.request",
+        requestId: "host-access",
+        forceRefresh,
+      });
+    await Promise.all([poll(), poll()]);
+    await poll(true);
+    const replies = () =>
+      emitted
+        .filter((item) => item.type === "provider.usage.list.response")
+        .map((item) => item.payload.providers[0]);
+    expect(replies().at(-1)?.credentialsMissing).toBeUndefined();
+    expect(replies().at(-1)?.details?.[0]?.id).toBe("claude-host-credential-unavailable");
+    await Promise.all([poll(), poll()]);
+    expect(hostSignedIn).toHaveBeenCalledTimes(2);
+    expect(refreshSettingsSnapshot).not.toHaveBeenCalled();
+
+    vi.setSystemTime(start + 120_000);
+    await poll();
+    expect(hostSignedIn).toHaveBeenCalledTimes(3);
+    expect(replies().at(-1)?.credentialsMissing).toBeUndefined();
+    expect(replies().at(-1)?.details).toBeUndefined();
+
+    // A user refresh, also used by Disconnect, checks for a definite sign-out immediately.
+    await poll(true);
+    expect(replies().at(-1)).toEqual(blocked);
+    expect(refreshSettingsSnapshot).toHaveBeenCalledExactlyOnceWith({
+      providers: [blocked.providerId],
+    });
+  });
+
+  it("rechecks sign-out after an overlapping forced usage refresh", async () => {
+    const blocked = {
+      providerId: "claude-account-example",
+      displayName: "Claude",
+      status: "unavailable" as const,
+      planLabel: null,
+      windows: [],
+      credentialsMissing: true,
+    };
+    const snapshot = createProviderSnapshot([
+      {
+        provider: blocked.providerId,
+        status: "error",
+        enabled: true,
+        hostCredentialUnavailable: true,
+        hostGrantExpiresAt: Date.now() + 600_000,
+        error: "Host access error",
+      },
+    ]);
+    const firstAnswer = Promise.withResolvers<boolean>();
+    const firstCheckStarted = Promise.withResolvers<void>();
+    const disconnectSnapshotRead = Promise.withResolvers<void>();
+    const hostSignedIn = vi
+      .fn<() => Promise<boolean>>()
+      .mockImplementationOnce(() => {
+        firstCheckStarted.resolve();
+        return firstAnswer.promise;
+      })
+      .mockResolvedValueOnce(false);
+    const getCachedGlobalSnapshot = vi
+      .fn(() => snapshot)
+      .mockReturnValueOnce(snapshot)
+      .mockImplementationOnce(() => {
+        disconnectSnapshotRead.resolve();
+        return snapshot;
+      });
+    const refreshSettingsSnapshot = vi.fn(async () => {});
+    const { subsystem, emitted } = makeSubsystem({
+      hostSignedIn,
+      snapshot: { getCachedGlobalSnapshot, refreshSettingsSnapshot },
+      usage: {
+        listUsage: async () => ({ fetchedAt: new Date().toISOString(), providers: [blocked] }),
+      },
+    });
+    const force = (requestId: string) =>
+      subsystem.handleProviderUsageListRequest({
+        type: "provider.usage.list.request",
+        requestId,
+        forceRefresh: true,
+      });
+    const beforeDisconnect = force("before-disconnect");
+    await firstCheckStarted.promise;
+    const afterDisconnect = force("after-disconnect");
+    await disconnectSnapshotRead.promise;
+    firstAnswer.resolve(true);
+    await Promise.all([beforeDisconnect, afterDisconnect]);
+
+    const reply = emitted.find(
+      (item) =>
+        item.type === "provider.usage.list.response" &&
+        item.payload.requestId === "after-disconnect",
+    );
+    expect(reply).toMatchObject({ payload: { providers: [blocked] } });
+    expect(hostSignedIn).toHaveBeenCalledTimes(2);
+    expect(refreshSettingsSnapshot).toHaveBeenCalledExactlyOnceWith({
+      providers: [blocked.providerId],
+    });
   });
 
   it("surfaces a usage-list failure as an rpc_error envelope", async () => {
