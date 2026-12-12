@@ -1,3 +1,4 @@
+import { canCombineAssistantText } from "@getpaseo/protocol/timeline-turn";
 import type { AgentTimelineItem } from "@getpaseo/protocol/agent-types";
 import type { AgentStreamEventPayload } from "@getpaseo/protocol/messages";
 import { selectAgentTimelineState, useSessionStore } from "@/stores/session-store";
@@ -703,7 +704,7 @@ function mergePrependedCanonicalTail(olderTail: StreamItem[], currentTail: Strea
   if (
     olderLast?.kind !== "assistant_message" ||
     currentFirst?.kind !== "assistant_message" ||
-    (olderLast.model && currentFirst.model && olderLast.model !== currentFirst.model)
+    !canCombineAssistantText(olderLast, currentFirst)
   ) {
     return [...olderTail, ...currentTail];
   }
@@ -712,6 +713,7 @@ function mergePrependedCanonicalTail(olderTail: StreamItem[], currentTail: Strea
   const mergedAssistant: AssistantMessageItem = {
     ...currentFirst,
     text: `${olderLast.text}${currentFirst.text}`,
+    ...(!currentFirst.turnId && olderLast.turnId ? { turnId: olderLast.turnId } : {}),
     ...(model ? { model } : {}),
   };
   if (mergedAssistant.messageId === undefined && olderLast.messageId !== undefined) {
@@ -765,16 +767,6 @@ function mergeOlderTimelinePage(input: {
   return [...retainedBefore, ...mergePrependedCanonicalTail(input.page, currentAtOrAfterPage)];
 }
 
-function compatibleAssistantReply(
-  current: AssistantMessageItem,
-  projected: Extract<AgentTimelineItem, { type: "assistant_message" }>,
-): boolean {
-  if (current.messageId && projected.messageId && current.messageId !== projected.messageId) {
-    return false;
-  }
-  return !current.model || !projected.model || current.model === projected.model;
-}
-
 function replaceLiveAssistantWithProjectedText(params: {
   head: StreamItem[];
   event: AgentStreamEventPayload;
@@ -790,7 +782,10 @@ function replaceLiveAssistantWithProjectedText(params: {
   if (!current || current.kind !== "assistant_message") {
     return null;
   }
-  if (!compatibleAssistantReply(current, event.item) || !event.item.text.startsWith(current.text)) {
+  if (
+    !canCombineAssistantText(current, event.item, current.turnId, event.turnId) ||
+    !event.item.text.startsWith(current.text)
+  ) {
     return null;
   }
   const next = [...head];
@@ -824,11 +819,15 @@ function reconcileOverlappingProjectedAssistant(params: {
     return { tail: params.tail, head: params.head, reconciled: false };
   }
 
+  const projectedTurnId = unit.event.turnId;
   const projected = unit.event.item;
   const projectedText = projected.text;
   const projectedMessageId = projected.messageId;
   const matches = (item: StreamItem) => {
-    if (item.kind !== "assistant_message" || !compatibleAssistantReply(item, projected))
+    if (
+      item.kind !== "assistant_message" ||
+      !canCombineAssistantText(item, projected, item.turnId, projectedTurnId)
+    )
       return false;
     if (projectedMessageId && item.messageId) return true;
     return projectedText.startsWith(item.text);
@@ -846,7 +845,7 @@ function reconcileOverlappingProjectedAssistant(params: {
     return { tail: params.tail, head: params.head, reconciled: false };
   }
 
-  const turnId = unit.event.turnId ?? match.current.turnId;
+  const turnId = projectedTurnId ?? match.current.turnId;
   const messageId = projectedMessageId ?? match.current.messageId;
   const model = unit.event.item.model ?? match.current.model;
   const replacement: AssistantMessageItem = {
@@ -1641,7 +1640,8 @@ function overlayReservedItemIds(
   const lastHead = currentHead.at(-1);
   if (
     lastHead?.kind === "assistant_message" &&
-    (event.item.messageId === undefined || lastHead.messageId === event.item.messageId)
+    (event.item.messageId === undefined || lastHead.messageId === event.item.messageId) &&
+    canCombineAssistantText(lastHead, event.item, lastHead.turnId, event.turnId)
   ) {
     return undefined;
   }

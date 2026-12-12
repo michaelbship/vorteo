@@ -76,7 +76,7 @@ function closeTurn(turn: OpenTurn, into: Map<string, TurnTiming>): void {
 // not extend an identified run to the time the owner next used the thread.
 function isTurnWork(item: StreamItem, turnId: string | undefined): boolean {
   if (item.kind === "profile_switch") return false;
-  if (item.kind === "assistant_message") return !isAssistantErrorNotice(item);
+  if (item.kind === "assistant_message") return true;
   return turnId === undefined || item.turnId !== undefined || isTurnTrigger(item);
 }
 
@@ -90,6 +90,7 @@ function walkTurns(
     assistantIds: [...from.assistantIds],
   };
   for (const item of items) {
+    if (isAssistantErrorNotice(item)) continue;
     if (!isTurnWork(item, turn.turnId)) {
       if (item.kind === "profile_switch") turn.switchedAt = item.timestamp;
       turn.previousItem = item;

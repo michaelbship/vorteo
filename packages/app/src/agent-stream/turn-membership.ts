@@ -1,4 +1,8 @@
-import { continuesTimelineTurn, isTimelineTurnTrigger } from "@getpaseo/protocol/timeline-turn";
+import {
+  continuesTimelineTurn,
+  isAnonymousAssistantError,
+  isTimelineTurnTrigger,
+} from "@getpaseo/protocol/timeline-turn";
 import type { StreamItem } from "@/types/stream";
 
 /**
@@ -10,15 +14,8 @@ export function continuesTurn(previous: StreamItem | null, next: StreamItem | nu
   return continuesTimelineTurn(previous.turnId, next.turnId, isTurnTrigger(next));
 }
 
-/** Older command handlers and the daemon store errors as anonymous assistant text. */
 export function isAssistantErrorNotice(item: StreamItem): boolean {
-  return (
-    item.kind === "assistant_message" &&
-    item.turnId === undefined &&
-    item.messageId === undefined &&
-    item.model === undefined &&
-    (item.text.startsWith("[Error] ") || item.text.startsWith("[System Error] "))
-  );
+  return item.kind === "assistant_message" && isAnonymousAssistantError(item);
 }
 
 /**
@@ -26,10 +23,7 @@ export function isAssistantErrorNotice(item: StreamItem): boolean {
  */
 export function continuesResponse(previous: StreamItem | null, next: StreamItem | null): boolean {
   if (!previous || !next) return false;
-  // A switch or a standalone error leaves the preceding reply with its own footer.
-  return (
-    next.kind !== "profile_switch" && !isAssistantErrorNotice(next) && continuesTurn(previous, next)
-  );
+  return next.kind !== "profile_switch" && continuesTurn(previous, next);
 }
 
 export function isTurnBoundary(previous: StreamItem | null, next: StreamItem | null): boolean {
@@ -37,7 +31,11 @@ export function isTurnBoundary(previous: StreamItem | null, next: StreamItem | n
 }
 
 export function isResponseBoundary(previous: StreamItem | null, next: StreamItem | null): boolean {
-  return previous !== null && next !== null && !continuesResponse(previous, next);
+  return (
+    previous !== null &&
+    next !== null &&
+    (isAssistantErrorNotice(next) || !continuesResponse(previous, next))
+  );
 }
 
 /** Whether `item` begins a new chronological turn after `previous`. */

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { deriveStreamTurnTiming } from "@/timeline/turn-time";
 import invariant from "tiny-invariant";
 import { describe, expect, it } from "vitest";
 
@@ -853,6 +854,48 @@ describe("stream reducer canonical tool calls", () => {
     invariant(second?.kind === "assistant_message");
     assert.deepStrictEqual([first.text, second.text], ["First answer.", "Second answer."]);
     assert.deepStrictEqual([first.messageId, second.messageId], ["msg-first", "msg-second"]);
+  });
+
+  it("hydrates an adjacent command error separately from the completed reply", () => {
+    const tail = hydrateStreamState([
+      {
+        timestamp: new Date(0),
+        event: {
+          type: "timeline",
+          provider: "claude",
+          turnId: "run",
+          item: { type: "user_message", text: "Check the calendar" },
+        },
+      },
+      {
+        timestamp: new Date(4000),
+        event: {
+          type: "timeline",
+          provider: "claude",
+          turnId: "run",
+          item: { type: "assistant_message", text: "Done.", model: "opus" },
+        },
+      },
+      { timestamp: new Date(86_400_000), event: assistantTimeline("[Error] Command failed") },
+    ]);
+
+    expect(tail).toHaveLength(3);
+    const [, reply, notice] = tail;
+    expect(reply).toMatchObject({ text: "Done.", model: "opus" });
+    expect(notice).toMatchObject({ text: "[Error] Command failed" });
+    expect(notice).not.toHaveProperty("model");
+    const timing = deriveStreamTurnTiming({
+      tail,
+      head: [],
+      isTurnActive: false,
+      activeTurnStartedAt: null,
+    });
+    expect(timing.byItemId.get(reply.id)).toEqual({
+      completedAt: new Date(4000),
+      durationMs: 4000,
+      model: "opus",
+    });
+    expect(timing.byItemId.has(notice.id)).toBe(false);
   });
 
   it("keeps adjacent replies apart when they report different models", () => {

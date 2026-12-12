@@ -1,4 +1,8 @@
-import { continuesTimelineTurn, isTimelineTurnTrigger } from "@getpaseo/protocol/timeline-turn";
+import {
+  canCombineAssistantText,
+  continuesTimelineTurn,
+  isTimelineTurnTrigger,
+} from "@getpaseo/protocol/timeline-turn";
 import type { AgentTimelineItem, ToolCallDetail } from "./agent-sdk-types.js";
 import { timelineItemIdentity } from "@getpaseo/protocol/timeline-identity";
 
@@ -265,9 +269,7 @@ function mergeAssistantChunks(entries: readonly WorkingEntry[]): WorkingEntry[] 
     if (
       (entryAssistant.messageId !== undefined &&
         previousAssistant.messageId !== entryAssistant.messageId) ||
-      (previousAssistant.model &&
-        entryAssistant.model &&
-        previousAssistant.model !== entryAssistant.model)
+      !canCombineAssistantText(previousAssistant, entryAssistant, previous.turnId, entry.turnId)
     ) {
       output.push(entry);
       continue;

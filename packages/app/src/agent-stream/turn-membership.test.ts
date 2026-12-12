@@ -103,6 +103,38 @@ describe("canonical turn membership", () => {
     expect(completedFooterIds(layout)).toEqual(["answer"]);
   });
 
+  it("keeps one copyable response when a command error arrives between reply chunks", () => {
+    const items: StreamItem[] = [
+      user("prompt", 0, "run"),
+      { ...assistant("I checked Monday.", 2, "run"), model: "opus" },
+      {
+        kind: "assistant_message",
+        id: "command-error",
+        timestamp: at(3),
+        text: "[Error] Command failed",
+      },
+    ];
+    expect(completedFooterIds(layoutFor(items, true).layout)).toEqual([]);
+
+    const { layout } = layoutFor(
+      [
+        ...items,
+        user("Also check Tuesday", 3, "run"),
+        assistant("Tuesday is also open.", 4, "run"),
+      ],
+      false,
+    );
+
+    const footer = layout.auxiliaryTurnFooter;
+    if (!footer) throw new Error("Expected the completed reply footer");
+    const strategy = resolveStreamRenderStrategy({ platform: "web", isMobileBreakpoint: false });
+    expect(strategy.collectAssistantResponseContent(footer.items, footer.startIndex)).toBe(
+      "I checked Monday.\n\nTuesday is also open.",
+    );
+    expect(completedFooterIds(layout)).toEqual(["Tuesday is also open."]);
+    expect(footer.timing).toEqual({ completedAt: at(4), durationMs: 4000, model: "opus" });
+  });
+
   it("keeps both reply footers when a switch resumes work without another prompt", () => {
     const { layout } = layoutFor(
       [

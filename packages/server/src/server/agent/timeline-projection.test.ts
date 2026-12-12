@@ -95,7 +95,7 @@ describe("projectTimelineRows", () => {
     });
   });
 
-  test("keeps adjacent replies apart when they report different models", () => {
+  test("keeps distinct models and anonymous error notices separate", () => {
     const rows: AgentTimelineRow[] = [
       {
         seq: 1,
@@ -107,11 +107,17 @@ describe("projectTimelineRows", () => {
         timestamp: "2026-02-13T00:00:00.100Z",
         item: { type: "assistant_message", text: "Second.", model: "claude-sonnet-4-6" },
       },
+      {
+        seq: 3,
+        timestamp: "2026-02-14T00:00:00.000Z",
+        item: { type: "assistant_message", text: "[System Error] Request rejected" },
+      },
     ];
 
     expect(projectTimelineRows({ rows, mode: "projected" }).map((entry) => entry.item)).toEqual([
       { type: "assistant_message", text: "First.", model: "claude-haiku-4-5" },
       { type: "assistant_message", text: "Second.", model: "claude-sonnet-4-6" },
+      { type: "assistant_message", text: "[System Error] Request rejected" },
     ]);
   });
 
