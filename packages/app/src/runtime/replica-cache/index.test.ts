@@ -254,6 +254,11 @@ function timeline(text = "Cached") {
   };
 }
 
+/** The timeline with its items last active at the given time, which ranks it for eviction. */
+function timelineAt<T extends { items: StreamItem[] }>(time: string, value: T): T {
+  return { ...value, items: value.items.map((item) => ({ ...item, timestamp: new Date(time) })) };
+}
+
 function commitDirectory(
   cache: ReplicaCache,
   serverId: string,
@@ -757,13 +762,15 @@ describe("ReplicaCache", () => {
   });
 
   for (const flushRefresh of [true, false]) {
-    it(`preserves unchanged host refresh priority with ${flushRefresh ? "separate" : "shared"} persistence`, async () => {
+    it(`evicts the least recently active chat past an unchanged refresh with ${flushRefresh ? "separate" : "shared"} persistence`, async () => {
       const storage = new MemoryStorage();
       const hostIds = [SERVER_ID, "older-host", "growing-host"];
+      const activeAt = (hostId: string, value: ReturnType<typeof timeline>) =>
+        hostId === "older-host" ? timelineAt("2026-07-18T08:01:00.000Z", value) : value;
       const writer = new ReplicaCache(storage, noLegacyCleanup);
       writer.setHosts(hostIds);
       for (const hostId of hostIds) {
-        writer.commitTimeline(hostId, "agent-1", timeline("x".repeat(100)));
+        writer.commitTimeline(hostId, "agent-1", activeAt(hostId, timeline("x".repeat(100))));
       }
       await writer.flush();
       const initialBytes = [...storage.rows.values()].reduce(
@@ -774,6 +781,7 @@ describe("ReplicaCache", () => {
       cache.setHosts(hostIds);
       const initialWrites = storage.writes;
 
+      // The refresh writes nothing; eviction ranks chats by their newest item, not by refreshes.
       cache.commitTimeline(SERVER_ID, "agent-1", timeline("x".repeat(100)));
       if (flushRefresh) {
         await cache.flush();
@@ -1762,86 +1770,173 @@ describe("directory record", () => {
 });
 
 describe("timeline eviction", () => {
-  const chat = (agentId: string, fill: string, endSeq = 12) => ({
-    ...timeline(fill.repeat(2_000)),
-    agentId,
-    items: [
-      { ...timelineItem(fill.repeat(2_000)), timelineCursor: { epoch: "epoch-1", seq: endSeq } },
-    ],
-    range: { epoch: "epoch-1", startSeq: 1, endSeq },
-  });
+  // Each chat's one item was last active at the given minute.
+  const chat = (agentId: string, fill: string, minute: number, endSeq = 12) =>
+    timelineAt(`2026-07-18T08:${String(minute).padStart(2, "0")}:00.000Z`, {
+      ...timeline(fill.repeat(2_000)),
+      agentId,
+      items: [
+        { ...timelineItem(fill.repeat(2_000)), timelineCursor: { epoch: "epoch-1", seq: endSeq } },
+      ],
+      range: { epoch: "epoch-1", startSeq: 1, endSeq },
+    });
 
   /** A budget that holds two of these chats and not three. */
   async function twoChatBudget(): Promise<number> {
     const sizing = new MemoryStorage();
     const sizer = createCache(sizing);
-    sizer.commitTimeline(SERVER_ID, "sizing", chat("sizing", "s"));
+    sizer.commitTimeline(SERVER_ID, "sizing", chat("sizing", "s", 0));
     await sizer.flush();
     const one = storedBytes(sizing);
     return one * 2 + Math.floor(one / 2);
   }
 
-  it("rewrites an unchanged timeline another tab's eviction deleted", async () => {
+  it("evicts the least recently active chat in session and after a reload alike", async () => {
     const maxBytes = await twoChatBudget();
-    const storage = new MemoryStorage();
-    const seed = createCache(storage);
-    seed.commitTimeline(SERVER_ID, "agent-1", chat("agent-1", "a"));
-    seed.commitTimeline(SERVER_ID, "agent-2", chat("agent-2", "b"));
-    await seed.flush();
+    const build = async () => {
+      const storage = new MemoryStorage();
+      const cache = createCache(storage, maxBytes);
+      cache.commitTimeline(SERVER_ID, "zeta", chat("zeta", "z", 1));
+      await cache.flush();
+      cache.commitTimeline(SERVER_ID, "alpha", chat("alpha", "a", 2));
+      await cache.flush();
+      // zeta is committed again unchanged: that refresh does not change its rank.
+      cache.commitTimeline(SERVER_ID, "zeta", chat("zeta", "z", 1));
+      await cache.flush();
+      return { storage, cache };
+    };
 
-    const tabA = createCache(storage, maxBytes);
-    const tabB = createCache(storage, maxBytes);
-    // Tab A refreshes agent-1, so agent-2 is the oldest timeline in its index.
-    tabA.commitTimeline(SERVER_ID, "agent-1", chat("agent-1", "a"));
-    await tabA.flush();
-    const fresh = chat("agent-2", "B", 20);
-    tabB.commitTimeline(SERVER_ID, "agent-2", fresh);
-    await tabB.flush();
-    // Tab A's third chat evicts agent-2 by its own write order.
-    tabA.commitTimeline(SERVER_ID, "agent-3", chat("agent-3", "c"));
-    await tabA.flush();
-
-    // Tab B commits the same history again, which its index says is stored.
-    tabB.commitTimeline(SERVER_ID, "agent-2", fresh);
-    await tabB.flush();
-
-    expect(await createCache(storage).readTimeline(SERVER_ID, "agent-2")).toEqual(fresh);
-  });
-
-  it("evicts the least recently written timeline after a reload", async () => {
-    const maxBytes = await twoChatBudget();
-    const written = new MemoryStorage();
-    const session = createCache(written);
-    session.commitTimeline(SERVER_ID, "zeta", chat("zeta", "z"));
-    await session.flush();
-    session.commitTimeline(SERVER_ID, "alpha", chat("alpha", "a"));
-    await session.flush();
+    const inSession = await build();
+    inSession.cache.commitTimeline(SERVER_ID, "opened", chat("opened", "o", 3));
+    await inSession.cache.flush();
 
     // IndexedDB returns rows in key order, not write order.
+    const written = (await build()).storage;
     const storage = new MemoryStorage();
     for (const [key, row] of [...written.rows].sort(([left], [right]) => (left < right ? -1 : 1))) {
       storage.rows.set(key, row);
     }
     const reloaded = createCache(storage, maxBytes);
-    reloaded.commitTimeline(SERVER_ID, "opened", chat("opened", "o"));
+    reloaded.commitTimeline(SERVER_ID, "opened", chat("opened", "o", 3));
     await reloaded.flush();
 
-    expect(await reloaded.readTimeline(SERVER_ID, "alpha")).toEqual(chat("alpha", "a"));
-    expect(await reloaded.readTimeline(SERVER_ID, "zeta")).toBeUndefined();
+    for (const cache of [inSession.cache, reloaded]) {
+      expect(await cache.readTimeline(SERVER_ID, "zeta")).toBeUndefined();
+      expect(await cache.readTimeline(SERVER_ID, "alpha")).toEqual(chat("alpha", "a", 2));
+    }
   });
 
   it("does not evict the timeline a read is waiting for", async () => {
     const maxBytes = await twoChatBudget();
     const storage = new MemoryStorage();
     const cache = createCache(storage, maxBytes);
-    cache.commitTimeline(SERVER_ID, "reopened", chat("reopened", "x"));
+    cache.commitTimeline(SERVER_ID, "reopened", chat("reopened", "x", 1));
     await cache.flush();
-    cache.commitTimeline(SERVER_ID, "other", chat("other", "y"));
+    cache.commitTimeline(SERVER_ID, "other", chat("other", "y", 2));
     await cache.flush();
     // A live chat's write is still waiting when the oldest chat is read; the read flushes it.
-    cache.commitTimeline(SERVER_ID, "live", chat("live", "z"));
+    cache.commitTimeline(SERVER_ID, "live", chat("live", "z", 3));
 
-    expect(await cache.readTimeline(SERVER_ID, "reopened")).toEqual(chat("reopened", "x"));
+    expect(await cache.readTimeline(SERVER_ID, "reopened")).toEqual(chat("reopened", "x", 1));
     expect(await cache.readTimeline(SERVER_ID, "other")).toBeUndefined();
+  });
+
+  it("leaves a chat another tab evicted missing until it changes, within the budget", async () => {
+    const maxBytes = await twoChatBudget();
+    const storage = new MemoryStorage();
+    const seed = createCache(storage);
+    seed.commitTimeline(SERVER_ID, "agent-1", chat("agent-1", "a", 2));
+    seed.commitTimeline(SERVER_ID, "agent-2", chat("agent-2", "b", 1));
+    await seed.flush();
+
+    const tabA = createCache(storage, maxBytes);
+    const tabB = createCache(storage, maxBytes);
+    tabA.commitTimeline(SERVER_ID, "agent-1", chat("agent-1", "a", 2));
+    await tabA.flush();
+    const fresh = chat("agent-2", "B", 4, 20);
+    tabB.commitTimeline(SERVER_ID, "agent-2", fresh);
+    await tabB.flush();
+    // Tab A's index still has agent-2 as last active at minute 1, so its third chat evicts it.
+    tabA.commitTimeline(SERVER_ID, "agent-3", chat("agent-3", "c", 3));
+    await tabA.flush();
+    expect(storedBytes(storage)).toBeLessThanOrEqual(maxBytes);
+
+    // Both tabs keep committing what they already think is stored: neither writes it again.
+    for (let round = 0; round < 2; round += 1) {
+      tabB.commitTimeline(SERVER_ID, "agent-2", fresh);
+      await tabB.flush();
+      tabA.commitTimeline(SERVER_ID, "agent-3", chat("agent-3", "c", 3));
+      await tabA.flush();
+    }
+    expect(await createCache(storage).readTimeline(SERVER_ID, "agent-2")).toBeUndefined();
+    expect(storedBytes(storage)).toBeLessThanOrEqual(maxBytes);
+
+    // A changed history is written again.
+    const newer = chat("agent-2", "B", 5, 21);
+    tabB.commitTimeline(SERVER_ID, "agent-2", newer);
+    await tabB.flush();
+    expect(await createCache(storage).readTimeline(SERVER_ID, "agent-2")).toEqual(newer);
+  });
+
+  it("stores chats with only the fields an older build's strict schema accepts", async () => {
+    // An older build open in another tab deletes a stored chat with any extra field.
+    const storage = new MemoryStorage();
+    const cache = createCache(storage);
+    cache.commitTimeline(SERVER_ID, "agent-1", chat("agent-1", "a", 1));
+    await cache.flush();
+
+    const row = [...storage.rows.values()].find((stored) => stored.kind === "timeline");
+    expect(Object.keys(JSON.parse(row?.payload ?? "{}")).sort()).toEqual([
+      "agentId",
+      "hasOlder",
+      "items",
+      "range",
+    ]);
+  });
+});
+
+describe("agent cursor", () => {
+  const cursor = (afterSeq: number) => ({ generation: "g", afterSeq });
+  it("stores rows and cursor together when a failed save is retried after a newer read", async () => {
+    const storage = new MemoryStorage();
+    const cache = createCache(storage);
+    cache.commitDirectoryMutations(SERVER_ID, [
+      { kind: "agent", type: "upsert", id: "agent-1", value: agent("agent-1") },
+    ]);
+    cache.setAgentResume(SERVER_ID, cursor(40), ["agent-1"]);
+    await cache.flush();
+
+    // Read to 41 renames agent-1; its save fails while a read to 42 adds agent-2.
+    cache.commitDirectoryMutations(SERVER_ID, [
+      { kind: "agent", type: "upsert", id: "agent-1", value: { ...agent("agent-1"), title: "41" } },
+    ]);
+    cache.setAgentResume(SERVER_ID, cursor(41), ["agent-1"]);
+    const gate = deferred();
+    storage.applyGate = gate.promise;
+    let applying = false;
+    storage.onApply = () => {
+      applying = true;
+    };
+    storage.nextWriteFailure = new Error("quota");
+    const first = cache.flush();
+    await expect.poll(() => applying).toBe(true);
+    cache.commitDirectoryMutations(SERVER_ID, [
+      { kind: "agent", type: "upsert", id: "agent-2", value: { ...agent("agent-2"), title: "42" } },
+    ]);
+    cache.setAgentResume(SERVER_ID, cursor(42), ["agent-1", "agent-2"]);
+    storage.applyGate = null;
+    storage.onApply = null;
+    gate.resolve();
+    await first;
+    // Close before the retry: the store still has cursor 40 with the cursor-40 rows.
+    const closed = await createCache(storage).readDirectory(SERVER_ID);
+    expect(closed.agentResume?.cursor).toEqual(cursor(40));
+    expect(closed.agentResume?.agents.get("agent-1")?.title).toBe("Cached agent");
+
+    await cache.flush();
+    const restored = await createCache(storage).readDirectory(SERVER_ID);
+    expect(restored.agentResume?.cursor).toEqual(cursor(42));
+    expect(restored.agentResume?.agents.get("agent-1")?.title).toBe("41");
+    expect(restored.agentResume?.agents.get("agent-2")?.title).toBe("42");
   });
 });

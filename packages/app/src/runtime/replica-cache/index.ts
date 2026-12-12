@@ -419,8 +419,6 @@ const StoredTimelineSchema = z.strictObject({
     })
     .nullable(),
   hasOlder: z.boolean(),
-  // When this build wrote the row, last in the payload, so a reload can rank timelines by it.
-  savedAt: z.number().int().nonnegative().optional(),
 });
 
 type StoredAgent = z.infer<typeof StoredAgentSchema>;
@@ -1043,12 +1041,13 @@ function remapHostChanges(
 
 /**
  * What the stored index keeps per row instead of its payload, which only the row store holds:
- * size for the budget, a digest to skip rewriting an unchanged row, and write order for eviction.
+ * size for the budget, a digest to skip rewriting an unchanged row, and a timeline's recency
+ * for eviction.
  */
 interface StoredRowEntry extends RowDigest {
   kind: ReplicaRowKind;
   id: string;
-  written: number;
+  recency: number;
 }
 
 // Rows are immutable once materialized, so a persist digests each one once.
@@ -1092,31 +1091,37 @@ function digestPayload(payload: string): RowDigest {
   return { bytes: utf8ByteLength(payload), hash: contentHash(payload) };
 }
 
-const SAVED_AT_FIELD = ',"savedAt":';
-
-/** Where a timeline payload's trailing save time starts, and its value. */
-function timelineSavedAt(payload: string): { index: number; savedAt: number } | undefined {
-  const index = payload.lastIndexOf(SAVED_AT_FIELD);
-  if (index < 0) return undefined;
-  const digits = payload.slice(index + SAVED_AT_FIELD.length, -1);
-  if (!payload.endsWith("}") || !/^\d+$/.test(digits)) return undefined;
-  return { index, savedAt: Number(digits) };
-}
-
-/** A timeline's hash leaves out its save time, so an unchanged rewrite still matches. */
 function rowDigest(row: ReplicaRow): RowDigest {
   let digest = rowDigestCache.get(row);
   if (digest === undefined) {
-    const saved = row.kind === "timeline" ? timelineSavedAt(row.payload) : undefined;
-    digest = saved
-      ? {
-          bytes: utf8ByteLength(row.payload),
-          hash: contentHash(`${row.payload.slice(0, saved.index)}}`),
-        }
-      : digestPayload(row.payload);
+    digest = digestPayload(row.payload);
     rowDigestCache.set(row, digest);
   }
   return digest;
+}
+
+const TIMELINE_ITEM_TIME = '"timestamp":"';
+const TIMELINE_ITEM_KIND = '","kind":"';
+
+/**
+ * A timeline's eviction rank: when its newest stored item happened, read from the payload alone,
+ * so a row ranks the same while this page runs as after a reload, whichever build wrote it.
+ * Items are stored oldest first, each with its timestamp just before its kind; an item-less
+ * timeline ranks oldest.
+ */
+function timelineRecency(payload: string): number {
+  for (
+    let index = payload.lastIndexOf(TIMELINE_ITEM_TIME);
+    index > 0;
+    index = payload.lastIndexOf(TIMELINE_ITEM_TIME, index - 1)
+  ) {
+    const start = index + TIMELINE_ITEM_TIME.length;
+    const end = payload.indexOf('"', start);
+    if (end < 0 || !payload.startsWith(TIMELINE_ITEM_KIND, end)) continue;
+    const time = Date.parse(payload.slice(start, end));
+    if (!Number.isNaN(time)) return time;
+  }
+  return 0;
 }
 
 function isDirectoryRecord(key: Pick<ReplicaRowKey, "kind" | "id">): boolean {
@@ -1199,8 +1204,9 @@ function directoryRecordMatches(rows: readonly ReplicaRow[]): boolean {
   return record.success && vouchedRowKinds(record.data, rows).size === 4;
 }
 
-function storedRowEntry(row: ReplicaRow, digest: RowDigest, written: number): StoredRowEntry {
-  return { kind: row.kind, id: row.id, bytes: digest.bytes, hash: digest.hash, written };
+function storedRowEntry(row: ReplicaRow, digest: RowDigest): StoredRowEntry {
+  const recency = row.kind === "timeline" ? timelineRecency(row.payload) : 0;
+  return { kind: row.kind, id: row.id, bytes: digest.bytes, hash: digest.hash, recency };
 }
 
 function sumRowBytes(rows: Iterable<RowDigest>): number {
@@ -1345,8 +1351,6 @@ export class ReplicaCache {
   private readonly storedRows = new Map<string, Map<string, StoredRowEntry>>();
   private readonly hostBytes = new Map<string, number>();
   private readonly hostWriteOrder = new Map<string, true>();
-  private rowWriteSequence = 0;
-  private lastSavedAt = 0;
   private pendingUpserts = new Map<string, StructuredReplicaUpsert>();
   private pendingDeletes = new Map<string, ReplicaRowKey>();
   private pendingBaselines = new Set<string>();
@@ -1755,14 +1759,13 @@ export class ReplicaCache {
             evictions,
             evicted,
           } = await this.fitChangesToBudget(changes);
-          // Unchanged refreshes still participate in eviction priority and bookkeeping.
-          // Deduplicate only the physical write after fitting the full logical changes.
+          // Unchanged refreshes still participate in the budget and bookkeeping. Deduplicate only
+          // the physical write after fitting the full logical changes.
           const upserts = boundedChanges.upserts.filter((row) => {
             const stored = this.storedRows.get(row.serverId)?.get(rowKey(row));
             const digest = rowDigest(row);
             return stored?.bytes !== digest.bytes || stored.hash !== digest.hash;
           });
-          upserts.push(...(await this.timelinesMissingFromStore(boundedChanges.upserts, upserts)));
           // Evicted rows leave in the same transaction, so a reader sees each one whole or absent.
           const deletes = [...boundedChanges.deletes, ...evictions];
           if (upserts.length > 0 || deletes.length > 0) {
@@ -1795,40 +1798,6 @@ export class ReplicaCache {
       () => undefined,
     );
     return write;
-  }
-
-  /**
-   * The unchanged timelines this write would skip that the store no longer holds as indexed:
-   * another tab may have evicted or replaced them, and no directory record vouches for timelines.
-   */
-  private async timelinesMissingFromStore(
-    rows: readonly ReplicaRow[],
-    written: readonly ReplicaRow[],
-  ): Promise<ReplicaRow[]> {
-    const writing = new Set(written);
-    const skipped = new Map<string, ReplicaRow[]>();
-    for (const row of rows) {
-      if (row.kind !== "timeline" || writing.has(row)) continue;
-      skipped.set(row.serverId, [...(skipped.get(row.serverId) ?? []), row]);
-    }
-    const missing: ReplicaRow[] = [];
-    for (const [serverId, timelines] of skipped) {
-      const stored = new Map(
-        (
-          await this.rowStore.read(
-            serverId,
-            ["timeline"],
-            timelines.map((row) => row.id),
-          )
-        ).map((row) => [row.id, rowDigest(row)]),
-      );
-      for (const row of timelines) {
-        const digest = stored.get(row.id);
-        const wanted = rowDigest(row);
-        if (digest?.bytes !== wanted.bytes || digest.hash !== wanted.hash) missing.push(row);
-      }
-    }
-    return missing;
   }
 
   private queueEntityDelete(serverId: string, kind: ReplicaRowKind, id: string): void {
@@ -1953,13 +1922,10 @@ export class ReplicaCache {
       case "project":
         value = serializeProject(upsert.value);
         break;
-      case "timeline": {
-        const timeline = serializeTimeline(upsert.value);
-        if (!timeline) return null;
-        this.lastSavedAt = Math.max(Date.now(), this.lastSavedAt + 1);
-        value = { ...timeline, savedAt: this.lastSavedAt };
+      case "timeline":
+        value = serializeTimeline(upsert.value);
+        if (!value) return null;
         break;
-      }
       case "checkpoint":
         value = serializeDirectoryCheckpoint(upsert.value);
         break;
@@ -2087,11 +2053,7 @@ export class ReplicaCache {
     const entries = new Map(this.storedRows.get(serverId));
     for (const [key, entry] of entries) if (entry.kind !== "timeline") entries.delete(key);
     for (const row of rows) {
-      this.rowWriteSequence += 1;
-      entries.set(
-        rowKey(row),
-        storedRowEntry(row, digestPayload(row.payload), this.rowWriteSequence),
-      );
+      entries.set(rowKey(row), storedRowEntry(row, digestPayload(row.payload)));
     }
     this.removeStoredHost(serverId);
     if (entries.size === 0) return;
@@ -2181,7 +2143,7 @@ export class ReplicaCache {
     for (const row of changes.upserts) {
       const rows = this.storedRows.get(row.serverId) ?? new Map<string, StoredRowEntry>();
       const previous = rows.get(rowKey(row));
-      const entry = storedRowEntry(row, rowDigest(row), (this.rowWriteSequence += 1));
+      const entry = storedRowEntry(row, rowDigest(row));
       rows.set(rowKey(row), entry);
       this.storedRows.set(row.serverId, rows);
       this.adjustHostBytes(row.serverId, entry.bytes - (previous?.bytes ?? 0));
@@ -2235,13 +2197,8 @@ export class ReplicaCache {
     for (const key of changes.deletes) {
       projectedRows.get(key.serverId)?.delete(rowKey(key));
     }
-    // Rows in this write rank after every stored row.
-    let written = this.rowWriteSequence;
     for (const row of changes.upserts) {
-      written += 1;
-      projectedRows
-        .get(row.serverId)
-        ?.set(rowKey(row), storedRowEntry(row, rowDigest(row), written));
+      projectedRows.get(row.serverId)?.set(rowKey(row), storedRowEntry(row, rowDigest(row)));
     }
     for (const [serverId, rows] of projectedRows) {
       projectedBytes.set(serverId, sumRowBytes(rows.values()));
@@ -2294,7 +2251,7 @@ export class ReplicaCache {
   }
 
   /**
-   * Evicts timelines, least recently written first, from any host until the projection fits:
+   * Evicts timelines, least recently active first, from any host until the projection fits:
    * a missing timeline only costs that chat a fetch, while a host's directory keeps its next
    * load warm. Returns the projected total that remains.
    */
@@ -2315,10 +2272,14 @@ export class ReplicaCache {
         timelines.push({ serverId, row, reading });
       }
     }
-    // A timeline a read is waiting for goes last: the read flushes this write first.
+    // A timeline a read is waiting for goes last: the read flushes this write first. Ties rank by
+    // key, so the order depends only on what the rows hold.
     timelines.sort(
       (left, right) =>
-        Number(left.reading) - Number(right.reading) || left.row.written - right.row.written,
+        Number(left.reading) - Number(right.reading) ||
+        left.row.recency - right.row.recency ||
+        compareIds(left.serverId, right.serverId) ||
+        compareIds(left.row.id, right.row.id),
     );
     let total = projectedTotal;
     for (const { serverId, row } of timelines) {
@@ -2393,14 +2354,12 @@ export class ReplicaCache {
       this.hostBytes.clear();
       this.hostWriteOrder.clear();
       this.totalBytes = 0;
-      const timelines: Array<{ entry: StoredRowEntry; savedAt: number }> = [];
       for (const host of hosts) {
         if (!this.activeServerIds.has(host.serverId)) {
           await this.rowStore.deleteHost(host.serverId);
           continue;
         }
         // Keep only each row's digest; the payloads loaded here are released after counting.
-        // Loaded rows rank older than any row written or refreshed after loading.
         // Cursors stored over rows no record vouches for are not trusted, nor written again.
         if (!directoryRecordMatches(host.rows)) {
           this.invalidatedHosts.add(host.serverId);
@@ -2408,25 +2367,13 @@ export class ReplicaCache {
         }
         const rows = new Map<string, StoredRowEntry>();
         for (const row of host.rows) {
-          this.rowWriteSequence += 1;
-          const entry = storedRowEntry(row, rowDigest(row), this.rowWriteSequence);
-          rows.set(rowKey(row), entry);
-          if (row.kind === "timeline") {
-            timelines.push({ entry, savedAt: timelineSavedAt(row.payload)?.savedAt ?? 0 });
-          }
+          rows.set(rowKey(row), storedRowEntry(row, digestPayload(row.payload)));
         }
         const bytes = sumRowBytes(rows.values());
         this.storedRows.set(host.serverId, rows);
         this.hostBytes.set(host.serverId, bytes);
         this.totalBytes += bytes;
         this.touchHost(host.serverId);
-      }
-      // The store returns rows in key order; timelines rank by when they were saved, and those
-      // saved by an older build, without a time, rank oldest.
-      timelines.sort((left, right) => left.savedAt - right.savedAt);
-      for (const timeline of timelines) {
-        timeline.entry.written = this.rowWriteSequence += 1;
-        this.lastSavedAt = Math.max(this.lastSavedAt, timeline.savedAt);
       }
       return undefined;
     });
