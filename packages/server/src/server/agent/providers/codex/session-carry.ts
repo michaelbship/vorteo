@@ -91,13 +91,13 @@ async function appendMissingRecords(
       pending.push(line, "\n");
       pendingBytes += line.length + 1;
       if (pendingBytes < WRITE_CHUNK_BYTES) continue;
-      await output.write(pending.join(""));
+      await output.writeFile(pending.join(""));
       pending = [];
       pendingBytes = 0;
     }
     // Records on the target that the source lacks belong to a conversation that went elsewhere.
     if (remaining && !(await remaining.next()).done) return false;
-    if (pending.length > 0) await output.write(pending.join(""));
+    if (pending.length > 0) await output.writeFile(pending.join(""));
     return true;
   } finally {
     await output.close();

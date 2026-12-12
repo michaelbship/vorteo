@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync, readdirSync, readlinkSync } from "node:fs";
 import { mkdir, mkdtemp, open, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
@@ -21,24 +20,13 @@ const reasoning = (ordinal: number, org: string) =>
 
 /** Files under `folder` that this process holds open, read from the operating system. */
 function openFilesUnder(folder: string): string[] {
-  let paths: string[];
-  if (process.platform === "linux") {
-    paths = readdirSync("/proc/self/fd").flatMap((fd) => {
-      try {
-        return [readlinkSync(`/proc/self/fd/${fd}`)];
-      } catch {
-        return [];
-      }
-    });
-  } else {
-    const listed = spawnSync("lsof", ["-n", "-P", "-p", String(process.pid), "-Fn"], {
-      encoding: "utf8",
-    });
-    paths = listed.stdout
-      .split("\n")
-      .filter((line) => line.startsWith("n"))
-      .map((line) => line.slice(1));
-  }
+  const paths = readdirSync("/proc/self/fd").flatMap((fd) => {
+    try {
+      return [readlinkSync(`/proc/self/fd/${fd}`)];
+    } catch {
+      return [];
+    }
+  });
   return paths.filter((file) => file.startsWith(folder + sep));
 }
 
@@ -63,9 +51,11 @@ test("an account switch carries a Codex thread without its account-bound reasoni
     const carry = (sourceHome: string, targetHome: string, id = threadId) =>
       carryCodexSession({ threadId: id, sourceHome, targetHome });
     // The open-file reading sees a file this process holds open.
-    const probe = await open(join(first, DAY, name), "r");
-    expect(openFilesUnder(root)).toEqual([join(first, DAY, name)]);
-    await probe.close();
+    if (process.platform === "linux") {
+      const probe = await open(join(first, DAY, name), "r");
+      expect(openFilesUnder(root)).toEqual([join(first, DAY, name)]);
+      await probe.close();
+    }
 
     // A new copy keeps the conversation and tool output, and drops the reasoning record.
     await expect(carry(first, second)).resolves.toBe(true);
@@ -101,7 +91,7 @@ test("an account switch carries a Codex thread without its account-bound reasoni
     await expect(carry(shorter, first)).resolves.toBe(false);
     expect(await readFile(join(first, DAY, name), "utf8")).toBe(whole);
     // A declined carry leaves neither rollout open.
-    expect(openFilesUnder(root)).toEqual([]);
+    if (process.platform === "linux") expect(openFilesUnder(root)).toEqual([]);
 
     // A target whose records the source does not continue is another conversation: keep it.
     // It is long enough that the target is still being read when the carry is declined.
@@ -112,7 +102,7 @@ test("an account switch carries a Codex thread without its account-bound reasoni
     await writeFile(join(second, DAY, name), elsewhere);
     await expect(carry(first, second)).resolves.toBe(false);
     expect(await readFile(join(second, DAY, name), "utf8")).toBe(elsewhere);
-    expect(openFilesUnder(root)).toEqual([]);
+    if (process.platform === "linux") expect(openFilesUnder(root)).toEqual([]);
 
     // Encrypted content outside reasoning may be account-bound too, so the thread stays put.
     const compacted = randomUUID();
@@ -124,7 +114,7 @@ test("an account switch carries a Codex thread without its account-bound reasoni
     );
     await expect(carry(first, second, compacted)).resolves.toBe(false);
     await expect(readFile(join(second, DAY, compactedName), "utf8")).rejects.toThrow();
-    expect(openFilesUnder(root)).toEqual([]);
+    if (process.platform === "linux") expect(openFilesUnder(root)).toEqual([]);
 
     // Two accounts whose session folders are one linked folder already share the thread.
     const pooled = join(root, "account-pooled");

@@ -349,6 +349,7 @@ export interface AgentProfileSwitchInput {
    * it: start a new session with recorded context, as a switch that cannot carry does.
    */
   recordedContextOnly?: boolean;
+  expectedSwitchId?: string;
   /** Captured without resuming the unavailable source account. Rechecked under the lifecycle lock. */
   storedSource?: { record: StoredAgentRecord; rows: AgentTimelineRow[] };
 }
@@ -5570,9 +5571,12 @@ export class AgentManager {
     const sourceRows = input.storedSource
       ? input.storedSource.rows
       : this.timelineStore.getRows(agentId);
-    if (input.recordedContextOnly && !source.profileSwitches?.at(-1)?.unconfirmedCarry?.failed)
+    const latest = source.profileSwitches?.at(-1);
+    const offered =
+      latest?.unconfirmedCarry?.failed && latest.marker.switchId === input.expectedSwitchId;
+    if (input.recordedContextOnly && !offered)
       throw new ProfileSwitchError(
-        "Recorded context replaces a carried conversation only after a turn failed on it and before any turn completed.",
+        "This offer to continue with recorded context is no longer available.",
         "carry-not-failed",
       );
     const nativeSource = input.recordedContextOnly

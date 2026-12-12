@@ -113,6 +113,7 @@ test("a carried switch offers recorded context only while the host reports a fai
             model: "gpt-5.5",
             thinkingOptionId: undefined,
             recordedContext: true,
+            expectedSwitchId: "switch-1",
           },
         ],
       ]),
