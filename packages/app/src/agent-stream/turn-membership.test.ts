@@ -13,7 +13,11 @@ function user(id: string, second: number, turnId: string): StreamItem {
   return { kind: "user_message", id, text: id, timestamp: at(second), turnId };
 }
 
-function assistant(id: string, second: number, turnId: string): StreamItem {
+function assistant(
+  id: string,
+  second: number,
+  turnId: string,
+): Extract<StreamItem, { kind: "assistant_message" }> {
   return { kind: "assistant_message", id, text: id, timestamp: at(second), turnId };
 }
 
@@ -67,6 +71,37 @@ function completedFooterIds(layout: ReturnType<typeof layoutFor>["layout"]): str
 }
 
 describe("canonical turn membership", () => {
+  it("keeps both reply footers when a switch resumes work without another prompt", () => {
+    const { layout } = layoutFor(
+      [
+        user("prompt", 0, "first"),
+        { ...assistant("before", 4, "first"), model: "opus" },
+        {
+          kind: "profile_switch",
+          id: "switch",
+          switchId: "switch",
+          timestamp: at(20),
+          reason: "manual",
+          from: { provider: "claude", model: "opus" },
+          to: { provider: "claude", model: "haiku" },
+          carriedContextChars: 0,
+        },
+        { ...assistant("after", 23, "second"), model: "haiku" },
+      ],
+      false,
+    );
+
+    expect(completedFooterIds(layout)).toEqual(["before", "after"]);
+    expect(layout.history.find((row) => row.item.id === "before")?.completedFooter?.timing).toEqual(
+      { completedAt: at(4), durationMs: 4000, model: "opus" },
+    );
+    expect(layout.auxiliaryTurnFooter?.timing).toEqual({
+      completedAt: at(23),
+      durationMs: 3000,
+      model: "haiku",
+    });
+  });
+
   it("uses trigger fallback for missing IDs without pretending to recover batching", () => {
     const previous = assistant("reply", 1, "first");
     const trigger = runningTool("heartbeat", 2, "first");

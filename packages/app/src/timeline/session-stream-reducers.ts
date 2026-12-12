@@ -765,6 +765,16 @@ function mergeOlderTimelinePage(input: {
   return [...retainedBefore, ...mergePrependedCanonicalTail(input.page, currentAtOrAfterPage)];
 }
 
+function compatibleAssistantReply(
+  current: AssistantMessageItem,
+  projected: Extract<AgentTimelineItem, { type: "assistant_message" }>,
+): boolean {
+  if (current.messageId && projected.messageId && current.messageId !== projected.messageId) {
+    return false;
+  }
+  return !current.model || !projected.model || current.model === projected.model;
+}
+
 function replaceLiveAssistantWithProjectedText(params: {
   head: StreamItem[];
   event: AgentStreamEventPayload;
@@ -780,7 +790,7 @@ function replaceLiveAssistantWithProjectedText(params: {
   if (!current || current.kind !== "assistant_message") {
     return null;
   }
-  if (!event.item.text.startsWith(current.text)) {
+  if (!compatibleAssistantReply(current, event.item) || !event.item.text.startsWith(current.text)) {
     return null;
   }
   const next = [...head];
@@ -789,6 +799,8 @@ function replaceLiveAssistantWithProjectedText(params: {
     text: event.item.text,
     timestamp,
     timelineCursor,
+    ...(event.turnId ? { turnId: event.turnId } : {}),
+    ...(event.item.messageId ? { messageId: event.item.messageId } : {}),
     ...(event.item.model ? { model: event.item.model } : {}),
   };
   return next;
@@ -812,11 +824,13 @@ function reconcileOverlappingProjectedAssistant(params: {
     return { tail: params.tail, head: params.head, reconciled: false };
   }
 
-  const projectedText = unit.event.item.text;
-  const projectedMessageId = unit.event.item.messageId;
+  const projected = unit.event.item;
+  const projectedText = projected.text;
+  const projectedMessageId = projected.messageId;
   const matches = (item: StreamItem) => {
-    if (item.kind !== "assistant_message") return false;
-    if (projectedMessageId && item.messageId) return item.messageId === projectedMessageId;
+    if (item.kind !== "assistant_message" || !compatibleAssistantReply(item, projected))
+      return false;
+    if (projectedMessageId && item.messageId) return true;
     return projectedText.startsWith(item.text);
   };
   const findMatch = (items: StreamItem[]) => {
@@ -832,11 +846,13 @@ function reconcileOverlappingProjectedAssistant(params: {
     return { tail: params.tail, head: params.head, reconciled: false };
   }
 
+  const turnId = unit.event.turnId ?? match.current.turnId;
   const messageId = projectedMessageId ?? match.current.messageId;
   const model = unit.event.item.model ?? match.current.model;
   const replacement: AssistantMessageItem = {
     kind: "assistant_message",
     id: match.current.id,
+    ...(turnId !== undefined ? { turnId } : {}),
     ...(messageId !== undefined ? { messageId } : {}),
     ...(model !== undefined ? { model } : {}),
     text: projectedText,

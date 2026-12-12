@@ -325,12 +325,12 @@ describe("turn timing counts only time spent working", () => {
       },
     },
     {
-      name: "a reply on the new account with no new prompt times from the switch",
+      name: "untagged replies after a tagged prompt and after a switch keep their timing",
       items: [
         stoppedPrompt,
-        { ...assistant("limit", at("2025-03-01T10:00:04Z")), turnId: "stopped" },
+        assistant("limit", at("2025-03-01T10:00:04Z")),
         switchMarker(at("2025-03-04T10:00:00Z")),
-        { ...assistant("continued", at("2025-03-04T10:00:30Z")), turnId: "continued" },
+        assistant("continued", at("2025-03-04T10:00:30Z")),
       ],
       expected: {
         limit: { completedAt: at("2025-03-01T10:00:04Z"), durationMs: 4000 },

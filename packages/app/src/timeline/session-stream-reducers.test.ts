@@ -2040,10 +2040,41 @@ describe("processTimelineResponse", () => {
     expect(getAssistantTexts([...result.tail, ...result.head])).toEqual(["Hello"]);
   });
 
+  it.each([
+    {
+      name: "distinct message IDs",
+      first: { messageId: "m1", model: "opus" },
+      second: { messageId: "m2", model: "opus" },
+    },
+    { name: "different models without IDs", first: { model: "opus" }, second: { model: "haiku" } },
+  ])("keeps replies with a shared prefix separate on reconnect for $name", ({ first, second }) => {
+    const result = processTimelineResponse({
+      ...baseTimelineInput,
+      currentHead: [{ ...makeAssistantItem("Hel"), ...first }],
+      currentCursor: { epoch: "epoch-1", startSeq: 1, endSeq: 2 },
+      payload: {
+        ...baseTimelineInput.payload,
+        startCursor: { seq: 3 },
+        endCursor: { seq: 3 },
+        entries: [
+          {
+            ...makeTimelineEntry(3, "Hello"),
+            item: { type: "assistant_message", text: "Hello", ...second },
+          },
+        ],
+      },
+    });
+    expect([...result.tail, ...result.head]).toMatchObject([
+      { text: "Hel", ...first },
+      { text: "Hello", ...second },
+    ]);
+  });
+
   it("reconciles an identified projection with an overlapping anonymous live prefix", () => {
     const result = processTimelineResponse({
       ...baseTimelineInput,
-      currentHead: [makeAssistantItem("Hel")],
+      currentTail: [{ ...makeSubmittedUserMessage("Hi"), turnId: "turn" }],
+      currentHead: [{ ...makeAssistantItem("Hel"), turnId: "turn", model: "opus" }],
       currentCursor: { epoch: "epoch-1", startSeq: 1, endSeq: 2 },
       payload: {
         ...baseTimelineInput.payload,
@@ -2053,6 +2084,7 @@ describe("processTimelineResponse", () => {
         entries: [
           {
             ...makeTimelineEntry(2, "Hello", "assistant_message", 3),
+            turnId: "turn",
             sourceSeqRanges: [{ startSeq: 2, endSeq: 3 }],
             item: {
               type: "assistant_message",
@@ -2068,7 +2100,12 @@ describe("processTimelineResponse", () => {
       (item) => item.kind === "assistant_message",
     );
     expect(assistants).toHaveLength(1);
-    expect(assistants[0]).toMatchObject({ text: "Hello", messageId: "answer-1" });
+    expect(assistants[0]).toMatchObject({
+      text: "Hello",
+      messageId: "answer-1",
+      turnId: "turn",
+      model: "opus",
+    });
   });
 
   it("replaces the whole live assistant message when reconciling projected history", () => {

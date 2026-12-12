@@ -15,7 +15,8 @@ export function continuesTurn(previous: StreamItem | null, next: StreamItem | nu
  */
 export function continuesResponse(previous: StreamItem | null, next: StreamItem | null): boolean {
   if (!previous || !next) return false;
-  return continuesTurn(previous, next);
+  // Switching closes the previous session even when the next reply has no visible prompt.
+  return next?.kind !== "profile_switch" && continuesTurn(previous, next);
 }
 
 export function isTurnBoundary(previous: StreamItem | null, next: StreamItem | null): boolean {

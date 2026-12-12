@@ -71,11 +71,13 @@ function closeTurn(turn: OpenTurn, into: Map<string, TurnTiming>): void {
 /**
  * Whether a row is part of the turn's work, so its time can end the turn. A switch marker is the
  * owner's action between turns. Once a turn has a run identity, a row without one, such as an
- * owner command, a plugin row or a daemon notice added later, is not that run's work either.
+ * later owner command, plugin row or daemon notice, cannot extend it. Legacy assistant replies
+ * still count as work even when they have no turn ID.
  * Without this, a turn that stopped days ago would appear to have worked until the row arrived.
  */
 function isTurnWork(item: StreamItem, turnId: string | undefined): boolean {
   if (item.kind === "profile_switch") return false;
+  if (item.kind === "assistant_message") return true;
   return turnId === undefined || item.turnId !== undefined || isTurnTrigger(item);
 }
 
@@ -186,7 +188,8 @@ export function deriveStreamTurnTiming(params: {
   const tail = getTailTurnTiming(params.tail);
   const additions = new Map<string, TurnTiming>();
   const openTurn = walkTurns(params.head, tail.openTurn, additions);
-  if (!params.isTurnActive) {
+  // A switch closes the previous session even before the new run emits its first row.
+  if (!params.isTurnActive || openTurn.switchedAt !== null) {
     closeTurn(openTurn, additions);
   }
   return {
