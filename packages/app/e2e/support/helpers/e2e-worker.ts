@@ -196,6 +196,8 @@ export async function startE2EWorker(
         NODE_ENV: "development",
         PATH: `${fakeEditorBin}${path.delimiter}${process.env.PATH ?? ""}`,
         PASEO_E2E_EDITOR_RECORD_PATH: editorRecordPath,
+        // The worker's own heavy-job queue, never the developer's (scripts/heavy-job.mjs).
+        VORTEO_HEAVY_QUEUE_DIR: path.join(paseoHome, "heavy-jobs"),
         ...options.environment,
       },
     });

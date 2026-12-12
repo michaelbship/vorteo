@@ -2712,6 +2712,7 @@ export class VoiceAssistantWebSocketServer {
         agentDetach: true,
         agentGoals: true,
         agentContextBreakdown: true,
+        heavyJobStatus: session.getPermissions().includes("daemon.read"),
         usageLimitResume: true,
         ...bootstrapReviewFeatures(this.coordinatorBootstrap),
         durableMessageQueue: true,

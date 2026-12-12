@@ -44,6 +44,8 @@ const INBOUND_PERMISSION = {
   "previews.action.request": "workspace.write",
   "agent.goal.get.request": "workspace.read",
   "agent.context.get_breakdown.request": "workspace.read",
+  // Owner only: service principals cannot hold daemon.read.
+  "heavy_jobs.get_status.request": "daemon.read",
   "agent.goal.set.request": "workspace.write",
   "agent.usage_limit.set_resume.request": "workspace.write",
   "agent.goal.clear.request": "workspace.write",
@@ -310,6 +312,7 @@ const OUTBOUND_PERMISSION = {
   "previews.changed": "workspace.read",
   "agent.goal.get.response": "workspace.read",
   "agent.context.get_breakdown.response": "workspace.read",
+  "heavy_jobs.get_status.response": "daemon.read",
   "agent.goal.set.response": "workspace.write",
   "agent.usage_limit.set_resume.response": "workspace.write",
   "agent.goal.clear.response": "workspace.write",
