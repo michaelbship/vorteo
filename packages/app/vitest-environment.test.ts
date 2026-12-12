@@ -4,6 +4,7 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
+import { classifyUnitTest } from "./vitest.isolation";
 
 const appDir = fileURLToPath(new URL(".", import.meta.url));
 const rootDir = path.resolve(appDir, "../..");
@@ -48,7 +49,8 @@ it.each([
   {
     name: "app",
     cwd: appDir,
-    args: ["--project", "unit", "src/screens/workspace/use-mounted-tab-set.test.ts"],
+    // A page-environment file, so it runs in the shared page project (see vitest.config.ts).
+    args: ["--project", "unit-page", "src/screens/workspace/use-mounted-tab-set.test.ts"],
   },
 ])(
   "$name tests can render React when the shell exports NODE_ENV=production",
@@ -65,3 +67,21 @@ it.each([
   },
   40_000,
 );
+
+// Unit files share a worker's modules. A file that replaces a module would leave it replaced for
+// every later file in that worker, so it must get a process of its own.
+// The runner takes a file's environment from the first directive in its text, so the directive
+// below is assembled at run time; written out, it would put this file in a browser page.
+const pageDirective = ["@vitest", "environment jsdom"].join("-");
+it.each([
+  { source: 'vi.mock("@/runtime/host-runtime", () => ({}));', group: "own-process" },
+  { source: 'vitest.mock("./store", factory);', group: "own-process" },
+  { source: "vi\n  .doMock('./store')", group: "own-process" },
+  { source: "beforeEach(() => vi.resetModules());", group: "own-process" },
+  { source: 'vi.mock<typeof import("./x")>(import("./x"), factory);', group: "own-process" },
+  { source: `/** ${pageDirective} */\nvi.mock('expo-router');`, group: "own-process" },
+  { source: `/**\n * ${pageDirective}\n */\nvi.mocked(load);`, group: "shared-page" },
+  { source: "const spy = vi.fn();", group: "shared-node" },
+])("a unit file is grouped as $group by what it changes", ({ source, group }) => {
+  expect(classifyUnitTest(source)).toBe(group);
+});

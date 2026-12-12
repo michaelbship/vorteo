@@ -3,7 +3,7 @@ import { ToastApiProvider } from "@/contexts/toast-api-context";
 import { act, useCallback, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { waitFor } from "@testing-library/dom";
-Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 const noop = () => {};
 const toastApi = { show: () => noop, error: noop, copied: noop };
 const roots: ReturnType<typeof createRoot>[] = [];
@@ -24,7 +24,7 @@ function cleanup() {
 }
 
 import { QueryClient, QueryClientProvider, onlineManager } from "@tanstack/react-query";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { RetainedPanelActivity } from "@/components/retained-panel";
 import {
   PullRequestConnectionProvider,
