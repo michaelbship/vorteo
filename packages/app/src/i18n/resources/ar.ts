@@ -1291,7 +1291,8 @@ export const ar: TranslationResources = {
       failed: "فشل",
       readyToReview: "جاهزة للمراجعة",
       working: "قيد العمل",
-      done: "تم",
+      done: "عاطل",
+      waiting: "في الانتظار",
     },
     display: {
       showBackground: "إظهار مساحات العمل في الخلفية",
@@ -2144,6 +2145,7 @@ export const ar: TranslationResources = {
     pillLabelMany: "{{count}} وكلاء فرعيين",
     pillLabelWorking: "{{count}} قيد التشغيل",
     pillLabelFailed: "{{count}} فشلت",
+    finishedCount: "{{count}} مكتمل",
     pillLabelNeedsInputOne: "واحد يحتاج إدخالاً",
     pillLabelNeedsInputMany: "{{count}} تحتاج إدخالاً",
     pillLabelReadyToReview: "{{count}} جاهزة للمراجعة",
@@ -2153,6 +2155,34 @@ export const ar: TranslationResources = {
     archiveTooltip: "أرشفة الوكيل الفرعي",
     archiveFinishedAction: "مسح المكتمل",
     archiveFinishedRetry: "إعادة المحاولة ({{failed}}/{{total}})",
+  },
+  backgroundWork: {
+    title: "العمل في الخلفية",
+    runningCount: "{{count}} قيد التشغيل",
+    info: "الأوامر والمراقِبات التي تركها هذا الوكيل تعمل بعد انتهاء دوره. عندما ينتهي أحدها أو يبلّغ بشيء، يُبلَّغ الوكيل ويستيقظ هذا الخيط من تلقاء نفسه. تنتهي إذا أُعيد تشغيل بيئة تشغيل الوكيل.",
+    kind: {
+      command: "أمر في الخلفية",
+      monitor: "مراقِب",
+      other: "مهمة في الخلفية",
+    },
+    status: {
+      running: "قيد التشغيل",
+      completed: "انتهى",
+      failed: "فشل",
+      stopped: "أُوقف",
+      lost: "فُقد",
+      other: "غير معروف",
+    },
+    explain: {
+      commandRunning: "ما زال يعمل. عند انتهائه يُبلَّغ الوكيل ويستيقظ هذا الخيط من تلقاء نفسه.",
+      monitorRunning: "يراقب. كل بلاغ جديد يوقظ هذا الخيط ليتمكن الوكيل من الاستجابة.",
+      otherRunning: "ما زال يعمل. يُبلَّغ الوكيل عند انتهائه.",
+      completed: "انتهى دون خطأ. النتيجة لدى الوكيل.",
+      failed: "انتهى بخطأ. أُبلغ الوكيل.",
+      stopped: "أُنهي عمدًا. هذا ليس خطأ.",
+      lost: "أُعيد تشغيل بيئة تشغيل الوكيل وانتهى هذا معها. اطلب من الوكيل تشغيله مجددًا إن كنت ما زلت تحتاجه.",
+      other: "هذا الإصدار من التطبيق لا يتعرّف على حالته.",
+    },
   },
   panels: {
     draft: {

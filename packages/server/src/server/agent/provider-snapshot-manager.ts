@@ -9,6 +9,7 @@ import type { Logger } from "pino";
 import pLimit, { type LimitFunction } from "p-limit";
 
 import { expandTilde } from "../../utils/path.js";
+import { withFreshExecutableProbes } from "../../executable-resolution/executable-resolution.js";
 import { withTimeout } from "../../utils/promise-timeout.js";
 import {
   filterSelectableAgentModels,
@@ -336,10 +337,12 @@ export class ProviderSnapshotManager {
     // Refresh each known target: provider keys coalesce reads, while target-scoped
     // providers must discover again in their own execution context.
     await this.refreshProviders(target, providersToRefresh);
-    await Promise.all(
-      [...this.targets.keys()]
-        .filter((cwd) => cwd !== homeCwd)
-        .map((cwd) => this.warmUp(createWorkspaceSnapshotTarget(cwd), providersToRefresh)),
+    await withFreshExecutableProbes(() =>
+      Promise.all(
+        [...this.targets.keys()]
+          .filter((cwd) => cwd !== homeCwd)
+          .map((cwd) => this.warmUp(createWorkspaceSnapshotTarget(cwd), providersToRefresh)),
+      ),
     );
   }
 
@@ -650,7 +653,9 @@ export class ProviderSnapshotManager {
       };
     }
 
-    const baseDiagnosticPromise = this.getBaseProviderDiagnostic(provider, definition);
+    const baseDiagnosticPromise = withFreshExecutableProbes(() =>
+      this.getBaseProviderDiagnostic(provider, definition),
+    );
     const snapshotEntryPromise = this.refreshDiagnosticSnapshotEntry(provider);
     const [baseDiagnostic, entry] = await Promise.all([
       baseDiagnosticPromise,
@@ -987,7 +992,8 @@ export class ProviderSnapshotManager {
       options.provider,
       (this.activeProviderLoads.get(options.provider) ?? 0) + 1,
     );
-    binding.promise = this.resolveCatalog({ ...options, force: binding.force }, binding).finally(
+    const discover = () => this.resolveCatalog({ ...options, force: binding.force }, binding);
+    binding.promise = (binding.force ? withFreshExecutableProbes(discover) : discover()).finally(
       () => {
         const remaining = (this.activeProviderLoads.get(options.provider) ?? 1) - 1;
         if (remaining > 0) this.activeProviderLoads.set(options.provider, remaining);
