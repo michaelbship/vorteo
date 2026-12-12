@@ -12,10 +12,15 @@ const fixture = vi.hoisted(() => ({
   failName: false,
   names: [] as (string | null)[],
   readType: vi.fn(),
+  readDev: vi.fn(),
+  changeDev: vi.fn(),
+  confirm: vi.fn(),
   changeType: vi.fn(),
   toast: { show: vi.fn(), error: vi.fn() },
 }));
 const client = vi.hoisted(() => ({
+  devEnvironment: fixture.readDev,
+  changeDevEnvironment: fixture.changeDev,
   installationType: fixture.readType,
   changeInstallationType: fixture.changeType,
 }));
@@ -27,6 +32,7 @@ vi.mock("@/execution-installation/panel", () => ({
   useInstallationOwnerAccess: () => ({ status: "none", busy: false, error: null }),
   PasswordFileHint: () => null,
 }));
+vi.mock("@/utils/confirm-dialog", () => ({ confirmDialog: fixture.confirm }));
 vi.mock("@/contexts/toast-context", () => ({ useToast: () => fixture.toast }));
 // The Time zone row shares this card but has its own installation settings client and policy
 // reads, which this suite's policy stub does not provide.
@@ -65,6 +71,9 @@ async function mountIdentity() {
 beforeEach(async () => {
   fixture.access = "unlocked";
   fixture.failName = false;
+  fixture.readDev.mockReset().mockResolvedValue(null);
+  fixture.changeDev.mockReset();
+  fixture.confirm.mockReset();
   fixture.readType.mockReset().mockResolvedValue(stable);
   fixture.changeType.mockReset().mockImplementation(async (current, type) => ({
     ...current,
@@ -159,4 +168,34 @@ test("failed identity saves keep the draft and the last confirmed type", async (
   expect(
     container.querySelector('[data-testid="settings-installation-name-input-error"]'),
   ).toBeNull();
+});
+
+test("ignores Dev, restores it, and requires confirmation before permanent removal", async () => {
+  const active = { state: "active", revision: "r1", containerName: "workshop-dev" };
+  fixture.readDev.mockResolvedValue(active);
+  fixture.changeDev
+    .mockResolvedValueOnce({ ...active, state: "ignored", revision: "r2" })
+    .mockResolvedValueOnce({ ...active, revision: "r3" })
+    .mockResolvedValueOnce({ state: "removed", revision: "r4" });
+  fixture.confirm.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+  await mountIdentity();
+  const choose = async (action: string) => {
+    await page.getByTestId("settings-dev-environment-trigger").click();
+    await page.getByTestId(`settings-dev-environment-${action}`).click();
+  };
+  await choose("ignore");
+  await choose("resume");
+  await choose("remove");
+  expect(fixture.changeDev).toHaveBeenCalledTimes(2);
+  await choose("remove");
+  await expect
+    .poll(() => fixture.changeDev.mock.calls.map(([input]) => input))
+    .toEqual([
+      { action: "ignore", revision: "r1" },
+      { action: "resume", revision: "r2" },
+      { action: "remove", revision: "r3", confirmRemoval: true },
+    ]);
+  await expect
+    .element(page.getByTestId("settings-dev-environment-trigger"))
+    .toHaveTextContent("Removed");
 });

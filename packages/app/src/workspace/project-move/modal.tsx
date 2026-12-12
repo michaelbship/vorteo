@@ -1,4 +1,4 @@
-import { ActionFooter } from "@/components/ui/action-footer";
+import { ActionFooter, ActionFooterLeading } from "@/components/ui/action-footer";
 import { useCallback, useMemo, useState } from "react";
 import { View } from "react-native";
 import { useMutation } from "@tanstack/react-query";
@@ -83,9 +83,11 @@ function ProjectMoveModal({
   const footer = useMemo(
     () => (
       <ActionFooter style={styles.actions}>
-        <Button variant="ghost" onPress={dismiss} disabled={isPending}>
-          Cancel
-        </Button>
+        <ActionFooterLeading>
+          <Button variant="ghost" onPress={dismiss} disabled={isPending}>
+            Cancel
+          </Button>
+        </ActionFooterLeading>
         <Button
           onPress={submit}
           disabled={!supported || !selected || isPending}

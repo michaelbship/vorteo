@@ -1,6 +1,8 @@
 import { expect, test } from "vitest";
 import {
   runCoordinatorConfigChange,
+  runDevEnvironmentHandoff,
+  type DevEnvironmentHandoffPlan,
   runCoordinatorSwap,
   type CoordinatorSwapPlan,
   type SwapPorts,
@@ -111,4 +113,59 @@ test("restores the previous configuration when the coordinator fails on the new 
     "restore /vorteo/state/coordinator/custom-domain/x/coordinator.json.before -> /vorteo/host/coordinator.json",
     "restart coordinator",
   ]);
+});
+
+const devPlan: DevEnvironmentHandoffPlan = {
+  kind: "dev-environment",
+  id: plan.id,
+  services: plan.services,
+  health: { ...plan.health, devEnabled: false },
+  outcomeFile: plan.outcomeFile,
+  timeoutMs: plan.timeoutMs,
+  dispatchBy: 1000,
+};
+
+test.each([true, false])(
+  "verifies the Dev setting in a newly started coordinator (%s)",
+  async (adoptsSetting) => {
+    const { fake, calls } = ports(() => true);
+    const health = fake.fetchHealth;
+    fake.fetchHealth = async (url) => ({
+      ...((await health(url)) as { pid: number }),
+      devEnabled: !calls.length || !adoptsSetting,
+    });
+    const result = await runDevEnvironmentHandoff(devPlan, fake);
+    expect(result.status).toBe(adoptsSetting ? "succeeded" : "failed");
+    expect(calls).toEqual(["restart coordinator"]);
+  },
+);
+
+test.each([
+  { pid: 101, devEnabled: false, status: "succeeded" },
+  { pid: 101, devEnabled: true, status: "failed" },
+  { pid: 100, devEnabled: undefined, status: "failed" },
+])(
+  "retained Dev requests never restart an unexpected or unverified process: %o",
+  async ({ pid, devEnabled, status }) => {
+    const { fake, calls } = ports(() => true);
+    fake.fetchHealth = async () => ({
+      installationId: plan.health.installationId,
+      pid,
+      devEnabled,
+    });
+    expect((await runDevEnvironmentHandoff(devPlan, fake)).status).toBe(status);
+    expect(calls).toEqual([]);
+  },
+);
+
+test("a delayed helper cannot restart the coordinator after its dispatch deadline", async () => {
+  const { fake, calls } = ports(() => true);
+  fake.fetchHealth = async () => ({
+    installationId: plan.health.installationId,
+    pid: 100,
+    devEnabled: true,
+  });
+  fake.now = () => new Date(devPlan.dispatchBy + 1);
+  expect((await runDevEnvironmentHandoff(devPlan, fake)).status).toBe("failed");
+  expect(calls).toEqual([]);
 });

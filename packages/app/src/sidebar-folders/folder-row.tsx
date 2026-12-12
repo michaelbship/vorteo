@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState, type Ref } from "react";
+import { useCallback, useMemo, useState, type ReactNode, type Ref } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
@@ -180,7 +180,9 @@ export function SidebarFolderRow({
   drag,
   isDragging,
   dragHandleProps,
+  children,
 }: {
+  children?: ReactNode;
   row: SidebarFolderRowModel;
   scope: SidebarFolderScope;
   /** Hierarchy level, which sets the indent; see `sidebarIndent`. */
@@ -303,6 +305,7 @@ export function SidebarFolderRow({
               onOpenChange={setMenuOpen}
             />
           </View>
+          {children}
         </View>
       </View>
       <ContextMenuContent align="start" width={220} testID={`sidebar-folder-context-${folder.id}`}>

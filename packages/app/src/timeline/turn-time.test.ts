@@ -77,7 +77,7 @@ describe("deriveStreamTurnTiming", () => {
     });
   });
 
-  it("gives the turn footer the model of the turn's last reply", () => {
+  it("keeps the turn’s latest reported model across a final unlabelled chunk", () => {
     const userAt = new Date("2026-05-15T00:00:00.000Z");
     const replyAt = new Date("2026-05-15T00:00:07.000Z");
 
@@ -87,12 +87,12 @@ describe("deriveStreamTurnTiming", () => {
       tail: [
         user("u1", userAt),
         assistant("a1", new Date("2026-05-15T00:00:03.000Z"), "a1", "claude-opus-4-7"),
-        assistant("a2", replyAt, "a2", "claude-haiku-4-5"),
+        assistant("a2", new Date("2026-05-15T00:00:05.000Z"), "a2", "claude-haiku-4-5"),
       ],
-      head: [],
+      head: [assistant("a3", replyAt)],
     });
 
-    assert.deepEqual(timing.byItemId.get("a2"), {
+    assert.deepEqual(timing.byItemId.get("a3"), {
       completedAt: replyAt,
       durationMs: 7000,
       model: "claude-haiku-4-5",
@@ -270,4 +270,134 @@ it("times a heartbeat that ends with tools and no assistant text", () => {
     activeTurnStartedAt: null,
   });
   assert.equal(timing.byItemId.get("last")?.durationMs, 5000);
+});
+
+describe("turn timing counts only time spent working", () => {
+  const at = (iso: string) => new Date(iso);
+  const stoppedPrompt: StreamItem = {
+    ...user("stopped-prompt", at("2025-03-01T10:00:00Z")),
+    turnId: "stopped",
+  };
+  const switchMarker = (timestamp: Date): StreamItem => ({
+    kind: "profile_switch",
+    id: "switch",
+    timestamp,
+    switchId: "switch",
+    reason: "manual",
+    from: { provider: "claude", model: "claude-fable-5-2" },
+    to: { provider: "claude-secondary", model: "claude-opus-5-5" },
+    carriedContextChars: 0,
+  });
+  const laterRowWithoutTurn: StreamItem = {
+    kind: "tool_call",
+    id: "owner-command",
+    timestamp: at("2025-03-01T13:00:05Z"),
+    payload: {
+      source: "agent",
+      data: {
+        provider: "claude",
+        callId: "owner-command",
+        name: "owner_command",
+        status: "completed",
+        error: null,
+        detail: { type: "shell", command: "git status" },
+        metadata: { ownerCommand: true },
+      },
+    },
+  };
+  const cases: Array<{
+    name: string;
+    items: StreamItem[];
+    expected: Record<string, { completedAt: Date; durationMs: number | null }>;
+  }> = [
+    {
+      name: "a stopped turn, then a switch and a new prompt days later",
+      items: [
+        stoppedPrompt,
+        { ...assistant("limit", at("2025-03-01T10:00:04Z")), turnId: "stopped" },
+        switchMarker(at("2025-03-04T10:00:00Z")),
+        { ...user("question", at("2025-03-04T10:01:00Z")), turnId: "after" },
+        { ...assistant("answer", at("2025-03-04T10:01:20Z")), turnId: "after" },
+      ],
+      expected: {
+        limit: { completedAt: at("2025-03-01T10:00:04Z"), durationMs: 4000 },
+        answer: { completedAt: at("2025-03-04T10:01:20Z"), durationMs: 20_000 },
+      },
+    },
+    {
+      name: "a reply on the new account with no new prompt times from the switch",
+      items: [
+        stoppedPrompt,
+        { ...assistant("limit", at("2025-03-01T10:00:04Z")), turnId: "stopped" },
+        switchMarker(at("2025-03-04T10:00:00Z")),
+        { ...assistant("continued", at("2025-03-04T10:00:30Z")), turnId: "continued" },
+      ],
+      expected: {
+        limit: { completedAt: at("2025-03-01T10:00:04Z"), durationMs: 4000 },
+        continued: { completedAt: at("2025-03-04T10:00:30Z"), durationMs: 30_000 },
+      },
+    },
+    {
+      // A switch needs an idle thread and closes its session, so work after it is a new run even
+      // when the new session numbers its turns from the start again and repeats the identity.
+      name: "a reply on the new account with no new prompt and the stopped turn's identity",
+      items: [
+        stoppedPrompt,
+        { ...assistant("limit", at("2025-03-01T10:00:04Z")), turnId: "stopped" },
+        switchMarker(at("2025-03-04T10:00:00Z")),
+        { ...assistant("continued", at("2025-03-04T10:00:30Z")), turnId: "stopped" },
+      ],
+      expected: {
+        limit: { completedAt: at("2025-03-01T10:00:04Z"), durationMs: 4000 },
+        continued: { completedAt: at("2025-03-04T10:00:30Z"), durationMs: 30_000 },
+      },
+    },
+    {
+      // The prompt after a switch can carry the stopped run's identity. The
+      // switch still separates the turns on screen, so their times must stay separate too.
+      name: "a prompt after a switch that is filed under the stopped run",
+      items: [
+        stoppedPrompt,
+        { ...assistant("limit", at("2025-03-01T10:00:04Z")), turnId: "stopped" },
+        switchMarker(at("2025-03-04T10:00:00Z")),
+        { ...user("question", at("2025-03-04T10:01:00Z")), turnId: "stopped" },
+        { ...assistant("answer", at("2025-03-04T10:01:20Z")), turnId: "stopped" },
+      ],
+      expected: {
+        limit: { completedAt: at("2025-03-01T10:00:04Z"), durationMs: 4000 },
+        answer: { completedAt: at("2025-03-04T10:01:20Z"), durationMs: 20_000 },
+      },
+    },
+    {
+      name: "a row the owner or daemon adds hours later without a turn",
+      items: [
+        stoppedPrompt,
+        { ...assistant("reply", at("2025-03-01T10:00:05Z")), turnId: "stopped" },
+        laterRowWithoutTurn,
+      ],
+      expected: { reply: { completedAt: at("2025-03-01T10:00:05Z"), durationMs: 5000 } },
+    },
+    {
+      name: "history without turn identities, then a switch hours later",
+      items: [
+        user("old-prompt", at("2025-03-01T09:00:00Z")),
+        assistant("old-reply", at("2025-03-01T09:00:06Z")),
+        switchMarker(at("2025-03-01T14:00:00Z")),
+        user("next-prompt", at("2025-03-01T14:01:00Z")),
+      ],
+      expected: { "old-reply": { completedAt: at("2025-03-01T09:00:06Z"), durationMs: 6000 } },
+    },
+  ];
+
+  it.each(cases)("$name", ({ items, expected }) => {
+    const timing = deriveStreamTurnTiming({
+      isTurnActive: false,
+      activeTurnStartedAt: null,
+      tail: items,
+      head: [],
+    });
+    for (const [id, value] of Object.entries(expected)) {
+      assert.deepEqual(timing.byItemId.get(id), value, id);
+    }
+  });
 });

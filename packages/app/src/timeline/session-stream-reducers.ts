@@ -1005,10 +1005,12 @@ function applyCanonicalForwardUnit(params: {
     event.item.messageId !== undefined &&
     event.item.messageId !== activeAssistant?.messageId
   ) {
+    const nextTail = flushHeadToTail(params.tail, params.head);
     return {
-      tail: flushHeadToTail(params.tail, params.head),
+      tail: nextTail,
       head: reduceStreamUpdate([], event, timestamp, {
         source: "canonical",
+        reservedItemIds: new Set(nextTail.map((item) => item.id)),
         timelineCursor,
       }),
       acknowledgedClientMessageIds: [],
@@ -1165,7 +1167,7 @@ function applyAcceptedTimelinePage(input: {
     })),
     {
       source: "canonical",
-      reservedItemIds: new Set(currentTail.map((item) => item.id)),
+      reservedItemIds: new Set([...currentTail, ...currentHead].map((item) => item.id)),
     },
   );
   return {
@@ -1608,6 +1610,28 @@ function processTimelineSequencingGate(input: {
   };
 }
 
+function overlayReservedItemIds(
+  currentTail: readonly StreamItem[],
+  currentHead: readonly StreamItem[],
+  event: AgentStreamEventPayload,
+): ReadonlySet<string> | undefined {
+  if (
+    currentTail.length === 0 ||
+    event.type !== "timeline" ||
+    event.item.type !== "assistant_message"
+  ) {
+    return undefined;
+  }
+  const lastHead = currentHead.at(-1);
+  if (
+    lastHead?.kind === "assistant_message" &&
+    (event.item.messageId === undefined || lastHead.messageId === event.item.messageId)
+  ) {
+    return undefined;
+  }
+  return new Set(currentTail.map((item) => item.id));
+}
+
 export function processAgentStreamEvent(
   input: ProcessAgentStreamEventInput,
 ): ProcessAgentStreamEventOutput {
@@ -1657,9 +1681,12 @@ export function processAgentStreamEvent(
       });
     } else {
       // Before history arrives, the overlay is one ordered stream. Reducing it
-      // directly keeps consecutive reasoning chunks in the same row.
+      // directly keeps consecutive reasoning chunks in the same row. Reserve
+      // painted tail IDs so multi-segment assistant updates never collide with
+      // cached history before the authoritative timeline arrives.
       const overlay = reduceStreamUpdate(currentHead, event, timestamp, {
         source: "live",
+        reservedItemIds: overlayReservedItemIds(currentTail, currentHead, event),
         timelineCursor,
       });
       streamResult = {

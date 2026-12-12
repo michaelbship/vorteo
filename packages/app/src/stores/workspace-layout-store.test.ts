@@ -1801,7 +1801,7 @@ describe("workspace-layout-store actions", () => {
     expect(layout.focusedPaneId).toBe("main");
   });
 
-  it("defers terminal reconciliation while a user terminal is being created", () => {
+  it("leaves terminal placement to the user who created it", () => {
     const workspaceKey = createWorkspaceKey();
     const store = workspaceLayoutStore.getState();
     store.showExplorerSidebar(workspaceKey);
@@ -1829,7 +1829,7 @@ describe("workspace-layout-store actions", () => {
     });
 
     layout = workspaceLayoutStore.getState().layoutByWorkspace[workspaceKey];
-    expect(findPaneContainingTab(layout.root, "terminal_terminal-1")?.id).toBe("main");
+    expect(findPaneContainingTab(layout.root, "terminal_terminal-1")).toBeNull();
   });
 
   it("keeps non-entity tabs in the focused explorer pane", () => {
@@ -1891,7 +1891,7 @@ describe("workspace-layout-store actions", () => {
     expect(findPaneContainingTab(layout.root, tabId as string)?.id).toBe("explorer");
   });
 
-  it("keeps reconcile auto-opened agents out of the focused explorer pane", () => {
+  it("keeps discovery from adding a tab when Explorer has focus", () => {
     const workspaceKey = createWorkspaceKey();
     const store = workspaceLayoutStore.getState();
     store.openTab({
@@ -1910,7 +1910,7 @@ describe("workspace-layout-store actions", () => {
     });
 
     const layout = workspaceLayoutStore.getState().layoutByWorkspace[workspaceKey];
-    expect(findPaneContainingTab(layout.root, "agent_agent-2")?.id).toBe("main");
+    expect(findPaneContainingTab(layout.root, "agent_agent-2")).toBeNull();
     expect(layout.focusedPaneId).toBe("main");
   });
 
@@ -3603,12 +3603,7 @@ describe("workspace-layout-store actions", () => {
     const layout = workspaceLayoutStore.getState().layoutByWorkspace[workspaceKey];
     const tabs = collectAllTabs(layout.root);
 
-    expect(tabs.map((tab) => tab.tabId)).toEqual([
-      "agent_agent-1",
-      "draft-1",
-      "agent_agent-2",
-      "terminal_term-1",
-    ]);
+    expect(tabs.map((tab) => tab.tabId)).toEqual(["agent_agent-1", "draft-1"]);
     expect(tabs.find((tab) => tab.tabId === "agent_agent-1")).toEqual({
       tabId: "agent_agent-1",
       target: { kind: "agent", agentId: "agent-1" },
@@ -3689,7 +3684,7 @@ describe("workspace-layout-store actions", () => {
     expect(contentTabs(workspaceLayoutStore.getState().getWorkspaceTabs(workspaceKey))).toEqual([]);
   });
 
-  it("reconcileTabs lands on an existing agent instead of the initial New tab", () => {
+  it("reconcileTabs leaves the launcher visible after discovering agents and terminals", () => {
     const workspaceKey = createWorkspaceKey();
 
     workspaceLayoutStore.getState().reconcileTabs(workspaceKey, {
@@ -3697,13 +3692,12 @@ describe("workspace-layout-store actions", () => {
       terminalsHydrated: true,
       activeAgentIds: ["agent-1"],
       autoOpenAgentIds: ["agent-1"],
-      standaloneTerminalIds: [],
+      standaloneTerminalIds: ["terminal-1"],
       hasActivePendingDraftCreate: false,
     });
 
     const layout = workspaceLayoutStore.getState().layoutByWorkspace[workspaceKey];
-    expect(findPaneById(layout.root, "main")?.tabIds).toEqual(["agent_agent-1"]);
-    expect(findPaneById(layout.root, "main")?.focusedTabId).toBe("agent_agent-1");
+    expect(contentTabs(collectAllTabs(layout.root))).toEqual([]);
   });
 
   it("reconcileTabs initializes the New launcher once when the hydrated workspace is empty", () => {
@@ -3829,7 +3823,7 @@ describe("workspace-layout-store actions", () => {
     },
   );
 
-  it("reconcileTabs does not auto-open subagents omitted from autoOpenAgentIds", () => {
+  it("reconcileTabs keeps discovered parents and children out of the tab strip", () => {
     const workspaceKey = createWorkspaceKey();
 
     workspaceLayoutStore.getState().reconcileTabs(workspaceKey, {
@@ -3845,7 +3839,7 @@ describe("workspace-layout-store actions", () => {
       contentTabs(workspaceLayoutStore.getState().getWorkspaceTabs(workspaceKey)).map(
         (tab) => tab.tabId,
       ),
-    ).toEqual(["agent_parent-agent"]);
+    ).toEqual([]);
   });
 
   it("reconcileTabs keeps manually opened subagent tabs that remain active", () => {
@@ -3871,7 +3865,7 @@ describe("workspace-layout-store actions", () => {
       contentTabs(workspaceLayoutStore.getState().getWorkspaceTabs(workspaceKey)).map(
         (tab) => tab.tabId,
       ),
-    ).toEqual(["agent_child-agent", "agent_parent-agent"]);
+    ).toEqual(["agent_child-agent"]);
   });
 
   it("reconcileTabs prunes archived subagent tabs that are no longer active", () => {
@@ -3897,7 +3891,7 @@ describe("workspace-layout-store actions", () => {
       contentTabs(workspaceLayoutStore.getState().getWorkspaceTabs(workspaceKey)).map(
         (tab) => tab.tabId,
       ),
-    ).toEqual(["agent_parent-agent"]);
+    ).toEqual([]);
   });
 
   it("openTab reveal intent reopens hidden subagent tabs and clears hidden intent", () => {
@@ -3929,7 +3923,7 @@ describe("workspace-layout-store actions", () => {
     ]);
   });
 
-  it("reconcileTabs auto-opens only standalone terminals while keeping explicitly opened live terminals", () => {
+  it("keeps explicitly opened terminals when another standalone terminal appears", () => {
     const workspaceKey = createWorkspaceKey();
     const store = workspaceLayoutStore.getState();
 
@@ -3954,7 +3948,7 @@ describe("workspace-layout-store actions", () => {
 
     const tabs = contentTabs(workspaceLayoutStore.getState().getWorkspaceTabs(workspaceKey));
     const layout = workspaceLayoutStore.getState().layoutByWorkspace[workspaceKey];
-    expect(tabs.map((tab) => tab.tabId)).toEqual(["terminal_term-script", "terminal_term-manual"]);
+    expect(tabs.map((tab) => tab.tabId)).toEqual(["terminal_term-script"]);
     expect(findPaneById(layout.root, layout.focusedPaneId)?.focusedTabId).toBe(scriptTabId);
   });
 
