@@ -3540,6 +3540,8 @@ Workspace discovery keeps agents, terminals and pull requests available without 
 
 Cleanup checks remote edits in the panel's own workspace and preserves chats while their drafts load or migrate. Archive confirmation covers the listed threads even when another thread finishes while the dialog is open.
 
+- **Import recovery.** If an imported conversation's first save fails, the daemon unloads the thread, closes its provider session, and clears its in-memory timeline and tool policy. It attempts to remove the saved thread record and timeline independently and returns the original failure. Removing the failed thread record allows the conversation to be imported again.
+
 - **Optional worktree scripts.** Projects can leave setup commands empty without triggering a notice. Configure commands in Project Settings to prepare new worktrees automatically.
 
 - **Installation dashboard.** The first navigation row above All Factories opens a responsive dashboard. The row is styled and indented like the Pinned and project rows, also inside a project focus. Each daemon records active projects, active workspaces, and summed saved agent usage once per hour and retains 90 days. Shutdown cancels collection at entry and waits for any dashboard write already underway. Cost uses the provider's reported amount when available and its list-price estimate otherwise. Those totals describe the saved thread records at collection time, so the summed cost is labelled as covering all recorded threads.

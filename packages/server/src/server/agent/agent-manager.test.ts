@@ -7724,6 +7724,107 @@ test("importProviderSession imports the selected session without listing and pub
   expect((await storage.get(imported.id))?.title).toBe("Trace provider imports");
 });
 
+test.each([
+  { cleanupFailure: "timeline deletion", remainingTimelineRows: 1 },
+  { cleanupFailure: "record read", remainingTimelineRows: 0 },
+])(
+  "a late import save failure rolls back despite a failed $cleanupFailure",
+  async ({ cleanupFailure, remainingTimelineRows }) => {
+    // The import's caller removes the workspace it made for a failed import; a thread
+    // still loaded would be saved into it later and hold the conversation for good.
+    const workdir = mkdtempSync(join(tmpdir(), "agent-manager-import-save-fails-"));
+    const agentId = "00000000-0000-4000-8000-0000000001f1";
+    const retryId = "00000000-0000-4000-8000-0000000001f2";
+    const saveError = new Error("Could not finish the first snapshot");
+    class FirstSaveFails extends AgentStorage {
+      failNext = true;
+      override async applySnapshot(...args: Parameters<AgentStorage["applySnapshot"]>) {
+        await super.applySnapshot(...args);
+        if (this.failNext) {
+          this.failNext = false;
+          throw saveError;
+        }
+      }
+
+      override async get(id: string) {
+        if (id === agentId && !this.failNext && cleanupFailure === "record read") {
+          throw new Error("Could not read the failed import's record");
+        }
+        return super.get(id);
+      }
+    }
+    class ImportTimelineStore extends RecordingTimelineStore {
+      override async deleteAgent(id: string) {
+        if (id === agentId && cleanupFailure === "timeline deletion") {
+          throw new Error("Could not delete the failed import's timeline");
+        }
+        await super.deleteAgent(id);
+      }
+    }
+    const timeline = new ImportTimelineStore();
+    const storage = new FirstSaveFails(join(workdir, "agents"), logger);
+    let closedSessions = 0;
+    class ImportedSession extends TestAgentSession {
+      override async close(): Promise<void> {
+        closedSessions += 1;
+      }
+    }
+    class ImportClient extends TestAgentClient {
+      async importSession(input: ImportProviderSessionInput) {
+        return {
+          session: new ImportedSession({ provider: "codex", cwd: workdir }),
+          config: { provider: "codex" as const, cwd: workdir },
+          persistence: {
+            provider: "codex" as const,
+            sessionId: input.providerHandleId,
+            nativeHandle: input.providerHandleId,
+            metadata: { provider: "codex", cwd: workdir },
+          },
+          timeline: [
+            {
+              item: { type: "user_message" as const, text: "Imported conversation" },
+              timestamp: "2026-01-02T00:00:00.000Z",
+            },
+          ],
+        };
+      }
+    }
+    const manager = new AgentManager({
+      clients: { codex: new ImportClient() },
+      registry: storage,
+      durableTimelineStore: timeline,
+      idFactory: () => (storage.failNext ? agentId : retryId),
+      resolvePaseoToolPolicy: () => ({ disabledTools: ["list_agents"] }),
+      logger,
+    });
+    const request = {
+      provider: "codex" as const,
+      providerHandleId: "thread-save-fails",
+      cwd: workdir,
+      workspaceId: "ws-import",
+    };
+
+    const events: AgentManagerEvent[] = [];
+    const unsubscribe = manager.subscribe((event) => events.push(event), { replayState: false });
+    await expect(manager.importProviderSession(request)).rejects.toBe(saveError);
+    unsubscribe();
+    expect(manager.listAgents()).toEqual([]);
+    expect(closedSessions).toBe(1);
+    expect(manager.getPaseoToolPolicy(agentId)).toBeUndefined();
+    expect(await timeline.getCommittedRows(agentId)).toHaveLength(remainingTimelineRows);
+    expect(await storage.list()).toEqual([]);
+    expect(events.filter((event) => event.type === "agent_removed")).toEqual([
+      { type: "agent_removed", agentId, workspaceId: request.workspaceId, internal: false },
+    ]);
+
+    // Bringing it in again gives one thread, and closing everything, as shutdown does, saves only that one.
+    const imported = await manager.importProviderSession(request);
+    expect(manager.listAgents().map((agent) => agent.id)).toEqual([imported.id]);
+    for (const agent of manager.listAgents()) await manager.closeAgent(agent.id);
+    expect((await storage.list()).map((record) => record.id)).toEqual([imported.id]);
+  },
+);
+
 test("reloadAgentSession passes daemon launch env through the provider launch context", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-reload-context-"));
   const storagePath = join(workdir, "agents");
