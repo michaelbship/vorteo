@@ -99,6 +99,11 @@ export class ProviderUsageHistory {
 
   async record(providers: readonly ProviderUsage[], at = this.now()): Promise<void> {
     await this.load();
+    this.recordLoaded(providers, at);
+  }
+
+  /** Records without waiting; call only after `load()` has settled. */
+  recordLoaded(providers: readonly ProviderUsage[], at = this.now()): void {
     const cutoff = at - RETENTION_MS;
     const fineCutoff = at - FINE_RETENTION_MS;
     let changed = false;
