@@ -8,6 +8,7 @@
 - The installer replaces an upgrade from the interface that waits without end on a Dev it cannot reach, as releases 26.12.1003 through 26.12.1006 do. The waiting upgrade ends as cancelled and keeps its finished steps. An upgrade whose Dev answers, or that has begun replacing Dev, is left running.
 - The installer leaves Dev for later only when the target release's coordinator can update it, which releases through 26.12.1006 cannot. It never replaces an upgrade history it cannot read, rewrites that history only if no upgrade ended, advanced or began while the coordinator stopped, and takes its changes back when the new coordinator does not start.
 - When the new coordinator wrote its upgrade history before it failed to start, the installer takes back only its own unchanged records and keeps everything the coordinator added or advanced. It edits that history only after the coordinator is confirmed stopped, and a rerun no longer rewrites a handoff record the coordinator has already advanced.
+- A failed coordinator start no longer puts a replaced upgrade back to waiting beside another upgrade the new coordinator took on, so the history never holds two active upgrades. A rerun also hands Dev over again when an older coordinator rewrote the handoff record without its marker.
 
 ## Unreleased - 2026-12-02
 

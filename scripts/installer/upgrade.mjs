@@ -1123,15 +1123,22 @@ function supersede(s, ids, keep = false) {
  * Records this upgrade in the coordinator's journal as one that moved the Host and left an
  * offline Dev for later (release-upgrades.ts deferredDev). The new coordinator reads it when it
  * starts and updates Dev itself once Dev reconnects and is idle, so the record must pass that
- * journal's schema. A record already there under this upgrade's ID is from an earlier run of the
- * step and stands: the coordinator owns it once it has started, and may have advanced it.
+ * journal's schema.
+ *
+ * A record already there under this upgrade's ID is from an earlier run of the step. It stands
+ * once a coordinator has saved it, which gives it a new revision: that coordinator advanced or
+ * finished the catch-up. One that still has the installer's revision is written again. It may
+ * have lost `deferredDev`: after a failed switch that could not take the record back, a previous
+ * coordinator that does not know the key writes the journal without it, and no coordinator
+ * would then ever update Dev.
  */
 function recordDeferredDev(s) {
   const { plan, outputs } = s;
   const file = interfaceJournal(s);
   // Only a journal that does not exist yet is started here; a damaged one is refused.
   const journal = upgradeHistory(file) ?? { version: 1, upgrades: [] };
-  if (journal.upgrades.some((item) => item.id === outputs.devCatchUp)) return;
+  const existing = journal.upgrades.find((item) => item.id === outputs.devCatchUp);
+  if (existing && existing.revision !== outputs.devCatchUpRevision) return;
   const now = s.context.now().toISOString();
   const done = (name, detail) => ({
     name,
@@ -1145,7 +1152,7 @@ function recordDeferredDev(s) {
     : undefined;
   const record = {
     id: outputs.devCatchUp,
-    revision: s.context.randomId(),
+    revision: outputs.devCatchUpRevision,
     release: plan.to.release,
     sourceCommit: plan.to.revision,
     previousCommit: COMMIT.test(plan.from.revision ?? "") ? plan.from.revision : null,
@@ -1172,7 +1179,8 @@ function recordDeferredDev(s) {
     private: {},
     deferredDev: "offline",
   };
-  journal.upgrades.push(record);
+  if (existing) journal.upgrades.splice(journal.upgrades.indexOf(existing), 1, record);
+  else journal.upgrades.push(record);
   mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   writeJson(file, journal);
 }
@@ -1213,6 +1221,8 @@ function takeOver(s) {
   for (const taken of s.takenOver) taken.after = journalCopy(taken.before.file);
 }
 
+/** The statuses of which the coordinator admits one upgrade at a time (upgradeIsActive). */
+const ADMITTED = ["pending", "approved", "running"];
 const sameBytes = (a, b) => (a && b ? a.equals(b) : a === b);
 const recordsIn = (bytes) => (bytes ? JSON.parse(String(bytes)).upgrades : []);
 
@@ -1226,7 +1236,9 @@ const recordsIn = (bytes) => (bytes ? JSON.parse(String(bytes)).upgrades : []);
  *   10-minute rule;
  * - in any other, only the records the takeover wrote go back, and each only while it still has
  *   the revision and status the takeover gave it. A record the coordinator added, advanced or
- *   dropped is the coordinator's and stays as it is.
+ *   dropped is the coordinator's and stays as it is. A wait also stays cancelled, its finished
+ *   steps kept, when the coordinator has taken on another upgrade since: it admits one at a
+ *   time, and the later decision is the one that holds.
  */
 function undoTakeover(s) {
   for (const { before, after } of s.takenOver ?? []) {
@@ -1255,6 +1267,10 @@ function undoTakeover(s) {
           item.id === mine.id && item.revision === mine.revision && item.status === mine.status,
       );
       if (index < 0) continue;
+      const competes =
+        ADMITTED.includes(original?.status) &&
+        journal.upgrades.some((item, at) => at !== index && ADMITTED.includes(item.status));
+      if (competes) continue;
       journal.upgrades.splice(index, 1, ...(original ? [original] : []));
       changed = true;
     }
@@ -1267,7 +1283,10 @@ async function coordinatorStep(s) {
   assertSupportedDevParticipation(s);
   await assertNoInterfaceUpgrade(s);
   if ((await devDeferred(s)) && !s.outputs.devCatchUp)
-    s.journal.output({ devCatchUp: s.context.randomId() });
+    s.journal.output({
+      devCatchUp: s.context.randomId(),
+      devCatchUpRevision: s.context.randomId(),
+    });
   const port = s.install.plan.ports.coordinator;
   let before = null;
   try {
