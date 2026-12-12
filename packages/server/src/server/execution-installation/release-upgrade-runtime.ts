@@ -954,7 +954,21 @@ export function createReleaseUpgradeRuntime(input: {
         );
       return commit;
     },
-    async snapshot(upgrade) {
+    async devOnline() {
+      try {
+        const client = await connectInstallationDaemon(config, "container");
+        await client.close();
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    async snapshotBeforeDev(upgrade) {
+      if (!snapshots) throw new Error("Snapshots are unavailable");
+      const snapshot = await snapshots.take({ reason: "upgrade", upgradeId: upgrade.id });
+      snapshots.prune([snapshot.id, ...(upgrade.snapshotId ? [upgrade.snapshotId] : [])]);
+    },
+    async snapshot(upgrade, offlineDev) {
       // Refusals must not consume backup space or evict a valid rollback point. The
       // fetch step repeats validation after backup in case the tag or Host changed.
       await ports.fetchRelease(upgrade);
@@ -962,6 +976,7 @@ export function createReleaseUpgradeRuntime(input: {
       const snapshot = await snapshots.take({
         reason: "upgrade",
         upgradeId: upgrade.id,
+        offlineDev,
         ...(isSourceUpgrade(upgrade) ? {} : { release: upgrade.release }),
       });
       snapshots.prune([snapshot.id]);
