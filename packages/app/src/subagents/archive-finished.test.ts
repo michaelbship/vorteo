@@ -169,6 +169,30 @@ describe("createArchiveFinishedSubagents", () => {
     expect(events).toEqual(["dismiss:native", "archive:done"]);
   });
 
+  it("neither counts nor offers an idle worker whose turn is still open", async () => {
+    const open = {
+      ...paseo("open"),
+      turn: { phase: "open" as const, turnId: null, startedAt: null, cancellationRequestId: null },
+    };
+    const events: string[] = [];
+    const archive = createArchiveFinishedSubagents([open, paseo("done")], {
+      parentAgentId: "parent",
+      getManagedSubagent: ({ agentId: id }) =>
+        id === "open" ? managed("open", "idle", { turn: open.turn }) : managed(id),
+      archiveManagedSubagent: async ({ agentId: id }) => {
+        events.push(`archive:${id}`);
+      },
+      dismissProviderSubagents: () => {},
+    });
+
+    expect(archive.getState().eligibleCount).toBe(1);
+    await expect(archive.archiveFinished()).resolves.toMatchObject({
+      archivedPaseoIds: ["done"],
+      skippedPaseoIds: [],
+    });
+    expect(events).toEqual(["archive:done"]);
+  });
+
   it("retains failure through optimistic rollback, retries current rows, and resets for a later eligible-set change", async () => {
     const first = deferred<void>();
     const second = deferred<void>();

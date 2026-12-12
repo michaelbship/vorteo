@@ -323,7 +323,8 @@ function SubagentsGroup({
   const body = expanded ? (
     <View>
       {visibleLive.map(renderRow)}
-      {folds ? (
+      {/* The fold sits after the last live row, so it waits until Show more has reached it. */}
+      {folds && visibleLive.length === liveRows.length ? (
         <FinishedFoldRow
           inline={inline}
           count={groups.finished.length}

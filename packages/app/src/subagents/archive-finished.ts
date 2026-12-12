@@ -51,10 +51,11 @@ export function isFinishedSubagent(row: SubagentRow): boolean {
 
 /**
  * A child that ended cleanly, which Clear finished may put away. A failed child stays in the
- * track for the owner to open, then archive or dismiss from its own row.
+ * track for the owner to open, then archive or dismiss from its own row. An idle worker whose
+ * turn is still open is working, not finished, so it is neither counted nor offered.
  */
 export function isClearableSubagent(row: SubagentRow): boolean {
-  if (row.kind === "paseo") return row.status === "idle";
+  if (row.kind === "paseo") return row.status === "idle" && hasFinishedTurn(row);
   return row.status === "completed" || row.status === "canceled";
 }
 
