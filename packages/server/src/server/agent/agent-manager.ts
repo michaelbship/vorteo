@@ -5110,16 +5110,22 @@ export class AgentManager {
       const initialTitle = resolveImportedAgentTitle(importedConfig, timelineRows);
 
       handedToRegistration = true;
-      const agent = await this.registerSession(imported.session, importedConfig, resolvedAgentId, {
-        labels: input.labels,
-        workspaceId: input.workspaceId,
-        timelineRows,
-        timelineNextSeq: timelineRows.length + 1,
-        persistence: imported.persistence,
-        historyPrimed: true,
-        initialTitle,
-        publishWhenReady: true,
-      });
+      let agent: ManagedAgent;
+      try {
+        agent = await this.registerSession(imported.session, importedConfig, resolvedAgentId, {
+          labels: input.labels,
+          workspaceId: input.workspaceId,
+          timelineRows,
+          timelineNextSeq: timelineRows.length + 1,
+          persistence: imported.persistence,
+          historyPrimed: true,
+          initialTitle,
+          publishWhenReady: true,
+        });
+      } catch (error) {
+        await this.forgetFailedImport(resolvedAgentId, imported.session);
+        throw error;
+      }
       for (const event of imported.providerSubagentEvents ?? []) {
         const update = this.providerSubagents.apply(agent.id, event.provider, event.event);
         this.dispatch({ type: "provider_subagent", event: update });
@@ -9563,6 +9569,39 @@ export class AgentManager {
   private assertAgentRegistrationActive(agent: ActiveManagedAgent): void {
     if (!this.acceptingAgentRegistrations || this.agents.get(agent.id) !== agent) {
       throw new AgentManagerShuttingDownError();
+    }
+  }
+
+  /**
+   * The caller can remove the workspace after a failed import. Unload the thread
+   * without saving it again. The import has a fresh id, so any record or timeline
+   * at that id belongs to the failed attempt.
+   */
+  private async forgetFailedImport(agentId: string, session: AgentSession): Promise<void> {
+    const agent = this.agents.get(agentId);
+    if (agent && agent.session !== session) return;
+    if (agent) {
+      this.prepareAgentForClosure(agent, "Import failed");
+      await this.closeUnregisteredSession(session);
+    }
+    // In memory first, tool policy included, so a storage error below cannot skip it.
+    this.discardRetainedAgentState(agentId);
+    try {
+      await this.deleteCommittedTimeline(agentId);
+    } catch (error) {
+      this.logger.warn({ err: error, agentId }, "Could not delete the failed import's timeline");
+    }
+    const saved = await this.registry?.get(agentId).catch((error: unknown) => {
+      this.logger.warn({ err: error, agentId }, "Could not read the failed import's record");
+      return null;
+    });
+    try {
+      await this.registry?.remove(agentId);
+      // Clients can discover the loaded thread while the first save is pending.
+      const removed = saved ?? agent;
+      if (removed) this.notifyAgentRemoved(removed);
+    } catch (error) {
+      this.logger.warn({ err: error, agentId }, "Could not delete the failed import's record");
     }
   }
 
