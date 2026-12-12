@@ -309,6 +309,7 @@ export function PresetControls({
       now,
       resetCounts,
       ...presentation,
+      currentModel,
     });
   const fit = usePickerFit(desktopPlacement, anchorRef, setOpen);
   const show = fit.show;
