@@ -145,12 +145,17 @@ export interface UpgradeJournal {
 }
 
 // A deferred upgrade can become active again long after its original request.
-// Keep the latest success and active work in their original order within the cap.
+// Preserve the latest Host change as well as the latest success. A later Dev
+// failure can leave them on different records, and rollback depends on ordering.
 function retainedUpgrades(records: UpgradeRecord[]): UpgradeRecord[] {
   if (records.length <= RETAINED_UPGRADES) return records;
   const installed = records.findLast((record) => record.status === "succeeded");
-  const pinned = (record: UpgradeRecord) => record === installed || upgradeIsActive(record);
-  const keep = new Set(records.filter(pinned));
+  const applied = records.findLast((record) => hostStep(record)?.status === "succeeded");
+  const retry = records.findLast((record) => record.status === "failed" && record.safeWait);
+  const keep = new Set(records.filter(upgradeIsActive));
+  if (installed) keep.add(installed);
+  if (applied) keep.add(applied);
+  if (retry) keep.add(retry);
   for (let index = records.length - 1; index >= 0 && keep.size < RETAINED_UPGRADES; index--)
     keep.add(records[index]);
   return records.filter((record) => keep.has(record));
@@ -209,7 +214,7 @@ export interface UpgradePorts {
   fetchRelease(upgrade: UpgradeJob): Promise<void>;
   /** False once the owner has turned automatic updates off. */
   automaticAllowed(): boolean;
-  waitLimit?(): UpgradeWaitLimit;
+  waitLimit?(): UpgradeWaitLimit | null;
   /** True when the installer engine, not a restart-queue source update, restarts the Host. */
   directHost: boolean;
   /**
@@ -457,6 +462,13 @@ abstract class UpgradePipeline<Ports extends UpgradePorts = UpgradePorts> {
       throw new RestartRequestError("This wait cannot be retried now.");
     this.refuseActive();
     this.refuseConflict();
+    // A rollback can restore the same commit without restoring the old
+    // request's position in the installation history.
+    const lastInstall = this.records.findLastIndex((job) => hostStep(job)?.status === "succeeded");
+    if (this.records.indexOf(record) < lastInstall)
+      throw new RestartRequestError(
+        "A later installation replaced this upgrade. Request a new upgrade.",
+      );
     if (record.safeWait.step === "dev") {
       if (this.devTargetBlocker({ ...record, deferredDev: "resuming" }))
         throw new RestartRequestError("Verify the installed Host target before retrying Dev.");
@@ -474,7 +486,11 @@ abstract class UpgradePipeline<Ports extends UpgradePorts = UpgradePorts> {
       );
     }
     // A pre-Host timeout must pass normal admission, snapshot and approval again.
-    if (record.safeWait.step !== "host" || this.ports.currentCommit() !== record.previousCommit)
+    if (
+      record.safeWait.step !== "host" ||
+      !record.previousCommit ||
+      this.ports.currentCommit() !== record.previousCommit
+    )
       throw new RestartRequestError("The Host changed. Request a new upgrade.");
     return this.projectJob(
       this.save(record, {
@@ -495,14 +511,14 @@ abstract class UpgradePipeline<Ports extends UpgradePorts = UpgradePorts> {
     );
   }
 
-  private expired(record: UpgradeRecord): boolean {
+  private waitDecision(record: UpgradeRecord): "hold" | "expire" | "continue" {
     const wait = record.safeWait;
-    if (!wait || wait.step === "coordinator") return false;
-    const limit = this.ports.waitLimit?.() ?? "24h";
-    return (
-      limit !== "off" &&
-      this.ports.now().getTime() - Date.parse(wait.since) >= Number.parseInt(limit, 10) * 3600000
-    );
+    if (!wait || wait.step === "coordinator") return "continue";
+    const limit = this.ports.waitLimit ? this.ports.waitLimit() : "24h";
+    if (limit === null) return "hold";
+    if (limit === "off") return "continue";
+    const elapsed = this.ports.now().getTime() - Date.parse(wait.since);
+    return elapsed >= Number.parseInt(limit, 10) * 3600000 ? "expire" : "continue";
   }
 
   protected decideJob(
@@ -674,7 +690,9 @@ abstract class UpgradePipeline<Ports extends UpgradePorts = UpgradePorts> {
 
   private async advance(input: UpgradeRecord): Promise<boolean> {
     let record = input;
-    if (this.expired(record)) {
+    const decision = this.waitDecision(record);
+    if (decision === "hold") return false;
+    if (decision === "expire") {
       this.stopWait(record, "expire");
       return false;
     }

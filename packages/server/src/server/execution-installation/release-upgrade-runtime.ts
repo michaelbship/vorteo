@@ -918,7 +918,7 @@ export function createReleaseUpgradeRuntime(input: {
     currentCommit,
     // `updates` is created below from these ports; it exists before any upgrade runs.
     automaticAllowed: () => updates?.policy().mode === "automatic",
-    waitLimit: () => updates?.waitLimit() ?? "off",
+    waitLimit: () => (updates ? updates.waitLimit() : "24h"),
     directHost: directHostUpgrades(config),
     async busy(target) {
       try {

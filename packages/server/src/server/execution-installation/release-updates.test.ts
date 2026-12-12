@@ -212,7 +212,7 @@ test("keeps the owner's wait limit across policy edits and coordinator reloads",
   await updates.changePolicy({ waitLimit: "6h" });
   await updates.changePolicy({ mode: "automatic" });
   const restarted = harness([]).updates;
-  expect(restarted.waitLimit()).toBe("off");
+  expect(restarted.waitLimit()).toBeNull();
   await restarted.load();
   expect(restarted.waitLimit()).toBe("6h");
 });

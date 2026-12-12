@@ -8,6 +8,8 @@ import {
   type ReleaseNotes,
   type SnapshotList,
   type SnapshotPartKind,
+  type SourceUpgrade,
+  type SourceUpgradeStatus,
   type UpgradeDecision,
   type UpgradeStatus,
 } from "@getpaseo/protocol/installation-upgrades";
@@ -294,6 +296,25 @@ export function pendingUpgradeDecisions(
     : ["approve", "reject"];
 }
 
+/** Both journals are newest first. A rollback can restore the commit of a stale wait. */
+export function canRetryUpgradeWait(
+  status: UpgradeStatus | SourceUpgradeStatus | null | undefined,
+  upgrade: InstallationUpgrade | SourceUpgrade,
+): boolean {
+  if (!status?.available || !status.current || upgrade.status !== "failed") return false;
+  const step = upgrade.safeWait?.step;
+  if (step !== "host" && step !== "dev") return false;
+  const expected =
+    step === "host" ? upgrade.previousCommit : (upgrade.effectiveCommit ?? upgrade.sourceCommit);
+  if (expected !== status.current.sourceCommit) return false;
+  if (status.upgrades.some((job) => ACTIVE_UPGRADE_STATUSES.has(job.status))) return false;
+  for (const job of status.upgrades) {
+    if (job.id === upgrade.id) return job.revision === upgrade.revision;
+    if (job.steps.some((item) => item.name === "host" && item.status === "succeeded")) return false;
+  }
+  return false;
+}
+
 /**
  * What the owner can decide on an upgrade. Pending ones offer the install choices; one waiting
  * for current work offers Install now, which ends the wait on coordinators with update policies.
@@ -304,7 +325,8 @@ export function upgradeDecisions(
 ): UpgradeDecision["decision"][] {
   if (upgrade.status === "pending") return pendingUpgradeDecisions(status);
   if (upgrade.safeWait) {
-    if (upgrade.status === "failed") return ["retry-wait"];
+    if (upgrade.status === "failed")
+      return canRetryUpgradeWait(status, upgrade) ? ["retry-wait"] : [];
     if (upgrade.status === "running") {
       const actions: UpgradeDecision["decision"][] = [];
       if (upgrade.safeWait.step === "dev") actions.push("defer-dev");

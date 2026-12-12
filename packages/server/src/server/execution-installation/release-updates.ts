@@ -341,7 +341,7 @@ export class ReleaseUpdates {
 
   // Startup drains may run before the saved policy is available.
   waitLimit() {
-    return this.current ? (this.current.waitLimit ?? "24h") : "off";
+    return this.current ? (this.current.waitLimit ?? "24h") : null;
   }
 
   lastCheck(): UpdateCheck {
