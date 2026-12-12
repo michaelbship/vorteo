@@ -250,7 +250,7 @@ describe("paseo daemon bootstrap", () => {
         await aborted;
         values.projects = 42;
         sourceFinished = true;
-        return [];
+        return { unavailable: [] };
       },
     });
     let stopping: Promise<void> | undefined;

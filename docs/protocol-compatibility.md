@@ -407,6 +407,10 @@ its current state, so devices that discover the same new row converge without ov
 other's drags. Older daemons strip the field, so clients send whole-list replacements to them
 instead.
 
+## Dashboard named sources
+
+Daemons advertising `server_info.features.dashboardNamedSources` can include an optional `namedSources` list on Dashboard samples. The list contains only source kinds, such as `repositories` or `newsletter`, from the same private settings used for that observation's readings. A missing file or a settings object with no named sources yields an empty list. An unreadable file or invalid JSON object leaves the list absent. The app shows the explainer when all environments with current observations report empty lists and none needs attention. Older clients ignore the extra field. Older daemons and samples saved before this change omit it, so the app retains its existing summary in those cases. `COMPAT(dashboardNamedSources)` can be removed when the supported daemon floor advertises it.
+
 ## Installation worker-launch preparation
 
 Worker-launch hints and retained child records are optional additions to the existing installation request schema. They use pure structural declarations. Legacy restart digests omit absent hints, and ordinary HTTP restart replies remove the new fields for older strict requesters. Only explicit `workerLaunch=1` negotiation returns the child record.
