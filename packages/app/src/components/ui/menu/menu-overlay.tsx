@@ -76,11 +76,22 @@ function useWebContentEntering({
 }): void {
   useLayoutEffect(() => {
     if (!isWeb || !placed || typeof document === "undefined") return undefined;
+    // Reduced motion shows the placed surface at once. Reanimated follows the system setting on
+    // native, but a Web Animation does not, so check it here. Nothing waits for the animation to
+    // finish: focus and placement run on `placed`, so skipping it changes only the movement.
+    if (prefersReducedMotion()) return undefined;
     const animation = document
       .getElementById(surfaceNativeID)
       ?.animate(WEB_CONTENT_ENTERING_KEYFRAMES, CONTENT_ENTERING_DURATION_MS);
+    // Closing the surface turns `placed` false, and unmounting runs this cleanup too: either
+    // cancels a running entrance, so it never finishes after the surface has gone. Moving an
+    // open surface (content that grows) neither restarts nor cancels it.
     return () => animation?.cancel();
   }, [placed, surfaceNativeID]);
+}
+
+function prefersReducedMotion(): boolean {
+  return window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
 }
 
 /**

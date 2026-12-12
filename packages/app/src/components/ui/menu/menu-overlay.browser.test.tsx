@@ -215,3 +215,59 @@ describe("submenu flyout on a touch screen", () => {
     expect(document.querySelector('[data-testid="show-option"]')).not.toBeNull();
   });
 });
+
+describe("anchored menu entrance and reduced motion", () => {
+  beforeEach(async () => {
+    await page.viewport(1280, 900);
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  /** The browser's own answer for every other query; a fixed one for reduced motion. */
+  function prefersReducedMotion(reduce: boolean): void {
+    const matchMedia = window.matchMedia.bind(window);
+    const reducedMotion = {
+      matches: reduce,
+      media: "(prefers-reduced-motion: reduce)",
+      onchange: null,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      addListener: () => {},
+      removeListener: () => {},
+      dispatchEvent: () => false,
+    } as MediaQueryList;
+    vi.stubGlobal("matchMedia", (query: string) =>
+      query === reducedMotion.media ? reducedMotion : matchMedia(query),
+    );
+  }
+
+  function nextFrame(): Promise<void> {
+    return new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+  }
+
+  /** Checks every frame, so placement is seen well inside the 150 ms entrance. */
+  async function openMenuAndWaitForPlacement(): Promise<HTMLElement> {
+    mountMenuAbovePill(<View testID="body" style={SHORT} />);
+    for (let frame = 0; frame < 120; frame += 1) {
+      const panel = element("panel");
+      if (panel.getBoundingClientRect().left >= 0) return panel;
+      await nextFrame();
+    }
+    throw new Error("the menu was never placed");
+  }
+
+  it("animates the entrance with normal motion", async () => {
+    prefersReducedMotion(false);
+    const panel = await openMenuAndWaitForPlacement();
+    expect(panel.getAnimations()).toHaveLength(1);
+  });
+
+  // A Web Animation ignores the system setting, unlike Reanimated on native.
+  it("shows the placed menu without an entrance when reduced motion is on", async () => {
+    prefersReducedMotion(true);
+    const panel = await openMenuAndWaitForPlacement();
+    expect(panel.getAnimations()).toHaveLength(0);
+    expect(getComputedStyle(panel).opacity).toBe("1");
+  });
+});
