@@ -9010,17 +9010,30 @@ export class CodexAppServerAgentClient implements AgentClient {
       request: input,
       context,
       resumeSession: this.resumeSession.bind(this),
-      // After the public-history check above, so a private rollout is never read for settings.
-      readSettings: async () => {
-        const home = resolveCodexHomeDir(buildCodexAppServerEnv(this.runtimeSettings, launchEnv));
-        const rollout = await findCodexRollout({
-          home,
-          threadId: input.providerHandleId,
-          reportedPath,
-        });
-        return rollout ? readSessionFileSettings(rollout, lastCodexTurnSettings) : null;
-      },
+      readSettings: () => this.readRolloutSettings(input, reportedPath, launchEnv),
     });
+  }
+
+  async readConversationSettings(
+    input: ImportProviderSessionInput,
+    launchEnv?: Record<string, string>,
+  ) {
+    const reportedPath = await this.readPublicThreadPath(input, launchEnv);
+    return this.readRolloutSettings(input, reportedPath, launchEnv);
+  }
+
+  private async readRolloutSettings(
+    input: ImportProviderSessionInput,
+    reportedPath: string | null,
+    launchEnv: Record<string, string> | undefined,
+  ) {
+    const home = resolveCodexHomeDir(buildCodexAppServerEnv(this.runtimeSettings, launchEnv));
+    const rollout = await findCodexRollout({
+      home,
+      threadId: input.providerHandleId,
+      reportedPath,
+    });
+    return rollout ? readSessionFileSettings(rollout, lastCodexTurnSettings) : null;
   }
 
   async assertPublicHistory(

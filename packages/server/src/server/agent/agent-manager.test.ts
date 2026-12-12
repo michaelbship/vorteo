@@ -69,6 +69,8 @@ import {
   toAgentPayload,
 } from "./agent-projections.js";
 import { importSessionFromPersistence } from "./provider-session-import.js";
+import { importProviderSession } from "./import-sessions.js";
+import { createPersistedWorkspaceRecord } from "../workspace-registry.js";
 
 import { projectTimelineRows } from "./timeline-projection.js";
 
@@ -108,6 +110,7 @@ import type {
   ImportProviderSessionContext,
   ResolveAgentDefaultModeInput,
   ConversationSettingsReading,
+  FetchCatalogOptions,
 } from "./agent-sdk-types.js";
 
 import type { PaseoToolCatalog } from "./tools/types.js";
@@ -7600,8 +7603,8 @@ test("importProviderSession continues on the conversation's advertised model and
   let catalogReads = 0;
 
   class SettingsClient extends TestAgentClient {
-    override async fetchCatalog() {
-      const firstRead = ++catalogReads === 1;
+    override async fetchCatalog(options?: FetchCatalogOptions) {
+      const firstRead = ++catalogReads === 1 || options?.force === true;
       return {
         models: [
           {
@@ -7690,7 +7693,7 @@ test("importProviderSession continues on the conversation's advertised model and
       thinkingOptionId: settings.thinkingOptionId,
     });
     expect(live.defaultModelId).toBe(settings.defaultModelId);
-    expect(catalogReads).toBe(1);
+    expect(catalogReads).toBe(handle === "thread-retired" ? 2 : 1);
     const launch = client.resumeOverrides.at(-1);
     expect(launch?.model).toBe(settings.model);
     expect(launch?.thinkingOptionId).toBe(settings.thinkingOptionId ?? undefined);
@@ -7720,6 +7723,176 @@ test("importProviderSession continues on the conversation's advertised model and
       expect(summary.persistence?.metadata?.systemPrompt).toBeUndefined();
     }
   }
+});
+
+async function createImportCacheFixture() {
+  const cwd = mkdtempSync(join(tmpdir(), "import-cache-fixture-"));
+  const storage = new AgentStorage(join(cwd, "agents"), logger);
+  class ImportClient extends TestAgentClient {
+    firstCatalog: "current" | "incomplete" | "unavailable" = "current";
+    recordedModel: string | null = "fixture-unavailable";
+    readonly reads: boolean[] = [];
+    settingsReads = 0;
+
+    override async fetchCatalog(options?: FetchCatalogOptions) {
+      const force = options?.force === true;
+      this.reads.push(force);
+      const catalog = await super.fetchCatalog();
+      if (!force && this.firstCatalog === "unavailable") throw new Error("Catalog unavailable");
+      if (!force && this.firstCatalog === "incomplete") {
+        return { ...catalog, models: catalog.models.slice(0, 1) };
+      }
+      return catalog;
+    }
+
+    async readConversationSettings() {
+      this.settingsReads += 1;
+      return this.recordedModel ? { modelIds: [this.recordedModel] } : { thinkingOptionId: "high" };
+    }
+
+    async importSession(input: ImportProviderSessionInput, context: ImportProviderSessionContext) {
+      return importSessionFromPersistence({
+        provider: "codex",
+        request: input,
+        context,
+        resumeSession: this.resumeSession.bind(this),
+        readSettings: () => this.readConversationSettings(),
+      });
+    }
+  }
+  const client = new ImportClient();
+  const manager = new AgentManager({
+    clients: { codex: client, claude: new TestAgentClient("claude") },
+    registry: storage,
+    logger,
+  });
+  const importThread = (providerHandleId = "thread-import-cache") =>
+    manager.importProviderSession({
+      provider: "codex",
+      providerHandleId,
+      cwd,
+      workspaceId: "import",
+    });
+  return { cwd, storage, client, manager, importThread };
+}
+
+test.each(["incomplete", "unavailable"] as const)(
+  "import cache refreshes once when the first catalog is %s",
+  async (firstCatalog) => {
+    const { client, importThread } = await createImportCacheFixture();
+    client.firstCatalog = firstCatalog;
+    client.recordedModel = "gpt-5.2-codex";
+    const agent = await importThread();
+    expect(agent.config.model).toBe("gpt-5.2-codex");
+    expect(agent.config.defaultModelId).toBeUndefined();
+    expect(client.reads).toEqual([false, true]);
+  },
+);
+
+test("import cache accepts a reasoning-only native reading", async () => {
+  const { client, importThread } = await createImportCacheFixture();
+  client.recordedModel = null;
+  const agent = await importThread();
+  expect(agent.config.model).toBe("gpt-5.4");
+  expect(agent.config.defaultModelId).toBe("gpt-5.4");
+  expect(client.reads).toEqual([false]);
+});
+
+test("import cache forgets the fallback after an explicit model change", async () => {
+  const { storage, manager, importThread } = await createImportCacheFixture();
+  const agent = await importThread();
+  expect(toAgentPayload(agent).defaultModelId).toBe("gpt-5.4");
+  await manager.setAgentModel(agent.id, "gpt-5.2-codex");
+  await manager.setAgentModel(agent.id, "gpt-5.4");
+  await manager.flush();
+  expect(toAgentPayload(agent).defaultModelId).toBeUndefined();
+  expect((await storage.get(agent.id))?.config?.defaultModelId).toBeUndefined();
+});
+
+test("import cache forgets the fallback when a profile switch changes providers", async () => {
+  const { cwd, storage, manager, importThread } = await createImportCacheFixture();
+  const agent = await importThread();
+  const switched = await manager.switchAgentProfile(agent.id, {
+    config: { ...agent.config, provider: "claude", cwd },
+    reason: "quota",
+    carriedContextChars: 0,
+  });
+  expect(switched.provider).toBe("claude");
+  expect(toAgentPayload(switched).defaultModelId).toBeUndefined();
+  expect((await storage.get(agent.id))?.config?.defaultModelId).toBeUndefined();
+});
+
+test("import cache forgets the fallback after an explicit reasoning change", async () => {
+  const { storage, manager, importThread } = await createImportCacheFixture();
+  const agent = await importThread();
+  await manager.setAgentThinkingOption(agent.id, "high");
+  await manager.flush();
+  expect((await storage.get(agent.id))?.config?.thinkingOptionId).toBe("high");
+  expect(toAgentPayload(agent).defaultModelId).toBeUndefined();
+  expect((await storage.get(agent.id))?.config?.defaultModelId).toBeUndefined();
+});
+
+test("import cache refreshes only a fallback when reopening an archived import", async () => {
+  const { cwd, storage, client, manager, importThread } = await createImportCacheFixture();
+  const fallback = await importThread("thread-fallback");
+  const chosen = await importThread("thread-chosen");
+  const sameModel = await importThread("thread-same-model");
+  const noModel = await importThread("thread-no-model");
+  await manager.setAgentThinkingOption(chosen.id, "high");
+  await manager.flush();
+  for (const agent of [fallback, chosen, sameModel, noModel]) {
+    await manager.archiveSnapshot(agent.id, new Date().toISOString());
+  }
+  const readsBefore = client.settingsReads;
+  client.recordedModel = "gpt-5.2-codex";
+  const reopen = async (agent: ManagedAgent) => {
+    const persistence = (await storage.get(agent.id))?.persistence;
+    if (!persistence) throw new Error("Archived import has no native session");
+    const result = await importProviderSession({
+      request: {
+        provider: "codex",
+        providerHandleId: persistence.sessionId,
+        cwd,
+        requestId: "import",
+      },
+      workspaceProvisioning: {
+        async runInImportWorkspace(input, operation) {
+          const workspace = createPersistedWorkspaceRecord({
+            workspaceId: "import",
+            projectId: "fixture-project",
+            cwd: input.cwd,
+            kind: "directory",
+            displayName: "Import fixture",
+            createdAt: "2026-12-01T00:00:00.000Z",
+            updatedAt: "2026-12-01T00:00:00.000Z",
+          });
+          return { value: await operation(workspace), createdWorkspace: null };
+        },
+      },
+      agentManager: manager,
+      agentStorage: storage,
+      logger,
+    });
+    return result.snapshot;
+  };
+  const restoredFallback = await reopen(fallback);
+  const restoredChosen = await reopen(chosen);
+  client.recordedModel = "gpt-5.4";
+  const restoredSame = await reopen(sameModel);
+  client.recordedModel = null;
+  const restoredNoModel = await reopen(noModel);
+  expect(restoredFallback.id).toBe(fallback.id);
+  expect(restoredChosen.id).toBe(chosen.id);
+  expect(restoredFallback.config.model).toBe("gpt-5.2-codex");
+  expect(restoredFallback.config.defaultModelId).toBeUndefined();
+  expect(restoredChosen.config.model).toBe("gpt-5.4");
+  expect(restoredChosen.config.thinkingOptionId).toBe("high");
+  for (const restored of [restoredSame, restoredNoModel]) {
+    expect(restored.config.model).toBe("gpt-5.4");
+    expect(restored.config.defaultModelId).toBe("gpt-5.4");
+    expect(restored.config.thinkingOptionId).toBeUndefined();
+  }
+  expect(client.settingsReads - readsBefore).toBe(3);
 });
 
 test("importProviderSession imports the selected session without listing and publishes ready state", async () => {

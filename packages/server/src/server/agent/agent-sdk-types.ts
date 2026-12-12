@@ -667,7 +667,9 @@ export interface ImportProviderSessionContext {
   storedConfig: AgentSessionConfig;
   launchContext?: AgentLaunchContext;
   /** Checks a conversation's recorded settings against the provider's catalog. */
-  resolveConversationSettings?(reading: ConversationSettingsReading | null): ConversationSettings;
+  resolveConversationSettings?(
+    reading: ConversationSettingsReading | null,
+  ): ConversationSettings | Promise<ConversationSettings>;
 }
 
 export interface ImportedTimelineEntry {
@@ -1079,6 +1081,11 @@ export interface AgentClient {
     input: ImportProviderSessionInput,
     context: ImportProviderSessionContext,
   ): Promise<ImportedProviderSession>;
+  /** Read saved settings after verifying that the provider session is public. */
+  readConversationSettings?(
+    input: ImportProviderSessionInput,
+    launchEnv?: Record<string, string>,
+  ): Promise<ConversationSettingsReading | null>;
   assertPublicHistory?(
     input: Partial<Pick<ImportProviderSessionInput, "cwd">> &
       Pick<ImportProviderSessionInput, "providerHandleId">,

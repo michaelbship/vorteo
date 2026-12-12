@@ -559,6 +559,7 @@ function nativeSessionOperations(inner: AgentClient) {
   const archive = inner.archiveNativeSession?.bind(inner);
   const unarchive = inner.unarchiveNativeSession?.bind(inner);
   return {
+    readConversationSettings: inner.readConversationSettings?.bind(inner),
     assertPublicHistory: inner.assertPublicHistory?.bind(inner),
     archiveNativeSession: archive
       ? async (handle: AgentPersistenceHandle) => archive({ ...handle, provider: inner.provider })

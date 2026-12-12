@@ -146,6 +146,8 @@ import {
   type ListImportableSessionsOptions,
   type UsageLimitReport,
   type AgentModelDefinition,
+  type ConversationSettings,
+  type ConversationSettingsReading,
 } from "./agent-sdk-types.js";
 import type { AgentUsageLimitResumeAction, UsageLimitHold } from "@getpaseo/protocol/usage-limit";
 import {
@@ -514,6 +516,20 @@ function buildStoredAgentConfig(record: StoredAgentRecord): AgentSessionConfig {
   config.factoryReviewHead = record.config.factoryReviewHead;
   config.defaultModelId = record.config.defaultModelId;
   return stripInternalPaseoMcpServer(config);
+}
+
+/** A history loader may have read the record before re-import refreshed its settings. */
+function reconcileArchivedImportResume(input: {
+  config: AgentSessionConfig;
+  record: StoredAgentRecord | null;
+  requestedPurpose: AgentResumePurpose | undefined;
+}): void {
+  const { config, record, requestedPurpose } = input;
+  if (requestedPurpose !== "history" || !config.defaultModelId) return;
+  if (record?.provider !== config.provider || record.archivedAt || !record.config) return;
+  config.model = record.config.model ?? undefined;
+  config.thinkingOptionId = record.config.thinkingOptionId ?? undefined;
+  config.defaultModelId = record.config.defaultModelId ?? undefined;
 }
 
 function factoryOpeningToolAccess(config: AgentSessionConfig): AgentToolAccessSetting | undefined {
@@ -4966,6 +4982,11 @@ export class AgentManager {
       ? { purpose: record.archivedAt ? ("history" as const) : ("interactive" as const) }
       : resumeOptions;
     const purpose = currentResumeOptions?.purpose ?? "interactive";
+    reconcileArchivedImportResume({
+      config: mergedConfig,
+      record,
+      requestedPurpose: resumeOptions?.purpose,
+    });
 
     const launchEnv = record?.launchEnv;
     const { storedConfig, launchConfig, paseoToolPolicy } = await this.prepareSessionConfig(
@@ -5096,7 +5117,7 @@ export class AgentManager {
         // The provider reads the conversation's own model and level after its private-session
         // check; only what the catalog advertises is applied.
         resolveConversationSettings: (reading) =>
-          advertisedConversationSettings({ reading, models, fallbackModelId }),
+          this.resolveImportedConversationSettings(client, input.cwd, reading, models),
       },
     );
     await this.requireExternalMcpSupport(imported.session, providerLaunchConfig, launchContext);
@@ -5404,7 +5425,9 @@ export class AgentManager {
       });
     this.requireEnabledProvider(input.config.provider);
     const client = await this.requireAvailableClient({ provider: input.config.provider });
-    const prepared = await this.prepareSessionConfig(input.config, agentId);
+    const targetConfig = { ...input.config };
+    if (targetConfig.provider !== source.config.provider) delete targetConfig.defaultModelId;
+    const prepared = await this.prepareSessionConfig(targetConfig, agentId);
     if (input.preservedSettings) {
       await this.validateProfileSwitchSettings(
         expectedSource.config.provider,
@@ -6827,6 +6850,7 @@ export class AgentManager {
         await this.drainSessionEvents(agentId);
 
         agent.config.model = normalizedModelId ?? undefined;
+        delete agent.config.defaultModelId;
         if (agent.runtimeInfo) {
           agent.runtimeInfo = { ...agent.runtimeInfo, model: normalizedModelId };
         }
@@ -6861,6 +6885,7 @@ export class AgentManager {
         }
 
         agent.config.thinkingOptionId = effectiveThinkingOptionId ?? undefined;
+        delete agent.config.defaultModelId;
         if (agent.runtimeInfo) {
           agent.runtimeInfo = {
             ...agent.runtimeInfo,
@@ -7184,7 +7209,7 @@ export class AgentManager {
 
   async unarchiveSnapshot(
     agentId: string,
-    updates?: { workspaceId?: string; labels?: AgentLabelPatch },
+    updates?: { workspaceId?: string; labels?: AgentLabelPatch; refreshImportedSettings?: boolean },
   ): Promise<boolean> {
     return this.runLifecycleMutation(agentId, () =>
       this.unarchiveSnapshotUnlocked(agentId, updates),
@@ -7193,7 +7218,7 @@ export class AgentManager {
 
   private async unarchiveSnapshotUnlocked(
     agentId: string,
-    updates?: { workspaceId?: string; labels?: AgentLabelPatch },
+    updates?: { workspaceId?: string; labels?: AgentLabelPatch; refreshImportedSettings?: boolean },
   ): Promise<boolean> {
     const registry = this.requireRegistry();
     const record = await registry.get(agentId);
@@ -7204,10 +7229,14 @@ export class AgentManager {
     // Close and native restore share the lifecycle lane with persisted resume.
     // No new history or interactive runtime can acquire the writer between them.
     if (this.agents.has(agentId)) await this.closeAgentRuntime(agentId);
+    const config = updates?.refreshImportedSettings
+      ? await this.refreshArchivedImportSettings(record)
+      : record.config;
     await this.syncNativeArchiveState(record.provider, record.persistence, "restore");
 
     await registry.upsert({
       ...record,
+      config,
       ...(updates?.workspaceId ? { workspaceId: updates.workspaceId } : {}),
       ...(updates?.labels ? { labels: applyLabelPatch(record.labels, updates.labels) } : {}),
       archivedAt: null,
@@ -7218,6 +7247,35 @@ export class AgentManager {
       this.notifyAgentState(agentId);
     }
     return true;
+  }
+
+  private async refreshArchivedImportSettings(record: StoredAgentRecord) {
+    const { config, persistence } = record;
+    const client = this.clients.get(record.provider);
+    if (!config?.defaultModelId || config.model !== config.defaultModelId || !persistence)
+      return config;
+    if (!client?.readConversationSettings || persistence.provider !== record.provider)
+      return config;
+    const reading = await client.readConversationSettings(
+      { providerHandleId: persistence.nativeHandle ?? persistence.sessionId, cwd: record.cwd },
+      record.launchEnv,
+    );
+    if (!reading?.modelIds?.length) return config;
+    const models = await this.readWorkspaceModelCatalog(client, record.cwd);
+    const settings = await this.resolveImportedConversationSettings(
+      client,
+      record.cwd,
+      reading,
+      models,
+    );
+    if (!settings.model || settings.defaultModelId || settings.model === config.model)
+      return config;
+    return {
+      ...config,
+      model: settings.model,
+      thinkingOptionId: settings.thinkingOptionId,
+      defaultModelId: undefined,
+    };
   }
 
   async unarchiveSnapshotByHandle(handle: AgentPersistenceHandle): Promise<void> {
@@ -11666,12 +11724,36 @@ export class AgentManager {
     }
   }
 
+  private async resolveImportedConversationSettings(
+    client: AgentClient,
+    cwd: string,
+    reading: ConversationSettingsReading | null,
+    initialModels: AgentModelDefinition[],
+  ): Promise<ConversationSettings> {
+    const settingsFor = (models: AgentModelDefinition[]) =>
+      advertisedConversationSettings({
+        reading,
+        models,
+        fallbackModelId: (models.find((model) => model.isDefault) ?? models[0])?.id,
+      });
+    const initial = settingsFor(initialModels);
+    const recordedModelMissing = reading?.modelIds?.length && initial.defaultModelId;
+    if (initialModels.length > 0 && !recordedModelMissing) return initial;
+    const refreshed = await this.readWorkspaceModelCatalog(client, cwd, { force: true });
+    return refreshed.length > 0 ? settingsFor(refreshed) : initial;
+  }
+
   private async readWorkspaceModelCatalog(
     client: AgentClient,
     cwd: string,
+    options?: { force: boolean },
   ): Promise<AgentModelDefinition[]> {
     try {
-      const catalog = await client.fetchCatalog({ scope: "workspace", cwd, force: false });
+      const catalog = await client.fetchCatalog({
+        scope: "workspace",
+        cwd,
+        force: options?.force ?? false,
+      });
       return catalog.models;
     } catch {
       // Leave model selection to the provider when its catalog cannot be loaded.

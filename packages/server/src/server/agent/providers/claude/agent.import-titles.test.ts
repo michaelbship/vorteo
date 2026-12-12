@@ -372,6 +372,16 @@ describe("reading a Claude conversation's last model and level", () => {
       expected: { modelIds: ["claude-opus-5-5"] },
     },
     {
+      name: "the recorded 1M choice before the base API model",
+      records: [
+        assistant({
+          requestedModel: "claude-opus-4-8[1m]",
+          message: { role: "assistant", model: "claude-opus-4-8", content: [] },
+        }),
+      ],
+      expected: { modelIds: ["claude-opus-4-8[1m]", "claude-opus-4-8"] },
+    },
+    {
       name: "a transcript that cannot be read as records",
       records: ["not json at all" as unknown as ClaudeTranscriptRecord],
       expected: null,
@@ -383,13 +393,16 @@ describe("reading a Claude conversation's last model and level", () => {
       logger: createTestLogger(),
       resolveBinary: async () => "/test/claude/bin",
     });
-    await expect(
-      client.readConversationSettings({ providerHandleId: sessionId, cwd: SESSION_CWD }),
-    ).resolves.toEqual(
+    const settings = await client.readConversationSettings({
+      providerHandleId: sessionId,
+      cwd: SESSION_CWD,
+    });
+    expect(settings).toEqual(
       expected?.modelIds
         ? { ...expected, modelIds: expect.arrayContaining(expected.modelIds) }
         : expected,
     );
+    expect(settings?.modelIds?.[0]).toBe(expected?.modelIds?.[0]);
   });
 
   test("imports and reloads a normalized Claude model with its saved effort", async () => {

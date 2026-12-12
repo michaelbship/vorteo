@@ -1222,7 +1222,8 @@ export const AgentSnapshotPayloadSchema = z.object({
   // COMPAT(agentDefaultModel): added 2026-12-08, advertised by server_info.features.agentDefaultModel;
   // remove the gate after 2027-06-08, once the supported daemon floor includes it. The model an
   // imported thread was given because its conversation recorded no model the catalog advertises.
-  // Consumers can identify the fallback while `model` still equals it. Older daemons omit it.
+  // The daemon clears the fallback after an explicit model or reasoning choice or provider change. Older
+  // daemons omit it.
   defaultModelId: z.string().optional(),
   features: z.array(AgentFeatureSchema).optional(),
   thinkingOptionId: z.string().nullable().optional(),

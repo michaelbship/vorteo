@@ -70,7 +70,7 @@ export function buildConfigOverrides(record: StoredAgentRecord): Partial<AgentSe
     cwd: record.cwd,
     modeId: record.lastModeId ?? config.modeId ?? undefined,
     model: config.model ?? undefined,
-    ...(config.defaultModelId ? { defaultModelId: config.defaultModelId } : {}),
+    defaultModelId: config.defaultModelId ?? undefined,
     thinkingOptionId: config.thinkingOptionId ?? undefined,
     featureValues: config.featureValues ?? undefined,
     providerOptions: config.providerOptions ?? undefined,

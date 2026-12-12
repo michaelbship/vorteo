@@ -2143,7 +2143,7 @@ export class ClaudeAgentClient implements AgentClient {
       context,
       resumeSession: this.resumeSession.bind(this),
       // After the public-history check above, so a private transcript is never read for settings.
-      readSettings: () => this.readConversationSettings(input, context.launchContext?.env),
+      readSettings: () => this.readTranscriptSettings(input, configDir),
       ...(renamedTitle ? { config: { title: renamedTitle } } : {}),
     });
   }
@@ -2154,12 +2154,18 @@ export class ClaudeAgentClient implements AgentClient {
     launchEnv?: Record<string, string>,
   ) {
     if (!CLAUDE_SESSION_ID.test(input.providerHandleId)) return null;
+    await this.assertPublicHistory(input, launchEnv);
+    return this.readTranscriptSettings(input, claudeConfigDir(this.buildProviderEnv(launchEnv)));
+  }
+
+  private async readTranscriptSettings(input: ImportProviderSessionInput, configDir: string) {
+    if (!CLAUDE_SESSION_ID.test(input.providerHandleId)) return null;
     const transcript = await claudeTranscriptPath({
       cwd: input.cwd,
       sessionId: input.providerHandleId,
-      configDir: claudeConfigDir(this.buildProviderEnv(launchEnv)),
+      configDir,
     });
-    return await readSessionFileSettings(transcript, lastClaudeReplySettings);
+    return readSessionFileSettings(transcript, lastClaudeReplySettings);
   }
 
   async assertPublicHistory(
