@@ -1292,6 +1292,13 @@ describe("upgrade", () => {
       false,
     ],
     [
+      "refuses while a Host restart waits for idle agents",
+      "upgrades",
+      { upgrades: [HUNG] },
+      { stale: true, restartJob: { id: "r", target: "host", status: "approved", whenIdle: true } },
+      false,
+    ],
+    [
       "refuses a Lab update that is restarting the Host",
       "lab-updates",
       labUpdate("running", "succeeded", "running"),
@@ -1313,11 +1320,12 @@ describe("upgrade", () => {
       true,
     ],
     ["ends a pending Lab update", "lab-updates", labUpdate("pending"), {}, true],
-  ])("a cancel %s", async (_name, folder, journal, { stale, pgrep }, ends) => {
+  ])("a cancel %s", async (_name, folder, journal, { stale, pgrep, restartJob }, ends) => {
     const { context, state, paths } = machine(pgrep ? { pgrep } : {});
     const file = path.join(paths.coordinatorState, folder, "journal.json");
     writeJson(file, { version: 1, ...journal });
     if (stale) utimesSync(file, STALE, STALE);
+    if (restartJob) writeJson(path.join(paths.coordinatorState, "restart-jobs.json"), [restartJob]);
     const prepared = readFileSync(file, "utf8");
     expect((await cancel(context, { by: "an agent" })).ok).toBe(ends);
     if (!ends) {

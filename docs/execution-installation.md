@@ -272,6 +272,8 @@ It refuses a request that may still advance:
 - A running release or source upgrade ends at once when it only waits for Dev's work. Any other must have a journal unchanged for 10 minutes and no Host build or coordinator handoff of this installation running. The command then warns that the interrupted step may be half done.
 - A running Lab update ends only during its build step and once no build process runs. After it has begun restarting the Host daemon or coordinator, roll it back in Installation controls instead.
 
+It also refuses while the coordinator drives other work that its restart would fail or strand: a running request the command was not asked to end, an approved, running or preparing restart, a custom domain change, or an open coordinator request. `--check` reports that work.
+
 The journals are written only if, once the coordinator has stopped, the requests are still exactly the ones reviewed, by ID, revision and status. If the coordinator does not become ready afterwards, the command takes its changes back under the same rule as the installer's handoff record and starts the coordinator again.
 
 A coordinator on automatic updates checks for releases a minute after it starts and would begin the next one, which can stick the same way. Cancelling a release upgrade there needs a choice. `--pause-updates` switches updates to manual in the same step and keeps the channel; `--keep-automatic` leaves them as they are. After `--pause-updates` the coordinator still offers the next release and installs none. Turn automatic updates back on in Settings, Maintenance once a release with the fix is installed.

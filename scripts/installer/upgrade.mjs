@@ -1730,20 +1730,25 @@ function lifecycleJobConflict(state) {
   return null;
 }
 
+/** A custom domain change from Installation controls that has not finished. */
+function customDomainConflict(s, state) {
+  const domain = path.join(state, "custom-domain");
+  const change = readJson(path.join(domain, "last.json"));
+  // Without an outcome the change runs until custom-domain.ts treats it as abandoned.
+  return change &&
+    !existsSync(path.join(domain, change.id, "outcome.json")) &&
+    s.context.now().getTime() - Date.parse(change.startedAt) <= CUSTOM_DOMAIN_DEADLINE_MS
+    ? "A custom domain change is in progress."
+    : null;
+}
+
 /**
  * Custom domain changes, lab updates, source upgrades and coordinator updates from Installation
  * controls.
  */
 function interfaceWorkConflict(s, state) {
-  const domain = path.join(state, "custom-domain");
-  const change = readJson(path.join(domain, "last.json"));
-  // Without an outcome the change runs until custom-domain.ts treats it as abandoned.
-  if (
-    change &&
-    !existsSync(path.join(domain, change.id, "outcome.json")) &&
-    s.context.now().getTime() - Date.parse(change.startedAt) <= CUSTOM_DOMAIN_DEADLINE_MS
-  )
-    return "A custom domain change is in progress.";
+  const domain = customDomainConflict(s, state);
+  if (domain) return domain;
   const active = (items, statuses) => (items ?? []).find((item) => statuses.includes(item.status));
   const lab = active(readJson(path.join(state, "lab-updates", "journal.json"))?.updates, [
     "approved",
@@ -1765,11 +1770,11 @@ function interfaceWorkConflict(s, state) {
 }
 
 /** Open owner-reviewed coordinator requests, read with the release's own journal code. */
-async function coordinatorRequestConflict(s, state) {
+async function coordinatorRequestConflict(s, state, release = s.plan.release) {
   const files = ["coordinator-bootstrap.json", "coordinator-bootstrap-pending.json"];
   if (!files.some((file) => existsSync(path.join(state, file)))) return null;
   // The release's own reader: it merges unpromoted claims and closes recovered failures.
-  const directory = path.join(s.plan.release, SERVER_DIST, "execution-installation");
+  const directory = path.join(release, SERVER_DIST, "execution-installation");
   const { openBootstrapRequests, FileBootstrapRequestJournal } = s.context
     .coordinatorRequestModules ?? {
     ...(await import(pathToFileURL(path.join(directory, "coordinator-bootstrap.js")))),
@@ -2191,18 +2196,43 @@ async function coordinatorPid(s) {
 }
 
 /**
- * Each target with its verdict, the saved update policy, and whether that policy would start
- * another release once a cancelled release upgrade no longer holds the queue.
+ * Other work the coordinator drives, which restarting it would fail or strand: a running request
+ * this cancel leaves alone, a restart job, a custom domain change or an open coordinator request.
+ */
+async function cancelConflict(s, requests) {
+  const kept = activeRequests(s).find(
+    (request) =>
+      request.item.status === "running" &&
+      !requests.some((target) => target.item.id === request.item.id),
+  );
+  if (kept) return `${requestName(kept)} is running and is not one this cancel ends.`;
+  const { coordinatorState: state, coordinatorReleaseLink } = s.install.plan.paths;
+  return (
+    lifecycleJobConflict(state) ??
+    customDomainConflict(s, state) ??
+    // Read with the reader of the release the coordinator runs.
+    (await coordinatorRequestConflict(s, state, coordinatorReleaseLink))
+  );
+}
+
+/**
+ * Each target with its verdict, other work a coordinator restart would interrupt, the saved
+ * update policy, and whether that policy would start another release once a cancelled release
+ * upgrade no longer holds the queue.
  */
 async function reviewCancel(s, id) {
   const requests = [];
   for (const request of cancelTargets(s, id))
     requests.push({ ...request, ...(await cancelVerdict(s, request)) });
+  const conflict = requests.length ? await cancelConflict(s, requests) : null;
   const policy = readJson(updatePolicyFile(s))?.policy;
   const automatic =
     policy?.mode === "automatic" && requests.some((request) => request.kind === "upgrade");
-  return { requests, policy, automatic };
+  return { requests, conflict, policy, automatic };
 }
+
+const CANCEL_CONFLICT_FIX =
+  "Wait for it to finish or cancel it in Installation controls, then run the command again.";
 
 /** A reviewed request as the command reports it. */
 function describeRequest({ kind, item, refusal, fix, caution }) {
@@ -2226,7 +2256,7 @@ const AUTOMATIC_NEXT =
 
 /** `cancel-upgrade --check`: says what a cancel would do and changes nothing. */
 async function reportCancel(s, emit, id) {
-  const { requests, automatic } = await reviewCancel(s, id);
+  const { requests, conflict, automatic } = await reviewCancel(s, id);
   const answers = (await coordinatorPid(s)) !== null;
   for (const request of requests) {
     const verdict = request.refusal
@@ -2242,10 +2272,16 @@ async function reportCancel(s, emit, id) {
       status: "note",
       message: `${nothingToCancel(id)}${answers ? "" : " The coordinator does not answer; run the installer with --repair."}`,
     });
+  if (conflict)
+    emit({
+      status: "note",
+      message: `Nothing can be cancelled now, because the coordinator would restart. ${conflict} ${CANCEL_CONFLICT_FIX}`,
+    });
   if (automatic) emit({ status: "note", message: `${AUTOMATIC_NEXT} ${UPDATES_CHOICE}` });
   emit({
     result: {
       requests: requests.map((request) => describeRequest(request)),
+      ...(conflict ? { conflict } : {}),
       automaticUpdates: automatic,
       coordinatorAnswers: answers,
     },
@@ -2253,13 +2289,21 @@ async function reportCancel(s, emit, id) {
   return true;
 }
 
-/** Throws unless every reviewed request may end and an automatic installation got its choice. */
-function refuseCancel({ requests, automatic }, { pauseUpdates, keepAutomatic }) {
+/**
+ * Throws unless every reviewed request may end, the restart interrupts nothing else and an
+ * automatic installation got its choice.
+ */
+function refuseCancel({ requests, conflict, automatic }, { pauseUpdates, keepAutomatic }) {
   const refused = requests.find((request) => request.refusal);
   if (refused)
     throw new InstallerError(
       `${requestName(refused)} is ${refused.item.status} and cannot be cancelled now. ${refused.refusal}`,
       refused.fix,
+    );
+  if (conflict)
+    throw new InstallerError(
+      `The cancel restarts the coordinator, which would interrupt other work. ${conflict}`,
+      CANCEL_CONFLICT_FIX,
     );
   if (automatic && pauseUpdates === keepAutomatic)
     throw new InstallerError(
