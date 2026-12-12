@@ -1,5 +1,6 @@
 import {
   factoryLeanDeliveryResolve,
+  factoryLeanReleasesHold,
   factoryLeanReleasesList,
   factoryLeanReleasesPromote,
   factoryLeanReleasesRollback,
@@ -28,6 +29,7 @@ export async function loadLeanReleases(invoke: FactoryInvoke, projectId: string)
   return {
     ...history,
     previews: view.previews,
+    pendingBeta: view.pendingBeta ?? null,
     deliveryRecovery: view.delivery?.runnerRecovery
       ? { ...view.delivery.runnerRecovery, jobId: view.delivery.jobId, action: view.delivery.kind }
       : null,
@@ -85,6 +87,28 @@ export function failedDelivery(
 
 /** A server refusal of an owner action, already written for the owner. */
 export class OwnerActionRefused extends Error {}
+
+// The verified owner bridge cancels this run. A generic "held" reply alone cannot confirm it.
+const holdReply = z.strictObject({
+  output: z.union([
+    z.strictObject({ held: z.literal(true), cancelled: z.literal(true) }),
+    z.strictObject({ refused: z.string() }),
+  ]),
+});
+
+export async function holdLeanBeta(
+  requestOwner: InstallationClientPorts["request"],
+  projectId: string,
+  eventId: string,
+): Promise<void> {
+  const input = factoryLeanReleasesHold.input.parse({ projectId, eventId });
+  const reply = await requestOwner("factory/lean", "", {
+    method: factoryLeanReleasesHold.name,
+    input,
+  });
+  const { output } = holdReply.parse(reply);
+  if ("refused" in output) throw new OwnerActionRefused(output.refused);
+}
 
 /** The server's refusal of a delivery resolve. */
 export class DeliveryResolveRefused extends OwnerActionRefused {}
