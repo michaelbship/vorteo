@@ -366,6 +366,8 @@ export const ptBR: TranslationResources = {
     empty: "Nenhuma sessão ainda",
     noMatches: "Nenhuma sessão corresponde",
     tooManyMatches: "Muitos resultados — refine a busca",
+    messageSearchPartial_one: "Não foi possível buscar no texto de 1 sessão",
+    messageSearchPartial_other: "Não foi possível buscar no texto de {{count}} sessões",
     hostLoadFailed: "{{host}}: Não foi possível carregar o histórico",
     searchPlaceholder: "Buscar no histórico",
     actions: {
@@ -375,6 +377,10 @@ export const ptBR: TranslationResources = {
   },
   agentList: {
     fallbackTitle: "Nova sessão",
+    messageMatch: {
+      user: "Você:",
+      assistant: "Resposta:",
+    },
     dateSections: {
       recent: "Recentes",
       today: "Hoje",
@@ -2250,6 +2256,33 @@ export const ptBR: TranslationResources = {
       subtitle: "Arquivos do espaço de trabalho",
       tooltip: "Explorar arquivos do espaço de trabalho",
       chooseFile: "Escolha um arquivo",
+    },
+    sharedFiles: {
+      incomplete: "Não foi possível ler o histórico de algumas conversas.",
+      label: "Arquivos compartilhados",
+      subtitle: "Arquivos compartilhados neste espaço de trabalho",
+      tooltip: "Explorar os arquivos compartilhados nas conversas deste espaço de trabalho",
+      filterLabel: "Tipo",
+      filterAll: "Todos",
+      filterImages: "Imagens",
+      filterFiles: "Arquivos",
+      searchPlaceholder: "Buscar arquivos compartilhados",
+      clearSearch: "Limpar busca",
+      emptyTitle: "Nenhum arquivo compartilhado ainda",
+      emptyDescription:
+        "Os arquivos que você envia e os que os agentes vinculam nas respostas aparecem aqui.",
+      noMatches: "Nenhum arquivo corresponde",
+      unsupported: "Atualize este host para listar os arquivos compartilhados.",
+      loadFailed: "Não foi possível carregar os arquivos compartilhados.",
+      retry: "Tentar novamente",
+      fromYou: "Você",
+      fromAgent: "Agente",
+      detail: "{{sender}} · {{thread}}",
+      missing: "{{sender}} · {{thread}} · não está mais no host",
+      open: "Abrir {{name}}",
+      openThread: "Abrir a conversa {{thread}}",
+      untitledThread: "Conversa sem título",
+      truncated: "Apenas os arquivos mais recentes são exibidos.",
     },
     pullRequest: {
       label: "Pull request",
