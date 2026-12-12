@@ -3,8 +3,10 @@ import { StyleSheet as RNStyleSheet, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { RadarRing } from "@/components/ui/radar-ring";
 import type { SurfaceBackdrop } from "@/styles/surface-backdrop";
+import type { Theme } from "@/styles/theme";
 import { followRowSurface } from "@/styles/hover";
-import { getStatusDotColor } from "@/utils/status-dot-color";
+import { agentStateMark } from "@/utils/sidebar-agent-state";
+import { statusMarkColor } from "@/utils/status-mark-color";
 import {
   STATUS_RING_FRAME_SIZE,
   STATUS_RING_HEAD_OPACITY,
@@ -16,8 +18,11 @@ import { STATUS_INDICATOR_FILLED_DOT_SIZE } from "@/utils/status-indicator-geome
 
 export interface StatusRingProps {
   variant?: "agent" | "task";
-  /** "calm": a task ring drawn in the muted color calm sidebar rows use for text and icons. */
-  tone?: "calm";
+  /**
+   * "working": a task ring in the status mark's Working grey (statusMarkColor). "calm": a task ring
+   * in the extra-muted colour calm sidebar rows use for text and icons.
+   */
+  tone?: "working" | "calm";
   /** "calm": turns at a third of the default rate, as sidebar rows do. */
   tempo?: "calm";
   // The surface the ring is drawn on top of, named rather than resolved, because theme colours
@@ -26,17 +31,19 @@ export interface StatusRingProps {
   // tab dot, the project tile under a sidebar badge. Leave it out where the ring sits on flat
   // background and has nothing to knock out.
   backdrop?: SurfaceBackdrop | null;
+  testID?: string;
 }
 
 /** Shared ring geometry; task activity uses a foreground outline without the agent dot. */
 export function StatusRingFrame({
   backdrop,
   variant = "agent",
+  testID,
   children,
 }: StatusRingProps & { children: ReactNode }) {
   return (
     <View
-      testID={variant === "task" ? "task-running-spinner" : "agent-running-spinner"}
+      testID={testID ?? (variant === "task" ? "task-running-spinner" : "agent-running-spinner")}
       style={[styles.frame, getBackdropStyle(backdrop)]}
     >
       {children}
@@ -45,16 +52,19 @@ export function StatusRingFrame({
   );
 }
 
-const AgentRadar = withUnistyles(RadarRing, (theme) => ({
-  color: getStatusDotColor({ theme, bucket: "running" }) ?? theme.colors.foreground,
-}));
+// The status mark's Working colour, from the one place mark colours are resolved
+// (statusMarkColor). Grey: colour is kept for outcomes and requests.
+const workingColor = (theme: Theme) => statusMarkColor(theme, agentStateMark("running").tone);
+const AgentRadar = withUnistyles(RadarRing, (theme) => ({ color: workingColor(theme) }));
 const TaskRadar = withUnistyles(RadarRing, (theme) => ({ color: theme.colors.foreground }));
+const WorkingTaskRadar = withUnistyles(RadarRing, (theme) => ({ color: workingColor(theme) }));
 const CalmTaskRadar = withUnistyles(RadarRing, (theme) => ({
   color: theme.colors.foregroundExtraMuted,
 }));
 
 export function StatusRingArc({ variant, tone }: Pick<StatusRingProps, "variant" | "tone">) {
   let Ring = variant === "task" ? TaskRadar : AgentRadar;
+  if (variant === "task" && tone === "working") Ring = WorkingTaskRadar;
   if (variant === "task" && tone === "calm") Ring = CalmTaskRadar;
   return (
     <Ring
@@ -99,7 +109,7 @@ export const rotatorStyles = RNStyleSheet.create({
 });
 
 export const styles = StyleSheet.create((theme) => {
-  const runningColor = getStatusDotColor({ theme, bucket: "running" }) ?? undefined;
+  const runningColor = workingColor(theme);
 
   return {
     frame: {

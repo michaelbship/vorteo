@@ -4,7 +4,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { useInsideWorkspaceHoverCard } from "@/components/workspace-hover-card-scope";
 import type { TodoEntry } from "@/types/stream";
 import { reviewWaitSummary } from "./review-wait";
-import { ReviewWaitHourglass } from "./review-wait-hourglass";
+import { StatusMark } from "@/components/status-mark";
 import { StatusKey } from "@/components/sidebar/status-key";
 
 /** Takes the row's status slot while its idle thread waits on a Review item. */
@@ -29,7 +29,7 @@ export function ReviewWaitIndicator({
           accessibilityLabel={`${summary.heading}: ${summary.rows.map((row) => row.title).join(", ")}`}
           testID="workspace-status-indicator-review"
         >
-          <ReviewWaitHourglass muted={muted} />
+          <StatusMark state="waiting" tone={muted ? "calm" : undefined} />
         </View>
       </TooltipTrigger>
       <TooltipContent maxWidth={360}>

@@ -226,9 +226,8 @@ const darkStatusTints = statusTints(darkStatusColors, "29"); // 16%
 // blue manages 0.116 — so the set stops reading as one family and green wins. Red running out
 // of chroma as lightness climbs is what caps the dark band at L=0.72; higher turns the failed
 // dot pink, and the light band pastels out the same way just above its own cap. Running is blue
-// at hue 250, clear of
-// identity-colors' blue at 256.6 so a blue host badge and a working dot on the same row do not
-// read as related.
+// at hue 250, clear of identity-colors' blue at 256.6. It is no longer a status: Working marks are
+// grey (see statusMarkColor), and the hue survives as a chart and meter accent.
 const lightStatusDotColors = {
   // L=0.62, chroma 90% of gamut max
   statusDotSuccess: "#299f51",
