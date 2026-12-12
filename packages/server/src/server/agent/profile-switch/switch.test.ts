@@ -16,6 +16,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
 import { SwitchHistoryStore } from "./history-store.js";
+import { formatSwitchInstructions } from "./context.js";
 import { insertCarriedSwitchMarkers, splitCarriedSwitches } from "./history.js";
 import { createTestLogger } from "../../../test-utils/test-logger.js";
 import { resolveAndValidateCreateAgentMode } from "../create-agent-mode.js";
@@ -306,10 +307,14 @@ class FakeClient implements AgentClient {
 
 class TestSwitchHistory extends SwitchHistoryStore {
   beforeWrite?: () => Promise<void>;
+  testMaxBytes?: number;
 
-  override async writeSegment(...args: Parameters<SwitchHistoryStore["writeSegment"]>) {
+  override async writeSegment(
+    agentId: string,
+    input: Parameters<SwitchHistoryStore["writeSegment"]>[1],
+  ) {
     await this.beforeWrite?.();
-    return super.writeSegment(...args);
+    return super.writeSegment(agentId, { ...input, maxBytes: this.testMaxBytes ?? input.maxBytes });
   }
 }
 
@@ -1268,7 +1273,7 @@ type CarryOutcome =
   | "declined"
   | "resume failed"
   | "held by another thread";
-const EARLIER_SWITCH = "This thread moved from A to B, with earlier context.";
+const EARLIER_SWITCH = formatSwitchInstructions({ from: "A", to: "B", context: "earlier context" });
 const RECORDED = "recorded: user_message:\nfix the parser\n\nassistant_message:\nparser fixed";
 
 /**
@@ -1279,12 +1284,20 @@ async function switchWithinFamily(
   outcome: CarryOutcome,
   /** Runs on the source account, after its recorded history and before the switch. */
   beforeSwitch?: (context: Awaited<ReturnType<typeof fixture>>, agentId: string) => Promise<void>,
+  options?: {
+    previousContext: string;
+    targetConfig: Pick<AgentSessionConfig, "systemPrompt" | "profileLaunch" | "featureValues">;
+  },
 ) {
   const context = await fixture();
   const { workdir, storage, codex, manager } = context;
   const second = outcome === "same account" ? codex : context.second;
   const agent = await manager.createAgent(
-    { provider: "codex", cwd: workdir, systemPrompt: `Profile rules.\n\n${EARLIER_SWITCH}` },
+    {
+      provider: "codex",
+      cwd: workdir,
+      systemPrompt: `Profile rules.\n\n${options?.previousContext ?? EARLIER_SWITCH}`,
+    },
     undefined,
     { workspaceId: undefined },
   );
@@ -1319,7 +1332,7 @@ async function switchWithinFamily(
   }
   const createdBefore = second.created.length;
   const switched = await manager.switchAgentProfile(agent.id, {
-    config: { provider: second.provider, cwd: workdir },
+    config: { provider: second.provider, cwd: workdir, ...options?.targetConfig },
     reason: "manual",
     carriedContextChars: 0,
     carryContext: (text) => `recorded: ${text}`,
@@ -1381,6 +1394,65 @@ test.each([
     }
   },
 );
+
+test("a second native carry skips the oversized fallback segment", async () => {
+  const { manager, storage, agent, workdir, second, codex, record, historyDir, cleanup } =
+    await switchWithinFamily("carried");
+  try {
+    second.locateNativeSession = async (handle) => ({
+      handle,
+      home: "/accounts/second",
+      backend: "codex",
+    });
+    codex.carryNativeSession = async ({ handle }) => ({ ...handle, provider: codex.provider });
+    const sessionId = manager.getAgent(agent.id)?.persistence?.sessionId;
+    await manager.appendTimelineItem(agent.id, {
+      type: "assistant_message",
+      text: "x".repeat(4_096),
+    });
+    storage.switchHistory.testMaxBytes = 1_024;
+    let writes = 0;
+    storage.switchHistory.beforeWrite = async () => {
+      writes += 1;
+    };
+
+    await manager.switchAgentProfile(agent.id, {
+      config: { provider: codex.provider, cwd: workdir },
+      reason: "manual",
+      carriedContextChars: 0,
+    });
+    await manager.flush();
+    const latest = (await storage.get(agent.id))?.profileSwitches?.at(-1);
+    expect(latest?.marker.nativeSession).toBe(true);
+    expect(codex.resumed.at(-1)?.sessionId).toBe(sessionId);
+    expect(writes).toBe(1);
+    const file = `${latest?.marker.switchId}.segment.jsonl`;
+    expect(readdirSync(historyDir)).toEqual([file]);
+    const events = readFileSync(join(historyDir, file), "utf8")
+      .trim()
+      .split("\n")
+      .slice(1)
+      .map((line) => JSON.parse(line).item);
+    expect(events).toEqual([record.marker, latest?.marker]);
+
+    // If the carry is declined, the limit still protects the saved thread.
+    second.carryNativeSession = async () => null;
+    await expect(
+      manager.switchAgentProfile(agent.id, {
+        config: { provider: second.provider, cwd: workdir },
+        reason: "manual",
+        carriedContextChars: 0,
+      }),
+    ).rejects.toThrow("history since its last switch is too large");
+    expect(second.created).toEqual([]);
+    expect((await storage.get(agent.id))?.provider).toBe(codex.provider);
+    expect((await storage.get(agent.id))?.profileSwitches?.at(-1)).toEqual(latest);
+    expect(readdirSync(historyDir)).toEqual([file]);
+  } finally {
+    await manager.flush();
+    cleanup();
+  }
+});
 
 test.each(["carried", "declined"] as const)(
   "reloads and later switches keep every row once after a %s session",
@@ -1688,6 +1760,109 @@ test("a same-account profile switch keeps the failed carry offer on the current 
     cleanup();
   }
 });
+
+test.each([false, true])(
+  "recorded-context recovery keeps the thread settings despite a stale request (restart first: %s)",
+  async (restart) => {
+    const standing = "This thread moved from the legacy test harness. Keep validation offline.";
+    const previousContext = formatSwitchInstructions({
+      from: "first account",
+      to: "second\naccount",
+      context: "older context fixture",
+    });
+    const profileLaunch = {
+      profile: {
+        id: "edited-profile",
+        name: "Original profile",
+        provider: "codex-second",
+        model: "original-model",
+      },
+    };
+    const {
+      manager: original,
+      storage,
+      workdir,
+      agent,
+      second,
+      record,
+      switched,
+      cleanup,
+    } = await switchWithinFamily("carried", undefined, {
+      previousContext,
+      targetConfig: { systemPrompt: standing, profileLaunch, featureValues: { fast: true } },
+    });
+    let manager = original;
+    const owner = await ownerQueue(manager, storage, workdir);
+    try {
+      expect(switched.config.systemPrompt).toContain(previousContext);
+      second.script.outcomes.push({ fail: "invalid_encrypted_content" });
+      await owner.send(agent.id, "try the carried session");
+      await manager.setAgentMode(agent.id, "acceptEdits");
+      await manager.setAgentModel(agent.id, "current-model");
+      await manager.setAgentThinkingOption(agent.id, "high");
+      if (restart) {
+        await manager.closeAgent(agent.id);
+        await manager.flush();
+        const persisted = await storage.get(agent.id);
+        if (!persisted) throw new Error("Missing saved thread");
+        // The last observed feature value takes precedence over the launch configuration.
+        await storage.upsert({
+          ...persisted,
+          features: [{ type: "toggle", id: "fast", label: "Fast", value: false }],
+        });
+        manager = new AgentManager({
+          clients: { "codex-second": second },
+          providerDefinitions: {
+            "codex-second": { enabled: true, derivedFromProviderId: "codex" },
+          },
+          registry: storage,
+          logger: createTestLogger(),
+        });
+      }
+      const result = await switchAgentProfileCommand(
+        {
+          ...switchDependencies(manager, storage),
+          getAgentProfiles: () => [
+            {
+              id: "edited-profile",
+              name: "Edited profile",
+              provider: second.provider,
+              modeId: "bypassPermissions",
+              model: "old-model",
+              thinkingOptionId: "low",
+            },
+          ],
+        },
+        {
+          agentId: agent.id,
+          provider: second.provider,
+          profileId: "edited-profile",
+          model: "old-model",
+          thinkingOptionId: "low",
+          recordedContext: true,
+          expectedSwitchId: record.marker.switchId,
+        },
+        { includeResult: true },
+      );
+      expect(result.outcome).toBe("switched");
+      expect(second.created.at(-1)).toMatchObject({
+        provider: second.provider,
+        modeId: "acceptEdits",
+        model: "current-model",
+        thinkingOptionId: "high",
+        featureValues: { fast: !restart },
+        profileLaunch,
+      });
+      const replacement = second.created.at(-1);
+      expect(replacement?.systemPrompt).toContain(standing);
+      expect(replacement?.systemPrompt).not.toContain("older context fixture");
+    } finally {
+      owner.queue.close();
+      await manager.flush();
+      cleanup();
+    }
+  },
+);
 
 test.each([false, true])(
   "choosing recorded context after a failed carried turn leaves what a declined carry leaves (daemon restart first: %s)",

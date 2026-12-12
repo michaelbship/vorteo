@@ -17,17 +17,43 @@ export function readRecordedContext(items: readonly AgentTimelineItem[]): string
 }
 
 const INSTRUCTIONS_OPENING = "This thread moved from ";
+const INSTRUCTIONS_END =
+  ", and you are continuing it in a new session. " +
+  "Attachments, tool results and provider-private state from the earlier session were not carried over. " +
+  "The thread's goal, checklist, journal and open questions remain available through Vorteo tools. " +
+  "Review the working tree before changing anything, and ask for missing context when necessary.";
+const CONTEXT_OPENING =
+  ` The recorded context below holds up to ${MAX_MESSAGES} recent messages from the earlier session.\n\n` +
+  "<recorded-context>\n";
+const CONTEXT_END = "\n</recorded-context>";
 
-/**
- * The instructions an earlier switch left in a system prompt: its last part, from their
- * opening to the end. A carried native session holds no history from before that switch, so
- * it keeps them.
- */
-export function readCarriedInstructions(systemPrompt: string | undefined): string | undefined {
-  if (!systemPrompt) return undefined;
-  if (systemPrompt.startsWith(INSTRUCTIONS_OPENING)) return systemPrompt;
-  const start = systemPrompt.indexOf(`\n\n${INSTRUCTIONS_OPENING}`);
-  return start < 0 ? undefined : systemPrompt.slice(start + 2);
+/** Find a recognizable generated handoff at the end of the system prompt. */
+function carriedInstructionsStart(prompt: string): number {
+  let end = prompt.indexOf(INSTRUCTIONS_END);
+  while (end >= 0) {
+    const tail = prompt.slice(end + INSTRUCTIONS_END.length);
+    if (!tail || (tail.startsWith(CONTEXT_OPENING) && tail.endsWith(CONTEXT_END))) {
+      const separator = prompt.lastIndexOf(`\n\n${INSTRUCTIONS_OPENING}`, end);
+      const opening = separator < 0 ? 0 : separator + 2;
+      if (prompt.startsWith(INSTRUCTIONS_OPENING, opening)) return opening;
+    }
+    end = prompt.indexOf(INSTRUCTIONS_END, end + INSTRUCTIONS_END.length);
+  }
+  return -1;
+}
+
+/** A native carry retains the earlier handoff, which is absent from the native history. */
+export function readCarriedInstructions(prompt: string | undefined): string | undefined {
+  if (!prompt) return undefined;
+  const start = carriedInstructionsStart(prompt);
+  return start < 0 ? undefined : prompt.slice(start);
+}
+
+/** A new session replaces the earlier handoff and keeps the standing instructions. */
+export function withoutRecordedContext(prompt: string | undefined): string | undefined {
+  if (!prompt) return prompt;
+  const start = carriedInstructionsStart(prompt);
+  return start < 0 ? prompt : prompt.slice(0, Math.max(0, start - 2)) || undefined;
 }
 
 export interface SwitchInstructionsInput {
@@ -41,14 +67,6 @@ export interface SwitchInstructionsInput {
  * turn and the context stays out of the visible conversation.
  */
 export function formatSwitchInstructions({ from, to, context }: SwitchInstructionsInput): string {
-  const intro =
-    `${INSTRUCTIONS_OPENING}${from} to ${to}, and you are continuing it in a new session. ` +
-    `Attachments, tool results and provider-private state from the earlier session were not carried over. ` +
-    `The thread's goal, checklist, journal and open questions remain available through Vorteo tools. ` +
-    `Review the working tree before changing anything, and ask for missing context when necessary.`;
-  if (!context) return intro;
-  return (
-    `${intro} The recorded context below holds up to ${MAX_MESSAGES} recent messages from the earlier session.\n\n` +
-    `<recorded-context>\n${context}\n</recorded-context>`
-  );
+  const intro = `${INSTRUCTIONS_OPENING}${from} to ${to}${INSTRUCTIONS_END}`;
+  return context ? `${intro}${CONTEXT_OPENING}${context}${CONTEXT_END}` : intro;
 }

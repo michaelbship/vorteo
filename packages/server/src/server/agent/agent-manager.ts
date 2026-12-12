@@ -5585,7 +5585,9 @@ export class AgentManager {
           agentId,
           sourceProvider: source.config.provider,
           target: client,
-          persistence: existing ? existing.persistence : input.storedSource?.record.persistence,
+          persistence: existing
+            ? (existing.session.describePersistence() ?? existing.persistence)
+            : input.storedSource?.record.persistence,
           launchEnv: existing?.launchEnv,
         });
     const launchContext = await this.buildLaunchContext(
@@ -5650,13 +5652,15 @@ export class AgentManager {
         },
       };
     };
-    const plan = planSwitch(false);
-    // The record only references this history once registration commits the switch. It is
-    // written even when the native session may be carried, so a failed carry can still fall
-    // back after the source closes; a successful carry leaves it an orphan, pruned below.
-    const previousSwitchId =
-      splitCarriedSwitches(source.profileSwitches).retained?.marker.switchId ?? null;
-    await this.writeProfileSwitchSegment(agentId, sourceRows, previousSwitchId, plan.record);
+    const prepareFallback = async () => {
+      const plan = planSwitch(false);
+      const previousSwitchId =
+        splitCarriedSwitches(source.profileSwitches).retained?.marker.switchId ?? null;
+      await this.writeProfileSwitchSegment(agentId, sourceRows, previousSwitchId, plan.record);
+      return plan;
+    };
+    // When a new session is the only plan, validate its history before closing the source.
+    const plan = nativeSource ? null : await prepareFallback();
 
     // History and launch preparation yield. Recheck before closing the source; settings
     // setters share this lifecycle lane and resolve their session only after acquiring it.
@@ -5669,6 +5673,7 @@ export class AgentManager {
       source,
       sourceRows,
       plan,
+      prepareFallback,
       native: nativeSource && { source: nativeSource, plan: planSwitch(true) },
       client,
       launchContext,
@@ -5763,8 +5768,9 @@ export class AgentManager {
     existing: LiveManagedAgent | undefined;
     source: Awaited<ReturnType<AgentManager["resolveProfileSwitchSource"]>>["source"];
     sourceRows: AgentTimelineRow[];
-    plan: ProfileSwitchPlan;
-    /** Set when the source's native session can be carried; `plan` then replaces the other. */
+    plan: ProfileSwitchPlan | null;
+    prepareFallback(): Promise<ProfileSwitchPlan>;
+    /** A native carry retains the history itself; only a declined carry needs the fallback. */
     native: { source: NativeSessionLocation; plan: ProfileSwitchPlan } | null;
     client: AgentClient;
     launchContext: AgentLaunchContext;
@@ -5799,7 +5805,7 @@ export class AgentManager {
       this.assertAcceptingAgentRegistrations();
 
       this.paseoToolPolicies.set(agentId, paseoToolPolicy);
-      await this.awaitProviderStart(plan.storedConfig.provider);
+      await this.awaitProviderStart(client.provider);
       if (native) {
         // The source session is closed, so its native history is complete when it is carried.
         const resumed = await this.resumeCarriedSession({
@@ -5814,6 +5820,7 @@ export class AgentManager {
           plan = native.plan;
         }
       }
+      plan ??= await params.prepareFallback();
       session ??= await client.createSession(plan.providerLaunchConfig, launchContext);
       await this.requireExternalMcpSupport(session, plan.providerLaunchConfig, launchContext);
       this.assertAcceptingAgentRegistrations();
