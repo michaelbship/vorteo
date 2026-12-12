@@ -13,7 +13,7 @@ import type { PromptDispatchDisposition } from "../agent/agent-prompt.js";
 import type { AgentPromptInput, AgentTimelineItem } from "../agent/agent-sdk-types.js";
 import type { SessionCredentialKind } from "../authorization/index.js";
 import { withTimeout } from "../../utils/promise-timeout.js";
-import { createExternalProcessEnv } from "../paseo-env.js";
+import { createExternalProcessEnv, type ExternalProcessEnv } from "../paseo-env.js";
 import type { OwnerCommandLedger } from "./owner-command-ledger.js";
 import {
   runOwnerCommand,
@@ -84,6 +84,46 @@ export function admitOwnerCommand(caller: {
 export function ownerCommandEnvOverrides(env: NodeJS.ProcessEnv): Record<string, string> {
   const home = env.VORTEO_OWNER_COMMAND_HOME?.trim();
   return home ? { HOME: home } : {};
+}
+
+/**
+ * A variable whose name has one of these parts holds a credential: PASEO_PASSWORD, provider
+ * keys such as ANTHROPIC_API_KEY, OAuth tokens and GITHUB_PAT.
+ */
+const CREDENTIAL_NAME_PARTS = new Set([
+  "KEY",
+  "APIKEY",
+  "TOKEN",
+  "PAT",
+  "SECRET",
+  "PASSWORD",
+  "PASSWD",
+  "CREDENTIAL",
+  "CREDENTIALS",
+  "COOKIE",
+]);
+
+function isCredentialName(name: string): boolean {
+  return name
+    .toUpperCase()
+    .split(/[^A-Z0-9]+/)
+    .some((part) => CREDENTIAL_NAME_PARTS.has(part));
+}
+
+/**
+ * The daemon's environment without its credentials. The command's output goes to the thread's
+ * agent, so a plain `env` would otherwise hand the daemon password and provider keys to the
+ * model provider. The login shell still loads the owner's own profile.
+ */
+function ownerCommandEnv(
+  daemonEnv: NodeJS.ProcessEnv,
+  overrides: Record<string, string>,
+): ExternalProcessEnv {
+  const env = createExternalProcessEnv(daemonEnv, overrides);
+  for (const name of Object.keys(env)) {
+    if (isCredentialName(name)) delete env[name];
+  }
+  return env;
 }
 
 /** The OS account owner commands run as, for the composer to show before one is sent. */
@@ -478,7 +518,7 @@ export class OwnerCommandService {
       result = await (this.dependencies.run ?? runOwnerCommand)({
         command,
         cwd,
-        env: createExternalProcessEnv(process.env, this.dependencies.envOverrides ?? {}),
+        env: ownerCommandEnv(process.env, this.dependencies.envOverrides ?? {}),
         signal: input.entry.abort.signal,
         onSpawn: (identity) =>
           this.dependencies.ledger
