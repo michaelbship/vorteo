@@ -9742,6 +9742,63 @@ test("after a restart, label resends to a loaded agent save at most once", async
   }
 });
 
+// A team pause that set its message only on saved and broadcast copies left the live agent without
+// it, so the live agent's next save (here a label resend) erased it from storage and every window.
+test("a label resend keeps a team-paused idle worker's pause message", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "paseo-quota-stop-label-resend-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const sessions: SteeringTestSession[] = [];
+  class QuotaClient extends TestAgentClient {
+    override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+      const session = new SteeringTestSession(config);
+      sessions.push(session);
+      return session;
+    }
+  }
+  const manager = new AgentManager({
+    clients: { codex: new QuotaClient() },
+    registry: storage,
+    logger,
+  });
+  try {
+    const root = await manager.createAgent(
+      {
+        provider: "codex",
+        cwd: workdir,
+        profileLaunch: {
+          profile: { id: "team", name: "Team", provider: "codex", maxWorkers: 1 },
+          worker: { id: "worker", name: "Worker", provider: "codex", model: "gpt-5.4" },
+        },
+      },
+      undefined,
+      { workspaceId: undefined },
+    );
+    const idleChild = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+      labels: { [PARENT_AGENT_ID_LABEL]: root.id },
+    });
+    sessions[0].pushEvent({
+      type: "turn_failed",
+      provider: "codex",
+      code: "quota_exhausted",
+      error: "Quota exhausted",
+    });
+    await vi.waitFor(async () =>
+      expect((await storage.get(idleChild.id))?.lastError).toContain("Team paused"),
+    );
+    await manager.flush();
+    expect(manager.getAgent(idleChild.id)?.lastError).toContain("Team paused");
+
+    await manager.setLabels(idleChild.id, { [PARENT_AGENT_ID_LABEL]: root.id });
+    await manager.flush();
+
+    expect((await storage.get(idleChild.id))?.lastError).toContain("Team paused");
+  } finally {
+    await manager.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
 test("detachAgent removes relationship lifecycle labels from a live agent and emits state", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-detach-live-"));
   const storagePath = join(workdir, "agents");

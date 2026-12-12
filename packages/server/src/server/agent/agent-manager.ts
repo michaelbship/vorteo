@@ -2195,8 +2195,10 @@ export class AgentManager {
     // Only worker-profile teams latch: a worker's supervisor, or a supervisor itself.
     if (rootId === failed.id && !hasManagedWorkers(failed.config.profileLaunch)) return;
     const records = (await this.registry?.list()) ?? [];
-    const loadedTeam = this.listAgents().filter((agent) =>
-      isTeammate(agent.labels, agent.id, agent.provider),
+    // The live agents, not listAgents() copies: a pause message set only on a saved copy is erased
+    // from storage and every window by the live agent's next save.
+    const loadedTeam = [...this.agents.values()].filter(
+      (agent) => !agent.internal && isTeammate(agent.labels, agent.id, agent.provider),
     );
     const storedTeam = records.filter((record) =>
       isTeammate(record.labels, record.id, record.provider),
@@ -11446,7 +11448,7 @@ export class AgentManager {
       await registry.applySnapshot(agent, options);
     } catch (error) {
       // The caller usually changed live state and broadcasts only after this save succeeds. A copy
-      // of the live agent (a team pause saves copies) marks it too.
+      // of the live agent marks it too.
       if (this.agents.has(agent.id)) this.stateNotBroadcast.add(agent.id);
       throw error;
     }
