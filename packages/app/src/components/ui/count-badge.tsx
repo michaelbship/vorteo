@@ -40,13 +40,7 @@ export function CountBadge({
       </Text>
     </View>
   );
-  return hint ? (
-    <MarkHint asChild {...hint}>
-      {badge}
-    </MarkHint>
-  ) : (
-    badge
-  );
+  return hint ? <MarkHint {...hint}>{badge}</MarkHint> : badge;
 }
 const styles = StyleSheet.create((theme) => ({
   badge: {

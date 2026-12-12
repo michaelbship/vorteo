@@ -54,10 +54,7 @@ interface TooltipContextValue {
   open: boolean;
   setOpen: (open: boolean) => void;
   triggerRef: React.RefObject<TooltipTriggerElement | null>;
-  /** The tooltip may show at all. */
   enabled: boolean;
-  /** A press or keyboard focus may open it. False where only a hovering mouse may. */
-  interactive: boolean;
   openOnPress: boolean;
   touch: boolean;
   delayDuration: number;
@@ -105,16 +102,6 @@ function isHoverPointer(event: unknown): boolean {
   if (pointerType) return pointerType === "mouse" || pointerType === "pen";
   const type = Reflect.get(source, "type");
   return typeof type === "string" && type.startsWith("mouse");
-}
-
-// Browsers replay a tap as mouse events without a pointer type. Only a pointer event that names
-// a mouse or pen proves a hover on a touch-capable screen.
-function isMousePointer(event: unknown): boolean {
-  if (!event || typeof event !== "object") return false;
-  const native = Reflect.get(event, "nativeEvent");
-  const source = native && typeof native === "object" ? native : event;
-  const pointerType = Reflect.get(source, "pointerType");
-  return pointerType === "mouse" || pointerType === "pen";
 }
 
 function isCallable(fn: unknown): fn is (...args: unknown[]) => void {
@@ -305,10 +292,7 @@ export function Tooltip({
 
   const useTouchInteraction = useTooltipTouchInteraction();
   const active = useRetainedPanelActive();
-  const interactive = active && (useTouchInteraction ? enabledOnMobile : enabledOnDesktop);
-  // A touchscreen laptop, a tablet with a trackpad and a narrow desktop window can all have a
-  // mouse. Its hover still opens desktop tooltips there; a finger opens only the mobile ones.
-  const enabled = interactive || (active && isWeb && useTouchInteraction && enabledOnDesktop);
+  const enabled = active && (useTouchInteraction ? enabledOnMobile : enabledOnDesktop);
   useEffect(() => {
     if (!active && isOpen) setIsOpen(false);
   }, [active, isOpen, setIsOpen]);
@@ -336,12 +320,11 @@ export function Tooltip({
       setOpen: setIsOpen,
       triggerRef,
       enabled,
-      interactive,
       openOnPress: useTouchInteraction,
       touch: useTouchInteraction,
       delayDuration,
     }),
-    [contentId, isOpen, setIsOpen, enabled, interactive, useTouchInteraction, delayDuration],
+    [contentId, isOpen, setIsOpen, enabled, useTouchInteraction, delayDuration],
   );
 
   return <TooltipContext.Provider value={value}>{children}</TooltipContext.Provider>;
@@ -416,13 +399,12 @@ export function TooltipTrigger({
   const handleHoverIn = useCallback(
     (e?: unknown) => {
       if (isCallable(onHoverIn)) onHoverIn(e);
-      const hovering = ctx.interactive ? !ctx.touch || isHoverPointer(e) : isMousePointer(e);
-      if (hovering) {
+      if (!ctx.touch || isHoverPointer(e)) {
         openedByHoverRef.current = true;
         scheduleOpen();
       }
     },
-    [onHoverIn, scheduleOpen, ctx.touch, ctx.interactive],
+    [onHoverIn, scheduleOpen, ctx.touch],
   );
 
   const handleHoverOut = useCallback(
@@ -456,9 +438,7 @@ export function TooltipTrigger({
   const handlePress = useCallback(
     (e: unknown) => {
       if (isCallable(onPress)) onPress(e);
-      if (!ctx.interactive || disabled) {
-        // A mouse hover opened it; pressing the control puts the label away.
-        if (ctx.open) close();
+      if (!ctx.enabled || disabled) {
         return;
       }
       if (ctx.openOnPress) {

@@ -24,13 +24,7 @@ export function DiffStat({ additions, deletions, testID, hideZero = false, hint 
       )}
     </View>
   );
-  return hint ? (
-    <MarkHint asChild {...hint}>
-      {stat}
-    </MarkHint>
-  ) : (
-    stat
-  );
+  return hint ? <MarkHint {...hint}>{stat}</MarkHint> : stat;
 }
 
 const styles = StyleSheet.create((theme) => ({

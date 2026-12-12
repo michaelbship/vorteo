@@ -183,18 +183,16 @@ export function GlobalCard({
   const position = shownOrdered.indexOf(kind);
   const previousKind = position > 0 ? shownOrdered[position - 1] : undefined;
   const showTopCutLine = previousKind !== undefined && scrolling.has(previousKind);
-  const countHint = useMemo(() => ({ label: countLabel }), [countLabel]);
   const badge = useMemo(
     () => (
       <CountBadge
         count={count}
         label={String(count)}
         accessibilityLabel={countLabel}
-        hint={countHint}
         testID={`${testID}-count`}
       />
     ),
-    [count, countLabel, countHint, testID],
+    [count, countLabel, testID],
   );
   const { height: windowHeight } = useWindowDimensions();
   const dragged = useDraggedCardHeight(testID);

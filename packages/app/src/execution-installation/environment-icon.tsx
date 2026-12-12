@@ -4,11 +4,6 @@ import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 import { findInstallationEnvironment, readExecutionInstallation } from "./policy";
 import { useSidebarRowTone } from "@/components/sidebar/row-tone";
-import { MarkHint } from "@/components/ui/mark-hint";
-import {
-  RUNS_IN_CONTAINER_EXPLANATION,
-  RUNS_ON_HOST_EXPLANATION,
-} from "@/components/sidebar/explanations";
 
 const ThemedBox = withUnistyles(Box);
 const ThemedMonitor = withUnistyles(Monitor);
@@ -32,10 +27,7 @@ export function ExecutionEnvironmentIcon({
   size = ICON_SIZE.sm,
   keyBackdrop = "surface2",
   columnWidth,
-  explain = false,
 }: {
-  /** Say what the icon means on hover. Off inside menus and buttons that already name it. */
-  explain?: boolean;
   serverId: string | null;
   hostOnly?: boolean;
   muted?: boolean;
@@ -54,17 +46,7 @@ export function ExecutionEnvironmentIcon({
   let palette = neutral;
   if (color === "muted") palette = mutedColor;
   else if (muted || tone === "calm") palette = subdued;
-  const glyph = environmentGlyph(kind, size, palette, keyBackdrop);
-  const icon = explain ? (
-    <MarkHint
-      asChild
-      {...(kind === "container" ? RUNS_IN_CONTAINER_EXPLANATION : RUNS_ON_HOST_EXPLANATION)}
-    >
-      {glyph}
-    </MarkHint>
-  ) : (
-    glyph
-  );
+  const icon = environmentGlyph(kind, size, palette, keyBackdrop);
   return columnWidth ? <View style={[styles.column, { width: columnWidth }]}>{icon}</View> : icon;
 }
 

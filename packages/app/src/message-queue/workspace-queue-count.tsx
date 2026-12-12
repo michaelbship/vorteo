@@ -1,5 +1,4 @@
 import { useEffect } from "react";
-import { queuedMessagesExplanation } from "@/components/sidebar/explanations";
 import { useFetchQueries } from "@/data/query";
 import { useShallow } from "zustand/shallow";
 import { useSessionStore } from "@/stores/session-store";
@@ -55,7 +54,6 @@ export function WorkspaceQueueCount({
     <SidebarCountBadge
       label={`Q${count}`}
       accessibilityLabel={`${count} queued messages`}
-      hint={queuedMessagesExplanation(count)}
       testID={`workspace-queue-count-${serverId}-${workspaceId}`}
     />
   );

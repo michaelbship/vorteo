@@ -1211,7 +1211,7 @@ function ProjectTaskSummaryView({
         additions={summary.additions}
         deletions={summary.deletions}
         hideZero
-        hint={diffStatExplanation(summary.additions, summary.deletions, "project")}
+        hint={diffStatExplanation(summary.additions, summary.deletions)}
       />
       {summary.count > 0 && (
         <SidebarCountBadge
@@ -4116,7 +4116,10 @@ const styles = StyleSheet.create((theme) => ({
     flexShrink: 0,
   },
   calmTitle: { color: theme.colors.foregroundExtraMuted },
-  calmTrailing: { opacity: SIDEBAR_CALM_OPACITY },
+  calmTrailing: {
+    opacity: SIDEBAR_CALM_OPACITY,
+    _web: { "_has(:focus-visible)": { opacity: 1 } },
+  },
   projectTitle: {
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.base,

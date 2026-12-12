@@ -1,9 +1,8 @@
-import { WorkspaceStatusLine } from "./factory-status";
-import { useTranslation } from "react-i18next";
-import { MarkHint } from "@/components/ui/mark-hint";
 import { StatusHint } from "./status-key";
 import { getStatusBucketLabel } from "@/hooks/sidebar-status-view-model";
-import { PINNED_EXPLANATION, STATUS_EXPLANATION, WORKSPACE_BUSY_EXPLANATION } from "./explanations";
+import { STATUS_EXPLANATION, WORKSPACE_BUSY_EXPLANATION } from "./explanations";
+import { WorkspaceStatusLine } from "./factory-status";
+import { useTranslation } from "react-i18next";
 import { useProjectFactory } from "./factory-instructions";
 import { useSidebarWidth } from "./sidebar-width";
 import { TrailingActionScrim } from "@/components/ui/trailing-action-scrim";
@@ -594,11 +593,9 @@ export function SidebarWorkspaceTrailingDetails({
     <View style={styles.trailingDetails}>
       <View style={groupStyle}>
         {showPinMarker ? (
-          <MarkHint asChild {...PINNED_EXPLANATION}>
-            <View testID={`sidebar-workspace-pin-marker-${workspace.workspaceKey}`}>
-              <ThemedPin size={ICON_SIZE.sm} uniProps={foregroundMutedColorMapping} />
-            </View>
-          </MarkHint>
+          <View testID={`sidebar-workspace-pin-marker-${workspace.workspaceKey}`}>
+            <ThemedPin size={ICON_SIZE.sm} uniProps={foregroundMutedColorMapping} />
+          </View>
         ) : null}
         <WorkspaceActivityBadges
           serverId={workspace.serverId}
@@ -618,7 +615,6 @@ export function SidebarWorkspaceTrailingDetails({
         <ExecutionEnvironmentIcon
           serverId={workspace.serverId}
           hostOnly
-          explain
           columnWidth={SIDEBAR_TRAILING_ICON_SLOT}
         />
         <WorkspaceLifecycleIndicators

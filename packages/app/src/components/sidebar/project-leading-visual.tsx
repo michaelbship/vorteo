@@ -1,3 +1,4 @@
+import { StatusHint } from "./status-key";
 import { ICON_SIZE } from "@/styles/theme";
 import { View, type ViewStyle } from "react-native";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
@@ -6,6 +7,7 @@ import { CircleAlert } from "lucide-react-native";
 import { SidebarLeadingSlot, type SidebarDisclosure } from "./leading-slot";
 import { useTranslation } from "react-i18next";
 import { ProjectIconView } from "@/components/project-icon-view";
+import { foldExplanation, STATUS_EXPLANATION, WORKSPACE_BUSY_EXPLANATION } from "./explanations";
 import { getStatusBucketLabel } from "@/hooks/sidebar-status-view-model";
 import { densityIconBox } from "@/styles/density";
 import type { Theme } from "@/styles/theme";
@@ -24,9 +26,6 @@ import {
 import { StatusRing } from "@/components/status-ring";
 import { getStatusRingOffset } from "@/components/status-ring/geometry";
 import type { SidebarSurfaceBackdrop } from "@/styles/surface-backdrop";
-import { MarkHint } from "@/components/ui/mark-hint";
-import { StatusHint } from "./status-key";
-import { STATUS_EXPLANATION, foldExplanation } from "./explanations";
 import { followRowSurface } from "@/styles/hover";
 
 // Every surfaced status shares one badge shell, so the badge never changes size or position
@@ -88,7 +87,7 @@ export function ProjectLeadingVisual({
   // Pointing at a folded project hides its status badge behind the arrow, so the arrow says it.
   const inside =
     chevron === "expand" && statusBucket && statusBucket !== "done"
-      ? `${getStatusBucketLabel(statusBucket, t)}: a workspace inside.`
+      ? `Workspace status: ${getStatusBucketLabel(statusBucket, t)}.`
       : undefined;
   return (
     <SidebarLeadingSlot
@@ -175,20 +174,13 @@ export function ProjectStatusIndicator({
       </View>
     </View>
   );
-  if (!explain) return visual;
-  if (!badgeBucket) {
-    return (
-      <MarkHint asChild label={displayName}>
-        {visual}
-      </MarkHint>
-    );
-  }
+  if (!explain || !badgeBucket) return visual;
   return (
     <StatusHint
       asChild
       state={badgeBucket}
       label={`${getStatusBucketLabel(badgeBucket, t)} · ${displayName}`}
-      description={STATUS_EXPLANATION[badgeBucket]}
+      description={loading ? WORKSPACE_BUSY_EXPLANATION : STATUS_EXPLANATION[badgeBucket]}
     >
       {visual}
     </StatusHint>
