@@ -627,3 +627,71 @@ describe("a stored workspace default account", () => {
     expect((await createRequest()).config).not.toHaveProperty("accountChosenByOwner");
   });
 });
+
+// Since 11 December (886d0ec6) an account has no default profile of its own: a stored one is
+// ignored, and an account starts on the library's one default profile when it fits, else the
+// first profile that fits. The profile used last still wins whenever it applies.
+describe("a stored per-account default profile", () => {
+  const FABLE = "shared-profile/claude/fable-h";
+  const PLANNER = "shared-profile/claude/planner";
+  const library = env.profiles;
+  /** The library with Planner marked as its one default profile. */
+  const withPlannerDefault = () =>
+    library.map((profile) => (profile.id === PLANNER ? { ...profile, isDefault: true } : profile));
+
+  afterEach(() => {
+    env.profiles = library;
+  });
+
+  test("pressing the account lands on the library's default profile, not the stored one", async () => {
+    env.profiles = withPlannerDefault();
+    env.settings = {
+      workspaceDefaults: { account: null, profilesByAccount: { "claude-work": FABLE } },
+    };
+    await mountDraft("draft:account-profile");
+    await expect.poll(() => latest?.composerState?.selectedProvider).toBeTruthy();
+    await page.getByTestId("preset-account-claude-work").click();
+    await expect.poll(() => composer().selectedProvider).toBe("claude-work");
+    await expect.poll(() => composer().selectedProfileId).toBe(PLANNER);
+    expect(composer().accountChosenByOwner).toBe(true);
+    const request = await createRequest();
+    expect(request.config).toMatchObject({ provider: "claude-work", profileId: PLANNER });
+  });
+
+  test("with no library default, pressing the account lands on the first profile that fits", async () => {
+    env.settings = {
+      workspaceDefaults: { account: null, profilesByAccount: { "claude-work": PLANNER } },
+    };
+    await mountDraft("draft:account-profile");
+    await expect.poll(() => latest?.composerState?.selectedProvider).toBeTruthy();
+    await page.getByTestId("preset-account-claude-work").click();
+    await expect.poll(() => composer().selectedProvider).toBe("claude-work");
+    await expect.poll(() => composer().selectedProfileId).toBe(FABLE);
+  });
+
+  test("a draft on an account with no profile chosen starts on the library's default profile", async () => {
+    env.profiles = withPlannerDefault();
+    env.settings = {
+      workspaceDefaults: { account: null, profilesByAccount: { "claude-work": FABLE } },
+    };
+    // The last-used account fills the account in, with no profile.
+    env.formPreferences = { provider: "claude-work" };
+    await mountDraft("draft:account-profile");
+    await expect.poll(() => latest?.composerState?.selectedProfileId).toBe(PLANNER);
+    expect(composer().selectedProvider).toBe("claude-work");
+  });
+
+  test("the profile used last still wins over the library's default", async () => {
+    env.profiles = withPlannerDefault();
+    env.settings = { workspaceDefaults: { account: null, profilesByAccount: {} } };
+    await mountDraft("draft:first");
+    await expect.poll(() => latest?.composerState?.selectedProvider).toBeTruthy();
+    await page.getByTestId("preset-account-claude-work").click();
+    await page.getByTestId(`preset-row-${FABLE}`).click();
+    await expect.poll(() => composer().selectedProfileId).toBe(FABLE);
+    await createRequest();
+    await expect.poll(() => env.lastUsed).toMatchObject({ overall: FABLE });
+    await nextDraft("draft:second");
+    await expect.poll(() => composer().selectedProfileId).toBe(FABLE);
+  });
+});
