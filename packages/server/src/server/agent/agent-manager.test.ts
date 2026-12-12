@@ -3299,6 +3299,15 @@ test("a usage limit holds a standalone thread for its reset without pausing it",
       }),
     );
     expect(stops).toEqual([{ provider: "claude", error: "You've hit your session limit" }]);
+    await vi.waitFor(() =>
+      expect(manager.getTimeline(agent.id)).toContainEqual(
+        expect.objectContaining({
+          type: "assistant_message",
+          text: expect.stringMatching(/^\[System Error\]/),
+          messageId: expect.stringMatching(/^system-error-[0-9a-f-]{36}$/),
+        }),
+      ),
+    );
     expect(manager.getAgent(agent.id)?.config.quotaPausedAt).toBeUndefined();
     expect(() => manager.assertQuotaNotPaused(agent.id)).not.toThrow();
     expect(await manager.usageLimitedUntil("claude")).toBe(
@@ -11975,7 +11984,11 @@ test.each([
         clientMessageId: "rejected-prompt",
         messageId: "rejected-prompt",
       },
-      { type: "assistant_message", text: "[System Error] Invalid request: missing field `text`" },
+      {
+        type: "assistant_message",
+        text: "[System Error] Invalid request: missing field `text`",
+        messageId: expect.stringMatching(/^system-error-/),
+      },
     ],
   },
   {

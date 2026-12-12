@@ -3,7 +3,7 @@ import type { AgentTimelineItem, ToolCallDetail } from "./agent-sdk-types.js";
 import { timelineItemIdentity } from "@getpaseo/protocol/timeline-identity";
 
 import type { AgentTimelineRow } from "./agent-timeline-store-types.js";
-import { isUsageLimitStopRowText } from "./quota-error.js";
+import { isSystemErrorRow } from "./system-error-row.js";
 
 export type TimelineProjectionMode = "canonical" | "projected";
 
@@ -263,13 +263,11 @@ function mergeAssistantChunks(entries: readonly WorkingEntry[]): WorkingEntry[] 
       { type: "assistant_message" }
     >;
     const entryAssistant = entry.item as Extract<AgentTimelineItem, { type: "assistant_message" }>;
-    const hasUsageLimitStop =
-      isUsageLimitStopRowText(previousAssistant.text) ||
-      isUsageLimitStopRowText(entryAssistant.text);
+    const hasSystemError = isSystemErrorRow(previousAssistant) || isSystemErrorRow(entryAssistant);
     const differentMessages =
       entryAssistant.messageId !== undefined &&
       previousAssistant.messageId !== entryAssistant.messageId;
-    if (hasUsageLimitStop || differentMessages) {
+    if (hasSystemError || differentMessages) {
       output.push(entry);
       continue;
     }

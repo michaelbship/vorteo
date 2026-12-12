@@ -16,7 +16,7 @@ import type {
   AgentStreamEventPayload,
 } from "@getpaseo/protocol/messages";
 import type { AttachmentMetadata } from "@/attachments/types";
-import { isQuotaExhaustionMessage } from "@/agent-stream/quota-notice";
+import { isSystemErrorRow } from "@/agent-stream/quota-notice";
 import { extractTaskEntriesFromToolCall } from "../utils/tool-call-parsers";
 
 /**
@@ -1036,14 +1036,15 @@ function appendUserMessage(
   return upsertUserMessage(state, nextItem);
 }
 
+// Older daemons and saved switch history can contain stop rows without message IDs.
 function canAppendAssistantChunk(
   item: StreamItem | undefined,
-  incoming: { messageId: string | undefined; isUsageLimitStop: boolean },
+  incoming: { messageId: string | undefined; isSystemError: boolean },
 ): item is AssistantMessageItem {
   return (
     item?.kind === "assistant_message" &&
-    !incoming.isUsageLimitStop &&
-    !isQuotaExhaustionMessage(item.text) &&
+    !incoming.isSystemError &&
+    !isSystemErrorRow(item) &&
     (incoming.messageId === undefined || item.messageId === incoming.messageId)
   );
 }
@@ -1063,7 +1064,7 @@ function appendAssistantMessage(
   }
 
   const last = state[state.length - 1];
-  const incoming = { messageId, isUsageLimitStop: isQuotaExhaustionMessage(chunk) };
+  const incoming = { messageId, isSystemError: isSystemErrorRow({ text: chunk, messageId }) };
   if (canAppendAssistantChunk(last, incoming)) {
     const updated: AssistantMessageItem = {
       ...last,

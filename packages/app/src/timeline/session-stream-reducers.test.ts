@@ -3323,6 +3323,33 @@ describe("processTimelineResponse", () => {
     expect(result.cursor).toBe(existingCursor);
   });
 
+  it("keeps a legacy system error separate across the older-page prepend boundary", () => {
+    const stop = "[System Error] The provider connection closed.";
+    const reply = "The connection is back.";
+    const currentTail = [
+      {
+        ...makeAssistantItem(reply),
+        timelineCursor: { epoch: "epoch-1", seq: 3 },
+      },
+    ];
+
+    const result = processTimelineResponse({
+      ...baseTimelineInput,
+      currentTail,
+      currentCursor: { epoch: "epoch-1", startSeq: 3, endSeq: 3 },
+      payload: {
+        ...baseTimelineInput.payload,
+        direction: "before",
+        epoch: "epoch-1",
+        startCursor: { seq: 1 },
+        endCursor: { seq: 2 },
+        entries: [makeTimelineEntry(1, "Starting the check."), makeTimelineEntry(2, stop)],
+      },
+    });
+
+    expect(getAssistantTexts(result.tail)).toEqual(["Starting the check.", stop, reply]);
+  });
+
   it("merges assistant chunks across the older-page prepend boundary", () => {
     const currentTail = [
       {

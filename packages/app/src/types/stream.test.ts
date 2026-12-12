@@ -2635,3 +2635,67 @@ describe("replaceWithCanonicalStream multi-segment assistant ID uniqueness", () 
     );
   });
 });
+
+describe("daemon stop rows when a thread is rebuilt", () => {
+  type TimelineEvent = Extract<AgentStreamEventPayload, { type: "timeline" }>;
+  const hydrate = (items: TimelineEvent["item"][], source: "canonical" | "live") =>
+    hydrateStreamState(
+      items.map((item, index) => ({
+        event: { type: "timeline", provider: "claude", item },
+        timestamp: new Date(1_000 * index),
+        timelineCursor: { epoch: "epoch", seq: index + 1 },
+      })),
+      { source },
+    );
+  const texts = (rows: StreamItem[]) =>
+    rows.map((row) =>
+      row.kind === "assistant_message" || row.kind === "user_message" ? row.text : row.kind,
+    );
+  const reply = {
+    type: "assistant_message",
+    text: "I fixed the first two findings.",
+    messageId: "reply-1",
+  } as const;
+  const stop = {
+    type: "assistant_message",
+    text: "[System Error] The provider connection closed.",
+  } as const;
+  const followUp = { type: "assistant_message", text: "The connection is back." } as const;
+  const prompt = { type: "user_message", text: "Please retry." } as const;
+
+  it("keeps a legacy stop separate between adjacent assistant messages on reload", () => {
+    expect(texts(hydrate([reply, stop, followUp], "canonical"))).toEqual([
+      reply.text,
+      stop.text,
+      followUp.text,
+    ]);
+  });
+
+  it("keeps a follow-up after an intervening user message out of a legacy stop", () => {
+    expect(texts(hydrate([reply, stop, prompt, followUp], "live"))).toEqual([
+      reply.text,
+      stop.text,
+      prompt.text,
+      followUp.text,
+    ]);
+  });
+
+  it("keeps a legacy stop after an intervening user message out of the preceding reply", () => {
+    expect(texts(hydrate([reply, prompt, stop], "live"))).toEqual([
+      reply.text,
+      prompt.text,
+      stop.text,
+    ]);
+  });
+
+  it.each([
+    { position: "start", chunks: ["[System Error] is what the daemon", " wrote."] },
+    {
+      position: "middle",
+      chunks: ["The log said ", "[System Error] connection reset", " in a test."],
+    },
+  ])("joins identified reply chunks that quote the marker at the $position", ({ chunks }) => {
+    const items = chunks.map((text) => ({ ...reply, text }));
+    expect(texts(hydrate(items, "canonical"))).toEqual([chunks.join("")]);
+  });
+});
