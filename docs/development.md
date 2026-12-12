@@ -685,7 +685,7 @@ npm run build:app-deps     # highlight, client build, plugin, then expo-two-way-
 
 Use `npm run build:server` whenever you have changed any daemon/server-facing package and need clean cross-package types or runtime behavior.
 
-The Host release installer runs `build:server` before `build:app-deps:after-server` and `build:daemon-web-ui:after-app-deps`. The server build compiles protocol, Relay, client, highlight and plugin. Keep app-only dependencies in both app dependency targets. The web targets share the same Expo export.
+The Host release installer runs `build:server` before `build:app-deps:after-server` and `build:daemon-web-ui:after-app-deps`. The server build compiles protocol, Relay, client, highlight and plugin. Keep app-only dependencies in both app dependency targets. The web targets share the same Expo export. Approved Host source updates can reuse these outputs when both the configured preparer and the target snapshot support it. See [reviewed source updates](execution-installation.md#reviewed-source-updates).
 
 The app Metro config disables Watchman and uses Metro's node crawler for exports. Keep that invariant unless you have verified production app exports on machines with and without Watchman installed; distro Watchman builds can differ in capabilities and change Metro's crawl behavior.
 
