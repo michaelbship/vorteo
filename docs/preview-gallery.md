@@ -15,6 +15,10 @@ Publish built output, not a project directory. A directory is copied up to 300 M
 
 A preview is visible only in the workspace it was published in. The Previews card opens on **This thread**, the previews this thread published; **This workspace** shows every thread's previews in the same workspace. The daemon applies this, not only the card: it sends a card nothing from another workspace, the owner's actions from one workspace cannot reach another's preview, and `get_preview_feedback` returns only the calling agent's workspace. A thread with no workspace sees only its own previews. The same lineage key in two workspaces is two separate entries with their own version numbers.
 
+## New versions wait for review
+
+A tile in the Artifacts card shows a green Ready to review dot when its newest version is waiting for review. Opening the artifact clears the dot in every thread of the workspace. If the viewer receives a new version while open, it also counts as reviewed. Each device remembers its own review state. The first gallery this device loads for a workspace sets the baseline. Its existing versions stay unmarked.
+
 ## Versions are frozen
 
 Each published version is copied into `$PASEO_HOME/previews/versions/<id>/` and never changes, so a rating always refers to what you saw. A `url` version is the exception: it points at a live page, such as a running preview, and is labeled live.
