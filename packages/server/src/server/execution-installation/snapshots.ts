@@ -36,6 +36,8 @@ import type { ManagedService, ServiceControl } from "./service-control.js";
 
 export const SNAPSHOT_RETENTION = 5;
 
+export class SnapshotBusyError extends Error {}
+
 /** Path segments never copied: package caches rebuild themselves and can be gigabytes. */
 export const SNAPSHOT_EXCLUDED_NAMES: readonly string[] = [".npm", ".cache", ".pnpm-store"];
 
@@ -426,7 +428,7 @@ export function createInstallationSnapshots(input: {
       // while it copies. Capture no longer blocks the event loop, so two can now overlap.
       if (taking)
         return Promise.reject(
-          new Error("A snapshot is already being taken. Try again when it finishes."),
+          new SnapshotBusyError("A snapshot is already being taken. Try again when it finishes."),
         );
       taking = takeOnce(request).finally(() => {
         taking = null;

@@ -1,3 +1,4 @@
+import { createInstallationSnapshots } from "./snapshots.js";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -217,6 +218,101 @@ test("releases an existing Dev wait after disconnection without a replacement", 
   expect(statuses(restarted).status).toBe("succeeded");
   expect(statuses(restarted).steps.at(-1)).toBe("skipped");
   expect(fake.calls).not.toContain("dev-replace sha256:new");
+});
+
+async function deferredUpgrade() {
+  const fake = fakePorts({ devOnline: async () => false });
+  const upgrades = new InstallationUpgrades(journal, fake.ports);
+  const job = await approved(upgrades);
+  fake.finishHost("succeeded");
+  await upgrades.drain();
+  fake.reportCoordinator("succeeded");
+  await upgrades.drain();
+  await upgrades.drain();
+  expect(statuses(upgrades).steps.at(-1)).toBe("skipped");
+  fake.ports.devOnline = async () => true;
+  fake.ports.currentCommit = () => RELEASE_COMMIT;
+  return { ...fake, upgrades, id: job.id };
+}
+
+test("retries deferred Dev after a concurrent snapshot finishes", async () => {
+  const { ports, calls, upgrades } = await deferredUpgrade();
+  const service = createInstallationSnapshots({
+    root: path.join(directory, "snapshots"),
+    sources: () => [],
+    ports: {
+      now: ports.now,
+      exportDocker: async () => undefined,
+      importDocker: async () => undefined,
+    },
+  });
+  ports.snapshotBeforeDev = async () => {
+    await service.take({ reason: "upgrade" });
+  };
+  const first = service.take({ reason: "owner" });
+  await upgrades.drain();
+  await first;
+  expect(calls).not.toContain("dev-build");
+  const recovered = new InstallationUpgrades(journal, ports);
+  await recovered.drain();
+  expect(statuses(recovered).steps.at(-1)).toBe("succeeded");
+  expect(calls.filter((call) => call === "dev-verify")).toHaveLength(1);
+});
+
+test("retains deferred and running Dev across twenty later rejected requests and reloads", async () => {
+  const { ports, calls, upgrades, id } = await deferredUpgrade();
+  ports.resolveRelease = async () => "c".repeat(40);
+  for (let i = 0; i < 21; i++) {
+    const offer = await upgrades.request("release-26.10.3001");
+    upgrades.decide(offer.id, offer.revision, "reject");
+  }
+  let probes = 0;
+  ports.busy = async () => (++probes === 2 ? "busy" : null);
+  expect(journal.read()).toHaveLength(20);
+  const resumed = new InstallationUpgrades(journal, ports);
+  await resumed.drain();
+  expect(resumed.active()?.id).toBe(id);
+  const ready = new InstallationUpgrades(journal, ports);
+  await ready.drain();
+  expect(
+    ready
+      .list()
+      .find((item) => item.id === id)
+      ?.steps.at(-1)?.status,
+  ).toBe("succeeded");
+  expect(calls.filter((call) => call === "dev-verify")).toHaveLength(1);
+});
+
+test.each(["image", "release"] as const)(
+  "does not swap a stale %s after waiting for idle",
+  async (mode) => {
+    const { ports, calls, upgrades } = await deferredUpgrade();
+    ports.prepareDev = async () => mode;
+    let probes = 0;
+    ports.busy = async () => {
+      if (++probes === 2) return "busy";
+      if (probes === 3) ports.currentCommit = () => INSTALLED_COMMIT;
+      return null;
+    };
+    await upgrades.drain();
+    expect(upgrades.active()?.status).toBe("running");
+    const resumed = new InstallationUpgrades(journal, ports);
+    await resumed.drain();
+    expect(
+      calls.some((call) => call.startsWith("dev-replace") || call.startsWith("dev-select")),
+    ).toBe(false);
+    expect(statuses(resumed).steps.at(-1)).toBe("skipped");
+  },
+);
+
+test("abandons catch-up before building if the Host changes during the snapshot", async () => {
+  const { ports, calls, upgrades } = await deferredUpgrade();
+  ports.snapshotBeforeDev = async () => {
+    ports.currentCommit = () => INSTALLED_COMMIT;
+  };
+  await upgrades.drain();
+  expect(calls).not.toContain("dev-build");
+  expect(statuses(upgrades).steps.at(-1)).toBe("skipped");
 });
 
 test("keeps an installer-built Host job and requests it only once", async () => {
@@ -577,6 +673,7 @@ test("a coordinator that restarted while Dev was recreated verifies before repla
       steps: record.steps.map((step, index) =>
         index === 4 ? { ...step, status: "running", detail: "" } : step,
       ),
+      deferredDev: "prepared",
       private: { ...record.private, devReplacing: true },
     },
   ]);

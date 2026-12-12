@@ -1,3 +1,4 @@
+import { SnapshotBusyError } from "./snapshots.js";
 import { cleanupWaitDetail, hostReleaseCleanupDeleting } from "./host-release-retention.js";
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
@@ -83,7 +84,7 @@ type UpgradePrivate = z.infer<typeof UpgradePrivateSchema>;
 // record fields rather than refusing to load the whole journal during rollback.
 const journalFields = {
   private: UpgradePrivateSchema,
-  deferredDev: z.enum(["offline", "resuming"]).optional(),
+  deferredDev: z.enum(["offline", "resuming", "prepared"]).optional(),
 };
 const UpgradeRecordSchema = z.union([
   InstallationUpgradeSchema.omit({ effectiveCommit: true }).extend(journalFields),
@@ -142,6 +143,18 @@ export interface UpgradeJournal {
   write(upgrades: UpgradeRecord[]): void;
 }
 
+// A deferred upgrade can become active again long after its original request.
+// Keep the latest success and active work in their original order within the cap.
+function retainedUpgrades(records: UpgradeRecord[]): UpgradeRecord[] {
+  if (records.length <= RETAINED_UPGRADES) return records;
+  const installed = records.findLast((record) => record.status === "succeeded");
+  const pinned = (record: UpgradeRecord) => record === installed || upgradeIsActive(record);
+  const keep = new Set(records.filter(pinned));
+  for (let index = records.length - 1; index >= 0 && keep.size < RETAINED_UPGRADES; index--)
+    keep.add(records[index]);
+  return records.filter((record) => keep.has(record));
+}
+
 export function createUpgradeJournal(directory: string): UpgradeJournal {
   const file = path.join(directory, "journal.json");
   return {
@@ -152,7 +165,7 @@ export function createUpgradeJournal(directory: string): UpgradeJournal {
     write: (upgrades) =>
       writePrivateFileAtomicSync(
         file,
-        JSON.stringify({ version: 1, upgrades: upgrades.slice(-RETAINED_UPGRADES) }, null, 2),
+        JSON.stringify({ version: 1, upgrades: retainedUpgrades(upgrades) }, null, 2),
       ),
   };
 }
@@ -260,6 +273,11 @@ type StepResult =
       snapshotId?: string;
       deferredDev?: "offline";
     };
+
+const STALE_DEV = {
+  status: "skipped",
+  detail: "The Host target changed. Dev was left alone.",
+} as const;
 
 function project(record: UpgradeRecord): UpgradeJob {
   const { private: _private, deferredDev: _deferred, ...upgrade } = record;
@@ -500,12 +518,19 @@ abstract class UpgradePipeline<Ports extends UpgradePorts = UpgradePorts> {
   }
 
   private finishUpgrade(record: UpgradeRecord): void {
+    let detail = `Upgraded to ${upgradeTarget(record)}.`;
+    if (record.deferredDev === "offline") {
+      detail = `Host upgraded to ${upgradeTarget(record)}. Dev will update when it reconnects and is idle.`;
+    } else if (
+      record.deferredDev &&
+      record.steps.some((step) => step.name === "dev" && step.status === "skipped")
+    ) {
+      detail = "The Host upgrade finished. Dev catch-up was skipped.";
+    }
     const finished = this.save(record, {
       status: "succeeded",
-      detail:
-        record.deferredDev === "offline"
-          ? `Host upgraded to ${upgradeTarget(record)}. Dev will update when it reconnects and is idle.`
-          : `Upgraded to ${upgradeTarget(record)}.`,
+      deferredDev: record.deferredDev === "offline" ? "offline" : undefined,
+      detail,
       private: { ...record.private, ...FORGET_DEV_BUILD },
     });
     if (finished.steps.some((step) => step.name === "dev" && step.status === "succeeded")) {
@@ -877,6 +902,8 @@ abstract class UpgradePipeline<Ports extends UpgradePorts = UpgradePorts> {
     } catch (error) {
       // Thrown before any swap (preparation or a build), so a retry can start over.
       const latest = this.records.find((item) => item.id === record.id) ?? record;
+      if (latest.deferredDev === "resuming" && error instanceof SnapshotBusyError)
+        return { status: "waiting", detail: "Waiting for the current snapshot to finish." };
       if (!latest.private.devReplacing && (await this.offline())) return this.deferDev();
       this.save(latest, { private: { ...latest.private, ...forget } });
       throw error;
@@ -894,6 +921,12 @@ abstract class UpgradePipeline<Ports extends UpgradePorts = UpgradePorts> {
     };
   }
 
+  // Once replacement starts the same job owns verification and rollback even if
+  // the Host changes. Until then a deferred job must still match the installed Host.
+  private staleDev(record: UpgradeRecord): boolean {
+    return !!record.deferredDev && !record.private.devReplacing && !this.currentTarget(record);
+  }
+
   private async runDevStep(record: UpgradeRecord): Promise<StepResult> {
     if (this.ports.devUnmanaged)
       return {
@@ -905,11 +938,13 @@ abstract class UpgradePipeline<Ports extends UpgradePorts = UpgradePorts> {
       return { status: "skipped", detail: "This installation has no Dev container." };
     if (!record.private.devReplacing) {
       if (record.deferredDev === "offline" || (await this.offline())) return this.deferDev();
+      if (this.staleDev(record)) return STALE_DEV;
       if (record.deferredDev === "resuming") {
-        if (!this.currentTarget(record))
-          return { status: "skipped", detail: "The Host target changed." };
         await this.ports.snapshotBeforeDev(project(record));
-        record = this.save(record, { deferredDev: undefined });
+        if (this.staleDev(record)) return STALE_DEV;
+        record = this.save(this.records.find((item) => item.id === record.id) ?? record, {
+          deferredDev: "prepared",
+        });
       }
     }
     const { state: current, persist } = this.persister(record);
@@ -943,11 +978,13 @@ abstract class UpgradePipeline<Ports extends UpgradePorts = UpgradePorts> {
     save({ devImage: image });
     if (record.restart === "after-work" && state.devReplacing !== true) {
       const busy = await this.ports.busy("container-daemon");
+      if (this.staleDev(record)) return STALE_DEV;
       if (busy && (await this.offline())) return this.deferDev();
       if (busy) return { status: "waiting", detail: `Waiting for current Dev work: ${busy}` };
     }
     // A coordinator that restarted while Dev was being recreated checks what runs now.
     const resumed = state.devReplacing === true && (await this.ports.devImage()) === image;
+    if (this.staleDev(record)) return STALE_DEV;
     save({ devReplacing: true });
     try {
       if (!resumed) await this.ports.replaceDevImage(image);
@@ -1034,11 +1071,13 @@ abstract class UpgradePipeline<Ports extends UpgradePorts = UpgradePorts> {
     }
     if (record.restart === "after-work" && state().devReplacing !== true) {
       const busy = await this.ports.busy("container-daemon");
+      if (this.staleDev(record)) return STALE_DEV;
       if (busy && (await this.offline())) return this.deferDev();
       if (busy) return { status: "waiting", detail: `Waiting for current Dev work: ${busy}` };
     }
     // A coordinator that restarted mid-swap swaps again: the link can be repointed before
     // Dev's daemon restarted, and only the restart proves which release runs.
+    if (this.staleDev(record)) return STALE_DEV;
     persist({ devReplacing: true });
     const was = previous === "none" ? "its image's daemon" : `release ${previous}`;
     try {
