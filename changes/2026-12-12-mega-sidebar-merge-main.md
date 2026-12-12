@@ -4,4 +4,4 @@
 
 ## Maintenance review
 
-Merge of `main` into the group branch so status-mark and perf-1, which were built on #834 and #944, now build on `main` directly. The only conflict was the shared inventory paragraph in `docs/vorteo-customizations.md`; every sentence from both sides is kept. No code changes in this merge. README overview and onboarding are unchanged.
+Merge of `main` into the group branch so status-mark and perf-1, which were built on #834 and #944, now build on `main` directly. It merged without conflicts, so it changes no code or docs of its own. README overview and onboarding are unchanged.
