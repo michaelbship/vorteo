@@ -55,6 +55,16 @@ async function readSavedHistory(
   return events;
 }
 
+/** An ordinary queued turn follows the owner's account order before quota admission holds it. */
+async function admitOrdinaryQueuedTurn(agentManager: AgentManager, agentId: string) {
+  await agentManager.prepareAccountOrderTurn(agentId);
+  await agentManager.prepareQuotaReserveAdmission(agentId);
+  if (!(await agentManager.admitQueuedMessageQuota(agentId))) return false;
+  // A move replaces the live thread, so read its state again.
+  const current = agentManager.getAgent(agentId);
+  return current?.lifecycle === "idle" && current.pendingPermissions.size === 0;
+}
+
 export function createAgentQueueDelivery(
   options: AgentDeliveryOptions,
 ): Omit<QueueDeliveryPort, "changed"> {
@@ -112,9 +122,11 @@ export function createAgentQueueDelivery(
         await agentManager.pauseGoalForQueuedMessages(agentId, canHoldGoal);
       }
       if (agentManager.isRestartDraining()) return false;
-      await agentManager.prepareQuotaReserveAdmission(agentId);
-      if (!item.sendNow && !(await agentManager.admitQueuedMessageQuota(agentId))) return false;
-      return !!item.sendNow || (agent.lifecycle === "idle" && agent.pendingPermissions.size === 0);
+      if (item.sendNow) {
+        await agentManager.prepareQuotaReserveAdmission(agentId);
+        return true;
+      }
+      return admitOrdinaryQueuedTurn(agentManager, agentId);
     },
     load: (item) => options.attachments.prompt(item),
     start(agentId, item, prompt, canStart, clientMessageId, startOptions) {

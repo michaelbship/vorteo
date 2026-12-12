@@ -26,6 +26,8 @@ export interface FormState {
   modeId: string;
   model: string;
   thinkingOptionId: string;
+  /** True only after the owner pressed an account; any automatic fill clears it. */
+  accountChosenByOwner?: boolean;
 }
 
 export interface UserModifiedFields {
@@ -106,6 +108,7 @@ export type AgentFormAction =
       modelId: string;
       modeId: string;
       thinkingOptionId: string;
+      chosenByOwner?: boolean;
       providerDef: AgentProviderDefinition | undefined;
       providerModels: AgentModelDefinition[] | null;
       providerPrefs?: ProviderPrefs | undefined;
@@ -226,13 +229,20 @@ export function mergeSelectedComposerPreferences(args: {
   });
 }
 
+/** The form without the owner's account press; the key is present only when true. */
+function withoutOwnerChoice(form: FormState): FormState {
+  const { accountChosenByOwner: _chosen, ...rest } = form;
+  return rest;
+}
+
 export function hasFormStateChanged(prev: FormState, next: FormState): boolean {
   return (
     prev.profileId !== next.profileId ||
     prev.provider !== next.provider ||
     prev.modeId !== next.modeId ||
     prev.model !== next.model ||
-    prev.thinkingOptionId !== next.thinkingOptionId
+    prev.thinkingOptionId !== next.thinkingOptionId ||
+    Boolean(prev.accountChosenByOwner) !== Boolean(next.accountChosenByOwner)
   );
 }
 
@@ -371,7 +381,8 @@ export function resolveFormState(
   currentState: FormState,
   allowedProviderMap: Map<AgentProvider, AgentProviderDefinition>,
 ): FormState {
-  const result = { ...currentState };
+  // An automatically resolved account was not chosen by the owner.
+  const result = userModified.provider ? { ...currentState } : withoutOwnerChoice(currentState);
   if (!userModified.provider) result.profileId = initialValues?.profileId;
 
   result.provider = resolveProvider({
@@ -570,7 +581,8 @@ function applyProfile(state: AgentFormReducerState, action: ApplyProfileAction) 
   return {
     ...state,
     form: {
-      ...state.form,
+      ...withoutOwnerChoice(state.form),
+      ...(action.chosenByOwner === true ? { accountChosenByOwner: true } : {}),
       profileId: action.profileId,
       provider: action.provider,
       model: nextModelId,
@@ -658,7 +670,7 @@ export function resolveAgentForm(
       return {
         ...state,
         form: {
-          ...state.form,
+          ...withoutOwnerChoice(state.form),
           profileId: undefined,
           provider: action.provider,
           model: nextModelId,
@@ -707,7 +719,7 @@ export function resolveAgentForm(
       return {
         ...state,
         form: {
-          ...state.form,
+          ...withoutOwnerChoice(state.form),
           profileId: undefined,
           provider: null,
           model: "",

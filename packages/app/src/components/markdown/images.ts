@@ -38,18 +38,23 @@ export interface MarkdownImageContext {
 export function useMarkdownSource(
   text: string,
   context: MarkdownImageContext,
-  links: { commandNames?: ReadonlySet<string>; forgeReferencePattern?: string } = {},
+  links: {
+    commandNames?: ReadonlySet<string>;
+    forgeReferencePattern?: string;
+    noImages?: boolean;
+  } = {},
 ) {
   const occurrenceKey = useId();
-  const { commandNames, forgeReferencePattern } = links;
+  const { commandNames, forgeReferencePattern, noImages } = links;
   const prepared = useMemo(
     () =>
       prepareMarkdownSource(text, context.workspaceRoot, {
         supportsSvg: isWeb,
         commandNames,
         forgeReferencePattern,
+        noImages,
       }),
-    [text, context.workspaceRoot, commandNames, forgeReferencePattern],
+    [text, context.workspaceRoot, commandNames, forgeReferencePattern, noImages],
   );
   const sources = [...new Set(prepared.images.map((image) => image.source))];
   const acquisitions = sources.map((source) => {

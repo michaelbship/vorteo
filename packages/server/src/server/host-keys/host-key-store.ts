@@ -90,6 +90,16 @@ export function hostKeyDirectory(daemonHome: string): string {
 }
 
 /**
+ * The file that holds an account's key, or undefined for an id the store would refuse. Only a
+ * reader that applies the store's own checks may open it: a private regular file of the
+ * daemon's user, not a link, for the address the key was saved for.
+ */
+export function hostKeyFile(daemonHome: string, accountId: string): string | undefined {
+  if (!ACCOUNT_ID_PATTERN.test(accountId)) return undefined;
+  return path.join(hostKeyDirectory(daemonHome), `${accountId}${FILE_SUFFIX}`);
+}
+
+/**
  * The form two addresses are compared in: scheme, host and port as `URL` normalises them, and
  * the path without trailing slashes. Null for anything that is not a plain http or https
  * address, including one with credentials, a query or a fragment.

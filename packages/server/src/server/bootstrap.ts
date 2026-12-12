@@ -1,3 +1,4 @@
+import { readProfileRouteFacts } from "./agent/account-order/profile-facts.js";
 import { parseGitHubRemoteUrl } from "@getpaseo/protocol/git-remote";
 import { daemonRunsNoChats } from "./execution-installation/network-mode.js";
 import {
@@ -13,6 +14,16 @@ import { RestartHoldError } from "./agent/restart-hold.js";
 import { BlockedTaskReviewService } from "./agent/task-checklist/review-service.js";
 import { ChecklistWakeService } from "./agent/task-checklist/wake-service.js";
 import { AccountQuotaGate } from "./agent/usage-limit/account-quota-gate.js";
+import { createSharedAccountOrder } from "./agent/account-order/shared-order.js";
+import { readAccountOrderMovesFile } from "./agent/account-order/moves-file.js";
+import { readAccountOrderStatus } from "./agent/account-order/status.js";
+import { startEndOfOrderDecisions } from "./agent/account-order/end-of-order.js";
+import {
+  type AccountOrderTurnOptions,
+  createAccountOrderTurnPreparer,
+  hasAccountOrderCandidate,
+  placeNewThread,
+} from "./agent/account-order/owner-send.js";
 import {
   readingFromProviderUsage,
   UsageLimitResumeService,
@@ -870,7 +881,11 @@ export async function createPaseoDaemon(
   const bootstrapStart = performance.now();
   const elapsed = () => `${(performance.now() - bootstrapStart).toFixed(0)}ms`;
   const daemonVersion = config.daemonVersion ?? resolveDaemonVersion(import.meta.url);
-  const initialMutableConfig = createInitialMutableDaemonConfig(config);
+  const initialMutableConfig = {
+    ...createInitialMutableDaemonConfig(config),
+    // Kept outside config.json; see moves-file.ts.
+    accountOrderMoves: await readAccountOrderMovesFile(config.paseoHome),
+  };
   const speechService = createSpeechService({
     logger,
     openaiConfig: config.openai,
@@ -1523,6 +1538,10 @@ export async function createPaseoDaemon(
   });
   providerUsageService.startHistorySampling();
   let notifyScheduleQuotaRecovered: ((provider: string) => void) | null = null;
+  // The owner's one account order: the Settings order and the shared "Move in order" setting.
+  // The per-daemon account-order.json and its get and set requests are retired; this daemon no
+  // longer advertises accountOrder, so clients never send them.
+  const accountOrderStore = createSharedAccountOrder(() => daemonConfigStore.get());
   const accountQuotaGate = new AccountQuotaGate({
     readCachedUsage: async (options) => {
       if (options?.forceRefresh) {
@@ -1913,6 +1932,58 @@ export async function createPaseoDaemon(
     createPaseoWorktree: createPaseoWorktreeForTools,
     ensureWorkspaceForCreate: ensureWorkspaceForCreateAndBroadcastExternal,
   };
+  const accountOrderTurns: AccountOrderTurnOptions = {
+    store: accountOrderStore,
+    getSettings: () => daemonConfigStore.get(),
+    readUsage: () => providerUsageService.peekCachedUsage(),
+    readProviders: (cwd: string) => providerSnapshotManager.listProviders({ cwd, wait: false }),
+    switchDependencies: { ...createAgentCommandDependencies, providerSnapshotManager },
+  };
+  // New threads the owner starts from the app on a profile start where the profile's model order
+  // and the owner's account order say; the facts are read separately from the mover's own rows.
+  // Having the reader routes nothing by itself: only a create input with `routeProfile` is routed.
+  createAgentCommandDependencies.readProfileRouteFacts = async ({
+    choices,
+    cwd,
+    explicitAccount,
+    excludedAccounts,
+    routableAccounts,
+  }) => ({
+    ...(await readProfileRouteFacts({
+      options: accountOrderTurns,
+      choices,
+      cwd,
+      explicitAccount,
+      excludedAccounts,
+      routableAccounts,
+      // A fresh read when the cache is empty or stale; concurrent launches share the service's
+      // in-flight request. The facts reader bounds it and the catalog wait by one deadline.
+      readFreshUsage: () => providerUsageService.listUsage(),
+      // Waits for the catalogs of only the accounts this profile can use; the mover's own
+      // readProviders (accountOrderTurns) stays a no-wait read.
+      readCatalog: ({ cwd: catalogCwd, providers }) =>
+        providerSnapshotManager.listProviders({ cwd: catalogCwd, providers, wait: true }),
+    })),
+    timeZone: effectiveTimeZoneName(daemonConfigStore.get().timeZone) ?? undefined,
+  });
+  const endOfOrderDecisions = startEndOfOrderDecisions({
+    paseoHome: config.paseoHome,
+    turns: accountOrderTurns,
+    agentManager,
+    agentStorage,
+    loadThread: async (agentId) => {
+      await ensureAgentLoaded(agentId, { agentManager, agentStorage, logger });
+    },
+    recheckSchedules: (provider) => notifyScheduleQuotaRecovered?.(provider),
+    logger,
+  });
+  agentManager.setAccountOrderTurnPreparer(createAccountOrderTurnPreparer(accountOrderTurns), {
+    hasCandidate: (record) => hasAccountOrderCandidate(accountOrderTurns, record),
+    placeNewThread: (input) => placeNewThread(accountOrderTurns, input),
+    load: async (agentId) => {
+      await ensureAgentLoaded(agentId, { agentManager, agentStorage, logger });
+    },
+  });
   const createAgent = (input: Parameters<typeof createAgentCommand>[1]) =>
     createAgentCommand(createAgentCommandDependencies, input);
   // Owner-confirmed lead launches (#360) start through the same create path, which re-checks
@@ -2975,6 +3046,10 @@ export async function createPaseoDaemon(
                 daemonStatusRpc: dependencies.serverFeatureOverrides?.daemonStatusRpc,
                 relayConfig: dependencies.serverFeatureOverrides?.relayConfig,
                 startPaused: true,
+                readAccountOrderStatus: (model?: string) =>
+                  readAccountOrderStatus(accountOrderTurns, model),
+                // The owner's app launches route through the session's own create path.
+                readProfileRouteFacts: createAgentCommandDependencies.readProfileRouteFacts,
               },
               workspaceAutoName,
               workspaceRuntimeStore,
@@ -3147,6 +3222,7 @@ export async function createPaseoDaemon(
       checklistWakes.stop();
       blockedTaskReviews.stop();
       usageLimitResumes.stop();
+      endOfOrderDecisions.stop();
       idleSessionRelease.stop();
       localCredential = null;
       await deleteLocalCredential(config.paseoHome);
@@ -3208,6 +3284,7 @@ export async function createPaseoDaemon(
     checklistWakes.stop();
     blockedTaskReviews.stop();
     usageLimitResumes.stop();
+    endOfOrderDecisions.stop();
     quotaPreflight.stop();
     // Close ingress before waiting for metadata processes or other teardown.
     wsServer?.prepareForShutdown();

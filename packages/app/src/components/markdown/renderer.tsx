@@ -54,6 +54,8 @@ export interface MarkdownRendererProps extends MarkdownImageContext {
   streaming?: boolean;
   onLinkPress?: (url: string) => unknown;
   agentCommands?: boolean;
+  /** Show images as links, never load one (agent text on owner surfaces). Off by default. */
+  noImages?: boolean;
 }
 
 /** All Markdown surfaces share the same engine and source adaptation. */
@@ -88,6 +90,7 @@ const MarkdownPart = memo(function MarkdownPart({
   streaming = false,
   onLinkPress,
   agentCommands: _agentCommands,
+  noImages = false,
   commandHints = null,
   ...imageContext
 }: MarkdownRendererProps & { commandHints?: CommandHints | null }) {
@@ -107,7 +110,11 @@ const MarkdownPart = memo(function MarkdownPart({
       ...imageContext,
       client,
     },
-    { commandNames: commandHints?.names, forgeReferencePattern: forgeShorthand?.pattern },
+    {
+      commandNames: commandHints?.names,
+      forgeReferencePattern: forgeShorthand?.pattern,
+      noImages,
+    },
   );
   const [image, setImage] = useState<ImageLightboxSource | null>(null);
   const openArtifactLink = useArtifactLinkOpener();

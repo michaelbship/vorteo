@@ -1,4 +1,12 @@
 import { validateProviderAccountSetup } from "./providers.js";
+import {
+  ACCOUNT_ORDER_MOVES_SETTINGS_FILE,
+  holdsAccountOrderMoves,
+  mergeAccountOrderMoves,
+  parseHeldAccountOrderMoves,
+  splitAccountOrderMoves,
+  withoutAccountOrderMoves,
+} from "./account-order-moves-file.js";
 import type { InstallationProvider } from "@getpaseo/protocol/installation-provider";
 import { InstallationSkillPackages } from "./skill-packages.js";
 import {
@@ -92,6 +100,7 @@ export function createSettingsJournal(
   ensurePrivateDirectory(directory);
   syncFileAndDirectory(directory);
   const file = path.join(directory, "state.json");
+  const movesFile = path.join(directory, ACCOUNT_ORDER_MOVES_SETTINGS_FILE);
   const gateways = gatewayDefinitionsStore(directory, warn);
   const packages = new InstallationSkillPackages(path.join(directory, "skill-packages"));
   return {
@@ -102,24 +111,46 @@ export function createSettingsJournal(
       if (!existsSync(file)) return null;
       const text = readFileSync(file, "utf8");
       const stored = InstallationSettingsSnapshotSchema.parse(JSON.parse(text));
-      return mergeGatewayDefinitions(stored, gateways.entryFor(text, stored.revision));
+      // Gateways first: their entry is keyed to the exact state.json text, which holds neither
+      // the gateways nor the account order setting.
+      const withGateways = mergeGatewayDefinitions(
+        stored,
+        gateways.entryFor(text, stored.revision),
+      );
+      const held = parseHeldAccountOrderMoves(
+        existsSync(movesFile) ? readFileSync(movesFile, "utf8") : null,
+      );
+      return mergeAccountOrderMoves(withGateways, held);
     },
     gatewaysUnavailable: () => gateways.unavailable(),
     write(snapshot) {
       const validated = InstallationSettingsSnapshotSchema.parse(snapshot);
-      const { state, entry } = splitGatewayDefinitions(validated);
+      // Take the account order setting out first, then the gateways, so the gateway entry is
+      // keyed to the final state.json text, which holds neither (each in its own file).
+      const { state: withoutMoves, held } = splitAccountOrderMoves(validated);
+      const { state, entry } = splitGatewayDefinitions(withoutMoves);
       const text = JSON.stringify(state, null, 2);
       const commit = gateways.prepare(
         entry,
         text,
         existsSync(file) ? readFileSync(file, "utf8") : null,
       );
+      // The setting is written before state.json, so state.json never names a value the file
+      // lacks. Installations that never set it get no file; a cleared value is written as cleared.
+      if (holdsAccountOrderMoves(held) || existsSync(movesFile)) {
+        writePrivateFileAtomicSync(movesFile, JSON.stringify(held, null, 2));
+        syncFileAndDirectory(movesFile);
+      }
       writePrivateFileAtomicSync(file, text);
       syncFileAndDirectory(file);
       commit?.();
     },
     backup(backup) {
-      const validated = SettingsBackupSchema.parse(backup);
+      // KNOWN-LIMITATION(account-order-moves-backups): backups drop the "Move in order" setting
+      // so an older coordinator can always read them; accepted because the live value is kept in
+      // its own file and the backups exist to recover policy differences; to close: keep a copy
+      // beside each backup.
+      const validated = SettingsBackupSchema.parse(withoutAccountOrderMoves(backup));
       const backups = path.join(directory, "backups");
       ensurePrivateDirectory(backups);
       const receipt = path.join(backups, `${randomUUID()}.json`);

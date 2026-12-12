@@ -17,7 +17,8 @@ interface UsageLimitResumeOptions {
   agentManager: Pick<
     AgentManager,
     "isRestartDraining" | "resumeAfterUsageLimit" | "updateUsageLimitHold"
-  >;
+  > &
+    Partial<Pick<AgentManager, "continueUsageLimitOnNextAccount">>;
   agentStorage: Pick<AgentStorage, "list">;
   /** Reads the account's usage; used only for stops that reported no reset time. */
   readUsage: (provider: string, model?: string) => Promise<AccountUsageReading>;
@@ -55,6 +56,10 @@ export function usageLimitContinuationText(
       : "";
   return `${lead} Check what was already done, then continue the authorized work, following the owner's latest instructions.${longWait}`;
 }
+
+/** The prompt queued for a thread that moved to the next account in the owner's order. */
+export const USAGE_LIMIT_MOVE_TEXT =
+  "Your previous turn stopped at a usage limit. Vorteo moved this thread to the next account in the owner's order. Check what was already done, then continue the authorized work, following the owner's latest instructions.";
 
 /** Turns a provider usage report into a reading: limited while any window is used up. */
 export function readingFromProviderUsage(
@@ -136,7 +141,8 @@ export class UsageLimitResumeService {
         if (this.stopped || this.options.agentManager.isRestartDraining()) return;
         if (!this.options.autoResumeEnabled(provider)) continue;
         held.sort((a, b) => a.hold.stoppedAt.localeCompare(b.hold.stoppedAt));
-        await this.releaseNext(provider, held);
+        const staying = await this.moveAlongAccountOrder(held);
+        await this.releaseNext(provider, staying);
       }
       if (!this.stopped && !this.options.agentManager.isRestartDraining()) {
         await this.options.recheckWaitingQueues?.().catch((error: unknown) => {
@@ -146,6 +152,33 @@ export class UsageLimitResumeService {
     } finally {
       this.running = false;
     }
+  }
+
+  /**
+   * Threads the owner's account order can move now continue there instead of waiting.
+   * KNOWN-LIMITATION(account-order-move-delay): a limit-stopped thread moves on the next
+   * once-a-minute resume pass, not right after its stop settles; accepted because the pass
+   * already owns stop settlement and a minute's wait is safe; to close: trigger this pass from
+   * settlement of the stop.
+   */
+  private async moveAlongAccountOrder(
+    held: Array<{ id: string; hold: UsageLimitHold; model?: string }>,
+  ): Promise<Array<{ id: string; hold: UsageLimitHold; model?: string }>> {
+    const move = this.options.agentManager.continueUsageLimitOnNextAccount;
+    if (!move) return held;
+    const staying: typeof held = [];
+    for (const entry of held) {
+      if (this.stopped || this.options.agentManager.isRestartDraining()) return staying;
+      const moved = await move
+        .call(this.options.agentManager, entry.id, USAGE_LIMIT_MOVE_TEXT)
+        .catch((error: unknown) => {
+          this.options.logger.warn({ err: error, agentId: entry.id }, "Account-order move failed");
+          return false;
+        });
+      if (moved) this.options.logger.info({ agentId: entry.id }, "Usage-limit stop moved account");
+      else staying.push(entry);
+    }
+    return staying;
   }
 
   private async releaseNext(

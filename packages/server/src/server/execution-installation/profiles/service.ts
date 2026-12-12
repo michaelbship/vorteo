@@ -1,6 +1,7 @@
 import type {
   InstallationProfilesSnapshot,
   InstallationProfilesPatch,
+  InstallationProfileLibraryPatch,
   ProfileSharingStatus,
 } from "@getpaseo/protocol/execution-installation";
 import { isDeepStrictEqual } from "node:util";
@@ -19,13 +20,20 @@ import {
   canonicalizeWorkerReferences,
   shareWorkerAccountBindings,
 } from "./migration.js";
-import { ProfileSharingConflict } from "./merge.js";
+import { ProfileSaveRefused, ProfileSharingConflict } from "./merge.js";
 import { validateProviderPreferences } from "../../agent/provider-preferences/validation.js";
 import {
   resolveProviderType,
   isSharedWorkflowProfile,
 } from "@getpaseo/protocol/provider-preferences";
 import type { SharedProviderPreferences } from "@getpaseo/protocol/messages";
+import { ProfileLibrarySchema, type ProfileLibrary } from "@getpaseo/protocol/agent-profile";
+import { ProfileListUnavailable, projectLibraryToProviders } from "./library.js";
+import {
+  migrateToProfileLibrary,
+  reconcileProfileLibrary,
+  type ProfileMigrationIssue,
+} from "@getpaseo/protocol/profile-library-migration";
 
 const ProvidersSchema = z.record(z.string(), ProviderPreferencesSchema);
 
@@ -36,11 +44,7 @@ function assertRetainedWorkflow(
   reference: string,
 ): void {
   if (state.providers[type]?.workflows.some((workflow) => workflow.id === id)) return;
-  const field = `profiles.${type}.workflows.${id}`;
-  throw new ProfileSharingConflict(
-    [field],
-    [{ field, sharedValue: `Retained by ${reference}`, environmentValue: "Deleted" }],
-  );
+  throw new ProfileSaveRefused(`Keep the ${type} profile "${id}": ${reference} still uses it.`);
 }
 
 function assertWorkerReference(
@@ -51,7 +55,15 @@ function assertWorkerReference(
   if (!reference) return;
   const parts = reference.split("/");
   if (parts.length !== 3 || !isSharedWorkflowProfile(reference)) return;
-  assertRetainedWorkflow(state, decodeURIComponent(parts[1]), decodeURIComponent(parts[2]), owner);
+  let type: string;
+  let id: string;
+  try {
+    type = decodeURIComponent(parts[1]);
+    id = decodeURIComponent(parts[2]);
+  } catch {
+    return;
+  }
+  assertRetainedWorkflow(state, type, id, owner);
 }
 
 const SourceSchema = z.object({
@@ -94,11 +106,29 @@ export interface ProfileSharingJournal {
       Pick<MutableDaemonConfig, "agentProfiles" | "sharedProviderPreferences">
     >,
   ): void;
+  /**
+   * COMPAT(profileLibrary): added 2026-12-09. The version 2 list lives in its own file, so an
+   * older coordinator never reads or drops it; the groups above stay the legacy projection.
+   */
+  readLibrary?(): ProfileLibrary | null;
+  writeLibrary?(library: ProfileLibrary): void;
+  /** Keeps, once, what the first migration to the list could not carry over. */
+  writeMigrationIssues?(record: ProfileMigrationRecord): void;
+}
+
+export interface ProfileMigrationRecord {
+  version: 1;
+  createdAt: string;
+  issues: ProfileMigrationIssue[];
 }
 
 /** Runs independently of browser sessions. Journal the shared edit before touching a replica. */
 export class InstallationProfiles {
   private state: ProfileSharingState | null;
+  private library: ProfileLibrary | null = null;
+  /** Why the stored list could not be read at start; set for the life of this process. */
+  private libraryUnavailable: string | null = null;
+  private notices: string[] = [];
   private queue: Promise<void> = Promise.resolve();
 
   constructor(
@@ -107,6 +137,97 @@ export class InstallationProfiles {
     private readonly installationId: string,
   ) {
     this.state = journal.read();
+    try {
+      this.library = journal.readLibrary?.() ?? null;
+    } catch (error) {
+      // A list from a later build, or a damaged one, must survive a rollback untouched: start as
+      // a coordinator that predates the list, and never write the file until a restart reads it.
+      // KNOWN-LIMITATION(profile-list-unavailable-no-settings-notice): only the coordinator log
+      // says the list is unavailable; the app shows the per-provider settings without saying
+      // why; accepted because those settings work and a later build's list stays safe; to
+      // close: carry the reason in the owner snapshot and show it in Settings.
+      this.libraryUnavailable = error instanceof Error ? error.message : String(error);
+      this.notices.push(
+        `The shared profile list could not be read (${this.libraryUnavailable}). The file is kept as it is; profiles are served from the per-provider settings until Vorteo restarts with a readable list.`,
+      );
+    }
+    this.refreshLibrary();
+  }
+
+  /** Messages for the coordinator log, each returned once. */
+  takeNotices(): string[] {
+    return this.notices.splice(0);
+  }
+
+  /**
+   * The installation-wide profile list for one environment, including the earlier ids its
+   * daemon recorded. Only for daemons and clients that advertise `profileLibrary`.
+   */
+  profileLibrary(serverId: string): ProfileLibrary | undefined {
+    if (this.libraryUnavailable !== null) return undefined;
+    return reconcileProfileLibrary(this.library, {
+      sharedProviderPreferences: this.admission(serverId),
+    }).library;
+  }
+
+  /** The installation-wide list for owner clients that advertise `profileLibrary`. */
+  ownerProfileLibrary(): ProfileLibrary | null {
+    return structuredClone(this.library);
+  }
+
+  /** Merge edits older writers made to the groups back into the stored list. */
+  private refreshLibrary(): void {
+    if (!this.state || this.libraryUnavailable !== null) return;
+    const first = this.library === null;
+    const { library, issues } = reconcileProfileLibrary(this.library, {
+      sharedProviderPreferences: {
+        version: 1,
+        revision: this.state.revision,
+        providers: this.state.providers,
+        legacyProfiles: {},
+      },
+    });
+    if (isDeepStrictEqual(library, this.library)) return;
+    this.journal.writeLibrary?.(library);
+    this.library = library;
+    if (first) this.recordMigrationIssues(issues);
+  }
+
+  /** Logs once, and keeps, what the first migration to the list could not carry over. */
+  private recordMigrationIssues(issues: ProfileMigrationIssue[]): void {
+    const state = this.state;
+    if (!state) return;
+    const all = [...issues];
+    // Earlier account-bound ids live in each environment's projection, not in the groups.
+    for (const source of Object.values(state.sources)) {
+      if (!source.projection) continue;
+      const { issues: found } = migrateToProfileLibrary({
+        sharedProviderPreferences: { ...source.projection, providers: state.providers },
+      });
+      for (const issue of found) {
+        if (
+          issue.reason === "legacy-override-dropped" &&
+          !all.some((seen) => isDeepStrictEqual(seen, issue))
+        )
+          all.push(issue);
+      }
+    }
+    let kept = "kept in shared-profiles/migration-issues/";
+    try {
+      this.journal.writeMigrationIssues?.({
+        version: 1,
+        createdAt: new Date().toISOString(),
+        issues: all,
+      });
+    } catch (error) {
+      kept = `not kept (${error instanceof Error ? error.message : String(error)})`;
+    }
+    if (all.length === 0) return;
+    this.notices.push(
+      `The shared profile list was created from the per-provider settings. Review: ${all
+        .map((issue) => `${issue.profileId} (${issue.reason})`)
+        .join(", ")}. The list is ${kept}.`,
+    );
   }
 
   inspect(): ProfileSharingState | null {
@@ -174,8 +295,89 @@ export class InstallationProfiles {
     const state = this.state;
     if (!this.snapshot() || !state || state.revision !== input.expectedRevision)
       throw new ProfileSharingConflict(["revision"]);
+    const next = this.validatedProviders(state, input.providers);
+    if (!isDeepStrictEqual(state.providers, next.providers)) this.commit(next);
+    const saved = this.snapshot();
+    if (!saved) throw new Error("Missing installation profiles");
+    return saved;
+  }
+
+  /**
+   * COMPAT(profileLibrary): added 2026-12-09. Saves the version 2 list from a client that
+   * advertises it. The per-provider groups are rewritten from the list in the same revision,
+   * so an older client that saved in between makes this save conflict instead of being lost.
+   */
+  patchLibrary(input: InstallationProfileLibraryPatch): Promise<InstallationProfilesSnapshot> {
+    const operation = this.queue.then(() => this.patchLibraryCanonical(input));
+    this.queue = operation.then(
+      () => undefined,
+      () => undefined,
+    );
+    return operation;
+  }
+
+  private patchLibraryCanonical(
+    input: InstallationProfileLibraryPatch,
+  ): InstallationProfilesSnapshot {
+    if (this.libraryUnavailable !== null) throw new ProfileListUnavailable();
+    const state = this.state;
+    if (!this.snapshot() || !state || state.revision !== input.expectedRevision)
+      throw new ProfileSharingConflict(["revision"]);
+    const submitted = ProfileLibrarySchema.parse(input.library);
+    const next = this.validatedProviders(
+      state,
+      projectLibraryToProviders(submitted, state.providers),
+    );
+    const { library } = reconcileProfileLibrary(submitted, {
+      sharedProviderPreferences: {
+        version: 1,
+        revision: state.revision,
+        providers: next.providers,
+        legacyProfiles: {},
+      },
+    });
+    if (
+      !isDeepStrictEqual(state.providers, next.providers) ||
+      !isDeepStrictEqual(library, this.library)
+    ) {
+      // The list first: after a crash between the two writes, loading reconciles it with the
+      // groups, whose visible fields win, so neither file can contradict the other.
+      const previous = this.library;
+      this.journal.writeLibrary?.(library);
+      this.library = library;
+      // KNOWN-LIMITATION(library-shares-revision): a list-only edit (another model, order, the
+      // default) bumps the shared revision and re-projects unchanged groups to daemons; accepted
+      // because one revision is what makes an older app's concurrent save conflict; to close:
+      // give the list its own revision once older apps are retired.
+      try {
+        this.commit(next);
+      } catch (error) {
+        // The groups were not saved, so the list goes back to what it was: a failed save
+        // changes nothing. Once the groups are saved, the list stays.
+        // KNOWN-LIMITATION(profile-save-half-applied): if the process stops between the two
+        // writes, or this write-back also fails, the list keeps the save's further models and
+        // order while the groups do not; the next start keeps the groups' visible fields and
+        // default; accepted because nothing the groups show is contradicted and the owner can
+        // save again; to close: stamp the list with the groups' revision and drop a list that
+        // is ahead of state.json at load (a ProfileLibrarySchema change).
+        if (this.state === state) {
+          if (previous) this.journal.writeLibrary?.(previous);
+          this.library = previous;
+        }
+        throw error;
+      }
+    }
+    const saved = this.snapshot();
+    if (!saved) throw new Error("Missing installation profiles");
+    return saved;
+  }
+
+  private validatedProviders(
+    state: ProfileSharingState,
+    providers: InstallationProfilesPatch["providers"],
+  ): ProfileSharingState {
     const next = structuredClone(state);
-    next.providers = ProvidersSchema.parse(input.providers);
+    next.providers = ProvidersSchema.parse(providers);
     // COMPAT(uncappedProfile): added in vorteo.494, remove after 2027-04-14 once editors preserve this flag.
     // Omission from an older editor is not permission to restore a finite cap.
     for (const [type, group] of Object.entries(next.providers)) {
@@ -199,9 +401,7 @@ export class InstallationProfiles {
       ) &&
       !this.environments.every((environment) => environment.uncappedManagedWorkers === true)
     ) {
-      throw new ProfileSharingConflict([
-        "Update every environment before selecting uncapped workers.",
-      ]);
+      throw new ProfileSaveRefused("Update every environment before selecting uncapped workers.");
     }
     this.validateWorkerEdits(state, next);
     this.validateRetainedWorkflows(next);
@@ -215,10 +415,7 @@ export class InstallationProfiles {
       providers: {},
       legacyProfiles: [],
     });
-    if (!isDeepStrictEqual(state.providers, next.providers)) this.commit(next);
-    const saved = this.snapshot();
-    if (!saved) throw new Error("Missing installation profiles");
-    return saved;
+    return next;
   }
 
   admission(serverId: string): SharedProviderPreferences {
@@ -240,9 +437,9 @@ export class InstallationProfiles {
     if (!this.state || this.state.revision !== input.expectedRevision)
       throw new ProfileSharingConflict(["revision"]);
     if (input.choice === "environment")
-      throw new ProfileSharingConflict([
+      throw new ProfileSaveRefused(
         "Environment profiles are read-only projections. Edit installation profiles instead.",
-      ]);
+      );
     await this.reconcile();
   }
 
@@ -261,9 +458,7 @@ export class InstallationProfiles {
           !isDeepStrictEqual(profile.workerProfileIds, original?.workerProfileIds) &&
           !this.environments.every((environment) => environment.workerTeams === true)
         )
-          throw new ProfileSharingConflict([
-            "Update every environment before changing a worker team.",
-          ]);
+          throw new ProfileSaveRefused("Update every environment before changing a worker team.");
         if (profile.workerProfileIds !== undefined) {
           // COMPAT(workerTeams): older daemons resolve the first member through the legacy slot.
           // Empty strings also block inherited worker and account defaults after rollback.
@@ -276,9 +471,9 @@ export class InstallationProfiles {
           profile.workerAccount !== original?.workerAccount &&
           !this.environments.every((environment) => environment.workerAccounts === true)
         )
-          throw new ProfileSharingConflict([
+          throw new ProfileSaveRefused(
             "Update every environment before selecting a worker account.",
-          ]);
+          );
       }
     }
   }
@@ -292,17 +487,21 @@ export class InstallationProfiles {
           state,
           binding.providerType,
           binding.workflowId,
-          `legacy profile ${id}`,
+          `the earlier profile id ${id}`,
         );
       for (const [type, aliases] of Object.entries(projection.workflowAliases ?? {})) {
         for (const [id, target] of Object.entries(aliases))
-          assertRetainedWorkflow(state, type, target, `legacy workflow alias ${id}`);
+          assertRetainedWorkflow(state, type, target, `the earlier workflow id ${id}`);
       }
     }
     for (const [type, group] of Object.entries(state.providers)) {
-      assertWorkerReference(state, group.defaults.workerProfileId, `${type} default worker`);
+      assertWorkerReference(state, group.defaults.workerProfileId, `the ${type} default worker`);
       for (const workflow of group.workflows)
-        assertWorkerReference(state, workflow.workerProfileId, `worker for ${workflow.id}`);
+        assertWorkerReference(
+          state,
+          workflow.workerProfileId,
+          `the worker setting of "${workflow.id}"`,
+        );
     }
   }
 
@@ -310,6 +509,7 @@ export class InstallationProfiles {
     state.revision = (this.state?.revision ?? 0) + Number(canonicalChange);
     this.journal.write(state);
     this.state = state;
+    this.refreshLibrary();
   }
 
   private async reconcile(): Promise<void> {

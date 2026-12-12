@@ -12,7 +12,7 @@ import {
   InstallationSettingsStatus,
   InstallationSettingsSyncStatus,
 } from "@/execution-installation/settings-status";
-import { AgentProfilesSection } from "@/agent-profiles/settings/agent-profiles-section";
+import { ProfileLibrarySection } from "@/agent-profiles/library/profile-library-section";
 import { Button } from "@/components/ui/button";
 import { settingsStyles } from "@/styles/settings";
 import ProjectsScreen from "@/screens/projects-screen";
@@ -132,7 +132,7 @@ export function InstallationSettingsContent({
         </InstallationSettingsStatus>
       );
     case "profiles":
-      return <AgentProfilesSection serverId={serverId} />;
+      return <ProfileLibrarySection serverId={serverId} />;
   }
 
   if (section === "connections") return <ConnectionsGroup onAddHost={onAddHost} />;

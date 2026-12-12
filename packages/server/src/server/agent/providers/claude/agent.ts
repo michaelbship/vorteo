@@ -4806,12 +4806,15 @@ class ClaudeAgentSession implements AgentSession {
     digest: string | null;
     /** A gateway's pinned flag settings environment; never the key. */
     settingsEnv?: Record<string, string>;
+    /** A gateway's pinned key helper command; never the key. */
+    apiKeyHelper?: string;
   }> {
     if (this.gateway) {
       const launch = await claudeGatewayEnvironment(this.gateway, this.runtimeSettings?.env);
       return {
         env: launch.env,
         settingsEnv: launch.settingsEnv,
+        apiKeyHelper: launch.apiKeyHelper,
         digest: createHash("sha256").update(launch.key).digest("hex"),
       };
     }
@@ -4831,7 +4834,11 @@ class ClaudeAgentSession implements AgentSession {
    */
   private applyLaunchCredential(
     options: ClaudeOptions,
-    credential: { env: Record<string, string> | undefined; settingsEnv?: Record<string, string> },
+    credential: {
+      env: Record<string, string> | undefined;
+      settingsEnv?: Record<string, string>;
+      apiKeyHelper?: string;
+    },
   ): void {
     if (!credential.env) return;
     if (typeof options.settings === "string")
@@ -4844,7 +4851,8 @@ class ClaudeAgentSession implements AgentSession {
       );
       options.settings = {
         ...options.settings,
-        apiKeyHelper: "",
+        // The gateway key reaches Claude Code only through this helper (see gateway-auth.ts).
+        apiKeyHelper: credential.apiKeyHelper ?? "",
         env: { ...options.settings?.env, ...credential.settingsEnv },
       };
       return;

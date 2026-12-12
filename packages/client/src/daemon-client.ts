@@ -7654,6 +7654,13 @@ export class DaemonClient {
     });
   }
 
+  // COMPAT(accountOrder): only daemons advertising `accountOrder` answer these.
+  async getAccountOrderStatus(model?: string) {
+    return this.sendNamespacedCorrelatedSessionRequest<"usage.account_order.status.response">({
+      message: { type: "usage.account_order.status.request", ...(model ? { model } : {}) },
+    });
+  }
+
   async listUsageReports(
     options?: {
       agentId?: string;

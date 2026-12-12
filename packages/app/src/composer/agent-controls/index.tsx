@@ -1,3 +1,20 @@
+import type { AgentProfile } from "@getpaseo/protocol/messages";
+import { useAccountOrderStatus } from "@/provider-usage/use-account-order";
+import { chooseNewThreadStart } from "@/agent-profiles/library/new-thread-start";
+import { newThreadStartFor } from "./new-thread-start-wiring";
+import {
+  profileFitsAccount,
+  standingAccount,
+  standingAccountNote,
+  startTarget,
+  type StandingAccount,
+  type StandingReason,
+} from "./standing-account";
+import {
+  lastUsedProfileFor,
+  rememberedAccountFor,
+  useLastUsedProfile,
+} from "@/create-agent-preferences/last-used-profile";
 import { useAppSettings } from "@/hooks/use-settings";
 import {
   installationProviderReference,
@@ -154,6 +171,8 @@ interface ControlledAgentControlsProps {
 export interface DraftAgentControlsProps {
   project?: DraftAgentProfileControls["project"];
   selectedProfileId?: string;
+  /** The owner chose this draft's account (a press in the menu); start effects stand aside. */
+  accountChosenByOwner?: boolean;
   providerDefinitions: AgentProviderDefinition[];
   selectedProvider: AgentProvider | null;
   modeOptions: AgentMode[];
@@ -1956,6 +1975,7 @@ export const AgentControls = memo(function AgentControls({
 
 export function DraftAgentControls({
   selectedProfileId,
+  accountChosenByOwner,
   providerDefinitions,
   selectedProvider,
   modeOptions,
@@ -2035,31 +2055,142 @@ export function DraftAgentControls({
     picker: agentProfiles,
   });
   const { settings, isLoading: settingsLoading } = useAppSettings();
+  const accountOrder = useAccountOrderStatus(modelSelectorServerId);
+  const { lastUsed, isLoading: lastUsedLoading } = useLastUsedProfile();
+  const { preferences: newThreadPreferences } = useFormPreferences();
+  const newThreadSetting = newThreadPreferences.newThreadProvider;
   const appliedDefaultRef = useRef<string | null>(null);
+  // The server and account this draft started on through the first-account rule, if it did.
+  const firstAccountStartRef = useRef<string | null>(null);
+  // The owner's standing choice this draft started on (the workspace default account or the
+  // remembered pay-per-use account), kept here only: the form state carries the one flag.
+  // It goes once the draft has been on that account and leaves it, by any path, and on any
+  // press in the menu.
+  const [standing, setStanding] = useState<{
+    key: string;
+    provider: string;
+    reason: StandingReason;
+    seen: boolean;
+  } | null>(null);
+  const rememberedAccount = rememberedAccountFor(lastUsed, newThreadSetting);
+  const currentStanding = useCallback(
+    () => standingAccount({ rememberedAccount, offered: profileProviders }),
+    [rememberedAccount, profileProviders],
+  );
+  const fitsAccount = useCallback(
+    (profileId: string, account: string) =>
+      profileFitsAccount(
+        presetPicker?.rows.find((row) => row.id === profileId),
+        account,
+        profileConfig?.providers ?? {},
+      ),
+    [presetPicker, profileConfig],
+  );
+  const noteStanding = useCallback(
+    (choice: StandingAccount) =>
+      setStanding({
+        key: `${modelSelectorServerId}:${choice.provider}`,
+        provider: choice.provider,
+        reason: choice.reason,
+        seen: false,
+      }),
+    [modelSelectorServerId],
+  );
   useEffect(() => {
-    if (!presetPicker || selectedProfileId || isModelLoading || settingsLoading) return;
-    const defaults = settings.workspaceDefaults;
-    const providers = profileConfig?.providers ?? {};
-    const preferred = defaults.account
-      ? localInstallationProvider(defaults.account, providers)
-      : null;
-    const provider =
-      preferred && profileProviders.includes(preferred) ? preferred : selectedProvider;
-    const available = savedProfiles?.filter(
-      (entry) =>
-        (!provider ||
-          entry.provider === provider ||
-          entry.provider === resolveProviderType(provider, providers)) &&
-        presetPicker.rows.some((row) => row.id === entry.id),
-    );
-    const account = provider ? installationProviderReference(provider, providers) : "";
-    const preferredProfile = defaults.profilesByAccount[account];
-    const profile = defaultProfile(available, preferredProfile);
-    if (!profile || !presetPicker.rows.some((row) => row.id === profile.id)) return;
-    const key = `${modelSelectorServerId}:${profile.id}`;
+    const here = `${modelSelectorServerId}:${selectedProvider}`;
+    setStanding((current) => {
+      if (!current) return current;
+      if (current.key === here) return current.seen ? current : { ...current, seen: true };
+      return current.seen ? null : current;
+    });
+    // Also when a choice is recorded: the draft may already be on that account (the last-used
+    // account fills it in before the start effect applies the remembered profile there).
+  }, [modelSelectorServerId, selectedProvider, standing?.key]);
+  // Nothing used yet on this device: the first account in the owner's order, on its defaults.
+  useEffect(() => {
+    if (!presetPicker?.applyAccountDefaults || selectedProvider || selectedProfileId) return;
+    if (isModelLoading || settingsLoading || lastUsedLoading) return;
+    const start = newThreadStartFor(accountOrder, {
+      lastUsedProfileId: lastUsedProfileFor(lastUsed, newThreadSetting),
+      availableProfileIds: presetPicker.rows.map((row) => row.id),
+      availableProviders: profileProviders,
+    });
+    if (start.kind !== "profile" && start.kind !== "first-account") return;
+    const key = `${modelSelectorServerId}:${start.kind}:${start.kind === "profile" ? start.profileId : start.provider}`;
     if (appliedDefaultRef.current === key) return;
     appliedDefaultRef.current = key;
-    presetPicker.applyProfile(profile.id, { provider: provider ?? undefined });
+    if (start.kind === "profile") {
+      // The remembered pay-per-use account, when the remembered profile can run there.
+      const choice = currentStanding();
+      const pin =
+        choice?.pinned && fitsAccount(start.profileId, choice.provider) ? choice : undefined;
+      presetPicker.applyProfile(
+        start.profileId,
+        pin ? { provider: pin.provider, chosenByOwner: true } : {},
+      );
+      if (pin) noteStanding(pin);
+    } else {
+      firstAccountStartRef.current = `${modelSelectorServerId}:${start.provider}`;
+      presetPicker.applyAccountDefaults(start.provider);
+    }
+  }, [
+    accountOrder,
+    isModelLoading,
+    lastUsed,
+    lastUsedLoading,
+    newThreadSetting,
+    modelSelectorServerId,
+    presetPicker,
+    profileConfig,
+    profileProviders,
+    selectedProfileId,
+    selectedProvider,
+    settings,
+    settingsLoading,
+    currentStanding,
+    fitsAccount,
+    noteStanding,
+  ]);
+  useEffect(() => {
+    if (!presetPicker || selectedProfileId || isModelLoading || settingsLoading) return;
+    if (lastUsedLoading) return;
+    // The owner chose this account (an account press, perhaps on its own defaults because no
+    // saved profile fits it): a default profile here would replace that choice and drop the flag.
+    if (accountChosenByOwner) return;
+    const defaults = withoutWorkspaceAccount(settings.workspaceDefaults);
+    if (!selectedProvider) return;
+    // A first session started on the first account's own defaults (option C); a profile here
+    // would replace them. Once the owner changes account, that account's default applies.
+    if (firstAccountStartRef.current === `${modelSelectorServerId}:${selectedProvider}`) return;
+    const remembered = rememberedProfileId(
+      lastUsedProfileFor(lastUsed, newThreadSetting),
+      presetPicker.rows,
+    );
+    // The workspace default account first, then the remembered pay-per-use account: the
+    // remembered profile runs there when it fits, else that account's default profile.
+    const start = startTarget({
+      remembered,
+      choice: currentStanding(),
+      fits: fitsAccount,
+      fallback: () =>
+        providerDefaultProfile({
+          defaults,
+          providers: profileConfig?.providers ?? {},
+          profileProviders,
+          selectedProvider,
+          savedProfiles,
+          rows: presetPicker.rows,
+        }),
+    });
+    if (!start) return;
+    const key = `${modelSelectorServerId}:${start.target.id}`;
+    if (appliedDefaultRef.current === key) return;
+    appliedDefaultRef.current = key;
+    presetPicker.applyProfile(start.target.id, {
+      provider: start.target.provider,
+      ...(start.pin ? { chosenByOwner: true } : {}),
+    });
+    if (start.pin) noteStanding(start.pin);
   }, [
     settings,
     settingsLoading,
@@ -2071,7 +2202,40 @@ export function DraftAgentControls({
     selectedProfileId,
     selectedProvider,
     isModelLoading,
+    lastUsed,
+    lastUsedLoading,
+    newThreadSetting,
+    accountChosenByOwner,
+    currentStanding,
+    fitsAccount,
+    noteStanding,
   ]);
+  // Any press in the menu replaces a standing choice with the owner's press.
+  const menuPicker = useMemo(
+    () =>
+      presetPicker && {
+        ...presetPicker,
+        applyProfile: (...args: Parameters<typeof presetPicker.applyProfile>) => {
+          setStanding(null);
+          presetPicker.applyProfile(...args);
+        },
+        ...(presetPicker.applyAccountDefaults
+          ? {
+              applyAccountDefaults: (
+                ...args: Parameters<NonNullable<typeof presetPicker.applyAccountDefaults>>
+              ) => {
+                setStanding(null);
+                presetPicker.applyAccountDefaults?.(...args);
+              },
+            }
+          : {}),
+      },
+    [presetPicker],
+  );
+  const accountNote =
+    standing?.seen && standing.key === `${modelSelectorServerId}:${selectedProvider}`
+      ? standingAccountNote(standing)
+      : undefined;
   const profileActions = resolveAgentProfileEditorActions(agentProfiles !== null, profileEditor);
 
   const modeControl = useMemo<AgentModeControlValue | null>(
@@ -2099,7 +2263,8 @@ export function DraftAgentControls({
           currentProvider={selectedProvider ?? undefined}
           currentModel={selectedModel}
           currentThinkingOptionId={effectiveSelectedThinkingOption}
-          profiles={presetPicker}
+          profiles={menuPicker ?? presetPicker}
+          accountNote={accountNote}
           selectedProfileId={selectedProfileId}
           onEdit={handleEditAgentProfiles}
           disabled={disabled}
@@ -2198,3 +2363,57 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.spacing[1],
   },
 }));
+
+/** The remembered last-used profile when a new thread here can still start on it. */
+function rememberedProfileId(
+  lastUsedProfileId: string | undefined,
+  rows: readonly { id: string }[],
+): string | undefined {
+  const start = chooseNewThreadStart({
+    lastUsedProfileId,
+    availableProfileIds: rows.map((row) => row.id),
+    orderedProviders: [],
+    availableProviders: [],
+  });
+  return start.kind === "profile" ? start.profileId : undefined;
+}
+
+/** Today's choice for a provider: the workspace default account's or the provider's default profile. */
+/**
+ * The workspace defaults a new thread uses: never the default account (Michael, 11 December,
+ * b5d1f3a7: dropped as vestigial); account order and "New threads open on" decide.
+ * KNOWN-LIMITATION(workspace-default-account-ignored): a stored workspace default account stays in
+ * the app settings, untouched, and this build ignores it; accepted because an older build after a
+ * rollback still reads and uses it, and nothing new is written; to close: a later settings
+ * cleanup removes the stored `workspaceDefaults.account`.
+ */
+function withoutWorkspaceAccount<T extends { account?: string | null }>(defaults: T): T {
+  return { ...defaults, account: null };
+}
+
+function providerDefaultProfile(input: {
+  defaults: { account?: string | null; profilesByAccount: Record<string, string | undefined> };
+  providers: Parameters<typeof localInstallationProvider>[1];
+  profileProviders: readonly string[];
+  selectedProvider: string | null | undefined;
+  savedProfiles: readonly AgentProfile[] | null | undefined;
+  rows: readonly { id: string }[];
+}): { id: string; provider: string | undefined } | undefined {
+  const { defaults, providers, rows } = input;
+  const preferred = defaults.account
+    ? localInstallationProvider(defaults.account, providers)
+    : null;
+  const provider =
+    preferred && input.profileProviders.includes(preferred) ? preferred : input.selectedProvider;
+  const available = input.savedProfiles?.filter(
+    (entry) =>
+      (!provider ||
+        entry.provider === provider ||
+        entry.provider === resolveProviderType(provider, providers)) &&
+      rows.some((row) => row.id === entry.id),
+  );
+  const account = provider ? installationProviderReference(provider, providers) : "";
+  const profile = defaultProfile(available, defaults.profilesByAccount[account]);
+  if (!profile || !rows.some((row) => row.id === profile.id)) return undefined;
+  return { id: profile.id, provider: provider ?? undefined };
+}

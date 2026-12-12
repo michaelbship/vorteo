@@ -1,3 +1,4 @@
+import { accountPlaces, rankedOrder } from "./account-order-model";
 import { ManagedGatewaySettings } from "@/provider-gateway/managed-gateway-settings";
 import type { GatewayAwareInstallationSettings } from "@/execution-installation/settings";
 import { DisclosureCaret, disclosureProps } from "@/components/settings/disclosure";
@@ -578,15 +579,30 @@ function ProviderCatalog({
       let next = 0;
       const merged = families.map((family) => (ids.has(family.id) ? ordered[next++] : family));
       const rank = new Map(merged.map((family, index) => [family.id, index]));
+      // Accounts keep their place inside the family, so the picker and moves keep the order.
+      const places = accountPlaces(data.settings.providerDefinitions);
       return change.mutateAsync({
         expectedRevision: data.revision,
         settings: {
+          // Gateway accounts keep their entry as it is: the gateway branch lists them outside the
+          // provider families, so they are not part of the account order. Every other account
+          // gets its family's rank plus its place in the family (one account order).
+          // KNOWN-LIMITATION(account-order-gateway-outside-order): a gateway account has no place
+          // in the Settings account order; the move rule sorts it by its own order and only ever
+          // offers it as an explicit "Ask me" choice; accepted because a gateway is never chosen
+          // automatically; to close: show gateways in the order once the gateway owner wants it.
           providerDefinitions: data.settings.providerDefinitions.map((entry) =>
             entry.accountSetup?.provider === "gateway"
               ? entry
               : {
                   ...entry,
-                  policy: { ...entry.policy, order: rank.get(entry.providerType) ?? merged.length },
+                  policy: {
+                    ...entry.policy,
+                    order: rankedOrder(
+                      rank.get(entry.providerType) ?? merged.length,
+                      places.get(entry.id) ?? 0,
+                    ),
+                  },
                 },
           ),
         },

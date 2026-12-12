@@ -304,6 +304,21 @@ Clients require `server_info.features.installationProviderRemoval === true` from
 
 Owner settings requests opt into this marker with `X-Vorteo-Provider-Removal: 1`. Responses to older clients omit it because their provider schema rejects unknown fields. While a removed provider exists, older clients cannot replace the provider catalog; they receive a revision conflict and must refresh to the current client. Other shared settings remain editable. Upgraded clients restore a definition explicitly with `removed: false`.
 
+## Account chosen by the owner
+
+`COMPAT(accountChosenByOwner)`: the optional `accountChosenByOwner: true` on a new thread's create config says the owner pressed that account in the new-thread Account step. A profile launch then tries the profile's models, in order, on that account only, and holds with a readable reason when none can run; without it, the owner's account order decides. The flag describes one launch: the daemon removes it from the config before creating the agent, so it is never stored and never replayed by a restart, reload, switch or schedule. An older daemon strips the unknown key and launches as before; an older app never sends it, so its launches follow the order. No capability gate is needed because the older behaviour is the safe default. Only owner app create requests without a calling agent are routed; CLI and agent requests keep the account they name.
+
+## Installation profile list
+
+`COMPAT(profileLibrary)`, added 2026-12-09: the coordinator keeps one installation-wide profile list (version 2: ordered models per profile, an overall default, earlier ids) beside the per-provider groups that older builds read and write. Each piece is opt-in, so an older build on either side sees exactly what it saw before:
+
+- **Owner header `X-Vorteo-Profile-Library: 1`.** An owner client that sends it on the profile read and PATCH routes gets `profileLibrary` in the snapshot, and the response repeats the header. An older app never sends it, gets the snapshot it always got, and keeps editing the per-provider groups. A newer app talking to an older coordinator gets no list and no header back, and shows the per-provider settings as before.
+- **Daemon admission `?profileLibrary=1`.** A newer daemon asks for the list on `/api/installation/profiles/admission` and holds it in memory only; its `config.json` never stores it, because an older daemon parses that file strictly. An older daemon does not ask and gets no list, since it parses admission strictly too. An older coordinator ignores the query, and the newer daemon then resolves profiles by the per-provider groups. Without a list, an id only the list knows (an earlier id recorded in it) is refused with "Selected profile not found."; a multi-model profile launches on the model older readers see for it.
+- **`PUT /api/installation/owner/profiles/library`.** Only a client that read the list saves it. The save rewrites the per-provider groups in the same revision, so an older app's save in between makes it conflict (409). A list the groups cannot represent is refused with 400 `{ error, profileId }`. A refusal that saving again cannot fix answers 400 `{ error, code }`; 409 means only that the profiles changed since the caller read them. An older coordinator has no such route; a newer app never calls it without a list.
+- **`shared-profiles/library.json`.** The list lives in its own file, so an older coordinator never reads, rewrites or drops it. Edits an older build makes to the groups meanwhile, including a group's default, are adopted into the list at the next start. The first creation of the list writes a record of what it could not carry over to `shared-profiles/migration-issues/` and logs it once. A `library.json` this build cannot read (a later version or a damaged file) is left exactly as it is: the coordinator starts without the list, serves no list to owner or daemons, refuses a list save with 400 `code: "profile_list_unavailable"`, and keeps per-provider saves working. Restoring the file and restarting brings the list back with those edits adopted.
+
+The daemon also reports `server_info.features.profileLibrary: true`. Nothing reads it yet; the coordinator and the app rely on the opt-ins above instead.
+
 ## Automatic goal holds
 
 Queue and restart continuation holds use the existing native goal status `blocked`.
@@ -525,6 +540,12 @@ client saves the provider catalog, the coordinator puts each hidden gateway defi
 nearest earlier entry the client kept, so ordinary edits save; a catalog from such a client that
 names a gateway itself is refused with reason `provider`. Marked `COMPAT(gatewayAccounts)`.
 
+While a coordinator's saved gateways are paused, because their definitions file could not be read
+when it started, it answers an aware owner settings read or save with
+`X-Vorteo-Gateway-Definitions-Unavailable: 1` as well. It is a response header, never a body field,
+so strict older readers are unaffected; an older app ignores it, and an older coordinator never
+sends it. Nothing is stored. Marked `COMPAT(gatewayDefinitionsPaused)`.
+
 `server_info.features.installationGatewayAccounts` opts daemons into receiving this strict definition
 in projection. Marked `COMPAT(installationGatewayAccounts)`. Only a compatible daemon prepares the
 managed gateway binding against its current definition.
@@ -565,6 +586,18 @@ The session host builds Claude clients from the runtime settings the daemon send
 ## Claude model-family limits
 
 `server_info.features.claudeModelFamilyLimits` means the daemon scopes a Claude usage limit to the model family it names. The optional `UsageLimitHold.claudeModelFamily` names that family, using the values of `ClaudeModelFamilySchema`, which `ProviderUsageWindow.claudeModelFamily` also uses. The daemon sets it only when the limit named the stopped thread's own family. Its account gate then holds only threads of that family on the account. A hold without the field covers the whole account, which is how every hold stored before this change reads. Older clients ignore the field. An older daemon strips it on its next write, so a rolled-back daemon holds the whole account again; nothing needs clearing first. Clients should gate wording such as "other models on this account still work" on the feature, not on the field alone. `COMPAT(claudeModelFamilyLimits)` marks the field and the feature.
+
+## Account order
+
+The optional `accountOrder` feature means the daemon answers `usage.account_order.get` and `usage.account_order.set` and keeps the owner's account order in `account-order.json` beside config.json. It does not mean the daemon moves threads along the order. The order never enters config.json or the account quota policy: an older daemon validates config.json strictly and would refuse to start with an unknown key, and it reads any later quota policy version as unusable and then refuses worker placement. An older daemon never reads the order's file, so rolling back needs no preparation, and clearing the order retains its revision in that file.
+
+The wire shape checks only that the order is an object with a numeric `version`, so a later version stays readable to clients; the response's `problem` says when this daemon cannot use the stored order, and an unusable order moves no thread. A set must carry the strict, bounded version 1 shape and the revision returned by the last read. A cleared order returns `order: null` with a numeric revision. An order that has never been saved returns null for both fields. A stale revision is refused, including after a clear and recreation. A reset choice of `use` is part of the version 1 shape so that automatic spending changes no wire shape, but a daemon refuses it until it can spend resets. Only owner app sessions may set the order. Older clients ignore the feature and never send the requests. `COMPAT(accountOrder)` marks both.
+
+The per-daemon order is retired and removed: the `accountOrder` feature, `usage.account_order.get` and `usage.account_order.set`, and `account-order.json`. None of them shipped in a release, so no client or daemon depends on them, and a daemon now rejects those requests as unknown. The owner keeps one account order, edited in Settings > Accounts: provider families by rank, then each account's place within its family, which the coordinator projects as each account's `order` (the family rank plus the place over 100, so it stays within the rank). The move rule sorts the daemon's own accounts by that `order`. `usage.account_order.status` stays.
+
+`accountOrderMoves { enabled, afterLast }` in shared settings is the "Move in order" switch and the end-of-order choice. Like `timeZone`, coordinators send it only to readers that ask with `accountOrderMoves=1` or the `X-Vorteo-Account-Order-Moves` header, and project it only to daemons that report the key; such daemons always report it, off until set. Neither side stores it where an older release reads strictly. The daemon keeps its copy in `account-order-moves.json` beside config.json, never inside it. The coordinator splits it out of `shared-settings/state.json` and its backups into `shared-settings/account-order-moves.json` on every write and merges it back on read. A rolled-back daemon and coordinator therefore start normally and simply move nothing; after the next upgrade the coordinator projects the owner's last choice again. Checked against the installed release's own config loader and settings journal: both read the new files, and both refuse the same files with the key inline. `COMPAT(accountOrderMoves)` marks the gates.
+
+The shared end-of-order decision ("Ask me") lives in its own file, `account-order-decision.json`, beside the daemon's config.json, and uses the existing question and journal shapes, so no wire shape changes. An older daemon never reads that file. The question closes, and is withdrawn, when the earliest reset passes, when moves are turned off or the end-of-order choice changes, or when no listed thread is held any more; a later episode gets a new question. An answer to a question the daemon already closed, or to one whose decision file was lost (recognised by its text and its `wait` and `use:` options), is kept and moves nothing. After a rollback, an open shared question stays on its thread as an ordinary question: an answer then reaches that thread as text and moves nothing, and the held threads continue after their reset as before.
 
 ## Managed preview state and restart
 

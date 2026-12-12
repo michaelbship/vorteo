@@ -1,6 +1,12 @@
 import type { ProviderPreferences } from "@getpaseo/protocol/provider-preferences";
 import {
+  withProfileModels,
+  type AgentProfile,
+  type ProfileLibrary,
+} from "@getpaseo/protocol/agent-profile";
+import {
   ExecutionInstallationSchema,
+  InstallationProfileLibraryPatchSchema,
   InstallationProfilesPatchSchema,
   InstallationProfilesSnapshotSchema,
   InstallationUnlockSchema,
@@ -398,6 +404,34 @@ const PROFILES = {
   codex: ["Bug fixer", "Release captain"],
 } as const;
 
+/**
+ * The shared list for the Profiles editor: the same names, ids in the shared form, and a
+ * Planner that allows a Claude model, then a Codex one. Fable H-like default: Builder.
+ */
+function createProfileLibrary(): ProfileLibrary {
+  const profiles: AgentProfile[] = Object.entries(PROFILES).flatMap(([provider, names]) =>
+    names.map((name) => {
+      const id = `shared-profile/${provider}/${name.toLowerCase().replace(/\s+/g, "-")}`;
+      const model = provider === "claude" ? "fable-5.2" : "astra";
+      return withProfileModels(
+        { id, name, provider },
+        name === "Planner"
+          ? [
+              { provider: "claude", model: "fable-5.2", thinkingOptionId: "high" },
+              { provider: "codex", model: "astra", thinkingOptionId: "max" },
+            ]
+          : [{ provider, model, thinkingOptionId: "high" }],
+      );
+    }),
+  );
+  return {
+    version: 2,
+    profiles,
+    defaultProfileId: "shared-profile/claude/builder",
+    aliases: {},
+  };
+}
+
 function createProfiles(): Record<string, ProviderPreferences> {
   return Object.fromEntries(
     Object.entries(PROFILES).map(([provider, names]) => {
@@ -476,6 +510,7 @@ export class DemoCoordinator {
   private adoptions = new Map<string, DemoAdoption>();
   private profilesRevision = 1;
   private profiles = createProfiles();
+  private profileLibrary = createProfileLibrary();
   /** When shared settings last changed; Dev applies them a few seconds later. */
   private changedAt: number;
 
@@ -532,12 +567,11 @@ export class DemoCoordinator {
     if (path === "owner/settings" && method === "PATCH") return this.save(body);
     if (path === "owner/settings/skills/preview") return ok(this.skillsPreview(body));
     if (path === "owner/upgrades/query") return ok(this.upgradeStatus());
-    if (path === "owner/profiles/read") return ok(this.profilesSnapshot());
     // No service maintenance is waiting in the demo.
     if (path === "owner/maintenance-services/query")
       return ok({ installationId: INSTALLATION_ID, available: true, jobs: [] });
-    if (path === "owner/profiles" && method === "PATCH") return this.saveProfiles(body);
     return (
+      this.profilesRoute(path, method, body) ??
       this.adoptionRoute(path, body) ??
       this.signInRoute(path, body) ?? { status: 404, body: { error: "Not available in the demo." } }
     );
@@ -569,6 +603,13 @@ export class DemoCoordinator {
     });
   }
 
+  private profilesRoute(path: string, method: string, body: unknown): DemoReply | undefined {
+    if (path === "owner/profiles/read") return ok(this.profilesSnapshot());
+    if (path === "owner/profiles" && method === "PATCH") return this.saveProfiles(body);
+    if (path === "owner/profiles/library" && method === "PUT") return this.saveProfileLibrary(body);
+    return undefined;
+  }
+
   private profilesSnapshot() {
     const source = { error: null, conflicts: [], conflictValues: [] };
     return InstallationProfilesSnapshotSchema.parse({
@@ -576,7 +617,20 @@ export class DemoCoordinator {
       revision: this.profilesRevision,
       sources: { [DEMO_SERVER_ID]: source, [DEMO_DEV_SERVER_ID]: source },
       providers: this.profiles,
+      profileLibrary: this.profileLibrary,
     });
+  }
+
+  // KNOWN-LIMITATION(demo-library-always): the demo returns the shared list without the
+  // X-Vorteo-Profile-Library header, since its routes see no headers; accepted because the demo
+  // is a current app; to close: pass request headers into the demo routes.
+  private saveProfileLibrary(body: unknown): DemoReply {
+    const patch = InstallationProfileLibraryPatchSchema.parse(body);
+    if (patch.expectedRevision !== this.profilesRevision)
+      return { status: 409, body: { error: "Profiles changed." } };
+    this.profileLibrary = patch.library;
+    this.profilesRevision += 1;
+    return ok(this.profilesSnapshot());
   }
 
   private saveProfiles(body: unknown): DemoReply {

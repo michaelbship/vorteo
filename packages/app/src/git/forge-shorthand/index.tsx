@@ -19,6 +19,20 @@ export function ForgeShorthandProvider({
   return <ForgeShorthandContext.Provider value={value}>{children}</ForgeShorthandContext.Provider>;
 }
 
+/**
+ * Makes a shorthand that is already built (an Open question's own repository references, say)
+ * apply to descendant Markdown.
+ */
+export function ForgeShorthandValueProvider({
+  value,
+  children,
+}: {
+  value: ForgeShorthand | null;
+  children: ReactNode;
+}) {
+  return <ForgeShorthandContext.Provider value={value}>{children}</ForgeShorthandContext.Provider>;
+}
+
 export function useForgeShorthand(): ForgeShorthand | null {
   return useContext(ForgeShorthandContext);
 }

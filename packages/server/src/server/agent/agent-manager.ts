@@ -360,10 +360,26 @@ interface ProfileSwitchPlan {
   record: ProfileSwitchRecord;
 }
 
+/** How the account order reaches threads that are not loaded, and new threads. */
+export interface AccountOrderClosedThreads {
+  /** Whether the saved record would move now; reads no provider. */
+  hasCandidate(record: StoredAgentRecord): Promise<boolean>;
+  load(agentId: string): Promise<void>;
+  /** The first eligible account for a new ordinary thread whose own account is at its limit. */
+  placeNewThread?(input: {
+    provider: string;
+    model: string | null | undefined;
+    cwd: string;
+    featureValues?: Record<string, unknown> | null;
+  }): Promise<{ provider: string; model: string; reason: string } | null>;
+}
+
 export interface AgentProfileSwitchInput {
   /** Fully resolved launch configuration for the target account and profile. */
   config: AgentSessionConfig;
   reason: ProfileSwitchTimelineItem["reason"];
+  /** Server-local cooldown for automatic moves. */
+  accountOrderReturnAfter?: string | null;
   carriedContextChars: number;
   /** Effective source settings captured before profile resolution. */
   preservedSettings?: Pick<AgentSessionConfig, "modeId" | "thinkingOptionId" | "featureValues">;
@@ -1429,6 +1445,15 @@ export class AgentManager {
   >();
   private readonly manualQuotaOverrideAgents = new Set<string>();
   private accountQuotaGate: AccountQuotaGate | null = null;
+  private accountOrderTurnPreparer?: (agentId: string) => Promise<void>;
+  /** Applies an answer to a daemon-owned question; null leaves the answer to the thread. */
+  private questionInterceptor?: (
+    agentId: string,
+    input: import("./questions/model.js").OwnerAnswerInput,
+  ) => Promise<import("@getpaseo/protocol/agent-questions").AgentQuestion[] | null>;
+  private accountOrderClosedThreads?: AccountOrderClosedThreads;
+  /** One load per stop or hold episode keeps closed-thread checks from loading every pass. */
+  private readonly accountOrderLoadAttempts = new Set<string>();
   private readonly now: () => number;
   private quotaReserveObservationReader:
     | ((
@@ -1450,6 +1475,101 @@ export class AgentManager {
   ): void {
     this.accountQuotaGate = gate;
     this.autoResumeEnabledLookup = autoResumeEnabled ?? null;
+  }
+
+  setQuestionInterceptor(interceptor: NonNullable<AgentManager["questionInterceptor"]>): void {
+    this.questionInterceptor = interceptor;
+  }
+
+  /** Writes a question the daemon owns on a thread, whether or not the thread is loaded. */
+  async askDaemonQuestion(
+    agentId: string,
+    mutation: import("@getpaseo/protocol/agent-questions").QuestionMutation,
+  ): Promise<void> {
+    const questions = await this.requireRegistry().mutateQuestions(agentId, mutation);
+    this.refreshLiveQuestions(agentId, questions);
+  }
+
+  /**
+   * Saves the owner's answer to a daemon-owned question. The daemon applies it, so it is marked
+   * delivered at once and never sent into the thread.
+   */
+  async closeDaemonQuestion(
+    agentId: string,
+    input: import("./questions/model.js").OwnerAnswerInput,
+  ): Promise<import("@getpaseo/protocol/agent-questions").AgentQuestion[]> {
+    const registry = this.requireRegistry();
+    await registry.answerQuestion(agentId, input);
+    const questions = await registry.markAnswerDelivered(agentId, input.questionId);
+    this.refreshLiveQuestions(agentId, questions);
+    return structuredClone(questions);
+  }
+
+  /** Records a daemon note in a thread's journal, whether or not the thread is loaded. */
+  async appendDaemonJournal(agentId: string, text: string): Promise<void> {
+    await this.requireRegistry().appendJournal(agentId, { entryId: randomUUID(), text });
+    const agent = this.agents.get(agentId);
+    if (!agent) return;
+    agent.journal = await this.readJournal(agentId);
+    this.emitState(agent, { persist: false });
+  }
+
+  /** Queues the one continuation for a stopped thread under its stop's own key. */
+  async queueAccountOrderContinuation(
+    agentId: string,
+    stopKey: string,
+    text: string,
+  ): Promise<boolean> {
+    const queue = this.messageQueueControl?.queueUsageLimitContinuation;
+    if (!queue) return false;
+    await queue.call(this.messageQueueControl, agentId, stopKey, text);
+    return true;
+  }
+
+  private refreshLiveQuestions(
+    agentId: string,
+    questions: import("@getpaseo/protocol/agent-questions").AgentQuestion[],
+  ): void {
+    const agent = this.agents.get(agentId);
+    if (!agent) return;
+    agent.questions = questions;
+    this.emitState(agent, { persist: false });
+  }
+
+  setAccountOrderTurnPreparer(
+    prepare: (agentId: string) => Promise<void>,
+    closedThreads?: AccountOrderClosedThreads,
+  ): void {
+    this.accountOrderTurnPreparer = prepare;
+    this.accountOrderClosedThreads = closedThreads;
+  }
+
+  async prepareAccountOrderTurn(agentId: string): Promise<void> {
+    await this.accountOrderTurnPreparer?.(agentId);
+  }
+
+  /** Where a new ordinary thread starts under the owner's account order; null keeps its account. */
+  async placeNewThreadByAccountOrder(
+    input: Parameters<NonNullable<AccountOrderClosedThreads["placeNewThread"]>>[0],
+  ): Promise<{ provider: string; model: string; reason: string } | null> {
+    return (await this.accountOrderClosedThreads?.placeNewThread?.(input)) ?? null;
+  }
+
+  /**
+   * Loads a closed thread only when its saved record shows a real account-order move now, and at
+   * most once per attempt key (a stop or a schedule hold). Returns true when the thread is live.
+   */
+  async loadForAccountOrder(agentId: string, attemptKey: string): Promise<boolean> {
+    if (this.agents.has(agentId)) return true;
+    const closed = this.accountOrderClosedThreads;
+    const key = `${agentId}:${attemptKey}`;
+    if (!closed || this.accountOrderLoadAttempts.has(key)) return false;
+    const record = await this.registry?.get(agentId);
+    if (!record || !(await closed.hasCandidate(record))) return false;
+    if (this.accountOrderLoadAttempts.size >= 1_000) this.accountOrderLoadAttempts.clear();
+    this.accountOrderLoadAttempts.add(key);
+    await closed.load(agentId);
+    return this.agents.has(agentId);
   }
 
   resolveProviderType(provider: AgentProvider): string {
@@ -1859,6 +1979,36 @@ export class AgentManager {
       return false;
     }
     return updatedHold;
+  }
+
+  /** A closed thread with a saved stop loads once for that stop, and only for a real move. */
+  private async loadStoppedThreadForAccountOrder(agentId: string): Promise<boolean> {
+    if (this.agents.has(agentId)) return true;
+    const stored = (await this.registry?.get(agentId))?.config?.usageLimitHold;
+    return stored ? this.loadForAccountOrder(agentId, `stop:${stored.stoppedAt}`) : false;
+  }
+
+  /**
+   * Moves a thread held at a usage limit along the owner's account order and queues its one
+   * continuation on the new account. Runs only after the stop is saved and the turn has ended.
+   * The switch clears the hold, so the reset-time continuation cannot also fire; the queue
+   * operation reuses the hold's key, so a release that raced this one queues nothing new.
+   */
+  async continueUsageLimitOnNextAccount(agentId: string, text: string): Promise<boolean> {
+    if (!(await this.loadStoppedThreadForAccountOrder(agentId))) return false;
+    const agent = this.agents.get(agentId);
+    const hold = agent?.config.usageLimitHold;
+    const queue = this.messageQueueControl?.queueUsageLimitContinuation;
+    if (!agent || !hold || hold.releasedAt || hold.optOut || hold.gaveUp) return false;
+    if (!this.accountOrderTurnPreparer || !queue || this.hasInFlightRun(agentId)) return false;
+    const snapshot = await this.messageQueueControl?.read?.(agentId);
+    if (snapshot?.paused) return false;
+    const from = agent.provider;
+    await this.prepareAccountOrderTurn(agentId);
+    const moved = this.agents.get(agentId);
+    if (!moved || moved.provider === from) return false;
+    await queue.call(this.messageQueueControl, agentId, `${hold.stoppedAt}-${hold.attempts}`, text);
+    return true;
   }
 
   private async prepareUsageLimitRelease(
@@ -6051,6 +6201,9 @@ export class AgentManager {
         ),
         record: {
           switchedAt,
+          ...(input.accountOrderReturnAfter === undefined
+            ? {}
+            : { accountOrderReturnAfter: input.accountOrderReturnAfter }),
           marker: {
             type: "profile_switch",
             switchId: randomUUID(),
@@ -8913,6 +9066,8 @@ export class AgentManager {
     agentId: string,
     input: import("./questions/model.js").OwnerAnswerInput,
   ): Promise<import("@getpaseo/protocol/agent-questions").AgentQuestion[]> {
+    const intercepted = await this.questionInterceptor?.(agentId, input);
+    if (intercepted) return intercepted;
     const agent = this.requireAgent(agentId);
     if (!this.messageQueueControl?.queueQuestionAnswer)
       throw new QuestionError("unavailable", "This daemon cannot deliver answers to the thread.");

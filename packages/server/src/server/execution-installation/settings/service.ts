@@ -1213,7 +1213,8 @@ export class InstallationSettingsService {
             verifiedConfig.installationPrimaryConnectionSupported ===
               patch.installationPrimaryConnectionSupported &&
             automaticMarkerSettled(verifiedConfig, patch))) &&
-        timeZoneSettled(verifiedConfig, patch)
+        timeZoneSettled(verifiedConfig, patch) &&
+        accountOrderMovesSettled(verifiedConfig, patch)
         ? null
         : "verification_failed",
     );
@@ -1281,7 +1282,25 @@ function environmentCopiesSettled(
         local.installationPrimaryConnectionSupported ===
           patch.installationPrimaryConnectionSupported &&
         automaticMarkerSettled(local, patch))) &&
-    timeZoneSettled(local, patch)
+    timeZoneSettled(local, patch) &&
+    accountOrderMovesSettled(local, patch)
+  );
+}
+
+/** The daemon's account order setting matches, or this daemon predates the setting. */
+function accountOrderMovesSettled(
+  local: MutableDaemonConfig,
+  patch: ReturnType<typeof projectInstallationSettings>,
+): boolean {
+  return (
+    patch.accountOrderMoves === undefined ||
+    isDeepStrictEqual(
+      local.accountOrderMoves && {
+        enabled: local.accountOrderMoves.enabled,
+        afterLast: local.accountOrderMoves.afterLast,
+      },
+      patch.accountOrderMoves,
+    )
   );
 }
 

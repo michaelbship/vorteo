@@ -23,6 +23,8 @@ import path from "node:path";
 import { expect, test, vi } from "vitest";
 import { z } from "zod";
 import type { InstallationProvider } from "@getpaseo/protocol/installation-provider";
+import { InstallationSettingsSchema } from "@getpaseo/protocol/installation-settings";
+import { ACCOUNT_ORDER_MOVES_SETTINGS_FILE } from "./account-order-moves-file.js";
 import {
   createGatewayDefinitionsStore,
   GATEWAY_DEFINITIONS_FILE,
@@ -497,6 +499,54 @@ test("gateways and every reference to them stay out of state.json and come back 
   }
 });
 
+test("with both a gateway and the account order setting saved, an older coordinator still starts", async () => {
+  const directory = mkdtempSync(path.join(os.tmpdir(), "installation-settings-"));
+  try {
+    const gateways = await gatewayState(directory);
+    const full = {
+      ...gateways,
+      settings: { ...gateways.settings, accountOrderMoves: { enabled: true, afterLast: "ask" } },
+    } as typeof gateways;
+    const state = path.join(directory, "state.json");
+    createSettingsJournal(directory).write(full);
+
+    // What a coordinator from before both features reads: no gateway or reference to one, and
+    // no accountOrderMoves (the settings schema without that key is what it validates).
+    const text = readFileSync(state, "utf8");
+    assertPreGatewayState(text, [live.id, removed.id]);
+    expect(text).not.toContain("accountOrderMoves");
+    InstallationSettingsSchema.omit({ accountOrderMoves: true }).parse(JSON.parse(text).settings);
+    expect(readdirSync(directory)).toEqual(
+      expect.arrayContaining([GATEWAY_DEFINITIONS_FILE, ACCOUNT_ORDER_MOVES_SETTINGS_FILE]),
+    );
+    // This release reads both back, with the gateway in its place in the provider list.
+    expect(createSettingsJournal(directory).read()).toEqual(full);
+
+    // After a rollback the older coordinator edits state.json; both features come back after the
+    // next upgrade, and its own edit wins.
+    const raw = JSON.parse(text);
+    writeFileSync(
+      state,
+      JSON.stringify({
+        ...raw,
+        revision: raw.revision + 1,
+        settings: { ...raw.settings, appendSystemPrompt: "Edited after rollback" },
+      }),
+      { mode: 0o600 },
+    );
+    const upgradedAgain = createSettingsJournal(directory).read();
+    expect(upgradedAgain?.settings?.appendSystemPrompt).toBe("Edited after rollback");
+    expect(upgradedAgain?.settings?.accountOrderMoves).toEqual({ enabled: true, afterLast: "ask" });
+    expect(upgradedAgain?.settings?.providerDefinitions?.map(({ id }) => id)).toEqual([
+      live.id,
+      claude.id,
+      removed.id,
+    ]);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 test("a save that never reached state.json never comes back, in either crash order", async () => {
   const directory = mkdtempSync(path.join(os.tmpdir(), "installation-settings-"));
   try {
@@ -634,7 +684,11 @@ test("an unreadable gateway file is moved aside once, pauses gateways, and comes
     expect(read?.settings?.providerDefinitions).toEqual([claude]);
     expect(read?.settings?.primaryConnection).toBeNull();
     expect(read?.settings?.appendSystemPrompt).toBe(full.settings.appendSystemPrompt);
-    expect(warnings).toHaveLength(1);
+    expect(warnings).toEqual([
+      expect.stringMatching(
+        /could not be read when the coordinator started.*Saved gateways are paused and their keys stay on the Host\. To restore them: stop the coordinator, fix the cause, rename the moved file back to gateway-definitions\.json, then start the coordinator\./,
+      ),
+    ]);
     // Moved aside once, and kept: the gateways are unavailable, not gone.
     const aside = `${gatewayFile}.unreadable`;
     expect(readFileSync(aside, "utf8")).toBe("{ not json");
@@ -694,6 +748,59 @@ test("an unreadable gateway file is moved aside once, pauses gateways, and comes
     );
     expect(store.entryFor(text, full.revision)?.settings?.gateways).toEqual([live, removed]);
     expect(failing).toEqual([expect.stringContaining("disk full")]);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("a gateway file that breaks while running says so, and the gateways held are written afresh", async () => {
+  const directory = mkdtempSync(path.join(os.tmpdir(), "installation-settings-"));
+  try {
+    const full = await gatewayState(directory);
+    const gatewayFile = path.join(directory, GATEWAY_DEFINITIONS_FILE);
+    const warnings: string[] = [];
+    const journal = createSettingsJournal(directory, (message) => warnings.push(message));
+    journal.write(full);
+    expect(journal.read()).toEqual(full);
+
+    // Holding gateways: the warning says a fresh file is written and the copy must not come back.
+    writeFileSync(gatewayFile, "{ not json", { mode: 0o600 });
+    journal.write({ ...full, revision: full.revision + 1 });
+    expect(warnings).toEqual([
+      expect.stringMatching(
+        /could not be read while the coordinator was running.*still holds every saved gateway and writes them to a fresh gateway-definitions\.json now\. Do not restore the moved file, which is older: move it to an archive folder\./,
+      ),
+    ]);
+    expect(readFileSync(`${gatewayFile}.unreadable`, "utf8")).toBe("{ not json");
+    const reloaded = createSettingsJournal(directory);
+    expect(reloaded.read()?.settings).toEqual(full.settings);
+    expect(reloaded.gatewaysUnavailable?.()).toBe(false);
+
+    // Holding none: nothing is lost, and the copy can go to an archive folder.
+    const none = {
+      ...full,
+      revision: full.revision + 2,
+      settings: {
+        ...full.settings,
+        providerDefinitions: [claude],
+        primaryConnection: null,
+        resourceExclusions: {
+          host: { providerIds: [], terminalProfileIds: [], metadataProviderIds: [] },
+        },
+        projectPolicies: { "/projects/sample": { providerIds: [claude.id] } },
+        metadataGeneration: { providers: [{ provider: "claude" }] },
+      },
+    };
+    reloaded.write(none);
+    writeFileSync(gatewayFile, "{ not json either", { mode: 0o600 });
+    const without: string[] = [];
+    const third = createSettingsJournal(directory, (message) => without.push(message));
+    third.write({ ...none, revision: none.revision + 1 });
+    expect(without).toEqual([
+      expect.stringMatching(
+        /could not be read while the coordinator was running.*holds no saved gateway, so nothing is lost\. Move the moved file to an archive folder; until then, a restart pauses gateway saving\./,
+      ),
+    ]);
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }

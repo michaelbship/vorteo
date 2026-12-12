@@ -1,3 +1,9 @@
+import { queryClient as appQueryClient } from "@/data/query-client";
+import { retryAgentConfig } from "./new-workspace-retry";
+import {
+  launchedProfile,
+  rememberLaunchedProfile,
+} from "@/create-agent-preferences/last-used-profile";
 import type { ReactElement } from "react";
 import { withUnistyles } from "react-native-unistyles";
 import type { TFunction } from "i18next";
@@ -1030,6 +1036,7 @@ async function createWorkspaceChatAgent(input: CreateChatAgentInput): Promise<Su
       model: composerState.effectiveModelId || undefined,
       thinkingOptionId: composerState.effectiveThinkingOptionId || undefined,
       featureValues: composerState.featureValues,
+      accountChosenByOwner: composerState.accountChosenByOwner,
     }),
     initialPrompt: text,
     initialGoal: payload.goal,
@@ -1081,6 +1088,11 @@ async function createWorkspaceChatAgent(input: CreateChatAgentInput): Promise<Su
       },
     });
     if (!agent) throw new Error("Workspace creation returned no agent");
+    // What the daemon created, which routing may have put on another account or profile.
+    void rememberLaunchedProfile(
+      appQueryClient,
+      ...launchedProfile(agent, requestedAgent.config?.profileId, requestedAgent.config?.provider),
+    );
     return agent;
   };
   const agentCreation = {
@@ -1088,7 +1100,7 @@ async function createWorkspaceChatAgent(input: CreateChatAgentInput): Promise<Su
     retry: (request: CreateAgentRequestOptions) =>
       execute({
         ...initialAgent,
-        config: { ...request.config!, cwd },
+        config: retryAgentConfig(initialAgent.config, request.config!, cwd),
         initialPrompt: request.initialPrompt ?? "",
         initialGoal: request.initialGoal,
         clientMessageId: initialAgent.clientMessageId,

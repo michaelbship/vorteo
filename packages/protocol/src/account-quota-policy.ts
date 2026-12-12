@@ -44,7 +44,7 @@ export const ACCOUNT_QUOTA_POLICY_MAX_PRIORITIES = 16;
  * hex in either case as the installation account id schema allows, or a local provider id,
  * which provider config restricts to `^[a-z][a-z0-9-]*$` (capped here at 64).
  */
-const AccountRefSchema = z
+export const AccountRefSchema = z
   .string()
   .regex(
     /^(?:installation-account\/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|[a-z][a-z0-9-]{0,63})$/u,

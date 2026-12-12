@@ -10,6 +10,7 @@ import {
   resolveDefaultModel,
   INITIAL_USER_MODIFIED,
   PENDING_AGENT_FORM_RESOLUTION,
+  type AgentFormAction,
   type AgentFormReducerState,
   type AgentFormResolutionState,
   type ProviderModelsByProvider,
@@ -1158,6 +1159,81 @@ describe("resolveAgentForm", () => {
       });
 
       expect(next.form.thinkingOptionId).toBe("low");
+    });
+  });
+
+  describe("accountChosenByOwner", () => {
+    const applyCodex = (chosenByOwner?: boolean): AgentFormAction => ({
+      type: "APPLY_PROFILE_FROM_USER",
+      provider: "codex",
+      modelId: "gpt-5.3-codex",
+      modeId: "",
+      thinkingOptionId: "",
+      ...(chosenByOwner === undefined ? {} : { chosenByOwner }),
+      providerDef: TEST_CODEX_DEFINITION,
+      providerModels: CODEX_MODELS,
+    });
+
+    it("is set when the owner pressed the account", () => {
+      const next = resolveAgentForm(makeState(), applyCodex(true));
+
+      expect(next.form.accountChosenByOwner).toBe(true);
+    });
+
+    it("is absent after an automatic apply", () => {
+      const next = resolveAgentForm(makeState(), applyCodex());
+
+      expect(next.form.accountChosenByOwner).toBeUndefined();
+    });
+
+    it("is cleared by a later automatic apply", () => {
+      const pressed = resolveAgentForm(makeState(), applyCodex(true));
+      const refilled = resolveAgentForm(pressed, applyCodex());
+
+      expect(refilled.form.accountChosenByOwner).toBeUndefined();
+    });
+
+    it("is cleared when another action changes the provider", () => {
+      const pressed = resolveAgentForm(makeState(), applyCodex(true));
+      const switched = resolveAgentForm(pressed, {
+        type: "SET_PROVIDER_AND_MODEL_FROM_USER",
+        provider: "claude",
+        modelId: "",
+        providerDef: TEST_CLAUDE_DEFINITION,
+        providerModels: null,
+      });
+
+      expect(switched.form.provider).toBe("claude");
+      expect(switched.form.accountChosenByOwner).toBeUndefined();
+    });
+
+    it("is cleared when the provider selection is cleared", () => {
+      const pressed = resolveAgentForm(makeState(), applyCodex(true));
+      const cleared = resolveAgentForm(pressed, { type: "CLEAR_PROVIDER_SELECTION_FROM_USER" });
+
+      expect(cleared.form.accountChosenByOwner).toBeUndefined();
+    });
+
+    it("is cleared when resolution fills the account automatically", () => {
+      const pressed = resolveAgentForm(makeState(), applyCodex(true));
+      const reopened = resolveAgentForm(pressed, { type: "REQUEST_RESOLUTION" });
+      const resolved = resolveAgentForm(reopened, {
+        type: "COMPLETE_RESOLUTION",
+        initialValues: { provider: "codex" },
+        preferences: null,
+        providerModelsByProvider: makeProviderModelsByProvider([["codex", CODEX_MODELS]]),
+        allowedProviderMap: codexProviderMap,
+      });
+
+      expect(resolved.form.provider).toBe("codex");
+      expect(resolved.form.accountChosenByOwner).toBeUndefined();
+    });
+
+    it("survives a mode change", () => {
+      const pressed = resolveAgentForm(makeState(), applyCodex(true));
+      const next = resolveAgentForm(pressed, { type: "SET_MODE_FROM_USER", modeId: "full-access" });
+
+      expect(next.form.accountChosenByOwner).toBe(true);
     });
   });
 

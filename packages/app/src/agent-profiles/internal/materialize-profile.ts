@@ -14,6 +14,8 @@ export interface MaterializedAgentProfile {
   modeId: string;
   thinkingOptionId: string;
   featureValues: Record<string, unknown>;
+  /** Set only when the owner pressed the account; never set by an automatic fill. */
+  chosenByOwner?: boolean;
 }
 
 function trimmed(value: string | undefined): string {

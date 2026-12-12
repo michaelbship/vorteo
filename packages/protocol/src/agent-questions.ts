@@ -133,7 +133,9 @@ const QuestionFields = {
     .trim()
     .min(1)
     .max(2000)
-    .describe("Why this needs the owner and what stays blocked until it is answered."),
+    .describe(
+      "Why this needs the owner and what stays blocked until it is answered. Markdown: paragraphs, bullets with sub-bullets, numbered steps, **bold**, `code`.",
+    ),
   recommendedDefault: z
     .string()
     .trim()
