@@ -3874,3 +3874,90 @@ test("model overrides preserve negotiated plugin capabilities and connection shu
     manager.destroy();
   }
 });
+
+describe("ProviderSnapshotManager found sign-ins on an installation", () => {
+  // Every other built-in is off, so no real provider program is asked.
+  const othersOff = {
+    codex: { enabled: false },
+    copilot: { enabled: false },
+    opencode: { enabled: false },
+    pi: { enabled: false },
+  };
+  const signedOut = () =>
+    Object.assign(new Error("Claude is not connected. Connect your subscription."), {
+      code: "SIGN_IN_REQUIRED",
+    });
+  function manager(options: {
+    installation: boolean;
+    claude?: { enabled?: boolean };
+    isAvailable: () => Promise<boolean>;
+  }) {
+    return new ProviderSnapshotManager({
+      logger: createTestLogger(),
+      isInstallation: () => options.installation,
+      providerOverrides: { ...othersOff, ...(options.claude ? { claude: options.claude } : {}) },
+      extraClients: { claude: createExtraClient("claude", { isAvailable: options.isAvailable }) },
+    });
+  }
+  const claudeEntry = async (snapshots: ProviderSnapshotManager) =>
+    (await snapshots.listProviders({ wait: true })).find((entry) => entry.provider === "claude");
+
+  test("a signed-out sign-in nobody chose is off and not there, never an error", async () => {
+    const snapshots = manager({
+      installation: true,
+      isAvailable: async () => Promise.reject(signedOut()),
+    });
+    try {
+      const entry = await claudeEntry(snapshots);
+      expect(entry).toMatchObject({
+        status: "unavailable",
+        enabled: false,
+        detected: "signed-out",
+      });
+      expect(entry?.error).toBeUndefined();
+      expect(snapshots.providersOutOfUse()).toContain("claude");
+      await expect(snapshots.listModels({ provider: "claude" })).rejects.toThrow("disabled");
+    } finally {
+      snapshots.destroy();
+    }
+  });
+
+  test("the same sign-in keeps its error once the owner switches it on, and is checked again", async () => {
+    const snapshots = manager({
+      installation: true,
+      isAvailable: async () => Promise.reject(signedOut()),
+    });
+    try {
+      expect(await claudeEntry(snapshots)).toMatchObject({ enabled: false });
+      snapshots.applyMutableProviderConfig({ claude: { enabled: true } });
+      await vi.waitFor(async () =>
+        expect(await claudeEntry(snapshots)).toMatchObject({
+          status: "error",
+          enabled: true,
+          detected: "signed-out",
+        }),
+      );
+      expect(snapshots.providersOutOfUse()).not.toContain("claude");
+    } finally {
+      snapshots.destroy();
+    }
+  });
+
+  // Guards behaviour that must not change.
+  test("a ready sign-in nobody chose is used, and a standalone daemon keeps today's error", async () => {
+    const ready = manager({ installation: true, isAvailable: async () => true });
+    const standalone = manager({
+      installation: false,
+      isAvailable: async () => Promise.reject(signedOut()),
+    });
+    try {
+      expect(await claudeEntry(ready)).toMatchObject({ status: "ready", enabled: true });
+      const entry = await claudeEntry(standalone);
+      expect(entry).toMatchObject({ status: "error", enabled: true });
+      expect(entry?.detected).toBeUndefined();
+    } finally {
+      ready.destroy();
+      standalone.destroy();
+    }
+  });
+});

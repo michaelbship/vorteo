@@ -1,4 +1,5 @@
 import type {
+  ProviderUsageConfigMap,
   ProviderUsageFetcher,
   ProviderUsageFetcherFactoryOptions,
   ProviderUsageFetcherManifestEntry,
@@ -164,4 +165,17 @@ export function createProviderUsageFetchers(
     if (fetcher) fetchers.push(fetcher);
   }
   return fetchers;
+}
+
+/**
+ * The reader configuration with every provider out of use switched off, so it gets no reader:
+ * switched off in the config, or a found sign-in nobody chose that is not ready.
+ */
+export function withProvidersOff(
+  providers: ProviderUsageConfigMap | undefined,
+  outOfUse: readonly string[],
+): ProviderUsageConfigMap {
+  const result: ProviderUsageConfigMap = { ...providers };
+  for (const providerId of outOfUse) result[providerId] = { ...result[providerId], enabled: false };
+  return result;
 }

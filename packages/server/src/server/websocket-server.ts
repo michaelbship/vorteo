@@ -2687,6 +2687,9 @@ export class VoiceAssistantWebSocketServer {
         fileByteWrites: true,
         // COMPAT(providerUsageList): added in v0.1.98, drop the gate when daemon floor >= v0.1.98.
         providerUsageList: true,
+        // COMPAT(foundAccounts): added 2026-12-12; a found sign-in nobody chose that is not ready
+        // is published as unavailable and off with `detected`, and nothing reads its login.
+        foundAccounts: true,
         providerResetManagement: true,
         providerResetCreditSelection: true,
         codexAccountCreation: true,

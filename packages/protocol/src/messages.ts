@@ -220,7 +220,7 @@ import { AGENT_LIFECYCLE_STATUSES } from "./agent-lifecycle.js";
 import { MAX_EXPLICIT_AGENT_TITLE_CHARS } from "./agent-title-limits.js";
 import { AgentProviderSchema } from "./provider-manifest.js";
 import { ProviderPaseoToolsPolicySchema } from "./provider-config.js";
-import { TOOL_CALL_ICON_NAMES } from "./agent-types.js";
+import { PROVIDER_DETECTIONS, TOOL_CALL_ICON_NAMES } from "./agent-types.js";
 import { WORKSPACE_LABEL_COLORS } from "./workspace-labels.js";
 import {
   ChatCreateRequestSchema,
@@ -681,6 +681,8 @@ export const ProviderSnapshotEntrySchema = z.object({
   iconSvg: z.string().optional(),
   defaultModeId: z.string().nullable().optional(),
   cliUpdate: ProviderCliUpdateSchema.optional(),
+  // COMPAT(foundAccounts): added 2026-12-12; older daemons omit it and older apps ignore it.
+  detected: z.enum(PROVIDER_DETECTIONS).optional(),
 });
 
 export const CompactProviderSnapshotModelSchema = AgentModelDefinitionSchema.omit({
@@ -4724,6 +4726,9 @@ export const ServerInfoStatusPayloadSchema = z
         fileByteWrites: z.boolean().optional(),
         // COMPAT(providerUsageList): added in v0.1.98, drop the gate when daemon floor >= v0.1.98.
         providerUsageList: z.boolean().optional(),
+        // COMPAT(foundAccounts): added 2026-12-12. The daemon treats a provider's own sign-in that
+        // nobody chose as found: used while signed in, otherwise unavailable with `detected`.
+        foundAccounts: z.boolean().optional(),
         providerResetManagement: z.boolean().optional(),
         providerResetCreditSelection: z.boolean().optional(),
         providerAccountLogin: z.boolean().optional(),

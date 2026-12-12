@@ -43,6 +43,8 @@ import {
   type ResolveFactoryManagedCodexAccount,
 } from "./provider-registry.js";
 import { BUILTIN_PROVIDER_IDS } from "@getpaseo/protocol/provider-manifest";
+import { accountState, isFoundAccount } from "@getpaseo/protocol/account-state";
+import type { ProviderDetection } from "@getpaseo/protocol/agent-types";
 import { applyMutableProviderConfigToOverrides } from "../daemon-config-store.js";
 import {
   formatProviderDiagnostic,
@@ -130,7 +132,16 @@ export interface ProviderSnapshotManagerOptions {
   /** Routes eligible sessions through the durable session host. */
   sessionHost?: HostedSessionRouting;
   resolveFactoryManagedCodexAccount?: ResolveFactoryManagedCodexAccount;
+  /**
+   * Whether this daemon belongs to an installation, read at each check. There a provider's own
+   * sign-in that nobody switched on or off is found-only: used while it is ready, and otherwise
+   * published as unavailable and off, never as an error. Standalone daemons keep their defaults.
+   */
+  isInstallation?: () => boolean;
 }
+
+/** How a provider's own sign-in stands with the owner: never chosen, or chosen. */
+type FoundKind = "found-only" | "chosen";
 
 interface ProviderSnapshotRefreshOptions {
   cwd: string;
@@ -258,6 +269,7 @@ export class ProviderSnapshotManager {
   private readonly sessionHost?: HostedSessionRouting;
   private readonly resolveFactoryManagedCodexAccount?: ResolveFactoryManagedCodexAccount;
   private readonly isDev: boolean;
+  private readonly isInstallation: () => boolean;
   private readonly extraClients: Partial<Record<AgentProvider, AgentClient>>;
   private runtimeSettings: AgentProviderRuntimeSettingsMap | undefined;
   private providerOverrides: Record<string, ProviderOverride> | undefined;
@@ -282,6 +294,7 @@ export class ProviderSnapshotManager {
       this.sessionHost.resolveFactoryManagedCodexAccount = this.resolveFactoryManagedCodexAccount;
     }
     this.isDev = options.isDev === true;
+    this.isInstallation = options.isInstallation ?? (() => false);
     this.extraClients = options.extraClients ?? {};
     this.runtimeSettings = options.runtimeSettings;
     this.providerOverrides = options.providerOverrides;
@@ -695,6 +708,13 @@ export class ProviderSnapshotManager {
         delete clients[provider];
       } else {
         definitions[provider] = before;
+        // Switching a found sign-in on or off from no choice keeps its configuration but changes
+        // how its check is published, so it is checked again.
+        if (
+          this.foundKind(provider, this.providerOverrides) !==
+          this.foundKind(provider, providerOverrides)
+        )
+          changed.add(provider);
       }
     }
     Object.assign(clients, this.extraClients);
@@ -847,6 +867,40 @@ export class ProviderSnapshotManager {
       throw new Error(entry.error ?? `Failed to load provider '${entry.provider}'`);
     }
     throw new Error(`Provider '${entry.provider}' is not available`);
+  }
+
+  /**
+   * Providers nothing may read or use: switched off in the daemon's config, or a provider's own
+   * sign-in nobody chose that this daemon does not report ready. Usage readers and plugin usage
+   * sources consult this one list.
+   */
+  providersOutOfUse(): AgentProvider[] {
+    const off = new Set(
+      Object.entries(this.providerOverrides ?? {}).flatMap(([provider, override]) =>
+        override.enabled === false ? [provider] : [],
+      ),
+    );
+    const global = this.targets.get(GLOBAL_PROVIDER_SNAPSHOT_KEY)?.snapshot.records;
+    for (const provider of this.generation.order) {
+      const entry = global?.find((record) => record.entry.provider === provider)?.entry;
+      const state = accountState({
+        choice: this.providerOverrides?.[provider]?.enabled,
+        kind: this.foundKind(provider) ? "found" : "added",
+        signedIn: entry ? entry.status === "ready" && entry.enabled : undefined,
+      });
+      if (state !== "on") off.add(provider);
+    }
+    return [...off].sort();
+  }
+
+  /** A provider's own sign-in on an installation daemon, and whether the owner chose it. */
+  private foundKind(
+    provider: AgentProvider,
+    overrides: Record<string, ProviderOverride> | undefined = this.providerOverrides,
+  ): FoundKind | null {
+    const override = overrides?.[provider];
+    if (!this.isInstallation() || !isFoundAccount(provider, override)) return null;
+    return override?.enabled === undefined ? "found-only" : "chosen";
   }
 
   private requireProvider(provider: AgentProvider): ProviderDefinition {
@@ -1100,6 +1154,10 @@ export class ProviderSnapshotManager {
       publish: setEntry,
     } = options;
 
+    const found = this.foundKind(provider);
+    // A found sign-in nobody chose that cannot be used is not there: off, and never an error.
+    const notThere = (detected: ProviderDetection) =>
+      setEntry({ ...base, status: "unavailable", enabled: false, detected });
     try {
       const catalog = await runProviderRefreshWithDeadline({
         label: definition.label,
@@ -1119,7 +1177,14 @@ export class ProviderSnapshotManager {
         },
       });
       if (!catalog) {
-        setEntry({ ...base, status: "unavailable", enabled: true });
+        if (found === "found-only") notThere("missing");
+        else
+          setEntry({
+            ...base,
+            status: "unavailable",
+            enabled: true,
+            ...(found ? { detected: "missing" as const } : {}),
+          });
         return;
       }
 
@@ -1142,11 +1207,16 @@ export class ProviderSnapshotManager {
         fetchedAt: new Date().toISOString(),
       });
     } catch (error) {
+      if (found === "found-only") {
+        notThere(detectionOf(error));
+        return;
+      }
       const emitted = setEntry({
         ...base,
         status: "error",
         enabled: true,
         error: toErrorMessage(error),
+        ...(found ? { detected: detectionOf(error) } : {}),
       });
       if (emitted) {
         this.logger.warn(
@@ -1314,4 +1384,11 @@ export function sameSnapshotRecords(
       );
     })
   );
+}
+
+/** A provider check that says "sign in" carries the code SIGN_IN_REQUIRED (Claude does). */
+function detectionOf(error: unknown): ProviderDetection {
+  const code =
+    typeof error === "object" && error !== null ? (error as { code?: unknown }).code : undefined;
+  return code === "SIGN_IN_REQUIRED" ? "signed-out" : "check-failed";
 }

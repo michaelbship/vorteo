@@ -10,7 +10,9 @@ export interface ProviderDetectionSource {
   serverId: string;
   kind: "host" | "container";
   /** Undefined while the snapshot is still loading. */
-  entries: readonly { provider: string; status: string }[] | undefined;
+  entries:
+    | readonly { provider: string; status: string; detected?: ProviderSnapshotEntry["detected"] }[]
+    | undefined;
 }
 
 export interface ProviderAccount {
@@ -32,14 +34,18 @@ export interface ProviderFamily {
 
 type Detection = "ready" | "installed" | "missing" | "unknown";
 
-/** "error" means the CLI ran and failed (for example it needs sign-in), so it is installed. */
+/**
+ * "error" means the CLI ran and failed (for example it needs sign-in), so it is installed. A
+ * found sign-in the daemon reports signed out or unchecked is installed too, though unavailable.
+ */
 function detectIn(definition: InstallationProvider, source: ProviderDetectionSource): Detection {
   const localId = definition.bindings[source.serverId];
   if (!localId) return "missing";
   if (!source.entries) return "unknown";
-  const status = source.entries.find((entry) => entry.provider === localId)?.status;
+  const entry = source.entries.find((candidate) => candidate.provider === localId);
+  const status = entry?.status;
   if (status === "ready") return "ready";
-  if (status === "error") return "installed";
+  if (status === "error" || (entry?.detected && entry.detected !== "missing")) return "installed";
   if (status === "loading") return "unknown";
   return "missing";
 }

@@ -1,3 +1,4 @@
+import type { ProviderDetection } from "@getpaseo/protocol/agent-types";
 import type { CompactionInspection } from "@getpaseo/protocol/messages";
 import type { SkillSnapshot } from "@getpaseo/protocol/skill-library";
 import type { AgentContextBreakdown } from "@getpaseo/protocol/agent-context";
@@ -162,6 +163,8 @@ export interface ProviderSnapshotEntry {
   description?: string;
   iconSvg?: string;
   defaultModeId?: string | null;
+  /** Why a provider's own sign-in cannot be used; see the protocol's ProviderSnapshotEntry. */
+  detected?: ProviderDetection;
 }
 
 export interface AgentCreateConfigParent {

@@ -355,12 +355,24 @@ describe("server data push router", () => {
     queryClient.setQueryData(resetKey, { previousAccount: true });
     queryClient.setQueryData(otherResetKey, { otherAccount: true });
     queryClient.setQueryData(pairingOfferKey, { relayEnabled: true, url: "https://pairing" });
+    // Codex was on; the new config switches it off, so usage is read again at once.
+    queryClient.setQueryData(daemonConfigQueryKey(serverId), {
+      ...daemonConfig,
+      providers: { codex: { enabled: true } },
+    });
+    const quotaKey = ["providerUsage", serverId];
+    const reportsKey = ["usage", serverId, "reports"];
+    queryClient.setQueryData(quotaKey, { providers: [] });
+    queryClient.setQueryData(reportsKey, { reports: [] });
     const unmount = mountServerDataPushRouter({ client: fake.client, queryClient, serverId });
 
     fake.emit(providerUpdate("2026-01-01T00:00:00.000Z"));
     fake.emit({
       type: "status",
-      payload: { status: "daemon_config_changed", config: daemonConfig },
+      payload: {
+        status: "daemon_config_changed",
+        config: { ...daemonConfig, providers: { codex: { enabled: false } } },
+      },
     });
 
     await expect
@@ -370,10 +382,15 @@ describe("server data push router", () => {
         generatedAt: "2026-01-01T00:00:00.000Z",
         requestId: "providers_snapshot_update",
       });
-    expect(queryClient.getQueryData(daemonConfigQueryKey(serverId))).toEqual(daemonConfig);
+    expect(queryClient.getQueryData(daemonConfigQueryKey(serverId))).toEqual({
+      ...daemonConfig,
+      providers: { codex: { enabled: false } },
+    });
     expect(queryClient.getQueryData(resetKey)).toBeUndefined();
     expect(queryClient.getQueryData(otherResetKey)).toEqual({ otherAccount: true });
     expect(queryClient.getQueryState(pairingOfferKey)?.isInvalidated).toBe(true);
+    expect(queryClient.getQueryState(quotaKey)?.isInvalidated).toBe(true);
+    expect(queryClient.getQueryState(reportsKey)?.isInvalidated).toBe(true);
 
     unmount();
     fake.emit(providerUpdate("2026-01-01T00:00:01.000Z"));
