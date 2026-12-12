@@ -379,6 +379,8 @@ function observedLimitWindow(observation: ClaudeLimitObservation): ProviderUsage
     remainingPct: 0,
     resetsAt: observation.resetsAt,
     tone: "danger",
+    // A limit on one model family leaves the account's other families free.
+    ...(observation.claudeModelFamily ? { claudeModelFamily: observation.claudeModelFamily } : {}),
   };
 }
 
