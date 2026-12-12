@@ -3,8 +3,10 @@ import { promisify } from "node:util";
 import { constants, promises as fs, type Stats } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { z } from "zod";
 import {
   HEAVY_JOB_STATUS_FILE_NAME,
+  HeavyJobSchema,
   HeavyJobStatusSchema,
   type HeavyJobStatus,
 } from "@getpaseo/protocol/heavy-jobs";
@@ -18,9 +20,40 @@ import {
 export const HEAVY_JOB_STATUS_MAX_BYTES = 1024 * 1024;
 const MAX_JOBS = 200;
 const FACTORY_RECOVERY_MARKER = ".factory-heavy-run";
+const BUILDS_GATE_MARKER = "builds-gate-running.json";
 const MAX_TEXT = 300;
 /** How far ahead of this computer's clock a time in the file may be, for a clock change. */
 const FUTURE_SLACK_MS = 24 * 60 * 60 * 1000;
+
+// Process identity stays on disk. App clients receive the existing public schema.
+const BuildsGateMarkerSchema = z.object({ pid: z.number().int().positive() });
+interface BuildsGateMarker {
+  pid: number;
+  stamp: string;
+}
+
+interface FileReading {
+  text: string;
+  stat: Stats;
+}
+
+const HeavyJobDiskSchema = HeavyJobSchema.extend({
+  buildsGateStamp: z.string().max(128).optional(),
+  buildsGateLegacy: z.literal(true).optional(),
+  processStart: z.string().min(1).max(128).optional(),
+});
+const HeavyJobStatusDiskSchema = HeavyJobStatusSchema.extend({
+  processIdentityVersion: z.literal(1).optional(),
+  processNamespace: z.string().max(128).optional(),
+  jobs: z.array(HeavyJobDiskSchema),
+});
+type HeavyJobStatusDisk = z.infer<typeof HeavyJobStatusDiskSchema>;
+
+interface ProcessObservation {
+  groupId: number;
+  start: string;
+  zombie: boolean;
+}
 
 export interface HeavyJobStatusRead {
   status: HeavyJobStatus | null;
@@ -33,9 +66,7 @@ export interface ReadHeavyJobStatusOptions {
   paseoHome: string;
   env?: NodeJS.ProcessEnv;
   homedir?: string;
-  /** Whether a job's process still exists. */
-  isAlive?: (pid: number) => boolean;
-  liveGroups?: (ids: readonly number[]) => Promise<ReadonlySet<number>>;
+  listProcesses?: () => Promise<ReadonlyMap<number, ProcessObservation>>;
   /** When this computer last started; a file written before then describes processes now gone. */
   bootedAt?: number;
   /** This computer's clock now. */
@@ -49,31 +80,34 @@ class RefusedFile extends Error {}
 /** The file was replaced between the look and the open, as the queue does on every write. */
 class ReplacedFile extends RefusedFile {}
 
-export function processAlive(pid: number): boolean {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "EPERM";
-  }
-}
-
 const run = promisify(execFile);
 
-async function findLiveGroups(ids: readonly number[]): Promise<ReadonlySet<number>> {
-  if (process.platform === "win32") return new Set(ids.filter(processAlive));
-
-  // A POSIX signal check also sees zombie-only groups, which no longer hold the slot.
-  const { stdout } = await run("ps", ["-axo", "pgid=,stat="], { encoding: "utf8", timeout: 1_000 });
-  const sought = new Set(ids);
-  const live = new Set<number>();
+async function listLocalProcesses(): Promise<ReadonlyMap<number, ProcessObservation>> {
+  const processes = new Map<number, ProcessObservation>();
+  if (process.platform === "win32") return processes;
+  // Use the same start-time representation and locale as the queue's process identity.
+  const { stdout } = await run("ps", ["-axo", "pid=,pgid=,stat=,lstart="], {
+    encoding: "utf8",
+    timeout: 1_000,
+    env: { ...process.env, LC_ALL: "C", TZ: "UTC0" },
+  });
   for (const line of stdout.split("\n")) {
-    const [id, state] = line.trim().split(/\s+/);
-    const groupId = Number(id);
-    if (state && !state.startsWith("Z") && sought.has(groupId)) live.add(groupId);
+    const fields = /^(\d+)\s+(\d+)\s+(\S+)\s+(.+)$/.exec(line.trim());
+    if (!fields) continue;
+    const [, pid, pgid, state, start] = fields;
+    processes.set(Number(pid), { groupId: Number(pgid), start, zombie: state.startsWith("Z") });
   }
-  return live;
+  return processes;
+}
+
+async function matchesProcessNamespace(namespace: string | undefined): Promise<boolean> {
+  if (process.platform !== "linux") return true;
+  if (!namespace) return false;
+  try {
+    return namespace === (await fs.readlink("/proc/self/ns/pid"));
+  } catch {
+    return false;
+  }
 }
 
 export function defaultHeavyJobQueueDir(env: NodeJS.ProcessEnv, homedir: string): string {
@@ -87,7 +121,7 @@ export function defaultHeavyJobQueueDir(env: NodeJS.ProcessEnv, homedir: string)
  * Reads a regular file without following a symlink, up to `maxBytes`. Returns null when it does
  * not exist. Throws `RefusedFile` for anything else that is not a plain file of an acceptable size.
  */
-async function readPlainFile(file: string, maxBytes: number): Promise<string | null> {
+async function readPlainFile(file: string, maxBytes: number): Promise<FileReading | null> {
   // Look before opening: opening a FIFO or a device can block or have side effects.
   let seen: Stats;
   try {
@@ -117,14 +151,14 @@ async function readPlainFile(file: string, maxBytes: number): Promise<string | n
     const buffer = Buffer.alloc(Math.min(stat.size, maxBytes) + 1);
     const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
     if (bytesRead > maxBytes) throw new RefusedFile("it is too large");
-    return buffer.subarray(0, bytesRead).toString("utf8");
+    return { text: buffer.subarray(0, bytesRead).toString("utf8"), stat };
   } finally {
     await handle.close();
   }
 }
 
 /** The queue replaces its file atomically; a read that lands on a replacement looks once more. */
-async function readSteadyFile(file: string, maxBytes: number): Promise<string | null> {
+async function readSteadyFile(file: string, maxBytes: number): Promise<FileReading | null> {
   try {
     return await readPlainFile(file, maxBytes);
   } catch (error) {
@@ -147,77 +181,157 @@ function timesInRange(status: HeavyJobStatus, now: number): boolean {
 const clip = (value: string) =>
   value.length > MAX_TEXT ? `${value.slice(0, MAX_TEXT - 1)}…` : value;
 
-function trimmed(
-  status: HeavyJobStatus,
-  isAlive: (pid: number) => boolean,
-  liveGroups: ReadonlySet<number>,
-  hasFactoryMarker: boolean,
-): HeavyJobStatus {
-  // A job whose process has ended is gone, even when the queue has not rewritten the file yet.
-  const jobs = status.jobs
-    .filter((job) => {
-      if (job.id === FACTORY_RECOVERY_MARKER) return hasFactoryMarker;
-      if (job.processGroupId) return liveGroups.has(job.processGroupId);
-      return typeof job.pid !== "number" || isAlive(job.pid);
-    })
-    .slice(0, MAX_JOBS);
-  // The parsed document is this call's own copy, so it is trimmed in place.
-  for (const job of jobs) {
-    job.label = clip(job.label);
-    if (job.wait?.text) job.wait.text = clip(job.wait.text);
+async function readBuildsGateMarker(file: string): Promise<BuildsGateMarker | null> {
+  try {
+    const reading = await readSteadyFile(file, 16 * 1024);
+    if (!reading) return null;
+    const result = BuildsGateMarkerSchema.safeParse(JSON.parse(reading.text));
+    if (!result.success) return null;
+    const { dev, ino, mtimeMs, ctimeMs } = reading.stat;
+    return { pid: result.data.pid, stamp: [dev, ino, mtimeMs, ctimeMs].join(":") };
+  } catch {
+    return null;
   }
-  status.jobs = jobs;
-  return status;
+}
+
+function legacyPidAlive(pid: number | null | undefined): boolean {
+  if (typeof pid !== "number") return true;
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
+function trimmed(
+  {
+    jobs,
+    processNamespace: _namespace,
+    processIdentityVersion: _version,
+    ...status
+  }: HeavyJobStatusDisk,
+  processes: ReadonlyMap<number, ProcessObservation>,
+  hasFactoryMarker: boolean,
+  buildsGate: BuildsGateMarker | null,
+  legacy: boolean,
+): HeavyJobStatus {
+  const liveGroups = new Set<number>();
+  for (const process of processes.values()) {
+    if (!process.zombie) liveGroups.add(process.groupId);
+  }
+  const verified = jobs.filter((job) => {
+    if (job.id === FACTORY_RECOVERY_MARKER) return hasFactoryMarker;
+    if (legacy) {
+      return job.processGroupId ? liveGroups.has(job.processGroupId) : legacyPidAlive(job.pid);
+    }
+    if (job.buildsGateStamp !== undefined) {
+      if (!buildsGate || job.buildsGateStamp !== buildsGate.stamp || job.pid !== buildsGate.pid) {
+        return false;
+      }
+      // COMPAT(heavyJobPidOnly): added 2026-12-12. Remove after 2027-01-18 once gate writers
+      // provide an interpretable start and the queue can read the owning process's identity.
+      if (job.buildsGateLegacy) return legacyPidAlive(job.pid);
+    }
+    const pid = job.processGroupId ?? job.pid;
+    if (!job.processStart || typeof pid !== "number") return false;
+    const process = processes.get(pid);
+    if (!process || process.start !== job.processStart) return false;
+    // A surviving child leader can still prove the group after the wrapper exits. A group
+    // number alone cannot prove continuity if its leader can no longer be identified.
+    if (job.processGroupId) {
+      return process.groupId === job.processGroupId && liveGroups.has(job.processGroupId);
+    }
+    return !process.zombie;
+  });
+  return {
+    ...status,
+    jobs: verified
+      .slice(0, MAX_JOBS)
+      .map(
+        ({ processStart: _start, buildsGateStamp: _gate, buildsGateLegacy: _legacy, ...job }) => {
+          job.label = clip(job.label);
+          if (job.wait?.text) job.wait.text = clip(job.wait.text);
+          return job;
+        },
+      ),
+  };
+}
+
+function refused(reason: string): HeavyJobStatusRead {
+  return {
+    status: null,
+    source: "file",
+    error: `The heavy-job status file was not read: ${reason}.`,
+  };
 }
 
 export async function readHeavyJobStatus({
   env = process.env,
   homedir = os.homedir(),
-  isAlive = processAlive,
-  liveGroups = findLiveGroups,
+  listProcesses = listLocalProcesses,
   now = Date.now(),
   bootedAt = now - os.uptime() * 1000,
 }: ReadHeavyJobStatusOptions): Promise<HeavyJobStatusRead> {
   const queueDir = defaultHeavyJobQueueDir(env, homedir);
   const file = path.join(queueDir, HEAVY_JOB_STATUS_FILE_NAME);
-  const refused = (reason: string): HeavyJobStatusRead => ({
-    status: null,
-    source: "file",
-    error: `The heavy-job status file was not read: ${reason}.`,
-  });
-  let text: string | null;
+  let reading: FileReading | null;
   try {
-    text = await readSteadyFile(file, HEAVY_JOB_STATUS_MAX_BYTES);
+    reading = await readSteadyFile(file, HEAVY_JOB_STATUS_MAX_BYTES);
   } catch (error) {
     return refused(error instanceof RefusedFile ? error.message : "it cannot be read");
   }
-  if (text === null) return NONE;
+  if (!reading) return NONE;
   let parsed: unknown;
   try {
-    parsed = JSON.parse(text);
+    parsed = JSON.parse(reading.text);
   } catch {
     return refused("it is not valid JSON");
   }
-  const result = HeavyJobStatusSchema.safeParse(parsed);
+  const result = HeavyJobStatusDiskSchema.safeParse(parsed);
   if (!result.success) return refused("it is not a heavy-job status document");
   if (result.data.version !== 1) return refused(`it uses format version ${result.data.version}`);
   // A time no clock can show, or one in the future, would defeat the boot check below.
   if (!timesInRange(result.data, now)) return refused("it has a time that is out of range");
   // Its process ids may now belong to unrelated processes, so nothing in it is current.
   if (result.data.observedAt < bootedAt) return NONE;
-  const groupIds = result.data.jobs.flatMap((job) =>
-    job.processGroupId ? [job.processGroupId] : [],
-  );
-  let groups: ReadonlySet<number> = new Set();
-  if (groupIds.length) {
+  return verifyStatusRows(result.data, queueDir, env, homedir, listProcesses);
+}
+
+async function verifyStatusRows(
+  status: HeavyJobStatusDisk,
+  queueDir: string,
+  env: NodeJS.ProcessEnv,
+  homedir: string,
+  listProcesses: NonNullable<ReadHeavyJobStatusOptions["listProcesses"]>,
+): Promise<HeavyJobStatusRead> {
+  const { jobs, processIdentityVersion, processNamespace } = status;
+  const hasProcessEvidence = jobs.some((job) => job.processStart !== undefined);
+  // COMPAT(heavyJobPidOnly): added 2026-12-12. Remove after 2027-01-18 once supported writers
+  // provide process identity. Older checkouts can still write snapshots while newer ones run.
+  const legacy =
+    processIdentityVersion === undefined &&
+    processNamespace === undefined &&
+    !jobs.some((job) => job.processStart !== undefined || job.buildsGateStamp !== undefined);
+  const needsBuildsGate = jobs.some((job) => job.buildsGateStamp !== undefined);
+  const sameNamespace =
+    !legacy &&
+    (hasProcessEvidence || needsBuildsGate) &&
+    (await matchesProcessNamespace(processNamespace));
+  const needsProcessTable = legacy
+    ? jobs.some((job) => job.processGroupId !== undefined)
+    : hasProcessEvidence && sameNamespace;
+  let processes: ReadonlyMap<number, ProcessObservation> = new Map();
+  if (needsProcessTable) {
     try {
-      groups = await liveGroups(groupIds);
+      processes = await listProcesses();
     } catch {
-      return refused("its process groups could not be checked");
+      return refused("its processes could not be checked");
     }
   }
   let hasFactoryMarker = false;
-  if (result.data.jobs.some((job) => job.id === FACTORY_RECOVERY_MARKER)) {
+  if (jobs.some((job) => job.id === FACTORY_RECOVERY_MARKER)) {
     // A marker retains the slot after its old owner and guard stop. An older snapshot can
     // still list the recovery row after another writer clears the marker.
     try {
@@ -229,8 +343,15 @@ export async function readHeavyJobStatus({
       }
     }
   }
+  const buildsGate =
+    needsBuildsGate && sameNamespace
+      ? await readBuildsGateMarker(
+          env.VORTEO_BUILDS_GATE_MARKER ||
+            path.join(homedir, ".local", "share", "vorteo-host", "state", BUILDS_GATE_MARKER),
+        )
+      : null;
   return {
-    status: trimmed(result.data, isAlive, groups, hasFactoryMarker),
+    status: trimmed(status, processes, hasFactoryMarker, buildsGate, legacy),
     source: "file",
     error: null,
   };

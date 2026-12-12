@@ -1,5 +1,13 @@
-import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readlinkSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import path from "node:path";
 
 const SCRIPT = path.resolve(process.cwd(), "../../scripts/heavy-job.mjs");
@@ -33,10 +41,23 @@ export function showRunningHeavyJob(input: { label: string; agentId: string }): 
 } {
   mkdirSync(heavyQueueDir(), { recursive: true });
   const file = path.join(heavyQueueDir(), "heavy-job-status.v1");
+  const processStart = execFileSync("ps", ["-o", "lstart=", "-p", String(process.pid)], {
+    encoding: "utf8",
+    env: { ...process.env, LC_ALL: "C", TZ: "UTC0" },
+  }).trim();
+  const processNamespace =
+    process.platform === "linux" ? readlinkSync("/proc/self/ns/pid") : undefined;
   const write = (jobs: object[]) => {
     writeFileSync(
       `${file}.tmp`,
-      JSON.stringify({ version: 1, kind: "slot", observedAt: Date.now(), jobs }),
+      JSON.stringify({
+        version: 1,
+        kind: "slot",
+        observedAt: Date.now(),
+        processIdentityVersion: 1,
+        processNamespace,
+        jobs,
+      }),
     );
     renameSync(`${file}.tmp`, file);
   };
@@ -47,6 +68,7 @@ export function showRunningHeavyJob(input: { label: string; agentId: string }): 
       state: "running",
       startedAt: Date.now(),
       pid: process.pid,
+      processStart,
       agentId: input.agentId,
     },
   ]);

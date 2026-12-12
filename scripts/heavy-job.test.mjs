@@ -717,6 +717,7 @@ test(
     await a.done;
     assert.equal(readStatus().jobs[0].pid, a.pid);
     assert.equal(readStatus().jobs[0].processGroupId, guard.pid);
+    assert.equal(readStatus().jobs[0].processStart, guard.identity.statusStart);
     const surviving = status();
     assert.equal(surviving.length, 1, "a surviving child still renders as one job");
     assert.match(surviving[0], new RegExp(`^1\\. running: .*pid ${guard.pid}\\b`));

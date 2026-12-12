@@ -90,7 +90,7 @@ function bootId() {
   return bootIdentity;
 }
 
-export function processIdentity(pid) {
+export function processIdentity(pid, { forStatus = false } = {}) {
   if (!processAlive(pid)) return null;
   try {
     const result = execFileSync("ps", ["-o", "stat=,lstart=", "-p", String(pid)], {
@@ -99,10 +99,28 @@ export function processIdentity(pid) {
       stdio: ["ignore", "pipe", "ignore"],
     }).trim();
     if (!result || result.startsWith("Z")) return null;
-    return { pid, boot: bootId(), start: result.replace(/^\S+\s+/, "") };
+    const start = result.replace(/^\S+\s+/, "");
+    const statusStart = forStatus ? statusProcessStart(pid) : undefined;
+    return { pid, boot: bootId(), start, statusStart };
   } catch (error) {
     if (error.status === 1) return null;
     throw error;
+  }
+}
+
+// The existing ticket start stays in its original format for older queue wrappers.
+function statusProcessStart(pid) {
+  try {
+    return (
+      execFileSync("ps", ["-o", "lstart=", "-p", String(pid)], {
+        encoding: "utf8",
+        env: { ...process.env, LC_ALL: "C", TZ: "UTC0" },
+        stdio: ["ignore", "pipe", "ignore"],
+        timeout: 1_000,
+      }).trim() || undefined
+    );
+  } catch {
+    return undefined;
   }
 }
 
@@ -374,7 +392,15 @@ export function readQueue(dir, { gateMarker = defaultGateMarker(), alive = proce
   const gate = readJson(gateMarker);
   const first =
     gate && alive(gate.pid)
-      ? [{ file: gateMarker, pid: gate.pid, label: "Builds install gate", gate: true }]
+      ? [
+          {
+            file: gateMarker,
+            pid: gate.pid,
+            label: "Builds install gate",
+            gate: true,
+            buildsGateStartedAt: gate.startedAt,
+          },
+        ]
       : [];
   const native = observeNativeRun(dir);
   if (native) {
@@ -689,7 +715,7 @@ export async function tryReserveHeavyJob({
   };
   try {
     if (memoryDeferral(await memory()) || read().length) return null;
-    const identity = processIdentity(process.pid);
+    const identity = processIdentity(process.pid, { forStatus: true });
     if (!identity) return null;
     ticket = enqueue(dir, { label: "Factory heavy gate", identity });
     if (read()[0]?.file !== ticket) return null;
@@ -862,27 +888,76 @@ function liveJobs(entries) {
  */
 export const STATUS_FILE = "heavy-job-status.v1";
 
+function linuxProcessNamespace() {
+  if (process.platform !== "linux") return undefined;
+  try {
+    return fs.readlinkSync("/proc/self/ns/pid");
+  } catch {
+    // A reader without namespace evidence will omit these process-backed rows.
+    return undefined;
+  }
+}
+
+function buildsGateEvidence(entry) {
+  if (!entry.gate || entry.native) return null;
+  try {
+    const stat = fs.lstatSync(entry.file);
+    if (!stat.isFile()) return null;
+    const value = entry.buildsGateStartedAt;
+    let startedAt = NaN;
+    if (typeof value === "string") startedAt = Date.parse(value);
+    if (typeof value === "number") startedAt = value < 100_000_000_000 ? value * 1_000 : value;
+    const start = statusProcessStart(entry.pid);
+    const processTime = start ? Date.parse(`${start} UTC`) : NaN;
+    const legacy = !Number.isFinite(startedAt) || !Number.isFinite(processTime);
+    return {
+      processStart: !legacy && processTime <= startedAt ? start : undefined,
+      buildsGateStamp: [stat.dev, stat.ino, stat.mtimeMs, stat.ctimeMs].join(":"),
+      buildsGateLegacy: legacy || undefined,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function ticketProcessStart(identity) {
+  if (!identity || identity.statusStart) return identity?.statusStart;
+  // A newer writer may encounter a live ticket from before UTC starts were recorded.
+  // Carry it forward only after rechecking the earlier boot and start fingerprint.
+  const current = processIdentity(identity.pid, { forStatus: true });
+  return current && current.boot === identity.boot && current.start === identity.start
+    ? current.statusStart
+    : undefined;
+}
+
 /** The queue in `entries` (from readQueue) as a heavy-job status v1 document. */
 export function queueStatus(entries, now = Date.now()) {
   const groups = new Map();
   for (const entry of entries) {
-    if (entry.identity?.group) groups.set(entry.originTicket || entry.file, entry.identity.pid);
+    if (entry.identity?.group) groups.set(entry.originTicket || entry.file, entry.identity);
   }
   const hasNativeMarker = entries.some((entry) => entry.native);
   const live = liveJobs(entries).filter((entry) => !hasNativeMarker || !entry.nativeReservation);
   const deferrals = new Map(
     live.map((entry) => [path.basename(entry.originTicket || entry.file), entry.deferredBy]),
   );
-  const jobs = live.map((entry) => ({
-    id: path.basename(entry.originTicket || entry.file),
-    label: entry.label,
-    state: entry.startedAt || entry.gate ? "running" : "waiting",
-    arrivedAt: entry.queuedAt ?? null,
-    startedAt: entry.startedAt ?? null,
-    pid: entry.native ? null : (entry.pid ?? null),
-    processGroupId: groups.get(entry.originTicket || entry.file),
-    agentId: entry.agentId ?? null,
-  }));
+  const jobs = live.map((entry) => {
+    const group = groups.get(entry.originTicket || entry.file);
+    const gate = buildsGateEvidence(entry);
+    return {
+      id: path.basename(entry.originTicket || entry.file),
+      label: entry.label,
+      state: entry.startedAt || entry.gate ? "running" : "waiting",
+      arrivedAt: entry.queuedAt ?? null,
+      startedAt: entry.startedAt ?? null,
+      pid: entry.native ? null : (entry.pid ?? null),
+      processGroupId: group?.pid,
+      processStart: gate?.processStart ?? ticketProcessStart(group ?? entry.identity),
+      buildsGateStamp: gate?.buildsGateStamp,
+      buildsGateLegacy: gate?.buildsGateLegacy,
+      agentId: entry.agentId ?? null,
+    };
+  });
   const running = jobs.filter((job) => job.state === "running");
   const waiting = jobs.filter((job) => job.state === "waiting");
   for (const [index, job] of waiting.entries()) {
@@ -893,7 +968,15 @@ export function queueStatus(entries, now = Date.now()) {
       job.wait = { reason: "memory", text: deferrals.get(job.id) };
     } else job.wait = { reason: "starting", text: "First in line; starting." };
   }
-  return { version: 1, kind: "slot", observedAt: now, jobs: [...running, ...waiting] };
+  const processNamespace = linuxProcessNamespace();
+  return {
+    version: 1,
+    kind: "slot",
+    observedAt: now,
+    processIdentityVersion: 1,
+    processNamespace,
+    jobs: [...running, ...waiting],
+  };
 }
 
 /** Rewrites the status file atomically. It is a courtesy to the interface: never fail a job for it. */
@@ -1022,7 +1105,11 @@ async function runQueuedCommand(args) {
   }
   const dir = defaultQueueDir();
   const waiter = {
-    file: enqueue(dir, { label, priority, identity: processIdentity(process.pid) }),
+    file: enqueue(dir, {
+      label,
+      priority,
+      identity: processIdentity(process.pid, { forStatus: true }),
+    }),
     priority,
   };
   let releaseSlot;
@@ -1069,7 +1156,9 @@ async function runQueuedCommand(args) {
       resolve(code ?? (signal ? 128 + os.constants.signals[signal] : 1)),
     );
   });
-  const job = child.pid ? { ...processIdentity(child.pid), group: true } : null;
+  const job = child.pid
+    ? { ...processIdentity(child.pid, { forStatus: true }), group: true }
+    : null;
   if (job?.pid) {
     releaseSlot.addChild(job);
     child.stdio[3].end("go\n");
