@@ -235,7 +235,8 @@ test("installation management lists and cancels stuck Lab updates, source upgrad
   await updates.drain();
   expect((await updates.active())?.id).toBe(requested.id);
 
-  let sourceJob = { id: randomUUID(), revision: randomUUID(), status: "pending" };
+  // A running upgrade ends by the safe-wait decision, one awaiting dispatch by a plain cancel.
+  let sourceJob = { id: randomUUID(), revision: randomUUID(), status: "running" };
   let releaseJob = { id: randomUUID(), revision: randomUUID(), status: "approved" };
   const initialDelegation = maintenanceDelegationStatus(stateDir);
   changeMaintenanceDelegation(stateDir, {
@@ -267,7 +268,7 @@ test("installation management lists and cancels stuck Lab updates, source upgrad
           expect({ id, revision, decision }).toEqual({
             id: sourceJob.id,
             revision: sourceJob.revision,
-            decision: "cancel",
+            decision: "cancel-remaining",
           });
           sourceJob = { ...sourceJob, revision: randomUUID(), status: "cancelled" };
           return sourceJob;
