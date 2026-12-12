@@ -8,6 +8,7 @@ import {
   countFinishedSubagents,
   foldsFinishedSubagents,
   groupSubagentRows,
+  pageSubagentRows,
   resolveRowLabel,
 } from "./track-presentation";
 
@@ -174,6 +175,25 @@ describe("groupSubagentRows", () => {
     status,
     requiresAttention: status === "failed",
     createdAt: new Date("2026-04-20T00:00:00.000Z"),
+  });
+
+  it("opens the finished group when 24 live workers fill the page", () => {
+    const live = Array.from({ length: 24 }, (_, index) =>
+      row({ id: `live-${index}`, status: "running" }),
+    );
+    const done = ["d1", "d2", "d3", "d4"].map((id) => row({ id }));
+    const groups = groupSubagentRows([...done, ...live]);
+
+    const closed = pageSubagentRows(groups, 24, false);
+    expect(closed.live).toEqual(live);
+    expect(closed.showFold).toBe(true);
+    expect(closed.finished).toEqual([]);
+    expect(closed.remaining).toBe(0);
+
+    const open = pageSubagentRows(groups, 24, true);
+    expect(open.live).toEqual(live);
+    expect(open.finished).toEqual(done);
+    expect(open.remaining).toBe(0);
   });
 
   it("orders rows by what the reader would do, and folds finished ones only behind live work", () => {

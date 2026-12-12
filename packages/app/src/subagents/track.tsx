@@ -291,7 +291,7 @@ function SubagentsGroup({
   );
   const renderRow = (row: SubagentRow) => (
     <SubagentsTrackRow
-      key={row.kind === "paseo" ? `${row.address.serverId}:${row.id}` : row.id}
+      key={row.kind === "paseo" ? `row:${row.address.serverId}:${row.id}` : `row:${row.id}`}
       inline={inline}
       row={row}
       serverId={serverId}
@@ -301,18 +301,22 @@ function SubagentsGroup({
   );
   // Ordered by what the reader would do about a row: act on it, watch it, or ignore it.
   const page = pageSubagentRows(groups, visibleCount, finishedOpen);
+  // Keep all visible worker rows in one keyed list as they move between groups.
   const body = expanded ? (
     <View>
-      {page.live.map(renderRow)}
-      {page.showFold ? (
-        <FinishedFoldRow
-          inline={inline}
-          count={groups.finished.length}
-          expanded={finishedOpen}
-          onPress={toggleFinished}
-        />
-      ) : null}
-      {page.finished.map(renderRow)}
+      {[
+        ...page.live.map(renderRow),
+        page.showFold && (
+          <FinishedFoldRow
+            key="finished-fold"
+            inline={inline}
+            count={groups.finished.length}
+            expanded={finishedOpen}
+            onPress={toggleFinished}
+          />
+        ),
+        ...page.finished.map(renderRow),
+      ]}
       {page.remaining > 0 && (
         <ComposerTrackRow
           accessibilityLabel="Show more subagents"

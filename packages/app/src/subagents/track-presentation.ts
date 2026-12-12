@@ -102,12 +102,19 @@ export function pageSubagentRows(
 ) {
   const live = [...groups.needsYou, ...groups.working];
   const folds = foldsFinishedSubagents(groups);
-  const finished = folds && !finishedOpen ? [] : groups.finished;
+  const showFold = folds && live.length <= visibleCount;
+  const finishedRows = folds && !finishedOpen ? [] : groups.finished;
+  // Opening the fold must reveal finished workers even when live rows fill the page.
+  const minimumFinishedCount = showFold && finishedOpen ? FINISHED_FOLD_THRESHOLD + 1 : 0;
+  const finished = finishedRows.slice(
+    0,
+    Math.max(minimumFinishedCount, visibleCount - live.length),
+  );
   return {
     live: live.slice(0, visibleCount),
-    showFold: folds && live.length <= visibleCount,
-    finished: finished.slice(0, Math.max(0, visibleCount - live.length)),
-    remaining: Math.max(0, live.length + finished.length - visibleCount),
+    showFold,
+    finished,
+    remaining: Math.max(0, live.length - visibleCount) + finishedRows.length - finished.length,
   };
 }
 
