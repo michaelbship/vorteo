@@ -913,38 +913,51 @@ async function settingsStep(s) {
   return { message: `Saved the settings: ${done.join(", ")}.` };
 }
 
-/** Stops `service` and waits until its manager has let go of it. */
+/**
+ * Stops `service` and returns only once its manager confirms it no longer runs. The callers
+ * edit files the service writes, so a stop that cannot be confirmed throws instead.
+ */
 async function stopService(s, service) {
   const { manager } = s;
   await manager.stop(service);
-  // launchd unloads after bootout returns; bootstrapping the label sooner fails.
-  for (
-    let wait = 0;
-    manager.kind === "launchd" && wait < 40 && (await manager.isRegistered(service));
-    wait += 1
-  )
+  if (manager.kind !== "launchd") return;
+  // launchd unloads after bootout returns, and bootstrapping the label sooner fails. It kills a
+  // job that ignores the stop after 20 seconds, so one still loaded after 30 has not stopped.
+  for (let wait = 0; await manager.isRegistered(service); wait += 1) {
+    if (wait === 120) throw new Error("launchd still had it loaded 30 seconds after the stop");
     await s.context.sleep(250);
+  }
 }
 
 /**
  * Returns a service to `previous`, the release it ran before a failed switch, and says how
  * that went. `undo` reverses what the switch changed while the service was stopped; it runs
  * with the service stopped again, so neither release's process rewrites what it puts back.
+ * When that stop cannot be confirmed or `undo` fails, the change stays and the service still
+ * starts: a rerun of the step makes the same change again.
  */
 async function returnService(s, { link, service, ready, previous, undo }) {
   const { manager } = s;
   if (!previous && !undo) return "";
   try {
     if (previous) pointLink(link, previous);
+    let kept;
     if (undo) {
-      await stopService(s, service);
-      undo();
+      try {
+        await stopService(s, service);
+        undo();
+      } catch (error) {
+        kept = error;
+      }
     }
     // A stop that succeeded before the failure left launchd without the job.
     if (await manager.isRegistered(service)) await manager.restart(service);
     else await manager.start(service);
     await ready();
-    return previous ? ` It runs ${previous} again.` : "";
+    const runs = previous ? ` It runs ${previous} again.` : "";
+    return kept
+      ? `${runs} What the switch changed while it was stopped was not put back (${kept.message.replace(/\.$/, "")}).`
+      : runs;
   } catch (rollbackError) {
     return ` Returning it to ${previous ?? "its state before the switch"} failed too (${rollbackError.message}); run the installer with --repair.`;
   }
@@ -966,11 +979,14 @@ async function switchService(s, { link, service, output, ready, name, between, u
   // Last checks run before the link moves: a refusal after it would restart the service.
   await s.beforeSwitch?.(name);
   switching += 1;
+  // True once the stop is confirmed and `between` may have changed something to undo.
+  let stopped = false;
   try {
     pointLink(link, plan.release);
     s.beforeRestart?.(name);
     if (between) {
       await stopService(s, service);
+      stopped = true;
       between();
       await manager.start(service);
     } else await manager.restart(service);
@@ -981,7 +997,7 @@ async function switchService(s, { link, service, output, ready, name, between, u
       service,
       ready,
       previous: previous && previous !== target ? previous : undefined,
-      undo,
+      undo: stopped ? undo : undefined,
     });
     throw new InstallerError(
       `The ${name} did not become ready on ${label(plan.to)}: ${error.message.replace(/\.$/, "")}.${restored}`,
@@ -1107,13 +1123,15 @@ function supersede(s, ids, keep = false) {
  * Records this upgrade in the coordinator's journal as one that moved the Host and left an
  * offline Dev for later (release-upgrades.ts deferredDev). The new coordinator reads it when it
  * starts and updates Dev itself once Dev reconnects and is idle, so the record must pass that
- * journal's schema. A rerun writes it again, under the same ID.
+ * journal's schema. A record already there under this upgrade's ID is from an earlier run of the
+ * step and stands: the coordinator owns it once it has started, and may have advanced it.
  */
 function recordDeferredDev(s) {
   const { plan, outputs } = s;
   const file = interfaceJournal(s);
   // Only a journal that does not exist yet is started here; a damaged one is refused.
   const journal = upgradeHistory(file) ?? { version: 1, upgrades: [] };
+  if (journal.upgrades.some((item) => item.id === outputs.devCatchUp)) return;
   const now = s.context.now().toISOString();
   const done = (name, detail) => ({
     name,
@@ -1154,7 +1172,7 @@ function recordDeferredDev(s) {
     private: {},
     deferredDev: "offline",
   };
-  journal.upgrades = [...journal.upgrades.filter((item) => item.id !== record.id), record];
+  journal.upgrades.push(record);
   mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   writeJson(file, journal);
 }
@@ -1187,24 +1205,60 @@ function takeOver(s) {
     ids.filter((id) => !waits.includes(id)),
   );
   // What follows only holds once the new coordinator runs, so a failed switch takes it back.
-  s.takenOver = [interfaceJournal(s), sourceJournal(s)].map(journalCopy);
+  s.takenOver = [interfaceJournal(s), sourceJournal(s)].map((file) => ({
+    before: journalCopy(file),
+  }));
   supersede(s, waits, true);
   if (s.outputs.devDeferred) recordDeferredDev(s);
+  for (const taken of s.takenOver) taken.after = journalCopy(taken.before.file);
 }
+
+const sameBytes = (a, b) => (a && b ? a.equals(b) : a === b);
+const recordsIn = (bytes) => (bytes ? JSON.parse(String(bytes)).upgrades : []);
 
 /**
  * Takes back the cancelled Dev waits and the deferred Dev record when the new coordinator does
- * not become ready, by putting the journals back as they were. The previous coordinator then
- * waits on Dev as before, and no record claims a finished upgrade to a release that never ran.
- * The times go back too: the rerun reads them for the 10-minute rule.
+ * not become ready. The previous coordinator then waits on Dev as before, and no record claims
+ * a finished upgrade to a release that never ran. The new coordinator ran for a moment and may
+ * have written its journals, so:
+ * - a journal the takeover did not change is not written;
+ * - a journal nothing wrote since goes back as it was, times too: the rerun reads them for the
+ *   10-minute rule;
+ * - in any other, only the records the takeover wrote go back, and each only while it still has
+ *   the revision and status the takeover gave it. A record the coordinator added, advanced or
+ *   dropped is the coordinator's and stays as it is.
  */
 function undoTakeover(s) {
-  for (const { file, data, atime, mtime } of s.takenOver ?? []) {
-    if (data === undefined) rmSync(file, { force: true });
-    else {
-      privateWrite(file, data);
-      utimesSync(file, atime, mtime);
+  for (const { before, after } of s.takenOver ?? []) {
+    const { file, data, atime, mtime } = before;
+    const now = journalCopy(file).data;
+    // A takeover that failed part-way wrote with no coordinator running since.
+    const wrote = after ? after.data : now;
+    if (sameBytes(wrote, data)) continue;
+    if (sameBytes(now, wrote)) {
+      if (data === undefined) rmSync(file, { force: true });
+      else {
+        privateWrite(file, data);
+        utimesSync(file, atime, mtime);
+      }
+      continue;
     }
+    const journal = upgradeHistory(file);
+    if (!journal) continue;
+    const was = new Map(recordsIn(data).map((item) => [item.id, item]));
+    let changed = false;
+    for (const mine of recordsIn(wrote)) {
+      const original = was.get(mine.id);
+      if (JSON.stringify(original) === JSON.stringify(mine)) continue;
+      const index = journal.upgrades.findIndex(
+        (item) =>
+          item.id === mine.id && item.revision === mine.revision && item.status === mine.status,
+      );
+      if (index < 0) continue;
+      journal.upgrades.splice(index, 1, ...(original ? [original] : []));
+      changed = true;
+    }
+    if (changed) writeJson(file, journal);
   }
   delete s.takenOver;
 }

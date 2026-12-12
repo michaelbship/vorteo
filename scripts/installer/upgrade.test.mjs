@@ -769,6 +769,82 @@ describe("upgrade", () => {
     },
   );
 
+  test("no upgrade history is edited while the coordinator cannot be confirmed stopped", async () => {
+    let paths;
+    const seen = new Set();
+    // launchd never lets go of the job. Each look at it notes the history as it then stood.
+    const loaded = () => {
+      seen.add(readFileSync(upgradesJournal(paths), "utf8"));
+      return "";
+    };
+    const box = machine({
+      devContainer: true,
+      devHealthy: () => false,
+      rules: [["launchctl print", loaded]],
+    });
+    ({ paths } = box);
+    waitingOnDev(paths);
+    const prepared = readFileSync(upgradesJournal(paths), "utf8");
+    const { plan } = await upgradePlan(box.context);
+    expect((await apply(box.context, plan)).failure.step).toBe("upgrade-coordinator");
+    expect([...seen]).toEqual([prepared]);
+    expect(describeInstalled(box.context.root).coordinator.revision).toBe(OLD);
+  });
+
+  test.each([
+    ["added an upgrade of its own", false],
+    ["also advanced the record that leaves Dev for later", true],
+  ])(
+    "a failed coordinator start takes back only what the installer wrote when the new coordinator %s",
+    async (_name, advances) => {
+      const LATER = "00000000-0000-4000-8000-0000000000b9";
+      let box;
+      // The new coordinator starts, rewrites its journal, then stops answering.
+      const start = (args) => {
+        if (!args[2].endsWith(".installation.plist")) return;
+        const onPrevious = realpathSync(box.paths.coordinatorReleaseLink).endsWith(OLD);
+        if (onPrevious || box.state.coordinatorStarts) {
+          box.state.pid += 1;
+          return;
+        }
+        const records = upgradeRecords(box.paths);
+        if (advances)
+          Object.assign(
+            records.find((item) => item.deferredDev),
+            { deferredDev: "resuming", revision: "00000000-0000-4000-8000-0000000000c8" },
+          );
+        const later = { ...records[0], id: LATER, status: "failed", release: "release-26.11.100" };
+        writeJson(upgradesJournal(box.paths), { version: 1, upgrades: [...records, later] });
+      };
+      box = machine({
+        devContainer: true,
+        coordinatorStarts: false,
+        devHealthy: () => false,
+        rules: [["launchctl bootstrap", start]],
+      });
+      const { context, state, paths } = box;
+      waitingOnDev(paths);
+      const [waiting] = upgradeRecords(paths);
+      const { plan } = await upgradePlan(context);
+      expect((await apply(context, plan)).failure.step).toBe("upgrade-coordinator");
+      // The wait is back, the coordinator's own writes stand, and a record nobody advanced
+      // no longer claims a finished upgrade to a release that never ran.
+      const [wait, ...rest] = upgradeRecords(paths);
+      expect(wait).toEqual(waiting);
+      expect(rest.map((item) => item.deferredDev ?? item.id)).toEqual(
+        advances ? ["resuming", LATER] : [LATER],
+      );
+
+      // Ten minutes on, the rerun replaces the wait again and leaves an advanced record alone.
+      utimesSync(upgradesJournal(paths), STALE, STALE);
+      state.coordinatorStarts = true;
+      expect((await apply(context, plan)).ok).toBe(true);
+      expect(upgradeRecords(paths).map((item) => item.deferredDev ?? item.status)).toEqual(
+        advances ? ["cancelled", "resuming", "failed"] : ["cancelled", "failed", "offline"],
+      );
+    },
+  );
+
   test("a target whose coordinator cannot update Dev later still needs Docker", async () => {
     // The marker the plan reads must keep matching the coordinator's source.
     const source = new URL(
