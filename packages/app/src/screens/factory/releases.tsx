@@ -5,8 +5,9 @@ import { useTranslation } from "react-i18next";
 import { StyleSheet } from "react-native-unistyles";
 import { AdaptiveModalSheet } from "@/components/adaptive-modal-sheet";
 import { SettingsCard, SettingsRow } from "@/components/settings";
-import { ActionFooter } from "@/components/ui/action-footer";
+import { ActionFooter, ActionFooterLeading } from "@/components/ui/action-footer";
 import { Button } from "@/components/ui/button";
+import { LinkedText } from "@/components/ui/linked-text";
 import { ExternalLink } from "@/components/ui/external-link";
 import { useToast } from "@/contexts/toast-context";
 import { useFetchQuery } from "@/data/query";
@@ -110,7 +111,7 @@ export function LeanReleases({ serverId, projectId, invoke }: LeanReleasesProps)
   }
 
   return (
-    <View style={styles.sections}>
+    <View style={styles.panels}>
       <Panel title={t("projectFactory.releases.production")}>
         <SettingsCard>
           {history.production ? (
@@ -268,7 +269,7 @@ function StoppedDelivery({
   return (
     <Panel title={t("projectFactory.releases.stopped.title")}>
       <View style={styles.sections}>
-        {failure.reason ? <Text style={styles.text}>{failure.reason}</Text> : null}
+        {failure.reason ? <LinkedText style={styles.text}>{failure.reason}</LinkedText> : null}
         <Text selectable style={styles.text}>
           {t("projectFactory.releases.deliveryRecovery.run", { id: failure.jobId })}
         </Text>
@@ -434,9 +435,11 @@ function RecipeGrantConfirmation({
   const footer = useMemo(
     () => (
       <ActionFooter>
-        <Button variant="secondary" disabled={approving} onPress={onClose}>
-          {t("common.actions.cancel")}
-        </Button>
+        <ActionFooterLeading>
+          <Button variant="secondary" disabled={approving} onPress={onClose}>
+            {t("common.actions.cancel")}
+          </Button>
+        </ActionFooterLeading>
         <Button disabled={disabled || !preview} onPress={onConfirm}>
           {approving
             ? t("projectFactory.releases.recipeGrant.approving")
@@ -554,9 +557,11 @@ function ReleaseConfirmation({
   const footer = useMemo(
     () => (
       <ActionFooter>
-        <Button variant="secondary" disabled={pending} onPress={onClose}>
-          {t("common.actions.cancel")}
-        </Button>
+        <ActionFooterLeading>
+          <Button variant="secondary" disabled={pending} onPress={onClose}>
+            {t("common.actions.cancel")}
+          </Button>
+        </ActionFooterLeading>
         <Button
           variant={destructive ? "destructive" : "default"}
           disabled={disabled}
@@ -615,6 +620,7 @@ function ReleaseRow({ event, children }: { event: FactoryReleaseEvent; children?
 }
 
 const styles = StyleSheet.create((theme) => ({
+  panels: { gap: theme.spacing[6] },
   sections: { gap: theme.spacing[3] },
   text: { color: theme.colors.foreground, fontSize: theme.fontSize.sm },
   label: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm },

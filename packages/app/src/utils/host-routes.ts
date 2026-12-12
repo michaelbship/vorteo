@@ -439,6 +439,7 @@ interface NewWorkspaceRouteOptions {
   displayName?: string;
   /** Sidebar row identity, so the page selects the row that was clicked. */
   projectViewKey?: string;
+  folderId?: string;
   projectId?: string;
   draftId?: string;
 }
@@ -461,6 +462,7 @@ function buildNewWorkspaceSearch(options: NewWorkspaceRouteOptions): string {
   if (options.projectViewKey) {
     params.set("project", options.projectViewKey);
   }
+  if (options.folderId) params.set("folderId", options.folderId);
   if (options.draftId) {
     params.set("draftId", options.draftId);
   }

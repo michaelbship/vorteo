@@ -4,6 +4,7 @@ import Svg, { Defs, G, LinearGradient, Path, Stop } from "react-native-svg";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { useInsideWorkspaceHoverCard } from "@/components/workspace-hover-card-scope";
 import type { Theme } from "@/styles/theme";
 import { isWeb } from "@/constants/platform";
 import { checklistPercent, type ChecklistProgress } from "./progress";
@@ -29,12 +30,13 @@ const decorativeSvgProps = isWeb
 function Flower({
   petals,
   fills,
+  size = 20,
   ...colors
-}: FlowerPalette & { petals: PetalStatus[]; fills: number[] }) {
+}: FlowerPalette & { petals: PetalStatus[]; fills: number[]; size?: number }) {
   const geometry = petalGeometry(petals.length);
   const gradientPrefix = useId().replace(/:/g, "");
   return (
-    <Svg width={20} height={20} viewBox="0 0 24 24" {...decorativeSvgProps}>
+    <Svg width={size} height={size} viewBox="0 0 24 24" {...decorativeSvgProps}>
       {/* A partly done petal fills from the flower's center toward its tip with a hard edge. */}
       <Defs>
         {petals.map((status, index) => {
@@ -87,33 +89,44 @@ function petalPaint(input: {
 
 const ThemedFlower = withUnistyles(Flower);
 
+export function formatChecklistProgressDetail(
+  progress: ChecklistProgress,
+  t: ReturnType<typeof useTranslation>["t"],
+): string {
+  const percent = checklistPercent(progress);
+  const label = `${t("message.todo.tasksProgress", { completed: progress.completed, total: progress.total })} (${percent}%)`;
+  const parts = [label, t("message.todo.activeCount", { count: progress.active })];
+  if (progress.blocked > 0) parts.push(t("message.todo.blockedCount", { count: progress.blocked }));
+  return parts.join(" · ");
+}
+
 export const ChecklistProgressFlower = memo(function ChecklistProgressFlower({
   completed,
   active,
   blocked,
   credit,
   total,
+  size = 20,
   testID,
   tooltip = true,
-}: ChecklistProgress & { testID?: string; tooltip?: boolean }) {
+}: ChecklistProgress & { size?: number; testID?: string; tooltip?: boolean }) {
   const { t } = useTranslation();
+  const insideHoverCard = useInsideWorkspaceHoverCard();
   if (total === 0) return null;
   const progress = { completed, active, blocked, credit, total };
   const percent = checklistPercent(progress);
-  const label = `${t("message.todo.tasksProgress", { completed, total })} (${percent}%)`;
-  const parts = [label, t("message.todo.activeCount", { count: active })];
-  if (blocked > 0) parts.push(t("message.todo.blockedCount", { count: blocked }));
-  const detail = parts.join(" · ");
+  const detail = formatChecklistProgressDetail(progress, t);
   const petals = taskPetals(progress);
   const fills = petalFills(progress);
+  const tooltipEnabled = tooltip && !insideHoverCard;
   return (
-    <Tooltip enabledOnDesktop={tooltip}>
+    <Tooltip enabledOnDesktop={tooltipEnabled}>
       <TooltipTrigger asChild>
         <View
-          style={styles.frame}
+          style={[styles.frame, size !== 20 && { width: size, height: size }]}
           testID={testID}
           accessible
-          tabIndex={tooltip ? 0 : -1}
+          tabIndex={tooltipEnabled ? 0 : -1}
           accessibilityRole="progressbar"
           accessibilityLabel={detail}
           aria-valuemin={0}
@@ -121,7 +134,7 @@ export const ChecklistProgressFlower = memo(function ChecklistProgressFlower({
           aria-valuenow={percent}
           aria-valuetext={detail}
         >
-          <ThemedFlower petals={petals} fills={fills} uniProps={palette} />
+          <ThemedFlower petals={petals} fills={fills} size={size} uniProps={palette} />
         </View>
       </TooltipTrigger>
       <TooltipContent>

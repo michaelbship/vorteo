@@ -51,7 +51,7 @@ export const AgentTracks = memo(function AgentTracks({
   subagentRows: SubagentRow[];
   tasks: TodoEntry[] | undefined;
   archiveFinishedStatus: ArchiveFinishedStatus;
-  onArchiveFinished: () => void;
+  onArchiveFinished: (addresses: readonly AgentAddress[]) => void;
   hasPluginComposerPills: boolean;
 }): ReactElement | null {
   const { tabId } = usePaneContext();

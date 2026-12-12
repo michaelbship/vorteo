@@ -17,6 +17,7 @@ import {
   answerMessageId,
   answeredQuestionId,
   QuestionError,
+  snapshotQuestions,
 } from "./questions/model.js";
 import { editThreadGoal, type ThreadGoalEdit } from "./agent-goal.js";
 import {
@@ -68,7 +69,7 @@ import type {
 import type { AgentToolResult } from "@getpaseo/plugin/server";
 import type { RuntimeCleanupCandidate } from "./idle-runtime-cleanup/index.js";
 import { ensureAgentLoaded } from "./agent-loading.js";
-import { projectTimelineRows } from "./timeline-projection.js";
+import { projectTimelineRows, type ProjectedTimelineRow } from "./timeline-projection.js";
 import type { PluginLifecycle } from "../plugins/lifecycle/index.js";
 import { describeHookAgent, publishAgentStream } from "../plugins/lifecycle/index.js";
 import type { PluginSessionOpenRequest } from "@getpaseo/plugin/server";
@@ -3670,16 +3671,26 @@ export class AgentManager {
   }
 
   async readFactoryAcceptanceReply(agentId: string): Promise<string | null> {
+    return (await this.readFactoryAcceptanceReplyReceipt(agentId))?.text ?? null;
+  }
+
+  async readFactoryAcceptanceReplyReceipt(
+    agentId: string,
+  ): Promise<{ text: string; id: string } | null> {
     const binding = await this.factoryHostRunner(agentId);
     const record = await this.requireRegistry().get(agentId);
     if (
       !binding.privateAcceptance ||
       !this.isPrivateFactoryAcceptance(agentId) ||
       !record?.factoryPrivateAcceptance ||
-      record.archivedAt
+      record.archivedAt ||
+      !record.factoryAcceptanceReply
     )
       return null;
-    return record.factoryAcceptanceReply ?? null;
+    return {
+      text: record.factoryAcceptanceReply,
+      id: `acceptance:${record.factoryAcceptanceReplySeq ?? 0}`,
+    };
   }
 
   async assertPublicNativeHistory(handle: AgentPersistenceHandle, cwd: string | undefined) {
@@ -7464,20 +7475,170 @@ export class AgentManager {
     mutation: import("@getpaseo/protocol/agent-questions").QuestionMutation,
   ): Promise<import("@getpaseo/protocol/agent-questions").AgentQuestion[]> {
     const agent = this.requireAgent(agentId);
-    // Where the question was asked, so the owner's client can open the conversation there.
-    // A sequence number means something only within its epoch, so both are recorded.
-    const hasTimeline = this.timelineStore.has(agentId);
-    const askedSeq = hasTimeline
-      ? (this.timelineStore.getLatestSeq(agentId) ?? undefined)
-      : undefined;
-    const askedEpoch = hasTimeline ? this.timelineStore.getEpoch(agentId) : undefined;
-    const questions = await this.requireRegistry().mutateQuestions(agentId, mutation, {
-      askedSeq,
-      askedEpoch,
-    });
+    const priorQuestion =
+      mutation.operation === "update" || mutation.operation === "withdraw"
+        ? (await this.readQuestions(agentId)).find((item) => item.id === mutation.id)
+        : undefined;
+    const newlyFrozenIds: string[] = [];
+    let questions: import("@getpaseo/protocol/agent-questions").AgentQuestion[];
+    try {
+      const prepared = await this.prepareQuestionMedia(agentId, mutation, newlyFrozenIds);
+      // Where the question was asked, so the owner's client can open the conversation there.
+      // A sequence number means something only within its epoch, so both are recorded.
+      const hasTimeline = this.timelineStore.has(agentId);
+      const askedSeq = hasTimeline
+        ? (this.timelineStore.getLatestSeq(agentId) ?? undefined)
+        : undefined;
+      const askedEpoch = hasTimeline ? this.timelineStore.getEpoch(agentId) : undefined;
+      questions = await this.requireRegistry().mutateQuestions(agentId, prepared, {
+        askedSeq,
+        askedEpoch,
+      });
+    } catch (error) {
+      await Promise.all(
+        newlyFrozenIds.map((id) => this.previews?.removeQuestionMedia(id).catch(() => undefined)),
+      );
+      throw error;
+    }
+    if (priorQuestion && mutation.operation === "update") {
+      const nextQuestion = questions.find((item) => item.id === mutation.id);
+      const keptIds = new Set(collectQuestionMediaIds(nextQuestion));
+      const retiredIds = collectQuestionMediaIds(priorQuestion).filter((id) => !keptIds.has(id));
+      await Promise.all(
+        retiredIds.map((id) => this.previews?.removeQuestionMedia(id).catch(() => undefined)),
+      );
+    } else if (priorQuestion && mutation.operation === "withdraw") {
+      const removedIds = collectQuestionMediaIds(priorQuestion);
+      await Promise.all(
+        removedIds.map((id) => this.previews?.removeQuestionMedia(id).catch(() => undefined)),
+      );
+    }
     agent.questions = questions;
     this.emitState(agent, { persist: false });
     return structuredClone(questions);
+  }
+
+  /** Removes an open question without answering it or sending any message to the thread. */
+  async dismissQuestion(
+    agentId: string,
+    questionId: string,
+  ): Promise<import("@getpaseo/protocol/agent-questions").AgentQuestion[]> {
+    const questions = await this.mutateQuestions(agentId, {
+      operation: "withdraw",
+      id: questionId,
+    });
+    return structuredClone(snapshotQuestions(questions) ?? []);
+  }
+
+  private async reuseIfByteIdentical(
+    saved: { id: string; mimeType: string; sha256: string },
+    caption: string | undefined,
+    priorItem: import("@getpaseo/protocol/agent-questions").QuestionMediaItem | undefined,
+    newlyFrozenIds: string[],
+  ): Promise<import("@getpaseo/protocol/agent-questions").QuestionMediaItem> {
+    if (priorItem?.id && (priorItem.caption ?? "") === (caption ?? "")) {
+      const resolvedPrior = await this.previews?.resolveQuestionMedia(priorItem.id);
+      if (resolvedPrior && resolvedPrior.sha256 === saved.sha256) {
+        await this.previews?.removeQuestionMedia(saved.id).catch(() => undefined);
+        const pos = newlyFrozenIds.indexOf(saved.id);
+        if (pos !== -1) newlyFrozenIds.splice(pos, 1);
+        return priorItem;
+      }
+    }
+    return {
+      id: saved.id,
+      ...(caption ? { caption } : {}),
+      mimeType: saved.mimeType,
+    };
+  }
+
+  private async freezeOptionMediaItem(
+    item: import("@getpaseo/protocol/agent-questions").QuestionMediaItem,
+    priorItem: import("@getpaseo/protocol/agent-questions").QuestionMediaItem | undefined,
+    ownedMediaIds: ReadonlySet<string>,
+    newlyFrozenIds: string[],
+  ): Promise<import("@getpaseo/protocol/agent-questions").QuestionMediaItem> {
+    if (item.path) {
+      if (!this.previews)
+        throw new QuestionError(
+          "unavailable",
+          "Question media storage is unavailable on this daemon.",
+        );
+      const saved = await this.previews.freezeQuestionMedia(item.path);
+      newlyFrozenIds.push(saved.id);
+      return this.reuseIfByteIdentical(saved, item.caption, priorItem, newlyFrozenIds);
+    }
+    if (item.id) {
+      // Keep media IDs already owned by this question directly; clone foreign IDs into an
+      // independent asset so retiring or updating another question can never break this one.
+      if (ownedMediaIds.has(item.id)) {
+        return {
+          id: item.id,
+          ...(item.caption ? { caption: item.caption } : {}),
+          ...(item.mimeType ? { mimeType: item.mimeType } : {}),
+        };
+      }
+      if (!this.previews)
+        throw new QuestionError(
+          "unavailable",
+          "Question media storage is unavailable on this daemon.",
+        );
+      const cloned = await this.previews.cloneQuestionMedia(item.id);
+      if (!cloned)
+        throw new QuestionError("invalid", `Referenced question media ${item.id} was not found.`);
+      newlyFrozenIds.push(cloned.id);
+      return this.reuseIfByteIdentical(cloned, item.caption, priorItem, newlyFrozenIds);
+    }
+    throw new QuestionError(
+      "invalid",
+      "Each option media item must provide either a local image path or an existing media id.",
+    );
+  }
+
+  /**
+   * Freeze any local image paths (and clone any foreign media IDs) attached to question options
+   * into independent per-question directories before persisting, stripping local paths from
+   * snapshots. Freezes run sequentially so an early failure never races with an in-flight sibling
+   * and every newly created directory is rolled back cleanly.
+   */
+  private async prepareQuestionMedia(
+    agentId: string,
+    mutation: import("@getpaseo/protocol/agent-questions").QuestionMutation,
+    newlyFrozenIds: string[],
+  ): Promise<import("@getpaseo/protocol/agent-questions").QuestionMutation> {
+    if (mutation.operation === "withdraw" || !mutation.input) return mutation;
+    if (mutation.input.kind !== "choice" && mutation.input.kind !== "multi") return mutation;
+    const hasMedia = mutation.input.options.some((option) => (option.media?.length ?? 0) > 0);
+    if (!hasMedia) return mutation;
+    const existing = (await this.readQuestions(agentId)).find((item) => item.id === mutation.id);
+    const ownedMediaIds = new Set(collectQuestionMediaIds(existing));
+    const existingOptions =
+      mutation.operation === "ask" &&
+      existing?.input &&
+      (existing.input.kind === "choice" || existing.input.kind === "multi")
+        ? new Map(existing.input.options.map((opt) => [opt.id, opt.media]))
+        : null;
+    const options: typeof mutation.input.options = [];
+    for (const option of mutation.input.options) {
+      if (!option.media?.length) {
+        options.push(option);
+        continue;
+      }
+      const prior = existingOptions?.get(option.id);
+      const frozen: import("@getpaseo/protocol/agent-questions").QuestionMediaItem[] = [];
+      for (let idx = 0; idx < option.media.length; idx += 1) {
+        frozen.push(
+          await this.freezeOptionMediaItem(
+            option.media[idx]!,
+            prior?.[idx],
+            ownedMediaIds,
+            newlyFrozenIds,
+          ),
+        );
+      }
+      options.push({ ...option, media: frozen });
+    }
+    return { ...mutation, input: { ...mutation.input, options } };
   }
 
   /** The owner's answer is saved, then delivered once through the durable queue. */
@@ -8773,6 +8934,104 @@ export class AgentManager {
       return (await this.durableTimelineStore?.getLastAssistantMessage(agentId)) ?? null;
     }
     return await this.getLastAssistantMessageFromStores(agentId);
+  }
+
+  async getLastAssistantMessageReceipt(
+    agentId: string,
+  ): Promise<{ text: string; id: string } | null> {
+    if (this.isPrivateFactoryAcceptance(agentId)) return null;
+    if (!this.timelineStore.has(agentId)) {
+      const durableRows = await this.durableTimelineStore?.getCommittedRows(agentId);
+      const durable = durableRows ? this.getLastAssistantReceiptFromRows(durableRows) : null;
+      return durable ? { text: durable.text, id: durable.id } : null;
+    }
+    const liveRows = this.timelineStore.getRows(agentId);
+    const liveSegment = this.getLastAssistantReceiptFromRows(liveRows);
+    if (!this.durableTimelineStore) {
+      return liveSegment ? { text: liveSegment.text, id: liveSegment.id } : null;
+    }
+    if (!liveSegment) {
+      const durableRows = await this.durableTimelineStore.getCommittedRows(agentId);
+      const durable = this.getLastAssistantReceiptFromRows(durableRows);
+      return durable ? { text: durable.text, id: durable.id } : null;
+    }
+    if (!liveSegment.startsAtBeginning) {
+      return { text: liveSegment.text, id: liveSegment.id };
+    }
+    const durableRows = await this.durableTimelineStore.getCommittedRows(agentId);
+    const prefix = this.getContiguousPrecedingAssistantPrefix(
+      durableRows,
+      liveSegment.startSeq,
+      liveSegment.turnId,
+    );
+    return {
+      text: prefix ? `${prefix}${liveSegment.text}` : liveSegment.text,
+      id: liveSegment.id,
+    };
+  }
+
+  private getContiguousPrecedingAssistantPrefix(
+    durableRows: readonly AgentTimelineRow[],
+    liveStartSeq: number,
+    turnId: string,
+  ): string {
+    const chunks: string[] = [];
+    let expectedSeq = liveStartSeq - 1;
+    for (let i = durableRows.length - 1; i >= 0; i--) {
+      const row = durableRows[i];
+      if (row.seq > expectedSeq) continue;
+      if (row.seq < expectedSeq) break;
+      if (row.item.type !== "assistant_message" || (row.turnId ?? "") !== turnId) break;
+      chunks.push(row.item.text);
+      expectedSeq -= 1;
+    }
+    return chunks.toReversed().join("");
+  }
+
+  private getLastAssistantReceiptFromRows(
+    rows: readonly (AgentTimelineRow | ProjectedTimelineRow)[],
+  ): {
+    text: string;
+    id: string;
+    startSeq: number;
+    endSeq: number;
+    turnId: string;
+    startsAtBeginning: boolean;
+  } | null {
+    const chunks: string[] = [];
+    let endSeq = -1;
+    let startSeq = -1;
+    let turnId = "";
+    let startsAtBeginning = false;
+    for (let i = rows.length - 1; i >= 0; i--) {
+      const row = rows[i];
+      if (row.item.type !== "assistant_message") {
+        if (chunks.length) break;
+        continue;
+      }
+      const rowStartSeq =
+        "seqStart" in row && typeof row.seqStart === "number" ? row.seqStart : row.seq;
+      const rowEndSeq = "seqEnd" in row && typeof row.seqEnd === "number" ? row.seqEnd : row.seq;
+      const rowTurnId = row.turnId ?? "";
+      if (endSeq < 0) {
+        endSeq = rowEndSeq;
+        turnId = rowTurnId;
+      } else if (rowTurnId !== turnId || rowEndSeq !== startSeq - 1) {
+        break;
+      }
+      startSeq = rowStartSeq;
+      chunks.push(row.item.text);
+      startsAtBeginning = i === 0;
+    }
+    if (!chunks.length) return null;
+    return {
+      text: chunks.toReversed().join(""),
+      id: `timeline:${endSeq}:${turnId}`,
+      startSeq,
+      endSeq,
+      turnId,
+      startsAtBeginning,
+    };
   }
 
   private getLastAssistantMessageFromTimeline(
@@ -11921,4 +12180,18 @@ function recordProviderHoldEnd(
   if (Date.parse(end) > now && (!until || end > until)) {
     limits.set(provider, end);
   }
+}
+
+function collectQuestionMediaIds(
+  question: import("@getpaseo/protocol/agent-questions").AgentQuestion | undefined,
+): string[] {
+  if (!question?.input || (question.input.kind !== "choice" && question.input.kind !== "multi"))
+    return [];
+  const ids: string[] = [];
+  for (const option of question.input.options) {
+    for (const item of option.media ?? []) {
+      if (item.id) ids.push(item.id);
+    }
+  }
+  return ids;
 }

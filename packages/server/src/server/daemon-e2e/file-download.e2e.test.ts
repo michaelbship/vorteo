@@ -172,6 +172,33 @@ describe("daemon E2E", () => {
       }
     }, 60000);
 
+    test("seeks with a separate revision-bound playback token", async () => {
+      const cwd = tmpCwd();
+      try {
+        const clip = path.join(cwd, "track.mp3");
+        writeFileSync(clip, "0123456789");
+        const token = await ctx.client.requestDownloadToken(cwd, "track.mp3");
+        expect(token.error).toBeNull();
+        const url = new URL("/api/files/download", "http://127.0.0.1:" + ctx.daemon.port);
+        url.searchParams.set("playback", "1");
+        url.searchParams.set("token", token.token!);
+        expect((await fetch(url)).status).toBe(403);
+        url.searchParams.set("token", token.playbackToken!);
+        for (const [range, result] of [
+          ["bytes=1-3", "123"],
+          ["bytes=-2", "89"],
+        ]) {
+          const response = await fetch(url, { headers: { Range: range! } });
+          expect(response.status).toBe(206);
+          expect(await response.text()).toBe(result);
+        }
+        writeFileSync(clip, "new take");
+        expect((await fetch(url)).status).toBe(410);
+      } finally {
+        rmSync(cwd, { recursive: true, force: true });
+      }
+    });
+
     test("rejects invalid token", async () => {
       const response = await fetch(
         `http://127.0.0.1:${ctx.daemon.port}/api/files/download?token=invalid-token`,

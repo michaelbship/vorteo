@@ -1,5 +1,6 @@
 import { classifyAssistantFileLink } from "@/assistant-file-links";
 import { ASSISTANT_FILE_EXTENSIONS } from "@/assistant-file-links/extensions";
+import { collectImageGalleries, type GalleryImage } from "./image-galleries";
 import { normalizeMarkdownHtml } from "./html";
 import { gfmTable } from "micromark-extension-gfm-table";
 import { gfmTableFromMarkdown } from "mdast-util-gfm-table";
@@ -136,6 +137,7 @@ export function prepareMarkdownSource(
   workspaceRoot?: string,
   options: {
     supportsSvg?: boolean;
+    inlineImageGalleries?: boolean;
     commandNames?: ReadonlySet<string>;
     /** Regex source for forge references such as `#12`; see `@/git/forge-shorthand`. */
     forgeReferencePattern?: string;
@@ -143,6 +145,7 @@ export function prepareMarkdownSource(
 ) {
   source = normalizeMarkdownHtml(source);
   const images: MarkdownImage[] = [];
+  const galleries = new Map<string, GalleryImage[]>();
   let tree: Root | undefined;
   const getTree = () =>
     (tree ??= fromMarkdown(source, {
@@ -166,7 +169,7 @@ export function prepareMarkdownSource(
     ) &&
     !(workspaceRoot && source.includes("]("))
   ) {
-    return { images, ...metadata, render: () => source };
+    return { images, galleries, ...metadata, render: () => source };
   }
 
   const definitions = new Map<string, { url: string; title?: string | null }>();
@@ -176,6 +179,15 @@ export function prepareMarkdownSource(
     if ("children" in node) node.children.forEach(definitionsIn);
   }
   definitionsIn(getTree());
+  const galleryNodes = new Set<Nodes>();
+  if (options.inlineImageGalleries) {
+    for (const group of collectImageGalleries(getTree(), source, definitions)) {
+      const key = "vorteo-image-gallery:" + group.start;
+      galleries.set(key, group.images);
+      edits.push({ start: group.start, end: group.end, text: "[Image preview](" + key + ")" });
+      group.nodes.forEach((node) => galleryNodes.add(node));
+    }
+  }
   function collectImage(
     node: Extract<Nodes, { type: "image" | "imageReference" }>,
     start: number,
@@ -216,7 +228,13 @@ export function prepareMarkdownSource(
     for (const child of paragraph.children) {
       const childStart = child.position?.start.offset;
       const childEnd = child.position?.end.offset;
-      if (childStart === undefined || childEnd === undefined || !isImageLike(child)) continue;
+      if (
+        childStart === undefined ||
+        childEnd === undefined ||
+        galleryNodes.has(child) ||
+        !isImageLike(child)
+      )
+        continue;
       const lineStart = source.lastIndexOf("\n", childStart - 1) + 1;
       const newline = source.indexOf("\n", childEnd);
       const lineEnd = newline === -1 ? source.length : newline;
@@ -312,11 +330,14 @@ export function prepareMarkdownSource(
       }
     }
     if ("children" in node)
-      node.children.forEach((child, index) => visit(child, node.children[index - 1]));
+      node.children.forEach((child, index) => {
+        if (!galleryNodes.has(child)) visit(child, node.children[index - 1]);
+      });
   }
   visit(getTree());
   return {
     images,
+    galleries,
     ...metadata,
     render(
       urls: ReadonlyMap<string, string> = new Map(),
