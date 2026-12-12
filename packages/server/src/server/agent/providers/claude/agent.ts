@@ -2349,7 +2349,8 @@ export async function resolveClaudeBinary(
  * a session host or a provider command can launch another installation. Null when it cannot be
  * determined, such as a wrapper that prints its own version. Output is reused as the catalog's
  * is (readVersionOutput): a changed file is seen at once, a version a shim selects within a
- * minute, and a failed run is retried on the next call.
+ * minute, and a failed run is retried on the next call. A hanging wrapper can therefore spend
+ * its timeout again on a later launch, but one failed check cannot block recovery.
  */
 export async function claudeExecutableVersion(
   executable: string,

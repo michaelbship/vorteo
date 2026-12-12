@@ -1,4 +1,5 @@
 import { getProviderProbeCwd } from "../utils/provider-probe-cwd.js";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
 import { constants, existsSync } from "node:fs";
 import { access, lstat, readlink } from "node:fs/promises";
@@ -187,6 +188,12 @@ function hasPathSeparator(value: string): boolean {
 const pathLookups = createProbeCache<string[]>({ ttlMs: PATH_LOOKUP_TTL_MS });
 const executableProbes = createProbeCache<boolean>({ ttlMs: PROBE_TTL_MS });
 const versionOutputs = createProbeCache<VersionOutput>({ ttlMs: VERSION_OUTPUT_TTL_MS });
+const freshExecutableProbes = new AsyncLocalStorage<true>();
+
+/** Force this discovery's executable checks without expiring unrelated providers' entries. */
+export function withFreshExecutableProbes<T>(run: () => T): T {
+  return freshExecutableProbes.run(true, run);
+}
 
 async function enumerateCandidates(name: string, env: ProcessEnvRecord): Promise<string[]> {
   const useSystemWhich = process.platform !== "win32" && existsSync("/usr/bin/which");
@@ -198,11 +205,13 @@ async function enumerateCandidates(name: string, env: ProcessEnvRecord): Promise
       : enumerateCandidatesViaLibrary(name, { ...env, PATH: pathValue, PATHEXT: pathExt });
   if (pathValue === undefined) return lookup();
 
-  return pathLookups.read({
+  const candidates = await pathLookups.read({
     key: JSON.stringify([name, pathValue, pathExt, useSystemWhich]),
     identity: () => pathLookupIdentity(name, pathValue, pathExt, useSystemWhich),
     probe: lookup,
+    fresh: freshExecutableProbes.getStore(),
   });
+  return [...candidates];
 }
 
 /**
@@ -298,6 +307,7 @@ export async function probeExecutable(
     identity: () => fileIdentity(executablePath),
     probe: () => runProbe(executablePath, timeoutMs, env),
     isCacheable: (available) => available,
+    fresh: freshExecutableProbes.getStore(),
   });
 }
 
@@ -368,13 +378,15 @@ export async function readVersionOutput(
     env: { ...(env ?? baseEnv ?? process.env) },
     envOverlay: envOverlay && { ...envOverlay },
   };
-  return versionOutputs.read({
+  const output = await versionOutputs.read({
     key: versionOutputKey(command, invocationArgs, execOptions),
     identity: () => versionIdentity(command, invocationArgs),
     probe: (probeSignal) =>
       execCommand(command, invocationArgs, { ...execOptions, signal: probeSignal }),
     signal,
+    fresh: freshExecutableProbes.getStore(),
   });
+  return { ...output };
 }
 
 /**

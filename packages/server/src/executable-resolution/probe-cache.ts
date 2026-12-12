@@ -8,7 +8,7 @@ interface CachedProbe<T> {
   value: T;
   /** Order in which the probe started, so a slower older probe cannot replace a newer answer. */
   sequence: number;
-  /** On the monotonic clock: a wall clock set back must not stretch the recheck. */
+  /** Monotonic so wall-clock changes cannot stretch it. On Linux it counts awake time. */
   expiresAt: number;
 }
 
@@ -26,6 +26,8 @@ export interface ProbeCacheRead<T> {
   probe: (signal: AbortSignal) => Promise<T>;
   isCacheable?: (value: T) => boolean;
   signal?: AbortSignal;
+  /** Discard a remembered answer while still joining a matching check already in flight. */
+  fresh?: boolean;
 }
 
 export interface ProbeCache<T> {
@@ -74,9 +76,13 @@ export function createProbeCache<T>(options: { ttlMs: number }): ProbeCache<T> {
     input.signal?.throwIfAborted();
     const identity = await input.identity();
     input.signal?.throwIfAborted();
-    const cached = entries.get(input.key);
-    if (cached && cached.identity === identity && performance.now() < cached.expiresAt) {
-      return cached.value;
+    if (input.fresh) {
+      entries.delete(input.key);
+    } else {
+      const cached = entries.get(input.key);
+      if (cached && cached.identity === identity && performance.now() < cached.expiresAt) {
+        return cached.value;
+      }
     }
     const flightKey = JSON.stringify([input.key, identity]);
     let flight = inFlight.get(flightKey);

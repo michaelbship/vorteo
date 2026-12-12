@@ -31,6 +31,24 @@ afterEach(() => {
 });
 
 describe("probe cache", () => {
+  test("a fresh read replaces the stored result before its expiry", async () => {
+    const cache = createProbeCache<number>({ ttlMs: 60_000 });
+    const probe = vi.fn(async () => 1);
+    const input = { key: "shim", identity: async () => "unchanged", probe };
+
+    await expect(cache.read(input)).resolves.toBe(1);
+    probe.mockResolvedValue(2);
+    await expect(cache.read(input)).resolves.toBe(1);
+    await expect(cache.read({ ...input, fresh: true })).resolves.toBe(2);
+    await expect(cache.read(input)).resolves.toBe(2);
+
+    probe.mockRejectedValueOnce(new Error("interpreter unavailable"));
+    await expect(cache.read({ ...input, fresh: true })).rejects.toThrow("interpreter unavailable");
+    probe.mockResolvedValue(3);
+    await expect(cache.read(input)).resolves.toBe(3);
+    expect(probe).toHaveBeenCalledTimes(4);
+  });
+
   // The one- and five-minute rechecks bound what identity cannot see.
   test("a wall clock set back does not stretch the recheck beyond its TTL", async () => {
     let now = 1_800_000_000_000;
