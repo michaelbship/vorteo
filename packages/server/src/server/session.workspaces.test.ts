@@ -640,6 +640,7 @@ function createSessionForWorkspaceTests(
       subscribe: () => () => {},
       listAgents: () => [],
       listProviderSubagentActivity: () => [],
+      listProviderSubagents: () => [],
       getAgent: () => null,
       getLastAssistantMessage: async () => null,
       assertWorkspaceArchiveAllowed: async () => {},
@@ -3519,6 +3520,20 @@ test("provider subagent polling before opening restores children from saved hist
           status: "completed",
         }),
       },
+    });
+    await session.handleMessage({
+      type: "agent.provider_subagents.list.request",
+      requestId: "after-open",
+      parentAgentId: record.id,
+    });
+    const reply = filterByType(emitted, "agent.provider_subagents.list.response").find(
+      (message) => message.payload.requestId === "after-open",
+    );
+    expect(reply?.payload).toEqual({
+      requestId: "after-open",
+      parentAgentId: record.id,
+      subagents: [expect.objectContaining({ id: "restored-child", status: "completed" })],
+      error: null,
     });
     expect(resume).not.toHaveBeenCalled();
     expect(manager.getAgent(record.id)).toBeNull();

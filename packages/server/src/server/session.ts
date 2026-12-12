@@ -10713,10 +10713,8 @@ export class Session {
     msg: Extract<SessionInboundMessage, { type: "agent.provider_subagents.list.request" }>,
   ): Promise<void> {
     try {
-      // The sidebar polls this for every thread, so it must never start or resume a provider
-      // session: that made each poll retry threads that cannot load. Provider subagents live
-      // only in a loaded session, so an unloaded thread has none to report. Opening the thread
-      // loads it, and its subagents then arrive through `agent.provider_subagents.update`.
+      // Reads may come from the sidebar. Use in-memory descriptors, including those already
+      // restored from saved history, without starting or resuming a provider session.
       const record = await this.agentStorage.get(msg.parentAgentId);
       if (record?.archivedAt) {
         throw new Error(`Agent is archived: ${msg.parentAgentId}`);
@@ -10734,7 +10732,7 @@ export class Session {
         payload: {
           requestId: msg.requestId,
           parentAgentId: msg.parentAgentId,
-          subagents: loaded ? this.agentManager.listProviderSubagents(msg.parentAgentId) : [],
+          subagents: this.agentManager.listProviderSubagents(msg.parentAgentId, record),
           error: null,
         },
       });
