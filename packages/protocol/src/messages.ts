@@ -16,6 +16,7 @@ import {
   DaemonPrimaryConnectionSchema,
   DaemonTimeZoneSchema,
   InstallationAccountOrderMovesSchema,
+  DaemonPaidUsageSchema,
   InstallationProjectPolicySchema,
   InstallationResourceBindingsSchema,
 } from "./installation-settings.js";
@@ -502,6 +503,10 @@ export const MutableDaemonConfigSchema = z
     // COMPAT(accountOrderMoves): added 2026-12-09. Whether threads move along the account order.
     // Daemons that know the setting always report the key, so a coordinator projects it only to them.
     accountOrderMoves: InstallationAccountOrderMovesSchema.optional(),
+    // COMPAT(paidUsage): added 2026-12-11. "When a plan runs out", with the per-account choices
+    // keyed by this daemon's local account ids. Daemons that know the setting always report the
+    // key, so a coordinator projects it only to them. Stored beside config.json, never in it.
+    paidUsage: DaemonPaidUsageSchema.optional(),
     agentProfiles: z.array(AgentProfileSchema).optional(),
     sharedProviderPreferences: SharedProviderPreferencesSchema.optional(),
     skills: z.object({ selection: AgentSkillSelectionSchema.optional() }).strict().optional(),
@@ -549,6 +554,7 @@ export const MutableDaemonConfigPatchSchema = z
     installationPrimaryConnectionAutomatic: z.boolean().optional(),
     timeZone: DaemonTimeZoneSchema.optional(),
     accountOrderMoves: InstallationAccountOrderMovesSchema.optional(),
+    paidUsage: DaemonPaidUsageSchema.optional(),
     agentProfiles: z.array(AgentProfileSchema).optional(),
     pluginsEnabled: z.boolean().optional(),
     plugins: z.record(PluginIdSchema, PluginSourceSchema).optional(),

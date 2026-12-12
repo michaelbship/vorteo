@@ -7,6 +7,16 @@ import {
   splitAccountOrderMoves,
   withoutAccountOrderMoves,
 } from "./account-order-moves-file.js";
+import {
+  PAID_USAGE_SETTINGS_FILE,
+  holdsPaidUsage,
+  LATCHED_PAID_USAGE,
+  mergePaidUsage,
+  onlyLatchedPaidUsage,
+  parseHeldPaidUsage,
+  splitPaidUsage,
+  withoutPaidUsage,
+} from "./paid-usage-file.js";
 import type { InstallationProvider } from "@getpaseo/protocol/installation-provider";
 import { InstallationSkillPackages } from "./skill-packages.js";
 import {
@@ -101,6 +111,27 @@ export function createSettingsJournal(
   syncFileAndDirectory(directory);
   const file = path.join(directory, "state.json");
   const movesFile = path.join(directory, ACCOUNT_ORDER_MOVES_SETTINGS_FILE);
+  const paidUsageFile = path.join(directory, PAID_USAGE_SETTINGS_FILE);
+  // An unreadable paid-usage.json latches Wait for this coordinator's life: it is never read as
+  // the default (which lets OpenAI accounts spend credits), and never rewritten until the owner
+  // saves a choice, when it is first moved aside and kept.
+  // KNOWN-LIMITATION(paid-usage-unreadable-latch): while the file is unreadable the app shows Wait,
+  // not the owner's lost choice, and an owner who saves Wait itself leaves the damaged file in
+  // place (it still reads as Wait after a restart); accepted because Wait spends nothing and the
+  // file is kept for recovery; to close: show the owner that the stored choice could not be read.
+  let paidUsageLatched = false;
+  const readPaid = () => {
+    if (paidUsageLatched) return LATCHED_PAID_USAGE;
+    const paid = parseHeldPaidUsage(
+      existsSync(paidUsageFile) ? readFileSync(paidUsageFile, "utf8") : null,
+    );
+    if (paid !== "unreadable") return paid;
+    paidUsageLatched = true;
+    (warn ?? ((message: string) => process.stderr.write(`${message}\n`)))(
+      `${paidUsageFile} could not be read. "When a plan runs out" is treated as Wait, so no account goes past its plan by itself, and the file is left as it is until the owner chooses again in Settings › Accounts.`,
+    );
+    return LATCHED_PAID_USAGE;
+  };
   const gateways = gatewayDefinitionsStore(directory, warn);
   const packages = new InstallationSkillPackages(path.join(directory, "skill-packages"));
   return {
@@ -120,14 +151,15 @@ export function createSettingsJournal(
       const held = parseHeldAccountOrderMoves(
         existsSync(movesFile) ? readFileSync(movesFile, "utf8") : null,
       );
-      return mergeAccountOrderMoves(withGateways, held);
+      return mergePaidUsage(mergeAccountOrderMoves(withGateways, held), readPaid());
     },
     gatewaysUnavailable: () => gateways.unavailable(),
     write(snapshot) {
       const validated = InstallationSettingsSnapshotSchema.parse(snapshot);
       // Take the account order setting out first, then the gateways, so the gateway entry is
       // keyed to the final state.json text, which holds neither (each in its own file).
-      const { state: withoutMoves, held } = splitAccountOrderMoves(validated);
+      const { state: withoutPaid, held: paid } = splitPaidUsage(validated);
+      const { state: withoutMoves, held } = splitAccountOrderMoves(withoutPaid);
       const { state, entry } = splitGatewayDefinitions(withoutMoves);
       const text = JSON.stringify(state, null, 2);
       const commit = gateways.prepare(
@@ -141,6 +173,18 @@ export function createSettingsJournal(
         writePrivateFileAtomicSync(movesFile, JSON.stringify(held, null, 2));
         syncFileAndDirectory(movesFile);
       }
+      // "When a plan runs out" the same way, in its own file. While an unreadable file is latched,
+      // a write that only carries the latched Wait leaves it untouched; the owner's own choice
+      // first moves it aside, kept for recovery, never deleted.
+      if (paidUsageLatched && onlyLatchedPaidUsage(paid)) {
+        // Kept as it is.
+      } else if (holdsPaidUsage(paid) || existsSync(paidUsageFile)) {
+        if (paidUsageLatched && existsSync(paidUsageFile))
+          renameSync(paidUsageFile, `${paidUsageFile}.unreadable-${Date.now()}`);
+        paidUsageLatched = false;
+        writePrivateFileAtomicSync(paidUsageFile, JSON.stringify(paid, null, 2));
+        syncFileAndDirectory(paidUsageFile);
+      }
       writePrivateFileAtomicSync(file, text);
       syncFileAndDirectory(file);
       commit?.();
@@ -150,7 +194,11 @@ export function createSettingsJournal(
       // so an older coordinator can always read them; accepted because the live value is kept in
       // its own file and the backups exist to recover policy differences; to close: keep a copy
       // beside each backup.
-      const validated = SettingsBackupSchema.parse(withoutAccountOrderMoves(backup));
+      // KNOWN-LIMITATION(paid-usage-backups): the same for "When a plan runs out"; accepted for
+      // the same reason; to close: keep a copy beside each backup.
+      const validated = SettingsBackupSchema.parse(
+        withoutPaidUsage(withoutAccountOrderMoves(backup)),
+      );
       const backups = path.join(directory, "backups");
       ensurePrivateDirectory(backups);
       const receipt = path.join(backups, `${randomUUID()}.json`);

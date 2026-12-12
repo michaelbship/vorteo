@@ -16,6 +16,8 @@ import { ChecklistWakeService } from "./agent/task-checklist/wake-service.js";
 import { AccountQuotaGate } from "./agent/usage-limit/account-quota-gate.js";
 import { createSharedAccountOrder } from "./agent/account-order/shared-order.js";
 import { readAccountOrderMovesFile } from "./agent/account-order/moves-file.js";
+import { readPaidUsageFile } from "./agent/account-order/paid-usage-file.js";
+import { isGatewayAccount, mayGoPastPlan } from "./agent/account-order/paid-usage.js";
 import { readAccountOrderStatus } from "./agent/account-order/status.js";
 import { startEndOfOrderDecisions } from "./agent/account-order/end-of-order.js";
 import {
@@ -887,6 +889,8 @@ export async function createPaseoDaemon(
     ...createInitialMutableDaemonConfig(config),
     // Kept outside config.json; see moves-file.ts.
     accountOrderMoves: await readAccountOrderMovesFile(config.paseoHome),
+    // Kept outside config.json; see paid-usage-file.ts.
+    paidUsage: await readPaidUsageFile(config.paseoHome, (message) => logger.warn(message)),
   };
   const speechService = createSpeechService({
     logger,
@@ -1580,6 +1584,15 @@ export async function createPaseoDaemon(
     onProviderRecovered: (provider) => {
       notifyScheduleQuotaRecovered?.(provider);
     },
+    mayGoPastPlan: ({ provider, providerType, usage, ownerPicked }) =>
+      mayGoPastPlan({
+        paidUsage: daemonConfigStore.get().paidUsage,
+        providerId: provider,
+        providerType,
+        gateway: isGatewayAccount(provider, daemonConfigStore.get()),
+        reading: usage,
+        ownerPicked,
+      }),
   });
   agentManager.setAccountQuotaGate(
     accountQuotaGate,
