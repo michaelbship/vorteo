@@ -5709,7 +5709,7 @@ export class AgentManager {
         owner: source.owner,
         createdByAgentId: source.createdByAgentId,
         createdAt: source.createdAt,
-        updatedAt: source.updatedAt,
+        updatedAt: closedExisting?.updatedAt ?? source.updatedAt,
         lastUserMessageAt: source.lastUserMessageAt,
         historyPrimed: true,
         ...(includeStoredRows ? { timelineRows: sourceRows } : {}),
@@ -9671,6 +9671,9 @@ export class AgentManager {
       turnId,
     }));
     this.runs.clearAgentRun(agent.id);
+    // A replacement runtime clears the retired list, even when shutdown already reported
+    // all rows as ended. Fence full responses captured before that replacement.
+    if (agent.backgroundWork?.length) this.touchUpdatedAt(agent);
     return {
       ...agent,
       // Background work lives in the provider runtime this closure releases.
@@ -9954,6 +9957,8 @@ export class AgentManager {
     agent: ManagedAgent,
     items: import("./agent-sdk-types.js").AgentBackgroundWorkItem[],
   ): void {
+    // A timeline fetch started before this update can arrive after its directory summary.
+    this.touchUpdatedAt(agent);
     agent.backgroundWork = boundBackgroundWork(items);
     this.emitState(agent, { persist: false });
   }

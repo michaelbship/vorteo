@@ -26,8 +26,6 @@ import type {
 
 const CLAUDE_COMMAND_TASK_TYPE = "local_bash";
 const CLAUDE_MONITOR_TOOL_NAME = "Monitor";
-/** Ended rows kept for the owner to read; the ones that ended longest ago go first. */
-const MAX_ENDED_ITEMS = 10;
 /** Foreground tasks remembered in case they move to the background. Most never announce an end. */
 const MAX_FOREGROUND_ITEMS = 50;
 
@@ -335,7 +333,7 @@ export class ClaudeBackgroundWork {
     const ended = [...this.items.values()]
       .filter((item) => item.status !== "running")
       .toSorted((a, b) => (a.endedAt ?? "").localeCompare(b.endedAt ?? ""));
-    for (const item of ended.slice(0, Math.max(0, ended.length - MAX_ENDED_ITEMS))) {
+    for (const item of ended.slice(0, Math.max(0, ended.length - BACKGROUND_WORK_LIMITS.ended))) {
       this.items.delete(item.id);
     }
   }

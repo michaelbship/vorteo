@@ -144,25 +144,24 @@ const BackgroundWorkRow = memo(function BackgroundWorkRow({
   return (
     <TaskCardRow testID={`background-work-row-${item.id}`}>
       <Tooltip delayDuration={250} enabledOnDesktop enabledOnMobile>
-        <TooltipTrigger asChild>
-          <View
-            style={styles.main}
-            accessibilityLabel={`${title}, ${kindLabel}, ${statusLabel}`}
-            testID={`background-work-details-${item.id}`}
-          >
-            <TaskCardRowIcon testID={`background-work-icon-${item.id}`}>
-              <StatusIcon
-                statusBucket={backgroundWorkStatusBucket(status)}
-                size={14}
-                backdrop="surfaceSidebar"
-              >
-                <Icon size={14} uniProps={mutedIcon} />
-              </StatusIcon>
-            </TaskCardRowIcon>
-            <Text style={[taskCardStyles.rowText, styles.title]} numberOfLines={1}>
-              {title}
-            </Text>
-          </View>
+        <TooltipTrigger
+          accessibilityRole="button"
+          style={styles.main}
+          accessibilityLabel={`${title}, ${kindLabel}, ${statusLabel}`}
+          testID={`background-work-details-${item.id}`}
+        >
+          <TaskCardRowIcon testID={`background-work-icon-${item.id}`}>
+            <StatusIcon
+              statusBucket={backgroundWorkStatusBucket(status)}
+              size={14}
+              backdrop="surfaceSidebar"
+            >
+              <Icon size={14} uniProps={mutedIcon} />
+            </StatusIcon>
+          </TaskCardRowIcon>
+          <Text style={[taskCardStyles.rowText, styles.title]} numberOfLines={1}>
+            {title}
+          </Text>
         </TooltipTrigger>
         <TooltipContent maxWidth={440} testID={`background-work-tooltip-${item.id}`}>
           <TooltipText label={`${kindLabel} · ${statusLabel}`} description={explanation} />
