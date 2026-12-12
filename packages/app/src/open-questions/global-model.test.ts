@@ -167,14 +167,21 @@ test("opening a question targets that question and where it was asked", async ()
   useConversationTargetStore.getState().clear(second.requestId);
 });
 
-// A pending approval stops its thread, so it is always the latest thing in it: "Open thread" lands
-// on the approval itself and needs no recorded position. A question may be far back, so it keeps
-// its position and says so when there is none.
+// A thread may have several pending approvals, including ones without recorded positions.
 test("an approval lands at the end of its thread, a question where it was asked", async () => {
-  const { conversationLanding } = await import("./conversation-target");
+  const { conversationLanding, threadPermissions } = await import("./conversation-target");
   expect(conversationLanding({ kind: "permission", seq: null, epoch: null })).toEqual({
     kind: "end",
   });
+  const requests = ["selected", "later"].map((id) => ({
+    key: id,
+    agentId: "lead",
+    request: { id, provider: "claude" as const, kind: "tool" as const, name: "Read" },
+  }));
+  expect(threadPermissions(requests, "lead", "selected").map((item) => item.key)).toEqual([
+    "later",
+    "selected",
+  ]);
   expect(conversationLanding({ kind: "permission", seq: 4, epoch: "e1" })).toEqual({ kind: "end" });
   expect(conversationLanding({ kind: "question", seq: 40, epoch: "e1" })).toEqual({
     kind: "position",

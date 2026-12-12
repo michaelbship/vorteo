@@ -13585,8 +13585,12 @@ test("an approval the provider already timed still records where it was asked", 
     const metadata = manager.getAgent(agent.id)?.pendingPermissions.get("perm-stamped")?.metadata;
     // The provider's time is kept, never restarted.
     expect(metadata?.askedAt).toBe(providerAskedAt);
-    expect(metadata?.askedSeq).toEqual(expect.any(Number));
-    expect(metadata?.askedEpoch).toEqual(expect.any(String));
+    const row = (await manager.getTimelineRows(agent.id)).find(
+      (entry) => entry.item.type === "assistant_message",
+    );
+    expect(row).toBeDefined();
+    expect(metadata?.askedSeq).toBe(row?.seq);
+    expect(metadata?.askedEpoch).toBe(manager.fetchTimeline(agent.id).epoch);
   } finally {
     await manager.flush();
     rmSync(workdir, { recursive: true, force: true });

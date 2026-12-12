@@ -76,6 +76,7 @@ import type { AgentScreenAgent } from "@/hooks/use-agent-screen-state-machine";
 import { useSessionStore } from "@/stores/session-store";
 import {
   conversationLanding,
+  threadPermissions,
   useConversationTarget,
   useConversationTargetStore,
 } from "@/open-questions/conversation-target";
@@ -85,6 +86,7 @@ import { useFileExplorerActions } from "@/hooks/use-file-explorer-actions";
 import { useLoadOlderAgentHistory } from "@/hooks/use-load-older-agent-history";
 import { resolveContentMaxWidth, useSettings } from "@/hooks/use-settings";
 import type { ToastApi } from "@/components/toast-host";
+import { useApprovalJump } from "./use-approval-jump";
 import { returnToTimelineTail } from "./timeline-tail-navigation";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { ToolCallDetailsContent } from "@/components/tool-call-details";
@@ -845,20 +847,43 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       onOutcome: handleJumpOutcome,
       onError: handleTimelineHistoryLoadError,
     });
+    // Keep the chosen card in place when the one-shot target is consumed. Moving buttons
+    // back under the pointer could answer a different approval.
+    const [lastApprovalId, setLastApprovalId] = useState<string | null>(null);
+    const pendingPermissionItems = useMemo(() => {
+      const selectedId =
+        conversationTarget?.kind === "permission" ? conversationTarget.id : lastApprovalId;
+      return threadPermissions(pendingPermissions.values(), agentId, selectedId);
+    }, [pendingPermissions, agentId, conversationTarget, lastApprovalId]);
+    useApprovalJump({
+      target: conversationTarget,
+      active: isActive,
+      detached: isTimelineDetached,
+      lastPermission: pendingPermissionItems.at(-1),
+      viewportRef,
+      onLanded: setLastApprovalId,
+      onError: handleTimelineHistoryLoadError,
+    });
     useEffect(() => {
-      if (!conversationTarget || timelineEpoch === null) return;
+      if (!conversationTarget || conversationTarget.kind === "permission") {
+        cancelJump();
+        return;
+      }
+      if (!isActive || timelineEpoch === null) return;
       if (handledConversationTargetRef.current === conversationTarget.requestId) return;
       handledConversationTargetRef.current = conversationTarget.requestId;
       const landing = conversationLanding(conversationTarget);
-      if (landing.kind === "end") {
-        viewportRef.current?.scrollToBottom("jump-to-bottom");
-        useConversationTargetStore.getState().clear(conversationTarget.requestId);
-      } else if (landing.kind === "missing") handleJumpOutcome("missing");
-      else jumpToPosition({ epoch: landing.epoch, seq: landing.seq });
-    }, [conversationTarget, handleJumpOutcome, jumpToPosition, timelineEpoch]);
-    useEffect(() => {
-      if (!conversationTarget) cancelJump();
-    }, [cancelJump, conversationTarget]);
+      if (landing.kind === "missing") handleJumpOutcome("missing");
+      else if (landing.kind === "position")
+        jumpToPosition({ epoch: landing.epoch, seq: landing.seq });
+    }, [
+      conversationTarget,
+      cancelJump,
+      handleJumpOutcome,
+      jumpToPosition,
+      timelineEpoch,
+      isActive,
+    ]);
     // A target still unconsumed when it expires, for example because the timeline never loaded,
     // is reported rather than dropped silently.
     useEffect(() => {
@@ -1292,11 +1317,6 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         streamRenderStrategy,
         supportsAgentForkContextCursor,
       ],
-    );
-
-    const pendingPermissionItems = useMemo(
-      () => Array.from(pendingPermissions.values()).filter((perm) => perm.agentId === agentId),
-      [pendingPermissions, agentId],
     );
 
     const pendingPermissionsNode = useMemo(

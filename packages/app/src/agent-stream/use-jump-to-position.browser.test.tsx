@@ -3,6 +3,12 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { StreamItem } from "@/types/stream";
 import type { StreamViewportHandle } from "./strategy";
+import {
+  openConversationTarget,
+  useConversationTarget,
+  useConversationTargetStore,
+} from "@/open-questions/conversation-target";
+import { useApprovalJump } from "./use-approval-jump";
 import { useJumpToPosition, type JumpOutcome, type JumpTarget } from "./use-jump-to-position";
 
 const fetchAgentTimeline = vi.fn();
@@ -23,10 +29,14 @@ const outcomes: JumpOutcome[] = [];
 // Only scrollToMessage is used by the jump.
 const viewportRef = {
   current: {
+    scrollToBottom: () => scrolled.push("end"),
     scrollToMessage: (id: string) => scrolled.push(id),
   } as unknown as StreamViewportHandle,
 };
 const jumpRef: { current: ((target: JumpTarget) => void) | null } = { current: null };
+function recordLanding(id: string) {
+  scrolled.push(id);
+}
 function recordOutcome(outcome: JumpOutcome) {
   outcomes.push(outcome);
 }
@@ -40,6 +50,15 @@ const Harness = forwardRef(function Harness(
   props: HarnessProps,
   ref: Ref<(target: JumpTarget) => void>,
 ) {
+  useApprovalJump({
+    target: useConversationTarget("host", "lead"),
+    active: true,
+    detached: true,
+    lastPermission: undefined,
+    viewportRef,
+    onLanded: recordLanding,
+    onError: () => undefined,
+  });
   const { jump } = useJumpToPosition({
     agentId: "lead",
     serverId: "host",
@@ -100,5 +119,46 @@ test("a jump into unloaded history fetches, waits for the render and lands once"
   } finally {
     act(() => root.unmount());
     container.remove();
+  }
+});
+
+test("a late approval tail cannot replace the question the reader opened next", async () => {
+  const root = createRoot(document.createElement("div"));
+  const apply = vi.fn();
+  const thread = { serverId: "host", agentId: "lead" };
+  let release = () => {};
+  fetchAgentTimeline.mockImplementationOnce(
+    async (_server, _agent, _request, current = () => true) => {
+      await new Promise<void>((done) => {
+        release = done;
+      });
+      if (current()) apply();
+    },
+  );
+  scrolled.length = 0;
+  try {
+    act(() => {
+      openConversationTarget(
+        { ...thread, kind: "permission", id: "approval", epoch: null, seq: null },
+        () => undefined,
+      );
+      root.render(<Harness ref={jumpRef} head={[]} />);
+    });
+    expect(fetchAgentTimeline).toHaveBeenCalledTimes(1);
+    act(() => {
+      openConversationTarget(
+        { ...thread, kind: "question", id: "question", epoch: "e1", seq: 100 },
+        () => jumpRef.current!({ epoch: "e1", seq: 100 }),
+      );
+    });
+    expect(scrolled).toEqual(["live"]);
+    await act(async () => release());
+    expect(apply).not.toHaveBeenCalled();
+    expect(scrolled).toEqual(["live"]);
+  } finally {
+    act(() => root.unmount());
+    useConversationTargetStore.setState({ target: null, highlight: null });
+    scrolled.length = 0;
+    outcomes.length = 0;
   }
 });
