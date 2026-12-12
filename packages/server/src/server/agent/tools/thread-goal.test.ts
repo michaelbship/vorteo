@@ -22,9 +22,9 @@ it("binds reads and edits to the calling thread and rejects foreign identifiers"
   };
   const tools = createThreadGoalTools(
     {
-      readAgentGoal: async (id) => {
+      readThreadGoal: async (id) => {
         calls.push(id);
-        return state;
+        return { state };
       },
       editOwnGoal: async (id, change) => {
         expect(change.expectedRevision).toBe("read-revision");

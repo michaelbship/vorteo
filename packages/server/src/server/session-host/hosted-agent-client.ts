@@ -746,6 +746,9 @@ export function createHostedAgentClient(input: {
     openAccountLoginSession: inner.openAccountLoginSession?.bind(inner),
     archiveNativeSession: inner.archiveNativeSession?.bind(inner),
     unarchiveNativeSession: inner.unarchiveNativeSession?.bind(inner),
+    // A goal kept inside a native session is read from the account's files, outside the host.
+    nativeGoalCommand: inner.nativeGoalCommand,
+    readNativeGoal: inner.readNativeGoal?.bind(inner),
     shutdown: inner.shutdown?.bind(inner),
   } satisfies { [K in keyof Required<AgentClient>]: AgentClient[K] };
 }

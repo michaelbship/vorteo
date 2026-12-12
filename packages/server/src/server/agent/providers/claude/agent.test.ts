@@ -4524,6 +4524,13 @@ describe("ClaudeAgentSession context window usage", () => {
     );
   });
 
+  test("a Claude session offers no goals object, because its /goal cannot be paused", async () => {
+    // Queued delivery, restart capture, the stop button and idle release all pause a goal
+    // before they act. Exposing Claude Code's goal here would stall or fail each of them.
+    const session = await createSessionForTest();
+    expect((session as unknown as AgentSession).goals).toBeUndefined();
+  });
+
   test("an assistant rate-limit error alone stops the turn even when the result reports success", async () => {
     const session = await createSessionForTest();
 
