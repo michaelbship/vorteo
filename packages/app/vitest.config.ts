@@ -198,6 +198,8 @@ export default defineConfig({
       "react-native-web/dist/exports/StyleSheet/preprocess",
       "react-native-gesture-handler > hoist-non-react-statics",
       "react-native-gesture-handler > invariant",
+      "expo-haptics",
+      "expo-keep-awake",
     ],
     exclude: [
       "react-native-enriched-markdown",

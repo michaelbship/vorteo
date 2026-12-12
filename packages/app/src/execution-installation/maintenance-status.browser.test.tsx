@@ -1,10 +1,15 @@
-import React, { act, type ReactNode } from "react";
+import React, { act, useLayoutEffect, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { View } from "react-native";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
 import { CompactHeader } from "@/components/headers/compact-header";
+import {
+  SidebarFooterBlock,
+  useReportSectionsEndRuleShown,
+  useReportSectionsShown,
+} from "@/components/sidebar/footer-rules";
 import { publishMaintenanceSource } from "./maintenance-model-source";
 import { MaintenancePhoneEntry, MaintenanceSidebarRow } from "./maintenance-status";
 import type { InstallationPanelModel } from "./panel-model";
@@ -26,6 +31,16 @@ afterEach(() => {
     entry.container.remove();
   }
 });
+
+function SectionsStub({ shown, endRuleShown }: { shown: boolean; endRuleShown: boolean }) {
+  const reportShown = useReportSectionsShown();
+  const reportEndRule = useReportSectionsEndRuleShown();
+  useLayoutEffect(() => {
+    reportShown?.(shown);
+    reportEndRule?.(endRuleShown);
+  }, [endRuleShown, reportEndRule, reportShown, shown]);
+  return <View testID="collapsed-global-section" />;
+}
 
 function createPanelModel(state: InstallationPanelState): InstallationPanelModel {
   let current = state;
@@ -129,8 +144,10 @@ describe("MaintenancePhoneBar", () => {
 
     const titleEl = container.querySelector('[data-testid="compact-header-title"]');
     const barEl = container.querySelector('[data-testid="phone-maintenance-status"]');
+    const phoneSpinner = container.querySelector('[data-testid="phone-maintenance-spinner"]');
     expect(titleEl).not.toBeNull();
     expect(barEl).not.toBeNull();
+    expect(phoneSpinner).not.toBeNull();
 
     const titleRect = titleEl!.getBoundingClientRect();
     const barRect = barEl!.getBoundingClientRect();
@@ -156,5 +173,60 @@ describe("MaintenancePhoneBar", () => {
     const row = container.querySelector('[data-testid="sidebar-maintenance-status"]');
     expect(row).not.toBeNull();
     expect(row!.textContent).toContain("past deadline");
+  });
+
+  it("draws a top cut line only when scrolling content sits above, and shows a spinner only while active", async () => {
+    await page.viewport(1280, 800);
+    const model = createPanelModel(makeState({ overdue: false }));
+    publishMaintenanceSource({ model, servers: { host: "srv-host" } });
+
+    // Without scrolling content above, no static horizontal rules are drawn.
+    const container = mount(
+      <SidebarFooterBlock topScrollRule={false}>
+        <SectionsStub shown endRuleShown={false} />
+        <MaintenanceSidebarRow />
+      </SidebarFooterBlock>,
+    );
+
+    expect(container.querySelector('[data-testid="sidebar-footer-top-rule"]')).toBeNull();
+    expect(container.querySelector('[data-testid="sidebar-maintenance-rule"]')).toBeNull();
+    expect(container.querySelector('[data-testid="sidebar-maintenance-status"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="sidebar-maintenance-spinner"]')).not.toBeNull();
+
+    // When the list above overflows and scrolls underneath, one cut line renders at the top edge.
+    const containerWithScrollAbove = mount(
+      <SidebarFooterBlock topScrollRule>
+        <SectionsStub shown endRuleShown={false} />
+        <MaintenanceSidebarRow />
+      </SidebarFooterBlock>,
+    );
+    expect(
+      containerWithScrollAbove.querySelectorAll('[data-testid="sidebar-footer-top-rule"]'),
+    ).toHaveLength(1);
+    expect(
+      containerWithScrollAbove.querySelector('[data-testid="sidebar-maintenance-rule"]'),
+    ).toBeNull();
+
+    // Once the operation succeeds and enters the brief finished state, omit the spinner.
+    const finishedState = makeState({ overdue: false });
+    const succeededJobs = finishedState.jobs.map((job) =>
+      Object.assign({}, job, {
+        status: "succeeded" as const,
+        finishedAt: new Date().toISOString(),
+      }),
+    );
+    const succeededState = {
+      ...finishedState,
+      jobs: succeededJobs,
+    } as unknown as InstallationPanelState;
+    act(() => {
+      (model as unknown as { update: (next: InstallationPanelState) => void }).update(
+        succeededState,
+      );
+    });
+    expect(
+      container.querySelector('[data-testid="sidebar-maintenance-status"]')?.textContent,
+    ).toContain("Host update finished");
+    expect(container.querySelector('[data-testid="sidebar-maintenance-spinner"]')).toBeNull();
   });
 });

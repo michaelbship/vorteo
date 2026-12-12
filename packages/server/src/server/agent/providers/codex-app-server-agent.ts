@@ -5,6 +5,7 @@ import {
   factoryCodexTurn,
   openManagedFactoryCodex,
   type FactoryManagedCodexAccount,
+  type FactoryBuilderSession,
   type FactoryCodexOpening,
   verifyFactoryCodexConfig,
   verifyFactoryCodexThread,
@@ -375,7 +376,9 @@ interface CodexAppServerClientLike {
 interface CodexAppServerAgentDeps {
   environment?: Record<string, string>;
   /** Resolves fresh installation authority for the already-selected provider on each opening. */
-  factoryManagedAccount?(): Promise<FactoryManagedCodexAccount | null>;
+  factoryManagedAccount?(
+    builder?: FactoryBuilderSession,
+  ): Promise<FactoryManagedCodexAccount | null>;
   factoryOpening?: FactoryCodexOpening;
   workspaceGitService?: Pick<WorkspaceGitService, "resolveRepoRoot">;
   customProvider?: {
@@ -8498,14 +8501,19 @@ export class CodexAppServerAgentClient implements AgentClient {
 
   private async openFactoryCodex(
     config: AgentSessionConfig,
+    agentId: string | undefined,
     previous?: { identity: unknown },
   ): Promise<FactoryCodexOpening | undefined> {
     if (!config.factoryCodexBoundary) return undefined;
     const custom = this.deps.customProvider;
     if (custom && custom.extends !== CODEX_PROVIDER)
       throw new Error("Factory requires a verified native Codex provider.");
+    const builder =
+      agentId && config.factoryCodexBoundary === "checkout-write"
+        ? { agentId, cwd: config.cwd }
+        : undefined;
     return openManagedFactoryCodex({
-      account: await this.deps.factoryManagedAccount?.(),
+      account: await this.deps.factoryManagedAccount?.(builder),
       providerId: custom?.id ?? CODEX_PROVIDER,
       runtime: this.runtimeSettings,
       cwd: config.cwd,
@@ -8763,7 +8771,7 @@ export class CodexAppServerAgentClient implements AgentClient {
     const boundary = sessionConfig.factoryCodexBoundary;
     const goalsEnabled = !boundary && (await this.resolveGoalsEnabled());
     const autoReviewEnabled = !boundary && (await this.resolveAutoReviewEnabled());
-    const factoryOpening = await this.openFactoryCodex(sessionConfig);
+    const factoryOpening = await this.openFactoryCodex(sessionConfig, launchContext?.agentId);
     const environment =
       factoryOpening?.environment ??
       buildCodexAppServerEnv(this.runtimeSettings, launchContext?.env);
@@ -8813,7 +8821,7 @@ export class CodexAppServerAgentClient implements AgentClient {
     const boundary = merged.factoryCodexBoundary;
     const goalsEnabled = !boundary && (await this.resolveGoalsEnabled());
     const autoReviewEnabled = !boundary && (await this.resolveAutoReviewEnabled());
-    const factoryOpening = await this.openFactoryCodex(merged, {
+    const factoryOpening = await this.openFactoryCodex(merged, launchContext?.agentId, {
       identity: handle.metadata?.factoryAccountIdentity,
     });
     const environment =

@@ -169,7 +169,11 @@ import {
   CLIENT_SHUTDOWN_RPC_REASON,
   normalizeClientRestartRpcReason,
 } from "./lifecycle-reasons.js";
-import { DirectorySyncService } from "./directory-sync/index.js";
+import {
+  DirectorySyncCursorError,
+  DirectorySyncService,
+  isDirectorySyncPageCursor,
+} from "./directory-sync/index.js";
 import {
   assertWorkspaceAutomationAllowedForWorkspace,
   clearWorkspaceAutomationBlock,
@@ -230,7 +234,11 @@ import {
   setAgentModeCommand,
   updateAgentCommand,
 } from "./agent/lifecycle-command.js";
-import { buildStoredAgentPayload, toAgentPayload } from "./agent/agent-projections.js";
+import {
+  buildStoredAgentPayload,
+  projectAgentSnapshotSummary,
+  toAgentPayload,
+} from "./agent/agent-projections.js";
 import { assertPluginTimelineDataSize } from "./agent/agent-timeline-content.js";
 import { parsePluginClientId } from "./plugins/plugin-session-identity.js";
 import { buildAgentForkContextAttachment } from "./agent/activity-curator.js";
@@ -3011,6 +3019,20 @@ export class Session {
       case "sidebar.state.read.request": {
         if (!this.sidebarState) throw new Error("Sidebar synchronization is unavailable");
         return this.sidebarState.read().then((snapshot) => {
+          if (
+            msg.ifNoneMatchRevision !== undefined &&
+            snapshot.state !== null &&
+            snapshot.revision === msg.ifNoneMatchRevision
+          ) {
+            return this.emit({
+              type: "sidebar.state.read.response",
+              payload: {
+                requestId: msg.requestId,
+                snapshot: { revision: snapshot.revision, state: null },
+                notModified: true,
+              },
+            });
+          }
           return this.emit({
             type: "sidebar.state.read.response",
             payload: { requestId: msg.requestId, snapshot },
@@ -4225,7 +4247,8 @@ export class Session {
       case "agent.checklist.mutate.request":
         return this.handleChecklistRequest(msg);
       case "agent.questions.answer.request":
-        return this.handleQuestionAnswerRequest(msg);
+      case "agent.questions.withdraw.request":
+        return this.handleQuestionRequest(msg);
       case "previews.list.request":
       case "previews.action.request":
         return this.handlePreviewsRequest(msg);
@@ -4244,18 +4267,24 @@ export class Session {
         this.handleRegisterPushToken(msg.token);
         return;
       case "push.unregister.request":
-        this.pushNotifications.revoke(msg.token);
-        if (this.currentClientMetadata().pushToken?.trim() === msg.token.trim()) {
-          this.currentClientMetadata().pushToken = null;
-        }
-        this.emit({
-          type: "push.unregister.response",
-          payload: { requestId: msg.requestId },
-        });
+        this.handlePushUnregisterRequest(msg);
         return;
       default:
         return this.dispatchBootstrapMessage(msg);
     }
+  }
+
+  private handlePushUnregisterRequest(
+    msg: Extract<SessionInboundMessage, { type: "push.unregister.request" }>,
+  ): void {
+    this.pushNotifications.revoke(msg.token);
+    if (this.currentClientMetadata().pushToken?.trim() === msg.token.trim()) {
+      this.currentClientMetadata().pushToken = null;
+    }
+    this.emit({
+      type: "push.unregister.response",
+      payload: { requestId: msg.requestId },
+    });
   }
 
   public resetPeakInflight(): void {
@@ -7099,14 +7128,19 @@ export class Session {
     try {
       if (!previews) throw new Error("Previews are not available on this daemon.");
       if (msg.type === "previews.list.request") {
+        let gallery: Awaited<ReturnType<typeof previews.galleryFor>>;
+        if (msg.scope === "globalLiveUrls") {
+          gallery = await previews.globalLiveUrls();
+        } else if (msg.agentId) {
+          gallery = await previews.galleryFor(msg.agentId);
+        } else {
+          gallery = { revision: 0, versions: [], variantSets: [] };
+        }
         this.emit({
           type: "previews.list.response",
           payload: {
             requestId: msg.requestId,
-            // Previews belong to a workspace. A request that names no thread sees none.
-            gallery: msg.agentId
-              ? await previews.galleryFor(msg.agentId)
-              : { revision: 0, versions: [], variantSets: [] },
+            gallery,
             error: null,
           },
         });
@@ -7136,6 +7170,18 @@ export class Session {
             },
       );
     }
+  }
+
+  private async handleQuestionRequest(
+    msg: Extract<
+      SessionInboundMessage,
+      { type: "agent.questions.answer.request" | "agent.questions.withdraw.request" }
+    >,
+  ): Promise<void> {
+    if (msg.type === "agent.questions.withdraw.request") {
+      return this.handleQuestionWithdrawRequest(msg);
+    }
+    return this.handleQuestionAnswerRequest(msg);
   }
 
   private async handleQuestionAnswerRequest(
@@ -7170,6 +7216,29 @@ export class Session {
       );
     } catch (error) {
       reply(null, error instanceof Error ? error.message : "The answer could not be saved.");
+    }
+  }
+
+  private async handleQuestionWithdrawRequest(
+    msg: Extract<SessionInboundMessage, { type: "agent.questions.withdraw.request" }>,
+  ): Promise<void> {
+    const reply = (questions: AgentQuestion[] | null, error: string | null) =>
+      this.emit({
+        type: "agent.questions.withdraw.response",
+        payload: { agentId: msg.agentId, requestId: msg.requestId, questions, error },
+      });
+    try {
+      // Agent bridges, tools and hubs share the daemon credential but never speak for the owner.
+      if (this.clientType !== "mobile" && this.clientType !== "browser")
+        throw new Error("Delete open questions from the Vorteo app.");
+      await ensureUnarchivedAgentLoaded(msg.agentId, {
+        agentManager: this.agentManager,
+        agentStorage: this.agentStorage,
+        logger: this.sessionLogger,
+      });
+      reply(await this.agentManager.dismissQuestion(msg.agentId, msg.questionId), null);
+    } catch (error) {
+      reply(null, error instanceof Error ? error.message : "The question could not be deleted.");
     }
   }
 
@@ -8555,6 +8624,7 @@ export class Session {
             ...(request.includeBackground ? { includeBackground: true } : {}),
           },
           syncEnabled: Boolean(request.sync),
+          projection: request.projection ?? "full",
           emit: (message) => {
             if (message.type === "agent_update") owner.emit(message);
           },
@@ -8562,9 +8632,20 @@ export class Session {
         this.refreshObservationProducers();
       }
 
-      const payload = request.sync
-        ? await this.readAgentDirectorySync(request)
-        : await this.listFetchAgentsEntries(request);
+      const rawPayload =
+        request.sync || isDirectorySyncPageCursor(request.page?.cursor)
+          ? await this.readAgentDirectorySync(request)
+          : await this.listFetchAgentsEntries(request);
+      const payload =
+        request.projection === "summary"
+          ? {
+              ...rawPayload,
+              entries: rawPayload.entries.map((entry) => ({
+                ...entry,
+                agent: projectAgentSnapshotSummary(entry.agent),
+              })),
+            }
+          : rawPayload;
       const snapshotUpdatedAtByAgentId = new Map<string, number>();
       for (const entry of payload.entries) {
         const parsedUpdatedAt = Date.parse(entry.agent.updatedAt);
@@ -8985,17 +9066,28 @@ export class Session {
       includeBackground: true,
       page: { limit: Number.MAX_SAFE_INTEGER },
     });
-    const result = this.directorySync.synchronizeAgents(
-      snapshot.entries,
-      request.sync ?? {},
-      request.includeBackground,
+    const visibleIds = new Set<string>();
+    await Promise.all(
+      snapshot.entries.map(async (entry) => {
+        if (await this.agentDirectory.includes(entry.agent, request.includeBackground)) {
+          visibleIds.add(entry.agent.id);
+        }
+      }),
     );
-    const entries = await Promise.all(
-      result.entries.map(async (entry) =>
-        (await this.agentDirectory.includes(entry.agent, request.includeBackground)) ? entry : null,
-      ),
-    );
-    return { ...result, entries: entries.filter((entry) => entry !== null) };
+    try {
+      return this.directorySync.synchronizeAgents(
+        snapshot.entries,
+        request.sync,
+        request.includeBackground,
+        request.page,
+        (entry) => visibleIds.has(entry.agent.id),
+      );
+    } catch (error) {
+      if (error instanceof DirectorySyncCursorError) {
+        throw new SessionRequestError("invalid_cursor", error.message);
+      }
+      throw error;
+    }
   }
 
   private async readWorkspaceDirectorySync(
@@ -10368,12 +10460,24 @@ export class Session {
     return PASSIVE_HISTORY_PROVIDER_FAMILIES.has(current);
   }
 
+  private shouldFallbackFromUnreadableSavedTimeline(
+    error: unknown,
+    record: StoredAgentRecord,
+    registeredProviders: readonly AgentSnapshotPayload["provider"][],
+  ): boolean {
+    const unreadable =
+      error instanceof Error && error.message.startsWith(UNREADABLE_TRANSCRIPT_MESSAGE);
+    return unreadable && isStoredAgentProviderAvailable(record, registeredProviders);
+  }
+
   private async fetchControlTimeline(
     agentId: string,
     options: AgentTimelineFetchOptions,
     retryHistory: boolean,
+    includeAgent = true,
   ): Promise<{
-    agentPayload: AgentSnapshotPayload;
+    agentPayload: AgentSnapshotPayload | null;
+    provider: AgentSnapshotPayload["provider"];
     fetchedControlTimeline: AgentTimelineFetchResult;
   }> {
     const { live, record } = await this.readControlTimelineSource(agentId);
@@ -10382,7 +10486,9 @@ export class Session {
     });
     const fetchSaved = async (saved: StoredAgentRecord) => {
       const persistence = saved.persistence?.sessionId ? saved.persistence : null;
-      const agentPayload = this.buildStoredAgentPayload(saved, new Set(registeredProviders));
+      const agentPayload = includeAgent
+        ? this.buildStoredAgentPayload(saved, new Set(registeredProviders))
+        : null;
       const fetchedControlTimeline = await this.agentManager.fetchSavedTimeline(
         agentId,
         options,
@@ -10418,7 +10524,7 @@ export class Session {
             this.agentManager.hasCompleteRetainedTimeline(agentId),
         },
       );
-      return { agentPayload, fetchedControlTimeline };
+      return { agentPayload, provider: saved.provider, fetchedControlTimeline };
     };
     // Reading history never resumes a thread. A resumed thread stays registered with its
     // whole history resident, so a client paging every saved thread could exhaust the heap.
@@ -10436,9 +10542,7 @@ export class Session {
         // A thread created and never prompted, or whose transcript is gone, replays nothing.
         // The saved reader refuses that so an account switch never treats a lost transcript
         // as empty; a timeline read loads such a thread instead, as before 26.11.1600.
-        const unreadable =
-          error instanceof Error && error.message.startsWith(UNREADABLE_TRANSCRIPT_MESSAGE);
-        if (!unreadable || !isStoredAgentProviderAvailable(record, registeredProviders)) {
+        if (!this.shouldFallbackFromUnreadableSavedTimeline(error, record, registeredProviders)) {
           throw error;
         }
       }
@@ -10460,7 +10564,8 @@ export class Session {
       return fetchSaved(latest);
     }
     return {
-      agentPayload: await this.buildAgentPayload(agent),
+      agentPayload: includeAgent ? await this.buildAgentPayload(agent) : null,
+      provider: agent.provider,
       fetchedControlTimeline: this.agentManager.fetchTimeline(agentId, options),
     };
   }
@@ -10489,7 +10594,8 @@ export class Session {
       : undefined;
 
     try {
-      const { agentPayload, fetchedControlTimeline } = await this.fetchControlTimeline(
+      const includeAgent = msg.includeAgent !== false;
+      const { agentPayload, provider, fetchedControlTimeline } = await this.fetchControlTimeline(
         msg.agentId,
         {
           direction,
@@ -10498,6 +10604,7 @@ export class Session {
           wholeTurns: msg.wholeTurns,
         },
         msg.retryHistory === true,
+        includeAgent,
       );
       const selectedTimeline = {
         timeline: fetchedControlTimeline,
@@ -10525,7 +10632,7 @@ export class Session {
           payload: {
             requestId: msg.requestId,
             agentId: msg.agentId,
-            agent: agentPayload,
+            agent: includeAgent ? agentPayload : null,
             direction,
             projection,
             epoch: selectedTimeline.timeline.epoch,
@@ -10540,7 +10647,7 @@ export class Session {
             ...(msg.mergeWindow === true ? { mergeWindow: true } : {}),
             entries: entries.map((entry) => {
               const payloadEntry = {
-                provider: agentPayload.provider,
+                provider,
                 item: entry.item,
                 timestamp: entry.timestamp,
                 seqStart: entry.seqStart,
@@ -11496,38 +11603,38 @@ function isValidGitHubRepoSegment(value: string): boolean {
   return /^[A-Za-z0-9._-]+$/u.test(value);
 }
 
+const DIRECT_SESSION_EVENT_CATEGORIES = new Set<SessionEventSubscription>([
+  "project.update",
+  "providers_snapshot_update",
+  "agent_attention_required",
+  "agent_permission_request",
+  "agent_permission_resolved",
+  "checkout_status_update",
+  "script_status_update",
+  "workspace_setup_progress",
+  "agent.provider_subagents.update",
+  "terminal_attention_required",
+  "activity_log",
+  "hub.execution.agent.update",
+  "hub.execution.agent.stream",
+  "sidebar.state.changed",
+  "schedule.changed",
+]);
+
+const STATUS_SESSION_EVENT_CATEGORIES: Readonly<Record<string, SessionEventSubscription>> = {
+  server_info: "status.server_info",
+  daemon_config_changed: "status.daemon_config_changed",
+  plugin_catalog_changed: "status.plugin_catalog_changed",
+  plugin_settings_changed: "status.plugin_settings_changed",
+};
+
 function sessionEventCategory(message: SessionOutboundMessage): SessionEventSubscription | null {
-  switch (message.type) {
-    case "project.update":
-    case "providers_snapshot_update":
-    case "agent_attention_required":
-    case "agent_permission_request":
-    case "agent_permission_resolved":
-    case "checkout_status_update":
-    case "script_status_update":
-    case "workspace_setup_progress":
-    case "agent.provider_subagents.update":
-    case "terminal_attention_required":
-    case "activity_log":
-    case "hub.execution.agent.update":
-    case "hub.execution.agent.stream":
-      return message.type;
-    case "status":
-      switch (message.payload.status) {
-        case "server_info":
-          return "status.server_info";
-        case "daemon_config_changed":
-          return "status.daemon_config_changed";
-        case "plugin_catalog_changed":
-          return "status.plugin_catalog_changed";
-        case "plugin_settings_changed":
-          return "status.plugin_settings_changed";
-        default:
-          return null;
-      }
-    default:
-      return null;
+  if (message.type === "status") {
+    return STATUS_SESSION_EVENT_CATEGORIES[message.payload.status] ?? null;
   }
+  return DIRECT_SESSION_EVENT_CATEGORIES.has(message.type as SessionEventSubscription)
+    ? (message.type as SessionEventSubscription)
+    : null;
 }
 
 // COMPAT(ownedSubscriptions): added in v0.8.0, remove implicit event delivery after 2027-03-09.
@@ -11545,6 +11652,9 @@ function legacyWantsEvent(
       return !capabilities.has(CLIENT_CAPS.explicitEventSubscriptions);
     case "agent.provider_subagents.update":
       return capabilities.has(CLIENT_CAPS.providerSubagents);
+    case "sidebar.state.changed":
+    case "schedule.changed":
+      return false;
     default:
       return true;
   }

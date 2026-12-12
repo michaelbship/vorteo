@@ -5,6 +5,8 @@ import { createConnection } from "node:net";
 import { dirname, isAbsolute, join } from "node:path";
 import { promisify } from "node:util";
 import {
+  factoryLeanLocalSet,
+  factoryLeanReprioritize,
   factoryLeanAnswer,
   factoryLeanConfigPropose,
   factoryLeanDeliveryRecipeInspect,
@@ -31,6 +33,8 @@ const policyProposalReplyTimeoutMs = 60_000;
 const ownerToken = /^[A-Za-z0-9_-]{43}$/u;
 
 const ownerContracts = [
+  factoryLeanLocalSet,
+  factoryLeanReprioritize,
   factoryLeanAnswer,
   factoryLeanConfigPropose,
   factoryLeanDeliveryRecipeInspect,

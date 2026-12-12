@@ -1,0 +1,604 @@
+import type { PreviewVersion } from "@getpaseo/protocol/previews";
+import { describe, expect, it } from "vitest";
+import type { WorkspaceDescriptor } from "@/stores/session-store";
+import {
+  collectGlobalLivePreviews,
+  collectHostLivePreviews,
+  collectWorkspaceLivePreviews,
+  filterDismissedStoppedPreviews,
+  filterLivePreviews,
+  isLivePreviewRunning,
+  isLivePreviewStopped,
+  LIVE_PREVIEW_STALE_MS,
+  managedPreviewCleanupKey,
+  previewStoppedSignature,
+  resolveLivePreviewLastUsedAt,
+  selectStaleRunningLivePreviews,
+  selectStoppedLivePreviews,
+  sortLivePreviews,
+  type HostPreviewEntry,
+  type LivePreviewRowItem,
+} from "./live-preview-model";
+
+function makeWorkspace({
+  id,
+  name,
+  projectDisplayName,
+  origin,
+  scriptName = "preview",
+}: {
+  id: string;
+  name: string;
+  projectDisplayName: string;
+  origin?: string;
+  scriptName?: string;
+}): WorkspaceDescriptor {
+  return {
+    id,
+    name,
+    title: name,
+    projectDisplayName,
+    scripts: origin
+      ? [
+          {
+            scriptName,
+            type: "service",
+            lifecycle: "running",
+            preview: {
+              state: "ready",
+              origin,
+            },
+          },
+        ]
+      : [],
+  } as unknown as WorkspaceDescriptor;
+}
+
+function makeUrlVersion({
+  id,
+  workspaceId,
+  lineage,
+  title,
+  liveUrl,
+  description,
+  hasThumbnail = false,
+  number = 1,
+  createdAt = "2026-12-06T01:00:00.000Z",
+}: {
+  id: string;
+  workspaceId?: string;
+  lineage: string;
+  title: string;
+  liveUrl: string;
+  description?: string;
+  hasThumbnail?: boolean;
+  number?: number;
+  createdAt?: string;
+}): PreviewVersion {
+  return {
+    id,
+    lineage,
+    number,
+    kind: "url",
+    title,
+    description,
+    liveUrl,
+    hasThumbnail,
+    workspaceId,
+    agentId: "agent-1",
+    createdAt,
+    annotations: [],
+  } as unknown as PreviewVersion;
+}
+
+describe("live-preview-model", () => {
+  it("keeps both same-origin artifact lineages once alongside a managed service in workspace list", () => {
+    const workspace = makeWorkspace({
+      id: "wks_a",
+      name: "Alpha",
+      projectDisplayName: "Project Alpha",
+      origin: "https://lab.example.ts.net:44444",
+      scriptName: "web-dev",
+    });
+    const urlVersions = [
+      makeUrlVersion({
+        id: "ver_root",
+        workspaceId: "wks_a",
+        lineage: "live-root",
+        title: "Alpha App",
+        description: "Primary landing page",
+        liveUrl: "https://lab.example.ts.net:44444/",
+        createdAt: "2026-12-06T01:00:00.000Z",
+      }),
+      makeUrlVersion({
+        id: "ver_settings",
+        workspaceId: "wks_a",
+        lineage: "live-settings",
+        title: "Alpha Settings",
+        description: "Settings preview route",
+        liveUrl: "https://lab.example.ts.net:44444/settings/general",
+        createdAt: "2026-12-06T01:05:00.000Z",
+      }),
+    ];
+
+    const rows = collectWorkspaceLivePreviews({
+      serverId: "srv_1",
+      workspace,
+      urlVersions,
+    });
+
+    expect(rows).toHaveLength(2);
+    expect(rows.map((r) => r.url)).toEqual([
+      "https://lab.example.ts.net:44444/",
+      "https://lab.example.ts.net:44444/settings/general",
+    ]);
+    expect(rows[0]).toMatchObject({
+      title: "Alpha App",
+      description: "Primary landing page",
+      artifactLineage: "live-root",
+      workspaceId: "wks_a",
+    });
+    expect(rows[0]?.script?.scriptName).toBe("web-dev");
+    expect(rows[1]).toMatchObject({
+      title: "Alpha Settings",
+      description: "Settings preview route",
+      artifactLineage: "live-settings",
+      script: null,
+    });
+  });
+
+  it("keeps both same-origin artifact lineages once in global host list and isolates another workspace's metadata", () => {
+    const wksA = makeWorkspace({
+      id: "wks_a",
+      name: "Alpha",
+      projectDisplayName: "Project Alpha",
+      origin: "https://lab.example.ts.net:44444",
+      scriptName: "web-dev",
+    });
+    const wksB = makeWorkspace({
+      id: "wks_b",
+      name: "Beta",
+      projectDisplayName: "Project Beta",
+    });
+    const entry: HostPreviewEntry = {
+      serverId: "srv_1",
+      workspaces: new Map([
+        [wksA.id, wksA],
+        [wksB.id, wksB],
+      ]),
+      artifactsV2: true,
+    };
+    const metaVersions = [
+      makeUrlVersion({
+        id: "ver_a_root",
+        workspaceId: "wks_a",
+        lineage: "live-root",
+        title: "Alpha Home",
+        liveUrl: "https://lab.example.ts.net:44444/",
+        createdAt: "2026-12-06T01:00:00.000Z",
+      }),
+      makeUrlVersion({
+        id: "ver_a_docs",
+        workspaceId: "wks_a",
+        lineage: "live-docs",
+        title: "Alpha Docs",
+        liveUrl: "https://lab.example.ts.net:44444/docs",
+        createdAt: "2026-12-06T01:02:00.000Z",
+      }),
+      makeUrlVersion({
+        id: "ver_b_admin",
+        workspaceId: "wks_b",
+        lineage: "beta-admin",
+        title: "Beta Admin",
+        description: "Belongs strictly to Beta",
+        liveUrl: "https://lab.example.ts.net:44444/admin",
+        createdAt: "2026-12-06T01:10:00.000Z",
+      }),
+    ];
+
+    const rows = collectHostLivePreviews(entry, "Lab Host", metaVersions);
+
+    expect(rows).toHaveLength(3);
+    expect(rows.map((r) => r.url)).toEqual([
+      "https://lab.example.ts.net:44444/",
+      "https://lab.example.ts.net:44444/docs",
+      "https://lab.example.ts.net:44444/admin",
+    ]);
+    expect(rows[0]).toMatchObject({
+      workspaceId: "wks_a",
+      projectLabel: "Project Alpha",
+      title: "Alpha Home",
+    });
+    expect(rows[1]).toMatchObject({
+      workspaceId: "wks_a",
+      projectLabel: "Project Alpha",
+      title: "Alpha Docs",
+      script: null,
+    });
+    expect(rows[2]).toMatchObject({
+      workspaceId: "wks_b",
+      projectLabel: "Project Beta",
+      title: "Beta Admin",
+      description: "Belongs strictly to Beta",
+      script: null,
+    });
+  });
+
+  it("never borrows metadata from a different workspace when a managed service has no own-workspace artifact", () => {
+    const wksA = makeWorkspace({
+      id: "wks_a",
+      name: "Alpha",
+      projectDisplayName: "Project Alpha",
+      origin: "https://lab.example.ts.net:44444",
+      scriptName: "alpha-preview",
+    });
+    const wksB = makeWorkspace({
+      id: "wks_b",
+      name: "Beta",
+      projectDisplayName: "Project Beta",
+    });
+    const entry: HostPreviewEntry = {
+      serverId: "srv_1",
+      workspaces: new Map([
+        [wksA.id, wksA],
+        [wksB.id, wksB],
+      ]),
+      artifactsV2: true,
+    };
+    const metaVersions = [
+      makeUrlVersion({
+        id: "ver_b_root",
+        workspaceId: "wks_b",
+        lineage: "beta-root",
+        title: "Beta Dashboard",
+        description: "Beta's own link",
+        liveUrl: "https://lab.example.ts.net:44444/",
+      }),
+    ];
+
+    const globalRows = collectGlobalLivePreviews(
+      [entry],
+      new Map([["srv_1", "Lab Host"]]),
+      new Map([["srv_1", metaVersions]]),
+    );
+
+    expect(globalRows).toHaveLength(2);
+    const managedRow = globalRows.find((r) => r.script !== null);
+    const betaRow = globalRows.find((r) => r.script === null);
+    expect(managedRow).toMatchObject({
+      workspaceId: "wks_a",
+      projectLabel: "Project Alpha",
+      title: "alpha-preview",
+      description: null,
+      artifactVersionId: undefined,
+    });
+    expect(betaRow).toMatchObject({
+      workspaceId: "wks_b",
+      projectLabel: "Project Beta",
+      title: "Beta Dashboard",
+      description: "Beta's own link",
+      artifactVersionId: "ver_b_root",
+    });
+  });
+
+  it("collapses multiple versions of the same lineage so older versions do not duplicate", () => {
+    const workspace = makeWorkspace({
+      id: "wks_a",
+      name: "Alpha",
+      projectDisplayName: "Project Alpha",
+      origin: "https://lab.example.ts.net:44444",
+      scriptName: "web",
+    });
+    const urlVersions = [
+      makeUrlVersion({
+        id: "ver_1",
+        workspaceId: "wks_a",
+        lineage: "live-app",
+        number: 1,
+        title: "Alpha v1",
+        liveUrl: "https://lab.example.ts.net:44444/",
+        createdAt: "2026-12-06T01:00:00.000Z",
+      }),
+      makeUrlVersion({
+        id: "ver_2",
+        workspaceId: "wks_a",
+        lineage: "live-app",
+        number: 2,
+        title: "Alpha v2",
+        liveUrl: "https://lab.example.ts.net:44444/",
+        createdAt: "2026-12-06T01:10:00.000Z",
+      }),
+      makeUrlVersion({
+        id: "ver_sibling",
+        workspaceId: "wks_a",
+        lineage: "live-storybook",
+        number: 1,
+        title: "Storybook",
+        liveUrl: "https://lab.example.ts.net:44444/storybook",
+        createdAt: "2026-12-06T01:05:00.000Z",
+      }),
+    ];
+
+    const rows = collectWorkspaceLivePreviews({
+      serverId: "srv_1",
+      workspace,
+      urlVersions,
+    });
+
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toMatchObject({ title: "Alpha v2", artifactVersionId: "ver_2" });
+    expect(rows[1]).toMatchObject({ title: "Storybook", artifactVersionId: "ver_sibling" });
+  });
+
+  it("propagates hasThumbnail for managed and standalone live preview rows", () => {
+    const workspace = makeWorkspace({
+      id: "wks_a",
+      name: "Alpha",
+      projectDisplayName: "Project Alpha",
+      origin: "https://lab.example.ts.net:44444",
+      scriptName: "web",
+    });
+    const urlVersions = [
+      makeUrlVersion({
+        id: "ver_managed",
+        workspaceId: "wks_a",
+        lineage: "live-app",
+        title: "Alpha App",
+        liveUrl: "https://lab.example.ts.net:44444/",
+        hasThumbnail: true,
+      }),
+      makeUrlVersion({
+        id: "ver_standalone",
+        workspaceId: "wks_a",
+        lineage: "live-docs",
+        title: "Alpha Docs",
+        liveUrl: "https://lab.example.ts.net:44444/docs",
+        hasThumbnail: true,
+      }),
+    ];
+
+    const rows = collectWorkspaceLivePreviews({
+      serverId: "srv_1",
+      workspace,
+      urlVersions,
+    });
+
+    expect(rows[0]).toMatchObject({ artifactVersionId: "ver_managed", hasThumbnail: true });
+    expect(rows[1]).toMatchObject({ artifactVersionId: "ver_standalone", hasThumbnail: true });
+  });
+
+  it("classifies stopped previews, dismisses them by stop signature, and restores them when restarted or re-stopped", () => {
+    const stoppedWorkspace = {
+      id: "wks_stopped",
+      name: "Stopped App",
+      title: "Stopped App",
+      projectDisplayName: "Project Alpha",
+      scripts: [
+        {
+          scriptName: "web",
+          type: "service",
+          lifecycle: "stopped",
+          preview: {
+            state: "stopped",
+            stopReason: "stopped",
+            stoppedAt: "2026-12-07T10:00:00.000Z",
+            origin: "https://lab.example.ts.net:32781",
+          },
+        },
+      ],
+    } as unknown as WorkspaceDescriptor;
+    const shuttingDownWorkspace = {
+      id: "wks_stopping",
+      name: "Stopping App",
+      title: "Stopping App",
+      projectDisplayName: "Project Alpha",
+      scripts: [
+        {
+          scriptName: "web",
+          type: "service",
+          lifecycle: "running",
+          preview: {
+            state: "ready",
+            origin: "https://lab.example.ts.net:32782",
+            restart: { status: "stopping", mode: "stop", at: "2026-12-07T12:00:00.000Z" },
+          },
+        },
+      ],
+    } as unknown as WorkspaceDescriptor;
+
+    const entry: HostPreviewEntry = {
+      serverId: "srv_1",
+      workspaces: new Map([
+        [stoppedWorkspace.id, stoppedWorkspace],
+        [shuttingDownWorkspace.id, shuttingDownWorkspace],
+      ]),
+      artifactsV2: true,
+    };
+
+    const rows = collectHostLivePreviews(entry, "Host", []);
+    const stopped = selectStoppedLivePreviews(rows);
+    expect(stopped.map((item) => item.workspaceId)).toEqual(["wks_stopped"]);
+    expect(isLivePreviewStopped(rows[0]!)).toBe(true);
+    expect(isLivePreviewStopped(rows[1]!)).toBe(false);
+    expect(isLivePreviewRunning(rows[1]!)).toBe(false);
+
+    const dismissedKey = managedPreviewCleanupKey(stopped[0]!)!;
+    const dismissed = { [dismissedKey]: previewStoppedSignature(stopped[0]!) };
+    expect(filterDismissedStoppedPreviews(rows, dismissed).map((r) => r.workspaceId)).toEqual([
+      "wks_stopping",
+    ]);
+
+    // A later stop at a newer timestamp makes the row visible again.
+    const newerStoppedRow: LivePreviewRowItem = {
+      ...stopped[0]!,
+      script: {
+        ...stopped[0]!.script!,
+        preview: {
+          ...stopped[0]!.script!.preview!,
+          stoppedAt: "2026-12-07T14:00:00.000Z",
+        },
+      },
+    };
+    expect(filterDismissedStoppedPreviews([newerStoppedRow], dismissed)).toHaveLength(1);
+  });
+
+  it("selects running previews unused for at least 24 hours while preserving recently used or undated previews", () => {
+    const nowMs = Date.parse("2026-12-07T20:00:00.000Z");
+    const staleDate = new Date(nowMs - LIVE_PREVIEW_STALE_MS - 60_000);
+    const freshDate = new Date(nowMs - LIVE_PREVIEW_STALE_MS + 60_000);
+
+    const staleWorkspace = {
+      ...makeWorkspace({
+        id: "wks_stale",
+        name: "Stale",
+        projectDisplayName: "Proj",
+        origin: "https://lab.example.ts.net:32791",
+      }),
+      lastUserMessageAt: staleDate,
+      createdAt: staleDate,
+    } as unknown as WorkspaceDescriptor;
+    const activeWorkspace = {
+      ...makeWorkspace({
+        id: "wks_active",
+        name: "Active",
+        projectDisplayName: "Proj",
+        origin: "https://lab.example.ts.net:32792",
+      }),
+      lastUserMessageAt: staleDate,
+      createdAt: staleDate,
+    } as unknown as WorkspaceDescriptor;
+    const openedWorkspace = {
+      ...makeWorkspace({
+        id: "wks_opened",
+        name: "Opened",
+        projectDisplayName: "Proj",
+        origin: "https://lab.example.ts.net:32793",
+      }),
+      lastUserMessageAt: staleDate,
+      createdAt: staleDate,
+    } as unknown as WorkspaceDescriptor;
+    const undatedWorkspace = makeWorkspace({
+      id: "wks_undated",
+      name: "Undated",
+      projectDisplayName: "Proj",
+      origin: "https://lab.example.ts.net:32794",
+    });
+
+    const entry: HostPreviewEntry = {
+      serverId: "srv_1",
+      workspaces: new Map([
+        [staleWorkspace.id, staleWorkspace],
+        [activeWorkspace.id, activeWorkspace],
+        [openedWorkspace.id, openedWorkspace],
+        [undatedWorkspace.id, undatedWorkspace],
+      ]),
+      artifactsV2: true,
+      workspaceLastActivity: new Map([[activeWorkspace.id, freshDate.getTime()]]),
+    };
+
+    const rows = collectHostLivePreviews(entry, "Host", []);
+    const recordedUsage = {
+      "https://lab.example.ts.net:32793": freshDate.getTime(),
+    };
+
+    const openedRow = rows.find((item) => item.workspaceId === "wks_opened")!;
+    expect(resolveLivePreviewLastUsedAt(openedRow, recordedUsage)).toBe(freshDate.getTime());
+
+    const staleRunning = selectStaleRunningLivePreviews(rows, recordedUsage, nowMs);
+    expect(staleRunning.map((item) => item.workspaceId)).toEqual(["wks_stale"]);
+  });
+
+  it("defaults global previews to newest created and supports alphabetical, recent, status sorting and status filtering", () => {
+    const oldestWorkspace = {
+      ...makeWorkspace({
+        id: "wks_oldest",
+        name: "Alpha Oldest",
+        projectDisplayName: "Proj",
+        origin: "https://lab.example.ts.net:32801",
+        scriptName: "alpha",
+      }),
+      createdAt: new Date("2026-12-01T10:00:00.000Z"),
+      lastUserMessageAt: new Date("2026-12-07T18:00:00.000Z"),
+    } as unknown as WorkspaceDescriptor;
+    const newestStoppedWorkspace = {
+      id: "wks_newest_stopped",
+      name: "Zeta Newest Stopped",
+      title: "Zeta Newest Stopped",
+      projectDisplayName: "Proj",
+      createdAt: new Date("2026-12-07T15:00:00.000Z"),
+      lastUserMessageAt: new Date("2026-12-07T15:00:00.000Z"),
+      scripts: [
+        {
+          scriptName: "zeta",
+          type: "service",
+          lifecycle: "stopped",
+          preview: {
+            state: "stopped",
+            stopReason: "stopped",
+            stoppedAt: "2026-12-07T15:05:00.000Z",
+            origin: "https://lab.example.ts.net:32802",
+          },
+        },
+      ],
+    } as unknown as WorkspaceDescriptor;
+    const middleWorkspace = {
+      ...makeWorkspace({
+        id: "wks_middle",
+        name: "Middle",
+        projectDisplayName: "Proj",
+        origin: "https://lab.example.ts.net:32803",
+        scriptName: "middle",
+      }),
+      createdAt: new Date("2026-12-05T10:00:00.000Z"),
+      lastUserMessageAt: new Date("2026-12-05T10:00:00.000Z"),
+    } as unknown as WorkspaceDescriptor;
+
+    const entry: HostPreviewEntry = {
+      serverId: "srv_1",
+      workspaces: new Map([
+        [oldestWorkspace.id, oldestWorkspace],
+        [newestStoppedWorkspace.id, newestStoppedWorkspace],
+        [middleWorkspace.id, middleWorkspace],
+      ]),
+      artifactsV2: true,
+    };
+
+    // Default global collection puts newest created first, even if stopped.
+    const defaultOrdered = collectGlobalLivePreviews(
+      [entry],
+      new Map([["srv_1", "Host"]]),
+      new Map(),
+    );
+    expect(defaultOrdered.map((item) => item.title)).toEqual(["zeta", "middle", "alpha"]);
+
+    // Alphabetical (A-Z)
+    expect(sortLivePreviews(defaultOrdered, "alphabetical").map((item) => item.title)).toEqual([
+      "alpha",
+      "middle",
+      "zeta",
+    ]);
+
+    // Recently used (alpha had latest user message)
+    expect(sortLivePreviews(defaultOrdered, "recent").map((item) => item.title)).toEqual([
+      "alpha",
+      "zeta",
+      "middle",
+    ]);
+
+    // Status (running first, then newest created within same status)
+    expect(sortLivePreviews(defaultOrdered, "status").map((item) => item.title)).toEqual([
+      "middle",
+      "alpha",
+      "zeta",
+    ]);
+
+    // Status filtering
+    expect(filterLivePreviews(defaultOrdered, "running").map((item) => item.title)).toEqual([
+      "middle",
+      "alpha",
+    ]);
+    expect(filterLivePreviews(defaultOrdered, "stopped").map((item) => item.title)).toEqual([
+      "zeta",
+    ]);
+  });
+});

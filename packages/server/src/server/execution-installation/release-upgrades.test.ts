@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, test } from "vitest";
@@ -608,6 +608,11 @@ const SOURCE_REQUEST = { commit: SOURCE_COMMIT, reason: "Hotfix", requestedBy: "
 
 test.each([
   { name: "a commit not on main", facts: { onMain: false }, refusal: "not on main" },
+  {
+    name: "lost installed code",
+    facts: { containsInstalled: false, preservationRefusal: "Lost app.ts" },
+    refusal: "Lost app.ts",
+  },
   { name: "a downgrade", facts: { containsInstalled: false }, refusal: "downgrade" },
   {
     name: "failed required checks",
@@ -855,6 +860,27 @@ async function movedHost() {
   await sources.drain();
   return { fake, sources, upgrade: sources.list()[0] };
 }
+
+test("a tracked Host commit identifies the reviewed upgrade without changing its journal", async () => {
+  const { fake, sources, upgrade } = await movedHost();
+  const effective = "d".repeat(40);
+  fake.ports.currentCommit = () => effective;
+  fake.ports.effectiveCommit = (id) => (id === upgrade.id ? effective : null);
+  expect(sources.rollbackOffer().available).toBe(true);
+  expect(sources.list()[0]).toMatchObject({
+    sourceCommit: SOURCE_COMMIT,
+    effectiveCommit: effective,
+  });
+  expect(readFileSync(path.join(directory, "journal.json"), "utf8")).not.toContain(
+    "effectiveCommit",
+  );
+  fake.ports.installedReviewedCommit = (commit) => (commit === effective ? SOURCE_COMMIT : null);
+  await expect(sources.request(SOURCE_REQUEST)).rejects.toThrow(
+    "The Host already runs this commit.",
+  );
+  fake.ports.currentCommit = () => INSTALLED_COMMIT;
+  expect(sources.rollbackOffer().available).toBe(false);
+});
 
 test("the owner can roll the Host back for 24 hours, even after a later step failed", async () => {
   const { fake, sources, upgrade } = await movedHost();
