@@ -4,8 +4,9 @@ import { createServer, type Server } from "node:http";
 import os from "node:os";
 import path from "node:path";
 
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, expect, test } from "vitest";
 
+import { nativeQA } from "../../test-utils/native-session-suite.js";
 import { createTestLogger } from "../../../test-utils/test-logger.js";
 import { spawnProcess } from "../../../utils/spawn.js";
 import { CodexAppServerAgentClient, CodexAppServerAgentSession } from "./codex-app-server-agent.js";
@@ -82,7 +83,7 @@ async function closeServer(server: Server): Promise<void> {
   await once(server, "close");
 }
 
-describe("Codex custom provider import list", () => {
+nativeQA("Codex custom provider import list", () => {
   const cleanups: Array<() => void | Promise<void>> = [];
 
   afterEach(async () => {
@@ -276,7 +277,7 @@ async function startSealingEndpoint(): Promise<{
   return { baseUrl: `http://127.0.0.1:${address.port}/v1`, server, requests };
 }
 
-describe("Codex native session carry between accounts", () => {
+nativeQA("Codex native session carry between accounts", () => {
   const cleanups: Array<() => void | Promise<void>> = [];
 
   afterEach(async () => {

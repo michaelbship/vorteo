@@ -563,7 +563,7 @@ test("profile switch markers parse and stay optional in requests and server feat
     requestId: "request",
   };
   expect(SessionInboundMessageSchema.parse(request)).toEqual(request);
-  const withoutCarry = { ...request, recordedContext: true };
+  const withoutCarry = { ...request, recordedContext: true, expectedSwitchId: "switch-1" };
   expect(SessionInboundMessageSchema.parse(withoutCarry)).toEqual(withoutCarry);
   expect(
     WSHelloMessageSchema.parse({

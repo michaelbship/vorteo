@@ -354,6 +354,7 @@ export interface AgentProfileSwitchInput {
    * it: start a new session with recorded context, as a switch that cannot carry does.
    */
   recordedContextOnly?: boolean;
+  expectedSwitchId?: string;
   /** Cached catalog from switch admission. The launch model is resolved during preparation. */
   targetModels?: readonly AgentModelDefinition[];
   /** Captured without resuming the unavailable source account. Rechecked under the lifecycle lock. */
@@ -5570,9 +5571,12 @@ export class AgentManager {
     const sourceRows = input.storedSource
       ? input.storedSource.rows
       : this.timelineStore.getRows(agentId);
-    if (input.recordedContextOnly && !source.profileSwitches?.at(-1)?.unconfirmedCarry?.failed)
+    const latest = source.profileSwitches?.at(-1);
+    const offered =
+      latest?.unconfirmedCarry?.failed && latest.marker.switchId === input.expectedSwitchId;
+    if (input.recordedContextOnly && !offered)
       throw new ProfileSwitchError(
-        "Recorded context replaces a carried conversation only after a turn failed on it and before any turn completed.",
+        "This offer to continue with recorded context is no longer available.",
         "carry-not-failed",
       );
     const nativeSource = input.recordedContextOnly
@@ -5622,6 +5626,10 @@ export class AgentManager {
             }
           : config;
       const planned = withInstructions(storedConfig);
+      // Another account must confirm the carry. A profile change on the same account
+      // resumes the same session, so its carry status follows the new switch.
+      const unconfirmedCarry =
+        planned.provider === source.config.provider ? latest?.unconfirmedCarry : {};
       return {
         storedConfig: planned,
         providerLaunchConfig: this.resolveProviderLaunchConfig(
@@ -5644,11 +5652,7 @@ export class AgentManager {
             ...(input.recordedContextOnly ? { carryAbandoned: true } : {}),
             ...(handoff ? { handoff: handoff.report } : {}),
           },
-          // Another account may still refuse the carried session once it is used. A profile
-          // change on one account cannot be refused, so it has nothing to confirm.
-          ...(nativeSession && planned.provider !== source.config.provider
-            ? { unconfirmedCarry: {} }
-            : {}),
+          ...(nativeSession && unconfirmedCarry ? { unconfirmedCarry } : {}),
         },
       };
     };

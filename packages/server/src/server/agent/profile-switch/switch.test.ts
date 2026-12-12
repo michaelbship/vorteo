@@ -1679,6 +1679,55 @@ test("a profile change on one account has no carry to confirm and offers nothing
   }
 });
 
+test("a same-account profile switch keeps the failed carry offer on the current switch", async () => {
+  const { manager, storage, workdir, agent, second, record, cleanup } =
+    await switchWithinFamily("carried");
+  const owner = await ownerQueue(manager, storage, workdir);
+  try {
+    second.locateNativeSession = async (handle) => ({
+      handle,
+      home: "/accounts/codex-second",
+      backend: "codex",
+    });
+    second.script.outcomes.push({ fail: "invalid_encrypted_content" });
+    await owner.send(agent.id, "add tests");
+    expect(offeredSwitch(manager, agent.id)).toBe(record.marker.switchId);
+
+    const sessionId = manager.getAgent(agent.id)?.persistence?.sessionId;
+    const config = { provider: second.provider, cwd: workdir, model: "another-model" };
+    await manager.switchAgentProfile(agent.id, {
+      config,
+      reason: "manual",
+      carriedContextChars: 0,
+    });
+    await manager.flush();
+
+    const latest = (await storage.get(agent.id))?.profileSwitches?.at(-1);
+    if (!latest) throw new Error("Missing the most recent switch");
+    expect(latest.marker.switchId).not.toBe(record.marker.switchId);
+    expect(latest.marker.nativeSession).toBe(true);
+    expect(second.resumed.at(-1)?.sessionId).toBe(sessionId);
+    expect(offeredSwitch(manager, agent.id)).toBe(latest.marker.switchId);
+    await expect(
+      manager.switchAgentProfile(agent.id, {
+        config,
+        ...CHOOSE_RECORDED_CONTEXT,
+        expectedSwitchId: record.marker.switchId,
+      }),
+    ).rejects.toMatchObject({ code: "carry-not-failed" });
+    await manager.switchAgentProfile(agent.id, {
+      config,
+      ...CHOOSE_RECORDED_CONTEXT,
+      expectedSwitchId: latest.marker.switchId,
+    });
+    expect(second.created).toHaveLength(1);
+  } finally {
+    owner.queue.close();
+    await manager.flush();
+    cleanup();
+  }
+});
+
 test.each([false, true])(
   "choosing recorded context after a failed carried turn leaves what a declined carry leaves (daemon restart first: %s)",
   async (restart) => {
@@ -1696,6 +1745,14 @@ test.each([false, true])(
       if (!owner) throw new Error("Missing the queue");
       second.script.outcomes.push({ fail: "invalid_encrypted_content" });
       await owner.send(agent.id, "add tests");
+      expect(offeredSwitch(manager, agent.id)).toBe(record.marker.switchId);
+      await expect(
+        manager.switchAgentProfile(agent.id, {
+          config: { provider: second.provider, cwd: workdir },
+          ...CHOOSE_RECORDED_CONTEXT,
+          expectedSwitchId: "an-older-switch",
+        }),
+      ).rejects.toMatchObject({ code: "carry-not-failed" });
       expect(offeredSwitch(manager, agent.id)).toBe(record.marker.switchId);
       const before = await manager.getTimelineRows(agent.id);
       const shown = [
@@ -1742,6 +1799,7 @@ test.each([false, true])(
         await manager.switchAgentProfile(agent.id, {
           config: { provider: second.provider, cwd: workdir },
           ...CHOOSE_RECORDED_CONTEXT,
+          expectedSwitchId: record.marker.switchId,
           storedSource,
         });
       } else {
@@ -1763,7 +1821,12 @@ test.each([false, true])(
               },
             },
           },
-          { agentId: agent.id, provider: second.provider, recordedContext: true },
+          {
+            agentId: agent.id,
+            provider: second.provider,
+            recordedContext: true,
+            expectedSwitchId: record.marker.switchId,
+          },
           { includeResult: true },
         );
         expect(result).toMatchObject({ outcome: "switched", provider: second.provider });
