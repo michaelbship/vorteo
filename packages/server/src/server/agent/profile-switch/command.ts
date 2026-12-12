@@ -16,6 +16,7 @@ import { ProfileLaunchError } from "../create-agent/profile.js";
 import {
   formatSwitchInstructions,
   newBoundaryToken,
+  workerStandingInstructions,
   type SwitchInstructionsInput,
 } from "./context.js";
 import type { StoredAgentRecord } from "../agent-storage.js";
@@ -367,10 +368,11 @@ async function prepareCommand(
     preservedSettings,
     storedSource,
     config: targetConfig,
-    targetContextWindowTokens: await readTargetContextWindow(
-      dependencies.providerSnapshotManager,
-      targetConfig,
-    ),
+    targetModels: await dependencies.providerSnapshotManager.listModels({
+      cwd: targetConfig.cwd,
+      provider: targetConfig.provider,
+      wait: true,
+    }),
     reason: target.reason ?? ("manual" as const),
     carriedContextChars: 0,
     recordedContextOnly: target.recordedContext === true,
@@ -417,27 +419,6 @@ function formatWithFreshBoundary(input: Omit<SwitchInstructionsInput, "boundary"
   throw new Error("Could not draw a boundary token that the recorded context does not contain");
 }
 
-/**
- * The target model's context size from the provider snapshot the switch already waited for while
- * resolving the target, so the catalog is cached and no provider is asked again. Undefined when
- * the catalog does not list the model or its size.
- */
-async function readTargetContextWindow(
-  snapshots: ProfileSwitchDependencies["providerSnapshotManager"],
-  config: AgentSessionConfig,
-): Promise<number | undefined> {
-  const models = await snapshots.listModels({
-    cwd: config.cwd,
-    provider: config.provider,
-    wait: true,
-  });
-  const { model: id } = config;
-  const model = id
-    ? models.find((candidate) => candidate.id === id || candidate.aliases?.includes(id))
-    : models.find((candidate) => candidate.isDefault);
-  return model?.contextWindowMaxTokens;
-}
-
 function switchTargetConfig(
   target: ProfileSwitchTarget,
   source: AgentSessionConfig,
@@ -453,7 +434,9 @@ function switchTargetConfig(
     cwd: source.cwd,
     title: source.title,
     mcpServers: source.mcpServers,
-    systemPrompt: options.workerRecovery ? source.systemPrompt : options.standingInstructions,
+    systemPrompt: options.workerRecovery
+      ? workerStandingInstructions(source.systemPrompt)
+      : options.standingInstructions,
     ...(options.workerRecovery
       ? { toolAccess: source.toolAccess, toolPolicy: source.toolPolicy }
       : {}),

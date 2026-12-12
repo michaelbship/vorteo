@@ -946,7 +946,7 @@ export const en = {
       confirm: {
         title: "Switch to {{name}}",
         warning:
-          "Switching moves this thread to the selected account or profile. Where the provider allows it, on the same account or between two accounts of the same provider, the whole session moves with it. Otherwise it starts a new session there and carries recent messages and a list of what the thread ran, with each command as it was written, up to a size that depends on the new model; tool results, attachments and provider-private state are not carried. Either way the new account reads the conversation again, which uses extra tokens, so avoid switching routinely. It is a good option when one of your accounts reaches its limit.",
+          "Switching moves this thread to the selected account or profile. Where the provider allows it, on the same account or between two accounts of the same provider, the whole session moves with it. Otherwise it starts a new session there with a limited record of recent messages, the latest summary if available, and tool activity. Tool entries show only the type and status, plus the exit code for shell commands. Messages and summaries may still contain sensitive text. Attachments and provider-private state stay behind. Either way the new account reads the conversation again, which uses extra tokens, so avoid switching routinely. It is a good option when one of your accounts reaches its limit.",
         switch: "Switch in this thread",
         switching: "Switching...",
         stopAndSwitch: "Stop turn and switch",
