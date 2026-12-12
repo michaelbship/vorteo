@@ -47,7 +47,11 @@ import { ConnectionOfferSchema, type ConnectionOffer } from "@getpaseo/protocol/
 import { HostConfirmations, type HostConfirmationRequest } from "./host-confirmation";
 import { shouldUseDesktopDaemon } from "@/desktop/daemon/desktop-daemon";
 import { isWeb } from "@/constants/platform";
-import { connectToDaemon, getConnectionAuthFailureReason } from "@/utils/test-daemon-connection";
+import {
+  APP_DAEMON_CLIENT_CONFIG,
+  connectToDaemon,
+  getConnectionAuthFailureReason,
+} from "@/utils/test-daemon-connection";
 import { getOrCreateClientId } from "@/utils/client-id";
 import { z } from "zod";
 import { readValidatedJson, readValidatedString } from "@/storage/validated-storage";
@@ -73,6 +77,7 @@ import {
 } from "@/stores/session-store";
 import type { TurnLivenessTransition } from "@/timeline/turn-liveness";
 import { useWorkspaceSetupStore } from "@/stores/workspace-setup-store";
+import { useProviderSubagentStore } from "@/subagents/provider-store";
 import { invalidateCheckoutGitQueriesForServer } from "@/git/query-keys";
 import { queryClient } from "@/data/query-client";
 import { mountMessageQueueClient } from "@/message-queue/runtime";
@@ -596,15 +601,14 @@ function createDefaultDeps(
       const desktopTransportFactory = createDesktopDaemonTransportFactory();
       const webSocketConfig = { webSocketFactory: createAppWebSocketFactory() };
       const base = {
+        ...APP_DAEMON_CLIENT_CONFIG,
         suppressSendErrors: true,
         clientId,
-        clientType: "mobile",
         appVersion: resolveAppVersion() ?? undefined,
         runtimeGeneration,
         ...(host.serverId ? { expectedServerId: host.serverId } : {}),
         capabilities: appCapabilities,
         trace: createPerformanceTrace({ host: host.serverId, connection: connection.id }),
-        providerSnapshots: "wire",
         createPluginClientBundleStore: createHostPluginClientBundleStore,
         ...(host.password ? { password: host.password } : {}),
         localCredential: () => readDesktopManagedLocalCredential(connection),
@@ -681,11 +685,11 @@ function createDefaultDeps(
         if (!origin?.isConnected)
           throw new Error(`Origin host ${connection.originServerId} is unavailable`);
         const client = new DaemonClient({
-          url: "ws://routed-host/ws",
-          clientId: crypto.randomUUID(),
           // A probe can become the active connection, so it declares the app like `base` does;
           // the daemon admits owner-only writes from app clients only (#360, #589).
-          clientType: "mobile",
+          ...APP_DAEMON_CLIENT_CONFIG,
+          url: "ws://routed-host/ws",
+          clientId: crypto.randomUUID(),
           transportFactory: createHostChannelTransport(
             origin,
             host.serverId,
@@ -2687,6 +2691,7 @@ export class HostRuntimeStore {
   private clearHostReplica(serverId: string): void {
     queryClient.removeQueries({ queryKey: dashboardHistoryKey(serverId) });
     useSessionStore.getState().clearSession(serverId);
+    useProviderSubagentStore.getState().clearTimelines(serverId);
     useWorkspaceSetupStore.getState().clearServer(serverId);
   }
 
@@ -2925,10 +2930,11 @@ export class HostRuntimeStore {
     const directory = this.directorySyncByServer.get(serverId);
     if (!directory) throw new Error(`Unknown host runtime for serverId ${serverId}`);
     const owner = useSessionStore.getState().sessions[serverId]?.viewedTimelineSync;
+    const requestedAtReleaseEpoch = owner?.readReleaseEpoch();
     const page = await directory.fetchTimeline(agentId, request);
     if (owner && useSessionStore.getState().sessions[serverId]?.viewedTimelineSync === owner) {
       owner.flushStreamAgent(agentId);
-      owner.applyTimelineResponse(page);
+      owner.applyTimelineResponse(page, requestedAtReleaseEpoch);
     }
     return page;
   }
@@ -2946,6 +2952,7 @@ export class HostRuntimeStore {
       replica,
       replaceDemandedAgentIds: (agentIds) => directory.setAgentRouteDemand(agentIds),
       ports,
+      trackTimelinesInUse: (list) => this.replicaCache.trackTimelinesInUse(serverId, list),
     });
   }
 

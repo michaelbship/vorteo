@@ -451,6 +451,8 @@ export interface SessionState {
 
   // Hydration status
   hasHydratedAgents: boolean;
+  // Agents painted from the cache or an unfinished fetch; removals still wait for hydration.
+  hasAgentDirectorySnapshot: boolean;
   hasHydratedWorkspaces: boolean;
   hasWorkspaceDirectorySnapshot: boolean;
 
@@ -612,6 +614,8 @@ interface SessionStoreActions {
       acknowledgedClientMessageIds: string[];
     },
   ) => void;
+  /** Drops loaded timelines back to never-loaded; the agents stay in the directory. */
+  evictAgentTimeline: (serverId: string, agentIds: readonly string[]) => void;
 
   // Initializing agents
   setInitializingAgents: (
@@ -681,6 +685,7 @@ interface SessionStoreActions {
 
   // Hydration
   setHasHydratedAgents: (serverId: string, hydrated: boolean) => void;
+  setHasAgentDirectorySnapshot: (serverId: string, available: boolean) => void;
   setHasHydratedWorkspaces: (serverId: string, hydrated: boolean) => void;
   setHasWorkspaceDirectorySnapshot: (serverId: string, available: boolean) => void;
 
@@ -705,6 +710,7 @@ function createInitialSessionState(
     viewedTimelineSync: null,
     serverInfo: null,
     hasHydratedAgents: false,
+    hasAgentDirectorySnapshot: false,
     hasHydratedWorkspaces: false,
     hasWorkspaceDirectorySnapshot: false,
     isPlayingAudio: false,
@@ -1538,6 +1544,43 @@ export const useSessionStore = create<SessionStore>()(
         });
       },
 
+      evictAgentTimeline: (serverId, agentIds) => {
+        set((prev) => {
+          const session = prev.sessions[serverId];
+          if (!session) return prev;
+          const withoutAgents = <T>(current: Map<string, T>): Map<string, T> => {
+            if (!agentIds.some((agentId) => current.has(agentId))) return current;
+            const next = new Map(current);
+            for (const agentId of agentIds) next.delete(agentId);
+            return next;
+          };
+          return {
+            ...prev,
+            sessions: {
+              ...prev.sessions,
+              [serverId]: {
+                ...session,
+                agentStreamTail: withoutAgents(session.agentStreamTail),
+                agentStreamHead: withoutAgents(session.agentStreamHead),
+                // Derived from the rows; repainting the timeline derives it again.
+                agentTasks: withoutAgents(session.agentTasks),
+                agentTimelineCursor: withoutAgents(session.agentTimelineCursor),
+                agentTimelineHasOlder: withoutAgents(session.agentTimelineHasOlder),
+                agentTimelineHasNewer: withoutAgents(session.agentTimelineHasNewer),
+                agentTimelineOlderFetchInFlight: withoutAgents(
+                  session.agentTimelineOlderFetchInFlight,
+                ),
+                agentAuthoritativeHistoryApplied: withoutAgents(
+                  session.agentAuthoritativeHistoryApplied,
+                ),
+                // An agent with no generation reads as never synchronized, like one never opened.
+                agentHistorySyncGeneration: withoutAgents(session.agentHistorySyncGeneration),
+              },
+            },
+          };
+        });
+      },
+
       // Initializing agents
       setInitializingAgents: (serverId, state) => {
         set((prev) => {
@@ -1904,6 +1947,20 @@ export const useSessionStore = create<SessionStore>()(
             sessions: {
               ...prev.sessions,
               [serverId]: { ...session, hasHydratedAgents: hydrated },
+            },
+          };
+        });
+      },
+
+      setHasAgentDirectorySnapshot: (serverId, available) => {
+        set((prev) => {
+          const session = prev.sessions[serverId];
+          if (!session || session.hasAgentDirectorySnapshot === available) return prev;
+          return {
+            ...prev,
+            sessions: {
+              ...prev.sessions,
+              [serverId]: { ...session, hasAgentDirectorySnapshot: available },
             },
           };
         });

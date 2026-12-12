@@ -392,6 +392,8 @@ it("advertises the quota pace forecast", async () => {
   };
   expect(internals.buildServerInfoStatusPayload(session).features).toMatchObject({
     providerUsageForecast: true,
+    // Clients send a paged sequenced agent read only to a daemon that pages it.
+    agentDirectoryPagedSync: true,
   });
   await server.close();
 });

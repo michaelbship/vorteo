@@ -6,13 +6,18 @@ import { usePendingArchiveAgentIds } from "@/hooks/use-archive-agent";
 import { getAgentPresentationIndex } from "./workspace-root-policy";
 import { CountBadge } from "@/components/ui/count-badge";
 import {
+  countActiveSubagentsForParent,
   isActiveSubagent,
-  selectSubagentsForParent,
   selectProviderSubagentsForParent,
 } from "./select";
 import { refreshProviderSubagents, useProviderSubagentStore } from "./provider-store";
 
-export function useWorkspaceSubagentCount(serverId: string, workspaceId: string): number {
+/** `shown` false leaves the row's sub-agent lists unrequested until it turns true; see the sidebar row. */
+export function useWorkspaceSubagentCount(
+  serverId: string,
+  workspaceId: string,
+  shown = true,
+): number {
   const pending = usePendingArchiveAgentIds(serverId);
   const parents = useSessionStore(
     useShallow((state) => {
@@ -41,16 +46,12 @@ export function useWorkspaceSubagentCount(serverId: string, workspaceId: string)
   );
   const client = useSessionStore((state) => state.sessions[serverId]?.client);
   // The sidebar counts work in progress; finished children remain available in their cards.
-  const managedCount = useSessionStore((state) =>
-    parents.reduce(
-      (sum, parentAgentId) =>
-        sum +
-        selectSubagentsForParent(state, { serverId, parentAgentId }, pending).filter(
-          isActiveSubagent,
-        ).length,
-      0,
-    ),
-  );
+  const managedCount = useSessionStore((state) => {
+    let count = 0;
+    for (const parentAgentId of parents)
+      count += countActiveSubagentsForParent(state, { serverId, parentAgentId }, pending);
+    return count;
+  });
   const providerCount = useProviderSubagentStore((state) =>
     parents.reduce(
       (sum, parentAgentId) =>
@@ -65,21 +66,23 @@ export function useWorkspaceSubagentCount(serverId: string, workspaceId: string)
     ),
   );
   useEffect(() => {
-    if (!client || !supported) return;
+    if (!client || !supported || !shown) return;
     for (const parent of parents)
       void refreshProviderSubagents(client, serverId, parent).catch(() => undefined);
-  }, [client, supported, serverId, parents]);
+  }, [client, supported, shown, serverId, parents]);
   return managedCount + providerCount;
 }
 
 export function WorkspaceSubagentCount({
   serverId,
   workspaceId,
+  shown,
 }: {
   serverId: string;
   workspaceId: string;
+  shown: boolean;
 }) {
-  const count = useWorkspaceSubagentCount(serverId, workspaceId);
+  const count = useWorkspaceSubagentCount(serverId, workspaceId, shown);
   return count ? (
     <CountBadge
       label={`A${count}`}

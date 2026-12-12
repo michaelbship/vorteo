@@ -4,6 +4,7 @@ import { AgentGoalStateSchema } from "@getpaseo/protocol/agent-goals";
 import { findMountedWindowStart } from "@/agent-stream/history-window";
 import { z } from "zod";
 import {
+  AgentSnapshotPayloadSchema,
   AgentStatusSchema,
   AgentTaskItemSchema,
   CompactionInspectionSchema,
@@ -29,7 +30,7 @@ import {
   type AgentToolCallData,
   type StreamItem,
 } from "@/types/stream";
-import { normalizeAgentSnapshot } from "@/utils/agent-snapshots";
+import { normalizeAgentSnapshot, projectAgentSnapshot } from "@/utils/agent-snapshots";
 import { clearLegacyReplicaCache } from "./legacy-cleanup";
 import {
   REPLICA_SINGLETON_ROW_ID,
@@ -49,10 +50,21 @@ export type DirectoryReplicaMutation =
   | { kind: "project"; type: "delete"; id: string };
 
 export interface CachedDirectory {
+  /** Cached agents as painted before a read confirms them: runtime state is left out. */
   agents: Map<string, Agent>;
   workspaces: Map<string, WorkspaceDescriptor>;
   projects: Map<string, ProjectDescriptor>;
   checkpoint?: DirectoryCheckpoint;
+  agentResume?: CachedAgentResume;
+}
+
+/**
+ * A saved agent cursor and the complete agents stored with it. Present only when every agent row
+ * is complete and is exactly what the writer of that cursor stored with it.
+ */
+export interface CachedAgentResume {
+  cursor: DirectoryCursor;
+  agents: Map<string, Agent>;
 }
 
 export interface CachedWorkspace {
@@ -290,18 +302,29 @@ const StoredAgentSnapshotSchema = z.strictObject({
   archivedAt: IsoDateSchema.nullable().optional(),
 });
 
+const StoredAgentTurnSchema = z.discriminatedUnion("phase", [
+  z.strictObject({ phase: z.literal("idle") }),
+  z.strictObject({
+    phase: z.literal("open"),
+    turnId: z.string().nullable(),
+    startedAt: IsoDateSchema.nullable(),
+  }),
+]);
+
+// The lean row older builds write, and the projection cached agents are painted with.
 const StoredAgentSchema = z.strictObject({
   snapshot: StoredAgentSnapshotSchema,
-  turn: z
-    .discriminatedUnion("phase", [
-      z.strictObject({ phase: z.literal("idle") }),
-      z.strictObject({
-        phase: z.literal("open"),
-        turnId: z.string().nullable(),
-        startedAt: IsoDateSchema.nullable(),
-      }),
-    ])
-    .optional(),
+  turn: StoredAgentTurnSchema.optional(),
+  projectPlacement: StoredProjectPlacementSchema.nullable(),
+  lastActivityAt: IsoDateSchema,
+});
+
+// A complete agent: every field a full read gives, so a saved cursor can resume over the row.
+// Older builds reject it as invalid and read their directory cold.
+const StoredFullAgentSchema = z.strictObject({
+  version: z.literal(2),
+  snapshot: AgentSnapshotPayloadSchema,
+  turn: StoredAgentTurnSchema,
   projectPlacement: StoredProjectPlacementSchema.nullable(),
   lastActivityAt: IsoDateSchema,
 });
@@ -399,6 +422,7 @@ const StoredTimelineSchema = z.strictObject({
 });
 
 type StoredAgent = z.infer<typeof StoredAgentSchema>;
+type StoredFullAgent = z.infer<typeof StoredFullAgentSchema>;
 type StoredTimeline = z.infer<typeof StoredTimelineSchema>;
 type StoredTimelineItem = z.infer<typeof StoredTimelineItemSchema>;
 type StoredToolCall = Extract<StoredTimelineItem, { kind: "tool_call" }>["item"];
@@ -442,6 +466,28 @@ function serializeDirectoryCheckpoint(cursors: DirectoryCheckpoint) {
 function deserializeDirectoryCheckpoint(payload: string): DirectoryCheckpoint {
   return parseStoredPayload(StoredDirectoryCheckpointSchema, payload).cursors;
 }
+
+// Each host's directory record vouches for its directory rows: it is rewritten in every
+// transaction that changes an agent, workspace, project or checkpoint row, with a digest of those
+// rows as that transaction leaves them, and carries the agent cursor. Rows changed since by another
+// tab, an older build or a failed write no longer match it, and the next load trusts no cursor.
+const DIRECTORY_RECORD_ROW_ID = "directory";
+
+const RowsDigestSchema = z.number().int().nonnegative();
+
+const StoredDirectoryRecordSchema = z.strictObject({
+  version: z.literal(1),
+  // One digest per row kind, so rows of one kind changed elsewhere cost only that kind's cursor.
+  rows: z.strictObject({
+    agent: RowsDigestSchema,
+    workspace: RowsDigestSchema,
+    project: RowsDigestSchema,
+    checkpoint: RowsDigestSchema,
+  }),
+  agents: DirectoryCursorSchema.optional(),
+});
+
+type StoredDirectoryRecord = z.infer<typeof StoredDirectoryRecordSchema>;
 
 function deserializeTimeline(stored: StoredTimeline | null): CachedTimeline | null {
   if (!stored) {
@@ -709,7 +755,7 @@ function serializeAgentTurn(agent: Agent): NonNullable<StoredAgent["turn"]> {
   };
 }
 
-function serializeAgent(agent: Agent): StoredAgent {
+function serializeLeanAgent(agent: Agent): StoredAgent {
   const snapshot = {
     id: agent.id,
     provider: agent.provider,
@@ -778,8 +824,14 @@ function serializeAgent(agent: Agent): StoredAgent {
   };
 }
 
-function deserializeAgent(serverId: string, stored: StoredAgent): Agent {
-  const normalized = normalizeAgentSnapshot(stored.snapshot, serverId);
+function deserializeLeanAgent(serverId: string, stored: StoredAgent): Agent {
+  return restoreAgent(normalizeAgentSnapshot(stored.snapshot, serverId), stored);
+}
+
+function restoreAgent(
+  normalized: ReturnType<typeof normalizeAgentSnapshot>,
+  stored: Pick<StoredAgent, "turn" | "projectPlacement" | "lastActivityAt">,
+): Agent {
   let turn = normalized.turn;
   if (stored.turn?.phase === "idle") turn = { phase: "idle", cancellationRequestId: null };
   if (stored.turn?.phase === "open") {
@@ -796,6 +848,55 @@ function deserializeAgent(serverId: string, stored: StoredAgent): Agent {
     lastActivityAt: new Date(stored.lastActivityAt),
     projectPlacement: stored.projectPlacement,
   };
+}
+
+function serializeAgent(agent: Agent): StoredFullAgent {
+  return {
+    version: 2,
+    snapshot: {
+      ...projectAgentSnapshot(agent),
+      // The wire projection leaves these out; a resumed agent keeps what its read gave.
+      ...(agent.defaultModelId ? { defaultModelId: agent.defaultModelId } : {}),
+      ...(agent.hosted !== undefined ? { hosted: agent.hosted } : {}),
+    },
+    turn: serializeAgentTurn(agent),
+    projectPlacement: serializeProjectPlacement(agent),
+    lastActivityAt: agent.lastActivityAt.toISOString(),
+  };
+}
+
+function deserializeFullAgent(serverId: string, stored: StoredFullAgent): Agent {
+  return restoreAgent(normalizeAgentSnapshot(stored.snapshot, serverId), stored);
+}
+
+/**
+ * What a cached agent shows until a read confirms it: pending permissions, modes, usage,
+ * background work and the like are runtime state, and the goal shows as loading.
+ */
+function leanCachedAgent(serverId: string, agent: Agent): Agent {
+  // Through JSON, as a lean row would be stored, so absent fields stay absent.
+  return deserializeLeanAgent(serverId, JSON.parse(JSON.stringify(serializeLeanAgent(agent))));
+}
+
+interface ParsedAgentRow {
+  agent: Agent;
+  /** The complete agent, for a row this build wrote; absent for a lean row from an older one. */
+  full?: Agent;
+}
+
+function parseAgentRow(serverId: string, row: ReplicaRow): ParsedAgentRow {
+  const value = parseJsonPayload(row.payload);
+  if (StoredFullAgentSchema.safeParse(value).success) {
+    // The stored value, not the parsed one: parsing would add wire defaults the agent lacked.
+    const stored = value as StoredFullAgent;
+    if (stored.snapshot.id !== row.id) throw new Error("Replica agent row id mismatch");
+    const agent = deserializeFullAgent(serverId, stored);
+    return { agent: leanCachedAgent(serverId, agent), full: agent };
+  }
+  const lean = StoredAgentSchema.safeParse(value);
+  if (!lean.success) throw new Error("Invalid replica row payload");
+  if (lean.data.snapshot.id !== row.id) throw new Error("Replica agent row id mismatch");
+  return { agent: deserializeLeanAgent(serverId, lean.data) };
 }
 
 function restoreWorkspace(stored: StoredWorkspace): WorkspaceDescriptor {
@@ -919,11 +1020,41 @@ function pendingRowKey(key: ReplicaRowKey): string {
   return `${key.serverId}\u0000${rowKey(key)}`;
 }
 
-// Budget accounting runs over every stored row of a touched host on each persist. Rows are
-// immutable once stored, so their size is computed once. The count itself avoids the JS Buffer
-// polyfill, which materialises the whole byte array just to measure it.
-const rowBytesCache = new WeakMap<ReplicaRow, number>();
+interface RowDigest {
+  bytes: number;
+  hash: number;
+}
 
+/** Moves changes to the host their rows belong to now; a removed host's are left out. */
+function remapHostChanges(
+  changes: ReplicaRowChanges,
+  moves: ReadonlyMap<string, string | null>,
+): ReplicaRowChanges {
+  if (moves.size === 0) return changes;
+  const remap = <T extends ReplicaRowKey>(rows: readonly T[]): T[] =>
+    rows.flatMap((row) => {
+      const serverId = moves.has(row.serverId) ? moves.get(row.serverId) : row.serverId;
+      return serverId ? [{ ...row, serverId }] : [];
+    });
+  return { upserts: remap(changes.upserts), deletes: remap(changes.deletes) };
+}
+
+/**
+ * What the stored index keeps per row instead of its payload, which only the row store holds:
+ * size for the budget, a digest to skip rewriting an unchanged row, and a timeline's recency
+ * for eviction.
+ */
+interface StoredRowEntry extends RowDigest {
+  kind: ReplicaRowKind;
+  id: string;
+  recency: number;
+}
+
+// Rows are immutable once materialized, so a persist digests each one once.
+const rowDigestCache = new WeakMap<ReplicaRow, RowDigest>();
+
+// The count avoids the JS Buffer polyfill, which materialises the whole byte array just to
+// measure it.
 function utf8ByteLength(text: string): number {
   let bytes = 0;
   for (let index = 0; index < text.length; index += 1) {
@@ -938,12 +1069,197 @@ function utf8ByteLength(text: string): number {
   return bytes;
 }
 
-function rowBytes(row: ReplicaRow): number {
-  let bytes = rowBytesCache.get(row);
-  if (bytes === undefined) {
-    bytes = utf8ByteLength(row.payload);
-    rowBytesCache.set(row, bytes);
+// A 53-bit content hash (cyrb53). A false match would skip a changed write, so a row counts as
+// unchanged only with the same key, size and hash: about a 2^-53 chance per comparison of two
+// different payloads. It runs as its own loop because merging it into the byte count is slower.
+function contentHash(text: string): number {
+  let h1 = 0xdeadbeef;
+  let h2 = 0x41c6ce57;
+  for (let index = 0; index < text.length; index += 1) {
+    const code = text.charCodeAt(index);
+    h1 = Math.imul(h1 ^ code, 2654435761);
+    h2 = Math.imul(h2 ^ code, 1597334677);
   }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507);
+  h1 ^= Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507);
+  h2 ^= Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return 4294967296 * (2097151 & h2) + (h1 >>> 0);
+}
+
+function digestPayload(payload: string): RowDigest {
+  return { bytes: utf8ByteLength(payload), hash: contentHash(payload) };
+}
+
+function rowDigest(row: ReplicaRow): RowDigest {
+  let digest = rowDigestCache.get(row);
+  if (digest === undefined) {
+    digest = digestPayload(row.payload);
+    rowDigestCache.set(row, digest);
+  }
+  return digest;
+}
+
+// Rows are immutable once materialized, so a write keeps the rank its timeline value gave.
+const timelineRecencyCache = new WeakMap<ReplicaRow, number>();
+
+/** When a stored timeline item happened; anything else ranks oldest. */
+function itemRecency(item: unknown): number {
+  if (typeof item !== "object" || item === null || !("timestamp" in item)) return 0;
+  if (typeof item.timestamp !== "string") return 0;
+  const time = Date.parse(item.timestamp);
+  return Number.isNaN(time) ? 0 : time;
+}
+
+/** The opening quote of the JSON string whose closing quote is at `end`, or -1. */
+function openingQuote(payload: string, end: number): number {
+  let index = end;
+  while (index > 0) {
+    index = payload.lastIndexOf('"', index - 1);
+    if (index < 0) return -1;
+    let backslashes = 0;
+    while (payload.charCodeAt(index - 1 - backslashes) === 0x5c) backslashes += 1;
+    // Inside a string every quote is escaped, so the first unescaped one opens it.
+    if (backslashes % 2 === 0) return index;
+  }
+  return -1;
+}
+
+/**
+ * A timeline's eviction rank: when the last element of its `items` array happened, the same value
+ * a write takes from the timeline it stores, so a row ranks the same while this page runs as after
+ * a reload, whichever build wrote it. `items` is a stored timeline's only array member, so it is
+ * the last array that closes one level inside the payload. Walks back to it, stepping over strings
+ * and counting nesting, and parses only its last element; raw JSON inside an item (tool input and
+ * output, metadata, plugin data) is nested deeper and cannot be taken for it. A malformed or
+ * item-less timeline ranks oldest.
+ */
+function timelineRecency(payload: string): number {
+  let close = payload.length - 1;
+  while (close >= 0 && /\s/.test(payload[close])) close -= 1;
+  if (payload[close] !== "}") return 0;
+  const itemsEnd = previousAtLevel(payload, close - 1, "]");
+  if (itemsEnd < 0) return 0;
+  const elementStart = previousAtLevel(payload, itemsEnd - 1, ",[") + 1;
+  if (elementStart <= 0) return 0;
+  try {
+    return itemRecency(JSON.parse(payload.slice(elementStart, itemsEnd)));
+  } catch {
+    return 0;
+  }
+}
+
+/**
+ * Walks back from `from` within one level of nesting, stepping over strings and nested values,
+ * to the nearest of the `stops` characters at that level; -1 when it leaves the level first.
+ */
+function previousAtLevel(payload: string, from: number, stops: string): number {
+  let depth = 0;
+  for (let index = from; index >= 0; index -= 1) {
+    const char = payload[index];
+    if (char === '"') {
+      index = openingQuote(payload, index);
+    } else if (depth === 0 && stops.includes(char)) {
+      return index;
+    } else if (char === "}" || char === "]") {
+      depth += 1;
+    } else if (char === "{" || char === "[") {
+      if (depth === 0) return -1;
+      depth -= 1;
+    }
+  }
+  return -1;
+}
+
+function isDirectoryRecord(key: Pick<ReplicaRowKey, "kind" | "id">): boolean {
+  return key.kind === "checkpoint" && key.id === DIRECTORY_RECORD_ROW_ID;
+}
+
+/** The rows a directory record vouches for: every row but timelines and the record itself. */
+function isRecordedDirectoryRow(key: Pick<ReplicaRowKey, "kind" | "id">): boolean {
+  return key.kind !== "timeline" && !isDirectoryRecord(key);
+}
+
+// Code-unit order, which unlike localeCompare is the same in every runtime.
+function compareIds(left: string, right: string): number {
+  if (left === right) return 0;
+  return left < right ? -1 : 1;
+}
+
+type DirectoryRowsDigest = StoredDirectoryRecord["rows"];
+type DirectoryRowKind = keyof DirectoryRowsDigest;
+
+const DIRECTORY_ENTITY_KINDS = {
+  agents: "agent",
+  workspaces: "workspace",
+  projects: "project",
+} as const;
+
+/** Identifies one host's directory rows of each kind by each row's id, size and content hash. */
+function directoryRowsDigest(
+  rows: Iterable<RowDigest & { kind: ReplicaRowKind; id: string }>,
+): DirectoryRowsDigest {
+  const entries: Record<DirectoryRowKind, Array<readonly [string, number, number]>> = {
+    agent: [],
+    workspace: [],
+    project: [],
+    checkpoint: [],
+  };
+  for (const row of rows) {
+    if (isRecordedDirectoryRow(row)) {
+      entries[row.kind as DirectoryRowKind].push([row.id, row.bytes, row.hash]);
+    }
+  }
+  const digest = (kind: DirectoryRowKind) => {
+    const sorted = entries[kind].sort((left, right) => compareIds(left[0], right[0]));
+    return contentHash(JSON.stringify(sorted));
+  };
+  return {
+    agent: digest("agent"),
+    workspace: digest("workspace"),
+    project: digest("project"),
+    checkpoint: digest("checkpoint"),
+  };
+}
+
+function storedRowsDigest(rows: readonly ReplicaRow[]): DirectoryRowsDigest {
+  return directoryRowsDigest(
+    rows.map((row) => ({ kind: row.kind, id: row.id, ...digestPayload(row.payload) })),
+  );
+}
+
+/**
+ * The row kinds a host's directory record vouches for in `rows`: none without a record, or when
+ * the checkpoint row is not the one the record was written with.
+ */
+function vouchedRowKinds(
+  record: StoredDirectoryRecord | undefined,
+  rows: readonly ReplicaRow[],
+): Set<DirectoryRowKind> {
+  if (!record) return new Set();
+  const digest = storedRowsDigest(rows);
+  if (digest.checkpoint !== record.rows.checkpoint) return new Set();
+  const kinds = Object.keys(digest) as DirectoryRowKind[];
+  return new Set(kinds.filter((kind) => digest[kind] === record.rows[kind]));
+}
+
+/** Whether a host's stored rows are all those its directory record was written with. */
+function directoryRecordMatches(rows: readonly ReplicaRow[]): boolean {
+  const recordRow = rows.find(isDirectoryRecord);
+  if (!recordRow) return !rows.some(isRecordedDirectoryRow);
+  const record = StoredDirectoryRecordSchema.safeParse(parseJsonPayload(recordRow.payload));
+  return record.success && vouchedRowKinds(record.data, rows).size === 4;
+}
+
+function storedRowEntry(row: ReplicaRow, digest: RowDigest): StoredRowEntry {
+  const recency =
+    row.kind === "timeline" ? (timelineRecencyCache.get(row) ?? timelineRecency(row.payload)) : 0;
+  return { kind: row.kind, id: row.id, bytes: digest.bytes, hash: digest.hash, recency };
+}
+
+function sumRowBytes(rows: Iterable<RowDigest>): number {
+  let bytes = 0;
+  for (const row of rows) bytes += row.bytes;
   return bytes;
 }
 
@@ -962,12 +1278,23 @@ interface DirectoryReadAccumulator {
   workspaces: Map<string, WorkspaceDescriptor>;
   projects: Map<string, ProjectDescriptor>;
   checkpoint?: DirectoryCheckpoint;
+  fullAgents: Map<string, Agent>;
+  record?: StoredDirectoryRecord;
+}
+
+interface AgentResume {
+  cursor: DirectoryCursor;
+  agentIds: Set<string>;
 }
 
 interface PendingReplicaChanges {
   upserts: StructuredReplicaUpsert[];
   deletes: ReplicaRowKey[];
   baselines: Set<string>;
+  agentResumes: Set<string>;
+  // Each host's agent cursor as of these rows; a cursor set while they are written waits for
+  // the write that carries its own rows.
+  resumes: Map<string, AgentResume>;
 }
 
 function applyDirectoryRow(
@@ -977,9 +1304,9 @@ function applyDirectoryRow(
 ): void {
   switch (row.kind) {
     case "agent": {
-      const stored = parseStoredPayload(StoredAgentSchema, row.payload);
-      if (stored.snapshot.id !== row.id) throw new Error("Replica agent row id mismatch");
-      result.agents.set(row.id, deserializeAgent(serverId, stored));
+      const parsed = parseAgentRow(serverId, row);
+      result.agents.set(row.id, parsed.agent);
+      if (parsed.full) result.fullAgents.set(row.id, parsed.full);
       return;
     }
     case "workspace": {
@@ -995,6 +1322,10 @@ function applyDirectoryRow(
       return;
     }
     case "checkpoint":
+      if (row.id === DIRECTORY_RECORD_ROW_ID) {
+        result.record = parseStoredPayload(StoredDirectoryRecordSchema, row.payload);
+        return;
+      }
       if (row.id !== REPLICA_SINGLETON_ROW_ID) {
         throw new Error("Replica checkpoint row id mismatch");
       }
@@ -1003,6 +1334,41 @@ function applyDirectoryRow(
     default:
       return;
   }
+}
+
+/** The read with only the cursors whose rows the directory record vouches for. */
+function withVouchedCursors(
+  read: Omit<DirectoryReadAccumulator, "fullAgents" | "record">,
+  vouched: ReadonlySet<DirectoryRowKind>,
+  agentResume: CachedAgentResume | undefined,
+): CachedDirectory {
+  const { checkpoint, ...directory } = read;
+  let cursors: DirectoryCheckpoint | undefined;
+  if (checkpoint && vouched.has("checkpoint")) {
+    cursors = { ...checkpoint };
+    for (const [entity, kind] of Object.entries(DIRECTORY_ENTITY_KINDS)) {
+      if (!vouched.has(kind)) delete cursors[entity as keyof DirectoryCheckpoint];
+    }
+  }
+  return {
+    ...directory,
+    ...(cursors ? { checkpoint: cursors } : {}),
+    ...(agentResume ? { agentResume } : {}),
+  };
+}
+
+/**
+ * The saved agent cursor and its agents, when the record vouches for the rows read and every
+ * agent row is complete.
+ */
+function resumableAgents(
+  rows: readonly ReplicaRow[],
+  fullAgents: Map<string, Agent>,
+  record: StoredDirectoryRecord,
+): CachedAgentResume | undefined {
+  if (!record.agents) return undefined;
+  if (rows.some((row) => row.kind === "agent" && !fullAgents.has(row.id))) return undefined;
+  return { cursor: record.agents, agents: fullAgents };
 }
 
 function directoryEntityForRow(row: ReplicaRow): keyof DirectoryCheckpoint | undefined {
@@ -1030,13 +1396,27 @@ function matchesReplicaRead(read: ReplicaRead, row: ReplicaRowKey): boolean {
 export class ReplicaCache {
   private readonly activeServerIds = new Set<string>();
   private readonly activeReads = new Set<ReplicaRead>();
-  private readonly storedRows = new Map<string, Map<string, ReplicaRow>>();
+  // Per host, what lists the chats its viewer holds in memory.
+  private readonly timelinesInUse = new Map<string, () => Iterable<string>>();
+  private readonly storedRows = new Map<string, Map<string, StoredRowEntry>>();
   private readonly hostBytes = new Map<string, number>();
   private readonly hostWriteOrder = new Map<string, true>();
   private pendingUpserts = new Map<string, StructuredReplicaUpsert>();
   private pendingDeletes = new Map<string, ReplicaRowKey>();
   private pendingBaselines = new Set<string>();
+  // The hosts whose baseline the write in flight carries.
+  private baselinesInFlight: ReadonlySet<string> = new Set();
+  // Per host, the agent cursor its agent rows describe and the agents it covers. Every write of
+  // an agent row rewrites the cursor's row with it; `pendingAgentResumes` marks a changed cursor.
+  private readonly agentResumes = new Map<string, AgentResume>();
+  private pendingAgentResumes = new Set<string>();
   private readonly invalidatedHosts = new Set<string>();
+  // Hosts whose stored directory no record vouched for when the index loaded: the next write
+  // deletes their cursors.
+  private readonly unvouchedHosts = new Set<string>();
+  // For each write in flight, the hosts removed (null) or renamed since it began, so the index
+  // follows its rows to where the queued deleteHost or renameHost leaves them.
+  private readonly hostMoves = new Set<Map<string, string | null>>();
   private readonly maxBytes: number;
   private totalBytes = 0;
   private persistTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1059,9 +1439,7 @@ export class ReplicaCache {
     const row = rows[0];
     if (!row) return undefined;
     try {
-      const stored = parseStoredPayload(StoredAgentSchema, row.payload);
-      if (stored.snapshot.id !== row.id) throw new Error("Replica agent row id mismatch");
-      return deserializeAgent(serverId, stored);
+      return parseAgentRow(serverId, row).agent;
     } catch {
       await this.deleteInvalidRow(row);
       return undefined;
@@ -1102,6 +1480,7 @@ export class ReplicaCache {
       agents: new Map(),
       workspaces: new Map(),
       projects: new Map(),
+      fullAgents: new Map(),
     };
     const invalidEntities = new Set<keyof DirectoryCheckpoint>();
     const invalidRows: ReplicaRow[] = [];
@@ -1118,10 +1497,25 @@ export class ReplicaCache {
       result.checkpoint = { ...result.checkpoint };
       for (const entity of invalidEntities) delete result.checkpoint[entity];
     }
-    if (invalidRows.length > 0) {
-      await this.repairInvalidDirectoryRows(serverId, invalidRows, result.checkpoint);
+    const { fullAgents, record, ...read } = result;
+    const vouched = vouchedRowKinds(record, rows);
+    // An invalid agent row is not complete, so it also rules a resume out.
+    const agentResume = vouched.has("agent")
+      ? resumableAgents(rows, fullAgents, record!)
+      : undefined;
+    // Cursors describe the rows they were written with; rows that changed apart from them, or
+    // were stored by an older build, are painted but read again in full.
+    const directory = withVouchedCursors(read, vouched, agentResume);
+    const unvouchedCursor = Object.entries(DIRECTORY_ENTITY_KINDS).some(
+      ([entity, kind]) =>
+        vouched.has("checkpoint") &&
+        !vouched.has(kind) &&
+        read.checkpoint?.[entity as keyof DirectoryCheckpoint],
+    );
+    if (invalidRows.length > 0 || unvouchedCursor) {
+      await this.repairInvalidDirectoryRows(serverId, rows, invalidRows, directory, record);
     }
-    return result;
+    return directory;
   }
 
   async readTimeline(serverId: string, agentId: string): Promise<CachedTimeline | undefined> {
@@ -1175,73 +1569,58 @@ export class ReplicaCache {
   }
 
   private async deleteInvalidRow(row: ReplicaRow): Promise<void> {
-    const invalidEntity = directoryEntityForRow(row);
-    if (!invalidEntity) {
-      const changes = { upserts: [], deletes: [row] } satisfies ReplicaRowChanges;
-      await this.queueOperation(async () => {
-        await this.rowStore.apply(changes);
-        this.applyStoredChanges(changes);
-      });
+    if (directoryEntityForRow(row)) {
+      // A directory read repairs the row with its cursor and keeps the directory record in step.
+      await this.readDirectory(row.serverId);
       return;
     }
-
-    const checkpointRow = (
-      await this.readRows(row.serverId, ["checkpoint"], [REPLICA_SINGLETON_ROW_ID])
-    )[0];
-    let checkpoint: DirectoryCheckpoint | undefined;
-    if (checkpointRow) {
-      try {
-        checkpoint = deserializeDirectoryCheckpoint(checkpointRow.payload);
-        checkpoint = { ...checkpoint };
-        delete checkpoint[invalidEntity];
-      } catch {
-        checkpoint = undefined;
-      }
-    }
-    const changes: ReplicaRowChanges = {
-      deletes: [row, ...(checkpointRow && !checkpoint ? [checkpointRow] : [])],
-      upserts:
-        checkpointRow && checkpoint
-          ? [
-              {
-                serverId: row.serverId,
-                kind: "checkpoint",
-                id: REPLICA_SINGLETON_ROW_ID,
-                payload: JSON.stringify(serializeDirectoryCheckpoint(checkpoint)),
-              },
-            ]
-          : [],
-    };
-    await this.queueOperation(async () => {
-      await this.rowStore.apply(changes);
-      this.applyStoredChanges(changes);
-    });
+    const changes = { upserts: [], deletes: [row] } satisfies ReplicaRowChanges;
+    await this.queueOperation(() => this.applyTracked(changes));
   }
 
+  /**
+   * Deletes the invalid rows a directory read found and rewrites the checkpoint without the
+   * cursors it could not keep. When the directory record vouched for the rows read, it is
+   * rewritten for the rows this leaves, so the kept cursors stay vouched for; otherwise it is
+   * deleted.
+   */
   private async repairInvalidDirectoryRows(
     serverId: string,
+    rows: readonly ReplicaRow[],
     invalidRows: ReplicaRow[],
-    checkpoint: DirectoryCheckpoint | undefined,
+    directory: CachedDirectory,
+    record: StoredDirectoryRecord | undefined,
   ): Promise<void> {
-    const checkpointWasInvalid = invalidRows.some((row) => row.kind === "checkpoint");
-    const changes: ReplicaRowChanges = {
-      deletes: invalidRows,
-      upserts:
-        checkpoint !== undefined && !checkpointWasInvalid
-          ? [
-              {
-                serverId,
-                kind: "checkpoint",
-                id: REPLICA_SINGLETON_ROW_ID,
-                payload: JSON.stringify(serializeDirectoryCheckpoint(checkpoint)),
-              },
-            ]
-          : [],
-    };
-    await this.queueOperation(async () => {
-      await this.rowStore.apply(changes);
-      this.applyStoredChanges(changes);
-    });
+    const checkpointWasInvalid = invalidRows.some(
+      (row) => row.kind === "checkpoint" && row.id === REPLICA_SINGLETON_ROW_ID,
+    );
+    const upserts: ReplicaRow[] =
+      directory.checkpoint !== undefined && !checkpointWasInvalid
+        ? [
+            {
+              serverId,
+              kind: "checkpoint",
+              id: REPLICA_SINGLETON_ROW_ID,
+              payload: JSON.stringify(serializeDirectoryCheckpoint(directory.checkpoint)),
+            },
+          ]
+        : [];
+    const deletes: ReplicaRowKey[] = [...invalidRows];
+    const recordKey = { serverId, kind: "checkpoint" as const, id: DIRECTORY_RECORD_ROW_ID };
+    if (record && vouchedRowKinds(record, rows).has("checkpoint")) {
+      const removed = new Set([...deletes, ...upserts].map(rowKey));
+      const remaining = [...rows.filter((row) => !removed.has(rowKey(row))), ...upserts];
+      const next: StoredDirectoryRecord = {
+        version: 1,
+        rows: storedRowsDigest(remaining),
+        ...(directory.agentResume ? { agents: directory.agentResume.cursor } : {}),
+      };
+      upserts.push({ ...recordKey, payload: JSON.stringify(next) });
+    } else if (rows.some(isDirectoryRecord)) {
+      deletes.push(recordKey);
+    }
+    const changes: ReplicaRowChanges = { deletes, upserts };
+    await this.queueOperation(() => this.applyTracked(changes));
   }
 
   commitDirectoryMutations(
@@ -1250,8 +1629,21 @@ export class ReplicaCache {
     checkpoint?: DirectoryCheckpoint,
   ): void {
     if (!this.activeServerIds.has(serverId)) return;
-    if (this.invalidatedHosts.has(serverId)) return;
+    // A host that is not vouched for takes directory changes only over a baseline queued or being
+    // written for it, which the record then stores with the agent cursor these changes moved.
+    if (
+      this.invalidatedHosts.has(serverId) &&
+      !this.pendingBaselines.has(serverId) &&
+      !this.baselinesInFlight.has(serverId)
+    ) {
+      return;
+    }
+    const resume = this.agentResumes.get(serverId);
     for (const mutation of mutations) {
+      if (resume && mutation.kind === "agent") {
+        if (mutation.type === "delete") resume.agentIds.delete(mutation.id);
+        else resume.agentIds.add(mutation.id);
+      }
       if (mutation.type === "delete") {
         this.queueEntityDelete(serverId, mutation.kind, mutation.id);
       } else {
@@ -1285,6 +1677,9 @@ export class ReplicaCache {
       if (row.serverId === serverId && row.kind !== "timeline") this.pendingDeletes.delete(key);
     }
     this.pendingBaselines.add(serverId);
+    // The baseline deletes every other agent row, so a kept cursor now covers only these.
+    const resume = this.agentResumes.get(serverId);
+    if (resume) resume.agentIds = new Set(directory.agents.keys());
     for (const [id, value] of directory.agents) {
       this.queueUpsert({ serverId, kind: "agent", id, value });
     }
@@ -1305,6 +1700,35 @@ export class ReplicaCache {
     this.schedulePersist();
   }
 
+  /**
+   * Saves the agent cursor with the agent rows already committed for this host, in the same
+   * transaction: `agentIds` are the agents it covers, and any other stored agent row is deleted
+   * with it. Null removes it, so the next load reads every agent.
+   */
+  setAgentResume(
+    serverId: string,
+    cursor: DirectoryCursor | null,
+    agentIds: Iterable<string> = [],
+  ): void {
+    if (!this.activeServerIds.has(serverId)) return;
+    if (cursor) this.agentResumes.set(serverId, { cursor, agentIds: new Set(agentIds) });
+    else this.agentResumes.delete(serverId);
+    this.invalidateHostReads(serverId, ["agent", "checkpoint"]);
+    this.pendingAgentResumes.add(serverId);
+    this.schedulePersist();
+  }
+
+  /**
+   * Keeps the timelines of the chats `list` names, those a host's viewer holds in memory, until
+   * every other timeline is evicted. Returns what stops it.
+   */
+  trackTimelinesInUse(serverId: string, list: () => Iterable<string>): () => void {
+    this.timelinesInUse.set(serverId, list);
+    return () => {
+      if (this.timelinesInUse.get(serverId) === list) this.timelinesInUse.delete(serverId);
+    };
+  }
+
   commitTimeline(serverId: string, agentId: string, timeline: CachedTimeline): void {
     if (!this.activeServerIds.has(serverId)) return;
     if (timeline.agentId !== agentId) throw new Error("Timeline cache key does not match payload");
@@ -1320,25 +1744,29 @@ export class ReplicaCache {
     this.activeServerIds.clear();
     for (const serverId of next) this.activeServerIds.add(serverId);
     for (const serverId of removed) {
+      this.recordHostMove(serverId, null);
       this.removeStoredHost(serverId);
       this.dropPendingHostChanges(serverId);
+      this.agentResumes.delete(serverId);
       this.invalidatedHosts.delete(serverId);
+      this.unvouchedHosts.delete(serverId);
       this.queueOperation(() => this.rowStore.deleteHost(serverId));
     }
   }
 
   reconcileServerId(oldServerId: string, newServerId: string): void {
+    this.recordHostMove(oldServerId, newServerId);
     this.invalidateHostReads(oldServerId);
     this.invalidateHostReads(newServerId);
     const rows = this.storedRows.get(oldServerId);
     if (rows) {
-      const newRows = this.storedRows.get(newServerId) ?? new Map<string, ReplicaRow>();
+      const newRows = this.storedRows.get(newServerId) ?? new Map<string, StoredRowEntry>();
       this.totalBytes -=
         (this.hostBytes.get(oldServerId) ?? 0) + (this.hostBytes.get(newServerId) ?? 0);
       this.storedRows.delete(oldServerId);
-      for (const [key, row] of rows) newRows.set(key, { ...row, serverId: newServerId });
+      for (const [key, row] of rows) newRows.set(key, row);
       this.storedRows.set(newServerId, newRows);
-      const bytes = [...newRows.values()].reduce((sum, row) => sum + rowBytes(row), 0);
+      const bytes = sumRowBytes(newRows.values());
       this.hostBytes.delete(oldServerId);
       this.hostBytes.set(newServerId, bytes);
       this.totalBytes += bytes;
@@ -1346,6 +1774,9 @@ export class ReplicaCache {
       this.touchHost(newServerId);
     }
     this.renamePendingHostChanges(oldServerId, newServerId);
+    const resume = this.agentResumes.get(oldServerId);
+    this.agentResumes.delete(oldServerId);
+    if (resume) this.agentResumes.set(newServerId, resume);
     if (this.activeServerIds.delete(oldServerId)) this.activeServerIds.add(newServerId);
     this.queueOperation(() => this.rowStore.renameHost(oldServerId, newServerId));
   }
@@ -1375,28 +1806,62 @@ export class ReplicaCache {
       .catch(() => undefined)
       .then(async () => {
         const pending = this.drainPendingChanges();
+        this.baselinesInFlight = new Set(pending.baselines);
+        const moves = this.trackHostMoves();
+        const unvouched = new Set<string>();
         try {
           await this.prepareStore();
+          // An index loaded for this write is the store as it is; a kept one may have drifted.
+          const indexLoaded = this.storedIndexPromise !== null;
           await this.ensureStoredIndex();
+          for (const serverId of this.unvouchedHosts) unvouched.add(serverId);
+          this.unvouchedHosts.clear();
+          if (indexLoaded) await this.verifyStoredDirectories(pending, moves, unvouched);
+          this.dropInvalidatedDirectoryChanges(pending);
           const changes = this.materializePendingChanges(pending);
-          const { changes: boundedChanges, evicted } = await this.fitChangesToBudget(changes);
-          // Unchanged refreshes still participate in eviction priority and bookkeeping.
-          // Deduplicate only the physical write after fitting the full logical changes.
+          for (const serverId of unvouched) {
+            if (!this.activeServerIds.has(serverId) || pending.baselines.has(serverId)) continue;
+            for (const id of [REPLICA_SINGLETON_ROW_ID, DIRECTORY_RECORD_ROW_ID]) {
+              changes.deletes.push({ serverId, kind: "checkpoint", id });
+            }
+          }
+          this.appendDirectoryRecords(changes, pending);
+          const {
+            changes: boundedChanges,
+            evictions,
+            evicted,
+          } = await this.fitChangesToBudget(changes);
+          // Unchanged refreshes still participate in the budget and bookkeeping. Deduplicate only
+          // the physical write after fitting the full logical changes.
           const upserts = boundedChanges.upserts.filter((row) => {
             const stored = this.storedRows.get(row.serverId)?.get(rowKey(row));
-            return stored?.payload !== row.payload;
+            const digest = rowDigest(row);
+            return stored?.bytes !== digest.bytes || stored.hash !== digest.hash;
           });
-          if (upserts.length > 0 || boundedChanges.deletes.length > 0) {
-            await this.rowStore.apply({ upserts, deletes: boundedChanges.deletes });
+          // Evicted rows leave in the same transaction, so a reader sees each one whole or absent.
+          const deletes = [...boundedChanges.deletes, ...evictions];
+          if (upserts.length > 0 || deletes.length > 0) {
+            await this.rowStore.apply({ upserts, deletes });
           }
-          this.applyStoredChanges(boundedChanges);
+          this.applyStoredChanges(remapHostChanges(boundedChanges, moves));
+          this.forgetStoredRows(
+            remapHostChanges({ upserts: [], deletes: evictions }, moves).deletes,
+          );
           for (const serverId of pending.baselines) {
-            if (!evicted.has(serverId)) this.invalidatedHosts.delete(serverId);
+            if (!evicted.has(serverId) && !moves.has(serverId)) {
+              this.invalidatedHosts.delete(serverId);
+            }
           }
         } catch {
-          this.restorePendingChanges(pending);
+          for (const serverId of unvouched) {
+            if (this.activeServerIds.has(serverId)) this.unvouchedHosts.add(serverId);
+          }
+          this.restorePendingChanges(pending, moves);
           if (this.hasPendingChanges()) this.schedulePersist();
           return false;
+        } finally {
+          this.baselinesInFlight = new Set();
+          this.hostMoves.delete(moves);
         }
         return true;
       });
@@ -1428,13 +1893,16 @@ export class ReplicaCache {
 
   private hasPendingChanges(): boolean {
     return (
-      this.pendingUpserts.size > 0 || this.pendingDeletes.size > 0 || this.pendingBaselines.size > 0
+      this.pendingUpserts.size > 0 ||
+      this.pendingDeletes.size > 0 ||
+      this.pendingBaselines.size > 0 ||
+      this.pendingAgentResumes.size > 0
     );
   }
 
   private hasPendingReadChanges(read: ReplicaRead): boolean {
     if (
-      this.pendingBaselines.has(read.serverId) &&
+      (this.pendingBaselines.has(read.serverId) || this.pendingAgentResumes.has(read.serverId)) &&
       read.kinds.some((kind) => kind !== "timeline")
     ) {
       return true;
@@ -1463,7 +1931,7 @@ export class ReplicaCache {
   }
 
   private hasPendingHostChanges(serverId: string): boolean {
-    if (this.pendingBaselines.has(serverId)) return true;
+    if (this.pendingBaselines.has(serverId) || this.pendingAgentResumes.has(serverId)) return true;
     for (const row of this.pendingUpserts.values()) {
       if (row.serverId === serverId) return true;
     }
@@ -1478,10 +1946,18 @@ export class ReplicaCache {
       upserts: [...this.pendingUpserts.values()],
       deletes: [...this.pendingDeletes.values()],
       baselines: this.pendingBaselines,
+      agentResumes: this.pendingAgentResumes,
+      resumes: new Map(
+        [...this.agentResumes].map(([serverId, resume]) => [
+          serverId,
+          { cursor: resume.cursor, agentIds: new Set(resume.agentIds) },
+        ]),
+      ),
     };
     this.pendingUpserts = new Map();
     this.pendingDeletes = new Map();
     this.pendingBaselines = new Set();
+    this.pendingAgentResumes = new Set();
     return changes;
   }
 
@@ -1499,7 +1975,8 @@ export class ReplicaCache {
       );
       for (const row of this.storedRows.get(serverId)?.values() ?? []) {
         if (row.kind !== "timeline" && !replacementKeys.has(rowKey(row))) {
-          deletes.set(pendingRowKey(row), row);
+          const key = { serverId, kind: row.kind, id: row.id };
+          deletes.set(pendingRowKey(key), key);
         }
       }
     }
@@ -1518,10 +1995,14 @@ export class ReplicaCache {
       case "project":
         value = serializeProject(upsert.value);
         break;
-      case "timeline":
-        value = serializeTimeline(upsert.value);
-        if (!value) return null;
-        break;
+      case "timeline": {
+        const timeline = serializeTimeline(upsert.value);
+        if (!timeline) return null;
+        const { serverId, kind, id } = upsert;
+        const row = { serverId, kind, id, payload: JSON.stringify(timeline) };
+        timelineRecencyCache.set(row, itemRecency(timeline.items.at(-1)));
+        return row;
+      }
       case "checkpoint":
         value = serializeDirectoryCheckpoint(upsert.value);
         break;
@@ -1534,29 +2015,194 @@ export class ReplicaCache {
     };
   }
 
-  private restorePendingChanges(changes: PendingReplicaChanges): void {
-    for (const serverId of changes.baselines) {
-      if (this.activeServerIds.has(serverId)) this.pendingBaselines.add(serverId);
+  /**
+   * Rewrites each host's directory record in the transaction that changes its directory rows, with
+   * a digest of the rows that transaction leaves and the agent cursor. Stored agent rows the cursor
+   * does not cover are deleted with it; if a covered agent has no row, the cursor is dropped.
+   */
+  private appendDirectoryRecords(changes: ReplicaRowChanges, pending: PendingReplicaChanges): void {
+    const serverIds = new Set(pending.agentResumes);
+    for (const key of [...changes.upserts, ...changes.deletes]) {
+      if (isRecordedDirectoryRow(key)) serverIds.add(key.serverId);
+    }
+    for (const serverId of serverIds) {
+      if (!this.activeServerIds.has(serverId)) continue;
+      // A host that is not vouched for writes no directory rows until its next baseline.
+      if (this.invalidatedHosts.has(serverId) && !pending.baselines.has(serverId)) continue;
+      const recordKey = { serverId, kind: "checkpoint" as const, id: DIRECTORY_RECORD_ROW_ID };
+      const withoutKey = (key: ReplicaRowKey) => (row: ReplicaRowKey) =>
+        pendingRowKey(row) !== pendingRowKey(key);
+      changes.upserts = changes.upserts.filter(withoutKey(recordKey));
+      changes.deletes = changes.deletes.filter(withoutKey(recordKey));
+      const rows = this.projectDirectoryRows(serverId, changes);
+      const resume = pending.resumes.get(serverId);
+      if (resume) {
+        for (const [key, row] of rows) {
+          if (row.kind !== "agent" || resume.agentIds.has(row.id)) continue;
+          const agentKey = { serverId, kind: "agent" as const, id: row.id };
+          changes.upserts = changes.upserts.filter(withoutKey(agentKey));
+          changes.deletes.push(agentKey);
+          rows.delete(key);
+        }
+        if (![...resume.agentIds].every((id) => rows.has(rowKey({ kind: "agent", id })))) {
+          pending.resumes.delete(serverId);
+          if (this.agentResumes.get(serverId)?.cursor === resume.cursor) {
+            this.agentResumes.delete(serverId);
+          }
+        }
+      }
+      if (rows.size === 0) {
+        if (this.storedRows.get(serverId)?.has(rowKey(recordKey))) changes.deletes.push(recordKey);
+        continue;
+      }
+      const cursor = pending.resumes.get(serverId)?.cursor;
+      const record: StoredDirectoryRecord = {
+        version: 1,
+        rows: directoryRowsDigest(rows.values()),
+        ...(cursor ? { agents: cursor } : {}),
+      };
+      changes.upserts.push({ ...recordKey, payload: JSON.stringify(record) });
+    }
+  }
+
+  /** The digests of one host's directory rows once `changes` are applied. */
+  private projectDirectoryRows(
+    serverId: string,
+    changes: ReplicaRowChanges,
+  ): Map<string, RowDigest & { kind: ReplicaRowKind; id: string }> {
+    const rows = new Map<string, RowDigest & { kind: ReplicaRowKind; id: string }>();
+    for (const [key, row] of this.storedRows.get(serverId) ?? []) {
+      if (isRecordedDirectoryRow(row)) rows.set(key, row);
     }
     for (const key of changes.deletes) {
-      const pendingKey = pendingRowKey(key);
-      if (
-        this.activeServerIds.has(key.serverId) &&
-        !this.pendingUpserts.has(pendingKey) &&
-        !this.pendingDeletes.has(pendingKey)
-      ) {
-        this.queueDelete(key);
-      }
+      if (key.serverId === serverId) rows.delete(rowKey(key));
     }
     for (const row of changes.upserts) {
-      const pendingKey = pendingRowKey(row);
-      if (
-        this.activeServerIds.has(row.serverId) &&
-        !this.pendingUpserts.has(pendingKey) &&
-        !this.pendingDeletes.has(pendingKey)
-      ) {
-        this.queueUpsert(row);
+      if (row.serverId === serverId && isRecordedDirectoryRow(row)) {
+        rows.set(rowKey(row), { kind: row.kind, id: row.id, ...rowDigest(row) });
       }
+    }
+    return rows;
+  }
+
+  /**
+   * Before a write changes a host's directory rows, checks that the store still holds the
+   * directory record this cache last wrote or loaded. If another tab rewrote or deleted them, the
+   * host's index is read again and, unless this write replaces its whole directory, the host is
+   * not vouched for until its next baseline: its pending directory changes are dropped and its
+   * cursors deleted, as after a wipe.
+   */
+  private async verifyStoredDirectories(
+    pending: PendingReplicaChanges,
+    moves: ReadonlyMap<string, string | null>,
+    unvouched: Set<string>,
+  ): Promise<void> {
+    const serverIds = new Set([...pending.baselines, ...pending.agentResumes]);
+    for (const key of [...pending.upserts, ...pending.deletes]) {
+      if (isRecordedDirectoryRow(key)) serverIds.add(key.serverId);
+    }
+    for (const serverId of serverIds) {
+      if (this.invalidatedHosts.has(serverId) && !pending.baselines.has(serverId)) continue;
+      const recordKey = { kind: "checkpoint" as const, id: DIRECTORY_RECORD_ROW_ID };
+      const stored = (await this.rowStore.read(serverId, ["checkpoint"], [recordKey.id]))[0];
+      if (!this.activeServerIds.has(serverId) || moves.has(serverId)) continue;
+      const indexed = this.storedRows.get(serverId)?.get(rowKey(recordKey));
+      const digest = stored ? digestPayload(stored.payload) : undefined;
+      if (digest?.bytes === indexed?.bytes && digest?.hash === indexed?.hash) continue;
+      const rows = await this.rowStore.read(serverId, [
+        "agent",
+        "workspace",
+        "project",
+        "checkpoint",
+      ]);
+      if (!this.activeServerIds.has(serverId) || moves.has(serverId)) continue;
+      this.reloadHostDirectoryIndex(serverId, rows);
+      if (pending.baselines.has(serverId)) continue;
+      this.invalidatedHosts.add(serverId);
+      this.agentResumes.delete(serverId);
+      pending.resumes.delete(serverId);
+      unvouched.add(serverId);
+    }
+  }
+
+  /** Replaces one host's indexed directory rows with those the store holds. */
+  private reloadHostDirectoryIndex(serverId: string, rows: readonly ReplicaRow[]): void {
+    const entries = new Map(this.storedRows.get(serverId));
+    for (const [key, entry] of entries) if (entry.kind !== "timeline") entries.delete(key);
+    for (const row of rows) {
+      entries.set(rowKey(row), storedRowEntry(row, digestPayload(row.payload)));
+    }
+    this.removeStoredHost(serverId);
+    if (entries.size === 0) return;
+    const bytes = sumRowBytes(entries.values());
+    this.storedRows.set(serverId, entries);
+    this.hostBytes.set(serverId, bytes);
+    this.totalBytes += bytes;
+    this.touchHost(serverId);
+  }
+
+  /**
+   * Leaves out the directory changes of hosts that are not vouched for, such as those wiped while
+   * the changes were queued: only a baseline writes their directory again.
+   */
+  private dropInvalidatedDirectoryChanges(pending: PendingReplicaChanges): void {
+    const dropped = (key: ReplicaRowKey) =>
+      key.kind !== "timeline" &&
+      this.invalidatedHosts.has(key.serverId) &&
+      !pending.baselines.has(key.serverId);
+    pending.upserts = pending.upserts.filter((row) => !dropped(row));
+    pending.deletes = pending.deletes.filter((key) => !dropped(key));
+  }
+
+  private trackHostMoves(): Map<string, string | null> {
+    const moves = new Map<string, string | null>();
+    this.hostMoves.add(moves);
+    return moves;
+  }
+
+  private recordHostMove(from: string, to: string | null): void {
+    for (const moves of this.hostMoves) {
+      for (const [origin, current] of moves) if (current === from) moves.set(origin, to);
+      if (!moves.has(from)) moves.set(from, to);
+    }
+  }
+
+  private async applyTracked(changes: ReplicaRowChanges): Promise<void> {
+    const moves = this.trackHostMoves();
+    try {
+      await this.rowStore.apply(changes);
+      this.applyStoredChanges(remapHostChanges(changes, moves));
+    } finally {
+      this.hostMoves.delete(moves);
+    }
+  }
+
+  private restorePendingChanges(
+    changes: PendingReplicaChanges,
+    moves: ReadonlyMap<string, string | null>,
+  ): void {
+    // A host removed or renamed while the write ran dropped its queued changes with it.
+    const restores = (serverId: string) =>
+      this.activeServerIds.has(serverId) && !moves.has(serverId);
+    // A baseline queued while the write ran replaces the directory rows it carried, as
+    // `replaceDirectoryBaseline` replaces queued ones; their timelines still go back.
+    const replaced = new Set(this.pendingBaselines);
+    const restoresRow = (key: ReplicaRowKey) =>
+      restores(key.serverId) &&
+      (key.kind === "timeline" || !replaced.has(key.serverId)) &&
+      !this.pendingUpserts.has(pendingRowKey(key)) &&
+      !this.pendingDeletes.has(pendingRowKey(key));
+    for (const serverId of changes.baselines) {
+      if (restores(serverId)) this.pendingBaselines.add(serverId);
+    }
+    for (const serverId of changes.agentResumes) {
+      if (restores(serverId)) this.pendingAgentResumes.add(serverId);
+    }
+    for (const key of changes.deletes) {
+      if (restoresRow(key)) this.queueDelete(key);
+    }
+    for (const row of changes.upserts) {
+      if (restoresRow(row)) this.queueUpsert(row);
     }
   }
 
@@ -1567,17 +2213,17 @@ export class ReplicaCache {
       const previous = rows?.get(rowKey(key));
       if (previous) {
         rows?.delete(rowKey(key));
-        this.adjustHostBytes(key.serverId, -rowBytes(previous));
+        this.adjustHostBytes(key.serverId, -previous.bytes);
       }
       touchedServerIds.add(key.serverId);
     }
     for (const row of changes.upserts) {
-      const rows = this.storedRows.get(row.serverId) ?? new Map<string, ReplicaRow>();
+      const rows = this.storedRows.get(row.serverId) ?? new Map<string, StoredRowEntry>();
       const previous = rows.get(rowKey(row));
-      const previousBytes = previous ? rowBytes(previous) : 0;
-      rows.set(rowKey(row), row);
+      const entry = storedRowEntry(row, rowDigest(row));
+      rows.set(rowKey(row), entry);
       this.storedRows.set(row.serverId, rows);
-      this.adjustHostBytes(row.serverId, rowBytes(row) - previousBytes);
+      this.adjustHostBytes(row.serverId, entry.bytes - (previous?.bytes ?? 0));
       touchedServerIds.add(row.serverId);
     }
     for (const serverId of touchedServerIds) {
@@ -1586,6 +2232,18 @@ export class ReplicaCache {
       } else {
         this.touchHost(serverId);
       }
+    }
+  }
+
+  /** Drops evicted rows from the index without counting their hosts as recently written. */
+  private forgetStoredRows(keys: readonly ReplicaRowKey[]): void {
+    for (const key of keys) {
+      const rows = this.storedRows.get(key.serverId);
+      const previous = rows?.get(rowKey(key));
+      if (!rows || !previous) continue;
+      rows.delete(rowKey(key));
+      this.adjustHostBytes(key.serverId, -previous.bytes);
+      if (rows.size === 0) this.removeStoredHost(key.serverId);
     }
   }
 
@@ -1599,14 +2257,16 @@ export class ReplicaCache {
     this.hostWriteOrder.set(serverId, true);
   }
 
-  private async fitChangesToBudget(
-    changes: ReplicaRowChanges,
-  ): Promise<{ changes: ReplicaRowChanges; evicted: Set<string> }> {
+  private async fitChangesToBudget(changes: ReplicaRowChanges): Promise<{
+    changes: ReplicaRowChanges;
+    evictions: ReplicaRowKey[];
+    evicted: Set<string>;
+  }> {
     const touchedServerIds = new Set<string>();
     for (const key of changes.deletes) touchedServerIds.add(key.serverId);
     for (const row of changes.upserts) touchedServerIds.add(row.serverId);
 
-    const projectedRows = new Map<string, Map<string, ReplicaRow>>();
+    const projectedRows = new Map<string, Map<string, StoredRowEntry>>();
     const projectedBytes = new Map(this.hostBytes);
     for (const serverId of touchedServerIds) {
       projectedRows.set(serverId, new Map(this.storedRows.get(serverId)));
@@ -1615,20 +2275,29 @@ export class ReplicaCache {
       projectedRows.get(key.serverId)?.delete(rowKey(key));
     }
     for (const row of changes.upserts) {
-      projectedRows.get(row.serverId)?.set(rowKey(row), row);
+      projectedRows.get(row.serverId)?.set(rowKey(row), storedRowEntry(row, rowDigest(row)));
     }
     for (const [serverId, rows] of projectedRows) {
-      projectedBytes.set(
-        serverId,
-        [...rows.values()].reduce((sum, row) => sum + rowBytes(row), 0),
+      projectedBytes.set(serverId, sumRowBytes(rows.values()));
+    }
+
+    let projectedTotal = [...projectedBytes.values()].reduce((sum, bytes) => sum + bytes, 0);
+    const evictedTimelines = new Map<string, ReplicaRowKey>();
+    if (projectedTotal > this.maxBytes) {
+      projectedTotal = this.evictOldestTimelines(
+        projectedRows,
+        projectedBytes,
+        projectedTotal,
+        evictedTimelines,
       );
     }
 
+    // Directory rows and their checkpoint are only coherent together, so a host that still does
+    // not fit is wiped whole as a last resort: hosts not being written first, oldest first.
     const writeOrder = [...this.hostWriteOrder.keys()].filter(
       (serverId) => !touchedServerIds.has(serverId),
     );
     writeOrder.push(...touchedServerIds);
-    let projectedTotal = [...projectedBytes.values()].reduce((sum, bytes) => sum + bytes, 0);
     const evicted = new Set<string>();
     while (projectedTotal > this.maxBytes) {
       const serverId = writeOrder.shift();
@@ -1638,17 +2307,76 @@ export class ReplicaCache {
       projectedBytes.delete(serverId);
       evicted.add(serverId);
       this.invalidatedHosts.add(serverId);
+      // A baseline queued since this write began replaces the host whole, so its queued changes
+      // stay: the next write stores them together, or wipes the host again if they do not fit.
+      // Changes queued over this write's own baseline stay too: if the write fails, they go back
+      // over it; otherwise the next write drops them with the host still not vouched for.
+      if (!this.pendingBaselines.has(serverId) && !this.baselinesInFlight.has(serverId)) {
+        this.dropPendingDirectoryChanges(serverId);
+      }
       if (this.storedRows.has(serverId)) await this.rowStore.deleteHost(serverId);
       this.removeStoredHost(serverId);
     }
 
     return {
       changes: {
-        upserts: changes.upserts.filter((row) => !evicted.has(row.serverId)),
+        upserts: changes.upserts.filter(
+          (row) => !evicted.has(row.serverId) && !evictedTimelines.has(pendingRowKey(row)),
+        ),
         deletes: changes.deletes.filter((key) => !evicted.has(key.serverId)),
       },
+      // A timeline written in this change but never stored needs no delete.
+      evictions: [...evictedTimelines.values()].filter(
+        (key) => !evicted.has(key.serverId) && this.storedRows.get(key.serverId)?.has(rowKey(key)),
+      ),
       evicted,
     };
+  }
+
+  /**
+   * Evicts timelines, least recently active first, from any host until the projection fits:
+   * a missing timeline only costs that chat a fetch, while a host's directory keeps its next
+   * load warm. Returns the projected total that remains.
+   */
+  private evictOldestTimelines(
+    projectedRows: ReadonlyMap<string, ReadonlyMap<string, StoredRowEntry>>,
+    projectedBytes: Map<string, number>,
+    projectedTotal: number,
+    evictedTimelines: Map<string, ReplicaRowKey>,
+  ): number {
+    const timelines: Array<{ serverId: string; row: StoredRowEntry; spared: number }> = [];
+    const reads = [...this.activeReads];
+    for (const serverId of projectedBytes.keys()) {
+      const rows = projectedRows.get(serverId) ?? this.storedRows.get(serverId);
+      const inUse = new Set(this.timelinesInUse.get(serverId)?.() ?? []);
+      for (const row of rows?.values() ?? []) {
+        if (row.kind !== "timeline") continue;
+        const key = { serverId, kind: row.kind, id: row.id };
+        const reading = reads.some((read) => matchesReplicaRead(read, key));
+        const spared = 2 * Number(reading) + Number(!reading && inUse.has(row.id));
+        timelines.push({ serverId, row, spared });
+      }
+    }
+    // A timeline a read is waiting for goes last, since the read flushes this write first and needs
+    // its row now. Before it goes a chat on screen or held in memory, which may have been last
+    // active long ago but needs its row only after a reload. Ties rank by key, so the order
+    // depends only on what the rows hold.
+    timelines.sort(
+      (left, right) =>
+        left.spared - right.spared ||
+        left.row.recency - right.row.recency ||
+        compareIds(left.serverId, right.serverId) ||
+        compareIds(left.row.id, right.row.id),
+    );
+    let total = projectedTotal;
+    for (const { serverId, row } of timelines) {
+      if (total <= this.maxBytes) break;
+      total -= row.bytes;
+      projectedBytes.set(serverId, (projectedBytes.get(serverId) ?? 0) - row.bytes);
+      const key = { serverId, kind: row.kind, id: row.id };
+      evictedTimelines.set(pendingRowKey(key), key);
+    }
+    return total;
   }
 
   private removeStoredHost(serverId: string): void {
@@ -1660,11 +2388,23 @@ export class ReplicaCache {
 
   private dropPendingHostChanges(serverId: string): void {
     this.pendingBaselines.delete(serverId);
+    this.pendingAgentResumes.delete(serverId);
     for (const [key, row] of this.pendingUpserts) {
       if (row.serverId === serverId) this.pendingUpserts.delete(key);
     }
     for (const [key, row] of this.pendingDeletes) {
       if (row.serverId === serverId) this.pendingDeletes.delete(key);
+    }
+  }
+
+  /** Drops a host's queued directory changes, keeping its timelines. */
+  private dropPendingDirectoryChanges(serverId: string): void {
+    this.pendingAgentResumes.delete(serverId);
+    for (const [key, row] of this.pendingUpserts) {
+      if (row.serverId === serverId && row.kind !== "timeline") this.pendingUpserts.delete(key);
+    }
+    for (const [key, row] of this.pendingDeletes) {
+      if (row.serverId === serverId && row.kind !== "timeline") this.pendingDeletes.delete(key);
     }
   }
 
@@ -1679,7 +2419,11 @@ export class ReplicaCache {
     for (const serverId of changes.baselines) {
       this.pendingBaselines.add(serverId === oldServerId ? newServerId : serverId);
     }
+    for (const serverId of changes.agentResumes) {
+      this.pendingAgentResumes.add(serverId === oldServerId ? newServerId : serverId);
+    }
     if (this.invalidatedHosts.delete(oldServerId)) this.invalidatedHosts.add(newServerId);
+    if (this.unvouchedHosts.delete(oldServerId)) this.unvouchedHosts.add(newServerId);
   }
 
   private prepareStore(): Promise<void> {
@@ -1702,8 +2446,17 @@ export class ReplicaCache {
           await this.rowStore.deleteHost(host.serverId);
           continue;
         }
-        const rows = new Map(host.rows.map((row) => [rowKey(row), row]));
-        const bytes = host.rows.reduce((sum, row) => sum + rowBytes(row), 0);
+        // Keep only each row's digest; the payloads loaded here are released after counting.
+        // Cursors stored over rows no record vouches for are not trusted, nor written again.
+        if (!directoryRecordMatches(host.rows)) {
+          this.invalidatedHosts.add(host.serverId);
+          this.unvouchedHosts.add(host.serverId);
+        }
+        const rows = new Map<string, StoredRowEntry>();
+        for (const row of host.rows) {
+          rows.set(rowKey(row), storedRowEntry(row, digestPayload(row.payload)));
+        }
+        const bytes = sumRowBytes(rows.values());
         this.storedRows.set(host.serverId, rows);
         this.hostBytes.set(host.serverId, bytes);
         this.totalBytes += bytes;

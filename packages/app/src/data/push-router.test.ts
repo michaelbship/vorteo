@@ -2,12 +2,15 @@ import type { OwnedSubscription, SubscriptionObserver } from "@getpaseo/client";
 import { QueryClient, QueryObserver, skipToken } from "@tanstack/react-query";
 import { describe, expect, it } from "vitest";
 import type { MutableDaemonConfig, SessionOutboundMessage } from "@getpaseo/protocol/messages";
+import { compactProviderSnapshot } from "@getpaseo/protocol/provider-snapshot-codec";
 import { checkoutDiffQueryKey } from "@/git/query-keys";
 import { buildTerminalsQueryKey } from "@/screens/workspace/terminals/state";
 import { daemonConfigQueryKey } from "@/data/daemon-config";
 import { daemonPairingOfferQueryKey } from "@/data/daemon-pairing";
+import { createProviderSnapshotCache } from "@/data/provider-snapshot-cache";
 import { providersSnapshotQueryKey } from "@/data/providers-snapshot";
 import {
+  applyProvidersSnapshotUpdate,
   checkoutDiffPushRoute,
   invalidateServerDataQueriesAfterReconnect,
   mountServerDataPushRouter,
@@ -383,6 +386,94 @@ describe("server data push router", () => {
         generatedAt: "2026-01-01T00:00:00.000Z",
         requestId: "providers_snapshot_update",
       });
+  });
+
+  it("keeps the published provider snapshot for a same-hash push until its freshness lags", async () => {
+    const values = new Map<string, string>();
+    const cache = createProviderSnapshotCache({
+      getItem: async (key) => values.get(key) ?? null,
+      setItem: async (key, value) => void values.set(key, value),
+      removeItem: async (key) => void values.delete(key),
+      getAllKeys: async () => [...values.keys()],
+      multiGet: async (keys) => keys.map((key) => [key, values.get(key) ?? null] as const),
+      multiRemove: async (keys) => keys.forEach((key) => values.delete(key)),
+    });
+    const queryClient = new QueryClient();
+    const serverId = "server-1";
+    const queryKey = providersSnapshotQueryKey(serverId);
+    const entry = { provider: "codex", status: "ready" as const, enabled: true, models: [] };
+    const renamed = { ...entry, label: "Renamed" };
+    let pulls = 0;
+    let pullGate = Promise.resolve();
+    const client = {
+      async getProvidersSnapshot() {
+        pulls += 1;
+        const snapshotHash = `hash-${pulls + 1}`;
+        await pullGate;
+        return {
+          entries: [],
+          snapshotHash,
+          compactSnapshot: compactProviderSnapshot([renamed]),
+          generatedAt: "2026-01-01T00:10:00.000Z",
+          requestId: "pull",
+        };
+      },
+    };
+    const push = (payload: Partial<ProvidersSnapshotUpdateMessage["payload"]>) =>
+      applyProvidersSnapshotUpdate({
+        serverId,
+        queryClient,
+        cache,
+        client,
+        message: {
+          type: "providers_snapshot_update",
+          payload: { entries: [], generatedAt: "2026-01-01T00:00:00.000Z", ...payload },
+        },
+      });
+    const published = () =>
+      queryClient.getQueryData<{ entries: Array<{ label?: string; fetchedAt?: string }> }>(
+        queryKey,
+      )!;
+
+    try {
+      await push({
+        snapshotHash: "hash-1",
+        compactSnapshot: compactProviderSnapshot([entry]),
+        fetchedAt: { codex: "2026-01-01T00:00:00.000Z" },
+      });
+      const first = published();
+
+      await push({ snapshotHash: "hash-1", fetchedAt: { codex: "2026-01-01T00:00:05.000Z" } });
+      expect(published()).toBe(first);
+
+      await push({ snapshotHash: "hash-1", fetchedAt: { codex: "2026-01-01T00:02:00.000Z" } });
+      expect(published().entries[0]!.fetchedAt).toBe("2026-01-01T00:02:00.000Z");
+      expect(pulls).toBe(0);
+
+      await push({ snapshotHash: "hash-2", fetchedAt: { codex: "2026-01-01T00:10:00.000Z" } });
+      expect(published().entries[0]!.label).toBe("Renamed");
+      expect(pulls).toBe(1);
+
+      // The host moves to a third catalog and straight back while that download is in flight:
+      // the push for the published hash must still supersede the download.
+      let finishPull = () => {};
+      pullGate = new Promise<void>((resolve) => {
+        finishPull = resolve;
+      });
+      const superseded = push({
+        snapshotHash: "hash-3",
+        fetchedAt: { codex: "2026-01-01T00:10:01.000Z" },
+      }).catch(() => undefined);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      await push({ snapshotHash: "hash-2", fetchedAt: { codex: "2026-01-01T00:10:02.000Z" } });
+      finishPull();
+      await superseded;
+      expect(queryClient.getQueryData<{ snapshotHash?: string }>(queryKey)!.snapshotHash).toBe(
+        "hash-2",
+      );
+    } finally {
+      queryClient.clear();
+    }
   });
 
   it.each(["base", "all"] as const)("routes %s diff snapshots and updates", (mode) => {

@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Field, FormTextInput } from "@/components/ui/form-field";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useFetchQuery } from "@/data/query";
+import { pollingInterval } from "@/runtime/polling";
 import { useHostFeature } from "@/runtime/host-features";
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { openPluginInstallForm } from "@/screens/settings/plugin-install-form-model";
@@ -120,7 +121,7 @@ export function PluginDirectoryBinding({
     enabled: Boolean(client && connected && supported),
     dataShape: "list",
     staleTimeMs: 1000,
-    refetchInterval: 5000,
+    refetchInterval: pollingInterval({ activeMs: 5000, idleMs: 60_000 }),
   });
   const local = plugins.data?.find((plugin) => plugin.id === pluginId);
   const open = useCallback(() => {

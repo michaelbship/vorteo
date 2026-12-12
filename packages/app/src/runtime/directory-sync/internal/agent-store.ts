@@ -9,6 +9,7 @@ import { clearArchiveAgentPending } from "@/hooks/use-archive-agent";
 import { queryClient } from "@/data/query-client";
 import { buildDraftStoreKey } from "@/stores/draft-keys";
 import { useDraftStore } from "@/stores/draft-store";
+import type { PendingPermission } from "@/types/shared";
 import { getInitDeferred, getInitKey, rejectInitDeferred } from "@/utils/agent-initialization";
 import { reduceTurnLiveness, type TurnLivenessTransition } from "@/timeline/turn-liveness";
 
@@ -19,6 +20,15 @@ function withoutAgent(agentId: string) {
     next.delete(agentId);
     return next;
   };
+}
+
+function samePendingPermissions(
+  left: ReadonlyMap<string, PendingPermission>,
+  right: ReadonlyMap<string, PendingPermission>,
+): boolean {
+  if (left.size !== right.size) return false;
+  for (const [key, entry] of left) if (!equal(entry, right.get(key))) return false;
+  return true;
 }
 
 function mergeSnapshotTurn(previous: Agent | undefined, incoming: Agent): Agent {
@@ -32,7 +42,18 @@ function mergeSnapshotTurn(previous: Agent | undefined, incoming: Agent): Agent 
 }
 
 export class AgentStoreProjection {
+  // Agents whose turn a timeline stream changed since the current read requested its first
+  // page. A page may be older than that turn; every other agent's turn (one streamed before the
+  // request, or the replica cache's, days old on a cold start) is no newer than the page and
+  // settles from it.
+  private readonly streamedTurnIds = new Set<string>();
+
   constructor(private readonly serverId: string) {}
+
+  /** Starts a directory read, before it requests its first page. */
+  beginRead(): void {
+    this.streamedTurnIds.clear();
+  }
 
   snapshot(): Map<string, Agent> {
     return useSessionStore.getState().sessions[this.serverId]?.agents ?? new Map();
@@ -48,6 +69,7 @@ export class AgentStoreProjection {
     for (const [agentId, agent] of this.snapshot()) merged.set(agentId, agent);
     for (const agent of merged.values()) this.publishActivity(agent);
     useSessionStore.getState().setAgents(this.serverId, merged);
+    useSessionStore.getState().setHasAgentDirectorySnapshot(this.serverId, true);
     return merged;
   }
 
@@ -106,6 +128,59 @@ export class AgentStoreProjection {
     };
   }
 
+  /**
+   * Applies one page of an unfinished fetch as upserts. An agent whose turn the timeline stream
+   * opened or closed during the read keeps it: the page may be older, and the agent update that
+   * would correct it waits with the read; the completing commit merges the turn instead.
+   */
+  upsertFetched(entries: FetchAgentsEntry[]): Array<{ previous?: Agent; agent: Agent }> {
+    const { agents: fetched, pendingPermissions } = buildAgentDirectoryState({
+      serverId: this.serverId,
+      entries,
+    });
+    const store = useSessionStore.getState();
+    const accepted: Array<{ previous?: Agent; agent: Agent }> = [];
+    store.setAgents(this.serverId, (current) => {
+      let next: Map<string, Agent> | null = null;
+      for (const [agentId, fetchedAgent] of fetched) {
+        const existing = current.get(agentId);
+        const merged =
+          existing && this.streamedTurnIds.has(agentId)
+            ? { ...fetchedAgent, turn: existing.turn }
+            : mergeSnapshotTurn(existing, fetchedAgent);
+        const agent = existing && equal(existing, merged) ? existing : merged;
+        accepted.push({ previous: existing, agent });
+        if (agent === existing) continue;
+        next ??= new Map(current);
+        next.set(agentId, agent);
+      }
+      return next ?? current;
+    });
+    for (const { agent } of accepted) {
+      if (agent.archivedAt) {
+        clearArchiveAgentPending({ queryClient, serverId: this.serverId, agentId: agent.id });
+      }
+      this.publishActivity(agent);
+    }
+    store.setAgentDetails(this.serverId, (previous) => {
+      let next: Map<string, Agent> | null = null;
+      for (const agentId of fetched.keys()) {
+        if (!previous.has(agentId)) continue;
+        next ??= new Map(previous);
+        next.delete(agentId);
+      }
+      return next ?? previous;
+    });
+    store.setPendingPermissions(this.serverId, (current) => {
+      const next = new Map(current);
+      for (const [key, entry] of current) if (fetched.has(entry.agentId)) next.delete(key);
+      for (const [key, entry] of pendingPermissions) next.set(key, entry);
+      return samePendingPermissions(current, next) ? current : next;
+    });
+    store.setHasAgentDirectorySnapshot(this.serverId, true);
+    return accepted;
+  }
+
   replaceFetched(entries: FetchAgentsEntry[]): Map<string, Agent> {
     const { agents: fetched, pendingPermissions } = buildAgentDirectoryState({
       serverId: this.serverId,
@@ -113,15 +188,20 @@ export class AgentStoreProjection {
     });
     const store = useSessionStore.getState();
     const current = store.sessions[this.serverId]?.agents ?? new Map<string, Agent>();
-    const agents = new Map<string, Agent>();
+    let agents = new Map<string, Agent>();
+    let unchanged = fetched.size === current.size;
     for (const [agentId, fetchedAgent] of fetched) {
       const existing = current.get(agentId);
       const merged = mergeSnapshotTurn(existing, fetchedAgent);
-      agents.set(agentId, existing && equal(existing, merged) ? existing : merged);
+      const agent = existing && equal(existing, merged) ? existing : merged;
+      agents.set(agentId, agent);
+      if (agent !== existing) unchanged = false;
       if (fetchedAgent.archivedAt) {
         clearArchiveAgentPending({ queryClient, serverId: this.serverId, agentId });
       }
     }
+    // Pages already painted these agents; an identical directory keeps the store untouched.
+    if (unchanged) agents = current;
     store.setAgents(this.serverId, agents);
     store.setAgentDetails(this.serverId, (previous) => {
       let next: Map<string, Agent> | null = null;
@@ -135,18 +215,31 @@ export class AgentStoreProjection {
     store.setAgentLastActivityBatch(
       new Map(Array.from(agents.values(), (agent) => [agent.id, agent.lastActivityAt])),
     );
-    store.setPendingPermissions(this.serverId, new Map(pendingPermissions));
+    store.setPendingPermissions(this.serverId, (previous) =>
+      samePendingPermissions(previous, pendingPermissions) ? previous : new Map(pendingPermissions),
+    );
     store.setHasHydratedAgents(this.serverId, true);
+    this.streamedTurnIds.clear();
     return agents;
   }
 
   replacePendingPermissions(agent: Agent): void {
-    const pending = new Map(useSessionStore.getState().sessions[this.serverId]?.pendingPermissions);
-    for (const [key, entry] of pending) if (entry.agentId === agent.id) pending.delete(key);
+    const current = useSessionStore.getState().sessions[this.serverId]?.pendingPermissions;
+    const pending = new Map(current);
+    const previous: PendingPermission[] = [];
+    for (const [key, entry] of pending) {
+      if (entry.agentId !== agent.id) continue;
+      previous.push(entry);
+      pending.delete(key);
+    }
+    const retained = pending.size;
     for (const request of agent.pendingPermissions) {
       const key = derivePendingPermissionKey(agent.id, request);
       pending.set(key, { key, agentId: agent.id, request });
     }
+    // Every agent update lands here, and a store write runs every selector. The key does not
+    // cover a request's content, so unchanged means the same entries in the same order.
+    if (current && equal(previous, Array.from(pending.values()).slice(retained))) return;
     useSessionStore.getState().setPendingPermissions(this.serverId, pending);
   }
 
@@ -182,12 +275,7 @@ export class AgentStoreProjection {
     this.removeFromDirectory(agentId);
     // Only entity deletion destroys the transcript. A filtered active-list
     // response can arrive after a fresh history response for an archived agent.
-    const store = useSessionStore.getState();
-    const removeKey = withoutAgent(agentId);
-    store.setAgentTimelineCursor(this.serverId, removeKey);
-    store.setAgentAuthoritativeHistoryApplied(this.serverId, agentId, false);
-    store.setAgentStreamTail(this.serverId, removeKey);
-    store.clearAgentStreamHead(this.serverId, agentId);
+    useSessionStore.getState().evictAgentTimeline(this.serverId, [agentId]);
   }
 
   archive(agentId: string, archivedAt: string): Agent | null {
@@ -223,6 +311,7 @@ export class AgentStoreProjection {
       next.set(agentId, accepted);
       return next;
     });
+    if (accepted) this.streamedTurnIds.add(agentId);
     return accepted;
   }
 }

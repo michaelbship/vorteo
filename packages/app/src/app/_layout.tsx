@@ -92,6 +92,7 @@ import { shouldUseDesktopDaemon } from "@/desktop/daemon/desktop-daemon";
 import { AgentNavigationListener } from "@/desktop/agent-navigation";
 import { LegacyAgentSkillsMigration } from "@/agent-skills/legacy-migration";
 import { legacyFavoriteProfileMigration } from "@/agent-profiles/migration";
+import { fetchProvidersSnapshot } from "@/data/providers-snapshot";
 import { listenToDesktopEvent } from "@/desktop/electron/events";
 import { updateDesktopWindowChrome } from "@/desktop/electron/window";
 import { getDesktopHost } from "@/desktop/host";
@@ -191,9 +192,17 @@ function LegacyFavoriteProfileMigrationBootstrap({
     if (!serverInfo || !isConnected) {
       return;
     }
-    void legacyFavoriteProfileMigration.migrateHost(serverId, client).catch((error) => {
-      console.warn("[AgentProfiles] Failed to migrate legacy favourites", error);
-    });
+    void legacyFavoriteProfileMigration
+      .migrateHost(serverId, {
+        getLastServerInfoMessage: () => client.getLastServerInfoMessage(),
+        getDaemonConfig: () => client.getDaemonConfig(),
+        patchDaemonConfig: (patch) => client.patchDaemonConfig(patch),
+        // App connections are in wire mode, where the client returns the catalog undecoded.
+        getProvidersSnapshot: () => fetchProvidersSnapshot({ client, serverId, cwd: null }),
+      })
+      .catch((error) => {
+        console.warn("[AgentProfiles] Failed to migrate legacy favourites", error);
+      });
   }, [client, isConnected, serverId, serverInfo]);
 
   return null;

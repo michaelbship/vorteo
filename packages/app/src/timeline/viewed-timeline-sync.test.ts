@@ -4,6 +4,7 @@ import type { SessionInboundMessage, SessionOutboundMessage } from "@getpaseo/pr
 import type { ProjectedTimelineForwardFetchPlan } from "./timeline-sync-plan";
 import {
   consumeForcedTimelineTailReplacement,
+  createViewedTimelineOwner,
   createViewedTimelineSync,
   type TimelineResponsePayload,
   type ViewedTimelineStatus,
@@ -1192,6 +1193,37 @@ test("reconnect restores open demand and reopening a closed chat fetches again",
   expect(reopened.agentIds).toEqual(["agent-a", "agent-b"]);
 });
 
+test("evicting chats releases their subscriptions in one rewrite and reopening loads one again", async () => {
+  const world = new TimelineWorld();
+  world.sync.setConnected(true);
+  for (const agentId of ["agent-a", "agent-b", "agent-c"]) {
+    world.show("workspace", [agentId]);
+    (await world.nextMembership()).succeed();
+    (await world.nextFetch(agentId)).respond({ hasNewer: false });
+    await vi.waitFor(() => expect(world.sync.getAgentTimelineStatus(agentId)).toBe("ready"));
+  }
+  expect(world.sync.listLoadedTimelines()).toEqual([
+    { agentId: "agent-a", lastVisible: 2, isBusy: false },
+    { agentId: "agent-b", lastVisible: 3, isBusy: false },
+    { agentId: "agent-c", lastVisible: 3, isBusy: true },
+  ]);
+
+  world.sync.evict(["agent-a", "agent-b"]);
+  const released = await world.nextMembership();
+  expect(released.agentIds).toEqual(["agent-c"]);
+  released.succeed();
+  world.expectNoPendingMembership();
+  expect(world.sync.getAgentTimelineStatus("agent-a")).toBe("pending");
+
+  world.show("workspace", ["agent-a"]);
+  const reopened = await world.nextMembership();
+  expect(reopened.agentIds).toEqual(["agent-a", "agent-c"]);
+  reopened.succeed();
+  expect((await world.nextFetch("agent-a")).request).toMatchObject({ direction: "tail" });
+  expect(world.cacheRequests.filter((agentId) => agentId === "agent-a")).toHaveLength(2);
+  world.sync.dispose();
+});
+
 test("disposing a view releases its pending observation before bootstrap completes", async () => {
   const world = new TimelineWorld();
   world.sync.replaceVisibleAgentIds("workspace", ["agent-a"]);
@@ -1202,4 +1234,38 @@ test("disposing a view releases its pending observation before bootstrap complet
   request.succeed();
   await Promise.resolve();
   world.expectNoPendingFetch();
+});
+
+test("the owner reports the chats it holds to the replica cache until disposed", async () => {
+  let list: (() => Iterable<string>) | undefined;
+  const owner = createViewedTimelineOwner({
+    serverId: "server-in-use",
+    replica: {
+      prepare: async () => undefined,
+      readCursor: () => undefined,
+      readRange: () => undefined,
+      timelineUpdated: () => undefined,
+      isPreparing: () => false,
+      release: () => undefined,
+    },
+    replaceDemandedAgentIds: () => undefined,
+    ports: {
+      observe: () => ({ ready: Promise.resolve(), release: async () => undefined }),
+      readCursor: () => undefined,
+      fetchPage: async () => ({ hasNewer: false, endCursor: null }),
+      fetchLatestTail: async () => ({ hasNewer: false, endCursor: null }),
+      reportError: () => undefined,
+    },
+    trackTimelinesInUse: (next) => {
+      list = next;
+      return () => {
+        list = undefined;
+      };
+    },
+  });
+  owner.setConnected(true);
+  owner.replaceVisibleAgentIds("workspace", ["opened"]);
+  await vi.waitFor(() => expect([...(list?.() ?? [])]).toEqual(["opened"]));
+  owner.dispose();
+  expect(list).toBeUndefined();
 });

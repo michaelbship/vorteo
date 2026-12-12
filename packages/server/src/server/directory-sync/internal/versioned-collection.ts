@@ -66,6 +66,12 @@ export class VersionedCollection<T> {
     return { kind: "upsert", seq, value };
   }
 
+  /** Gives an unchanged value a new sequence, so a read after the current head returns it. */
+  touch(id: string): void {
+    const previous = this.valuesById.get(id);
+    if (previous) previous.seq = this.advance();
+  }
+
   remove(id: string): Extract<PublishedChange<T>, { kind: "remove" }> | null {
     if (!this.valuesById.has(id) && this.tombstonesById.has(id)) return null;
     if (!this.valuesById.delete(id) && !this.tombstonesById.has(id)) return null;
@@ -87,6 +93,10 @@ export class VersionedCollection<T> {
     for (const id of this.valuesById.keys()) {
       if (!retainedIds.has(id)) this.remove(id);
     }
+  }
+
+  listValues(): T[] {
+    return Array.from(this.valuesById.values(), ({ value }) => value);
   }
 
   readSnapshot(

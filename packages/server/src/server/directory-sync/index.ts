@@ -95,6 +95,19 @@ export class DirectorySyncService {
     };
   }
 
+  /**
+   * Sequences these agents again, unchanged: a read after the current head then returns each one,
+   * or its removal when the next read finds it gone.
+   */
+  resequenceAgents(ids: Iterable<string>): void {
+    for (const id of ids) this.agents.touch(id);
+  }
+
+  /** The agents last sequenced as listed whose ids are not among these. */
+  listAgentsOutside(ids: ReadonlySet<string>): AgentDirectoryEntry[] {
+    return this.agents.listValues().filter((entry) => !ids.has(entry.agent.id));
+  }
+
   sequenceProjectUpdate(
     update: ProjectUpdate["payload"],
     includeSequence: boolean,

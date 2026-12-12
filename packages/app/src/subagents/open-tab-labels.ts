@@ -23,3 +23,193 @@ export function getAgentTabsNeedingOpenLabel(input: {
   }
   return [...agentIds];
 }
+
+const FAILED_WRITE_RETRY_MS = 2_000;
+const FAILED_WRITE_RETRY_MAX_MS = 10_000;
+const UNCONFIRMED_WRITE_RETRY_MS = 30_000;
+const UNCONFIRMED_WRITE_RETRY_MAX_MS = 300_000;
+
+interface OpenTabLabelWriteState {
+  failures: number;
+  unconfirmedWrites: number;
+  // The agent is not written again before this time, unless its label changes first.
+  holdUntil: number;
+  // The label's value in the store when the write was sent.
+  labelAtWrite: string | undefined;
+}
+
+export interface OpenTabLabelWriter {
+  // Asks for a pass over the open tabs. Never starts a second loop.
+  trigger(): void;
+  // Forgets every write and backoff, for example when the client changes.
+  reset(): void;
+  dispose(): void;
+}
+
+function backoff(baseMs: number, maxMs: number, attempt: number): number {
+  return Math.min(baseMs * 2 ** (attempt - 1), maxMs);
+}
+
+// Labels open sub-agent tabs one write at a time. The server broadcasts an agent update for
+// every label write, so each write must happen once: tabs and agents are re-read before each
+// send, a successful write is remembered until the store shows the label, and a failed write
+// waits out its own backoff without holding up the other agents.
+export function createOpenTabLabelWriter(deps: {
+  getTabs: () => WorkspaceTab[];
+  getAgent: (agentId: string) => Agent | null | undefined;
+  resolveLabel: () => Promise<string>;
+  updateAgent: (agentId: string, label: string) => Promise<void>;
+  warn: (message: string, context: Record<string, unknown>) => void;
+}): OpenTabLabelWriter {
+  const writes = new Map<string, OpenTabLabelWriteState>();
+  let generation = 0;
+  let running = false;
+  let rerun = false;
+  let disposed = false;
+  let labelRetryAt: number | null = null;
+  let wakeTimer: ReturnType<typeof setTimeout> | null = null;
+
+  function clearWake(): void {
+    if (wakeTimer) {
+      clearTimeout(wakeTimer);
+      wakeTimer = null;
+    }
+  }
+
+  function scheduleWake(): void {
+    clearWake();
+    let wakeAt = labelRetryAt ?? Infinity;
+    for (const write of writes.values()) {
+      wakeAt = Math.min(wakeAt, write.holdUntil);
+    }
+    if (wakeAt === Infinity) {
+      return;
+    }
+    wakeTimer = setTimeout(
+      () => {
+        wakeTimer = null;
+        trigger();
+      },
+      Math.max(0, wakeAt - Date.now()),
+    );
+  }
+
+  function nextAgentId(label: string): string | null {
+    const tabs = deps.getTabs();
+    const openAgentIds = new Set(
+      tabs.flatMap((tab) => (tab.target.kind === "agent" ? [tab.target.agentId] : [])),
+    );
+    const now = Date.now();
+    const heldAgentIds = new Set<string>();
+    for (const [agentId, write] of writes) {
+      const current = deps.getAgent(agentId)?.labels[label];
+      // A label that changed since the write (confirmed, or cleared by closing the tab) ends the
+      // hold: the write it was waiting on has been seen.
+      if (!openAgentIds.has(agentId) || current === "true" || current !== write.labelAtWrite) {
+        writes.delete(agentId);
+      } else if (write.holdUntil > now) {
+        heldAgentIds.add(agentId);
+      }
+    }
+    const [agentId] = getAgentTabsNeedingOpenLabel({
+      tabs,
+      getAgent: deps.getAgent,
+      label,
+      pendingAgentIds: heldAgentIds,
+    });
+    return agentId ?? null;
+  }
+
+  async function writeLabel(agentId: string, label: string, isCurrent: () => boolean) {
+    const write = writes.get(agentId) ?? {
+      failures: 0,
+      unconfirmedWrites: 0,
+      holdUntil: 0,
+      labelAtWrite: undefined,
+    };
+    write.labelAtWrite = deps.getAgent(agentId)?.labels[label];
+    let holdMs: number;
+    try {
+      await deps.updateAgent(agentId, label);
+      write.failures = 0;
+      write.unconfirmedWrites += 1;
+      holdMs = backoff(
+        UNCONFIRMED_WRITE_RETRY_MS,
+        UNCONFIRMED_WRITE_RETRY_MAX_MS,
+        write.unconfirmedWrites,
+      );
+    } catch (error) {
+      deps.warn("[OpenAgentTabLabels] Failed to mark open subagent tab", { error, agentId });
+      write.failures += 1;
+      holdMs = backoff(FAILED_WRITE_RETRY_MS, FAILED_WRITE_RETRY_MAX_MS, write.failures);
+    }
+    if (isCurrent()) {
+      write.holdUntil = Date.now() + holdMs;
+      writes.set(agentId, write);
+    }
+  }
+
+  // One pass: writes the label for every open tab that needs it now, one at a time.
+  async function writePass(isCurrent: () => boolean): Promise<void> {
+    let label: string;
+    try {
+      label = await deps.resolveLabel();
+    } catch (error) {
+      deps.warn("[OpenAgentTabLabels] Failed to resolve client ID", { error });
+      if (isCurrent()) {
+        labelRetryAt = Date.now() + FAILED_WRITE_RETRY_MS;
+      }
+      return;
+    }
+    while (isCurrent()) {
+      const agentId = nextAgentId(label);
+      if (!agentId) {
+        return;
+      }
+      await writeLabel(agentId, label, isCurrent);
+    }
+  }
+
+  async function drain(isCurrent: () => boolean): Promise<void> {
+    do {
+      rerun = false;
+      await writePass(isCurrent);
+    } while (rerun && isCurrent());
+    if (isCurrent()) {
+      running = false;
+      scheduleWake();
+    }
+  }
+
+  function trigger(): void {
+    if (disposed) {
+      return;
+    }
+    if (running) {
+      rerun = true;
+      return;
+    }
+    running = true;
+    labelRetryAt = null;
+    const drainGeneration = generation;
+    void drain(() => drainGeneration === generation);
+  }
+
+  function reset(): void {
+    generation += 1;
+    running = false;
+    rerun = false;
+    labelRetryAt = null;
+    writes.clear();
+    clearWake();
+  }
+
+  return {
+    trigger,
+    reset,
+    dispose() {
+      disposed = true;
+      reset();
+    },
+  };
+}

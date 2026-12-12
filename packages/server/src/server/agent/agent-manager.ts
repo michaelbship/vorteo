@@ -1292,6 +1292,16 @@ function applyLabelPatch(
   return nextLabels;
 }
 
+/** True when applying the patch would leave the labels as they are. */
+export function isLabelPatchApplied(
+  labels: Record<string, string>,
+  patch: AgentLabelPatch,
+): boolean {
+  return Object.entries(patch).every(([key, value]) =>
+    value === null ? !Object.hasOwn(labels, key) : labels[key] === value,
+  );
+}
+
 function buildExplicitTimelineSeedForRegister(
   now: Date,
   options:
@@ -2185,8 +2195,10 @@ export class AgentManager {
     // Only worker-profile teams latch: a worker's supervisor, or a supervisor itself.
     if (rootId === failed.id && !hasManagedWorkers(failed.config.profileLaunch)) return;
     const records = (await this.registry?.list()) ?? [];
-    const loadedTeam = this.listAgents().filter((agent) =>
-      isTeammate(agent.labels, agent.id, agent.provider),
+    // The live agents, not listAgents() copies: a pause message set only on a saved copy is erased
+    // from storage and every window by the live agent's next save.
+    const loadedTeam = [...this.agents.values()].filter(
+      (agent) => !agent.internal && isTeammate(agent.labels, agent.id, agent.provider),
     );
     const storedTeam = records.filter((record) =>
       isTeammate(record.labels, record.id, record.provider),
@@ -2212,7 +2224,8 @@ export class AgentManager {
       });
     }
     for (const agent of team) {
-      await this.registry?.applySnapshot(agent, { internal: agent.internal });
+      if (this.registry)
+        await this.saveSnapshot(this.registry, agent, { internal: agent.internal });
       if (agent.id !== failed.id && (isAgentBusy(agent.lifecycle) || this.runs.hasRun(agent.id))) {
         // Interrupted mid-work, so it continues with the rest of the team after the reset.
         this.holdForUsageLimit(agent, failed.config.usageLimitHold);
@@ -2340,6 +2353,10 @@ export class AgentManager {
   private readonly runtimeCleanupIdentities = new WeakMap<AgentSession, object>();
   private readonly collectingRuntimes = new Set<string>();
   private readonly lifecycleMutationTails = new Map<string, Promise<void>>();
+  /** Live agents whose save failed after their state changed, until their state is broadcast. */
+  private readonly stateNotBroadcast = new Set<string>();
+  /** The updatedAt of each live agent's last broadcast state. */
+  private readonly broadcastUpdatedAt = new Map<string, Date>();
   private readonly pendingCancellations = new Map<string, Promise<unknown>>();
   /** Threads whose running turn has produced model output on a session still unconfirmed. */
   private readonly carriedTurnOutput = new Set<string>();
@@ -4834,6 +4851,12 @@ export class AgentManager {
     return this.providerSubagents.list(parentAgentId);
   }
 
+  /** The provider children `restoreSavedProviderSubagents` holds for a thread that is not loaded. */
+  listSavedProviderSubagents(parentAgentId: string): ProviderSubagentDescriptor[] {
+    if (this.agents.has(parentAgentId)) return [];
+    return this.providerSubagents.list(parentAgentId);
+  }
+
   /**
    * Lists an unloaded thread's provider children from its saved history without loading it.
    * Only descriptors are kept; child transcripts load with the thread, which replaces these.
@@ -7275,7 +7298,7 @@ export class AgentManager {
       throw new Error("Agent storage is not configured");
     }
 
-    await this.registry.applySnapshot(agent, {
+    await this.saveSnapshot(this.registry, agent, {
       internal: agent.internal,
     });
     const stored = await this.registry.get(agentId);
@@ -7998,6 +8021,21 @@ export class AgentManager {
     const liveAgent = this.agents.get(agentId);
     if (liveAgent) {
       await this.assertControllerSettled(liveAgent);
+      // Clients resend labels the agent already has. Such a write is neither persisted nor
+      // broadcast; the session answers its sender with the agent (Session.handleUpdateAgentRequest).
+      // It is skipped only when saving the live agent would store exactly the record already
+      // stored, apart from the activity times streaming advances without a save, and that record
+      // is not older than the last broadcast. This is judged in the agent's write queue after its
+      // queued writes, so a skip never leaves storage different from a save (one that failed, or a
+      // stale writer that put an old record back, leaves a difference and the resend saves). Other
+      // windows learn state only from a broadcast, so an agent whose failed save was never
+      // broadcast is not skipped either.
+      if (isLabelPatchApplied(liveAgent.labels, patch) && !this.stateNotBroadcast.has(agentId)) {
+        if (!this.registry) return { record: null, live: true };
+        if (await this.registry.isSnapshotStored(liveAgent, this.broadcastUpdatedAt.get(agentId))) {
+          return { record: await this.registry.get(agentId), live: true };
+        }
+      }
       liveAgent.labels = applyLabelPatch(liveAgent.labels, patch);
       this.touchUpdatedAt(liveAgent);
       await this.persistSnapshot(liveAgent);
@@ -10964,6 +11002,8 @@ export class AgentManager {
     }
     this.agents.delete(agent.id);
     this.previousStatuses.delete(agent.id);
+    this.stateNotBroadcast.delete(agent.id);
+    this.broadcastUpdatedAt.delete(agent.id);
     if (agent.unsubscribeSession) {
       agent.unsubscribeSession();
       agent.unsubscribeSession = null;
@@ -11401,7 +11441,23 @@ export class AgentManager {
     if (agent.internal) {
       return;
     }
-    await this.registry.applySnapshot(agent, options);
+    await this.saveSnapshot(this.registry, agent, options);
+  }
+
+  /** Saves an agent's snapshot and marks a live agent whose save failed as not broadcast. */
+  private async saveSnapshot(
+    registry: AgentStorage,
+    agent: ManagedAgent,
+    options?: { title?: string | null; internal?: boolean },
+  ): Promise<void> {
+    try {
+      await registry.applySnapshot(agent, options);
+    } catch (error) {
+      // The caller usually changed live state and broadcasts only after this save succeeds. A copy
+      // of the live agent marks it too.
+      if (this.agents.has(agent.id)) this.stateNotBroadcast.add(agent.id);
+      throw error;
+    }
   }
 
   private requireRegistry(): AgentStorage {
@@ -12710,6 +12766,8 @@ export class AgentManager {
       "agent.manager.emit_state",
     );
 
+    this.stateNotBroadcast.delete(agent.id);
+    if (this.agents.has(agent.id)) this.broadcastUpdatedAt.set(agent.id, agent.updatedAt);
     this.dispatch({
       type: "agent_state",
       agent: { ...agent },

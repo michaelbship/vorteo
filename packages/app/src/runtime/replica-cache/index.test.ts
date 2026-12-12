@@ -35,6 +35,10 @@ class MemoryStorage implements ReplicaRowStore {
   persistentWriteFailure: Error | null = null;
   readGate: Promise<void> | null = null;
   onRead: (() => void) | null = null;
+  applyGate: Promise<void> | null = null;
+  onApply: (() => void) | null = null;
+  readAllGate: Promise<void> | null = null;
+  onReadAll: (() => void) | null = null;
   /** Throws once a read goes past this count, so a non-terminating read loop fails the test. */
   readLimit: number | null = null;
 
@@ -68,6 +72,8 @@ class MemoryStorage implements ReplicaRowStore {
   }
 
   async readAll(): Promise<ReplicaHostRows[]> {
+    this.onReadAll?.();
+    await this.readAllGate;
     const hosts = new Map<string, ReplicaRow[]>();
     for (const row of this.rows.values()) {
       const rows = hosts.get(row.serverId) ?? [];
@@ -78,6 +84,8 @@ class MemoryStorage implements ReplicaRowStore {
   }
 
   async apply(changes: ReplicaRowChanges): Promise<void> {
+    this.onApply?.();
+    await this.applyGate;
     this.writes += 1;
     if (this.persistentWriteFailure) throw this.persistentWriteFailure;
     if (this.nextWriteFailure) {
@@ -117,6 +125,34 @@ function createCache(storage: MemoryStorage, maxBytes?: number): ReplicaCache {
   });
   cache.setHosts([SERVER_ID]);
   return cache;
+}
+
+function storedBytes(storage: MemoryStorage): number {
+  return [...storage.rows.values()].reduce(
+    (total, row) => total + Buffer.byteLength(row.payload),
+    0,
+  );
+}
+
+/** Whether any string reachable from the cache, other than through its row store, contains text. */
+function cacheRetainsText(cache: ReplicaCache, text: string): boolean {
+  const seen = new Set<unknown>();
+  const pending: unknown[] = Object.entries(cache)
+    .filter(([key]) => key !== "rowStore")
+    .map(([, value]) => value);
+  while (pending.length > 0) {
+    const value = pending.pop();
+    if (typeof value === "string") {
+      if (value.includes(text)) return true;
+      continue;
+    }
+    if (typeof value !== "object" || value === null || seen.has(value)) continue;
+    seen.add(value);
+    if (value instanceof Map) pending.push(...value.keys(), ...value.values());
+    else if (value instanceof Set) pending.push(...value.values());
+    else pending.push(...Object.values(value));
+  }
+  return false;
 }
 
 function requireTimelineRow(storage: MemoryStorage): ReplicaRow {
@@ -216,6 +252,11 @@ function timeline(text = "Cached") {
     range: { epoch: "epoch-1", startSeq: 1, endSeq: 12 },
     hasOlder: true,
   };
+}
+
+/** The timeline with its items last active at the given time, which ranks it for eviction. */
+function timelineAt<T extends { items: StreamItem[] }>(time: string, value: T): T {
+  return { ...value, items: value.items.map((item) => ({ ...item, timestamp: new Date(time) })) };
 }
 
 function commitDirectory(
@@ -577,6 +618,7 @@ describe("ReplicaCache", () => {
     expect(storage.changes[0]?.upserts.map(({ kind, id }) => ({ kind, id }))).toEqual([
       { kind: "agent", id: "changed-agent" },
       { kind: "checkpoint", id: "singleton" },
+      { kind: "checkpoint", id: "directory" },
     ]);
     expect(storage.changes[0]?.deletes).toEqual([]);
   });
@@ -670,16 +712,65 @@ describe("ReplicaCache", () => {
     expect(storage.writes).toBe(initialWrites + 1);
     expect(storage.changes.at(-1)?.upserts.map((row) => row.kind)).toEqual(["timeline"]);
     expect(await cache.readTimeline(SERVER_ID, "agent-1")).toEqual(timeline("New reply"));
+
+    // The stored index keeps no payload copies, after writing or after loading from storage.
+    const reopened = createCache(storage);
+    reopened.replaceDirectoryBaseline(SERVER_ID, baseline);
+    reopened.commitTimeline(SERVER_ID, "agent-1", timeline("New reply"));
+    await reopened.flush();
+    expect(storage.writes).toBe(initialWrites + 1);
+    expect(cacheRetainsText(cache, "New reply")).toBe(false);
+    expect(cacheRetainsText(reopened, "New reply")).toBe(false);
+    expect(cacheRetainsText(reopened, "/repo/paseo")).toBe(false);
+    reopened.commitTimeline(SERVER_ID, "agent-1", timeline("Newer reply"));
+    await reopened.flush();
+    expect(storage.writes).toBe(initialWrites + 2);
+    expect(await createCache(storage).readTimeline(SERVER_ID, "agent-1")).toEqual(
+      timeline("Newer reply"),
+    );
+  });
+
+  it("evicts the least recently written timelines and keeps the written host's directory", async () => {
+    const otherServerId = "other-host";
+    const hostIds = [SERVER_ID, otherServerId];
+    const fill = async (cache: ReplicaCache) => {
+      cache.setHosts(hostIds);
+      commitDirectory(cache, SERVER_ID, directory());
+      cache.commitTimeline(SERVER_ID, "agent-1", timeline("x".repeat(1_000)));
+      await cache.flush();
+      cache.commitTimeline(otherServerId, "agent-1", timeline("y".repeat(1_000)));
+      await cache.flush();
+    };
+    const sizing = new MemoryStorage();
+    await fill(new ReplicaCache(sizing, noLegacyCleanup));
+    const storage = new MemoryStorage();
+    const cache = new ReplicaCache(storage, {
+      ...noLegacyCleanup,
+      maxBytes: storedBytes(sizing) + 500,
+    });
+    await fill(cache);
+    const newest = { ...timeline("z".repeat(1_000)), agentId: "agent-2" };
+
+    cache.commitTimeline(SERVER_ID, "agent-2", newest);
+    await cache.flush();
+
+    expect(await cache.readTimeline(SERVER_ID, "agent-1")).toBeUndefined();
+    expect(await cache.readTimeline(SERVER_ID, "agent-2")).toEqual(newest);
+    expect(await cache.readTimeline(otherServerId, "agent-1")).toEqual(timeline("y".repeat(1_000)));
+    expect(await cache.readDirectory(SERVER_ID)).toEqual(directory());
+    expect(storedBytes(storage)).toBeLessThanOrEqual(storedBytes(sizing) + 500);
   });
 
   for (const flushRefresh of [true, false]) {
-    it(`preserves unchanged host refresh priority with ${flushRefresh ? "separate" : "shared"} persistence`, async () => {
+    it(`evicts the least recently active chat past an unchanged refresh with ${flushRefresh ? "separate" : "shared"} persistence`, async () => {
       const storage = new MemoryStorage();
       const hostIds = [SERVER_ID, "older-host", "growing-host"];
+      const activeAt = (hostId: string, value: ReturnType<typeof timeline>) =>
+        hostId === "older-host" ? timelineAt("2026-07-18T08:01:00.000Z", value) : value;
       const writer = new ReplicaCache(storage, noLegacyCleanup);
       writer.setHosts(hostIds);
       for (const hostId of hostIds) {
-        writer.commitTimeline(hostId, "agent-1", timeline("x".repeat(100)));
+        writer.commitTimeline(hostId, "agent-1", activeAt(hostId, timeline("x".repeat(100))));
       }
       await writer.flush();
       const initialBytes = [...storage.rows.values()].reduce(
@@ -690,6 +781,7 @@ describe("ReplicaCache", () => {
       cache.setHosts(hostIds);
       const initialWrites = storage.writes;
 
+      // The refresh writes nothing; eviction ranks chats by their newest item, not by refreshes.
       cache.commitTimeline(SERVER_ID, "agent-1", timeline("x".repeat(100)));
       if (flushRefresh) {
         await cache.flush();
@@ -727,7 +819,7 @@ describe("ReplicaCache", () => {
 
     expect(storage.writes).toBe(initialWrites + 1);
     expect(storage.changes.at(-1)).toMatchObject({
-      upserts: [],
+      upserts: [{ serverId: SERVER_ID, kind: "checkpoint", id: "directory" }],
       deletes: [{ serverId: SERVER_ID, kind: "agent", id: "removed-agent" }],
     });
     const reader = createCache(storage);
@@ -870,7 +962,7 @@ describe("ReplicaCache", () => {
     };
 
     expect(await cache.readAgent(SERVER_ID, "agent-1")).toBeUndefined();
-    expect(storage.reads).toHaveLength(2);
+    expect(storage.reads.filter((read) => read.kinds.includes("agent"))).toHaveLength(2);
   });
 
   it("never reads a timeline older than an accepted deferred replacement", async () => {
@@ -1140,7 +1232,10 @@ describe("ReplicaCache", () => {
 
     expect(storage.changes.at(-1)).toMatchObject({
       deletes: [{ serverId: SERVER_ID, kind: "agent", id: "agent-1" }],
-      upserts: [{ serverId: SERVER_ID, kind: "checkpoint", id: "singleton" }],
+      upserts: [
+        { serverId: SERVER_ID, kind: "checkpoint", id: "singleton" },
+        { serverId: SERVER_ID, kind: "checkpoint", id: "directory" },
+      ],
     });
     expect((await createCache(storage).readDirectory(SERVER_ID)).checkpoint).toEqual({
       projects: { generation: "g", afterSeq: 4 },
@@ -1173,7 +1268,10 @@ describe("ReplicaCache", () => {
     });
     expect(storage.changes.at(-1)).toMatchObject({
       deletes: [{ serverId: SERVER_ID, kind: "agent", id: "agent-1" }],
-      upserts: [{ serverId: SERVER_ID, kind: "checkpoint", id: "singleton" }],
+      upserts: [
+        { serverId: SERVER_ID, kind: "checkpoint", id: "singleton" },
+        { serverId: SERVER_ID, kind: "checkpoint", id: "directory" },
+      ],
     });
     const reopened = await createCache(storage).readDirectory(SERVER_ID);
     expect(reopened.checkpoint).toEqual({
@@ -1191,6 +1289,7 @@ describe("ReplicaCache", () => {
     expect(storage.changes).toHaveLength(1);
     expect(storage.changes[0]?.upserts.map((row) => row.kind).sort()).toEqual([
       "agent",
+      "checkpoint",
       "checkpoint",
       "project",
       "workspace",
@@ -1256,7 +1355,7 @@ describe("ReplicaCache", () => {
         .filter((row) => row.serverId === SERVER_ID)
         .map((row) => row.kind)
         .sort(),
-    ).toEqual(["agent", "checkpoint", "project", "workspace"]);
+    ).toEqual(["agent", "checkpoint", "checkpoint", "project", "workspace"]);
   });
 
   it("runs legacy cleanup once when storage is first used", async () => {
@@ -1325,7 +1424,8 @@ describe("ReplicaCache", () => {
         const { cache, expectReads } = await streamingCache();
 
         expect((await cache.readWorkspace(SERVER_ID, "workspace-1"))?.workspace.name).toBe("main");
-        expectReads(2, 1);
+        // A directory write first checks that its host's stored directory record is the one it knows.
+        expectReads(kind === "directory" ? 3 : 2, 1);
         await cache.flush();
       });
 
@@ -1391,4 +1491,851 @@ it("retains semantic agent messages across disk-cache reconstruction", async () 
   writer.commitTimeline(SERVER_ID, "agent-1", value);
   await writer.flush();
   expect(await createCache(storage).readTimeline(SERVER_ID, "agent-1")).toEqual(value);
+});
+
+describe("directory record", () => {
+  const cursor = (afterSeq: number) => ({ generation: "g", afterSeq });
+
+  function workspace(id: string, name = id) {
+    return normalizeWorkspaceDescriptor({
+      ...workspacePayload(),
+      id,
+      workspaceDirectory: `/repo/${id}`,
+      name,
+    });
+  }
+
+  function withWorkspaces(ids: string[], afterSeq: number, renamed?: string) {
+    const value = directory({ workspaces: cursor(afterSeq), projects: cursor(afterSeq) });
+    value.workspaces = new Map(
+      ids.map((id) => [id, workspace(id, id === renamed ? `${id} renamed` : id)]),
+    );
+    return value;
+  }
+
+  function saveAgents(cache: ReplicaCache, agents: Agent[], afterSeq: number): void {
+    cache.commitDirectoryMutations(
+      SERVER_ID,
+      agents.map((value) => ({ kind: "agent", type: "upsert", id: value.id, value })),
+    );
+    cache.setAgentResume(
+      SERVER_ID,
+      cursor(afterSeq),
+      agents.map((value) => value.id),
+    );
+  }
+
+  it("offers the saved agent cursor only over complete agent rows this build wrote", async () => {
+    const storage = new MemoryStorage();
+    const writer = createCache(storage);
+    const waiting = {
+      ...agent("agent-1"),
+      pendingPermissions: [
+        { id: "permission", provider: "codex" as const, name: "shell", kind: "tool" as const },
+      ],
+    };
+    saveAgents(writer, [waiting], 40);
+    await writer.flush();
+
+    const restored = await createCache(storage).readDirectory(SERVER_ID);
+    expect(restored.agentResume?.cursor).toEqual(cursor(40));
+    expect(restored.agentResume?.agents.get("agent-1")?.pendingPermissions).toHaveLength(1);
+    // The painted copy is the lean one, as before a read confirms it.
+    expect(restored.agents.get("agent-1")?.pendingPermissions).toEqual([]);
+
+    // An older build rewrites the row in its lean format.
+    const key = `${SERVER_ID}:agent:agent-1`;
+    const stored = JSON.parse(storage.rows.get(key)!.payload);
+    const lean = {
+      snapshot: {
+        id: "agent-1",
+        provider: "codex",
+        cwd: stored.snapshot.cwd,
+        workspaceId: stored.snapshot.workspaceId,
+        model: null,
+        thinkingOptionId: null,
+        createdAt: stored.snapshot.createdAt,
+        updatedAt: stored.snapshot.updatedAt,
+        lastUserMessageAt: stored.snapshot.lastUserMessageAt,
+        status: "idle",
+        capabilities: stored.snapshot.capabilities,
+        currentModeId: null,
+        availableModes: [],
+        pendingPermissions: [],
+        persistence: null,
+        title: "Cached agent",
+        labels: {},
+      },
+      turn: { phase: "idle" },
+      projectPlacement: null,
+      lastActivityAt: stored.lastActivityAt,
+    };
+    storage.rows.set(key, { ...storage.rows.get(key)!, payload: JSON.stringify(lean) });
+
+    const downgraded = await createCache(storage).readDirectory(SERVER_ID);
+    expect(downgraded.agents.get("agent-1")?.title).toBe("Cached agent");
+    expect(downgraded.agentResume).toBeUndefined();
+  });
+
+  it("does not save an agent cursor whose write failed or before its rows", async () => {
+    const storage = new MemoryStorage();
+    const cache = createCache(storage);
+    cache.setAgentResume(SERVER_ID, cursor(40), ["agent-1"]);
+    await cache.flush();
+    expect((await createCache(storage).readDirectory(SERVER_ID)).agentResume).toBeUndefined();
+
+    storage.nextWriteFailure = new Error("disk busy");
+    saveAgents(cache, [agent("agent-1")], 40);
+    await cache.flush();
+    expect(storage.rows.size).toBe(0);
+
+    await cache.flush();
+    expect((await createCache(storage).readDirectory(SERVER_ID)).agentResume?.cursor).toEqual(
+      cursor(40),
+    );
+  });
+
+  it.each([
+    {
+      queued: "a full refresh",
+      // The refresh no longer lists "gone": it was archived on the daemon.
+      queue: (cache: ReplicaCache) =>
+        cache.replaceDirectoryBaseline(SERVER_ID, withWorkspaces(["kept"], 20)),
+      expected: { cursor: cursor(20), workspaces: ["kept"] },
+    },
+    {
+      queued: "the host's removal and pairing again",
+      queue: (cache: ReplicaCache) => {
+        cache.setHosts([]);
+        cache.setHosts([SERVER_ID]);
+      },
+      expected: { cursor: null, workspaces: [] },
+    },
+  ])(
+    "does not restore a failed write's directory changes over $queued queued while it ran",
+    async ({ queue, expected }) => {
+      const storage = new MemoryStorage();
+      const cache = createCache(storage);
+      cache.replaceDirectoryBaseline(SERVER_ID, withWorkspaces(["kept", "gone"], 10));
+      await cache.flush();
+
+      // "gone" is renamed; that save fails while something replaces the host's directory.
+      cache.commitDirectoryMutations(
+        SERVER_ID,
+        [{ kind: "workspace", type: "upsert", id: "gone", value: workspace("gone", "renamed") }],
+        { workspaces: cursor(11), projects: cursor(11) },
+      );
+      const gate = deferred();
+      storage.applyGate = gate.promise;
+      let applying = false;
+      storage.onApply = () => {
+        applying = true;
+      };
+      storage.nextWriteFailure = new Error("transaction aborted");
+      const first = cache.flush();
+      await expect.poll(() => applying).toBe(true);
+      queue(cache);
+      storage.applyGate = null;
+      storage.onApply = null;
+      gate.resolve();
+      await first;
+      await cache.flush();
+
+      const restored = await createCache(storage).readDirectory(SERVER_ID);
+      // A stored cursor vouches for exactly the workspaces stored with it.
+      expect({
+        cursor: restored.checkpoint?.workspaces ?? null,
+        workspaces: [...restored.workspaces.keys()].sort(),
+      }).toEqual(expected);
+    },
+  );
+
+  it("drops the agent cursor when another tab changed the rows a stale tab writes over", async () => {
+    const storage = new MemoryStorage();
+    const tabA = createCache(storage);
+    saveAgents(tabA, [agent("agent-1")], 40);
+    await tabA.flush();
+
+    // Tab B loads the shared store and writes a newer agent with its own cursor.
+    const tabB = createCache(storage);
+    expect((await tabB.readDirectory(SERVER_ID)).agentResume?.cursor).toEqual(cursor(40));
+    saveAgents(tabB, [agent("agent-1"), agent("agent-2")], 41);
+    await tabB.flush();
+
+    // Tab A, whose index predates tab B's write, saves a later cursor over what it knows.
+    saveAgents(tabA, [{ ...agent("agent-1"), title: "Tab A" }], 42);
+    await tabA.flush();
+
+    const restored = await createCache(storage).readDirectory(SERVER_ID);
+    expect(restored.agentResume).toBeUndefined();
+    expect([...restored.agents.keys()].sort()).toEqual(["agent-1", "agent-2"]);
+  });
+
+  it("keeps no cursor over directory rows another tab deleted", async () => {
+    const storage = new MemoryStorage();
+    const tabB = createCache(storage);
+    tabB.replaceDirectoryBaseline(SERVER_ID, withWorkspaces(["w1", "w2"], 10));
+    await tabB.flush();
+
+    // Tab A removes the host, deleting its rows.
+    const tabA = createCache(storage);
+    tabA.setHosts([]);
+    await tabA.flush();
+
+    // Tab B keeps the host live: one workspace changes, its cursor advances, a full refresh lands.
+    tabB.commitDirectoryMutations(
+      SERVER_ID,
+      [{ kind: "workspace", type: "upsert", id: "w2", value: workspace("w2", "w2 renamed") }],
+      { workspaces: cursor(11), projects: cursor(11) },
+    );
+    await tabB.flush();
+    tabB.replaceDirectoryBaseline(SERVER_ID, withWorkspaces(["w1", "w2"], 11, "w2"));
+    await tabB.flush();
+
+    const restored = await createCache(storage).readDirectory(SERVER_ID);
+    expect(restored.checkpoint?.workspaces).toEqual(cursor(11));
+    expect([...restored.workspaces.keys()].sort()).toEqual(["w1", "w2"]);
+  });
+
+  it("forgets rows written for a host removed while the write was in flight", async () => {
+    const storage = new MemoryStorage();
+    const cache = createCache(storage);
+    cache.replaceDirectoryBaseline(SERVER_ID, withWorkspaces(["w1", "w2"], 10));
+    const release = deferred();
+    storage.applyGate = release.promise;
+    let applying = false;
+    storage.onApply = () => {
+      applying = true;
+    };
+    const firstWrite = cache.flush();
+    await expect.poll(() => applying).toBe(true);
+
+    // The host is removed while its write is in flight, then paired again.
+    cache.setHosts([]);
+    storage.applyGate = null;
+    release.resolve();
+    await firstWrite;
+    await cache.flush();
+    expect(storage.rows.size).toBe(0);
+    cache.setHosts([SERVER_ID]);
+
+    cache.replaceDirectoryBaseline(SERVER_ID, withWorkspaces(["w1", "w2"], 11));
+    await cache.flush();
+
+    const restored = await createCache(storage).readDirectory(SERVER_ID);
+    expect(restored.checkpoint?.workspaces).toEqual(cursor(11));
+    expect([...restored.workspaces.keys()].sort()).toEqual(["w1", "w2"]);
+  });
+
+  // Six long workspaces: either host's directory of these fits the budget alone, both do not.
+  function bigDirectory(prefix: string, afterSeq = 10) {
+    const value = withWorkspaces(
+      Array.from({ length: 6 }, (_, index) => `${prefix}${index}`),
+      afterSeq,
+    );
+    for (const [id, entry] of value.workspaces) {
+      value.workspaces.set(id, { ...entry, name: "n".repeat(600) });
+    }
+    return value;
+  }
+
+  it.each([
+    {
+      queued: "a live update",
+      queue: (cache: ReplicaCache) =>
+        cache.commitDirectoryMutations(
+          SERVER_ID,
+          [{ kind: "workspace", type: "upsert", id: "b0", value: workspace("b0", "renamed") }],
+          { workspaces: cursor(11), projects: cursor(11) },
+        ),
+      // Only a baseline writes the wiped host's directory again.
+      expected: { cursor: null, workspaces: 0 },
+    },
+    {
+      queued: "a full refresh",
+      queue: (cache: ReplicaCache) =>
+        cache.replaceDirectoryBaseline(SERVER_ID, bigDirectory("b", 20)),
+      // The refresh replaces the host whole, so the next write stores it whole.
+      expected: { cursor: cursor(21), workspaces: 6 },
+    },
+  ])(
+    "keeps a cursor over a host wiped with $queued queued only with its whole directory",
+    async ({ queue, expected }) => {
+      const otherServerId = "other-host";
+      const sizing = new MemoryStorage();
+      const sizer = createCache(sizing);
+      sizer.replaceDirectoryBaseline(SERVER_ID, bigDirectory("b"));
+      await sizer.flush();
+      const maxBytes = Math.floor(storedBytes(sizing) * 1.5);
+
+      const storage = new MemoryStorage();
+      const previous = createCache(storage);
+      previous.replaceDirectoryBaseline(SERVER_ID, bigDirectory("b"));
+      await previous.flush();
+
+      // After a reload, the first write (another host's baseline) loads the index and wipes the
+      // cached host, which it does not touch; a change for the cached host arrives meanwhile.
+      const cache = new ReplicaCache(storage, { ...noLegacyCleanup, maxBytes });
+      cache.setHosts([otherServerId, SERVER_ID]);
+      const releaseIndex = deferred();
+      storage.readAllGate = releaseIndex.promise;
+      let loading = false;
+      storage.onReadAll = () => {
+        loading = true;
+      };
+      cache.replaceDirectoryBaseline(otherServerId, bigDirectory("a"));
+      const first = cache.flush();
+      await expect.poll(() => loading).toBe(true);
+      queue(cache);
+      storage.readAllGate = null;
+      releaseIndex.resolve();
+      await first;
+      await cache.flush();
+      // A later workspace change arrives with its cursor, as the directory sync sends it.
+      cache.commitDirectoryMutations(
+        SERVER_ID,
+        [{ kind: "workspace", type: "upsert", id: "b0", value: workspace("b0", "renamed") }],
+        { workspaces: cursor(21), projects: cursor(21) },
+      );
+      await cache.flush();
+
+      const restored = await createCache(storage).readDirectory(SERVER_ID);
+      expect({
+        cursor: restored.checkpoint?.workspaces ?? null,
+        workspaces: restored.workspaces.size,
+      }).toEqual(expected);
+    },
+  );
+
+  it("never stores a cursor with agent rows older than it", async () => {
+    const storage = new MemoryStorage();
+    const cache = createCache(storage);
+    cache.commitDirectoryMutations(SERVER_ID, [
+      { kind: "agent", type: "upsert", id: "agent-1", value: agent("agent-1") },
+    ]);
+    cache.setAgentResume(SERVER_ID, cursor(40), ["agent-1"]);
+    await cache.flush();
+
+    // An unrelated directory write starts; it pauses on its record check.
+    const unrelated = workspace("workspace-1");
+    cache.commitDirectoryMutations(SERVER_ID, [
+      { kind: "workspace", type: "upsert", id: unrelated.id, value: unrelated },
+    ]);
+    const gate = deferred();
+    storage.readGate = gate.promise;
+    let reading = false;
+    storage.onRead = () => {
+      reading = true;
+    };
+    const first = cache.flush();
+    await expect.poll(() => reading).toBe(true);
+
+    // A read completes meanwhile: agent-1 changed before seq 41, and the cursor moves to 41.
+    cache.commitDirectoryMutations(SERVER_ID, [
+      {
+        kind: "agent",
+        type: "upsert",
+        id: "agent-1",
+        value: { ...agent("agent-1"), title: "Renamed before seq 41" },
+      },
+    ]);
+    cache.setAgentResume(SERVER_ID, cursor(41), ["agent-1"]);
+    storage.readGate = null;
+    storage.onRead = null;
+    gate.resolve();
+    await first;
+
+    // The page closes before the next write. A reload resumes from what is stored: the cursor
+    // written with the stored rows, so the rename is read again.
+    const restored = await createCache(storage).readDirectory(SERVER_ID);
+    expect(restored.agentResume?.agents.get("agent-1")?.title).toBe("Cached agent");
+    expect(restored.agentResume?.cursor).toEqual(cursor(40));
+  });
+
+  async function bigDirectoryBudget(): Promise<number> {
+    const sizing = new MemoryStorage();
+    const sizer = createCache(sizing);
+    sizer.replaceDirectoryBaseline(SERVER_ID, bigDirectory("b"));
+    await sizer.flush();
+    return Math.floor(storedBytes(sizing) * 1.5);
+  }
+
+  // A full refresh to seq 20, saved as the directory sync saves it.
+  function refreshTo20(cache: ReplicaCache): void {
+    cache.replaceDirectoryBaseline(SERVER_ID, bigDirectory("b", 20));
+    cache.setAgentResume(SERVER_ID, cursor(20), ["agent-1"]);
+  }
+
+  async function storeBigDirectory(cache: ReplicaCache): Promise<void> {
+    cache.replaceDirectoryBaseline(SERVER_ID, bigDirectory("b"));
+    cache.setAgentResume(SERVER_ID, cursor(10), ["agent-1"]);
+    await cache.flush();
+  }
+
+  it.each([
+    {
+      refresh: "waits for a host wiped for space",
+      arrange: async (storage: MemoryStorage) => {
+        const maxBytes = await bigDirectoryBudget();
+        await storeBigDirectory(createCache(storage));
+        // After a reload, the first write (another host's baseline) loads the index and wipes
+        // the cached host; the cached host's refresh completes meanwhile.
+        const cache = new ReplicaCache(storage, { ...noLegacyCleanup, maxBytes });
+        cache.setHosts(["other-host", SERVER_ID]);
+        const releaseIndex = deferred();
+        storage.readAllGate = releaseIndex.promise;
+        let loading = false;
+        storage.onReadAll = () => {
+          loading = true;
+        };
+        cache.replaceDirectoryBaseline("other-host", bigDirectory("a"));
+        const first = cache.flush();
+        await expect.poll(() => loading).toBe(true);
+        refreshTo20(cache);
+        storage.readAllGate = null;
+        releaseIndex.resolve();
+        await first;
+        return { cache, finish: async () => undefined };
+      },
+    },
+    {
+      refresh: "waits for a host another tab changed",
+      arrange: async (storage: MemoryStorage) => {
+        const cache = createCache(storage);
+        await storeBigDirectory(cache);
+        const other = createCache(storage);
+        other.commitDirectoryMutations(SERVER_ID, [
+          { kind: "workspace", type: "upsert", id: "b0", value: workspace("b0", "other tab") },
+        ]);
+        await other.flush();
+        // This tab's next write finds the other tab's change on its record check, which the
+        // refresh overlaps.
+        cache.commitDirectoryMutations(SERVER_ID, [
+          { kind: "workspace", type: "upsert", id: "b1", value: workspace("b1", "this tab") },
+        ]);
+        const gate = deferred();
+        storage.readGate = gate.promise;
+        let reading = false;
+        storage.onRead = () => {
+          reading = true;
+        };
+        const first = cache.flush();
+        await expect.poll(() => reading).toBe(true);
+        refreshTo20(cache);
+        storage.readGate = null;
+        storage.onRead = null;
+        gate.resolve();
+        await first;
+        return { cache, finish: async () => undefined };
+      },
+    },
+    {
+      refresh: "is written for a host no record vouched for at load",
+      arrange: async (storage: MemoryStorage) => {
+        await storeBigDirectory(createCache(storage));
+        // An older build rewrote a row, so the stored record no longer matches.
+        const key = `${SERVER_ID}:workspace:b0`;
+        const row = storage.rows.get(key);
+        if (!row) throw new Error("workspace row was not written");
+        storage.rows.set(key, { ...row, payload: row.payload.replace("nnn", "mmm") });
+        // After a reload, the refresh is the first write and is being applied.
+        const cache = createCache(storage);
+        refreshTo20(cache);
+        const gate = deferred();
+        storage.applyGate = gate.promise;
+        let applying = false;
+        storage.onApply = () => {
+          applying = true;
+        };
+        const first = cache.flush();
+        await expect.poll(() => applying).toBe(true);
+        return {
+          cache,
+          finish: async () => {
+            storage.applyGate = null;
+            storage.onApply = null;
+            gate.resolve();
+            await first;
+          },
+        };
+      },
+    },
+    {
+      refresh: "is wiped for space by its write, which then fails",
+      arrange: async (storage: MemoryStorage) => {
+        const maxBytes = await bigDirectoryBudget();
+        await storeBigDirectory(createCache(storage));
+        // After a reload, the refresh and another host's go in one write, which loads the index.
+        const cache = new ReplicaCache(storage, { ...noLegacyCleanup, maxBytes });
+        cache.setHosts([SERVER_ID, "other-host"]);
+        refreshTo20(cache);
+        cache.replaceDirectoryBaseline("other-host", bigDirectory("a"));
+        const releaseIndex = deferred();
+        storage.readAllGate = releaseIndex.promise;
+        let loading = false;
+        storage.onReadAll = () => {
+          loading = true;
+        };
+        storage.nextWriteFailure = new Error("transaction aborted");
+        const first = cache.flush();
+        await expect.poll(() => loading).toBe(true);
+        return {
+          cache,
+          finish: async () => {
+            storage.readAllGate = null;
+            releaseIndex.resolve();
+            await first;
+            // The other host is removed before the retry, so the refresh then fits.
+            cache.setHosts([SERVER_ID]);
+          },
+        };
+      },
+    },
+  ])(
+    "stores an agent read that completes while a full refresh $refresh with the cursor it moved",
+    async ({ arrange }) => {
+      const storage = new MemoryStorage();
+      const { cache, finish } = await arrange(storage);
+      // The read to seq 21 renamed agent-1.
+      saveAgents(cache, [{ ...agent("agent-1"), title: "21" }], 21);
+      await finish();
+      await cache.flush();
+
+      const restored = await createCache(storage).readDirectory(SERVER_ID);
+      expect({
+        cursor: restored.agentResume?.cursor,
+        title: restored.agentResume?.agents.get("agent-1")?.title,
+      }).toEqual({ cursor: cursor(21), title: "21" });
+    },
+  );
+});
+
+describe("timeline eviction", () => {
+  // Each chat's one item was last active at the given minute.
+  const chat = (agentId: string, fill: string, minute: number, endSeq = 12) =>
+    timelineAt(`2026-07-18T08:${String(minute).padStart(2, "0")}:00.000Z`, {
+      ...timeline(fill.repeat(2_000)),
+      agentId,
+      items: [
+        { ...timelineItem(fill.repeat(2_000)), timelineCursor: { epoch: "epoch-1", seq: endSeq } },
+      ],
+      range: { epoch: "epoch-1", startSeq: 1, endSeq },
+    });
+
+  /** A budget that holds two of these chats and not three. */
+  async function twoChatBudget(): Promise<number> {
+    const sizing = new MemoryStorage();
+    const sizer = createCache(sizing);
+    sizer.commitTimeline(SERVER_ID, "sizing", chat("sizing", "s", 0));
+    await sizer.flush();
+    const one = storedBytes(sizing);
+    return one * 2 + Math.floor(one / 2);
+  }
+
+  it("evicts the least recently active chat in session and after a reload alike", async () => {
+    const maxBytes = await twoChatBudget();
+    const build = async () => {
+      const storage = new MemoryStorage();
+      const cache = createCache(storage, maxBytes);
+      cache.commitTimeline(SERVER_ID, "zeta", chat("zeta", "z", 1));
+      await cache.flush();
+      cache.commitTimeline(SERVER_ID, "alpha", chat("alpha", "a", 2));
+      await cache.flush();
+      // zeta is committed again unchanged: that refresh does not change its rank.
+      cache.commitTimeline(SERVER_ID, "zeta", chat("zeta", "z", 1));
+      await cache.flush();
+      return { storage, cache };
+    };
+
+    const inSession = await build();
+    inSession.cache.commitTimeline(SERVER_ID, "opened", chat("opened", "o", 3));
+    await inSession.cache.flush();
+
+    // IndexedDB returns rows in key order, not write order.
+    const written = (await build()).storage;
+    const storage = new MemoryStorage();
+    for (const [key, row] of [...written.rows].sort(([left], [right]) => (left < right ? -1 : 1))) {
+      storage.rows.set(key, row);
+    }
+    const reloaded = createCache(storage, maxBytes);
+    reloaded.commitTimeline(SERVER_ID, "opened", chat("opened", "o", 3));
+    await reloaded.flush();
+
+    for (const cache of [inSession.cache, reloaded]) {
+      expect(await cache.readTimeline(SERVER_ID, "zeta")).toBeUndefined();
+      expect(await cache.readTimeline(SERVER_ID, "alpha")).toEqual(chat("alpha", "a", 2));
+    }
+  });
+
+  it("does not evict the timeline a read is waiting for", async () => {
+    const maxBytes = await twoChatBudget();
+    const storage = new MemoryStorage();
+    const cache = createCache(storage, maxBytes);
+    cache.commitTimeline(SERVER_ID, "reopened", chat("reopened", "x", 1));
+    await cache.flush();
+    cache.commitTimeline(SERVER_ID, "other", chat("other", "y", 2));
+    await cache.flush();
+    // A live chat's write is still waiting when the oldest chat is read; the read flushes it.
+    cache.commitTimeline(SERVER_ID, "live", chat("live", "z", 3));
+
+    expect(await cache.readTimeline(SERVER_ID, "reopened")).toEqual(chat("reopened", "x", 1));
+    expect(await cache.readTimeline(SERVER_ID, "other")).toBeUndefined();
+  });
+
+  it("does not evict the timeline a read is waiting for ahead of chats held in memory", async () => {
+    const maxBytes = await twoChatBudget();
+    const storage = new MemoryStorage();
+    const cache = createCache(storage, maxBytes);
+    // The viewer holds "other" and "live" in memory; the user now opens "reopened" from the cache.
+    cache.trackTimelinesInUse(SERVER_ID, () => ["other", "live"]);
+    cache.commitTimeline(SERVER_ID, "reopened", chat("reopened", "x", 1));
+    await cache.flush();
+    cache.commitTimeline(SERVER_ID, "other", chat("other", "y", 2));
+    await cache.flush();
+    cache.commitTimeline(SERVER_ID, "live", chat("live", "z", 3));
+
+    expect(await cache.readTimeline(SERVER_ID, "reopened")).toEqual(chat("reopened", "x", 1));
+  });
+
+  it("leaves a chat another tab evicted missing until it changes, within the budget", async () => {
+    const maxBytes = await twoChatBudget();
+    const storage = new MemoryStorage();
+    const seed = createCache(storage);
+    seed.commitTimeline(SERVER_ID, "agent-1", chat("agent-1", "a", 2));
+    seed.commitTimeline(SERVER_ID, "agent-2", chat("agent-2", "b", 1));
+    await seed.flush();
+
+    const tabA = createCache(storage, maxBytes);
+    const tabB = createCache(storage, maxBytes);
+    tabA.commitTimeline(SERVER_ID, "agent-1", chat("agent-1", "a", 2));
+    await tabA.flush();
+    const fresh = chat("agent-2", "B", 4, 20);
+    tabB.commitTimeline(SERVER_ID, "agent-2", fresh);
+    await tabB.flush();
+    // Tab A's index still has agent-2 as last active at minute 1, so its third chat evicts it.
+    tabA.commitTimeline(SERVER_ID, "agent-3", chat("agent-3", "c", 3));
+    await tabA.flush();
+    expect(storedBytes(storage)).toBeLessThanOrEqual(maxBytes);
+
+    // Both tabs keep committing what they already think is stored: neither writes it again.
+    for (let round = 0; round < 2; round += 1) {
+      tabB.commitTimeline(SERVER_ID, "agent-2", fresh);
+      await tabB.flush();
+      tabA.commitTimeline(SERVER_ID, "agent-3", chat("agent-3", "c", 3));
+      await tabA.flush();
+    }
+    expect(await createCache(storage).readTimeline(SERVER_ID, "agent-2")).toBeUndefined();
+    expect(storedBytes(storage)).toBeLessThanOrEqual(maxBytes);
+
+    // A changed history is written again.
+    const newer = chat("agent-2", "B", 5, 21);
+    tabB.commitTimeline(SERVER_ID, "agent-2", newer);
+    await tabB.flush();
+    expect(await createCache(storage).readTimeline(SERVER_ID, "agent-2")).toEqual(newer);
+  });
+
+  it("stores chats with only the fields an older build's strict schema accepts", async () => {
+    // An older build open in another tab deletes a stored chat with any extra field.
+    const storage = new MemoryStorage();
+    const cache = createCache(storage);
+    cache.commitTimeline(SERVER_ID, "agent-1", chat("agent-1", "a", 1));
+    await cache.flush();
+
+    const row = [...storage.rows.values()].find((stored) => stored.kind === "timeline");
+    expect(Object.keys(JSON.parse(row?.payload ?? "{}")).sort()).toEqual([
+      "agentId",
+      "hasOlder",
+      "items",
+      "range",
+    ]);
+  });
+});
+
+describe("agent cursor", () => {
+  const cursor = (afterSeq: number) => ({ generation: "g", afterSeq });
+  it("stores rows and cursor together when a failed save is retried after a newer read", async () => {
+    const storage = new MemoryStorage();
+    const cache = createCache(storage);
+    cache.commitDirectoryMutations(SERVER_ID, [
+      { kind: "agent", type: "upsert", id: "agent-1", value: agent("agent-1") },
+    ]);
+    cache.setAgentResume(SERVER_ID, cursor(40), ["agent-1"]);
+    await cache.flush();
+
+    // Read to 41 renames agent-1; its save fails while a read to 42 adds agent-2.
+    cache.commitDirectoryMutations(SERVER_ID, [
+      { kind: "agent", type: "upsert", id: "agent-1", value: { ...agent("agent-1"), title: "41" } },
+    ]);
+    cache.setAgentResume(SERVER_ID, cursor(41), ["agent-1"]);
+    const gate = deferred();
+    storage.applyGate = gate.promise;
+    let applying = false;
+    storage.onApply = () => {
+      applying = true;
+    };
+    storage.nextWriteFailure = new Error("quota");
+    const first = cache.flush();
+    await expect.poll(() => applying).toBe(true);
+    cache.commitDirectoryMutations(SERVER_ID, [
+      { kind: "agent", type: "upsert", id: "agent-2", value: { ...agent("agent-2"), title: "42" } },
+    ]);
+    cache.setAgentResume(SERVER_ID, cursor(42), ["agent-1", "agent-2"]);
+    storage.applyGate = null;
+    storage.onApply = null;
+    gate.resolve();
+    await first;
+    // Close before the retry: the store still has cursor 40 with the cursor-40 rows.
+    const closed = await createCache(storage).readDirectory(SERVER_ID);
+    expect(closed.agentResume?.cursor).toEqual(cursor(40));
+    expect(closed.agentResume?.agents.get("agent-1")?.title).toBe("Cached agent");
+
+    await cache.flush();
+    const restored = await createCache(storage).readDirectory(SERVER_ID);
+    expect(restored.agentResume?.cursor).toEqual(cursor(42));
+    expect(restored.agentResume?.agents.get("agent-1")?.title).toBe("41");
+    expect(restored.agentResume?.agents.get("agent-2")?.title).toBe("42");
+  });
+});
+
+describe("timeline recency", () => {
+  const at = (minute: number) => `2026-07-18T08:${String(minute).padStart(2, "0")}:00.000Z`;
+  const chat = (agentId: string, fill: string, minute: number, extra: StreamItem[] = []) => {
+    const items: StreamItem[] = [
+      {
+        ...timelineItem(fill.repeat(2_000)),
+        id: `${agentId}-m`,
+        timestamp: new Date(at(minute)),
+        timelineCursor: { epoch: "epoch-1", seq: 12 },
+      },
+      ...extra,
+    ];
+    return { agentId, items, range: null, hasOlder: false };
+  };
+  // A finished MCP tool call whose structured output holds an event record.
+  const toolCall = (minute: number, output: unknown): StreamItem => ({
+    kind: "tool_call",
+    id: "call-1",
+    timestamp: new Date(at(minute)),
+    timelineCursor: { epoch: "epoch-1", seq: 13 },
+    payload: {
+      source: "agent",
+      data: {
+        provider: "codex",
+        callId: "call-1",
+        name: "calendar.list",
+        status: "completed",
+        error: null,
+        detail: { type: "unknown", input: { q: "next" }, output },
+      },
+    },
+  });
+  const pluginItem = (minute: number, data: unknown): StreamItem =>
+    ({
+      kind: "plugin",
+      id: "reports/r/1",
+      pluginId: "reports",
+      pluginItemId: "r/1",
+      itemKind: "report",
+      version: 1,
+      data,
+      timestamp: new Date(at(minute)),
+      timelineCursor: { epoch: "epoch-1", seq: 13 },
+    }) as StreamItem;
+
+  async function twoChatBudget(): Promise<number> {
+    const sizing = new MemoryStorage();
+    const sizer = createCache(sizing);
+    sizer.commitTimeline(SERVER_ID, "sizing", chat("sizing", "s", 0, [toolCall(0, { q: 1 })]));
+    await sizer.flush();
+    const one = storedBytes(sizing);
+    return one * 2 + Math.floor(one / 2);
+  }
+
+  async function survivors(idleExtra: StreamItem[]): Promise<string[]> {
+    const maxBytes = await twoChatBudget();
+    const storage = new MemoryStorage();
+    const cache = createCache(storage, maxBytes);
+    // idle: last active at minute 1. busy: minute 2. newest: minute 3. Expected: idle evicted.
+    cache.commitTimeline(SERVER_ID, "idle", chat("idle", "i", 1, idleExtra));
+    await cache.flush();
+    cache.commitTimeline(SERVER_ID, "busy", chat("busy", "b", 2, [toolCall(2, { ok: true })]));
+    await cache.flush();
+    cache.commitTimeline(SERVER_ID, "newest", chat("newest", "n", 3, [toolCall(3, { ok: 1 })]));
+    await cache.flush();
+    const kept: string[] = [];
+    for (const id of ["idle", "busy", "newest"]) {
+      if (await cache.readTimeline(SERVER_ID, id)) kept.push(id);
+    }
+    return kept;
+  }
+
+  it("ranks by the chat's own newest item, not a timestamp inside tool output", async () => {
+    const output = { events: [{ timestamp: "2099-01-01T00:00:00.000Z", kind: "meeting" }] };
+    expect(await survivors([toolCall(1, output)])).toEqual(["busy", "newest"]);
+  });
+
+  it("ranks by the chat's own newest item, not a timestamp inside plugin data", async () => {
+    const data = { last: { timestamp: "2099-01-01T00:00:00.000Z", kind: "deploy" } };
+    expect(await survivors([pluginItem(1, data)])).toEqual(["busy", "newest"]);
+  });
+
+  it("an old timestamp inside the busy chat's tool output does not make it evict first", async () => {
+    const maxBytes = await twoChatBudget();
+    const storage = new MemoryStorage();
+    const cache = createCache(storage, maxBytes);
+    cache.commitTimeline(SERVER_ID, "idle", chat("idle", "i", 1, [toolCall(1, { a: 1 })]));
+    await cache.flush();
+    const old = { timestamp: "2001-01-01T00:00:00.000Z", kind: "commit" };
+    cache.commitTimeline(SERVER_ID, "busy", chat("busy", "b", 5, [toolCall(5, old)]));
+    await cache.flush();
+    cache.commitTimeline(SERVER_ID, "newest", chat("newest", "n", 6, [toolCall(6, { a: 2 })]));
+    await cache.flush();
+    expect(await cache.readTimeline(SERVER_ID, "busy")).toBeDefined();
+    expect(await cache.readTimeline(SERVER_ID, "idle")).toBeUndefined();
+  });
+
+  it("without a nested timestamp the idle chat is evicted", async () => {
+    expect(await survivors([toolCall(1, { ok: true })])).toEqual(["busy", "newest"]);
+  });
+
+  it("text that merely quotes a timestamp cannot fool the rank (escaped)", async () => {
+    const quoted: StreamItem = {
+      ...timelineItem('{"timestamp":"2099-01-01T00:00:00.000Z","kind":"x"}'),
+      id: "q",
+      timestamp: new Date(at(1)),
+      timelineCursor: { epoch: "epoch-1", seq: 13 },
+    };
+    expect(await survivors([quoted])).toEqual(["busy", "newest"]);
+  });
+
+  it("ranks a reloaded row by its own newest item, as the write did", async () => {
+    const maxBytes = await twoChatBudget();
+    const storage = new MemoryStorage();
+    const writer = createCache(storage, maxBytes);
+    const output = { events: [{ timestamp: "2099-01-01T00:00:00.000Z", kind: "meeting" }] };
+    writer.commitTimeline(SERVER_ID, "idle", chat("idle", "i", 1, [toolCall(1, output)]));
+    writer.commitTimeline(SERVER_ID, "busy", chat("busy", "b", 2, [toolCall(2, { ok: true })]));
+    await writer.flush();
+    const reloaded = createCache(storage, maxBytes);
+    reloaded.commitTimeline(SERVER_ID, "newest", chat("newest", "n", 3, [toolCall(3, { ok: 1 })]));
+    await reloaded.flush();
+    expect(await reloaded.readTimeline(SERVER_ID, "idle")).toBeUndefined();
+    expect(await reloaded.readTimeline(SERVER_ID, "busy")).toBeDefined();
+  });
+
+  it("keeps a chat in use through the write that commits it and evicts an older idle chat", async () => {
+    const maxBytes = await twoChatBudget();
+    const storage = new MemoryStorage();
+    const cache = createCache(storage, maxBytes);
+    cache.trackTimelinesInUse(SERVER_ID, () => ["opened"]);
+    cache.commitTimeline(SERVER_ID, "a", chat("a", "a", 10, [toolCall(10, { a: 1 })]));
+    cache.commitTimeline(SERVER_ID, "b", chat("b", "b", 11, [toolCall(11, { a: 1 })]));
+    await cache.flush();
+    // The user opens a chat last active long ago; it is fetched from the daemon and committed.
+    cache.commitTimeline(SERVER_ID, "opened", chat("opened", "o", 1, [toolCall(1, { a: 1 })]));
+    await cache.flush();
+    expect(await cache.readTimeline(SERVER_ID, "opened")).toBeDefined();
+    expect(await cache.readTimeline(SERVER_ID, "a")).toBeUndefined();
+    expect(await cache.readTimeline(SERVER_ID, "b")).toBeDefined();
+  });
 });

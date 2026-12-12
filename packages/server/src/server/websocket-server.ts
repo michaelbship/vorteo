@@ -1132,6 +1132,18 @@ export class VoiceAssistantWebSocketServer {
       server,
       path: "/ws",
       maxPayload: MAX_WEBSOCKET_MESSAGE_BYTES,
+      // Agent snapshots are repetitive JSON that deflates to under half its size. Level 1
+      // keeps nearly all of level 6's saving at half the CPU. Without server context
+      // takeover, frames under the threshold skip zlib entirely; snapshots exceed the
+      // 32 KiB window, so a shared context would add little. Default window and memLevel
+      // cost about 256 KiB per compressing socket. clientMaxWindowBits stays unset because
+      // OkHttp fails a response that names it. concurrencyLimit keeps ws's default of 10: ws
+      // makes it process-wide, and each socket deflates one message at a time.
+      perMessageDeflate: {
+        zlibDeflateOptions: { level: 1 },
+        serverNoContextTakeover: true,
+        threshold: 1024,
+      },
       handleProtocols: (protocols) => selectWebSocketProtocol(protocols, password),
       verifyClient: ({ req }, callback) => {
         this.verifyWsUpgrade(
@@ -2549,6 +2561,8 @@ export class VoiceAssistantWebSocketServer {
         backgroundWorkspaces: true,
         // COMPAT(directorySync): added in v0.3.x, remove gate after 2027-02-12.
         directorySync: true,
+        // COMPAT(agentDirectoryPagedSync): added 2026-12-11, remove gate after 2027-06-11.
+        agentDirectoryPagedSync: true,
         // COMPAT(workspaceLabels): added in v0.5.0, remove after 2027-08-14.
         ...(this.workspaceLabelService
           ? { workspaceLabels: true, workspaceLabelNeutralColors: true }

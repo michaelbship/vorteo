@@ -1593,6 +1593,7 @@ function buildFetchAgentsRequest(
     ...(options?.page ? { page: options.page } : {}),
     ...(options?.subscribe ? { subscribe: options.subscribe } : {}),
     ...(options?.sync ? { sync: options.sync } : {}),
+    ...(options?.pagedSync ? { pagedSync: true } : {}),
     ...(options?.includeBackground !== undefined
       ? { includeBackground: options.includeBackground }
       : {}),
@@ -1686,6 +1687,7 @@ export class DaemonClient {
   private runtimeMetrics: DaemonClientRuntimeMetrics | null = null;
   private pingProbe: PingProbe | null = null;
   private connectionVerification: DaemonTransport | null = null;
+  private inboundFrameCount = 0;
   private livenessHeartbeatTimer: ReturnType<typeof setTimeout> | null = null;
   private lastLivenessRttMs: number | null = null;
   private consecutiveLivenessFailures = 0;
@@ -1949,6 +1951,7 @@ export class DaemonClient {
         }),
         transport.onMessage((data) => {
           if (this.transport !== transport) return;
+          this.inboundFrameCount += 1;
           const bytes = asUint8Array(data);
           try {
             if (typeof data === "string" || bytes)
@@ -2054,11 +2057,15 @@ export class DaemonClient {
     const transport = this.transport;
     if (!transport || this.connectionVerification === transport) return;
     this.connectionVerification = transport;
+    const inboundFramesAtSend = this.inboundFrameCount;
     // A session probe has its own deadline, independent of a heartbeat that the OS
     // may have suspended. A successful response also proves the session can serve RPCs.
     void this.ping({ timeoutMs: 3_000 })
       .catch((error: unknown) => {
         if (this.transport !== transport || this.connectionState.status !== "connected") return;
+        // A busy page can process its pong seconds late. Frames that arrived on this transport
+        // since the probe was sent show the socket is alive, so the check is inconclusive.
+        if (isWaiterTimeoutError(error) && this.inboundFrameCount !== inboundFramesAtSend) return;
         this.disposeTransport(1001, "Connection verification failed");
         this.scheduleReconnect({
           reason: error instanceof Error ? error.message : String(error),
@@ -2933,6 +2940,9 @@ export class DaemonClient {
         if (query.type === "workspace.setup.subscribe.request")
           this.requireWorkspaceSetupObservation();
         if (query.type === "plugin.rpc.subscribe.request") this.requirePluginSubscriptions();
+        // Checked on every start: a restored subscription may reach an older daemon.
+        if (query.type === "fetch_agents_request" && query.pagedSync)
+          this.requireAgentDirectoryPagedSync();
         const requestId = this.createRequestId(options?.requestId);
         const request = SessionInboundMessageSchema.parse({ ...query, requestId });
         try {
@@ -3034,6 +3044,7 @@ export class DaemonClient {
   ): Promise<FetchAgentsPayload & { subscription?: OwnedSubscription<FetchAgentsPayload> }> {
     if (options?.includeBackground || options?.filter?.includeBackground)
       this.requireBackgroundWorkspaces();
+    if (options?.pagedSync) this.requireAgentDirectoryPagedSync();
     if (options?.subscribe) {
       if (options.subscribe.subscriptionId !== undefined)
         throw new Error("Subscription IDs are assigned by the host");
@@ -3769,6 +3780,18 @@ export class DaemonClient {
 
   supportsBackgroundWorkspaces(): boolean {
     return this.lastServerInfoMessage?.features?.backgroundWorkspaces === true;
+  }
+
+  // COMPAT(agentDirectoryPagedSync): added 2026-12-11, remove gate after 2027-06-11.
+  // An older daemon drops `pagedSync` and answers `sync` with the whole directory in one frame.
+  private requireAgentDirectoryPagedSync(): void {
+    if (!this.supportsAgentDirectoryPagedSync()) {
+      throw new Error("Update the host to page sequenced agent reads.");
+    }
+  }
+
+  supportsAgentDirectoryPagedSync(): boolean {
+    return this.lastServerInfoMessage?.features?.agentDirectoryPagedSync === true;
   }
 
   async createAgent(options: CreateAgentRequestOptions): Promise<AgentSnapshotPayload> {

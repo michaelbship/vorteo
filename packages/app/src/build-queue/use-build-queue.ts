@@ -4,15 +4,18 @@ import { useEffect, useMemo, useState } from "react";
 import { useShallow } from "zustand/shallow";
 import { useFetchQueries } from "@/data/query";
 import { getHostRuntimeStore, useHosts } from "@/runtime/host-runtime";
+import { pollingInterval, type PollCadence } from "@/runtime/polling";
 import { useSessionStore } from "@/stores/session-store";
 import { deriveBuildQueueView, type BuildQueueView } from "./model";
 
 /** How often a host is read: while its line is busy and the card is open or folded, while its
- * line is idle, and when it has no status file at all, which most installations never will. */
-const BUSY_OPEN_REFRESH_MS = 5_000;
-const BUSY_FOLDED_REFRESH_MS = 15_000;
-const IDLE_REFRESH_MS = 15_000;
-const NO_QUEUE_REFRESH_MS = 60_000;
+ * line is idle, and when it has no status file at all, which most installations never will.
+ * Without input for a while a busy line is still read every 15 s, since someone may be waiting
+ * on its build. */
+const BUSY_OPEN_REFRESH: PollCadence = { activeMs: 5_000, idleMs: 15_000 };
+const BUSY_FOLDED_REFRESH: PollCadence = { activeMs: 15_000, idleMs: 15_000 };
+const IDLE_REFRESH: PollCadence = { activeMs: 15_000, idleMs: 60_000 };
+const NO_QUEUE_REFRESH: PollCadence = { activeMs: 60_000, idleMs: 300_000 };
 
 interface HostAnswer {
   status: HeavyJobStatus | null;
@@ -33,12 +36,12 @@ function reads(results: UseQueryResult<HostAnswer, Error>[]): HostRead[] {
 }
 
 function refreshEvery(expanded: boolean) {
-  return (query: Query<HostAnswer, Error, HostAnswer, readonly unknown[]>) => {
+  return pollingInterval((query: Query<HostAnswer, Error, HostAnswer, readonly unknown[]>) => {
     const answer = query.state.data;
-    if (answer?.source === "none") return NO_QUEUE_REFRESH_MS;
-    if (!answer?.status?.jobs.length) return IDLE_REFRESH_MS;
-    return expanded ? BUSY_OPEN_REFRESH_MS : BUSY_FOLDED_REFRESH_MS;
-  };
+    if (answer?.source === "none") return NO_QUEUE_REFRESH;
+    if (!answer?.status?.jobs.length) return IDLE_REFRESH;
+    return expanded ? BUSY_OPEN_REFRESH : BUSY_FOLDED_REFRESH;
+  });
 }
 
 /** A clock for the timeline's "now", ticking only while the card is shown. */
@@ -94,7 +97,7 @@ export function useBuildQueue({
     })),
     reads,
   );
-  const now = useClock(active, BUSY_OPEN_REFRESH_MS);
+  const now = useClock(active, BUSY_OPEN_REFRESH.activeMs);
   return useMemo(() => {
     const inputs = hosts.map((host, index) => {
       const { answer, failed } = results[index] ?? { answer: null, failed: false };

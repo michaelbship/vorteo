@@ -1189,30 +1189,7 @@ export class AgentStorage {
       const existing = this.cache.get(agentId) ?? null;
       const record = mutate(existing);
       if (!record) return undefined;
-      preserveOwnedRecordFields({ record, existing, options });
-      preserveToolAccess(record, existing);
-      preserveCopiedNativeSession(record, existing);
-      // Loading sessions and metadata writers can hold snapshots from before
-      // a reserve transition. All writes preserve the newest durable revision.
-      const reserve = existing?.config?.quotaReserve;
-      if (
-        reserve &&
-        reserve.state.revision >= (record.config?.quotaReserve?.state.revision ?? -1)
-      ) {
-        record.config = { ...record.config, quotaReserve: reserve };
-      }
-
-      // Stale snapshots cannot restore a stop cleared by a confirmed reset.
-      const resetAt = [existing?.config?.quotaResetAt, record.config?.quotaResetAt]
-        .filter((value): value is string => Boolean(value))
-        .sort()
-        .at(-1);
-      if (resetAt) {
-        record.config = { ...record.config, quotaResetAt: resetAt };
-        if (record.config.quotaPausedAt && record.config.quotaPausedAt <= resetAt) {
-          delete record.config.quotaPausedAt;
-        }
-      }
+      completeRecordWrite({ record, existing, options });
       await this.writeRecord(record);
       return undefined;
     });
@@ -1315,27 +1292,42 @@ export class AgentStorage {
     options?: { title?: string | null; internal?: boolean },
   ): Promise<void> {
     await this.load();
-    const hasTitleOverride =
-      options !== undefined && Object.prototype.hasOwnProperty.call(options, "title");
-    const hasInternalOverride =
-      options !== undefined && Object.prototype.hasOwnProperty.call(options, "internal");
-    await this.queueRecordMutation(agent.id, (existing) => {
-      const record = toStoredAgentRecord(agent, {
-        title: hasTitleOverride ? (options?.title ?? null) : (existing?.title ?? null),
-        createdAt: existing?.createdAt,
-        internal: hasInternalOverride ? options?.internal : (agent.internal ?? existing?.internal),
-      });
+    await this.queueRecordMutation(agent.id, (existing) =>
+      snapshotRecord(agent, existing, options),
+    );
+  }
 
-      // Preserve soft-delete/archive status across snapshot flushes. The
-      // projection runs inside the per-agent write queue so it cannot commit a
-      // stale pre-archive record after the archive mutation.
-      if (existing && existing.archivedAt !== undefined) {
-        record.archivedAt = existing.archivedAt;
-      }
-      record.resumeOnStartup =
-        existing?.resumeOnStartup && agent.lifecycle !== "idle" && agent.lifecycle !== "error";
-      return record;
-    });
+  /**
+   * True when applySnapshot(agent, options) queued now would leave the stored record exactly as it
+   * is apart from updatedAt and lastActivityAt, and the stored updatedAt is not older than
+   * minUpdatedAt. It is judged in this agent's write queue, where that save would run, by building
+   * the record that save would write; it writes nothing. A missing record or a failed queued write
+   * is false.
+   */
+  async isSnapshotStored(
+    agent: ManagedAgent,
+    minUpdatedAt?: Date,
+    options?: { title?: string | null; internal?: boolean },
+  ): Promise<boolean> {
+    await this.load();
+    let stored = false;
+    await this.queueRecordMutation(agent.id, (existing) => {
+      if (!existing) return null;
+      const record = snapshotRecord(agent, existing, options);
+      completeRecordWrite({ record, existing, options: {} });
+      // Both timestamps come from the live agent's updatedAt, which every streamed event advances
+      // without a save, so stored ones already trail a running agent; a skipped save differs from
+      // a save only in not advancing them. minUpdatedAt still catches a stale writer that put back
+      // a record older only in them.
+      stored =
+        (minUpdatedAt === undefined || Date.parse(existing.updatedAt) >= minUpdatedAt.getTime()) &&
+        isSameStoredValue(
+          { ...record, updatedAt: undefined, lastActivityAt: undefined },
+          { ...existing, updatedAt: undefined, lastActivityAt: undefined },
+        );
+      return null;
+    }).catch(() => undefined);
+    return stored;
   }
 
   async setTitle(agentId: string, title: string): Promise<void> {
@@ -1499,7 +1491,8 @@ export class AgentStorage {
     this.daemonExecutionKeysByAgentId.delete(agentId);
   }
 
-  private async waitForPendingWrite(agentId: string): Promise<void> {
+  /** Resolves once the writes already queued for this agent have landed or failed. */
+  async waitForPendingWrite(agentId: string): Promise<void> {
     await (this.pendingWrites.get(agentId) ?? Promise.resolve()).catch(() => undefined);
   }
 }
@@ -1620,6 +1613,89 @@ function preserveManagedChecklist(
   if (!existing) return;
   if (record.tasks === undefined && existing.tasks === undefined) return;
   record.tasks = mergeProviderChecklist(record.tasks ?? [], existing.tasks ?? []);
+}
+
+/** The record a snapshot save of the agent writes over the existing one, before owned fields. */
+function snapshotRecord(
+  agent: ManagedAgent,
+  existing: StoredAgentRecord | null,
+  options?: { title?: string | null; internal?: boolean },
+): StoredAgentRecord {
+  const hasTitleOverride =
+    options !== undefined && Object.prototype.hasOwnProperty.call(options, "title");
+  const hasInternalOverride =
+    options !== undefined && Object.prototype.hasOwnProperty.call(options, "internal");
+  const record = toStoredAgentRecord(agent, {
+    title: hasTitleOverride ? (options?.title ?? null) : (existing?.title ?? null),
+    createdAt: existing?.createdAt,
+    internal: hasInternalOverride ? options?.internal : (agent.internal ?? existing?.internal),
+  });
+
+  // Preserve soft-delete/archive status across snapshot flushes. The
+  // projection runs inside the per-agent write queue so it cannot commit a
+  // stale pre-archive record after the archive mutation.
+  if (existing && existing.archivedAt !== undefined) {
+    record.archivedAt = existing.archivedAt;
+  }
+  record.resumeOnStartup =
+    existing?.resumeOnStartup && agent.lifecycle !== "idle" && agent.lifecycle !== "error";
+  return record;
+}
+
+/** What every queued write applies to the record it is about to store. */
+function completeRecordWrite({ record, existing, options }: OwnedRecordFields): void {
+  preserveOwnedRecordFields({ record, existing, options });
+  preserveToolAccess(record, existing);
+  preserveCopiedNativeSession(record, existing);
+  // Loading sessions and metadata writers can hold snapshots from before
+  // a reserve transition. All writes preserve the newest durable revision.
+  const reserve = existing?.config?.quotaReserve;
+  if (reserve && reserve.state.revision >= (record.config?.quotaReserve?.state.revision ?? -1)) {
+    record.config = { ...record.config, quotaReserve: reserve };
+  }
+
+  // Stale snapshots cannot restore a stop cleared by a confirmed reset.
+  const resetAt = [existing?.config?.quotaResetAt, record.config?.quotaResetAt]
+    .filter((value): value is string => Boolean(value))
+    .sort()
+    .at(-1);
+  if (resetAt) {
+    record.config = { ...record.config, quotaResetAt: resetAt };
+    if (record.config.quotaPausedAt && record.config.quotaPausedAt <= resetAt) {
+      delete record.config.quotaPausedAt;
+    }
+  }
+}
+
+/**
+ * Deep equality of records as their JSON stores them: a property set to undefined is absent. Values
+ * that are not plain objects or arrays compare strictly.
+ */
+function isSameStoredValue(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (!isPlainJsonContainer(a) || !isPlainJsonContainer(b)) return isDeepStrictEqual(a, b);
+  if (Array.isArray(a) || Array.isArray(b)) {
+    return (
+      Array.isArray(a) &&
+      Array.isArray(b) &&
+      a.length === b.length &&
+      a.every((value, index) => isSameStoredValue(value, b[index]))
+    );
+  }
+  const first = a as Record<string, unknown>;
+  const second = b as Record<string, unknown>;
+  const keys = Object.keys(first).filter((key) => first[key] !== undefined);
+  return (
+    keys.length === Object.keys(second).filter((key) => second[key] !== undefined).length &&
+    keys.every((key) => Object.hasOwn(second, key) && isSameStoredValue(first[key], second[key]))
+  );
+}
+
+function isPlainJsonContainer(value: unknown): value is object {
+  if (typeof value !== "object" || value === null) return false;
+  if (Array.isArray(value)) return true;
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
 }
 
 interface RecordMutationOptions {

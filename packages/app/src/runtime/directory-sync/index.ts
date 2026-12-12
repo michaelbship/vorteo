@@ -62,6 +62,8 @@ interface AgentSnapshot {
   syncMode?: "snapshot" | "changes";
   syncCursor?: DirectoryCursor;
   syncRemovals: Array<{ id: string; seq: number }>;
+  // The cached agents a changes-only read resumes over, when it resumes from the saved cursor.
+  resumeBase?: ReadonlyMap<string, Agent>;
 }
 
 interface WorkspaceRefreshSnapshot extends WorkspaceDirectorySnapshot {
@@ -121,6 +123,11 @@ export interface DirectoryCheckpointStorage {
     checkpoint?: DirectoryCheckpoint,
   ): void;
   replaceDirectoryBaseline?(serverId: string, directory: CachedDirectory): void;
+  setAgentResume?(
+    serverId: string,
+    cursor: DirectoryCursor | null,
+    agentIds: Iterable<string>,
+  ): void;
 }
 
 export interface RefreshAgentDirectoryInput {
@@ -132,6 +139,11 @@ export interface RefreshAgentDirectoryInput {
 export interface RefreshAgentDirectoryResult {
   agents: Map<string, Agent>;
   subscriptionId: string | null;
+}
+
+interface AgentRefreshCompletion extends RefreshAgentDirectoryResult {
+  // Set when the commit left its replica rows to a directory baseline.
+  persistSkippedRows?: () => void;
 }
 
 export class DirectorySync {
@@ -171,6 +183,13 @@ export class DirectorySync {
   private workspaceGenerationReady: Promise<void> | null = null;
   private resolveWorkspaceGenerationReady: (() => void) | null = null;
   private readonly rejectedAgentSyncGenerations = new Set<string>();
+  // Where a changes-only agent read resumes: the cursor of this session's last completed read,
+  // over the agents it read, or before one completes, the cursor saved with the cached rows, over
+  // `agentResumeBase`, the complete agents stored with it. The cursor is saved with the agent rows
+  // it describes, in the same cache transaction, and never moves on a live update.
+  private agentCursor: DirectoryCursor | null = null;
+  private agentResumeBase: ReadonlyMap<string, Agent> | null = null;
+  private agentDirectoryRead = false;
 
   constructor(
     private readonly serverId: string,
@@ -298,9 +317,9 @@ export class DirectorySync {
   private receiveAgentDelta(source: DirectorySourceToken, delta: AgentDirectoryDelta): void {
     this.revision += 1;
     if (this.agentTransactions.record(source, delta)) return;
+    // A live update's sequence does not prove that every earlier change reached this window:
+    // another reader's sequenced read can sequence a change nobody pushes. Only reads move it.
     this.agents.applyDelta(delta);
-    this.noteLiveCursor("agents", delta);
-    this.persistCheckpoint();
   }
 
   private receiveWorkspaceDelta(
@@ -310,13 +329,9 @@ export class DirectorySync {
     this.revision += 1;
     this.workspaceRevision += 1;
     if (this.workspaceTransactions.record(source, delta)) return;
+    // As for agents, a live update's sequence does not prove that every earlier change reached
+    // this window, so only reads move the workspace and project cursors.
     this.applyWorkspaceDelta(delta);
-    if (delta.kind !== "script_status")
-      this.noteLiveCursor(
-        "projectId" in delta || "project" in delta ? "projects" : "workspaces",
-        delta,
-      );
-    this.persistCheckpoint();
   }
 
   private observeDirectoryEvents(): void {
@@ -427,7 +442,7 @@ export class DirectorySync {
     if (!agent) return;
     const session = useSessionStore.getState().sessions[this.serverId];
     if (!session || session.agents.has(agentId)) return;
-    this.agents.commitCachedAgent(token, agent);
+    if (this.agents.commitCachedAgent(token, agent)) this.agentCursor = null;
   }
 
   async prepareAgentRoute(agentId: string): Promise<void> {
@@ -462,7 +477,17 @@ export class DirectorySync {
       if (!useSessionStore.getState().sessions[this.serverId]) return;
       this.agents.commitCached(cached.agents);
       this.workspaces.commitCached(cached);
-      if (this.revision === revision) this.cursors = cached.checkpoint ?? {};
+      if (this.revision === revision) {
+        // Older builds saved an agent cursor here, paired with lean rows.
+        const { agents: _lean, ...cursors } = cached.checkpoint ?? {};
+        this.cursors = cursors;
+      }
+      if (cached.agentResume && !this.agentDirectoryRead && this.agentCursor === null) {
+        this.agentCursor = cached.agentResume.cursor;
+        this.agentResumeBase = cached.agentResume.agents;
+        // Keeps the saved cursor with the agent rows this session writes before it reads.
+        this.saveAgentCursor();
+      }
       this.cacheAccepted = true;
     })();
     return this.cacheLoad;
@@ -489,7 +514,11 @@ export class DirectorySync {
   ): Promise<Awaited<ReturnType<DaemonClient["fetchAgentTimeline"]>>> {
     const { client } = this.requireOnline();
     const token = this.agents.captureTimeline(agentId);
-    const page = await fetchAgentTimelineOnce(client, agentId, request);
+    // The epoch the caller applies the page under; a page from before a release is dropped.
+    const releaseEpoch = useSessionStore
+      .getState()
+      .sessions[this.serverId]?.viewedTimelineSync?.readReleaseEpoch();
+    const page = await fetchAgentTimelineOnce(client, agentId, request, releaseEpoch);
     if (page.agent && this.agents.submitTimelineAgent(token, page.agent)) {
       this.revision += 1;
       this.persistCheckpoint();
@@ -506,7 +535,8 @@ export class DirectorySync {
   private async refreshAgentsInternal(
     input: RefreshAgentDirectoryInput,
     loadDirectoryCache: boolean,
-  ): Promise<RefreshAgentDirectoryResult> {
+    persistRows = true,
+  ): Promise<AgentRefreshCompletion> {
     if (loadDirectoryCache) {
       this.primeAgentTransactionForCacheLoad();
       await this.loadCachedDirectory();
@@ -537,11 +567,25 @@ export class DirectorySync {
         throw new DirectoryRefreshSupersededError("agent completion was superseded");
       }
       this.revision += 1;
-      const agents = this.commitAgentSnapshot(completion.snapshot, completion.deltas);
-      this.persistAgentCursors(completion.snapshot, completion.deltas);
-      this.persistCheckpoint();
+      const skipRows = !persistRows && completion.snapshot.syncMode !== "changes";
+      const previousIds = skipRows ? new Set(this.agents.snapshot().keys()) : null;
+      const agents = this.commitAgentSnapshot(completion.snapshot, completion.deltas, !skipRows);
+      this.keepAgentCursor(completion.snapshot, input.filter === undefined);
+      // A refresh that leaves its rows to the directory baseline saves the cursor with them.
+      if (!skipRows) this.saveAgentCursor();
       this.callbacks.markAgentReady();
-      return { agents, subscriptionId: completion.snapshot.subscriptionId };
+      return {
+        agents,
+        subscriptionId: completion.snapshot.subscriptionId,
+        ...(previousIds
+          ? {
+              persistSkippedRows: () => {
+                this.agents.persistSnapshot(previousIds);
+                this.saveAgentCursor();
+              },
+            }
+          : {}),
+      };
     } catch (error) {
       const deltas = this.agentTransactions.fail(transaction);
       if (deltas) for (const delta of deltas) this.agents.applyDelta(delta);
@@ -680,15 +724,25 @@ export class DirectorySync {
 
   async refreshAll(): Promise<void> {
     this.beginWorkspaceGenerationWait();
-    await Promise.all([
-      this.refreshAgents({ subscribe: {} }),
-      this.refreshWorkspaces({ subscribe: true }),
-    ]);
+    // The baseline below rewrites every agent row, so the agent commit leaves its rows to it.
+    const agents = this.refreshAgentsInternal({ subscribe: {} }, true, false);
+    try {
+      await Promise.all([agents, this.refreshWorkspaces({ subscribe: true })]);
+    } catch (error) {
+      // No baseline follows a failed refresh, so a completed agent commit writes its own rows.
+      void agents.then(
+        (completion) => completion.persistSkippedRows?.(),
+        () => undefined,
+      );
+      throw error;
+    }
     this.checkpoints?.replaceDirectoryBaseline?.(this.serverId, {
-      agents: this.agents.snapshot(),
+      // Lean agents painted from the cache since the read would lose their stored runtime state.
+      agents: this.agents.confirmedSnapshot(),
       ...this.workspaces.snapshot(),
       checkpoint: this.cursors,
     });
+    this.saveAgentCursor();
     if (this.getOnlineConnection()) await this.connectWorkspaceLabels();
   }
 
@@ -729,30 +783,39 @@ export class DirectorySync {
     useSessionStore.getState().setHasHydratedWorkspaces(this.serverId, hydrated);
   }
 
-  private resolveAgentSyncCursor(includeBackground: boolean): DirectoryCursor | undefined {
-    const saved = this.readCursors().agents;
-    // Never send an empty `{}` sync cursor on cold bootstrap: daemons disable pagination for
-    // sequenced agent sync and emit the entire agent directory in one unpaginated frame.
-    if (!saved?.generation) return undefined;
-    if (this.rejectedAgentSyncGenerations.has(saved.generation)) return undefined;
+  // A stale or missing cursor asks for a snapshot (`{}`), which the daemon pages like any read.
+  private resolveAgentSyncCursor(includeBackground: boolean): Partial<DirectoryCursor> {
+    const saved = this.agentCursor;
+    if (!saved?.generation) return {};
+    if (this.rejectedAgentSyncGenerations.has(saved.generation)) return {};
     if (this.liveWorkspaceGeneration && saved.generation !== this.liveWorkspaceGeneration) {
-      return undefined;
+      return {};
     }
     if (this.liveProjectGeneration) {
       const expected = includeBackground
         ? `${this.liveProjectGeneration}:background`
         : this.liveProjectGeneration;
-      if (saved.generation !== expected) return undefined;
+      if (saved.generation !== expected) return {};
     }
     return saved;
   }
 
+  /** The cursor a read sends; resuming from the saved cursor merges over the agents saved with it. */
+  private beginAgentSync(
+    snapshot: AgentSnapshot,
+    includeBackground: boolean,
+  ): Partial<DirectoryCursor> {
+    const syncCursor = this.resolveAgentSyncCursor(includeBackground);
+    if (syncCursor.generation && this.agentResumeBase) snapshot.resumeBase = this.agentResumeBase;
+    return syncCursor;
+  }
+
   private rejectAgentSyncCursor(generation: string): void {
     this.rejectedAgentSyncGenerations.add(generation);
-    if (this.cursors.agents?.generation !== generation) return;
-    const { agents: _dropped, ...rest } = this.cursors;
-    this.cursors = rest;
-    this.persistCheckpoint();
+    if (this.agentCursor?.generation !== generation) return;
+    this.agentCursor = null;
+    this.agentResumeBase = null;
+    this.saveAgentCursor();
   }
 
   private async fetchAgentsPage(
@@ -780,7 +843,7 @@ export class DirectorySync {
     input: RefreshAgentDirectoryInput,
     includeBackground: boolean,
     cursor: string | null,
-    syncCursor: DirectoryCursor | undefined,
+    syncCursor: Partial<DirectoryCursor> | undefined,
   ): Omit<FetchAgentsOptions, "subscribe"> {
     const limit = input.page?.limit ?? AGENT_PAGE_LIMIT;
     return {
@@ -788,7 +851,7 @@ export class DirectorySync {
       ...(includeBackground ? { includeBackground: true } : {}),
       sort: AGENT_SORT,
       page: cursor ? { limit, cursor } : { limit },
-      ...(syncCursor ? { sync: syncCursor } : {}),
+      ...(syncCursor ? { sync: syncCursor, pagedSync: true } : {}),
     };
   }
 
@@ -828,22 +891,25 @@ export class DirectorySync {
     input: RefreshAgentDirectoryInput,
   ): Promise<void> {
     const includeBackground = client.supportsBackgroundWorkspaces();
+    // An older daemon answers a sequenced agent read with the whole directory in one frame.
+    const sequenced = !input.filter && this.supportsAgentDirectoryPagedSync(client);
     let cursor = input.page?.cursor ?? null;
     let subscribe = input.subscribe;
+    // Turns streamed before this read's first request are no newer than the pages it returns.
+    this.agents.beginRead();
     while (true) {
       if (
-        !input.filter &&
+        sequenced &&
         cursor === null &&
-        this.supportsDirectorySync() &&
-        this.readCursors().agents?.generation &&
+        this.agentCursor?.generation &&
         this.workspaceGenerationReady
       ) {
         await this.workspaceGenerationReady;
         this.assertAgentTransactionCurrent(client, source, transaction);
       }
       const syncCursor =
-        !input.filter && cursor === null && this.supportsDirectorySync()
-          ? this.resolveAgentSyncCursor(includeBackground)
+        sequenced && cursor === null
+          ? this.beginAgentSync(transaction.snapshot, includeBackground)
           : undefined;
       const query = this.buildAgentPageQuery(input, includeBackground, cursor, syncCursor);
       let payload: FetchAgentsPayload;
@@ -852,9 +918,11 @@ export class DirectorySync {
         this.assertAgentTransactionCurrent(client, source, transaction);
       } catch (error) {
         // If an incremental agent sync fails or the connection drops while waiting on it,
-        // reject that stale generation so the next attempt paginates cleanly instead of
-        // looping on an oversized full-directory snapshot frame.
-        if (syncCursor && this.shouldRejectAgentSyncCursor(client, source, transaction, error)) {
+        // reject that generation so the next attempt reads a snapshot instead.
+        if (
+          syncCursor?.generation &&
+          this.shouldRejectAgentSyncCursor(client, source, transaction, error)
+        ) {
           this.rejectAgentSyncCursor(syncCursor.generation);
         }
         throw error;
@@ -864,9 +932,23 @@ export class DirectorySync {
       this.recordAgentSync(transaction.snapshot, payload.sync);
       const { hasMore, nextCursor } = resolveAgentNextPage(payload.pageInfo as AgentPageInfo);
       if (!hasMore || !nextCursor) break;
+      this.paintAgentPage(client, source, transaction, payload.entries);
       cursor = nextCursor;
       subscribe = undefined;
     }
+  }
+
+  // Paints every page but the last as it arrives; the completion commit applies removals.
+  private paintAgentPage(
+    client: DaemonClient,
+    source: DirectorySourceToken,
+    transaction: DirectoryTransaction<AgentSnapshot, AgentDirectoryDelta>,
+    entries: FetchAgentsEntry[],
+  ): void {
+    if (transaction.snapshot.syncMode === "changes" || !this.hasMatchingSession(client, source)) {
+      return;
+    }
+    this.agents.commitPage(entries, transaction.deltas);
   }
 
   private assertAgentTransactionCurrent(
@@ -919,25 +1001,47 @@ export class DirectorySync {
     );
   }
 
+  // COMPAT(agentDirectoryPagedSync): added 2026-12-11, remove gate after 2027-06-11.
+  // The client library refuses `pagedSync` unless its own handshake advertised the feature.
+  private supportsAgentDirectoryPagedSync(client: DaemonClient): boolean {
+    return this.supportsDirectorySync() && client.supportsAgentDirectoryPagedSync();
+  }
+
   private commitAgentSnapshot(
     snapshot: AgentSnapshot,
     deltas: readonly AgentDirectoryDelta[],
+    persistRows: boolean,
   ): Map<string, Agent> {
     return snapshot.syncMode === "changes"
-      ? this.agents.commitChanges(snapshot.entries, snapshot.syncRemovals, deltas)
-      : this.agents.commitSnapshot(snapshot.entries, deltas);
+      ? this.agents.commitChanges(
+          snapshot.entries,
+          snapshot.syncRemovals,
+          deltas,
+          snapshot.resumeBase,
+        )
+      : this.agents.commitSnapshot(snapshot.entries, deltas, persistRows);
   }
 
-  private persistAgentCursors(
-    snapshot: AgentSnapshot,
-    deltas: readonly AgentDirectoryDelta[],
-  ): void {
-    if (snapshot.syncCursor) this.writeCursor("agents", snapshot.syncCursor);
-    else if (snapshot.syncMode !== "changes" && this.cursors.agents) {
-      const { agents: _dropped, ...rest } = this.cursors;
-      this.cursors = rest;
-    }
-    for (const delta of deltas) this.noteLiveCursor("agents", delta);
+  // Only a completed read moves the cursor; it also clears an earlier rejection of its generation.
+  private keepAgentCursor(snapshot: AgentSnapshot, wholeDirectory: boolean): void {
+    if (snapshot.syncCursor) {
+      this.agentCursor = snapshot.syncCursor;
+      this.rejectedAgentSyncGenerations.delete(snapshot.syncCursor.generation);
+    } else if (snapshot.syncMode !== "changes") this.agentCursor = null;
+    // The store now holds what the read gave, so later resumes build on it, not the cache.
+    this.agentResumeBase = null;
+    if (wholeDirectory) this.agentDirectoryRead = true;
+  }
+
+  /**
+   * Saves the agent cursor with the agent rows committed so far. It covers the agents read in
+   * full and, before this session's first read, the cached agents it resumes over; other agent
+   * rows, such as cached agents painted after a read, are deleted with it.
+   */
+  private saveAgentCursor(): void {
+    const agentIds = new Set(this.agents.confirmedSnapshot().keys());
+    for (const agentId of this.agentResumeBase?.keys() ?? []) agentIds.add(agentId);
+    this.checkpoints?.setAgentResume?.(this.serverId, this.agentCursor, agentIds);
   }
 
   private async fetchProjectSnapshot(
@@ -1005,11 +1109,6 @@ export class DirectorySync {
     for (const [entity, cursor] of Object.entries(completion.snapshot.syncCursors ?? {})) {
       if (cursor) this.writeCursor(entity as "projects" | "workspaces", cursor);
     }
-    for (const delta of completion.deltas) {
-      if (delta.kind === "script_status") continue;
-      const entity = "projectId" in delta || "project" in delta ? "projects" : "workspaces";
-      this.noteLiveCursor(entity, delta);
-    }
     this.persistCheckpoint();
   }
 
@@ -1055,17 +1154,6 @@ export class DirectorySync {
     snapshot.syncMode = sync.mode;
     snapshot.syncRemovals.push(...sync.removals);
     snapshot.syncCursor = { generation: sync.generation, afterSeq: sync.headSeq };
-  }
-
-  private noteLiveCursor(
-    entity: keyof DirectoryCheckpoint,
-    payload: { generation?: string; seq?: number },
-  ): void {
-    if (!payload.generation || payload.seq === undefined) return;
-    this.writeCursor(entity, {
-      generation: payload.generation,
-      afterSeq: payload.seq,
-    });
   }
 
   private readCursors(): DirectoryCheckpoint {

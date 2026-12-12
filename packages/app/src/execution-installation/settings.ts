@@ -6,6 +6,7 @@ import {
   type InstallationSettingsUpdate,
 } from "@getpaseo/protocol/installation-settings";
 import { useFetchQuery } from "@/data/query";
+import { pollingInterval } from "@/runtime/polling";
 import { readExecutionInstallation } from "./policy";
 import { OwnerAccessExpired } from "./client";
 import { PrimaryConnectionUnavailableError } from "./primary-connection-error";
@@ -68,7 +69,7 @@ export function useInstallationSettings(enabled = true) {
     queryKey: ["installation-settings", installationId],
     queryFn: () => requestInstallationSettings(),
     enabled: enabled && installation !== null && owner.status === "unlocked",
-    refetchInterval: 5000,
+    refetchInterval: pollingInterval({ activeMs: 5000, idleMs: 60_000 }),
     retry: false,
     dataShape: "value",
     staleTimeMs: 5000,
