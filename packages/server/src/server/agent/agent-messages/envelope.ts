@@ -53,12 +53,30 @@ export function formatOwnerCommandBody(output: string): string {
   return `${OWNER_COMMAND_NOTE}\n\n${output.length > 0 ? output : "(no output)"}`;
 }
 
+/** Only meaningful once a row is known to come from the daemon's timeline. */
+export function ownerCommandTimelineId(item: AgentTimelineItem): string | undefined {
+  if (item.type === "tool_call" && isOwnerCommandCallId(item.callId)) {
+    return item.callId.slice(OWNER_COMMAND_CALL_ID_PREFIX.length);
+  }
+  if (
+    item.type === "notification" &&
+    item.id &&
+    isOwnerCommandCallId(item.id) &&
+    item.id.endsWith(":delivery")
+  ) {
+    return item.id.slice(OWNER_COMMAND_CALL_ID_PREFIX.length, -":delivery".length);
+  }
+  return undefined;
+}
+
 /**
  * The daemon's own record of the owner commands it ran. `isIssuedRecord` is true only when
  * the daemon handed this thread's agent exactly this record under that identifier. The "owner
  * ran this" mark comes from this lookup, never from the text of a message alone.
  */
 export interface OwnerCommandRecords {
+  hasCommand?(agentId: string, commandId: string): boolean;
+  recoveryTimeline?(agentId: string): readonly { timestamp: string; item: AgentTimelineItem }[];
   isIssuedRecord(agentId: string, messageId: string, record: string): boolean;
   /**
    * True once per permit and command: this record is being handed to the thread's agent by
@@ -67,23 +85,41 @@ export interface OwnerCommandRecords {
   takeDelivery(permit: unknown, agentId: string, messageId: string, record: string): boolean;
 }
 
+export type OwnerCommandDeliveryOutcome = "accepted" | "refused";
+
 /**
  * The daemon's own delivery of finished owner commands to one thread. Only the owner command
  * service's delivery holds one; it is an object in the daemon's memory, never wire input, so
  * no message, queue item or schedule can carry it.
  */
 export class OwnerCommandDelivery {
+  private readonly unsettled: Set<string>;
   private readonly remaining: Set<string>;
 
   constructor(
     private readonly agentId: string,
     ids: readonly string[],
+    private readonly onSettled?: (id: string, outcome: OwnerCommandDeliveryOutcome) => void,
   ) {
     this.remaining = new Set(ids);
+    this.unsettled = new Set(ids);
   }
 
   take(agentId: string, id: string): boolean {
-    return agentId === this.agentId && this.remaining.delete(id);
+    return agentId === this.agentId && this.unsettled.has(id) && this.remaining.delete(id);
+  }
+
+  confirm(ids: Iterable<string>): void {
+    for (const id of ids) {
+      if (this.unsettled.delete(id)) this.onSettled?.(id, "accepted");
+    }
+  }
+
+  refusePending(): void {
+    for (const id of this.unsettled) {
+      this.unsettled.delete(id);
+      this.onSettled?.(id, "refused");
+    }
   }
 
   /** For a hand-off the provider declined: the delivery may try again. */
@@ -433,7 +469,7 @@ export function ownerCommandTimelineItem(input: {
   id: string;
   command: string;
   cwd?: string;
-  outcome: "running" | "canceled" | OwnerCommandSource["outcome"];
+  outcome: "running" | "canceled" | "interrupted" | OwnerCommandSource["outcome"];
   exitCode?: number;
   output: string;
 }): AgentTimelineOwnerCommand {
@@ -455,8 +491,33 @@ export function ownerCommandTimelineItem(input: {
   if (outcome === "running" || outcome === "canceled") {
     return { ...base, status: outcome, error: null };
   }
+  if (outcome === "interrupted") {
+    return {
+      ...base,
+      status: "failed",
+      metadata: { ...base.metadata, ownerCommandOutcome: "interrupted" },
+      error: { content: "The server restarted before it recorded how this command ended." },
+    };
+  }
   if (outcome === "exited" && exitCode === 0) return { ...base, status: "completed", error: null };
   return { ...base, status: "failed", error: { message: describeOwnerCommandFailure(input) } };
+}
+
+export function ownerCommandDeliveryNotice(
+  id: string,
+  command: string,
+  state: "unconfirmed" | "failed",
+): Extract<AgentTimelineItem, { type: "notification" }> {
+  return {
+    type: "notification",
+    id: `${ownerCommandCallId(id)}:delivery`,
+    level: "warning",
+    message:
+      state === "failed"
+        ? "The command's output could not be given to the agent"
+        : "Command output delivery is unconfirmed",
+    details: `Command: ${command}`,
+  };
 }
 
 function describeOwnerCommandFailure(result: { outcome: string; exitCode?: number }): string {

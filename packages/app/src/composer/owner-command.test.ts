@@ -161,6 +161,18 @@ describe("owner commands in the composer", () => {
         ownerCommandItem("a", "completed"),
       ]),
     ).toBeNull();
+    const recovered = ownerCommandItem("a", "completed");
+    if (recovered.kind === "tool_call" && recovered.payload.source === "agent") {
+      recovered.payload.data.status = "failed";
+      recovered.payload.data.metadata = { ownerCommand: true, ownerCommandOutcome: "interrupted" };
+    }
+    expect(findRunningOwnerCommandId([ownerCommandItem("a", "running")], [recovered])).toBeNull();
+    expect(
+      findRunningOwnerCommandId(
+        [ownerCommandItem("a", "running"), ownerCommandItem("b", "running")],
+        [recovered],
+      ),
+    ).toBe("b");
     // An agent's own tool call cannot take the owner command's place, whatever it is named.
     const agentCall = ownerCommandItem("b", "running");
     if (agentCall.kind === "tool_call" && agentCall.payload.source === "agent")

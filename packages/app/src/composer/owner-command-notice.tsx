@@ -87,10 +87,10 @@ export function ComposerOwnerCommandNotice({
   const target = useOwnerCommandTarget(serverId);
   const runningId = useSessionStore((state) => {
     const session = state.sessions[serverId];
-    if (!session || !agentId) return null;
-    return (
-      findRunningOwnerCommandId(session.agentStreamHead.get(agentId) ?? []) ??
-      findRunningOwnerCommandId(session.agentStreamTail.get(agentId) ?? [])
+    if (!agentId || session?.serverInfo?.features?.ownerCommand !== true) return null;
+    return findRunningOwnerCommandId(
+      session.agentStreamTail.get(agentId) ?? [],
+      session.agentStreamHead.get(agentId) ?? [],
     );
   });
   const readAction = useCallback((): OwnerCommandDecision["action"] => {

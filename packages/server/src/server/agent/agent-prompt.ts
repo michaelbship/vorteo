@@ -213,6 +213,8 @@ async function startAgentRunInner(
         "agent.session.iterator.error",
       );
       logger.error({ err: error, agentId }, "Agent stream failed");
+    } finally {
+      options?.runOptions?.ownerCommandDelivery?.refusePending();
     }
   })();
   return { disposition: "turn_started" };
@@ -333,7 +335,7 @@ async function resolvePromptSource(
  * drift between them.
  *
  * When `unarchive` is false and the agent is archived, the call is a silent
- * no-op (returns the normal turn-start disposition) — the agent is not run.
+ * no-op. Callers can use the skipped flag to avoid waiting for a turn that will not start.
  */
 export async function sendPromptToAgent(
   params: SendPromptToAgentParams,
@@ -352,14 +354,14 @@ export async function sendPromptToAgent(
 /** Dispatch daemon-prepared context without reclassifying it as human input. */
 export async function sendPreparedPromptToAgent(
   params: Omit<SendPromptToAgentParams, "source" | "messageId">,
-): Promise<{ disposition: AgentRunDispatchDisposition }> {
+): Promise<{ disposition: AgentRunDispatchDisposition; skipped?: true }> {
   const unarchive = params.unarchive ?? true;
 
   const record = await params.agentStorage.get(params.agentId);
   let archivedAtToRestore: string | null = null;
   if (record?.archivedAt) {
     if (!unarchive) {
-      return { disposition: "turn_started" };
+      return { disposition: "turn_started", skipped: true };
     }
     if (await unarchiveAgentState(params.agentStorage, params.agentManager, params.agentId)) {
       archivedAtToRestore = record.archivedAt;

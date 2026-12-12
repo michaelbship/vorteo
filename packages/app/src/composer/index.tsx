@@ -108,6 +108,7 @@ import { useVoiceOptional } from "@/contexts/voice-context";
 import { useToast } from "@/contexts/toast-context";
 import { useReportActionError, useResetOnReconnect } from "@/hooks/use-action-error";
 import { toErrorMessage } from "@/utils/error-messages";
+import { isRequestOutcomeUnknown } from "@getpaseo/client/internal/daemon-client";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Shortcut } from "@/components/ui/shortcut";
 import { useShortcutKeys } from "@/hooks/use-shortcut-keys";
@@ -1353,6 +1354,9 @@ function ComposerContentImpl({
   const editingSession = useComposerEditingSession(inputMode, providedEditingSession);
   const isFullscreen = useComposerFullscreen(editingSession);
   const [sendError, setSendError] = useState<string | null>(null);
+  const [uncertainCommand, setUncertainCommand] = useState<{ serverId: string; agentId: string }>();
+  const commandOutcomeUnknown =
+    uncertainCommand?.serverId === serverId && uncertainCommand.agentId === agentId;
   // When this composer last queued a message; cleared by every new submit and by any send
   // error, so the queued confirmation only ever describes the send that produced it (#720).
   const [queuedAt, setQueuedAt] = useState<number | null>(null);
@@ -1458,6 +1462,11 @@ function ComposerContentImpl({
       resetSuppression();
       setSendError(null);
       setIsProcessing(true);
+      setUncertainCommand(undefined);
+      const submissionKey =
+        client.getLastServerInfoMessage()?.features?.ownerCommandSubmissionKey === true
+          ? crypto.randomUUID()
+          : undefined;
       // A refused command returns to the input, so the owner can send it another way.
       const refuse = (message: string) => {
         if (textSource.getSnapshot() === "") replaceUserInput(submittedText);
@@ -1465,9 +1474,13 @@ function ComposerContentImpl({
       };
       const run = async () => {
         try {
-          const result = await client.runOwnerCommand(agentId, command);
+          const result = await client.runOwnerCommand(agentId, command, undefined, submissionKey);
           if (!result.accepted) refuse(result.error ?? "The command could not be run.");
         } catch (error) {
+          if (isRequestOutcomeUnknown(error)) {
+            setUncertainCommand({ serverId, agentId });
+            return;
+          }
           refuse(error instanceof Error ? toErrorMessage(error) : "The command could not be run.");
         } finally {
           setIsProcessing(false);
@@ -1476,7 +1489,16 @@ function ComposerContentImpl({
       void run();
       return true;
     },
-    [agentId, blurOnSubmit, clearDraft, client, replaceUserInput, resetSuppression, textSource],
+    [
+      agentId,
+      blurOnSubmit,
+      clearDraft,
+      client,
+      replaceUserInput,
+      resetSuppression,
+      serverId,
+      textSource,
+    ],
   );
 
   const runPluginClientSlashCommand = useCallback(
@@ -2524,6 +2546,13 @@ function ComposerContentImpl({
         ) : (
           <ComposerQueuedNotice queuedAt={queuedAt} />
         )}
+        {commandOutcomeUnknown ? (
+          <ComposerSendError
+            serverId={serverId}
+            message="The command may have run. Check this thread before sending it again."
+            style={styles.sendErrorText}
+          />
+        ) : null}
         <ComposerOwnerCommandNotice
           serverId={serverId}
           agentId={hasAgent ? agentId : undefined}
@@ -2535,6 +2564,7 @@ function ComposerContentImpl({
     ),
     [
       agentId,
+      commandOutcomeUnknown,
       hasAgent,
       ownerCommandIntent,
       queuedAt,

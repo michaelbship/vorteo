@@ -1078,6 +1078,8 @@ export const AgentTimelineItemPayloadSchema: z.ZodType<AgentTimelineItem, unknow
   }),
   z.object({
     type: z.literal("notification"),
+    // COMPAT(notificationId): added 2026-12 for durable notices, review after 2027-06-12.
+    id: z.string().optional(),
     level: z.enum(["info", "warning", "error"]),
     message: z.string(),
     // COMPAT(notificationDetails): added November 2026; older clients ignore it.
@@ -3897,6 +3899,7 @@ export const AgentOwnerCommandRunRequestSchema = z.object({
   requestId: z.string(),
   agentId: z.string(),
   command: z.string(),
+  submissionKey: z.uuid().optional(),
 });
 
 /** Stops a running owner command. The agent is not prompted with a stopped command. */
@@ -4984,6 +4987,8 @@ export const ServerInfoStatusPayloadSchema = z
         // The daemon accepts agent.owner_command.run.request from password-admitted sockets.
         // Absent when no daemon password is set.
         ownerCommand: z.boolean().optional(),
+        // COMPAT(ownerCommandSubmissionKey): added 2026-12, review after 2027-06-12.
+        ownerCommandSubmissionKey: z.boolean().optional(),
         // COMPAT(previewStop): added in Vorteo 2026-11, remove gate after 2027-05-23.
         // workspace.script.restart_preview.request accepts mode "stop", and script payloads
         // carry `preview.origin`.

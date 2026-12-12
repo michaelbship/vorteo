@@ -128,13 +128,20 @@ export function pendingOwnerCommand(
 }
 
 /** The owner command still running in a thread, by the ID the daemon stops it with. */
-export function findRunningOwnerCommandId(items: readonly StreamItem[]): string | null {
-  for (let index = items.length - 1; index >= 0; index -= 1) {
-    const item = items[index];
-    if (item.kind !== "tool_call" || item.payload.source !== "agent") continue;
-    const { callId, name, status } = item.payload.data;
-    if (name !== "owner_command" || !callId.startsWith(OWNER_COMMAND_CALL_ID_PREFIX)) continue;
-    return status === "running" ? callId.slice(OWNER_COMMAND_CALL_ID_PREFIX.length) : null;
+export function findRunningOwnerCommandId(
+  ...segments: ReadonlyArray<readonly StreamItem[]>
+): string | null {
+  let closed: Set<string> | undefined;
+  for (let segment = segments.length - 1; segment >= 0; segment -= 1) {
+    const items = segments[segment];
+    for (let index = items.length - 1; index >= 0; index -= 1) {
+      const item = items[index];
+      if (item.kind !== "tool_call" || item.payload.source !== "agent") continue;
+      const { callId, name, status } = item.payload.data;
+      if (name !== "owner_command" || !callId.startsWith(OWNER_COMMAND_CALL_ID_PREFIX)) continue;
+      if (status !== "running") (closed ??= new Set()).add(callId);
+      else if (!closed?.has(callId)) return callId.slice(OWNER_COMMAND_CALL_ID_PREFIX.length);
+    }
   }
   return null;
 }

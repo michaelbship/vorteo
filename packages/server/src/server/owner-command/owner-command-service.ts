@@ -5,10 +5,14 @@ import type { Logger } from "pino";
 import {
   formatOwnerCommandBody,
   ownerCommandTimelineItem,
+  ownerCommandDeliveryNotice,
   type OwnerCommandSource,
+  type OwnerCommandDeliveryOutcome,
 } from "../agent/agent-messages/index.js";
+import type { PromptDispatchDisposition } from "../agent/agent-prompt.js";
 import type { AgentPromptInput, AgentTimelineItem } from "../agent/agent-sdk-types.js";
 import type { SessionCredentialKind } from "../authorization/index.js";
+import { withTimeout } from "../../utils/promise-timeout.js";
 import { createExternalProcessEnv } from "../paseo-env.js";
 import type { OwnerCommandLedger } from "./owner-command-ledger.js";
 import {
@@ -18,6 +22,7 @@ import {
 } from "./run-owner-command.js";
 
 const OWNER_COMMAND_MAX_LENGTH = 10_000;
+const OWNER_COMMAND_THREAD_LOAD_TIMEOUT_MS = 60_000;
 /** Output arrives in bursts; clients get at most one live update per interval. */
 const LIVE_UPDATE_INTERVAL_MS = 150;
 
@@ -26,12 +31,16 @@ export type OwnerCommandRefusalCode =
   | "direct_connection_only"
   | "invalid_command"
   | "busy"
-  | "stopped";
+  | "stopped"
+  | "shutting_down"
+  | "submission_key_conflict"
+  | "previous_command_alive";
 
 export class OwnerCommandRefusal extends Error {
   constructor(
     public readonly code: OwnerCommandRefusalCode,
     message: string,
+    public readonly commandId?: string,
   ) {
     super(message);
     this.name = "OwnerCommandRefusal";
@@ -98,16 +107,29 @@ interface OwnerCommandDelivery {
   messageId: string;
   source: OwnerCommandSource;
   prompt: AgentPromptInput;
+  onDispatch: (disposition: PromptDispatchDisposition) => void;
+  onOwnerCommandSettled: (outcome: OwnerCommandDeliveryOutcome) => void;
 }
 
 export interface OwnerCommandServiceDependencies {
   /** The daemon's own record of what it ran; the only source of the owner mark. */
-  ledger: Pick<OwnerCommandLedger, "begin" | "finish" | "forget">;
+  ledger: Pick<
+    OwnerCommandLedger,
+    | "begin"
+    | "finish"
+    | "forget"
+    | "findSubmission"
+    | "hasSurvivingCommand"
+    | "spawned"
+    | "settleDelivery"
+    | "isInterrupted"
+  >;
   /** Only durable, unarchived threads can keep the receipt and timeline entry. */
   threadRecord(agentId: string): { internal?: boolean; archivedAt?: string | null } | null;
   /** Loads the thread if needed and returns its working folder. */
   resolveCwd(agentId: string): Promise<string>;
   appendTimelineItem(agentId: string, item: AgentTimelineItem): Promise<unknown>;
+  appendFinalTimelineItem?(agentId: string, item: AgentTimelineItem): Promise<unknown>;
   emitLiveTimelineItem(agentId: string, item: AgentTimelineItem): Promise<unknown>;
   /** Hands the finished command to the thread's agent; resolves once the provider has it. */
   deliver(message: OwnerCommandDelivery): Promise<unknown>;
@@ -117,19 +139,30 @@ export interface OwnerCommandServiceDependencies {
   run?: OwnerCommandRunner;
 }
 
+interface OwnerCommandStart {
+  agentId: string;
+  command: string;
+  submissionKey?: string;
+  caller?: { clientId?: string; credential?: string };
+  recordReceipt?: (commandId: string, command: string) => Promise<unknown>;
+}
+
 interface RunningOwnerCommand {
   id: string;
+  command: string;
+  submissionKey?: string;
   abort: AbortController;
   phase: "loading" | "starting" | "running" | "finishing";
   /** Settles when the request to start it has either launched the command or given up. */
-  starting: Promise<void>;
+  starting: Promise<{ commandId: string }>;
   finished: Promise<void>;
 }
 
 export class OwnerCommandService {
   private readonly running = new Map<string, RunningOwnerCommand>();
-  /** Deleted threads: nothing runs in one again. */
-  private readonly deleted = new Set<string>();
+  /** The number of concurrent delete operations fencing each thread. */
+  private readonly deleting = new Map<string, number>();
+  private readonly pendingDeliveryWrites = new Set<Promise<void>>();
   private closed = false;
 
   constructor(private readonly dependencies: OwnerCommandServiceDependencies) {}
@@ -138,67 +171,103 @@ export class OwnerCommandService {
    * Starts the command and returns once its entry is in the thread. The daemon's record and
    * the caller's receipt are both written first: a command that cannot be recorded never runs.
    */
-  async start(input: {
-    agentId: string;
-    command: string;
-    /** Who asked, as transport admission established it. */
-    caller?: { clientId?: string; credential?: string };
-    recordReceipt?: (commandId: string, command: string) => Promise<unknown>;
-  }): Promise<{ commandId: string }> {
+  async start(input: OwnerCommandStart): Promise<{ commandId: string }> {
     const command = readOwnerCommand(input.command);
-    if (!command || this.closed) {
+    if (!command)
       throw new OwnerCommandRefusal("invalid_command", "The command is empty or too long");
+    const { agentId, submissionKey } = input;
+    const conflict = () =>
+      new OwnerCommandRefusal(
+        "submission_key_conflict",
+        "This submission key belongs to a different command.",
+      );
+    const running = this.running.get(agentId);
+    if (submissionKey && running?.submissionKey === submissionKey) {
+      if (running.command !== command) throw conflict();
+      return running.starting;
     }
-    const { agentId } = input;
-    if (this.running.has(agentId)) {
+    const recorded = this.dependencies.ledger.findSubmission(agentId, submissionKey, command);
+    if (recorded) {
+      if (!recorded.matches) throw conflict();
+      if (recorded.stoppedBeforeLaunch) {
+        throw new OwnerCommandRefusal(
+          "stopped",
+          "The original command stopped before it started.",
+          recorded.id,
+        );
+      }
+      return { commandId: recorded.id };
+    }
+    if (this.closed) {
+      throw new OwnerCommandRefusal("shutting_down", "The server is shutting down.");
+    }
+    if (running) {
       throw new OwnerCommandRefusal("busy", "Another command is still running in this thread");
     }
-    const unavailable = () => {
-      const record = this.dependencies.threadRecord(agentId);
-      return !record || record.internal || record.archivedAt;
-    };
-    const stopped = () =>
-      new OwnerCommandRefusal("stopped", "Commands require a saved, unarchived thread");
-    if (this.deleted.has(agentId) || unavailable()) throw stopped();
-    const id = randomUUID();
-    const abort = new AbortController();
-    let started = () => {};
+    if (this.isUnavailable(agentId)) throw this.stopped();
     const entry: RunningOwnerCommand = {
-      id,
-      abort,
+      id: randomUUID(),
+      command,
+      submissionKey,
+      abort: new AbortController(),
       phase: "loading",
-      starting: new Promise<void>((resolve) => {
-        started = resolve;
-      }),
+      starting: Promise.resolve().then(() => this.startClaimed(input, entry)),
       finished: Promise.resolve(),
     };
-    // Claimed before the first await, so two requests cannot both start.
     this.running.set(agentId, entry);
+    return entry.starting;
+  }
+
+  private isUnavailable(agentId: string): boolean {
+    const record = this.dependencies.threadRecord(agentId);
+    return this.deleting.has(agentId) || !record || !!record.internal || !!record.archivedAt;
+  }
+
+  private stopped(): OwnerCommandRefusal {
+    return new OwnerCommandRefusal("stopped", "Commands require a saved, unarchived thread");
+  }
+
+  private async startClaimed(input: OwnerCommandStart, entry: RunningOwnerCommand) {
+    const { agentId } = input;
+    const { id, abort, command } = entry;
+    let startedCwd: string | undefined;
     try {
-      const cwd = await this.dependencies.resolveCwd(agentId);
-      // The thread may have been archived or deleted while it loaded. Nothing is recorded
-      // or launched for it then.
-      if (abort.signal.aborted || unavailable()) throw stopped();
+      if (await this.dependencies.ledger.hasSurvivingCommand(agentId)) {
+        throw new OwnerCommandRefusal(
+          "previous_command_alive",
+          "The earlier command may still be running on the Host. A new command can run when it ends.",
+        );
+      }
+      if (abort.signal.aborted || this.isUnavailable(agentId)) throw this.stopped();
+      const cwd = await withTimeout(
+        this.dependencies.resolveCwd(agentId),
+        OWNER_COMMAND_THREAD_LOAD_TIMEOUT_MS,
+        "The thread could not be loaded in time. The command did not start.",
+      );
+      if (abort.signal.aborted || this.isUnavailable(agentId)) throw this.stopped();
       entry.phase = "starting";
-      await this.dependencies.ledger.begin({ id, agentId, command, cwd, ...input.caller });
+      await this.dependencies.ledger.begin({
+        id,
+        agentId,
+        command,
+        cwd,
+        ...input.caller,
+        submissionKey: input.submissionKey,
+      });
+      startedCwd = cwd;
       await input.recordReceipt?.(id, command);
       await this.dependencies.appendTimelineItem(agentId, runningItem({ id, command, cwd }));
-      if (abort.signal.aborted || unavailable()) {
-        // Stopped after its entry was written: the entry is closed, and no process starts.
-        await this.closeUnstarted({ agentId, id, command, cwd });
-        throw stopped();
-      }
+      if (abort.signal.aborted || this.isUnavailable(agentId)) throw this.stopped();
       entry.phase = "running";
       entry.finished = this.run({ agentId, id, command, cwd, entry }).finally(() => {
         if (this.running.get(agentId) === entry) this.running.delete(agentId);
       });
+      return { commandId: id };
     } catch (error) {
+      if (startedCwd) await this.closeUnstarted({ agentId, id, command, cwd: startedCwd });
       if (this.running.get(agentId) === entry) this.running.delete(agentId);
       throw error;
-    } finally {
-      started();
     }
-    return { commandId: id };
   }
 
   private async closeUnstarted(input: {
@@ -208,17 +277,27 @@ export class OwnerCommandService {
     cwd: string;
   }): Promise<void> {
     const { agentId, id, command, cwd } = input;
-    const result = { outcome: "canceled" as const, output: "" };
+    const result = { outcome: "canceled" as const, output: "Stopped before it started." };
     await this.dependencies.ledger
-      .finish(agentId, id, { ...result, command, cwd })
+      .finish(agentId, id, { ...result, command, cwd, stoppedBeforeLaunch: true })
       .catch(() => undefined);
-    await this.dependencies
-      .appendTimelineItem(agentId, ownerCommandTimelineItem({ id, command, cwd, ...result }))
-      .catch(() => undefined);
+    await this.appendFinalTimelineItem(
+      agentId,
+      ownerCommandTimelineItem({ id, command, cwd, ...result }),
+    ).catch(() => undefined);
   }
 
   cancel(input: { agentId: string; commandId: string }): boolean {
     const entry = this.running.get(input.agentId);
+    if (
+      entry?.id !== input.commandId &&
+      this.dependencies.ledger.isInterrupted(input.agentId, input.commandId)
+    ) {
+      throw new OwnerCommandRefusal(
+        "stopped",
+        "The server restarted before it recorded how this command ended.",
+      );
+    }
     if (
       !entry ||
       entry.id !== input.commandId ||
@@ -242,29 +321,122 @@ export class OwnerCommandService {
     // check after loading prevents launch, so the archive must not wait for that lock here.
     if (reason === "archive" && entry.phase === "loading") return;
     // A command still being started sees the stop before it launches anything.
-    await entry.starting;
+    await entry.starting.catch(() => undefined);
     await entry.finished;
   }
 
-  /**
-   * The first step of deleting a thread. It is closed to new commands before the running
-   * one is stopped, so none can start in between and outlive the thread.
-   */
-  async closeThread(agentId: string): Promise<void> {
-    this.deleted.add(agentId);
-    await this.stopThread(agentId);
+  hasRunningCommand(agentId: string): boolean {
+    return this.running.has(agentId);
   }
 
-  /** The last step: the daemon keeps no record of a deleted thread's commands. */
+  /** Hold command admission for the lifetime of a delete, including failed deletes. */
+  async closeThread(agentId: string): Promise<() => void> {
+    this.deleting.set(agentId, (this.deleting.get(agentId) ?? 0) + 1);
+    const release = () => {
+      const count = this.deleting.get(agentId) ?? 0;
+      if (count <= 1) this.deleting.delete(agentId);
+      else this.deleting.set(agentId, count - 1);
+    };
+    try {
+      await this.stopThread(agentId);
+      return release;
+    } catch (error) {
+      release();
+      throw error;
+    }
+  }
+
   async forgetThread(agentId: string): Promise<void> {
-    await this.closeThread(agentId);
     await this.dependencies.ledger.forget(agentId);
   }
 
-  /** Stops every running command; none outlives the daemon. */
   async close(): Promise<void> {
     this.closed = true;
     await Promise.all([...this.running.keys()].map((agentId) => this.stopThread(agentId)));
+  }
+
+  async flushDeliveryWrites(): Promise<void> {
+    while (this.pendingDeliveryWrites.size > 0) {
+      await Promise.all(this.pendingDeliveryWrites);
+    }
+  }
+
+  private appendFinalTimelineItem(agentId: string, item: AgentTimelineItem): Promise<unknown> {
+    const append =
+      this.dependencies.appendFinalTimelineItem ?? this.dependencies.appendTimelineItem;
+    return append(agentId, item);
+  }
+
+  private trackDelivery(task: Promise<void>): void {
+    this.pendingDeliveryWrites.add(task);
+    void task
+      .finally(() => this.pendingDeliveryWrites.delete(task))
+      .catch((error: unknown) =>
+        this.dependencies.logger.warn({ err: error }, "Owner command delivery bookkeeping failed"),
+      );
+  }
+
+  private async settleDelivery(
+    agentId: string,
+    id: string,
+    event: Parameters<OwnerCommandLedger["settleDelivery"]>[2],
+  ): Promise<void> {
+    await this.dependencies.ledger
+      .settleDelivery(agentId, id, event)
+      .catch((err: unknown) =>
+        this.dependencies.logger.warn(
+          { err, agentId, commandId: id },
+          "Could not record owner command delivery",
+        ),
+      );
+  }
+
+  private async deliverResult(
+    message: Omit<OwnerCommandDelivery, "onDispatch" | "onOwnerCommandSettled">,
+  ): Promise<void> {
+    const { recipientId, messageId, source } = message;
+    let awaitingProvider = false;
+    let settled = false;
+    const recordFailure = async (outcome: "failed" | "unconfirmed") => {
+      await this.settleDelivery(
+        recipientId,
+        messageId,
+        outcome === "failed" ? "delivery-failed" : "delivery-unconfirmed",
+      );
+      await this.appendFinalTimelineItem(
+        recipientId,
+        ownerCommandDeliveryNotice(messageId, source.command, outcome),
+      ).catch(() => undefined);
+    };
+
+    let outcome: "failed" | "unconfirmed" = "failed";
+    try {
+      await this.dependencies.deliver({
+        ...message,
+        onDispatch: (disposition) => {
+          awaitingProvider = disposition === "turn_started";
+        },
+        onOwnerCommandSettled: (result) => {
+          if (settled) return;
+          settled = true;
+          this.trackDelivery(
+            result === "accepted"
+              ? this.settleDelivery(recipientId, messageId, "delivered")
+              : recordFailure("failed"),
+          );
+        },
+      });
+    } catch (err) {
+      if (settled || awaitingProvider) return;
+      outcome = "unconfirmed";
+      this.dependencies.logger.warn(
+        { err, agentId: recipientId, commandId: messageId },
+        "Owner command delivery did not confirm acceptance",
+      );
+    }
+    // The batch's startup wait can end before the provider answers. Once a run has been
+    // selected, its iterator settles delivery even if that wait has already timed out.
+    if (!settled && !awaitingProvider) await recordFailure(outcome);
   }
 
   private async run(input: {
@@ -292,6 +464,15 @@ export class OwnerCommandService {
         cwd,
         env: createExternalProcessEnv(process.env, this.dependencies.envOverrides ?? {}),
         signal: input.entry.abort.signal,
+        onSpawn: (identity) =>
+          this.dependencies.ledger
+            .spawned(agentId, id, identity)
+            .catch((err: unknown) =>
+              logger.warn(
+                { err, agentId, commandId: id },
+                "Could not record owner command process identity",
+              ),
+            ),
         onOutput: (output) => {
           latest = output;
           timer ??= setTimeout(emitLive, LIVE_UPDATE_INTERVAL_MS);
@@ -317,7 +498,7 @@ export class OwnerCommandService {
       } catch (err) {
         logger.warn({ err, agentId, commandId: id }, "Owner command record was not completed");
       }
-      await this.dependencies.appendTimelineItem(
+      await this.appendFinalTimelineItem(
         agentId,
         ownerCommandTimelineItem({ id, command, cwd, ...result }),
       );
@@ -333,27 +514,24 @@ export class OwnerCommandService {
       const body = formatOwnerCommandBody(result.output);
       // Not awaited: a busy agent takes the record at its next turn boundary, and the owner
       // can run another command meanwhile.
-      void this.dependencies
-        .deliver({ recipientId: agentId, messageId: id, source, prompt: body })
-        .catch((err: unknown) => this.reportUndelivered(agentId, id, err));
+      this.trackDelivery(
+        this.deliverResult({
+          recipientId: agentId,
+          messageId: id,
+          source,
+          prompt: body,
+        }),
+      );
     } catch (err) {
-      await this.reportUndelivered(agentId, id, err);
+      logger.warn(
+        { err, agentId, commandId: id },
+        "Owner command result could not be recorded in the thread",
+      );
+      await this.appendFinalTimelineItem(
+        agentId,
+        ownerCommandDeliveryNotice(id, command, "failed"),
+      ).catch(() => undefined);
     }
-  }
-
-  private async reportUndelivered(agentId: string, commandId: string, err: unknown): Promise<void> {
-    this.dependencies.logger.warn(
-      { err, agentId, commandId },
-      "Owner command result was not delivered",
-    );
-    await this.dependencies
-      .appendTimelineItem(agentId, {
-        type: "notification",
-        level: "warning",
-        message: "The command's output could not be given to the agent",
-        details: err instanceof Error ? err.message : String(err),
-      })
-      .catch(() => undefined);
   }
 }
 

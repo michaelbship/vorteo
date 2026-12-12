@@ -1,4 +1,5 @@
 import { execFile, type ChildProcess } from "node:child_process";
+import { readFile } from "node:fs/promises";
 import { setTimeout as wait } from "node:timers/promises";
 import { promisify } from "node:util";
 import stripAnsi from "strip-ansi";
@@ -32,6 +33,7 @@ export interface RunOwnerCommandOptions {
   signal: AbortSignal;
   timeoutMs?: number;
   onOutput?: (output: string) => void;
+  onSpawn?: (identity: OwnerCommandProcessIdentity) => Promise<void>;
 }
 
 export type OwnerCommandRunner = (options: RunOwnerCommandOptions) => Promise<OwnerCommandResult>;
@@ -74,6 +76,35 @@ function ownerCommandInvocation(
 ): { shell: string; args: string[] } {
   if (process.platform === "win32") return buildStringCommandShellInvocation({ command });
   return { shell: env.SHELL || "/bin/sh", args: ["-l", "-c", command] };
+}
+
+export interface OwnerCommandProcessIdentity {
+  pid: number;
+  start: string;
+}
+
+/** A Linux PID is proof only while its boot, creation time and process group still match. */
+export async function readOwnerCommandProcessIdentity(
+  pid: number,
+): Promise<OwnerCommandProcessIdentity | undefined> {
+  if (process.platform !== "linux") return undefined;
+  try {
+    const [stat, boot] = await Promise.all([
+      readFile(`/proc/${pid}/stat`, "utf8"),
+      readFile("/proc/sys/kernel/random/boot_id", "utf8"),
+    ]);
+    // comm can contain spaces and parentheses. Count from the last closing parenthesis.
+    const fields = stat
+      .slice(stat.lastIndexOf(")") + 2)
+      .trim()
+      .split(/\s+/);
+    const [state, , group] = fields;
+    const started = fields[19];
+    if (state === "Z" || state === "X" || group !== String(pid) || !started) return undefined;
+    return { pid, start: `${boot.trim()}:${started}` };
+  } catch {
+    return undefined;
+  }
 }
 
 function signalProcessGroup(pid: number, signal: NodeJS.Signals): boolean {
@@ -190,11 +221,18 @@ export const runOwnerCommand: OwnerCommandRunner = async (options) => {
   if (options.signal.aborted) cancel();
   else options.signal.addEventListener("abort", cancel, { once: true });
 
+  const { onSpawn } = options;
+  const pid = child.pid;
+  const recording =
+    onSpawn && pid
+      ? readOwnerCommandProcessIdentity(pid).then((identity) => identity && onSpawn(identity))
+      : undefined;
   const ended = await exit;
   clearTimeout(timer);
   options.signal.removeEventListener("abort", cancel);
   await termination;
   clearTimeout(stopTimeout);
+  await recording;
 
   if (stopped) {
     const note = cleanupUnconfirmed ? "\n[Could not confirm command process cleanup.]" : "";
