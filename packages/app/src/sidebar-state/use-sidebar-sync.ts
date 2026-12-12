@@ -8,6 +8,7 @@ import { create } from "zustand";
 import { SidebarStatePatchSchema } from "@getpaseo/protocol/sidebar-state";
 import { useFetchQuery } from "@/data/query";
 import { getHostRuntimeStore, useHosts, useHostRegistryLoaded } from "@/runtime/host-runtime";
+import { pollingInterval } from "@/runtime/polling";
 import { readExecutionInstallation } from "@/execution-installation/policy";
 import { useSidebarOrderStore } from "@/stores/sidebar-order-store";
 import { useSidebarViewStore } from "@/stores/sidebar-view-store";
@@ -198,7 +199,7 @@ export function useSidebarSync(): void {
       return null;
     },
     enabled: !demo && sync !== null,
-    refetchInterval: 1000,
+    refetchInterval: pollingInterval({ activeMs: 1000, idleMs: 15_000 }),
     retry: false,
     dataShape: "value",
     staleTimeMs: 0,

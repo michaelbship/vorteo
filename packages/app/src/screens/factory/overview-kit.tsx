@@ -906,7 +906,7 @@ function AgentChips({
           role={agent.role}
           status={agent.status}
           serverId={agent.serverId ?? issue.origin?.serverId}
-          openAgent={openAgent}
+          openAgent={agent.serverId === null ? undefined : openAgent}
         />
       ))}
     </View>

@@ -2,6 +2,26 @@ import { z } from "zod";
 
 export const AgentQuestionStatusSchema = z.enum(["open", "answered", "withdrawn"]);
 
+/** Containers accepted for inline playback. Codec support depends on the player. */
+export const clipMimeTypes: Readonly<Record<string, string>> = {
+  ".mp3": "audio/mpeg",
+  ".wav": "audio/wav",
+  ".m4a": "audio/mp4",
+  ".aac": "audio/aac",
+  ".ogg": "audio/ogg",
+  ".opus": "audio/ogg",
+  ".flac": "audio/flac",
+  ".mp4": "video/mp4",
+  ".webm": "video/webm",
+  ".m4v": "video/mp4",
+  ".mov": "video/quicktime",
+  ".ogv": "video/ogg",
+};
+
+export function clipMime(path: string): string | undefined {
+  return clipMimeTypes[path.match(/\.[a-z0-9]+$/i)?.[0].toLowerCase() ?? ""];
+}
+
 /** Unguessable token for an image attached to a question option. */
 export const QuestionMediaIdSchema = z.string().regex(/^[A-Za-z0-9_-]{16,64}$/);
 

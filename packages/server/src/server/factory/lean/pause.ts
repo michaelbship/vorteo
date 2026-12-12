@@ -199,7 +199,11 @@ async function hostedBinding(
     providerId: runner.account,
     boundary: runnerBoundary(runner.role),
   };
-  const account = await sessions.resolveFactoryManagedCodexAccount?.(placement.providerId);
+  const builder =
+    runner.role === "lead"
+      ? { agentId: runner.agentId, workspaceId: runner.workspaceId }
+      : undefined;
+  const account = await sessions.resolveFactoryManagedCodexAccount?.(placement.providerId, builder);
   const binding = FactoryManagedCodexBindingSchema.parse({
     ...account,
     boundary: placement.boundary,

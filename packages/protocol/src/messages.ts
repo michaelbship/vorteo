@@ -8067,6 +8067,8 @@ export const FileDownloadTokenResponseSchema = z.object({
     cwd: z.string(),
     path: z.string(),
     token: z.string().nullable(),
+    // COMPAT(mediaPlayback): presence advertises seekable playback for this file.
+    playbackToken: z.string().optional(),
     fileName: z.string().nullable(),
     mimeType: z.string().nullable(),
     size: z.number().nullable(),

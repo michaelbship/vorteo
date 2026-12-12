@@ -111,7 +111,7 @@ export function LeanReleases({ serverId, projectId, invoke }: LeanReleasesProps)
   }
 
   return (
-    <View style={styles.sections}>
+    <View style={styles.panels}>
       <Panel title={t("projectFactory.releases.production")}>
         <SettingsCard>
           {history.production ? (
@@ -620,6 +620,7 @@ function ReleaseRow({ event, children }: { event: FactoryReleaseEvent; children?
 }
 
 const styles = StyleSheet.create((theme) => ({
+  panels: { gap: theme.spacing[6] },
   sections: { gap: theme.spacing[3] },
   text: { color: theme.colors.foreground, fontSize: theme.fontSize.sm },
   label: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm },

@@ -48,7 +48,15 @@ function applyTopChrome(theme: Theme): void {
     tint.name = "theme-color";
     document.head.appendChild(tint);
   }
-  tint.content = compactTopChrome ? theme.colors.surfaceWorkspace : theme.colors.surface0;
+  // Chrome reads a concrete color from metadata. Resolve CSS variables supplied by
+  // themes against the root before applying the hint to the installed PWA.
+  const surface = compactTopChrome ? theme.colors.surfaceWorkspace : theme.colors.surface0;
+  const probe = document.createElement("span");
+  probe.style.color = surface;
+  root.appendChild(probe);
+  const color = getComputedStyle(probe).color;
+  probe.remove();
+  tint.content = color || surface;
 }
 
 /** Keep browser chrome hints and the entire canvas on the central content color. */

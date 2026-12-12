@@ -8,6 +8,7 @@ import { Check, ChevronLeft, ChevronRight, Grid2X2, Image as ImageIcon } from "l
 import { useCallback, useMemo, useState } from "react";
 import { Image, Text, View, type GestureResponderEvent } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
+import { ClipPlayer } from "@/components/clip-player";
 import { TaskCardIcon } from "@/agent-stream/task-card-icon";
 import { AdaptiveModalSheet, FULL_SHEET_SNAP_POINTS } from "@/components/adaptive-modal-sheet";
 import { Button } from "@/components/ui/button";
@@ -33,6 +34,7 @@ const fgIcon = (theme: Theme) => ({ color: theme.colors.foreground });
 export interface QuestionGallerySlide {
   key: string;
   mediaId: string;
+  mimeType?: string;
   optionId: string;
   optionLabel: string;
   optionDescription?: string;
@@ -58,6 +60,7 @@ export function collectQuestionGallerySlides(question: AgentQuestion): QuestionG
       slides.push({
         key: `${option.id}:${item.id}:${index}`,
         mediaId: item.id,
+        mimeType: item.mimeType,
         optionId: option.id,
         optionLabel: optionButtonLabel(option),
         optionDescription: option.description,
@@ -108,6 +111,20 @@ export function OptionMediaTile({
     [onOpen, option.id],
   );
   if (!first) return null;
+  const playable = media.filter((item) => /^(audio|video)\//.test(item.mimeType ?? ""));
+  if (httpBase && playable.length === media.length)
+    return (
+      <View style={styles.clipColumn}>
+        {playable.map((item) => (
+          <ClipPlayer
+            key={item.id}
+            uri={questionMediaUrl(httpBase, item.id)}
+            mime={item.mimeType!}
+            label={item.caption || option.label}
+          />
+        ))}
+      </View>
+    );
   const extraCount = media.length - 1;
   return (
     <PressHighlight
@@ -277,7 +294,15 @@ function GalleryStage({
       ) : null}
 
       <View style={styles.stageImageWrap}>
-        {source ? (
+        {source && /^(audio|video)\//.test(current.mimeType ?? "") ? (
+          <ClipPlayer
+            key={current.mediaId}
+            uri={source.uri}
+            mime={current.mimeType!}
+            label={current.caption || current.optionLabel}
+          />
+        ) : null}
+        {source && !/^(audio|video)\//.test(current.mimeType ?? "") && (
           <Image
             source={source}
             style={styles.stageImage}
@@ -285,7 +310,8 @@ function GalleryStage({
             accessibilityIgnoresInvertColors
             accessibilityLabel={`${current.optionLabel}${current.caption ? ` — ${current.caption}` : ""}`}
           />
-        ) : (
+        )}
+        {!source && (
           <View style={styles.stageFallback}>
             <ThemedImageIcon size={36} uniProps={mutedIcon} />
             <Text style={styles.headerMeta}>
@@ -634,6 +660,7 @@ export function QuestionMediaGalleryModal({
 }
 
 const styles = StyleSheet.create((theme) => ({
+  clipColumn: { flex: 1, minWidth: 100 },
   tile: {
     width: 60,
     height: 44,

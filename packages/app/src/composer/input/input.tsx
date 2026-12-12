@@ -234,12 +234,10 @@ export interface MessageInputRef {
   getNativeElement?: () => HTMLElement | null;
 }
 
-const MIN_INPUT_HEIGHT_MOBILE = 28;
-const MIN_INPUT_HEIGHT_DESKTOP = 46;
+const MIN_INPUT_HEIGHT = 24;
 const MOBILE_MAX_INPUT_HEIGHT = 108;
 const DEFAULT_MAX_INPUT_HEIGHT = 160;
 const MAX_INPUT_VIEWPORT_RATIO = 0.5;
-const MIN_INPUT_HEIGHT = isWeb ? MIN_INPUT_HEIGHT_DESKTOP : MIN_INPUT_HEIGHT_MOBILE;
 type WebTextInputKeyPressEvent = NativeSyntheticEvent<
   TextInputKeyPressEventData & {
     metaKey?: boolean;
@@ -1538,11 +1536,10 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       };
     }, [editingSession]);
     const getLiveText = useCallback(() => valueRef.current, []);
-    const minInputHeight = isCompact || !isWeb ? MIN_INPUT_HEIGHT_MOBILE : MIN_INPUT_HEIGHT_DESKTOP;
     const composerHeight = useComposerHeight({
       getText: getLiveText,
       textareaRef: webTextareaRef,
-      minHeight: minInputHeight,
+      minHeight: MIN_INPUT_HEIGHT,
       maxHeight: maxInputHeight,
       onRenderedLinesChange: setRenderedLines,
       presentationKey: isFullscreen,
@@ -2699,7 +2696,7 @@ const styles = StyleSheet.create((theme: Theme) => ({
   inputWrapper: {
     flexShrink: 1,
     flexDirection: "column",
-    gap: theme.spacing[3],
+    gap: theme.spacing[1],
     backgroundColor: theme.colors.surface1,
     borderWidth: theme.borderWidth[1],
     borderColor: theme.colors.borderAccent,
@@ -2738,7 +2735,7 @@ const styles = StyleSheet.create((theme: Theme) => ({
     paddingTop: COMPOSER_CORNER_INSET,
     paddingBottom: MOBILE_RAIL_INSET,
     paddingHorizontal: MOBILE_SURFACE_PADDING_X,
-    gap: theme.spacing[2],
+    gap: theme.spacing[1],
   },
   mobileInputSurface: {
     backgroundColor: "transparent",

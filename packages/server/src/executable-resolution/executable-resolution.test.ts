@@ -3,6 +3,7 @@ import {
   copyFileSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   realpathSync,
   rmSync,
   symlinkSync,
@@ -17,6 +18,7 @@ import {
   executableExists,
   fallbackExecutableDirs,
   findExecutable,
+  readVersionOutput,
 } from "./executable-resolution.js";
 import { windowsExecutableResolution } from "./windows.js";
 import { isPlatform } from "../test-utils/platform.js";
@@ -87,6 +89,29 @@ describe("findExecutable", () => {
       prependPath(nonExecutableDir, executableDir);
 
       await expect(findExecutable("foo")).resolves.toBe(executable);
+    });
+
+    test("probes an unchanged executable once and sees an install, upgrade or removal at once", async () => {
+      const dir = makeTempDir();
+      const probes = path.join(dir, "probes");
+      const cli = path.join(dir, "cached-cli");
+      const script = (version: string) => `#!/bin/sh\necho probe >> "${probes}"\necho ${version}\n`;
+      const probeCount = () => readFileSync(probes, "utf8").split("\n").filter(Boolean).length;
+      prependPath(dir);
+
+      await expect(findExecutable("cached-cli")).resolves.toBeNull();
+      writeExecutable(cli, script("1.0.0"));
+      const found = await Promise.all([findExecutable("cached-cli"), findExecutable("cached-cli")]);
+      await expect(findExecutable("cached-cli")).resolves.toBe(cli);
+      expect(found).toEqual([cli, cli]);
+      expect(probeCount()).toBe(1);
+
+      writeExecutable(cli, script("1.0.1"));
+      await expect(findExecutable("cached-cli")).resolves.toBe(cli);
+      expect(probeCount()).toBe(2);
+
+      rmSync(cli);
+      await expect(findExecutable("cached-cli")).resolves.toBeNull();
     });
 
     test("finds a CLI installed only in ~/.local/bin when opt-in fallback is enabled and leaves default PATH lookup unchanged", async () => {
@@ -393,6 +418,18 @@ describe("findExecutable", () => {
       }),
     ).resolves.toBeNull();
     expect(probeExecutable).not.toHaveBeenCalled();
+  });
+});
+
+describe("readVersionOutput", () => {
+  test("sees an upgrade of the script an interpreter command runs on the next check", async () => {
+    const cli = path.join(makeTempDir(), "cli.js");
+    const read = () => readVersionOutput(process.execPath, [cli, "--version"], {});
+    writeFileSync(cli, 'console.log("1.0.0");\n');
+    await expect(read()).resolves.toMatchObject({ stdout: "1.0.0\n" });
+
+    writeFileSync(cli, 'console.log("1.0.10");\n');
+    await expect(read()).resolves.toMatchObject({ stdout: "1.0.10\n" });
   });
 });
 

@@ -19,7 +19,10 @@ export interface ArchiveFinishedOutcome {
   failures: Array<{ id: string; error: unknown }>;
 }
 
-export type ManagedSubagentSnapshot = Pick<Agent, "id" | "status" | "parentAgentId" | "archivedAt">;
+export type ManagedSubagentSnapshot = Pick<
+  Agent,
+  "id" | "status" | "turn" | "parentAgentId" | "archivedAt"
+>;
 
 export interface ArchiveFinishedSubagentsDeps {
   parentAgentId: string;
@@ -32,20 +35,27 @@ export interface ArchiveFinishedSubagents {
   getState(): ArchiveFinishedState;
   setRows(rows: readonly SubagentRow[]): void;
   subscribe(listener: () => void): () => void;
-  archiveFinished(): Promise<ArchiveFinishedOutcome>;
+  archiveFinished(confirmed?: readonly AgentAddress[]): Promise<ArchiveFinishedOutcome>;
+}
+
+export function hasFinishedTurn(agent: Pick<Agent, "status" | "turn">): boolean {
+  return (
+    agent.status !== "initializing" && agent.status !== "running" && agent.turn.phase === "idle"
+  );
 }
 
 export function isFinishedSubagent(row: SubagentRow): boolean {
-  if (row.kind === "paseo") return row.status === "idle" || row.status === "error";
+  if (row.kind === "paseo") return hasFinishedTurn(row);
   return row.status === "completed" || row.status === "failed" || row.status === "canceled";
 }
 
 /**
  * A child that ended cleanly, which Clear finished may put away. A failed child stays in the
- * track for the owner to open, then archive or dismiss from its own row.
+ * track for the owner to open, then archive or dismiss from its own row. An idle worker whose
+ * turn is still open is working, not finished, so it is neither counted nor offered.
  */
 export function isClearableSubagent(row: SubagentRow): boolean {
-  if (row.kind === "paseo") return row.status === "idle";
+  if (row.kind === "paseo") return row.status === "idle" && hasFinishedTurn(row);
   return row.status === "completed" || row.status === "canceled";
 }
 
@@ -54,7 +64,11 @@ function canArchiveManagedSubagent(
   parentAgentId: string,
 ): boolean {
   return Boolean(
-    agent && !agent.archivedAt && agent.parentAgentId === parentAgentId && agent.status === "idle",
+    agent &&
+    !agent.archivedAt &&
+    agent.parentAgentId === parentAgentId &&
+    agent.status === "idle" &&
+    hasFinishedTurn(agent),
   );
 }
 
@@ -125,12 +139,15 @@ export function createArchiveFinishedSubagents(
     }
   };
 
-  const archiveFinished = () => {
-    if (state.status.kind === "archiving" || eligibleRows.length === 0) {
+  const archiveFinished = (confirmed?: readonly AgentAddress[]) => {
+    const addresses = confirmed && new Set(confirmed.map(managedRowIdentity));
+    const snapshot = addresses
+      ? eligibleRows.filter((row) => addresses.has(rowIdentity(row)))
+      : eligibleRows;
+    if (state.status.kind === "archiving" || snapshot.length === 0) {
       return Promise.resolve(emptyOutcome());
     }
 
-    const snapshot = eligibleRows;
     const totalCount = snapshot.length;
     setState({
       eligibleCount: eligibleRows.length,

@@ -405,7 +405,18 @@ test("question media freezes privately outside the artifacts gallery and serves 
   expect(response.status).toBe(200);
   expect(response.headers.get("content-type")).toBe("image/png");
   expect(Buffer.from(await response.arrayBuffer())).toEqual(pngHeader);
-  const missing = await fetch(`${baseUrl}/api/previews/question-media/not-a-valid-media-token`);
+  const clip = path.join(root, "sample.mp3");
+  await writeFile(clip, Buffer.from("abcdef"));
+  const media = await store.freezeQuestionMedia(clip);
+  const url = baseUrl + "/api/previews/question-media/" + media.id;
+  const metadata = await fetch(url, { method: "HEAD" });
+  expect(metadata.headers.get("X-Vorteo-Filename")).toBe("sample.mp3");
+  const range = await fetch(url, { headers: { Range: "bytes=2-4" } });
+  expect(range.status).toBe(206);
+  expect(await range.text()).toBe("cde");
+  await writeFile(clip, "changed");
+  expect((await fetch(url)).status).toBe(410);
+  const missing = await fetch(baseUrl + "/api/previews/question-media/not-a-valid-media-token");
   expect(missing.status).toBe(404);
 });
 

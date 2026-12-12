@@ -1,6 +1,7 @@
 import { createContext, useContext, useMemo, useRef, type PropsWithChildren } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { useFetchQueries } from "@/data/query";
+import { pollingInterval } from "@/runtime/polling";
 import {
   useHosts,
   useHostRuntimeConnectionStatuses,
@@ -32,7 +33,7 @@ export function ScheduledWorkspaceProvider({ children }: PropsWithChildren) {
       queryKey: ["schedules", "workspace-indicators", serverId],
       enabled: active && statuses.get(serverId) === "online",
       staleTimeMs: 5_000,
-      refetchInterval: active ? 15_000 : false,
+      refetchInterval: active ? pollingInterval({ activeMs: 15_000, idleMs: 60_000 }) : false,
       dataShape: "list" as const,
       queryFn: async () => {
         const client = getHostRuntimeStore().getClient(serverId);

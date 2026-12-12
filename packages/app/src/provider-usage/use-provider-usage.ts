@@ -2,6 +2,7 @@ import { useCallback, useMemo } from "react";
 import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
+import { pollingInterval } from "@/runtime/polling";
 import { useSessionStore } from "@/stores/session-store";
 import { providerUsageCopy } from "./copy";
 import type { ProviderUsageListPayload, ProviderUsageView } from "./types";
@@ -95,9 +96,11 @@ export function useProviderUsage(
   const queryKey = useMemo(() => providerUsageQueryKey(serverId), [serverId]);
   const canFetch = Boolean(serverId && client && isConnected && supportsProviderUsage);
   const enabled = Boolean((options.enabled ?? true) && canFetch);
-  let refetchInterval: number | false = false;
-  if (enabled && options.pollUsage) refetchInterval = 60_000;
-  if (enabled && options.pollActivity) refetchInterval = 15_000;
+  let refetchInterval: ReturnType<typeof pollingInterval> | false = false;
+  if (enabled && options.pollUsage)
+    refetchInterval = pollingInterval({ activeMs: 60_000, idleMs: 300_000 });
+  if (enabled && options.pollActivity)
+    refetchInterval = pollingInterval({ activeMs: 15_000, idleMs: 60_000 });
 
   const queryFn = useCallback(async () => {
     if (!client) {

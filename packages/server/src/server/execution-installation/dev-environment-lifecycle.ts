@@ -1,0 +1,247 @@
+import { createHash, randomUUID } from "node:crypto";
+import { lstat, mkdir, open, rm } from "node:fs/promises";
+import { readPrivateBootstrapConfigurationBytes } from "./coordinator-bootstrap-private-configuration.js";
+import path from "node:path";
+import type {
+  DevEnvironmentStatus,
+  DevEnvironmentChange,
+} from "@getpaseo/protocol/dev-environment";
+import { parseInstallationConfig, type InstallationConfig } from "./config.js";
+import { connectInstallationDaemon } from "./daemon.js";
+import {
+  devContainerRunning,
+  devDockerCommand,
+  identifyDevContainer,
+  preserveDevLayer,
+  type DevDockerCommand,
+} from "./dev-environment-docker.js";
+import {
+  DevEnvironmentConflict,
+  readDevEnvironmentJournal,
+  writeDevEnvironmentRecord,
+  type DevEnvironmentRecord,
+} from "./dev-environment-state.js";
+export { DevEnvironmentConflict } from "./dev-environment-state.js";
+
+interface LifecycleOptions {
+  configFile: string;
+  setupFile?: string;
+  /** Check running maintenance and active work under the same admission gate as its producers. */
+  assertIdle: (expectedDevEnabled: boolean) => Promise<void>;
+  /** Notify the tracked coordinator to apply the persisted topology. */
+  activateConfig: () => Promise<void>;
+  /** Only supply when new Dev work is fenced and the identified daemon has drained. Without
+   * this proof, a running container must be stopped before removal can proceed. */
+  withIdleContainer?: (
+    config: InstallationConfig,
+    containerId: string,
+    stop: () => Promise<void>,
+  ) => Promise<void>;
+  inspectResume?: (config: InstallationConfig, serverId: string) => Promise<void>;
+  dockerCommand?: DevDockerCommand;
+}
+
+function snapshot(options: LifecycleOptions) {
+  const raw = readPrivateBootstrapConfigurationBytes(
+    options.configFile,
+    process.getuid!(),
+  ).toString("utf8");
+  const config = parseInstallationConfig(raw);
+  const record = readDevEnvironmentJournal(config.stateDir, config.public.installationId);
+  const environment = config.public.environments.find((entry) => entry.kind === "container");
+  if (environment && record && record.environmentId !== environment.serverId)
+    throw new DevEnvironmentConflict(
+      "Dev's identity changed. Review its registration before continuing.",
+    );
+  const revision = createHash("sha256")
+    .update(raw)
+    .update(record?.revision ?? "")
+    .digest("hex");
+  const state = record?.state ?? (environment ? "active" : "not-installed");
+  const environmentId = environment?.serverId ?? record?.environmentId;
+  const status: DevEnvironmentStatus = {
+    state,
+    revision,
+    environmentId,
+    containerName: record?.target?.containerId.slice(0, 12),
+    detail: record?.detail,
+    recoveryImageId: record?.recoveryImageId,
+  };
+  return { config, record, status };
+}
+type Snapshot = ReturnType<typeof snapshot>;
+
+async function acquireTransitionLock(config: InstallationConfig) {
+  const dir = config.deployment
+    ? path.join(config.deployment.installRoot, "state")
+    : config.stateDir;
+  await mkdir(dir, { recursive: true, mode: 0o700 });
+  const file = path.join(dir, "upgrade.lock");
+  let fd;
+  try {
+    fd = await open(file, "wx", 0o600);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "EEXIST")
+      throw new DevEnvironmentConflict(
+        "An installation update or Dev environment change holds the installation lock.",
+      );
+    throw error;
+  }
+  const identity = await fd.stat();
+  try {
+    await fd.writeFile(JSON.stringify({ pid: process.pid }) + "\n");
+  } finally {
+    await fd.close();
+  }
+  return async () => {
+    const current = await lstat(file);
+    if (current.ino === identity.ino && current.dev === identity.dev) await rm(file);
+  };
+}
+
+async function verifyResume(config: InstallationConfig, serverId: string) {
+  const daemon = await connectInstallationDaemon(config, "container");
+  try {
+    if (daemon.getLastServerInfoMessage()?.serverId !== serverId)
+      throw new DevEnvironmentConflict("The running Dev server does not match this installation.");
+  } finally {
+    await daemon.close();
+  }
+}
+
+class Transition {
+  private record: DevEnvironmentRecord;
+  private readonly run: DevDockerCommand;
+  constructor(
+    private readonly options: LifecycleOptions,
+    private readonly input: Snapshot,
+  ) {
+    if (!input.status.environmentId)
+      throw new DevEnvironmentConflict("No managed Dev environment is installed.");
+    this.record = input.record ?? {
+      version: 1,
+      state: "active",
+      revision: randomUUID(),
+      environmentId: input.status.environmentId,
+      installationId: input.config.public.installationId,
+    };
+    this.run = options.dockerCommand ?? devDockerCommand;
+  }
+  async save(change: Partial<DevEnvironmentRecord>) {
+    const next = { ...this.record, ...change, revision: randomUUID() };
+    await writeDevEnvironmentRecord(this.input.config.stateDir, next);
+    this.record = next;
+  }
+  identify() {
+    return identifyDevContainer(
+      this.input.config,
+      this.options.configFile,
+      this.options.setupFile,
+      this.record.target,
+      this.run,
+    );
+  }
+  async ignore() {
+    if (this.record.state !== "active")
+      throw new DevEnvironmentConflict("Only an active Dev environment can be ignored.");
+    // This must complete even if the Docker engine is stopped or hung.
+    await this.save({ state: "ignored", detail: undefined });
+  }
+  async resume() {
+    if (this.record.state !== "ignored")
+      throw new DevEnvironmentConflict("Only an ignored Dev environment can resume.");
+    const target = await this.identify();
+    if (!target || !(await devContainerRunning(target, this.run)))
+      throw new DevEnvironmentConflict(
+        "Start the registered Dev container in Docker before resuming it.",
+      );
+    await (this.options.inspectResume ?? verifyResume)(
+      this.input.config,
+      this.record.environmentId,
+    );
+    await this.save({ state: "active", target, detail: undefined });
+  }
+  async remove() {
+    const target = await this.identify();
+    if (!target) {
+      // A successful engine inventory, unlike a failed inspect/connection, proves absence.
+      await this.save({ state: "removed", detail: undefined });
+      return;
+    }
+    await this.save({ target, detail: undefined });
+    if (await devContainerRunning(target, this.run)) {
+      if (!this.options.withIdleContainer)
+        throw new DevEnvironmentConflict(
+          "Stop the managed Dev container when its work is finished, then retry removal.",
+        );
+      await this.options.withIdleContainer(this.input.config, target.containerId, async () => {
+        await this.run(target, ["container", "stop", "--timeout", "90", target.containerId]);
+      });
+    }
+    const recoveryImageId = await preserveDevLayer(target, this.run);
+    await this.save({ recoveryImageId });
+    // Never force a running container, delete a volume, or address something by a mutable name.
+    await this.run(target, ["container", "rm", target.containerId]);
+    if (await this.identify())
+      throw new DevEnvironmentConflict(
+        "Docker has not confirmed removal of the managed Dev container.",
+      );
+    await this.save({ state: "removed", detail: undefined });
+  }
+  async apply(request: DevEnvironmentChange) {
+    switch (request.action) {
+      case "ignore":
+        return this.ignore();
+      case "resume":
+        return this.resume();
+      case "remove":
+        if (request.confirmRemoval !== true)
+          throw new DevEnvironmentConflict("Confirm permanent removal of this Dev environment.");
+        if (this.record.state !== "active" && this.record.state !== "ignored")
+          throw new DevEnvironmentConflict("Dev removal is already pending or complete.");
+        await this.save({ state: "removing", detail: undefined });
+        break;
+      case "retry":
+        if (this.record.state !== "removing") return;
+        break;
+    }
+    try {
+      await this.remove();
+    } catch (error) {
+      await this.save({
+        state: "removing",
+        detail:
+          error instanceof DevEnvironmentConflict
+            ? error.message
+            : "The managed Docker environment could not be verified. Check the local Docker installation and retry.",
+      });
+    }
+  }
+}
+
+export function createDevEnvironmentLifecycle(options: LifecycleOptions) {
+  return {
+    status: () => snapshot(options).status,
+    async transition(request: DevEnvironmentChange) {
+      const lock = await acquireTransitionLock(snapshot(options).config);
+      try {
+        const input = snapshot(options);
+        if (input.status.revision !== request.revision)
+          throw new DevEnvironmentConflict(
+            "The Dev environment changed. Refresh before continuing.",
+          );
+        const enableDev =
+          request.action === "resume" ||
+          (request.action === "retry" && input.status.state === "active");
+        await options.assertIdle(enableDev);
+        await new Transition(options, input).apply(request);
+      } finally {
+        await lock();
+      }
+      // The handoff can terminate this process. All recovery records and Docker results are
+      // durable and the installer lock is released before scheduling it.
+      await options.activateConfig();
+      return snapshot(options).status;
+    },
+  };
+}

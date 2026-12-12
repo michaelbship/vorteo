@@ -7,6 +7,7 @@ import {
   type SpeechSecretUpdate,
 } from "@getpaseo/protocol/provider-secrets";
 import { useFetchQuery } from "@/data/query";
+import { pollingInterval } from "@/runtime/polling";
 import { readExecutionInstallation } from "./policy";
 import { OwnerAccessExpired } from "./client";
 
@@ -58,7 +59,7 @@ export function useProviderSecrets(enabled = true, kind?: "speech") {
     queryKey: key,
     queryFn: () => requestProviderSecrets("read", kind ? { kind } : {}),
     enabled: enabled && installation !== null,
-    refetchInterval: 5000,
+    refetchInterval: pollingInterval({ activeMs: 5000, idleMs: 60_000 }),
     retry: false,
     dataShape: "value",
     staleTimeMs: 5000,

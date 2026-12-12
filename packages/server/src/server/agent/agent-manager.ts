@@ -1308,6 +1308,16 @@ function applyLabelPatch(
   return nextLabels;
 }
 
+/** True when applying the patch would leave the labels as they are. */
+export function isLabelPatchApplied(
+  labels: Record<string, string>,
+  patch: AgentLabelPatch,
+): boolean {
+  return Object.entries(patch).every(([key, value]) =>
+    value === null ? !Object.hasOwn(labels, key) : labels[key] === value,
+  );
+}
+
 function buildExplicitTimelineSeedForRegister(
   now: Date,
   options:
@@ -8151,6 +8161,15 @@ export class AgentManager {
     const liveAgent = this.agents.get(agentId);
     if (liveAgent) {
       await this.assertControllerSettled(liveAgent);
+      // Clients resend labels the agent already has. Such a write is neither persisted nor
+      // broadcast; the session answers its sender with the agent (Session.handleUpdateAgentRequest).
+      // A failed save leaves the live labels ahead of the stored record, so a retry saves again.
+      if (isLabelPatchApplied(liveAgent.labels, patch)) {
+        const record = this.registry ? await this.registry.get(agentId) : null;
+        const isStored =
+          !this.registry || (record !== null && isLabelPatchApplied(record.labels, patch));
+        if (isStored) return { record, live: true };
+      }
       liveAgent.labels = applyLabelPatch(liveAgent.labels, patch);
       this.touchUpdatedAt(liveAgent);
       await this.persistSnapshot(liveAgent);

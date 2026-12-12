@@ -1,10 +1,10 @@
+import { triggerBrowserDownload } from "./browser-download";
 import { create } from "zustand";
 import { File as FSFile, Paths } from "expo-file-system";
 import * as LegacyFileSystem from "expo-file-system/legacy";
 import * as Sharing from "expo-sharing";
 import type { HostProfile } from "@/types/host-connection";
 import { buildDaemonWebSocketUrl } from "@/utils/daemon-endpoints";
-import { openExternalUrl } from "@/utils/open-external-url";
 import { isWeb } from "@/constants/platform";
 import { i18n } from "@/i18n/i18next";
 
@@ -110,7 +110,7 @@ export const useDownloadStore = create<DownloadState>()((set, get) => ({
 
       const resolvedFileName = tokenResponse.fileName ?? fileName;
       const downloadTarget = resolveDaemonDownloadTarget(daemonProfile, activeConnectionId);
-      if (!downloadTarget) {
+      async function saveOverSession() {
         // Relay, SSH, socket and pipe hosts have no HTTP endpoint: read the file over the
         // session socket that is already connected (#543).
         if (
@@ -138,20 +138,26 @@ export const useDownloadStore = create<DownloadState>()((set, get) => ({
         if (savedUri !== null) {
           await shareSavedFile(savedUri, tokenResponse.mimeType, resolvedFileName);
         }
+      }
+      if (!downloadTarget) {
+        await saveOverSession();
         return;
       }
       if (!downloadTarget.baseUrl) {
         throw new Error(i18n.t("downloads.hostUnavailable"));
       }
 
-      const downloadUrl = buildDownloadUrl(
-        downloadTarget.baseUrl,
-        tokenResponse.token,
-        isWeb ? downloadTarget.authCredentials : null,
-      );
+      const downloadUrl = buildDownloadUrl(downloadTarget.baseUrl, tokenResponse.token);
 
       if (isWeb) {
-        triggerBrowserDownload(downloadUrl, resolvedFileName);
+        try {
+          await triggerBrowserDownload(downloadUrl, resolvedFileName, downloadTarget.authHeader);
+        } catch (error) {
+          // A direct host may permit its paired socket but disallow cross-origin fetch.
+          if (!(error instanceof TypeError)) throw error;
+          await saveOverSession();
+          return;
+        }
         get().completeDownload(id);
         return;
       }
@@ -283,7 +289,6 @@ function findMostRecentDownloadId(downloads: Map<string, Download>): string | nu
 interface DownloadTarget {
   baseUrl: string | null;
   authHeader: string | null;
-  authCredentials: { username: string; password: string } | null;
 }
 
 /**
@@ -306,7 +311,7 @@ export function resolveDaemonDownloadTarget(
       buildDaemonWebSocketUrl(connection.endpoint, { useTls: connection.useTls ?? false }),
     );
   } catch {
-    return { baseUrl: null, authHeader: null, authCredentials: null };
+    return { baseUrl: null, authHeader: null };
   }
 
   if (parsed.protocol === "ws:") {
@@ -332,20 +337,12 @@ export function resolveDaemonDownloadTarget(
     ? `Basic ${btoa(`${authCredentials.username}:${authCredentials.password}`)}`
     : null;
 
-  return { baseUrl, authHeader, authCredentials };
+  return { baseUrl, authHeader };
 }
 
-function buildDownloadUrl(
-  baseUrl: string,
-  token: string,
-  authCredentials: { username: string; password: string } | null,
-): string {
+function buildDownloadUrl(baseUrl: string, token: string): string {
   const url = new URL("/api/files/download", baseUrl);
   url.searchParams.set("token", token);
-  if (authCredentials) {
-    url.username = authCredentials.username;
-    url.password = authCredentials.password;
-  }
   return url.toString();
 }
 
@@ -364,7 +361,7 @@ async function saveDownloadedBytes({
     const url = URL.createObjectURL(
       new Blob([buffer], { type: mimeType ?? "application/octet-stream" }),
     );
-    triggerBrowserDownload(url, fileName);
+    await triggerBrowserDownload(url, fileName);
     // The browser may still be reading the blob while its save prompt is open.
     setTimeout(() => URL.revokeObjectURL(url), 60_000);
     return null;
@@ -388,23 +385,6 @@ async function shareSavedFile(
         : i18n.t("downloads.shareFile"),
     });
   }
-}
-
-function triggerBrowserDownload(url: string, fileName: string) {
-  if (typeof document === "undefined") {
-    if (typeof window !== "undefined") {
-      void openExternalUrl(url);
-    }
-    return;
-  }
-
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = fileName;
-  link.rel = "noopener";
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
 }
 
 function resolveDownloadTargetFile(fileName: string): FSFile {

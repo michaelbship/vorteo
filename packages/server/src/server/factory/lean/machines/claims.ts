@@ -125,6 +125,16 @@ interface PublishMachineWork extends AtomicWorkRef {
 }
 
 export interface MachineLeasePort extends LeasePort {
+  advanceUnstartedBase?(
+    issue: number,
+    transition: {
+      from: string;
+      to: string;
+      generation: string;
+      nextGeneration: string;
+    },
+    authorize: () => Promise<void>,
+  ): Promise<void>;
   publishWork(update: PublishMachineWork): Promise<void>;
   readClaim(issue: number): Promise<ClaimSnapshot | null>;
   readLease(issue: number): Promise<Lease | null>;
@@ -623,6 +633,50 @@ function createClaimLeasePort(
     },
     expired(entries, now) {
       return entries.filter((entry) => expired(entry, now));
+    },
+    async advanceUnstartedBase(issue, transition, authorize) {
+      const { from, to, generation, nextGeneration } = transition;
+      const { current, head } = await ownActiveClaim(issue);
+      if (
+        encoding.signed ||
+        !options.refs.compareAndSwapWork ||
+        !options.verifyWorkBase ||
+        current.record.generation !== generation ||
+        generation === nextGeneration ||
+        head !== from ||
+        current.record.workBase !== from ||
+        current.record.publishedHead ||
+        current.record.submission
+      )
+        throw new Error("Factory cannot advance this claim and work branch.");
+      const verifyBase = options.verifyWorkBase;
+      const next = await encoding.encode(issue, {
+        generation: nextGeneration,
+        workBase: to,
+        expiresAt: deadline(),
+        released: false,
+        submission: null,
+      });
+      const saved = await options.refs.compareAndSwapWork(issue, current.revision, next.body, {
+        expectedHead: from,
+        head: to,
+        async authorize() {
+          const ready = await options.prepare(issue);
+          if (
+            "outcome" in ready ||
+            ready.checkedHeadSha ||
+            ready.workBase !== to ||
+            !(await verifyBase(issue, to))
+          )
+            throw new Error(
+              "The issue or current default branch no longer permits claim recovery.",
+            );
+          await authorize();
+          if (!active(current.record))
+            throw new Error("The original claim expired before recovery.");
+        },
+      });
+      if (!saved) throw new Error("Another update won the claim or issue branch during recovery.");
     },
     async publishWork(update) {
       const { issue, claimRevision, claimGeneration, expectedHead, head, builderProviderType } =

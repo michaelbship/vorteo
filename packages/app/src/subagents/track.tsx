@@ -54,6 +54,7 @@ import { useSheetPanePage } from "@/screens/workspace/sheet-pane";
 import type { SheetTab } from "@/stores/workspace-layout-store";
 import { isActiveSubagent, type SubagentRow } from "./select";
 import { isClearableSubagent, isFinishedSubagent } from "./archive-finished";
+import { confirmDialog } from "@/utils/confirm-dialog";
 import { useProviderSubagentStore } from "./provider-store";
 import type { ArchiveFinishedStatus } from "./use-archive-finished";
 import {
@@ -103,7 +104,7 @@ export interface SubagentsTrackProps {
    */
   sheetTabFor?: (row: SubagentRow) => SheetTab | null;
   onArchiveSubagent: (address: AgentAddress) => void;
-  onArchiveFinished?: () => void;
+  onArchiveFinished?: (addresses: readonly AgentAddress[]) => void;
   archiveFinishedStatus?: ArchiveFinishedStatus;
   onDetachSubagent?: (address: AgentAddress) => void;
 }
@@ -139,9 +140,6 @@ export function SubagentsTrack({
 }: SubagentsTrackProps): ReactElement | null {
   const { t } = useTranslation();
   const sheetPanePage = useSheetPanePage();
-  const sheets = rows.map(sheetTabFor);
-  const pages = sheets.flatMap((sheet) => (sheet ? [sheetPanePage(sheet)] : []));
-  const pill = buildSubagentPillPresentation(t, rows);
   if (rows.length === 0 && archiveFinishedStatus.kind === "idle") return null;
 
   const groups = (["paseo", "provider"] as const).map((kind) => (
@@ -168,6 +166,9 @@ export function SubagentsTrack({
   if (inline) {
     return <View style={cardGridGroupStyle}>{groups}</View>;
   }
+  const sheets = rows.map(sheetTabFor);
+  const pages = sheets.flatMap((sheet) => (sheet ? [sheetPanePage(sheet)] : []));
+  const pill = buildSubagentPillPresentation(t, rows);
   return (
     <ComposerTrackPill
       pages={pages}
@@ -201,18 +202,41 @@ function SubagentsGroup({
     kind === "paseo" ? "subagents" : "providerSubagents",
   );
   const toggleExpanded = useCallback(() => setExpanded((value) => !value), [setExpanded]);
+  const [visibleCount, setVisibleCount] = useState(24);
+  const showMore = useCallback(() => setVisibleCount((count) => count + 24), []);
   const status = kind === "paseo" ? archiveFinishedStatus : IDLE_ARCHIVE_FINISHED_STATUS;
-  const clearFinished = useCallback(() => {
+  // Only rows Clear finished may put away: a failed sub-agent stays for the owner to open.
+  const clearableCount = countFinishedSubagents(rows);
+  const clearFinished = useCallback(async () => {
     if (kind === "paseo") {
-      onArchiveFinished?.();
+      const addresses = rows.flatMap((row) =>
+        row.kind === "paseo" && isClearableSubagent(row) ? [{ ...row.address }] : [],
+      );
+      if (
+        addresses.length > 1 &&
+        !(await confirmDialog({
+          title: `Archive ${addresses.length} finished subagents?`,
+          message: "This archives the finished threads belonging to this parent.",
+          confirmLabel: "Archive finished",
+          cancelLabel: t("common.actions.cancel"),
+        }))
+      )
+        return;
+      onArchiveFinished?.(addresses);
       return;
     }
+    const idsByParent = new Map<string, string[]>();
     for (const row of rows) {
       if (row.kind === "provider" && isClearableSubagent(row)) {
-        useProviderSubagentStore.getState().hideFromTrack(serverId, row.parentAgentId, [row.id]);
+        const ids = idsByParent.get(row.parentAgentId) ?? [];
+        ids.push(row.id);
+        idsByParent.set(row.parentAgentId, ids);
       }
     }
-  }, [kind, onArchiveFinished, rows, serverId]);
+    for (const [parentId, ids] of idsByParent) {
+      useProviderSubagentStore.getState().hideFromTrack(serverId, parentId, ids);
+    }
+  }, [kind, onArchiveFinished, rows, serverId, t]);
   const title = kind === "paseo" ? t("subagents.workersTitle") : t("subagents.providerTitle");
   const groups = useMemo(() => groupSubagentRows(rows), [rows]);
   const folds = foldsFinishedSubagents(groups);
@@ -247,7 +271,6 @@ function SubagentsGroup({
   );
   if (rows.length === 0 && status.kind === "idle") return null;
   const canClear = kind === "provider" || Boolean(onArchiveFinished);
-  const showClear = canClear && (countFinishedSubagents(rows) > 0 || status.kind !== "idle");
   const header = (
     <>
       <CardDisclosure
@@ -266,11 +289,12 @@ function SubagentsGroup({
         >
           {kind === "paseo" ? t("subagents.workersInfo") : t("subagents.providerInfo")}
         </TaskCardInfo>
-        {showClear ? (
+        {canClear ? (
           <ArchiveFinishedRow
             inline
+            eligibleCount={clearableCount}
             status={status}
-            disabled={status.kind === "archiving"}
+            disabled={status.kind === "archiving" || clearableCount === 0}
             onPress={clearFinished}
           />
         ) : null}
@@ -289,11 +313,18 @@ function SubagentsGroup({
     />
   );
   // Ordered by what the reader would do about a row: act on it, watch it, or ignore it.
+  // At most `visibleCount` rows are drawn, in that order; Show more reveals the next 24.
+  const liveRows = [...groups.needsYou, ...groups.working];
+  const shownFinished = !folds || finishedOpen ? groups.finished : [];
+  const visibleLive = liveRows.slice(0, visibleCount);
+  const visibleFinished = shownFinished.slice(0, Math.max(0, visibleCount - liveRows.length));
+  const hiddenCount =
+    liveRows.length + shownFinished.length - visibleLive.length - visibleFinished.length;
   const body = expanded ? (
     <View>
-      {groups.needsYou.map(renderRow)}
-      {groups.working.map(renderRow)}
-      {folds ? (
+      {visibleLive.map(renderRow)}
+      {/* The fold sits after the last live row, so it waits until Show more has reached it. */}
+      {folds && visibleLive.length === liveRows.length ? (
         <FinishedFoldRow
           inline={inline}
           count={groups.finished.length}
@@ -303,7 +334,17 @@ function SubagentsGroup({
           onPress={toggleFinished}
         />
       ) : null}
-      {!folds || finishedOpen ? groups.finished.map(renderRow) : null}
+      {visibleFinished.map(renderRow)}
+      {hiddenCount > 0 && (
+        <ComposerTrackRow
+          accessibilityLabel="Show more subagents"
+          onPress={showMore}
+          closeOnSelect={false}
+          inline={inline}
+        >
+          <Text style={styles.rowLabel}>Show more ({hiddenCount})</Text>
+        </ComposerTrackRow>
+      )}
     </View>
   ) : null;
   return (
@@ -429,11 +470,13 @@ function SubagentActivityRing({ count, label }: { count: number; label: string }
  */
 export function ArchiveFinishedRow({
   inline,
+  eligibleCount,
   status,
   disabled,
   onPress,
 }: {
   inline?: boolean;
+  eligibleCount: number;
   status: ArchiveFinishedStatus;
   disabled: boolean;
   onPress: () => void;
@@ -476,7 +519,7 @@ export function ArchiveFinishedRow({
     [inline, status, t],
   );
 
-  let actionLabel = t("subagents.archiveFinishedAction");
+  let actionLabel = `${t("subagents.archiveFinishedAction")} (${eligibleCount})`;
   if (status.kind === "archiving")
     actionLabel = `Clearing ${status.completedCount}/${status.totalCount}`;
   if (status.kind === "failed") actionLabel = "Retry cleanup";
@@ -487,7 +530,6 @@ export function ArchiveFinishedRow({
         disabled={disabled}
         loading={status.kind === "archiving"}
         testID="subagents-track-archive-finished"
-        iconOnly
         leftIcon={BrushCleaning}
         tooltipDescription={`${actionLabel}. Clears finished sub-agents from this track. Running sub-agents remain.`}
         accessibilityLabel={
@@ -495,7 +537,9 @@ export function ArchiveFinishedRow({
             ? "Retry clearing finished"
             : t("subagents.archiveFinishedAction")
         }
-      />
+      >
+        {actionLabel}
+      </TaskCardAction>
     );
   }
 
