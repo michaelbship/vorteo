@@ -16,10 +16,7 @@ import {
   useLastUsedProfile,
 } from "@/create-agent-preferences/last-used-profile";
 import { useAppSettings } from "@/hooks/use-settings";
-import {
-  installationProviderReference,
-  localInstallationProvider,
-} from "@getpaseo/protocol/installation-settings";
+import { localInstallationProvider } from "@getpaseo/protocol/installation-settings";
 import { resolveProviderType } from "@getpaseo/protocol/provider-preferences";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { defaultProfile } from "@/agent-profiles/internal/default-profile";
@@ -2166,8 +2163,8 @@ export function DraftAgentControls({
       lastUsedProfileFor(lastUsed, newThreadSetting),
       presetPicker.rows,
     );
-    // The workspace default account first, then the remembered pay-per-use account: the
-    // remembered profile runs there when it fits, else that account's default profile.
+    // The remembered pay-per-use account: the remembered profile runs there when it fits, else
+    // the library's default profile for that account, or the first that fits.
     const start = startTarget({
       remembered,
       choice: currentStanding(),
@@ -2378,7 +2375,6 @@ function rememberedProfileId(
   return start.kind === "profile" ? start.profileId : undefined;
 }
 
-/** Today's choice for a provider: the workspace default account's or the provider's default profile. */
 /**
  * The workspace defaults a new thread uses: never the default account (Michael, 11 December,
  * b5d1f3a7: dropped as vestigial); account order and "New threads open on" decide.
@@ -2391,8 +2387,20 @@ function withoutWorkspaceAccount<T extends { account?: string | null }>(defaults
   return { ...defaults, account: null };
 }
 
+/**
+ * The profile a draft on the selected account starts on when the owner chose none and no
+ * remembered profile applies: the library's one default profile when it fits that account, else
+ * the first that fits.
+ *
+ * KNOWN-LIMITATION(account-default-profiles-ignored): a default profile per account stored before
+ * 11 December (`workspaceDefaults.profilesByAccount`) stays in the app settings, untouched, and
+ * this build ignores it, here and on an account press (agent-profiles/environment-preset-menu.tsx);
+ * accepted because the owner dropped them (886d0ec6) and an older build after a rollback still
+ * reads and uses them; to close: a later settings cleanup removes the stored
+ * `workspaceDefaults.profilesByAccount`.
+ */
 function providerDefaultProfile(input: {
-  defaults: { account?: string | null; profilesByAccount: Record<string, string | undefined> };
+  defaults: { account?: string | null };
   providers: Parameters<typeof localInstallationProvider>[1];
   profileProviders: readonly string[];
   selectedProvider: string | null | undefined;
@@ -2412,8 +2420,7 @@ function providerDefaultProfile(input: {
         entry.provider === resolveProviderType(provider, providers)) &&
       rows.some((row) => row.id === entry.id),
   );
-  const account = provider ? installationProviderReference(provider, providers) : "";
-  const profile = defaultProfile(available, defaults.profilesByAccount[account]);
+  const profile = defaultProfile(available);
   if (!profile || !rows.some((row) => row.id === profile.id)) return undefined;
   return { id: profile.id, provider: provider ?? undefined };
 }

@@ -3,15 +3,7 @@ import { SettingsCard, SettingsSection, SettingsSelect } from "@/components/sett
 import { useAppSettings } from "@/hooks/use-settings";
 import type { WorkspaceDefaults } from "@/hooks/use-settings/storage";
 import { useHosts } from "@/runtime/host-runtime";
-import {
-  readExecutionInstallation,
-  installationDefaultServerId,
-} from "@/execution-installation/policy";
-import { useDaemonConfig } from "@/hooks/use-daemon-config";
-import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
-import { useAgentProfiles } from "@/agent-profiles/internal/use-agent-profiles";
-import { installationProviderReference } from "@getpaseo/protocol/installation-settings";
-import { resolveProviderType } from "@getpaseo/protocol/provider-preferences";
+import { readExecutionInstallation } from "@/execution-installation/policy";
 import { isConnectionError, toErrorMessage } from "@/utils/error-messages";
 import { useReportActionError } from "@/hooks/use-action-error";
 import { useFormPreferences } from "@/hooks/use-form-preferences";
@@ -33,21 +25,7 @@ export function WorkspaceDefaultsSection() {
         label: environment.kind === "host" ? "Host" : "Dev container",
       }))
     : hosts.map((host) => ({ value: host.serverId, label: host.label }));
-  const serverId =
-    defaults.environment ?? installationDefaultServerId(installation) ?? hosts[0]?.serverId ?? null;
-  const { config } = useDaemonConfig(serverId);
-  const { entries } = useProvidersSnapshot(serverId);
-  const { profiles } = useAgentProfiles(serverId);
   const [pending, setPending] = useState(false);
-  const providers = config?.providers ?? {};
-  // Accounts that are not installed cannot start a workspace, so they get no default row.
-  const accounts = (entries ?? [])
-    .filter((entry) => entry.enabled && entry.status !== "unavailable")
-    .map((entry) => ({
-      value: installationProviderReference(entry.provider, providers),
-      label: entry.label ?? entry.provider,
-      provider: entry.provider,
-    }));
   // A refused save shows in the section header, next to the choices, rather than a toast.
   const [problem, setProblem] = useState<string | null>(null);
   const reportActionError = useReportActionError();
@@ -76,6 +54,9 @@ export function WorkspaceDefaultsSection() {
   // No default account: a new thread follows the account order and "New threads open on"
   // (Michael, 11 December, b5d1f3a7). A stored one stays untouched for older builds;
   // KNOWN-LIMITATION(workspace-default-account-ignored) is at the draft's read in agent-controls.
+  // No default profile per account either (Michael, 11 December, 886d0ec6): an account starts on
+  // the library's default profile, or the first that fits. Stored ones stay untouched;
+  // KNOWN-LIMITATION(account-default-profiles-ignored) is at providerDefaultProfile in agent-controls.
   const { preferences, updatePreferences } = useFormPreferences();
   const changeNewThreadProvider = useCallback(
     (newThreadProvider: NewThreadProvider) => {
@@ -90,7 +71,7 @@ export function WorkspaceDefaultsSection() {
     <SettingsSection
       title="New workspace"
       status={problem}
-      info="Choose the environment for new workspaces, and a default profile for each account. Explicit workspace selections take precedence."
+      info="Choose the environment for new workspaces. Explicit workspace selections take precedence."
     >
       <SettingsCard>
         <SettingsSelect
@@ -107,58 +88,7 @@ export function WorkspaceDefaultsSection() {
           options={NEW_THREAD_PROVIDER_OPTIONS}
           onValueChange={changeNewThreadProvider}
         />
-        {accounts.map((account) => {
-          const type = resolveProviderType(account.provider, providers);
-          const choices = (profiles ?? [])
-            .filter((profile) => profile.provider === type || profile.provider === account.provider)
-            .map((profile) => ({ value: profile.id, label: profile.name }));
-          return (
-            <AccountProfileDefault
-              key={account.value}
-              account={account.value}
-              label={account.label}
-              choices={choices}
-              defaults={defaults}
-              save={save}
-              disabled={pending}
-            />
-          );
-        })}
       </SettingsCard>
     </SettingsSection>
-  );
-}
-
-interface AccountProfileDefaultProps {
-  account: string;
-  label: string;
-  choices: { value: string; label: string }[];
-  defaults: WorkspaceDefaults;
-  save: (change: Partial<WorkspaceDefaults>) => Promise<void>;
-  disabled: boolean;
-}
-function AccountProfileDefault({
-  account,
-  label,
-  choices,
-  defaults,
-  save,
-  disabled,
-}: AccountProfileDefaultProps) {
-  const change = useCallback(
-    (value: string) =>
-      void save({
-        profilesByAccount: { ...defaults.profilesByAccount, [account]: value },
-      }),
-    [save, defaults.profilesByAccount, account],
-  );
-  return (
-    <SettingsSelect
-      label={`${label} default profile`}
-      value={defaults.profilesByAccount[account] ?? ""}
-      options={[{ value: "", label: "Provider default" }, ...choices]}
-      onValueChange={change}
-      disabled={disabled}
-    />
   );
 }
