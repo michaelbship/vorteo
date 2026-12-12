@@ -120,6 +120,29 @@ describe("anchored menu surface on web", () => {
     },
   );
 
+  // Remounting the surface on placement built every item twice before the first visible frame.
+  it("places the surface it measured without rebuilding its content", async () => {
+    let mounts = 0;
+    function CountsMounts() {
+      useEffect(() => {
+        mounts += 1;
+      }, []);
+      return <View testID="body" style={SHORT} />;
+    }
+    mountMenuAbovePill(<CountsMounts />);
+    const measured = element("panel");
+    expect(measured.getBoundingClientRect().left).toBeLessThan(0);
+
+    await wait(SETTLE_MS);
+
+    const pill = element("pill").getBoundingClientRect();
+    const panel = element("panel");
+    expect(panel).toBe(measured);
+    expect(mounts).toBe(1);
+    expect(panel.getBoundingClientRect().bottom).toBeLessThanOrEqual(pill.top);
+    expect(panel.getBoundingClientRect().left).toBeGreaterThanOrEqual(0);
+  });
+
   it("widens when its content widens after the entering animation", async () => {
     mountMenuAbovePill(<GrowsAfterOpen afterMs={GROWS_BEFORE_CLEANUP_MS} from={SHORT} to={WIDE} />);
 
