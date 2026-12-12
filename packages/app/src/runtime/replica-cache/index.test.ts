@@ -1851,6 +1851,163 @@ describe("directory record", () => {
     expect(restored.agentResume?.agents.get("agent-1")?.title).toBe("Cached agent");
     expect(restored.agentResume?.cursor).toEqual(cursor(40));
   });
+
+  async function bigDirectoryBudget(): Promise<number> {
+    const sizing = new MemoryStorage();
+    const sizer = createCache(sizing);
+    sizer.replaceDirectoryBaseline(SERVER_ID, bigDirectory("b"));
+    await sizer.flush();
+    return Math.floor(storedBytes(sizing) * 1.5);
+  }
+
+  // A full refresh to seq 20, saved as the directory sync saves it.
+  function refreshTo20(cache: ReplicaCache): void {
+    cache.replaceDirectoryBaseline(SERVER_ID, bigDirectory("b", 20));
+    cache.setAgentResume(SERVER_ID, cursor(20), ["agent-1"]);
+  }
+
+  async function storeBigDirectory(cache: ReplicaCache): Promise<void> {
+    cache.replaceDirectoryBaseline(SERVER_ID, bigDirectory("b"));
+    cache.setAgentResume(SERVER_ID, cursor(10), ["agent-1"]);
+    await cache.flush();
+  }
+
+  it.each([
+    {
+      refresh: "waits for a host wiped for space",
+      arrange: async (storage: MemoryStorage) => {
+        const maxBytes = await bigDirectoryBudget();
+        await storeBigDirectory(createCache(storage));
+        // After a reload, the first write (another host's baseline) loads the index and wipes
+        // the cached host; the cached host's refresh completes meanwhile.
+        const cache = new ReplicaCache(storage, { ...noLegacyCleanup, maxBytes });
+        cache.setHosts(["other-host", SERVER_ID]);
+        const releaseIndex = deferred();
+        storage.readAllGate = releaseIndex.promise;
+        let loading = false;
+        storage.onReadAll = () => {
+          loading = true;
+        };
+        cache.replaceDirectoryBaseline("other-host", bigDirectory("a"));
+        const first = cache.flush();
+        await expect.poll(() => loading).toBe(true);
+        refreshTo20(cache);
+        storage.readAllGate = null;
+        releaseIndex.resolve();
+        await first;
+        return { cache, finish: async () => undefined };
+      },
+    },
+    {
+      refresh: "waits for a host another tab changed",
+      arrange: async (storage: MemoryStorage) => {
+        const cache = createCache(storage);
+        await storeBigDirectory(cache);
+        const other = createCache(storage);
+        other.commitDirectoryMutations(SERVER_ID, [
+          { kind: "workspace", type: "upsert", id: "b0", value: workspace("b0", "other tab") },
+        ]);
+        await other.flush();
+        // This tab's next write finds the other tab's change on its record check, which the
+        // refresh overlaps.
+        cache.commitDirectoryMutations(SERVER_ID, [
+          { kind: "workspace", type: "upsert", id: "b1", value: workspace("b1", "this tab") },
+        ]);
+        const gate = deferred();
+        storage.readGate = gate.promise;
+        let reading = false;
+        storage.onRead = () => {
+          reading = true;
+        };
+        const first = cache.flush();
+        await expect.poll(() => reading).toBe(true);
+        refreshTo20(cache);
+        storage.readGate = null;
+        storage.onRead = null;
+        gate.resolve();
+        await first;
+        return { cache, finish: async () => undefined };
+      },
+    },
+    {
+      refresh: "is written for a host no record vouched for at load",
+      arrange: async (storage: MemoryStorage) => {
+        await storeBigDirectory(createCache(storage));
+        // An older build rewrote a row, so the stored record no longer matches.
+        const key = `${SERVER_ID}:workspace:b0`;
+        const row = storage.rows.get(key);
+        if (!row) throw new Error("workspace row was not written");
+        storage.rows.set(key, { ...row, payload: row.payload.replace("nnn", "mmm") });
+        // After a reload, the refresh is the first write and is being applied.
+        const cache = createCache(storage);
+        refreshTo20(cache);
+        const gate = deferred();
+        storage.applyGate = gate.promise;
+        let applying = false;
+        storage.onApply = () => {
+          applying = true;
+        };
+        const first = cache.flush();
+        await expect.poll(() => applying).toBe(true);
+        return {
+          cache,
+          finish: async () => {
+            storage.applyGate = null;
+            storage.onApply = null;
+            gate.resolve();
+            await first;
+          },
+        };
+      },
+    },
+    {
+      refresh: "is wiped for space by its write, which then fails",
+      arrange: async (storage: MemoryStorage) => {
+        const maxBytes = await bigDirectoryBudget();
+        await storeBigDirectory(createCache(storage));
+        // After a reload, the refresh and another host's go in one write, which loads the index.
+        const cache = new ReplicaCache(storage, { ...noLegacyCleanup, maxBytes });
+        cache.setHosts([SERVER_ID, "other-host"]);
+        refreshTo20(cache);
+        cache.replaceDirectoryBaseline("other-host", bigDirectory("a"));
+        const releaseIndex = deferred();
+        storage.readAllGate = releaseIndex.promise;
+        let loading = false;
+        storage.onReadAll = () => {
+          loading = true;
+        };
+        storage.nextWriteFailure = new Error("transaction aborted");
+        const first = cache.flush();
+        await expect.poll(() => loading).toBe(true);
+        return {
+          cache,
+          finish: async () => {
+            storage.readAllGate = null;
+            releaseIndex.resolve();
+            await first;
+            // The other host is removed before the retry, so the refresh then fits.
+            cache.setHosts([SERVER_ID]);
+          },
+        };
+      },
+    },
+  ])(
+    "stores an agent read that completes while a full refresh $refresh with the cursor it moved",
+    async ({ arrange }) => {
+      const storage = new MemoryStorage();
+      const { cache, finish } = await arrange(storage);
+      // The read to seq 21 renamed agent-1.
+      saveAgents(cache, [{ ...agent("agent-1"), title: "21" }], 21);
+      await finish();
+      await cache.flush();
+
+      const restored = await createCache(storage).readDirectory(SERVER_ID);
+      expect({
+        cursor: restored.agentResume?.cursor,
+        title: restored.agentResume?.agents.get("agent-1")?.title,
+      }).toEqual({ cursor: cursor(21), title: "21" });
+    },
+  );
 });
 
 describe("timeline eviction", () => {

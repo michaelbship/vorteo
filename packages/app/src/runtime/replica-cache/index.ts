@@ -1404,6 +1404,8 @@ export class ReplicaCache {
   private pendingUpserts = new Map<string, StructuredReplicaUpsert>();
   private pendingDeletes = new Map<string, ReplicaRowKey>();
   private pendingBaselines = new Set<string>();
+  // The hosts whose baseline the write in flight carries.
+  private baselinesInFlight: ReadonlySet<string> = new Set();
   // Per host, the agent cursor its agent rows describe and the agents it covers. Every write of
   // an agent row rewrites the cursor's row with it; `pendingAgentResumes` marks a changed cursor.
   private readonly agentResumes = new Map<string, AgentResume>();
@@ -1627,7 +1629,15 @@ export class ReplicaCache {
     checkpoint?: DirectoryCheckpoint,
   ): void {
     if (!this.activeServerIds.has(serverId)) return;
-    if (this.invalidatedHosts.has(serverId)) return;
+    // A host that is not vouched for takes directory changes only over a baseline queued or being
+    // written for it, which the record then stores with the agent cursor these changes moved.
+    if (
+      this.invalidatedHosts.has(serverId) &&
+      !this.pendingBaselines.has(serverId) &&
+      !this.baselinesInFlight.has(serverId)
+    ) {
+      return;
+    }
     const resume = this.agentResumes.get(serverId);
     for (const mutation of mutations) {
       if (resume && mutation.kind === "agent") {
@@ -1796,6 +1806,7 @@ export class ReplicaCache {
       .catch(() => undefined)
       .then(async () => {
         const pending = this.drainPendingChanges();
+        this.baselinesInFlight = new Set(pending.baselines);
         const moves = this.trackHostMoves();
         const unvouched = new Set<string>();
         try {
@@ -1849,6 +1860,7 @@ export class ReplicaCache {
           if (this.hasPendingChanges()) this.schedulePersist();
           return false;
         } finally {
+          this.baselinesInFlight = new Set();
           this.hostMoves.delete(moves);
         }
         return true;
@@ -2297,7 +2309,11 @@ export class ReplicaCache {
       this.invalidatedHosts.add(serverId);
       // A baseline queued since this write began replaces the host whole, so its queued changes
       // stay: the next write stores them together, or wipes the host again if they do not fit.
-      if (!this.pendingBaselines.has(serverId)) this.dropPendingDirectoryChanges(serverId);
+      // Changes queued over this write's own baseline stay too: if the write fails, they go back
+      // over it; otherwise the next write drops them with the host still not vouched for.
+      if (!this.pendingBaselines.has(serverId) && !this.baselinesInFlight.has(serverId)) {
+        this.dropPendingDirectoryChanges(serverId);
+      }
       if (this.storedRows.has(serverId)) await this.rowStore.deleteHost(serverId);
       this.removeStoredHost(serverId);
     }
