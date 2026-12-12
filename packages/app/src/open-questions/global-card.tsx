@@ -1,12 +1,11 @@
 import { ArrowUpRight, Maximize2 } from "lucide-react-native";
-import { useCallback, useContext, useLayoutEffect, useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { Text, View, type GestureResponderEvent } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { TaskCardIcon } from "@/agent-stream/task-card-icon";
 import { taskCardStyles } from "@/agent-stream/task-card-styles";
 import {
   GlobalCard,
-  GlobalCardLayoutContext,
   sectionDividerBleedStyle,
   useSectionDividerBleed,
 } from "@/components/sidebar/global-card-shell";
@@ -35,7 +34,6 @@ import {
   type ThreadApproval,
   type ThreadQuestions,
 } from "./global-model";
-import { InstallationUpdateItem, useInstallationUpdate } from "./installation-update";
 import {
   InstructionRequestEntry,
   useWaitingInstructionRequests,
@@ -206,14 +204,7 @@ function openQuestionsCountLabel(count: number, approvals: number, instructionCh
 export function GlobalOpenQuestionsCard({ onBeforeNavigate }: { onBeforeNavigate?: () => void }) {
   const threads = useThreadQuestions();
   const approvals = useThreadApprovals();
-  const update = useInstallationUpdate();
   const instructions = useWaitingInstructionRequests();
-  const { setTrailingContentShown } = useContext(GlobalCardLayoutContext);
-  const hasTrailing = Boolean(update);
-  useLayoutEffect(() => {
-    setTrailingContentShown(hasTrailing);
-    return () => setTrailingContentShown(false);
-  }, [hasTrailing, setTrailingContentShown]);
   const instructionCount = instructions?.requests.length ?? 0;
   const count = globalOpenQuestionCount(threads, approvals, instructionCount);
   const [modalOpen, setModalOpen] = useState(false);
@@ -280,52 +271,47 @@ export function GlobalOpenQuestionsCard({ onBeforeNavigate }: { onBeforeNavigate
     () => <SidebarExpandQuestionsButton onPress={openModal} />,
     [openModal],
   );
-  if (count === 0 && !update) return null;
+  if (count === 0) return null;
   return (
     <>
-      {count > 0 ? (
-        <>
-          <GlobalCard
-            kind="globalQuestions"
-            title="Open questions"
-            icon={HEADING_ICON}
-            count={count}
-            countLabel={openQuestionsCountLabel(count, approvals.length, instructionCount)}
-            actions={headerActions}
-            testID="global-open-questions-card"
-          >
-            {instructions ? (
-              <InstructionRequestEntry {...instructions} onBeforeNavigate={onBeforeNavigate} />
-            ) : null}
-            {approvals.map((approval, index) => (
-              <ApprovalItem
-                key={approval.key}
-                approval={approval}
-                first={index === 0 && !instructions}
-                onBeforeNavigate={onBeforeNavigate}
-              />
-            ))}
-            {threads.map((thread, index) => (
-              <ThreadQuestionGroup
-                key={thread.key}
-                thread={thread}
-                first={index === 0 && approvals.length === 0 && !instructions}
-                onBeforeNavigate={onBeforeNavigate}
-              />
-            ))}
-          </GlobalCard>
-          <ExpandedOpenQuestionsModal
-            visible={modalOpen}
-            onClose={closeModal}
-            title="All open questions"
-            entries={modalEntries}
-            leadingContent={modalApprovals}
-            leadingCount={approvals.length + (instructions ? 1 : 0)}
-            testID="global-open-questions-modal"
+      <GlobalCard
+        kind="globalQuestions"
+        title="Open questions"
+        icon={HEADING_ICON}
+        count={count}
+        countLabel={openQuestionsCountLabel(count, approvals.length, instructionCount)}
+        actions={headerActions}
+        testID="global-open-questions-card"
+      >
+        {instructions ? (
+          <InstructionRequestEntry {...instructions} onBeforeNavigate={onBeforeNavigate} />
+        ) : null}
+        {approvals.map((approval, index) => (
+          <ApprovalItem
+            key={approval.key}
+            approval={approval}
+            first={index === 0 && !instructions}
+            onBeforeNavigate={onBeforeNavigate}
           />
-        </>
-      ) : null}
-      {update ? <InstallationUpdateItem {...update} onBeforeNavigate={onBeforeNavigate} /> : null}
+        ))}
+        {threads.map((thread, index) => (
+          <ThreadQuestionGroup
+            key={thread.key}
+            thread={thread}
+            first={index === 0 && approvals.length === 0 && !instructions}
+            onBeforeNavigate={onBeforeNavigate}
+          />
+        ))}
+      </GlobalCard>
+      <ExpandedOpenQuestionsModal
+        visible={modalOpen}
+        onClose={closeModal}
+        title="All open questions"
+        entries={modalEntries}
+        leadingContent={modalApprovals}
+        leadingCount={approvals.length + (instructions ? 1 : 0)}
+        testID="global-open-questions-modal"
+      />
     </>
   );
 }

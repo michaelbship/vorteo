@@ -1,5 +1,5 @@
-import { Activity } from "lucide-react-native";
-import { useCallback, useMemo } from "react";
+import { Activity, ChevronDown, ChevronUp, ExternalLink } from "lucide-react-native";
+import { useCallback, useMemo, useState } from "react";
 import { useRouter } from "expo-router";
 import { Button } from "@/components/ui/button";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
@@ -19,10 +19,15 @@ import {
 import {
   installationUpdateEntry,
   releaseVersionLabel,
+  upgradeDurationEstimate,
+  upgradeFactsLine,
   upgradeFailureDetail,
+  upgradeNotes,
   upgradeStepRows,
   type InstallationUpdateEntry,
 } from "@/execution-installation/installation-upgrades-model";
+import { StatusBadge } from "@/components/ui/status-badge";
+import { openExternalUrl } from "@/utils/open-external-url";
 import { useInstallationOwnerClient } from "@/execution-installation/panel";
 import { useInstallationUpgradeStatus } from "@/execution-installation/use-installation-upgrades";
 
@@ -54,7 +59,12 @@ export function InstallationUpdateItem({
   status,
   entry,
   onBeforeNavigate,
-}: InstallationUpdateState & { onBeforeNavigate?: () => void }) {
+  compact = false,
+}: InstallationUpdateState & {
+  onBeforeNavigate?: () => void;
+  /** The sidebar's System section: title, summary, one facts line, the full text in Details. */
+  compact?: boolean;
+}) {
   const { upgrade } = entry;
   const controlSize = useVortonTouch() ? "md" : "sm";
   const router = useRouter();
@@ -84,7 +94,18 @@ export function InstallationUpdateItem({
       style={[styles.item, taskCardStyles.proseInset]}
       testID={`global-installation-update-${entry.kind}`}
     >
-      {entry.kind === "question" ? (
+      {entry.kind === "question" && compact ? (
+        <>
+          <CompactUpdateQuestion
+            upgrade={upgrade}
+            status={status}
+            version={version}
+            showStatus={showStatus}
+          />
+          <UpgradeDecisionButtons client={client} upgrade={upgrade} status={status} row />
+        </>
+      ) : null}
+      {entry.kind === "question" && !compact ? (
         <>
           <Text style={styles.title}>{`Install Vorteo ${version}?`}</Text>
           <Text style={styles.meta}>{upgrade.release}</Text>
@@ -132,6 +153,74 @@ export function InstallationUpdateItem({
   );
 }
 
+const EXPANDED = { expanded: true };
+const FOLDED = { expanded: false };
+
+/**
+ * The update question in a few lines: the title, one summary line, one muted line of facts, a
+ * row of links (Release notes, Status, Details), and the release card's full text behind
+ * Details. Nothing the full card shows is out of reach.
+ */
+function CompactUpdateQuestion({
+  upgrade,
+  status,
+  version,
+  showStatus,
+}: {
+  upgrade: InstallationUpdateState["entry"]["upgrade"];
+  status: UpgradeStatus;
+  version: string;
+  showStatus: () => void;
+}) {
+  const [details, setDetails] = useState(false);
+  const toggleDetails = useCallback(() => setDetails((open) => !open), []);
+  const notes = upgradeNotes(status, upgrade);
+  const openNotes = useCallback(() => {
+    if (notes) void openExternalUrl(notes.url);
+  }, [notes]);
+  return (
+    <>
+      <View style={styles.titleRow}>
+        <Text style={styles.title}>{`Install Vorteo ${version}?`}</Text>
+        {notes?.security ? <StatusBadge label="Security fix" variant="error" /> : null}
+      </View>
+      <Text style={styles.summary} testID="global-installation-update-summary">
+        {notes?.summary ?? upgrade.release}
+      </Text>
+      <Text style={styles.meta} testID="global-installation-update-facts">
+        {upgradeFactsLine(upgradeDurationEstimate(status.upgrades), Boolean(status.container))}
+      </Text>
+      <View style={styles.linkRow}>
+        {notes && !details ? (
+          <Button variant="ghost" size="sm" leftIcon={ExternalLink} onPress={openNotes}>
+            Release notes
+          </Button>
+        ) : null}
+        <Button
+          variant="ghost"
+          size="sm"
+          onPress={showStatus}
+          accessibilityLabel="View status"
+          testID="global-installation-update-status"
+        >
+          Status
+        </Button>
+        <Button
+          variant="ghost"
+          size="sm"
+          leftIcon={details ? ChevronUp : ChevronDown}
+          onPress={toggleDetails}
+          accessibilityState={details ? EXPANDED : FOLDED}
+          testID="global-installation-update-details"
+        >
+          Details
+        </Button>
+      </View>
+      {details ? <UpgradeReleaseNotes upgrade={upgrade} status={status} /> : null}
+    </>
+  );
+}
+
 function progressText(entry: InstallationUpdateEntry, version: string): string {
   const { upgrade } = entry;
   const step = upgradeStepRows(upgrade).find((row) => row.status === "running");
@@ -162,5 +251,13 @@ const styles = StyleSheet.create((theme) => ({
     fontWeight: theme.fontWeight.medium,
   },
   muted: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm },
+  titleRow: { flexDirection: "row", alignItems: "center", gap: theme.spacing[2], flexWrap: "wrap" },
+  summary: { color: theme.colors.foreground, fontSize: theme.fontSize.sm },
+  linkRow: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: theme.spacing[1],
+    marginLeft: -theme.spacing[2],
+  },
   meta: { color: theme.colors.foregroundExtraMuted, fontSize: theme.fontSize.sm },
 }));
