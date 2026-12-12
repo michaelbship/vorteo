@@ -52,7 +52,7 @@ import { getPanelManifest } from "@/panels/panel-manifest";
 import { useSheetPanePage } from "@/screens/workspace/sheet-pane";
 import type { SheetTab } from "@/stores/workspace-layout-store";
 import { isActiveSubagent, type SubagentRow } from "./select";
-import { isFinishedSubagent } from "./archive-finished";
+import { isClearableSubagent, isFinishedSubagent } from "./archive-finished";
 import { confirmDialog } from "@/utils/confirm-dialog";
 import { useProviderSubagentStore } from "./provider-store";
 import type { ArchiveFinishedStatus } from "./use-archive-finished";
@@ -60,7 +60,7 @@ import {
   buildSubagentPillPresentation,
   buildSubagentRowDetails,
   buildSubagentRowPresentationData,
-  countFinishedSubagents,
+  countClearableSubagents,
 } from "./track-presentation";
 
 const ThemedX = withUnistyles(X);
@@ -190,11 +190,11 @@ function SubagentsGroup({
   const [visibleCount, setVisibleCount] = useState(24);
   const showMore = useCallback(() => setVisibleCount((count) => count + 24), []);
   const status = kind === "paseo" ? archiveFinishedStatus : IDLE_ARCHIVE_FINISHED_STATUS;
-  const finishedCount = countFinishedSubagents(rows);
+  const finishedCount = countClearableSubagents(rows);
   const clearFinished = useCallback(async () => {
     if (kind === "paseo") {
       const addresses = rows.flatMap((row) =>
-        row.kind === "paseo" && isFinishedSubagent(row) ? [{ ...row.address }] : [],
+        row.kind === "paseo" && isClearableSubagent(row) ? [{ ...row.address }] : [],
       );
       if (
         addresses.length > 1 &&

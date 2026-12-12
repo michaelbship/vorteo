@@ -11725,6 +11725,64 @@ test("onAgentAttention is not called for delegated child agents", async () => {
   expect(attentionCalls).toEqual([]);
 });
 
+test("bulk archive rechecks a managed worker that failed after the client saw it idle", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-guarded-worker-archive-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  class FailingWorkerSession extends TestAgentSession {
+    override async startTurn(): Promise<{ turnId: string }> {
+      const turnId = "failed-worker-turn";
+      setImmediate(() => {
+        this.pushEvent({ type: "turn_started", provider: this.provider, turnId });
+        this.pushEvent({
+          type: "turn_failed",
+          provider: this.provider,
+          turnId,
+          error: "Worker could not finish",
+        });
+      });
+      return { turnId };
+    }
+  }
+  class FailingWorkerClient extends TestAgentClient {
+    override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+      return new FailingWorkerSession(config);
+    }
+  }
+  const manager = new AgentManager({
+    clients: { codex: new FailingWorkerClient() },
+    registry: storage,
+    logger,
+  });
+  const parent = { serverId: "fixture-server", agentId: randomUUID() };
+  const worker = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+    labels: { [PARENT_AGENT_ID_LABEL]: parent.agentId },
+    workspaceId: undefined,
+  });
+
+  onTestFinished(async () => {
+    if (manager.getAgent(worker.id)) await manager.closeAgent(worker.id);
+    rmSync(workdir, { recursive: true, force: true });
+  });
+
+  expect(worker.lifecycle).toBe("idle");
+  await expect(manager.runAgent(worker.id, "Recheck the export")).rejects.toThrow(
+    "Worker could not finish",
+  );
+  await expect.poll(() => manager.getAgent(worker.id)?.lifecycle).toBe("error");
+
+  // The client confirmed the previously idle worker before it received the failure update.
+  await expect(
+    manager.archiveAgent(worker.id, { parent, workerServerId: parent.serverId }),
+  ).resolves.toBeNull();
+  expect(manager.getAgent(worker.id)?.lifecycle).toBe("error");
+  const stored = await storage.get(worker.id);
+  expect(stored?.id).toBe(worker.id);
+  expect(stored?.archivedAt ?? null).toBeNull();
+  await expect(manager.archiveAgent(worker.id)).resolves.toEqual({
+    archivedAt: expect.any(String),
+  });
+});
+
 test("clearAgentAttention on errored agent stays cleared until a new error transition", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-attention-error-"));
   const storagePath = join(workdir, "agents");

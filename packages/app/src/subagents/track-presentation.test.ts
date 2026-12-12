@@ -5,7 +5,7 @@ import {
   buildSubagentPillPresentation,
   buildSubagentRowDetails,
   buildSubagentRowPresentationData,
-  countFinishedSubagents,
+  countClearableSubagents,
   resolveRowLabel,
 } from "./track-presentation";
 
@@ -101,8 +101,8 @@ describe("buildSubagentPillPresentation", () => {
   });
 });
 
-describe("countFinishedSubagents", () => {
-  it("counts eligible managed and terminal provider-owned children", () => {
+describe("countClearableSubagents", () => {
+  it("excludes failed managed workers and preserves the provider count", () => {
     const providerRows: SubagentRow[] = [
       {
         kind: "provider",
@@ -131,9 +131,10 @@ describe("countFinishedSubagents", () => {
     ];
 
     expect(
-      countFinishedSubagents([
+      countClearableSubagents([
         row({ id: "managed-running", status: "running" }),
         row({ id: "managed-idle", status: "idle" }),
+        row({ id: "managed-error", status: "error" }),
         ...providerRows,
       ]),
     ).toBe(2);
@@ -141,7 +142,7 @@ describe("countFinishedSubagents", () => {
 
   it("excludes running and initializing managed children", () => {
     expect(
-      countFinishedSubagents([
+      countClearableSubagents([
         row({ id: "running", status: "running" }),
         row({ id: "initializing", status: "initializing" }),
         row({ id: "finished", status: "idle" }),

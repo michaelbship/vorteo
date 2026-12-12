@@ -3651,11 +3651,35 @@ export class DaemonClient {
   }
 
   async archiveAgent(agentId: string): Promise<{ archivedAt: string }> {
+    return this.requestAgentArchive(agentId);
+  }
+
+  async archiveFinishedWorker(
+    agentId: string,
+    parent: { serverId: string; agentId: string },
+  ): Promise<{ archivedAt: string } | null> {
+    if (this.lastServerInfoMessage?.features?.guardedWorkerArchive !== true) {
+      throw new Error("The connected server does not support guarded worker archive.");
+    }
+    try {
+      return await this.requestAgentArchive(agentId, parent);
+    } catch (error) {
+      if (error instanceof DaemonRpcError && error.code === "archive_worker_not_finished")
+        return null;
+      throw error;
+    }
+  }
+
+  private async requestAgentArchive(
+    agentId: string,
+    ifFinishedWorkerOf?: { serverId: string; agentId: string },
+  ): Promise<{ archivedAt: string }> {
     const requestId = this.createRequestId();
     const message = SessionInboundMessageSchema.parse({
       type: "archive_agent_request",
       agentId,
       requestId,
+      ...(ifFinishedWorkerOf ? { ifFinishedWorkerOf } : {}),
     });
     const result = await this.sendRequest({
       requestId,

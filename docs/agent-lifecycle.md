@@ -508,7 +508,7 @@ Claude Code announces subagent lifecycle on the SDK stream (`task_started` / `ta
 
 Archived Vorteo subagents disappear from the track, by design. To remove one from the track without closing its tab, use the **archive button** on the row — it opens a confirm dialog and archives the subagent on confirm. Provider-owned rows have no individual Vorteo lifecycle controls.
 
-The **Archive finished** row at the foot of the panel covers every finished row. It archives idle or errored managed Vorteo subagents one at a time, and hides completed, failed, or canceled provider-owned rows in the current app session. Native sessions and timelines are untouched. Running and initializing children remain in the track. If a hidden provider child starts running again, the app brings it back to the track.
+The **Clear finished** action in the card header archives idle managed workers whose turns have ended. Failed workers stay visible for inspection and can still be archived individually. When multiple workers qualify, the app asks for confirmation. The daemon checks the worker’s current parent, lifecycle and turn before archiving. Atomic protection requires the daemon's guarded worker archive capability. Clients on older daemons read each worker afresh before requesting a legacy archive. A worker may still change between those two legacy requests. The separate provider action hides completed, failed, or canceled provider rows in the current app session. Native sessions and timelines are untouched. If a hidden provider child starts running again, the app brings it back to the track.
 
 To keep the agent alive but remove it from the parent's track, use **detach**. The daemon clears the relationship lifecycle labels, emits the normal agent update, and every client reclassifies the agent from subagent to root/sibling from that updated snapshot.
 
@@ -528,7 +528,7 @@ We considered universal decoupling (no tab close ever archives, archive is alway
 
 ### Subagent accumulation under long-lived parents
 
-A parent that spawns many subagents will see the panel's list grow; the pill only counts them. Managed Vorteo subagents can be archived individually or with **Archive finished**. That action hides finished provider-owned rows locally; this presentation state resets when the app restarts.
+The pill counts subagents as the list grows. Managed workers can be archived individually or with **Clear finished** when eligible. Dismissing a provider row hides it until the app restarts.
 
 ### Cross-client tab dismissal
 

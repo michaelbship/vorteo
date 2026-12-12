@@ -86,12 +86,14 @@ import {
   type AgentLifecycleStatus,
 } from "@getpaseo/protocol/agent-lifecycle";
 import {
+  getParentAddressFromLabels,
   getParentAgentIdFromLabels,
   hasOpenAgentTab,
   isDelegatedAgent,
   isOpenAgentTabLabel,
   PARENT_AGENT_ID_LABEL,
 } from "@getpaseo/protocol/agent-labels";
+import type { AgentAddress } from "@getpaseo/protocol/addresses";
 import type { Logger } from "pino";
 import {
   evaluateQuotaReserve,
@@ -2122,7 +2124,7 @@ export class AgentManager {
   private readonly agentRegistrationTasks = new Set<Promise<void>>();
   private readonly inFlightAgentCloses = new Map<string, Promise<void>>();
   /** Agents whose idle session is being released; no run may start until the close settles. */
-  private readonly automaticCloses = new Set<string>();
+  private readonly automaticCloses = new Map<string, "release" | "archive">();
   /** Agents whose closed state is being emitted by an automatic release, not an explicit close. */
   private readonly releasingRuntimes = new Set<string>();
   /**
@@ -5999,7 +6001,7 @@ export class AgentManager {
     settle: (detach?: () => Promise<void>) => Promise<boolean>,
   ): Promise<boolean> {
     if (this.automaticCloses.has(agentId)) return false;
-    this.automaticCloses.add(agentId);
+    this.automaticCloses.set(agentId, "release");
     try {
       return await this.runLifecycleMutation(agentId, async () => {
         const agent = this.agents.get(agentId);
@@ -6044,7 +6046,7 @@ export class AgentManager {
     if (!this.isIdleReleasable(agentId, expected)) return false;
     // The marker, unlike the reservation, cannot be settled by a Stop or a replacement's
     // cancellation timeout, so admission stays closed until the close itself settles.
-    this.automaticCloses.add(agentId);
+    this.automaticCloses.set(agentId, "release");
     const reservation = this.runs.createPendingRun(agentId);
     const hosted = Boolean(this.agents.get(agentId)?.session?.isDurablyHosted?.());
     try {
@@ -6144,8 +6146,8 @@ export class AgentManager {
     this.detachPluginTools(agentId);
     // Idle release, the hosted upgrade release and the runtime collector close a runtime that
     // reopens on demand. Watchers must not take that close as the agent's end.
-    const automatic = condition !== undefined || this.automaticCloses.has(agentId);
-    if (automatic) this.releasingRuntimes.add(agentId);
+    const releasing = condition !== undefined || this.automaticCloses.get(agentId) === "release";
+    if (releasing) this.releasingRuntimes.add(agentId);
     try {
       this.emitClosedAgent(closedAgent, { persist: false });
     } finally {
@@ -6200,11 +6202,63 @@ export class AgentManager {
     await this.assertWorkspaceArchiveAllowed?.(workspaceId);
   }
 
-  async archiveAgent(agentId: string): Promise<{ archivedAt: string }> {
+  async archiveAgent(agentId: string): Promise<{ archivedAt: string }>;
+  async archiveAgent(
+    agentId: string,
+    worker: { parent: AgentAddress; workerServerId: string },
+  ): Promise<{ archivedAt: string } | null>;
+  async archiveAgent(
+    agentId: string,
+    worker?: { parent: AgentAddress; workerServerId: string },
+  ): Promise<{ archivedAt: string } | null> {
+    if (worker) return this.archiveFinishedWorker(agentId, worker.parent, worker.workerServerId);
     const agent = this.requireAgent(agentId);
     if (agent.workspaceId) await this.assertThreadArchive(agent.workspaceId, agentId);
     await this.messageQueueControl?.pause(agentId);
     return this.runLifecycleMutation(agentId, () => this.archiveAgentUnlocked(agentId));
+  }
+
+  private async archiveFinishedWorker(
+    agentId: string,
+    expectedParent: AgentAddress,
+    workerServerId: string,
+  ): Promise<{ archivedAt: string } | null> {
+    return this.runLifecycleMutation(agentId, async () => {
+      const live = this.agents.get(agentId);
+      const stored = live
+        ? this.registry?.getLoadedRecord(agentId)
+        : await this.requireRegistry().get(agentId);
+      const current = live ?? stored;
+      if (!current) return null;
+
+      const parent = getParentAddressFromLabels(current.labels, workerServerId);
+      const lifecycle = live ? live.lifecycle : stored?.lastStatus;
+      if (
+        current.internal ||
+        stored?.archivedAt ||
+        parent?.agentId !== expectedParent.agentId ||
+        parent.serverId !== expectedParent.serverId ||
+        lifecycle !== "idle" ||
+        live?.activeTurnId ||
+        this.hasInFlightRun(agentId) ||
+        this.automaticCloses.has(agentId)
+      ) {
+        return null;
+      }
+
+      // Hold run admission across queue persistence and archive. This path never cancels a turn.
+      this.automaticCloses.set(agentId, "archive");
+      try {
+        await this.assertAgentArchiveAllowed(agentId);
+        await this.messageQueueControl?.pause(agentId);
+        if (live) return await this.archiveAgentUnlocked(agentId);
+        const archivedAt = new Date().toISOString();
+        await this.archiveSnapshotUnlocked(agentId, archivedAt);
+        return { archivedAt };
+      } finally {
+        this.automaticCloses.delete(agentId);
+      }
+    });
   }
 
   private async archiveAgentUnlocked(

@@ -27,7 +27,7 @@ export type ManagedSubagentSnapshot = Pick<
 export interface ArchiveFinishedSubagentsDeps {
   parentAgentId: string;
   getManagedSubagent: (address: AgentAddress) => ManagedSubagentSnapshot | undefined;
-  archiveManagedSubagent: (address: AgentAddress) => Promise<void>;
+  archiveManagedSubagent: (address: AgentAddress) => Promise<void | false>;
   dismissProviderSubagents: (ids: string[]) => void;
 }
 
@@ -49,12 +49,25 @@ export function isFinishedSubagent(row: SubagentRow): boolean {
   return row.status === "completed" || row.status === "failed" || row.status === "canceled";
 }
 
+// A failed worker has finished its turn but should stay visible for inspection.
+export function isClearableSubagent(row: SubagentRow): boolean {
+  if (row.kind === "paseo") return isClearableManagedSubagent(row);
+  return isFinishedSubagent(row);
+}
+
+function isClearableManagedSubagent(agent: Pick<Agent, "status" | "turn">): boolean {
+  return agent.status === "idle" && agent.turn.phase === "idle";
+}
+
 function canArchiveManagedSubagent(
   agent: ManagedSubagentSnapshot | undefined,
   parentAgentId: string,
 ): boolean {
   return Boolean(
-    agent && !agent.archivedAt && agent.parentAgentId === parentAgentId && hasFinishedTurn(agent),
+    agent &&
+    !agent.archivedAt &&
+    agent.parentAgentId === parentAgentId &&
+    isClearableManagedSubagent(agent),
   );
 }
 
@@ -91,7 +104,7 @@ export function createArchiveFinishedSubagents(
   initialRows: readonly SubagentRow[],
   deps: ArchiveFinishedSubagentsDeps,
 ): ArchiveFinishedSubagents {
-  let eligibleRows = initialRows.filter(isFinishedSubagent);
+  let eligibleRows = initialRows.filter(isClearableSubagent);
   let signature = eligibleSignature(eligibleRows);
   let failedSignature: string | null = null;
   let state: ArchiveFinishedState = {
@@ -109,7 +122,7 @@ export function createArchiveFinishedSubagents(
   };
 
   const setRows = (rows: readonly SubagentRow[]) => {
-    const nextEligibleRows = rows.filter(isFinishedSubagent);
+    const nextEligibleRows = rows.filter(isClearableSubagent);
     const nextSignature = eligibleSignature(nextEligibleRows);
     const eligibilityChanged = signature !== nextSignature;
     eligibleRows = nextEligibleRows;
@@ -195,8 +208,9 @@ async function runArchiveFinished(
     const id = address.agentId;
     if (canArchiveManagedSubagent(deps.getManagedSubagent(address), deps.parentAgentId)) {
       try {
-        await deps.archiveManagedSubagent(address);
-        outcome.archivedPaseoIds.push(id);
+        const archived = await deps.archiveManagedSubagent(address);
+        if (archived === false) outcome.skippedPaseoIds.push(id);
+        else outcome.archivedPaseoIds.push(id);
       } catch (error) {
         outcome.failures.push({ id, error });
         if (canArchiveManagedSubagent(deps.getManagedSubagent(address), deps.parentAgentId)) {
