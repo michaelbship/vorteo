@@ -1342,12 +1342,29 @@ describe("upgrade", () => {
     expect(state.pid).toBe(101);
   });
 
+  const STABLE = { version: 1, policy: { mode: "automatic", channel: "stable" } };
+  // What the coordinator saves in its last moment, while the cancel stops it.
+  const AS_IT_STOPS = {
+    raced: (paths) =>
+      writeJson(upgradesJournal(paths), {
+        version: 1,
+        upgrades: [{ ...upgradeRecords(paths)[0], status: "failed" }],
+      }),
+    restart: (paths) =>
+      writeJson(path.join(paths.coordinatorState, "restart-jobs.json"), [
+        { id: "r", target: "host", status: "approved", whenIdle: true },
+      ]),
+    channel: (paths) => writeJson(policyFile(paths), STABLE),
+  };
+
   test.each([
-    ["the coordinator does not come back", "silent", "running"],
-    ["the coordinator ended the upgrade itself as it stopped", "raced", "failed"],
+    ["the coordinator does not come back", "silent", "running", AUTOMATIC],
+    ["the coordinator ended the upgrade itself as it stopped", "raced", "failed", AUTOMATIC],
+    ["the coordinator approved a restart as it stopped", "restart", "running", AUTOMATIC],
+    ["the owner's update channel changed as it stopped", "channel", "running", STABLE],
   ])(
-    "a cancel leaves the requests and update policy as they were when %s",
-    async (_name, how, status) => {
+    "a cancel changes no request or update setting when %s",
+    async (_name, how, status, policy) => {
       let box;
       let starts = 0;
       // A silent coordinator's first start never answers. The next one does.
@@ -1356,16 +1373,10 @@ describe("upgrade", () => {
         starts += 1;
         if (how !== "silent" || starts > 1) box.state.pid += 1;
       };
-      let raced = false;
+      let stopping = false;
       const loaded = () => {
-        if (how === "raced" && !raced) {
-          raced = true;
-          const [waiting] = upgradeRecords(box.paths);
-          writeJson(upgradesJournal(box.paths), {
-            version: 1,
-            upgrades: [{ ...waiting, status: "failed" }],
-          });
-        }
+        if (!stopping) AS_IT_STOPS[how]?.(box.paths);
+        stopping = true;
         return new Error("Could not find service");
       };
       box = machine({
@@ -1387,7 +1398,7 @@ describe("upgrade", () => {
         expect(readFileSync(upgradesJournal(paths), "utf8")).toBe(waiting);
         expect(statSync(upgradesJournal(paths)).mtime).toEqual(STALE);
       }
-      expect(JSON.parse(readFileSync(policyFile(paths), "utf8"))).toEqual(AUTOMATIC);
+      expect(JSON.parse(readFileSync(policyFile(paths), "utf8"))).toEqual(policy);
       // The coordinator answers again either way.
       expect(state.pid).toBe(101);
     },

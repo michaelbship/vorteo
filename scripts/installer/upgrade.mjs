@@ -2313,16 +2313,35 @@ function refuseCancel({ requests, conflict, automatic }, { pauseUpdates, keepAut
 }
 
 /**
- * Stops the coordinator, ends the reviewed requests, switches updates to manual when `pause`,
- * and starts the coordinator again. A failure anywhere takes the edits back with the coordinator
- * stopped, starts it and throws.
+ * Throws unless the stopped coordinator left what the cancel reviewed. As it stopped it had its
+ * last chance to end, advance or admit a request, accept other work or save an update setting,
+ * and nothing is written over any of those.
  */
-async function cancelWhileStopped(s, { requests, policy }, { id, pause, detail }) {
+async function confirmStopped(s, id, { requests, policy }) {
+  const again = "Run the command again to review the installation as it is now.";
+  if (cancelSignature(cancelTargets(s, id)) !== cancelSignature(requests))
+    throw new InstallerError("An install request changed while the coordinator stopped", again);
+  const conflict = await cancelConflict(s, requests);
+  if (conflict)
+    throw new InstallerError(
+      `Other work began while the coordinator stopped. ${conflict}`,
+      CANCEL_CONFLICT_FIX,
+    );
+  if (JSON.stringify(readJson(updatePolicyFile(s))?.policy) !== JSON.stringify(policy))
+    throw new InstallerError("The update settings changed while the coordinator stopped", again);
+}
+
+/**
+ * Stops the coordinator, confirms nothing changed as it stopped, ends the reviewed requests,
+ * switches updates to manual when `pause`, and starts the coordinator again. A failure anywhere
+ * takes the edits back with the coordinator stopped, starts it and throws.
+ */
+async function cancelWhileStopped(s, review, { id, pause, detail }) {
+  const { requests } = review;
   const { plan } = s.install;
   const service = plan.services.coordinator;
   const before = await coordinatorPid(s);
   const ready = () => coordinatorReady(s, plan.ports.coordinator, before);
-  const reviewed = cancelSignature(requests);
   let paused;
   const undo = () => {
     undoTakeover(s);
@@ -2334,12 +2353,7 @@ async function cancelWhileStopped(s, { requests, policy }, { id, pause, detail }
   };
   try {
     await stopService(s, service);
-    // The coordinator had its last chance to end, advance or start a request as it stopped.
-    if (cancelSignature(cancelTargets(s, id)) !== reviewed)
-      throw new InstallerError(
-        "An install request changed while the coordinator stopped",
-        "Run the command again to review the requests as they are now.",
-      );
+    await confirmStopped(s, id, review);
     const ids = requests.map((request) => request.item.id);
     // One journal for each kind of request.
     const journals = new Map(requests.map((request) => [request.file, request]));
@@ -2348,7 +2362,9 @@ async function cancelWhileStopped(s, { requests, policy }, { id, pause, detail }
     for (const taken of s.takenOver) taken.after = journalCopy(taken.before.file);
     if (pause) {
       paused = { before: journalCopy(updatePolicyFile(s)) };
-      writeJson(updatePolicyFile(s), { version: 1, policy: { ...policy, mode: "manual" } });
+      // From the file as it is now, which confirmStopped matched against the review.
+      const saved = readJson(updatePolicyFile(s));
+      writeJson(updatePolicyFile(s), { ...saved, policy: { ...saved.policy, mode: "manual" } });
       paused.after = journalCopy(updatePolicyFile(s));
     }
     await s.manager.start(service);
