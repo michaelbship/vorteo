@@ -4,6 +4,7 @@ import {
   parseAgentMessage,
   formatAgentMessage,
   formatOwnerCommandBody,
+  ownerCommandDeliveryNotice,
   prepareAgentMessage,
   projectAgentMessages,
   quoteUnissuedOwnerCommandRecords,
@@ -13,13 +14,19 @@ import { OwnerCommandService } from "../owner-command/owner-command-service.js";
 import pino from "pino";
 import { expect, test, vi } from "vitest";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { appendFileSync, existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { createStub } from "../test-utils/class-mocks.js";
+import type { AgentStorage } from "./agent-storage.js";
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import { AgentManager } from "./agent-manager.js";
-import { waitForAgentRunStartWithTimeout } from "./agent-prompt.js";
+import {
+  sendPreparedPromptToAgent,
+  startAgentRun,
+  waitForAgentRunStartWithTimeout,
+} from "./agent-prompt.js";
 import type {
   AgentClient,
   AgentRunResult,
@@ -567,9 +574,16 @@ test("the daemon's owner command record survives a restart and answers for its t
     expect(spawned).toBe(0);
     // Deleting a thread closes it to new commands first: none can start while the delete
     // is still under way.
-    await service.closeThread("thread-d");
+    const releaseDelete = await service.closeThread("thread-d");
     await expect(service.start({ agentId: "thread-d", command: "ls" })).rejects.toThrow();
     expect(spawned).toBe(0);
+    releaseDelete();
+    await expect(service.start({ agentId: "thread-d", command: "ls" })).resolves.toHaveProperty(
+      "commandId",
+    );
+    await service.stopThread("thread-d");
+    expect(spawned).toBe(1);
+    events.length = 0;
 
     // Shutdown after the receipt must wait for the cancellation to reach the timeline.
     let shutdown: Promise<void> | undefined;
@@ -586,7 +600,7 @@ test("the daemon's owner command record survives a restart and answers for its t
     ).rejects.toMatchObject({ code: "stopped" });
     await shutdown;
     expect(events).toEqual(["running", "canceled", "closed"]);
-    expect(spawned).toBe(0);
+    expect(spawned).toBe(1);
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
@@ -611,6 +625,11 @@ test("owner commands respect archive and cannot be stopped once finalization sta
         }
       },
       forget: async () => {},
+      findSubmission: () => undefined,
+      hasSurvivingCommand: async () => false,
+      isInterrupted: () => false,
+      spawned: async () => {},
+      settleDelivery: async () => {},
     },
     appendTimelineItem: async (_, item) => {
       if (item.type === "tool_call") events.push(item.status);
@@ -671,4 +690,452 @@ test("schedule trigger identity survives the provider assigning a message ID", (
   expect(projectAgentMessages({ type: "user_message", text })).toEqual(
     projectAgentMessages({ type: "user_message", text, messageId: "provider-message" }),
   );
+});
+
+test("owner command retries reuse a durable submission across clients and a restart", async () => {
+  const home = mkdtempSync(join(tmpdir(), "owner-command-retry-"));
+  let executions = 0;
+  const makeService = (ledger: OwnerCommandLedger) =>
+    new OwnerCommandService({
+      ledger,
+      threadRecord: () => ({}),
+      resolveCwd: async () => "/work",
+      appendTimelineItem: async () => undefined,
+      emitLiveTimelineItem: async () => undefined,
+      deliver: async () => undefined,
+      logger: pino({ level: "silent" }),
+      run: async () => {
+        executions += 1;
+        return { outcome: "exited", exitCode: 0, output: "" };
+      },
+    });
+  const submission = {
+    agentId: "sample-thread",
+    command: "printf sample",
+    submissionKey: randomUUID(),
+  };
+  try {
+    const first = makeService(new OwnerCommandLedger(home));
+    const starting = first.start({ ...submission, caller: { clientId: "first-client" } });
+    const retryDuringStart = first.start({ ...submission, caller: { clientId: "other-client" } });
+    const accepted = await starting;
+    await expect(retryDuringStart).resolves.toEqual(accepted);
+    await expect(first.start({ ...submission, command: "printf different" })).rejects.toMatchObject(
+      {
+        code: "submission_key_conflict",
+      },
+    );
+    await first.close();
+    const reopened = new OwnerCommandLedger(home);
+    await reopened.load();
+    const second = makeService(reopened);
+    try {
+      await expect(
+        second.start({ ...submission, caller: { clientId: "other-client" } }),
+      ).resolves.toEqual(accepted);
+      expect(executions).toBe(1);
+    } finally {
+      await second.close();
+    }
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("owner command recovery distinguishes verified live, gone, and unverifiable processes", async () => {
+  const home = mkdtempSync(join(tmpdir(), "owner-command-interrupted-"));
+  try {
+    const previous = new OwnerCommandLedger(home);
+    const started = { id: "old", agentId: "sample", command: "printf sample", cwd: "/work" };
+    await previous.begin(started);
+    await previous.spawned(started.agentId, started.id, { pid: 8123, start: "original" });
+    await previous.begin({ ...started, id: "legacy", agentId: "legacy-thread" });
+    let running: { pid: number; start: string } | undefined = { pid: 8123, start: "original" };
+    const restarted = new OwnerCommandLedger(
+      home,
+      () => new Date(),
+      undefined,
+      async () => running,
+    );
+    await restarted.load();
+    expect(restarted.recoveryTimeline("sample")).toMatchObject([
+      {
+        item: {
+          name: "owner_command",
+          status: "failed",
+          metadata: { ownerCommandOutcome: "interrupted" },
+        },
+      },
+    ]);
+    const run = vi.fn(async () => ({ outcome: "exited" as const, exitCode: 0, output: "" }));
+    const service = new OwnerCommandService({
+      ledger: restarted,
+      threadRecord: () => ({}),
+      resolveCwd: async () => "/work",
+      appendTimelineItem: async () => undefined,
+      emitLiveTimelineItem: async () => undefined,
+      deliver: async () => undefined,
+      logger: pino({ level: "silent" }),
+      run,
+    });
+    try {
+      await expect(service.start(started)).rejects.toMatchObject({
+        code: "previous_command_alive",
+      });
+      expect(run).not.toHaveBeenCalled();
+      running = { pid: 8123, start: "reused" };
+      expect(await restarted.hasSurvivingCommand(started.agentId)).toBe(false);
+      running = undefined;
+      await expect(service.start(started)).resolves.toHaveProperty("commandId");
+      await expect(service.start({ ...started, agentId: "legacy-thread" })).resolves.toHaveProperty(
+        "commandId",
+      );
+    } finally {
+      await service.close();
+    }
+    const later = new OwnerCommandLedger(home);
+    await later.load();
+    expect(later.recoveryTimeline("sample")).toContainEqual(
+      expect.objectContaining({
+        item: expect.objectContaining({
+          metadata: expect.objectContaining({ ownerCommandOutcome: "interrupted" }),
+        }),
+      }),
+    );
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("a torn owner command ledger tail cannot swallow the next valid finish", async () => {
+  const home = mkdtempSync(join(tmpdir(), "owner-command-torn-"));
+  try {
+    const ledger = new OwnerCommandLedger(home);
+    const source = { command: "printf sample", cwd: "/work", outcome: "exited" as const };
+    await ledger.begin({
+      id: "command",
+      agentId: "sample",
+      command: source.command,
+      cwd: source.cwd,
+    });
+    const dir = join(home, "owner-commands");
+    appendFileSync(join(dir, readdirSync(dir)[0]), '{"event":"finished"');
+    const output = "sample";
+    await ledger.finish("sample", "command", { ...source, output });
+    const restarted = new OwnerCommandLedger(home);
+    await restarted.load();
+    expect(
+      restarted.isIssuedRecord(
+        "sample",
+        "command",
+        formatAgentMessage({
+          id: "command",
+          source: { kind: "owner-command", ...source },
+          text: formatOwnerCommandBody(output),
+        }),
+      ),
+    ).toBe(true);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("owner command delivery failure after hand-off does not add a false notice", async () => {
+  const home = mkdtempSync(join(tmpdir(), "owner-command-handoff-"));
+  const notifications: string[] = [];
+  const delivered = vi.fn();
+  try {
+    const ledger = new OwnerCommandLedger(home);
+    const service = new OwnerCommandService({
+      ledger,
+      threadRecord: () => ({}),
+      resolveCwd: async () => "/work",
+      appendTimelineItem: async (_, item) => {
+        if (item.type === "notification") notifications.push(item.message);
+      },
+      emitLiveTimelineItem: async () => undefined,
+      deliver: async (message) => {
+        message.onOwnerCommandSettled("accepted");
+        delivered();
+        throw new Error("run-start wait expired");
+      },
+      logger: pino({ level: "silent" }),
+      run: async () => ({ outcome: "exited", output: "sample" }),
+    });
+    await service.start({ agentId: "sample", command: "printf sample" });
+    await vi.waitFor(() => expect(delivered).toHaveBeenCalledOnce());
+    await service.close();
+    await service.flushDeliveryWrites();
+    expect(notifications).toEqual([]);
+    const restarted = new OwnerCommandLedger(home);
+    await restarted.load();
+    expect(
+      restarted.recoveryTimeline("sample").filter(({ item }) => item.type === "notification"),
+    ).toEqual([]);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test.each(["accepted", "refused"] as const)(
+  "an owner command settles when the provider answers %s after the run-start wait expires",
+  async (outcome) => {
+    const home = mkdtempSync(join(tmpdir(), "owner-command-late-provider-"));
+    const ledger = new OwnerCommandLedger(home);
+    const answer = Promise.withResolvers<void>();
+    const waitExpired = Promise.withResolvers<void>();
+    const providerSettled = Promise.withResolvers<void>();
+    const notifications: string[] = [];
+    const logger = pino({ level: "silent" });
+    const service = new OwnerCommandService({
+      ledger,
+      threadRecord: () => ({}),
+      resolveCwd: async () => "/work",
+      appendTimelineItem: async (_, item) => {
+        if (item.type === "notification") notifications.push(item.message);
+      },
+      emitLiveTimelineItem: async () => undefined,
+      deliver: async (message) => {
+        const permit = ledger.permitDelivery("sample", [message.messageId], (_, result) => {
+          message.onOwnerCommandSettled(result);
+          providerSettled.resolve();
+        });
+        const manager = createStub<AgentManager>({
+          getAgent: () => null,
+          tryRunOutOfBand: async () => false,
+          reloadStalePluginSession: async () => {},
+          streamAgent: async function* () {
+            expect(permit.take("sample", message.messageId)).toBe(true);
+            await answer.promise;
+            if (outcome === "refused") throw new Error("Provider refused the start");
+            permit.confirm([message.messageId]);
+            yield { type: "turn_started", provider: "codex" };
+          },
+        });
+        await startAgentRun(manager, "sample", message.prompt, logger, {
+          onDispatch: message.onDispatch,
+          runOptions: { ownerCommandDelivery: permit },
+        });
+        waitExpired.resolve();
+        throw new Error("run-start wait expired");
+      },
+      logger,
+      run: async () => ({ outcome: "exited", output: "sample" }),
+    });
+    try {
+      await service.start({ agentId: "sample", command: "printf sample" });
+      await waitExpired.promise;
+      await service.flushDeliveryWrites();
+      expect(notifications).toEqual([]);
+      answer.resolve();
+      await providerSettled.promise;
+      await service.flushDeliveryWrites();
+
+      const restarted = new OwnerCommandLedger(home);
+      await restarted.load();
+      const recoveryNotices = restarted
+        .recoveryTimeline("sample")
+        .filter(({ item }) => item.type === "notification");
+      if (outcome === "accepted") {
+        expect(notifications).toEqual([]);
+        expect(recoveryNotices).toEqual([]);
+      } else {
+        expect(notifications).toEqual([
+          ownerCommandDeliveryNotice("test-command", "printf sample", "failed").message,
+        ]);
+        expect(recoveryNotices).toMatchObject([{ item: { message: notifications[0] } }]);
+      }
+    } finally {
+      answer.resolve();
+      await service.close();
+      await service.flushDeliveryWrites();
+      rmSync(home, { recursive: true, force: true });
+    }
+  },
+);
+
+test("closing a command's thread runtime does not drop its final entry", async () => {
+  const home = mkdtempSync(join(tmpdir(), "owner-command-final-row-"));
+  const runner = Promise.withResolvers<{ outcome: "exited"; exitCode: number; output: string }>();
+  const errors: string[] = [];
+  const timeline: string[] = [];
+  let loaded = true;
+  try {
+    const append = async (_: string, item: import("./agent-sdk-types.js").AgentTimelineItem) => {
+      if (!loaded) throw new Error("Thread runtime closed");
+      if (item.type === "tool_call") timeline.push(item.status);
+      if (item.type === "notification") errors.push(item.message);
+    };
+    const service = new OwnerCommandService({
+      ledger: new OwnerCommandLedger(home),
+      threadRecord: () => ({}),
+      resolveCwd: async () => "/work",
+      appendTimelineItem: append,
+      appendFinalTimelineItem: async (agentId, item) => {
+        loaded = true;
+        await append(agentId, item);
+      },
+      emitLiveTimelineItem: async () => undefined,
+      deliver: async (message) => message.onOwnerCommandSettled("accepted"),
+      logger: pino({ level: "silent" }),
+      run: () => runner.promise,
+    });
+    await service.start({ agentId: "sample", command: "printf sample" });
+    loaded = false;
+    runner.resolve({ outcome: "exited", exitCode: 0, output: "sample" });
+    await vi.waitFor(() => expect(timeline).toEqual(["running", "completed"]));
+    expect(errors).toEqual([]);
+    await service.close();
+    await service.flushDeliveryWrites();
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("a restart reports an unconfirmed owner command hand-off", async () => {
+  const home = mkdtempSync(join(tmpdir(), "owner-command-undelivered-"));
+  try {
+    const ledger = new OwnerCommandLedger(home);
+    const pending = { id: "queued", agentId: "sample", command: "printf sample", cwd: "/work" };
+    await ledger.begin(pending);
+    await ledger.finish(pending.agentId, pending.id, {
+      ...pending,
+      outcome: "exited",
+      output: "sample",
+    });
+    const restarted = new OwnerCommandLedger(home);
+    await restarted.load();
+    expect(
+      restarted.recoveryTimeline?.("sample").filter(({ item }) => item.type === "notification"),
+    ).toMatchObject([
+      { item: { type: "notification", details: expect.stringContaining("printf sample") } },
+    ]);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("a restart preserves a known command outcome if its timeline write never happened", async () => {
+  const home = mkdtempSync(join(tmpdir(), "owner-command-split-write-"));
+  const agentId = "sample";
+  try {
+    const ledger = new OwnerCommandLedger(home);
+    const command = "printf sample";
+    const cwd = "/work";
+    await ledger.begin({ id: "exited", agentId, command, cwd });
+    await ledger.finish(agentId, "exited", {
+      command,
+      cwd,
+      outcome: "exited",
+      exitCode: 0,
+      output: "sample",
+    });
+    await ledger.begin({ id: "canceled", agentId, command, cwd });
+    await ledger.finish(agentId, "canceled", {
+      command,
+      cwd,
+      outcome: "canceled",
+      output: "sample",
+    });
+    const restarted = new OwnerCommandLedger(home);
+    await restarted.load();
+    const manager = new AgentManager({ clients: {}, logger: createTestLogger() });
+    manager.setOwnerCommandRecords(restarted);
+    const createdAt = new Date(0).toISOString();
+    const fetched = await manager.fetchSavedTimeline(agentId, { limit: 0 }, () =>
+      manager.readStoredSwitchHistory(
+        {
+          id: agentId,
+          provider: "codex",
+          cwd,
+          labels: {},
+          config: {},
+          lastStatus: "closed",
+          createdAt,
+          updatedAt: createdAt,
+          persistence: null,
+        },
+        (async function* () {})(),
+      ),
+    );
+    const commands = fetched.rows
+      .filter(({ item }) => item.type === "tool_call")
+      .map(({ item }) => item);
+    expect(commands).toEqual([
+      expect.objectContaining({
+        callId: "paseo-owner-command:exited",
+        status: "completed",
+        detail: expect.objectContaining({
+          exitCode: 0,
+          output:
+            "This command's output is not saved, so it cannot be shown again. Its result comes from the server's record.",
+        }),
+      }),
+      expect.objectContaining({ callId: "paseo-owner-command:canceled", status: "canceled" }),
+    ]);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("an archived command delivery is skipped without provider acceptance", async () => {
+  const onDispatch = vi.fn();
+  const agentStorage = createStub<AgentStorage>({
+    get: async () => ({ archivedAt: "archived" }),
+  });
+  const result = await sendPreparedPromptToAgent({
+    agentStorage,
+    agentManager: createStub<AgentManager>({}),
+    agentId: "sample",
+    prompt: "sample result",
+    unarchive: false,
+    onDispatch,
+    logger: createTestLogger(),
+  });
+  expect(result).toMatchObject({ skipped: true });
+  expect(onDispatch).not.toHaveBeenCalled();
+});
+
+test("a refused owner command key remains refused across a restart", async () => {
+  const home = mkdtempSync(join(tmpdir(), "owner-command-refused-"));
+  const run = vi.fn(async () => ({ outcome: "exited" as const, exitCode: 0, output: "" }));
+  const input = { agentId: "sample", command: "printf sample", submissionKey: randomUUID() };
+  const serviceWith = (ledger: OwnerCommandLedger) =>
+    new OwnerCommandService({
+      ledger,
+      threadRecord: () => ({}),
+      resolveCwd: async () => "/work",
+      appendTimelineItem: async () => undefined,
+      emitLiveTimelineItem: async () => undefined,
+      deliver: async () => undefined,
+      logger: pino({ level: "silent" }),
+      run,
+    });
+  try {
+    const ledger = new OwnerCommandLedger(home);
+    const first = serviceWith(ledger);
+    await expect(
+      first.start({
+        ...input,
+        recordReceipt: async () => {
+          throw new Error("receipt refused");
+        },
+      }),
+    ).rejects.toThrow("receipt refused");
+    await first.close();
+    const restarted = new OwnerCommandLedger(home);
+    await restarted.load();
+    const second = serviceWith(restarted);
+    try {
+      await expect(second.start(input)).rejects.toMatchObject({
+        code: "stopped",
+        commandId: expect.any(String),
+      });
+      expect(run).not.toHaveBeenCalled();
+    } finally {
+      await second.close();
+    }
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
 });

@@ -542,6 +542,24 @@ test("owner commands add only optional fields and reuse the shell tool call", ()
     metadata: { ownerCommand: true },
   } as const;
   expect(AgentTimelineItemPayloadSchema.parse(entry)).toMatchObject(entry);
+  const submissionKey = "53ad9fdb-b04b-47fa-b790-cff6a923327f";
+  const run = {
+    type: "agent.owner_command.run.request",
+    requestId: "r1",
+    agentId: "a1",
+    command: "echo hi",
+  };
+  expect(SessionInboundMessageSchema.parse(run)).not.toHaveProperty("submissionKey");
+  expect(SessionInboundMessageSchema.parse({ ...run, submissionKey })).toHaveProperty(
+    "submissionKey",
+    submissionKey,
+  );
+  expect(
+    ServerInfoStatusPayloadSchema.parse({
+      ...legacy,
+      features: { ownerCommand: true, ownerCommandSubmissionKey: true },
+    }).features?.ownerCommandSubmissionKey,
+  ).toBe(true);
   // Requests are new messages, so an older daemon rejects them instead of misreading them.
   expect(
     SessionInboundMessageSchema.parse({

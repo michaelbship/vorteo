@@ -1986,7 +1986,12 @@ export class DaemonClient {
     this.resetConnectTimeout();
     this.disposeTransport(1000, "Client closed");
     this.providerSnapshotUpdates.clear();
-    this.clearWaiters(new Error("Daemon client closed"));
+    this.clearWaiters(
+      new DaemonConnectionError("Daemon client closed", "DAEMON_CONNECTION_LOST", {
+        serverId: this.lastServerInfoMessage?.serverId,
+      }),
+      true,
+    );
     await this.owned.close();
     this.creations.close();
     this.rejectPendingSendQueue(new Error("Daemon client closed"));
@@ -3426,14 +3431,35 @@ export class DaemonClient {
     agentId: string,
     command: string,
     requestId?: string,
+    submissionKey?: string,
   ): Promise<
     Extract<SessionOutboundMessage, { type: "agent.owner_command.run.response" }>["payload"]
   > {
-    return this.sendCorrelatedSessionRequest({
-      requestId,
-      message: { type: "agent.owner_command.run.request", agentId, command },
-      responseType: "agent.owner_command.run.response",
-    });
+    // COMPAT(ownerCommandSubmissionKey): an older daemon would silently drop the key.
+    if (submissionKey && this.lastServerInfoMessage?.features?.ownerCommandSubmissionKey !== true) {
+      throw new Error("Update the server before retrying a command by submission key.");
+    }
+    try {
+      return await this.sendCorrelatedSessionRequest({
+        requestId,
+        message: {
+          type: "agent.owner_command.run.request",
+          agentId,
+          command,
+          ...(submissionKey ? { submissionKey } : {}),
+        },
+        responseType: "agent.owner_command.run.response",
+      });
+    } catch (error) {
+      if (isWaiterTimeoutError(error)) {
+        throw new DaemonConnectionError(
+          "The server did not confirm the command.",
+          "DAEMON_REQUEST_TIMEOUT",
+          { outcome: "unknown" },
+        );
+      }
+      throw error;
+    }
   }
 
   /** Stops a running owner command. The agent is not prompted with a stopped command. */

@@ -441,6 +441,13 @@ async function timelineItems(client: DaemonClient, agentId: string): Promise<unk
   return entries.map((entry) => entry.item);
 }
 
+function isCompletedOwnerCommand(entry: unknown): entry is { callId: string } {
+  const tool = entry as { name?: string; status?: string; callId?: string };
+  return (
+    tool.name === "owner_command" && tool.status === "completed" && typeof tool.callId === "string"
+  );
+}
+
 async function assistantReplies(client: DaemonClient, agentId: string): Promise<unknown[]> {
   const items = await timelineItems(client, agentId);
   return items.filter((item) => (item as { type?: string }).type === "assistant_message");
@@ -859,6 +866,101 @@ describe("service principals", () => {
       await daemonHandle.close();
     }
   }, 60_000);
+
+  test("retries the same owner command across two password clients after a lost reply", async () => {
+    if (process.platform === "win32") return;
+    const daemon = await createTestPaseoDaemon({
+      auth: { password: CORRECT_PASSWORD_HASH },
+      mcpEnabled: false,
+    });
+    const first = connectClient(daemon.port, { password: "correct-password" }, "first-owner");
+    const second = connectClient(daemon.port, { password: "correct-password" }, "second-owner");
+    let socket: WebSocket | undefined;
+    try {
+      await first.connect();
+      await second.connect();
+      const agent = await first.createAgent({ provider: "codex", cwd: daemon.staticDir });
+      const submissionKey = "53ad9fdb-b04b-47fa-b790-cff6a923327f";
+      const command = "printf x >> submission-count.txt";
+      const { ws } = await connectWebSocket({ port: daemon.port });
+      socket = ws;
+      const ready = new Promise((resolve) => ws.once("message", resolve));
+      ws.send(
+        JSON.stringify({
+          type: "hello",
+          clientId: "first-owner",
+          clientType: "cli",
+          protocolVersion: 1,
+          auth: { kind: "password", password: "correct-password" },
+        }),
+      );
+      await ready;
+
+      // Drop the first command reply at the transport. The peer observes the original
+      // timeline entry, then retries with the same key and independent RPC correlation IDs.
+      const lost = new Promise<void>((resolve) => {
+        ws.on("message", (data) => {
+          if (JSON.parse(data.toString()).message?.payload?.requestId !== "original-run") return;
+          ws.terminate();
+          resolve();
+        });
+      });
+      ws.send(
+        JSON.stringify({
+          type: "session",
+          message: {
+            type: "agent.owner_command.run.request",
+            requestId: "original-run",
+            agentId: agent.id,
+            command,
+            submissionKey,
+          },
+        }),
+      );
+      await lost;
+      const original = await vi.waitFor(
+        async () => {
+          const items = await timelineItems(second, agent.id);
+          const item = items.find(isCompletedOwnerCommand);
+          expect(item).toBeDefined();
+          return item!;
+        },
+        { timeout: 10_000 },
+      );
+      const commandId = original.callId.replace("paseo-owner-command:", "");
+      const peerRetry = await second.runOwnerCommand(
+        agent.id,
+        command,
+        "peer-retry",
+        submissionKey,
+      );
+      expect(peerRetry).toMatchObject({ accepted: true, commandId });
+      await first.close();
+      const reconnected = connectClient(
+        daemon.port,
+        { password: "correct-password" },
+        "first-owner",
+      );
+      try {
+        await reconnected.connect();
+        const retry = await reconnected.runOwnerCommand(
+          agent.id,
+          command,
+          "reconnect-retry",
+          submissionKey,
+        );
+        expect(retry).toMatchObject({ accepted: true, commandId });
+        expect(await readFile(join(daemon.staticDir, "submission-count.txt"), "utf8")).toBe("x");
+      } finally {
+        await reconnected.close();
+      }
+    } finally {
+      socket?.terminate();
+      await first.close();
+      await second.close();
+      await daemon.close();
+    }
+  }, 30_000);
 
   test("a copied owner command record is quoted text by every route into a thread", async () => {
     const daemonHandle = await createTestPaseoDaemon({

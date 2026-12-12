@@ -1,7 +1,11 @@
 import type { PromptDispatchDisposition } from "../agent-prompt.js";
 import { randomUUID } from "node:crypto";
 import type { AgentPromptInput, AgentPromptContentBlock } from "../agent-sdk-types.js";
-import { prepareAgentMessage, type AgentPromptSource } from "./envelope.js";
+import {
+  prepareAgentMessage,
+  type AgentPromptSource,
+  type OwnerCommandDeliveryOutcome,
+} from "./envelope.js";
 
 interface Message {
   recipientId: string;
@@ -14,6 +18,7 @@ interface Message {
   activeTurnBehavior?: "steer" | "interrupt";
   beforeDispatch?: () => void;
   onDispatch?: (disposition: PromptDispatchDisposition) => void;
+  onOwnerCommandSettled?: (outcome: OwnerCommandDeliveryOutcome) => void;
   /**
    * The sender sends this message again after a daemon restart, as finish subscriptions do. A
    * copy not yet dispatched is refused at shutdown, so the recipient neither gets it twice nor has
@@ -72,6 +77,7 @@ interface DispatchRequest {
   /** The batch already waited for one owner message, so it goes next (fair interleaving). */
   yieldedToOwner: boolean;
   onDispatch(disposition: PromptDispatchDisposition): void;
+  onOwnerCommandSettled(id: string, outcome: OwnerCommandDeliveryOutcome): void;
 }
 interface Dependencies {
   dispatch(request: DispatchRequest): Promise<AgentMessageDispatchResult>;
@@ -317,6 +323,12 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
         !closed && isSteer(messages[0]!) && !messages.some((message) => message.sessionMode),
       yieldToOwner: !closed && isSteer(messages[0]!),
       yieldedToOwner: messages.some((message) => message.yieldedToOwner),
+      onOwnerCommandSettled: (id, outcome) => {
+        const message = messages.find(
+          (entry) => entry.receipt.messageId === id && entry.source.kind === "owner-command",
+        );
+        message?.onOwnerCommandSettled?.(outcome);
+      },
       onDispatch: (disposition) => {
         handedOff = true;
         for (const message of messages) {
