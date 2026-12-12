@@ -360,6 +360,9 @@ export const ru: TranslationResources = {
     empty: "Сессий пока нет",
     noMatches: "Подходящих сессий не найдено",
     tooManyMatches: "Слишком много совпадений — уточните запрос",
+    messageSearchPartial_one: "В 1 сессии не удалось выполнить поиск по тексту сообщений",
+    messageSearchPartial_other:
+      "В {{count}} сессиях не удалось выполнить поиск по тексту сообщений",
     hostLoadFailed: "{{host}}: не удалось загрузить историю",
     searchPlaceholder: "Поиск по истории",
     actions: {
@@ -369,6 +372,10 @@ export const ru: TranslationResources = {
   },
   agentList: {
     fallbackTitle: "Новая сессия",
+    messageMatch: {
+      user: "Вы:",
+      assistant: "Ответ:",
+    },
     dateSections: {
       recent: "Недавние",
       today: "Сегодня",
@@ -2250,6 +2257,33 @@ export const ru: TranslationResources = {
       subtitle: "Файлы рабочего пространства",
       tooltip: "Просмотр файлов рабочего пространства",
       chooseFile: "Выберите файл",
+    },
+    sharedFiles: {
+      incomplete: "Не удалось прочитать историю некоторых веток.",
+      label: "Общие файлы",
+      subtitle: "Файлы, которыми делились в этом рабочем пространстве",
+      tooltip: "Просмотр файлов из тредов этого рабочего пространства",
+      filterLabel: "Тип",
+      filterAll: "Все",
+      filterImages: "Изображения",
+      filterFiles: "Файлы",
+      searchPlaceholder: "Поиск по общим файлам",
+      clearSearch: "Очистить поиск",
+      emptyTitle: "Общих файлов пока нет",
+      emptyDescription:
+        "Здесь появляются загруженные вами файлы и файлы, на которые агенты ссылаются в ответах.",
+      noMatches: "Нет подходящих файлов",
+      unsupported: "Обновите этот хост, чтобы видеть общие файлы.",
+      loadFailed: "Не удалось загрузить общие файлы.",
+      retry: "Повторить",
+      fromYou: "Вы",
+      fromAgent: "Агент",
+      detail: "{{sender}} · {{thread}}",
+      missing: "{{sender}} · {{thread}} · больше нет на хосте",
+      open: "Открыть {{name}}",
+      openThread: "Открыть тред {{thread}}",
+      untitledThread: "Тред без названия",
+      truncated: "Показаны только самые новые файлы.",
     },
     pullRequest: {
       label: "PR",

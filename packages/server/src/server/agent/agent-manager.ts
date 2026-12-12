@@ -4610,6 +4610,20 @@ export class AgentManager {
     );
   }
 
+  /** Bulk scans replay native history once, only when there is no complete store to page. */
+  async readUnpagedHistory(
+    id: string,
+    loadLegacyRows: () => Promise<AgentTimelineRow[]>,
+  ): Promise<AgentTimelineRow[] | null> {
+    if (
+      this.durableTimelineStore ||
+      this.hasCompleteRetainedTimeline(id) ||
+      (this.agents.has(id) && !this.needsTimelineHydration(id))
+    )
+      return null;
+    return this.savedTimelineReads.run(loadLegacyRows);
+  }
+
   async fetchSavedTimeline(
     id: string,
     options?: AgentTimelineFetchOptions,
@@ -12135,6 +12149,20 @@ export class AgentManager {
     if (this.agents.get(agentId)?.config.toolAccess === "none") return "none";
     const record = await this.registry?.get(agentId);
     return record?.config?.toolAccess === "none" ? "none" : undefined;
+  }
+
+  /** See `resolveProviderFamily`. Exposed for callers that dispatch on a provider's family. */
+  providerFamily(provider: AgentProvider): AgentProvider | null {
+    return this.resolveProviderFamily(provider);
+  }
+
+  /**
+   * The account environment a provider's sessions launch with, which is where an account's own
+   * home lives. A caller looking for a session's provider files needs the same one the launch
+   * used; the daemon's own environment points at a different account's files.
+   */
+  providerConfiguredEnv(provider: AgentProvider): Record<string, string> {
+    return this.providerDefinitions.get(provider)?.configuredEnv ?? {};
   }
 
   /**
