@@ -350,3 +350,141 @@ test("retention removes only old versions the owner never touched", () => {
   // Twelve versions; three protected, the newest always kept, seven more unrated kept.
   expect(selectPrunable({ versions, variantSets })).toEqual([versions[3]!.id]);
 });
+
+test("question media freezes privately outside the artifacts gallery and serves over HTTP", async () => {
+  const img = path.join(root, "choice-a.png");
+  const pngHeader = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  await writeFile(img, pngHeader);
+  const frozen = await store.freezeQuestionMedia(img);
+  expect(frozen.id).toMatch(/^[A-Za-z0-9_-]{16,64}$/);
+  expect(frozen.mimeType).toBe("image/png");
+  // Question media never appears in the Artifacts gallery.
+  expect((await store.gallery()).versions).toHaveLength(0);
+  // Served cleanly via the question-media route.
+  const response = await fetch(`${baseUrl}/api/previews/question-media/${frozen.id}`);
+  expect(response.status).toBe(200);
+  expect(response.headers.get("content-type")).toBe("image/png");
+  expect(Buffer.from(await response.arrayBuffer())).toEqual(pngHeader);
+  const clip = path.join(root, "sample.mp3");
+  await writeFile(clip, Buffer.from("abcdef"));
+  const media = await store.freezeQuestionMedia(clip);
+  const url = baseUrl + "/api/previews/question-media/" + media.id;
+  const metadata = await fetch(url, { method: "HEAD" });
+  expect(metadata.headers.get("X-Vorteo-Filename")).toBe("sample.mp3");
+  const range = await fetch(url, { headers: { Range: "bytes=2-4" } });
+  expect(range.status).toBe(206);
+  expect(await range.text()).toBe("cde");
+  await writeFile(clip, "changed");
+  expect((await fetch(url)).status).toBe(410);
+  const missing = await fetch(baseUrl + "/api/previews/question-media/not-a-valid-media-token");
+  expect(missing.status).toBe(404);
+});
+
+test("artifact removal, bulk clearing, and global live preview listing work cleanly", async () => {
+  const service = new PreviewsService({
+    store,
+    describeAgent: (agentId) => ({
+      workspaceId: agentId.startsWith("a") ? "wks_a" : "wks_b",
+    }),
+    onChanged: () => undefined,
+    loopbackBaseUrl: () => null,
+    warn: () => undefined,
+  });
+  const html = path.join(root, "deck.html");
+  await writeFile(html, "<h1>Deck</h1>");
+  await service.publish(
+    { title: "Deck", description: "Quarterly slides", kind: "deck", lineage: "deck", path: html },
+    "a1",
+  );
+  await service.publish(
+    { title: "Deck", description: "Updated slides", kind: "deck", lineage: "deck", path: html },
+    "a1",
+  );
+  const liveA = await service.publish(
+    {
+      title: "App Preview",
+      description: "Main storefront live server",
+      kind: "url",
+      lineage: "live-app",
+      url: "https://preview-a.example.ts.net:8443",
+    },
+    "a1",
+  );
+  await service.publish(
+    {
+      title: "Docs Preview",
+      description: "Docs live server",
+      kind: "url",
+      lineage: "live-docs",
+      url: "https://preview-b.example.ts.net:8444",
+    },
+    "b1",
+  );
+
+  // Global live URLs list only kind=url across workspaces, never frozen snapshots.
+  const globalLive = await service.globalLiveUrls();
+  expect(globalLive.versions.map((v) => v.title).sort()).toEqual(["App Preview", "Docs Preview"]);
+  expect(liveA.description).toBe("Main storefront live server");
+
+  // Bulk clear removes frozen artifacts in scope while preserving live URLs by default.
+  const cleared = await service.act({ kind: "clear", scope: "thread" }, "a1");
+  expect(cleared.gallery.versions.map((v) => v.id)).toEqual([liveA.id]);
+
+  // Removing by url removes the destroyed live preview row cleanly.
+  const removed = await service.removeArtifact(
+    { url: "https://preview-a.example.ts.net:8443/some/path" },
+    "a1",
+  );
+  expect(removed.removed).toBe(1);
+  expect((await service.galleryFor("a1")).versions).toHaveLength(0);
+});
+
+test("kind url with thumbnailPath freezes the thumbnail, serves /thumb, and blocks /snap", async () => {
+  const localService = new PreviewsService({
+    store,
+    describeAgent: () => ({ workspaceId: "wks_a" }),
+    onChanged: () => undefined,
+    loopbackBaseUrl: () => null,
+    warn: () => undefined,
+  });
+  const thumbFile = path.join(root, "live-thumb.png");
+  const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x01, 0x02]);
+  await writeFile(thumbFile, pngBytes);
+  const notAnImage = path.join(root, "notes.txt");
+  await writeFile(notAnImage, "plain text");
+
+  const version = await localService.publish(
+    {
+      title: "App with Thumb",
+      description: "Live dev server",
+      kind: "url",
+      lineage: "live-thumb",
+      url: "https://preview.example.ts.net:44444/",
+      thumbnailPath: thumbFile,
+    },
+    "a1",
+  );
+  expect(version.hasThumbnail).toBe(true);
+  expect(version.sizeBytes).toBe(pngBytes.length);
+
+  const thumbRes = await fetch(`${baseUrl}/api/previews/thumb/${version.id}`);
+  expect(thumbRes.status).toBe(200);
+  expect(thumbRes.headers.get("content-type")).toBe("image/png");
+  expect(Buffer.from(await thumbRes.arrayBuffer())).toEqual(pngBytes);
+
+  const snapRes = await fetch(`${baseUrl}/api/previews/snap/${version.id}/`);
+  expect(snapRes.status).toBe(404);
+
+  await expect(
+    localService.publish(
+      {
+        title: "Bad Thumb",
+        kind: "url",
+        lineage: "live-bad-thumb",
+        url: "https://preview.example.ts.net:44445/",
+        thumbnailPath: notAnImage,
+      },
+      "a1",
+    ),
+  ).rejects.toThrow();
+});

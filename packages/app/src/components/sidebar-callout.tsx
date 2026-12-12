@@ -3,6 +3,7 @@ import { createContext, useContext, useCallback, useMemo, type ReactNode } from 
 import { Pressable, Text, View, type PressableStateCallbackType } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import type { Theme } from "@/styles/theme";
+import { LinkedText } from "@/components/ui/linked-text";
 import { isWeb } from "@/constants/platform";
 import { hoverStyle } from "@/styles/hover";
 import { useTranslation } from "react-i18next";
@@ -39,6 +40,9 @@ export interface SidebarCalloutProps {
 }
 
 export function SidebarCalloutDescriptionText({ children }: { children: ReactNode }) {
+  if (typeof children === "string") {
+    return <LinkedText style={styles.description}>{children}</LinkedText>;
+  }
   return <Text style={styles.description}>{children}</Text>;
 }
 

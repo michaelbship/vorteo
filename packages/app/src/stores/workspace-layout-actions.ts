@@ -2340,24 +2340,6 @@ function isTerminalTab(
   return tab.target.kind === "terminal";
 }
 
-function openEntityTabWithoutFocusing(input: {
-  layout: WorkspaceLayout;
-  target: WorkspaceTabTarget;
-  explorerSidebarPaneId: string | null;
-}): WorkspaceLayout {
-  return (
-    insertNewTabIntoPane({
-      layout: input.layout,
-      target: input.target,
-      now: Date.now(),
-      placement: AMBIENT_PLACEMENT,
-      explorerSidebarPaneId: input.explorerSidebarPaneId,
-      createTabId: () => buildDeterministicWorkspaceTabId(input.target),
-      focus: false,
-    })?.layout ?? input.layout
-  );
-}
-
 interface EntityTabGroup {
   target: WorkspaceTabTarget;
   tabs: WorkspaceTab[];
@@ -2439,67 +2421,6 @@ function collapseStaleEntityTabs(input: {
   return nextLayout;
 }
 
-function addMissingEntityTabs(input: {
-  layout: WorkspaceLayout;
-  autoOpenAgentIds: Set<string>;
-  agentTargets?: Record<string, WorkspaceTabTarget>;
-  representedAgentIds: Set<string>;
-  standaloneTerminalIds: Set<string>;
-  hasActivePendingTerminalCreate: boolean;
-  hasActivePendingDraftCreate: boolean;
-  explorerSidebarPaneId: string | null;
-}): WorkspaceLayout {
-  const {
-    autoOpenAgentIds,
-    agentTargets,
-    representedAgentIds,
-    standaloneTerminalIds,
-    hasActivePendingTerminalCreate,
-    hasActivePendingDraftCreate,
-    explorerSidebarPaneId,
-  } = input;
-  let nextLayout = input.layout;
-  const currentEntityTabs = collectAllTabs(nextLayout.root);
-  const currentAgentIds = new Set(
-    currentEntityTabs.filter(isAgentTab).map((tab) => tab.target.agentId),
-  );
-  const currentTerminalIds = new Set(
-    currentEntityTabs.filter(isTerminalTab).map((tab) => tab.target.terminalId),
-  );
-
-  const sortedAutoOpenAgentIds = [...autoOpenAgentIds].sort();
-  for (const agentId of sortedAutoOpenAgentIds) {
-    if (currentAgentIds.has(agentId)) {
-      continue;
-    }
-    if (hasActivePendingDraftCreate && !representedAgentIds.has(agentId)) {
-      continue;
-    }
-    nextLayout = openEntityTabWithoutFocusing({
-      layout: nextLayout,
-      target: agentTargets?.[agentId] ?? { kind: "agent", agentId },
-      explorerSidebarPaneId,
-    });
-    currentAgentIds.add(agentId);
-  }
-
-  const sortedTerminalIds = [...standaloneTerminalIds].sort();
-  if (!hasActivePendingTerminalCreate) {
-    for (const terminalId of sortedTerminalIds) {
-      if (currentTerminalIds.has(terminalId)) {
-        continue;
-      }
-      nextLayout = openEntityTabWithoutFocusing({
-        layout: nextLayout,
-        target: { kind: "terminal", terminalId },
-        explorerSidebarPaneId,
-      });
-      currentTerminalIds.add(terminalId);
-    }
-  }
-  return nextLayout;
-}
-
 export function reconcileWorkspaceTabs(
   state: WorkspaceTabReconcileState,
   snapshot: WorkspaceTabSnapshot,
@@ -2510,7 +2431,6 @@ export function reconcileWorkspaceTabs(
   let reconciledFocusedTabId = originalFocusedTabId;
   const hiddenAgentIds = new Set(state.hiddenAgentIds ?? []);
   const activeAgentIds = normalizeStringSet(snapshot.activeAgentIds);
-  const autoOpenAgentIds = normalizeStringSet(snapshot.autoOpenAgentIds);
   const foreignAgentIds = normalizeStringSet(snapshot.foreignAgentIds ?? []);
   // Explicit opens survive absent directory entries, but not known foreign ownership.
   // Once an agent joins this workspace's active directory, normal archive rules apply.
@@ -2531,17 +2451,7 @@ export function reconcileWorkspaceTabs(
     pinnedAgentIds,
     hiddenAgentIds,
   });
-  const autoOpenSet = applyPinnedAndHidden({
-    baseAgentIds: autoOpenAgentIds,
-    pinnedAgentIds,
-    hiddenAgentIds,
-  });
-
   const initialTabs = collectAllTabs(nextLayout.root);
-  const representedAgentIds = new Set(
-    initialTabs.filter(isAgentTab).map((tab) => tab.target.agentId),
-  );
-
   const entityGroups = buildEntityTabGroups(initialTabs);
 
   for (const [canonicalTabId, group] of entityGroups) {
@@ -2581,17 +2491,6 @@ export function reconcileWorkspaceTabs(
     snapshot,
     visibleAgentIds,
     knownTerminalIds,
-    explorerSidebarPaneId: state.explorerSidebarPaneId,
-  });
-
-  nextLayout = addMissingEntityTabs({
-    layout: nextLayout,
-    autoOpenAgentIds: autoOpenSet,
-    agentTargets: snapshot.agentTargets,
-    representedAgentIds,
-    standaloneTerminalIds,
-    hasActivePendingTerminalCreate: snapshot.hasActivePendingTerminalCreate ?? false,
-    hasActivePendingDraftCreate: snapshot.hasActivePendingDraftCreate ?? false,
     explorerSidebarPaneId: state.explorerSidebarPaneId,
   });
 

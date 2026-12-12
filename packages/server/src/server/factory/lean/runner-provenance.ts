@@ -1,3 +1,7 @@
+import type { FactoryBuilderSession } from "../../agent/providers/codex/factory-boundary.js";
+import type { WorkspaceRegistry } from "../../workspace-registry.js";
+import { readManagedBuilderExecutable } from "./builder-provisioning.js";
+import { verifiedBuilderPool } from "./machines/host-worktree-custody.js";
 import { realpath } from "node:fs/promises";
 import { join, relative, resolve, sep } from "node:path";
 import type { Logger } from "pino";
@@ -45,6 +49,98 @@ export function localRunnerBinding(state: LeanLedger, agentId: string, workspace
     account: pending.runner.account,
     head: pending.review?.headSha,
   };
+}
+
+function matchedBuilderIssue(
+  ledger: LaunchLedger,
+  agentId: string,
+  workspaceId: string,
+  installation: string,
+  providerId: string,
+  accountKey: string,
+) {
+  const saved = ledger.runners[agentId];
+  const pending = ledger.pendingRunnerLaunches?.[agentId];
+  const runner = saved ?? pending?.runner;
+  if (
+    !runner ||
+    (saved && pending) ||
+    saved?.closedAt ||
+    runner.installation !== installation ||
+    runner.providerType !== "codex" ||
+    runner.account !== providerId ||
+    runner.accountDefinition !== accountKey ||
+    localRunnerBinding(ledger, agentId, workspaceId)?.role !== "lead"
+  )
+    return null;
+  return saved?.issue ?? pending?.issue;
+}
+
+/** Resolve a project provision from the registered checkout and sealed launch, including
+ * the reservation before the first session has been persisted. No path comes from a brief. */
+export function createBuilderExecutableResolver(
+  home: string,
+  serverId: string,
+  workspaces: Pick<WorkspaceRegistry, "list" | "get">,
+) {
+  const projects = new ProjectFactoryStateStore(projectFactoryStatePath(home));
+  const state = createLeanStateStore(home);
+  return async (session: FactoryBuilderSession, providerId: string, accountKey: string) => {
+    const workspace = await registeredCheckout(session);
+    if (!workspace?.projectId) return null;
+    const branch = /^factory\/issue-([1-9]\d*)$/u.exec(workspace.branch ?? "");
+    if (!branch) return null;
+    const projectId = workspace.projectId;
+    const project = (await projects.read()).projects[projectId];
+    if (
+      !project?.enabled ||
+      project.mode !== "lean" ||
+      project.home?.environment !== "host" ||
+      project.home.projectId !== projectId
+    )
+      return null;
+    const binary = await readManagedBuilderExecutable(
+      home,
+      serverId,
+      projectId,
+      project.repository,
+    );
+    if (!binary) return null;
+    const issue = matchedBuilderIssue(
+      (await state.read(projectId)) as LaunchLedger,
+      session.agentId,
+      workspace.workspaceId,
+      `${serverId}/${projectId}`,
+      providerId,
+      accountKey,
+    );
+    if (
+      !issue ||
+      issue !== Number(branch[1]) ||
+      !(await verifiedBuilderPool(home, projectId, issue, workspace))
+    )
+      throw new Error(
+        "The configured Builder executable requires the assigned managed account and its sealed Factory checkout.",
+      );
+    return binary;
+  };
+  async function registeredCheckout(session: FactoryBuilderSession) {
+    const workspace = session.workspaceId
+      ? await workspaces.get(session.workspaceId)
+      : await exactCheckout(session.cwd);
+    if (
+      !workspace?.projectId ||
+      workspace.archivedAt ||
+      (session.cwd && workspace.cwd !== session.cwd)
+    )
+      return null;
+    return workspace;
+  }
+  async function exactCheckout(cwd: string | undefined) {
+    if (!cwd) return null;
+    const matches = (await workspaces.list()).filter((w) => w.cwd === cwd && !w.archivedAt);
+    return matches.length === 1 ? matches[0] : null;
+  }
 }
 
 async function pendingDeliveryHostClose(

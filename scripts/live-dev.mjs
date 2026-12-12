@@ -2,6 +2,7 @@
 // Change an installation's live checkout safely. See docs/live-dev-mode.md.
 //
 //   node scripts/live-dev.mjs status
+//   node scripts/live-dev.mjs console-errors [--all] [--since-bundle] [--ack]
 //   node scripts/live-dev.mjs claim --by <thread> <file>...
 //   node scripts/live-dev.mjs release --by <thread> [<file>...]
 //   node scripts/live-dev.mjs commit --by <thread> -m <message> [--note <change fragment line>]
@@ -28,6 +29,11 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { FRAGMENT_DIRECTORY } from "./lib/change-fragments.mjs";
 import { dependencyKey } from "./lib/dependency-cache.mjs";
+import {
+  acknowledgeLiveConsoleErrors,
+  readLiveConsoleErrors,
+  summarizeLiveConsoleErrors,
+} from "./lib/live-dev-console-errors.mjs";
 
 const LIVE_BRANCH = "live/main";
 /** A lock directory with no owner record is still being created, unless it is this old. */
@@ -181,6 +187,7 @@ export function status(paths) {
     claims,
     edits: dirty.map((file) => ({ file, claimedBy: claimOwner(claims, file) })),
     busy: readJson(path.join(paths.lock, "owner.json"), null),
+    consoleErrors: summarizeLiveConsoleErrors(paths),
   };
 }
 
@@ -503,13 +510,24 @@ export function prepare(paths, by, log = console.log) {
 
 function parse(argv) {
   const [command, ...rest] = argv;
-  const options = { by: null, message: null, note: null, positional: [] };
+  const options = {
+    by: null,
+    message: null,
+    note: null,
+    all: false,
+    sinceBundle: false,
+    ack: false,
+    positional: [],
+  };
   for (let index = 0; index < rest.length; index += 1) {
     const value = rest[index];
     if (value === "--by") options.by = rest[++index];
     else if (value === "-m") options.message = rest[++index];
     else if (value === "--note") options.note = rest[++index];
     else if (value === "--checkout") options.checkout = rest[++index];
+    else if (value === "--all") options.all = true;
+    else if (value === "--since-bundle") options.sinceBundle = true;
+    else if (value === "--ack") options.ack = true;
     else options.positional.push(value);
   }
   return { command, ...options };
@@ -527,6 +545,19 @@ function main() {
   switch (args.command) {
     case "status":
       console.log(JSON.stringify(status(paths), null, 2));
+      return;
+    case "console-errors":
+      if (args.ack) {
+        console.log(JSON.stringify(acknowledgeLiveConsoleErrors(paths), null, 2));
+      } else {
+        console.log(
+          JSON.stringify(
+            readLiveConsoleErrors(paths, { all: args.all, sinceBundle: args.sinceBundle }),
+            null,
+            2,
+          ),
+        );
+      }
       return;
     case "claim":
       console.log(JSON.stringify(claim(paths, requireBy(), args.positional), null, 2));

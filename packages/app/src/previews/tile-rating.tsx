@@ -16,7 +16,7 @@ const filledStar = (theme: Theme) => ({ color: theme.colors.accent, fill: theme.
 const emptyStar = (theme: Theme) => ({ color: theme.colors.foregroundMuted, fill: "none" });
 
 /**
- * The rating for one tile, laid over the bottom left of its thumbnail.
+ * The rating for one tile, laid over the upper left of its thumbnail.
  *
  * With a mouse, the five stars appear when the tile is hovered or focused, and light up to
  * the star under the pointer. A saved rating stays visible as a small chip at rest, so a
@@ -25,14 +25,31 @@ const emptyStar = (theme: Theme) => ({ color: theme.colors.foregroundMuted, fill
  * On a touch screen there is no hover. The chip is always shown and a tap on it opens the
  * five stars; tapping the tile itself still opens the preview. Choosing a star closes them.
  */
+function resolvePillStyle(compact: boolean) {
+  if (!CAN_HOVER) return styles.pill;
+  return compact ? styles.pillCompactOnHover : styles.pillOnHover;
+}
+
+function resolveStarButtonStyle(compact: boolean) {
+  if (!CAN_HOVER) return styles.starTouch;
+  return compact ? styles.starCompact : styles.star;
+}
+
+function resolveStarIconSize(compact: boolean): number {
+  if (!CAN_HOVER) return 20;
+  return compact ? 11 : 16;
+}
+
 export function TileRating({
   rating,
   disabled,
+  compact = false,
   onRate,
   testID,
 }: {
   rating: number | null;
   disabled: boolean;
+  compact?: boolean;
   onRate: (rating: number | null) => void;
   testID?: string;
 }) {
@@ -49,9 +66,10 @@ export function TileRating({
     [onRate, rating],
   );
   const lit = preview ?? rating ?? 0;
+  const pillStyle = resolvePillStyle(compact);
   const stars = (
     <View
-      style={CAN_HOVER ? styles.pillOnHover : styles.pill}
+      style={pillStyle}
       accessibilityRole="radiogroup"
       accessibilityLabel="Rating"
       testID={testID}
@@ -64,6 +82,7 @@ export function TileRating({
           filled={value <= lit}
           selected={rating === value}
           disabled={disabled}
+          compact={compact}
           onRate={rate}
           onPreview={setPreview}
         />
@@ -118,6 +137,7 @@ function StarButton({
   filled,
   selected,
   disabled,
+  compact,
   onRate,
   onPreview,
 }: {
@@ -125,15 +145,18 @@ function StarButton({
   filled: boolean;
   selected: boolean;
   disabled: boolean;
+  compact: boolean;
   onRate: (value: number) => void;
   onPreview: (value: number | null) => void;
 }) {
   const press = useCallback(() => onRate(value), [onRate, value]);
   const hoverIn = useCallback(() => onPreview(value), [onPreview, value]);
   const accessibilityState = useMemo(() => ({ checked: selected, disabled }), [disabled, selected]);
+  const buttonStyle = resolveStarButtonStyle(compact);
+  const iconSize = resolveStarIconSize(compact);
   return (
     <PressHighlight
-      style={CAN_HOVER ? styles.star : styles.starTouch}
+      style={buttonStyle}
       disabled={disabled}
       onPress={press}
       onHoverIn={hoverIn}
@@ -142,7 +165,7 @@ function StarButton({
       accessibilityLabel={`${value} ${value === 1 ? "star" : "stars"}`}
       accessibilityHint={selected ? "Clears the rating" : undefined}
     >
-      <ThemedStar size={CAN_HOVER ? 16 : 20} uniProps={filled ? filledStar : emptyStar} />
+      <ThemedStar size={iconSize} uniProps={filled ? filledStar : emptyStar} />
     </PressHighlight>
   );
 }
@@ -158,15 +181,23 @@ const styles = StyleSheet.create((theme) => {
     ...theme.shadow.sm,
   };
   return {
-    anchor: { position: "absolute", left: theme.spacing[1], bottom: theme.spacing[1] },
+    anchor: { position: "absolute", left: theme.spacing[1], top: theme.spacing[1] },
     pill: { ...surface },
     // Mounted but invisible and click-through until the tile is hovered or focused.
     pillOnHover: {
       ...surface,
       position: "absolute",
       left: 0,
-      bottom: 0,
+      top: 0,
       paddingHorizontal: theme.spacing[1],
+      ...revealOnGroupHover(TILE_HOVER_GROUP),
+    },
+    pillCompactOnHover: {
+      ...surface,
+      position: "absolute",
+      left: 0,
+      top: 0,
+      paddingHorizontal: theme.spacing[0.5],
       ...revealOnGroupHover(TILE_HOVER_GROUP),
     },
     chip: {
@@ -178,13 +209,14 @@ const styles = StyleSheet.create((theme) => {
     // The saved rating steps aside while the five stars are shown in its place.
     chipHiddenOnHover: groupHoverStyle(TILE_HOVER_GROUP, { opacity: 0 }),
     // A full 44px target around the small chip.
-    chipTouch: { minWidth: 44, minHeight: 44, justifyContent: "flex-end" },
+    chipTouch: { minWidth: 44, minHeight: 44, justifyContent: "flex-start" },
     chipText: {
       color: theme.colors.foreground,
       fontSize: theme.fontSize.sm,
       fontWeight: theme.fontWeight.medium,
     },
     star: { width: 28, height: 28, alignItems: "center", justifyContent: "center" },
+    starCompact: { width: 16, height: 20, alignItems: "center", justifyContent: "center" },
     starTouch: { width: 44, height: 44, alignItems: "center", justifyContent: "center" },
   };
 });

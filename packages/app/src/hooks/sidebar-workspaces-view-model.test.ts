@@ -1897,3 +1897,68 @@ it("lists every workspace of one Factory issue, opening the newest from its Runn
   expect(rows.opened.get(345)).toBe(repair);
   expect(rows.idle).toEqual([first]);
 });
+
+it("keeps non-role standing workspaces in Standing for Lean Factory projects", () => {
+  const base = workspaceWithForge(undefined, "https://github.com/acme/repo/pull/275");
+  const lead = createSidebarWorkspaceEntry({
+    serverId: "one",
+    workspace: { ...base, id: "lead", title: "Mira :: Lead", standing: true },
+  });
+  const mechanic = createSidebarWorkspaceEntry({
+    serverId: "one",
+    workspace: { ...base, id: "mechanic", title: "Mira :: Mechanic", standing: true },
+  });
+  const scheduled = createSidebarWorkspaceEntry({
+    serverId: "one",
+    workspace: { ...base, id: "perf-tuning", title: "Performance Tuning", standing: true },
+  });
+  const remoteStanding = createSidebarWorkspaceEntry({
+    serverId: "two",
+    workspace: { ...base, id: "remote-standing", title: "Remote Standing", standing: true },
+  });
+  const ordinary = createSidebarWorkspaceEntry({
+    serverId: "one",
+    workspace: { ...base, id: "ordinary", title: "Ordinary", standing: false },
+  });
+  const entries = new Map(
+    [lead, mechanic, scheduled, remoteStanding, ordinary].map((entry) => [
+      entry.workspaceKey,
+      entry,
+    ]),
+  );
+  const leanStates = [
+    {
+      serverId: "one",
+      projectId: base.projectId,
+      state: "on" as const,
+      mode: "lean",
+      roles: [{ workspaceId: lead.workspaceId }, { workspaceId: mechanic.workspaceId }],
+    },
+  ];
+  expect(
+    splitFactoryWorkspaces(
+      [lead, mechanic, scheduled, remoteStanding, ordinary],
+      entries,
+      new Map([["one", true]]),
+      leanStates,
+    ),
+  ).toEqual({
+    factory: [lead, mechanic],
+    work: [ordinary],
+    standing: [scheduled, remoteStanding],
+  });
+  // Crew-mode Factories keep folding standing workspaces into Factory Crew.
+  const crewStates = [{ ...leanStates[0], mode: "crew" }];
+  expect(
+    splitFactoryWorkspaces(
+      [lead, mechanic, scheduled, remoteStanding, ordinary],
+      entries,
+      new Map([["one", true]]),
+      crewStates,
+    ),
+  ).toEqual({
+    factory: [lead, mechanic, scheduled, remoteStanding],
+    work: [ordinary],
+    standing: [],
+  });
+});

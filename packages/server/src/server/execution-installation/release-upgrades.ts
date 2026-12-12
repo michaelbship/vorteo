@@ -80,8 +80,10 @@ type UpgradePrivate = z.infer<typeof UpgradePrivateSchema>;
  * coordinator rolled back to a release without source upgrades never reads a record it refuses.
  */
 const UpgradeRecordSchema = z.union([
-  InstallationUpgradeSchema.extend({ private: UpgradePrivateSchema }),
-  SourceUpgradeSchema.extend({ private: UpgradePrivateSchema }),
+  InstallationUpgradeSchema.omit({ effectiveCommit: true }).extend({
+    private: UpgradePrivateSchema,
+  }),
+  SourceUpgradeSchema.omit({ effectiveCommit: true }).extend({ private: UpgradePrivateSchema }),
 ]);
 type UpgradeRecord = z.infer<typeof UpgradeRecordSchema>;
 
@@ -158,6 +160,7 @@ export interface AdoptionOutcome {
 }
 
 export interface UpgradePorts {
+  effectiveCommit?(upgradeId: string): string | null;
   now(): Date;
   /** Why another installation operation keeps an upgrade from starting now, or null. */
   conflict(): string | null;
@@ -304,12 +307,22 @@ abstract class UpgradePipeline<Ports extends UpgradePorts = UpgradePorts> {
 
   /** Newest first. */
   protected jobs(): UpgradeJob[] {
-    return this.records.map(project).toReversed();
+    return this.records.map((record) => this.projectJob(record)).toReversed();
+  }
+
+  protected projectJob(record: UpgradeRecord): UpgradeJob {
+    const job = project(record);
+    const effectiveCommit =
+      this.ports.effectiveCommit?.(job.id) ??
+      (record.private.hostJobId === `installer-${job.id}` && hostStep(job)?.status === "succeeded"
+        ? job.sourceCommit
+        : null);
+    return effectiveCommit ? { ...job, effectiveCommit } : job;
   }
 
   protected activeJob(): UpgradeJob | null {
     const record = this.activeRecord();
-    return record ? project(record) : null;
+    return record ? this.projectJob(record) : null;
   }
 
   /** True while an upgrade is approved or running, which keeps the other kind from starting. */
@@ -333,7 +346,7 @@ abstract class UpgradePipeline<Ports extends UpgradePorts = UpgradePorts> {
     const record = UpgradeRecordSchema.parse(input);
     this.records = [...this.records, record];
     this.journal.write(this.records);
-    return project(record);
+    return this.projectJob(record);
   }
 
   protected refuseConflict(): void {
@@ -379,7 +392,7 @@ abstract class UpgradePipeline<Ports extends UpgradePorts = UpgradePorts> {
         this.save(record, { status: "cancelled", detail: refusal });
         throw new RestartRequestError(refusal);
       }
-      return project(
+      return this.projectJob(
         this.save(record, {
           status: "approved",
           approvedAt: now,
@@ -395,7 +408,7 @@ abstract class UpgradePipeline<Ports extends UpgradePorts = UpgradePorts> {
       ["approved", "running"].includes(record.status) &&
       record.restart === "after-work"
     )
-      return project(
+      return this.projectJob(
         this.save(record, { restart: "now", detail: "The owner chose to install now." }),
       );
     // The owner dismisses a finished automatic upgrade's notice, or any failed upgrade from
@@ -405,11 +418,15 @@ abstract class UpgradePipeline<Ports extends UpgradePorts = UpgradePorts> {
       (automatic(record) || record.status === "failed") &&
       !upgradeIsActive(record)
     )
-      return project(this.save(record, { acknowledgedAt: now }));
+      return this.projectJob(this.save(record, { acknowledgedAt: now }));
     if (decision === "reject" && record.status === "pending")
-      return project(this.save(record, { status: "rejected", detail: "Rejected by the owner." }));
+      return this.projectJob(
+        this.save(record, { status: "rejected", detail: "Rejected by the owner." }),
+      );
     if (decision === "cancel" && (record.status === "pending" || record.status === "approved"))
-      return project(this.save(record, { status: "cancelled", detail: "Cancelled by the owner." }));
+      return this.projectJob(
+        this.save(record, { status: "cancelled", detail: "Cancelled by the owner." }),
+      );
     throw new RestartRequestError(`An upgrade that is ${record.status} cannot be changed that way`);
   }
 
@@ -607,9 +624,10 @@ abstract class UpgradePipeline<Ports extends UpgradePorts = UpgradePorts> {
     await this.ports.fetchRelease(project(record));
     return {
       status: "succeeded",
-      detail: isSourceUpgrade(record)
-        ? `Fetched ${record.sourceCommit} from main.`
-        : `Fetched ${record.release} (${record.sourceCommit}).`,
+      detail:
+        "kind" in record
+          ? `Fetched ${record.sourceCommit} from main.`
+          : `Fetched ${record.release} (${record.sourceCommit}).`,
     };
   }
 
@@ -1032,6 +1050,7 @@ export interface SourceFacts {
   onMain: boolean;
   /** The commit contains the installed Host commit, so it is not a downgrade. */
   containsInstalled: boolean;
+  preservationRefusal?: string | null;
   /** Whether every check `main`'s ruleset requires passed on the commit. */
   checks: { passed: boolean; detail: string };
   /** The newest release tag the commit contains, or null when unknown. */
@@ -1039,6 +1058,7 @@ export interface SourceFacts {
 }
 
 export interface SourceUpgradePorts extends UpgradePorts {
+  installedReviewedCommit?(installed: string): string | null;
   /** Fetches `main` and inspects the commit. Throws when it cannot; that refuses the request. */
   inspectSource(commit: string, installed: string): Promise<SourceFacts>;
   /** The newest release tag a commit contains, or null. Used for rollbacks, which skip admission. */
@@ -1080,7 +1100,10 @@ function admissionRefusal(commit: string, installed: string, facts: SourceFacts)
   if (!facts.onMain)
     return `Commit ${commit.slice(0, 12)} is not on main. Only commits on main can be installed.`;
   if (!facts.containsInstalled)
-    return `Commit ${commit.slice(0, 12)} does not contain the installed Host commit ${installed.slice(0, 12)}. Installing it would be a downgrade.`;
+    return (
+      facts.preservationRefusal ||
+      `Commit ${commit.slice(0, 12)} does not contain the installed Host commit ${installed.slice(0, 12)}. Installing it would be a downgrade.`
+    );
   if (!facts.checks.passed) return `Required checks have not passed: ${facts.checks.detail}`;
   return null;
 }
@@ -1148,7 +1171,10 @@ export class SourceUpgrades extends UpgradePipeline<SourceUpgradePorts> {
       throw new RestartRequestError(
         "The installed Host commit is unknown, so a source upgrade cannot prove it is not a downgrade.",
       );
-    if (installed === input.commit)
+    if (
+      installed === input.commit ||
+      this.ports.installedReviewedCommit?.(installed) === input.commit
+    )
       throw new RestartRequestError("The Host already runs this commit.");
     const facts = await this.ports.inspectSource(input.commit, installed);
     const refusal = admissionRefusal(input.commit, installed, facts);
@@ -1344,7 +1370,13 @@ export class SourceUpgrades extends UpgradePipeline<SourceUpgradePorts> {
     const until = finished + SOURCE_ROLLBACK_WINDOW_MS;
     if (this.ports.now().getTime() >= until)
       return none("The 24-hour rollback window of the newest source upgrade has ended.");
-    if (this.ports.currentCommit() !== latest.sourceCommit)
+    const current = this.ports.currentCommit();
+    if (
+      !current ||
+      (current !== latest.sourceCommit &&
+        latest.effectiveCommit !== current &&
+        this.ports.installedReviewedCommit?.(current) !== latest.sourceCommit)
+    )
       return none("The Host no longer runs the newest source upgrade.");
     const offer = {
       upgradeId: latest.id,

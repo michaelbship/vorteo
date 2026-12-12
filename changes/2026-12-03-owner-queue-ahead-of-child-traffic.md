@@ -1,9 +1,0 @@
-### Fixes
-
-- Child agent messages and finish notifications no longer cancel a coordinator's running turn when it cannot take them mid-turn, which on Antigravity is most of the time. They wait for the turn to end.
-- Queued owner messages go first at each turn boundary, alternating with waiting child messages, so busy builders can no longer starve a coordinator's queue for hours.
-- The queue header says "Sends when this turn ends" while the agent is working.
-
-## Maintenance review
-
-Agent messages sent with the default steer behavior no longer replace a running turn that refuses the steer. They wait for the turn boundary, retry every 30 seconds in case the turn becomes steerable, and fall back to the original replacement after 15 minutes. At a turn boundary with deliverable owner-queued messages, a waiting batch yields once so the owner's message starts first, then goes next. Explicit interrupt sends and owner sends are unchanged; an interrupt may overtake deferred steers. Shutdown delivers deferred messages in admission order, except finish notifications, which are refused because their saved subscription replays them after restart. Completion waits include deferred messages. A deferred message requesting a session mode no longer switches the running turn's mode, so it waits for the turn boundary even on providers that steer. Deferred agent messages live in daemon memory, so a crash can lose them for longer than the previous two-second batch. Reading queued messages through owner evidence does not count as delivery and leaves them queued. Tests: the agent message delivery suite drains twelve owner messages under continuous child traffic with no replaced turn and exact child order (it fails without the change), and covers the deferral limit, shutdown order, replayable refusal and completion waits. No wire change. README overview and onboarding are unchanged. Not installed: delivery needs a Host daemon update.

@@ -8,6 +8,7 @@ export interface DownloadTokenEntry {
   mimeType: string;
   size: number;
   expiresAt: number;
+  identity?: string;
 }
 
 interface DownloadTokenStoreOptions {
@@ -38,9 +39,20 @@ export class DownloadTokenStore {
     return entry;
   }
 
+  issuePlaybackToken(entry: DownloadTokenEntry, identity: string): string {
+    const token = randomUUID();
+    this.tokens.set(token, { ...entry, token, identity, expiresAt: this.now() + 60 * 60 * 1000 });
+    return token;
+  }
+
+  playbackToken(token: string): DownloadTokenEntry | null {
+    const entry = this.tokens.get(token);
+    return entry?.identity && entry.expiresAt > this.now() ? entry : null;
+  }
+
   consumeToken(token: string): DownloadTokenEntry | null {
     const entry = this.tokens.get(token);
-    if (!entry) {
+    if (!entry || entry.identity) {
       return null;
     }
 

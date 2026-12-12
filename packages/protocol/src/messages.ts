@@ -1,4 +1,8 @@
-import { SidebarStateChangeSchema, SidebarStateSnapshotSchema } from "./sidebar-state.js";
+import {
+  SidebarStateChangeSchema,
+  SidebarStateSchema,
+  SidebarStateSnapshotSchema,
+} from "./sidebar-state.js";
 import { HeldRestartSchema } from "./maintenance-interruption.js";
 import { AccountQuotaPolicyWireSchema } from "./account-quota-policy.js";
 export { HeldRestartSchema } from "./maintenance-interruption.js";
@@ -150,6 +154,8 @@ import {
   AgentQuestionSchema,
   QuestionAnswerRequestSchema,
   QuestionAnswerResponseSchema,
+  QuestionWithdrawRequestSchema,
+  QuestionWithdrawResponseSchema,
 } from "./agent-questions.js";
 import {
   PreviewsActionRequestSchema,
@@ -252,6 +258,7 @@ import {
   ScheduleDeleteResponseSchema,
   ScheduleRunOnceResponseSchema,
   ScheduleUpdateResponseSchema,
+  ScheduleChangedMessageSchema,
 } from "./schedule/rpc-schemas.js";
 import {
   SpeechLocalModelsDeleteRequestSchema,
@@ -1753,6 +1760,8 @@ export const FetchAgentsRequestMessageSchema = z.object({
     .optional(),
   // COMPAT(directorySync): added in v0.3.x, remove optional after 2027-02-12.
   sync: DirectorySyncRequestSchema.optional(),
+  // COMPAT(agentDirectorySummary): added 2026-11-30, remove optional gate after 2027-05-30.
+  projection: z.enum(["full", "summary"]).optional(),
 });
 
 const WorkspaceStateBucketSchema = z.enum([
@@ -2307,6 +2316,7 @@ export const AgentSkillsImportLegacySelectionRequestSchema = z
 export const SidebarStateReadRequestSchema = z.object({
   type: z.literal("sidebar.state.read.request"),
   requestId: z.string(),
+  ifNoneMatchRevision: z.number().int().nonnegative().optional(),
 });
 export const SidebarStateChangeRequestSchema = z.object({
   type: z.literal("sidebar.state.change.request"),
@@ -2315,11 +2325,23 @@ export const SidebarStateChangeRequestSchema = z.object({
 });
 export const SidebarStateReadResponseSchema = z.object({
   type: z.literal("sidebar.state.read.response"),
-  payload: z.object({ requestId: z.string(), snapshot: SidebarStateSnapshotSchema }),
+  payload: z.object({
+    requestId: z.string(),
+    snapshot: SidebarStateSnapshotSchema,
+    notModified: z.boolean().optional(),
+  }),
 });
 export const SidebarStateChangeResponseSchema = z.object({
   type: z.literal("sidebar.state.change.response"),
   payload: z.object({ requestId: z.string(), snapshot: SidebarStateSnapshotSchema }),
+});
+export const SidebarStateChangedMessageSchema = z.object({
+  type: z.literal("sidebar.state.changed"),
+  payload: z.object({
+    subscriptionId: z.string().optional(),
+    revision: z.number().int().nonnegative(),
+    state: SidebarStateSchema,
+  }),
 });
 
 export const GetDaemonConfigRequestMessageSchema = z.object({
@@ -2638,6 +2660,8 @@ export const FetchAgentTimelineRequestMessageSchema = z.object({
   projection: z.enum(["projected", "canonical"]).optional(),
   // Allow the client to merge this bounded page outside its contiguous loaded range.
   mergeWindow: z.boolean().optional(),
+  // COMPAT(timelineOmitAgent): added 2026-11-30, remove optional gate after 2027-05-30.
+  includeAgent: z.boolean().optional(),
 });
 
 export const AgentTimelineSearchRequestMessageSchema = z.object({
@@ -4019,6 +4043,8 @@ export const SessionEventSubscriptionSchema = z.enum([
   "activity_log",
   "hub.execution.agent.update",
   "hub.execution.agent.stream",
+  "sidebar.state.changed",
+  "schedule.changed",
 ]);
 export type SessionEventSubscription = z.infer<typeof SessionEventSubscriptionSchema>;
 export const SessionEventsSetSubscriptionRequestSchema = z.object({
@@ -4204,6 +4230,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   ChecklistGetRequestSchema,
   ChecklistMutateRequestSchema,
   QuestionAnswerRequestSchema,
+  QuestionWithdrawRequestSchema,
   PreviewsListRequestSchema,
   PreviewsActionRequestSchema,
   AgentGoalGetRequestSchema,
@@ -4552,6 +4579,12 @@ export const ServerInfoStatusPayloadSchema = z
         providersSnapshotCwd: z.boolean().optional(),
         // COMPAT(directorySync): added in v0.3.x, remove gate after 2027-02-12.
         directorySync: z.boolean().optional(),
+        // COMPAT(directorySyncPagination): added 2026-11-30, remove gate after 2027-05-30.
+        directorySyncPagination: z.boolean().optional(),
+        // COMPAT(agentDirectorySummary): added 2026-11-30, remove gate after 2027-05-30.
+        agentDirectorySummary: z.boolean().optional(),
+        // COMPAT(timelineOmitAgent): added 2026-11-30, remove gate after 2027-05-30.
+        timelineOmitAgent: z.boolean().optional(),
         // COMPAT(workspaceLabels): added in v0.5.0, remove after 2027-08-14.
         workspaceLabels: z.boolean().optional(),
         workspaceLabelNeutralColors: z.boolean().optional(),
@@ -4772,10 +4805,16 @@ export const ServerInfoStatusPayloadSchema = z
         checklistBlockedStatus: z.boolean().optional(),
         checklistWakeConditions: z.boolean().optional(),
         sidebarState: z.boolean().optional(),
+        // COMPAT(sidebarStateEvents): added 2026-11-30; remove polling fallback after 2027-05-30 once daemon floor includes sidebar push events.
+        sidebarStateEvents: z.boolean().optional(),
+        // COMPAT(sidebarStateConditionalRead): added 2026-11-30; remove gate after 2027-05-30 once daemon floor supports ifNoneMatchRevision.
+        sidebarStateConditionalRead: z.boolean().optional(),
         // COMPAT(sidebarFolders): added 2026-10-22; gate folder writes until the daemon floor includes them.
         sidebarFolders: z.boolean().optional(),
         // COMPAT(sidebarPlacement): added 2026-11-03; gate placeFirst writes until the daemon floor includes them.
         sidebarPlacement: z.boolean().optional(),
+        // COMPAT(scheduleEvents): added 2026-11-30; remove 15s polling fallback after 2027-05-30 once daemon floor includes schedule push events.
+        scheduleEvents: z.boolean().optional(),
         checklistReviewStatus: z.boolean().optional(),
         // COMPAT(checklistProgress): added October 2026; send progress and checks only when advertised.
         checklistProgress: z.boolean().optional(),
@@ -4784,12 +4823,18 @@ export const ServerInfoStatusPayloadSchema = z
         agentQuestions: z.boolean().optional(),
         // COMPAT(agentQuestionInputs): added November 2026; send typed answer fields only when advertised.
         agentQuestionInputs: z.boolean().optional(),
+        // COMPAT(agentQuestionMedia): added December 2026; option media thumbnails and gallery routes.
+        agentQuestionMedia: z.boolean().optional(),
+        // COMPAT(agentQuestionDismiss): added December 2026; gate owner delete-without-answering RPC.
+        agentQuestionDismiss: z.boolean().optional(),
         // COMPAT(agentCreatedBy): added November 2026; agent snapshots carry createdByAgentId.
         agentCreatedBy: z.boolean().optional(),
         // COMPAT(agentBackgroundWork): added December 2026; agent snapshots carry backgroundWork.
         agentBackgroundWork: z.boolean().optional(),
-        // COMPAT(previews): added November 2026; gate the Previews gallery until the daemon floor includes it.
+        // COMPAT(previews): added November 2026; gate the Artifacts gallery until the daemon floor includes it.
         previews: z.boolean().optional(),
+        // COMPAT(artifactsV2): added December 2026; gates removeLineage, bulk clear, and globalLiveUrls requests.
+        artifactsV2: z.boolean().optional(),
         // COMPAT(projectedSubagentTimeline): added after v0.8.0, remove gates after 2027-03-14; retain wire field.
         projectedSubagentTimeline: z.boolean().optional(),
         wholeTurnTimeline: z.boolean().optional(),
@@ -7530,6 +7575,8 @@ export const FileDownloadTokenResponseSchema = z.object({
     cwd: z.string(),
     path: z.string(),
     token: z.string().nullable(),
+    // COMPAT(mediaPlayback): presence advertises seekable playback for this file.
+    playbackToken: z.string().optional(),
     fileName: z.string().nullable(),
     mimeType: z.string().nullable(),
     size: z.number().nullable(),
@@ -8466,6 +8513,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   DiagnosticsResponseSchema,
   SidebarStateReadResponseSchema,
   SidebarStateChangeResponseSchema,
+  SidebarStateChangedMessageSchema,
   GetDaemonConfigResponseMessageSchema,
   SetDaemonConfigResponseMessageSchema,
   ReadProjectConfigResponseMessageSchema,
@@ -8481,6 +8529,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   ChecklistGetResponseSchema,
   ChecklistMutateResponseSchema,
   QuestionAnswerResponseSchema,
+  QuestionWithdrawResponseSchema,
   PreviewsListResponseSchema,
   PreviewsActionResponseSchema,
   PreviewsChangedSchema,
@@ -8626,6 +8675,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   ScheduleDeleteResponseSchema,
   ScheduleRunOnceResponseSchema,
   ScheduleUpdateResponseSchema,
+  ScheduleChangedMessageSchema,
   LoopRunResponseSchema,
   LoopListResponseSchema,
   LoopInspectResponseSchema,
@@ -8835,6 +8885,8 @@ export type ScheduleResumeResponse = z.infer<typeof ScheduleResumeResponseSchema
 export type ScheduleDeleteResponse = z.infer<typeof ScheduleDeleteResponseSchema>;
 export type ScheduleRunOnceResponse = z.infer<typeof ScheduleRunOnceResponseSchema>;
 export type ScheduleUpdateResponse = z.infer<typeof ScheduleUpdateResponseSchema>;
+export type ScheduleChangedMessage = z.infer<typeof ScheduleChangedMessageSchema>;
+export type SidebarStateChangedMessage = z.infer<typeof SidebarStateChangedMessageSchema>;
 export type LoopRunResponse = z.infer<typeof LoopRunResponseSchema>;
 export type LoopListResponse = z.infer<typeof LoopListResponseSchema>;
 export type LoopInspectResponse = z.infer<typeof LoopInspectResponseSchema>;

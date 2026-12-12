@@ -13,6 +13,7 @@ import { AttachmentLightbox, type ImageLightboxSource } from "@/components/attac
 import type { Theme } from "@/styles/theme";
 import { isWeb } from "@/constants/platform";
 import { density, resolveDensity } from "@/styles/density";
+import { MarkdownGalleryContext } from "./image-gallery-context";
 import { MarkdownBlockStack } from "./block-stack";
 import { WEB_RENDERERS } from "./renderers";
 import { createMarkdownStyles } from "./styles";
@@ -92,19 +93,23 @@ const MarkdownPart = memo(function MarkdownPart({
   const environment = useAssistantFileLinkEnvironment();
   const actions = useAssistantFileLinkActions();
   const forgeShorthand = useForgeShorthand();
-  const client =
-    imageContext.client ??
-    (environment.client?.readFile
-      ? { readFile: environment.client.readFile.bind(environment.client) }
-      : undefined);
-  const { markdown, imageSources, linkRecognition, linkSource } = useMarkdownSource(
+  const resolvedClient = useMemo(
+    () =>
+      imageContext.client ??
+      (environment.client?.readFile
+        ? { readFile: environment.client.readFile.bind(environment.client) }
+        : undefined),
+    [imageContext.client, environment.client],
+  );
+  const context = {
+    workspaceRoot: environment.workspaceRoot,
+    serverId: environment.serverId,
+    ...imageContext,
+    client: resolvedClient,
+  };
+  const { markdown, imageSources, linkRecognition, linkSource, galleries } = useMarkdownSource(
     text,
-    {
-      workspaceRoot: environment.workspaceRoot,
-      serverId: environment.serverId,
-      ...imageContext,
-      client,
-    },
+    context,
     { commandNames: commandHints?.names, forgeReferencePattern: forgeShorthand?.pattern },
   );
   const [image, setImage] = useState<ImageLightboxSource | null>(null);
@@ -127,6 +132,21 @@ const MarkdownPart = memo(function MarkdownPart({
     if (url !== PENDING_MARKDOWN_IMAGE) setImage({ type: "uri", uri: url });
   });
   const closeImage = useStableEvent(() => setImage(null));
+  const expand = useStableEvent((uri: string) => pressImage({ url: uri }));
+  const openOriginal = useStableEvent((url: string) => pressLink({ url, sourceType: "markdown" }));
+  const { workspaceRoot, serverId, filePath } = context;
+  const galleryContext = useMemo(
+    () => ({
+      workspaceRoot,
+      serverId,
+      filePath,
+      client: resolvedClient,
+      galleries,
+      expand,
+      openOriginal,
+    }),
+    [workspaceRoot, serverId, filePath, resolvedClient, galleries, expand, openOriginal],
+  );
   const segments = useMemo(
     () =>
       isWeb ? [{ kind: "markdown", id: "0", source: markdown }] : splitMermaidFences(markdown),
@@ -134,31 +154,33 @@ const MarkdownPart = memo(function MarkdownPart({
   );
   return (
     <MermaidStreamingContext.Provider value={streaming}>
-      <MarkdownBlockStack imageSources={imageSources}>
-        {segments.map((segment) =>
-          segment.kind === "mermaid" ? (
-            <MermaidFence key={`${segment.kind}:${segment.id}`} code={segment.source} />
-          ) : (
-            <ThemedMarkdown
-              key={`${segment.kind}:${segment.id}`}
-              markdown={segment.source}
-              uniProps={pickMarkdownStyle(compact, muted)}
-              flavor="github"
-              selectable={selectable}
-              md4cFlags={MD4C_FLAGS}
-              linkRecognition={linkRecognition}
-              enableTaskListItemToggle={false}
-              enableLinkPreview={false}
-              enableBlockContextMenu={false}
-              // JS reveal owns pacing; native fade animation is a separate experiment.
-              streamingAnimation={false}
-              onLinkPress={pressLink}
-              onImagePress={pressImage}
-              renderers={isWeb ? WEB_RENDERERS : undefined}
-            />
-          ),
-        )}
-      </MarkdownBlockStack>
+      <MarkdownGalleryContext.Provider value={galleryContext}>
+        <MarkdownBlockStack imageSources={imageSources}>
+          {segments.map((segment) =>
+            segment.kind === "mermaid" ? (
+              <MermaidFence key={`${segment.kind}:${segment.id}`} code={segment.source} />
+            ) : (
+              <ThemedMarkdown
+                key={`${segment.kind}:${segment.id}`}
+                markdown={segment.source}
+                uniProps={pickMarkdownStyle(compact, muted)}
+                flavor="github"
+                selectable={selectable}
+                md4cFlags={MD4C_FLAGS}
+                linkRecognition={linkRecognition}
+                enableTaskListItemToggle={false}
+                enableLinkPreview={false}
+                enableBlockContextMenu={false}
+                // JS reveal owns pacing; native fade animation is a separate experiment.
+                streamingAnimation={false}
+                onLinkPress={pressLink}
+                onImagePress={pressImage}
+                renderers={isWeb ? WEB_RENDERERS : undefined}
+              />
+            ),
+          )}
+        </MarkdownBlockStack>
+      </MarkdownGalleryContext.Provider>
       {image ? <AttachmentLightbox source={image} onClose={closeImage} /> : null}
     </MermaidStreamingContext.Provider>
   );

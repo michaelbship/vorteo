@@ -4247,6 +4247,9 @@ test("repo-shaped batching reconciles generated versions and every note while pr
     );
     expect(lock.version).toBe(manifest.version);
     expect(lock.packages["packages/client"].version).toBe(manifest.version);
+    // Rewrites keep key order; a reordered lockfile conflicted with every later release.
+    expect(Object.keys(lock)).toEqual(Object.keys(templateLock));
+    expect(Object.keys(manifest)).toEqual(Object.keys(templateRoot));
     expect(lock.packages[""].dependencies).toEqual(manifest.dependencies);
     expect(git("show", `${head}:web.txt`)).toBe("published");
     git("merge-base", "--is-ancestor", web, head);

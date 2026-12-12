@@ -89,6 +89,7 @@ export const AssistantForkMenu = memo(function AssistantForkMenu({
               accessibilityLabel={t("message.actions.forkMenu")}
               accessibilityRole="button"
               disabled={isLocked}
+              hitSlop={10}
               style={triggerStyle}
               testID={`${testID}-trigger`}
             >
@@ -142,6 +143,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   triggerSlot: {
     alignSelf: "center",
+    marginHorizontal: -theme.spacing[1],
   },
   tooltipText: {
     color: theme.colors.foreground,

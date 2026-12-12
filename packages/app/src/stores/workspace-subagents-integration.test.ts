@@ -139,7 +139,7 @@ afterEach(() => {
 });
 
 describe("workspace subagents integration", () => {
-  it("keeps an orphan readable when it arrives before its parent, then exposes it in the parent section", () => {
+  it("lists a child when its parent arrives without opening either thread", () => {
     const workspaceKey = buildWorkspaceTabPersistenceKey({
       serverId: SERVER_ID,
       workspaceId: WORKSPACE_ID,
@@ -160,16 +160,13 @@ describe("workspace subagents integration", () => {
 
     reconcileWorkspaceTabs(workspaceKey!, deriveVisibilityFromSession());
 
-    expect(getWorkspaceAgentTabIds(workspaceKey!)).toEqual(["agent_child-agent"]);
+    expect(getWorkspaceAgentTabIds(workspaceKey!)).toEqual([]);
 
     appendAgent(parent);
 
     reconcileWorkspaceTabs(workspaceKey!, deriveVisibilityFromSession());
 
-    expect(getWorkspaceAgentTabIds(workspaceKey!)).toEqual([
-      "agent_child-agent",
-      "agent_parent-agent",
-    ]);
+    expect(getWorkspaceAgentTabIds(workspaceKey!)).toEqual([]);
     expect(
       selectSubagentsForParent(
         useSessionStore.getState(),
@@ -182,7 +179,7 @@ describe("workspace subagents integration", () => {
     ).toEqual(["child-agent"]);
   });
 
-  it("moves a detached child out of the parent section and back into normal workspace tabs", () => {
+  it("removes a detached child from the parent section without opening a tab", () => {
     const workspaceKey = buildWorkspaceTabPersistenceKey({
       serverId: SERVER_ID,
       workspaceId: WORKSPACE_ID,
@@ -202,7 +199,7 @@ describe("workspace subagents integration", () => {
     initializeAgents([parent, child]);
     reconcileWorkspaceTabs(workspaceKey!, deriveVisibilityFromSession());
 
-    expect(getWorkspaceAgentTabIds(workspaceKey!)).toEqual(["agent_parent-agent"]);
+    expect(getWorkspaceAgentTabIds(workspaceKey!)).toEqual([]);
     expect(
       selectSubagentsForParent(
         useSessionStore.getState(),
@@ -217,10 +214,7 @@ describe("workspace subagents integration", () => {
     appendAgent(makeAgent({ ...child, labels: {} }));
     reconcileWorkspaceTabs(workspaceKey!, deriveVisibilityFromSession());
 
-    expect(getWorkspaceAgentTabIds(workspaceKey!)).toEqual([
-      "agent_parent-agent",
-      "agent_child-agent",
-    ]);
+    expect(getWorkspaceAgentTabIds(workspaceKey!)).toEqual([]);
     expect(
       selectSubagentsForParent(
         useSessionStore.getState(),
@@ -233,7 +227,7 @@ describe("workspace subagents integration", () => {
     ).toEqual([]);
   });
 
-  it("auto-opens a cross-workspace child while retaining it in the parent section", () => {
+  it("retains a cross-workspace child in the parent section without opening a tab", () => {
     const workspaceKey = buildWorkspaceTabPersistenceKey({
       serverId: SERVER_ID,
       workspaceId: WORKSPACE_ID,
@@ -266,9 +260,9 @@ describe("workspace subagents integration", () => {
     initializeAgents([parent, child]);
     reconcileWorkspaceTabs(workspaceKey!, deriveVisibilityFromSession());
 
-    expect(getWorkspaceAgentTabIds(workspaceKey!)).toEqual(["agent_child-agent"]);
+    expect(getWorkspaceAgentTabIds(workspaceKey!)).toEqual([]);
     const layout = useWorkspaceLayoutStore.getState().layoutByWorkspace[workspaceKey!];
-    expect(findPaneById(layout.root, layout.focusedPaneId)?.focusedTabId).toBe("agent_child-agent");
+    expect(findPaneById(layout.root, layout.focusedPaneId)?.focusedTabId).toBe(initialTab?.tabId);
     expect(
       selectSubagentsForParent(
         useSessionStore.getState(),

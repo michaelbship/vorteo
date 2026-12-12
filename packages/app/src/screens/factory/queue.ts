@@ -27,6 +27,7 @@ const QueueSchema = z.object({
         z.object({
           role: z.enum(["lead", "worker", "reviewer"]),
           agentId: z.string(),
+          serverId: z.string().nullable().optional(),
           status: z.string(),
         }),
       ),

@@ -325,24 +325,6 @@ export function buildWorkspaceTabMenuEntries(
   });
   if (tab.target.kind === "agent") {
     const { agentId } = tab.target;
-    if (input.onSendToFactory)
-      entries.push({
-        kind: "item",
-        key: "send-to-factory",
-        label: i18n.t("projectFactory.send"),
-        testID: `${menuTestIDBase}-send-to-factory`,
-        onSelect: () => {
-          void input.onSendToFactory?.();
-        },
-      });
-    if (input.onMakeForeman)
-      entries.push({
-        kind: "item",
-        key: "make-foreman",
-        label: i18n.t("projectFactory.makeForeman"),
-        testID: `${menuTestIDBase}-make-foreman`,
-        onSelect: () => input.onMakeForeman?.(),
-      });
     entries.push({
       kind: "item",
       key: "reload-agent",
