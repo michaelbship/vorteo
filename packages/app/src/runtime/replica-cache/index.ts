@@ -1100,28 +1100,75 @@ function rowDigest(row: ReplicaRow): RowDigest {
   return digest;
 }
 
-const TIMELINE_ITEM_TIME = '"timestamp":"';
-const TIMELINE_ITEM_KIND = '","kind":"';
+// Rows are immutable once materialized, so a write keeps the rank its timeline value gave.
+const timelineRecencyCache = new WeakMap<ReplicaRow, number>();
+
+/** When a stored timeline item happened; anything else ranks oldest. */
+function itemRecency(item: unknown): number {
+  if (typeof item !== "object" || item === null || !("timestamp" in item)) return 0;
+  if (typeof item.timestamp !== "string") return 0;
+  const time = Date.parse(item.timestamp);
+  return Number.isNaN(time) ? 0 : time;
+}
+
+/** The opening quote of the JSON string whose closing quote is at `end`, or -1. */
+function openingQuote(payload: string, end: number): number {
+  let index = end;
+  while (index > 0) {
+    index = payload.lastIndexOf('"', index - 1);
+    if (index < 0) return -1;
+    let backslashes = 0;
+    while (payload.charCodeAt(index - 1 - backslashes) === 0x5c) backslashes += 1;
+    // Inside a string every quote is escaped, so the first unescaped one opens it.
+    if (backslashes % 2 === 0) return index;
+  }
+  return -1;
+}
 
 /**
- * A timeline's eviction rank: when its newest stored item happened, read from the payload alone,
- * so a row ranks the same while this page runs as after a reload, whichever build wrote it.
- * Items are stored oldest first, each with its timestamp just before its kind; an item-less
- * timeline ranks oldest.
+ * A timeline's eviction rank: when the last element of its `items` array happened, the same value
+ * a write takes from the timeline it stores, so a row ranks the same while this page runs as after
+ * a reload, whichever build wrote it. `items` is a stored timeline's only array member, so it is
+ * the last array that closes one level inside the payload. Walks back to it, stepping over strings
+ * and counting nesting, and parses only its last element; raw JSON inside an item (tool input and
+ * output, metadata, plugin data) is nested deeper and cannot be taken for it. A malformed or
+ * item-less timeline ranks oldest.
  */
 function timelineRecency(payload: string): number {
-  for (
-    let index = payload.lastIndexOf(TIMELINE_ITEM_TIME);
-    index > 0;
-    index = payload.lastIndexOf(TIMELINE_ITEM_TIME, index - 1)
-  ) {
-    const start = index + TIMELINE_ITEM_TIME.length;
-    const end = payload.indexOf('"', start);
-    if (end < 0 || !payload.startsWith(TIMELINE_ITEM_KIND, end)) continue;
-    const time = Date.parse(payload.slice(start, end));
-    if (!Number.isNaN(time)) return time;
+  let close = payload.length - 1;
+  while (close >= 0 && /\s/.test(payload[close])) close -= 1;
+  if (payload[close] !== "}") return 0;
+  const itemsEnd = previousAtLevel(payload, close - 1, "]");
+  if (itemsEnd < 0) return 0;
+  const elementStart = previousAtLevel(payload, itemsEnd - 1, ",[") + 1;
+  if (elementStart <= 0) return 0;
+  try {
+    return itemRecency(JSON.parse(payload.slice(elementStart, itemsEnd)));
+  } catch {
+    return 0;
   }
-  return 0;
+}
+
+/**
+ * Walks back from `from` within one level of nesting, stepping over strings and nested values,
+ * to the nearest of the `stops` characters at that level; -1 when it leaves the level first.
+ */
+function previousAtLevel(payload: string, from: number, stops: string): number {
+  let depth = 0;
+  for (let index = from; index >= 0; index -= 1) {
+    const char = payload[index];
+    if (char === '"') {
+      index = openingQuote(payload, index);
+    } else if (depth === 0 && stops.includes(char)) {
+      return index;
+    } else if (char === "}" || char === "]") {
+      depth += 1;
+    } else if (char === "{" || char === "[") {
+      if (depth === 0) return -1;
+      depth -= 1;
+    }
+  }
+  return -1;
 }
 
 function isDirectoryRecord(key: Pick<ReplicaRowKey, "kind" | "id">): boolean {
@@ -1205,7 +1252,8 @@ function directoryRecordMatches(rows: readonly ReplicaRow[]): boolean {
 }
 
 function storedRowEntry(row: ReplicaRow, digest: RowDigest): StoredRowEntry {
-  const recency = row.kind === "timeline" ? timelineRecency(row.payload) : 0;
+  const recency =
+    row.kind === "timeline" ? (timelineRecencyCache.get(row) ?? timelineRecency(row.payload)) : 0;
   return { kind: row.kind, id: row.id, bytes: digest.bytes, hash: digest.hash, recency };
 }
 
@@ -1348,6 +1396,8 @@ function matchesReplicaRead(read: ReplicaRead, row: ReplicaRowKey): boolean {
 export class ReplicaCache {
   private readonly activeServerIds = new Set<string>();
   private readonly activeReads = new Set<ReplicaRead>();
+  // Per host, what lists the chats its viewer holds in memory.
+  private readonly timelinesInUse = new Map<string, () => Iterable<string>>();
   private readonly storedRows = new Map<string, Map<string, StoredRowEntry>>();
   private readonly hostBytes = new Map<string, number>();
   private readonly hostWriteOrder = new Map<string, true>();
@@ -1658,6 +1708,17 @@ export class ReplicaCache {
     this.schedulePersist();
   }
 
+  /**
+   * Keeps the timelines of the chats `list` names, those a host's viewer holds in memory, until
+   * every other timeline is evicted. Returns what stops it.
+   */
+  trackTimelinesInUse(serverId: string, list: () => Iterable<string>): () => void {
+    this.timelinesInUse.set(serverId, list);
+    return () => {
+      if (this.timelinesInUse.get(serverId) === list) this.timelinesInUse.delete(serverId);
+    };
+  }
+
   commitTimeline(serverId: string, agentId: string, timeline: CachedTimeline): void {
     if (!this.activeServerIds.has(serverId)) return;
     if (timeline.agentId !== agentId) throw new Error("Timeline cache key does not match payload");
@@ -1922,10 +1983,14 @@ export class ReplicaCache {
       case "project":
         value = serializeProject(upsert.value);
         break;
-      case "timeline":
-        value = serializeTimeline(upsert.value);
-        if (!value) return null;
-        break;
+      case "timeline": {
+        const timeline = serializeTimeline(upsert.value);
+        if (!timeline) return null;
+        const { serverId, kind, id } = upsert;
+        const row = { serverId, kind, id, payload: JSON.stringify(timeline) };
+        timelineRecencyCache.set(row, itemRecency(timeline.items.at(-1)));
+        return row;
+      }
       case "checkpoint":
         value = serializeDirectoryCheckpoint(upsert.value);
         break;
@@ -2261,22 +2326,24 @@ export class ReplicaCache {
     projectedTotal: number,
     evictedTimelines: Map<string, ReplicaRowKey>,
   ): number {
-    const timelines: Array<{ serverId: string; row: StoredRowEntry; reading: boolean }> = [];
+    const timelines: Array<{ serverId: string; row: StoredRowEntry; spared: boolean }> = [];
     const reads = [...this.activeReads];
     for (const serverId of projectedBytes.keys()) {
       const rows = projectedRows.get(serverId) ?? this.storedRows.get(serverId);
+      const inUse = new Set(this.timelinesInUse.get(serverId)?.() ?? []);
       for (const row of rows?.values() ?? []) {
         if (row.kind !== "timeline") continue;
         const key = { serverId, kind: row.kind, id: row.id };
-        const reading = reads.some((read) => matchesReplicaRead(read, key));
-        timelines.push({ serverId, row, reading });
+        const spared = inUse.has(row.id) || reads.some((read) => matchesReplicaRead(read, key));
+        timelines.push({ serverId, row, spared });
       }
     }
-    // A timeline a read is waiting for goes last: the read flushes this write first. Ties rank by
-    // key, so the order depends only on what the rows hold.
+    // A timeline a read is waiting for goes last, since the read flushes this write first, and so
+    // does a chat on screen or held in memory, which may have been last active long ago. Ties
+    // rank by key, so the order depends only on what the rows hold.
     timelines.sort(
       (left, right) =>
-        Number(left.reading) - Number(right.reading) ||
+        Number(left.spared) - Number(right.spared) ||
         left.row.recency - right.row.recency ||
         compareIds(left.serverId, right.serverId) ||
         compareIds(left.row.id, right.row.id),

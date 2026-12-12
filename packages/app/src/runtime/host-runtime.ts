@@ -2952,6 +2952,7 @@ export class HostRuntimeStore {
       replica,
       replaceDemandedAgentIds: (agentIds) => directory.setAgentRouteDemand(agentIds),
       ports,
+      trackTimelinesInUse: (list) => this.replicaCache.trackTimelinesInUse(serverId, list),
     });
   }
 

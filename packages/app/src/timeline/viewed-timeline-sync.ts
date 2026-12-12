@@ -486,6 +486,8 @@ export function createViewedTimelineOwner(input: {
   replica: TimelineReplica;
   replaceDemandedAgentIds: (agentIds: string[]) => void;
   ports: ViewedTimelineOwnerPorts;
+  /** Reports the chats whose timelines this owner holds; returns what stops the reports. */
+  trackTimelinesInUse?: (list: () => Iterable<string>) => () => void;
 }): ViewedTimelineOwner {
   const forcedTailReplacements = new Set<string>();
   // Late events and pages for a released chat would rebuild a partial timeline; the chat
@@ -553,6 +555,9 @@ export function createViewedTimelineOwner(input: {
     onCatchUpEnded: (agentId) =>
       useCreateFlowStore.getState().clearByAgent({ serverId: input.serverId, agentId }),
   });
+  const stopTrackingTimelines = input.trackTimelinesInUse?.(() =>
+    sync.listLoadedTimelines().map((chat) => chat.agentId),
+  );
   const streamQueue = createSessionAgentStreamReducerQueue({
     serverId: input.serverId,
     setAgentStreamState: (...args) => useSessionStore.getState().setAgentStreamState(...args),
@@ -646,6 +651,7 @@ export function createViewedTimelineOwner(input: {
       if (retentionTimer) clearInterval(retentionTimer);
       streamQueue.dispose({ flush: true });
       sync.dispose();
+      stopTrackingTimelines?.();
     },
   };
 }

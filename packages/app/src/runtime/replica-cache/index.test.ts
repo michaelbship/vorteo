@@ -1940,3 +1940,146 @@ describe("agent cursor", () => {
     expect(restored.agentResume?.agents.get("agent-2")?.title).toBe("42");
   });
 });
+
+describe("timeline recency", () => {
+  const at = (minute: number) => `2026-07-18T08:${String(minute).padStart(2, "0")}:00.000Z`;
+  const chat = (agentId: string, fill: string, minute: number, extra: StreamItem[] = []) => {
+    const items: StreamItem[] = [
+      {
+        ...timelineItem(fill.repeat(2_000)),
+        id: `${agentId}-m`,
+        timestamp: new Date(at(minute)),
+        timelineCursor: { epoch: "epoch-1", seq: 12 },
+      },
+      ...extra,
+    ];
+    return { agentId, items, range: null, hasOlder: false };
+  };
+  // A finished MCP tool call whose structured output holds an event record.
+  const toolCall = (minute: number, output: unknown): StreamItem => ({
+    kind: "tool_call",
+    id: "call-1",
+    timestamp: new Date(at(minute)),
+    timelineCursor: { epoch: "epoch-1", seq: 13 },
+    payload: {
+      source: "agent",
+      data: {
+        provider: "codex",
+        callId: "call-1",
+        name: "calendar.list",
+        status: "completed",
+        error: null,
+        detail: { type: "unknown", input: { q: "next" }, output },
+      },
+    },
+  });
+  const pluginItem = (minute: number, data: unknown): StreamItem =>
+    ({
+      kind: "plugin",
+      id: "reports/r/1",
+      pluginId: "reports",
+      pluginItemId: "r/1",
+      itemKind: "report",
+      version: 1,
+      data,
+      timestamp: new Date(at(minute)),
+      timelineCursor: { epoch: "epoch-1", seq: 13 },
+    }) as StreamItem;
+
+  async function twoChatBudget(): Promise<number> {
+    const sizing = new MemoryStorage();
+    const sizer = createCache(sizing);
+    sizer.commitTimeline(SERVER_ID, "sizing", chat("sizing", "s", 0, [toolCall(0, { q: 1 })]));
+    await sizer.flush();
+    const one = storedBytes(sizing);
+    return one * 2 + Math.floor(one / 2);
+  }
+
+  async function survivors(idleExtra: StreamItem[]): Promise<string[]> {
+    const maxBytes = await twoChatBudget();
+    const storage = new MemoryStorage();
+    const cache = createCache(storage, maxBytes);
+    // idle: last active at minute 1. busy: minute 2. newest: minute 3. Expected: idle evicted.
+    cache.commitTimeline(SERVER_ID, "idle", chat("idle", "i", 1, idleExtra));
+    await cache.flush();
+    cache.commitTimeline(SERVER_ID, "busy", chat("busy", "b", 2, [toolCall(2, { ok: true })]));
+    await cache.flush();
+    cache.commitTimeline(SERVER_ID, "newest", chat("newest", "n", 3, [toolCall(3, { ok: 1 })]));
+    await cache.flush();
+    const kept: string[] = [];
+    for (const id of ["idle", "busy", "newest"]) {
+      if (await cache.readTimeline(SERVER_ID, id)) kept.push(id);
+    }
+    return kept;
+  }
+
+  it("ranks by the chat's own newest item, not a timestamp inside tool output", async () => {
+    const output = { events: [{ timestamp: "2099-01-01T00:00:00.000Z", kind: "meeting" }] };
+    expect(await survivors([toolCall(1, output)])).toEqual(["busy", "newest"]);
+  });
+
+  it("ranks by the chat's own newest item, not a timestamp inside plugin data", async () => {
+    const data = { last: { timestamp: "2099-01-01T00:00:00.000Z", kind: "deploy" } };
+    expect(await survivors([pluginItem(1, data)])).toEqual(["busy", "newest"]);
+  });
+
+  it("an old timestamp inside the busy chat's tool output does not make it evict first", async () => {
+    const maxBytes = await twoChatBudget();
+    const storage = new MemoryStorage();
+    const cache = createCache(storage, maxBytes);
+    cache.commitTimeline(SERVER_ID, "idle", chat("idle", "i", 1, [toolCall(1, { a: 1 })]));
+    await cache.flush();
+    const old = { timestamp: "2001-01-01T00:00:00.000Z", kind: "commit" };
+    cache.commitTimeline(SERVER_ID, "busy", chat("busy", "b", 5, [toolCall(5, old)]));
+    await cache.flush();
+    cache.commitTimeline(SERVER_ID, "newest", chat("newest", "n", 6, [toolCall(6, { a: 2 })]));
+    await cache.flush();
+    expect(await cache.readTimeline(SERVER_ID, "busy")).toBeDefined();
+    expect(await cache.readTimeline(SERVER_ID, "idle")).toBeUndefined();
+  });
+
+  it("without a nested timestamp the idle chat is evicted", async () => {
+    expect(await survivors([toolCall(1, { ok: true })])).toEqual(["busy", "newest"]);
+  });
+
+  it("text that merely quotes a timestamp cannot fool the rank (escaped)", async () => {
+    const quoted: StreamItem = {
+      ...timelineItem('{"timestamp":"2099-01-01T00:00:00.000Z","kind":"x"}'),
+      id: "q",
+      timestamp: new Date(at(1)),
+      timelineCursor: { epoch: "epoch-1", seq: 13 },
+    };
+    expect(await survivors([quoted])).toEqual(["busy", "newest"]);
+  });
+
+  it("ranks a reloaded row by its own newest item, as the write did", async () => {
+    const maxBytes = await twoChatBudget();
+    const storage = new MemoryStorage();
+    const writer = createCache(storage, maxBytes);
+    const output = { events: [{ timestamp: "2099-01-01T00:00:00.000Z", kind: "meeting" }] };
+    writer.commitTimeline(SERVER_ID, "idle", chat("idle", "i", 1, [toolCall(1, output)]));
+    writer.commitTimeline(SERVER_ID, "busy", chat("busy", "b", 2, [toolCall(2, { ok: true })]));
+    await writer.flush();
+    const reloaded = createCache(storage, maxBytes);
+    reloaded.commitTimeline(SERVER_ID, "newest", chat("newest", "n", 3, [toolCall(3, { ok: 1 })]));
+    await reloaded.flush();
+    expect(await reloaded.readTimeline(SERVER_ID, "idle")).toBeUndefined();
+    expect(await reloaded.readTimeline(SERVER_ID, "busy")).toBeDefined();
+  });
+
+  it("keeps a chat in use through the write that commits it and evicts an older idle chat", async () => {
+    const maxBytes = await twoChatBudget();
+    const storage = new MemoryStorage();
+    const cache = createCache(storage, maxBytes);
+    cache.trackTimelinesInUse(SERVER_ID, () => ["opened"]);
+    cache.commitTimeline(SERVER_ID, "a", chat("a", "a", 10, [toolCall(10, { a: 1 })]));
+    cache.commitTimeline(SERVER_ID, "b", chat("b", "b", 11, [toolCall(11, { a: 1 })]));
+    await cache.flush();
+    // The user opens a chat last active long ago; it is fetched from the daemon and committed.
+    cache.commitTimeline(SERVER_ID, "opened", chat("opened", "o", 1, [toolCall(1, { a: 1 })]));
+    await cache.flush();
+    expect(await cache.readTimeline(SERVER_ID, "opened")).toBeDefined();
+    expect(await cache.readTimeline(SERVER_ID, "a")).toBeUndefined();
+    expect(await cache.readTimeline(SERVER_ID, "b")).toBeDefined();
+  });
+});
