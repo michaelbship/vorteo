@@ -21,6 +21,9 @@ import {
 import { expect, test, vi, onTestFinished } from "vitest";
 
 import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { createServer as createHttpServer } from "node:http";
+import { buildProviderRegistry } from "./provider-registry.js";
 
 import {
   mkdirSync,
@@ -4370,6 +4373,67 @@ test("listDraftCommands uses explicit model config without default model fetchin
       model: "gpt-5.4",
     },
   ]);
+});
+
+test("listDraftCommands gets OpenCode commands from the registry client without creating a session", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-opencode-draft-"));
+  const requests: string[] = [];
+  const responses = new Map<string, unknown>([
+    ["/api/info", { version: "2.0.10", pid: 1, urls: [], paths: { tmp: workdir } }],
+    ["/api/plugin", { data: [{ id: "fixture", state: { status: "active" } }] }],
+    ["/api/command", { data: [{ name: "review", description: "Review changes" }] }],
+    ["/api/skill", { data: [] }],
+  ]);
+  const server = createHttpServer((request, response) => {
+    const path = new URL(request.url ?? "/", "http://127.0.0.1").pathname;
+    requests.push(`${request.method} ${path}`);
+    const payload = request.method === "GET" ? responses.get(path) : undefined;
+    response.writeHead(payload === undefined ? 404 : 200, { "Content-Type": "application/json" });
+    response.end(JSON.stringify(payload ?? {}));
+  });
+  onTestFinished(async () => {
+    await new Promise<void>((resolve) => {
+      server.close(() => resolve());
+      server.closeAllConnections();
+    });
+    rmSync(workdir, { recursive: true, force: true });
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("Missing OpenCode fixture port");
+  const client = buildProviderRegistry(logger, {
+    runtimeSettings: {
+      opencode: {
+        env: {
+          PASEO_OPENCODE_SERVER_URL: `http://127.0.0.1:${address.port}`,
+          PASEO_OPENCODE_SERVER_PASSWORD: "",
+        },
+      },
+    },
+  }).opencode.createClient(logger);
+  onTestFinished(() => client.shutdown?.());
+  const manager = new AgentManager({
+    clients: { opencode: client },
+    registry: new AgentStorage(join(workdir, "agents"), logger),
+    logger,
+  });
+
+  const commands = await manager
+    .listDraftCommands({ provider: "opencode", cwd: workdir, model: "fixture/model" })
+    .catch((error: unknown) => error);
+  expect(requests.toSorted()).toEqual([
+    "GET /api/command",
+    "GET /api/info",
+    "GET /api/plugin",
+    "GET /api/skill",
+  ]);
+  expect(commands).toContainEqual({
+    name: "review",
+    description: "Review changes",
+    argumentHint: "",
+    kind: "command",
+  });
 });
 
 test("listDraftSkillCatalog reads skills and built-in skills from one draft session", async () => {
