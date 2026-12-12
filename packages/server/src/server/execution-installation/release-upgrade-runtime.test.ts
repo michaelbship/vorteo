@@ -180,6 +180,33 @@ posixTest("an installation from before the installer offers upgrades, which adop
   expect(status.detail).toContain("predates the one-command installer");
 });
 
+posixTest(
+  "reports the installed Host version the update check reads, however it was installed",
+  () => {
+    const legacy = legacyInstallation();
+    const commit = "2".repeat(40);
+    const installed = path.join(root, "releases", commit);
+    touch(path.join(installed, ".installer-release.json"), JSON.stringify({ revision: commit }));
+    touch(
+      path.join(installed, "package.json"),
+      JSON.stringify({ name: "x", version: "26.12.700" }),
+    );
+    const link = path.join(root, "releases", "host-current");
+    symlinkSync(installed, link);
+    legacy.config.deployment = {
+      installRoot: root,
+      sourceDirectory: path.join(root, "source"),
+      hostHome: path.join(root, "state", "host"),
+      hostReleaseLink: link,
+    } as InstallationConfig["deployment"];
+    expect(runtime([], legacy).upgradeStatus().current).toEqual({
+      sourceCommit: commit,
+      release: null,
+      version: "26.12.700",
+    });
+  },
+);
+
 test("the coordinator update is unavailable while the service starts a fixed release", () => {
   const legacy = legacyInstallation();
   const link = path.join(root, "releases", "coordinator-current");
