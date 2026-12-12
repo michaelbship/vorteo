@@ -32,6 +32,36 @@ export const en = {
   },
   projectFactory: {
     lean: {
+      prsPerBeta: "Pull requests per beta",
+      capacity: "Maximum simultaneous Builders",
+      capacityHint: "Applies to new issue work in this project on this Host (1–32).",
+      capacityReadOnly: "This Host does not offer capacity editing.",
+
+      policyPrimary: "Primary machine",
+      policyPrimaryHint: "Changes the primary for every configured lane, including pinned lanes.",
+      policyBuilder: "Builder provider",
+      policyBuilderHint: "Choose a provider type for new builds.",
+      policyScratch: "Scratch projects use one account for all three roles.",
+      policyChanges: "Proposed changes",
+      policyInvalid: "Check the policy JSON. Use one primary machine and one Builder provider.",
+      policyStale:
+        "The policy changed or could not be refreshed. Copy your edits, then close and reopen the editor.",
+      policyUnavailable: "{{name}} (unavailable locally)",
+      pendingBeta: "Pending beta",
+      betaWindow: "Earliest delivery {{time}}",
+      betaHeld: "On hold",
+      holdBeta: "Hold beta",
+      holdBetaHint: "Holding cancels this run. A later batch can queue a new beta.",
+      confirmHoldBeta: "Cancel this beta run",
+      holdingBeta: "Canceling…",
+      betaCancelled: "Beta run canceled.",
+      unlockBeta: "Unlock installation controls to hold this beta.",
+
+      editPolicy: "Edit Factory policy",
+      proposePolicy: "Propose policy change",
+      policyScope:
+        "Changes apply to every enrolled Host after the pull request merges into {{branch}}.",
+
       privateFollowUps: {
         title: "Private follow-ups",
         locked: "Unlock installation owner controls to see findings reviewers kept private.",
@@ -148,7 +178,7 @@ export const en = {
       },
     },
     overview: "Factory Overview",
-    projectHeading: "{{project}} Factory",
+    projectHeading: "Factory: {{project}}",
     overviewHost: "Factory Overview ({{host}})",
     unknownHost: "Environment",
     turnOnHint: "Open the project menu and choose Turn on Factory to get started.",

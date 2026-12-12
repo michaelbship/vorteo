@@ -1,16 +1,16 @@
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { LayoutChangeEvent } from "react-native";
 import { create } from "zustand";
 
 /**
- * Whether the sidebar's scrolling list fills its space down to the footer block. The footer's
- * top rule separates the two only when they meet; a short list leaves open space instead.
+ * Whether the sidebar's scrolling list overflows its viewport and scrolls underneath the footer
+ * block. A horizontal cut line is drawn at the top of the footer block only when true.
  */
 export const useSidebarListReach = create<{
   reaches: boolean;
   setReaches: (reaches: boolean) => void;
 }>((set) => ({
-  reaches: true,
+  reaches: false,
   setReaches: (reaches) => set((state) => (state.reaches === reaches ? state : { reaches })),
 }));
 
@@ -23,8 +23,8 @@ export function useSidebarListReachReporter(forward?: (width: number, height: nu
   const sizes = useRef({ viewport: 0, content: 0 });
   const update = useCallback(() => {
     const { viewport, content } = sizes.current;
-    // Until both are measured, keep the rule: hiding it first would flash on load.
-    setReaches(viewport === 0 || content === 0 || content >= viewport - 1);
+    // Draw the cut line only when the list genuinely overflows and scrolls underneath the footer.
+    setReaches(viewport > 0 && content > viewport + 1);
   }, [setReaches]);
   const onLayout = useCallback(
     (event: LayoutChangeEvent) => {
@@ -41,7 +41,35 @@ export function useSidebarListReachReporter(forward?: (width: number, height: nu
     },
     [forward, update],
   );
-  // Another list, or none, may take its place; the rule's default is to show.
-  useEffect(() => () => setReaches(true), [setReaches]);
+  useEffect(() => () => setReaches(false), [setReaches]);
   return { onLayout, onContentSizeChange };
+}
+
+/** Local scroll-overflow tracker for an independent sidebar scroll region (such as Settings). */
+export function useScrollOverflow(): {
+  overflows: boolean;
+  onLayout: (event: LayoutChangeEvent) => void;
+  onContentSizeChange: (width: number, height: number) => void;
+} {
+  const [overflows, setOverflows] = useState(false);
+  const sizes = useRef({ viewport: 0, content: 0 });
+  const update = useCallback(() => {
+    const { viewport, content } = sizes.current;
+    setOverflows(viewport > 0 && content > viewport + 1);
+  }, []);
+  const onLayout = useCallback(
+    (event: LayoutChangeEvent) => {
+      sizes.current.viewport = event.nativeEvent.layout.height;
+      update();
+    },
+    [update],
+  );
+  const onContentSizeChange = useCallback(
+    (_width: number, height: number) => {
+      sizes.current.content = height;
+      update();
+    },
+    [update],
+  );
+  return { overflows, onLayout, onContentSizeChange };
 }

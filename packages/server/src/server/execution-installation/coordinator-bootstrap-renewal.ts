@@ -1,3 +1,4 @@
+import { readDevEnvironmentRecord } from "./dev-environment-state.js";
 import { REVIEWED_CONFIGURATION_SETTINGS } from "@getpaseo/protocol/coordinator-configuration-settings";
 import { performance } from "node:perf_hooks";
 import { createHash } from "node:crypto";
@@ -310,9 +311,13 @@ async function readRenewalAuthority(input: RenewalInput) {
   const admission = BootstrapAdmissionSetupSchema.parse(
     readPrivateBootstrapConfiguration(input.setup.admissionSetupFile, uid),
   );
+  const anchor = readBootstrapHostBinding(admission.configurationFile, input.setup.daemonId);
+  if (readDevEnvironmentRecord(anchor.stateDirectory, anchor.binding.installationId))
+    throw new BootstrapRequestConflict(
+      "The owner disabled this Dev container's bootstrap admission.",
+    );
   const roots = await (input.ports?.writableMountRoots?.() ??
     inspectBootstrapWritableMountRoots(admission));
-  const anchor = readBootstrapHostBinding(admission.configurationFile, input.setup.daemonId);
   readCompatibleJournal(anchor.stateDirectory);
   const records = new FileBootstrapRequestJournal(anchor.stateDirectory).read();
   if (input.dispatchedRequest) {
@@ -1146,6 +1151,9 @@ export async function verifyHistoricalRenewal(setup: RunnerSetup) {
   await verifyRenewalEvidence({ setup, watchdog: true, historical: true });
 }
 
+/** How long the isolated reader of a retained verification may run before it is killed. */
+export const RETAINED_VERIFICATION_TIMEOUT_MS = 120_000;
+
 /** Watchdogs reconstruct from their retained canonical runtime and exact request,
  * never from a later Host selection. Original setup/admission remain untouched. */
 export async function verifyRetainedRenewal(
@@ -1154,6 +1162,8 @@ export async function verifyRetainedRenewal(
   watchdog = false,
   /** False only where the caller digests the runtime at its own custody boundaries. */
   digestRuntime = true,
+  /** The reader's limit. No caller in the product passes one; a test of the limit itself does. */
+  readerTimeoutMs = RETAINED_VERIFICATION_TIMEOUT_MS,
 ) {
   // Repeated verification in the native executor has left an unresolved wait
   // with no active I/O. A fresh reader preserves every check and bounds failure;
@@ -1163,7 +1173,7 @@ export async function verifyRetainedRenewal(
     process.argv[1] === nativeRunner &&
     ["executor", "watchdog", "boot-watchdog"].includes(process.argv[3])
   ) {
-    await verifyRetainedRenewalInChild(setup, request, watchdog, digestRuntime);
+    await verifyRetainedRenewalInChild(setup, request, watchdog, digestRuntime, readerTimeoutMs);
     return;
   }
   await verifyRenewalEvidence({ setup, request, watchdog, historical: false, digestRuntime });
@@ -1174,7 +1184,15 @@ async function verifyRetainedRenewalInChild(
   request: CoordinatorBootstrapRequest | undefined,
   watchdog: boolean,
   digestRuntime: boolean,
+  readerTimeoutMs: number,
 ): Promise<void> {
+  // The limit only bounds the reader; a caller cannot use it to wait longer than the default.
+  if (
+    !Number.isInteger(readerTimeoutMs) ||
+    readerTimeoutMs < 1 ||
+    readerTimeoutMs > RETAINED_VERIFICATION_TIMEOUT_MS
+  )
+    throw new BootstrapRequestConflict("Retained verification limit is invalid");
   const payload = JSON.stringify({ setup, request, watchdog, digestRuntime });
   if (Buffer.byteLength(payload) > 1024 * 1024)
     throw new BootstrapRequestConflict("Retained verification input exceeds its bound");
@@ -1196,7 +1214,7 @@ process.stdout.write("verified:" + createHash("sha256").update(bytes).digest("he
     const child = spawn(setup.node.path, ["--input-type=module", "--eval", source], {
       env: { PATH: "/usr/bin:/bin", HOME: process.env.HOME },
       stdio: ["pipe", "pipe", "ignore"],
-      timeout: 120_000,
+      timeout: readerTimeoutMs,
       // This isolated reader holds no lifecycle lock or effect authority. Its
       // timeout must terminate even when graceful signals cannot make progress.
       killSignal: "SIGKILL",

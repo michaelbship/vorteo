@@ -655,6 +655,7 @@ test("atomically creates the Host work branch and fences a stale publisher after
     git(["-C", a, "push", "--quiet", "origin", `${baseSha}:refs/heads/main`]);
     let now = Date.parse("2026-11-27T12:00:00Z");
     let approvedBase = baseSha;
+    let defaultHead = baseSha;
     const storeFor = (cwd: string) =>
       createGitClaimStore({
         cwd,
@@ -668,7 +669,7 @@ test("atomically creates the Host work branch and fences a stale publisher after
         installation,
         refs: storeFor(cwd),
         now: () => new Date(now),
-        prepare: async () => ({ brief: "fixture", checkedHeadSha: null, workBase: baseSha }),
+        prepare: async () => ({ brief: "fixture", checkedHeadSha: null, workBase: defaultHead }),
         readWorkHead: async (issue) => workHead(issue),
         verifyWorkBase: async (_issue, candidate) => candidate === approvedBase,
         ensureWorkBranch: async () => {
@@ -710,6 +711,24 @@ test("atomically creates the Host work branch and fences a stale publisher after
     expect(workHead(4)).toBe(baseSha);
     expect((await primary.readClaim(4))!.record.generation).toBe(seen.record.generation);
     await peer.readClaim(3);
+
+    // A pristine branch advances with its claim, through the real atomic Git transport.
+    const nextBase = git(["-C", a, "commit-tree", tree, "-p", baseSha, "-m", "trunk"]);
+    git(["-C", a, "push", "--quiet", "origin", nextBase + ":refs/heads/main"]);
+    approvedBase = defaultHead = nextBase;
+    const nextGeneration = "5c53198d-6a07-4b47-b320-66f8d08a9934";
+    await winner.advanceUnstartedBase!(
+      4,
+      { from: baseSha, to: nextBase, generation: seen.record.generation, nextGeneration },
+      async () => {},
+    );
+    expect(workHead(4)).toBe(nextBase);
+    expect((await winner.readClaim(4))?.record).toMatchObject({
+      workBase: nextBase,
+      generation: nextGeneration,
+      submission: null,
+    });
+    approvedBase = defaultHead = baseSha;
 
     // A second writer takes ownership during the publisher's final authorization window.
     await expect(
@@ -822,4 +841,6 @@ exec /usr/bin/git-receive-pack "$@"
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
-}, 15_000);
+  // This test starts git more than 200 times and takes about 11 s on an idle machine, so 15 s is
+  // missed whenever the machine is busy.
+}, 60_000);

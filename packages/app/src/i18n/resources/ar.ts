@@ -6,6 +6,28 @@ export const ar: TranslationResources = {
   previewStatus: previewStatus.ar,
   projectFactory: {
     ...en.projectFactory,
+    lean: {
+      ...en.projectFactory.lean,
+      policyPrimary: "الجهاز الرئيسي",
+      policyPrimaryHint: "يغيّر الجهاز الرئيسي لكل المسارات المحددة، بما فيها المسارات المثبّتة.",
+      policyBuilder: "مزوّد البناء",
+      policyBuilderHint: "اختر نوع المزوّد لعمليات البناء الجديدة.",
+      policyScratch: "تستخدم المشاريع التجريبية حسابًا واحدًا للأدوار الثلاثة.",
+      policyChanges: "التغييرات المقترحة",
+      policyInvalid: "راجع ملف السياسة بصيغة JSON. حدّد جهازًا رئيسيًا واحدًا ومزوّد بناء واحدًا.",
+      policyStale: "تغيّرت السياسة أو تعذّر تحديثها. انسخ تعديلاتك ثم أغلق المحرّر وافتحه مجددًا.",
+      policyUnavailable: "{{name}} (غير متاح محليًا)",
+      pendingBeta: "إصدار تجريبي قيد الانتظار",
+      betaWindow: "أقرب موعد للتسليم {{time}}",
+      betaHeld: "معلّق",
+      holdBeta: "إيقاف الإصدار التجريبي",
+      holdBetaHint:
+        "يؤدي الإيقاف إلى إلغاء هذه العملية. يمكن لدفعة لاحقة إضافة إصدار تجريبي جديد إلى قائمة الانتظار.",
+      confirmHoldBeta: "إلغاء عملية الإصدار التجريبي هذه",
+      holdingBeta: "جارٍ الإلغاء…",
+      betaCancelled: "أُلغيت عملية الإصدار التجريبي.",
+      unlockBeta: "افتح قفل عناصر التحكم في التثبيت لإيقاف هذا الإصدار التجريبي.",
+    },
     releases: {
       ...en.projectFactory.releases,
       recipeGrant: {

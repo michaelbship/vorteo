@@ -13,6 +13,7 @@ export interface AgentInputSubmitActionInput<TAttachment> {
   isAgentRunning: boolean;
   canSubmit: boolean;
   queueMessage: (input: { message: string; attachments: TAttachment[] }) => void | Promise<void>;
+  queueHeldMessage?: (input: { message: string; attachments: TAttachment[] }) => Promise<void>;
   submitMessage: (input: { message: string; attachments: TAttachment[] }) => Promise<void>;
   clearDraft: (lifecycle: "sent" | "abandoned") => void;
   setUserInput: (text: string) => void;
@@ -61,10 +62,10 @@ export async function submitAgentInput<TAttachment>(
   input.setIsProcessing(true);
 
   try {
-    await input.submitMessage({ message: trimmedMessage, attachments });
-    input.clearDraft("sent");
+    const result = await sendOrQueueHeldMessage(input, trimmedMessage);
+    if (result === "submitted") input.clearDraft("sent");
     input.setIsProcessing(false);
-    return "submitted";
+    return result;
   } catch (error) {
     input.onSubmitError?.(error);
     if (shouldClearOnSubmit) {
@@ -79,6 +80,24 @@ export async function submitAgentInput<TAttachment>(
     reportSendFailure(input, error);
     input.setIsProcessing(false);
     return "failed";
+  }
+}
+
+async function sendOrQueueHeldMessage<TAttachment>(
+  input: AgentInputSubmitActionInput<TAttachment>,
+  message: string,
+): Promise<"submitted" | "queued"> {
+  const payload = { message, attachments: input.attachments };
+  try {
+    await input.submitMessage(payload);
+    return "submitted";
+  } catch (error) {
+    if (!input.queueHeldMessage || !(error instanceof Error)) throw error;
+    const held =
+      "code" in error ? error.code === "restart_hold" : isRestartHoldRefusal(error.message);
+    if (!held) throw error;
+    await input.queueHeldMessage(payload);
+    return "queued";
   }
 }
 
@@ -124,11 +143,7 @@ function reportSendFailure<TAttachment>(
   );
 }
 
-/**
- * Whether a send error is the daemon's restart-hold refusal. STOPGAP (#720): the send response
- * does not carry the error code yet, so this matches the daemon's RestartHoldError text; switch
- * to `errorCode === "restart_hold"` once the response carries it.
- */
+/** Older daemons report a restart hold using only its message. */
 export function isRestartHoldRefusal(message: string): boolean {
   return message.startsWith("A restart is waiting for current turns to finish.");
 }
