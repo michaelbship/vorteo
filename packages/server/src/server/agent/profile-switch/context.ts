@@ -404,7 +404,7 @@ export function readCarriedInstructions(systemPrompt: string | undefined): strin
   return start < 0 ? undefined : systemPrompt.slice(start);
 }
 
-/** A new worker session replaces its old handoff while keeping its standing prompt. */
+/** A replacement session keeps the standing prompt and replaces earlier handoffs. */
 export function workerStandingInstructions(prompt: string | undefined): string | undefined {
   while (prompt) {
     const start = handoffStart(prompt);
