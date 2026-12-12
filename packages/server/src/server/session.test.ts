@@ -21,6 +21,7 @@ import {
 import { tmpdir } from "os";
 import { basename, join, resolve as resolvePath } from "path";
 import pino from "pino";
+import { NativeSessionBusyError } from "./agent/native-session-busy.js";
 import { afterEach, describe, expect, test, vi } from "vitest";
 
 import {
@@ -181,6 +182,154 @@ test("cancel_agent_request reports refusal only through its response", async () 
       },
     },
   ]);
+});
+
+test("a send refused for a held native session carries the refusal; a service cannot copy", async () => {
+  const agentId = "22222222-2222-4222-8222-222222222222";
+  const record = {
+    id: agentId,
+    provider: "codex",
+    cwd: "/tmp",
+    createdAt: "2026-12-07T00:00:00.000Z",
+    updatedAt: "2026-12-07T00:00:00.000Z",
+    lastActivityAt: "2026-12-07T00:00:00.000Z",
+    lastUserMessageAt: null,
+    title: null,
+    labels: {},
+    lastStatus: "closed",
+    lastModeId: null,
+    config: {},
+    persistence: { provider: "codex", sessionId: "held-thread" },
+    archivedAt: null,
+  };
+  let copied = false;
+  const continueInNativeCopy = vi.fn(async () => {
+    copied = true;
+  });
+  const agentManager = {
+    getAgent: vi.fn(() => (copied ? { id: agentId, provider: "codex" } : null)),
+    needsTimelineHydration: vi.fn(() => false),
+    hasCompleteRetainedTimeline: vi.fn(() => false),
+    fetchSavedTimeline: vi.fn(async () => ({
+      epoch: "saved",
+      reset: false,
+      staleCursor: false,
+      gap: false,
+      window: { minSeq: 0, maxSeq: 0, nextSeq: 1 },
+      startSeq: null,
+      endSeq: null,
+      hasOlder: false,
+      hasNewer: false,
+      rows: [],
+    })),
+    waitForAgentClose: vi.fn(async () => undefined),
+    getRetiredInternalAgent: vi.fn(() => null),
+    getRegisteredProviderIds: vi.fn(() => ["codex"]),
+    resumeAgentFromPersistence: vi.fn(async () => {
+      throw new NativeSessionBusyError({
+        provider: "codex",
+        sessionId: "held-thread",
+        holder: { kind: "chatgpt_desktop" },
+        canContinueInCopy: true,
+      });
+    }),
+    continueInNativeCopy,
+  };
+  const agentStorage = { get: vi.fn(async () => record), list: vi.fn(async () => [record]) };
+  const messages: SessionOutboundMessage[] = [];
+  const owner = createSessionForTest({ messages, agentManager, agentStorage });
+  await owner.handleMessage({
+    type: "fetch_agent_timeline_request",
+    requestId: "read-without-snapshot",
+    agentId,
+    includeAgent: false,
+  });
+  expect(messages).toContainEqual(
+    expect.objectContaining({
+      type: "fetch_agent_timeline_response",
+      payload: expect.objectContaining({
+        requestId: "read-without-snapshot",
+        agent: null,
+        error: null,
+      }),
+    }),
+  );
+  expect(agentManager.resumeAgentFromPersistence).not.toHaveBeenCalled();
+
+  await owner.handleMessage({
+    type: "send_agent_message_request",
+    requestId: "send-held",
+    agentId,
+    text: "continue the build",
+  });
+  expect(messages).toContainEqual({
+    type: "send_agent_message_response",
+    payload: expect.objectContaining({
+      requestId: "send-held",
+      accepted: false,
+      refusal: {
+        kind: "native_session_busy",
+        sessionId: "held-thread",
+        holder: { kind: "chatgpt_desktop" },
+        canContinueInCopy: true,
+      },
+    }),
+  });
+
+  // A thread the daemon will refuse to copy is not offered a copy either.
+  const governed = {
+    ...record,
+    config: { controllerExecutionId: "33333333-3333-4333-8333-333333333333" },
+  };
+  agentStorage.get.mockImplementation(async () => governed);
+  await owner.handleMessage({
+    type: "send_agent_message_request",
+    requestId: "send-governed",
+    agentId,
+    text: "continue the build",
+  });
+  expect(messages).toContainEqual({
+    type: "send_agent_message_response",
+    payload: expect.objectContaining({
+      requestId: "send-governed",
+      refusal: expect.objectContaining({ canContinueInCopy: false }),
+    }),
+  });
+  agentStorage.get.mockImplementation(async () => record);
+
+  const serviceMessages: SessionOutboundMessage[] = [];
+  const service = createSessionForTest({
+    messages: serviceMessages,
+    principalId: "service:scheduler",
+    agentManager,
+    agentStorage,
+  });
+  await service.handleMessage({
+    type: "agent.native_session.continue_in_copy.request",
+    requestId: "copy-held",
+    agentId,
+    expectedSessionId: "held-thread",
+  });
+  expect(continueInNativeCopy).not.toHaveBeenCalled();
+  expect(serviceMessages).toContainEqual(
+    expect.objectContaining({
+      payload: expect.objectContaining({ requestId: "copy-held", code: "access_denied" }),
+    }),
+  );
+
+  await owner.handleMessage({
+    type: "agent.native_session.continue_in_copy.request",
+    requestId: "copy-owner",
+    agentId,
+    expectedSessionId: "held-thread",
+  });
+  expect(continueInNativeCopy).toHaveBeenCalledExactlyOnceWith(agentId, {
+    expectedSessionId: "held-thread",
+  });
+  expect(messages).toContainEqual({
+    type: "agent.native_session.continue_in_copy.response",
+    payload: { requestId: "copy-owner", agentId, accepted: true, error: null },
+  });
 });
 
 test("create_agent_request refuses tool access settings from a non-owner principal", async () => {

@@ -465,6 +465,25 @@ export class AgentStorage {
     return committed ? structuredClone(committed) : null;
   }
 
+  /**
+   * Points the thread at a copied native session, only while it still uses `expectedSessionId`.
+   * Only the saved session changes, so anything saved while the copy was made is kept.
+   */
+  async replaceNativeSession(
+    agentId: string,
+    expectedSessionId: string,
+    persistence: NonNullable<StoredAgentRecord["persistence"]>,
+  ): Promise<boolean> {
+    await this.load();
+    let replaced = false;
+    await this.queueRecordMutation(agentId, (current) => {
+      if (!current || current.persistence?.sessionId !== expectedSessionId) return null;
+      replaced = true;
+      return { ...current, persistence, updatedAt: new Date().toISOString() };
+    });
+    return replaced;
+  }
+
   async updateQueueGoalHold(
     agentId: string,
     queueGoalHold: QueueGoalHold | undefined,
@@ -1152,6 +1171,7 @@ export class AgentStorage {
       if (!record) return undefined;
       preserveOwnedRecordFields({ record, existing, options });
       preserveToolAccess(record, existing);
+      preserveCopiedNativeSession(record, existing);
       // Loading sessions and metadata writers can hold snapshots from before
       // a reserve transition. All writes preserve the newest durable revision.
       const reserve = existing?.config?.quotaReserve;
@@ -1636,6 +1656,25 @@ function preserveOwnedRecordFields({ record, existing, options }: OwnedRecordFie
     record.providerLimitReviewAt = existing.providerLimitReviewAt;
     record.lastBlockedReviewAt = existing.lastBlockedReviewAt;
     record.blockedReviewCount = existing.blockedReviewCount;
+  }
+}
+
+/**
+ * A write still holding the session a native copy replaced (read before the copy, written after)
+ * keeps the copy, so it never points the thread back at the original another program holds.
+ */
+function preserveCopiedNativeSession(
+  record: StoredAgentRecord,
+  existing: StoredAgentRecord | null,
+): void {
+  const copy = existing?.persistence;
+  const forkedFrom = copy?.metadata?.forkedFrom;
+  if (!copy || typeof forkedFrom !== "string" || !record.persistence) return;
+  if (record.persistence.provider !== copy.provider) return;
+  if (record.persistence.sessionId === copy.sessionId) {
+    record.persistence.metadata = { ...record.persistence.metadata, forkedFrom };
+  } else if (record.persistence.sessionId === forkedFrom) {
+    record.persistence = copy;
   }
 }
 

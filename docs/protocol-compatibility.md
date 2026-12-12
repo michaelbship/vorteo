@@ -112,6 +112,28 @@ source's permission mode, thinking option and features, and refuse targets that 
 them, including any target in another provider family. App switches send no explanation and
 keep their earlier behaviour, including switches between provider families.
 
+### Native session refusals and continuing in a copy
+
+`send_agent_message_response` may carry an optional `refusal` when the thread's native session
+could not be resumed. `kind` is an open set of codes (`native_session_busy` today) and
+`holder.kind` names the program holding the session when the daemon can tell; clients tolerate
+codes added later and fall back to `error`, which states the same in words. `errorCode` stays the
+single literal `restart_hold`: released clients validate it as a literal and would reject the
+whole reply for any other value, so new refusals never use it.
+
+`agent.native_session.continue_in_copy.request` requires `server_info.features.agentNativeSessionCopy`;
+the client refuses it before sending to older hosts. The daemon refuses it for threads it governs
+and for a loaded thread with an in-flight turn or permission. It closes an eligible idle runtime before
+copying. A repeat is accepted only when the current session records the refused session as its
+origin. Moving the thread to a copy leaves the draft in the composer.
+`COMPAT(agentNativeSessionCopy)`, added 2026-12-12.
+
+For sessions running under the durable session host, workers request typed refusals with
+the `[native-session-busy-v1]` prefix on the existing hello release label. New hosts send the
+optional `nativeSessionBusy` error field only to those workers. Older hosts ignore the prefix
+and keep their text error. Older workers receive the same text-only frame from new hosts.
+The prefix preserves the existing Factory capability suffixes. `COMPAT(sessionHostNativeSessionBusy)`.
+
 ## Client capability ownership
 
 The client package advertises the protocol behavior it implements. Add each new capability to

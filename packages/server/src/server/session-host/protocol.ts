@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { NativeSessionRefusalSchema } from "@getpaseo/protocol/messages";
 import { SessionCallSchema } from "./session-contract.js";
 
 export type { SessionHostCall } from "./session-contract.js";
@@ -19,6 +20,9 @@ export const MAX_HELLO_FRAME_BYTES = 4 * 1024;
 const IdSchema = z.string().min(1).max(200);
 const JsonSchema = z.json();
 const SeqSchema = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
+// COMPAT(sessionHostNativeSessionBusy): the v1 hello is strict, so use its release label.
+export const NATIVE_SESSION_BUSY_HELLO_PREFIX = "[native-session-busy-v1] ";
+
 /**
  * The release label the host's own watchdog reports, with the host's pid, when it probes the
  * hello exchange. The host leaves such connections out of its audit log; both must match, so a
@@ -251,6 +255,9 @@ export const SessionHostReplySchema = z.discriminatedUnion("type", [
       requestId: IdSchema.nullable(),
       code: SessionHostErrorCodeSchema,
       message: z.string().max(2_000),
+      nativeSessionBusy: NativeSessionRefusalSchema.extend({
+        kind: z.literal("native_session_busy"),
+      }).optional(),
     })
     .strict(),
   z

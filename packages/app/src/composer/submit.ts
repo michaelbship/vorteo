@@ -1,3 +1,4 @@
+import { NativeSessionRefusalSchema, type NativeSessionRefusal } from "@getpaseo/protocol/messages";
 import { i18n } from "@/i18n/i18next";
 import { isConnectionError, toErrorMessage } from "@/utils/error-messages";
 
@@ -21,7 +22,8 @@ export interface AgentInputSubmitActionInput<TAttachment> {
   /** Reads what the user typed while the submit was in flight, so a failure keeps it. */
   getUserInput?: () => string;
   getAttachments?: () => TAttachment[];
-  setSendError: (message: string | null) => void;
+  /** A host rejection, with the refusal behind it when the host named one. */
+  setSendError: (message: string | null, refusal?: NativeSessionRefusal) => void;
   /** Reports a send that failed because the connection dropped; it leaves no inline error. */
   reportConnectionError: (error: unknown) => void;
   setIsProcessing: (isProcessing: boolean) => void;
@@ -136,11 +138,20 @@ function reportSendFailure<TAttachment>(
     input.reportConnectionError(error);
     return;
   }
-  input.setSendError(
+  const message =
     error instanceof Error
       ? toErrorMessage(error)
-      : (input.failedToSendMessage ?? i18n.t("composer.errors.failedToSend")),
-  );
+      : (input.failedToSendMessage ?? i18n.t("composer.errors.failedToSend"));
+  const refusal = readSendRefusal(error);
+  if (refusal) input.setSendError(message, refusal);
+  else input.setSendError(message);
+}
+
+/** The structured refusal a host attached to a rejected send, if any. */
+export function readSendRefusal(error: unknown): NativeSessionRefusal | undefined {
+  if (!error || typeof error !== "object" || !("refusal" in error)) return undefined;
+  const parsed = NativeSessionRefusalSchema.safeParse(error.refusal);
+  return parsed.success ? parsed.data : undefined;
 }
 
 /** Older daemons report a restart hold using only its message. */

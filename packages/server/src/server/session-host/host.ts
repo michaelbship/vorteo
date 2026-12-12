@@ -5,6 +5,7 @@ import net from "node:net";
 import path from "node:path";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import { withTimeout } from "../../utils/promise-timeout.js";
+import { findNativeSessionBusyError } from "../agent/native-session-busy.js";
 import { readFrames } from "./frame-reader.js";
 import {
   acquireHostLock,
@@ -20,6 +21,7 @@ import {
   MAX_FRAME_BYTES,
   MAX_HELLO_FRAME_BYTES,
   SELF_PROBE_RELEASE,
+  NATIVE_SESSION_BUSY_HELLO_PREFIX,
   SESSION_HOST_PROTOCOL_VERSION,
   FACTORY_CODEX_HELLO_SUFFIX,
   FACTORY_CLOSE_HELLO_SUFFIX,
@@ -278,6 +280,15 @@ function createOutbox(input: {
     }
     flush();
   };
+}
+
+function parseNativeSessionBusyHello(release?: string) {
+  if (release?.startsWith(NATIVE_SESSION_BUSY_HELLO_PREFIX))
+    return {
+      acceptsRefusal: true,
+      release: release.slice(NATIVE_SESSION_BUSY_HELLO_PREFIX.length),
+    };
+  return { acceptsRefusal: false, release };
 }
 
 class HostError extends Error {
@@ -762,12 +773,24 @@ export async function startSessionHost(options: SessionHostOptions): Promise<Ses
       destroyed: () => socket.destroyed,
     };
 
+    let nativeSessionBusyReplies = false;
     function fail(requestId: string | null, error: unknown): void {
+      const busy = nativeSessionBusyReplies && requestId ? findNativeSessionBusyError(error) : null;
       connection.send({
         type: "error",
         requestId,
         code: error instanceof HostError ? error.code : "failed",
         message: errorMessage(error),
+        ...(busy
+          ? {
+              nativeSessionBusy: {
+                kind: "native_session_busy" as const,
+                sessionId: busy.sessionId,
+                holder: busy.holder,
+                canContinueInCopy: busy.canContinueInCopy,
+              },
+            }
+          : {}),
       });
     }
 
@@ -826,7 +849,9 @@ export async function startSessionHost(options: SessionHostOptions): Promise<Ses
         reject("invalid_frame", "Malformed session host hello.", "invalid_frame");
         return;
       }
-      const release = hello.data.client.release;
+      const workerRelease = parseNativeSessionBusyHello(hello.data.client.release);
+      const release = workerRelease.release;
+      nativeSessionBusyReplies = workerRelease.acceptsRefusal;
       const requestedFactoryCodex = release?.endsWith(FACTORY_CODEX_HELLO_SUFFIX) === true;
       factoryManagedCodex = requestedFactoryCodex && options.factoryManagedCodex === true;
       const requestedFactoryClose = release?.endsWith(FACTORY_CLOSE_HELLO_SUFFIX) === true;

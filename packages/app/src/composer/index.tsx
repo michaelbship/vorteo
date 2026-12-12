@@ -1,5 +1,7 @@
 import { FLOATING_PANEL_INSET } from "@/styles/floating-panel";
 import { ComposerSendError } from "@/execution-installation/maintenance-status";
+import type { NativeSessionRefusal } from "@getpaseo/protocol/messages";
+import { NativeSessionBusyNotice } from "./native-session-busy-notice";
 import { ComposerQueuedNotice, requestQueueReview } from "@/message-queue/queue-review";
 import { COLUMN_COMPOSER_INSET } from "@/agent-stream/columns/geometry";
 import { StreamColumnWidthContext } from "@/agent-stream/columns/layout";
@@ -1342,14 +1344,23 @@ function ComposerContentImpl({
   const [pendingNativeImagePastes, setPendingNativeImagePastes] = useState(0);
   const editingSession = useComposerEditingSession(inputMode, providedEditingSession);
   const isFullscreen = useComposerFullscreen(editingSession);
-  const [sendError, setSendError] = useState<string | null>(null);
+  const [sendFailure, setSendFailure] = useState<{
+    message: string;
+    refusal?: NativeSessionRefusal;
+  } | null>(null);
+  const sendError = sendFailure?.message ?? null;
+  const setSendError = useCallback(
+    (message: string | null, refusal?: NativeSessionRefusal) =>
+      setSendFailure(message === null ? null : { message, refusal }),
+    [],
+  );
   // When this composer last queued a message; cleared by every new submit and by any send
   // error, so the queued confirmation only ever describes the send that produced it (#720).
   const [queuedAt, setQueuedAt] = useState<number | null>(null);
   useEffect(() => {
     if (sendError) setQueuedAt(null);
   }, [sendError]);
-  const clearSendError = useCallback(() => setSendError(null), []);
+  const clearSendError = useCallback(() => setSendError(null), [setSendError]);
   useResetOnReconnect(serverId, clearSendError);
   // A host rejection stays visible until the owner edits the draft it describes.
   const editUserInput = useCallback(
@@ -1357,7 +1368,7 @@ function ComposerContentImpl({
       setSendError(null);
       onChangeText(text);
     },
-    [onChangeText],
+    [onChangeText, setSendError],
   );
   const [isMessageInputFocused, setIsMessageInputFocused] = useState(false);
   const [isGithubPickerOpen, setIsGithubPickerOpen] = useState(false);
@@ -1434,6 +1445,7 @@ function ComposerContentImpl({
       resetSuppression,
       setSelectedAttachments,
       replaceUserInput,
+      setSendError,
     ],
   );
 
@@ -1462,6 +1474,7 @@ function ComposerContentImpl({
       reportActionError,
       resetSuppression,
       setSelectedAttachments,
+      setSendError,
     ],
   );
 
@@ -1709,6 +1722,7 @@ function ComposerContentImpl({
       queueMessage,
       reportActionError,
       setSelectedAttachments,
+      setSendError,
       replaceUserInput,
       submitBehavior,
       serverId,
@@ -2015,6 +2029,7 @@ function ComposerContentImpl({
       queueMessage,
       runClientSlashCommand,
       runPluginClientSlashCommand,
+      setSendError,
     ],
   );
 
@@ -2431,16 +2446,51 @@ function ComposerContentImpl({
   // Focusing the composer on a touch screen raises the on-screen keyboard over the conversation.
   const messageInputAutoFocus = autoFocus && isDesktopWebBreakpoint && hasFinePointer;
   const submitLoadingPressHandler = isAgentRunning ? handleCancelAgent : undefined;
-  const sendErrorNode = useMemo(
-    () =>
-      // Failed, held or queued (#720): each renders differently, never one as another.
-      sendError ? (
-        <ComposerSendError serverId={serverId} message={sendError} style={styles.sendErrorText} />
-      ) : (
-        <ComposerQueuedNotice queuedAt={queuedAt} />
-      ),
-    [queuedAt, sendError, serverId],
-  );
+  const retryDisabled = isSubmitDisabled || readOnly;
+  const sendDraftAgain = useCallback(() => {
+    if (retryDisabled) return;
+    handleSubmit({
+      text: messageInputRef.current?.getText() ?? textSource.getSnapshot(),
+      attachments: [],
+      cwd,
+    });
+  }, [retryDisabled, handleSubmit, textSource, cwd]);
+  const clearCopiedRefusal = useCallback((copied: NativeSessionRefusal) => {
+    setSendFailure((failure) => (failure?.refusal === copied ? null : failure));
+  }, []);
+  const busyRefusal =
+    sendFailure?.refusal?.kind === "native_session_busy" ? sendFailure.refusal : null;
+  const sendErrorNode = useMemo(() => {
+    // Failed, held, busy elsewhere or queued (#720): each renders differently.
+    if (busyRefusal && agentId) {
+      return (
+        <NativeSessionBusyNotice
+          serverId={serverId}
+          agentId={agentId}
+          refusal={busyRefusal}
+          onSend={sendDraftAgain}
+          onCopied={clearCopiedRefusal}
+          sending={isProcessing}
+          retryDisabled={retryDisabled}
+        />
+      );
+    }
+    return sendError ? (
+      <ComposerSendError serverId={serverId} message={sendError} style={styles.sendErrorText} />
+    ) : (
+      <ComposerQueuedNotice queuedAt={queuedAt} />
+    );
+  }, [
+    agentId,
+    busyRefusal,
+    isProcessing,
+    clearCopiedRefusal,
+    queuedAt,
+    retryDisabled,
+    sendDraftAgain,
+    sendError,
+    serverId,
+  ]);
   const githubEmptyText = githubSearchResultsQuery.isFetching
     ? t("composer.github.searching")
     : t("composer.github.noResults");

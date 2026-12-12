@@ -1,3 +1,7 @@
+import {
+  findNativeSessionBusyError,
+  NativeSessionBusyError,
+} from "../agent/native-session-busy.js";
 import { spawn } from "node:child_process";
 import {
   chmodSync,
@@ -582,6 +586,59 @@ test("a failed close keeps the session hosted so it can be retried", async () =>
   expect(provider.counts.closed).toBe(1);
   await expect(again.attach({ sessionId: "agent-1", afterSeq: 0 })).rejects.toMatchObject({
     code: "not_found",
+  });
+});
+
+test("a hosted start preserves a native session busy refusal", async () => {
+  const provider = controllableSession();
+  const port: HostedSessionPort = {
+    ...provider.port,
+    call: async () => {
+      throw new NativeSessionBusyError({
+        provider: "codex",
+        sessionId: "held-thread",
+        holder: { kind: "codex_cli" },
+        canContinueInCopy: true,
+      });
+    },
+  };
+  const { socketPath } = await hostWith(provider, { openSession: async () => port });
+  const legacy = await rawPeer(socketPath);
+  legacy.hello(token, "previous-worker");
+  await expect.poll(() => legacy.frames[0]?.type).toBe("hello");
+  legacy.send({
+    type: "open",
+    requestId: "legacy-open",
+    sessionId: "legacy-agent",
+    provider: "fake",
+    config: {},
+  });
+  await expect
+    .poll(() => legacy.frames.find((frame) => frame.requestId === "legacy-open")?.type)
+    .toBe("result");
+  legacy.send({
+    type: "call",
+    requestId: "legacy-start",
+    sessionId: "legacy-agent",
+    call: { method: "startTurn", prompt: "go" },
+  });
+  const legacyReply = () => legacy.frames.find((frame) => frame.requestId === "legacy-start");
+  await expect.poll(legacyReply).toEqual({
+    type: "error",
+    requestId: "legacy-start",
+    code: "failed",
+    message: expect.stringContaining("Codex session"),
+  });
+
+  const client = await worker(socketPath);
+  const session = await client.open({ sessionId: "agent-1", provider: "fake", config: {} });
+  const error = await session
+    .call({ method: "startTurn", prompt: "go" })
+    .catch((cause: unknown) => cause);
+  expect(findNativeSessionBusyError(error)).toMatchObject({
+    sessionId: "held-thread",
+    holder: { kind: "codex_cli" },
+    canContinueInCopy: true,
   });
 });
 

@@ -605,6 +605,29 @@ export const en = {
     },
   },
   composer: {
+    nativeSessionBusy: {
+      message:
+        "{{holder}} has this conversation open, so Vorteo can't write to it. Your message was not sent and is still in the box.",
+      quitApp:
+        "Quit that app on the computer it runs on; closing only its window may not let go of the conversation. Then try again.",
+      closeThere: "Close the conversation there, then try again.",
+      tryAgain: "Try again",
+      continueInCopy: "Continue in a copy",
+      copyHint:
+        "Continue this thread on a copy of the conversation. Your draft stays in the composer.",
+      reconnect: "Reconnect to the host, then try again.",
+      holders: {
+        chatgpt_desktop: "The ChatGPT desktop app",
+        codex_desktop: "The Codex desktop app",
+        vscode_extension: "The Codex extension in VS Code",
+        cursor_extension: "The Codex extension in Cursor",
+        codex_daemon: "Codex's background app server",
+        codex_cli: "A Codex session in a terminal",
+        vorteo: "Another Vorteo session",
+        other: "Another program ({{program}})",
+        unknown: "Another Codex program",
+      },
+    },
     placeholders: {
       desktop: "Message the agent, tag @files, or use /commands and /skills",
       mobile: "Message, @files, /commands",

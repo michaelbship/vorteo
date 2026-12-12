@@ -1,5 +1,5 @@
 import type { SidebarStateChange } from "@getpaseo/protocol/sidebar-state";
-import type { HeldRestart } from "@getpaseo/protocol/messages";
+import type { HeldRestart, SendAgentMessageResponseMessage } from "@getpaseo/protocol/messages";
 import type {
   DashboardGetScopedRequest,
   DashboardGetScopedResponse,
@@ -3674,6 +3674,29 @@ export class DaemonClient {
     return { archivedAt: result.archivedAt };
   }
 
+  /**
+   * Continues a thread whose native session another program writes in a copy of that session.
+   * `expectedSessionId` is the session the send refusal named. Requires the host capability.
+   */
+  async continueAgentInNativeCopy(agentId: string, expectedSessionId: string): Promise<void> {
+    if (this.lastServerInfoMessage?.features?.agentNativeSessionCopy !== true) {
+      throw new Error("Update the host to continue a thread in a copy.");
+    }
+    const payload =
+      await this.sendNamespacedCorrelatedSessionRequest<"agent.native_session.continue_in_copy.response">(
+        {
+          message: {
+            type: "agent.native_session.continue_in_copy.request",
+            agentId,
+            expectedSessionId,
+          },
+        },
+      );
+    if (!payload.accepted) {
+      throw new Error(payload.error ?? "continueAgentInNativeCopy rejected");
+    }
+  }
+
   async detachAgent(agentId: string): Promise<void> {
     const payload = await this.sendNamespacedCorrelatedSessionRequest<"agent.detach.response">({
       message: {
@@ -4324,10 +4347,7 @@ export class DaemonClient {
         return msg.payload;
       },
     });
-    if (!payload.accepted) {
-      const error = new Error(payload.error ?? "sendAgentMessage rejected");
-      throw payload.errorCode ? Object.assign(error, { code: payload.errorCode }) : error;
-    }
+    if (!payload.accepted) throw sendRejection(payload);
     return payload.deliveryStatus ? { deliveryStatus: payload.deliveryStatus } : {};
   }
 
@@ -9460,4 +9480,11 @@ function resolveAgentConfig(options: CreateAgentRequestOptions): AgentSessionCon
     provider: merged.provider,
     cwd: merged.cwd,
   };
+}
+
+/** A refused send as an error, carrying the host's code and refusal when it gave them. */
+function sendRejection(payload: SendAgentMessageResponseMessage["payload"]): Error {
+  const error = new Error(payload.error ?? "sendAgentMessage rejected");
+  if (payload.refusal) Object.assign(error, { refusal: payload.refusal });
+  return payload.errorCode ? Object.assign(error, { code: payload.errorCode }) : error;
 }

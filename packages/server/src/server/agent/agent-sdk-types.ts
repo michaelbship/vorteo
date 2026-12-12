@@ -1082,6 +1082,14 @@ export interface AgentClient {
    */
   unarchiveNativeSession?(handle: AgentPersistenceHandle): Promise<void>;
   /**
+   * Copy a native session into a new one with its whole history, without taking the original
+   * from whichever program writes it. Returns the copy's handle; it is resumed as usual.
+   */
+  forkNativeSession?(
+    handle: AgentPersistenceHandle,
+    options: { cwd: string; env?: Record<string, string> },
+  ): Promise<AgentPersistenceHandle>;
+  /**
    * Release any provider-owned resources held by this client (background
    * processes, sockets, cached subprocesses, etc.). Called when the daemon
    * shuts down. Must be idempotent.
