@@ -31,7 +31,10 @@ const authenticationMessages = {
 };
 
 export class ClaudeAuthenticationError extends Error {
-  constructor(readonly code: keyof typeof authenticationMessages) {
+  constructor(
+    readonly code: keyof typeof authenticationMessages,
+    readonly hostGrantExpiresAt?: number,
+  ) {
     super(authenticationMessages[code]);
   }
 }
@@ -111,7 +114,7 @@ async function requireFullSignIn(input: AuthenticationCheck, configDir: string):
     const checkedAt = now();
     if (!grant || grant.expiresAt === null || grant.expiresAt <= checkedAt) {
       if (typeof hostGrantExpiresAt === "number" && hostGrantExpiresAt > checkedAt)
-        throw new ClaudeAuthenticationError("HOST_CREDENTIAL_UNAVAILABLE");
+        throw new ClaudeAuthenticationError("HOST_CREDENTIAL_UNAVAILABLE", hostGrantExpiresAt);
       throw new ClaudeAuthenticationError("SIGN_IN_REQUIRED");
     }
   }

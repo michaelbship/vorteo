@@ -28,6 +28,8 @@ import { previewAutomaticPrimary } from "../../system-project/launch-selection.j
 type SnapshotChangeHandler = (transition: ProviderSnapshotTransition) => void;
 
 interface MakeOptions {
+  usage?: Pick<ProviderUsageService, "listUsage">;
+  hostSignedIn?: (providerId: string) => Promise<boolean>;
   quota?: Pick<ProviderQuotaObservationService, "read">;
   reset?: ProviderResetService;
   visibleProviders?: Set<string>;
@@ -77,11 +79,13 @@ function makeSubsystem(options: MakeOptions = {}) {
       changeHandler = handler;
     },
     off: () => {},
+    getCachedGlobalSnapshot: () => undefined,
     ...options.snapshot,
   });
   const subsystem = new ProviderCatalogSession({
     host,
     providerSnapshotManager,
+    hostSignedIn: options.hostSignedIn,
     providerUsageService: createStub<ProviderUsageService>(options.usage ?? {}),
     providerQuotaObservationService: options.quota,
     providerResetService: options.reset,
@@ -490,7 +494,15 @@ describe("ProviderCatalogSession", () => {
     expect(await list("older")).not.toHaveProperty("automaticPrimary");
   });
 
-  it("reports Host credential access separately from a signed-out account in usage", async () => {
+  it("stops masking missing credentials on the same account at Host grant expiry", async ({
+    onTestFinished,
+  }) => {
+    const expiresAt = Date.parse("2026-11-30T00:00:02Z");
+    vi.useFakeTimers({ toFake: ["Date"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    vi.setSystemTime(expiresAt - 2_000);
     const hostError =
       "This Claude account is signed in, but the Host cannot load its current credential.";
     const missingSignIn = {
@@ -511,20 +523,29 @@ describe("ProviderCatalogSession", () => {
     const snapshot = createProviderSnapshot([
       {
         provider: "personal",
+        fetchedAt: "2026-11-30T00:00:00Z",
         status: "error",
         enabled: true,
         hostCredentialUnavailable: true,
+        hostGrantExpiresAt: expiresAt,
         error: hostError,
       },
       { provider: "work", status: "error", enabled: true },
     ]);
-    const getCachedGlobalSnapshot = vi.fn(() => snapshot);
+    let current = snapshot;
+    const getCachedGlobalSnapshot = vi.fn(() => current);
+    const hostSignedIn = vi.fn(async (_providerId: string) => true);
     const getSnapshot = vi.fn();
     const listUsage = vi
       .fn()
       .mockResolvedValueOnce({ fetchedAt: "2026-11-30T00:00:00Z", providers: [blocked, signedOut] })
-      .mockResolvedValueOnce({ fetchedAt: "2026-11-30T00:00:01Z", providers: [healthy] });
+      .mockResolvedValueOnce({ fetchedAt: "2026-11-30T00:00:01Z", providers: [healthy] })
+      .mockImplementation(async () => ({
+        fetchedAt: new Date().toISOString(),
+        providers: [blocked],
+      }));
     const { subsystem, emitted } = makeSubsystem({
+      hostSignedIn,
       snapshot: { getCachedGlobalSnapshot, getSnapshot },
       usage: { listUsage },
     });
@@ -537,6 +558,31 @@ describe("ProviderCatalogSession", () => {
       type: "provider.usage.list.request",
       requestId: "recovered",
     });
+    vi.setSystemTime(expiresAt - 500);
+    const poll = async (requestId: string) => {
+      await subsystem.handleProviderUsageListRequest({
+        type: "provider.usage.list.request",
+        requestId,
+        forceRefresh: true,
+      });
+    };
+    await poll("missing-after-success");
+
+    // Another readiness check establishes a new diagnosis, then the owner disconnects.
+    current = structuredClone(snapshot);
+    hostSignedIn.mockResolvedValueOnce(false);
+    await poll("disconnected");
+    await poll("still-missing");
+
+    current = structuredClone(snapshot);
+    vi.setSystemTime(expiresAt);
+    for (const forceRefresh of [false, true]) {
+      await subsystem.handleProviderUsageListRequest({
+        type: "provider.usage.list.request",
+        requestId: forceRefresh ? "forced" : "poll",
+        forceRefresh,
+      });
+    }
     expect(
       emitted
         .filter((item) => item.type === "provider.usage.list.response")
@@ -554,8 +600,13 @@ describe("ProviderCatalogSession", () => {
         signedOut,
       ],
       [healthy],
+      [blocked],
+      [blocked],
+      [blocked],
+      [blocked],
+      [blocked],
     ]);
-    expect(getCachedGlobalSnapshot).toHaveBeenCalledTimes(1);
+    expect(hostSignedIn.mock.calls).toEqual([["personal"], ["personal"]]);
     expect(getSnapshot).not.toHaveBeenCalled();
   });
 

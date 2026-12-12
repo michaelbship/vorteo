@@ -1785,7 +1785,15 @@ export function createInstallationServer(
       }
       next();
     })
-    .get((_req, res) => {
+    .get((req, res) => {
+      if (res.locals.recoveryEnvironment === "host" && typeof req.query.providerId === "string") {
+        try {
+          res.json({ signedIn: claudeOAuth?.hostSignedIn(req.query.providerId) ?? false });
+        } catch {
+          res.sendStatus(503);
+        }
+        return;
+      }
       res.json({ available: claudeOAuth !== undefined });
     })
     .post((req, res) => {

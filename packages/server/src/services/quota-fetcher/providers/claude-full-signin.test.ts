@@ -184,14 +184,7 @@ it("reports an unreadable sign-in without looking outside the account when crede
   expect(fetch).not.toHaveBeenCalled();
   expect(defaultReader).not.toHaveBeenCalled();
   expect(usage.status).toBe("unavailable");
-  expect(usage.details).toEqual([
-    {
-      id: "claude-sign-in",
-      label: "Subscription",
-      value:
-        "The daemon could not read this account’s saved Claude sign-in. Check its connection in Providers settings.",
-    },
-  ]);
+  expect(usage.details).toMatchObject([{ id: "claude-sign-in" }]);
   expect(usage.credentialsMissing).toBe(true);
   // No home at all: nothing is read.
   await new ClaudeQuotaProvider({

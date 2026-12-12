@@ -644,6 +644,24 @@ export function createClaudeOAuthRuntime(
 
   return {
     recover,
+    // Check recorded state only. A usage poll must never initiate recovery or read the Keychain.
+    hostSignedIn(providerId: string): boolean {
+      const definitions = settings
+        .snapshot()
+        .settings?.providerDefinitions?.filter(
+          (item) => item.bindings[host.serverId] === providerId,
+        );
+      if (definitions?.length !== 1) return false;
+      const selected = definitions[0]!;
+      if (
+        selected.providerType !== "claude" ||
+        selected.accountSetup?.signIn !== "full" ||
+        !policy(selected.id).hostEnabled
+      )
+        return false;
+      const status = refresher.status(selected.id);
+      return status.signedIn && !status.needsSignIn;
+    },
     read: (definitionId: string) => {
       definition(definitionId);
       return { login: login.read(definitionId), connection: refresher.status(definitionId) };

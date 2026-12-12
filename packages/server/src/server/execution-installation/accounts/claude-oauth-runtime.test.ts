@@ -588,6 +588,7 @@ it("recovers only the current enabled binding in the authenticated environment",
     scopes: [],
   });
   await expect(h.runtime.recover("host", input)).resolves.toBe(expiresAt);
+  expect(h.runtime.hostSignedIn(h.providerId)).toBe(true);
   await expect(h.runtime.recover("container", input)).resolves.toBeUndefined();
   h.readGrant.mockResolvedValue(null);
   await expect(h.runtime.recover("host", input)).resolves.toBeUndefined();
@@ -598,6 +599,7 @@ it("recovers only the current enabled binding in the authenticated environment",
     "http://127.0.0.1:1/api/installation/claude/oauth/binding Bearer synthetic-host-password",
   );
   await h.runtime.signOut("one");
+  expect(h.runtime.hostSignedIn(h.providerId)).toBe(false);
   await expect(h.runtime.recover("host", input)).rejects.toThrow();
 });
 

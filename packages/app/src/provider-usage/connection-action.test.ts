@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import {
   accountProviderKind,
   providerConnectionAction,
@@ -16,20 +16,33 @@ const usage: ProviderUsage = {
 };
 const input = { providerId: "christian", providers, usage };
 
-it("keeps a signed-in Claude account with a Host credential error out of the reconnect list", () => {
+it("offers Connect again when the same account's Host grant expires", ({ onTestFinished }) => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  vi.setSystemTime(100);
+  const account = {
+    providerId: "personal",
+    providers: { personal: { extends: "claude" } },
+    snapshot: {
+      provider: "personal",
+      enabled: true,
+      status: "error",
+      hostCredentialUnavailable: true,
+      hostGrantExpiresAt: 200,
+    },
+  } as const;
+  expect(providerConnectionAction({ ...account, usage: undefined })).toBeNull();
+  vi.setSystemTime(200);
+  expect(providerConnectionAction({ ...account, usage: undefined })).toBe("Connect");
+  vi.setSystemTime(198);
   expect(
     providerConnectionAction({
-      providerId: "personal",
-      providers: { personal: { extends: "claude" } },
-      usage: undefined,
-      snapshot: {
-        provider: "personal",
-        enabled: true,
-        status: "error",
-        hostCredentialUnavailable: true,
-      },
+      ...account,
+      usage: { ...usage, providerId: "personal", credentialsMissing: true },
     }),
-  ).toBeNull();
+  ).toBe("Connect");
 });
 
 it("offers initial connection for a Codex alias without inventing an auth failure", () => {

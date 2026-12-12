@@ -8,7 +8,7 @@ export function providerConnectionAction(input: {
   usage: ProviderUsage | undefined;
   snapshot?: Pick<
     ProviderSnapshotEntry,
-    "provider" | "status" | "enabled" | "hostCredentialUnavailable"
+    "provider" | "status" | "enabled" | "hostCredentialUnavailable" | "hostGrantExpiresAt"
   >;
 }): "Connect" | "Reconnect" | null {
   if (input.usage?.authRecovery) return "Reconnect";
@@ -20,9 +20,23 @@ export function providerConnectionAction(input: {
   // access can still be unavailable, notably for credentials kept in macOS Keychain.
   const snapshot = input.snapshot;
   if (accountProvider === "claude" && snapshot?.provider === input.providerId && snapshot.enabled) {
-    if (snapshot.status === "ready" || snapshot.hostCredentialUnavailable) return null;
+    if (snapshot.status === "ready") return null;
+    if (currentHostCredentialError(snapshot, input.usage?.credentialsMissing === true)) return null;
   }
   return "Connect";
+}
+
+/** A daemon-confirmed sign-out wins even if the client clock is behind. */
+export function currentHostCredentialError(
+  snapshot: Pick<ProviderSnapshotEntry, "hostCredentialUnavailable" | "hostGrantExpiresAt">,
+  signedOut: boolean,
+): boolean {
+  return (
+    !signedOut &&
+    snapshot.hostCredentialUnavailable === true &&
+    snapshot.hostGrantExpiresAt !== undefined &&
+    snapshot.hostGrantExpiresAt > Date.now()
+  );
 }
 
 export function accountProviderKind(

@@ -338,6 +338,7 @@ test("signed-in accounts with inaccessible Host credentials need attention but s
     enabled: true,
     status: "error" as const,
     hostCredentialUnavailable: true as const,
+    hostGrantExpiresAt: Date.now() + 60_000,
   }));
   const families = groupInstallationProviders(definitions);
   const host: SignInSource = {

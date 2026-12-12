@@ -65,7 +65,9 @@ describe("Claude authentication monitoring", () => {
         recoverGrant: async () => expiry,
         now: () => 100,
       }),
-    ).rejects.toMatchObject({ code });
+    ).rejects.toMatchObject(
+      code === "HOST_CREDENTIAL_UNAVAILABLE" ? { code, hostGrantExpiresAt: expiry } : { code },
+    );
     expect(readGrant).toHaveBeenCalledTimes(2);
   });
 

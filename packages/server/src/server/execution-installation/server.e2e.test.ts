@@ -3,7 +3,7 @@ import {
   PreviewBrokerDeploymentPreparationSchema,
 } from "@getpaseo/protocol/preview-broker-deployment";
 import { requireClaudeAuthentication } from "../agent/providers/claude/authentication.js";
-import { recoverClaudeOAuthGrant } from "./accounts/claude-oauth-recovery.js";
+import { claudeHostSignedIn, recoverClaudeOAuthGrant } from "./accounts/claude-oauth-recovery.js";
 import type { ClaudeOAuthRuntime } from "./accounts/claude-oauth-runtime.js";
 import { retainEnrollmentNativeIdentity } from "./maintenance/native-registration.js";
 import type { WorkerLaunchLookup } from "./maintenance/worker-launch-lookup.js";
@@ -485,6 +485,7 @@ test("authenticated account recovery reaches the runtime and propagates rejectio
   );
   const runtime: ClaudeOAuthRuntime = {
     recover,
+    hostSignedIn: (id) => id === "fake-account",
     read: unused,
     start: unused,
     submit: unused,
@@ -549,7 +550,7 @@ test("authenticated account recovery reaches the runtime and propagates rejectio
     });
   await expect(checkHost()).rejects.toMatchObject({
     code: "HOST_CREDENTIAL_UNAVAILABLE",
-    message: expect.stringContaining("Host cannot load its current credential"),
+    hostGrantExpiresAt: expiry,
   });
   // The original coordinator reply contained only { completed: true }.
   recover.mockResolvedValueOnce(undefined);
@@ -562,6 +563,11 @@ test("authenticated account recovery reaches the runtime and propagates rejectio
   );
   expect(recover).toHaveBeenCalledTimes(5);
   expect(statuses).toEqual([200, 200, 200, 200, 200, 200, 200, 409]);
+  await expect(claudeHostSignedIn(input.providerId, hostClient)).resolves.toBe(true);
+  const guest = await request(`${f.url}${route}?providerId=fake-account`, {
+    headers: { Authorization: "Bearer guest-agent-test-token" },
+  });
+  expect(await guest.json()).not.toHaveProperty("signedIn");
 });
 
 test("enrollment status is owner-only and reading it cannot approve or dispatch maintenance", async () => {

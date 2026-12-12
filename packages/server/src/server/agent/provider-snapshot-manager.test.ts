@@ -627,7 +627,7 @@ describe("ProviderSnapshotManager public surface", () => {
       extraClients: {
         claude: createExtraClient("claude", {
           isAvailable: async () => {
-            throw new ClaudeAuthenticationError("HOST_CREDENTIAL_UNAVAILABLE");
+            throw new ClaudeAuthenticationError("HOST_CREDENTIAL_UNAVAILABLE", 200);
           },
         }),
       },
@@ -636,6 +636,7 @@ describe("ProviderSnapshotManager public surface", () => {
       await expect(manager.getProvider({ provider: "claude", wait: true })).resolves.toMatchObject({
         status: "error",
         hostCredentialUnavailable: true,
+        hostGrantExpiresAt: 200,
       });
     } finally {
       manager.destroy();

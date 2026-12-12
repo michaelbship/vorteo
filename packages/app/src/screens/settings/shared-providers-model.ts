@@ -200,7 +200,7 @@ export interface SignInSource {
   entries:
     | readonly Pick<
         ProviderSnapshotEntry,
-        "provider" | "status" | "enabled" | "hostCredentialUnavailable"
+        "provider" | "status" | "enabled" | "hostCredentialUnavailable" | "hostGrantExpiresAt"
       >[]
     | undefined;
   usage: readonly ProviderUsage[] | undefined;
