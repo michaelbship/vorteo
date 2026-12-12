@@ -1,6 +1,6 @@
 ### Fixes
 
-- A tool, plan or mode approval stays in the conversation on wide windows, directly above queued messages, so its Accept and Deny buttons are always in view. It used to sit last in the right-hand card column, where a full column squeezed the card until its buttons were clipped.
+- A tool, plan or mode approval stays in the conversation on wide windows, after queued messages, so the queue cannot push its actions out of view at the end of the thread. It used to sit last in the right-hand card column, where a full column squeezed the card until its buttons were clipped.
 
 ## Maintenance review
 
