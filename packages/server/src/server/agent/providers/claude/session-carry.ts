@@ -25,7 +25,10 @@ export interface ClaudeSessionCarryInput {
  * Returns false when the source has no transcript, or when the target already holds a
  * transcript under this id that the source does not continue. Nothing is replaced then.
  */
-export async function carryClaudeSession(input: ClaudeSessionCarryInput): Promise<boolean> {
+export async function carryClaudeSession(
+  input: ClaudeSessionCarryInput,
+  publish: typeof fs.rename = fs.rename,
+): Promise<boolean> {
   const { sessionId } = input;
   if (!SESSION_ID.test(sessionId)) return false;
   const [sourceRoot, targetRoot] = await Promise.all([
@@ -47,32 +50,46 @@ export async function carryClaudeSession(input: ClaudeSessionCarryInput): Promis
   const targetTranscript = path.join(targetProject, `${sessionId}.jsonl`);
   // Accounts whose project folders are one linked folder already share the session.
   if (await sameFile(sourceTranscript, targetTranscript)) return true;
+  const targetKind = await entryKind(targetTranscript);
+  if (targetKind !== "file" && targetKind !== "missing") return false;
   const targetSize = await regularFileSize(targetTranscript);
   if (targetSize !== null && !(await startsWith(sourceTranscript, targetTranscript, targetSize))) {
     return false;
   }
 
-  await fs.mkdir(targetProject, { recursive: true, mode: 0o700 });
-  await copyTree(
-    path.join(path.dirname(sourceTranscript), sessionId),
-    path.join(targetProject, sessionId),
-  );
-  await copyTree(
-    path.join(sourceRoot, "file-history", sessionId),
-    path.join(targetRoot, "file-history", sessionId),
-  );
-  // The transcript lands last and whole: a resume never reads a partial copy.
-  const staged = `${targetTranscript}.carry-${process.pid}`;
+  const carry: Carry = { directories: [], staging: new Set(), files: [] };
   try {
+    await createDirectory(targetProject, carry);
+    const staged = path.join(await stagingDirectory(targetProject, carry), "transcript");
     await copyFile(sourceTranscript, staged);
-    // Claude Code removes transcripts by age, per config directory. Where a copy keeps the
-    // source's time an idle thread would arrive already old, so its time starts at the switch.
+    // Claude Code expires transcripts by age. Start the copy's clock at the switch.
     const now = new Date();
     await fs.utimes(staged, now, now);
-    await fs.rename(staged, targetTranscript);
-  } finally {
-    await fs.rm(staged, { force: true });
+    // A stale transcript must never reference newly replaced results. Each rename is atomic,
+    // but the provider layout cannot give concurrent readers a snapshot across directories.
+    const backup = targetKind === "file" ? path.join(path.dirname(staged), "previous") : null;
+    if (backup) await fs.link(targetTranscript, backup);
+    carry.files.push({ staged, target: targetTranscript, backup, installed: false });
+    await stageTree({
+      source: path.join(path.dirname(sourceTranscript), sessionId),
+      target: path.join(targetProject, sessionId),
+      carry,
+    });
+    await stageTree({
+      source: path.join(sourceRoot, "file-history", sessionId),
+      target: path.join(targetRoot, "file-history", sessionId),
+      carry,
+    });
+    for (const file of carry.files) {
+      await publish(file.staged, file.target);
+      file.installed = true;
+    }
+  } catch (error) {
+    await rollback(carry, error);
+    if (error instanceof IncompatibleDestination) return false;
+    throw error;
   }
+  await cleanStaging(carry);
   return true;
 }
 
@@ -139,21 +156,101 @@ async function entryKind(file: string): Promise<EntryKind> {
   return stats.isFile() ? "file" : "other";
 }
 
-/**
- * Copies regular files and folders. Links are never read, followed or written through, on
- * either side: one could name a path outside the session.
- */
-async function copyTree(source: string, target: string): Promise<void> {
+interface StagedFile {
+  staged: string;
+  target: string;
+  backup: string | null;
+  installed: boolean;
+}
+
+interface Carry {
+  directories: string[];
+  staging: Set<string>;
+  files: StagedFile[];
+}
+
+async function createDirectory(directory: string, carry: Carry): Promise<void> {
+  const first = await fs.mkdir(directory, { recursive: true, mode: 0o700 });
+  if (!first) return;
+  carry.directories.push(first);
+  let current = first;
+  for (const part of path.relative(first, directory).split(path.sep)) {
+    if (!part) continue;
+    current = path.join(current, part);
+    carry.directories.push(current);
+  }
+}
+
+async function stagingDirectory(parent: string, carry: Carry): Promise<string> {
+  const directory = await fs.mkdtemp(path.join(parent, ".carry-"));
+  carry.staging.add(directory);
+  return directory;
+}
+
+class IncompatibleDestination extends Error {}
+
+interface StageTreeInput {
+  source: string;
+  target: string;
+  carry: Carry;
+}
+
+// Keep each rename on one filesystem, even when checkpoints and projects live on different
+// volumes. Only stage regular files, leaving links and destination-only entries alone.
+async function stageTree({ source, target, carry }: StageTreeInput): Promise<void> {
   if ((await entryKind(source)) !== "directory") return;
   const existing = await entryKind(target);
-  if (existing === "missing") await fs.mkdir(target, { recursive: true, mode: 0o700 });
-  else if (existing !== "directory") return;
+  if (existing === "missing") await createDirectory(target, carry);
+  else if (existing !== "directory") throw new IncompatibleDestination();
+  else if (await sameFile(source, target)) return;
+  let directory: string | undefined;
   for (const entry of await fs.readdir(source, { withFileTypes: true })) {
     const from = path.join(source, entry.name);
     const to = path.join(target, entry.name);
-    if (entry.isDirectory()) await copyTree(from, to);
-    else if (entry.isFile() && (await entryKind(to)) !== "other") await copyFile(from, to);
+    if (entry.isDirectory()) {
+      await stageTree({ source: from, target: to, carry });
+      continue;
+    }
+    if (!entry.isFile()) continue;
+    const kind = await entryKind(to);
+    if (kind !== "file" && kind !== "missing") throw new IncompatibleDestination();
+    directory ??= await stagingDirectory(target, carry);
+    const staged = path.join(directory, `next-${carry.files.length}`);
+    await copyFile(from, staged);
+    // A hard link retains the original contents and permissions without moving the live file.
+    const backup = kind === "file" ? path.join(directory, `previous-${carry.files.length}`) : null;
+    if (backup) await fs.link(to, backup);
+    carry.files.push({ staged, target: to, backup, installed: false });
   }
+}
+
+async function cleanStaging(carry: Carry, errors?: unknown[]): Promise<void> {
+  // Once the transcript is in place, a cleanup failure must not trigger a fallback switch.
+  for (const directory of carry.staging) {
+    await fs
+      .rm(directory, { recursive: true, force: true })
+      .catch((error: unknown) => errors?.push(error));
+  }
+}
+
+async function rollback(carry: Carry, cause: unknown): Promise<void> {
+  const errors: unknown[] = [];
+  for (const file of carry.files.toReversed()) {
+    if (!file.installed) continue;
+    try {
+      if (file.backup) await fs.rename(file.backup, file.target);
+      else await fs.unlink(file.target);
+    } catch (error) {
+      // Leave an unrestored original available for recovery and continue with the others.
+      if (file.backup) carry.staging.delete(path.dirname(file.backup));
+      errors.push(error);
+    }
+  }
+  await cleanStaging(carry, errors);
+  for (const directory of carry.directories.toReversed()) {
+    await fs.rmdir(directory).catch((error: unknown) => errors.push(error));
+  }
+  if (errors.length) throw new AggregateError([cause, ...errors], "Incomplete session rollback");
 }
 
 /**

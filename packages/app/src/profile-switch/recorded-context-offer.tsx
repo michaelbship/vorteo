@@ -36,13 +36,14 @@ export function RecordedContextOffer({ serverId, agentId, switchId }: RecordedCo
         model: agent.model,
         thinkingOptionId: agent.thinkingOptionId,
         recordedContext: true,
+        expectedSwitchId: switchId,
       });
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
       setBusy(false);
     }
-  }, [serverId, agentId]);
+  }, [serverId, agentId, switchId]);
   if (!offered) return null;
   return (
     <View style={styles.offer}>

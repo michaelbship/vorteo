@@ -182,6 +182,7 @@ const StoredTimelineItemSchema = z.discriminatedUnion("kind", [
     to: ProfileSwitchEndpointSchema,
     carriedContextChars: z.number().nonnegative(),
     nativeSession: z.boolean().optional(),
+    carryAbandoned: z.boolean().optional(),
   }),
   z.strictObject({
     ...TimelineItemBaseShape,
@@ -538,6 +539,7 @@ function serializeTimelineItem(item: StreamItem): StoredTimelineItem | null {
         to: item.to,
         carriedContextChars: item.carriedContextChars,
         ...(item.nativeSession ? { nativeSession: true } : {}),
+        carryAbandoned: item.carryAbandoned,
       };
     case "tool_call":
       if (item.payload.source !== "agent") return null;
@@ -588,6 +590,7 @@ function deserializeTimelineItem(item: StoredTimelineItem): StreamItem {
       to: item.to,
       carriedContextChars: item.carriedContextChars,
       ...(item.nativeSession ? { nativeSession: true } : {}),
+      carryAbandoned: item.carryAbandoned,
     };
   }
   return deserializeBuiltinTimelineItem(item);
