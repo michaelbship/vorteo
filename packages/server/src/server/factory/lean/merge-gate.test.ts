@@ -686,6 +686,7 @@ describe("Lean Factory Host delivery checkpoints", () => {
     readCheckoutDigest?(): Promise<string | null>;
     merger?: string;
     addedDelegate?: string;
+    reviewerProvider?: string;
     historyUnavailable?: () => boolean;
     factoryMerge?: {
       intent: MergeIntent;
@@ -710,6 +711,7 @@ describe("Lean Factory Host delivery checkpoints", () => {
       const text = JSON.stringify({
         schema: "vorteo-factory",
         version: 1,
+        ...(options.reviewerProvider ? { providers: { reviewer: options.reviewerProvider } } : {}),
         releaseRecipeFiles: recipe?.files,
         editOutsideRelease: recipe?.extraSetting,
         release: recipe?.absent
@@ -1033,9 +1035,10 @@ describe("Lean Factory Host delivery checkpoints", () => {
     return historyFixture(options).hostGate;
   }
 
-  async function recordedIntent() {
+  async function recordedIntent(reviewerProvider = "claude") {
     const open = openEvidence();
-    open.reviewer!.providerType = "claude";
+    open.reviewer!.providerType = reviewerProvider;
+    open.verdict!.reviewer.providerType = reviewerProvider;
     open.reviewAccountSelection = {
       mode: "different-account",
       issue: 7,
@@ -1079,6 +1082,37 @@ describe("Lean Factory Host delivery checkpoints", () => {
     expect(
       await history({ paths, factoryMerge: { intent: legacy, readPrimary } })(target),
     ).toMatchObject({ trust: { passed: true, sha: target } });
+  });
+
+  it("honors configured providers.reviewer in delivery host gate while rejecting mismatched providers", async () => {
+    const codexIntent = await recordedIntent("codex");
+    const claudeIntent = await recordedIntent("claude");
+    const readPrimary = async () => here;
+    const paths = ["src/accepted.ts"];
+
+    // When .github/vorteo-factory.json configures providers.reviewer = "codex", Codex reviews pass and Claude reviews fail.
+    expect(
+      await history({
+        paths,
+        reviewerProvider: "codex",
+        factoryMerge: { intent: codexIntent, readPrimary },
+      })(target),
+    ).toMatchObject({ trust: { passed: true, sha: target } });
+    expect(
+      await history({
+        paths,
+        reviewerProvider: "codex",
+        factoryMerge: { intent: claudeIntent, readPrimary },
+      })(target),
+    ).toMatchObject({ trust: { passed: false, sha: target } });
+
+    // Default policy (claude) still rejects unconfigured codex reviews.
+    expect(
+      await history({
+        paths,
+        factoryMerge: { intent: codexIntent, readPrimary },
+      })(target),
+    ).toMatchObject({ trust: { passed: false, sha: target } });
   });
 
   it.each([

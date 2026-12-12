@@ -95,6 +95,22 @@ export function foldsFinishedSubagents(groups: GroupedSubagentRows): boolean {
   return live > 0 && groups.finished.length > FINISHED_FOLD_THRESHOLD;
 }
 
+export function pageSubagentRows(
+  groups: GroupedSubagentRows,
+  visibleCount: number,
+  finishedOpen: boolean,
+) {
+  const live = [...groups.needsYou, ...groups.working];
+  const folds = foldsFinishedSubagents(groups);
+  const finished = folds && !finishedOpen ? [] : groups.finished;
+  return {
+    live: live.slice(0, visibleCount),
+    showFold: folds && live.length <= visibleCount,
+    finished: finished.slice(0, Math.max(0, visibleCount - live.length)),
+    remaining: Math.max(0, live.length + finished.length - visibleCount),
+  };
+}
+
 /**
  * Everything a row no longer prints beside its title: state, worker type, profile, model,
  * effort and usage. The row's tooltip shows these lines in order.

@@ -5,10 +5,12 @@ import { describe, expect, it } from "vitest";
 import {
   applyStreamEvent,
   createUserMessage,
+  flushHeadToTail,
   handoffCreatedAgentUserMessageToStream,
   hydrateStreamState,
   mergeToolCallDetail,
   reduceStreamUpdate,
+  replaceWithCanonicalStream,
   streamTimelineItemIdentity,
   type AgentToolCallItem,
   type StreamItem,
@@ -2507,4 +2509,129 @@ it("retains agent-message provenance through live delivery and repeated history"
   const replay = reduceStreamUpdate(live, event, new Date(2));
   expect(replay).toHaveLength(1);
   expect(replay[0]).toMatchObject({ payload: { data: { agentMessage } } });
+});
+
+describe("replaceWithCanonicalStream multi-segment assistant ID uniqueness", () => {
+  const sharedMessageId = "7383009d-833e-49a7-8342-d5fe381a85dc";
+
+  function toolEvent(callId: string): AgentStreamEventPayload {
+    return {
+      type: "timeline",
+      provider: "claude",
+      item: {
+        type: "tool_call",
+        callId,
+        name: "read_file",
+        status: "completed",
+        error: null,
+        detail: { type: "unknown", input: {}, output: null },
+      },
+    };
+  }
+
+  function assistantEvent(text: string): AgentStreamEventPayload {
+    return {
+      type: "timeline",
+      provider: "claude",
+      item: {
+        type: "assistant_message",
+        messageId: sharedMessageId,
+        text,
+      },
+    };
+  }
+
+  it("re-keys a live head assistant segment that arrived before canonical hydration when tail ends with a tool call", () => {
+    const canonical = hydrateStreamState(
+      [
+        {
+          event: assistantEvent("Cycle 1"),
+          timestamp: new Date(1000),
+          timelineCursor: { epoch: "epoch-1", seq: 1 },
+        },
+        {
+          event: toolEvent("tool-1"),
+          timestamp: new Date(2000),
+          timelineCursor: { epoch: "epoch-1", seq: 2 },
+        },
+      ],
+      { source: "canonical" },
+    );
+    const liveBeforeHydration = applyStreamEvent({
+      tail: [],
+      head: [],
+      event: assistantEvent("Cycle 2 live"),
+      timestamp: new Date(3000),
+      timelineCursor: { epoch: "epoch-1", seq: 3 },
+    });
+    expect(liveBeforeHydration.head[0]?.id).toBe(sharedMessageId);
+
+    const replaced = replaceWithCanonicalStream({
+      canonical,
+      previousTail: [],
+      previousHead: liveBeforeHydration.head,
+      sendingClientMessageIds: [],
+      preserveContinuity: true,
+      canonicalCoverage: { epoch: "epoch-1", endSeq: 2 },
+    });
+
+    const combinedIds = [...replaced.tail, ...replaced.head].map((item) => item.id);
+    expect(new Set(combinedIds).size).toBe(combinedIds.length);
+    expect(replaced.tail[0]?.id).toBe(sharedMessageId);
+    expect(replaced.head[0]?.id).toMatch(new RegExp(`^${sharedMessageId}:segment:`));
+
+    // Flushing head to tail must preserve Cycle 2 rather than dropping it as a duplicate ID.
+    const flushed = flushHeadToTail(replaced.tail, replaced.head);
+    expect(
+      flushed.filter((item) => item.kind === "assistant_message").map((item) => item.text),
+    ).toEqual(["Cycle 1", "Cycle 2 live"]);
+  });
+
+  it("adopts the canonical segment ID when merging a newer live head continuation over a multi-segment tail", () => {
+    const canonical = hydrateStreamState(
+      [
+        {
+          event: assistantEvent("Cycle 1"),
+          timestamp: new Date(1000),
+          timelineCursor: { epoch: "epoch-1", seq: 1 },
+        },
+        {
+          event: toolEvent("tool-1"),
+          timestamp: new Date(2000),
+          timelineCursor: { epoch: "epoch-1", seq: 2 },
+        },
+        {
+          event: assistantEvent("Cycle 2 prefix"),
+          timestamp: new Date(3000),
+          timelineCursor: { epoch: "epoch-1", seq: 3 },
+        },
+      ],
+      { source: "canonical" },
+    );
+    const liveBeforeHydration = applyStreamEvent({
+      tail: [],
+      head: [],
+      event: assistantEvent("Cycle 2 prefix + delta"),
+      timestamp: new Date(4000),
+      timelineCursor: { epoch: "epoch-1", seq: 4 },
+    });
+    expect(liveBeforeHydration.head[0]?.id).toBe(sharedMessageId);
+
+    const replaced = replaceWithCanonicalStream({
+      canonical,
+      previousTail: [],
+      previousHead: liveBeforeHydration.head,
+      sendingClientMessageIds: [],
+      preserveContinuity: true,
+      canonicalCoverage: { epoch: "epoch-1", endSeq: 3 },
+    });
+
+    const combinedIds = [...replaced.tail, ...replaced.head].map((item) => item.id);
+    expect(new Set(combinedIds).size).toBe(combinedIds.length);
+    expect(replaced.tail[0]?.id).toBe(sharedMessageId);
+    expect(replaced.head[0]?.id).toBe(canonical[2]?.id);
+    expect(replaced.head[0]?.kind === "assistant_message" ? replaced.head[0].text : null).toBe(
+      "Cycle 2 prefix + delta",
+    );
+  });
 });

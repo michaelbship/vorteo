@@ -14,6 +14,17 @@ export function readPrivateBootstrapConfiguration(file: string, uid: number): un
   return JSON.parse(readPrivateBootstrapConfigurationBytes(file, uid).toString("utf8"));
 }
 
+/** Missing entries are allowed for older installations. A dangling link is an invalid entry. */
+export function readOptionalPrivateBootstrapConfiguration(
+  file: string,
+  uid: number | undefined,
+): unknown {
+  if (!lstatSync(file, { throwIfNoEntry: false })) return undefined;
+  if (uid === undefined)
+    throw new BootstrapRequestConflict("Private configuration requires a POSIX Host owner.");
+  return readPrivateBootstrapConfiguration(file, uid);
+}
+
 /** Return the same protected bytes used by configuration projection checks. */
 export function readPrivateBootstrapConfigurationBytes(file: string, uid: number): Buffer {
   if (realpathSync(file) !== file)

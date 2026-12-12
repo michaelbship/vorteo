@@ -477,11 +477,18 @@ export function UpgradeDecisionButtons({
     [canWait, decide, status.container, status.upgrades, upgrade],
   );
   if (decisions.length === 0 && !statusButton) return null;
+  const multipleSidebarDecisions = Boolean(statusButton && decisions.length > 1);
   return (
     <View style={styles.decisions}>
       <View style={styles.actions}>
         {statusButton ? <View style={styles.statusAction}>{statusButton}</View> : null}
-        <View style={statusButton ? styles.sidebarDecisions : styles.actions}>
+        <View
+          style={
+            statusButton
+              ? [styles.sidebarDecisions, multipleSidebarDecisions && styles.sidebarDecisionsMulti]
+              : styles.actions
+          }
+        >
           {(statusButton
             ? decisions.toSorted((a, b) => Number(a === "approve") - Number(b === "approve"))
             : decisions
@@ -499,7 +506,9 @@ export function UpgradeDecisionButtons({
           ))}
         </View>
       </View>
-      <SettingsStatusLine message={decide.error ? toErrorMessage(decide.error) : null} />
+      {!statusButton || decide.error ? (
+        <SettingsStatusLine message={decide.error ? toErrorMessage(decide.error) : null} />
+      ) : null}
     </View>
   );
 }
@@ -542,10 +551,12 @@ export function UpgradeAcknowledgeButton({
   client,
   upgrade,
   accessibilityLabel,
+  statusButton,
 }: {
   client: InstallationClient;
   upgrade: InstallationUpgrade;
   accessibilityLabel?: string;
+  statusButton?: ReactNode;
 }) {
   const controlSize = useVortonTouch() ? "md" : "sm";
   const { decide } = useInstallationUpgradeActions(client);
@@ -556,6 +567,7 @@ export function UpgradeAcknowledgeButton({
   return (
     <View style={styles.decisions}>
       <View style={styles.actions}>
+        {statusButton ? <View style={styles.statusAction}>{statusButton}</View> : null}
         <Button
           variant="outline"
           size={controlSize}
@@ -568,7 +580,9 @@ export function UpgradeAcknowledgeButton({
           Dismiss
         </Button>
       </View>
-      <SettingsStatusLine message={decide.error ? toErrorMessage(decide.error) : null} />
+      {!statusButton || decide.error ? (
+        <SettingsStatusLine message={decide.error ? toErrorMessage(decide.error) : null} />
+      ) : null}
     </View>
   );
 }
@@ -632,7 +646,7 @@ function StatusIcon({ status }: { status: IconStatus }) {
 
 const styles = StyleSheet.create((theme) => ({
   cardBody: { padding: theme.spacing[4], gap: theme.spacing[2] },
-  item: { gap: theme.spacing[2] },
+  item: { gap: theme.spacing[2], minWidth: 0, maxWidth: "100%" },
   header: { flexDirection: "row", alignItems: "center", gap: theme.spacing[2] },
   title: {
     flex: 1,
@@ -685,20 +699,37 @@ const styles = StyleSheet.create((theme) => ({
     fontSize: theme.fontSize.sm - 1,
   },
   muted: { color: theme.colors.foregroundMuted },
-  notes: { gap: theme.spacing[1.5] },
+  notes: { gap: theme.spacing[1.5], minWidth: 0, maxWidth: "100%" },
   security: { flexDirection: "row" },
   link: { flexDirection: "row" },
   statusAction: { marginRight: "auto" },
   sidebarDecisions: {
     flexDirection: "row",
     flexWrap: "wrap",
+    alignItems: "center",
     justifyContent: "flex-end",
     marginLeft: "auto",
+    maxWidth: "100%",
+    minWidth: 0,
+    flexShrink: 1,
     gap: theme.spacing[2],
   },
-  decisions: { gap: theme.spacing[1.5] },
+  sidebarDecisionsMulti: {
+    width: "100%",
+    marginLeft: 0,
+    justifyContent: "flex-start",
+  },
+  decisions: { gap: theme.spacing[1.5], minWidth: 0, maxWidth: "100%" },
   summary: { color: theme.colors.foreground, fontSize: theme.fontSize.sm },
-  actions: { flexDirection: "row", flexWrap: "wrap", gap: theme.spacing[2] },
+  actions: {
+    width: "100%",
+    maxWidth: "100%",
+    minWidth: 0,
+    flexDirection: "row",
+    flexWrap: "wrap",
+    alignItems: "center",
+    gap: theme.spacing[2],
+  },
   text: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm },
   error: { color: theme.colors.destructive, fontSize: theme.fontSize.base },
 }));

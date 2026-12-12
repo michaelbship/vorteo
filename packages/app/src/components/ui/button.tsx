@@ -28,6 +28,7 @@ import {
   type ControlSize,
 } from "@/components/ui/control-geometry";
 import { isWeb } from "@/constants/platform";
+import { useIsOnSidebarSurface } from "@/styles/surface-backdrop";
 import { groupHoverStyle, hoverGroup, hoverStyle } from "@/styles/hover";
 import type { Theme } from "@/styles/theme";
 
@@ -108,6 +109,7 @@ const styles = StyleSheet.create((theme) => {
       borderRadius: theme.borderRadius.lg,
       borderWidth: 1,
       borderColor: "transparent",
+      ...(isWeb ? { userSelect: "none" as const } : {}),
     },
     md: {
       ...geometry.buttonMd,
@@ -119,17 +121,16 @@ const styles = StyleSheet.create((theme) => {
     iconOnlyMd: geometry.buttonIconOnlyMd,
     default: {
       backgroundColor: theme.colors.accent,
-      borderColor: theme.colors.accent,
+      borderColor: "transparent",
     },
-    // The fill is 1.07 to 1.30:1 against a card, so the edge carries the button's boundary at
-    // 3.94:1 or better in every theme.
+    // Solid borderless fills colored by primary/secondary role keep visual noise low.
     secondary: {
       backgroundColor: theme.colors.surface3,
-      borderColor: theme.colors.foregroundExtraMuted,
+      borderColor: "transparent",
     },
     outline: {
-      backgroundColor: "transparent",
-      borderColor: theme.colors.borderAccent,
+      backgroundColor: theme.colors.surface2,
+      borderColor: "transparent",
     },
     ghost: {
       backgroundColor: "transparent",
@@ -138,24 +139,32 @@ const styles = StyleSheet.create((theme) => {
     },
     destructive: {
       backgroundColor: theme.colors.destructive,
-      borderColor: theme.colors.destructive,
+      borderColor: "transparent",
     },
     group: hoverGroup(BUTTON_HOVER_GROUP),
-    hoveredNeutral: hoverStyle({ backgroundColor: theme.colors.interactionHighlight }),
+    hoveredSolidOutline: hoverStyle({
+      backgroundColor: theme.colors.surface3,
+      borderColor: "transparent",
+    }),
     hoveredGhost: hoverStyle({
       backgroundColor: theme.colors.interactionHighlight,
       color: theme.colors.foreground,
     }),
+    hoveredGhostSidebar: hoverStyle({
+      backgroundColor: theme.colors.surfaceSidebarHover,
+      color: theme.colors.foreground,
+    }),
     hoveredPrimary: hoverStyle({
       backgroundColor: theme.colors.accentBright,
-      borderColor: theme.colors.accentBright,
+      borderColor: "transparent",
     }),
-    hoveredSecondary: hoverStyle({
+    hoveredSolidSecondary: hoverStyle({
       backgroundColor: theme.colors.surface4,
-      borderColor: theme.colors.foregroundMuted,
+      borderColor: "transparent",
     }),
-    hoveredDestructive: hoverStyle({
-      borderColor: theme.colors.destructiveForeground,
+    hoveredSolidDestructive: hoverStyle({
+      opacity: 0.9,
+      borderColor: "transparent",
     }),
     pressed: {
       opacity: 0.85,
@@ -184,19 +193,25 @@ const styles = StyleSheet.create((theme) => {
   };
 });
 
-function variantStyles(variant: ButtonVariant): {
+function variantStyles(
+  variant: ButtonVariant,
+  onSidebarSurface: boolean,
+): {
   variantStyle: ViewStyle;
   variantHoverStyle: ViewStyle;
 } {
   if (variant === "default")
     return { variantStyle: styles.default, variantHoverStyle: styles.hoveredPrimary };
   if (variant === "secondary")
-    return { variantStyle: styles.secondary, variantHoverStyle: styles.hoveredSecondary };
+    return { variantStyle: styles.secondary, variantHoverStyle: styles.hoveredSolidSecondary };
   if (variant === "outline")
-    return { variantStyle: styles.outline, variantHoverStyle: styles.hoveredNeutral };
+    return { variantStyle: styles.outline, variantHoverStyle: styles.hoveredSolidOutline };
   if (variant === "ghost")
-    return { variantStyle: styles.ghost, variantHoverStyle: styles.hoveredGhost };
-  return { variantStyle: styles.destructive, variantHoverStyle: styles.hoveredDestructive };
+    return {
+      variantStyle: styles.ghost,
+      variantHoverStyle: onSidebarSurface ? styles.hoveredGhostSidebar : styles.hoveredGhost,
+    };
+  return { variantStyle: styles.destructive, variantHoverStyle: styles.hoveredSolidDestructive };
 }
 
 type PressHandlers = Pick<PressableProps, "onPress" | "onPressIn" | "onPressOut" | "onLongPress">;
@@ -253,7 +268,8 @@ export function Button({
   const isDisabled = disabled || loading;
   const description = useHiddenDescription(accessibilityHint ?? undefined);
 
-  const { variantStyle, variantHoverStyle } = variantStyles(variant);
+  const onSidebarSurface = useIsOnSidebarSurface();
+  const { variantStyle, variantHoverStyle } = variantStyles(variant, onSidebarSurface);
 
   const isIconOnly = children == null && leftIcon != null;
   const sizeStyle = size === "sm" ? styles.sm : styles.md;

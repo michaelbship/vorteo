@@ -25,6 +25,7 @@ function keepEditorFocused(event: import("react-native").PointerEvent) {
  */
 export function ComposerInputPresentation({
   fullscreen,
+  extraTextSpacing,
   surface,
   toolbar,
   send,
@@ -41,6 +42,7 @@ export function ComposerInputPresentation({
   fullscreenControls,
 }: {
   fullscreen: boolean;
+  extraTextSpacing: number;
   surface: ReactNode;
   toolbar: ReactNode;
   send: ReactNode;
@@ -84,7 +86,13 @@ export function ComposerInputPresentation({
           pointerEvents={inputPointerEvents}
         >
           {fullscreen ? null : attachmentSlot}
-          <View style={fullscreen ? styles.fullscreenTextSurface : styles.inlineTextSurface}>
+          <View
+            style={
+              fullscreen
+                ? styles.fullscreenTextSurface
+                : [styles.inlineTextSurface, { paddingVertical: extraTextSpacing }]
+            }
+          >
             {surface}
           </View>
           {fullscreen ? null : toolbar}
@@ -142,7 +150,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   enterButton: {
     position: "absolute",
-    bottom: 6 + (CONTROL_SIZE + CARD_GAP) * 3,
+    top: 6,
     right: 6,
     width: CONTROL_SIZE,
     height: CONTROL_SIZE,

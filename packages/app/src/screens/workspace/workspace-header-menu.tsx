@@ -1,6 +1,9 @@
 import { usePluginWorkspaceMenu } from "@/plugins";
 import { WorkspaceMenuItems } from "@/components/sidebar/sidebar-workspace-menu";
 import { WorkspaceRenameModal } from "@/components/workspace-rename-modal";
+import { closeInactiveTabs, inactiveTabs } from "./inactive-tabs";
+import { confirmDialog } from "@/utils/confirm-dialog";
+import { useToast } from "@/contexts/toast-context";
 import { createSidebarWorkspaceEntry } from "@/hooks/sidebar-workspaces-view-model";
 import type { SidebarWorkspaceEntry } from "@/hooks/sidebar-workspaces-view-model";
 import { useSidebarWorkspacePinController } from "@/hooks/use-sidebar-workspace-pin";
@@ -190,6 +193,26 @@ function WorkspaceHeaderActionsMenuLoaded({
     [workspace.serverId, workspace.workspaceId, workspace.labels],
   );
   const labelPages = useWorkspaceLabelMenuPages(target);
+  const toast = useToast();
+  const [undo, setUndo] = React.useState<{ key: string; restore(): boolean } | null>(null);
+  const cleanTabs = useCallback(async () => {
+    const candidates = inactiveTabs(workspace);
+    if (!candidates.length) {
+      toast.show("No inactive tabs to close");
+      return;
+    }
+    if (
+      !(await confirmDialog({
+        title: `Close ${candidates.length} inactive tabs?`,
+        message: "Agents and terminal processes will keep running.",
+        confirmLabel: "Close tabs",
+        cancelLabel: "Cancel",
+      }))
+    )
+      return;
+    const restore = closeInactiveTabs(workspace, candidates);
+    if (restore) setUndo({ key: workspace.workspaceKey, restore });
+  }, [workspace, toast]);
   const pluginMenu = usePluginWorkspaceMenu(workspace.serverId, workspace.workspaceId);
   const pages = useMemo(
     () => [
@@ -199,32 +222,42 @@ function WorkspaceHeaderActionsMenuLoaded({
     ],
     [extraPages, includeCompactPluginButtons, labelPages, pluginMenu.pages],
   );
+  const restoreTabs = useCallback(() => {
+    if (!undo?.restore()) toast.show("The layout changed since cleanup");
+    setUndo(null);
+  }, [undo, toast]);
   const items = useMemo(
     () => (
-      <WorkspaceMenuItems
-        surface="dropdown"
-        testIDPrefix="workspace-header"
-        workspaceKey={workspace.workspaceKey}
-        serverId={workspace.serverId}
-        workspaceId={workspace.workspaceId}
-        onCopyPath={actions.handleCopyPath}
-        onCopyBranchName={
-          workspace.projectKind === "git" ? actions.handleCopyBranchName : undefined
-        }
-        onRename={actions.handleOpenRename}
-        onMarkAsRead={actions.hasClearableAttention ? actions.handleMarkAsRead : undefined}
-        onMarkAsUnread={actions.canMarkUnread ? actions.handleMarkAsUnread : undefined}
-        onArchive={actions.handleArchive}
-        archiveStatus={actions.isArchiving ? "pending" : "idle"}
-        archivePendingLabel={t("sidebar.workspace.actions.archiving")}
-        archiveShortcutKeys={actions.archiveShortcutKeys}
-        isPinned={actions.isPinned}
-        onTogglePin={actions.onTogglePin}
-        openInFileManagerPath={workspace.workspaceDirectory}
-        {...sessionMenu}
-      />
+      <>
+        <DropdownMenuItem onSelect={cleanTabs}>Close inactive tabs</DropdownMenuItem>
+        {undo?.key === workspace.workspaceKey && (
+          <DropdownMenuItem onSelect={restoreTabs}>Undo tab cleanup</DropdownMenuItem>
+        )}
+        <WorkspaceMenuItems
+          surface="dropdown"
+          testIDPrefix="workspace-header"
+          workspaceKey={workspace.workspaceKey}
+          serverId={workspace.serverId}
+          workspaceId={workspace.workspaceId}
+          onCopyPath={actions.handleCopyPath}
+          onCopyBranchName={
+            workspace.projectKind === "git" ? actions.handleCopyBranchName : undefined
+          }
+          onRename={actions.handleOpenRename}
+          onMarkAsRead={actions.hasClearableAttention ? actions.handleMarkAsRead : undefined}
+          onMarkAsUnread={actions.canMarkUnread ? actions.handleMarkAsUnread : undefined}
+          onArchive={actions.handleArchive}
+          archiveStatus={actions.isArchiving ? "pending" : "idle"}
+          archivePendingLabel={t("sidebar.workspace.actions.archiving")}
+          archiveShortcutKeys={actions.archiveShortcutKeys}
+          isPinned={actions.isPinned}
+          onTogglePin={actions.onTogglePin}
+          openInFileManagerPath={workspace.workspaceDirectory}
+          {...sessionMenu}
+        />
+      </>
     ),
-    [actions, sessionMenu, t, workspace],
+    [actions, sessionMenu, t, workspace, cleanTabs, restoreTabs, undo],
   );
   const sheets = (
     <>

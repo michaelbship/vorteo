@@ -8,6 +8,7 @@ import {
   type AlertSize,
   createControlGeometry,
 } from "@/components/ui/control-geometry";
+import { LinkedText } from "@/components/ui/linked-text";
 import { hexColorWithAlpha } from "@/utils/color";
 
 export type AlertVariant = "default" | "info" | "success" | "warning" | "error";
@@ -67,7 +68,9 @@ export function Alert({
 
   let descriptionContent: ReactNode = null;
   if (typeof description === "string" && description !== "") {
-    descriptionContent = <Text style={[styles.description, sized.text]}>{description}</Text>;
+    descriptionContent = (
+      <LinkedText style={[styles.description, sized.text]}>{description}</LinkedText>
+    );
   } else if (description != null && description !== "") {
     descriptionContent = <View style={styles.descriptionSlot}>{description}</View>;
   }

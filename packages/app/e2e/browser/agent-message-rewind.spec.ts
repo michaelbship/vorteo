@@ -98,7 +98,8 @@ test.describe("Agent message rewind", () => {
 
   test("keeps a pre-acknowledgement turn running after rewind is rejected", async ({ page }) => {
     test.setTimeout(90_000);
-    const prompt = "Delay synthetic user message by 2000ms.";
+    // Leave enough pre-echo headroom for busy CI runners to hover and open the rewind menu.
+    const prompt = "Delay synthetic user message by 5000ms.";
     const rewindError = "Cannot rewind before the provider acknowledges the submitted prompt";
     const agent = await seedMockAgentWorkspace({
       repoPrefix: "message-rewind-pre-echo-",

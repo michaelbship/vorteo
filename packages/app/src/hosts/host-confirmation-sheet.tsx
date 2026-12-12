@@ -1,4 +1,4 @@
-import { ActionFooter } from "@/components/ui/action-footer";
+import { ActionFooter, ActionFooterLeading } from "@/components/ui/action-footer";
 import { useCallback, useMemo } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
@@ -20,9 +20,11 @@ export function HostConfirmationSheet() {
   const modalFooter1 = useMemo(
     () => (
       <ActionFooter style={styles.confirmActions}>
-        <Button variant="secondary" size="sm" onPress={cancel} testID="host-confirmation-cancel">
-          {t("common.actions.cancel")}
-        </Button>
+        <ActionFooterLeading>
+          <Button variant="secondary" size="sm" onPress={cancel} testID="host-confirmation-cancel">
+            {t("common.actions.cancel")}
+          </Button>
+        </ActionFooterLeading>
         <Button variant="default" size="sm" onPress={connect} testID="host-confirmation-connect">
           {t("pairing.hostConfirmation.connect")}
         </Button>
