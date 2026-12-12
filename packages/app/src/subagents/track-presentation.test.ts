@@ -273,6 +273,17 @@ describe("groupSubagentRows", () => {
     const finishedAgain = [row({ id: "a", lastActivityAt: at(7) }), first[1]];
     const latest = retainSubagentEnteredAt(retainSubagentEnteredAt(kept, working), finishedAgain);
     expect(ids(groupSubagentRows(finishedAgain, latest).finished)).toEqual(["a", "b"]);
+    // Starting and finished both read as done, but finishing moves the row to another section.
+    const starting = [
+      ...finishedAgain,
+      row({ id: "c", status: "initializing", lastActivityAt: at(3) }),
+    ];
+    const finishedC = [...finishedAgain, row({ id: "c", lastActivityAt: at(8) })];
+    const afterStart = retainSubagentEnteredAt(
+      retainSubagentEnteredAt(latest, starting),
+      finishedC,
+    );
+    expect(ids(groupSubagentRows(finishedC, afterStart).finished)).toEqual(["c", "a", "b"]);
   });
 });
 

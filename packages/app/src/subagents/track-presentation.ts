@@ -98,16 +98,19 @@ export function subagentEnteredStateAt(
   return row.lastActivityAt ?? null;
 }
 
-/** The state a row is in, as a key that changes exactly when the row changes state. */
+/**
+ * The state a row is in, as a key that changes exactly when the row changes state: its section of
+ * the card and its status within it. The status alone is not enough. A worker that is still
+ * starting and one that has finished both read as done, but one sits under Working and the other
+ * under Finished.
+ */
 export function subagentRowBand(row: SubagentRow): string {
-  return buildSubagentRowPresentationData(row).statusBucket ?? "none";
+  const bucket = buildSubagentRowPresentationData(row).statusBucket;
+  return `${subagentRowGroup(row)}:${bucket ?? "none"}`;
 }
 
 /** The state each row was last seen in, and the time the card kept for its entry into it. */
-export type SubagentEnteredAt = ReadonlyMap<
-  string,
-  { bucket: SidebarStateBucket | null; enteredAt: Date | null }
->;
+export type SubagentEnteredAt = ReadonlyMap<string, { band: string; enteredAt: Date | null }>;
 
 /**
  * Carries each row's entry time forward while it stays in the same state, so a rename or a
@@ -119,16 +122,17 @@ export function retainSubagentEnteredAt(
   previous: SubagentEnteredAt,
   rows: readonly SubagentRow[],
 ): SubagentEnteredAt {
-  const next = new Map<string, { bucket: SidebarStateBucket | null; enteredAt: Date | null }>();
+  const next = new Map<string, { band: string; enteredAt: Date | null }>();
   for (const row of rows) {
     const key = subagentRowKey(row);
-    const bucket = buildSubagentRowPresentationData(row).statusBucket;
+    const band = subagentRowBand(row);
     const kept = previous.get(key);
-    if (kept && kept.bucket === bucket) {
+    if (kept && kept.band === band) {
       next.set(key, kept);
       continue;
     }
-    next.set(key, { bucket, enteredAt: subagentEnteredStateAt(row, bucket) });
+    const bucket = buildSubagentRowPresentationData(row).statusBucket;
+    next.set(key, { band, enteredAt: subagentEnteredStateAt(row, bucket) });
   }
   return next;
 }
