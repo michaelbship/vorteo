@@ -67,6 +67,8 @@ export function StatusRingArc({ variant, tone }: Pick<StatusRingProps, "variant"
 }
 
 function getBackdropStyle(backdrop: SurfaceBackdrop | null | undefined) {
+  if (!backdrop) return null;
+  // Exhaustive, so a new backdrop token cannot silently leave the ring without its knockout.
   switch (backdrop) {
     case "surface0":
       return styles.backdropSurface0;
@@ -80,8 +82,12 @@ function getBackdropStyle(backdrop: SurfaceBackdrop | null | undefined) {
       return styles.backdropSurfaceSidebarSelected;
     case "surface2":
       return styles.backdropSurface2;
-    default:
-      return null;
+    case "surfaceSelectedTab":
+      return styles.backdropSurfaceSelectedTab;
+    default: {
+      const unhandled: never = backdrop;
+      return unhandled;
+    }
   }
 }
 
@@ -117,6 +123,7 @@ export const styles = StyleSheet.create((theme) => {
     backdropSurfaceSidebarHover: followRowSurface(theme.colors.surfaceSidebarHover),
     backdropSurfaceSidebarSelected: followRowSurface(theme.colors.surfaceSidebarSelected),
     backdropSurface2: followRowSurface(theme.colors.surface2),
+    backdropSurfaceSelectedTab: followRowSurface(theme.colors.surfaceSelectedTab),
 
     centerDot: {
       width: STATUS_INDICATOR_FILLED_DOT_SIZE,

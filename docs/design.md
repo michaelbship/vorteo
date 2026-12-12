@@ -15,6 +15,26 @@ Theme identity includes surfaces and shell textures. The appearance catalog reco
 semantic adapters in `packages/app/src/styles/theme.ts` keep working text,
 status signals and terminal output readable.
 
+Two token groups beyond the palette describe how the chrome looks, so an appearance can change it
+without a mode switch: every component renders the same tree and reads tokens.
+
+- **Shape tokens** (`theme.shape`): panel and control radii, sidebar control, header, split-button
+  and tab heights, tab padding and the gap inside a tab. Each field in `ThemeShape` names exactly
+  what it moves. Every built-in appearance uses `VORTON_SHAPE`; a plugin theme may author a more
+  compact set for pointer layouts. Touch and compact layouts always use `VORTON_SHAPE`, so primary
+  targets stay 44px, and compact heights grow with the interface text size up to the default.
+  Layout math that cannot live in a stylesheet reads active values with `useThemeDimension()`.
+  Toolbar fit uses the same button size as the rendered controls, including the fixed touch target.
+- **Signal tokens** (`footnote*`, `glyph*`, `artworkFilter`): how loudly diff stats, CI and
+  service footnotes, the merged pull-request glyph, the context meter and project icons speak.
+  Built-in appearances keep them in the text tones and show project icons in grayscale; a
+  [plugin theme](plugins.md#contribute-a-theme) may map them to its status family and show project
+  icons in color.
+- **Selection and panel surfaces** (`surfaceSidebarSelected`, `surfaceSelectedTab`,
+  `surfacePanel`): the selected sidebar row, the active workspace tab and the cards in the card
+  column. Built-in appearances paint the tab with `surface2` and the cards with `surfaceSidebar`; a
+  plugin theme may tint selection with its accent or lift the cards onto their own surface.
+
 Native builds embed the licensed Barlow, Barlow Condensed, Manrope and Space
 Grotesk faces through Expo's font plugin. See the [native font assets](../packages/app/assets/appearance-fonts/README.md)
 for provenance, weight registration and native rebuild requirements. Keep
@@ -137,7 +157,7 @@ Destructive is a color, not a click. Restart-daemon and remove-host are `<Button
 
 The button is `<Button>` (`packages/app/src/components/ui/button.tsx`). It has five variants. Each has one job.
 
-`default` is the one primary action on a surface — a solid borderless `accent` fill (`accentBright` on hover). At most one per page. The primary slot inside an `<AdaptiveModalSheet>` and the highlighted action on the welcome screen are the canonical uses.
+`default` is the one primary action on a surface — a solid borderless `accent` fill (`accentHover` on hover, which follows `accentBright` unless a plugin theme sets it). At most one per page. The primary slot inside an `<AdaptiveModalSheet>` and the highlighted action on the welcome screen are the canonical uses.
 
 `secondary` is the paired action when two actions carry equal weight — a solid borderless `surface3` fill (`surface4` on hover), keeping visual noise low without bold contrast outlines. The component default is `secondary`, which matches its frequency in the codebase.
 
