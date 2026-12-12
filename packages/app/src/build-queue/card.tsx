@@ -10,6 +10,7 @@ import { TASK_CARD_BODY_INSET, taskCardStyles } from "@/agent-stream/task-card-s
 import { useCardDisclosure } from "@/agent-stream/use-card-disclosure";
 import { ComposerTrackMark, ComposerTrackRow } from "@/composer/tracks";
 import { useRetainedPanelActive } from "@/components/retained-panel";
+import { useIsCompactFormFactor } from "@/constants/layout";
 import { CountBadge } from "@/components/ui/count-badge";
 import {
   IDENTITY_COLOR_NAMES,
@@ -71,6 +72,7 @@ function BuildQueueCardContent({
   onToggle: () => void;
 }) {
   const { t } = useTranslation();
+  const compact = useIsCompactFormFactor();
   const countsText = t("buildQueue.counts", {
     running: view.runningCount,
     waiting: view.waitingCount,
@@ -84,7 +86,6 @@ function BuildQueueCardContent({
     ),
     [countsText, view.runningCount],
   );
-  // Folded compact tiles hide the trailing words; the badge keeps the number of jobs in view.
   const badge = useMemo(
     () => (
       <CountBadge
@@ -103,7 +104,7 @@ function BuildQueueCardContent({
           title={t("buildQueue.title")}
           expanded={expanded}
           onPress={onToggle}
-          trailing={counts}
+          trailing={compact ? null : counts}
           count={badge}
           testID="build-queue-toggle"
         />

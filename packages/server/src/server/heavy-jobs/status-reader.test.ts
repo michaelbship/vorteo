@@ -81,6 +81,20 @@ describe("readHeavyJobStatus", () => {
     expect((await read()).status?.jobs).toEqual([]);
   });
 
+  it("keeps a Factory recovery row until its marker clears", async () => {
+    const marker = path.join(queueDir, ".factory-heavy-run");
+    writeFileSync(marker, "{}");
+    writeFileSync(
+      path.join(queueDir, "heavy-job-status.v1"),
+      document([
+        { id: ".factory-heavy-run", label: "Factory gate recovery", state: "running", pid: 999 },
+      ]),
+    );
+    expect((await read()).status?.jobs.map((job) => job.id)).toEqual([".factory-heavy-run"]);
+    rmSync(marker);
+    expect((await read()).status?.jobs).toEqual([]);
+  });
+
   it("ignores a status file written before the computer last started", async () => {
     // After a restart the old file's process ids can belong to unrelated processes.
     writeFileSync(

@@ -17,6 +17,7 @@ import {
  */
 export const HEAVY_JOB_STATUS_MAX_BYTES = 1024 * 1024;
 const MAX_JOBS = 200;
+const FACTORY_RECOVERY_MARKER = ".factory-heavy-run";
 const MAX_TEXT = 300;
 /** How far ahead of this computer's clock a time in the file may be, for a clock change. */
 const FUTURE_SLACK_MS = 24 * 60 * 60 * 1000;
@@ -150,10 +151,12 @@ function trimmed(
   status: HeavyJobStatus,
   isAlive: (pid: number) => boolean,
   liveGroups: ReadonlySet<number>,
+  hasFactoryMarker: boolean,
 ): HeavyJobStatus {
   // A job whose process has ended is gone, even when the queue has not rewritten the file yet.
   const jobs = status.jobs
     .filter((job) => {
+      if (job.id === FACTORY_RECOVERY_MARKER) return hasFactoryMarker;
       if (job.processGroupId) return liveGroups.has(job.processGroupId);
       return typeof job.pid !== "number" || isAlive(job.pid);
     })
@@ -175,7 +178,8 @@ export async function readHeavyJobStatus({
   now = Date.now(),
   bootedAt = now - os.uptime() * 1000,
 }: ReadHeavyJobStatusOptions): Promise<HeavyJobStatusRead> {
-  const file = path.join(defaultHeavyJobQueueDir(env, homedir), HEAVY_JOB_STATUS_FILE_NAME);
+  const queueDir = defaultHeavyJobQueueDir(env, homedir);
+  const file = path.join(queueDir, HEAVY_JOB_STATUS_FILE_NAME);
   const refused = (reason: string): HeavyJobStatusRead => ({
     status: null,
     source: "file",
@@ -212,7 +216,24 @@ export async function readHeavyJobStatus({
       return refused("its process groups could not be checked");
     }
   }
-  return { status: trimmed(result.data, isAlive, groups), source: "file", error: null };
+  let hasFactoryMarker = false;
+  if (result.data.jobs.some((job) => job.id === FACTORY_RECOVERY_MARKER)) {
+    // A marker retains the slot after its old owner and guard stop. An older snapshot can
+    // still list the recovery row after another writer clears the marker.
+    try {
+      await fs.lstat(path.join(queueDir, FACTORY_RECOVERY_MARKER));
+      hasFactoryMarker = true;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+        return refused("its Factory recovery marker could not be checked");
+      }
+    }
+  }
+  return {
+    status: trimmed(result.data, isAlive, groups, hasFactoryMarker),
+    source: "file",
+    error: null,
+  };
 }
 
 const TIMED_OUT: HeavyJobStatusRead = {

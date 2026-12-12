@@ -696,7 +696,7 @@ export async function tryReserveHeavyJob({
     release = acquireSlot(dir, { ticket });
     if (!release || read().some((entry) => entry.gate || (entry.startedAt && !entry.identity)))
       return null;
-    writeTicket(ticket, { ...readJson(ticket), startedAt: Date.now() });
+    writeTicket(ticket, { ...readJson(ticket), startedAt: Date.now(), nativeReservation: true });
     refreshQueueStatus(dir, { gateMarker });
     granted = true;
     const finish = () => {
@@ -721,6 +721,7 @@ export async function tryReserveHeavyJob({
       if (!granted || binding || nativeRunExists(dir)) return false;
       binding = { ...run, owner: identity, token: randomUUID(), boundAt: Date.now() };
       writeBinding(binding);
+      refreshQueueStatus(dir, { gateMarker });
       // Old queue clients already honor foreground process-group ownership. The guard
       // retains that ownership after daemon death until the exact run is reconciled.
       const guard = spawn(
@@ -745,6 +746,7 @@ export async function tryReserveHeavyJob({
       fs.unlinkSync(file);
       binding = undefined;
       syncDirectory(dir);
+      refreshQueueStatus(dir, { gateMarker });
       await guardDone;
     };
     return finish;
@@ -866,7 +868,8 @@ export function queueStatus(entries, now = Date.now()) {
   for (const entry of entries) {
     if (entry.identity?.group) groups.set(entry.originTicket || entry.file, entry.identity.pid);
   }
-  const live = liveJobs(entries);
+  const hasNativeMarker = entries.some((entry) => entry.native);
+  const live = liveJobs(entries).filter((entry) => !hasNativeMarker || !entry.nativeReservation);
   const deferrals = new Map(
     live.map((entry) => [path.basename(entry.originTicket || entry.file), entry.deferredBy]),
   );
@@ -876,7 +879,7 @@ export function queueStatus(entries, now = Date.now()) {
     state: entry.startedAt || entry.gate ? "running" : "waiting",
     arrivedAt: entry.queuedAt ?? null,
     startedAt: entry.startedAt ?? null,
-    pid: entry.pid ?? null,
+    pid: entry.native ? null : (entry.pid ?? null),
     processGroupId: groups.get(entry.originTicket || entry.file),
     agentId: entry.agentId ?? null,
   }));

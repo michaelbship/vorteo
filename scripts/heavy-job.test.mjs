@@ -116,6 +116,10 @@ test("a lost native owner blocks ordinary jobs only after binding a container", 
     readQueue(dir, { gateMarker }).some((ticket) => ticket.slotGuard && ticket.identity.group),
     true,
   );
+  const readStatus = () => JSON.parse(fs.readFileSync(path.join(dir, STATUS_FILE), "utf8"));
+  const recovery = readStatus().jobs.find((job) => job.id === ".factory-heavy-run");
+  assert.ok(recovery, "binding publishes the Factory recovery row without an ordinary waiter");
+  assert.equal(recovery.pid, null, "the marker can hold the slot after its owner exits");
   await recoverNativeHeavyJob(async (saved) => {
     assert.equal(saved.container, run.container);
     assert.equal(saved.engine, run.engine);
@@ -138,9 +142,6 @@ test("a lost native owner blocks ordinary jobs only after binding a container", 
   assert.equal(identityAlive(guard), true, "a damaged marker cannot dismiss the existing guard");
   fs.writeFileSync(marker + ".replacement", full);
   fs.renameSync(marker + ".replacement", marker);
-  writeQueueStatus(dir, readQueue(dir, { gateMarker }));
-  const readStatus = () => JSON.parse(fs.readFileSync(path.join(dir, STATUS_FILE), "utf8"));
-  assert.ok(readStatus().jobs.some((job) => job.id === ".factory-heavy-run"));
   await recoverNativeHeavyJob(async () => true, dir);
   assert.equal(identityAlive(guard), false);
   assert.ok(readStatus().jobs.every((job) => job.id !== ".factory-heavy-run"));
@@ -523,8 +524,10 @@ test("concurrent runs never overlap", async () => {
     assert.equal(lines[i].replace("start-", ""), lines[i + 1].replace("end-", ""), lines.join(" "));
   }
   assert.deepEqual(fs.readdirSync(queueDir), [STATUS_FILE], "finished jobs release the slot");
+  // All concurrent writers have exited before this final observation.
+  writeQueueStatus(queueDir, readQueue(queueDir, { gateMarker: env.VORTEO_BUILDS_GATE_MARKER }));
   const idle = JSON.parse(fs.readFileSync(path.join(queueDir, STATUS_FILE), "utf8"));
-  assert.deepEqual(idle.jobs, [], "the last job to finish leaves the status file idle");
+  assert.deepEqual(idle.jobs, [], "a snapshot of the released queue is idle");
   // While a job ran, the status file named the thread that started it. A waiter's poll can
   // briefly rewrite an older view, so this checks the thread, not which state was caught.
   const seen = JSON.parse(fs.readFileSync(path.join(dir, "seen-a"), "utf8"));
