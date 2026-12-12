@@ -13,11 +13,7 @@ import {
 import type { UsePrPaneDataResult } from "@/git/pull-request-panel/use-data";
 
 import { resolvePullRequestContentState } from "./state";
-export {
-  useWorkspacePullRequestDiscovery,
-  useHasPullRequest,
-  usePullRequestAutoAdd,
-} from "./discovery";
+export { useWorkspacePullRequestDiscovery, useHasPullRequest } from "./discovery";
 export { usePullRequestData } from "./data";
 
 export function PullRequestContent(input: {

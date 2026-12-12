@@ -5,6 +5,7 @@ import {
   factoryLeanAnswer,
   factoryLeanAsk,
   factoryLeanConfigRead,
+  factoryLeanLocalSet,
   factoryLeanReprioritize,
   factoryLeanConfigPropose,
   factoryLeanDecide,
@@ -364,6 +365,25 @@ export function createLeanHandlers(
     });
     return factoryLeanReprioritize.output.parse({ priorityOrder });
   }
+
+  async function setLocalCapacity(raw: unknown, verifySession?: () => Promise<boolean>) {
+    const { projectId, runners, heavyQueueLimit } = factoryLeanLocalSet.input.parse(raw);
+    if (runners === undefined || runners < 1 || heavyQueueLimit !== undefined)
+      throw new Error("Choose a local runner limit. Heavy jobs use the Host queue.");
+    await requireOwnerIngress(projectId);
+    const runtime = registry(projectId);
+    if (!runtime) throw new Error("Lean Factory is unavailable in that project.");
+    if (!(await verifySession?.()))
+      throw new FactoryRefusal(
+        "Unlock installation owner controls to change Builder capacity.",
+        FACTORY_OWNER_ONLY_CODE,
+      );
+    return runtime.state.mutate(projectId, (ledger) => {
+      ledger.local.runners = runners;
+      return { ...ledger.local };
+    });
+  }
+
   async function ingressReady(projectId: string): Promise<boolean> {
     try {
       return (await ports.ownerIngressReady?.(projectId)) === true;
@@ -445,6 +465,7 @@ export function createLeanHandlers(
     return createLeanView({
       status,
       ledger,
+      localRunnerLimit: ingress ? ledger.local.runners : undefined,
       readiness: {
         ownerActions,
         deliveryActions: deliveryActions && Boolean(snapshot),
@@ -851,6 +872,11 @@ export function createLeanHandlers(
           "Unlock installation owner controls to review delivery recipes.",
           FACTORY_OWNER_ONLY_CODE,
         );
+      if (method === factoryLeanLocalSet.name)
+        throw new FactoryRefusal(
+          "Unlock installation owner controls to change Builder capacity.",
+          FACTORY_OWNER_ONLY_CODE,
+        );
       if (method === factoryLeanReprioritize.name)
         throw new FactoryRefusal(
           "Unlock installation owner controls to reprioritize Factory issues.",
@@ -888,6 +914,7 @@ export function createLeanHandlers(
       verifySession?: () => Promise<boolean>,
     ): Promise<unknown> {
       if (recipeGrantMethod(method)) return invokeRecipeGrant(method, raw, verifySession);
+      if (method === factoryLeanLocalSet.name) return setLocalCapacity(raw, verifySession);
       if (method === factoryLeanReprioritize.name) return reprioritizeIssue(raw, verifySession);
       if (method === factoryLeanPrivateFollowUps.name) {
         const { projectId, before } = factoryLeanPrivateFollowUps.input.parse(raw);
@@ -948,6 +975,7 @@ function recipeGrantMethod(method: string): boolean {
 
 export function isLeanFactoryMethod(method: string): boolean {
   return (
+    method === factoryLeanLocalSet.name ||
     method === factoryLeanReprioritize.name ||
     method === factoryLeanConfigRead.name ||
     method === factoryLeanConfigPropose.name ||

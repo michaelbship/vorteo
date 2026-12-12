@@ -1798,7 +1798,8 @@ export function createWorkspaceLayoutStore(
               return state;
             }
 
-            return {
+            const reconciled = {
+              ...state,
               ...(sheetAgentGone ? withSheets(state, normalizedWorkspaceKey, fittingSheets) : {}),
               pinnedAgentIdsByWorkspace,
               layoutByWorkspace: {
@@ -1806,6 +1807,23 @@ export function createWorkspaceLayoutStore(
                 [normalizedWorkspaceKey]: nextLayout,
               },
             };
+            if (sheetAgentGone) {
+              const active = new Set(snapshot.activeAgentIds);
+              for (const sheet of sheets) {
+                if (
+                  fittingSheets.includes(sheet) ||
+                  sheet.tab.target.kind !== "agent" ||
+                  !active.has(sheet.tab.target.agentId)
+                )
+                  continue;
+                // Preserve a sheet the user opened when detaching its agent changes its presentation.
+                Object.assign(
+                  reconciled,
+                  promoteSheetToTab(reconciled, normalizedWorkspaceKey, sheet)?.patch,
+                );
+              }
+            }
+            return reconciled;
           });
         },
         reorderTabs: (workspaceKey, tabIds) => {

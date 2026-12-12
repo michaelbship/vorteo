@@ -4,6 +4,7 @@ import type {
   FactoryLeanStatus,
   FactoryLeanView,
 } from "../../../../../../plugins/factory/shared/lean";
+
 import type { FactoryQueue } from "../queue";
 
 type IssueLine = FactoryLeanStatus["issues"][number];

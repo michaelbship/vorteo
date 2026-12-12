@@ -38,6 +38,7 @@ vi.mock("react-native", async (importOriginal) => {
 // this suite does not exercise and the unit environment cannot load.
 vi.mock("@/screens/settings/general/time-zone-row", () => ({ TimeZoneRow: () => null }));
 vi.mock("@/execution-installation/panel", () => ({
+  useInstallationOwnerClient: () => null,
   useInstallationOwnerAccess: () => ({
     status: "none",
     busy: false,

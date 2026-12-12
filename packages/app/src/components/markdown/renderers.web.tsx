@@ -1,12 +1,14 @@
 import { Text } from "react-native";
-import { forwardRef, useMemo, type ComponentProps } from "react";
+import { forwardRef, useContext, useMemo, type ComponentProps } from "react";
 import type {
   CodeBlockRendererProps,
   LinkRendererProps,
   MarkdownRenderers,
 } from "react-native-enriched-markdown";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { useFileLink } from "@/assistant-file-links";
+import { clipMime } from "@getpaseo/protocol/agent-questions";
+import { WorkspaceClip } from "@/components/workspace-clip";
+import { useFileLink, useAssistantFileLinkEnvironment } from "@/assistant-file-links";
 import { useForgeShorthand } from "@/git/forge-shorthand";
 import { Tooltip, TooltipTrigger, TooltipContent } from "@/components/ui/tooltip";
 import { HighlightedCodeBlock } from "@/components/highlighted-code-block";
@@ -14,6 +16,9 @@ import { CAN_HOVER } from "@/styles/hover";
 import type { Theme } from "@/styles/theme";
 import { useReplyCommand } from "@/composer/reply-command";
 import { MermaidFence } from "./fence/mermaid";
+import { MarkdownGalleryContext } from "./image-gallery-context";
+import { ImageGallery } from "./image-gallery.web";
+import { isImageFileLink } from "./image-galleries";
 import { markdownLinkSource } from "./source";
 
 const ThemedCodeBlock = withUnistyles(HighlightedCodeBlock);
@@ -47,11 +52,27 @@ function ensureLinkHoverRule() {
 }
 ensureLinkHoverRule();
 
-function WebLink({ link, anchorProps, children }: LinkRendererProps) {
+function WebLink(props: LinkRendererProps) {
+  const context = useContext(MarkdownGalleryContext);
+  const { link } = props;
+  const images = useMemo(() => {
+    if (!context || context.noImages) return;
+    const gallery = context.galleries.get(link.url);
+    if (gallery) return gallery;
+    if (link.sourceType === "text" && isImageFileLink(link.url))
+      return [{ source: link.url, caption: "", start: 0 }];
+  }, [context, link.url, link.sourceType]);
+  if (images && context) return <ImageGallery images={images} context={context} />;
+  return <StandardLink {...props} />;
+}
+
+function StandardLink({ link, anchorProps, children }: LinkRendererProps) {
+  const noImages = useContext(MarkdownGalleryContext)?.noImages === true;
   const forgeShorthand = useForgeShorthand();
   // A forge reference like `#12` carries its web URL so hover, copy and new-tab opens work.
   const forgeUrl = link.sourceType === "text" ? forgeShorthand?.resolve(link.url) : null;
-  const { tooltipPath, onHoverIn } = useFileLink(
+  const environment = useAssistantFileLinkEnvironment();
+  const { tooltipPath, target, onHoverIn } = useFileLink(
     forgeUrl ? markdownLinkSource(forgeUrl) : markdownLinkSource(link.url, link.sourceType),
   );
   const tooltip = forgeUrl ?? tooltipPath;
@@ -69,6 +90,18 @@ function WebLink({ link, anchorProps, children }: LinkRendererProps) {
       {children}
     </a>
   );
+  const mime = target && clipMime(target.path);
+  if (mime && target && environment.serverId && !noImages)
+    return (
+      <WorkspaceClip
+        key={target.path}
+        path={target.path}
+        root={environment.workspaceRoot}
+        serverId={environment.serverId}
+        mime={mime}
+        title={children}
+      />
+    );
   return (
     <Tooltip delayDuration={400}>
       <TooltipTrigger asChild onHoverIn={onHoverIn}>

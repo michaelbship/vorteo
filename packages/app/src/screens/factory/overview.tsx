@@ -2,7 +2,7 @@ import { router } from "expo-router";
 import { Settings } from "lucide-react-native";
 import { useIsFocused } from "expo-router/react-navigation";
 import { useDirectoryDemand } from "@/hooks/use-directory-demand";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo, useState, type ReactNode } from "react";
 import { Text, View } from "react-native";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
@@ -52,7 +52,8 @@ import { useAllFactories, useFactoryHosts, useProjectNames, useStopAll } from ".
 import { factoryListQueryKey } from "./factory-reads";
 import { projectFactoryOverviewRoute, projectFactorySettingsRoute } from "./routes";
 import { useFactoryPlugin, type FactoryAvailability } from "./availability";
-import { useIsLeanFactory } from "./lean/lean-factory-queries";
+import { leanBoardQueue } from "./lean/lean-model";
+import { useLeanFactoryReads, useIsLeanFactory } from "./lean/lean-factory-queries";
 import { LeanFactoryOverview } from "./lean/lean-overview";
 import {
   factoryQueueRefreshInterval,
@@ -193,10 +194,11 @@ function ProjectOverview({ serverId, projectId }: Target) {
 function LiveProjectContent(props: Parameters<typeof ProjectContent>[0]) {
   const { serverId, projectId, state } = props;
   const lean = useIsLeanFactory(serverId, state.mode);
-  if (lean) {
-    return <LeanFactoryOverview key={JSON.stringify([serverId, projectId])} {...props} />;
-  }
-  return <ProjectContent {...props} />;
+  return (
+    <ProjectContent key={factoryScopeKey(serverId, projectId)} {...props}>
+      {lean ? <LeanFactoryOverview {...props} /> : undefined}
+    </ProjectContent>
+  );
 }
 
 /** Opens one live Factory's settings. All Factories and the Sample Factory have none. */
@@ -366,7 +368,9 @@ function ProjectContent({
   state,
   invoke,
   active,
+  children,
 }: Target & {
+  children?: ReactNode;
   name: string | undefined;
   state: ProjectFactoryState;
   invoke: FactoryInvoke;
@@ -405,6 +409,27 @@ function ProjectContent({
       }),
     queryFn: () => loadFactoryQueue(invoke, projectId),
   });
+  const lean = useIsLeanFactory(serverId, state.mode);
+  const { status, view } = useLeanFactoryReads({
+    serverId,
+    projectId,
+    invoke,
+    enabled: lean && active,
+    polling: active,
+  });
+  const board = useMemo(
+    () =>
+      lean
+        ? leanBoardQueue(
+            queue.data ?? null,
+            status.data ?? null,
+            view.data ?? null,
+            state.repository,
+            serverId,
+          )
+        : queue.data,
+    [lean, queue.data, status.data, view.data, state.repository, serverId],
+  );
   const { refetch } = queue;
   const reload = useCallback(() => {
     void refetch();
@@ -431,10 +456,10 @@ function ProjectContent({
         state,
         status: state.state,
         drain: state.drain ?? null,
-        issues: queue.data?.issues ?? null,
+        issues: board?.issues ?? null,
       },
     ],
-    [serverId, projectId, name, state, queue.data],
+    [serverId, projectId, name, state, board],
   );
   const liveQueue = useMemo<LiveQueue>(
     () => ({
@@ -455,7 +480,7 @@ function ProjectContent({
     queue: liveQueue,
     active,
   });
-  return <DesignFrame data={data} />;
+  return <DesignFrame data={data}>{children}</DesignFrame>;
 }
 
 // Every Sample Factory control is off, so nothing on it reaches a real Factory.
@@ -535,7 +560,7 @@ function AllContent({ serverId, active }: { serverId: string; active: boolean })
   return <DesignFrame data={data} />;
 }
 
-function DesignFrame({ data }: { data: FactoryOverviewData }) {
+function DesignFrame({ data, children }: { data: FactoryOverviewData; children?: ReactNode }) {
   const { t } = useTranslation();
   return (
     <View style={styles.content}>
@@ -544,7 +569,7 @@ function DesignFrame({ data }: { data: FactoryOverviewData }) {
           {t("projectFactory.design.sampleNotice")}
         </Text>
       ) : null}
-      <FloorOverview data={data} />
+      <FloorOverview data={data}>{children}</FloorOverview>
     </View>
   );
 }

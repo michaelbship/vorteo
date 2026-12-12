@@ -323,6 +323,23 @@ export interface LeanLedger {
   >;
   /** Leases this installation holds, by issue number. */
   leases: Record<string, Lease>;
+  /** Saved before the two-ref update, so restart can finish the exact checkout transition. */
+  secondaryBaseTransitions?: Record<
+    string,
+    {
+      from: string;
+      to: string;
+      generation: string;
+      nextGeneration: string;
+      pendingLaunchDigest: string | null;
+      cwd: string;
+      repoRoot: string;
+      workspaceId: string;
+      primary: string;
+      repository: string;
+      installation: string;
+    }
+  >;
   /** Native Host assignment sealed at Builder creation, before its first edit. */
   hostBuilderAssignments?: Record<
     string,

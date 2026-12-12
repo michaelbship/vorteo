@@ -7,6 +7,7 @@ import {
   PreviewVersionIdSchema,
   type PreviewVersion,
 } from "@getpaseo/protocol/previews";
+import { streamMedia } from "../file-download/media.js";
 import { z } from "zod";
 import { listReservedPreviewOrigins } from "../workspace-preview-origin.js";
 import type { PreviewsService } from "./service.js";
@@ -347,6 +348,15 @@ export function createPreviewsRouter(
       const resolved = await previews.resolveQuestionMedia(req.params.mediaId);
       if (!resolved) {
         res.status(404).end();
+        return;
+      }
+      if (resolved.identity) {
+        res.setHeader("X-Vorteo-Filename", encodeURIComponent(path.basename(resolved.file)));
+        res.setHeader("Access-Control-Expose-Headers", "X-Vorteo-Filename, Content-Range");
+        res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
+        await streamMedia(req, res, resolved.file, resolved.identity, resolved.mimeType).catch(() =>
+          res.sendStatus(404),
+        );
         return;
       }
       await streamFile(res, resolved.file, {

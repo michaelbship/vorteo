@@ -18,6 +18,7 @@ import type {
 } from "../project/account-choice.js";
 import { ACCOUNT_READING_MAX_AGE_MS } from "../project/account-choice.js";
 import { createFactoryAccountPolicy, type FactoryAccountSnapshot } from "./account-policy.js";
+import { BuilderGitRefusal } from "./builder-git.js";
 import { createAccountTable } from "./accounts.js";
 import {
   createDeliveryRunner,
@@ -90,7 +91,7 @@ import { retryPausedHostClaims } from "./machines/paused-retry.js";
 import { createDockerGateBoundary, createGateCommandRunner } from "./gate-command-runner.js";
 import { createMachineBatchRuntime } from "./machines/batch-runtime.js";
 import type { loadNativeHeavySlot } from "./machines/native-heavy-slot.js";
-import { verifyHostBuilderWorktreeCustody } from "./machines/host-worktree-custody.js";
+import { verifiedHostBuilderPool } from "./machines/host-worktree-custody.js";
 import { machineSigningKeyPath, verifyMachinePayload } from "./machines/host-key.js";
 import { privatePlanMessage, privatePlanMessageIssue } from "./machines/private-plan-handoff.js";
 import type { PrivatePlanPeer } from "./machines/private-plan-peer.js";
@@ -197,6 +198,7 @@ export interface LeanBootstrapDependencies {
     projectId: string,
     repository: string,
   ): Promise<boolean>;
+  managedBuilderAccount?(provider: string): Promise<string | null>;
   verifiedMachineHost?: boolean;
   /** Supplied only from complete verified Host topology. An empty list means Host-only. */
   verifiedGuestRoots?: readonly string[];
@@ -878,7 +880,14 @@ export function createLeanBootstrap(deps: LeanBootstrapDependencies) {
     const scratchProvider = await scratchForPrimary();
     const reviewerType = configuredReviewerType(deps.factoryAccounts, config);
     const acceptanceType = configuredAcceptanceType(deps.factoryAccounts, config);
-    const accountPolicy = localAccountPolicy(deps, projectId, scratchProvider, usage, reviewerType);
+    const accountPolicy = localAccountPolicy(
+      deps,
+      projectId,
+      scratchProvider,
+      usage,
+      reviewerType,
+      usesHostDispatch ? deps.managedBuilderAccount : undefined,
+    );
     let currentConfig: Config | null = config;
     function roles(latest: Config | null) {
       if (!usesCoordination) return null;
@@ -959,7 +968,7 @@ export function createLeanBootstrap(deps: LeanBootstrapDependencies) {
                 return github.rest(method, route, body);
               }
             }
-            throw new Error(
+            throw new BuilderGitRefusal(
               "Factory Builder publication has no authority for this GitHub request.",
             );
           },
@@ -1419,23 +1428,25 @@ export function createLeanBootstrap(deps: LeanBootstrapDependencies) {
       ]);
       if (!session?.provider || session.workspaceId !== launch.workspaceId || !workspace)
         return false;
-      return verifyHostBuilderWorktreeCustody({
-        host: {
-          paseoHome: deps.paseoHome,
-          guestRoots,
-          topology: guestRoots.length === 0 ? "host-only" : "paired",
-        },
-        projectId,
-        installation: here,
-        issue,
-        runner: { ...runner, installation: here },
-        workspace,
-        session: {
-          agentId: runner.agentId,
-          provider: session.provider,
-          workspaceId: session.workspaceId,
-        },
-      });
+      return Boolean(
+        await verifiedHostBuilderPool({
+          host: {
+            paseoHome: deps.paseoHome,
+            guestRoots,
+            topology: guestRoots.length === 0 ? "host-only" : "paired",
+          },
+          projectId,
+          installation: here,
+          issue,
+          runner: { ...runner, installation: here },
+          workspace,
+          session: {
+            agentId: runner.agentId,
+            provider: session.provider,
+            workspaceId: session.workspaceId,
+          },
+        }),
+      );
     }
 
     function createPausedCleanupForIssue(issue: number) {
@@ -2774,6 +2785,7 @@ export function localAccountPolicy(
   scratchProvider: string | null,
   usage: () => Promise<UsageList>,
   reviewerType = scratchProvider ? "codex" : "claude",
+  managedBuilderAccount?: LeanBootstrapDependencies["managedBuilderAccount"],
 ) {
   return createFactoryAccountPolicy(async (selection) => {
     if (selection.projectId !== projectId || selection.serverId !== null)
@@ -2787,15 +2799,36 @@ export function localAccountPolicy(
       deps.runner.agentManager.usageLimitsByProvider(),
     ]);
     const settings = deps.settings();
+    // Confined Host Builders can only launch on an installation-managed Codex account.
+    // Check its current binding before comparing quota with environment accounts.
+    const verifyBuilder =
+      selection.role === "lead" && selection.providerType === "codex"
+        ? managedBuilderAccount
+        : undefined;
+    const candidates = new Set(
+      selection.candidates.filter((item) => item.reason === null).map((item) => item.placed),
+    );
     const ready = scratchProvider
       ? entries.filter((row) => row.provider === scratchProvider)
-      : entries.map((row) => ({
-          provider: row.provider,
-          status: row.status,
-          enabled:
-            row.enabled &&
-            (!settings.sharedProviderPreferences?.installation || definitions.has(row.provider)),
-        }));
+      : await Promise.all(
+          entries.map(async (row) => {
+            const definition = definitions.get(row.provider);
+            let enabled =
+              row.enabled &&
+              (!settings.sharedProviderPreferences?.installation || definition !== undefined);
+            if (
+              enabled &&
+              row.status === "ready" &&
+              verifyBuilder &&
+              candidates.has(row.provider)
+            ) {
+              enabled =
+                definition !== undefined &&
+                (await verifyBuilder(row.provider).catch(() => null)) === definition;
+            }
+            return { provider: row.provider, status: row.status, enabled };
+          }),
+        );
     const profileAccount = selection.profileId
       ? deps.factoryAccounts.profileAccount(selection.profileId)
       : null;

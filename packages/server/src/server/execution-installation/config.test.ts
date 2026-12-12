@@ -1,3 +1,5 @@
+import { effectiveInstallationConfig } from "./effective-installation-config.js";
+import { realpath } from "node:fs/promises";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -24,6 +26,7 @@ import { hostChatsProblem } from "./container-runtime.js";
 import { roomReviewedExecutor, RoomMaintenanceRefusedError } from "./room-maintenance.js";
 import type { RestartExecutor } from "./restarts.js";
 import { createHash } from "node:crypto";
+import { createDevEnvironmentManagement } from "./dev-environment-management.js";
 
 const SYSTEMD_SERVICE = {
   kind: "systemd-user",
@@ -198,6 +201,38 @@ describe("Host-only, local-only and deployment configuration", () => {
     expect(remoteAccess(parsed)).toBe("tailscale");
   });
 
+  test("ignoring Dev preserves the raw config for restore and refuses the previous environment's dispatch", async () => {
+    const stateDir = await realpath(directory);
+    const raw = await read({
+      ...config(launchd),
+      stateDir,
+      deployment: {
+        installRoot: "/fixture",
+        sourceDirectory: "/fixture/source",
+        containerDirectory: "/fixture/dev",
+        containerHome: "/fixture/dev/home",
+      },
+    });
+    expect(effectiveInstallationConfig(raw).config).toBe(raw);
+    const marker = {
+      version: 1,
+      installationId: raw.public.installationId,
+      environmentId: "dev",
+      revision: "00000000-0000-4000-8000-000000000099",
+      state: "ignored",
+    };
+    const record = path.join(stateDir, "dev-environment.json");
+    await writeFile(record, JSON.stringify(marker), { mode: 0o600 });
+    const effective = effectiveInstallationConfig(raw).config;
+    expect(daemonTargets(effective)).toEqual(["host"]);
+    expect(effective.container).toBeUndefined();
+    expect(effective.deployment?.containerHome).toBeUndefined();
+    expect(effective.host).toEqual(raw.host);
+    expect(raw.container).toBeDefined();
+    await writeFile(record, JSON.stringify({ ...marker, environmentId: "another-dev" }));
+    expect(() => effectiveInstallationConfig(raw)).toThrow("does not match");
+  });
+
   test("accepts a Host-only installation without a container", async () => {
     const parsed = await read(hostOnly());
     expect(parsed.container).toBeUndefined();
@@ -317,6 +352,24 @@ describe("Host-only, local-only and deployment configuration", () => {
     ).rejects.toThrow(
       "Settings not reviewed for a plain-systemd room: deployment.containerDirectory",
     );
+  });
+
+  test("a plain-systemd room offers no Dev environment management", async () => {
+    const base = config(launchd);
+    const roomConfig = await read({
+      ...base,
+      host: { ...base.host, chats: "refused" },
+      container: { ...base.container, runtime: "room" },
+    });
+    // Adding or removing Dev drives Docker, which is off for a room; the route answers 404.
+    expect(
+      createDevEnvironmentManagement({
+        config: roomConfig,
+        configFile: "/nonexistent/installation.json",
+        conflict: () => null,
+        assertIdle() {},
+      }),
+    ).toBeUndefined();
   });
 
   test("a Host the coordinator says runs no chats must report so, or it is refused", async () => {

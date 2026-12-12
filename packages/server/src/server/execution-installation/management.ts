@@ -19,6 +19,9 @@ const KindSchema = z.enum([
   "coordinator-follow",
   "coordinator-settings",
   "installation-change",
+  "lab-update",
+  "source-upgrade",
+  "release-upgrade",
 ]);
 const DigestSchema = z.string().regex(/^[a-f0-9]{64}$/);
 const CancellationSchema = z.strictObject({
@@ -50,10 +53,25 @@ export interface CoordinatorRestartQueues {
     list(): ManagedJob[];
     decide(id: string, revision: string, decision: "cancel"): ManagedJob;
   } | null;
+  /** Lab self-updates running on a Lab installation; cancellable before any restart dispatches. */
+  labUpdates?: () => {
+    list(): Promise<ManagedJob[]>;
+    cancel(id: string, revision: string, actor?: "owner" | "host-agent"): Promise<ManagedJob>;
+  } | null;
+  /** Source upgrades awaiting dispatch on a Stable installation. */
+  sourceUpgrades?: () => {
+    list(): ManagedJob[];
+    decide(id: string, revision: string, decision: "cancel"): Promise<ManagedJob>;
+  } | null;
+  /** Release upgrades awaiting dispatch. */
+  releaseUpgrades?: () => {
+    list(): ManagedJob[];
+    decide(id: string, revision: string, decision: "cancel"): ManagedJob;
+  } | null;
 }
 interface Queue {
-  list(): ManagedJob[];
-  cancel(input: Cancellation): ManagedJob;
+  list(): ManagedJob[] | Promise<ManagedJob[]>;
+  cancel(input: Cancellation): ManagedJob | Promise<ManagedJob>;
 }
 function digest(value: unknown): string {
   return createHash("sha256").update(JSON.stringify(value)).digest("hex");
@@ -183,34 +201,60 @@ export class InstallationManagement {
           return this.coordinatorRestarts.settings.decide(input.id, input.revision, "cancel");
         },
       },
+      "lab-update": {
+        list: () => this.coordinatorRestarts?.labUpdates?.()?.list() ?? [],
+        cancel: (input) => {
+          const lab = this.coordinatorRestarts?.labUpdates?.();
+          if (!lab) throw new RestartRequestError("Lab self-updates are unavailable");
+          return lab.cancel(input.id, input.revision, "host-agent");
+        },
+      },
+      "source-upgrade": {
+        list: () => this.coordinatorRestarts?.sourceUpgrades?.()?.list() ?? [],
+        cancel: (input) => {
+          const sources = this.coordinatorRestarts?.sourceUpgrades?.();
+          if (!sources) throw new RestartRequestError("Source upgrades are unavailable");
+          return sources.decide(input.id, input.revision, "cancel");
+        },
+      },
+      "release-upgrade": {
+        list: () => this.coordinatorRestarts?.releaseUpgrades?.()?.list() ?? [],
+        cancel: (input) => {
+          const upgrades = this.coordinatorRestarts?.releaseUpgrades?.();
+          if (!upgrades) throw new RestartRequestError("Release upgrades are unavailable");
+          return upgrades.decide(input.id, input.revision, "cancel");
+        },
+      },
     };
   }
 
-  snapshot() {
+  async snapshot() {
     const authority = this.authority();
     if (!authority) throw new RestartRequestError("Installation management is disabled");
     const queues = this.queues();
-    const jobs = KindSchema.options.flatMap((kind) =>
-      queues[kind].list().map((job) => ({
-        kind,
-        id: job.id,
-        revision: job.revision,
-        status: job.status,
-        jobSha256: digest(job),
-      })),
+    const lists = await Promise.all(
+      KindSchema.options.map(async (kind) =>
+        (await queues[kind].list()).map((job) => ({
+          kind,
+          id: job.id,
+          revision: job.revision,
+          status: job.status,
+          jobSha256: digest(job),
+        })),
+      ),
     );
     return {
       authority,
-      jobs,
+      jobs: lists.flat(),
       coordinatorCancellation: Boolean(this.coordinator?.cancelUnderManagement),
     };
   }
 
-  cancel(value: unknown) {
+  async cancel(value: unknown) {
     const input = CancellationSchema.parse(value);
     this.assertAuthority(input.authorityRevision);
     const queue = this.queues()[input.kind];
-    const job = queue.list().find((item) => item.id === input.id);
+    const job = (await queue.list()).find((item) => item.id === input.id);
     if (!job || job.revision !== input.revision || digest(job) !== input.jobSha256)
       throw new RestartRequestError(
         "Exact installation request changed; read management-status and use its revision and jobSha256",
@@ -226,7 +270,7 @@ export class InstallationManagement {
     // Exclusive durable intent prevents a lost response from becoming a repeated effect.
     this.writeReceipt(input.receiptId, "intent", intent);
     this.assertAuthority(input.authorityRevision);
-    const result = queue.cancel(input);
+    const result = await queue.cancel(input);
     const receipt = {
       ...intent,
       status: "completed",

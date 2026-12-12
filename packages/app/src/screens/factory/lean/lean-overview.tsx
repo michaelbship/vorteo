@@ -21,7 +21,7 @@ import {
   type FactoryLeanStatus,
   type FactoryLeanView,
 } from "../../../../../../plugins/factory/shared/lean";
-import { FactoryBoard, Panel, type CardContext } from "../overview-kit";
+import { ColumnChart, FactoryBoard, Panel, type CardContext } from "../overview-kit";
 import { factoryLanes, type FactoryIssue } from "../overview-model";
 import { FactoryOwnerAnswerPanel } from "../owner-answer-panel";
 import { LeanReleases } from "../releases";
@@ -260,6 +260,7 @@ export function LeanFactoryOverview({
           <FactoryBoard lanes={floor.lanes} context={boardContext} />
         </SettingsSection>
       ) : null}
+      <BetaChart view={view.data} />
       <LeanReleases serverId={serverId} projectId={projectId} invoke={invoke} />
       <LeanDeliveriesPanel deliveries={deliveries} />
       <LeanHealthPanel alerts={alerts} machines={machines} />
@@ -332,6 +333,22 @@ function LeanHealthPanel({
     </Panel>
   );
 }
+
+function BetaChart({ view }: { view?: FactoryLeanView | null }) {
+  const { t } = useTranslation();
+  const recentBetas = view?.betas?.slice(0, 8).toReversed() ?? [];
+  if (!recentBetas.length) return null;
+  return (
+    <Panel title={t("projectFactory.lean.prsPerBeta")}>
+      <ColumnChart
+        values={recentBetas.map((beta) => new Set(beta.contents.map((item) => item.pr)).size)}
+        labels={recentBetas.map((beta) => beta.version)}
+        accessibilityLabel={t("projectFactory.lean.prsPerBeta")}
+      />
+    </Panel>
+  );
+}
+
 function LeanActivityPanel(scope: Parameters<typeof useLeanActivity>[0]) {
   const { t } = useTranslation();
   const activity = useLeanActivity(scope);

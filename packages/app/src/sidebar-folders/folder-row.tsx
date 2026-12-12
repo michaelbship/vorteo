@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState, type Ref } from "react";
+import { useCallback, useMemo, useState, type ReactNode, type Ref } from "react";
 import { Tooltip, TooltipContent, TooltipText, TooltipTrigger } from "@/components/ui/tooltip";
 import { foldExplanation, hiddenItemsExplanation } from "@/components/sidebar/explanations";
 import { Text, View } from "react-native";
@@ -189,7 +189,9 @@ export function SidebarFolderRow({
   drag,
   isDragging,
   dragHandleProps,
+  children,
 }: {
+  children?: ReactNode;
   row: SidebarFolderRowModel;
   scope: SidebarFolderScope;
   /** Hierarchy level, which sets the indent; see `sidebarIndent`. */
@@ -314,6 +316,7 @@ export function SidebarFolderRow({
               onOpenChange={setMenuOpen}
             />
           </View>
+          {children}
         </View>
       </View>
       <ContextMenuContent align="start" width={220} testID={`sidebar-folder-context-${folder.id}`}>

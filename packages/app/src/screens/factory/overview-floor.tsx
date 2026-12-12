@@ -1,5 +1,5 @@
 import { FactoryOwnerAnswerPanel } from "./owner-answer-panel";
-import { useMemo } from "react";
+import { useMemo, type ReactNode } from "react";
 import { View } from "react-native";
 import { useTranslation } from "react-i18next";
 import { StyleSheet } from "react-native-unistyles";
@@ -20,6 +20,7 @@ import {
 const FLOOR_PANELS: ReportPanelItem[] = [
   { report: "ledger", size: "lg" },
   { report: "providerSpend" },
+  { report: "categories" },
   { report: "quota", dense: true },
   { report: "budgets" },
   { report: "accountPicks", size: "sm" },
@@ -36,7 +37,13 @@ const FLOOR_KPIS: FactoryKpi[] = [
 /**
  * Floor: the board comes first. One line of controls, full-width lanes, then the reports.
  */
-export function FloorOverview({ data }: { data: FactoryOverviewData }) {
+export function FloorOverview({
+  data,
+  children,
+}: {
+  data: FactoryOverviewData;
+  children?: ReactNode;
+}) {
   const { t } = useTranslation();
   const context = useMemo<CardContext>(
     () => ({
@@ -63,16 +70,17 @@ export function FloorOverview({ data }: { data: FactoryOverviewData }) {
         <DrainBanners data={data} />
         <ScopeControls data={data} />
       </View>
-      {!data.sample ? <FactoryOwnerAnswerPanel entries={data.factories} /> : null}
+      {!data.sample && !children ? <FactoryOwnerAnswerPanel entries={data.factories} /> : null}
       <KpiStrip data={data} kpis={FLOOR_KPIS} />
       {data.queue.data || data.queue.error || data.queue.loading ? (
-        <SettingsSection title={t("projectFactory.board.title")} trailing={boardMeta}>
+        <SettingsSection title={t("projectFactory.board.title")} trailing={boardMeta} flush>
           <QueueNotices data={data} />
           {data.queue.data ? <FactoryBoard lanes={data.lanes} context={context} /> : null}
         </SettingsSection>
       ) : null}
+      {children}
       {hasReports ? (
-        <SettingsSection title={t("projectFactory.reports.title")}>
+        <SettingsSection title={t("projectFactory.reports.title")} flush>
           <View style={styles.reports}>
             <ReportPanels data={data} items={FLOOR_PANELS} />
             <ReportsFootnote data={data} />
@@ -84,8 +92,8 @@ export function FloorOverview({ data }: { data: FactoryOverviewData }) {
 }
 
 const styles = StyleSheet.create((theme) => ({
-  page: {},
-  block: { marginBottom: theme.spacing[6], gap: theme.spacing[3] },
+  page: { gap: theme.spacing[6] },
+  block: { gap: theme.spacing[3] },
   meta: { flexDirection: "row", alignItems: "center", gap: theme.spacing[3], flexWrap: "wrap" },
   reports: { gap: theme.spacing[3] },
 }));

@@ -164,7 +164,7 @@ export class PreviewsService {
 
   resolveQuestionMedia(
     mediaId: string,
-  ): Promise<{ file: string; mimeType: string; sha256: string } | null> {
+  ): Promise<{ file: string; mimeType: string; sha256: string; identity?: string } | null> {
     return this.options.store.resolveQuestionMedia(mediaId);
   }
 

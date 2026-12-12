@@ -1,3 +1,4 @@
+import { requiredDevParticipationModule } from "./effective-installation-config.js";
 import { createHash, randomUUID } from "node:crypto";
 import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
@@ -772,6 +773,11 @@ export function createReleaseUpgradeRuntime(input: {
 
   /** Starts the detached helper that swaps the coordinator release; it restarts this process. */
   function launchCoordinatorSwap(directory: string, id: string, next: string, previous: string) {
+    const participationModule = requiredDevParticipationModule(config, next);
+    if (participationModule && !existsSync(participationModule))
+      throw new Error(
+        "The selected release does not support the current Dev participation setting.",
+      );
     const link = config.deployment?.coordinator?.releaseLink;
     if (!link || typeof services === "string")
       throw new Error("Coordinator replacement is unavailable");

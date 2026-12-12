@@ -18,6 +18,7 @@ export default function NewWorkspaceRoute() {
     name?: string;
     projectId?: string;
     project?: string;
+    folderId?: string;
     draftId?: string;
   }>();
   const serverId = typeof params.serverId === "string" ? params.serverId : "";
@@ -26,12 +27,14 @@ export default function NewWorkspaceRoute() {
   const projectId = typeof params.projectId === "string" ? params.projectId : undefined;
   const projectViewKey = typeof params.project === "string" ? params.project : undefined;
   const draftId = typeof params.draftId === "string" ? params.draftId : undefined;
+  const folderId = typeof params.folderId === "string" ? params.folderId : undefined;
   const screenKey = JSON.stringify([
     serverId,
     sourceDirectory ?? null,
     displayName ?? null,
     projectId ?? null,
     projectViewKey ?? null,
+    folderId ?? null,
     draftId ?? null,
   ]);
 
@@ -54,6 +57,7 @@ export default function NewWorkspaceRoute() {
             displayName={displayName}
             projectId={projectId}
             projectViewKey={projectViewKey}
+            folderId={folderId}
             draftId={draftId}
           />
         </ComposerEditingScope>

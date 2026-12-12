@@ -15,7 +15,8 @@ import {
   type PreviewVersion,
   type PublishPreviewInput,
 } from "@getpaseo/protocol/previews";
-import { QuestionMediaIdSchema } from "@getpaseo/protocol/agent-questions";
+import { mediaIdentity } from "../file-download/media.js";
+import { clipMime, QuestionMediaIdSchema } from "@getpaseo/protocol/agent-questions";
 import { z } from "zod";
 
 /** A snapshot larger than this is refused rather than silently truncated. */
@@ -186,6 +187,23 @@ export class PreviewStore {
     const destination = path.join(mediaDir, "files");
     await fs.mkdir(destination, { recursive: true, mode: 0o700 });
     try {
+      const mime = clipMime(source);
+      if (mime) {
+        const parent = await fs.lstat(path.dirname(source));
+        const stat = await fs.lstat(source);
+        if (!parent.isDirectory() || !stat.isFile() || stat.nlink !== 1)
+          throw new PreviewError("invalid", "Choose a regular audio or video file.");
+        const identity = mediaIdentity(stat);
+        const sha256 = createHash("sha256")
+          .update(JSON.stringify([source, identity]))
+          .digest("hex");
+        await fs.writeFile(
+          path.join(mediaDir, "meta.json"),
+          JSON.stringify({ source, identity, sha256 }),
+          { mode: 0o600 },
+        );
+        return { id, mimeType: mime, sha256 };
+      }
       const copied = await copySnapshot(source, destination);
       if (!copied.entry)
         throw new PreviewError(
@@ -217,12 +235,33 @@ export class PreviewStore {
   /** Locate a frozen question media file by its unguessable token. */
   async resolveQuestionMedia(
     mediaId: string,
-  ): Promise<{ file: string; mimeType: string; sha256: string } | null> {
+  ): Promise<{ file: string; mimeType: string; sha256: string; identity?: string } | null> {
     if (!QuestionMediaIdSchema.safeParse(mediaId).success) return null;
     const mediaDir = this.questionMediaDir(mediaId);
     try {
       const raw = await fs.readFile(path.join(mediaDir, "meta.json"), "utf8");
-      const meta = JSON.parse(raw) as { entry?: unknown; mimeType?: unknown; sha256?: unknown };
+      const meta = JSON.parse(raw) as {
+        entry?: unknown;
+        mimeType?: unknown;
+        sha256?: unknown;
+        source?: unknown;
+        identity?: unknown;
+      };
+      if (
+        typeof meta.source === "string" &&
+        path.isAbsolute(meta.source) &&
+        typeof meta.identity === "string" &&
+        typeof meta.sha256 === "string"
+      ) {
+        const mime = clipMime(meta.source);
+        if (mime)
+          return {
+            file: meta.source,
+            identity: meta.identity,
+            mimeType: mime,
+            sha256: meta.sha256,
+          };
+      }
       if (typeof meta.entry !== "string" || !meta.entry) return null;
       const file = resolveSnapshotPath(path.join(mediaDir, "files"), meta.entry);
       if (!file) return null;
@@ -258,6 +297,21 @@ export class PreviewStore {
   ): Promise<{ id: string; mimeType: string; sha256: string } | null> {
     const resolved = await this.resolveQuestionMedia(mediaId);
     if (!resolved) return null;
+    if (resolved.identity) {
+      const id = newVersionId();
+      const directory = this.questionMediaDir(id);
+      await fs.mkdir(directory, { recursive: true, mode: 0o700 });
+      try {
+        await fs.copyFile(
+          path.join(this.questionMediaDir(mediaId), "meta.json"),
+          path.join(directory, "meta.json"),
+        );
+        return { id, mimeType: resolved.mimeType, sha256: resolved.sha256 };
+      } catch (error) {
+        await fs.rm(directory, { recursive: true, force: true });
+        throw error;
+      }
+    }
     return this.freezeQuestionMedia(resolved.file);
   }
 
