@@ -3,18 +3,30 @@ import type { AgentUsage } from "@getpaseo/protocol/agent-types";
 import { formatTokenCount } from "@/components/context-window-meter.utils";
 import type { ComposerTrackPillSegment } from "@/composer/tracks";
 import type { SidebarStateBucket } from "@/utils/sidebar-agent-state";
-import { deriveSidebarStateBucket, STATUS_BUCKET_ORDER } from "@/utils/sidebar-agent-state";
+import {
+  agentStateWord,
+  deriveSidebarStateBucket,
+  STATUS_BUCKET_ORDER,
+} from "@/utils/sidebar-agent-state";
 import type { SubagentRow } from "./select";
 import { orderCardRows } from "@/card-list/order";
 import { isFinishedSubagent } from "./archive-finished";
 import { providerSubagentLifecycleStatus } from "./provider-store";
 
-function presentationStatus(row: SubagentRow) {
-  if (row.kind === "paseo") {
-    if (row.turn.phase === "open") return "running";
-    return row.status === "running" ? "idle" : row.status;
-  }
-  return providerSubagentLifecycleStatus(row.status);
+function subagentStatusBucket(row: SubagentRow): SidebarStateBucket {
+  const status =
+    row.kind === "provider" ? providerSubagentLifecycleStatus(row.status) : presentationStatus(row);
+  return deriveSidebarStateBucket({
+    status,
+    // A worker waiting on a permission prompt still has an open turn.
+    pendingPermissionCount: row.kind === "paseo" ? row.pendingPermissionCount : 0,
+    requiresAttention: false,
+  });
+}
+
+function presentationStatus(row: Extract<SubagentRow, { kind: "paseo" }>) {
+  if (row.turn.phase === "open") return "running";
+  return row.status === "running" ? "idle" : row.status;
 }
 
 export interface SubagentRowPresentationData {
@@ -43,20 +55,13 @@ export function buildSubagentRowPresentationData(row: SubagentRow): SubagentRowP
   const label = repeatsTitle ? title : (description ?? title);
   const secondaryTitle = description && !repeatsTitle ? title : null;
   const subtitle = resolveRowLabel(row.subtitle) ?? secondaryTitle;
-  const status = presentationStatus(row);
   return {
     key: `${row.kind}_subagent_${row.id}`,
     kind: "agent",
     label: label ?? "",
     subtitle: subtitle ?? "",
     titleState: label ? "ready" : "loading",
-    statusBucket: deriveSidebarStateBucket({
-      status,
-      // A worker stopped on a permission prompt keeps its turn open, so without this it would
-      // read as working. Finishing is not attention here: every child of a fan-out finishes.
-      pendingPermissionCount: row.kind === "paseo" ? row.pendingPermissionCount : 0,
-      requiresAttention: false,
-    }),
+    statusBucket: subagentStatusBucket(row),
   };
 }
 
@@ -239,15 +244,21 @@ export function pageSubagentRows(
 }
 
 /**
+ * The state a worker is described as, in the words every thread uses. A provider's own sub-agent
+ * runs once and ends, so it has no thread state and keeps the provider's status.
+ */
+export function subagentRowState(row: SubagentRow): SidebarStateBucket | null {
+  return row.kind === "paseo" ? subagentStatusBucket(row) : null;
+}
+
+/**
  * Everything a row no longer prints beside its title: state, worker type, profile, model,
  * effort and usage. The row's tooltip shows these lines in order.
  */
 export function buildSubagentRowDetails(t: TFunction, row: SubagentRow): string[] {
   const data = buildSubagentRowPresentationData(row);
-  const status =
-    row.kind === "provider"
-      ? t(`subagents.providerStatus.${row.status}`)
-      : t(`subagents.rowStatus.${data.statusBucket ?? "done"}`);
+  const state = row.kind === "paseo" ? data.statusBucket : null;
+  const status = state ? agentStateWord(state, t) : t(`subagents.providerStatus.${row.status}`);
   // Provider rows are named by their task; the worker type ("Explore") is the other title.
   const workerType = row.kind === "provider" ? resolveRowLabel(row.title) : null;
   const lines = [

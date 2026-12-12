@@ -38,6 +38,7 @@ import {
   useTooltipTouchInteraction,
 } from "@/components/ui/tooltip";
 import { mutedIconColorMapping } from "@/components/ui/icon-button-chrome";
+import { SubagentRowStatusKey } from "./row-status-key";
 import { paneContentToolbarIconSize } from "@/components/ui/pane-content-toolbar";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { isNative, isWeb } from "@/constants/platform";
@@ -668,6 +669,7 @@ export function SubagentsTrackRow({
   const canArchive = row.kind === "paseo" || isFinishedSubagent(row);
   const canDetach = row.kind === "paseo" && Boolean(onDetachSubagent);
   const detailsText = details.join("\n");
+  const statusKey = useMemo(() => <SubagentRowStatusKey row={row} />, [row]);
 
   const renderRow = useCallback(
     // On web the status knockout follows the row's CSS hover fill through ROW_SURFACE_VAR, so
@@ -721,6 +723,7 @@ export function SubagentsTrackRow({
           </TooltipTrigger>
           <TooltipContent maxWidth={440} testID={`subagents-track-tooltip-${row.id}`}>
             <TooltipText label={displayLabel} description={detailsText || undefined} />
+            {statusKey}
           </TooltipContent>
         </Tooltip>
       );
@@ -735,6 +738,7 @@ export function SubagentsTrackRow({
       presentation,
       remoteHostLabel,
       row.id,
+      statusKey,
     ],
   );
 

@@ -266,4 +266,39 @@ describe("WorkspaceHoverCardContent sidebar icon parity", () => {
       container.remove();
     }
   });
+
+  it("explains the leading mark when the workspace is loading or a project icon is shown", () => {
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    state.reviewTasks = [{ id: "review", text: "Check the draft", status: "review" }];
+
+    try {
+      act(() => root.render(<WorkspaceHoverIconRows workspace={makeWorkspace()} loading />));
+      expect(container.querySelector('[aria-current="true"]')?.getAttribute("data-testid")).toBe(
+        "sidebar-status-key-running",
+      );
+      expect(
+        container.querySelector('[data-testid="hover-card-icon-status-running"]'),
+      ).not.toBeNull();
+
+      act(() =>
+        root.render(
+          <WorkspaceHoverIconRows
+            workspace={makeWorkspace({ statusBucket: "attention" })}
+            showProjectIcon
+          />,
+        ),
+      );
+      expect(container.querySelector('[aria-current="true"]')?.getAttribute("data-testid")).toBe(
+        "sidebar-status-key-attention",
+      );
+      expect(
+        container.querySelector('[data-testid="hover-card-icon-status-attention"]'),
+      ).not.toBeNull();
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+    }
+  });
 });

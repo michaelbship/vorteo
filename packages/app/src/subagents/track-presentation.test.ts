@@ -1,5 +1,6 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import { i18n } from "@/i18n/i18next";
+import { getStatusBucketLabel } from "@/hooks/sidebar-status-view-model";
 import type { PaseoSubagentRow, ProviderSubagentRow, SubagentRow } from "./select";
 import {
   buildSubagentPillPresentation,
@@ -11,6 +12,7 @@ import {
   pageSubagentRows,
   resolveRowLabel,
   retainSubagentEnteredAt,
+  subagentRowState,
 } from "./track-presentation";
 
 function row(
@@ -87,11 +89,14 @@ describe("buildSubagentPillPresentation", () => {
   });
 
   it("reports a child stopped on a permission prompt as needing input, not as working", () => {
-    const { segments } = pill([
-      row({ id: "a", status: "running" }),
-      row({ id: "b", status: "running", pendingPermissionCount: 1 }),
-    ]);
+    const waiting = row({ id: "b", status: "running", pendingPermissionCount: 1 });
+    const { segments } = pill([row({ id: "a", status: "running" }), waiting]);
     expect(segments.map((segment) => segment.bucket)).toEqual(["needs_input", "running"]);
+    expect(buildSubagentRowPresentationData(waiting).statusBucket).toBe("needs_input");
+    expect(subagentRowState(waiting)).toBe("needs_input");
+    expect(buildSubagentRowDetails(i18n.t, waiting)).toEqual([
+      getStatusBucketLabel("needs_input", i18n.t),
+    ]);
   });
 
   it("names what it opens once every child is done", () => {
@@ -515,6 +520,19 @@ describe("buildSubagentRowDetails", () => {
       "general-purpose",
       "claude-sonnet-5-5",
     ]);
+  });
+
+  it("uses the shared label and key state for the mark shown on a managed worker", () => {
+    const starting = row({ id: "s", status: "initializing" });
+    const startingBucket = buildSubagentRowPresentationData(starting).statusBucket;
+    const idle = getStatusBucketLabel("done", i18n.t);
+    const working = getStatusBucketLabel("running", i18n.t);
+
+    expect(startingBucket).toBe("done");
+    expect(subagentRowState(starting)).toBe(startingBucket);
+    expect(buildSubagentRowDetails(i18n.t, starting)).toEqual([idle]);
+    expect(buildSubagentRowDetails(i18n.t, row({ id: "r", status: "running" }))).toEqual([working]);
+    expect(buildSubagentRowDetails(i18n.t, row({ id: "i" }))).toEqual([idle]);
   });
 
   it("reports an idle worker without usage as idle only", () => {

@@ -364,6 +364,16 @@ The daemon accepts answers only from sessions whose hello declared `mobile` or `
 
 Daemons that validate typed questions also advertise `features.agentQuestionInputs`. Questions gain optional `input`, `recommendedOptionIds`, `answerOptionIds`, `answerNote` and `answerSource` fields, and the answer request gains optional `optionIds`, `note` and `source`. `recommendedDefault` and `answer` stay required strings, so an older client shows a typed question as free text and can still answer it in text, which the daemon accepts. The client sends the new answer fields only when the daemon advertises the capability; an older daemon would strip them anyway. A typed question's `input` is part of the ask retry identity, so reusing an ID with different options is a conflict.
 
+## Background work
+
+Daemons advertise `features.agentBackgroundWork`. Full and summary agent snapshots carry an optional `backgroundWork` array. Each snapshot replaces the previous list. An empty array or an omitted field clears it. Older clients ignore the field. Newer clients show an unfamiliar `kind` or `status` as a generic row and still accept the snapshot. Both values are open strings.
+
+The list lives in memory. Closing a runtime marks running items as `lost`. The worker keeps up to ten outcomes for saved reads until the thread is reopened, archived or deleted, or until the worker restarts. The saved client replica and daemon thread record omit the list. The first timeline read restores it after a page reload without a directory change. If the client receives a directory snapshot or update for the thread while a timeline read is in flight, it keeps the directory list when the reply has the same activity timestamp.
+
+When a host advertises `backgroundWorkList` in the session capabilities, the worker calls `getBackgroundWork` after attach, including adoption and reattach, and after a replay gap. The reply includes the host event sequence it covers so a later provider report stays authoritative. The initial read preserves last-used order. A repair that changes an existing list advances the snapshot timestamp. The strict attach snapshot has the same shape. Older session hosts without the call depend on the events they send. Older workers skip an unknown stream event and may report a gap in playback.
+
+`COMPAT(agentBackgroundWork)` was added in December 2026. Gate the card on the capability until the supported daemon floor includes it.
+
 ## Queue edit holds
 
 Daemons advertise `features.messageQueueEditHold` when `agent.queue.mutate.request` accepts the
