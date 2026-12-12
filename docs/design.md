@@ -29,7 +29,7 @@ without a mode switch: every component renders the same tree and reads tokens.
   service footnotes, the merged pull-request glyph, the context meter and project icons speak.
   Built-in appearances keep them in the text tones and show project icons in grayscale; a
   [plugin theme](plugins.md#contribute-a-theme) may map them to its status family and show project
-  icons in color.
+  icons in color. Agent-state marks are not signal tokens: they keep the built-in status mark colours (`statusDot*`), which a plugin theme cannot set yet.
 - **Selection and panel surfaces** (`surfaceSidebarSelected`, `surfaceSelectedTab`,
   `surfacePanel`): the selected sidebar row, the active workspace tab and the cards in the card
   column. Built-in appearances paint the tab with `surface2` and the cards with `surfaceSidebar`; a

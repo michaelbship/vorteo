@@ -145,8 +145,11 @@ export interface PluginThemeContribution<Text extends PluginText = string> {
   colors: PluginThemeColors;
   /** Defaults to the built-in status family for the appearance. */
   status?: PluginThemeStatusColors;
-  /** Diff stats, CI and service footnotes, the merged glyph and the context meter. Default `muted`. */
-  statusMarks?: "muted" | "colored";
+  /**
+   * Diff stats, CI and service footnotes, the merged glyph and the context meter. Default `muted`.
+   * Agent-state marks keep the built-in status mark colours, which a theme cannot set yet.
+   */
+  signalMarks?: "muted" | "colored";
   /** Project icon artwork in color or grayscale. Default `monochrome`. */
   projectIcons?: "monochrome" | "color";
   /** Vorteo's own typeface or the platform's interface font. Default `app`. */

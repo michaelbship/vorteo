@@ -104,7 +104,7 @@ const contributionSchema: z.ZodType<PluginThemeContribution> = z.object({
       merged: hexColorSchema,
     })
     .optional(),
-  statusMarks: z.enum(["muted", "colored"]).optional(),
+  signalMarks: z.enum(["muted", "colored"]).optional(),
   projectIcons: z.enum(["monochrome", "color"]).optional(),
   font: z.enum(["app", "system"]).optional(),
   shape: shapeSchema.optional(),
@@ -227,7 +227,7 @@ function refinePluginTheme(base: Theme, contribution: PluginThemeContribution): 
         ),
       }
     : base.colors;
-  if (contribution.statusMarks === "colored")
+  if (contribution.signalMarks === "colored")
     colors = { ...colors, ...coloredSignalColors(colors) };
   if (contribution.projectIcons === "color") colors = { ...colors, artworkFilter: "none" };
   const { selection, panel } = contribution.colors;

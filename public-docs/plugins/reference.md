@@ -1322,10 +1322,13 @@ Further optional fields change more than color:
 | Field          | Values                                       | Effect                                                                                                                   |
 | -------------- | -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
 | `status`       | `{ success, danger, warning, merged }` hexes | Replaces the status family. Badge tints derive from it.                                                                  |
-| `statusMarks`  | `"muted"` (default) or `"colored"`           | Colors diff stats, CI and service footnotes, the merged pull-request glyph and the context meter with the status family. |
+| `signalMarks`  | `"muted"` (default) or `"colored"`           | Colors diff stats, CI and service footnotes, the merged pull-request glyph and the context meter with the status family. |
 | `projectIcons` | `"monochrome"` (default) or `"color"`        | Shows project icon artwork in its own colors.                                                                            |
 | `font`         | `"app"` (default) or `"system"`              | Uses the platform's interface font instead of Vorteo's.                                                                  |
 | `shape`        | Pixel sizes, each optional                   | Desktop chrome sizes; see the table below.                                                                               |
+
+Agent-state marks (the marks for Working, Needs you, Failed and the other thread states) keep the
+built-in status mark colours; a plugin theme cannot set them yet.
 
 ```ts
 client.addTheme({
@@ -1333,7 +1336,7 @@ client.addTheme({
   name: "Mocha with status colors",
   appearance: "dark",
   colors: { ...mocha, sidebar: "#181825", accentForeground: "#1e1e2e" },
-  statusMarks: "colored",
+  signalMarks: "colored",
   font: "system",
 });
 ```
@@ -1375,7 +1378,7 @@ client.addTheme({
 
 Fields Vorteo does not know are ignored, so a theme that only adds fields still loads with the
 fields this version supports. A value this version does not accept still fails the theme: a new
-option for an existing field, such as a new `statusMarks` value, or a size outside this version's
+option for an existing field, such as a new `signalMarks` value, or a size outside this version's
 bounds. A client released before these optional fields rejects a theme that
 uses them, and because `addTheme` throws during setup, the plugin's whole client entry fails to
 load, not just the theme. To support older clients, wrap `addTheme` in `try`/`catch`, log the

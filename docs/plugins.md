@@ -841,8 +841,9 @@ Optional fields refine the expansion. Extra `colors` set derived tones the small
 infers (among them `selection`, which tints the selected sidebar row and the active tab through
 `surfaceSidebarSelected` and `surfaceSelectedTab`, `panel`, the cards' `surfacePanel`, and
 `accentHover`, the primary button's hover fill, which otherwise follows `accentBright`),
-`status` replaces the status family (badge tints derive from it), `statusMarks: "colored"`
-maps the [signal tokens](design.md#1-character) to that status family, `projectIcons: "color"`
+`status` replaces the status family (badge tints derive from it), `signalMarks: "colored"`
+maps the [signal tokens](design.md#1-character) to that status family (agent-state marks keep
+the built-in status mark colours, which a plugin theme cannot set yet), `projectIcons: "color"`
 drops the grayscale filter, and `font: "system"` uses the platform's interface font instead of the
 app's. `shape` sets the desktop [shape tokens](design.md#1-character): each field may only shrink its
 default, within 24px and the default height, with a header of at least 28px that fits its controls;

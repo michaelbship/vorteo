@@ -176,7 +176,7 @@ describe("plugin theme palettes", () => {
     const colored: PluginThemeContribution = {
       ...MOCHA,
       status: { success: "#a6e3a1", danger: "#f38ba8", warning: "#f9e2af", merged: "#cba6f7" },
-      statusMarks: "colored",
+      signalMarks: "colored",
     };
     const theme = collectPluginThemes([installed("host-a", [colored])], hosts)[0].theme;
     expect(theme.colors.footnoteDanger).toBe(theme.colors.statusDanger);
