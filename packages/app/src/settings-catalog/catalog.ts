@@ -1020,12 +1020,13 @@ export const SETTINGS_ENTRIES: readonly SettingsEntryDefinition[] = [
     keywords: ["new workspace", "host", "where new chats run"],
     scope: installation,
   },
+  // No "Default account": a workspace default account was dropped on 11 December (b5d1f3a7).
   {
-    id: "workspaces.newWorkspace.account",
+    id: "workspaces.newWorkspace.newThreadProvider",
     pane: "workspaces.newWorkspace",
-    label: "Default account",
-    keywords: ["new chat", "provider", "claude", "codex"],
-    scope: installation,
+    label: "New threads open on",
+    keywords: ["new chat", "last used", "subscription", "gateway", "account"],
+    scope: device,
   },
   {
     id: "workspaces.newWorkspace.profile",

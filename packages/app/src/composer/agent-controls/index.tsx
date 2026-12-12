@@ -2073,12 +2073,9 @@ export function DraftAgentControls({
     seen: boolean;
   } | null>(null);
   const rememberedAccount = rememberedAccountFor(lastUsed, newThreadSetting);
-  const workspaceAccount = settings.workspaceDefaults.account
-    ? localInstallationProvider(settings.workspaceDefaults.account, profileConfig?.providers ?? {})
-    : null;
   const currentStanding = useCallback(
-    () => standingAccount({ workspaceAccount, rememberedAccount, offered: profileProviders }),
-    [workspaceAccount, rememberedAccount, profileProviders],
+    () => standingAccount({ rememberedAccount, offered: profileProviders }),
+    [rememberedAccount, profileProviders],
   );
   const fitsAccount = useCallback(
     (profileId: string, account: string) =>
@@ -2112,10 +2109,7 @@ export function DraftAgentControls({
   // Nothing used yet on this device: the first account in the owner's order, on its defaults.
   useEffect(() => {
     if (!presetPicker?.applyAccountDefaults || selectedProvider || selectedProfileId) return;
-    // A workspace default account is the owner's own choice; the effect below starts the draft
-    // there, on the remembered profile if there is one, else that account's default profile.
     if (isModelLoading || settingsLoading || lastUsedLoading) return;
-    if (settings.workspaceDefaults.account) return;
     const start = newThreadStartFor(accountOrder, {
       lastUsedProfileId: lastUsedProfileFor(lastUsed, newThreadSetting),
       availableProfileIds: presetPicker.rows.map((row) => row.id),
@@ -2163,8 +2157,8 @@ export function DraftAgentControls({
     // The owner chose this account (an account press, perhaps on its own defaults because no
     // saved profile fits it): a default profile here would replace that choice and drop the flag.
     if (accountChosenByOwner) return;
-    const defaults = settings.workspaceDefaults;
-    if (!selectedProvider && !defaults.account) return;
+    const defaults = withoutWorkspaceAccount(settings.workspaceDefaults);
+    if (!selectedProvider) return;
     // A first session started on the first account's own defaults (option C); a profile here
     // would replace them. Once the owner changes account, that account's default applies.
     if (firstAccountStartRef.current === `${modelSelectorServerId}:${selectedProvider}`) return;
@@ -2385,6 +2379,18 @@ function rememberedProfileId(
 }
 
 /** Today's choice for a provider: the workspace default account's or the provider's default profile. */
+/**
+ * The workspace defaults a new thread uses: never the default account (Michael, 11 December,
+ * b5d1f3a7: dropped as vestigial); account order and "New threads open on" decide.
+ * KNOWN-LIMITATION(workspace-default-account-ignored): a stored workspace default account stays in
+ * the app settings, untouched, and this build ignores it; accepted because an older build after a
+ * rollback still reads and uses it, and nothing new is written; to close: a later settings
+ * cleanup removes the stored `workspaceDefaults.account`.
+ */
+function withoutWorkspaceAccount<T extends { account?: string | null }>(defaults: T): T {
+  return { ...defaults, account: null };
+}
+
 function providerDefaultProfile(input: {
   defaults: { account?: string | null; profilesByAccount: Record<string, string | undefined> };
   providers: Parameters<typeof localInstallationProvider>[1];
