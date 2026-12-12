@@ -25,3 +25,31 @@ export function sidebarToolbarFit({
   const buttons = Math.floor((availableWidth - SIDEBAR_TOOLBAR_GROUP_GAP) / buttonSize);
   return Math.max(0, Math.min(SIDEBAR_TOOLBAR_OPTIONAL_BUTTONS, buttons - FIXED_BUTTONS));
 }
+
+/** Whether collapse, search and the actions menu fit side by side in `availableWidth`. */
+export function sidebarToolbarFixedControlsFit(
+  availableWidth: number,
+  buttonSize = SIDEBAR_TOOLBAR_BUTTON_SIZE,
+): boolean {
+  return availableWidth - SIDEBAR_TOOLBAR_GROUP_GAP >= FIXED_BUTTONS * buttonSize;
+}
+
+/**
+ * Whether the toolbar fits beside the window's buttons at the top-left of the window, from the
+ * toolbar's measured width, and how many optional buttons fit there. null keeps the toolbar below
+ * a reserved row: no buttons there, not measured yet, or too narrow for the fixed controls.
+ */
+export function resolveSidebarToolbarBesideWindow(input: {
+  toolbarWidth: number | null;
+  windowInset: number;
+  /** The toolbar's button size; the default shape's when omitted. */
+  buttonSize?: number;
+}): { inset: number; fit: number } | null {
+  if (input.windowInset <= 0 || input.toolbarWidth === null) return null;
+  const available = input.toolbarWidth - input.windowInset;
+  if (!sidebarToolbarFixedControlsFit(available, input.buttonSize)) return null;
+  return {
+    inset: input.windowInset,
+    fit: sidebarToolbarFit({ availableWidth: available, buttonSize: input.buttonSize }),
+  };
+}

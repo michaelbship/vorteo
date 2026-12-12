@@ -55,8 +55,10 @@ import { type LucideIcon } from "lucide-react-native";
 import { useTranslation } from "react-i18next";
 import {
   cloneElement,
+  createContext,
   memo,
   useCallback,
+  useContext,
   useEffect,
   useMemo,
   useRef,
@@ -80,7 +82,11 @@ import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import type { Theme } from "@/styles/theme";
 import { Button } from "@/components/ui/button";
 import { CompactProjectRail } from "./sidebar/compact-project-rail";
-import { SIDEBAR_TOOLBAR_GROUP_GAP, sidebarToolbarFit } from "./sidebar/sidebar-toolbar-fit";
+import {
+  resolveSidebarToolbarBesideWindow,
+  SIDEBAR_TOOLBAR_GROUP_GAP,
+  sidebarToolbarFit,
+} from "./sidebar/sidebar-toolbar-fit";
 import { floatingPanelStyles } from "@/styles/floating-panel";
 import { COMPACT_RAIL_MARGIN, SIDEBAR_OUTER_GAP } from "@/stores/panel-store/state";
 import { TitlebarDragRegion } from "@/components/desktop/titlebar-drag-region";
@@ -116,7 +122,12 @@ import type { SidebarProjectIconTarget } from "@/utils/sidebar-project-row-model
 import { type SidebarGroupMode, useSidebarViewStore } from "@/stores/sidebar-view-store";
 
 import { usePanelStore } from "@/stores/panel-store";
-import { useOwnsWindowChromeCorner, WindowChromeSafeArea } from "@/utils/desktop-window";
+import {
+  useOwnedWindowChromeObstruction,
+  useOwnsWindowChromeCorner,
+  useWindowChromeSource,
+  WindowChromeSafeArea,
+} from "@/utils/desktop-window";
 import { useCloseAgentListGesture } from "@/mobile-panels/gestures";
 import { MobilePanelOverlay } from "@/mobile-panels/presentation";
 import { buildSchedulesRoute, buildSessionsRoute, buildSettingsRoute } from "@/utils/host-routes";
@@ -510,6 +521,11 @@ function sidebarNavigationVisibility(fit: number, rail: boolean) {
   };
 }
 
+/** Room the toolbar leaves for the window's traffic lights when it sits beside them, and how many
+ * optional buttons fit in what remains. */
+const NOT_BESIDE_WINDOW = { inset: 0, fit: Infinity };
+const SidebarToolbarBesideWindow = createContext<{ inset: number; fit: number }>(NOT_BESIDE_WINDOW);
+
 function SidebarToolbar({
   handleAddHost,
   rail = false,
@@ -541,6 +557,8 @@ function SidebarToolbar({
   onBeforeNavigate?: () => void;
 }) {
   const handleNewWorkspace = useOpenNewWorkspace(onBeforeNavigate);
+  // Beside the traffic lights the toolbar loses their width, so fewer optional buttons fit.
+  const besideWindow = useContext(SidebarToolbarBesideWindow);
   const handleNewFolder = useCreateSidebarFolderAction(ROOT_FOLDER_SCOPE, null);
   const setCommandCenterOpen = useKeyboardShortcutsStore((state) => state.setCommandCenterOpen);
   // Search opens above the compact sidebar and leaves it in place, so canceling returns to it
@@ -616,7 +634,7 @@ function SidebarToolbar({
     menuSchedules,
     menuHistory,
     hasMenuNavigation,
-  } = sidebarNavigationVisibility(fit, rail);
+  } = sidebarNavigationVisibility(Math.min(fit, besideWindow.fit), rail);
   const moreStyle = useCallback(
     ({ pressed }: { pressed: boolean }) => [
       styles.footerIconButton,
@@ -798,7 +816,12 @@ function SidebarToolbar({
         style={
           rail
             ? styles.railToolbar
-            : [styles.sidebarFooter, styles.sidebarToolbar, touch && styles.touchToolbar]
+            : [
+                styles.sidebarFooter,
+                styles.sidebarToolbar,
+                touch && styles.touchToolbar,
+                inlineUnistylesStyle({ paddingLeft: besideWindow.inset }),
+              ]
         }
         testID="sidebar-toolbar"
         onLayout={rail ? undefined : measureToolbar}
@@ -1050,6 +1073,70 @@ function SidebarPresentation({
         </SidebarInsetContext.Provider>
       </SidebarHeightContext.Provider>
     </SidebarWidthContext.Provider>
+  );
+}
+
+/**
+ * The sidebar toolbar and room for the window's traffic lights when the sidebar owns that corner.
+ * The desktop app reserves a row above the toolbar. A browser app window with its title bar hidden
+ * keeps the toolbar at the top of the window, beside them, when its measured width leaves room for
+ * the fixed controls; otherwise the reserved row is at least as tall as the browser's buttons.
+ * Children are the development badge.
+ */
+function DesktopSidebarTopRow({
+  toolbar,
+  controlHeight,
+  children,
+}: {
+  toolbar: ReactNode;
+  /** The theme's sidebar control height; touch keeps its fixed target, as the toolbar does. */
+  controlHeight: number;
+  children: ReactNode;
+}) {
+  const touch = useVortonTouch();
+  const buttonSize = touch ? SIDEBAR_TOUCH_CONTROL_HEIGHT : controlHeight;
+  const ownsTopLeft = useOwnsWindowChromeCorner("top-left");
+  const windowButtons = useOwnedWindowChromeObstruction("top-left");
+  const browserButtons = useWindowChromeSource() === "browser" ? windowButtons : null;
+  const [toolbarWidth, setToolbarWidth] = useState<number | null>(null);
+  const measure = useCallback((event: LayoutChangeEvent) => {
+    const width = event.nativeEvent.layout.width;
+    setToolbarWidth((current) => (current === width ? current : width));
+  }, []);
+  const besideWindow = useMemo(
+    () =>
+      resolveSidebarToolbarBesideWindow({
+        toolbarWidth,
+        windowInset: browserButtons?.width ?? 0,
+        buttonSize,
+      }),
+    [browserButtons?.width, toolbarWidth, buttonSize],
+  );
+  const chromeRowStyle = useMemo(
+    () => [
+      styles.desktopChromeRow,
+      browserButtons && browserButtons.height > HEADER_INNER_HEIGHT
+        ? inlineUnistylesStyle({ height: browserButtons.height })
+        : null,
+    ],
+    [browserButtons],
+  );
+  return (
+    <>
+      {(ownsTopLeft && !besideWindow) || children ? (
+        <View style={chromeRowStyle}>
+          <TitlebarDragRegion />
+          {children}
+        </View>
+      ) : (
+        <TitlebarDragRegion />
+      )}
+      {/* Measures the toolbar's full width without adding a box or moving the drag region. */}
+      <View onLayout={measure} style={styles.widthProbe} />
+      <SidebarToolbarBesideWindow.Provider value={besideWindow ?? NOT_BESIDE_WINDOW}>
+        {toolbar}
+      </SidebarToolbarBesideWindow.Provider>
+    </>
   );
 }
 
@@ -1343,15 +1430,12 @@ function DesktopSidebar({
           ) : (
             <>
               <View style={styles.sidebarDragArea}>
-                {ownsTopLeft || DEV_BUILD_LABEL ? (
-                  <View style={styles.desktopChromeRow}>
-                    <TitlebarDragRegion />
-                    {devBadge}
-                  </View>
-                ) : (
-                  <TitlebarDragRegion />
-                )}
-                {toolbar}
+                <DesktopSidebarTopRow
+                  toolbar={toolbar}
+                  controlHeight={theme.shape.sidebarControlHeight}
+                >
+                  {devBadge}
+                </DesktopSidebarTopRow>
                 {hasActiveProjectFilter ? (
                   <View style={styles.sidebarModeRow}>
                     <Button variant="ghost" size="sm" onPress={showAllProjects}>
@@ -1425,6 +1509,9 @@ const styles = StyleSheet.create((theme) => ({
   },
   sidebarDragArea: {
     position: "relative",
+  },
+  widthProbe: {
+    height: 0,
   },
   desktopChromeRow: {
     position: "relative",
