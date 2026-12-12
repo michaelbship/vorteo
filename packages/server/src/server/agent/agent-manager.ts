@@ -5621,6 +5621,10 @@ export class AgentManager {
             }
           : config;
       const planned = withInstructions(storedConfig);
+      // Another account must confirm the carry. A profile change on the same account
+      // resumes the same session, so its carry status follows the new switch.
+      const unconfirmedCarry =
+        planned.provider === source.config.provider ? latest?.unconfirmedCarry : {};
       return {
         storedConfig: planned,
         providerLaunchConfig: this.resolveProviderLaunchConfig(
@@ -5642,11 +5646,7 @@ export class AgentManager {
             ...(nativeSession ? { nativeSession: true } : {}),
             ...(input.recordedContextOnly ? { carryAbandoned: true } : {}),
           },
-          // Another account may still refuse the carried session once it is used. A profile
-          // change on one account cannot be refused, so it has nothing to confirm.
-          ...(nativeSession && planned.provider !== source.config.provider
-            ? { unconfirmedCarry: {} }
-            : {}),
+          ...(nativeSession && unconfirmedCarry ? { unconfirmedCarry } : {}),
         },
       };
     };

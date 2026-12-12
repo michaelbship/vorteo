@@ -90,6 +90,11 @@ test("an account switch carries a Codex thread without its account-bound reasoni
     const whole = await readFile(join(first, DAY, name), "utf8");
     await expect(carry(shorter, first)).resolves.toBe(false);
     expect(await readFile(join(first, DAY, name), "utf8")).toBe(whole);
+    // An interrupted append after a valid prefix must leave the complete target intact.
+    await writeFile(join(shorter, DAY, name), whole + '{"type":"response_item","payload":');
+    await expect(carry(shorter, first)).resolves.toBe(false);
+    expect(await readFile(join(first, DAY, name), "utf8")).toBe(whole);
+
     // A declined carry leaves neither rollout open.
     if (process.platform === "linux") expect(openFilesUnder(root)).toEqual([]);
 

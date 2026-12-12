@@ -24,9 +24,9 @@ export interface CodexSessionCarryInput {
  * an earlier switch, its own records stay, reasoning included, and only what the source added
  * since is appended.
  *
- * Returns false, changing nothing, when the source has no rollout, when a record other than
- * reasoning holds encrypted content, or when the target holds records the source does not
- * continue.
+ * Returns false, changing nothing, when the source has no complete rollout, when a record
+ * other than reasoning holds encrypted content, or when the target holds records the source
+ * does not continue.
  */
 export async function carryCodexSession(input: CodexSessionCarryInput): Promise<boolean> {
   const { threadId } = input;
@@ -80,7 +80,7 @@ async function appendMissingRecords(
     let pending: string[] = [];
     let pendingBytes = 0;
     for await (const line of portableLines(source, true)) {
-      // Encrypted content outside reasoning is new to this code: it may be account-bound too.
+      // A partial record or encrypted content outside reasoning makes the carry unsafe.
       if (line === null) return false;
       const next = remaining ? await remaining.next() : null;
       if (next && !next.done) {
@@ -105,11 +105,17 @@ async function appendMissingRecords(
 }
 
 /**
- * A rollout's records without reasoning, one line each. With `strict`, a record that holds
- * encrypted content anywhere else is reported as null.
+ * A rollout's records without reasoning, one line each. With `strict`, null marks an
+ * incomplete final record or encrypted content outside reasoning.
  */
 async function* portableLines(file: string, strict: boolean): AsyncGenerator<string | null> {
   const input = createReadStream(file);
+  let terminated = true;
+  // readline yields an unterminated last line too. Check the actual bytes it reads.
+  input.on("data", (chunk) => {
+    const last = chunk.at(-1);
+    terminated = last === 0x0a || last === "\n";
+  });
   const lines = createInterface({ input, crlfDelay: Infinity });
   try {
     for await (const line of lines) {
@@ -118,6 +124,7 @@ async function* portableLines(file: string, strict: boolean): AsyncGenerator<str
       if (kind === "reasoning") continue;
       yield kind === "encrypted" && strict ? null : line;
     }
+    if (strict && !terminated) yield null;
   } finally {
     lines.close();
     // Closing the line reader leaves a file that was not read to its end open.
