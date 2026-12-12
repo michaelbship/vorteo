@@ -6,7 +6,11 @@ import {
   buildSubagentRowDetails,
   buildSubagentRowPresentationData,
   countFinishedSubagents,
+  foldsFinishedSubagents,
+  groupSubagentRows,
+  pageSubagentRows,
   resolveRowLabel,
+  retainSubagentEnteredAt,
 } from "./track-presentation";
 
 function row(
@@ -28,7 +32,10 @@ function row(
         ? { phase: "open", turnId: null, startedAt: null, cancellationRequestId: null }
         : { phase: "idle", cancellationRequestId: null }),
     requiresAttention: overrides.requiresAttention ?? false,
+    pendingPermissionCount: overrides.pendingPermissionCount,
     createdAt: overrides.createdAt ?? new Date("2026-04-20T00:00:00.000Z"),
+    lastActivityAt: overrides.lastActivityAt ?? null,
+    lastUserMessageAt: overrides.lastUserMessageAt ?? null,
   };
 }
 
@@ -77,6 +84,14 @@ describe("buildSubagentPillPresentation", () => {
       ],
       accessibilityLabel: "2 failed, 1 working",
     });
+  });
+
+  it("reports a child stopped on a permission prompt as needing input, not as working", () => {
+    const { segments } = pill([
+      row({ id: "a", status: "running" }),
+      row({ id: "b", status: "running", pendingPermissionCount: 1 }),
+    ]);
+    expect(segments.map((segment) => segment.bucket)).toEqual(["needs_input", "running"]);
   });
 
   it("names what it opens once every child is done", () => {
@@ -147,6 +162,137 @@ describe("countFinishedSubagents", () => {
         row({ id: "finished", status: "idle" }),
       ]),
     ).toBe(1);
+  });
+});
+
+describe("groupSubagentRows", () => {
+  const ids = (rows: SubagentRow[]) => rows.map((item) => item.id);
+  const provider = (id: string, status: ProviderSubagentRow["status"]): ProviderSubagentRow => ({
+    kind: "provider",
+    id,
+    parentAgentId: "parent",
+    provider: "claude",
+    title: "general-purpose",
+    description: id,
+    subtitle: null,
+    status,
+    requiresAttention: status === "failed",
+    createdAt: new Date("2026-04-20T00:00:00.000Z"),
+  });
+
+  it("opens the finished group when 24 live workers fill the page", () => {
+    const live = Array.from({ length: 24 }, (_, index) =>
+      row({ id: `live-${index}`, status: "running" }),
+    );
+    const done = ["d1", "d2", "d3", "d4"].map((id) => row({ id }));
+    const groups = groupSubagentRows([...done, ...live]);
+
+    const closed = pageSubagentRows(groups, 24, false);
+    expect(closed.live).toEqual(live);
+    expect(closed.showFold).toBe(true);
+    expect(closed.finished).toEqual([]);
+    expect(closed.remaining).toBe(0);
+
+    const open = pageSubagentRows(groups, 24, true);
+    expect(open.live).toEqual(live);
+    expect(open.finished).toEqual(done);
+    expect(open.remaining).toBe(0);
+  });
+
+  it("orders rows by what the reader would do, and folds finished ones only behind live work", () => {
+    const done = ["d1", "d2", "d3"].map((id) => row({ id }));
+    const groups = groupSubagentRows([
+      ...done,
+      row({ id: "working", status: "running" }),
+      row({ id: "starting", status: "initializing" }),
+      // Stopped on a permission prompt: its turn is still open, but it is waiting on the reader.
+      row({ id: "asking", status: "running", pendingPermissionCount: 1 }),
+      row({ id: "failed", status: "error" }),
+      provider("native-failed", "failed"),
+      provider("native-canceled", "canceled"),
+    ]);
+
+    expect(ids(groups.needsYou)).toEqual(["asking", "failed", "native-failed"]);
+    expect(ids(groups.working)).toEqual(["working", "starting"]);
+    // The heading's count and the fold's label both read this list, so a failed row, which has
+    // stopped but still asks for the reader, is never called finished. A canceled one is.
+    expect(ids(groups.finished)).toEqual(["d1", "d2", "d3", "native-canceled"]);
+    expect(foldsFinishedSubagents(groups)).toBe(true);
+    // A few finished rows take no more room than the fold, and a finished fan-out has nothing
+    // left to fold behind.
+    expect(foldsFinishedSubagents({ ...groups, finished: done })).toBe(false);
+    expect(foldsFinishedSubagents(groupSubagentRows([...done, ...done]))).toBe(false);
+  });
+
+  it("puts a request before a failure, then the newest first by when each row entered its state", () => {
+    const at = (minute: number) => new Date(Date.UTC(2026, 3, 20, 9, minute));
+    const open = (minute: number) => ({
+      phase: "open" as const,
+      turnId: null,
+      startedAt: at(minute),
+      cancellationRequestId: null,
+    });
+    const groups = groupSubagentRows([
+      row({ id: "failed-earlier", status: "error", lastActivityAt: at(1) }),
+      row({
+        id: "asking",
+        status: "running",
+        pendingPermissionCount: 1,
+        turn: open(0),
+        lastActivityAt: at(2),
+      }),
+      row({ id: "failed-later", status: "error", lastActivityAt: at(9) }),
+      // A working row is ordered by when its turn began, which holds still while it works.
+      row({ id: "working-earlier", status: "running", turn: open(3), lastActivityAt: at(12) }),
+      row({ id: "working-later", status: "running", turn: open(8), lastActivityAt: at(10) }),
+      // A working provider row reports progress often, so it is placed by when it began.
+      { ...provider("native-working", "running"), createdAt: at(6), updatedAt: at(11) },
+      row({ id: "done-earlier", lastActivityAt: at(4) }),
+      row({ id: "done-later", lastActivityAt: at(7) }),
+      { ...provider("native-done", "completed"), updatedAt: at(5) },
+    ]);
+
+    expect(ids(groups.needsYou)).toEqual(["asking", "failed-later", "failed-earlier"]);
+    expect(ids(groups.working)).toEqual(["working-later", "native-working", "working-earlier"]);
+    // The fold names the first finished row, so it is the one that finished last.
+    expect(ids(groups.finished)).toEqual(["done-later", "native-done", "done-earlier"]);
+  });
+
+  it("keeps a row in place when it changes without changing state", () => {
+    const at = (minute: number) => new Date(Date.UTC(2026, 3, 20, 9, minute));
+    const first = [
+      row({ id: "a", lastActivityAt: at(1) }),
+      row({ id: "b", lastActivityAt: at(2) }),
+    ];
+    const seen = retainSubagentEnteredAt(new Map(), first);
+    // A rename moves the worker's last activity, but it is still finished.
+    const renamed = [row({ id: "a", title: "Renamed", lastActivityAt: at(5) }), first[1]];
+    const kept = retainSubagentEnteredAt(seen, renamed);
+    expect(ids(groupSubagentRows(renamed, kept).finished)).toEqual(["b", "a"]);
+    // Working again is a new state, and finishing after it takes the new time.
+    const working = [row({ id: "a", status: "running", lastActivityAt: at(6) }), first[1]];
+    const finishedAgain = [row({ id: "a", lastActivityAt: at(7) }), first[1]];
+    const latest = retainSubagentEnteredAt(retainSubagentEnteredAt(kept, working), finishedAgain);
+    expect(ids(groupSubagentRows(finishedAgain, latest).finished)).toEqual(["a", "b"]);
+    // Starting and finished both read as done, but finishing moves the row to another section.
+    const starting = [
+      ...finishedAgain,
+      row({ id: "c", status: "initializing", lastActivityAt: at(3) }),
+    ];
+    const finishedC = [...finishedAgain, row({ id: "c", lastActivityAt: at(8) })];
+    const afterStart = retainSubagentEnteredAt(
+      retainSubagentEnteredAt(latest, starting),
+      finishedC,
+    );
+    expect(ids(groupSubagentRows(finishedC, afterStart).finished)).toEqual(["c", "a", "b"]);
+    // A worker that its parent ran again unseen (its thread was hidden) is placed by its new run:
+    // its token counts moved, though no message was typed to it.
+    const ranAgain = [
+      row({ id: "b", lastActivityAt: at(20), usage: { inputTokens: 1200, outputTokens: 300 } }),
+      ...finishedC.filter((item) => item.id !== "b"),
+    ];
+    const afterRun = retainSubagentEnteredAt(afterStart, ranAgain);
+    expect(ids(groupSubagentRows(ranAgain, afterRun).finished)).toEqual(["b", "c", "a"]);
   });
 });
 

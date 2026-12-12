@@ -400,7 +400,10 @@ describe("selectSubagentsForParent", () => {
         status: "running",
         turn: { phase: "idle", cancellationRequestId: null },
         requiresAttention: true,
+        pendingPermissionCount: 0,
         createdAt,
+        lastActivityAt: AGENT_TIMESTAMP,
+        lastUserMessageAt: null,
       },
     ]);
     expect(Object.keys(rows[0] ?? {}).sort()).toEqual([
@@ -409,6 +412,9 @@ describe("selectSubagentsForParent", () => {
       "description",
       "id",
       "kind",
+      "lastActivityAt",
+      "lastUserMessageAt",
+      "pendingPermissionCount",
       "provider",
       "requiresAttention",
       "status",

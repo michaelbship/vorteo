@@ -1,0 +1,42 @@
+import { STATUS_BUCKET_ORDER, type SidebarStateBucket } from "@/utils/sidebar-agent-state";
+
+/** What one row needs for the shared order: its state, and when it entered that state. */
+export interface CardRowOrder {
+  bucket: SidebarStateBucket | null;
+  enteredAt: Date | null;
+}
+
+function rank(bucket: SidebarStateBucket | null): number {
+  const index = bucket ? STATUS_BUCKET_ORDER.indexOf(bucket) : -1;
+  return index === -1 ? STATUS_BUCKET_ORDER.length : index;
+}
+
+function time(date: Date | null): number | null {
+  const value = date?.getTime();
+  return value === undefined || !Number.isFinite(value) ? null : value;
+}
+
+/**
+ * The order the lists in a thread's cards follow. Need decides the group, in the sidebar's status
+ * order: what asks for the owner, then what failed, then what is ready to review, what is
+ * working, and what is done. Inside a group the newest is first, by when the row entered its
+ * state, so a row moves only when its state changes. Rows without a time come after timed ones,
+ * and rows with the same time keep the order they were given.
+ */
+export function orderCardRows<T>(rows: readonly T[], orderOf: (row: T) => CardRowOrder): T[] {
+  return rows
+    .map((row, index) => {
+      const order = orderOf(row);
+      return { row, index, rank: rank(order.bucket), time: time(order.enteredAt) };
+    })
+    .sort((left, right) => {
+      if (left.rank !== right.rank) return left.rank - right.rank;
+      if (left.time !== right.time) {
+        if (left.time === null) return 1;
+        if (right.time === null) return -1;
+        return right.time - left.time;
+      }
+      return left.index - right.index;
+    })
+    .map((entry) => entry.row);
+}
