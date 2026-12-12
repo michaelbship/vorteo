@@ -6,6 +6,7 @@ import {
   readlinkSync,
   realpathSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -27,6 +28,7 @@ import {
   FOLLOW_KEEP_OPEN,
   FOLLOW_RESTART_NOTICE,
   followHostRelease,
+  updatesOfflineDev,
 } from "./upgrade.mjs";
 
 const OLD = "a".repeat(40);
@@ -163,6 +165,7 @@ function oldInstallation(context, { devContainer = false, adoptHost = false, sou
 function machine({
   devContainer = false,
   targetHasPolicy = true,
+  targetUpdatesOfflineDev = true,
   coordinatorStarts = true,
   devHealthy = () => true,
   health,
@@ -175,6 +178,12 @@ function machine({
   const context = fakeContext({
     rules: [
       ...rules,
+      [
+        // The target's coordinator source, read for its offline Dev update.
+        (command, args) =>
+          command === "git" && args[0] === "show" && args[1].endsWith("release-upgrades.ts"),
+        () => (targetUpdatesOfflineDev ? "resumeDev() { record.deferredDev }" : "advance() {}"),
+      ],
       ["git show", JSON.stringify({ version: "26.11.302" })],
       [
         (command, args) =>
@@ -624,25 +633,27 @@ describe("upgrade", () => {
   }
   const upgradeRecords = (paths) =>
     JSON.parse(readFileSync(upgradesJournal(paths), "utf8")).upgrades;
+  const DOCKER_STOPPED = { rules: [["docker info", new Error("Cannot connect to Docker")]] };
   const touchedDev = (context) =>
     context.run.commands().filter((command) => /^docker (?!info)|update\.sh/.test(command));
 
   test.each([
-    ["Docker is stopped", { rules: [["docker info", new Error("Cannot connect to Docker")]] }],
+    ["Docker is stopped", DOCKER_STOPPED],
     ["Docker runs and Dev's gateway is down", { devHealthy: () => false }],
   ])(
     "an upgrade waiting on Dev is replaced and Dev is left for the coordinator when %s",
     async (_name, offline) => {
       const { context, state, paths } = machine({ devContainer: true, ...offline });
       waitingOnDev(paths);
+      const history = readFileSync(upgradesJournal(paths), "utf8");
       const { plan } = await upgradePlan(context);
-      // The new coordinator fails once, and the one rolled back to drops the mark it predates.
+      // The new coordinator fails once. The one rolled back to finds its history as it was,
+      // with no finished upgrade to a release that never ran.
       state.coordinatorStarts = false;
-      expect((await apply(context, plan)).ok).toBe(false);
-      writeJson(upgradesJournal(paths), {
-        version: 1,
-        upgrades: upgradeRecords(paths).map(({ deferredDev: _, ...item }) => item),
-      });
+      expect((await apply(context, plan)).failure.step).toBe("upgrade-coordinator");
+      expect(readFileSync(upgradesJournal(paths), "utf8")).toBe(history);
+      expect(statSync(upgradesJournal(paths)).mtime).toEqual(STALE);
+      expect(describeInstalled(context.root).coordinator.revision).toBe(OLD);
       state.coordinatorStarts = true;
       const { ok, failure } = await apply(context, plan);
       expect(failure).toBeUndefined();
@@ -687,46 +698,95 @@ describe("upgrade", () => {
   );
 
   test.each([
-    ["Dev answers, so its agents are only busy", "upgrade-dev-build", {}, {}],
+    ["Dev answers, so its agents are only busy", "upgrade-dev-build", {}, waitingOnDev],
     [
-      "it has begun replacing Dev",
+      "the waiting upgrade has begun replacing Dev",
       "upgrade-check",
       { devHealthy: () => false },
-      { devReplacing: true },
+      (paths) => waitingOnDev(paths, { private: { devMode: "image", devReplacing: true } }),
     ],
     [
-      "it changes as the coordinator stops",
+      "the waiting upgrade ends and another starts as the coordinator stops",
       "upgrade-coordinator",
-      { devHealthy: () => false, advances: true },
-      {},
+      { devHealthy: () => false, intervenes: true },
+      waitingOnDev,
+    ],
+    [
+      // Refused before the Host restarts, and never replaced with a fresh history.
+      "it cannot be read",
+      "upgrade-host",
+      DOCKER_STOPPED,
+      (paths) => {
+        mkdirSync(path.dirname(upgradesJournal(paths)), { recursive: true });
+        writeFileSync(upgradesJournal(paths), '{ "version": 1, "upgrades": [');
+      },
     ],
   ])(
-    "an upgrade waiting on Dev is left running when %s",
-    async (_name, step, { advances, ...options }, state) => {
+    "the coordinator's upgrade history is left as it is when %s",
+    async (_name, step, { intervenes, ...options }, prepare) => {
       let paths;
-      // The coordinator advances its record after the installer's last look, before it stops.
-      const advance = () => {
-        const [record] = upgradeRecords(paths);
-        waitingOnDev(paths, { ...record, revision: `${record.revision.slice(0, -1)}9` });
+      let intervened = false;
+      // The coordinator's last act after the installer's review, before it has stopped.
+      const intervene = () => {
+        if (!intervened) {
+          const [waiting] = upgradeRecords(paths);
+          const next = {
+            ...waiting,
+            id: waiting.id.replace(/b1$/, "b2"),
+            release: "release-26.11.207",
+          };
+          writeJson(upgradesJournal(paths), {
+            version: 1,
+            upgrades: [{ ...waiting, status: "failed" }, next],
+          });
+          intervened = true;
+        }
         return new Error("Could not find service");
       };
       const box = machine({
         devContainer: true,
         ...options,
-        rules: advances ? [["launchctl print", advance]] : [],
+        rules: [...(options.rules ?? []), ...(intervenes ? [["launchctl print", intervene]] : [])],
       });
       ({ paths } = box);
-      waitingOnDev(paths, { private: { devMode: "image", ...state } });
+      prepare(paths);
+      const prepared = readFileSync(upgradesJournal(paths), "utf8");
       const { plan } = await upgradePlan(box.context);
       const { ok, failure } = await apply(box.context, plan);
       expect(ok).toBe(false);
       expect(failure.step).toBe(step);
-      expect(upgradeRecords(paths)).toMatchObject([{ status: "running" }]);
-      expect(upgradeRecords(paths)[0].steps.at(-1).status).toBe("running");
+      expect(intervened).toBe(Boolean(intervenes));
+      // Whatever the coordinator wrote last still stands: nothing ended, nothing added.
+      const history = readFileSync(upgradesJournal(paths), "utf8");
+      if (intervenes)
+        expect(JSON.parse(history).upgrades.map((item) => item.status)).toEqual([
+          "failed",
+          "running",
+        ]);
+      else expect(history).toBe(prepared);
       expect(describeInstalled(box.context.root).coordinator.revision).toBe(OLD);
       expect(touchedDev(box.context)).toEqual([]);
     },
   );
+
+  test("a target whose coordinator cannot update Dev later still needs Docker", async () => {
+    // The marker the plan reads must keep matching the coordinator's source.
+    const source = new URL(
+      "../../packages/server/src/server/execution-installation/release-upgrades.ts",
+      import.meta.url,
+    );
+    expect(updatesOfflineDev(readFileSync(source, "utf8"))).toBe(true);
+
+    const { context, state } = machine({
+      devContainer: true,
+      targetUpdatesOfflineDev: false,
+      ...DOCKER_STOPPED,
+    });
+    const { plan } = await upgradePlan(context);
+    const { failure } = await apply(context, plan);
+    expect(failure.step).toBe("upgrade-check");
+    expect(state.restarts).toEqual([]);
+  });
 
   // `held` is the reason the refusal gives, or null when the record is replaced.
   test.each([
