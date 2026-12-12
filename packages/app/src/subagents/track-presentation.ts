@@ -83,7 +83,7 @@ export type GroupedSubagentRows = Record<SubagentRowGroup, SubagentRow[]>;
  * turn's start; a stopped one its last activity; a working provider row its creation and a stopped
  * one the provider's last reported change. Last activity and the provider's change also move when
  * nothing about the state changes (a rename, a progress report), so the card keeps the first time
- * it saw for as long as the row stays in that state; see `retainSubagentEnteredAt`.
+ * it saw for as long as the row stays in that state and run; see `retainSubagentEnteredAt`.
  */
 export function subagentEnteredStateAt(
   row: SubagentRow,
@@ -109,30 +109,63 @@ export function subagentRowBand(row: SubagentRow): string {
   return `${subagentRowGroup(row)}:${bucket ?? "none"}`;
 }
 
-/** The state each row was last seen in, and the time the card kept for its entry into it. */
-export type SubagentEnteredAt = ReadonlyMap<string, { band: string; enteredAt: Date | null }>;
+/**
+ * An entry time that no later change can move without a state change: an open turn's start, and a
+ * working provider row's creation. These are read straight from the row and never kept.
+ */
+function stableSubagentEnteredAt(row: SubagentRow, bucket: SidebarStateBucket | null): Date | null {
+  if (bucket !== "running") return null;
+  if (row.kind === "provider") return row.createdAt;
+  return row.turn.phase === "open" ? (row.turn.startedAt ?? null) : null;
+}
 
 /**
- * Carries each row's entry time forward while it stays in the same state, so a rename or a
- * progress report cannot move it. A row seen for the first time, or in a new state, takes the
- * snapshot's time. On first sight that is the most a snapshot can say: a row already renamed
- * before the card opened is placed by that later time. Rows that left the list are dropped.
+ * What a kept time belongs to: the row's state and, for a managed worker, a mark of its latest run,
+ * so a worker that ran again while the card was not rendering (a hidden thread is frozen on web) is
+ * placed by its new run instead of its old one. Every run changes the worker's reported token
+ * counts, whoever prompted it; a rename does not. A message typed to the worker also counts, for
+ * a provider that reports no usage. A worker with neither keeps its old time after an unseen run.
+ */
+function subagentEnteredAtIdentity(row: SubagentRow): string {
+  if (row.kind !== "paseo") return subagentRowBand(row);
+  const usage = row.usage;
+  const run = [
+    row.lastUserMessageAt?.getTime(),
+    usage?.sessionTokens,
+    usage?.inputTokens,
+    usage?.cachedInputTokens,
+    usage?.outputTokens,
+  ].join("/");
+  return `${subagentRowBand(row)}|${run}`;
+}
+
+/** The state and run each row was last seen in, and the time the card kept for its entry into it. */
+export type SubagentEnteredAt = ReadonlyMap<string, { identity: string; enteredAt: Date | null }>;
+
+/**
+ * Carries each row's entry time forward while it stays in the same state and run, so a rename or
+ * a progress report cannot move it. Stable times (an open turn's start, a working provider row's
+ * creation) are read from the row every time. A row seen for the first time, or in a new state or
+ * run, takes the snapshot's time. On first sight that is the most a snapshot can say: a row
+ * already renamed before the card opened is placed by that later time. Rows that left the list
+ * are dropped, so one that returns is placed afresh.
  */
 export function retainSubagentEnteredAt(
   previous: SubagentEnteredAt,
   rows: readonly SubagentRow[],
 ): SubagentEnteredAt {
-  const next = new Map<string, { band: string; enteredAt: Date | null }>();
+  const next = new Map<string, { identity: string; enteredAt: Date | null }>();
   for (const row of rows) {
     const key = subagentRowKey(row);
-    const band = subagentRowBand(row);
+    const identity = subagentEnteredAtIdentity(row);
+    const bucket = buildSubagentRowPresentationData(row).statusBucket;
+    const stable = stableSubagentEnteredAt(row, bucket);
     const kept = previous.get(key);
-    if (kept && kept.band === band) {
+    if (stable === null && kept && kept.identity === identity) {
       next.set(key, kept);
       continue;
     }
-    const bucket = buildSubagentRowPresentationData(row).statusBucket;
-    next.set(key, { band, enteredAt: subagentEnteredStateAt(row, bucket) });
+    next.set(key, { identity, enteredAt: stable ?? subagentEnteredStateAt(row, bucket) });
   }
   return next;
 }
@@ -166,7 +199,9 @@ export function groupSubagentRows(
  * apart from the fold line's key in the same list.
  */
 export function subagentRowKey(row: SubagentRow): string {
-  return row.kind === "paseo" ? `row:${row.address.serverId}:${row.id}` : `row:${row.id}`;
+  return row.kind === "paseo"
+    ? `row:${row.address.serverId}:${row.id}`
+    : `row:${row.parentAgentId}:${row.id}`;
 }
 
 /**

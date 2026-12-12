@@ -72,6 +72,7 @@ import {
   type SubagentRowGroup,
 } from "./track-presentation";
 import { useBandChangeTints } from "@/card-list/band-change";
+import { useRetainedPanelActive } from "@/components/retained-panel";
 import { CardRowTint } from "@/card-list/row-tint";
 
 const ThemedX = withUnistyles(X);
@@ -244,11 +245,13 @@ function SubagentsGroup({
   const [finishedOpen, setFinishedOpen] = useState(false);
   // Ordered by what the reader would do about a row: act on it, watch it, or ignore it.
   const page = pageSubagentRows(groups, visibleCount, finishedOpen);
+  // A hidden thread is not watched: on web it is frozen, so its moves are not tinted on return.
+  const panelActive = useRetainedPanelActive();
   const { tints, foldTintId, newestFinishedLabel } = useSubagentGroupMotion(
     rows,
     groups,
     page.showFold && !finishedOpen,
-    expanded,
+    expanded && panelActive,
   );
   const toggleFinished = useCallback(() => setFinishedOpen((value) => !value), []);
   // Finished over total, the way the Tasks card counts: a bare total cannot say how many are live.

@@ -35,6 +35,7 @@ function row(
     pendingPermissionCount: overrides.pendingPermissionCount,
     createdAt: overrides.createdAt ?? new Date("2026-04-20T00:00:00.000Z"),
     lastActivityAt: overrides.lastActivityAt ?? null,
+    lastUserMessageAt: overrides.lastUserMessageAt ?? null,
   };
 }
 
@@ -284,6 +285,14 @@ describe("groupSubagentRows", () => {
       finishedC,
     );
     expect(ids(groupSubagentRows(finishedC, afterStart).finished)).toEqual(["c", "a", "b"]);
+    // A worker that its parent ran again unseen (its thread was hidden) is placed by its new run:
+    // its token counts moved, though no message was typed to it.
+    const ranAgain = [
+      row({ id: "b", lastActivityAt: at(20), usage: { inputTokens: 1200, outputTokens: 300 } }),
+      ...finishedC.filter((item) => item.id !== "b"),
+    ];
+    const afterRun = retainSubagentEnteredAt(afterStart, ranAgain);
+    expect(ids(groupSubagentRows(ranAgain, afterRun).finished)).toEqual(["b", "c", "a"]);
   });
 });
 

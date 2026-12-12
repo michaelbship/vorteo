@@ -403,6 +403,7 @@ describe("selectSubagentsForParent", () => {
         pendingPermissionCount: 0,
         createdAt,
         lastActivityAt: AGENT_TIMESTAMP,
+        lastUserMessageAt: null,
       },
     ]);
     expect(Object.keys(rows[0] ?? {}).sort()).toEqual([
@@ -412,6 +413,7 @@ describe("selectSubagentsForParent", () => {
       "id",
       "kind",
       "lastActivityAt",
+      "lastUserMessageAt",
       "pendingPermissionCount",
       "provider",
       "requiresAttention",

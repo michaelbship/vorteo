@@ -29,6 +29,8 @@ export interface PaseoSubagentRow {
   createdAt: Agent["createdAt"];
   /** When the worker last did something: for a stopped worker, when it entered its state. */
   lastActivityAt?: Agent["lastActivityAt"] | null;
+  /** When the worker last received a message; it changes with each new run, even in one state. */
+  lastUserMessageAt?: Agent["lastUserMessageAt"];
 }
 
 export interface ProviderSubagentRow {
@@ -93,6 +95,7 @@ function toSubagentRow(agent: Agent, profiles: readonly AgentProfile[]): Subagen
     pendingPermissionCount: agent.pendingPermissions.length,
     createdAt: agent.createdAt,
     lastActivityAt: agent.lastActivityAt,
+    lastUserMessageAt: agent.lastUserMessageAt,
   };
 }
 
