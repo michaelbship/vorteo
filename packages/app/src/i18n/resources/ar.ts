@@ -1291,7 +1291,8 @@ export const ar: TranslationResources = {
       failed: "فشل",
       readyToReview: "جاهزة للمراجعة",
       working: "قيد العمل",
-      done: "تم",
+      done: "عاطل",
+      waiting: "في الانتظار",
     },
     display: {
       showBackground: "إظهار مساحات العمل في الخلفية",
@@ -2144,6 +2145,7 @@ export const ar: TranslationResources = {
     pillLabelMany: "{{count}} وكلاء فرعيين",
     pillLabelWorking: "{{count}} قيد التشغيل",
     pillLabelFailed: "{{count}} فشلت",
+    finishedCount: "{{count}} مكتمل",
     pillLabelNeedsInputOne: "واحد يحتاج إدخالاً",
     pillLabelNeedsInputMany: "{{count}} تحتاج إدخالاً",
     pillLabelReadyToReview: "{{count}} جاهزة للمراجعة",

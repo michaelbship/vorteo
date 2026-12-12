@@ -1277,7 +1277,8 @@ export const ko: TranslationResources = {
       failed: "실패",
       readyToReview: "검토 대기",
       working: "실행 중",
-      done: "완료",
+      done: "대기 중",
+      waiting: "보류 중",
     },
     display: {
       showBackground: "백그라운드 표시",
@@ -2134,6 +2135,7 @@ export const ko: TranslationResources = {
     pillLabelMany: "하위 에이전트 {{count}}개",
     pillLabelWorking: "{{count}}개 실행 중",
     pillLabelFailed: "{{count}}개 실패",
+    finishedCount: "{{count}}개 완료",
     pillLabelNeedsInputOne: "1개 입력 필요",
     pillLabelNeedsInputMany: "{{count}}개 입력 필요",
     pillLabelReadyToReview: "{{count}}개 검토 대기",
