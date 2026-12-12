@@ -12,6 +12,8 @@ import {
 import path from "node:path";
 import { describe, expect, test } from "vitest";
 import { detect } from "./detect.mjs";
+import { effectiveConfigModule } from "./dev-participation.mjs";
+import { installationStatus } from "./apply.mjs";
 import { packHostRelease } from "./dev-release.mjs";
 import { fakeContext, fakeRunner } from "./fakes.mjs";
 import { AGENT_SCRIPT, INSTALLATION_SKILL } from "./host-installation.mjs";
@@ -365,6 +367,50 @@ describe("upgrade plan", () => {
     expect(result.summary.join("\n")).toMatch(
       /from 26\.11\.103 \(release-26\.11\.103\) to 26\.11\.302/,
     );
+  });
+
+  test("an ignored Dev in an old two-environment receipt stays out of updates and status", async () => {
+    const { context, paths } = machine({ devContainer: true, devHealthy: () => false });
+    const current = JSON.parse(readFileSync(paths.coordinatorConfig, "utf8"));
+    current.public.environments = [
+      { kind: "host", serverId: "host" },
+      { kind: "container", serverId: "dev" },
+    ];
+    writeJson(paths.coordinatorConfig, current);
+    const stale = (await upgradePlan(context)).plan;
+    const marker = path.join(paths.coordinatorState, "dev-environment.json");
+    writeJson(marker, { revision: "reserved-revision" });
+    // Stand in for the managed release module, just as this machine fakes its built daemons.
+    const installedModule = path.join(paths.release, effectiveConfigModule);
+    mkdirSync(path.dirname(installedModule), { recursive: true });
+    writeFileSync(
+      installedModule,
+      'exports.effectiveInstallationConfig = config => ({config: {...config, container: undefined}, record: {revision: "reserved-revision"}});',
+    );
+    const plan = (await upgradePlan(context)).plan;
+    expect(plan.devContainer).toBe(false);
+    expect(plan.steps).not.toContain("upgrade-dev-build");
+    expect(plan.steps).not.toContain("upgrade-dev");
+    expect(plan.steps).not.toContain("upgrade-guest-client");
+    const calls = context.run.commands().length;
+    await expect(apply(context, stale)).rejects.toThrow("Dev participation changed");
+    await detect(context);
+    await installationStatus(context);
+    release(plan.release, { revision: NEW, version: "26.11.302" });
+    const candidateModule = path.join(plan.release, effectiveConfigModule);
+    mkdirSync(path.dirname(candidateModule), { recursive: true });
+    writeFileSync(candidateModule, readFileSync(installedModule));
+    const applied = await apply(context, plan);
+    expect(applied.failure).toBeUndefined();
+    expect(applied.ok).toBe(true);
+    expect(realpathSync(paths.hostReleaseLink)).toBe(realpathSync(plan.release));
+    expect(realpathSync(paths.coordinatorReleaseLink)).toBe(realpathSync(plan.release));
+    expect(
+      context.run
+        .commands()
+        .slice(calls)
+        .filter((line) => line.includes("docker")),
+    ).toEqual([]);
   });
 
   test("a commit passed as the release names no release", async () => {

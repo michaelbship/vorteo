@@ -222,8 +222,10 @@ export function factoryUsage(
     let first: Date | null = null;
     const host = issue.origin?.serverId ?? serverId;
     for (const agent of issue.agents) {
-      count(agent.agentId, host, issueAgentCategory(agent.role, issue.stage));
-      const info = lookup(agent.agentId, host);
+      if (agent.serverId === null) continue;
+      const runnerHost = agent.serverId ?? host;
+      count(agent.agentId, runnerHost, issueAgentCategory(agent.role, issue.stage));
+      const info = lookup(agent.agentId, runnerHost);
       issueTotal = addUsage(issueTotal, info?.usage);
       if (info?.createdAt && (!first || info.createdAt < first)) first = info.createdAt;
     }

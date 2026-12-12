@@ -16848,6 +16848,136 @@ test("beginRestartDrain records a timeline warning when steerActiveTurn returns 
   }
 });
 
+test("beginRestartDrain retries steering once a busy provider becomes steerable", async () => {
+  const fixture = await createControlledInterruptFixture({
+    name: "restart-drain-retry-steer",
+    agentId: randomUUID(),
+    turnId: "turn-retry-steer",
+    interrupt: async () => {},
+  });
+  let acceptSteer = false;
+  let steerAttempts = 0;
+  Object.defineProperty(fixture.session, "steerActiveTurn", {
+    value: async () => {
+      steerAttempts += 1;
+      return acceptSteer ? { status: "accepted" as const } : { status: "unavailable" as const };
+    },
+  });
+  try {
+    await fixture.startForegroundRun();
+    const id = randomUUID();
+    fixture.manager.beginRestartDrain(id);
+    await expect.poll(() => fixture.manager.getRestartImpact().pendingStarts).toBe(0);
+    expect(steerAttempts).toBe(1);
+
+    // Provider transitions into a steerable state (e.g. Antigravity entering deferred wait).
+    acceptSteer = true;
+    fixture.manager.beginRestartDrain(id);
+    await expect.poll(() => steerAttempts).toBe(2);
+    await expect
+      .poll(() =>
+        fixture.manager
+          .getTimeline(fixture.agentId)
+          .some(
+            (item) =>
+              item.type === "notification" &&
+              item.message ===
+                "Restart warning delivered to the provider. Waiting for its current turn to wrap up.",
+          ),
+      )
+      .toBe(true);
+
+    // Further polls do not re-steer once delivered.
+    fixture.manager.beginRestartDrain(id);
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(steerAttempts).toBe(2);
+  } finally {
+    await fixture.cleanup();
+  }
+});
+
+test("in-flight restart steer retry from a cancelled drain cannot clear a newer drain's pending steer or replay after thrown failure", async () => {
+  const fixture = await createControlledInterruptFixture({
+    name: "restart-drain-retry-race",
+    agentId: randomUUID(),
+    turnId: "turn-retry-race",
+    interrupt: async () => {},
+  });
+  let call = 0;
+  const seenIds: string[] = [];
+  const holdDrainARetry = deferred<{ status: "accepted" }>();
+  let drainBReady = false;
+  Object.defineProperty(fixture.session, "steerActiveTurn", {
+    value: async (_prompt: unknown, options: { clientMessageId?: string }) => {
+      call += 1;
+      if (options.clientMessageId) seenIds.push(options.clientMessageId);
+      if (call === 1) return { status: "unavailable" as const };
+      if (call === 2) return holdDrainARetry.promise;
+      if (call === 3) return { status: "unavailable" as const };
+      return drainBReady ? { status: "accepted" as const } : { status: "unavailable" as const };
+    },
+  });
+  try {
+    await fixture.startForegroundRun();
+    const drainA = randomUUID();
+    fixture.manager.beginRestartDrain(drainA);
+    await expect.poll(() => call).toBe(1);
+
+    // Start drain A's retry (stays unresolved in flight).
+    fixture.manager.beginRestartDrain(drainA);
+    await expect.poll(() => call).toBe(2);
+    // Same delivery ID preserved for drain A across initial and retry attempts.
+    expect(seenIds[0]).toBe(seenIds[1]);
+
+    // Cancel drain A and start drain B while drain A's retry is still in flight.
+    expect(fixture.manager.cancelRestartDrain(drainA)).toBe(true);
+    const drainB = randomUUID();
+    fixture.manager.beginRestartDrain(drainB);
+
+    // Resolve drain A's stale retry -> must NOT clear or block drain B's pending steer!
+    holdDrainARetry.resolve({ status: "accepted" });
+    await expect.poll(() => call).toBe(3);
+
+    // Drain B becomes steerable and receives its retry cleanly with one stable delivery ID.
+    drainBReady = true;
+    fixture.manager.beginRestartDrain(drainB);
+    await expect.poll(() => call).toBe(4);
+    expect(seenIds[2]).toBe(seenIds[3]);
+    expect(seenIds[0]).not.toBe(seenIds[2]);
+  } finally {
+    await fixture.cleanup();
+  }
+});
+
+test("beginRestartDrain does not retry after an ambiguous thrown steer failure", async () => {
+  const fixture = await createControlledInterruptFixture({
+    name: "restart-drain-thrown-steer",
+    agentId: randomUUID(),
+    turnId: "turn-thrown-steer",
+    interrupt: async () => {},
+  });
+  let steerAttempts = 0;
+  Object.defineProperty(fixture.session, "steerActiveTurn", {
+    value: async () => {
+      steerAttempts += 1;
+      throw new Error("local recording failed after provider acceptance");
+    },
+  });
+  try {
+    await fixture.startForegroundRun();
+    const id = randomUUID();
+    fixture.manager.beginRestartDrain(id);
+    await expect.poll(() => fixture.manager.getRestartImpact().pendingStarts).toBe(0);
+    expect(steerAttempts).toBe(1);
+
+    fixture.manager.beginRestartDrain(id);
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(steerAttempts).toBe(1);
+  } finally {
+    await fixture.cleanup();
+  }
+});
+
 test("maintenance interruption deadline does not synthesize settlement or replay provider cancellation", async () => {
   let interrupts = 0;
   const fixture = await createControlledInterruptFixture({

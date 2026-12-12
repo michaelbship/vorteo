@@ -31,6 +31,14 @@ export interface MessageOutboxState {
   error: string | null;
 }
 
+function selectLiveActiveTurnId(
+  session: ReturnType<typeof useSessionStore.getState>["sessions"][string] | undefined,
+  agentId: string,
+): string | null {
+  const turn = session?.agents.get(agentId)?.turn ?? session?.agentDetails.get(agentId)?.turn;
+  return turn?.phase === "open" ? turn.turnId : null;
+}
+
 export function useMessageQueue(serverId: string, agentId: string) {
   const active = useRetainedPanelActive();
   const connected = useHostRuntimeIsConnected(serverId);
@@ -43,10 +51,9 @@ export function useMessageQueue(serverId: string, agentId: string) {
   const archived = useSessionStore(
     (state) => !!state.sessions[serverId]?.agents.get(agentId)?.archivedAt,
   );
-  const activeTurnId = useSessionStore((state) => {
-    const turn = state.sessions[serverId]?.agents.get(agentId)?.turn;
-    return turn?.phase === "open" ? turn.turnId : null;
-  });
+  const activeTurnId = useSessionStore((state) =>
+    selectLiveActiveTurnId(state.sessions[serverId], agentId),
+  );
   const enabled = active && supported && connected && !!agentId;
   const sendingNow = useRef(false);
   const reportError = useReportActionError();
@@ -100,11 +107,22 @@ export function useMessageQueue(serverId: string, agentId: string) {
       if (immediate) sendingNow.current = true;
       try {
         const operationId = generateMessageId();
+        const operation: QueueChangeOperation =
+          action.kind === "send_now"
+            ? {
+                ...action,
+                expectedTurnId: selectLiveActiveTurnId(
+                  useSessionStore.getState().sessions[serverId],
+                  agentId,
+                ),
+                operationId,
+              }
+            : { ...action, operationId };
         await messageOutbox.commit({
           serverId,
           agentId,
           createdAt: Date.now(),
-          operation: { ...action, operationId },
+          operation,
           localAttachments: [],
         });
         await refreshMessageOutbox(serverId);

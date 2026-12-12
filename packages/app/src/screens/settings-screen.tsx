@@ -13,9 +13,9 @@ import { selectSettingsHost } from "@/navigation/settings-presentation";
 import { useHardwareKeyboardPresent } from "@/keyboard";
 import { useAddHost } from "@/hosts/add-host";
 import { FilesSection } from "@/screens/settings/files-section";
-import { SidebarStatusRows } from "@/components/sidebar/status-rows";
-import { SidebarFooterBlock } from "@/components/sidebar/footer-rules";
-import { SidebarIdentityFooter } from "@/components/sidebar-identity-footer";
+import { SidebarBottomFooter } from "@/components/sidebar/sidebar-bottom-footer";
+import { SidebarHeightContext } from "@/components/sidebar/global-card-shell";
+import { useScrollOverflow } from "@/components/sidebar/list-reach";
 import { InstallationNameSection } from "@/screens/settings/general/installation-name-section";
 import { HelpSection } from "@/screens/settings/general/help-section";
 import { SystemPane } from "@/screens/settings/system/system-pane";
@@ -29,13 +29,12 @@ import { EnvironmentsPane } from "./settings/environments-page";
 import { SkillLibraryContent } from "@/agent-skills/library";
 import { useCallback, useMemo, useState } from "react";
 import type { ComponentType, ReactNode } from "react";
-import { Pressable, Text, View } from "react-native";
+import { Pressable, Text, View, type LayoutChangeEvent } from "react-native";
 import { ScrollView } from "@/components/ui/scroll-view";
 import { useFocusEffect, useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { StyleSheet, useUnistyles } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
-import type { TFunction } from "i18next";
 import { Buffer } from "buffer";
 import {
   ArrowLeft,
@@ -67,7 +66,7 @@ import { type HostProfile } from "@/types/host-connection";
 import { TitlebarDragRegion } from "@/components/desktop/titlebar-drag-region";
 import { WindowChromeRegion, WindowChromeSafeArea } from "@/utils/desktop-window";
 import { BackHeader } from "@/components/headers/back-header";
-import { PageLayout } from "@/components/page-layout";
+import { AdaptiveModalSheet } from "@/components/adaptive-modal-sheet";
 import { KeyboardShortcutsSection } from "@/screens/settings/keyboard-shortcuts-section";
 import { EditorSection } from "@/screens/settings/editor-section";
 import { Button } from "@/components/ui/button";
@@ -752,6 +751,12 @@ function SettingsSidebar({
   layout,
 }: SettingsSidebarProps) {
   const { checkNow } = useVortonUpdate();
+  const sidebarScrollOverflow = useScrollOverflow();
+  const [sidebarHeight, setSidebarHeight] = useState<number | null>(null);
+  const handleSidebarLayout = useCallback((event: LayoutChangeEvent) => {
+    const next = Math.round(event.nativeEvent.layout.height);
+    if (next > 0) setSidebarHeight((current) => (current === next ? current : next));
+  }, []);
   // The version footer checks for updates and shows the result where update
   // status lives, in Maintenance.
   const openUpdates = useCallback(() => {
@@ -852,45 +857,51 @@ function SettingsSidebar({
   );
 
   return (
-    <View style={outerContainerStyle} testID="settings-sidebar">
+    <View
+      style={outerContainerStyle}
+      onLayout={isDesktop ? handleSidebarLayout : undefined}
+      testID="settings-sidebar"
+    >
       {isDesktop ? (
-        <View style={innerContainerStyle}>
-          <View style={sidebarStyles.sidebarDragArea}>
-            <TitlebarDragRegion />
-            <WindowChromeSafeArea placement="below" />
-            {/* Back and search share one height and sit the same distance from either edge. */}
-            <View style={sidebarStyles.modeHeader} testID="settings-mode-header">
-              <Button
-                variant="ghost"
-                size="sm"
-                leftIcon={ArrowLeft}
-                onPress={onBackToWorkspace}
-                testID="settings-back-to-workspace"
-                style={sidebarStyles.backButton}
-                accessibilityLabel={t("settings.backToWorkspace")}
-              >
-                {t("common.back")}
-              </Button>
-              <View {...searchLandmarkProps} style={sidebarStyles.search}>
-                <SettingsSearchBox search={search} compact />
+        <SidebarHeightContext.Provider value={sidebarHeight}>
+          <View style={innerContainerStyle}>
+            <View style={sidebarStyles.sidebarDragArea}>
+              <TitlebarDragRegion />
+              <WindowChromeSafeArea placement="below" />
+              {/* Back and search share one height and sit the same distance from either edge. */}
+              <View style={sidebarStyles.modeHeader} testID="settings-mode-header">
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  leftIcon={ArrowLeft}
+                  onPress={onBackToWorkspace}
+                  testID="settings-back-to-workspace"
+                  style={sidebarStyles.backButton}
+                  accessibilityLabel={t("settings.backToWorkspace")}
+                >
+                  {t("common.back")}
+                </Button>
+                <View {...searchLandmarkProps} style={sidebarStyles.search}>
+                  <SettingsSearchBox search={search} compact />
+                </View>
               </View>
             </View>
-          </View>
-          <ScrollView
-            style={sidebarStyles.scrollBody}
-            showsVerticalScrollIndicator={false}
-            testID="settings-sidebar-scroll-body"
-          >
-            {sidebarBody}
-          </ScrollView>
-          <SidebarFooterBlock>
-            <SidebarStatusRows />
-            <SidebarIdentityFooter
+            <ScrollView
+              style={sidebarStyles.scrollBody}
+              showsVerticalScrollIndicator={false}
+              onLayout={sidebarScrollOverflow.onLayout}
+              onContentSizeChange={sidebarScrollOverflow.onContentSizeChange}
+              testID="settings-sidebar-scroll-body"
+            >
+              {sidebarBody}
+            </ScrollView>
+            <SidebarBottomFooter
+              topScrollRule={sidebarScrollOverflow.overflows}
               onOpenUpdates={openUpdates}
               versionTestID="settings-sidebar-version"
             />
-          </SidebarFooterBlock>
-        </View>
+          </View>
+        </SidebarHeightContext.Provider>
       ) : (
         sidebarBody
       )}
@@ -1095,58 +1106,64 @@ const PANE_RENDERERS: Record<string, (context: PaneContext) => ReactNode> = {
 // Drill-in pages
 // ---------------------------------------------------------------------------
 
-function resolveDetailTitle(
-  view: SettingsView,
-  installedPlugins: ReturnType<typeof useInstalledPlugins>,
-  t: TFunction,
-): string | undefined {
-  if (view.kind === "plugin") {
-    const screen = installedPlugins
-      .find((plugin) => plugin.serverId === view.serverId && plugin.id === view.pluginId)
-      ?.settingsScreens.find((candidate) => candidate.id === view.screenId);
-    return `${view.pluginId} · ${screen?.title ?? t("settings.title")}`;
-  }
-  if (view.kind === "project") return t("settings.projects");
-  return undefined;
-}
-
-function renderDetailContent(
-  view: SettingsView,
-  options: {
-    isCompactLayout: boolean;
-    onBack: () => void;
-  },
-): ReactNode {
-  if (view.kind === "plugin") {
-    return (
-      <PluginSettingsContent
-        serverId={view.serverId}
-        pluginId={view.pluginId}
-        screenId={view.screenId}
-        onBackToPlugins={options.onBack}
-        showBackToPlugins={!options.isCompactLayout}
-      />
+function SettingsDetailOverlay({
+  view,
+  shortcutsOpen,
+  onClose,
+}: {
+  view: SettingsView;
+  shortcutsOpen: boolean;
+  onClose: () => void;
+}) {
+  const plugins = useInstalledPlugins();
+  const header = useMemo(() => {
+    if (view.kind !== "plugin") return { title: "Keyboard shortcuts" };
+    const plugin = plugins.find(
+      (item) => item.serverId === view.serverId && item.id === view.pluginId,
     );
-  }
-  if (view.kind === "project") {
+    const screen = plugin?.settingsScreens.find((item) => item.id === view.screenId);
+    return {
+      title: screen && plugin ? plugin.i18n.resolve(screen.title, plugin.locale) : view.pluginId,
+    };
+  }, [plugins, view]);
+  if (view.kind === "project")
     return (
       <ProjectSettingsScreen
         serverId={view.serverId}
         projectId={view.projectId}
-        onBackToProjects={options.onBack}
-        showBackToProjects={!options.isCompactLayout}
+        onBackToProjects={onClose}
       />
     );
-  }
-  return null;
+  if (!shortcutsOpen && view.kind !== "plugin") return null;
+  return (
+    <AdaptiveModalSheet
+      visible
+      header={header}
+      desktopMaxWidth={720}
+      onClose={onClose}
+      testID="settings-detail-modal"
+    >
+      {view.kind === "plugin" ? (
+        <PluginSettingsContent
+          serverId={view.serverId}
+          pluginId={view.pluginId}
+          screenId={view.screenId}
+          onBackToPlugins={onClose}
+          showBackToPlugins={false}
+        />
+      ) : (
+        <KeyboardShortcutsSection />
+      )}
+    </AdaptiveModalSheet>
+  );
 }
-
 // ---------------------------------------------------------------------------
 // Main screen
 // ---------------------------------------------------------------------------
 
 export interface SettingsScreenProps {
   view: SettingsView;
+  preserveAddress?: boolean;
   installationRequested?: boolean;
   restartRequestId?: string | null;
   /** Catalog entry id to scroll to and highlight, from `?setting=`. */
@@ -1176,6 +1193,7 @@ function useSettingsJumpListener(
 
 export default function SettingsScreen({
   view,
+  preserveAddress = false,
   installationRequested = false,
   restartRequestId = null,
   settingId = null,
@@ -1201,6 +1219,7 @@ export default function SettingsScreen({
   const entries = useSearchEntries(sections, availability);
   const navigation = useSettingsNavigation({
     view,
+    preserveAddress,
     installationRequested,
     restartRequestId,
     settingId,
@@ -1383,12 +1402,6 @@ export default function SettingsScreen({
     navigation.jumpTo,
   );
 
-  const installedPlugins = useInstalledPlugins();
-  const detailTitle = resolveDetailTitle(view, installedPlugins, t);
-  const detailContent = renderDetailContent(view, {
-    isCompactLayout,
-    onBack: handleBackFromDetail,
-  });
   const focus = view.kind === "section" ? (view.focus ?? null) : null;
 
   if (settingsLoading) {
@@ -1418,9 +1431,8 @@ export default function SettingsScreen({
     </SettingsFocusContext.Provider>
   );
 
-  const showScrollPage = showsSettingsPage(view, shortcutsOpen, searching);
   const activeLabel = sections.find((section) => section.id === activeSection)?.label;
-  const detailPage = showScrollPage ? (
+  const detailPage = (
     <View style={styles.container}>
       {isCompactLayout ? (
         <BackHeader
@@ -1438,16 +1450,12 @@ export default function SettingsScreen({
         </View>
       )}
       {scrollPage}
+      <SettingsDetailOverlay
+        view={view}
+        shortcutsOpen={shortcutsOpen}
+        onClose={shortcutsOpen ? closeShortcuts : handleBackFromDetail}
+      />
     </View>
-  ) : (
-    <PageLayout
-      title={shortcutsOpen ? "Keyboard shortcuts" : detailTitle}
-      actions={headerSearch}
-      titleTestID="settings-detail-header-title"
-      onBack={shortcutsOpen ? closeShortcuts : handleBackFromDetail}
-    >
-      {shortcutsOpen ? <KeyboardShortcutsSection /> : detailContent}
-    </PageLayout>
   );
 
   const selectedSection = selectedSidebarSection(view, searching, activeSection);
@@ -1484,9 +1492,7 @@ export default function SettingsScreen({
           ) : (
             detailPage
           )}
-          <SidebarFooterBlock>
-            <SidebarStatusRows surface="phone-settings" />
-          </SidebarFooterBlock>
+          <SidebarBottomFooter surface="phone-settings" topScrollRule={false} />
         </View>
       </SettingsCloseGesture>
     );

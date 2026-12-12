@@ -351,7 +351,11 @@ export async function viewInlineThinkingExample(page: Page, info: TestInfo): Pro
     await openAgentRoute(page, agent);
     await expect(page.getByRole("textbox", { name: "Message agent..." }).first()).toBeVisible();
     await requestPluginTimeline(agent);
-    const thought = page.getByText(/^Need to find the scroll container/);
+    // Scope to plugin timeline rows so the decorative running-turn ticker's copy of the same
+    // live thought does not collide with the plugin-rendered thought being asserted.
+    const thought = page
+      .locator('[data-plugin-row="true"]')
+      .getByText(/^Need to find the scroll container/);
     await expect(thought).toBeVisible({ timeout: 60_000 });
     await expect(thought).not.toHaveText(THOUGHT);
     await info.attach("inline-thinking-streaming", {

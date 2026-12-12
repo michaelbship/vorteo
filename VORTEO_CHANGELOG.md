@@ -2,7 +2,353 @@
 
 The initial baseline is cumulative; older entries do not cover every maintenance commit. Historical version labels are preserved. Paseo release history remains in the [upstream changelog](CHANGELOG.md); the [customizations inventory](docs/vorteo-customizations.md) describes current fork capabilities and limitations.
 
+## 26.12.1006 - 2026-12-10
+
+Image, audio and video cards now share a filename and Download header.
+
+### Media controls
+
+- Show the same download arrow and filename spacing on video and image previews, and highlight interactive controls when hovered.
+
+## 26.12.1005 - 2026-12-10
+
+Image links now open as filename-labelled previews in the conversation. Put image links on consecutive lines to browse them together.
+
+### Images
+
+- Preview and expand linked images, compare adjacent stills with thumbnails, and save the selected original directly from the conversation.
+
+## 26.12.1004 - 2026-12-10
+
+Preview video in the conversation, expand it for a closer look, and return to the thread while it keeps playing.
+
+### Media playback
+
+- Play and scrub audio waveforms, expand inline video and download original files without leaving the thread.
+
+## 26.12.1003 - 2026-12-10
+
+Play audio and video inline and close inactive workspace tabs while preserving drafts and modified files. This release also includes the Host upgrade repair and sidebar changes from the previous release candidates.
+
+### Fixes
+
+- Discovering threads, terminals and pull requests leaves the workspace tab strip alone. Close inactive tabs across panes from the workspace menu.
+- The Subagents card labels its batch cleanup action and shows long lists 24 rows at a time.
+- Workspace cleanup preserves modified remote panels and chats with drafts awaiting loading or migration. Batch archive checks the exact threads included in the confirmation.
+
+### Maintenance
+
+- The Chromium cleanup check now opens the desktop More actions menu.
+
+## 26.12.1002 - 2026-12-10
+
+This release carries forward the upgrade repair, inline media, workspace sidebar and mobile composer changes prepared for the untagged 26.12.1001 candidate. It also fixes browser startup and keeps Factory account selection behind the provider interface.
+
+### Fixes
+
+- Keep Android toast access on Android so browser clients can load their settings and startup components.
+- Keep Factory account selection inside provider routing during server startup.
+
+## 26.12.1001 - 2026-12-10
+
+This release reconciles the installed Lab source with production and adds inline audio and video playback, workspace sidebar actions, and a more compact mobile composer.
+
+### Fixes
+
+- Lab can promote the exact prepared release tree with its existing release notes. A merge that adds other changes still requires its own notes.
+
+- Check upgrade compatibility with installed Host commits and the previous release channels before publishing a release.
+
+### Improvements
+
+- Include the installed Lab source history in the release so existing Hosts can update without losing their changes.
+- Bring the Lab's optional Dev environment controls, Factory Builder recovery and project overview updates into the production source.
+
+### Live tweaks
+
+- Double-clicking a workspace title opens Rename in either sidebar grouping. Clicking a nested menu keeps its own action.
+- Audition workspace clips and question options in place, keep a one-line empty composer, and fit the Android standalone shell to the available window.
+- The plus button on a project folder opens New workspace and places the created workspace in that folder.
+
+## 26.12.1000 - 2026-12-10
+
+Release preparation for 26.12.1000: 26.12.901 plus Host agent cancellation of stuck installs, the Lab build hang fix and cross-installation acceptance receipts for release tagging. 26.12.901 was not tagged.
+
+### Added
+
+- Support cancelling active `lab-update`, `source-upgrade`, and `release-upgrade` jobs through `InstallationManagement` (`management-status` / `management-cancel`) under existing full maintenance delegation with durable receipts, exact revision and digest matching, and cancellation-only authority.
+
+### Fixed
+
+- Prevent Lab self-update build steps (`runLogged`) from wedging indefinitely when a build process exits while an orphan descendant keeps `stdout` open or ignores `SIGTERM` on cancellation/timeout, by draining briefly after exit, signalling the full process group, and escalating to `SIGKILL`.
+- Beta tagging checks for newer preparations immediately before creating the tag and stops if the manifest lacks a calendar version string. Builds can bind another installation’s acceptance to the prepared commit, branch and tree after the final fetch. Standalone receipt verification also checks the selected release branch.
+
+## 26.12.901 - 2026-12-09
+
+Release preparation for 26.12.901: 26.12.900 plus answered open questions moving to the front of the message queue. 26.12.900 was not tagged.
+
+### Changed
+
+- Place answered open questions at the front of the pending message queue (after any in-flight/unresolved delivery, explicit `send_now` item, or earlier queued question answers, and ahead of ordinary queued follow-ups) so answers that cannot steer into an active turn run first as soon as the turn ends.
+
+## 26.12.900 - 2026-12-09
+
+Release preparation for 26.12.900: 26.12.803 plus the New Workspace environment selector fix. 26.12.803 was not tagged.
+
+### Fixed
+
+- Move the 1px selection border onto `ProfileSelectorTile`'s sibling `PressHighlight` button so button-level selection checks (`expectNewWorkspaceHost`) distinguish selected and unselected environment tiles accurately, and update `new-workspace-entry.spec.ts` to match the separated tile container and button DOM structure introduced in PR #884.
+
+## 26.12.803 - 2026-12-08
+
+Release preparation for 26.12.803: the all-in-one production release with everything since stable 26.12.700, including the release upgrade fixes from #852 and #897. 26.12.800 through 26.12.802 were not tagged.
+
+### Fixed
+
+- Make horizontal gaps between all composer bottom-row controls uniform (`spacing[1.5]`) and remove the extra centering and horizontal padding on the profile selector trigger that created excess space to the right of the Add Media button.
+- Render trailing row actions in `ComposerTrackRow` as siblings outside the row `Pressable` so inline `SubagentsTrackRow` items no longer nest `<button>` inside `<button>`.
+- Remove duplicate `send-to-factory` and `make-foreman` menu entries from `buildWorkspaceTabMenuEntries` so agent tab menus no longer log duplicate React key errors.
+
+### Fixes
+
+- Release updates on a Host installed through source updates no longer stop before the safety snapshot with "the histories conflict". The coordinator now fetches the installed commit from its source-update repository before checking and staging the release, and reports Git's own error if it cannot.
+
+### Changed
+
+- Polish the edit queued message surface with composer-matched padding, auto-sizing input height, clickable thumbnails for newly added images, a bottom-left `+` Add images button matching the composer, and no local "Draft saved on this device" footer text or extra spacing above Cancel and Save.
+- Keep existing composer text and attachments visible above the active mobile dictation banner instead of hiding the message area into a blank gap, while still hiding the bottom toolbar behind the banner.
+- Anchor the draggable Live Dev button to its nearest viewport corner so resizing the window preserves its corner position, while migrating previously saved top-left positions.
+- Show sent image attachments in message history as clickable 48×48 thumbnails that open the full-size image lightbox, instead of plain filenames.
+
+### Live tweaks
+
+- Keep non-role standing and scheduled workspaces visible in the project Standing section for Lean Factory projects instead of folding them into Factory where leanTiles omits them.
+
+## 26.12.802 - 2026-12-08
+
+Release preparation for 26.12.802: 26.12.801 plus the profile selector, Live Dev button, dictation, card hover, pinned turn work, tool-call scrolling, terminal reconnect and profile tile click fixes. 26.12.801 was not tagged.
+
+### Changed
+
+- Made the floating Live Dev button draggable via mouse and touch with viewport clamping, smart popover orientation, and persisted position across reloads while preserving tap-to-open.
+- Replaced the circled percent donut chart inside the profile selector (`PresetControls`) with clean text and the associated profile's neutrally colored provider icon.
+- Aligned the mobile composer placeholder's left edge with the visual left edge of the `+` button and centered it vertically between the top edge and the bottom action row.
+- Restored the quota donut chart (`RemainingRing`) in the composer profile selector with the associated profile or provider icon centered inside instead of percentage text.
+- Removed the Host/Dev container environment icon from the profile selector trigger so only the clean quota donut and profile label appear.
+- Matched the profile selector title typography (`fontSize.sm`, `foregroundExtraMuted`) to the sidebar relative-time labels.
+- Pinned the active turn's live expandable work/thinking row at the bottom right above the running turn footer while keeping mid-turn progress notes readable above in chronological order; completed turns and Full display mode preserve chronological order and normal turn collapse.
+- Moved the Live previews count tag back to the right side of the header, directly to the left of the filter and cleanup controls (matching Tasks, Queue, and other cards with right-side counts).
+- Extended interactive card header hover highlights across the full header width (including underneath trailing header action buttons) consistently across Tasks, Journal, Queue, Artifacts, Goal, Open questions, Files, Subagents, Context breakdown, and other cards while keeping static headers non-hoverable and sidebar global cards free of double-highlighting.
+
+### Fixed
+
+- Fixed dictation failure messaging clipping at the bottom edge of `DictationOverlay` by using the compact volume meter, `minHeight` sizing, and balanced vertical spacing.
+- Flattened mobile phone dictation mode into a lower, tighter banner with all dictation controls on the bottom horizontal row instead of a tall 162px overlay with vertically stacked buttons.
+- Marked `RunningCommandTicker` decorative (`aria-hidden`) so screen readers do not read live thinking text twice alongside the timeline, and scoped the `inline-thinking` browser test locator to plugin timeline rows (`[data-plugin-row="true"]`).
+- Buffered terminal keystrokes and pastes in FIFO order while the daemon WebSocket is disconnected or reconnecting (`!isConnected || client.isConnected === false`) and flushed them automatically on reconnect so keystrokes typed right after a disconnect are never silently dropped.
+- Restore click selection across the full body of profile selector tiles on web while keeping nested usage reset controls clickable without nesting `<button>` elements.
+- Fixed `<button> cannot contain a nested <button>` React console errors when opening the profile selector dropdown by moving `ProfileSelectorTile`'s press target to a sibling `PressHighlight` so `AccountUsageDetails`'s reset button no longer nests inside an outer `<button>`.
+- Stopped the expanded tool-call/thinking accordion (`OverviewToolCallGroupView`) and its compact bottom sheet (`OverviewToolCallGroupSheet`) from unconditionally jumping to the bottom on every new row; they now auto-scroll only while the reader is already at the bottom and leave the scroll position untouched while scrolled up reading earlier thinking traces or tool output.
+
+## 26.12.801 - 2026-12-08
+
+Release preparation for 26.12.801: 26.12.800 plus the sidebar update button and Live previews fixes, turn footer spacing, live thinking in the running turn ticker, and the queued-message drop overlay fix. 26.12.800 was not tagged.
+
+### Fixed
+
+- Clamped sidebar upgrade decision buttons to the sidebar width so multi-button update banners wrap cleanly instead of overflowing past the sidebar edge.
+- Lowered Live previews headings, titles, URLs, and icons to match the calm sidebar `foregroundExtraMuted` color.
+- Removed the middot separator in `AssistantTurnFooter` and matched `RunningTurnFooter`'s uniform 12px item spacing and 24px row height across Copy, Fork, elapsed duration, and absolute completion time.
+- Removed `TurnCopyButton`'s 44px layout box inflation inside `AssistantTurnFooter` (preserving touch tap area via `hitSlop`) and aligned `AssistantForkMenu`'s horizontal margins so desktop and touch devices render identically.
+- Reset `FileDropZone` drag state in window capture-phase `drop` and `dragend` listeners (and clamp `dragCounter` at zero on `dragleave`) so dropping media into a nested drop boundary such as the queued message editor (`QueueEditMediaInput`) clears the "Drop files here" overlay immediately instead of leaving it permanently visible.
+
+### Added
+
+- Surface live agent thinking inside the running turn news ticker (`RunningCommandTicker`) alongside running commands, stripping inline Markdown and smoothly streaming appended tokens or sliding trailing thought windows without delete-retype flicker.
+- Skip empty or redacted thought items so the ticker falls back to the latest command instead of going blank.
+
+## 26.12.800 - 2026-12-08
+
+Release preparation for 26.12.800: 26.12.703 plus the turn footer test fixes. 26.12.703 was not tagged.
+
+### Fixed
+
+- Updated the three Playwright turn-footer count assertions in `agent-message-submission.spec.ts` and `turn-collapse.spec.ts` from `getByRole("button", { name: /^Worked for/ })` to `getByText(/^Worked for/)` after PR #866 removed the tap-to-swap button role on `AssistantTurnFooter`.
+- Scoped the rejected-submission alert assertion in `agent-message-submission.spec.ts` to `composer-input-area` so the dev console error alert banner does not cause a strict-mode collision.
+
+## 26.12.703 - 2026-12-07
+
+Release preparation for 26.12.703: 26.12.702 plus the turn footer and Live previews header updates and the test fixes. 26.12.702 was not tagged.
+
+### Changed
+
+- Show assistant turn work duration and absolute completion timestamp simultaneously at the end of each response instead of swapping on hover.
+- Moved the Live previews count badge immediately left of the accordion arrow and restricted the filter and cleanup header buttons to the expanded state.
+
+### Fixed
+
+- Added missing `ActionFooterLeading` and `TriangleAlert` mock exports in `factory-project-actions.test.tsx` and `attachment-summary.test.tsx`.
+- Updated `expectNoCollapsedVisibleComposer` to allow the 28px single-line mobile composer textarea height introduced in PR #856, updated two `composer-whitespace.spec.ts` assertions (alert scoping and 8-line fullscreen trigger draft), and widened the pre-acknowledgement delay in `agent-message-rewind.spec.ts` from 2000ms to 5000ms to prevent CI hover races.
+
+## 26.12.702 - 2026-12-07
+
+Release preparation for 26.12.702: sidebar, Live previews, Open questions links, mobile composer and running command ticker updates, plus the release upgrade fixes prepared as 26.12.701.
+
+### Fixes
+
+- Remove the unused 64 px native bottom-fade clearance on web streams and match the desktop web transcript bottom padding (`16 px`) to the sidebar-to-composer gutter so the Queue card sits cleanly above the messaging card without excess vertical space.
+- Only draw horizontal rules at the bottom of the sidebar where a scrolling region actually overflows adjacent to other content (representing a cut line that content scrolls underneath), eliminating static lines in both the main sidebar and Settings sidebar when nothing is scrolling.
+- Lower sidebar element contrast so Live previews and Open questions headings, Live preview titles, System needs attention, and sidebar action icon buttons all use the standard muted sidebar text color (`foregroundMuted`) at rest.
+
+### Maintenance
+
+- Merge main into the unified sidebar footer branch after the sidebar icon tooltip rules landed.
+
+### Fixed
+
+- Matched bottom-left sidebar section icons (Live previews, Open questions, System needs attention, Maintenance, and Sync) to Dashboard's 14px leading slot size.
+- Extended sidebar section row hover highlights full width across trailing action buttons and count badges.
+
+### Features
+
+- Show a typewriter-style single-line summary of the most recently run command in the running turn activity bar to the right of the elapsed time counter (with matching spacing), rapidly deleting and retyping when each new command runs and respecting reduced-motion preferences.
+- Add direct GitHub pull request and issue link pills with inline GitHub icons to Open Questions cards (including the active workspace PR with title and status when available, plus referenced PRs and issues), make inline `#NNN` and `PR #NNN` mentions clickable in question titles, descriptions, and option copy, and format dense Open Question descriptions into cleaner, spaced paragraphs and bullet lists.
+- Arrange mobile composer action buttons (microphone, queue, and send/stop) horizontally along the bottom-right row with consistent touch button sizing and spacing, start the upper mobile text input at a single line expanding vertically up to a few lines, and hide the Host/Dev environment icon in the profile selector unless horizontal space is wide.
+- Auto-link embedded `http://` and `https://` URLs and Markdown links in user-facing descriptions across Open questions, tool approvals, Journal entries, Goal objectives, Task checklist details, Alerts, Sidebar callouts, and Factory status notes.
+
+### Live tweaks
+
+- Consolidated the bottom footer of desktop and mobile LeftSidebar and SettingsSidebar into one canonical SidebarBottomFooter component with identical spacingInset padding, SidebarInsetContext, SidebarHeightContext, and scroll-cut-line-only horizontal rule behavior.
+- Add a batch cleanup menu button to the Live previews header with options to delete all stopped previews and stop running previews unused for 24+ hours.
+- Tighten Live preview rows to match sidebar workspace density, add a Filter & sort dropdown menu defaulting to newest created, and update agent instructions and skills so live previews always register vivid, human-readable titles.
+- Move header action buttons left of the far-right count badge in GlobalCard headers (Live previews and Open questions), and place Cancel/Back on the far left via ActionFooterLeading across consequential action and destructive confirmation modals.
+- Added icon-matched explanation rows in WorkspaceHoverCard for every sidebar row icon (status, Paused, Scheduled, Protected, Factory, Pinned, open questions, queue, subagents, running services, and task progress), switched Host: full account access hover rows to the monitor-with-key ExecutionEnvironmentIcon, and codified the rule in packages/app/AGENTS.md and docs/design.md.
+- Add a horizontal divider above host update status rows, place a prominent spinner on the right edge of active update rows, and fix the stretched View status button on update notices.
+- Restyled the sidebar System needs attention button as a non-expanding section row matching Live previews and Open questions (left icon, left-aligned muted title, right-aligned count badge, standard hover state) beneath the single scroll cut line.
+
+## 26.12.701 - 2026-12-07
+
+This beta includes the Host release upgrade repair verified against the failed 26.12.700 update.
+
+### Fixes
+
+- Release updates no longer fail with "the histories conflict" after a Host source update. When the release already holds every installed code change, differences in release notes, note fragments and version fields no longer block it.
+- Combined source updates keep the key order of `package.json` and `package-lock.json`, so they no longer leave a reordered lockfile that conflicts with the next release.
+
+## 26.12.700 - 2026-12-07
+
+Release preparation for 26.12.700: 26.12.602 plus the multi-segment reply fix. 26.12.600, 26.12.601 and 26.12.602 were not tagged.
+
+### Fixes
+
+- Preserve unique row IDs for multi-segment streaming assistant messages across page reload, cached timeline paint, canonical replacement, and forward catch-up so live updates neither trigger duplicate React keys nor get dropped on flush.
+
+## 26.12.602 - 2026-12-06
+
+Release preparation for 26.12.602: 26.12.601 plus text selection in Open Questions cards.
+
+### Live tweaks
+
+- Allow selecting text and preview URLs inside Open Questions cards, option descriptions, answered summaries, and approval details while keeping interactive buttons and checkboxes non-selectable.
+
+## 26.12.601 - 2026-12-06
+
+Release preparation for 26.12.601: 26.12.600 plus the turn-collapse fix. 26.12.600 was not tagged.
+
+### Fixes
+
+- Fold continuous multi-line and long in-turn assistant commentary behind the turn summary while keeping wakeup-triggered and idle-yielded replies visible across multi-wakeup turns.
+
+## 26.12.600 - 2026-12-06
+
+Release preparation for 26.12.600: owner question deletion, live preview thumbnails, Lean Factory triage, provider policy, Scout and Floor Board, and live console fixes.
+
+### Live tweaks
+
+- Add the read-only Scout forensics role and charter, enforce non-blocking factory-floor foreman discipline in the Lean Lead charter, add owner-only factory.lean.reprioritize queue ordering, and upgrade Lean overview to the shared kanban Floor Board with machine badges, clickable runner chips, and unified open project questions.
+- Keep Artifacts gallery mode at two columns at narrow sidebar widths
+- feat(previews): add optional live preview row thumbnails and open-workspace arrow
+- ui(open-questions): match media gallery modal size to expanded open questions sheet
+- ui(sidebar): use surfaceSidebarHover for sidebar ghost buttons and option rows via SidebarSurfaceContext
+- Use BrushCleaning icon for Clear artifacts toolbar button
+- feat(open-questions): add lower-right delete button with confirmation modal
+- Add non-clickable full-row hover highlight to question option rows
+- fix(sidebar): keep top workspace section at >=25% height across dragged global cards
+- Overlay artifact title and type on a full-width shaded bottom bar and move stars to upper left
+- ui(sidebar): add vertical padding to All Factories hover block and document multi-line hover padding
+- Preserve substantive and wakeup-separated assistant replies across background task notifications and multi-wakeup continuations in live streaming and post-reload hydration.
+- Use BrushCleaning sweep icon to clear individual artifacts
+- Fix web notification click handler fallback for missing addEventListener, un-nest open-file button in ExpandableBadge, fix DOM prop and string subtitle warnings, forward uncaught browser errors to Metro live-dev logs, add live-dev console-errors CLI and status summary, and document automatic Lab console self-healing.
+- ui(sidebar): align row hover fills on surfaceSidebarHover and document token contract
+- Use trash icon for per-artifact remove button
+- ui(previews): redesign live preview rows as borderless 2-line sidebar rows (Option A)
+- Match sidebar accordion hover margins and expand button to workspace rows, and wire Live Previews start/stop/delete buttons
+- ui(previews): confirm before deleting a live preview from the sidebar
+- Honor configured providers.reviewer and providers.acceptance across Host issue gates, delivery Host gate, dedicated security review, and macOS Codex confinement, and fail fast with actionable diagnostics when issueGates declare an unprovisioned boundary.
+- ui(button): use solid borderless primary and secondary button fills across app and Factory overview
+- Add embedded multi-image option previews and full-screen gallery lightbox with direct option selection to Open Questions (plus inline conversation rendering with bottom-dock deduplication); rename Previews to Artifacts keeping 5-star ratings and adding quick/agent clearing plus pinned live-preview recovery rows; add global Live Previews accordion above Open Questions in the left sidebar.
+- Keep sidebar footer sections edge-to-edge when collapsed and expanded
+- Add expanded Open Questions focus modal with search, filters, outline rail, and stacked gallery support
+- Fix question-media ask-retry conflict detection using SHA-256 content hashes and roll back newly frozen question-media directories when an ask or update fails (plus remove retired media on updates).
+- Pin the Artifacts filter input, compact Thread/Workspace and Newest/Rated pills, small-thumbnails vs full-width-cards layout toggle, and Clear control inside TaskCard's fixed header so it stays on top while scrolling.
+- Condense Artifacts toolbar into one line with filter menu, tooltips, clear modal, and Live Preview icon controls
+- Replace bulky double-row SegmentedControl pills in Artifacts with a compact single-row pill rail (Thread/Workspace and Newest/Top rated), preserve distinct live-preview URL lineages on the same origin, and include standalone shared live preview URLs in the global Live previews sidebar accordion.
+- Scope live preview row matching by lineage and workspace to preserve same-origin siblings
+- Clone foreign question-media IDs into independent per-question directories so updating one question never deletes assets referenced by another, and serialize option media freezing so failed siblings never race with rollback cleanup.
+- Let resized right-hand column cards expand into unused space when other cards fit or are collapsed, size a lone open card automatically without a resize handle, and require the 6px drag threshold on web card-height handles so slight clicks do not lock card heights.
+- Workspace rows expose separate navigation and action controls on web. During web development sessions, console errors offer an editable troubleshooting workspace draft.
+
+### Fixes
+
+- The collapsed Live previews row fills the sidebar from edge to edge. Its highlight covers the full space between the divider lines.
+- Restore attachment-summary test coverage after the Live previews icon changed.
+- Retry delivering restart-drain warnings when a running provider initially reports steering unavailable (such as Antigravity mid-wire-prompt), so long turns receive the pause warning as soon as they enter a steerable boundary.
+- Clear composer draft text synchronously on submit and read the live editor buffer on send failure so a fast rejection during a brief Host pause never duplicates the prompt.
+- Read fresh turn liveness on queue Send now and allow unpaused queues to deliver Send now across rapid turn transitions instead of failing with an active-turn mismatch error.
+- The sidebar status browser test can load the open-question and offline icons on a fresh CI runner.
+- Install progress, open decisions and sidebar warnings stay visible when you open Settings.
+- Settings show up and down carets beside expandable sections and group the controls under their heading.
+- Sidebar install notices fit their contents and open the full installation status from View status.
+- Removed the recurring worktree setup notice from Git projects. Optional setup commands are available in Project Settings.
+- Automatic stall reviews recognize rate-limit errors across providers. Eligible unfinished work can resume on the next minute tick after a reported cooldown.
+- Child agent messages and finish notifications no longer cancel a coordinator's running turn when it cannot take them mid-turn, which on Antigravity is most of the time. They wait for the turn to end.
+- Queued owner messages go first at each turn boundary, alternating with waiting child messages, so busy builders can no longer starve a coordinator's queue for hours.
+- The queue header says "Sends when this turn ends" while the agent is working.
+- A child message waiting for a coordinator's turn no longer replaces that turn after 15 minutes. It waits for the turn to end, so long coordinator turns are never cut off and queued owner messages keep their place ahead of it.
+- A worker message that sets the coordinator's mode still lets queued owner messages go first when the coordinator is between turns.
+- A worker message that sets the coordinator's session mode is treated like an interrupt and is never held back, so it cannot deadlock a coordinator waiting for it.
+- Lean Factory paused cleanup now settles already-closed legacy local runner records and stale held claims, deadlines, and pending events for GitHub-closed issues after a repository transitions to machine coordination, while preserving remote branches, runner workspaces, foreign custody, and unrelated sessions.
+- Operational Factory Lead reply capture now accepts a single trailing fenced or standalone JSON decision object (failing closed in bounded time on brace-heavy or fence-heavy malformed replies and multi-decision ambiguity), clarifies the tool-less Lead decision schema in its brief, and replaces infinite invalid-reply reconcile loops with bounded turn-bound correction prompts.
+- An explicit interrupt now reaches a busy thread even while earlier child messages wait for its turn to end, and a completion wait no longer stalls on messages sent after it began.
+- A finish notification still waiting for its coordinator's turn when the daemon stops is delivered once after restart, with the child's final report, instead of being sent twice or reported as "not running".
+- Show a project's Factory in the sidebar even before it has a workspace.
+- A child message that defers while newer messages are already waiting keeps retrying and keeps its place in line.
+- Steady child traffic can no longer postpone a deferred agent message indefinitely, and a later message never overtakes an earlier deferred one when they request different session modes.
+- A Gemini model-capacity warning in Antigravity now ends the turn as a provider failure. Threads with unfinished work remain eligible for their next automatic stall review.
+- Child agent messages to one thread are always delivered in the order they were sent, even when some wait for the running turn and others arrive meanwhile. Explicit interrupts may still go first.
+
+### Maintenance
+
+- Ordinary steer dispatch calls the agent manager exactly as upstream does; only deferring agent messages pass the new fallback argument.
+
+### Documentation
+
+- A living guide records which providers, models and reasoning levels suit coordinator, builder and reviewer roles, with dated findings.
+- The model guide is a descriptive reference, so the build role can merge it and agents can keep it current without an instruction review. The agent guidance that points to it ships separately.
+- The model guide refers to the build role instead of a named coordinator thread.
+- Clarified how Host threads deliver interface edits directly on a Lab installation.
+
+### Features
+
+- Lean Factory can now run opt-in scheduled backlog triage on the primary Host, auto-labeling qualified trusted-author issues with `factory:ready` while routing third-party contributor or ambiguous issues to an owner confirmation question first.
+
+### Interface
+
+- Lab settings report which interface the tab loaded. After owner sign-in or temporary fallback, the current route automatically reloads when its live interface is ready. Web exports include the same page-status control as the development server.
+
 ## Unreleased - 2026-12-03
+
+- Provider profiles, project settings, plugin settings, and keyboard shortcuts open in dialogs over Settings. Long forms scroll between the title and save controls. Closing a project or plugin dialog returns to its settings section, including when the item was opened from the full list.
 
 - Add provider now includes missing providers. Copy gives you the shell install command for each built-in CLI.
 - Projects can allow an enrolled secondary Host to build trusted ready issues while the primary is offline. Sensitive plans still require approval, and the primary reviews the published changes.

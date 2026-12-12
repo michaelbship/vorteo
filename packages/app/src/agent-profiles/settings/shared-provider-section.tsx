@@ -1,6 +1,6 @@
+import { ModelUpgradeReview } from "../model-upgrade-review";
 import { reportSyncError } from "@/components/settings/sync-error-notification";
-import { useProviderSettingsStore } from "@/stores/provider-settings-store";
-import { useRouter } from "expo-router";
+import { SharedProfileDialog } from "./shared-profile-dialog";
 import { useSharedProviderProfiles } from "./use-shared-provider-profiles";
 import { sharedChoiceState } from "../shared-choices";
 import { useCallback, useEffect, useMemo, useState } from "react";
@@ -42,7 +42,9 @@ export function SharedProviderSection({
     installation,
     error: installationError,
   } = useSharedProviderProfiles(serverId, provider);
-  const router = useRouter();
+  const [reviewing, setReviewing] = useState(false);
+  const [editing, setEditing] = useState<string | null>(null);
+  const closeEditor = useCallback(() => setEditing(null), []);
   const { entries } = useProvidersSnapshot(serverId, { cwd: null });
   const [operation, setOperation] = useState<{ status: "idle" } | { status: "saving" }>({
     status: "idle",
@@ -65,14 +67,9 @@ export function SharedProviderSection({
   const openWorkflow = useCallback(
     (id = "new") => {
       if (!shared) return;
-      // Profile editing leaves the provider sheet for a full page.
-      useProviderSettingsStore.getState().close();
-      router.push({
-        pathname: "/settings/profiles/[profileId]",
-        params: { profileId: id, providerType: provider, serverId },
-      });
+      setEditing(id);
     },
-    [shared, router, provider, serverId],
+    [shared],
   );
   const openDefaults = useCallback(() => openWorkflow("defaults"), [openWorkflow]);
   const add = useCallback(() => openWorkflow("new"), [openWorkflow]);
@@ -229,6 +226,17 @@ export function SharedProviderSection({
       </Button>
     </View>
   ) : null;
+  const editor =
+    editing && shared ? (
+      <SharedProfileDialog
+        key={editing}
+        serverId={serverId}
+        provider={provider}
+        profileId={editing}
+        shared={shared}
+        onClose={closeEditor}
+      />
+    ) : null;
   const allSheet = showingAll ? (
     <AdaptiveModalSheet
       testID="shared-provider-all-profiles-sheet"
@@ -258,9 +266,26 @@ export function SharedProviderSection({
     </View>
   );
 
+  const openReview = useCallback(() => setReviewing(true), []);
+  const closeReview = useCallback(() => setReviewing(false), []);
+  const review = (
+    <View style={settingsStyles.row}>
+      <View style={settingsStyles.rowContent}>
+        <Text style={settingsStyles.rowTitle}>Model upgrades</Text>
+        <Text style={settingsStyles.rowHint}>Compare profiles and existing workspaces</Text>
+      </View>
+      <Button variant="outline" disabled={!shared || pending} onPress={openReview}>
+        Review
+      </Button>
+      {reviewing ? (
+        <ModelUpgradeReview serverId={serverId} provider={provider} onClose={closeReview} />
+      ) : null}
+    </View>
+  );
   if (embedded)
     return (
       <View testID="shared-provider-profiles">
+        {review}
         <SettingsExpansionHeader
           title="Profiles"
           info={profilesInfo}
@@ -276,6 +301,7 @@ export function SharedProviderSection({
         {overflowRow}
         <View testID="shared-provider-settings">{defaultsRow(true)}</View>
         {allSheet}
+        {editor}
       </View>
     );
 
@@ -287,6 +313,7 @@ export function SharedProviderSection({
         info={profilesInfo}
         testID="shared-provider-profiles"
       >
+        {review}
         {profileGroups.length ? (
           <View style={settingsStyles.card}>
             {renderGroups(inline, false)}
@@ -300,6 +327,7 @@ export function SharedProviderSection({
         <SettingsCard>{defaultsRow(false)}</SettingsCard>
       </SettingsSection>
       {allSheet}
+      {editor}
     </>
   );
 }

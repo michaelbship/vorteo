@@ -35,6 +35,22 @@ A broken live edit must never lock the owner out of the interface they use to fi
 - **Version.** After `commit`, `promote`, `sync` and `prepare`, the command writes the gitignored `packages/app/src/utils/live-revision.local.json`: the app version and how many commits the live branch carries past the commit that set it. The sidebar footer reads it through Metro's `require.context` and shows `v<version>+N`, updating through Fast Refresh. `live-dev revision` rewrites it on demand. Uncommitted edits do not count. Static exports never have the file, so Reliable mode shows the plain version.
 - **Delivery.** `live/main` reaches GitHub `main` through the build role's usual pull request, the same day. The build role merges `origin/main` back with `live-dev sync` afterwards.
 
+## Live console errors and self-healing
+
+Every Lab installation captures browser runtime errors without requiring browser automation. While the owner's tab holds `/hot` open — across desktop browsers, Safari/WebKit, mobile PWAs, `.ts.net` addresses and custom domains — `packages/app/src/development/console-errors.ts` captures `console.error`, uncaught `window` errors and `unhandledrejection` events and forwards them through Metro into `<stateDir>/live-dev/metro.log`.
+
+`node scripts/live-dev.mjs` exposes that feed across every Lab footprint by resolving `stateDir` from `<host>/coordinator.json` (with `<host>/state/coordinator/live-dev/metro.log` as fallback and `VORTEO_LIVE_DEV_LOG` for tests):
+
+- `node scripts/live-dev.mjs status` includes `consoleErrors` (`unreadCount`, `uniqueCount`, `sinceLastBundleCount`, `latestMessage`).
+- `node scripts/live-dev.mjs console-errors` lists unread grouped `Web ERROR` entries with counts and stack frames. Pass `--since-bundle` to inspect only errors since the latest Fast Refresh bundle, `--all` to ignore the cursor, or `--ack` to advance the cursor once every error is resolved and verified.
+
+**Automatic Lab self-healing rule.** Whenever a Host thread edits the Lab interface or sees `consoleErrors.unreadCount > 0` in `live-dev status`:
+
+1. Run `node scripts/live-dev.mjs console-errors` to inspect all active browser console errors.
+2. Claim and fix every reproducible UI, DOM, React or browser-API error in the live checkout, coordinating first if another thread holds a claim on an affected file.
+3. Add or update focused tests, verify clean linting, typechecking and a clean Fast Refresh bundle, and run `node scripts/live-dev.mjs console-errors --ack` only after verifying the fix.
+4. Commit the fix with `node scripts/live-dev.mjs commit` and hand it off to the build role so it reaches `main` and every other installation footprint.
+
 ## Fast-track daemon restarts
 
 On an installation whose [type](execution-installation.md#installation-type-and-lab-self-updates) is Lab, daemon, protocol and server changes reach the running installation through a **lab self-update**: a tracked coordinator job that builds the Host daemon and coordinator from the live checkout and switches both to the result. A Stable installation refuses it and keeps installing tagged releases.

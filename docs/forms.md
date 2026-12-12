@@ -1,8 +1,6 @@
 # Forms
 
-Full-page settings forms use `PageLayout`, which enables iOS keyboard insets
-and scrolls the focused field above the keyboard. Keep controls reachable while
-the keyboard is open; verify the lowest fields in a native build.
+Open settings editors over their parent section with `AdaptiveModalSheet`. Put the title in the sheet header and primary actions in its footer so only the fields scroll. Verify that the lowest fields remain reachable with the keyboard open on native devices.
 
 The paved road for building forms in the app. The schedule form is the golden
 example; when building or fixing any form, copy its shape, not the shape of

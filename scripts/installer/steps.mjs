@@ -524,7 +524,7 @@ async function services(s) {
 async function ready(s) {
   const modules = await serverModules(s);
   await waitForInstallation(
-    readJson(s.plan.paths.coordinatorConfig),
+    s.effectiveConfig ?? readJson(s.plan.paths.coordinatorConfig),
     modules.connectInstallationDaemon,
     {
       fetchImpl: s.context.fetch,

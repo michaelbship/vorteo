@@ -1,5 +1,5 @@
 import { TaskCardRow } from "@/agent-stream/task-card-row";
-import { useCallback, useMemo, type ReactElement, type ReactNode } from "react";
+import { useCallback, useMemo, useState, type ReactElement, type ReactNode } from "react";
 import { Pressable, Text, View, type StyleProp, type ViewStyle } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import {
@@ -222,6 +222,11 @@ export interface ComposerTrackRowProps {
    * panel stays open: Back returns to the list.
    */
   opensPage?: string;
+  /**
+   * Trailing interactive controls rendered as siblings beside the row's Pressable inside the same
+   * row frame and hover group, so action buttons never nest inside a `<button>` element.
+   */
+  trailing?: ReactNode;
   disabled?: boolean;
   accessibilityLabel?: string;
   testID?: string;
@@ -265,6 +270,7 @@ function MenuTrackRow(props: ComposerTrackRowProps): ReactElement {
 
 function TrackRowContent({
   children,
+  trailing,
   onPress,
   inline,
   opensPage,
@@ -273,16 +279,32 @@ function TrackRowContent({
   accessibilityHint,
   testID,
 }: ComposerTrackRowProps): ReactElement {
+  const [trailingPressed, setTrailingPressed] = useState(false);
+  const handlePressIn = useCallback(() => setTrailingPressed(true), []);
+  const handlePressOut = useCallback(() => setTrailingPressed(false), []);
+
   const renderRow = useCallback(
     (pressed: boolean, hoverable: boolean) => {
       const content = typeof children === "function" ? children({ pressed }) : children;
-      if (inline) return <TaskCardRow>{content}</TaskCardRow>;
+      if (inline) {
+        return (
+          <TaskCardRow>
+            {content}
+            {trailing}
+          </TaskCardRow>
+        );
+      }
       let rowStyle: StyleProp<ViewStyle> = styles.row;
       if (pressed) rowStyle = [styles.rowActive, styles.rowPressedSurface];
       else if (hoverable) rowStyle = [styles.row, styles.rowHoverable];
-      return <View style={rowStyle}>{content}</View>;
+      return (
+        <View style={rowStyle}>
+          {content}
+          {trailing}
+        </View>
+      );
     },
-    [children, inline],
+    [children, inline, trailing],
   );
   const renderPressed = useCallback(
     ({ pressed }: { pressed: boolean }) => renderRow(pressed, true),
@@ -295,6 +317,48 @@ function TrackRowContent({
   );
   if (!onPress && !opensPage) {
     return <View accessibilityLabel={accessibilityLabel}>{renderRow(false, false)}</View>;
+  }
+
+  if (trailing) {
+    const content =
+      typeof children === "function" ? children({ pressed: trailingPressed }) : children;
+    const trigger = (
+      <Pressable
+        accessibilityRole={inline ? "button" : "menuitem"}
+        dataSet={menuDataSet}
+        accessibilityLabel={accessibilityLabel}
+        accessibilityHint={accessibilityHint}
+        testID={testID}
+        disabled={disabled}
+        onPress={onPress}
+        onPressIn={handlePressIn}
+        onPressOut={handlePressOut}
+        style={styles.rowPressTarget}
+      >
+        {content}
+      </Pressable>
+    );
+    if (inline) {
+      return (
+        <View style={styles.rowHoverGroup}>
+          <TaskCardRow>
+            {trigger}
+            {trailing}
+          </TaskCardRow>
+        </View>
+      );
+    }
+    const rowStyle: StyleProp<ViewStyle> = trailingPressed
+      ? [styles.rowActive, styles.rowPressedSurface]
+      : [styles.row, styles.rowHoverable];
+    return (
+      <View style={styles.rowHoverGroup}>
+        <View style={rowStyle}>
+          {trigger}
+          {trailing}
+        </View>
+      </View>
+    );
   }
 
   return (
@@ -408,6 +472,15 @@ const styles = StyleSheet.create((theme) => {
     rowHoverable: hoverSurface(theme.colors.surface1, theme.colors.surface2),
     rowPressedSurface: rowSurface(theme.colors.surface2),
     rowHoverGroup: hoverGroup(COMPOSER_TRACK_ROW_HOVER_GROUP),
+    rowPressTarget: {
+      flexGrow: 1,
+      flexShrink: 1,
+      flexBasis: "auto",
+      minWidth: 0,
+      flexDirection: "row",
+      alignItems: "center",
+      alignSelf: "stretch",
+    },
     // Matches `composerPillStyles.bodyActive`; browser-owned so it clears when the pill moves.
     pillHoverable: hoverStyle({ backgroundColor: theme.colors.surface2 }),
     // Segments sit twice as far apart as a mark sits from its own text, so a count reads as

@@ -47,7 +47,9 @@ export function FactoryScopeSelector({
   const titles = {
     all: allLabel,
     sample: sampleLabel,
-    project: name ?? t("projectFactory.overview"),
+    project: name
+      ? t("projectFactory.projectHeading", { project: name })
+      : t("projectFactory.overview"),
   };
   const title = titles[scope.kind];
   const openAll = useCallback(

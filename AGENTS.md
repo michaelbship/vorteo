@@ -38,7 +38,7 @@ Settle each task's authorization level before it changes files. Each level inclu
 
 1. **Inspect.** Read, diagnose, reproduce and plan. No edits outside scratch files.
 2. **Build and preview.** Level 1 plus edits in a task worktree, tests, local builds, managed previews and commits on the task branch.
-3. **Ship to `main`.** Level 2 plus handing the task branch to the [build role](#build-role) to integrate into `main` and publish interface-only changes, which need no restart.
+3. **Ship to `main`.** Level 2 plus handing the task branch to the [build role](#build-role) to integrate into `main` without installing it.
 4. **Ship and install.** Level 3 plus delivery to the running installation. Host threads deliver Lab interface edits directly. Changes requiring a runtime install follow the tracked installation workflow.
 
 Map the request to a level without asking when it is clear:
@@ -53,7 +53,7 @@ Otherwise ask once through `update_questions`: "What authorization level should 
 
 - The newest explicit level for a task controls. Do not ask again for actions it includes. Clarifying scope is not an authorization question.
 - A level covers its task only. It never carries into a new task.
-- Levels never bypass other gates. Restarts still need an approval decision in installation controls: automatic where the owner's policy allows it, otherwise the owner's, or the installation lead's when the owner has delegated approvals. The installed `installation-maintenance` skill names that lead. Force-pushing `main` stays forbidden, and publication hygiene, wire compatibility and external-post authorization still apply.
+- Levels never bypass other gates. Restarts still need an approval decision in installation controls: automatic where the owner's policy allows it, otherwise the owner's, or the installation lead's when the owner has delegated approvals. The reviewed `installationLead` setting names that lead. Force-pushing `main` stays forbidden, and publication hygiene, wire compatibility and external-post authorization still apply.
 - Archiving belongs to no level. Offer it once delivery is verified, and archive only on request.
 - Record the level in the first journal entry's `machineContext` and carry it into handoffs and subagent prompts. A subagent or handoff never receives a higher level than its coordinator holds.
 - At Level 2 and higher, use a dedicated task checkout or worktree, except for authorized Host edits in the Lab live checkout described below. Reuse it for sequential work; create separate filesystem worktrees when concurrent edits need isolation. Read-only reviewers need no worktree. Never edit the primary checkout or discard another task's changes. See [task delivery](docs/task-delivery.md#start-in-a-task-worktree).
@@ -63,11 +63,13 @@ Otherwise ask once through `update_questions`: "What authorization level should 
 
 Release notes never contain AI-generated prefixes or authorship disclaimers. This exception overrides the general external-post attribution rule for release notes only. Publish one GitHub Release page per calendar version; promote its beta page to stable while preserving assets and both immutable channel tags. Follow the release publisher and [public release summaries](docs/release.md#public-release-summaries).
 
+<a id="builds-coordinator"></a>
+
 ## Build role
 
-Each installation has one dedicated build role, in whichever environment holds it; the installed `installation-maintenance` skill names it. It owns build and release validation, GitHub integration, static publication, installation lifecycle operations and installation recovery, serializing writes to `main`, static web publication and installation lifecycle state, including coordinator maintenance and approvals within its recorded grant. Record and verify published source, served interface and installed daemon separately.
+Each installation assigns the build role to one coordinator. The build role owns build and release validation, GitHub integration, static publication, installation lifecycle operations and installation recovery, serializing writes to `main`, static web publication and installation lifecycle state, including coordinator maintenance and approvals within its recorded grant. See the installed `installation-maintenance` skill for request permissions. Record and verify published source, served interface and installed daemon separately.
 
-At Level 4 on a Lab, Host threads [claim and edit the live checkout or promote a local branch](docs/task-delivery.md#deliver-in-live-dev-mode) immediately. Coordinate overlapping files and respect snapshot locks. Verify the live interface. The build role handles GitHub integration separately.
+At Level 4 on a Lab, Host threads [claim and edit the live checkout or promote a local branch](docs/task-delivery.md#deliver-in-live-dev-mode) immediately. Coordinate overlapping files and respect snapshot locks. Verify the live interface and self-heal any active browser console errors reported by `node scripts/live-dev.mjs console-errors` ([live console errors and self-healing](docs/live-dev-mode.md#live-console-errors-and-self-healing)). The build role handles GitHub integration separately.
 
 Carry the owner's authorization through delivery without asking again at each phase; the build role owns execution choices within it ([standing delivery authority](docs/task-delivery.md#standing-delivery-authority)).
 
@@ -195,7 +197,7 @@ Every test costs CI time on every push and maintenance on every change. This bud
 - Review the README when shipped user-facing behavior changes; update it when the overview or onboarding changes. Keep each Power Tools item to one short paragraph and put detailed behavior in [Vorteo customizations](docs/vorteo-customizations.md). Follow the [writing rules](docs/writing.md); preserve the author's animation and other demos.
 - Report what changed, validation results and remaining limitations. Link the README update or explain why the change does not affect it.
 - Follow the task's authorization level. A request for a preview is Level 2 and stops before integrating or publishing.
-- When the user says a change goes to `next`, preserve that PR destination through delivery. Follow [release branch discipline](docs/release.md#release-branch-discipline).
+- When the user says a change goes to `next`, preserve that PR destination through delivery. Follow [release branch discipline](docs/release.md#release-branches).
 
 ## Find the code
 

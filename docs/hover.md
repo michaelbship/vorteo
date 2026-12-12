@@ -31,6 +31,21 @@ Rules for the helpers:
 - A style has one `_web` key. Pass existing web declarations, such as `cursor`, as the helper's second argument.
 - Group names are matched against every ancestor, not the nearest one. Give nested groups different names.
 
+### Hover background tokens
+
+Never guess a hover background token by name — inspect an existing sibling on the same surface and reuse its token:
+
+| Surface / element                                                   | Hover background token              | Notes                                                                                                                     |
+| ------------------------------------------------------------------- | ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| Sidebar rows, navigation rows, accordion headers, sidebar card rows | `theme.colors.surfaceSidebarHover`  | Use `hoverSurface(theme.colors.surfaceSidebar, theme.colors.surfaceSidebarHover)` when knockout marks sit inside the row. |
+| Header and toolbar icon controls                                    | `theme.colors.interactionHighlight` | Translucent overlay for chrome controls only — **do not** use on sidebar rows.                                            |
+
+In dark themes, `surfaceSidebarHover` resolves to the subtle tinted `surface1` step, whereas `interactionHighlight` (`rgba(255, 255, 255, 0.08)`) and `surface2` read noticeably brighter. Using either on a sidebar row breaks visual uniformity with adjacent workspace rows and disclosure headers.
+
+### Multi-line hover surface breathing room
+
+Every multi-line row or block with a hover/selected background fill must keep explicit, balanced vertical padding (`paddingTop` and `paddingBottom` at least `theme.spacing[2]` / `8px`) so the first and last lines — including descenders and optional warning/status lines — never sit flush against the top or bottom edge of the hover pill. When building a multi-line sidebar row on top of `useSidebarRowDensity()` (which sets `paddingTop: 0, paddingBottom: 0` for single-line centered rows), explicitly set `paddingTop` and `paddingBottom` after `density` rather than relying on `minHeight` centering or the `paddingVertical` shorthand.
+
 ## JS hover, for behavior only
 
 Use JS hover state only when hover does something CSS cannot: opening a tooltip or hover card, starting a timer, prefetching, notifying a parent, or mounting content too heavy to keep mounted. The rest of this guide covers that case. Every hover regression in the JS path is one of the failure modes below, and the canonical pattern avoids them, so copy it, don't reinvent it.

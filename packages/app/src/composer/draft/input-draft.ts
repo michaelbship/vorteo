@@ -163,9 +163,12 @@ export function useAgentInputDraft(input: UseAgentInputDraftInput): AgentInputDr
 
   const editText = useCallback(
     (nextText: string) => {
-      if (isWeb) {
+      // Clearing to empty must update the draft store synchronously so an immediate send failure
+      // (such as a restart hold) never reads the pre-submit text back and duplicates the prompt.
+      if (isWeb && nextText !== "") {
         textPublication.stage(nextText);
       } else {
+        textPublication.cancel();
         useDraftStore.getState().editDraftText({ draftKey, text: nextText });
       }
     },

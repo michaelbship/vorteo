@@ -19,6 +19,7 @@ export interface QueueDeliveryPort {
     item: QueueItem,
     canStart: () => boolean,
     canHoldGoal?: () => boolean,
+    options?: { strictTurnMatch?: boolean },
   ): Promise<boolean>;
   complete?(
     agentId: string,
@@ -36,6 +37,7 @@ export interface QueueDeliveryPort {
     prompt: AgentPromptInput,
     canStart: () => boolean,
     clientMessageId?: string,
+    options?: { strictTurnMatch?: boolean },
   ): AsyncGenerator<AgentStreamEvent> | null | Promise<AsyncGenerator<AgentStreamEvent> | null>;
   changed(snapshot: QueueSnapshot): void;
   failed(error: unknown, agentId: string): void;
@@ -156,7 +158,7 @@ export class QueueDeliveryWorker {
       const item = await this.store.claim(agentId);
       if (!item) return;
       this.port.changed(await this.store.read(agentId));
-      await this.deliver(agentId, item, canStart);
+      await this.deliver(agentId, item, canStart, snapshot.paused);
     })()
       .catch((error: unknown) => this.reportFailure(error, agentId))
       .finally(() => {
@@ -257,7 +259,7 @@ export class QueueDeliveryWorker {
         this.port.changed(await this.store.release(agentId, item));
         return;
       }
-      if (!(await this.deliver(agentId, item, canStart))) return;
+      if (!(await this.deliver(agentId, item, canStart, snapshot.paused))) return;
     }
   }
 
@@ -265,11 +267,12 @@ export class QueueDeliveryWorker {
     agentId: string,
     item: QueueItem,
     canStart: () => boolean,
+    paused = false,
   ): Promise<boolean> {
     if (item.delivery.status !== "dispatching")
       throw new Error("Delivery requires a persisted claim");
     const attemptId = item.delivery.attemptId;
-    const stream = await this.admitAndStartTurn(agentId, item, attemptId, canStart);
+    const stream = await this.admitAndStartTurn(agentId, item, attemptId, canStart, paused);
     if (!stream) return false;
     return this.consumeDeliveryStream(agentId, item, attemptId, stream);
   }
@@ -279,6 +282,7 @@ export class QueueDeliveryWorker {
     item: QueueItem,
     attemptId: string,
     canStart: () => boolean,
+    paused = false,
   ): Promise<AsyncGenerator<AgentStreamEvent> | null> {
     let stream: AsyncGenerator<AgentStreamEvent> | null;
     try {
@@ -286,9 +290,10 @@ export class QueueDeliveryWorker {
         this.port.changed(await this.store.release(agentId, item));
         return null;
       }
+      const sendNowOptions = { strictTurnMatch: paused };
       if (
         item.sendNow &&
-        !(await this.port.prepare(agentId, item, canStart, this.goalGuard(agentId)))
+        !(await this.port.prepare(agentId, item, canStart, this.goalGuard(agentId), sendNowOptions))
       ) {
         throw new Error("The task is not ready to accept the selected message.");
       }
@@ -302,7 +307,14 @@ export class QueueDeliveryWorker {
         this.port.changed(await this.store.release(agentId, item));
         return null;
       }
-      stream = await this.port.start(agentId, item, prompt, canStart, clientMessageId);
+      stream = await this.port.start(
+        agentId,
+        item,
+        prompt,
+        canStart,
+        clientMessageId,
+        sendNowOptions,
+      );
     } catch (error) {
       const reason = error instanceof Error ? error.message : "Message admission failed.";
       this.port.changed(

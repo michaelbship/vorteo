@@ -9,6 +9,8 @@ interface SelectionInput {
   selectedProfileId?: string;
   selectedProfileName?: string;
   currentProvider?: string;
+  /** Supplied only for a running conversation without a matching preset. */
+  conversation?: { providerLabel?: string; modelLabel?: string };
   selected?: { name: string; provider: string };
   definitions: AgentProfile[] | null;
   compactName?: boolean;
@@ -31,20 +33,15 @@ export function selectedPresetPresentation(input: SelectionInput) {
   const providerId = input.currentProvider ?? input.selected?.provider ?? definition?.provider;
   const account = selectedAccountCaption(input, providerId);
   const resetLabel = selectedResetLabel(input, providerId);
-  const triggerLabel = [
-    account ? `${account.caption} ${profileLabel}` : profileLabel,
-    selectedReasoningLabel(input),
-    resetLabel,
-  ]
-    .filter(Boolean)
-    .join(" · ");
+  const accountLabel = account?.caption;
+  const triggerLabel = input.conversation
+    ? conversationLabel(input.conversation, accountLabel, input.reasoningLabel)
+    : profileTriggerLabel(input, profileLabel, accountLabel, resetLabel);
   const reading = quotaReading(input.view, providerId, input.now);
   const { remaining, statusLabel } = reading;
   const showWarning = Boolean(input.selectedProfileId) && Boolean(reading.authRecovery);
   const showRing = Boolean(input.selectedProfileId) && Boolean(reading.window);
-  let accessibilityLabel = input.selectedProfileId
-    ? `Profile (${fullName}, ${triggerLabel})`
-    : emptyLabel;
+  let accessibilityLabel = captionAccessibility(input, triggerLabel, fullName);
   if (account) accessibilityLabel += `, account ${account.name}`;
   if (resetLabel) accessibilityLabel += `, ${resetLabel} available`;
   if (showWarning) accessibilityLabel += ", account disconnected, open profiles to reconnect";
@@ -52,8 +49,36 @@ export function selectedPresetPresentation(input: SelectionInput) {
   return { triggerLabel, showWarning, showRing, remaining, statusLabel, accessibilityLabel };
 }
 
+function captionAccessibility(input: SelectionInput, triggerLabel: string, fullName: string) {
+  if (input.conversation) return `Conversation settings (${triggerLabel})`;
+  return input.selectedProfileId ? `Profile (${fullName}, ${triggerLabel})` : "Choose profile";
+}
+
+function profileTriggerLabel(
+  input: SelectionInput,
+  name: string,
+  account?: string,
+  reset?: string | null,
+) {
+  return [account ? `${account} ${name}` : name, selectedReasoningLabel(input), reset]
+    .filter(Boolean)
+    .join(" · ");
+}
+
+function conversationLabel(
+  conversation: NonNullable<SelectionInput["conversation"]>,
+  account?: string,
+  reasoning?: string | null,
+) {
+  return (
+    [account ?? conversation.providerLabel, conversation.modelLabel, reasoning]
+      .filter(Boolean)
+      .join(" · ") || "Conversation settings"
+  );
+}
+
 function selectedAccountCaption(input: SelectionInput, providerId: string | undefined) {
-  if (!input.selectedProfileId) return null;
+  if (!input.selectedProfileId && !input.conversation) return null;
   const name = input.entries?.find((entry) => entry.provider === providerId)?.label;
   if (!name) return null;
   const numberedCodex = name.match(/^Codex\s+(\d+)\b/i);

@@ -9,9 +9,9 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { Platform, Text, View, StyleSheet } from "react-native";
+import { Platform, Text, View } from "react-native";
 import { settingsStyles } from "@/styles/settings";
-import { ScrollView } from "@/components/ui/scroll-view";
+import { ActionFooter } from "@/components/ui/action-footer";
 // The app runs on expo-router's bundled React Navigation; the standalone package is a separate
 // copy whose context is never provided, so importing hooks from it crashes at runtime.
 import { NavigationContext } from "expo-router/react-navigation";
@@ -38,7 +38,6 @@ export interface AgentProfilePageProps {
   sharedScope?: ProfileSharedScope;
   workerTeamStorageAvailable?: boolean;
   mode?: "create" | "edit";
-  centered?: boolean;
   modelDetails?: (disabled: boolean) => ReactNode;
   additionalDirty?: boolean;
 }
@@ -63,7 +62,6 @@ export function AgentProfilePage({
   onBack,
   onSave,
   onDelete,
-  centered,
   modelDetails,
   additionalDirty = false,
   sharedScope,
@@ -187,7 +185,7 @@ export function AgentProfilePage({
   const header = useMemo(() => ({ title: profile.name || "New profile" }), [profile.name]);
   const actions = useMemo(
     () => (
-      <View style={styles.actions}>
+      <ActionFooter>
         <Button
           variant="outline"
           testID="agent-profile-cancel-button"
@@ -200,11 +198,11 @@ export function AgentProfilePage({
           variant="default"
           testID="agent-profile-save-button"
           onPress={save}
-          disabled={ownerLocked || !dirty || !state.canSubmit}
+          disabled={ownerLocked || state.isSubmitting || !dirty || !state.canSubmit}
         >
           Save
         </Button>
-      </View>
+      </ActionFooter>
     ),
     [close, save, dirty, state.isSubmitting, state.canSubmit, ownerLocked],
   );
@@ -240,63 +238,26 @@ export function AgentProfilePage({
       />
     </>
   );
-  if (centered)
-    return (
-      <AdaptiveModalSheet
-        visible
-        testID="agent-profile-edit-modal"
-        header={header}
-        onClose={close}
-        footer={actions}
-      >
-        <View style={styles.modalContent}>
-          {form}
-          {errorLine}
-          {deleteControl}
-        </View>
-      </AdaptiveModalSheet>
-    );
   return (
-    <View testID="agent-profile-page" style={styles.container}>
-      <ScrollView testID="agent-profile-page-scroll" contentContainerStyle={styles.content}>
-        <Button testID="agent-profile-back-button" onPress={close}>
-          Back to provider
-        </Button>
-        <Text accessibilityRole="header" {...PAGE_HEADING_LEVEL} style={settingsStyles.rowTitle}>
-          {state.name || profile.name}
-        </Text>
-        {form}
-        {errorLine}
-        {deleteControl}
-      </ScrollView>
-      {dirty ? (
-        <View testID="profile-save-bar" style={styles.saveBar}>
+    <AdaptiveModalSheet
+      visible
+      testID="agent-profile-edit-modal"
+      header={header}
+      onClose={close}
+      desktopMaxWidth={720}
+      footer={
+        <>
+          {errorLine}
           {actions}
-        </View>
-      ) : null}
-    </View>
+        </>
+      }
+    >
+      <View testID="agent-profile-page">
+        {form}
+        {deleteControl}
+      </View>
+    </AdaptiveModalSheet>
   );
 }
-export function AgentProfileCenteredModal(props: Omit<AgentProfilePageProps, "centered">) {
-  return <AgentProfilePage {...props} centered />;
-}
 
-// React Native Web renders a header role without a level as h1; the profile page title is h2.
-const PAGE_HEADING_LEVEL = Platform.OS === "web" ? ({ "aria-level": 2 } as object) : {};
-
-const styles = StyleSheet.create({
-  actions: { flexDirection: "row", justifyContent: "flex-end", gap: 12 },
-  modalContent: { padding: 24 },
-  container: { flex: 1, minHeight: 400 },
-  content: { padding: 24, paddingBottom: 100 },
-  saveBar: {
-    position: "absolute",
-    bottom: 0,
-    left: 0,
-    right: 0,
-    padding: 16,
-    flexDirection: "row",
-    justifyContent: "flex-end",
-    gap: 12,
-  },
-});
+export const AgentProfileCenteredModal = AgentProfilePage;

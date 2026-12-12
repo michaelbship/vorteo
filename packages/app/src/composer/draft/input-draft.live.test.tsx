@@ -615,4 +615,37 @@ describe("useAgentInputDraft live contract", () => {
       input: { text: "", attachments: [] },
     });
   });
+
+  it("clears draft text synchronously on editText('') so an immediate submit failure does not duplicate the prompt", async () => {
+    let latest: ReturnType<typeof useAgentInputDraft> | null = null;
+    function getLatest(): ReturnType<typeof useAgentInputDraft> {
+      if (!latest) throw new Error("Expected hook result");
+      return latest;
+    }
+    function Probe() {
+      latest = useAgentInputDraft({ draftKey: "draft:sync-clear" });
+      return null;
+    }
+
+    const queryClient = new QueryClient();
+    const container = document.getElementById("root");
+    if (!container) throw new Error("Missing root container");
+    const root = createTestRoot(container);
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={queryClient}>
+          <Probe />
+        </QueryClientProvider>,
+      );
+    });
+
+    await act(async () => {
+      getLatest().replaceText("Submitted during host pause");
+    });
+    expect(getLatest().textSource.getSnapshot()).toBe("Submitted during host pause");
+
+    // Simulate clearing the composer right before an immediately failing submit (no paint flush).
+    getLatest().editText("");
+    expect(getLatest().textSource.getSnapshot()).toBe("");
+  });
 });

@@ -10,6 +10,7 @@ import { LegacyQueueImport } from "@/message-queue/legacy-import";
 
 import { splitComposerAttachmentsForSubmit } from "@/composer/attachments/submit";
 import { useMobileComposerLayout, MOBILE_COMPOSER_MARGIN } from "./mobile-layout";
+import { useVortonTouch } from "@/vorton-touch";
 import { GoalBar } from "@/goals/goal-bar";
 import { GoalDetails } from "@/goals/goal-details";
 import { useAgentGoal } from "@/goals/use-agent-goal";
@@ -207,8 +208,8 @@ const EMPTY_ATTACHMENT_SCOPE_KEYS: readonly string[] = [];
 function noop() {}
 const noopCallback = () => {};
 
-function resolveComposerButtonIconSize(): number {
-  return isWeb ? ICON_SIZE.md : ICON_SIZE.lg;
+function resolveComposerButtonIconSize(touch: boolean): number {
+  return touch || !isWeb ? ICON_SIZE.lg : ICON_SIZE.md;
 }
 
 function resolveIsComposerLocked(
@@ -272,22 +273,34 @@ function resolveCheckoutRemoteUrl(
   return checkoutStatus?.remoteUrl ?? null;
 }
 
-function buildCancelButtonStyle(isConnected: boolean, isCancellingAgent: boolean): object[] {
+function buildCancelButtonStyle(
+  isConnected: boolean,
+  isCancellingAgent: boolean,
+  touch: boolean,
+): object[] {
   const disabled = !isConnected || isCancellingAgent ? styles.buttonDisabled : undefined;
-  return [styles.cancelButton, disabled].filter((value): value is object => Boolean(value));
+  return [styles.cancelButton, touch ? styles.touchActionButton : undefined, disabled].filter(
+    (value): value is object => Boolean(value),
+  );
 }
 
 function buildRealtimeVoiceButtonStyle(
   voiceButtonDisabled: boolean,
   reserveLeadingSpace: boolean,
+  touch: boolean,
 ): object[] {
   // Browser-owned hover; a disabled button keeps its rest look.
   const hoveredStyle = voiceButtonDisabled ? styles.iconButtonRest : styles.iconButtonHoverable;
   const disabledStyle = voiceButtonDisabled ? styles.buttonDisabled : undefined;
-  const reserveStyle = reserveLeadingSpace ? styles.realtimeVoiceButtonCompactReserve : undefined;
-  return [styles.realtimeVoiceButton, reserveStyle, hoveredStyle, disabledStyle].filter(
-    (value): value is object => Boolean(value),
-  );
+  const reserveStyle =
+    !touch && reserveLeadingSpace ? styles.realtimeVoiceButtonCompactReserve : undefined;
+  return [
+    styles.realtimeVoiceButton,
+    touch ? styles.touchActionButton : undefined,
+    reserveStyle,
+    hoveredStyle,
+    disabledStyle,
+  ].filter((value): value is object => Boolean(value));
 }
 
 function buildAgentStateSelector(serverId: string, agentId: string) {
@@ -1227,7 +1240,8 @@ function ComposerContentImpl({
 }: ComposerContentProps) {
   const mode = resolveComposerInputMode(inputMode);
   const { t } = useTranslation();
-  const buttonIconSize = resolveComposerButtonIconSize();
+  const touch = useVortonTouch();
+  const buttonIconSize = resolveComposerButtonIconSize(touch);
   const client = useHostRuntimeClient(serverId);
   const [goalDetailsOpen, setGoalDetailsOpen] = useState(false);
   const openGoalDetails = useCallback(() => setGoalDetailsOpen(true), []);
@@ -1636,6 +1650,19 @@ function ComposerContentImpl({
         queueMessage: ({ message: queuedText, attachments: queuedAttachments }) => {
           return queueMessage(queuedText, queuedAttachments);
         },
+        queueHeldMessage:
+          supportsMessageQueue && !isParentManagedSubmit
+            ? async ({ message, attachments: heldAttachments }) => {
+                await commitComposerQueue({
+                  serverId,
+                  agentId,
+                  cwd,
+                  text: message,
+                  attachments: heldAttachments,
+                });
+                clearSentAttachments(heldAttachments);
+              }
+            : undefined,
         submitMessage: async ({ message: submitText, attachments: submitAttachments }) => {
           if (submitBehavior !== "preserve-and-lock") {
             beginSubmit(submitAttachments);
@@ -1647,7 +1674,7 @@ function ComposerContentImpl({
         setAttachments: (nextAttachments) => {
           setSelectedAttachments(composerWorkspaceAttachment.userAttachmentsOnly(nextAttachments));
         },
-        getUserInput: () => textSource.getSnapshot(),
+        getUserInput: () => messageInputRef.current?.getText() ?? textSource.getSnapshot(),
         getAttachments: () => attachmentsRef.current,
         setSendError: isParentManagedSubmit ? ignoreSubmitFailure : setSendError,
         reportConnectionError: isParentManagedSubmit ? ignoreSubmitFailure : reportActionError,
@@ -1674,6 +1701,9 @@ function ComposerContentImpl({
       beginSubmit,
       clearDraft,
       completeSubmit,
+      clearSentAttachments,
+      cwd,
+      supportsMessageQueue,
       hasExternalContent,
       isAgentRunning,
       queueMessage,
@@ -2006,15 +2036,15 @@ function ComposerContentImpl({
   );
 
   const cancelButtonStyle = useMemo(
-    () => buildCancelButtonStyle(isConnected, isCancellingAgent),
-    [isConnected, isCancellingAgent],
+    () => buildCancelButtonStyle(isConnected, isCancellingAgent, touch),
+    [isConnected, isCancellingAgent, touch],
   );
 
   const isVoiceSwitching = voice?.isVoiceSwitching ?? false;
   const voiceButtonDisabled = !isConnected || isVoiceSwitching;
   const realtimeVoiceButtonStyle = useCallback(
-    () => buildRealtimeVoiceButtonStyle(voiceButtonDisabled, isCompactLayout),
-    [isCompactLayout, voiceButtonDisabled],
+    () => buildRealtimeVoiceButtonStyle(voiceButtonDisabled, isCompactLayout, touch),
+    [isCompactLayout, voiceButtonDisabled, touch],
   );
 
   const activeActionContent = useMemo(
@@ -2664,12 +2694,18 @@ const styles = StyleSheet.create((theme: Theme) => ({
     backgroundColor: theme.colors.palette.red[600],
     alignItems: "center",
     justifyContent: "center",
-    marginLeft: theme.spacing[1],
+  },
+  touchActionButton: {
+    width: 44,
+    height: 44,
+    minWidth: 44,
+    minHeight: 44,
+    marginLeft: 0,
   },
   rightControls: {
     flexDirection: "row",
     alignItems: "center",
-    gap: theme.spacing[1],
+    gap: theme.spacing[1.5],
   },
   contextWindowMeterSlot: {
     width: 28,

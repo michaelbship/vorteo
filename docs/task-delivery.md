@@ -1,6 +1,6 @@
 # Task delivery
 
-How a task goes from a branch to `main` and to an installation. Only the [build role](../AGENTS.md#build-role) integrates, publishes and installs. Every other thread stops when its branch is ready and hands it over. The [authorization levels](../AGENTS.md#authorization-levels) decide how far a task may go.
+How a task goes from a branch to `main` and to an installation. Only the [build role](../AGENTS.md#build-role) integrates, publishes and installs. Host threads [deliver Lab interface changes directly](#deliver-in-live-dev-mode) at Level 4 and hand off GitHub integration. Other threads hand over their validated branch. The [authorization levels](../AGENTS.md#authorization-levels) decide how far a task may go.
 
 The scripts below print what they checked and refuse rather than guess. These rules are operating instructions; the scripts do not enforce every boundary. Tests live in [`scripts/agent-lifecycle.test.mjs`](../scripts/agent-lifecycle.test.mjs) and run in CI.
 
@@ -17,6 +17,7 @@ The script fetches with pruning and creates `../<repo>-<slug>` on a new `feat/<s
 - When refs must be preserved or pruning is not allowed, skip the helper: run `git fetch --no-prune origin` and `git worktree add -b <branch> <path> <base>` from the authorized base, and install dependencies only if the task needs and permits it.
 - Never edit the primary checkout, overwrite another task's changes or clean up refs as a side effect.
 
+<a id="coordinate-delivery"></a>
 <a id="builds-delivery-details"></a>
 
 ## Build role duties
@@ -41,7 +42,7 @@ An instruction to ship authorizes the routine implementation, validation, integr
 
 ### Install the moment work is ready
 
-When a change has its review and its failing checks are classified, the build role integrates and installs it without asking the owner. It does this immediately. Waiving or deferring a non-required or pre-existing CI failure, and choosing when to install, are its calls, not owner questions. A time window from another thread, such as a renewal guard, excludes only that window: never defer ready work to after it, to a later date or to the next batch. Before ending a turn, list green but unmerged pull requests, ready but unsubmitted installs and queued work whose owner has gone quiet; act on each or record the rule that forbids acting now. A lead that schedules its next step for another day is stalling; ask it to start now unless a named external event blocks it.
+Once review is complete and failing checks are classified, the build role proceeds immediately within the [authorized delivery order](#delivery-order). Waiving or deferring a non-required or pre-existing CI failure, and choosing when to install, are its calls, not owner questions. A time window from another thread, such as a renewal guard, excludes only that window: never defer ready work to after it, to a later date or to the next batch. Before ending a turn, list green but unmerged pull requests, ready but unsubmitted installs and queued work whose owner has gone quiet; act on each or record the rule that forbids acting now. A lead that schedules its next step for another day is stalling; ask it to start now unless a named external event blocks it.
 
 ### Keep progress visible
 
@@ -73,7 +74,7 @@ Reassess scope at the first substantial expansion or handoff, and at least once 
 
 ## Handoff contract
 
-A handoff names the receiving owner and keeps that owner's workspace. Send the build role the branch, head commit, checkout path, checks and evidence, intended outcome and authorization level (3 or 4); the installed `installation-maintenance` skill names who holds the role. A container agent that cannot reach it puts the same details in its Host handoff. Include these fields in a private handoff or task metadata, with no secrets:
+A handoff names the receiving owner and keeps that owner's workspace. Send the build role the branch, head commit, checkout path, checks and evidence, intended outcome and authorization level (3 or 4). Use the installation’s assigned coordinator and check the installed `installation-maintenance` skill for request permissions. A container agent that cannot reach it puts the same details in its Host handoff. Include these fields in a private handoff or task metadata, with no secrets:
 
 | Field                       | Required content                                                                                                                                                     |
 | --------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -90,7 +91,7 @@ The receiver reconciles the handoff with current source and evidence before cont
 
 ### While the build role owns delivery
 
-Keep the wait on your checklist: hold an item such as "Build role merges and publishes the change" in Review, owned by the build role, with what you are waiting for. Mirror the steps it reports as checks and update them after each report. Complete the item only after you have verified `main` and the published interface yourself, and keep a separate pending item for that verification.
+Keep the wait on your checklist: hold an item such as "Build role merges and publishes the change" in Review, owned by the build role, with what you are waiting for. Mirror the steps it reports as checks and update them after each report. Complete the item only after you have verified `main` and any authorized publication or installation yourself, and keep a separate pending item for that verification.
 
 ## Shared dependency installs
 
@@ -127,7 +128,7 @@ Required checks are a floor. They never replace the build role's integration and
 ### Delivery order
 
 - **Level 3** merges source to `main` without installing it.
-- **Level 4 on an installation used to develop Vorteo:** integrate, validate, install, accept the install, then merge the same day. Interface-only changes install by guarded static publication with no restart; daemon and protocol changes use the tracked lifecycle workflow and its approval. If `main` moved meanwhile, deliver the installed commit as is; merge `main` into the branch only when GitHub reports a conflict.
+- **Level 4 on an installation used to develop Vorteo:** integrate, validate, install, accept the install, then merge the same day. Host threads [deliver Lab interfaces directly](#deliver-in-live-dev-mode). The build role uses guarded static publication for Reliable interfaces. Neither requires a restart. Daemon and protocol changes use the tracked lifecycle workflow and its approval. If `main` moved meanwhile, deliver the installed commit as is; merge `main` into the branch only when GitHub reports a conflict.
 - **An installation that follows a release channel**, such as production, installs only [tagged releases](release.md#vorteo-releases) through the same tracked approval.
 
 ### Who merges
@@ -178,7 +179,7 @@ When an installation's Delivery mode is Live dev, the owner's browser runs the H
 - **Task branches:** validate in your worktree, then `promote <branch> --by <thread>`. It refuses while the live checkout has uncommitted edits and aborts on conflicts without changing anything.
 - **Main:** the build role publishes `live/main` to `main` through a pull request the same day, then runs `sync` to merge `main` back.
 - **Daemon and protocol changes** still use the tracked lifecycle workflow. Gate interface work on daemon capabilities, because the live interface can run ahead of the installed daemon.
-- **Status:** `status` shows the branch, how far it is ahead of `main`, claims and uncommitted edits. Check it before editing.
+- **Status and self-healing.** `status` shows the branch, how far it is ahead of `main`, claims, uncommitted edits and unread browser `consoleErrors` from Metro's live-dev log. Check it before and after you edit. Whenever `consoleErrors.unreadCount > 0`, run `node scripts/live-dev.mjs console-errors`, claim and fix every reproducible error, verify tests and Fast Refresh, and acknowledge with `--ack`; see [live console errors and self-healing](live-dev-mode.md#live-console-errors-and-self-healing).
 
 ## Archive a task
 

@@ -17,6 +17,7 @@ afterEach(() => {
 });
 
 const GUIDE_HEADER = { title: "Set up Vorteo" };
+const SUBTITLE_HEADER = { title: "Preview artifact", subtitle: "Version 1 · Slides" };
 const SCREEN_INSETS = { top: 24, right: 0, bottom: 34, left: 0 };
 
 function BottomInsetProbe() {
@@ -69,5 +70,26 @@ it("names the setup dialog without changing its close or reopen behavior", async
   expect(screen.getByRole("dialog", { name: "Set up Vorteo" }).textContent).toContain(
     "Guide content",
   );
+  view.unmount();
+});
+
+it("wraps string header subtitles in Text without DOM text-node warnings", async () => {
+  await i18n.changeLanguage("en");
+  vi.spyOn(layout, "useIsCompactFormFactor").mockReturnValue(false);
+  const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+  const view = render(
+    <SafeAreaInsetsContext.Provider value={SCREEN_INSETS}>
+      <AdaptiveModalSheet
+        visible
+        onClose={vi.fn()}
+        header={SUBTITLE_HEADER}
+        accessibilityLabel="Preview artifact"
+      >
+        <Text>Artifact body</Text>
+      </AdaptiveModalSheet>
+    </SafeAreaInsetsContext.Provider>,
+  );
+  expect(screen.getByText("Version 1 · Slides")).toBeTruthy();
+  expect(errorSpy).not.toHaveBeenCalled();
   view.unmount();
 });
