@@ -1072,6 +1072,19 @@ export interface AgentClient {
   openQuotaGovernedSession?(input: QuotaGovernedSessionInput): Promise<AgentSession>;
   openAccountLoginSession?(): Promise<ProviderLoginSession>;
   /**
+   * The command an owner types to set a goal the provider keeps for itself and does not offer
+   * as `AgentSession.goals`, such as Claude Code's `/goal`.
+   */
+  readonly nativeGoalCommand?: string;
+  /**
+   * The objective of an active goal kept inside a native session, for a provider that names a
+   * `nativeGoalCommand`. Reads only. Null when none is active or known.
+   */
+  readNativeGoal?(
+    handle: AgentPersistenceHandle,
+    launchEnv?: Record<string, string>,
+  ): Promise<string | null>;
+  /**
    * Archive a durable native session (best-effort). Runtime release belongs to AgentSession.close().
    * Called when Paseo archives an agent so the provider's own UI reflects the same state.
    */

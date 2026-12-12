@@ -57,6 +57,7 @@ const mockState = vi.hoisted(() => {
     runtimeModels: new Map<string, AgentModelDefinition[]>(),
     cursorListFeaturesConfigs: [] as AgentSessionConfig[],
     codexNativeArchiveCalls: [] as Array<{ state: "archive" | "restore"; handle: unknown }>,
+    claudeGoalReads: [] as Array<{ provider: string; sessionId: string }>,
     reset() {
       this.constructorArgs.claude = [];
       this.constructorArgs.codex = [];
@@ -71,6 +72,7 @@ const mockState = vi.hoisted(() => {
       this.runtimeModels.clear();
       this.cursorListFeaturesConfigs = [];
       this.codexNativeArchiveCalls = [];
+      this.claudeGoalReads = [];
     },
   };
 });
@@ -83,6 +85,11 @@ vi.mock("./providers/claude/agent.js", async () => {
   const { resolveConfiguredClaudeModel } = await import("./providers/claude/models.js");
   return {
     ClaudeAgentClient: class ClaudeAgentClient {
+      readonly nativeGoalCommand = "/goal";
+      async readNativeGoal(handle: { provider: string; sessionId: string }) {
+        mockState.claudeGoalReads.push(handle);
+        return "Ship the parser";
+      }
       readonly capabilities = {
         supportsStreaming: true,
         supportsSessionPersistence: true,
@@ -640,6 +647,18 @@ test("new provider extending codex archives and unarchives its native sessions",
     { state: "archive", handle: { ...handle, provider: "codex" } },
     { state: "restore", handle: { ...handle, provider: "codex" } },
   ]);
+});
+
+test("new provider extending claude reads the goal kept in its native sessions", async () => {
+  const registry = buildProviderRegistry(logger, {
+    providerOverrides: { "my-claude": { extends: "claude", label: "My Claude" } },
+  });
+  const client = registry["my-claude"].createClient(logger);
+  const handle = { provider: "my-claude", sessionId: "session-1" };
+
+  expect(client.nativeGoalCommand).toBe("/goal");
+  await expect(client.readNativeGoal?.(handle)).resolves.toBe("Ship the parser");
+  expect(mockState.claudeGoalReads).toEqual([{ ...handle, provider: "claude" }]);
 });
 
 test("built-in OMP override keeps the real OMP adapter enabled and launchable", async () => {

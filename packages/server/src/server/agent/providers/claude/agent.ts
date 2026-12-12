@@ -143,6 +143,7 @@ import {
 } from "./rewind.js";
 import { normalizeProviderReplayTimestamp } from "../../provider-history-timestamps.js";
 import { claudeConfigDir, claudeProjectDirSync, claudeTranscriptPath } from "./project-dir.js";
+import { readClaudeGoal } from "./goal.js";
 import {
   acquireClaudeStartSlot,
   claudeDebugLogFile,
@@ -214,6 +215,9 @@ import { toContextBreakdown } from "./context-breakdown.js";
 import { terminateWithTreeKill } from "../../../../utils/tree-kill.js";
 import { execCommand } from "../../../../utils/spawn.js";
 import { composeSystemPromptParts } from "../../system-prompt.js";
+
+/** How long reading a session's `/goal` from its transcript may take. */
+const CLAUDE_GOAL_READ_TIMEOUT_MS = 10_000;
 
 const fsPromises = promises;
 const CLAUDE_SETTING_SOURCES: NonNullable<ClaudeOptions["settingSources"]> = [
@@ -2166,6 +2170,29 @@ export class ClaudeAgentClient implements AgentClient {
     });
     if (descriptor && isPrivateAcceptanceWorkspace(descriptor.cwd))
       throw new Error("Private Factory Acceptance sessions cannot be imported.");
+  }
+
+  readonly nativeGoalCommand = "/goal";
+
+  /** The active `/goal` of a session in this account's config directory, read from its transcript. */
+  async readNativeGoal(
+    handle: AgentPersistenceHandle,
+    launchEnv?: Record<string, string>,
+  ): Promise<string | null> {
+    const sessionId = handle.nativeHandle ?? handle.sessionId;
+    if (!sessionId) return null;
+    const { cwd } = coerceSessionMetadata(handle.metadata);
+    const configDir = claudeConfigDir(this.buildProviderEnv(launchEnv));
+    // One time limit covers finding the transcript, which may walk every project of the
+    // account, and reading it to the end, so a slow walk or a stuck disk ends in an error
+    // instead of holding the caller. The signal stops the read stream at the same moment.
+    const signal = AbortSignal.timeout(CLAUDE_GOAL_READ_TIMEOUT_MS);
+    return withTimeout(
+      (async () =>
+        readClaudeGoal(await claudeTranscriptPath({ cwd, sessionId, configDir }), signal))(),
+      CLAUDE_GOAL_READ_TIMEOUT_MS,
+      "Reading the Claude goal from the session transcript timed out",
+    );
   }
 
   /**
