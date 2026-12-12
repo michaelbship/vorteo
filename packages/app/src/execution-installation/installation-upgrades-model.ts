@@ -303,6 +303,17 @@ export function upgradeDecisions(
   upgrade: InstallationUpgrade,
 ): UpgradeDecision["decision"][] {
   if (upgrade.status === "pending") return pendingUpgradeDecisions(status);
+  if (upgrade.safeWait) {
+    if (upgrade.status === "failed") return ["retry-wait"];
+    if (upgrade.status === "running") {
+      const actions: UpgradeDecision["decision"][] = [];
+      if (upgrade.safeWait.step === "dev") actions.push("defer-dev");
+      actions.push("cancel-remaining");
+      if (upgrade.safeWait.reason === "work" && upgrade.restart === "after-work")
+        actions.push("approve");
+      return actions;
+    }
+  }
   const waiting =
     (upgrade.status === "approved" || upgrade.status === "running") &&
     upgrade.restart === "after-work";
@@ -335,7 +346,7 @@ export function installationUpdateEntry(
   if (!supportsUpdatePolicy(status)) return null;
   const finished = latestFinishedUpgrade(status);
   if (
-    finished?.automatic &&
+    (finished?.automatic || finished?.safeWait) &&
     (finished.status === "succeeded" || finished.status === "failed") &&
     !finished.acknowledgedAt
   )

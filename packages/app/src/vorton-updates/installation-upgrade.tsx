@@ -7,6 +7,7 @@ import { SettingsStatusLine } from "@/components/settings/settings-status-line";
 import type {
   UpdateChannel,
   UpdateMode,
+  UpgradeWaitLimit,
   UpgradeStatus,
 } from "@getpaseo/protocol/installation-upgrades";
 import { Button } from "@/components/ui/button";
@@ -20,6 +21,7 @@ import { useInstallationOwnerClient } from "@/execution-installation/panel";
 import {
   InstallationUpgradeDetails,
   UpgradeAcknowledgeButton,
+  UpgradeDecisionButtons,
 } from "@/execution-installation/installation-upgrade-card";
 import { healthCardAnchorProps } from "@/execution-installation/health-cards";
 import type { InstallationUpgrade } from "@getpaseo/protocol/installation-upgrades";
@@ -46,6 +48,13 @@ const MODE_OPTIONS: SegmentedControlOption<UpdateMode>[] = [
     label: "Install automatically",
     testID: "installation-update-mode-automatic",
   },
+];
+
+const WAIT_LIMITS: SegmentedControlOption<UpgradeWaitLimit>[] = [
+  { value: "1h", label: "1 hour" },
+  { value: "6h", label: "6 hours" },
+  { value: "24h", label: "24 hours" },
+  { value: "off", label: "Off" },
 ];
 
 const CHANNEL_OPTIONS: SegmentedControlOption<UpdateChannel>[] = [
@@ -156,6 +165,9 @@ function FailedUpgrade({
       <Text selectable style={styles.hint}>
         {`${formatTimeAgo(new Date(upgrade.createdAt))}: ${upgradeFailureDetail(upgrade)}`}
       </Text>
+      {upgrade.safeWait && status && !activeUpgrade(status) ? (
+        <UpgradeDecisionButtons client={client} upgrade={upgrade} status={status} />
+      ) : null}
       {upgradeCanBeDismissed(upgrade, status) ? (
         <UpgradeAcknowledgeButton
           client={client}
@@ -180,6 +192,10 @@ function UpdatePolicyControls({
   const setMode = useCallback((mode: UpdateMode) => changePolicy.mutate({ mode }), [changePolicy]);
   const setChannel = useCallback(
     (channel: UpdateChannel) => changePolicy.mutate({ channel }),
+    [changePolicy],
+  );
+  const setLimit = useCallback(
+    (waitLimit: UpgradeWaitLimit) => changePolicy.mutate({ waitLimit }),
     [changePolicy],
   );
   const policy = status.policy;
@@ -216,6 +232,24 @@ function UpdatePolicyControls({
           testID="installation-update-channel"
         />
       </View>
+      {policy.waitLimit ? (
+        <View style={styles.control}>
+          <View style={styles.controlText}>
+            <Text style={settingsStyles.rowTitle}>Installation wait limit</Text>
+            <Text style={styles.hint}>
+              Stop waiting for Host or Dev after this long without progress. Keep completed steps
+              and notify me to retry. Applies to current waits.
+            </Text>
+          </View>
+          <SegmentedControl
+            options={WAIT_LIMITS}
+            value={policy.waitLimit}
+            onValueChange={setLimit}
+            size={controlSize}
+            testID="installation-wait-limit"
+          />
+        </View>
+      ) : null}
       <View style={styles.control}>
         <Text style={[styles.hint, styles.controlText]} testID="installation-update-last-check">
           {lastCheckText(status)}

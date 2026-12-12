@@ -193,6 +193,7 @@ function headline(upgrade: InstallationUpgrade, elapsed: string | null): string 
     case "succeeded":
       return elapsed ? `Upgraded to ${release} in ${elapsed}` : `Upgraded to ${release}`;
     case "failed":
+      if (upgrade.safeWait) return `Installation wait expired for ${release}`;
       return elapsed
         ? `Upgrade to ${release} failed after ${elapsed}`
         : `Upgrade to ${release} failed`;
@@ -435,9 +436,28 @@ export function UpgradeReleaseNotes({
   );
 }
 
+export function confirmWaitAction(action: "cancel-remaining" | "defer-dev") {
+  if (action === "defer-dev")
+    return confirmDialog({
+      title: "Defer Dev?",
+      message: "Keep the Host update. Dev will update automatically when it is online and idle.",
+      confirmLabel: "Defer Dev",
+    });
+  return confirmDialog({
+    title: "Cancel remaining steps?",
+    message:
+      "Completed steps stay installed. This upgrade will stop without scheduling Dev to catch up.",
+    confirmLabel: "Cancel remaining steps",
+    destructive: true,
+  });
+}
+
 const DECISION_LABELS: Partial<Record<UpgradeDecision["decision"], string>> = {
   "approve-after-work": "Install after current work",
   reject: "Skip this release",
+  "cancel-remaining": "Cancel remaining steps",
+  "defer-dev": "Defer Dev",
+  "retry-wait": "Retry",
 };
 
 /**
@@ -463,6 +483,9 @@ export function UpgradeDecisionButtons({
   const canWait = supportsUpdatePolicy(status);
   const choose = useCallback(
     async (decision: UpgradeDecision["decision"]) => {
+      if (decision === "cancel-remaining" || decision === "defer-dev") {
+        if (!(await confirmWaitAction(decision))) return;
+      }
       if (decision === "approve" && canWait) {
         const confirmed = await confirmDialog({
           title: `Install Vorteo ${releaseVersionLabel(upgrade.release)} now?`,
@@ -496,7 +519,10 @@ export function UpgradeDecisionButtons({
             <DecisionButton
               key={decision}
               decision={decision}
-              primary={statusButton ? decision === "approve" : decision === decisions[0]}
+              primary={
+                decision !== "cancel-remaining" &&
+                (statusButton ? decision === "approve" : decision === decisions[0])
+              }
               size={controlSize}
               label={DECISION_LABELS[decision] ?? (canWait ? "Install now" : "Install")}
               pending={decide.isPending}

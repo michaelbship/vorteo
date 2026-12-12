@@ -8,6 +8,7 @@ import { settingsStyles } from "@/styles/settings";
 import { confirmDialog } from "@/utils/confirm-dialog";
 import { toErrorMessage } from "@/utils/error-messages";
 import { useVortonTouch } from "@/vorton-touch";
+import { confirmWaitAction } from "./installation-upgrade-card";
 import type { InstallationClient } from "./client";
 import { useSourceUpgradeActions, useSourceUpgrades } from "./use-installation-upgrades";
 
@@ -35,6 +36,7 @@ export function SourceUpgradesCard({ client }: { client: InstallationClient | nu
   const upgrades = (useSourceUpgrades(client).data?.upgrades ?? []).filter(
     (upgrade) =>
       ["pending", "approved", "running"].includes(upgrade.status) ||
+      (upgrade.safeWait && upgrade.status === "failed") ||
       Date.now() - Date.parse(upgrade.createdAt) < RECENT_MS,
   );
   if (!client || upgrades.length === 0) return null;
@@ -79,6 +81,20 @@ function SourceUpgradeRow({
     () => decide.mutate({ upgrade, decision: "cancel" }),
     [decide, upgrade],
   );
+  const stop = useCallback(
+    async (decision: "cancel-remaining" | "defer-dev") => {
+      if (await confirmWaitAction(decision)) decide.mutate({ upgrade, decision });
+    },
+    [decide, upgrade],
+  );
+  const stopRemaining = useCallback(() => void stop("cancel-remaining"), [stop]);
+  const deferDev = useCallback(() => void stop("defer-dev"), [stop]);
+  const retry = useCallback(
+    () => decide.mutate({ upgrade, decision: "retry-wait" }),
+    [decide, upgrade],
+  );
+  const paused = upgrade.status === "running" && upgrade.safeWait;
+  const expired = upgrade.status === "failed" && upgrade.safeWait;
   const pending = upgrade.status === "pending";
   const canCancel = pending || upgrade.status === "approved";
   return (
@@ -97,7 +113,12 @@ function SourceUpgradeRow({
         {upgrade.reason} Requested by {upgrade.requestedBy}.
       </Text>
       <Text style={styles.text}>{upgrade.detail}</Text>
-      {pending || canCancel ? (
+      {paused ? (
+        <Text style={styles.text}>
+          {upgrade.steps.find((step) => step.status === "running")?.detail}
+        </Text>
+      ) : null}
+      {pending || canCancel || paused || expired ? (
         <View style={styles.actions}>
           {pending ? (
             <Button
@@ -119,6 +140,31 @@ function SourceUpgradeRow({
               testID="source-upgrade-reject"
             >
               Reject
+            </Button>
+          ) : null}
+          {paused && paused.step === "dev" ? (
+            <Button
+              variant="outline"
+              size={controlSize}
+              onPress={deferDev}
+              disabled={decide.isPending}
+            >
+              Defer Dev
+            </Button>
+          ) : null}
+          {paused ? (
+            <Button
+              variant="outline"
+              size={controlSize}
+              onPress={stopRemaining}
+              disabled={decide.isPending}
+            >
+              Cancel remaining steps
+            </Button>
+          ) : null}
+          {expired ? (
+            <Button size={controlSize} onPress={retry} disabled={decide.isPending}>
+              Retry
             </Button>
           ) : null}
           {canCancel ? (

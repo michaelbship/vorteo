@@ -243,11 +243,22 @@ describe("release upgrades", () => {
     );
     expect(pendingUpgradeDecisions(status)).toEqual(["approve-after-work", "approve", "reject"]);
     expect(pendingUpgradeDecisions(upgrades([]))).toEqual(["approve", "reject"]);
-    // An upgrade waiting for current work offers only Install now.
+    // Older coordinators only support installing now.
     const waiting = {
       ...upgrade("running", "2026-10-30T00:00:00.000Z"),
       restart: "after-work" as const,
     };
+    const paused = {
+      ...waiting,
+      safeWait: { step: "dev", reason: "work", since: waiting.createdAt },
+    } as const;
+    expect(upgradeDecisions(status, paused)).toEqual(["defer-dev", "cancel-remaining", "approve"]);
+    expect(
+      upgradeDecisions(status, { ...paused, safeWait: { ...paused.safeWait, step: "host" } }),
+    ).toEqual(["cancel-remaining", "approve"]);
+    const expired = { ...paused, status: "failed" } as const;
+    expect(upgradeDecisions(status, expired)).toEqual(["retry-wait"]);
+    expect(installationUpdateEntry({ ...status, upgrades: [expired] })?.kind).toBe("notice");
     expect(upgradeDecisions(status, waiting)).toEqual(["approve"]);
     expect(upgradeDecisions(status, { ...waiting, restart: "now" as const })).toEqual([]);
   });
