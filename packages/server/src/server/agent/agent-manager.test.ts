@@ -21497,3 +21497,56 @@ test("a no-chats daemon refuses resume, import and draft listing too", async () 
     rmSync(workdir, { recursive: true, force: true });
   }
 });
+
+// The app lists an unloaded thread's sub-agents once and then relies on this push when it opens.
+test("a quiet agent load publishes the provider sub-agents its history holds", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "quiet-load-subagents-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const client = new (class extends TestAgentClient {
+    override async resumeSession(
+      _handle: AgentPersistenceHandle,
+      config?: Partial<AgentSessionConfig>,
+    ): Promise<AgentSession> {
+      return new (class extends TestAgentSession {
+        override async *streamHistory(): AsyncGenerator<AgentStreamEvent> {
+          yield {
+            type: "timeline",
+            provider: "codex",
+            item: { type: "assistant_message", text: "Parent history" },
+          };
+          yield {
+            type: "provider_subagent",
+            provider: "codex",
+            event: { type: "upsert", id: "child-1", title: "Child", status: "completed" },
+          };
+        }
+      })({ provider: "codex", cwd: config?.cwd ?? workdir });
+    }
+  })();
+  const manager = new AgentManager({ clients: { codex: client }, registry: storage, logger });
+  try {
+    const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    await manager.closeAgent(agent.id);
+    await manager.deleteAgentState(agent.id);
+    const events: AgentManagerEvent[] = [];
+    manager.subscribe((event) => events.push(event), { replayState: false });
+
+    await ensureAgentLoaded(agent.id, { agentManager: manager, agentStorage: storage, logger });
+
+    expect(manager.listProviderSubagents(agent.id).map((s) => s.id)).toEqual(["child-1"]);
+    expect(
+      events.filter(
+        (event) =>
+          event.type === "provider_subagent" &&
+          event.event.type === "upsert" &&
+          event.event.subagent.id === "child-1",
+      ).length,
+    ).toBeGreaterThan(0);
+  } finally {
+    await manager.flush().catch(() => undefined);
+    await storage.flush().catch(() => undefined);
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});

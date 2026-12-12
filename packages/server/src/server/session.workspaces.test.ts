@@ -642,6 +642,7 @@ function createSessionForWorkspaceTests(
       subscribe: () => () => {},
       listAgents: () => [],
       listProviderSubagentActivity: () => [],
+      listSavedProviderSubagents: () => [],
       getAgent: () => null,
       getLastAssistantMessage: async () => null,
       assertWorkspaceArchiveAllowed: async () => {},
@@ -11971,3 +11972,65 @@ test("forwarded governance is admitted only from the host-link socket that sent 
   }
 });
 import { protectAcceptanceNativeSession } from "./agent/private-acceptance-workspace.js";
+
+test("listing an unloaded thread after its open pushed children answers those children", async () => {
+  const workdir = mkdtempSync(path.join(tmpdir(), "provider-child-list-after-open-"));
+  const logger = asSessionLogger(createTestLogger());
+  const storage = new AgentStorage(path.join(workdir, "agents"), logger);
+  const client = new CreateAgentTestClient();
+  const manager = new AgentManager({ clients: { codex: client }, registry: storage, logger });
+  const record = makeStoredAgent({
+    id: "00000000-0000-4000-8000-000000000916",
+    cwd: workdir,
+    updatedAt: "2026-11-04T21:03:00.000Z",
+  });
+  record.persistence = { provider: "codex", sessionId: "parent-session" };
+  await storage.upsert(record);
+  const providers = createProviderSnapshotManagerStub();
+  providers.listRegisteredProviderIds.mockReturnValue(["codex"]);
+  providers.manager.readSessionHistory = async function* (): AsyncGenerator<AgentStreamEvent> {
+    yield {
+      type: "provider_subagent",
+      provider: "codex",
+      event: { type: "upsert", id: "restored-child", title: "Restored child", status: "completed" },
+    };
+    yield {
+      type: "timeline",
+      provider: "codex",
+      item: { type: "assistant_message", text: "Done" },
+    };
+  };
+  const emitted: SessionOutboundMessage[] = [];
+  const session = createSessionForWorkspaceTests({
+    liveAgentManager: manager,
+    providerSnapshotManager: providers.manager,
+    agentStorage: { get: (id: string) => storage.get(id), list: async () => [] },
+    onMessage: (message) => emitted.push(message),
+  });
+  try {
+    await session.handleMessage({
+      type: "session.events.set_subscription.request",
+      requestId: "updates",
+      events: ["agent.provider_subagents.update"],
+    });
+    await session.handleMessage({
+      type: "fetch_agent_timeline_request",
+      requestId: "open",
+      agentId: record.id,
+    });
+    expect(filterByType(emitted, "agent.provider_subagents.update")).toContainEqual(
+      expect.objectContaining({ payload: expect.objectContaining({ kind: "upsert" }) }),
+    );
+    // A sidebar row shown after the open lists the same parent (13af2bc76 lists once it is shown).
+    await session.handleMessage({
+      type: "agent.provider_subagents.list.request",
+      requestId: "list-after-open",
+      parentAgentId: record.id,
+    });
+    expect(manager.getAgent(record.id)).toBeNull();
+    const listed = findByType(emitted, "agent.provider_subagents.list.response")?.payload.subagents;
+    expect(listed?.map((child) => child.id)).toEqual(["restored-child"]);
+  } finally {
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});

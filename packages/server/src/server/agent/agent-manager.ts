@@ -4851,6 +4851,12 @@ export class AgentManager {
     return this.providerSubagents.list(parentAgentId);
   }
 
+  /** The provider children `restoreSavedProviderSubagents` holds for a thread that is not loaded. */
+  listSavedProviderSubagents(parentAgentId: string): ProviderSubagentDescriptor[] {
+    if (this.agents.has(parentAgentId)) return [];
+    return this.providerSubagents.list(parentAgentId);
+  }
+
   /**
    * Lists an unloaded thread's provider children from its saved history without loading it.
    * Only descriptors are kept; child transcripts load with the thread, which replaces these.
