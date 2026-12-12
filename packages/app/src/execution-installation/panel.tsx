@@ -74,6 +74,7 @@ import {
 import type { HealthDismissalQueue } from "@getpaseo/protocol/health-dismissals";
 import {
   sessionHostActionDisabledReason,
+  sessionHostFailureResolved,
   sessionHostOperationTitle,
   sessionHostPlanLines,
   sessionHostRequestDisabledReason,
@@ -2208,7 +2209,7 @@ function HelperRequest({
         superseded={superseded}
         model={model}
         busy={busy}
-        dismissQueue={dismissQueue}
+        dismissQueue={job.stage === "recovered" ? null : dismissQueue}
         noun="native helper request"
       />
       <Text style={styles.text}>{helperReviewSummary(job)}</Text>
@@ -2651,7 +2652,11 @@ function sessionHostJobs(
   const overview = state.sessionHost;
   if (!overview) return [];
   const jobs = withDismissals(overview.jobs, state.healthDismissals, "session-host");
-  const counted = new Set(recordsNeedingReview(jobs, byTargetAndOperation).map((job) => job.id));
+  const counted = new Set(
+    recordsNeedingReview(jobs, byTargetAndOperation)
+      .filter((job) => !sessionHostFailureResolved(job, overview.status))
+      .map((job) => job.id),
+  );
   const decided = new Set(state.decidedIds);
   return jobs
     .filter((job) => inShown(jobOwnerState(job, counted.has(job.id)), decided.has(job.id), only))
@@ -2706,7 +2711,7 @@ function SessionHostCard({
             model={model}
             busy={state.busy}
             superseded={isSupersededFailure(job, jobs, byTargetAndOperation)}
-            dismissQueue={dismissQueue}
+            dismissQueue={sessionHostFailureResolved(job, overview.status) ? null : dismissQueue}
           />
         ))}
       </>
