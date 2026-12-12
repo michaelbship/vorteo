@@ -170,6 +170,7 @@ import {
 import {
   InstallationSettingsUpdateSchema,
   UNSET_ACCOUNT_ORDER_MOVES,
+  UNSET_PAID_USAGE,
   UNSET_TIME_ZONE,
   type InstallationSettings,
   type InstallationSettingsSnapshot,
@@ -235,6 +236,7 @@ function ownerSettingsSnapshot(
     timeZoneAware: boolean;
     automaticPrimaryAware: boolean;
     accountOrderMovesAware: boolean;
+    paidUsageAware: boolean;
     gatewayAccountsAware: boolean;
   },
 ) {
@@ -260,6 +262,10 @@ function ownerSettingsSnapshot(
     if (client.accountOrderMovesAware)
       catalog.accountOrderMoves ??= { ...UNSET_ACCOUNT_ORDER_MOVES };
     else delete catalog.accountOrderMoves;
+    // COMPAT(paidUsage): added 2026-12-11, remove after 2027-06-11. Same strict clients; newer
+    // ones read the key's presence as the coordinator's support.
+    if (client.paidUsageAware) catalog.paidUsage ??= structuredClone(UNSET_PAID_USAGE);
+    else delete catalog.paidUsage;
     if (!client.automaticPrimaryAware) withoutAutomaticPolicy(catalog);
     if (!client.gatewayAccountsAware) withoutGatewayAccounts(catalog);
   }
@@ -287,6 +293,7 @@ function ownerSettingsClient(req: Request) {
     timeZoneAware: req.get("X-Vorteo-Time-Zone") === "1",
     automaticPrimaryAware: req.get("X-Vorteo-Automatic-Primary") === "1",
     accountOrderMovesAware: req.get("X-Vorteo-Account-Order-Moves") === "1",
+    paidUsageAware: req.get("X-Vorteo-Paid-Usage") === "1",
     gatewayAccountsAware: req.get("X-Vorteo-Gateway-Accounts") === "1",
   };
 }
@@ -1937,6 +1944,9 @@ export function createInstallationServer(
     // COMPAT(accountOrderMoves): added 2026-12-09, remove after 2027-06-09. Same strict readers.
     if (req.query.accountOrderMoves !== "1") delete snapshot.settings.accountOrderMoves;
     else snapshot.settings.accountOrderMoves ??= { ...UNSET_ACCOUNT_ORDER_MOVES };
+    // COMPAT(paidUsage): added 2026-12-11, remove after 2027-06-11. Same strict readers.
+    if (req.query.paidUsage !== "1") delete snapshot.settings.paidUsage;
+    else snapshot.settings.paidUsage ??= structuredClone(UNSET_PAID_USAGE);
     const automaticAware = req.query.automaticPrimary === "1";
     if (!automaticAware) withoutAutomaticPolicy(snapshot.settings);
     if (req.query.gatewayAccounts !== "1") withoutGatewayAccounts(snapshot.settings);

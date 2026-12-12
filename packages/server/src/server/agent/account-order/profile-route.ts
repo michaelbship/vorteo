@@ -47,6 +47,13 @@ export interface ProfileAccountFacts {
   readonly pinnedByProfile?: boolean;
   /** The launch's project excludes this account; the launch check would refuse it. */
   readonly excludedByProject?: boolean;
+  /** Paid usage past the plan is readable now: Codex credits above 0, or Claude extra usage on. */
+  readonly pastPlanReadable?: boolean;
+  /**
+   * The owner's "When a plan runs out" setting lets Vorteo, picking this account by itself, go
+   * past its plan (Keep going, or Per account with this account on "use").
+   */
+  readonly pastPlanByItself?: boolean;
 }
 
 /**
@@ -114,7 +121,9 @@ export type AccountRejection =
   | "needs-explicit-choice"
   | "pay-per-use"
   | "extra-usage"
+  | "credits"
   | "low"
+  | "past-plan"
   | "metered-unknown"
   | "out";
 
@@ -157,6 +166,9 @@ export type ProfileRoute =
       readonly earliestResetAt: string | null;
     };
 
+type LastResortReason = Extract<AccountVerdict, { kind: "last-resort" }>["reason"];
+const LAST_RESORT_ORDER: readonly LastResortReason[] = ["low", "past-plan", "metered-unknown"];
+
 export function resolveProfileRoute(input: ProfileRouteInput): ProfileRoute {
   const models = allowedModels(input.profile);
   if (models.length === 0) return hold("no-models", [], null);
@@ -170,9 +182,9 @@ export function resolveProfileRoute(input: ProfileRouteInput): ProfileRoute {
   const passedOver: ModelOutcome[] = [];
   let earliestReset = Infinity;
   // Last resorts, used only when no account can run any of the profile's models: a plan that is
-  // nearly out first (it cannot cost money), then a metered account whose usage is unknown.
-  let lastResortLow: Extract<ProfileRoute, { kind: "run" }> | null = null;
-  let lastResortMetered: Extract<ProfileRoute, { kind: "run" }> | null = null;
+  // nearly out first (it cannot cost money), then an account the owner's setting lets past its
+  // plan, then a metered account whose usage is unknown. The first of each kind is kept.
+  const lastResorts: Partial<Record<LastResortReason, Extract<ProfileRoute, { kind: "run" }>>> = {};
   for (const { model, provider } of models) {
     const rejected: { account: string; reason: AccountRejection; cause?: NotReadyCause }[] = [];
     for (const account of candidates) {
@@ -189,12 +201,14 @@ export function resolveProfileRoute(input: ProfileRouteInput): ProfileRoute {
         namedByProfile: account.pinnedByProfile === true,
         excludedByProject: account.excludedByProject === true,
         noSubscriptionOffers: !subscriptionTypes.has(account.providerType),
+        pastPlanReadable: account.pastPlanReadable === true,
+        pastPlanByItself: account.pastPlanByItself === true,
+        stopped: offer.stop !== null,
       });
       const run = runOn(account, offer, input, passedOver);
       if (verdict.kind === "eligible") return run;
       if (verdict.kind === "last-resort") {
-        if (verdict.reason === "low") lastResortLow ??= run;
-        else lastResortMetered ??= run;
+        lastResorts[verdict.reason] ??= run;
       }
       earliestReset = Math.min(earliestReset, verdict.resetAtMs ?? Infinity);
       rejected.push({
@@ -211,8 +225,8 @@ export function resolveProfileRoute(input: ProfileRouteInput): ProfileRoute {
   }
   // Nothing has room, but an account that is only nearly out (the 1% rule), or a metered one whose
   // usage is unknown, would start today.
-  if (lastResortLow) return lastResortLow;
-  if (lastResortMetered) return lastResortMetered;
+  const lastResort = LAST_RESORT_ORDER.map((reason) => lastResorts[reason]).find(Boolean);
+  if (lastResort) return lastResort;
   return hold("no-route", passedOver, isoTime(earliestReset));
 }
 
@@ -285,22 +299,32 @@ export interface VerdictInput {
   readonly namedByProfile: boolean;
   /** No subscription account of this account's provider type is configured on this Host. */
   readonly noSubscriptionOffers: boolean;
+  /** Paid usage past the plan is readable now (ProfileAccountFacts.pastPlanReadable). */
+  readonly pastPlanReadable?: boolean;
+  /** The owner's setting lets Vorteo go past the plan by itself (pastPlanByItself). */
+  readonly pastPlanByItself?: boolean;
+  /** A provider refused this account for this model (a recorded stop), not only its windows. */
+  readonly stopped?: boolean;
 }
 
 export type AccountVerdict =
   | { readonly kind: "eligible" }
   /**
-   * Used only when no account can run any of the profile's models: nearly out (the 1% rule), or
-   * metered with unknown usage (it may already be past its plan and spending extra usage).
+   * Used only when no account can run any of the profile's models: nearly out (the 1% rule), past
+   * its plan where the owner's setting lets Vorteo spend credits or extra usage, or metered with
+   * unknown usage (it may already be past its plan and spending extra usage).
    */
   | {
       readonly kind: "last-resort";
-      readonly reason: "low" | "metered-unknown";
+      readonly reason: "low" | "past-plan" | "metered-unknown";
       readonly resetAtMs: number | null;
     }
   | {
       readonly kind: "skip";
-      readonly reason: Exclude<AccountRejection, "low" | "metered-unknown" | "not-offered">;
+      readonly reason: Exclude<
+        AccountRejection,
+        "low" | "past-plan" | "metered-unknown" | "not-offered"
+      >;
       readonly resetAtMs: number | null;
     };
 
@@ -311,7 +335,7 @@ export type AccountVerdict =
  */
 export function accountVerdict(input: VerdictInput): AccountVerdict {
   const skip = (
-    reason: Exclude<AccountRejection, "low" | "metered-unknown" | "not-offered">,
+    reason: Exclude<AccountRejection, "low" | "past-plan" | "metered-unknown" | "not-offered">,
     resetAtMs: number | null = null,
   ) => ({ kind: "skip", reason, resetAtMs }) as const;
   if (input.excludedByProject) return skip("excluded");
@@ -338,11 +362,44 @@ export function accountVerdict(input: VerdictInput): AccountVerdict {
   // restart must not hold on an empty cache; to close: give every provider a usage reading that
   // is kept fresh, then skip unknown accounts while a measured one has room.
   if (capacity.kind !== "limited") return roomOrUnknown(input, capacity, chosen);
+  return limitedVerdict(input, capacity, chosen);
+}
+
+type VerdictSkip = Extract<AccountVerdict, { kind: "skip" }>;
+
+function skipFor(reason: VerdictSkip["reason"], resetAtMs: number | null): VerdictSkip {
+  return { kind: "skip", reason, resetAtMs };
+}
+
+/**
+ * A plan at or below 1% left, or used up. Paid usage past the plan ("When a plan runs out",
+ * Settings › Accounts) counts only while it is readable now and no provider has refused the
+ * account: a recorded stop means the provider itself said no, credits or not.
+ */
+function limitedVerdict(
+  input: VerdictInput,
+  capacity: Extract<Capacity, { kind: "limited" }>,
+  chosen: boolean,
+): AccountVerdict {
+  const pastPlan = input.pastPlanReadable === true && input.stopped !== true;
+  // KNOWN-LIMITATION(paid-usage-free-room-first): an account the setting lets past its plan is a
+  // last resort, behind every account that can run any of the profile's models on its plan (and
+  // behind a nearly-out plan), so under Keep going a profile may start on a later account or a
+  // later model rather than spend; accepted because free room should be used before money and
+  // the owner's own pick still runs at once; to close: if the owner wants the order to win over
+  // cost, make past-plan eligible in its place instead of a last resort.
+  const byItself = pastPlan && input.pastPlanByItself === true;
+  const spend = {
+    kind: "last-resort",
+    reason: "past-plan",
+    resetAtMs: capacity.resetAtMs,
+  } as const;
   if (!capacity.exhausted) {
     // At 1% left a metered account (extra usage on, or an API-key sign-in) would almost surely
     // run into paid usage, so it needs the owner's choice, like one that is out.
     if (input.payer === "metered") {
-      return chosen ? { kind: "eligible" } : skip("extra-usage", capacity.resetAtMs);
+      if (chosen) return { kind: "eligible" };
+      return byItself ? spend : skipFor("extra-usage", capacity.resetAtMs);
     }
     // KNOWN-LIMITATION(profile-route-nearly-out-last-resort): a subscription with extra usage off
     // at or below 1% left (the mover's rule) runs only when no account can run any of the
@@ -350,10 +407,20 @@ export function accountVerdict(input: VerdictInput): AccountVerdict {
     // it must not hold; to close: let the owner choose, per profile, to wait instead.
     return { kind: "last-resort", reason: "low", resetAtMs: capacity.resetAtMs };
   }
-  // Past its plan a metered account spends money: only when the owner picked it.
-  if (input.payer === "metered")
-    return input.pickedByOwner ? { kind: "eligible" } : skip("extra-usage", capacity.resetAtMs);
-  return skip("out", capacity.resetAtMs);
+  // Past its plan a metered account spends money: when the owner picked it, or, as a last
+  // resort, when his setting lets Vorteo do it by itself.
+  if (input.payer === "metered") {
+    if (input.pickedByOwner) return { kind: "eligible" };
+    return byItself ? spend : skipFor("extra-usage", capacity.resetAtMs);
+  }
+  // A plan whose paid usage is readable (Codex credits above 0): the owner's own pick may always
+  // use it, under every setting; Vorteo by itself only as the setting allows, and otherwise the
+  // hold tells him he can pick it to use its credits.
+  if (input.payer === "plan" && pastPlan) {
+    if (input.pickedByOwner) return { kind: "eligible" };
+    return byItself ? spend : skipFor("credits", capacity.resetAtMs);
+  }
+  return skipFor("out", capacity.resetAtMs);
 }
 
 /** Known room is eligible; so is unknown usage, except on a metered account nobody chose. */

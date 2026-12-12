@@ -7,6 +7,14 @@ import {
   splitAccountOrderMoves,
   withoutAccountOrderMoves,
 } from "./account-order-moves-file.js";
+import {
+  PAID_USAGE_SETTINGS_FILE,
+  holdsPaidUsage,
+  mergePaidUsage,
+  parseHeldPaidUsage,
+  splitPaidUsage,
+  withoutPaidUsage,
+} from "./paid-usage-file.js";
 import type { InstallationProvider } from "@getpaseo/protocol/installation-provider";
 import { InstallationSkillPackages } from "./skill-packages.js";
 import {
@@ -101,6 +109,7 @@ export function createSettingsJournal(
   syncFileAndDirectory(directory);
   const file = path.join(directory, "state.json");
   const movesFile = path.join(directory, ACCOUNT_ORDER_MOVES_SETTINGS_FILE);
+  const paidUsageFile = path.join(directory, PAID_USAGE_SETTINGS_FILE);
   const gateways = gatewayDefinitionsStore(directory, warn);
   const packages = new InstallationSkillPackages(path.join(directory, "skill-packages"));
   return {
@@ -120,14 +129,18 @@ export function createSettingsJournal(
       const held = parseHeldAccountOrderMoves(
         existsSync(movesFile) ? readFileSync(movesFile, "utf8") : null,
       );
-      return mergeAccountOrderMoves(withGateways, held);
+      const paid = parseHeldPaidUsage(
+        existsSync(paidUsageFile) ? readFileSync(paidUsageFile, "utf8") : null,
+      );
+      return mergePaidUsage(mergeAccountOrderMoves(withGateways, held), paid);
     },
     gatewaysUnavailable: () => gateways.unavailable(),
     write(snapshot) {
       const validated = InstallationSettingsSnapshotSchema.parse(snapshot);
       // Take the account order setting out first, then the gateways, so the gateway entry is
       // keyed to the final state.json text, which holds neither (each in its own file).
-      const { state: withoutMoves, held } = splitAccountOrderMoves(validated);
+      const { state: withoutPaid, held: paid } = splitPaidUsage(validated);
+      const { state: withoutMoves, held } = splitAccountOrderMoves(withoutPaid);
       const { state, entry } = splitGatewayDefinitions(withoutMoves);
       const text = JSON.stringify(state, null, 2);
       const commit = gateways.prepare(
@@ -141,6 +154,11 @@ export function createSettingsJournal(
         writePrivateFileAtomicSync(movesFile, JSON.stringify(held, null, 2));
         syncFileAndDirectory(movesFile);
       }
+      // "When a plan runs out" the same way, in its own file.
+      if (holdsPaidUsage(paid) || existsSync(paidUsageFile)) {
+        writePrivateFileAtomicSync(paidUsageFile, JSON.stringify(paid, null, 2));
+        syncFileAndDirectory(paidUsageFile);
+      }
       writePrivateFileAtomicSync(file, text);
       syncFileAndDirectory(file);
       commit?.();
@@ -150,7 +168,11 @@ export function createSettingsJournal(
       // so an older coordinator can always read them; accepted because the live value is kept in
       // its own file and the backups exist to recover policy differences; to close: keep a copy
       // beside each backup.
-      const validated = SettingsBackupSchema.parse(withoutAccountOrderMoves(backup));
+      // KNOWN-LIMITATION(paid-usage-backups): the same for "When a plan runs out"; accepted for
+      // the same reason; to close: keep a copy beside each backup.
+      const validated = SettingsBackupSchema.parse(
+        withoutPaidUsage(withoutAccountOrderMoves(backup)),
+      );
       const backups = path.join(directory, "backups");
       ensurePrivateDirectory(backups);
       const receipt = path.join(backups, `${randomUUID()}.json`);

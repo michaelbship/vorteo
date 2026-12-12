@@ -5,6 +5,8 @@ import { DEFAULT_TERMINAL_PROFILES } from "@getpaseo/protocol/terminal-profiles"
 import {
   InstallationSettingsSchema,
   UNSET_ACCOUNT_ORDER_MOVES,
+  UNSET_PAID_USAGE,
+  type PaidUsageAccountChoice,
   installationProviderReference,
   localInstallationProvider,
   type InstallationProjectPolicy,
@@ -89,6 +91,27 @@ function projectAccountOrderMoves(
 ): { accountOrderMoves?: NonNullable<MutableDaemonConfig["accountOrderMoves"]> } {
   if (localConfig.accountOrderMoves === undefined) return {};
   return { accountOrderMoves: { ...(settings.accountOrderMoves ?? UNSET_ACCOUNT_ORDER_MOVES) } };
+}
+
+/**
+ * "When a plan runs out", with each account's choice keyed by this daemon's local account id
+ * (the definition's binding for it). Same capability rule: daemons that know the setting always
+ * report the key; older ones never receive it.
+ */
+function projectPaidUsage(
+  settings: Pick<InstallationSettings, "paidUsage" | "providerDefinitions">,
+  localConfig: MutableDaemonConfig,
+  serverId: string,
+): { paidUsage?: NonNullable<MutableDaemonConfig["paidUsage"]> } {
+  if (localConfig.paidUsage === undefined) return {};
+  const paid = settings.paidUsage ?? UNSET_PAID_USAGE;
+  const accounts: Record<string, PaidUsageAccountChoice> = {};
+  for (const definition of settings.providerDefinitions ?? []) {
+    const local = definition.bindings[serverId];
+    const choice = paid.accounts[definition.id];
+    if (local && choice) accounts[local] = choice;
+  }
+  return { paidUsage: { mode: paid.mode, accounts } };
 }
 
 /**
@@ -225,6 +248,7 @@ export function projectInstallationSettings(
     // Same capability rule: daemons that store the owner's time zone always report the key.
     ...projectTimeZone(settings, localConfig),
     ...projectAccountOrderMoves(settings, localConfig),
+    ...projectPaidUsage(settings, localConfig, serverId),
     expectedInstallationResourceRevision: installationResourceRevision(localConfig),
     installationResourceBindings: {
       terminalProfiles: retainedTerminals,

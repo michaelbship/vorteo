@@ -488,6 +488,14 @@ async function admitAndCreateAgent(
     input.kind === "session" ? input.agentId : undefined,
     resolved.createOptions,
   );
+  // The owner pressed this account for the new thread: its later turns may go past the plan on
+  // readable paid usage under every "When a plan runs out" setting (account-quota-gate.ts).
+  if (
+    input.kind === "session" &&
+    (input.config as { accountChosenByOwner?: boolean }).accountChosenByOwner === true &&
+    snapshot.provider === input.config.provider
+  )
+    dependencies.agentManager.markAccountChosenByOwner(snapshot.id, snapshot.provider);
   return { dependencies, resolved, snapshot };
 }
 

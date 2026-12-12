@@ -1434,6 +1434,13 @@ export class AgentManager {
     { observedAtMs: number; maxAgeMs: number }
   >();
   private readonly manualQuotaOverrideAgents = new Set<string>();
+  // KNOWN-LIMITATION(paid-usage-owner-pick-in-memory): the owner's own pick of a thread's account
+  // (accountChosenByOwner at launch) is kept in memory only, so after a daemon restart the
+  // thread's later queued turns and wakes are judged as Vorteo's own pick ("When a plan runs out"
+  // then decides whether it may go past its plan); accepted because the flag is a per-launch
+  // request field that is never stored on the thread, and the failure is a wait, never a spend;
+  // to close: store the pick on the thread's record, with an older-build-safe field.
+  private readonly ownerPickedAccounts = new Map<string, string>();
   private accountQuotaGate: AccountQuotaGate | null = null;
   private accountOrderTurnPreparer?: (agentId: string) => Promise<void>;
   /** Applies an answer to a daemon-owned question; null leaves the answer to the thread. */
@@ -2135,6 +2142,28 @@ export class AgentManager {
     return until ? { allowed: false, source: "usage_hold", resetsAt: until } : { allowed: true };
   }
 
+  /** The owner picked this account for the thread himself, at launch (accountChosenByOwner). */
+  markAccountChosenByOwner(agentId: string, provider: string): void {
+    this.ownerPickedAccounts.set(agentId, provider);
+  }
+
+  /** True while the thread still runs on the account the owner picked for it. */
+  private ownerPickedAccount(agentId: string, provider: string): boolean {
+    return this.ownerPickedAccounts.get(agentId) === provider;
+  }
+
+  /** The quota gate for one thread's own next turn, counting the owner's own pick of it. */
+  private async isThreadQuotaAllowed(
+    agentId: string,
+    provider: string,
+    model: string | null | undefined,
+  ): Promise<AccountQuotaCheck> {
+    if (!this.accountQuotaGate) return this.isAccountQuotaAllowed(provider, model);
+    return this.accountQuotaGate.check(provider, model, {
+      ownerPicked: this.ownerPickedAccount(agentId, provider),
+    });
+  }
+
   /**
    * Checks whether an automatic queued message can start on this thread without hitting a known
    * quota wall. Registers held threads with `AccountQuotaGate` so recovery wakes their queue.
@@ -2155,13 +2184,14 @@ export class AgentManager {
       return false;
     }
 
-    const verdict = await this.isAccountQuotaAllowed(meta.provider, meta.model);
+    const verdict = await this.isThreadQuotaAllowed(agentId, meta.provider, meta.model);
     if (!verdict.allowed) {
       this.accountQuotaGate?.registerWaitingAgent(
         agentId,
         meta.provider,
         meta.model,
         verdict.resetsAt,
+        this.ownerPickedAccount(agentId, meta.provider),
       );
       return false;
     }
@@ -3026,7 +3056,7 @@ export class AgentManager {
     };
     if (!eligible()) return false;
     const record = this.registry!.getLoadedRecord(agentId)!;
-    if (!(await this.isAccountQuotaAllowed(record.provider, record.config?.model)).allowed)
+    if (!(await this.isThreadQuotaAllowed(agentId, record.provider, record.config?.model)).allowed)
       return false;
     return eligible();
   }
@@ -3148,13 +3178,15 @@ export class AgentManager {
           }
         }
         if (!eligible() || !triggerEligible()) return null;
-        if (!(await this.isAccountQuotaAllowed(agent.provider, agent.config.model)).allowed)
+        if (!(await this.isThreadQuotaAllowed(agentId, agent.provider, agent.config.model)).allowed)
           return null;
         if (!eligible() || !triggerEligible()) return null;
         return queue.withIdleQueue!(agentId, async (queueAllowsStart) => {
           const admissionAllowsStart = () => eligible() && queueAllowsStart();
           if (!admissionAllowsStart() || !triggerEligible()) return null;
-          if (!(await this.isAccountQuotaAllowed(agent.provider, agent.config.model)).allowed)
+          if (
+            !(await this.isThreadQuotaAllowed(agentId, agent.provider, agent.config.model)).allowed
+          )
             return null;
           if (!admissionAllowsStart() || !triggerEligible()) return null;
           if (trigger.kind === "review") {
@@ -3185,7 +3217,10 @@ export class AgentManager {
               }
             }
             if (!claimsAllowStart()) return null;
-            if (!(await this.isAccountQuotaAllowed(agent.provider, agent.config.model)).allowed)
+            if (
+              !(await this.isThreadQuotaAllowed(agentId, agent.provider, agent.config.model))
+                .allowed
+            )
               return null;
             if (!claimsAllowStart()) return null;
             const taskIds: string[] = [];
@@ -10338,6 +10373,7 @@ export class AgentManager {
   }
 
   async deleteAgentState(agentId: string): Promise<void> {
+    this.ownerPickedAccounts.delete(agentId);
     this.discardRetainedAgentState(agentId);
     await this.deleteCommittedTimeline(agentId);
   }

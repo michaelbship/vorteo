@@ -939,6 +939,8 @@ test("shared settings require owner access and persist revisioned writes before 
       primaryConnection: null,
       timeZone: { override: null, reported: null },
       accountOrderMoves: { enabled: false, afterLast: "wait" },
+      // COMPAT(paidUsage): the reader asks for it; nothing stored yet reads as the default.
+      paidUsage: { mode: "per-account", accounts: {} },
     },
   });
   guest.offline = true;
@@ -1016,6 +1018,48 @@ test("project policies reach only owner clients and daemons that ask for them", 
   expect(
     (await readAdmission("/api/installation/settings/admission?projectPolicies=1")).projectPolicies,
   ).toEqual(policies);
+});
+
+test("the paid-usage setting reaches only owner clients and daemons that ask for it", async () => {
+  const host = new SettingsEnvironmentFake("host-id");
+  const settings = new InstallationSettingsService(new SettingsJournalFake(), [host]);
+  const initial = await settings.reconcile();
+  const paidUsage = { mode: "keep-going" as const, accounts: {} };
+  await settings.update({ expectedRevision: initial.revision, settings: { paidUsage } });
+  const { request, url } = await fixture(undefined, settings);
+  const unlock = await request("/api/installation/owner/unlock", "owner-test-password", {});
+  const cookie = unlock.headers.get("set-cookie")?.split(";")[0];
+  if (!cookie) throw new Error("Missing owner cookie");
+  async function readOwnerSettings(headers: Record<string, string>) {
+    const response = await requestWithHost(`${url}/api/installation/owner/settings/read`, {
+      method: "POST",
+      headers: {
+        Host: "owner.example.test",
+        Origin: "https://owner.example.test",
+        Cookie: cookie!,
+        "Content-Type": "application/json",
+        ...headers,
+      },
+      body: "{}",
+    });
+    return (await response.json()).settings;
+  }
+  // An older app never sends the header and never sees the field.
+  expect(await readOwnerSettings({})).not.toHaveProperty("paidUsage");
+  expect((await readOwnerSettings({ "X-Vorteo-Paid-Usage": "1" })).paidUsage).toEqual(paidUsage);
+  async function readAdmission(route: string) {
+    const response = await fetch(`${url}${route}`, {
+      headers: { Authorization: "Bearer host-agent-test-token" },
+    });
+    return (await response.json()).settings;
+  }
+  // An older daemon's admission has no paidUsage=1 and gets no field.
+  expect(await readAdmission("/api/installation/settings/admission")).not.toHaveProperty(
+    "paidUsage",
+  );
+  expect(
+    (await readAdmission("/api/installation/settings/admission?paidUsage=1")).paidUsage,
+  ).toEqual(paidUsage);
 });
 
 test("delegated creation resolves a paginated workspace to its working directory", async () => {
