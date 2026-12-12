@@ -472,9 +472,12 @@ function mergeModelAdditions(
   );
 }
 
-/** Kept out of wrapSessionProvider, which is at its complexity limit. */
-function forwardProviderSettling(inner: AgentSession): AgentSession["isProviderSettling"] {
-  return inner.isProviderSettling?.bind(inner);
+function forwardRuntimeChecks(inner: AgentSession) {
+  return {
+    canStopRuntime: inner.canStopRuntime?.bind(inner),
+    getBackgroundWork: inner.getBackgroundWork?.bind(inner),
+    isProviderSettling: inner.isProviderSettling?.bind(inner),
+  };
 }
 
 function forwardPromptFits(inner: AgentSession): AgentSession["assertPromptFits"] {
@@ -533,8 +536,7 @@ export function wrapSessionProvider(provider: AgentProvider, inner: AgentSession
     assertPromptFits: forwardPromptFits(inner),
     detach: inner.detach?.bind(inner),
     historyApplied: inner.historyApplied?.bind(inner),
-    canStopRuntime: inner.canStopRuntime?.bind(inner),
-    isProviderSettling: forwardProviderSettling(inner),
+    ...forwardRuntimeChecks(inner),
     listCommands: inner.listCommands?.bind(inner),
     listBuiltinSkills: inner.listBuiltinSkills?.bind(inner),
     setModel: inner.setModel?.bind(inner),
