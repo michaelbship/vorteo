@@ -231,6 +231,8 @@ export function createFinishSubscriptions(deps: Dependencies): FinishSubscriptio
         },
         activeTurnBehavior: "steer",
         unarchive: false,
+        // The saved subscription notifies again after a restart.
+        replayedAfterRestart: true,
       });
       acknowledgments.push(
         receipt.dispatched.then(() => {

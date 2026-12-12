@@ -8,6 +8,488 @@
 
 The initial baseline is cumulative; older entries do not cover every maintenance commit. Historical version labels are preserved. Paseo release history remains in the [upstream changelog](CHANGELOG.md); the [customizations inventory](docs/vorteo-customizations.md) describes current fork capabilities and limitations.
 
+## 26.12.1006 - 2026-12-10
+
+Image, audio and video cards now share a filename and Download header.
+
+### Media controls
+
+- Show the same download arrow and filename spacing on video and image previews, and highlight interactive controls when hovered.
+
+## 26.12.1005 - 2026-12-10
+
+Image links now open as filename-labelled previews in the conversation. Put image links on consecutive lines to browse them together.
+
+### Images
+
+- Preview and expand linked images, compare adjacent stills with thumbnails, and save the selected original directly from the conversation.
+
+## 26.12.1004 - 2026-12-10
+
+Preview video in the conversation, expand it for a closer look, and return to the thread while it keeps playing.
+
+### Media playback
+
+- Play and scrub audio waveforms, expand inline video and download original files without leaving the thread.
+
+## 26.12.1003 - 2026-12-10
+
+Play audio and video inline and close inactive workspace tabs while preserving drafts and modified files. This release also includes the Host upgrade repair and sidebar changes from the previous release candidates.
+
+### Fixes
+
+- Discovering threads, terminals and pull requests leaves the workspace tab strip alone. Close inactive tabs across panes from the workspace menu.
+- The Subagents card labels its batch cleanup action and shows long lists 24 rows at a time.
+- Workspace cleanup preserves modified remote panels and chats with drafts awaiting loading or migration. Batch archive checks the exact threads included in the confirmation.
+
+### Maintenance
+
+- The Chromium cleanup check now opens the desktop More actions menu.
+
+## 26.12.1002 - 2026-12-10
+
+This release carries forward the upgrade repair, inline media, workspace sidebar and mobile composer changes prepared for the untagged 26.12.1001 candidate. It also fixes browser startup and keeps Factory account selection behind the provider interface.
+
+### Fixes
+
+- Keep Android toast access on Android so browser clients can load their settings and startup components.
+- Keep Factory account selection inside provider routing during server startup.
+
+## 26.12.1001 - 2026-12-10
+
+This release reconciles the installed Lab source with production and adds inline audio and video playback, workspace sidebar actions, and a more compact mobile composer.
+
+### Fixes
+
+- Lab can promote the exact prepared release tree with its existing release notes. A merge that adds other changes still requires its own notes.
+
+- Check upgrade compatibility with installed Host commits and the previous release channels before publishing a release.
+
+### Improvements
+
+- Include the installed Lab source history in the release so existing Hosts can update without losing their changes.
+- Bring the Lab's optional Dev environment controls, Factory Builder recovery and project overview updates into the production source.
+
+### Live tweaks
+
+- Double-clicking a workspace title opens Rename in either sidebar grouping. Clicking a nested menu keeps its own action.
+- Audition workspace clips and question options in place, keep a one-line empty composer, and fit the Android standalone shell to the available window.
+- The plus button on a project folder opens New workspace and places the created workspace in that folder.
+
+## 26.12.1000 - 2026-12-10
+
+Release preparation for 26.12.1000: 26.12.901 plus Host agent cancellation of stuck installs, the Lab build hang fix and cross-installation acceptance receipts for release tagging. 26.12.901 was not tagged.
+
+### Added
+
+- Support cancelling active `lab-update`, `source-upgrade`, and `release-upgrade` jobs through `InstallationManagement` (`management-status` / `management-cancel`) under existing full maintenance delegation with durable receipts, exact revision and digest matching, and cancellation-only authority.
+
+### Fixed
+
+- Prevent Lab self-update build steps (`runLogged`) from wedging indefinitely when a build process exits while an orphan descendant keeps `stdout` open or ignores `SIGTERM` on cancellation/timeout, by draining briefly after exit, signalling the full process group, and escalating to `SIGKILL`.
+- Beta tagging checks for newer preparations immediately before creating the tag and stops if the manifest lacks a calendar version string. Builds can bind another installation’s acceptance to the prepared commit, branch and tree after the final fetch. Standalone receipt verification also checks the selected release branch.
+
+## 26.12.901 - 2026-12-09
+
+Release preparation for 26.12.901: 26.12.900 plus answered open questions moving to the front of the message queue. 26.12.900 was not tagged.
+
+### Changed
+
+- Place answered open questions at the front of the pending message queue (after any in-flight/unresolved delivery, explicit `send_now` item, or earlier queued question answers, and ahead of ordinary queued follow-ups) so answers that cannot steer into an active turn run first as soon as the turn ends.
+
+## 26.12.900 - 2026-12-09
+
+Release preparation for 26.12.900: 26.12.803 plus the New Workspace environment selector fix. 26.12.803 was not tagged.
+
+### Fixed
+
+- Move the 1px selection border onto `ProfileSelectorTile`'s sibling `PressHighlight` button so button-level selection checks (`expectNewWorkspaceHost`) distinguish selected and unselected environment tiles accurately, and update `new-workspace-entry.spec.ts` to match the separated tile container and button DOM structure introduced in PR #884.
+
+## 26.12.803 - 2026-12-08
+
+Release preparation for 26.12.803: the all-in-one production release with everything since stable 26.12.700, including the release upgrade fixes from #852 and #897. 26.12.800 through 26.12.802 were not tagged.
+
+### Fixed
+
+- Make horizontal gaps between all composer bottom-row controls uniform (`spacing[1.5]`) and remove the extra centering and horizontal padding on the profile selector trigger that created excess space to the right of the Add Media button.
+- Render trailing row actions in `ComposerTrackRow` as siblings outside the row `Pressable` so inline `SubagentsTrackRow` items no longer nest `<button>` inside `<button>`.
+- Remove duplicate `send-to-factory` and `make-foreman` menu entries from `buildWorkspaceTabMenuEntries` so agent tab menus no longer log duplicate React key errors.
+
+### Fixes
+
+- Release updates on a Host installed through source updates no longer stop before the safety snapshot with "the histories conflict". The coordinator now fetches the installed commit from its source-update repository before checking and staging the release, and reports Git's own error if it cannot.
+
+### Changed
+
+- Polish the edit queued message surface with composer-matched padding, auto-sizing input height, clickable thumbnails for newly added images, a bottom-left `+` Add images button matching the composer, and no local "Draft saved on this device" footer text or extra spacing above Cancel and Save.
+- Keep existing composer text and attachments visible above the active mobile dictation banner instead of hiding the message area into a blank gap, while still hiding the bottom toolbar behind the banner.
+- Anchor the draggable Live Dev button to its nearest viewport corner so resizing the window preserves its corner position, while migrating previously saved top-left positions.
+- Show sent image attachments in message history as clickable 48×48 thumbnails that open the full-size image lightbox, instead of plain filenames.
+
+### Live tweaks
+
+- Keep non-role standing and scheduled workspaces visible in the project Standing section for Lean Factory projects instead of folding them into Factory where leanTiles omits them.
+
+## 26.12.802 - 2026-12-08
+
+Release preparation for 26.12.802: 26.12.801 plus the profile selector, Live Dev button, dictation, card hover, pinned turn work, tool-call scrolling, terminal reconnect and profile tile click fixes. 26.12.801 was not tagged.
+
+### Changed
+
+- Made the floating Live Dev button draggable via mouse and touch with viewport clamping, smart popover orientation, and persisted position across reloads while preserving tap-to-open.
+- Replaced the circled percent donut chart inside the profile selector (`PresetControls`) with clean text and the associated profile's neutrally colored provider icon.
+- Aligned the mobile composer placeholder's left edge with the visual left edge of the `+` button and centered it vertically between the top edge and the bottom action row.
+- Restored the quota donut chart (`RemainingRing`) in the composer profile selector with the associated profile or provider icon centered inside instead of percentage text.
+- Removed the Host/Dev container environment icon from the profile selector trigger so only the clean quota donut and profile label appear.
+- Matched the profile selector title typography (`fontSize.sm`, `foregroundExtraMuted`) to the sidebar relative-time labels.
+- Pinned the active turn's live expandable work/thinking row at the bottom right above the running turn footer while keeping mid-turn progress notes readable above in chronological order; completed turns and Full display mode preserve chronological order and normal turn collapse.
+- Moved the Live previews count tag back to the right side of the header, directly to the left of the filter and cleanup controls (matching Tasks, Queue, and other cards with right-side counts).
+- Extended interactive card header hover highlights across the full header width (including underneath trailing header action buttons) consistently across Tasks, Journal, Queue, Artifacts, Goal, Open questions, Files, Subagents, Context breakdown, and other cards while keeping static headers non-hoverable and sidebar global cards free of double-highlighting.
+
+### Fixed
+
+- Fixed dictation failure messaging clipping at the bottom edge of `DictationOverlay` by using the compact volume meter, `minHeight` sizing, and balanced vertical spacing.
+- Flattened mobile phone dictation mode into a lower, tighter banner with all dictation controls on the bottom horizontal row instead of a tall 162px overlay with vertically stacked buttons.
+- Marked `RunningCommandTicker` decorative (`aria-hidden`) so screen readers do not read live thinking text twice alongside the timeline, and scoped the `inline-thinking` browser test locator to plugin timeline rows (`[data-plugin-row="true"]`).
+- Buffered terminal keystrokes and pastes in FIFO order while the daemon WebSocket is disconnected or reconnecting (`!isConnected || client.isConnected === false`) and flushed them automatically on reconnect so keystrokes typed right after a disconnect are never silently dropped.
+- Restore click selection across the full body of profile selector tiles on web while keeping nested usage reset controls clickable without nesting `<button>` elements.
+- Fixed `<button> cannot contain a nested <button>` React console errors when opening the profile selector dropdown by moving `ProfileSelectorTile`'s press target to a sibling `PressHighlight` so `AccountUsageDetails`'s reset button no longer nests inside an outer `<button>`.
+- Stopped the expanded tool-call/thinking accordion (`OverviewToolCallGroupView`) and its compact bottom sheet (`OverviewToolCallGroupSheet`) from unconditionally jumping to the bottom on every new row; they now auto-scroll only while the reader is already at the bottom and leave the scroll position untouched while scrolled up reading earlier thinking traces or tool output.
+
+## 26.12.801 - 2026-12-08
+
+Release preparation for 26.12.801: 26.12.800 plus the sidebar update button and Live previews fixes, turn footer spacing, live thinking in the running turn ticker, and the queued-message drop overlay fix. 26.12.800 was not tagged.
+
+### Fixed
+
+- Clamped sidebar upgrade decision buttons to the sidebar width so multi-button update banners wrap cleanly instead of overflowing past the sidebar edge.
+- Lowered Live previews headings, titles, URLs, and icons to match the calm sidebar `foregroundExtraMuted` color.
+- Removed the middot separator in `AssistantTurnFooter` and matched `RunningTurnFooter`'s uniform 12px item spacing and 24px row height across Copy, Fork, elapsed duration, and absolute completion time.
+- Removed `TurnCopyButton`'s 44px layout box inflation inside `AssistantTurnFooter` (preserving touch tap area via `hitSlop`) and aligned `AssistantForkMenu`'s horizontal margins so desktop and touch devices render identically.
+- Reset `FileDropZone` drag state in window capture-phase `drop` and `dragend` listeners (and clamp `dragCounter` at zero on `dragleave`) so dropping media into a nested drop boundary such as the queued message editor (`QueueEditMediaInput`) clears the "Drop files here" overlay immediately instead of leaving it permanently visible.
+
+### Added
+
+- Surface live agent thinking inside the running turn news ticker (`RunningCommandTicker`) alongside running commands, stripping inline Markdown and smoothly streaming appended tokens or sliding trailing thought windows without delete-retype flicker.
+- Skip empty or redacted thought items so the ticker falls back to the latest command instead of going blank.
+
+## 26.12.800 - 2026-12-08
+
+Release preparation for 26.12.800: 26.12.703 plus the turn footer test fixes. 26.12.703 was not tagged.
+
+### Fixed
+
+- Updated the three Playwright turn-footer count assertions in `agent-message-submission.spec.ts` and `turn-collapse.spec.ts` from `getByRole("button", { name: /^Worked for/ })` to `getByText(/^Worked for/)` after PR #866 removed the tap-to-swap button role on `AssistantTurnFooter`.
+- Scoped the rejected-submission alert assertion in `agent-message-submission.spec.ts` to `composer-input-area` so the dev console error alert banner does not cause a strict-mode collision.
+
+## 26.12.703 - 2026-12-07
+
+Release preparation for 26.12.703: 26.12.702 plus the turn footer and Live previews header updates and the test fixes. 26.12.702 was not tagged.
+
+### Changed
+
+- Show assistant turn work duration and absolute completion timestamp simultaneously at the end of each response instead of swapping on hover.
+- Moved the Live previews count badge immediately left of the accordion arrow and restricted the filter and cleanup header buttons to the expanded state.
+
+### Fixed
+
+- Added missing `ActionFooterLeading` and `TriangleAlert` mock exports in `factory-project-actions.test.tsx` and `attachment-summary.test.tsx`.
+- Updated `expectNoCollapsedVisibleComposer` to allow the 28px single-line mobile composer textarea height introduced in PR #856, updated two `composer-whitespace.spec.ts` assertions (alert scoping and 8-line fullscreen trigger draft), and widened the pre-acknowledgement delay in `agent-message-rewind.spec.ts` from 2000ms to 5000ms to prevent CI hover races.
+
+## 26.12.702 - 2026-12-07
+
+Release preparation for 26.12.702: sidebar, Live previews, Open questions links, mobile composer and running command ticker updates, plus the release upgrade fixes prepared as 26.12.701.
+
+### Fixes
+
+- Remove the unused 64 px native bottom-fade clearance on web streams and match the desktop web transcript bottom padding (`16 px`) to the sidebar-to-composer gutter so the Queue card sits cleanly above the messaging card without excess vertical space.
+- Only draw horizontal rules at the bottom of the sidebar where a scrolling region actually overflows adjacent to other content (representing a cut line that content scrolls underneath), eliminating static lines in both the main sidebar and Settings sidebar when nothing is scrolling.
+- Lower sidebar element contrast so Live previews and Open questions headings, Live preview titles, System needs attention, and sidebar action icon buttons all use the standard muted sidebar text color (`foregroundMuted`) at rest.
+
+### Maintenance
+
+- Merge main into the unified sidebar footer branch after the sidebar icon tooltip rules landed.
+
+### Fixed
+
+- Matched bottom-left sidebar section icons (Live previews, Open questions, System needs attention, Maintenance, and Sync) to Dashboard's 14px leading slot size.
+- Extended sidebar section row hover highlights full width across trailing action buttons and count badges.
+
+### Features
+
+- Show a typewriter-style single-line summary of the most recently run command in the running turn activity bar to the right of the elapsed time counter (with matching spacing), rapidly deleting and retyping when each new command runs and respecting reduced-motion preferences.
+- Add direct GitHub pull request and issue link pills with inline GitHub icons to Open Questions cards (including the active workspace PR with title and status when available, plus referenced PRs and issues), make inline `#NNN` and `PR #NNN` mentions clickable in question titles, descriptions, and option copy, and format dense Open Question descriptions into cleaner, spaced paragraphs and bullet lists.
+- Arrange mobile composer action buttons (microphone, queue, and send/stop) horizontally along the bottom-right row with consistent touch button sizing and spacing, start the upper mobile text input at a single line expanding vertically up to a few lines, and hide the Host/Dev environment icon in the profile selector unless horizontal space is wide.
+- Auto-link embedded `http://` and `https://` URLs and Markdown links in user-facing descriptions across Open questions, tool approvals, Journal entries, Goal objectives, Task checklist details, Alerts, Sidebar callouts, and Factory status notes.
+
+### Live tweaks
+
+- Consolidated the bottom footer of desktop and mobile LeftSidebar and SettingsSidebar into one canonical SidebarBottomFooter component with identical spacingInset padding, SidebarInsetContext, SidebarHeightContext, and scroll-cut-line-only horizontal rule behavior.
+- Add a batch cleanup menu button to the Live previews header with options to delete all stopped previews and stop running previews unused for 24+ hours.
+- Tighten Live preview rows to match sidebar workspace density, add a Filter & sort dropdown menu defaulting to newest created, and update agent instructions and skills so live previews always register vivid, human-readable titles.
+- Move header action buttons left of the far-right count badge in GlobalCard headers (Live previews and Open questions), and place Cancel/Back on the far left via ActionFooterLeading across consequential action and destructive confirmation modals.
+- Added icon-matched explanation rows in WorkspaceHoverCard for every sidebar row icon (status, Paused, Scheduled, Protected, Factory, Pinned, open questions, queue, subagents, running services, and task progress), switched Host: full account access hover rows to the monitor-with-key ExecutionEnvironmentIcon, and codified the rule in packages/app/AGENTS.md and docs/design.md.
+- Add a horizontal divider above host update status rows, place a prominent spinner on the right edge of active update rows, and fix the stretched View status button on update notices.
+- Restyled the sidebar System needs attention button as a non-expanding section row matching Live previews and Open questions (left icon, left-aligned muted title, right-aligned count badge, standard hover state) beneath the single scroll cut line.
+
+## 26.12.701 - 2026-12-07
+
+This beta includes the Host release upgrade repair verified against the failed 26.12.700 update.
+
+### Fixes
+
+- Release updates no longer fail with "the histories conflict" after a Host source update. When the release already holds every installed code change, differences in release notes, note fragments and version fields no longer block it.
+- Combined source updates keep the key order of `package.json` and `package-lock.json`, so they no longer leave a reordered lockfile that conflicts with the next release.
+
+## 26.12.700 - 2026-12-07
+
+Release preparation for 26.12.700: 26.12.602 plus the multi-segment reply fix. 26.12.600, 26.12.601 and 26.12.602 were not tagged.
+
+### Fixes
+
+- Preserve unique row IDs for multi-segment streaming assistant messages across page reload, cached timeline paint, canonical replacement, and forward catch-up so live updates neither trigger duplicate React keys nor get dropped on flush.
+
+## 26.12.602 - 2026-12-06
+
+Release preparation for 26.12.602: 26.12.601 plus text selection in Open Questions cards.
+
+### Live tweaks
+
+- Allow selecting text and preview URLs inside Open Questions cards, option descriptions, answered summaries, and approval details while keeping interactive buttons and checkboxes non-selectable.
+
+## 26.12.601 - 2026-12-06
+
+Release preparation for 26.12.601: 26.12.600 plus the turn-collapse fix. 26.12.600 was not tagged.
+
+### Fixes
+
+- Fold continuous multi-line and long in-turn assistant commentary behind the turn summary while keeping wakeup-triggered and idle-yielded replies visible across multi-wakeup turns.
+
+## 26.12.600 - 2026-12-06
+
+Release preparation for 26.12.600: owner question deletion, live preview thumbnails, Lean Factory triage, provider policy, Scout and Floor Board, and live console fixes.
+
+### Live tweaks
+
+- Add the read-only Scout forensics role and charter, enforce non-blocking factory-floor foreman discipline in the Lean Lead charter, add owner-only factory.lean.reprioritize queue ordering, and upgrade Lean overview to the shared kanban Floor Board with machine badges, clickable runner chips, and unified open project questions.
+- Keep Artifacts gallery mode at two columns at narrow sidebar widths
+- feat(previews): add optional live preview row thumbnails and open-workspace arrow
+- ui(open-questions): match media gallery modal size to expanded open questions sheet
+- ui(sidebar): use surfaceSidebarHover for sidebar ghost buttons and option rows via SidebarSurfaceContext
+- Use BrushCleaning icon for Clear artifacts toolbar button
+- feat(open-questions): add lower-right delete button with confirmation modal
+- Add non-clickable full-row hover highlight to question option rows
+- fix(sidebar): keep top workspace section at >=25% height across dragged global cards
+- Overlay artifact title and type on a full-width shaded bottom bar and move stars to upper left
+- ui(sidebar): add vertical padding to All Factories hover block and document multi-line hover padding
+- Preserve substantive and wakeup-separated assistant replies across background task notifications and multi-wakeup continuations in live streaming and post-reload hydration.
+- Use BrushCleaning sweep icon to clear individual artifacts
+- Fix web notification click handler fallback for missing addEventListener, un-nest open-file button in ExpandableBadge, fix DOM prop and string subtitle warnings, forward uncaught browser errors to Metro live-dev logs, add live-dev console-errors CLI and status summary, and document automatic Lab console self-healing.
+- ui(sidebar): align row hover fills on surfaceSidebarHover and document token contract
+- Use trash icon for per-artifact remove button
+- ui(previews): redesign live preview rows as borderless 2-line sidebar rows (Option A)
+- Match sidebar accordion hover margins and expand button to workspace rows, and wire Live Previews start/stop/delete buttons
+- ui(previews): confirm before deleting a live preview from the sidebar
+- Honor configured providers.reviewer and providers.acceptance across Host issue gates, delivery Host gate, dedicated security review, and macOS Codex confinement, and fail fast with actionable diagnostics when issueGates declare an unprovisioned boundary.
+- ui(button): use solid borderless primary and secondary button fills across app and Factory overview
+- Add embedded multi-image option previews and full-screen gallery lightbox with direct option selection to Open Questions (plus inline conversation rendering with bottom-dock deduplication); rename Previews to Artifacts keeping 5-star ratings and adding quick/agent clearing plus pinned live-preview recovery rows; add global Live Previews accordion above Open Questions in the left sidebar.
+- Keep sidebar footer sections edge-to-edge when collapsed and expanded
+- Add expanded Open Questions focus modal with search, filters, outline rail, and stacked gallery support
+- Fix question-media ask-retry conflict detection using SHA-256 content hashes and roll back newly frozen question-media directories when an ask or update fails (plus remove retired media on updates).
+- Pin the Artifacts filter input, compact Thread/Workspace and Newest/Rated pills, small-thumbnails vs full-width-cards layout toggle, and Clear control inside TaskCard's fixed header so it stays on top while scrolling.
+- Condense Artifacts toolbar into one line with filter menu, tooltips, clear modal, and Live Preview icon controls
+- Replace bulky double-row SegmentedControl pills in Artifacts with a compact single-row pill rail (Thread/Workspace and Newest/Top rated), preserve distinct live-preview URL lineages on the same origin, and include standalone shared live preview URLs in the global Live previews sidebar accordion.
+- Scope live preview row matching by lineage and workspace to preserve same-origin siblings
+- Clone foreign question-media IDs into independent per-question directories so updating one question never deletes assets referenced by another, and serialize option media freezing so failed siblings never race with rollback cleanup.
+- Let resized right-hand column cards expand into unused space when other cards fit or are collapsed, size a lone open card automatically without a resize handle, and require the 6px drag threshold on web card-height handles so slight clicks do not lock card heights.
+- Workspace rows expose separate navigation and action controls on web. During web development sessions, console errors offer an editable troubleshooting workspace draft.
+
+### Fixes
+
+- The collapsed Live previews row fills the sidebar from edge to edge. Its highlight covers the full space between the divider lines.
+- Restore attachment-summary test coverage after the Live previews icon changed.
+- Retry delivering restart-drain warnings when a running provider initially reports steering unavailable (such as Antigravity mid-wire-prompt), so long turns receive the pause warning as soon as they enter a steerable boundary.
+- Clear composer draft text synchronously on submit and read the live editor buffer on send failure so a fast rejection during a brief Host pause never duplicates the prompt.
+- Read fresh turn liveness on queue Send now and allow unpaused queues to deliver Send now across rapid turn transitions instead of failing with an active-turn mismatch error.
+- The sidebar status browser test can load the open-question and offline icons on a fresh CI runner.
+- Install progress, open decisions and sidebar warnings stay visible when you open Settings.
+- Settings show up and down carets beside expandable sections and group the controls under their heading.
+- Sidebar install notices fit their contents and open the full installation status from View status.
+- Removed the recurring worktree setup notice from Git projects. Optional setup commands are available in Project Settings.
+- Automatic stall reviews recognize rate-limit errors across providers. Eligible unfinished work can resume on the next minute tick after a reported cooldown.
+- Child agent messages and finish notifications no longer cancel a coordinator's running turn when it cannot take them mid-turn, which on Antigravity is most of the time. They wait for the turn to end.
+- Queued owner messages go first at each turn boundary, alternating with waiting child messages, so busy builders can no longer starve a coordinator's queue for hours.
+- The queue header says "Sends when this turn ends" while the agent is working.
+- A child message waiting for a coordinator's turn no longer replaces that turn after 15 minutes. It waits for the turn to end, so long coordinator turns are never cut off and queued owner messages keep their place ahead of it.
+- A worker message that sets the coordinator's mode still lets queued owner messages go first when the coordinator is between turns.
+- A worker message that sets the coordinator's session mode is treated like an interrupt and is never held back, so it cannot deadlock a coordinator waiting for it.
+- Lean Factory paused cleanup now settles already-closed legacy local runner records and stale held claims, deadlines, and pending events for GitHub-closed issues after a repository transitions to machine coordination, while preserving remote branches, runner workspaces, foreign custody, and unrelated sessions.
+- Operational Factory Lead reply capture now accepts a single trailing fenced or standalone JSON decision object (failing closed in bounded time on brace-heavy or fence-heavy malformed replies and multi-decision ambiguity), clarifies the tool-less Lead decision schema in its brief, and replaces infinite invalid-reply reconcile loops with bounded turn-bound correction prompts.
+- An explicit interrupt now reaches a busy thread even while earlier child messages wait for its turn to end, and a completion wait no longer stalls on messages sent after it began.
+- A finish notification still waiting for its coordinator's turn when the daemon stops is delivered once after restart, with the child's final report, instead of being sent twice or reported as "not running".
+- Show a project's Factory in the sidebar even before it has a workspace.
+- A child message that defers while newer messages are already waiting keeps retrying and keeps its place in line.
+- Steady child traffic can no longer postpone a deferred agent message indefinitely, and a later message never overtakes an earlier deferred one when they request different session modes.
+- A Gemini model-capacity warning in Antigravity now ends the turn as a provider failure. Threads with unfinished work remain eligible for their next automatic stall review.
+- Child agent messages to one thread are always delivered in the order they were sent, even when some wait for the running turn and others arrive meanwhile. Explicit interrupts may still go first.
+
+### Maintenance
+
+- Ordinary steer dispatch calls the agent manager exactly as upstream does; only deferring agent messages pass the new fallback argument.
+
+### Documentation
+
+- A living guide records which providers, models and reasoning levels suit coordinator, builder and reviewer roles, with dated findings.
+- The model guide is a descriptive reference, so the build role can merge it and agents can keep it current without an instruction review. The agent guidance that points to it ships separately.
+- The model guide refers to the build role instead of a named coordinator thread.
+- Clarified how Host threads deliver interface edits directly on a Lab installation.
+
+### Features
+
+- Lean Factory can now run opt-in scheduled backlog triage on the primary Host, auto-labeling qualified trusted-author issues with `factory:ready` while routing third-party contributor or ambiguous issues to an owner confirmation question first.
+
+### Interface
+
+- Lab settings report which interface the tab loaded. After owner sign-in or temporary fallback, the current route automatically reloads when its live interface is ready. Web exports include the same page-status control as the development server.
+
+## Unreleased - 2026-12-03
+
+- Provider profiles, project settings, plugin settings, and keyboard shortcuts open in dialogs over Settings. Long forms scroll between the title and save controls. Closing a project or plugin dialog returns to its settings section, including when the item was opened from the full list.
+
+- Add provider now includes missing providers. Copy gives you the shell install command for each built-in CLI.
+- Projects can allow an enrolled secondary Host to build trusted ready issues while the primary is offline. Sensitive plans still require approval, and the primary reviews the published changes.
+- After provider reconnection succeeds, Done is the primary action.
+
+## 26.12.200 - 2026-12-02
+
+### Factory updates
+
+- The managed Codex launcher recognizes the verified macOS build. Pausing a live Lean project can recover an existing lease after verifying the exact GitHub comment and its author.
+
+### Fixes
+
+- Fetch OpenCode model and agent catalogs without loading the Paseo session bridge plugin, avoiding plugin dependency installation during catalog refresh. Session servers retain the bridge and user OpenCode configuration remains intact. Forced catalog refresh also retires the session generation so subsequent sessions pick up provider and configuration changes. Cold bridge session creation gets a bounded two-minute allowance while plugin dependencies are absent; warm and undecorated sessions retain the thirty-second budget.
+- Allow workspace pane remount browser tests three minutes so cold OpenCode bridge startup can finish within its existing two-minute budget.
+- Wait for the workspace sidebar save to settle before measuring Command Center file search layout stability.
+- Defer reattachment of local Lean Factory `lead` Builders during `runtime.recover()` when their lease was released by `pause-all`, keeping `builderIngress` closed until normal re-claim re-acquires the lease and `verifyPausedLeadContinuity` (plus `verifyBuilderRestore` immediately before ingress registration) proves continuity of the original claim attempt, runner, branch head, private plan, and go approval before reattaching and consuming the saved reply once.
+- Isolate per-issue `runtime.recover()` failures in `createLeanBootstrap` so one issue that cannot recover detaches cleanly and logs a warning without stalling recovery and reconciliation of other issues.
+- Accept a standalone `FACTORY BUILDER PLAN` or `FACTORY BUILDER READY` line after summary prose (including CRLF line endings) in `builder-runtime.ts`, scanning line offsets directly so UTF-8 payload byte limits apply to the exact unnormalized slice and failing closed on any repeated or mixed structured header lines, trailing text after the JSON payload, or oversized payloads.
+- Record created live Lean Factory lease comment identities in `recordLiveIssueComment` so live projects pause and release leases cleanly without failing `cleanupPending`.
+- Strictly resolve pre-existing unrecorded held live lease comments during `releasePausedLease` by verifying the trusted authenticated GitHub author, exact issue URL, exact active lease body, and uniqueness (failing closed on missing, mismatched, ambiguous, or rehearsal-sentinel entries).
+- Discover the fixed macOS ChatGPT Codex binary path independently in `findDefaultCodexBinary` and accept exact verified Codex build `0.169.0-alpha.11.1` alongside `0.162.1` for confined Lean Factory sessions.
+- Lean Factory can verify submitted Git changes on Windows using an isolated, empty global Git configuration.
+- Moved the mobile maintenance status bar below the top mobile toolbar (`CompactHeader` and mobile `ScreenHeader`) and styled it with the active theme's workspace backdrop, accent tint, hairline dividers, and overdue warning tint, while surfacing `past deadline` in both the mobile bar and sidebar row when a turn hold passes its deadline.
+- Fixed the mobile draft composer layout where pre-submit draft tabs reserved 40% of the viewport for an empty conversation stream and fixed-height inline profile controls pushed the message input below the bottom of the screen. Draft tabs now use full available viewport height before submission and shrink the inline environment, account, and profile chooser ahead of the message input on short mobile viewports.
+- Prevented Antigravity turns sleeping on one-shot `schedule` timers from blocking installation updates indefinitely: `schedule` timers no longer keep a settled turn open, ACP steering can now wake an in-flight prompt sleeping solely on non-qualifying timer tools so restart-drain warnings reach the agent, and `AgentManager` records a visible timeline warning when a provider declines restart-drain steering.
+- The Lean delivery tests use platform-appropriate custody checks and a consistent Git executable. Archived Claude session fixtures include their working directories. The plugin WebSocket test supplies its fixture token reader through daemon startup.
+- The modeled cost total now says it covers all recorded threads. A selected range shows the cost observed during that range, and partial totals say how many environments or hours reported.
+- Counters titled today show as unavailable once their latest sample is from an earlier UTC day.
+- Remove the pinned `@anthropic-ai/claude-code` dependency from `@getpaseo/server` and drop managed packaged-CLI enforcement so daemons, the installation coordinator, and the durable session host resolve `claude` from `PATH` (including `~/.local/bin` fallback directories) like every other provider.
+- Reuse `servicePath` in `scripts/install-execution-host.mjs` so legacy macOS Host daemon and coordinator launchd jobs include `~/.local/bin` and the owner's `PATH`.
+- Unpin `PASEO_CLAUDE_PACKAGE` in `docker/base/Dockerfile` so new Dev images install current Claude Code instead of a stale `2.1.246` pin.
+- Prune `@anthropic-ai/claude-agent-sdk`'s unused ~220 MB bundled per-platform `claude` binaries in installer release builds and Dev Docker images/releases, matching `packages/desktop/scripts/after-pack.js`.
+- Paused automatic queued delivery when an account or scoped model bucket hits quota, requeued unproductive quota refusals before tool progress to the front of the queue without false delivery errors (refusing at the 100-item capacity cap rather than exceeding `QueueSnapshotSchema`), allowed explicit **Send now** overrides, and cleared interrupted `error` lifecycles on auto-resume, **Send now**, account switch, or post-reset queue drain recovery (including opted-out, exhausted-retry, or auto-resume-disabled threads).
+- Matched queue history reconciliation against each submission's active `clientMessageId` so retried queue messages never overwrite earlier rejected attempts.
+- Preserved overdue `nextRunAt` on quota-held heartbeats and schedules (clearing stale quota holds on pause, resume, or cadence/config updates) so missed ticks run one coalesced catch-up turn after recovery, staggered behind queued user messages; stopped blocked-work reviews from claiming rungs or spending cap slots on pre-turn quota blocks while releasing cap slots if a started review stops on quota.
+- Used live in-memory agent `usageLimitHold` state over stale cached storage records while async snapshot persistence catches up during queue admission, hold resumption, resume action handling, and quota team pause reconciliation.
+- Cold and stale agent directory syncs now paginate in 15-agent pages instead of requesting an unpaginated full-directory snapshot frame, preventing oversized responses from blocking WebSocket heartbeats and causing reconnect loops over Wi-Fi.
+- Tapping the sidebar sync retry button now shows an immediate spinner, reconnects an offline sidebar host (bypassing probe backoff) before retrying sync, and reports the outcome.
+- Flattened the `update_questions` and `update_checklist` MCP input schemas so Antigravity and other providers with strict function-declaration schemas load both tools cleanly while preserving strict Zod validation inside both handlers.
+- Added concise phase-transition progress narration guidance to daemon-owned launch instructions and documented live MCP verification requirements for provider integrations in `docs/providers.md`.
+- When a private follow-ups read finds the owner session expired, the panel clears the findings at once and Unlock appears, even while another owner action is running, and unlocking again reloads them.
+- Managed Dev refuses Lean Factory activation before saving a repository claim that would block the Host.
+- The app loads the Lean setup contract from shared source. Spanish and Simplified Chinese now include the Lean setup and overview text.
+- The CLI registers the Factory machine identity command without loading the daemon.
+- Lean Factory holds Host delivery when a settings-only change edits the release recipe or its list of recipe files. Moving the repository baseline cannot bypass the history check.
+- Lean Factory verifies the private Host directory behind a Delivery artifact link and holds an unfinished release if that directory cannot be verified after a restart.
+- Factory keeps pause cleanup pending while it lacks authority to release an owned issue lease.
+- Hosted startup reserves managed orphans for operator recovery when their saved Factory launch and original Host can be verified.
+- The session Host saves Factory close evidence when a provider stops successfully on a graceful shutdown retry.
+- The session Host retries saving Factory runner close evidence during graceful shutdown.
+- Revoke Hub execution authority before awaiting Factory shutdown so a pending create cannot register an owned agent after shutdown begins.
+- Configure managed account resolution inside the provider runtime, keeping generic daemon startup independent of individual providers.
+- Factory and worker teams can select a Claude account for a preset when only another model family has exhausted its quota. Shared limits and account holds still apply. An exhausted limit that names both a model and a surface stays binding regardless of report order.
+- The Factory turn-on and turn-off confirmation opens in production builds. The React Compiler had cached its first empty render, so choosing Turn on Lean Factory… closed the menu and showed nothing.
+- The confirmation suggests the repository from the project's folder on the server it targets. Before, it used the folder on the app's own local daemon, so a Host project opened from an app whose local daemon is Dev sent a blank path, and the Host answered with its own working directory's remote. A blank folder now makes no lookup and leaves the field for manual entry.
+- Recognize private Factory runner paths on Windows after a restart when a saved path uses different letter case.
+- Keep the daemon and ordinary agents available when Lean Factory cannot recover its runner identities. Log the failure and disable Lean for that daemon process.
+- Factory reports pending runner cleanup on paused projects and retains the drain when stopping fails.
+- Share one GitHub write allowance between Lean Factory API mutations and Git pushes. Offline machines retain their share, and writes wait for verified viewer and roster information.
+- Continue draining or resuming the other Factory projects when one Lean project cannot stop or resume. The affected project stays paused and retains its drain for retry.
+- Attempt runner cleanup even after a stop error and retain the lease if a launched runner’s stop cannot be verified.
+- Keep the owner view and rehearsal loop available when the observation history cannot be read or written.
+- Factory can retry paused runner cleanup after losing the close reply, a failed close ledger write, or failing to release the issue lease.
+- A manual Factory pause survives failed cleanup and keeps the project paused when the installation resumes.
+- Saved Antigravity profiles using legacy model effort suffixes (such as `gemini-4-neon-xhigh`) now resolve cleanly to the base catalog model for display and preserve their Antigravity legacy suffix-implied effort when no separate reasoning level is stored, while keeping explicit thinking choices authoritative, leaving non-Antigravity aliases untouched, and hiding the empty Thinking selector on `Orchestrator (Neon)` and other fixed-budget models (unless a stale saved level needs resetting to `Model default`).
+- Composer slash-command loading now deduplicates colliding command and skill names on both the daemon and app boundaries so Antigravity built-in commands no longer trigger duplicate key errors alongside same-named local skills.
+- Switching between wide and compact layouts, opening Settings on a phone, or moving between workspaces no longer reloads the page you are on: the composer, its draft and a plugin's open page stay as they were (#720).
+
+### Maintenance
+
+- Integrated the repaired Lean Factory candidate with quota safety, provider discovery and mobile update monitoring.
+- Cover pause refusal for an owned lease during a Factory dry run.
+- Run the installer tests on pull requests that change installer code or the installer CI job.
+- Distinguish image IDs from manifest digests and report the exit code or signal when container inspection fails.
+- Factory rechecks a Host runner's permitted mode when the daemon retries a mode change after reconnecting a stale provider session.
+- During review rehearsal, Factory may create only the assigned issue branch at the base commit recorded in its pending claim.
+- The installer inventory reports container binds, volumes, tmpfs, network mode and published ports.
+- The lean Factory reconcile loop can take a labeled issue through a pinned merge in a simulated repository. The merge gate requires checks, review and acceptance on the same commit and verifies the recorded approval before completing an interrupted merge.
+- Added lean Factory adapters for GitHub intake, isolated worktrees, review decisions and deadline alerts. A private scratch issue passed the intake trust check. A same-account review requires a fresh session and recorded reasons each alternative account was unavailable.
+- The lean Factory merged a private scratch pull request after a hosted check, independent review and separate Lead acceptance on the same commit. The Builder needed one-time permissions to commit, push and open the pull request.
+- Added Factory adapters for a fixed primary, signed issue claims and single-use heavy batch receipts. The claim ref can change hands without moving a pull request's reviewed commit.
+- A development daemon claimed a private scratch issue, opened a Builder and resumed that Builder after a daemon restart. The plan reader now accepts a closing paragraph after the planned files.
+- Added the lean Factory mode's frozen contracts: the daemon-side types and ports every lean workstream builds against, the `.github/vorteo-factory.json` configuration schema with its release recipe, release and activity records, and the `factory.lean.*` RPC definitions. Nothing serves or calls them yet, so behavior is unchanged.
+- Enrolled Host installations can claim issues while intake, acceptance, merge and delivery remain with the primary.
+- Factory can start and recover a confined Host Builder using the selected installation account. A revoked account or an unsafe provider configuration prevents the session from opening. Host delivery uses the project's private checkout and records release evidence in daemon state.
+- Added the Lean Factory delivery executor: a daemon state machine that ships betas, promotions and rollbacks from the accepted commit's recipe without opening an agent session. Each run works through the release number report, the recipe's gates for its tier, the deploy step and the verify step, with a receipt for each. A failed gate stops the run before anything deploys. It survives a daemon restart in any state and never repeats a deploy on its own; a step whose outcome was lost waits for the owner to verify, rerun or abandon it. A promotion needs the owner's recorded approval of that exact beta, and Host steps need the merge gate's record for that commit. Release values reach commands only as environment variables, and step output stays out of the ledger. A failed beta is recorded as a failed release event, delivered releases carry their gate results, and callers can supply release notes before the deploy, which otherwise lists the batch's pull request titles. Nothing calls it yet, so behaviour is unchanged.
+- Each deploy is bracketed by the default branch's head before and after. Every commit that landed in between must touch only the recipe's declared release records, or the run fails verification and names the offending commits. After verification, Factory commits only the rows its release tools appended to those records. It pushes them fast-forward only and records the commit on the delivery receipt. The daemon prepares a delivery worktree from a private object pool in its own home, named by the settings, with links beside it that must point at exactly their configured directories. It builds the pool in a staging folder and renames it into place, talks only to the project's origin, never runs Git in the owner's checkout, and refuses any existing path or link it did not create. It detaches at the commit to run, installs dependencies only for betas and only when the lockfile changed, and tags betas locally when the recipe names a prefix. When the recipe declares its frozen artifacts, the daemon reads each one itself, executing nothing and following no symlink. It hashes every file and records every symlink by name and target, along with where the artifact's dependency link resolves and that directory's installed lockfile. A beta records this at verification. Every promotion and rollback compares it before deploying and again at verification, and is refused when the evidence is missing, the bytes changed or the dependencies changed. The digest is an unambiguous list of typed entries that includes empty directories. Special files are refused, every file is read only through a handle that is the inode the listing saw, and a directory replaced during the read refuses the evidence. Dependency evidence counts only when the link resolves to the Factory's own delivery checkout. Dependencies are detected, not frozen. A beta is also refused when its next version or release number already exists in the release tools' local records but not on the origin. The daemon records when it attempted the beta notice before handing it to the sender. A project may declare tag patterns to import and publish. The checkout imports matching origin tags without ever overwriting a local one. After a verified production promotion it publishes exactly the matching tags the release tool created during that run, atomically and without force. It never publishes milestone tags or moves a tag, and a refused push leaves the release delivered with the reason recorded. An owner pause cancels any beta that has not deployed and has nothing running.
+- Added Host and Dev container step adapters. Each runs a step in its own session with output in a private file, so a deploy keeps running if the daemon stops. They record the process id and never signal it, and run only in a checkout verified to be at the commit the run prepared. Promotions and rollbacks prepare at the current default branch, which needs its own merge gate record.
+- Mira's draft settings install dependencies with `npm ci --ignore-scripts`, after a disposable trial showed its typecheck, core tests and wrangler dry runs pass without install scripts.
+- Added a draft Lean Factory configuration for Mira that wraps its existing ship and rollback tools and verifies releases the way Mira's release tool does.
+- The standalone Lean Factory can publish a Builder's approved file changes to its issue branch and open its pull request. The daemon checks the expected branch head and records the publication so it can recover an interrupted attempt.
+- The fixed primary uses the worker account picker. When the Builder and Reviewer use the same provider, Builder starts must leave ten percentage points of quota above the usual floor.
+
+### Improved
+
+- Flattened `respond_to_permission.response` into a union-free flat MCP input schema with `Object.hasOwn`-guarded cross-variant field stripping and canonical `AgentPermissionResponseSchema.safeParse` validation, eliminating the last `oneOf` in the `paseo` MCP catalog.
+- Removed top-level nullable `anyOf` unions from `update_checklist` (`mutation` and `mutations`) while still accepting `null` for omitted fields and rejecting unknown keys, and trimmed duplicated prose and verbose field labels so `update_checklist` drops from `6,683 B` to `3,136 B` and loads in full-catalog Antigravity sessions.
+- Trimmed duplicated system-prompt prose and repeated boilerplate across `update_questions`, `append_journal`, `get_checklist`, `update_thread_goal`, `pause_goal`, `publish_preview`, `get_preview_feedback`, all 17 `browser_*` tools, `create_workspace`, `switch_agent_profile`, `create_agent`, `request_lead_launch`, `read_task_owner_evidence`, and `list_profiles`, reducing serialized MCP tool description overhead across the 77-tool catalog by 52.3% (`20,242 B` to `9,657 B`) and total serialized catalog size by 19.3% (`59,065 B` to `47,684 B`) without altering wire schemas or security rules.
+- Added full-catalog MCP schema invariants (`type === "object"`, zero `oneOf`, nullable-only `anyOf`, `< 4,096 B` UTF-8 serialized per tool) and regression tests for `respond_to_permission` and `update_checklist` in `mcp-server.test.ts`.
+
+### Improvements
+
+- Review deliveries, clicks and complaints across newsletter issues. Select an issue for its own report and see eligible audience counts by interest and signup site.
+- See how many Mira room joins came through a tagged campaign link during the UTC day. Distinct anonymous browser counts appear when the source data is complete.
+- The Dashboard groups every collected metric by project. One toolbar filters by project, environment, time range and metric name, and a single line collects sources that need attention. Searching "newsletter" finds the Terran Almanac portfolio.
+- The dashboard opens with installation totals. Expand the details to explore charts by execution environment, workspace or thread.
+- The installation dashboard can collect aggregate delivery and engagement metrics for a configured Brevo campaign. Missing metrics appear as gaps.
+- Dashboard filters now sit in the page header as compact dropdowns beside the search field and stay in place while the dashboard scrolls. When the page is too narrow to hold them beside the title, including on phones, they sit in a fixed row under it.
+- While a restart or update runs, the bottom of the sidebar, and on phones a line above the page, says what is happening, how long it has run and whether your messages are held; it opens Settings, System at the operation (#720).
+- Settings, System shows each running operation's step, elapsed time, what a turn hold waits for and whether it is overdue, and Health no longer says "All good" while your messages are held (#720).
+- A message sent while a turn runs now says it is queued and sends when the turn finishes, and the Queue card opens so you can edit it or send it now (#720).
+- A message the daemon refuses during a restart hold now says it was not sent because of the update, names what the hold waits for, keeps your draft and links to the progress; other send failures are unchanged (#720).
+- Keep recent rehearsal decisions readable after restart and scope lease comments to their assigned issue.
+- Pause verified local issue runners and release confirmed leases. Recheck the selected project mode and repository settings before resuming.
+- Factory owners can generate a project signing key, inspect its public identity and rotate it after enrolling the replacement.
+- Factory can exchange signed heavy test results through GitHub without changing a pull request's head.
+
+### Features
+
+- The dashboard opens with workflow totals across environments, shows which environments reported, and keeps shared and campaign metrics labeled by data source.
+- Added structured Antigravity ACP quota refusal classification and reset-duration parsing alongside `antigravityModelGroup` tagging (`gemini` and `third_party`) so exhausted Antigravity model buckets block only matching models while `orchestrator` and unknown models check conservatively across all buckets.
+- Added `AccountQuotaGate` to track live quota stops, unreleased thread holds, and non-blocking cached telemetry via `peekCachedUsage()` across queued user messages, schedules and heartbeats, blocked-work reviews, and checklist condition wakes.
+- Updated held-thread UI and queue headers to display `Waiting for quota`, include waiting queued message counts in the quota notice, and offer **Switch account** when in-thread profile switching is supported.
+- When Lean Factory's private Acceptance session accepts a reviewed commit, it can keep one short private follow-up about an unrelated finding. The installation owner reads it in the Lean overview's Private follow-ups panel after unlocking installation owner controls on the Host. The push, sent only to devices registered for push notifications, names no finding, and nothing is filed publicly.
+- Installation owners can inspect a Lean delivery recipe and approve its exact revision and protected files from the project's Releases screen. Intentional recipe changes require a new review.
+- Owners can approve a recipe change after another commit lands, including a change to an already declared executable release script. Intervening code still requires its own merge evidence.
+- Owner apps that ask can now see what a Host or Dev restart is doing and for how long: its step (awaiting approval, waiting to start, preparing the update, waiting for idle agents, holding for running turns, restarting, and the result), when it started and finished, when the hold closed admission and was released, when its deadline falls, and how long each blocking thread has held it, with that thread's current turn start. Coordinator and supervisor maintenance report their start, step and finish too.
+- A message the app sends while a restart hold refuses it now carries a `restart_hold` code, so the composer can say why.
+- When a hold an agent requested passes its deadline, the job says the requesting agent was not notified. Nothing is sent into its thread.
+- See production, release history, and open managed previews in the Lean Factory overview. Confirm promotion or rollback of a specific release from the managed Host.
+- Run `vorteo factory setup` from a GitHub checkout to register the project and see which owner approval is next. Rerun it after merging the repository policy or turning on Lean Factory.
+- The project menu offers Turn on Lean Factory for a project on this installation's Host when the Host supports it and Factory is off for that project; a project saved off in Lean offers only that action. It names the project, the Host and the GitHub repository, says that Builders start only when the repository's Factory settings place runners on the Host and then run repository code on the Host Mac as its daemon's user, not on the device showing the page, and turns Lean on only after you confirm. Afterwards the menu shows whether Lean Factory is on or paused, with Pause, Resume and Turn off beside it. Dev projects keep the ordinary Turn on Factory, a daemon the desktop app runs offers Lean with copy naming that computer, and any other app opened outside the installation says Lean must be turned on from it.
+- Account selection reports the quota and capacity evidence for each candidate. Callers can require a measured account, reserve quota for later work or prefer a reviewer on a different account from its builder.
+
 ## Unreleased - 2026-11-29
 
 ### Maintenance

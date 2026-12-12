@@ -62,7 +62,7 @@ export function SidebarSyncNotice({ compact = false }: { compact?: boolean }) {
           {busy ? (
             <Spinner size={16} uniProps={iconColor} />
           ) : (
-            <OfflineIcon size={18} uniProps={iconColor} />
+            <OfflineIcon size={14} uniProps={iconColor} />
           )}
           {!compact && (
             <View style={styles.copy}>

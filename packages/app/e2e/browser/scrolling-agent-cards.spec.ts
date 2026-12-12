@@ -15,9 +15,6 @@ import { seedMockAgentWorkspace, openAgentRoute } from "../support/helpers/mock-
 import { expectAgentTabActive } from "../support/helpers/launcher";
 import { connectDaemonClient } from "../support/helpers/daemon-client-loader";
 
-// This spec handles the "Set up worktree scripts" notice itself.
-test.use({ dismissWorktreeSetupCallout: false });
-
 async function verifyGoalPauseHelp(page: Page, goalCard: Locator, width: number) {
   const pauseGoal = goalCard.getByRole("button", {
     name: "Pause goal",
@@ -358,9 +355,6 @@ test("agents, tasks, plugin pills, queue and goals share the scrolling footer", 
     await client.patchDaemonConfig({ pluginsEnabled: true });
     await client.installDirectoryPlugin(pluginDirectory);
     await openAgentRoute(page, agent);
-    // This fixture has no setup scripts. Dismiss its actionable notice before
-    // exercising the cards beneath the floating notification stack.
-    await page.getByTestId(/^worktree-setup-callout-.*-dismiss$/).click();
     // Supporting cards are portaled into the workspace dock, outside the message panel.
     const stack = page.locator("body");
     await expect(stack.getByTestId("agent-journal-card")).toHaveCount(0);
@@ -777,7 +771,6 @@ test("manual checklist controls preserve drafts and report conflicts at 1400px",
   });
   try {
     await openAgentRoute(page, agent);
-    await page.getByTestId(/^worktree-setup-callout-.*-dismiss$/).click();
     await revealSupportingCards(page, 1400);
     await expect(page.getByTestId("agent-task-progress-card")).not.toBeAttached();
     await client.mutateAgentChecklist(agent.agentId, {

@@ -1,10 +1,9 @@
-import { useCallback, useContext, useEffect, useMemo, useState } from "react";
+import { useCallback, useContext, useEffect, useState } from "react";
 import type { ReactNode } from "react";
 import { View } from "react-native";
-import { StyleSheet } from "react-native-unistyles";
-import { isWeb } from "@/constants/platform";
+
 import { settingsStyles } from "@/styles/settings";
-import { SettingsRowHeader } from "./row-header";
+import { SettingsDisclosure } from "./disclosure";
 import { isFreshReveal, SettingsRevealContext } from "./reveal-context";
 
 interface SettingsAdvancedGroupProps {
@@ -73,41 +72,19 @@ export function SettingsAdvancedGroup({
   useEffect(() => {
     if (expanded) setEverOpened(true);
   }, [expanded]);
-  const bodyStyle = useMemo(() => [styles.body, !expanded && styles.hidden], [expanded]);
-  const accessibilityState = useMemo(() => ({ expanded }), [expanded]);
-  // React Native Web does not map `accessibilityState.expanded` to `aria-expanded`.
-  const webExpandedProps = useMemo(
-    () => (isWeb ? ({ "aria-expanded": expanded } as const) : null),
-    [expanded],
-  );
   return (
-    // Open, the last revealed section's own margin ends the group.
-    <View style={expanded ? undefined : settingsStyles.section} testID={testID}>
+    <View style={settingsStyles.section} testID={testID}>
       <View style={settingsStyles.card}>
-        <SettingsRowHeader
+        <SettingsDisclosure
           label={title}
-          onPress={toggle}
           expanded={expanded}
-          accessibilityState={accessibilityState}
-          webAccessibilityProps={webExpandedProps}
+          onToggle={toggle}
+          retainBody={everOpened}
           testID={`${testID}-toggle`}
-        />
-      </View>
-      {expanded || everOpened ? (
-        <View
-          style={bodyStyle}
-          aria-hidden={!expanded}
-          importantForAccessibility={expanded ? "auto" : "no-hide-descendants"}
         >
           {children}
-        </View>
-      ) : null}
+        </SettingsDisclosure>
+      </View>
     </View>
   );
 }
-
-const styles = StyleSheet.create((theme) => ({
-  // The revealed sections keep their own headings and cards below the disclosure.
-  body: { marginTop: theme.spacing[4] },
-  hidden: { display: "none" },
-}));

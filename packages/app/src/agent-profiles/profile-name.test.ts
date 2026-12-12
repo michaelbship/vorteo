@@ -1,4 +1,5 @@
 import { expect, it } from "vitest";
+import { presentationChoices } from "./presentation-choices";
 import { selectedPresetPresentation } from "./selected-preset-presentation";
 
 it.each([false, true])("uses composer width for the profile caption: narrow=%s", (compactName) => {
@@ -81,3 +82,40 @@ it("resolves the account from the saved definition before picker rows arrive", (
   });
   expect(result.triggerLabel).toBe("C3 Astra");
 });
+
+it.each([
+  [undefined, "High", "C3 · Sol · High"],
+  ["previous", "High", "C3 · Sol · High"],
+  ["previous", "Low", "C3 L · Low"],
+] as const)(
+  "uses the effective conversation settings for %s at %s",
+  (selectedProfileId, level, caption) => {
+    const definitions = [
+      { id: "previous", name: "Low", provider: "managed", model: "Sol", thinkingOptionId: "low" },
+    ];
+    const currentProvider = "managed";
+    const settings = presentationChoices({
+      selectedProfileId,
+      existingConversation: true,
+      definitions,
+      currentProvider,
+      currentModel: "Sol",
+      currentThinkingOptionId: level.toLowerCase(),
+      entries: undefined,
+      providers: {},
+      accountIndependent: false,
+    });
+    const result = selectedPresetPresentation({
+      ...settings,
+      selectedProfileId,
+      selectedProfileName: selectedProfileId && "Low",
+      currentProvider,
+      entries: [{ provider: currentProvider, label: "Codex 3 (Christian)" }],
+      definitions,
+      view: { kind: "loading" },
+      now: 0,
+    });
+    expect(result.triggerLabel).toBe(caption);
+    expect(result.accessibilityLabel).toContain("Codex 3 (Christian)");
+  },
+);

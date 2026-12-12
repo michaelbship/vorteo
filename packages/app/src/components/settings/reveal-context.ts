@@ -1,3 +1,4 @@
+import type { View } from "react-native";
 import { createContext, useContext } from "react";
 
 /**
@@ -59,3 +60,8 @@ export function useSettingsRevealTarget(paneId: string): {
     searching: state.searchPanes.has(paneId),
   };
 }
+
+/** Native row targets are measured against the scroll content after their disclosure opens. */
+export const NativeSettingsRowContext = createContext<
+  ((id: string, row: View | null) => void) | null
+>(null);

@@ -145,7 +145,10 @@ export class BlockedTaskReviewService {
     const attempted = this.attempts.get(record.id);
     const recentlyAttempted =
       attempted !== undefined && now - attempted < BLOCKED_REVIEW_DELAYS_MS[0]!;
-    return recentlyAttempted || !blockedReviewDue(record, now, this.options.monitorAvailable);
+    return (
+      (recentlyAttempted && !record.providerLimitReviewAt) ||
+      !blockedReviewDue(record, now, this.options.monitorAvailable)
+    );
   }
 
   /** Null when the read failed: every Factory role thread is then skipped for this scan. */
@@ -222,11 +225,13 @@ export class BlockedTaskReviewService {
       }
       reachedProvider = true;
       const startedAt = this.now();
-      const { usage, quotaStopped } = await this.consumeReviewStream(stream);
+      const { usage, quotaStopped, unavailable } = await this.consumeReviewStream(stream);
       if (quotaStopped) {
         this.release(agentId, scheduledAt);
         return;
       }
+      // Retain the rate-cap charge, but a capacity refusal could not review the checklist.
+      if (unavailable) return;
       await this.recordReviewOutcome(agentId, before, workBefore, startedAt, usage);
     } catch (error) {
       // Failed preparation or inference must not retry every scheduler tick. A review that
@@ -238,19 +243,21 @@ export class BlockedTaskReviewService {
 
   private async consumeReviewStream(
     stream: AsyncGenerator<AgentStreamEvent>,
-  ): Promise<{ usage: AgentUsage; quotaStopped: boolean }> {
+  ): Promise<{ usage: AgentUsage; quotaStopped: boolean; unavailable: boolean }> {
     const usage: AgentUsage = {};
     let quotaStopped = false;
+    let unavailable = false;
     for await (const event of stream) {
       // AgentManager owns timeline delivery, usage accounting and lifecycle updates.
       if (event.type === "turn_completed" || event.type === "usage_updated") {
         Object.assign(usage, event.usage);
       }
+      if (event.type === "turn_failed" && event.code === "provider_unavailable") unavailable = true;
       if (event.type === "turn_failed" && event.code === "quota_exhausted") {
         quotaStopped = true;
       }
     }
-    return { usage, quotaStopped };
+    return { usage, quotaStopped, unavailable };
   }
 
   private async recordReviewOutcome(

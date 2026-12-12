@@ -34,6 +34,8 @@ const builtInCommands = new Set([
 const LEGACY_THINKING_LEVELS = ["xhigh", "high", "medium", "low", "minimal"] as const;
 const LEGACY_THINKING_LEVEL_SET = new Set<string>(LEGACY_THINKING_LEVELS);
 const LEGACY_MODEL_SUFFIX = new RegExp(`^(.*)-(${LEGACY_THINKING_LEVELS.join("|")})$`);
+const ANTIGRAVITY_CAPACITY_REFUSAL =
+  /^(?:⚠️?\s*)?(?:Our servers are experiencing high traffic right now, please try again in a minute\.\s*\()?UNAVAILABLE \(code 503\): No capacity available for model [\w.-]+ on the server\)?\.?$/i;
 const ANTIGRAVITY_QUOTA_MAX_REFUSAL_CHARS = 600;
 const ANTIGRAVITY_QUOTA_PATTERNS = [
   /\bindividual\s+quota\s+reached\b/i,
@@ -150,6 +152,9 @@ const antigravity: AcpTransformer = {
   }) {
     const trimmedAssistant = assistantText.trim();
     if (state === "failed" && error?.message) {
+      if (ANTIGRAVITY_CAPACITY_REFUSAL.test(error.message.trim())) {
+        return { state: "failed", error: { ...error, code: "provider_unavailable" } };
+      }
       const classified = classifyAntigravityQuotaMessage(error.message, now());
       if (!classified) return null;
       return {
@@ -169,6 +174,9 @@ const antigravity: AcpTransformer = {
     const responseText = (lastPromptAssistantText ?? assistantText).trim();
     const responseToolCallCount = lastPromptToolCallCount ?? toolCallCount;
     if (state === "completed" && responseToolCallCount === 0) {
+      if (ANTIGRAVITY_CAPACITY_REFUSAL.test(responseText)) {
+        return { state: "failed", error: { message: responseText, code: "provider_unavailable" } };
+      }
       if (!isSingleParagraphQuotaRefusal(responseText)) return null;
       const classified = classifyAntigravityQuotaMessage(responseText, now());
       if (!classified) return null;

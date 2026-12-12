@@ -9,7 +9,9 @@ In this fork, daemon commands, provider credentials and project paths belong to 
 
 ## Delivering installation changes
 
-For Host or Dev installation updates, read the installed `installation-maintenance` skill and inspect its client's `capabilities` before proposing a host handoff. Prepare and validate committed source, submit an update for each affected target, and return its exact owner approval link. Follow contribution receipts through installation and verify the result. The scoped client requests operations; it cannot approve them. A missing capability or concrete policy rejection requires bootstrap or repair, not broader guest credentials. Include delivery, approval and installed-behavior verification as separate checklist items when planning this work.
+For an authorized interface change on a Lab installation, the Host thread claims the affected files and edits the served live checkout, or promotes its prepared local branch. Verify Fast Refresh and the requested behavior. Coordinate file overlaps and snapshot locks with their owners. Builds handles GitHub integration separately. See `docs/live-dev-mode.md` in the Vorteo repository.
+
+For Host or Dev runtime updates, read the installed `installation-maintenance` skill and inspect its client's `capabilities` before proposing a host handoff. Prepare and validate committed source, submit an update for each affected target, and return its exact owner approval link. Follow contribution receipts through installation and verify the result. The scoped client requests operations; it cannot approve them. A missing capability or concrete policy rejection requires bootstrap or repair, not broader guest credentials. Include delivery, approval and installed-behavior verification as separate checklist items when planning this work.
 
 ## Plans and thread checklists
 

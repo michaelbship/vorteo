@@ -1354,12 +1354,6 @@ export const ar: TranslationResources = {
       search: "بحث",
       schedules: "الجداول",
     },
-    worktreeSetup: {
-      title: "إعداد البرامج النصية لشجرة العمل",
-      description:
-        "أضف أوامر الإعداد حتى تتمكن أشجار العمل الجديدة من تثبيت التبعيات وإعداد نفسها تلقائيًا.",
-      openProjectSettings: "افتح إعدادات المشروع",
-    },
     focus: {
       focusItem: "التركيز على {{name}}",
       allProjects: "كل المشاريع",

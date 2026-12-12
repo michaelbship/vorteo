@@ -302,7 +302,7 @@ it("recognizes exactly the daemon's instruction conflict messages", () => {
   expect(isInstructionsConflict(new Error("Unknown revision of the network"))).toBe(false);
 });
 
-it("reads Factory state only for projects with project-factory members, with a stable result", async () => {
+it("discovers a listed Factory without workspaces and skips unrelated project reads", async () => {
   const state = {
     schemaVersion: 1,
     serverId: "host",
@@ -313,24 +313,38 @@ it("reads Factory state only for projects with project-factory members, with a s
     roles: [],
     workers: { workerProfileId: null, reviewerProfileId: null },
   };
-  fixture.invoke.mockResolvedValue(state);
+  fixture.invoke.mockImplementation(async (method: string) =>
+    method === "factory.project.list"
+      ? {
+          projects: [
+            {
+              projectId: state.projectId,
+              state: "on",
+              repository: state.repository,
+              paused: false,
+              drain: null,
+            },
+          ],
+        }
+      : state,
+  );
   const supported = new Map([["host", true]]);
   const entries = new Map([
     ["host:member", { factoryMembership: { installationId: "project-factory:member-project" } }],
     ["host:legacy", { factoryMembership: { installationId: "retained-controller" } }],
   ]);
   const seen: unknown[] = [];
-  function Probe({ projectId, workspaceKey }: { projectId: string; workspaceKey: string }) {
+  function Probe({ projectId, workspaceKey }: { projectId: string; workspaceKey?: string }) {
     const targets = React.useMemo(
       () =>
         projectFactoryTargets(
           [{ serverId: "host", projectId }],
-          [{ serverId: "host", workspaceKey }],
+          workspaceKey ? [{ serverId: "host", workspaceKey }] : [],
           entries,
         ),
       [projectId, workspaceKey],
     );
-    seen.push(useProjectFactories(targets, supported));
+    seen.push(useProjectFactories([{ serverId: "host", projectId }], supported, targets));
     return null;
   }
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -338,11 +352,11 @@ it("reads Factory state only for projects with project-factory members, with a s
     <QueryClientProvider client={client}>
       <Probe projectId="plain-project" workspaceKey="host:plain" />
       <Probe projectId="legacy-project" workspaceKey="host:legacy" />
-      <Probe projectId="member-project" workspaceKey="host:member" />
+      <Probe projectId="member-project" />
     </QueryClientProvider>,
   );
   await waitFor(() => expect(seen.at(-1)).toEqual([state]));
-  expect(fixture.invoke).toHaveBeenCalledTimes(1);
+  expect(fixture.invoke).toHaveBeenCalledTimes(2);
   expect(fixture.invoke).toHaveBeenCalledWith("factory.project.get", {
     projectId: "member-project",
   });
@@ -352,7 +366,7 @@ it("reads Factory state only for projects with project-factory members, with a s
     <QueryClientProvider client={client}>
       <Probe projectId="plain-project" workspaceKey="host:plain" />
       <Probe projectId="legacy-project" workspaceKey="host:legacy" />
-      <Probe projectId="member-project" workspaceKey="host:member" />
+      <Probe projectId="member-project" />
     </QueryClientProvider>,
   );
   expect(seen.at(-1)).toBe(before);

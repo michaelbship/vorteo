@@ -450,6 +450,15 @@ export const SETTINGS_ENTRIES: readonly SettingsEntryDefinition[] = [
     requiresInstallation: true,
   },
   {
+    id: "general.installation.devEnvironment",
+    pane: "general.installation",
+    label: "Dev container",
+    hint: "Ignore, resume or permanently remove this installation’s managed Dev environment.",
+    keywords: ["docker", "container", "host only", "ignore", "remove", "resume"],
+    scope: installation,
+    requiresInstallation: true,
+  },
+  {
     id: "general.installation.timeZone",
     pane: "general.installation",
     label: "Time zone",
@@ -1208,11 +1217,17 @@ export const SETTINGS_ENTRIES: readonly SettingsEntryDefinition[] = [
     scope: installation,
   },
   {
+    id: "maintenance.updates.status",
+    pane: "system.overview",
+    label: "Installation status",
+    keywords: ["install progress", "installation steps"],
+    scope: installation,
+  },
+  {
     id: "maintenance.updates.vorteo",
     pane: "system.overview",
-    label: "Vorteo updates",
-    labelKey: "settings.about.vortonUpdates.title",
-    keywords: ["check for updates", "new commits", "host update task"],
+    label: "Interface version",
+    keywords: ["Vorteo updates", "check for updates", "new commits", "host update task"],
     scope: installation,
   },
   {

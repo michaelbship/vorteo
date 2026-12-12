@@ -4,9 +4,6 @@ import { seedRunningMockAgentWorkspace, openAgentRoute } from "../support/helper
 import { connectDaemonClient } from "../support/helpers/daemon-client-loader";
 import { expectComposerVisible, fillComposerDraft } from "../support/helpers/composer";
 
-// This spec handles the "Set up worktree scripts" notice itself.
-test.use({ dismissWorktreeSetupCallout: false });
-
 for (const width of [1280, 390]) {
   test(`queues without restarting a stopped thread at ${width}px`, async ({ page }) => {
     test.setTimeout(180_000);
@@ -21,8 +18,6 @@ for (const width of [1280, 390]) {
       await page.setViewportSize({ width, height: 900 });
       await openAgentRoute(page, agent);
       await expectComposerVisible(page);
-      // This disposable project has no setup scripts; its notice covers Stop on desktop.
-      await page.getByTestId(/^worktree-setup-callout-.*-dismiss$/).click();
       await page.getByRole("button", { name: "Stop agent", exact: true }).click();
       await expect
         .poll(async () => (await client.fetchAgent(agent.agentId))?.agent.status)

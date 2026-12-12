@@ -96,12 +96,13 @@ export function createAgentQueueDelivery(
       if (agent.session?.goals)
         await agentManager.resumeGoalAfterQueuedMessages(agentId, queueIsEmpty, canContinueGoal);
     },
-    async prepare(agentId, item, canStart, canHoldGoal = canStart) {
+    async prepare(agentId, item, canStart, canHoldGoal = canStart, prepareOptions) {
       if (agentManager.isRestartDraining()) return false;
       const record = await agentStorage.get(agentId);
       if (!record || record.archivedAt) return false;
       const agent = await ensureUnarchivedAgentLoaded(agentId, options);
-      if (item.sendNow && agent.activeTurnId !== item.sendNow.expectedTurnId)
+      const strictTurnMatch = prepareOptions?.strictTurnMatch ?? true;
+      if (item.sendNow && strictTurnMatch && agent.activeTurnId !== item.sendNow.expectedTurnId)
         throw new Error("The active turn changed. Review the task before sending now.");
       if (agent.queueGoalHold && agent.queueGoalHold.phase !== "held")
         throw new Error(
@@ -116,9 +117,16 @@ export function createAgentQueueDelivery(
       return !!item.sendNow || (agent.lifecycle === "idle" && agent.pendingPermissions.size === 0);
     },
     load: (item) => options.attachments.prompt(item),
-    start(agentId, item, prompt, canStart, clientMessageId) {
+    start(agentId, item, prompt, canStart, clientMessageId, startOptions) {
       if (item.sendNow)
-        return agentManager.startQueuedMessageNow(agentId, prompt, item, canStart, clientMessageId);
+        return agentManager.startQueuedMessageNow(
+          agentId,
+          prompt,
+          item,
+          canStart,
+          clientMessageId,
+          startOptions,
+        );
       return agentManager.startQueuedMessage(agentId, prompt, item, clientMessageId);
     },
     failed(error, agentId) {

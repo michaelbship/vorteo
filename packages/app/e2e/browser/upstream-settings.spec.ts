@@ -88,7 +88,7 @@ test("the weekly highlight expires while System is open without an alternate pro
   // Updates Details is unrelated to the weekly timer and stays closed until its own checks.
   await page
     .getByTestId("system-updates-row")
-    .getByRole("button", { name: "Details", exact: true })
+    .getByRole("button", { name: "Updates", exact: true })
     .click();
   await expect(page.getByTestId("settings-vorton-mode")).toHaveCount(0);
   await expect(page.getByTestId("upstream-updates-section")).toHaveCount(1);

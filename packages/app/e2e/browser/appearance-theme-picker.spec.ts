@@ -13,9 +13,6 @@ import { waitForSettledPosition } from "../support/helpers/sheet-layout";
 import { TerminalE2EHarness } from "../support/helpers/terminal-dsl";
 import { getTerminalBufferText, waitForTerminalContent } from "../support/helpers/terminal-perf";
 
-// This spec handles the "Set up worktree scripts" notice itself.
-test.use({ dismissWorktreeSetupCallout: false });
-
 test("updates a running terminal across all six themes without replacing its session", async ({
   page,
 }, info) => {
@@ -481,11 +478,6 @@ test("zoomed conversation can scroll through history and return to Latest", asyn
       await page.setViewportSize({ width, height: 844 });
       await openAgentTimeline(page, chat);
       await expectTimelinePromptVisible(page, chat.newestPrompt);
-      const setupNotice = page
-        .getByTestId("installation-update-toasts")
-        .filter({ hasText: "Set up worktree scripts" });
-      if (await setupNotice.isVisible())
-        await setupNotice.getByRole("button", { name: "Dismiss", exact: true }).click();
       const scroll = page.locator('[data-testid="agent-chat-scroll"]:visible').first();
       await expect(scroll).toBeVisible();
       await scrollTimelineToOldestLoadedEdge(page);

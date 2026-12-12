@@ -27,6 +27,21 @@ vi.mock("@/execution-installation/use-installation-upgrades", () => ({
 }));
 vi.mock("react-native", async (importOriginal) => ({
   ...(await importOriginal<typeof import("react-native")>()),
+  Pressable: ({
+    children,
+    onPress,
+    accessibilityLabel,
+    testID,
+  }: {
+    children: ReactNode;
+    onPress: () => void;
+    accessibilityLabel?: string;
+    testID?: string;
+  }) => (
+    <button type="button" aria-label={accessibilityLabel} data-testid={testID} onClick={onPress}>
+      {children}
+    </button>
+  ),
   View: ({ children }: { children: ReactNode }) => <div>{children}</div>,
   Text: ({ children }: { children: ReactNode }) => <span>{children}</span>,
   ScrollView: ({ children }: { children: ReactNode }) => <div>{children}</div>,
@@ -96,7 +111,7 @@ it("checks both update sources and preserves the disclosure through polling", ()
   fireEvent.click(screen.getByRole("button", { name: "Check" }));
   expect(mocks.check).toHaveBeenCalledOnce();
   expect(mocks.checkApp).toHaveBeenCalledOnce();
-  fireEvent.click(screen.getByRole("button", { name: "Details" }));
+  fireEvent.click(screen.getByRole("button", { name: "Updates" }));
   mocks.fetching = true;
   rerender(<SystemUpdatesRow />);
   expect(screen.getByText("Vorteo update details")).toBeTruthy();
@@ -106,7 +121,7 @@ it("checks both update sources and preserves the disclosure through polling", ()
 });
 it("requires confirmation before installing the app", async () => {
   render(<SystemUpdatesRow />);
-  fireEvent.click(screen.getByRole("button", { name: "Details" }));
+  fireEvent.click(screen.getByRole("button", { name: "Updates" }));
   fireEvent.click(screen.getByRole("button", { name: "Update app" }));
   await waitFor(() => expect(mocks.confirm).toHaveBeenCalledOnce());
   expect(mocks.install).not.toHaveBeenCalled();
@@ -121,6 +136,6 @@ it("checks the installation policy instead of the device channel when available"
   fireEvent.click(screen.getByRole("button", { name: "Check" }));
   expect(mocks.checkInstallation).toHaveBeenCalledOnce();
   expect(mocks.check).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole("button", { name: "Details" }));
+  fireEvent.click(screen.getByRole("button", { name: "Updates" }));
   expect(screen.queryByRole("button", { name: "Release channel" })).toBeNull();
 });

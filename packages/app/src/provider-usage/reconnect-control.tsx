@@ -81,6 +81,7 @@ export function ProviderReconnectControl({
   const [opened, setOpened] = useState<{
     recovery: NonNullable<ProviderUsage["authRecovery"]>;
     title: string;
+    finishOnSuccess: boolean;
   } | null>(null);
   // Once used, the trigger stays rendered (as "Connection" when nothing is needed any more), so
   // closing the dialog can return focus to it.
@@ -88,8 +89,10 @@ export function ProviderReconnectControl({
   const statusId = `${useId()}-status`;
   // The latest result inside the open dialog; reported once through onFinished on close.
   const outcome = useRef<Exclude<ConnectionOutcome, "cancelled"> | null>(null);
+  const [connectedResult, setConnectedResult] = useState(false);
   const reportOutcome = useCallback((next: Exclude<ConnectionOutcome, "cancelled"> | null) => {
     outcome.current = next;
+    setConnectedResult(next === "connected");
   }, []);
   const liveTitle = action ? `${action} ${name}` : `${name} connection`;
   const title = opened?.title ?? liveTitle;
@@ -102,6 +105,7 @@ export function ProviderReconnectControl({
     outcome,
     begin: useCallback(() => {
       setUsed(true);
+      setConnectedResult(false);
       setOpened({
         recovery: resolveReconnectRecovery({
           accountKind,
@@ -109,18 +113,23 @@ export function ProviderReconnectControl({
           fallbackInstructions,
         }),
         title: liveTitle,
+        finishOnSuccess: action !== null || openProp === true,
       });
-    }, [usage?.authRecovery, accountKind, fallbackInstructions, liveTitle]),
+    }, [usage?.authRecovery, accountKind, fallbackInstructions, liveTitle, action, openProp]),
     end: useCallback(() => setOpened(null), []),
   });
 
   const modalFooter1 = useMemo(
     () => (
-      <Button variant="outline" onPress={close} testID="provider-login-done">
+      <Button
+        variant={opened?.finishOnSuccess && connectedResult ? "default" : "outline"}
+        onPress={close}
+        testID="provider-login-done"
+      >
         Done
       </Button>
     ),
-    [close],
+    [close, opened, connectedResult],
   );
   return (
     <>
@@ -153,6 +162,7 @@ export function ProviderReconnectControl({
                 providerId={providerId}
                 name={name}
                 provider={accountKind}
+                finishOnSuccess={opened.finishOnSuccess}
                 onOutcome={reportOutcome}
                 statusId={statusId}
               />

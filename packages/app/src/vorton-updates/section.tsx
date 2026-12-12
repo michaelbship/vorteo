@@ -63,75 +63,73 @@ export function VortonUpdatesSection() {
       error: update.error.message,
     });
   return (
-    <SettingsSection
-      title={t("settings.about.vortonUpdates.title")}
-      testID="vorton-updates-section"
-    >
-      <View style={settingsStyles.card}>
-        <View style={settingsStyles.row}>
-          <View style={settingsStyles.rowContent}>
-            <Text style={settingsStyles.rowTitle} testID="vorton-update-status">
-              {message}
+    <>
+      <SettingsSection title="Interface version" testID="vorton-updates-section">
+        <View>
+          <View style={settingsStyles.row}>
+            <View style={settingsStyles.rowContent}>
+              <Text style={settingsStyles.rowTitle} testID="vorton-update-status">
+                {message}
+              </Text>
+              <Text style={settingsStyles.rowHint}>
+                {VORTON_BUILD_COMMIT
+                  ? t("settings.about.vortonUpdates.commit", {
+                      commit: VORTON_BUILD_COMMIT.slice(0, 7),
+                    }) + " "
+                  : ""}
+                {t("settings.about.vortonUpdates.interval")}
+              </Text>
+            </View>
+          </View>
+          <ActionFooter style={styles.actions}>
+            <Button
+              variant="outline"
+              size="md"
+              onPress={update.checkNow}
+              loading={checking}
+              disabled={!VORTON_BUILD_COMMIT}
+              testID="vorton-check-update"
+            >
+              {checking ? t("settings.about.vortonUpdates.checking") : "Check interface version"}
+            </Button>
+            <Button variant="outline" size="md" onPress={changes}>
+              {t("settings.about.vortonUpdates.changes")}
+            </Button>
+            {legacy ? null : (
+              <Button size="md" onPress={help} testID="vorton-help-update">
+                Prepare host update task
+              </Button>
+            )}
+          </ActionFooter>
+          <View style={styles.hintArea} testID="vorton-update-feedback-area">
+            {/* Keep the instructions in layout so feedback never moves the card or buttons.
+              The legacy card below replaces them; the line still holds check feedback. */}
+            <Text
+              style={[styles.hint, hideInstructions && styles.hiddenHint]}
+              accessibilityElementsHidden={hideInstructions}
+              importantForAccessibility={hideInstructions ? "no-hide-descendants" : "auto"}
+              testID="vorton-update-instructions"
+            >
+              Review and edit the host task, select a project and agent, then send it when ready.
             </Text>
-            <Text style={settingsStyles.rowHint}>
-              {VORTON_BUILD_COMMIT
-                ? t("settings.about.vortonUpdates.commit", {
-                    commit: VORTON_BUILD_COMMIT.slice(0, 7),
-                  }) + " "
-                : ""}
-              {t("settings.about.vortonUpdates.interval")}
-            </Text>
+            {showSuccess && (
+              <View style={styles.feedbackOverlay} pointerEvents="none">
+                <UpdateSuccessBadge
+                  label={t(
+                    `settings.about.vortonUpdates.${
+                      update.feedback.result?.status === "current"
+                        ? "confirmedCurrent"
+                        : "checkComplete"
+                    }`,
+                  )}
+                />
+              </View>
+            )}
           </View>
         </View>
-        <ActionFooter style={styles.actions}>
-          <Button
-            variant="outline"
-            size="md"
-            onPress={update.checkNow}
-            loading={checking}
-            disabled={!VORTON_BUILD_COMMIT}
-            testID="vorton-check-update"
-          >
-            {t(`settings.about.vortonUpdates.${checking ? "checking" : "check"}`)}
-          </Button>
-          <Button variant="outline" size="md" onPress={changes}>
-            {t("settings.about.vortonUpdates.changes")}
-          </Button>
-          {legacy ? null : (
-            <Button size="md" onPress={help} testID="vorton-help-update">
-              Prepare host update task
-            </Button>
-          )}
-        </ActionFooter>
-        <View style={styles.hintArea} testID="vorton-update-feedback-area">
-          {/* Keep the instructions in layout so feedback never moves the card or buttons.
-              The legacy card below replaces them; the line still holds check feedback. */}
-          <Text
-            style={[styles.hint, hideInstructions && styles.hiddenHint]}
-            accessibilityElementsHidden={hideInstructions}
-            importantForAccessibility={hideInstructions ? "no-hide-descendants" : "auto"}
-            testID="vorton-update-instructions"
-          >
-            Review and edit the host task, select a project and agent, then send it when ready.
-          </Text>
-          {showSuccess && (
-            <View style={styles.feedbackOverlay} pointerEvents="none">
-              <UpdateSuccessBadge
-                label={t(
-                  `settings.about.vortonUpdates.${
-                    update.feedback.result?.status === "current"
-                      ? "confirmedCurrent"
-                      : "checkComplete"
-                  }`,
-                )}
-              />
-            </View>
-          )}
-        </View>
-        {/* A container-only installation cannot upgrade itself; it needs a Host first. */}
-        {legacy ? <LegacyInstallationCard /> : <InstallationUpgradeSection update={update.data} />}
-      </View>
-    </SettingsSection>
+      </SettingsSection>
+      {legacy ? <LegacyInstallationCard /> : <InstallationUpgradeSection update={update.data} />}
+    </>
   );
 }
 

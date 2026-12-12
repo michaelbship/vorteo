@@ -1,3 +1,4 @@
+import { disclosureProps } from "@/components/settings/disclosure";
 import type { InstallationEnrollmentStatus } from "@getpaseo/protocol/installation-enrollment";
 import React, { useCallback, useEffect, useState, type ReactNode } from "react";
 import { Text, View } from "react-native";
@@ -84,9 +85,7 @@ export function MaintenanceDashboard({
             variant="ghost"
             size={touch ? "md" : "sm"}
             onPress={toggleDetails}
-            accessibilityState={detailsOpen ? EXPANDED : COLLAPSED}
-            // React Native Web reads only aria-* for expanded state.
-            aria-expanded={detailsOpen}
+            {...disclosureProps(detailsOpen)}
             testID="installation-health-details-toggle"
           >
             {detailsOpen ? "Hide health details" : "Health details"}
@@ -144,8 +143,6 @@ function ServiceRow({ service }: { service: ServiceStatus }) {
   );
 }
 
-const EXPANDED = { expanded: true };
-const COLLAPSED = { expanded: false };
 const readinessLabels = {
   ready: "Ready",
   blocked: "Needs attention",

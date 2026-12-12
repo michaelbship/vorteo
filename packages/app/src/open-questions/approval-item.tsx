@@ -13,6 +13,8 @@ import { StyleSheet } from "react-native-unistyles";
 import type { AgentPermissionResponse } from "@getpaseo/protocol/agent-types";
 import { taskCardStyles } from "@/agent-stream/task-card-styles";
 import { Button } from "@/components/ui/button";
+import { LinkedText } from "@/components/ui/linked-text";
+import { isNative, isWeb } from "@/constants/platform";
 import { useSessionStore } from "@/stores/session-store";
 import { navigateToAgent } from "@/utils/navigate-to-agent";
 import { openConversationTarget } from "./conversation-target";
@@ -127,12 +129,12 @@ export function ApprovalItem({
           scrollEventThrottle={64}
           testID={`global-approval-command-${request.id}`}
         >
-          <Text style={styles.command} selectable>
+          <Text style={styles.command} selectable={isNative || undefined}>
             {shown}
           </Text>
         </ScrollView>
       ) : (
-        <Text style={styles.command} numberOfLines={1}>
+        <Text style={styles.command} selectable={isNative || undefined} numberOfLines={1}>
           {firstLine}
         </Text>
       )}
@@ -211,22 +213,30 @@ function ApprovalContext({ approval }: { approval: ThreadApproval }) {
   return (
     <>
       {/* The title is the agent's own: quoted and on one line, so it can't read as reassurance. */}
-      <Text style={styles.title} numberOfLines={1}>
+      <Text selectable={isNative || undefined} style={styles.title} numberOfLines={1}>
         {`Thread “${visibleText(approval.threadTitle)}” is stopped until you answer.`}
       </Text>
       {approval.modeLabel ? (
-        <Text style={styles.muted}>{`This thread is in ${approval.modeLabel} mode.`}</Text>
+        <Text selectable={isNative || undefined} style={styles.muted}>
+          {`This thread is in ${approval.modeLabel} mode.`}
+        </Text>
       ) : null}
       {approval.cwd ? (
-        <Text style={styles.muted} numberOfLines={1}>
+        <Text selectable={isNative || undefined} style={styles.muted} numberOfLines={1}>
           {`Working directory: ${approval.cwd}`}
         </Text>
       ) : null}
       {approval.request.description ? (
-        <Text style={styles.reason}>{approval.request.description}</Text>
+        <LinkedText selectable={isNative || undefined} style={styles.reason}>
+          {approval.request.description}
+        </LinkedText>
       ) : null}
       {typeof deleteFinding === "string" ? (
-        <Text style={styles.deletes} testID={`global-approval-deletes-${approval.request.id}`}>
+        <Text
+          selectable={isNative || undefined}
+          style={styles.deletes}
+          testID={`global-approval-deletes-${approval.request.id}`}
+        >
           {`Deletes: ${deleteFinding}`}
         </Text>
       ) : null}
@@ -272,13 +282,23 @@ const styles = StyleSheet.create((theme) => ({
     color: theme.colors.foreground,
     fontSize: theme.fontSize.base,
     fontWeight: theme.fontWeight.medium,
+    ...(isWeb ? { userSelect: "text" as const } : {}),
   },
-  muted: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.base },
-  reason: { color: theme.colors.foreground, fontSize: theme.fontSize.base },
+  muted: {
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.base,
+    ...(isWeb ? { userSelect: "text" as const } : {}),
+  },
+  reason: {
+    color: theme.colors.foreground,
+    fontSize: theme.fontSize.base,
+    ...(isWeb ? { userSelect: "text" as const } : {}),
+  },
   command: {
     color: theme.colors.foreground,
     fontFamily: theme.fontFamily.mono,
     fontSize: theme.fontSize.sm,
+    ...(isWeb ? { userSelect: "text" as const } : {}),
   },
   commandScroll: { maxHeight: 240 },
   error: { color: theme.colors.statusDanger, fontSize: theme.fontSize.base },
@@ -286,6 +306,7 @@ const styles = StyleSheet.create((theme) => ({
     color: theme.colors.statusDanger,
     fontSize: theme.fontSize.base,
     fontWeight: theme.fontWeight.medium,
+    ...(isWeb ? { userSelect: "text" as const } : {}),
   },
   actions: { flexDirection: "row", flexWrap: "wrap", gap: theme.spacing[2] },
 }));

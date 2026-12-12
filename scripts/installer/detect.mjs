@@ -3,6 +3,7 @@
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { InstallerError } from "./primitives.mjs";
+import { installedDevParticipation } from "./dev-participation.mjs";
 import { describeInstalled } from "./upgrade.mjs";
 
 export const LAB_DIRECTORY = path.join(".local", "share", "vorteo-lab");
@@ -515,10 +516,18 @@ export async function detectPrerequisites(context, { docker = true } = {}) {
 
 export async function detect(context, options = {}) {
   const platform = context.platform === "darwin" ? "darwin" : "linux";
+  const existing = await detectExisting(context, options);
+  const plan =
+    existing.kind === "current" && existing.paths.journal
+      ? readJson(existing.paths.journal)?.plan
+      : undefined;
+  const docker =
+    options.docker !== false &&
+    (plan?.paths?.coordinatorState ? (await installedDevParticipation(plan)).enabled : true);
   return {
     platform,
     supported: ["darwin", "linux"].includes(context.platform),
-    existing: await detectExisting(context, options),
-    prerequisites: await detectPrerequisites(context, options),
+    existing,
+    prerequisites: await detectPrerequisites(context, { ...options, docker }),
   };
 }

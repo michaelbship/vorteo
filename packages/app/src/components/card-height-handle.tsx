@@ -30,6 +30,7 @@ export function CardHeightHandle({
   maxHeight,
   onPreview,
   onCommit,
+  onCancel,
   onReset,
   testID,
   placement = "bottom",
@@ -40,6 +41,7 @@ export function CardHeightHandle({
   maxHeight: number;
   onPreview: (height: number) => void;
   onCommit: (height: number) => void;
+  onCancel?: () => void;
   onReset: () => void;
   testID: string;
 }) {
@@ -68,17 +70,22 @@ export function CardHeightHandle({
     lastPress.current = now;
     start.current = height;
     let next = height;
+    let moved = false;
     return {
       move: (delta: number) => {
+        // Match native's drag threshold so a jittery click near the edge never locks a height.
+        if (!moved && Math.abs(delta) < SIDEBAR_RESIZE_ACTIVATION_OFFSET) return;
+        moved = true;
         next = clamp(delta);
         onPreview(next);
       },
       finish: () => {
         // A press without movement is the first half of a possible double press.
-        if (next !== height) onCommit(next);
+        if (moved && next !== height) onCommit(next);
+        else if (moved) onCancel?.();
       },
     };
-  }, [clamp, height, onCommit, onPreview, onReset]);
+  }, [clamp, height, onCancel, onCommit, onPreview, onReset]);
   const onPointerDown = usePointerResize({
     direction: "vertical",
     begin,
@@ -220,6 +227,7 @@ export function useDraggedCardHeight(key: string | undefined, enabled = true) {
     },
     [key, setCardHeight],
   );
+  const cancel = useCallback(() => setPreview(null), []);
   const reset = useCallback(() => {
     if (key !== undefined) setCardHeight(key, null);
     setPreview(null);
@@ -230,6 +238,7 @@ export function useDraggedCardHeight(key: string | undefined, enabled = true) {
     dragging: preview !== null,
     preview: setPreview,
     commit,
+    cancel,
     reset,
   };
 }
@@ -255,6 +264,7 @@ export function DraggedCardHeightHandle({
       maxHeight={maxHeight}
       onPreview={card.preview}
       onCommit={card.commit}
+      onCancel={card.cancel}
       onReset={card.reset}
       placement={placement}
       testID={`${cardKey}-height-handle`}

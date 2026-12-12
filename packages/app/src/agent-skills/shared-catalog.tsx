@@ -1,3 +1,4 @@
+import { SettingsDisclosure } from "@/components/settings/disclosure";
 import { ActionFooter } from "@/components/ui/action-footer";
 import { Buffer } from "buffer";
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
@@ -148,7 +149,7 @@ function FileReview({
 }) {
   const [open, setOpen] = useState(false);
   const toggle = useCallback(() => setOpen((value) => !value), []);
-  const expandedState = useMemo(() => ({ expanded: open }), [open]);
+
   let status = "Unchanged";
   if (!before) status = "Added";
   else if (!after) status = "Removed";
@@ -156,23 +157,12 @@ function FileReview({
     status = "Changed";
   return (
     <SettingsCard testID={`shared-skill-file-${name}`}>
-      <SettingsRow label={name} hint={status}>
-        <Button
-          variant="outline"
-          onPress={toggle}
-          accessibilityLabel={`${open ? "Hide" : "Inspect"} ${name}`}
-          accessibilityState={expandedState}
-          aria-expanded={open}
-        >
-          {open ? "Hide file" : "Inspect file"}
-        </Button>
-      </SettingsRow>
-      {open ? (
+      <SettingsDisclosure label={name} summary={status} expanded={open} onToggle={toggle}>
         <View style={styles.content}>
           {before ? <FileContents label="Before" file={before} /> : null}
           {after ? <FileContents label="After" file={after} /> : null}
         </View>
-      ) : null}
+      </SettingsDisclosure>
     </SettingsCard>
   );
 }

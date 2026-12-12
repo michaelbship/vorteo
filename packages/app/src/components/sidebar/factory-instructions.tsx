@@ -1,3 +1,5 @@
+import { factoryListQueryKey, loadFactoryList } from "@/screens/factory/factory-reads";
+import { isListedFactory } from "./factory-global-model";
 import { ProjectFactoryStateSchema } from "./factory-state";
 import { PROJECT_FACTORY_ROLE_IDS } from "./factory-role-ids";
 import { FormTextInput } from "@/components/ui/form-field";
@@ -57,7 +59,7 @@ function loadedFactoryStates(results: { data?: ProjectFactoryState }[]): Project
 }
 /**
  * Observe cached state for every project host so enabling Factory is reflected immediately.
- * Only hosts with project-factory members poll; ordinary projects make no requests.
+ * Poll projects with Factory members or a current entry in the shared host Factory list.
  */
 export function useProjectFactories(
   targets: readonly { serverId: string; projectId: string }[],
@@ -66,6 +68,22 @@ export function useProjectFactories(
 ): ProjectFactoryState[] {
   const active = useRetainedPanelActive();
   const plugins = useInstalledPlugins();
+  const hosts = plugins.filter(
+    (plugin) =>
+      plugin.id === "factory" &&
+      supported.get(plugin.serverId) === true &&
+      targets.some((target) => target.serverId === plugin.serverId),
+  );
+  const lists = useFetchQueries(
+    hosts.map((plugin) => ({
+      dataShape: "value" as const,
+      queryKey: factoryListQueryKey(plugin.serverId),
+      staleTimeMs: 30_000,
+      enabled: active,
+      refetchInterval: active ? 60_000 : false,
+      queryFn: () => loadFactoryList(plugin.invoke),
+    })),
+  );
   return useFetchQueries(
     targets.map((target) => {
       const plugin = plugins.find(
@@ -79,9 +97,14 @@ export function useProjectFactories(
           active &&
           !!plugin &&
           supported.get(target.serverId) === true &&
-          pollingTargets.some(
+          (pollingTargets.some(
             (poll) => poll.serverId === target.serverId && poll.projectId === target.projectId,
-          ),
+          ) ||
+            lists[
+              hosts.findIndex((host) => host.serverId === target.serverId)
+            ]?.data?.projects.some(
+              (project) => project.projectId === target.projectId && isListedFactory(project),
+            ) === true),
         refetchInterval: active ? 60_000 : false,
         queryFn: async () =>
           ProjectFactoryStateSchema.parse(

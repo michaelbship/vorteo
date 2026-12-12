@@ -13,6 +13,8 @@ The coordinator serves the interface and Installation controls, so live mode liv
 - **Dev server.** While the mode is Live dev, the coordinator supervises one child: `expo start --web --localhost` in the checkout's `packages/app`, on a loopback port it chooses, with `PASEO_LIVE_PREVIEW_ORIGIN` and `EXPO_PACKAGER_PROXY_URL` set to its `.ts.net` origin. The repository's Expo patch then binds loopback and rejects any Host or Origin other than that origin or loopback. The coordinator writes a pidfile, restarts a crashed child with backoff and logs to `<stateDir>/live-dev/metro.log`. Switching to Reliable stops the child and verifies it exited. The dev server's origin is whichever of the canonical public origin and the recovery origin is a `*.ts.net` HTTPS origin, which the patch requires; an installation whose canonical address is a custom domain keeps its `.ts.net` address as the recovery origin. With neither, live mode reports unavailable.
 - **Proxy.** The web UI middleware sends a request to the dev server only when the mode is Live dev, the dev server is ready, the browser holds a valid owner session for this origin, and the browser has not chosen the safe interface. Everyone else gets the static interface. Only GET and HEAD requests pass, and only these: a page navigation, which always fetches Metro's `/` whatever the client asked for; `*.bundle` and `*.map` files; `/assets/`; and the `/hot` WebSocket. Asset paths with encoded characters, backslashes or dot segments are refused, because Metro would normalize them into other routes. No other Metro path is reachable, including the editor launchers (`/open-stack-frame`, `/open-url`, `/_expo/open`), the debugger (`/inspector`, `/json`, `/_expo/debugger`) and `/message`. Proxied responses carry `Cross-Origin-Resource-Policy: same-origin`, because sibling `*.ts.net` hosts count as same-site. The proxied HTML gets the same installation hint injection as the static page. Metro itself still listens on loopback, where any Host process can reach it directly, as with any local dev server. The installation's other address, the custom domain, follows the same rules whether it is the canonical origin or the recovery origin: the coordinator serves the live interface there with that origin in its installation hint, and on its loopback hop to the dev server presents the request as the `.ts.net` origin, the only one the Expo patch admits besides loopback. Metro itself still refuses any other Host or Origin.
 
+A signed-in owner on the normal HTTPS address automatically moves from a published page to the live interface when the coordinator can serve it. The app reloads the current URL, retaining the workspace or settings route. The explicit safe-interface choice and local recovery address stay static.
+
 ## The safe interface
 
 A broken live edit must never lock the owner out of the interface they use to fix it.
@@ -32,6 +34,22 @@ A broken live edit must never lock the owner out of the interface they use to fi
 - **Dependencies.** After each change the command compares the shared dependency cache key, which ignores workspace version bumps, with the key recorded at the last successful install. When it differs, it reinstalls and rebuilds, then asks the coordinator to restart the dev server by writing `<host>/live/restart-request`. Every install, including the first preparation, builds the server stack as well as the app dependencies, because the commit hook typechecks `packages/cli` against the server's built declarations. The coordinator only restarts its own child in response.
 - **Version.** After `commit`, `promote`, `sync` and `prepare`, the command writes the gitignored `packages/app/src/utils/live-revision.local.json`: the app version and how many commits the live branch carries past the commit that set it. The sidebar footer reads it through Metro's `require.context` and shows `v<version>+N`, updating through Fast Refresh. `live-dev revision` rewrites it on demand. Uncommitted edits do not count. Static exports never have the file, so Reliable mode shows the plain version.
 - **Delivery.** `live/main` reaches GitHub `main` through Builds' usual pull request, the same day. Builds merges `origin/main` back with `live-dev sync` afterwards.
+
+## Live console errors and self-healing
+
+Every Lab installation captures browser runtime errors without requiring browser automation. While the owner's tab holds `/hot` open — across desktop browsers, Safari/WebKit, mobile PWAs, `.ts.net` addresses and custom domains — `packages/app/src/development/console-errors.ts` captures `console.error`, uncaught `window` errors and `unhandledrejection` events and forwards them through Metro into `<stateDir>/live-dev/metro.log`.
+
+`node scripts/live-dev.mjs` exposes that feed across every Lab footprint by resolving `stateDir` from `<host>/coordinator.json` (with `<host>/state/coordinator/live-dev/metro.log` as fallback and `VORTEO_LIVE_DEV_LOG` for tests):
+
+- `node scripts/live-dev.mjs status` includes `consoleErrors` (`unreadCount`, `uniqueCount`, `sinceLastBundleCount`, `latestMessage`).
+- `node scripts/live-dev.mjs console-errors` lists unread grouped `Web ERROR` entries with counts and stack frames. Pass `--since-bundle` to inspect only errors since the latest Fast Refresh bundle, `--all` to ignore the cursor, or `--ack` to advance the cursor once every error is resolved and verified.
+
+**Automatic Lab self-healing rule.** Whenever a Host thread edits the Lab interface or sees `consoleErrors.unreadCount > 0` in `live-dev status`:
+
+1. Run `node scripts/live-dev.mjs console-errors` to inspect all active browser console errors.
+2. Claim and fix every reproducible UI, DOM, React or browser-API error in the live checkout, coordinating first if another thread holds a claim on an affected file.
+3. Add or update focused tests, verify clean linting, typechecking and a clean Fast Refresh bundle, and run `node scripts/live-dev.mjs console-errors --ack` only after verifying the fix.
+4. Commit the fix with `node scripts/live-dev.mjs commit` and hand it off to Builds so it reaches `main` and every other installation footprint.
 
 ## Fast-track daemon restarts
 

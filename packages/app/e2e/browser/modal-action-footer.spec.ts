@@ -5,9 +5,6 @@ import { connectDaemonClient } from "../support/helpers/daemon-client-loader";
 import { ensureExplorerSidebar } from "../support/helpers/workspace-tabs";
 import { waitForSettledPosition } from "../support/helpers/sheet-layout";
 
-// This spec handles the "Set up worktree scripts" notice itself.
-test.use({ dismissWorktreeSetupCallout: false });
-
 for (const width of [1440, 390]) {
   test(`long modal keeps its actions visible at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 600 });
@@ -32,7 +29,6 @@ for (const width of [1440, 390]) {
       }
       await openAgentRoute(page, agent);
       if (width > 600) await ensureExplorerSidebar(page);
-      await page.getByTestId(/^worktree-setup-callout-.*-dismiss$/).click();
       await page.getByTestId("checklist-edit-mode").click();
       await page.getByRole("button", { name: "Details for Edit this task", exact: true }).click();
       const footer = page.getByTestId("checklist-modal-footer");

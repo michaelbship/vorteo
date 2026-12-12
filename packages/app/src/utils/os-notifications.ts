@@ -14,7 +14,8 @@ export interface WebNotificationClickDetail {
 }
 
 interface WebNotificationInstance {
-  addEventListener: (type: "click", listener: (event: Event) => void) => void;
+  addEventListener?: (type: "click", listener: (event: Event) => void) => void;
+  onclick?: ((event: Event) => void) | null;
 }
 
 let permissionRequest: Promise<boolean> | null = null;
@@ -136,9 +137,17 @@ function attachWebClickHandler(
   notification: WebNotificationInstance,
   data: Record<string, unknown> | undefined,
 ): void {
-  notification.addEventListener("click", () => {
+  const handleClick = () => {
     dispatchWebNotificationClick({ data });
-  });
+  };
+  if (typeof notification.addEventListener === "function") {
+    notification.addEventListener("click", handleClick);
+    return;
+  }
+  if (notification && typeof notification === "object" && "onclick" in notification) {
+    // oxlint-disable-next-line unicorn/prefer-add-event-listener -- fallback when Notification lacks addEventListener
+    notification.onclick = handleClick;
+  }
 }
 
 export async function sendOsNotification(payload: OsNotificationPayload): Promise<boolean> {
@@ -156,13 +165,22 @@ export async function sendOsNotification(payload: OsNotificationPayload): Promis
   if (NotificationConstructor) {
     const granted = await ensureNotificationPermission();
     if (granted) {
-      const notification = new NotificationConstructor(payload.title, {
-        body: payload.body,
-        data: payload.data,
-        icon: getWebNotificationIconUrl(),
-      }) as WebNotificationInstance;
+      let notification: WebNotificationInstance;
+      try {
+        notification = new NotificationConstructor(payload.title, {
+          body: payload.body,
+          data: payload.data,
+          icon: getWebNotificationIconUrl(),
+        }) as WebNotificationInstance;
+      } catch {
+        return false;
+      }
       if (hasNotificationClickTarget(payload.data)) {
-        attachWebClickHandler(notification, payload.data);
+        try {
+          attachWebClickHandler(notification, payload.data);
+        } catch {
+          // Notification already displayed; ignore non-standard web click attachment failures.
+        }
       }
       return true;
     }

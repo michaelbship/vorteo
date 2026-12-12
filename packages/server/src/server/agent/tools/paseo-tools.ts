@@ -1616,7 +1616,7 @@ function createToolCatalog(
     .strict();
   const commonSendAgentPromptInputSchema = {
     activeTurnBehavior: ActiveTurnBehaviorSchema.optional().describe(
-      'How to send into a running turn: "steer" joins it, falling back to interrupt when unavailable; "interrupt" replaces it. Defaults to steer for agent callers and interrupt otherwise.',
+      'How to send into a running turn: "steer" joins it; when the turn cannot take it, an agent caller\'s message waits for the turn to end, and other callers interrupt. "interrupt" replaces the turn. Defaults to steer for agent callers and interrupt otherwise.',
     ),
     agentId: z.string(),
     prompt: z.string(),

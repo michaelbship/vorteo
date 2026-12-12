@@ -1,16 +1,7 @@
+import { SettingsDisclosure } from "@/components/settings/disclosure";
 import { SettingsStatusLine } from "@/components/settings/settings-status-line";
-import {
-  Check,
-  ChevronDown,
-  ChevronRight,
-  Circle,
-  Clock,
-  ExternalLink,
-  Minus,
-  Undo2,
-  X,
-} from "lucide-react-native";
-import { useCallback, useEffect, useState, type ComponentType } from "react";
+import { Check, Circle, Clock, ExternalLink, Download, Minus, Undo2, X } from "lucide-react-native";
+import { useCallback, useEffect, useState, type ReactNode, type ComponentType } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import {
@@ -354,40 +345,33 @@ function StepList({ upgrade, now }: { upgrade: InstallationUpgrade; now: number 
   const done = upgrade.steps.filter((step) => step.status === "succeeded").length;
   const focus = focusStep(upgrade);
   return (
-    <>
-      <View style={styles.disclosure}>
-        <Button
-          variant="ghost"
-          size="sm"
-          leftIcon={open ? ChevronDown : ChevronRight}
-          onPress={toggle}
-          testID="installation-upgrade-steps-toggle"
-        >
-          {`${open ? "Hide" : "Show"} all steps (${done} of ${upgrade.steps.length} done)`}
-        </Button>
-      </View>
-      {open ? (
-        <View style={styles.steps} testID="installation-upgrade-steps">
-          {upgrade.steps.map((step) => (
-            <View key={step.name} style={styles.stepRow}>
-              <View style={styles.stepLine}>
-                <StatusIcon status={step.status} />
-                <Text
-                  style={[styles.stepLabel, step.status === "pending" && styles.muted]}
-                  numberOfLines={2}
-                >
-                  {UPGRADE_STEP_LABELS[step.name]}
-                </Text>
-                <Text style={styles.stepTime}>{stepDuration(step, now) ?? ""}</Text>
-              </View>
-              {step.detail && step.name !== focus?.name ? (
-                <Text style={styles.stepDetail}>{step.detail}</Text>
-              ) : null}
+    <SettingsDisclosure
+      label="Upgrade steps"
+      summary={`${done} of ${upgrade.steps.length} done`}
+      testID="installation-upgrade-steps-toggle"
+      expanded={open}
+      onToggle={toggle}
+    >
+      <View style={styles.steps} testID="installation-upgrade-steps">
+        {upgrade.steps.map((step) => (
+          <View key={step.name} style={styles.stepRow}>
+            <View style={styles.stepLine}>
+              <StatusIcon status={step.status} />
+              <Text
+                style={[styles.stepLabel, step.status === "pending" && styles.muted]}
+                numberOfLines={2}
+              >
+                {UPGRADE_STEP_LABELS[step.name]}
+              </Text>
+              <Text style={styles.stepTime}>{stepDuration(step, now) ?? ""}</Text>
             </View>
-          ))}
-        </View>
-      ) : null}
-    </>
+            {step.detail && step.name !== focus?.name ? (
+              <Text style={styles.stepDetail}>{step.detail}</Text>
+            ) : null}
+          </View>
+        ))}
+      </View>
+    </SettingsDisclosure>
   );
 }
 
@@ -465,10 +449,12 @@ export function UpgradeDecisionButtons({
   client,
   upgrade,
   status,
+  statusButton,
 }: {
   client: InstallationClient;
   upgrade: InstallationUpgrade;
   status: UpgradeStatus;
+  statusButton?: ReactNode;
 }) {
   const controlSize = useVortonTouch() ? "md" : "sm";
   const { decide } = useInstallationUpgradeActions(client);
@@ -490,24 +476,39 @@ export function UpgradeDecisionButtons({
     },
     [canWait, decide, status.container, status.upgrades, upgrade],
   );
-  if (decisions.length === 0) return null;
+  if (decisions.length === 0 && !statusButton) return null;
+  const multipleSidebarDecisions = Boolean(statusButton && decisions.length > 1);
   return (
     <View style={styles.decisions}>
       <View style={styles.actions}>
-        {decisions.map((decision, index) => (
-          <DecisionButton
-            key={decision}
-            decision={decision}
-            primary={index === 0}
-            size={controlSize}
-            label={DECISION_LABELS[decision] ?? (canWait ? "Install now" : "Install")}
-            pending={decide.isPending}
-            loading={decide.isPending && decide.variables?.decision === decision}
-            onChoose={choose}
-          />
-        ))}
+        {statusButton ? <View style={styles.statusAction}>{statusButton}</View> : null}
+        <View
+          style={
+            statusButton
+              ? [styles.sidebarDecisions, multipleSidebarDecisions && styles.sidebarDecisionsMulti]
+              : styles.actions
+          }
+        >
+          {(statusButton
+            ? decisions.toSorted((a, b) => Number(a === "approve") - Number(b === "approve"))
+            : decisions
+          ).map((decision) => (
+            <DecisionButton
+              key={decision}
+              decision={decision}
+              primary={statusButton ? decision === "approve" : decision === decisions[0]}
+              size={controlSize}
+              label={DECISION_LABELS[decision] ?? (canWait ? "Install now" : "Install")}
+              pending={decide.isPending}
+              loading={decide.isPending && decide.variables?.decision === decision}
+              onChoose={choose}
+            />
+          ))}
+        </View>
       </View>
-      <SettingsStatusLine message={decide.error ? toErrorMessage(decide.error) : null} />
+      {!statusButton || decide.error ? (
+        <SettingsStatusLine message={decide.error ? toErrorMessage(decide.error) : null} />
+      ) : null}
     </View>
   );
 }
@@ -534,6 +535,7 @@ function DecisionButton({
     <Button
       variant={primary ? "default" : "outline"}
       size={size}
+      leftIcon={decision === "approve" ? Download : undefined}
       onPress={press}
       disabled={pending}
       loading={loading}
@@ -549,10 +551,12 @@ export function UpgradeAcknowledgeButton({
   client,
   upgrade,
   accessibilityLabel,
+  statusButton,
 }: {
   client: InstallationClient;
   upgrade: InstallationUpgrade;
   accessibilityLabel?: string;
+  statusButton?: ReactNode;
 }) {
   const controlSize = useVortonTouch() ? "md" : "sm";
   const { decide } = useInstallationUpgradeActions(client);
@@ -563,6 +567,7 @@ export function UpgradeAcknowledgeButton({
   return (
     <View style={styles.decisions}>
       <View style={styles.actions}>
+        {statusButton ? <View style={styles.statusAction}>{statusButton}</View> : null}
         <Button
           variant="outline"
           size={controlSize}
@@ -575,7 +580,9 @@ export function UpgradeAcknowledgeButton({
           Dismiss
         </Button>
       </View>
-      <SettingsStatusLine message={decide.error ? toErrorMessage(decide.error) : null} />
+      {!statusButton || decide.error ? (
+        <SettingsStatusLine message={decide.error ? toErrorMessage(decide.error) : null} />
+      ) : null}
     </View>
   );
 }
@@ -639,7 +646,7 @@ function StatusIcon({ status }: { status: IconStatus }) {
 
 const styles = StyleSheet.create((theme) => ({
   cardBody: { padding: theme.spacing[4], gap: theme.spacing[2] },
-  item: { gap: theme.spacing[2] },
+  item: { gap: theme.spacing[2], minWidth: 0, maxWidth: "100%" },
   header: { flexDirection: "row", alignItems: "center", gap: theme.spacing[2] },
   title: {
     flex: 1,
@@ -676,7 +683,7 @@ const styles = StyleSheet.create((theme) => ({
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.sm,
   },
-  disclosure: { flexDirection: "row", marginLeft: -theme.spacing[2] },
+
   steps: { gap: theme.spacing[2], paddingLeft: theme.spacing[1] },
   stepRow: { gap: 2 },
   stepLine: { flexDirection: "row", alignItems: "center", gap: theme.spacing[2] },
@@ -692,12 +699,37 @@ const styles = StyleSheet.create((theme) => ({
     fontSize: theme.fontSize.sm - 1,
   },
   muted: { color: theme.colors.foregroundMuted },
-  notes: { gap: theme.spacing[1.5] },
+  notes: { gap: theme.spacing[1.5], minWidth: 0, maxWidth: "100%" },
   security: { flexDirection: "row" },
   link: { flexDirection: "row" },
-  decisions: { gap: theme.spacing[1.5] },
+  statusAction: { marginRight: "auto" },
+  sidebarDecisions: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    alignItems: "center",
+    justifyContent: "flex-end",
+    marginLeft: "auto",
+    maxWidth: "100%",
+    minWidth: 0,
+    flexShrink: 1,
+    gap: theme.spacing[2],
+  },
+  sidebarDecisionsMulti: {
+    width: "100%",
+    marginLeft: 0,
+    justifyContent: "flex-start",
+  },
+  decisions: { gap: theme.spacing[1.5], minWidth: 0, maxWidth: "100%" },
   summary: { color: theme.colors.foreground, fontSize: theme.fontSize.sm },
-  actions: { flexDirection: "row", flexWrap: "wrap", gap: theme.spacing[2] },
+  actions: {
+    width: "100%",
+    maxWidth: "100%",
+    minWidth: 0,
+    flexDirection: "row",
+    flexWrap: "wrap",
+    alignItems: "center",
+    gap: theme.spacing[2],
+  },
   text: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm },
   error: { color: theme.colors.destructive, fontSize: theme.fontSize.base },
 }));

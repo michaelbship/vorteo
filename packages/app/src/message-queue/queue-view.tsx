@@ -116,6 +116,12 @@ function QueueViewContent({
     const hold = agent?.usageLimitHold;
     return Boolean(hold && !hold.releasedAt);
   });
+  // Queued messages start a new turn, so they wait while the agent works.
+  const agentWorking = useSessionStore((state) => {
+    const session = state.sessions?.[serverId];
+    const agent = session?.agentDetails?.get?.(agentId) ?? session?.agents?.get?.(agentId);
+    return agent?.status === "running";
+  });
   const snapshot = control.snapshot;
   if (
     !control.visible ||
@@ -135,6 +141,7 @@ function QueueViewContent({
           expanded={expanded}
           toggleExpanded={toggleExpanded}
           quotaHeld={quotaHeld}
+          agentWorking={agentWorking}
         />
       </TaskCardHeader>
 
@@ -179,15 +186,19 @@ function QueueHeader({
   expanded,
   toggleExpanded,
   quotaHeld,
+  agentWorking,
 }: {
   control: MessageQueueControl;
   expanded: boolean;
   toggleExpanded: () => void;
   quotaHeld: boolean;
+  agentWorking: boolean;
 }) {
   const countBadge = useMemo(() => <QueueCountBadge control={control} />, [control]);
   const snapshot = control.snapshot;
   let status: string | null = null;
+  if (agentWorking && snapshot?.items.some((item) => item.delivery.status === "queued"))
+    status = "Sends when this turn ends";
   if (quotaHeld) status = "Waiting for quota";
   if (snapshot?.paused) status = "Paused";
   if (!control.connected) status = "Offline";

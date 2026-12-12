@@ -1,3 +1,5 @@
+import { DevelopmentConsoleErrorNotice } from "@/development/console-error-notice";
+import { isWeb } from "@/constants/platform";
 import { useMemo } from "react";
 import { View } from "react-native";
 import { ScrollView } from "@/components/ui/scroll-view";
@@ -53,6 +55,9 @@ function OperationalNotices() {
           <FloatingCalloutPresentation>
             <InstallationRestartBanner placement="floating" />
             <SidebarCalloutViewport />
+            {__DEV__ && isWeb && typeof document !== "undefined" ? (
+              <DevelopmentConsoleErrorNotice />
+            ) : null}
           </FloatingCalloutPresentation>
         </View>
       </ScrollView>

@@ -40,6 +40,20 @@ it("resolves authored root-relative links only when the target is a known comman
 });
 
 describe("shared Markdown source adaptation", () => {
+  it("groups neighboring image links and embeds while preserving prose and unrelated links", () => {
+    const source =
+      "Opening [closing-16x9-still.png](./closing-16x9-still.png) — title card.\n\n" +
+      "[Dusk](./dusk.png)\n![Sunset](./sunset.png)\n\n[Notes](./notes.md)";
+    const prepared = prepareMarkdownSource(source, "/workspace", { inlineImageGalleries: true });
+    const [single, group] = [...prepared.galleries.values()];
+    expect(single?.map((item) => item.caption)).toEqual(["closing-16x9-still.png"]);
+    expect(group?.map((item) => item.caption)).toEqual(["Dusk", "Sunset"]);
+    const rendered = prepared.render();
+    expect(rendered).toContain(" — title card.");
+    expect(rendered).toContain("[Notes](./notes.md)");
+    expect(rendered.match(/vorteo-image-gallery:/g)).toHaveLength(2);
+  });
+
   it("keeps paragraphs, fences and quotes together for the library", () => {
     const source = "First paragraph.\n\nSecond paragraph.\n\n```ts\nconst n = 1;\n```\n\n> Quote";
     expect(prepareMarkdownSource(source).render()).toBe(source);

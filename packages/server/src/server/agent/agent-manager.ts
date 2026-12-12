@@ -17,6 +17,7 @@ import {
   answerMessageId,
   answeredQuestionId,
   QuestionError,
+  snapshotQuestions,
 } from "./questions/model.js";
 import { editThreadGoal, type ThreadGoalEdit } from "./agent-goal.js";
 import {
@@ -68,7 +69,7 @@ import type {
 import type { AgentToolResult } from "@getpaseo/plugin/server";
 import type { RuntimeCleanupCandidate } from "./idle-runtime-cleanup/index.js";
 import { ensureAgentLoaded } from "./agent-loading.js";
-import { projectTimelineRows } from "./timeline-projection.js";
+import { projectTimelineRows, type ProjectedTimelineRow } from "./timeline-projection.js";
 import type { PluginLifecycle } from "../plugins/lifecycle/index.js";
 import { describeHookAgent, publishAgentStream } from "../plugins/lifecycle/index.js";
 import type { PluginSessionOpenRequest } from "@getpaseo/plugin/server";
@@ -161,7 +162,11 @@ import type {
   WorkerGovernance,
 } from "./agent-storage.js";
 import type { AgentOwner } from "./agent-owner.js";
-import { ProviderQuotaExhaustedError } from "./quota-error.js";
+import {
+  isTransientProviderLimit,
+  providerStartFailureCode,
+  providerLimitReviewAt,
+} from "./quota-error.js";
 import {
   InMemoryAgentTimelineStore,
   type SeedAgentTimelineOptions,
@@ -732,6 +737,8 @@ export interface AgentManagerOptions {
 
 export type ActiveTurnSteerDispatchResult =
   | { status: "inactive" | "steered" }
+  // Only with fallback "defer": the turn is running and could not take the message.
+  | { status: "busy" }
   | { status: "replaced"; iterator: AsyncGenerator<AgentStreamEvent> };
 
 function stripSteerOptions(options?: AgentSteerOptions): AgentRunOptions | undefined {
@@ -2205,6 +2212,12 @@ export class AgentManager {
   private readonly restartDrainTasks = new Map<string, Promise<void>>();
   private readonly restartDrainPrepared = new Set<string>();
   private readonly restartDrainWarnings = new Set<string>();
+  /** Running turns whose initial restart steer returned unavailable (e.g. Antigravity mid-wire-prompt) and should be retried as soon as they become steerable. */
+  private readonly restartDrainPendingSteer = new Map<
+    string,
+    { requestId: string; turnId: string; warning: string; lastAttemptAt: number; inFlight: boolean }
+  >();
+  private restartDrainRetryTimer: ReturnType<typeof setInterval> | null = null;
   /** Agents told to stop and save work in the current drain keep their continuation nudge. */
   private readonly restartSteeredAgents = new Set<string>();
   private readonly restartDrainErrors = new Map<string, string>();
@@ -2864,25 +2877,35 @@ export class AgentManager {
     this.onAgentAttention = callback;
   }
 
+  private assertQueuedSendNowTurn(
+    agent: ManagedAgent,
+    item: QueueItem,
+    strictTurnMatch: boolean,
+  ): void {
+    if (!item.sendNow || (strictTurnMatch && agent.activeTurnId !== item.sendNow.expectedTurnId))
+      throw new Error("The active turn changed. Review the task before sending now.");
+  }
+
   startQueuedMessageNow(
     agentId: string,
     prompt: AgentPromptInput,
     item: QueueItem,
     canStart: () => boolean,
     clientMessageId?: string,
+    options?: { strictTurnMatch?: boolean },
   ): Promise<AsyncGenerator<AgentStreamEvent> | null> {
     return this.runForegroundMutation(agentId, async () => {
       if (this.isRestartDraining() || !canStart()) return null;
       const agent = this.requireAgent(agentId);
-      if (!item.sendNow || agent.activeTurnId !== item.sendNow.expectedTurnId)
-        throw new Error("The active turn changed. Review the task before sending now.");
+      const strictTurnMatch = options?.strictTurnMatch ?? true;
+      this.assertQueuedSendNowTurn(agent, item, strictTurnMatch);
       // An undeliverable message must not stop the turn it would replace.
       this.agents.get(agentId)?.session?.assertPromptFits?.(prompt, {
         clientMessageId: clientMessageId ?? item.id,
         queuedMessage: item,
       });
       if (this.hasInFlightRun(agentId)) {
-        if (item.sendNow.expectedTurnId === null)
+        if (strictTurnMatch && item.sendNow?.expectedTurnId === null)
           throw new Error("A turn is starting. Wait for its state before sending now.");
         const cancelled = await this.cancelAgentRunNow(agentId);
         if (cancelled.status === "refused")
@@ -3008,6 +3031,7 @@ export class AgentManager {
         this.clearRestartDrain();
         this.restartDrainPrepared.clear();
         this.restartDrainWarnings.clear();
+        this.restartDrainPendingSteer.clear();
         this.restartSteeredAgents.clear();
         this.restartDrainErrors.clear();
       }
@@ -3076,6 +3100,9 @@ export class AgentManager {
     this.ownedRestartContinuations.add(requestId);
     for (const agent of this.agents.values()) {
       if (!this.needsRestartPreparation(agent)) continue;
+      if (this.restartDrainPendingSteer.has(agent.id)) {
+        void this.retryPendingRestartSteer(agent.id, requestId, { force: true });
+      }
       if (
         agent.lifecycle === "initializing" ||
         this.restartDrainTasks.has(agent.id) ||
@@ -3112,7 +3139,7 @@ export class AgentManager {
     const turnKey = `${agentId}:${turnId}`;
     const notify = this.hasInFlightRun(agentId) && !this.restartDrainWarnings.has(turnKey);
     const warning =
-      "The owner approved a restart after current turns finish. Finish your current small step, save your work and a brief continuation note, then end this turn. Do not start new work.";
+      "The owner approved a restart after current turns finish. Finish your current small step, stop any long-running background commands that would keep this turn open, save your work and a brief continuation note, then end this turn. Do not start new work.";
     await this.retainRestartContinuation(agentId, requestId, this.hasInFlightRun(agentId));
     if (notify) {
       this.restartDrainWarnings.add(turnKey);
@@ -3133,30 +3160,24 @@ export class AgentManager {
     if ((agent.activeForegroundTurnId ?? agent.activeTurnId) !== turnId) return;
     // Steering never replaces or interrupts an actively working turn. Unsupported or busy
     // providers finish normally, and the timeline records when the warning could not be delivered.
-    let steerDelivered = false;
-    try {
-      const steerResult = await this.steerAgentRun(agentId, warning, {
-        clientMessageId: `restart-warning-${requestId}-${agentId}`,
-      });
-      steerDelivered = steerResult.status === "accepted";
-      if (!steerDelivered) {
-        this.logger.warn(
-          { agentId, provider: agent.provider, status: steerResult.status },
-          "Restart warning was not accepted by the provider; waiting for its current turn",
-        );
-      }
-    } catch (error) {
-      this.logger.warn(
-        { err: error, agentId },
-        "Restart warning could not reach the provider; waiting for its current turn",
-      );
-    }
+    const steerStatus = await this.sendInitialRestartSteer(agent, requestId, turnId, warning);
+    const sameTurn = (agent.activeForegroundTurnId ?? agent.activeTurnId) === turnId;
     if (
-      !steerDelivered &&
+      steerStatus !== "accepted" &&
       this.restartDrainId === requestId &&
       this.hasInFlightRun(agentId) &&
-      (agent.activeForegroundTurnId ?? agent.activeTurnId) === turnId
+      sameTurn
     ) {
+      if (steerStatus === "unavailable" && turnId && agent.session.steerActiveTurn) {
+        this.restartDrainPendingSteer.set(agentId, {
+          requestId,
+          turnId,
+          warning,
+          lastAttemptAt: Date.now(),
+          inFlight: false,
+        });
+        this.ensureRestartSteerRetryTimer();
+      }
       await this.appendTimelineItem(agentId, {
         type: "notification",
         level: "warning",
@@ -3171,6 +3192,119 @@ export class AgentManager {
         () => this.restartDrainId === requestId,
         "restart",
       );
+  }
+
+  private async sendInitialRestartSteer(
+    agent: ActiveManagedAgent,
+    requestId: string,
+    turnId: string | null,
+    warning: string,
+  ): Promise<"accepted" | "unavailable" | "error"> {
+    const steerMessageId = `restart-warning-${requestId}-${agent.id}-${turnId ?? "active"}`;
+    try {
+      const steerResult = await this.steerAgentRun(agent.id, warning, {
+        clientMessageId: steerMessageId,
+      });
+      if (steerResult.status === "accepted") return "accepted";
+      this.logger.warn(
+        { agentId: agent.id, provider: agent.provider, status: steerResult.status },
+        "Restart warning was not accepted by the provider; waiting for its current turn",
+      );
+      return "unavailable";
+    } catch (error) {
+      // Do not schedule retries on thrown errors: the provider may have already accepted the
+      // steer before local timeline/queue recording failed.
+      this.logger.warn(
+        { err: error, agentId: agent.id },
+        "Restart warning could not reach the provider; waiting for its current turn",
+      );
+      return "error";
+    }
+  }
+
+  private clearPendingRestartSteer(
+    agentId: string,
+    expected?: {
+      requestId: string;
+      turnId: string;
+      warning: string;
+      lastAttemptAt: number;
+      inFlight: boolean;
+    },
+  ): void {
+    if (expected && this.restartDrainPendingSteer.get(agentId) !== expected) return;
+    this.restartDrainPendingSteer.delete(agentId);
+    if (this.restartDrainPendingSteer.size === 0) this.stopRestartSteerRetryTimer();
+  }
+
+  private async recordRestartSteerRetryDelivered(
+    agent: ActiveManagedAgent,
+    requestId: string,
+    turnId: string,
+  ): Promise<void> {
+    this.logger.info(
+      { agentId: agent.id, provider: agent.provider },
+      "Restart warning delivered to provider on retry",
+    );
+    const sameTurn = (agent.activeForegroundTurnId ?? agent.activeTurnId) === turnId;
+    if (this.restartDrainId === requestId && this.hasInFlightRun(agent.id) && sameTurn) {
+      await this.appendTimelineItem(agent.id, {
+        type: "notification",
+        level: "warning",
+        message:
+          "Restart warning delivered to the provider. Waiting for its current turn to wrap up.",
+      });
+    }
+    if (agent.session.goals) {
+      await this.pauseGoalForQueuedMessages(
+        agent.id,
+        () => this.restartDrainId === requestId,
+        "restart",
+      );
+    }
+  }
+
+  private async retryPendingRestartSteer(
+    agentId: string,
+    requestId: string,
+    options?: { force?: boolean },
+  ): Promise<void> {
+    const pending = this.restartDrainPendingSteer.get(agentId);
+    if (!pending || pending.inFlight || pending.requestId !== requestId) return;
+    const agent = this.agents.get(agentId);
+    const currentTurnId = agent ? (agent.activeForegroundTurnId ?? agent.activeTurnId) : null;
+    if (
+      this.restartDrainId !== requestId ||
+      !agent?.session ||
+      !this.hasInFlightRun(agentId) ||
+      currentTurnId !== pending.turnId
+    ) {
+      this.clearPendingRestartSteer(agentId, pending);
+      return;
+    }
+    const now = Date.now();
+    if (!options?.force && now - pending.lastAttemptAt < 1_500) return;
+    pending.inFlight = true;
+    pending.lastAttemptAt = now;
+    try {
+      // Preserve one stable delivery ID per request, agent, and turn across initial and retry attempts.
+      const steerResult = await this.steerAgentRun(agentId, pending.warning, {
+        clientMessageId: `restart-warning-${requestId}-${agentId}-${pending.turnId}`,
+      });
+      if (steerResult.status !== "accepted") return;
+      if (this.restartDrainPendingSteer.get(agentId) !== pending) return;
+      this.clearPendingRestartSteer(agentId, pending);
+      await this.recordRestartSteerRetryDelivered(agent, requestId, pending.turnId);
+    } catch (error) {
+      // Stop retrying on an ambiguous thrown failure so an accepted provider steer is never replayed.
+      this.clearPendingRestartSteer(agentId, pending);
+      this.logger.debug(
+        { err: error, agentId },
+        "Retry of restart warning failed ambiguously; stopping retries for this turn",
+      );
+    } finally {
+      pending.inFlight = false;
+    }
   }
 
   cancelRestartDrain(requestId: string): boolean {
@@ -3198,6 +3332,7 @@ export class AgentManager {
     this.clearRestartDrain();
     this.restartDrainPrepared.clear();
     this.restartDrainWarnings.clear();
+    this.restartDrainPendingSteer.clear();
     this.restartSteeredAgents.clear();
     this.restartDrainErrors.clear();
     for (const agent of this.agents.values()) this.messageQueueControl?.wake(agent.id);
@@ -3536,16 +3671,26 @@ export class AgentManager {
   }
 
   async readFactoryAcceptanceReply(agentId: string): Promise<string | null> {
+    return (await this.readFactoryAcceptanceReplyReceipt(agentId))?.text ?? null;
+  }
+
+  async readFactoryAcceptanceReplyReceipt(
+    agentId: string,
+  ): Promise<{ text: string; id: string } | null> {
     const binding = await this.factoryHostRunner(agentId);
     const record = await this.requireRegistry().get(agentId);
     if (
       !binding.privateAcceptance ||
       !this.isPrivateFactoryAcceptance(agentId) ||
       !record?.factoryPrivateAcceptance ||
-      record.archivedAt
+      record.archivedAt ||
+      !record.factoryAcceptanceReply
     )
       return null;
-    return record.factoryAcceptanceReply ?? null;
+    return {
+      text: record.factoryAcceptanceReply,
+      id: `acceptance:${record.factoryAcceptanceReplySeq ?? 0}`,
+    };
   }
 
   async assertPublicNativeHistory(handle: AgentPersistenceHandle, cwd: string | undefined) {
@@ -7330,20 +7475,170 @@ export class AgentManager {
     mutation: import("@getpaseo/protocol/agent-questions").QuestionMutation,
   ): Promise<import("@getpaseo/protocol/agent-questions").AgentQuestion[]> {
     const agent = this.requireAgent(agentId);
-    // Where the question was asked, so the owner's client can open the conversation there.
-    // A sequence number means something only within its epoch, so both are recorded.
-    const hasTimeline = this.timelineStore.has(agentId);
-    const askedSeq = hasTimeline
-      ? (this.timelineStore.getLatestSeq(agentId) ?? undefined)
-      : undefined;
-    const askedEpoch = hasTimeline ? this.timelineStore.getEpoch(agentId) : undefined;
-    const questions = await this.requireRegistry().mutateQuestions(agentId, mutation, {
-      askedSeq,
-      askedEpoch,
-    });
+    const priorQuestion =
+      mutation.operation === "update" || mutation.operation === "withdraw"
+        ? (await this.readQuestions(agentId)).find((item) => item.id === mutation.id)
+        : undefined;
+    const newlyFrozenIds: string[] = [];
+    let questions: import("@getpaseo/protocol/agent-questions").AgentQuestion[];
+    try {
+      const prepared = await this.prepareQuestionMedia(agentId, mutation, newlyFrozenIds);
+      // Where the question was asked, so the owner's client can open the conversation there.
+      // A sequence number means something only within its epoch, so both are recorded.
+      const hasTimeline = this.timelineStore.has(agentId);
+      const askedSeq = hasTimeline
+        ? (this.timelineStore.getLatestSeq(agentId) ?? undefined)
+        : undefined;
+      const askedEpoch = hasTimeline ? this.timelineStore.getEpoch(agentId) : undefined;
+      questions = await this.requireRegistry().mutateQuestions(agentId, prepared, {
+        askedSeq,
+        askedEpoch,
+      });
+    } catch (error) {
+      await Promise.all(
+        newlyFrozenIds.map((id) => this.previews?.removeQuestionMedia(id).catch(() => undefined)),
+      );
+      throw error;
+    }
+    if (priorQuestion && mutation.operation === "update") {
+      const nextQuestion = questions.find((item) => item.id === mutation.id);
+      const keptIds = new Set(collectQuestionMediaIds(nextQuestion));
+      const retiredIds = collectQuestionMediaIds(priorQuestion).filter((id) => !keptIds.has(id));
+      await Promise.all(
+        retiredIds.map((id) => this.previews?.removeQuestionMedia(id).catch(() => undefined)),
+      );
+    } else if (priorQuestion && mutation.operation === "withdraw") {
+      const removedIds = collectQuestionMediaIds(priorQuestion);
+      await Promise.all(
+        removedIds.map((id) => this.previews?.removeQuestionMedia(id).catch(() => undefined)),
+      );
+    }
     agent.questions = questions;
     this.emitState(agent, { persist: false });
     return structuredClone(questions);
+  }
+
+  /** Removes an open question without answering it or sending any message to the thread. */
+  async dismissQuestion(
+    agentId: string,
+    questionId: string,
+  ): Promise<import("@getpaseo/protocol/agent-questions").AgentQuestion[]> {
+    const questions = await this.mutateQuestions(agentId, {
+      operation: "withdraw",
+      id: questionId,
+    });
+    return structuredClone(snapshotQuestions(questions) ?? []);
+  }
+
+  private async reuseIfByteIdentical(
+    saved: { id: string; mimeType: string; sha256: string },
+    caption: string | undefined,
+    priorItem: import("@getpaseo/protocol/agent-questions").QuestionMediaItem | undefined,
+    newlyFrozenIds: string[],
+  ): Promise<import("@getpaseo/protocol/agent-questions").QuestionMediaItem> {
+    if (priorItem?.id && (priorItem.caption ?? "") === (caption ?? "")) {
+      const resolvedPrior = await this.previews?.resolveQuestionMedia(priorItem.id);
+      if (resolvedPrior && resolvedPrior.sha256 === saved.sha256) {
+        await this.previews?.removeQuestionMedia(saved.id).catch(() => undefined);
+        const pos = newlyFrozenIds.indexOf(saved.id);
+        if (pos !== -1) newlyFrozenIds.splice(pos, 1);
+        return priorItem;
+      }
+    }
+    return {
+      id: saved.id,
+      ...(caption ? { caption } : {}),
+      mimeType: saved.mimeType,
+    };
+  }
+
+  private async freezeOptionMediaItem(
+    item: import("@getpaseo/protocol/agent-questions").QuestionMediaItem,
+    priorItem: import("@getpaseo/protocol/agent-questions").QuestionMediaItem | undefined,
+    ownedMediaIds: ReadonlySet<string>,
+    newlyFrozenIds: string[],
+  ): Promise<import("@getpaseo/protocol/agent-questions").QuestionMediaItem> {
+    if (item.path) {
+      if (!this.previews)
+        throw new QuestionError(
+          "unavailable",
+          "Question media storage is unavailable on this daemon.",
+        );
+      const saved = await this.previews.freezeQuestionMedia(item.path);
+      newlyFrozenIds.push(saved.id);
+      return this.reuseIfByteIdentical(saved, item.caption, priorItem, newlyFrozenIds);
+    }
+    if (item.id) {
+      // Keep media IDs already owned by this question directly; clone foreign IDs into an
+      // independent asset so retiring or updating another question can never break this one.
+      if (ownedMediaIds.has(item.id)) {
+        return {
+          id: item.id,
+          ...(item.caption ? { caption: item.caption } : {}),
+          ...(item.mimeType ? { mimeType: item.mimeType } : {}),
+        };
+      }
+      if (!this.previews)
+        throw new QuestionError(
+          "unavailable",
+          "Question media storage is unavailable on this daemon.",
+        );
+      const cloned = await this.previews.cloneQuestionMedia(item.id);
+      if (!cloned)
+        throw new QuestionError("invalid", `Referenced question media ${item.id} was not found.`);
+      newlyFrozenIds.push(cloned.id);
+      return this.reuseIfByteIdentical(cloned, item.caption, priorItem, newlyFrozenIds);
+    }
+    throw new QuestionError(
+      "invalid",
+      "Each option media item must provide either a local image path or an existing media id.",
+    );
+  }
+
+  /**
+   * Freeze any local image paths (and clone any foreign media IDs) attached to question options
+   * into independent per-question directories before persisting, stripping local paths from
+   * snapshots. Freezes run sequentially so an early failure never races with an in-flight sibling
+   * and every newly created directory is rolled back cleanly.
+   */
+  private async prepareQuestionMedia(
+    agentId: string,
+    mutation: import("@getpaseo/protocol/agent-questions").QuestionMutation,
+    newlyFrozenIds: string[],
+  ): Promise<import("@getpaseo/protocol/agent-questions").QuestionMutation> {
+    if (mutation.operation === "withdraw" || !mutation.input) return mutation;
+    if (mutation.input.kind !== "choice" && mutation.input.kind !== "multi") return mutation;
+    const hasMedia = mutation.input.options.some((option) => (option.media?.length ?? 0) > 0);
+    if (!hasMedia) return mutation;
+    const existing = (await this.readQuestions(agentId)).find((item) => item.id === mutation.id);
+    const ownedMediaIds = new Set(collectQuestionMediaIds(existing));
+    const existingOptions =
+      mutation.operation === "ask" &&
+      existing?.input &&
+      (existing.input.kind === "choice" || existing.input.kind === "multi")
+        ? new Map(existing.input.options.map((opt) => [opt.id, opt.media]))
+        : null;
+    const options: typeof mutation.input.options = [];
+    for (const option of mutation.input.options) {
+      if (!option.media?.length) {
+        options.push(option);
+        continue;
+      }
+      const prior = existingOptions?.get(option.id);
+      const frozen: import("@getpaseo/protocol/agent-questions").QuestionMediaItem[] = [];
+      for (let idx = 0; idx < option.media.length; idx += 1) {
+        frozen.push(
+          await this.freezeOptionMediaItem(
+            option.media[idx]!,
+            prior?.[idx],
+            ownedMediaIds,
+            newlyFrozenIds,
+          ),
+        );
+      }
+      options.push({ ...option, media: frozen });
+    }
+    return { ...mutation, input: { ...mutation.input, options } };
   }
 
   /** The owner's answer is saved, then delivered once through the durable queue. */
@@ -7628,7 +7923,7 @@ export class AgentManager {
           type: "turn_failed",
           provider: agent.provider,
           error: errorMsg,
-          ...(error instanceof ProviderQuotaExhaustedError ? { code: error.code } : {}),
+          code: providerStartFailureCode(error, errorMsg),
         });
         this.finalizeForegroundTurn(agent);
       } finally {
@@ -7833,6 +8128,7 @@ export class AgentManager {
 
   private finalizeForegroundTurn(agent: ActiveManagedAgent, turnId?: string): void {
     const mutableAgent = agent;
+    this.restartDrainPendingSteer.delete(mutableAgent.id);
     if (turnId) {
       this.runs.rememberFinalizedTurn(mutableAgent, turnId);
     }
@@ -7971,10 +8267,17 @@ export class AgentManager {
     return result;
   }
 
+  /**
+   * fallback "defer" never cancels the running turn: a refused steer reports busy so the caller
+   * can deliver at the next turn boundary. Agent messages use it, because providers such as
+   * ACP Antigravity only accept a steer while the turn waits on background tools, and replacing
+   * a coordinator's turn for every child notification discards the work it was doing.
+   */
   async steerOrReplaceActiveTurn(
     agentId: string,
     prompt: AgentPromptInput,
     options?: AgentSteerOptions,
+    fallback: "replace" | "defer" = "replace",
   ): Promise<ActiveTurnSteerDispatchResult> {
     // During a restart hold a message may still join a turn that is already running: that adds
     // no new work, and it lets a coordinator waiting on a child's reply finish its turn. Starting
@@ -8016,6 +8319,11 @@ export class AgentManager {
       : { status: "unavailable" as const };
     if (result.status === "accepted") {
       return { status: "steered" };
+    }
+    if (fallback === "defer") {
+      return agent.activeForegroundTurnId === null && agent.activeTurnId === expectedTurnId
+        ? { status: "inactive" }
+        : { status: "busy" };
     }
     this.assertAcceptingAgentRegistrations();
 
@@ -8628,6 +8936,104 @@ export class AgentManager {
     return await this.getLastAssistantMessageFromStores(agentId);
   }
 
+  async getLastAssistantMessageReceipt(
+    agentId: string,
+  ): Promise<{ text: string; id: string } | null> {
+    if (this.isPrivateFactoryAcceptance(agentId)) return null;
+    if (!this.timelineStore.has(agentId)) {
+      const durableRows = await this.durableTimelineStore?.getCommittedRows(agentId);
+      const durable = durableRows ? this.getLastAssistantReceiptFromRows(durableRows) : null;
+      return durable ? { text: durable.text, id: durable.id } : null;
+    }
+    const liveRows = this.timelineStore.getRows(agentId);
+    const liveSegment = this.getLastAssistantReceiptFromRows(liveRows);
+    if (!this.durableTimelineStore) {
+      return liveSegment ? { text: liveSegment.text, id: liveSegment.id } : null;
+    }
+    if (!liveSegment) {
+      const durableRows = await this.durableTimelineStore.getCommittedRows(agentId);
+      const durable = this.getLastAssistantReceiptFromRows(durableRows);
+      return durable ? { text: durable.text, id: durable.id } : null;
+    }
+    if (!liveSegment.startsAtBeginning) {
+      return { text: liveSegment.text, id: liveSegment.id };
+    }
+    const durableRows = await this.durableTimelineStore.getCommittedRows(agentId);
+    const prefix = this.getContiguousPrecedingAssistantPrefix(
+      durableRows,
+      liveSegment.startSeq,
+      liveSegment.turnId,
+    );
+    return {
+      text: prefix ? `${prefix}${liveSegment.text}` : liveSegment.text,
+      id: liveSegment.id,
+    };
+  }
+
+  private getContiguousPrecedingAssistantPrefix(
+    durableRows: readonly AgentTimelineRow[],
+    liveStartSeq: number,
+    turnId: string,
+  ): string {
+    const chunks: string[] = [];
+    let expectedSeq = liveStartSeq - 1;
+    for (let i = durableRows.length - 1; i >= 0; i--) {
+      const row = durableRows[i];
+      if (row.seq > expectedSeq) continue;
+      if (row.seq < expectedSeq) break;
+      if (row.item.type !== "assistant_message" || (row.turnId ?? "") !== turnId) break;
+      chunks.push(row.item.text);
+      expectedSeq -= 1;
+    }
+    return chunks.toReversed().join("");
+  }
+
+  private getLastAssistantReceiptFromRows(
+    rows: readonly (AgentTimelineRow | ProjectedTimelineRow)[],
+  ): {
+    text: string;
+    id: string;
+    startSeq: number;
+    endSeq: number;
+    turnId: string;
+    startsAtBeginning: boolean;
+  } | null {
+    const chunks: string[] = [];
+    let endSeq = -1;
+    let startSeq = -1;
+    let turnId = "";
+    let startsAtBeginning = false;
+    for (let i = rows.length - 1; i >= 0; i--) {
+      const row = rows[i];
+      if (row.item.type !== "assistant_message") {
+        if (chunks.length) break;
+        continue;
+      }
+      const rowStartSeq =
+        "seqStart" in row && typeof row.seqStart === "number" ? row.seqStart : row.seq;
+      const rowEndSeq = "seqEnd" in row && typeof row.seqEnd === "number" ? row.seqEnd : row.seq;
+      const rowTurnId = row.turnId ?? "";
+      if (endSeq < 0) {
+        endSeq = rowEndSeq;
+        turnId = rowTurnId;
+      } else if (rowTurnId !== turnId || rowEndSeq !== startSeq - 1) {
+        break;
+      }
+      startSeq = rowStartSeq;
+      chunks.push(row.item.text);
+      startsAtBeginning = i === 0;
+    }
+    if (!chunks.length) return null;
+    return {
+      text: chunks.toReversed().join(""),
+      id: `timeline:${endSeq}:${turnId}`,
+      startSeq,
+      endSeq,
+      turnId,
+      startsAtBeginning,
+    };
+  }
+
   private getLastAssistantMessageFromTimeline(
     timeline: readonly AgentTimelineItem[],
   ): string | null {
@@ -9030,8 +9436,31 @@ export class AgentManager {
 
   private clearRestartDrain(): void {
     this.restartDrainId = null;
+    this.restartDrainPendingSteer.clear();
+    this.stopRestartSteerRetryTimer();
     // Each waiter removes itself; deleting the current entry during iteration is safe for a Set.
     for (const release of this.restartHoldWaiters) release();
+  }
+
+  private ensureRestartSteerRetryTimer(): void {
+    if (this.restartDrainRetryTimer || this.restartDrainPendingSteer.size === 0) return;
+    this.restartDrainRetryTimer = setInterval(() => {
+      const requestId = this.restartDrainId;
+      if (!requestId || this.restartDrainPendingSteer.size === 0) {
+        this.stopRestartSteerRetryTimer();
+        return;
+      }
+      for (const agentId of Array.from(this.restartDrainPendingSteer.keys())) {
+        void this.retryPendingRestartSteer(agentId, requestId);
+      }
+    }, 2_000);
+    this.restartDrainRetryTimer.unref?.();
+  }
+
+  private stopRestartSteerRetryTimer(): void {
+    if (!this.restartDrainRetryTimer) return;
+    clearInterval(this.restartDrainRetryTimer);
+    this.restartDrainRetryTimer = null;
   }
 
   /** Resolves once no restart hold is active, or when the signal aborts. */
@@ -9381,6 +9810,9 @@ export class AgentManager {
           "agent.manager.dequeue",
         );
         await this.dispatchSessionEvent(current, event);
+        if (this.restartDrainId && this.restartDrainPendingSteer.has(agentId)) {
+          void this.retryPendingRestartSteer(agentId, this.restartDrainId);
+        }
         return;
       })
       .catch((err) => {
@@ -9515,6 +9947,9 @@ export class AgentManager {
     agent: ActiveManagedAgent,
     event: AgentStreamEvent,
   ): Promise<void> {
+    if (event.type === "turn_failed" && isTransientProviderLimit(event.code, event.error)) {
+      event = { ...event, code: "provider_unavailable" };
+    }
     if (event.type === "goal_changed") {
       this.observeGoalState(agent, event.state);
       return;
@@ -9523,6 +9958,12 @@ export class AgentManager {
       const update = this.providerSubagents.apply(agent.id, event.provider, event.event);
       this.dispatch({ type: "provider_subagent", event: update });
       return;
+    }
+    if (
+      event.type === "turn_started" &&
+      this.registry?.getLoadedRecord(agent.id)?.providerLimitReviewAt
+    ) {
+      await this.registry.setProviderLimitReviewAt(agent.id, undefined);
     }
     const turnId = getAgentStreamEventTurnId(event);
     const matchingWaiters = this.runs.getMatchingWaiters(agent, turnId);
@@ -10317,10 +10758,14 @@ export class AgentManager {
       this.holdForUsageLimit(agent, event.usageLimit);
       await this.pauseQuotaTeam(agent);
     }
+    // A capacity refusal ends this turn, but the session can accept its next prompt.
+    // Leave it eligible for ordinary idle-thread review on the next eligible tick.
+    const unavailable = event.code === "provider_unavailable";
+    await this.recordProviderLimitReview(agent, event, isForegroundEvent, options);
     if (!isForegroundEvent && !agent.activeForegroundTurnId) {
-      agent.lifecycle = "error";
+      agent.lifecycle = unavailable ? "idle" : "error";
     }
-    agent.lastError = event.error;
+    agent.lastError = unavailable ? undefined : event.error;
     await this.appendSystemErrorTimelineMessage(
       agent,
       event.provider,
@@ -10331,6 +10776,24 @@ export class AgentManager {
     if (!isForegroundEvent && !agent.activeForegroundTurnId) {
       this.emitState(agent);
     }
+  }
+
+  private async recordProviderLimitReview(
+    agent: ActiveManagedAgent,
+    event: Extract<AgentStreamEvent, { type: "turn_failed" }>,
+    foreground: boolean,
+    options?: HandleStreamEventOptions,
+  ): Promise<void> {
+    if (
+      options?.fromHistory ||
+      (!foreground && agent.activeForegroundTurnId) ||
+      event.code !== "provider_unavailable"
+    )
+      return;
+    await this.registry?.setProviderLimitReviewAt(
+      agent.id,
+      providerLimitReviewAt(event.error, event.usageLimit?.resetsAt, this.now()),
+    );
   }
 
   private onStreamTurnCanceled(params: {
@@ -11717,4 +12180,18 @@ function recordProviderHoldEnd(
   if (Date.parse(end) > now && (!until || end > until)) {
     limits.set(provider, end);
   }
+}
+
+function collectQuestionMediaIds(
+  question: import("@getpaseo/protocol/agent-questions").AgentQuestion | undefined,
+): string[] {
+  if (!question?.input || (question.input.kind !== "choice" && question.input.kind !== "multi"))
+    return [];
+  const ids: string[] = [];
+  for (const option of question.input.options) {
+    for (const item of option.media ?? []) {
+      if (item.id) ids.push(item.id);
+    }
+  }
+  return ids;
 }

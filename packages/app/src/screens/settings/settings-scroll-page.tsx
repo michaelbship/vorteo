@@ -26,6 +26,7 @@ import { FLOATING_PANEL_RADIUS, FLOATING_PANEL_CONTROL_HEIGHT } from "@/styles/f
 import { SearchField } from "@/components/ui/search-field";
 import { isWeb } from "@/constants/platform";
 import {
+  NativeSettingsRowContext,
   SettingsRevealContext,
   type SettingsRevealState,
 } from "@/components/settings/reveal-context";
@@ -349,6 +350,8 @@ export function SettingsScrollPage({
   searchHostPanes,
 }: SettingsScrollPageProps) {
   const scrollRef = useRef<NativeScrollView>(null);
+  const innerViewRef = useRef<View>(null!);
+  const nativeRows = useRef(new Map<string, View>());
   const scrollY = useRef(0);
   const viewportHeight = useRef(0);
   const contentHeight = useRef(0);
@@ -555,12 +558,36 @@ export function SettingsScrollPage({
   );
   useEffect(() => releaseLanding, [releaseLanding]);
 
+  const landOnNativeRow = useCallback(
+    (next: SettingsScrollRequest) => {
+      if (
+        !isWeb &&
+        next.entry?.id === "maintenance.updates.status" &&
+        Date.now() < rowDeadline.current
+      ) {
+        const row = nativeRows.current.get(next.entry.id);
+        if (row && innerViewRef.current) {
+          row.measureLayout(innerViewRef.current, (_x, y) => {
+            if (pending.current !== next) return;
+            pending.current = null;
+            reportActive(next.section);
+            scrollTo(y - JUMP_INSET, next.animated);
+          });
+        }
+        return true;
+      }
+      return false;
+    },
+    [reportActive, scrollTo],
+  );
+
   /** Brings the pending request into view once its target has rendered. */
   const resolvePending = useCallback(() => {
     const next = pending.current;
     if (!next || searching || waitingForLayout.current) return;
     if (!sectionBoxes.current.has(next.section)) return;
     if (next.pane && !paneBoxes.current.has(next.pane)) return;
+    if (landOnNativeRow(next)) return;
     const offset = targetOffset(next);
     if (!offset) return;
     const awaitingRow = isWeb && Boolean(next.anchorId || next.entry) && !offset.row;
@@ -575,7 +602,16 @@ export function SettingsScrollPage({
     markLanding(next, offset, scrollNodeOf(scrollRef.current), pending.current === null);
     // Only a jump the reader chose (one that moves focus) is held; opening a page is not.
     if (isWeb && next.focus && pending.current === null) holdLanding(next);
-  }, [holdLanding, reportActive, scrollTo, targetOffset, searching]);
+  }, [holdLanding, landOnNativeRow, reportActive, scrollTo, targetOffset, searching]);
+
+  const registerNativeRow = useCallback(
+    (id: string, row: View | null) => {
+      if (row) nativeRows.current.set(id, row);
+      else nativeRows.current.delete(id);
+      resolvePending();
+    },
+    [resolvePending],
+  );
 
   useEffect(() => {
     resolvePending();
@@ -740,71 +776,74 @@ export function SettingsScrollPage({
   const anyVisible = sections.some((section) => section.panes.some(paneVisible));
 
   return (
-    <ScrollView
-      ref={scrollRef}
-      style={styles.scroll}
-      contentContainerStyle={contentStyle}
-      onScroll={handleScroll}
-      onScrollBeginDrag={cancelPending}
-      scrollEventThrottle={16}
-      onLayout={handleViewportLayout}
-      onContentSizeChange={handleContentSizeChange}
-      keyboardShouldPersistTaps="handled"
-      maintainVisibleContentPosition={isWeb ? undefined : nativeVisiblePosition}
-      automaticallyAdjustKeyboardInsets
-      testID="settings-scroll-page"
-    >
-      {search ? (
-        <View style={[styles.column, styles.compactSearch]}>
-          <SettingsSearchBox search={search} />
-        </View>
-      ) : null}
-      {/* Mounted before the first search so its first message is announced. */}
-      <Text accessibilityLiveRegion="polite" style={styles.visuallyHidden}>
-        {searching ? resultsSummary(results.length, anyVisible, query) : ""}
-      </Text>
-      {searching ? (
-        <View style={styles.column} testID="settings-search-results">
-          <Text style={styles.resultsTitle}>
-            {resultsSummary(results.length, anyVisible, query)}
-          </Text>
-          {shownResults.length ? (
-            <View {...resultsListProps} style={styles.resultsCard}>
-              {shownResults.map((result, index) => (
-                <SearchResultRow
-                  key={result.entry.id}
-                  result={result}
-                  selected={index === selectedResult}
-                  bordered={index > 0}
-                  onSelect={onSelectResult}
-                />
-              ))}
-            </View>
-          ) : null}
-        </View>
-      ) : null}
-      {sections.slice(0, visibleMounted).map((section, index) => {
-        const panes = section.panes.filter(paneVisible);
-        const hidden = searching && panes.length === 0;
-        const group = getSection(section.id).group;
-        const startsGroup = index === 0 || getSection(sections[index - 1].id).group !== group;
-        return (
-          <SectionBlock
-            key={section.id}
-            layoutEpoch={searching}
-            section={section}
-            groupHeading={startsGroup ? groupLabel(group) : null}
-            hidden={hidden}
-            panes={section.panes}
-            paneVisible={paneVisible}
-            revealFor={revealFor}
-            renderPane={renderPane}
-            onSectionLayout={handleSectionLayout}
-            onPaneLayout={handlePaneLayout}
-          />
-        );
-      })}
-    </ScrollView>
+    <NativeSettingsRowContext.Provider value={isWeb ? null : registerNativeRow}>
+      <ScrollView
+        innerViewRef={isWeb ? undefined : innerViewRef}
+        ref={scrollRef}
+        style={styles.scroll}
+        contentContainerStyle={contentStyle}
+        onScroll={handleScroll}
+        onScrollBeginDrag={cancelPending}
+        scrollEventThrottle={16}
+        onLayout={handleViewportLayout}
+        onContentSizeChange={handleContentSizeChange}
+        keyboardShouldPersistTaps="handled"
+        maintainVisibleContentPosition={isWeb ? undefined : nativeVisiblePosition}
+        automaticallyAdjustKeyboardInsets
+        testID="settings-scroll-page"
+      >
+        {search ? (
+          <View style={[styles.column, styles.compactSearch]}>
+            <SettingsSearchBox search={search} />
+          </View>
+        ) : null}
+        {/* Mounted before the first search so its first message is announced. */}
+        <Text accessibilityLiveRegion="polite" style={styles.visuallyHidden}>
+          {searching ? resultsSummary(results.length, anyVisible, query) : ""}
+        </Text>
+        {searching ? (
+          <View style={styles.column} testID="settings-search-results">
+            <Text style={styles.resultsTitle}>
+              {resultsSummary(results.length, anyVisible, query)}
+            </Text>
+            {shownResults.length ? (
+              <View {...resultsListProps} style={styles.resultsCard}>
+                {shownResults.map((result, index) => (
+                  <SearchResultRow
+                    key={result.entry.id}
+                    result={result}
+                    selected={index === selectedResult}
+                    bordered={index > 0}
+                    onSelect={onSelectResult}
+                  />
+                ))}
+              </View>
+            ) : null}
+          </View>
+        ) : null}
+        {sections.slice(0, visibleMounted).map((section, index) => {
+          const panes = section.panes.filter(paneVisible);
+          const hidden = searching && panes.length === 0;
+          const group = getSection(section.id).group;
+          const startsGroup = index === 0 || getSection(sections[index - 1].id).group !== group;
+          return (
+            <SectionBlock
+              key={section.id}
+              layoutEpoch={searching}
+              section={section}
+              groupHeading={startsGroup ? groupLabel(group) : null}
+              hidden={hidden}
+              panes={section.panes}
+              paneVisible={paneVisible}
+              revealFor={revealFor}
+              renderPane={renderPane}
+              onSectionLayout={handleSectionLayout}
+              onPaneLayout={handlePaneLayout}
+            />
+          );
+        })}
+      </ScrollView>
+    </NativeSettingsRowContext.Provider>
   );
 }
 

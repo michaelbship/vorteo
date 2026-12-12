@@ -35,6 +35,16 @@ export const es: TranslationResources = {
       },
     },
     lean: {
+      prsPerBeta: "Solicitudes de cambio por beta",
+      capacity: "Máximo de Builders simultáneos",
+      capacityHint: "Se aplica al trabajo nuevo de este proyecto en este Host (1–32).",
+      capacityReadOnly: "Este Host no permite editar la capacidad.",
+
+      editPolicy: "Editar la política de Factory",
+      proposePolicy: "Proponer cambio de política",
+      policyScope:
+        "Los cambios se aplican a todos los Hosts inscritos cuando se integra la propuesta en {{branch}}.",
+
       privateFollowUps: {
         title: "Seguimientos privados",
         locked:
@@ -1467,12 +1477,6 @@ export const es: TranslationResources = {
       sessions: "Historial",
       search: "Buscar",
       schedules: "Horarios",
-    },
-    worktreeSetup: {
-      title: "Configurar secuencias de comandos del árbol de trabajo",
-      description:
-        "Agregue comandos de configuración para que los nuevos árboles de trabajo puedan instalar dependencias y prepararse automáticamente.",
-      openProjectSettings: "Abrir la configuración del proyecto",
     },
     focus: {
       focusItem: "Enfocar {{name}}",

@@ -19,9 +19,10 @@ export function useSidebarNewWorkspaceRoute(input: {
   project: SidebarProjectEntry;
   displayName: string;
   target: SidebarProjectHostTarget | null;
+  folderId?: string;
   onBeforeNavigate?: () => void;
 }) {
-  const { project, displayName, target, onBeforeNavigate } = input;
+  const { project, displayName, target, folderId, onBeforeNavigate } = input;
   return useCallback(() => {
     if (!target) return;
     onBeforeNavigate?.();
@@ -30,8 +31,9 @@ export function useSidebarNewWorkspaceRoute(input: {
       ? selectWorkspace(useSessionStore.getState(), selection.serverId, selection.workspaceId)
       : null;
     router.navigate(
-      buildNewWorkspaceRoute(
-        resolveSidebarNewWorkspaceRoute({
+      buildNewWorkspaceRoute({
+        folderId,
+        ...resolveSidebarNewWorkspaceRoute({
           project,
           displayName,
           target,
@@ -45,7 +47,7 @@ export function useSidebarNewWorkspaceRoute(input: {
                 }
               : null,
         }),
-      ) as Href,
+      }) as Href,
     );
-  }, [displayName, onBeforeNavigate, project, target]);
+  }, [displayName, folderId, onBeforeNavigate, project, target]);
 }

@@ -1752,6 +1752,14 @@ describe("antigravity quota classification", () => {
         }
         if (method === "session/prompt") {
           const text = params.prompt.map((part) => part.text ?? "").join("");
+          if (text.includes("capacity")) {
+            send({ method: "session/update", params: { sessionId: "native", update: {
+              sessionUpdate: "agent_message_chunk",
+              content: { type: "text", text: "⚠ Our servers are experiencing high traffic right now, please try again in a minute. (UNAVAILABLE (code 503): No capacity available for model gemini-4-neon-high on the server)" },
+            } } });
+            send({ id, result: { stopReason: "end_turn" } });
+            return;
+          }
           if (text.includes("explain")) {
             send({ method: "session/update", params: { sessionId: "native", update: {
               sessionUpdate: "agent_message_chunk",
@@ -1886,16 +1894,31 @@ describe("antigravity quota classification", () => {
           input: { type: "message", content: [{ type: "text", text: "rpc-quota-with-text" }] },
         },
       });
-      const twoFailed = () =>
+      const failedTurns = () =>
         events.filter((event) => event.type === "session.turn" && event.state === "failed");
-      await expect.poll(twoFailed).toHaveLength(2);
-      expect(twoFailed()[1]).toMatchObject({
+      await expect.poll(failedTurns).toHaveLength(2);
+      expect(failedTurns()[1]).toMatchObject({
         type: "session.turn",
         state: "failed",
         error: {
           code: "quota_exhausted",
           usageLimit: { unproductive: true },
         },
+      });
+
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "s1",
+        prompt: {
+          clientMessageId: "m5",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "trigger capacity" }] },
+        },
+      });
+      await expect.poll(failedTurns).toHaveLength(3);
+      expect(failedTurns()[2]).toMatchObject({
+        state: "failed",
+        error: { code: "provider_unavailable" },
       });
     } finally {
       await connection.close();

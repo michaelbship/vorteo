@@ -1,8 +1,9 @@
 import { describe, expect, test, vi } from "vitest";
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+import { OpenCodeBridge } from "./opencode/bridge.js";
 import { createTestLogger } from "../../../test-utils/test-logger.js";
 import type { Event as OpenCodeEvent } from "@opencode-ai/sdk/v2/client";
 import type { OpencodeClient } from "@opencode-ai/sdk/v2/client";
@@ -492,6 +493,179 @@ describe("OpenCodeAgentClient adapter smoke tests", () => {
       await vi.advanceTimersByTimeAsync(1);
       await rejection;
       expect(settled).toBe(true);
+      expect(runtime.acquisitions.at(-1)?.releaseCount).toBe(1);
+    } finally {
+      vi.useRealTimers();
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
+  test.each([
+    {
+      name: "cold bridge",
+      bridge: true,
+      decorated: true,
+      warm: false,
+      override: false,
+      budget: 120_000,
+    },
+    {
+      name: "warm bridge",
+      bridge: true,
+      decorated: true,
+      warm: true,
+      override: false,
+      budget: 30_000,
+    },
+    {
+      name: "warm XDG and config override",
+      bridge: true,
+      decorated: true,
+      warm: true,
+      override: true,
+      budget: 30_000,
+    },
+    {
+      name: "cold added config directory",
+      bridge: true,
+      decorated: true,
+      warm: true,
+      override: true,
+      coldOverride: true,
+      budget: 120_000,
+    },
+    ...["missing", "partial", "missing-plugin", "missing-dependency"].map((lockState) => ({
+      name: `${lockState} lockfile`,
+      bridge: true,
+      decorated: true,
+      warm: true,
+      override: false,
+      lockState,
+      budget: 120_000,
+    })),
+    {
+      name: "undecorated bridge",
+      bridge: true,
+      decorated: false,
+      warm: false,
+      override: false,
+      budget: 30_000,
+    },
+    {
+      name: "no bridge",
+      bridge: false,
+      decorated: true,
+      warm: false,
+      override: false,
+      budget: 30_000,
+    },
+  ])("bounds $name session creation and releases on timeout", async (scenario) => {
+    vi.useFakeTimers();
+    const cwd = tmpCwd();
+    const home = path.join(cwd, "home");
+    const environment: Record<string, string> = {
+      HOME: home,
+      USERPROFILE: process.platform === "win32" ? home : path.join(cwd, "ignored-profile"),
+      APPDATA: path.join(cwd, "ignored-appdata"),
+    };
+    if (scenario.decorated) {
+      environment.OPENCODE_CONFIG_CONTENT = JSON.stringify({
+        plugin: [["file:///paseo/runtime/opencode/paseo-abcdef.mjs", {}]],
+      });
+    }
+    if (scenario.override) {
+      environment.XDG_CONFIG_HOME = path.join(cwd, "xdg");
+      environment.OPENCODE_CONFIG_DIR = path.join(cwd, "custom");
+    }
+    if (scenario.warm) {
+      const directories = [
+        path.join(environment.XDG_CONFIG_HOME || path.join(home, ".config"), "opencode"),
+      ];
+      if (scenario.override && !scenario.coldOverride)
+        directories.push(environment.OPENCODE_CONFIG_DIR);
+      for (const directory of directories) {
+        const installed = path.join(directory, "node_modules", "@opencode-ai", "plugin");
+        mkdirSync(installed, { recursive: true });
+        writeFileSync(
+          path.join(installed, "package.json"),
+          JSON.stringify({ name: "@opencode-ai/plugin", version: "1.19.6" }),
+        );
+        const manifest = {
+          dependencies: { runtime: "1" },
+          devDependencies: { development: "1" },
+          peerDependencies: { peer: "1" },
+          optionalDependencies: { optional: "1" },
+        };
+        writeFileSync(path.join(directory, "package.json"), JSON.stringify(manifest));
+        if (scenario.lockState !== "missing") {
+          const lockRoot = {
+            ...manifest,
+            dependencies: {
+              ...manifest.dependencies,
+              ...(scenario.lockState === "missing-plugin"
+                ? {}
+                : { "@opencode-ai/plugin": "1.19.6" }),
+            },
+            peerDependencies:
+              scenario.lockState === "missing-dependency" ? {} : manifest.peerDependencies,
+          };
+          writeFileSync(
+            path.join(directory, "package-lock.json"),
+            scenario.lockState === "partial"
+              ? '{"packages":'
+              : JSON.stringify({ packages: { "": lockRoot } }),
+          );
+        }
+      }
+    }
+    class EnvironmentHarness extends TestOpenCodeHarness {
+      override async acquireCurrent() {
+        return { ...(await super.acquireCurrent()), environment };
+      }
+    }
+    const runtime = new EnvironmentHarness();
+    const openCode = new TestOpenCodeClient();
+    let markStarted = () => {};
+    const started = new Promise<void>((resolve) => {
+      markStarted = resolve;
+    });
+    openCode.sessionCreateImplementation = () => {
+      markStarted();
+      return new Promise<never>(() => undefined);
+    };
+    runtime.enqueueClient(openCode);
+    const client = new OpenCodeAgentClient(logger, undefined, {
+      serverManager: runtime,
+      createClient: runtime.createClient,
+      ...(scenario.bridge ? { bridge: new OpenCodeBridge({ paseoHome: cwd, logger }) } : {}),
+    });
+    try {
+      const creation = client.createSession(buildConfig(cwd));
+      const rejection = expect(creation).rejects.toThrow(
+        `OpenCode session.create timed out after ${scenario.budget / 1000}s`,
+      );
+      let settled = false;
+      void creation.then(
+        () => {
+          settled = true;
+          return undefined;
+        },
+        () => {
+          settled = true;
+          return undefined;
+        },
+      );
+      await started;
+      await vi.advanceTimersByTimeAsync(29_999);
+      expect(openCode.calls.sessionCreate).toHaveLength(1);
+      expect(settled).toBe(false);
+      if (scenario.budget === 120_000) {
+        await vi.advanceTimersByTimeAsync(90_000);
+        expect(settled).toBe(false);
+        expect(runtime.acquisitions.at(-1)?.releaseCount).toBe(0);
+      }
+      await vi.advanceTimersByTimeAsync(1);
+      await rejection;
       expect(runtime.acquisitions.at(-1)?.releaseCount).toBe(1);
     } finally {
       vi.useRealTimers();

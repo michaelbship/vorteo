@@ -16848,6 +16848,136 @@ test("beginRestartDrain records a timeline warning when steerActiveTurn returns 
   }
 });
 
+test("beginRestartDrain retries steering once a busy provider becomes steerable", async () => {
+  const fixture = await createControlledInterruptFixture({
+    name: "restart-drain-retry-steer",
+    agentId: randomUUID(),
+    turnId: "turn-retry-steer",
+    interrupt: async () => {},
+  });
+  let acceptSteer = false;
+  let steerAttempts = 0;
+  Object.defineProperty(fixture.session, "steerActiveTurn", {
+    value: async () => {
+      steerAttempts += 1;
+      return acceptSteer ? { status: "accepted" as const } : { status: "unavailable" as const };
+    },
+  });
+  try {
+    await fixture.startForegroundRun();
+    const id = randomUUID();
+    fixture.manager.beginRestartDrain(id);
+    await expect.poll(() => fixture.manager.getRestartImpact().pendingStarts).toBe(0);
+    expect(steerAttempts).toBe(1);
+
+    // Provider transitions into a steerable state (e.g. Antigravity entering deferred wait).
+    acceptSteer = true;
+    fixture.manager.beginRestartDrain(id);
+    await expect.poll(() => steerAttempts).toBe(2);
+    await expect
+      .poll(() =>
+        fixture.manager
+          .getTimeline(fixture.agentId)
+          .some(
+            (item) =>
+              item.type === "notification" &&
+              item.message ===
+                "Restart warning delivered to the provider. Waiting for its current turn to wrap up.",
+          ),
+      )
+      .toBe(true);
+
+    // Further polls do not re-steer once delivered.
+    fixture.manager.beginRestartDrain(id);
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(steerAttempts).toBe(2);
+  } finally {
+    await fixture.cleanup();
+  }
+});
+
+test("in-flight restart steer retry from a cancelled drain cannot clear a newer drain's pending steer or replay after thrown failure", async () => {
+  const fixture = await createControlledInterruptFixture({
+    name: "restart-drain-retry-race",
+    agentId: randomUUID(),
+    turnId: "turn-retry-race",
+    interrupt: async () => {},
+  });
+  let call = 0;
+  const seenIds: string[] = [];
+  const holdDrainARetry = deferred<{ status: "accepted" }>();
+  let drainBReady = false;
+  Object.defineProperty(fixture.session, "steerActiveTurn", {
+    value: async (_prompt: unknown, options: { clientMessageId?: string }) => {
+      call += 1;
+      if (options.clientMessageId) seenIds.push(options.clientMessageId);
+      if (call === 1) return { status: "unavailable" as const };
+      if (call === 2) return holdDrainARetry.promise;
+      if (call === 3) return { status: "unavailable" as const };
+      return drainBReady ? { status: "accepted" as const } : { status: "unavailable" as const };
+    },
+  });
+  try {
+    await fixture.startForegroundRun();
+    const drainA = randomUUID();
+    fixture.manager.beginRestartDrain(drainA);
+    await expect.poll(() => call).toBe(1);
+
+    // Start drain A's retry (stays unresolved in flight).
+    fixture.manager.beginRestartDrain(drainA);
+    await expect.poll(() => call).toBe(2);
+    // Same delivery ID preserved for drain A across initial and retry attempts.
+    expect(seenIds[0]).toBe(seenIds[1]);
+
+    // Cancel drain A and start drain B while drain A's retry is still in flight.
+    expect(fixture.manager.cancelRestartDrain(drainA)).toBe(true);
+    const drainB = randomUUID();
+    fixture.manager.beginRestartDrain(drainB);
+
+    // Resolve drain A's stale retry -> must NOT clear or block drain B's pending steer!
+    holdDrainARetry.resolve({ status: "accepted" });
+    await expect.poll(() => call).toBe(3);
+
+    // Drain B becomes steerable and receives its retry cleanly with one stable delivery ID.
+    drainBReady = true;
+    fixture.manager.beginRestartDrain(drainB);
+    await expect.poll(() => call).toBe(4);
+    expect(seenIds[2]).toBe(seenIds[3]);
+    expect(seenIds[0]).not.toBe(seenIds[2]);
+  } finally {
+    await fixture.cleanup();
+  }
+});
+
+test("beginRestartDrain does not retry after an ambiguous thrown steer failure", async () => {
+  const fixture = await createControlledInterruptFixture({
+    name: "restart-drain-thrown-steer",
+    agentId: randomUUID(),
+    turnId: "turn-thrown-steer",
+    interrupt: async () => {},
+  });
+  let steerAttempts = 0;
+  Object.defineProperty(fixture.session, "steerActiveTurn", {
+    value: async () => {
+      steerAttempts += 1;
+      throw new Error("local recording failed after provider acceptance");
+    },
+  });
+  try {
+    await fixture.startForegroundRun();
+    const id = randomUUID();
+    fixture.manager.beginRestartDrain(id);
+    await expect.poll(() => fixture.manager.getRestartImpact().pendingStarts).toBe(0);
+    expect(steerAttempts).toBe(1);
+
+    fixture.manager.beginRestartDrain(id);
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(steerAttempts).toBe(1);
+  } finally {
+    await fixture.cleanup();
+  }
+});
+
 test("maintenance interruption deadline does not synthesize settlement or replay provider cancellation", async () => {
   let interrupts = 0;
   const fixture = await createControlledInterruptFixture({
@@ -18183,133 +18313,149 @@ test("periodic review scan honors the hourly cooldown and stops without creating
   }
 });
 
-test("periodic review and condition wakes skip 0% telemetry without spending ladder or caps, and quota_exhausted preserves review ladder", async () => {
-  const workdir = mkdtempSync(join(tmpdir(), "blocked-review-quota-"));
-  const storage = new AgentStorage(join(workdir, "agents"), logger);
-  const client = new SessionRecordingAgentClient();
-  let now = Date.now();
-  const manager = new AgentManager({
-    clients: { codex: client },
-    registry: storage,
-    logger,
-    now: () => now,
-  });
-  const queue = new MessageQueueService(
-    new MessageQueueStore(workdir),
-    new QueueAttachmentStore(workdir),
-  );
-  manager.setMessageQueueControl(queue);
-  let remainingPct = 0;
-  const gate = new AccountQuotaGate({
-    readCachedUsage: async () => ({
-      fetchedAt: new Date(now).toISOString(),
-      providers: [
-        {
-          providerId: "codex",
-          providerLabel: "Codex",
-          status: "available",
-          windows: [{ id: "5h", label: "5h", remainingPct, usedPct: 100 - remainingPct }],
-          fetchedAt: new Date(now).toISOString(),
-        } as never,
-      ],
-    }),
-    readHeldThreads: (provider) => manager.readHeldThreadsForProvider(provider),
-    resolveProviderType: (provider) => manager.resolveProviderType(provider),
-    now: () => now,
-  });
-  manager.setAccountQuotaGate(gate);
-  let agentId: string | undefined;
-  try {
-    const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
-      workspaceId: undefined,
-    });
-    agentId = agent.id;
-    manager.setChecklistWakeConditionsReadiness(() => true);
-    await manager.mutateChecklist(agent.id, {
-      operation: "create",
-      id: "blocked",
-      text: "Check prerequisite",
-    });
-    await manager.mutateChecklist(agent.id, {
-      operation: "update",
-      id: "blocked",
-      status: "blocked",
-      wakeCondition: { kind: "deadline", at: new Date(now - 1_000).toISOString() },
-    });
-    await manager.flush();
-    const record = storage.getLoadedRecord(agent.id)!;
-    now =
-      Math.max(
-        Date.parse(record.createdAt),
-        Date.parse(record.lastActivityAt ?? record.createdAt),
-      ) + 300_001;
-
-    // 0% telemetry skips condition wake and periodic review without starting a session or spending ladder.
-    expect(
-      await manager.canPrepareChecklistConditionWake(
-        agent.id,
-        record.checklistWakeGenerations ?? [],
-        () => true,
-      ),
-    ).toBe(false);
-
-    let turns = 0;
-    client.sessions[0]!.startTurn = async () => {
-      turns += 1;
-      const turnId = `quota-turn-${turns}`;
-      setTimeout(() => {
-        client.sessions[0]!.pushEvent({ type: "turn_started", provider: "codex", turnId });
-        client.sessions[0]!.pushEvent({
-          type: "turn_failed",
-          provider: "codex",
-          turnId,
-          code: "quota_exhausted",
-          error: "Quota exhausted",
-        });
-      }, 0);
-      return { turnId };
-    };
-
-    const reviews = new BlockedTaskReviewService({
-      agentManager: manager,
-      agentStorage: storage,
+test.each([
+  { code: "rate_limit_exceeded", error: "Request refused", delay: 60_000 },
+  { code: undefined, error: "HTTP 429 Too Many Requests. Retry-After: 120", delay: 120_000 },
+])(
+  "periodic review and condition wakes skip 0% telemetry and recover from $error on the first eligible tick",
+  async ({ code, error, delay }) => {
+    const workdir = mkdtempSync(join(tmpdir(), "blocked-review-quota-"));
+    const storage = new AgentStorage(join(workdir, "agents"), logger);
+    const client = new SessionRecordingAgentClient();
+    let now = Date.now();
+    const manager = new AgentManager({
+      clients: { codex: client },
+      registry: storage,
       logger,
-      enabled: () => true,
       now: () => now,
     });
-    await reviews.tick();
-    expect(turns).toBe(0);
-    expect((await storage.get(agent.id))?.blockedReviewCount).toBeUndefined();
-    expect((await storage.get(agent.id))?.lastBlockedReviewAt).toBeUndefined();
-
-    // When quota looks clear but a review hits live quota_exhausted, the ladder is not spent.
-    remainingPct = 100;
-    await manager.mutateChecklist(agent.id, {
-      operation: "update",
-      id: "blocked",
-      wakeCondition: null,
-    });
-    await manager.flush();
-    const refreshed = storage.getLoadedRecord(agent.id)!;
-    now = Math.max(
-      now,
-      Math.max(
-        Date.parse(refreshed.createdAt),
-        Date.parse(refreshed.lastActivityAt ?? refreshed.createdAt),
-      ) + 300_001,
+    const queue = new MessageQueueService(
+      new MessageQueueStore(workdir),
+      new QueueAttachmentStore(workdir),
     );
-    expect(blockedReviewDue(refreshed, now)).toBe(true);
-    await reviews.tick();
-    expect((await storage.get(agent.id))?.blockedReviewCount).toBe(1);
-    expect(turns).toBe(1);
-    reviews.stop();
-  } finally {
-    queue.close();
-    if (agentId) await manager.closeAgent(agentId);
-    await manager.flush();
-    rmSync(workdir, { recursive: true, force: true });
-  }
-});
+    manager.setMessageQueueControl(queue);
+    let remainingPct = 0;
+    const gate = new AccountQuotaGate({
+      readCachedUsage: async () => ({
+        fetchedAt: new Date(now).toISOString(),
+        providers: [
+          {
+            providerId: "codex",
+            providerLabel: "Codex",
+            status: "available",
+            windows: [{ id: "5h", label: "5h", remainingPct, usedPct: 100 - remainingPct }],
+            fetchedAt: new Date(now).toISOString(),
+          } as never,
+        ],
+      }),
+      readHeldThreads: (provider) => manager.readHeldThreadsForProvider(provider),
+      resolveProviderType: (provider) => manager.resolveProviderType(provider),
+      now: () => now,
+    });
+    manager.setAccountQuotaGate(gate);
+    let agentId: string | undefined;
+    try {
+      const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+        workspaceId: undefined,
+      });
+      agentId = agent.id;
+      manager.setChecklistWakeConditionsReadiness(() => true);
+      await manager.mutateChecklist(agent.id, {
+        operation: "create",
+        id: "blocked",
+        text: "Check prerequisite",
+      });
+      await manager.mutateChecklist(agent.id, {
+        operation: "update",
+        id: "blocked",
+        status: "blocked",
+        wakeCondition: { kind: "deadline", at: new Date(now - 1_000).toISOString() },
+      });
+      await manager.flush();
+      const record = storage.getLoadedRecord(agent.id)!;
+      now =
+        Math.max(
+          Date.parse(record.createdAt),
+          Date.parse(record.lastActivityAt ?? record.createdAt),
+        ) + 300_001;
+
+      // 0% telemetry skips condition wake and periodic review without starting a session or spending ladder.
+      expect(
+        await manager.canPrepareChecklistConditionWake(
+          agent.id,
+          record.checklistWakeGenerations ?? [],
+          () => true,
+        ),
+      ).toBe(false);
+
+      let turns = 0;
+      client.sessions[0]!.startTurn = async () => {
+        turns += 1;
+        const turnId = `quota-turn-${turns}`;
+        setTimeout(() => {
+          client.sessions[0]!.pushEvent({ type: "turn_started", provider: "codex", turnId });
+          client.sessions[0]!.pushEvent({
+            type: "turn_failed",
+            provider: "codex",
+            turnId,
+            code: turns === 1 ? code : "quota_exhausted",
+            error: turns === 1 ? error : "Quota exhausted",
+          });
+        }, 0);
+        return { turnId };
+      };
+
+      const reviews = new BlockedTaskReviewService({
+        agentManager: manager,
+        agentStorage: storage,
+        logger,
+        enabled: () => true,
+        now: () => now,
+      });
+      await reviews.tick();
+      expect(turns).toBe(0);
+      expect((await storage.get(agent.id))?.blockedReviewCount).toBeUndefined();
+      expect((await storage.get(agent.id))?.lastBlockedReviewAt).toBeUndefined();
+
+      // A capacity refusal leaves the thread idle and the next review slot available.
+      remainingPct = 100;
+      await manager.mutateChecklist(agent.id, {
+        operation: "update",
+        id: "blocked",
+        wakeCondition: null,
+      });
+      await manager.flush();
+      const refreshed = storage.getLoadedRecord(agent.id)!;
+      now = Math.max(
+        now,
+        Math.max(
+          Date.parse(refreshed.createdAt),
+          Date.parse(refreshed.lastActivityAt ?? refreshed.createdAt),
+        ) + 300_001,
+      );
+      expect(blockedReviewDue(refreshed, now)).toBe(true);
+      await reviews.tick();
+      expect((await storage.get(agent.id))?.blockedReviewCount).toBe(1);
+      expect(turns).toBe(1);
+      expect(manager.getAgent(agent.id)?.lifecycle).toBe("idle");
+      if (delay > 60_000) {
+        now += 60_000;
+        await reviews.tick();
+        expect(turns).toBe(1);
+      }
+      now += 60_000;
+      await reviews.tick();
+      expect(turns).toBe(2);
+      expect((await storage.get(agent.id))?.blockedReviewCount).toBe(2);
+      reviews.stop();
+    } finally {
+      queue.close();
+      if (agentId) await manager.closeAgent(agentId);
+      await manager.flush();
+      rmSync(workdir, { recursive: true, force: true });
+    }
+  },
+);
 
 test("periodic review yields to a goal pause received during durable preparation", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "blocked-review-manager-"));

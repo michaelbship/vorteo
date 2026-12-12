@@ -1,6 +1,4 @@
 import { useOpenVorteoSetupGuide } from "@/onboarding";
-import { SidebarIdentityFooter } from "@/components/sidebar-identity-footer";
-import { SidebarSyncNotice } from "@/sidebar-state/status";
 import { useLayoutEffect } from "react";
 import { useSidebarSpacing } from "@/styles/sidebar-spacing";
 import { useAddHost } from "@/hosts/add-host";
@@ -14,8 +12,6 @@ import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
 import { hoverStyle } from "@/styles/hover";
 import { isWeb } from "@/constants/platform";
 import { useResponsiveSidebar } from "@/hooks/use-responsive-sidebar";
-import { InstallationRestartBanner } from "@/execution-installation/panel";
-import { MaintenanceSidebarRow } from "@/execution-installation/maintenance-status";
 import { usePointerResize } from "./use-pointer-resize";
 import { useMenuContext } from "@/components/ui/menu/menu-context";
 import { SidebarMenuToggle } from "@/components/headers/menu-header";
@@ -26,7 +22,6 @@ import { useVortonTouch } from "@/vorton-touch";
 
 import { router, usePathname } from "expo-router";
 import { useVortonCompatibilityCallout } from "./vorton-compatibility-callout";
-import { DemoControls } from "@/demo/controls";
 import {
   Search,
   FolderPlus,
@@ -40,8 +35,7 @@ import {
   MoreVertical,
   PanelLeftOpen,
 } from "lucide-react-native";
-import { useSidebarNavItems } from "@/sidebar-nav/use-sidebar-nav-items";
-import { builtinSidebarNavLabelKey, type PluginSidebarNavItem } from "@/sidebar-nav/model";
+import { builtinSidebarNavLabelKey } from "@/sidebar-nav/model";
 import {
   DropdownMenu,
   DropdownMenuTrigger,
@@ -95,11 +89,7 @@ import {
 } from "@/components/sidebar-resize-handle-layout";
 
 import { useSidebarDisplayPreferenceSection } from "@/components/sidebar/display-preferences/menu";
-import {
-  SidebarInsetContext,
-  SidebarSectionRule,
-  SidebarSeparator,
-} from "@/components/sidebar/sidebar-separator";
+import { SidebarInsetContext, SidebarSeparator } from "@/components/sidebar/sidebar-separator";
 import { SidebarNavRows } from "@/components/sidebar/sidebar-nav-rows";
 
 import { SidebarResizeHandle } from "@/components/sidebar-resize-handle";
@@ -122,16 +112,15 @@ import type { SidebarWorkspaceGroup } from "@/components/sidebar/sidebar-labels"
 import type { SidebarProjectIconTarget } from "@/utils/sidebar-project-row-model";
 import { type SidebarGroupMode, useSidebarViewStore } from "@/stores/sidebar-view-store";
 
-import { PluginSidebarItem } from "@/plugins/sidebar-items";
 import { usePanelStore } from "@/stores/panel-store";
 import { useOwnsWindowChromeCorner, WindowChromeSafeArea } from "@/utils/desktop-window";
 import { useCloseAgentListGesture } from "@/mobile-panels/gestures";
 import { MobilePanelOverlay } from "@/mobile-panels/presentation";
 import { buildSchedulesRoute, buildSessionsRoute, buildSettingsRoute } from "@/utils/host-routes";
 import { openHostOverview } from "@/navigation/settings-navigation";
-import { SidebarGlobalCards } from "@/components/sidebar/global-cards";
+import { SidebarBottomFooter } from "@/components/sidebar/sidebar-bottom-footer";
+import { SidebarHeightContext } from "@/components/sidebar/global-card-shell";
 import { IconButtonChromeProvider } from "@/components/ui/icon-button-chrome";
-import { SidebarFooterBlock, useFooterLeadingRule } from "@/components/sidebar/footer-rules";
 import { SidebarAgentListSkeleton } from "./sidebar-agent-list-skeleton";
 import { SidebarWorkspaceList } from "./sidebar-workspace-list";
 import { useCreateSidebarFolderAction } from "@/sidebar-folders/actions";
@@ -847,37 +836,6 @@ function SidebarToolbar({
   );
 }
 
-/**
- * Plugin footer rows in the user's `sidebarFooterItems` order. Usage is not a row here: the
- * meter beside the installation name always shows it, so the old Usage summary row and its
- * stored visibility are ignored.
- */
-function SidebarFooterRows({ onBeforeNavigate }: { onBeforeNavigate?: () => void }) {
-  const { items } = useSidebarNavItems("footer");
-  const rowsRef = useRef<View | null>(null);
-  const visibleItems = items.filter(
-    (item): item is PluginSidebarNavItem => item.kind === "plugin" && item.visible,
-  );
-  const rule = useFooterLeadingRule("rows", visibleItems.length > 0);
-  if (visibleItems.length === 0) return null;
-  return (
-    <>
-      {rule ? <SidebarSectionRule testID="sidebar-footer-separator" /> : null}
-      <View ref={rowsRef} collapsable={false} style={styles.footerRows}>
-        {visibleItems.map((item) => (
-          <PluginSidebarItem
-            key={item.key}
-            group={item.group}
-            section="footer"
-            fallbackAnchorRef={rowsRef}
-            onBeforeNavigate={onBeforeNavigate}
-          />
-        ))}
-      </View>
-    </>
-  );
-}
-
 function MobileSidebar({
   active,
   theme,
@@ -950,6 +908,15 @@ function MobileSidebar({
     () => <SidebarNavRows style={styles.scrollingNavGroup} onBeforeNavigate={closeSidebar} />,
     [closeSidebar],
   );
+  const [mobileSidebarHeight, setMobileSidebarHeight] = useState<number | null>(null);
+  const handleMobilePanelLayout = useCallback(
+    (event: LayoutChangeEvent) => {
+      onPanelLayout(event);
+      const next = Math.round(event.nativeEvent.layout.height);
+      if (next > 0) setMobileSidebarHeight((current) => (current === next ? current : next));
+    },
+    [onPanelLayout],
+  );
   const toolbar = (
     <SidebarToolbar
       onBeforeNavigate={closeSidebar}
@@ -972,53 +939,49 @@ function MobileSidebar({
       <View style={toolbarBandStyle} pointerEvents="none" />
       <View
         style={[styles.sidebarContent, inlineUnistylesStyle({ padding: spacingInset })]}
-        onLayout={onPanelLayout}
+        onLayout={handleMobilePanelLayout}
         pointerEvents="auto"
       >
         <WindowChromeSafeArea placement="below" />
-        <SidebarInsetContext.Provider value={spacingInset}>
-          {toolbar}
+        <SidebarHeightContext.Provider value={mobileSidebarHeight}>
+          <SidebarInsetContext.Provider value={spacingInset}>
+            {toolbar}
 
-          {isInitialLoad && !hasActiveHostFilter ? (
-            <>
-              {navigation}
-              <SidebarAgentListSkeleton />
-            </>
-          ) : (
-            <SidebarWorkspaceList
-              collapsedProjectKeys={collapsedProjectKeys}
-              onToggleProjectCollapsed={toggleProjectCollapsed}
-              shortcutIndexByWorkspaceKey={shortcutIndexByWorkspaceKey}
-              groupMode={groupMode}
-              workspaceGroups={workspaceGroups}
-              projectIconTargets={projectIconTargets}
-              pinnedGroups={pinnedGroups}
-              projects={projects}
-              hasProjectsBeforeFilter={hasProjectsBeforeFilter}
-              hasActiveProjectFilter={hasActiveProjectFilter}
-              workspaceEntriesByKey={workspaceEntriesByKey}
-              isRefreshing={isManualRefresh && isRevalidating}
-              onRefresh={handleRefresh}
-              onWorkspacePress={handleWorkspacePress}
-              onAddProject={handleOpenProject}
-              onImportSession={handleImportSession}
-              parentGestureRef={closeGestureRef}
-              dragGestureHostActive={active}
-              listTopComponent={navigation}
-              listHeaderComponent={undefined}
-            />
-          )}
+            <View style={styles.workspaceSection}>
+              {isInitialLoad && !hasActiveHostFilter ? (
+                <>
+                  {navigation}
+                  <SidebarAgentListSkeleton />
+                </>
+              ) : (
+                <SidebarWorkspaceList
+                  collapsedProjectKeys={collapsedProjectKeys}
+                  onToggleProjectCollapsed={toggleProjectCollapsed}
+                  shortcutIndexByWorkspaceKey={shortcutIndexByWorkspaceKey}
+                  groupMode={groupMode}
+                  workspaceGroups={workspaceGroups}
+                  projectIconTargets={projectIconTargets}
+                  pinnedGroups={pinnedGroups}
+                  projects={projects}
+                  hasProjectsBeforeFilter={hasProjectsBeforeFilter}
+                  hasActiveProjectFilter={hasActiveProjectFilter}
+                  workspaceEntriesByKey={workspaceEntriesByKey}
+                  isRefreshing={isManualRefresh && isRevalidating}
+                  onRefresh={handleRefresh}
+                  onWorkspacePress={handleWorkspacePress}
+                  onAddProject={handleOpenProject}
+                  onImportSession={handleImportSession}
+                  parentGestureRef={closeGestureRef}
+                  dragGestureHostActive={active}
+                  listTopComponent={navigation}
+                  listHeaderComponent={undefined}
+                />
+              )}
+            </View>
 
-          <SidebarFooterBlock>
-            <InstallationRestartBanner placement="sidebar" />
-            <SidebarGlobalCards onBeforeNavigate={closeSidebar} />
-            <SidebarSyncNotice />
-            <DemoControls />
-            <SidebarFooterRows onBeforeNavigate={closeSidebar} />
-            <MaintenanceSidebarRow onBeforeNavigate={closeSidebar} />
-            <SidebarIdentityFooter />
-          </SidebarFooterBlock>
-        </SidebarInsetContext.Provider>
+            <SidebarBottomFooter onBeforeNavigate={closeSidebar} />
+          </SidebarInsetContext.Provider>
+        </SidebarHeightContext.Provider>
       </View>
     </MobilePanelOverlay>
   );
@@ -1027,15 +990,19 @@ function MobileSidebar({
 function SidebarPresentation({
   width,
   inset,
+  height,
   children,
 }: {
   width: number;
   inset: number;
+  height: number | null;
   children: React.ReactNode;
 }) {
   return (
     <SidebarWidthContext.Provider value={width}>
-      <SidebarInsetContext.Provider value={inset}>{children}</SidebarInsetContext.Provider>
+      <SidebarHeightContext.Provider value={height}>
+        <SidebarInsetContext.Provider value={inset}>{children}</SidebarInsetContext.Provider>
+      </SidebarHeightContext.Provider>
     </SidebarWidthContext.Provider>
   );
 }
@@ -1186,6 +1153,15 @@ function DesktopSidebar({
     onLayout: onPanelLayout,
     setCompact: reportCompact,
   } = useSidebarSpacing();
+  const [desktopSidebarHeight, setDesktopSidebarHeight] = useState<number | null>(null);
+  const handleDesktopPanelLayout = useCallback(
+    (event: LayoutChangeEvent) => {
+      onPanelLayout(event);
+      const next = Math.round(event.nativeEvent.layout.height);
+      if (next > 0) setDesktopSidebarHeight((current) => (current === next ? current : next));
+    },
+    [onPanelLayout],
+  );
   useLayoutEffect(() => reportCompact(compact), [compact, reportCompact]);
   const desktopSidebarBorderStyle = useMemo(
     () => [
@@ -1248,8 +1224,39 @@ function DesktopSidebar({
       </Text>
     </View>
   ) : null;
+  const desktopWorkspaceContent =
+    isInitialLoad && !hasActiveHostFilter ? (
+      <>
+        {navigation}
+        <SidebarAgentListSkeleton />
+      </>
+    ) : (
+      <SidebarWorkspaceList
+        collapsedProjectKeys={collapsedProjectKeys}
+        onToggleProjectCollapsed={toggleProjectCollapsed}
+        shortcutIndexByWorkspaceKey={shortcutIndexByWorkspaceKey}
+        groupMode={groupMode}
+        workspaceGroups={workspaceGroups}
+        projectIconTargets={projectIconTargets}
+        pinnedGroups={pinnedGroups}
+        projects={projects}
+        hasProjectsBeforeFilter={hasProjectsBeforeFilter}
+        hasActiveProjectFilter={hasActiveProjectFilter}
+        workspaceEntriesByKey={workspaceEntriesByKey}
+        isRefreshing={isManualRefresh && isRevalidating}
+        onRefresh={handleRefresh}
+        onAddProject={handleOpenProject}
+        onImportSession={handleImportSession}
+        listTopComponent={navigation}
+        listHeaderComponent={undefined}
+      />
+    );
   return (
-    <SidebarPresentation width={measuredWidth} inset={compact ? 0 : spacingInset}>
+    <SidebarPresentation
+      width={measuredWidth}
+      inset={compact ? 0 : spacingInset}
+      height={desktopSidebarHeight}
+    >
       <Animated.View
         accessibilityElementsHidden={!active}
         importantForAccessibility={active ? "auto" : "no-hide-descendants"}
@@ -1257,7 +1264,11 @@ function DesktopSidebar({
         style={desktopSidebarStyle}
         onLayout={measureSidebar}
       >
-        <View style={desktopSidebarBorderStyle} onLayout={onPanelLayout} testID="floating-sidebar">
+        <View
+          style={desktopSidebarBorderStyle}
+          onLayout={handleDesktopPanelLayout}
+          testID="floating-sidebar"
+        >
           {compact ? (
             <>
               {ownsTopLeft ? (
@@ -1295,44 +1306,11 @@ function DesktopSidebar({
                 ) : null}
               </View>
 
-              {isInitialLoad && !hasActiveHostFilter ? (
-                <>
-                  {navigation}
-                  <SidebarAgentListSkeleton />
-                </>
-              ) : (
-                <SidebarWorkspaceList
-                  collapsedProjectKeys={collapsedProjectKeys}
-                  onToggleProjectCollapsed={toggleProjectCollapsed}
-                  shortcutIndexByWorkspaceKey={shortcutIndexByWorkspaceKey}
-                  groupMode={groupMode}
-                  workspaceGroups={workspaceGroups}
-                  projectIconTargets={projectIconTargets}
-                  pinnedGroups={pinnedGroups}
-                  projects={projects}
-                  hasProjectsBeforeFilter={hasProjectsBeforeFilter}
-                  hasActiveProjectFilter={hasActiveProjectFilter}
-                  workspaceEntriesByKey={workspaceEntriesByKey}
-                  isRefreshing={isManualRefresh && isRevalidating}
-                  onRefresh={handleRefresh}
-                  onAddProject={handleOpenProject}
-                  onImportSession={handleImportSession}
-                  listTopComponent={navigation}
-                  listHeaderComponent={undefined}
-                />
-              )}
+              <View style={styles.workspaceSection}>{desktopWorkspaceContent}</View>
             </>
           )}
 
-          <SidebarFooterBlock>
-            <InstallationRestartBanner placement={compact ? "rail" : "sidebar"} />
-            {!compact ? <SidebarGlobalCards /> : null}
-            <SidebarSyncNotice compact={compact} />
-            {!compact ? <DemoControls /> : null}
-            {!compact ? <SidebarFooterRows /> : null}
-            <MaintenanceSidebarRow rail={compact} />
-            {!compact ? <SidebarIdentityFooter /> : null}
-          </SidebarFooterBlock>
+          <SidebarBottomFooter surface={compact ? "rail" : "sidebar"} />
 
           <SidebarResizeHandle
             edge="right"
@@ -1436,6 +1414,12 @@ const styles = StyleSheet.create((theme) => ({
     gap: 2,
     paddingBottom: theme.spacing[1.5],
   },
+  // Guarantees the top workspace switcher always keeps at least 25% of vertical sidebar height.
+  workspaceSection: {
+    flex: 1,
+    minHeight: "25%",
+    minWidth: 0,
+  },
   footerGap: { flex: 1 },
   footerIconRow: {
     flexDirection: "row",
@@ -1458,12 +1442,6 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "center",
     paddingHorizontal: theme.spacing[2],
     paddingVertical: theme.spacing[1.5],
-  },
-  // Pushes Help and Settings to the end of the icon line.
-  footerRows: {
-    paddingHorizontal: theme.spacing[2],
-    paddingVertical: theme.spacing[1.5],
-    gap: 2,
   },
   footerIconButton: {
     borderRadius: FLOATING_PANEL_RADIUS,

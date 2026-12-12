@@ -88,8 +88,8 @@ Separate `beta` and `production` release branches are planned, with production f
 
 ```sh
 node scripts/vorteo-release.mjs prepare --channel beta [--date YYYY-MM-DD]
-node scripts/vorteo-release.mjs tag --channel beta --commit <installed commit> [--release --notes-file <summary.md>] [--dry-run]
-node scripts/vorteo-release.mjs tag --channel stable --commit <beta-tagged commit> [--release --notes-file <summary.md>]
+node scripts/vorteo-release.mjs tag --channel beta --commit <installed commit> --upgrade-from <pre-install-shas> [--release --notes-file <summary.md>] [--dry-run]
+node scripts/vorteo-release.mjs tag --channel stable --commit <beta-tagged commit> --upgrade-from <pre-install-shas> [--release --notes-file <summary.md>]
 node scripts/vorteo-release.mjs latest --channel beta|stable --installed <version>
 node scripts/vorteo-release.mjs list [--channel beta|stable]
 ```
@@ -97,6 +97,8 @@ node scripts/vorteo-release.mjs list [--channel beta|stable]
 `prepare` sets the next version in every manifest and the lockfile: build 0 on today's local date, or one past the highest build that day among the current version and the remote's tags of either channel. It refuses when a version is from a later day, which means the clock is wrong, and when a day reaches 100 releases. It then adds the entry `## <version> - YYYY-MM-DD` above the changelog's first entry, holding every committed [change fragment](#change-fragments) grouped by category, adds each fragment's maintenance review below the inventory's title, newest first, and deletes the fragments. It reads every fragment before writing anything, so an invalid one changes nothing. It does not commit. Add the release's own notes and review line, stage the manifests, both files and the deleted fragments, commit, deliver the commit to the channel's release branch, install it, then tag it. The preparation does not go stale when `main` moves: the merge queue merges it as is, and its commit keeps the version and changelog entry that `tag` checks.
 
 `tag` runs only in Builds. It fetches the channel's release branch, refuses a commit that is not on it, a commit whose version is not a calendar version, a commit with Unreleased entries above its version's entry, an existing tag, an older version and a stable tag without its beta, then pushes an annotated tag and reads it back from the remote. Commits after a preparation keep its version, so the changelog check is what keeps a tag on the prepared state. `--commit` is required: name the commit the installation actually installed. A GitHub merge commit carries the same version as its head, so tagging `main` would mark a commit nobody installed. Under [pull request delivery](task-delivery.md#deliver-to-main-through-a-pull-request) the installed commit is an ancestor of `main`. A failed push removes the local tag so a retry can run. `--release --notes-file <summary.md>` publishes a GitHub Release with the supplied editorial summary. The publisher validates the notes before creating a tag and refuses missing notes or internal version, date and Unreleased headings. Beta releases are prereleases and never marked latest.
+
+Record the effective Host source commits from participating installations before updating them. Pass their full Git SHAs as a comma-separated list in `--upgrade-from` for the dry run and both tags. Tagging also checks the latest beta and stable sources. Each source must be an ancestor of the candidate or merge cleanly to exactly its tree so that older coordinators can install it. Fetch missing baseline objects into the release checkout first.
 
 `latest` is the discovery primitive. It reads `git ls-remote --tags` from the configured remote, which needs no token and works for forks, and prints the newest tag above the installed version as JSON, or `null`. A legacy `0.11.0-beta.3.vorteo.<counter>` installed version is below every tag. Installations find releases themselves through the coordinator's [update check](execution-installation.md#release-updates), which reads GitHub Releases on the installation's channel and offers the newest one as an approvable upgrade. On coordinators without update policies, the in-app check in Settings compares the build's commit with the latest stable release's commit.
 
@@ -925,3 +927,16 @@ Every entry covers `previous stable release → release source`: first beta, lat
 - [ ] EAS Android `submit_android` succeeds, putting the build on its Play Store track
 - [ ] The [reconcile PR](#reconcile-main) brought the shipped changelog entries and version into `main`
 - [ ] The release heartbeat was created after the tag push and deleted only after every item above passed
+
+### Cross-installation release acceptance
+
+Beta tagging checks the fetched release branch’s package version during preparation and fetches again immediately before creating the tag. An unreadable manifest or invalid calendar version stops beta tagging. A higher version supersedes the candidate. Later commits with the same version still permit tagging the prepared commit. Stable promotion can proceed after a newer preparation when the existing beta tag identifies the exact candidate.
+
+Keep metadata and receipts outside Git. In the metadata JSON, supply `preparedBy` with nonempty strings for `installation`, `repository` and `branch` and an optional positive integer `pr`. Supply `acceptedBy` with the accepting `installation`, full `effectiveCommit` and `reviewedCommit` hashes and an ISO datetime with timezone in `acceptedAt`. The reviewed commit identifies the public preparation. Version 1 rejects unrecognized receipt fields. Receipt creation and verification use the channel’s release branch by default. Use `--branch` to select another target. The preparation branch must match that target. After the final beta fetch, any local object named by the effective commit must be a commit with the reviewed tree. Include at least one entry in `evidence` with nonempty strings for `kind`, `summary` and optional `ref`.
+
+Create the receipt on the accepting installation. The command fills in schema `version` 1, `channel`, `releaseVersion`, `commit` and `tree`. Verify it on the tagging installation and pass the same path to the authorized tag command with `--acceptance-receipt`.
+
+```sh
+node scripts/vorteo-release.mjs receipt --channel beta --commit "$sha" --metadata "$metadata" > "$receipt"
+node scripts/vorteo-release.mjs receipt --channel beta --commit "$sha" --acceptance-receipt "$receipt"
+```

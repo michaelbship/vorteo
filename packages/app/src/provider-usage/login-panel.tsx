@@ -66,6 +66,7 @@ interface LoginPanelProps {
   statusId?: string;
   /** Starts a sign-in as soon as the panel can, for a control that already asked for one. */
   startOnOpen?: boolean;
+  finishOnSuccess?: boolean;
   /** Leaves out the Codex adoption section, for a panel shown inside that section. */
   withoutAdoption?: boolean;
 }
@@ -182,6 +183,7 @@ interface LayoutProps {
   serverId: string | null;
   providerId: string;
   startOnOpen?: boolean;
+  finishOnSuccess?: boolean;
 }
 
 function AccountLoginContent({
@@ -193,6 +195,7 @@ function AccountLoginContent({
   focusSignIn,
   statusId,
   startOnOpen,
+  finishOnSuccess,
 }: LoginPanelProps) {
   const login = useProviderLogin(serverId, providerId, provider);
   const upgradeAvailable = useClaudeSignInUpgradeAvailable(serverId, providerId);
@@ -209,6 +212,7 @@ function AccountLoginContent({
     serverId,
     providerId,
     startOnOpen,
+    finishOnSuccess,
   };
   if (login.sharedClaude && (upgradeAvailable || upgradeEngaged))
     return <UpgradeableLogin {...layout} />;
@@ -240,6 +244,7 @@ function LoginLayout({
   serverId,
   providerId,
   startOnOpen,
+  finishOnSuccess,
 }: LayoutProps) {
   const generatedStatusId = `${useId()}-status`;
   const statusId = statusIdProp ?? generatedStatusId;
@@ -342,43 +347,45 @@ function LoginLayout({
     <PanelContext.Provider value={panel}>
       <View ref={root} style={styles.body} testID="provider-login-panel">
         <StatusLine status={status} nativeID={statusId} />
-        <Details>
-          {waiting ? (
-            <Challenge key={waiting.attemptId} state={waiting} login={current} />
-          ) : (
-            <Hint
-              login={login}
-              flow={flow}
-              provider={provider}
-              name={name}
-              upgradeOffered={Boolean(upgrade) && !upgradeEngaged}
-            />
-          )}
-        </Details>
-        <ActionFooter style={styles.actions}>
-          {waiting || ACTIVE.has(state?.status) ? (
-            <ActiveActions
-              login={current}
-              waiting={waiting}
-              onCancel={cancel}
-              onNotice={setNotice}
-            />
-          ) : (
-            <IdleActions
-              login={login}
-              flow={flow}
-              label={label}
-              upgrade={upgrade}
-              upgradeEngaged={upgradeEngaged}
-              upgradeStopped={upgradeStopped}
-              onStartConnect={startConnect}
-              onStartUpgrade={startUpgrade}
-              onSignOut={signOut}
-              signOutLabel={signOutLabel}
-              focusSignIn={focusSignIn}
-            />
-          )}
-        </ActionFooter>
+        <LoginControls finishOnSuccess={finishOnSuccess} outcome={outcome} status={status}>
+          <Details>
+            {waiting ? (
+              <Challenge key={waiting.attemptId} state={waiting} login={current} />
+            ) : (
+              <Hint
+                login={login}
+                flow={flow}
+                provider={provider}
+                name={name}
+                upgradeOffered={Boolean(upgrade) && !upgradeEngaged}
+              />
+            )}
+          </Details>
+          <ActionFooter style={styles.actions}>
+            {waiting || ACTIVE.has(state?.status) ? (
+              <ActiveActions
+                login={current}
+                waiting={waiting}
+                onCancel={cancel}
+                onNotice={setNotice}
+              />
+            ) : (
+              <IdleActions
+                login={login}
+                flow={flow}
+                label={label}
+                upgrade={upgrade}
+                upgradeEngaged={upgradeEngaged}
+                upgradeStopped={upgradeStopped}
+                onStartConnect={startConnect}
+                onStartUpgrade={startUpgrade}
+                onSignOut={signOut}
+                signOutLabel={signOutLabel}
+                focusSignIn={focusSignIn}
+              />
+            )}
+          </ActionFooter>
+        </LoginControls>
       </View>
     </PanelContext.Provider>
   );
@@ -402,6 +409,21 @@ const PanelContext = createContext<{
  * step change this moves it to the step's primary action, or the status line when there is none.
  * Focus the owner placed elsewhere is left alone. Web only.
  */
+function LoginControls({
+  finishOnSuccess,
+  outcome,
+  status,
+  children,
+}: {
+  finishOnSuccess?: boolean;
+  outcome: ConnectionOutcome | null;
+  status: PanelStatus;
+  children: ReactNode;
+}) {
+  if (finishOnSuccess && outcome === "connected" && status.tone === "success") return null;
+  return children;
+}
+
 function useStepFocus(root: RefObject<View | null>, step: string) {
   useEffect(() => {
     if (!isWeb) return;

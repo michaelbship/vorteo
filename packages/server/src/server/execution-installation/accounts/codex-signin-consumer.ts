@@ -107,7 +107,7 @@ export async function resolveFactoryCodexAccount(
   paseoHome: string,
   serverId: string,
   providerId: string,
-  resolveBinary: () => Promise<string | null>,
+  resolveBinary: (accountKey: string) => Promise<string | null>,
 ) {
   const definition = await activeFactoryDefinition(store, serverId, providerId);
   if (!definition) return null;
@@ -127,7 +127,7 @@ export async function resolveFactoryCodexAccount(
     : Boolean(definition.accountId && entry.data.installationAccountId === definition.accountId);
   if (!matchesAccount) return null;
   pinCodexHome(codexHome);
-  const codexBinary = await resolveBinary();
+  const codexBinary = await resolveBinary(definition.id);
   if (!codexBinary || !isAbsolute(codexBinary)) return null;
   return { providerId, accountKey: definition.id, codexHome, codexBinary };
 }

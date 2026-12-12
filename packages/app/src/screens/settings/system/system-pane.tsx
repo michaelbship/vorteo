@@ -1,3 +1,4 @@
+import { SettingsDisclosure } from "@/components/settings/disclosure";
 import { ServiceAccessSection } from "../service-access-section";
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { Text, View } from "react-native";
@@ -32,8 +33,6 @@ import { useOnHealthCardReveal } from "@/execution-installation/health-cards";
 type Adapter = ReturnType<typeof useSystemAdapter>;
 const snaps = ["90%"];
 const fullStatusHeader = { title: "Full status" };
-const EXPANDED = { expanded: true };
-const COLLAPSED = { expanded: false };
 
 function RestartMenu({
   adapter,
@@ -116,13 +115,11 @@ function RestartMenu({
 function EnvironmentDetails({
   serverId,
   target,
-  label,
   sourceCommit,
   requestId,
 }: {
   serverId: string;
   target: SystemTarget;
-  label: "Host" | "Dev";
   sourceCommit?: string | null;
   requestId?: string | null;
 }) {
@@ -157,17 +154,12 @@ function EnvironmentDetails({
   const toggleDiagnostics = useCallback(() => setDiagnostics((value) => !value), []);
   return (
     <View style={styles.detailsBody}>
-      <Text style={settingsStyles.rowTitle}>{label} details</Text>
-      {/* Diagnostics wait on no one, so they stay folded until asked for (#656). */}
-      <Button
-        variant="ghost"
-        onPress={toggleDiagnostics}
-        accessibilityState={diagnostics ? EXPANDED : COLLAPSED}
+      <SettingsDisclosure
+        label="Diagnostics"
+        expanded={diagnostics}
+        onToggle={toggleDiagnostics}
         testID={`system-diagnostics-${target}`}
       >
-        Diagnostics
-      </Button>
-      {diagnostics ? (
         <EnvironmentDiagnostics
           serverId={serverId}
           sourceCommit={sourceCommit}
@@ -176,7 +168,7 @@ function EnvironmentDetails({
           openStatus={openStatus}
           closeStatus={closeStatus}
         />
-      ) : null}
+      </SettingsDisclosure>
       <InstallationSystemDetails target={target} requestId={requestId} />
       <ServiceAccessSection serverId={serverId} />
       <InstallationConnectionCheck embedded />
@@ -312,7 +304,6 @@ export function SystemPane({
                   serverId={adapter.hostId}
                   requestId={linkedTarget === "host" ? restartRequestId : null}
                   target="host"
-                  label="Host"
                   sourceCommit={hostSourceCommit(adapter)}
                 />
               ),
@@ -345,7 +336,6 @@ export function SystemPane({
                   serverId={adapter.devId}
                   requestId={linkedTarget === "container-daemon" ? restartRequestId : null}
                   target="container-daemon"
-                  label="Dev"
                   sourceCommit={
                     adapter.state?.enrollmentStatus?.services.find(
                       (service) => service.target === "container-daemon",

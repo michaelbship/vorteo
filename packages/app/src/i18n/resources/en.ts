@@ -32,6 +32,16 @@ export const en = {
   },
   projectFactory: {
     lean: {
+      prsPerBeta: "Pull requests per beta",
+      capacity: "Maximum simultaneous Builders",
+      capacityHint: "Applies to new issue work in this project on this Host (1–32).",
+      capacityReadOnly: "This Host does not offer capacity editing.",
+
+      editPolicy: "Edit Factory policy",
+      proposePolicy: "Propose policy change",
+      policyScope:
+        "Changes apply to every enrolled Host after the pull request merges into {{branch}}.",
+
       privateFollowUps: {
         title: "Private follow-ups",
         locked: "Unlock installation owner controls to see findings reviewers kept private.",
@@ -148,7 +158,7 @@ export const en = {
       },
     },
     overview: "Factory Overview",
-    projectHeading: "{{project}} Factory",
+    projectHeading: "Factory: {{project}}",
     overviewHost: "Factory Overview ({{host}})",
     unknownHost: "Environment",
     turnOnHint: "Open the project menu and choose Turn on Factory to get started.",
@@ -1887,12 +1897,6 @@ export const en = {
       sessions: "History",
       search: "Search",
       schedules: "Schedules",
-    },
-    worktreeSetup: {
-      title: "Set up worktree scripts",
-      description:
-        "Add setup commands so new worktrees can install dependencies and prepare themselves automatically.",
-      openProjectSettings: "Open project settings",
     },
     focus: {
       focusItem: "Focus {{name}}",

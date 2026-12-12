@@ -163,6 +163,7 @@ const STORED_AGENT_SCHEMA = z.object({
   factoryRunnerProjectId: z.string().min(1).optional(),
   factoryPrivateAcceptance: z.literal(true).optional(),
   factoryAcceptanceReply: z.string().max(65536).optional(),
+  factoryAcceptanceReplySeq: z.number().int().nonnegative().optional(),
   workerGovernance: WorkerGovernanceSchema.optional(),
   tasks: z.array(AgentTaskItemSchema).optional(),
   checklistWakeGenerations: z.array(ChecklistWakeGenerationSchema).optional(),
@@ -178,6 +179,7 @@ const STORED_AGENT_SCHEMA = z.object({
   createdAt: z.string(),
   updatedAt: z.string(),
   lastActivityAt: z.string().optional(),
+  providerLimitReviewAt: z.string().datetime().optional(),
   lastBlockedReviewAt: z.string().datetime().optional(),
   // Reviews spent in the current blocked stretch; see blockedReviewsUsed.
   blockedReviewCount: z.number().int().nonnegative().optional(),
@@ -514,6 +516,18 @@ export class AgentStorage {
     return this.queueRecordMutation(record.id, () => record);
   }
 
+  async setProviderLimitReviewAt(agentId: string, at: string | undefined): Promise<void> {
+    await this.load();
+    await this.queueRecordMutation(
+      agentId,
+      (record) =>
+        record && record.providerLimitReviewAt !== at
+          ? { ...record, providerLimitReviewAt: at }
+          : null,
+      { blockedReviewWrite: true },
+    );
+  }
+
   async claimBlockedReview(agentId: string, now: number): Promise<boolean> {
     await this.load();
     let claimed = false;
@@ -524,6 +538,7 @@ export class AgentStorage {
         claimed = true;
         return {
           ...record,
+          providerLimitReviewAt: undefined,
           lastBlockedReviewAt: new Date(now).toISOString(),
           blockedReviewCount: blockedReviewsUsed(record) + 1,
         };
@@ -729,8 +744,15 @@ export class AgentStorage {
       (record) => {
         if (!record?.factoryPrivateAcceptance || record.archivedAt)
           throw new Error("Private Acceptance reply has no active sealed registration.");
-        if (record.factoryAcceptanceReply === reply) return null;
-        return { ...record, factoryAcceptanceReply: reply };
+        if (reply === undefined) {
+          if (record.factoryAcceptanceReply === undefined) return null;
+          return { ...record, factoryAcceptanceReply: undefined };
+        }
+        return {
+          ...record,
+          factoryAcceptanceReply: reply,
+          factoryAcceptanceReplySeq: (record.factoryAcceptanceReplySeq ?? 0) + 1,
+        };
       },
       { factoryAcceptanceReplyWrite: true },
     );
@@ -1587,8 +1609,10 @@ function preserveLaunchProvenance({ record, existing, options }: OwnedRecordFiel
     record.factoryRunnerProjectId = existing?.factoryRunnerProjectId;
   if (!options.factoryRunnerWrite || existing?.factoryPrivateAcceptance)
     record.factoryPrivateAcceptance = existing?.factoryPrivateAcceptance;
-  if (!options.factoryAcceptanceReplyWrite)
+  if (!options.factoryAcceptanceReplyWrite) {
     record.factoryAcceptanceReply = existing?.factoryAcceptanceReply;
+    record.factoryAcceptanceReplySeq = existing?.factoryAcceptanceReplySeq;
+  }
   if (!options.workerGovernanceWrite || existing?.workerGovernance)
     record.workerGovernance = existing?.workerGovernance;
 }
@@ -1609,6 +1633,7 @@ function preserveOwnedRecordFields({ record, existing, options }: OwnedRecordFie
   // The creator is recorded with the thread's first write and never changes afterwards (#659).
   if (existing.createdByAgentId !== undefined) record.createdByAgentId = existing.createdByAgentId;
   if (!options.blockedReviewWrite) {
+    record.providerLimitReviewAt = existing.providerLimitReviewAt;
     record.lastBlockedReviewAt = existing.lastBlockedReviewAt;
     record.blockedReviewCount = existing.blockedReviewCount;
   }

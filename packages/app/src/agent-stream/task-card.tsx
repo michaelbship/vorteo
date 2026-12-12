@@ -48,7 +48,12 @@ import { Button } from "@/components/ui/button";
 import { Info } from "lucide-react-native";
 import { Tooltip, TooltipTrigger, TooltipContent, TooltipText } from "@/components/ui/tooltip";
 import { DraggedCardHeightHandle, useDraggedCardHeight } from "@/components/card-height-handle";
-import { TASK_CARD_BODY_INSET, TASK_CARD_BOTTOM_INSET, taskCardStyles } from "./task-card-styles";
+import {
+  TASK_CARD_BODY_INSET,
+  TASK_CARD_BOTTOM_INSET,
+  TaskCardHeaderHoverContext,
+  taskCardStyles,
+} from "./task-card-styles";
 
 function CardSurfaceContext({
   report,
@@ -151,7 +156,8 @@ function isOpenColumnCard(
   bodyVisible: boolean,
   compact: boolean,
 ) {
-  return Boolean(column) && bodyVisible && !compact;
+  // Dragging splits vertical space between open cards; a lone open card sizes automatically.
+  return Boolean(column) && (column?.openCount ?? 0) > 1 && bodyVisible && !compact;
 }
 
 /** Fit sidebar cards to their shared height budget; embedded cards cap at half the viewport. */
@@ -214,8 +220,15 @@ function TaskCardView({
   // A dragged height replaces the content's demand, so the column honors it first.
   const naturalHeight = dragged.height ?? contentHeight;
   useLayoutEffect(() => {
-    measure?.(id, retainedActive ? naturalHeight : null, compact, bodyVisible, fixed);
-  }, [measure, id, naturalHeight, retainedActive, compact, bodyVisible, fixed]);
+    measure?.(
+      id,
+      retainedActive ? naturalHeight : null,
+      compact,
+      bodyVisible,
+      fixed,
+      fixed ? contentHeight : undefined,
+    );
+  }, [measure, id, naturalHeight, contentHeight, retainedActive, compact, bodyVisible, fixed]);
   useLayoutEffect(() => () => measure?.(id, null), [measure, id]);
   const onHeaderLayout = useCallback((event: import("react-native").LayoutChangeEvent) => {
     const { height } = event.nativeEvent.layout;
@@ -365,10 +378,16 @@ const BoundedTaskCard = withUnistyles(TaskCardView, (theme) => ({
 type TaskCardProps = ComponentProps<typeof BoundedTaskCard> & {
   /** Question forms scroll with the conversation, without a nested viewport. */
   scrollBody?: boolean;
+  /** A flush sidebar section spans its navigation card edge-to-edge without extra frame padding. */
+  flushFrame?: boolean;
 };
 
-export function TaskCard({ scrollBody = true, ...props }: TaskCardProps) {
-  return scrollBody ? <BoundedTaskCard {...props} /> : <ContentTaskCard {...props} />;
+export function TaskCard({ scrollBody = true, flushFrame = false, ...props }: TaskCardProps) {
+  return scrollBody ? (
+    <BoundedTaskCard {...props} />
+  ) : (
+    <ContentTaskCard {...props} flushFrame={flushFrame} />
+  );
 }
 
 /** The width-adaptive horizontal inset around a content card's body, for full-bleed dividers. */
@@ -379,9 +398,11 @@ function ContentTaskCard({
   testID,
   style,
   flushBody,
+  flushFrame,
   bodyVisible = true,
 }: TaskCardProps) {
   const { inset, onLayout } = usePanelSpacing();
+  const bodyInset = flushFrame ? 0 : (flushBody ? 0 : TASK_CARD_BODY_INSET) + inset;
   const parts = Children.toArray(children);
   const isHeader = (part: ReactNode) => isValidElement(part) && part.type === TaskCardHeader;
   return (
@@ -392,8 +413,8 @@ function ContentTaskCard({
           style={[
             taskCardStyles.fixedHeader,
             inlineUnistylesStyle({
-              paddingHorizontal: inset,
-              paddingVertical: panelHeaderInset(inset),
+              paddingHorizontal: flushFrame ? 0 : inset,
+              paddingVertical: flushFrame ? 0 : panelHeaderInset(inset),
             }),
           ]}
         >
@@ -404,17 +425,15 @@ function ContentTaskCard({
           style={[
             taskCardStyles.bodyContent,
             inlineUnistylesStyle({
-              paddingHorizontal: (flushBody ? 0 : TASK_CARD_BODY_INSET) + inset,
-              paddingTop: 2,
-              paddingBottom: TASK_CARD_BOTTOM_INSET,
+              paddingHorizontal: bodyInset,
+              paddingTop: flushFrame ? 0 : 2,
+              paddingBottom: flushFrame ? 0 : TASK_CARD_BOTTOM_INSET,
             }),
             !bodyVisible && taskCardStyles.hiddenBody,
           ]}
         >
           <CardColumnContext.Provider value={null}>
-            <TaskCardBodyInsetContext.Provider
-              value={(flushBody ? 0 : TASK_CARD_BODY_INSET) + inset}
-            >
+            <TaskCardBodyInsetContext.Provider value={bodyInset}>
               {parts.filter((part) => !isHeader(part))}
             </TaskCardBodyInsetContext.Provider>
           </CardColumnContext.Provider>
@@ -426,7 +445,16 @@ function ContentTaskCard({
 const contentCardStyle = { flexShrink: 0 } as const;
 
 /** Compact tiles reveal their actions by opening the full-width card. */
-export function TaskCardHeader({ children, testID }: { children: ReactNode; testID?: string }) {
+export function TaskCardHeader({
+  children,
+  testID,
+  hoverless = false,
+}: {
+  children: ReactNode;
+  testID?: string;
+  /** Suppresses the header's own full-width hover pill when a nested row owns hover (e.g. GlobalCard). */
+  hoverless?: boolean;
+}) {
   const touch = useVortonTouch();
   const tile = useContext(CardTileContext);
   const stacked = tile.compact && tile.width < 100;
@@ -434,18 +462,23 @@ export function TaskCardHeader({ children, testID }: { children: ReactNode; test
   const staticHeading = parts.some(
     (child) => isValidElement(child) && child.type === TaskCardTitle,
   );
+  const fullWidthHover = !staticHeading && !hoverless;
   return (
-    <View
-      testID={testID}
-      style={[
-        taskCardStyles.header,
-        staticHeading && [taskCardStyles.staticHeader, touch && taskCardStyles.touchStaticHeader],
-        touch && taskCardStyles.touchHeader,
-        stacked && { height: "auto", minHeight: 44 },
-      ]}
-    >
-      {children}
-    </View>
+    <TaskCardHeaderHoverContext.Provider value={fullWidthHover}>
+      <View
+        testID={testID}
+        style={[
+          taskCardStyles.header,
+          fullWidthHover && taskCardStyles.headerInteractive,
+          fullWidthHover && taskCardStyles.headerHoverable,
+          staticHeading && [taskCardStyles.staticHeader, touch && taskCardStyles.touchStaticHeader],
+          touch && taskCardStyles.touchHeader,
+          stacked && { height: "auto", minHeight: 44 },
+        ]}
+      >
+        {children}
+      </View>
+    </TaskCardHeaderHoverContext.Provider>
   );
 }
 

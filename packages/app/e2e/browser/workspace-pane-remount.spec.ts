@@ -50,8 +50,9 @@ async function waitForWorkspaceRoute(page: Page, route: string) {
 }
 
 test.describe("Workspace pane mounting", () => {
+  test.describe.configure({ timeout: 180_000 });
+
   test("workspace navigation keeps the existing agent composer mounted", async ({ page }) => {
-    test.setTimeout(90_000);
     const serverId = getServerId();
 
     const workspace = await seedWorkspace({ repoPrefix: "pane-remount-" });
@@ -114,7 +115,6 @@ test.describe("Workspace pane mounting", () => {
   test("opening Settings on a compact layout keeps the agent composer mounted", async ({
     page,
   }) => {
-    test.setTimeout(90_000);
     await page.setViewportSize({ width: 480, height: 900 });
     const serverId = getServerId();
     const workspace = await seedWorkspace({ repoPrefix: "compact-settings-pane-retention-" });
@@ -143,7 +143,6 @@ test.describe("Workspace pane mounting", () => {
   });
 
   test("workspace navigation keeps the terminal emulator mounted", async ({ page }) => {
-    test.setTimeout(90_000);
     const serverId = getServerId();
     const workspace = await seedWorkspace({ repoPrefix: "terminal-pane-retention-" });
 

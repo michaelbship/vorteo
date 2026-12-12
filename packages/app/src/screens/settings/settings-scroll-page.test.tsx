@@ -81,9 +81,10 @@ function props() {
 function render(input: ReturnType<typeof props>) {
   hooks.cursor = 0;
   hooks.effects = [];
-  const page = SettingsScrollPage(input);
+  const provider = SettingsScrollPage(input);
+  const page = provider.props.children;
   hooks.effects.forEach((effect) => effect());
-  return { page, section: page.props.children[3][0] };
+  return { page, registerRow: provider.props.value, section: page.props.children[3][0] };
 }
 beforeEach(() => {
   vi.useFakeTimers();
@@ -109,6 +110,26 @@ it("jumps once and leaves later layout changes to native anchoring", () => {
   expect(page.props.maintainVisibleContentPosition).toEqual({ minIndexForVisible: 0 });
   expect(page.props.contentContainerStyle.paddingBottom).toBe(600);
 });
+it("lands on the revealed installation status on native after the row mounts", () => {
+  const input = props();
+  input.request.entry = { ...entry, id: "maintenance.updates.status" };
+  input.request.pane = entry.pane;
+  const { page, registerRow, section } = render(input);
+  const scrollTo = vi.fn();
+  page.props.ref.current = { scrollTo };
+  page.props.innerViewRef.current = {};
+  section.props.onSectionLayout("general", { y: 200, height: 1200 });
+  section.props.onPaneLayout(entry.pane, { y: 100, height: 1000 });
+  expect(scrollTo).not.toHaveBeenCalled();
+  registerRow("maintenance.updates.status", {
+    measureLayout(_parent: unknown, finish: (x: number, y: number) => void) {
+      finish(0, 900);
+    },
+  });
+  expect(scrollTo).toHaveBeenCalledOnce();
+  expect(scrollTo.mock.calls[0]?.[0].y).toBeGreaterThan(800);
+});
+
 it("preserves a search-result request submitted with a query clear until restored native layout", () => {
   const input = props();
   input.query = "test";

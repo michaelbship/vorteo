@@ -1,3 +1,4 @@
+import { disclosureProps } from "@/components/settings/disclosure";
 import { useToast } from "@/contexts/toast-context";
 import { SettingsStatusLine } from "@/components/settings/settings-status-line";
 import { ActionFooter } from "@/components/ui/action-footer";
@@ -94,6 +95,7 @@ function UpstreamUpdatesContent() {
               variant="ghost"
               size="md"
               onPress={togglePrompt}
+              {...disclosureProps(showPrompt)}
               testID="toggle-upstream-prompt"
             >
               {t(`settings.about.upstreamUpdates.${showPrompt ? "hidePrompt" : "showPrompt"}`)}

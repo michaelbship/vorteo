@@ -1,3 +1,4 @@
+import { DisclosureCaret } from "@/components/settings/disclosure";
 import { useRetainedUsage } from "@/components/settings/use-retained-usage";
 import { useToast } from "@/contexts/toast-context";
 import { SettingsStatusLine } from "@/components/settings/settings-status-line";
@@ -22,7 +23,7 @@ import { formatPct } from "@/provider-usage/format";
 import type { ProviderUsageWindow } from "@/provider-usage/types";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useMutation } from "@tanstack/react-query";
-import { ChevronRight, MoreHorizontal } from "lucide-react-native";
+import { MoreHorizontal } from "lucide-react-native";
 import { AGENT_PROVIDER_DEFINITIONS } from "@getpaseo/protocol/provider-manifest";
 import type { InstallationProvider } from "@getpaseo/protocol/installation-provider";
 import type { InstallationEnvironment } from "@getpaseo/protocol/execution-installation";
@@ -94,7 +95,7 @@ import {
 import { useProviderDetection } from "./use-provider-detection";
 
 const ThemedMore = withUnistyles(MoreHorizontal);
-const ThemedChevron = withUnistyles(ChevronRight);
+
 const mutedColor = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 const foregroundColor = (theme: Theme) => ({ color: theme.colors.foreground });
 // On web the icon inherits the menu button's CSS color, so browser-owned :hover brightens it.
@@ -713,32 +714,26 @@ function ConnectionDisclosure({
   // The name starts on the same inset as the group labels above it; the disclosure chevron
   // follows the status rather than indenting the row.
   const identity = (
-    <>
-      <View style={[styles.identity, stacked && styles.identityStacked]}>
-        <View style={styles.connectionTitle}>
-          <Text style={settingsStyles.rowTitle} numberOfLines={1}>
-            {name}
-          </Text>
-          {primary ? (
-            <View testID={`provider-connection-primary-${accountId}`}>
-              <StatusBadge label="Primary" size="xs" variant="success" />
-            </View>
-          ) : null}
-        </View>
-        <Text
-          style={attention ? styles.statusAttention : styles.status}
-          numberOfLines={1}
-          testID={`provider-connection-status-${accountId}`}
-        >
-          {status}
+    <View style={[styles.identity, stacked && styles.identityStacked]}>
+      <View style={styles.connectionTitle}>
+        <Text style={settingsStyles.rowTitle} numberOfLines={1}>
+          {name}
         </Text>
+        {onToggle ? <DisclosureCaret expanded={open} /> : null}
+        {primary ? (
+          <View testID={`provider-connection-primary-${accountId}`}>
+            <StatusBadge label="Primary" size="xs" variant="success" />
+          </View>
+        ) : null}
       </View>
-      {onToggle ? (
-        <View style={open ? styles.chevronExpanded : undefined}>
-          <ThemedChevron size={14} uniProps={inheritedIconColor} />
-        </View>
-      ) : null}
-    </>
+      <Text
+        style={attention ? styles.statusAttention : styles.status}
+        numberOfLines={1}
+        testID={`provider-connection-status-${accountId}`}
+      >
+        {status}
+      </Text>
+    </View>
   );
   if (!onToggle) return <View style={styles.disclosure}>{identity}</View>;
   return (
@@ -1513,7 +1508,7 @@ const styles = StyleSheet.create((theme) => ({
     borderRadius: theme.borderRadius.md,
     ...hoverStyle({ color: theme.colors.foreground }, { color: theme.colors.foregroundMuted }),
   },
-  chevronExpanded: { transform: [{ rotate: "90deg" }] },
+
   // Shrinks rather than fills, so the chevron sits right after the status text.
   identity: {
     flexShrink: 1,

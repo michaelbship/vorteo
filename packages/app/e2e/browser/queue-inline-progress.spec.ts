@@ -4,9 +4,6 @@ import { seedMockAgentWorkspace, openAgentRoute } from "../support/helpers/mock-
 import { connectDaemonClient } from "../support/helpers/daemon-client-loader";
 import { expectComposerVisible, fillComposerDraft } from "../support/helpers/composer";
 
-// This spec handles the "Set up worktree scripts" notice itself.
-test.use({ dismissWorktreeSetupCallout: false });
-
 for (const width of [1600, 390]) {
   test(`queue remains reachable and progress stays in its row at ${width}px`, async ({
     page,
@@ -35,8 +32,6 @@ for (const width of [1600, 390]) {
       });
       await openAgentRoute(page, agent);
       await expectComposerVisible(page);
-      const dismiss = page.getByTestId(/^worktree-setup-callout-.*-dismiss$/);
-      if (await dismiss.isVisible()) await dismiss.click();
       const card = page.getByTestId("shared-message-queue");
       const timeline = page.getByTestId("agent-chat-scroll");
       if (width > 700) {

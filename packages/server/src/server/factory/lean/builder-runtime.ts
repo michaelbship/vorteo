@@ -15,6 +15,7 @@ import {
   BuilderGitRefusal,
   builderOpenPullInput,
   type BuilderGitDependencies,
+  type BuilderPublishReceipt,
 } from "./builder-git.js";
 import { builderGitMethods } from "./builder-git-tools.js";
 import {
@@ -22,10 +23,12 @@ import {
   createMacBuilderUploader,
   type BuilderUploadSession,
 } from "./builder-upload.js";
+import type { RunnerRecord } from "./runners.js";
 import type { LeanLedger, LeanStateStore, RunnerRef } from "./types.js";
 
 const replyHeader = "FACTORY BUILDER READY";
 const planHeader = "FACTORY BUILDER PLAN";
+const structuredHeaders = [planHeader, replyHeader] as const;
 const planLine = z
   .string()
   .trim()
@@ -106,7 +109,8 @@ interface BuilderRuntimeDependencies {
   readApprovedPlan(agentId: string): Promise<ApprovedPlan | null>;
 }
 
-interface ReplyLedger extends LeanLedger {
+export interface ReplyLedger extends LeanLedger {
+  builderPublications?: Record<string, BuilderPublishReceipt>;
   builderReplyPublications?: {
     [key: string]: { issue: number; agentId: string; head: string; pull: number | null };
   };
@@ -117,17 +121,17 @@ export function builderReplyInstructions(
   expectedHead: string,
   issue: number,
 ): string {
-  return `When finished, write the exact line ${replyHeader} followed by one JSON object. Use issue ${issue}, planId "${planId}", expectedHead "${expectedHead}", and files (an array of changed paths, each with kind "write" or "delete"). The daemon reads the bytes and writes the commit and pull request with its own metadata.`;
+  return `When finished, end your reply with the exact standalone line ${replyHeader} followed only by one raw JSON object (no code fence or trailing text). Use issue ${issue}, planId "${planId}", expectedHead "${expectedHead}", and files (an array of changed paths, each with kind "write" or "delete"). The daemon reads the bytes and writes the commit and pull request with its own metadata.`;
 }
 
 export function builderPlanInstructions(issue: number): string {
-  return `Finish your planning turn with the exact line ${planHeader} followed by one JSON object with issue ${issue}, approach, tests, risks, outOfScope (each a single line), files (an array of repository-relative paths), and heavy (true or false). The daemon keeps this plan private. Wait for go before editing.`;
+  return `Finish your planning turn with the exact standalone line ${planHeader} followed only by one raw JSON object (no code fence or trailing text) with issue ${issue}, approach, tests, risks, outOfScope (each a single line), files (an array of repository-relative paths), and heavy (true or false). The daemon keeps this plan private. Wait for go before editing.`;
 }
 
 export function readBuilderPlanReply(reply: string, issue: number) {
-  if (!reply.startsWith(planHeader + "\n")) return null;
+  const raw = extractStructuredReply(reply, planHeader);
+  if (raw === null) return null;
   try {
-    const raw = reply.slice(planHeader.length + 1);
     if (Buffer.byteLength(raw) <= 24 * 1024) {
       const parsed = builderPlanReply.parse(JSON.parse(raw));
       if (parsed.issue === issue) return parsed;
@@ -206,13 +210,9 @@ export function createProjectBuilderRuntime(deps: BuilderRuntimeDependencies) {
   });
 
   async function capture(runner: RunnerRef, reply: string | null): Promise<boolean> {
-    if (
-      runner.role !== "lead" ||
-      runner.serverId !== null ||
-      !reply?.startsWith(replyHeader + "\n")
-    )
-      return false;
-    const raw = reply.slice(replyHeader.length + 1);
+    if (runner.role !== "lead" || runner.serverId !== null || !reply) return false;
+    const raw = extractStructuredReply(reply, replyHeader);
+    if (raw === null) return false;
     if (Buffer.byteLength(raw) > 96 * 1024)
       throw new BuilderGitRefusal("The Builder publication reply is too large.");
     const request = parseReply(raw);
@@ -251,21 +251,62 @@ export function createProjectBuilderRuntime(deps: BuilderRuntimeDependencies) {
         };
       });
     }
+    return openReplyPull(runner, key, receipt.head);
+  }
+
+  // A later conversation turn may replace READY while GitHub is acknowledging the push.
+  // Resume only a receipt for the current Builder's issued plan and its original base.
+  async function resumePendingPull(runner: RunnerRecord): Promise<boolean> {
+    if (runner.role !== "lead" || runner.serverId !== null || runner.issue !== issue) return false;
+    const saved: ReplyLedger = await state.read(projectId);
+    const pending = Object.entries(saved.builderReplyPublications ?? {}).filter(
+      ([, reply]) =>
+        reply.agentId === runner.agentId && reply.issue === issue && reply.pull === null,
+    );
+    if (!pending.length) return false;
+    const plan = await deps.readApprovedPlan(runner.agentId);
+    if (!plan)
+      throw new BuilderGitRefusal(
+        "The pushed Builder commit is waiting for current plan authority.",
+      );
+    const candidates = pending.filter(([, reply]) =>
+      Object.values(saved.builderPublications ?? {}).some(
+        (receipt) =>
+          receipt.issue === issue &&
+          receipt.builderAgentId === runner.agentId &&
+          receipt.head === reply.head &&
+          Boolean(receipt.pushedAt) &&
+          receipt.planId === plan.planId &&
+          receipt.previousHead === plan.expectedHead,
+      ),
+    );
+    if (!candidates.length) return false;
+    const [key, receipt] = candidates[0]!;
+    if (candidates.some(([, other]) => other.head !== receipt.head))
+      throw new BuilderGitRefusal("Multiple pending commit heads match this Builder plan.");
+    return openReplyPull(runner, key, receipt.head);
+  }
+
+  async function openReplyPull(runner: RunnerRef, key: string, expectedHead: string) {
     const opened = pull.parse(
       await ingress.invoke(runner.agentId, builderGitMethods.openPullRequest, {
         issue,
-        expectedHead: receipt.head,
+        expectedHead,
       }),
     );
-    if (opened.head !== receipt.head)
+    if (opened.head !== expectedHead)
       throw new BuilderGitRefusal("Factory could not verify the published pull request head.");
     await state.mutate(projectId, (ledger: ReplyLedger) => {
-      (ledger.builderReplyPublications ??= {})[key] = {
-        issue,
-        agentId: runner.agentId,
-        head: receipt.head,
-        pull: opened.number,
-      };
+      const saved = ledger.builderReplyPublications?.[key];
+      if (
+        !saved ||
+        saved.issue !== issue ||
+        saved.agentId !== runner.agentId ||
+        saved.head !== expectedHead ||
+        (saved.pull !== null && saved.pull !== opened.number)
+      )
+        throw new BuilderGitRefusal("The pending review publication changed before confirmation.");
+      saved.pull = opened.number;
     });
     return true;
   }
@@ -273,8 +314,45 @@ export function createProjectBuilderRuntime(deps: BuilderRuntimeDependencies) {
   return {
     ingress,
     capture,
+    resumePendingPull,
     verifyBuilderPublication: createBuilderPublicationVerifier(state, projectId),
   };
+}
+
+function extractStructuredReply(reply: string, expectedHeader: string): string | null {
+  let matchedHeader: string | null = null;
+  let payloadStart = -1;
+  let lineStart = 0;
+
+  while (lineStart <= reply.length) {
+    const newline = reply.indexOf("\n", lineStart);
+    const hasNewline = newline !== -1;
+    const rawLineEnd = hasNewline ? newline : reply.length;
+    const lineEnd =
+      rawLineEnd > lineStart && reply.charCodeAt(rawLineEnd - 1) === 13
+        ? rawLineEnd - 1
+        : rawLineEnd;
+    const lineLength = lineEnd - lineStart;
+
+    for (const candidate of structuredHeaders) {
+      if (lineLength === candidate.length && reply.startsWith(candidate, lineStart)) {
+        if (matchedHeader !== null) {
+          throw new BuilderGitRefusal(
+            "The Builder reply must not contain multiple structured reply header lines.",
+          );
+        }
+        matchedHeader = candidate;
+        payloadStart = hasNewline ? newline + 1 : reply.length;
+        break;
+      }
+    }
+
+    if (!hasNewline) break;
+    lineStart = newline + 1;
+  }
+
+  if (matchedHeader !== expectedHeader) return null;
+  return reply.slice(payloadStart);
 }
 
 function parseReply(raw: string) {

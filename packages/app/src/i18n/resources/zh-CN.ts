@@ -34,6 +34,15 @@ export const zhCN: TranslationResources = {
       },
     },
     lean: {
+      prsPerBeta: "每个测试版包含的拉取请求",
+      capacity: "最大并行构建器数",
+      capacityHint: "适用于此主机上该项目的新任务（1–32）。",
+      capacityReadOnly: "此主机不支持编辑容量。",
+
+      editPolicy: "编辑 Factory 策略",
+      proposePolicy: "提议更改策略",
+      policyScope: "拉取请求合并到 {{branch}} 后，更改将应用于所有已注册的主机。",
+
       privateFollowUps: {
         title: "私密后续事项",
         locked: "解锁安装所有者控制，以查看审查者保留为私密的发现。",
@@ -1409,11 +1418,6 @@ export const zhCN: TranslationResources = {
       sessions: "历史",
       search: "搜索",
       schedules: "计划",
-    },
-    worktreeSetup: {
-      title: "设置 worktree scripts",
-      description: "添加 setup 命令，让新的 worktree 自动安装依赖并完成准备。",
-      openProjectSettings: "打开 project 设置",
     },
     focus: {
       focusItem: "聚焦 {{name}}",

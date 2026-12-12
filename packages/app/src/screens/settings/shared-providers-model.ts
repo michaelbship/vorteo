@@ -169,26 +169,26 @@ export function providersNeedingAttention<
   });
 }
 
-// Commands come from the repository's own docs and images; providers without a documented
-// command name their CLI instead.
-const INSTALL_HINTS: Record<string, string> = {
-  claude: "Install on the Host with npm install -g @anthropic-ai/claude-code, then sign in.",
-  codex: "Install on the Host with npm install -g @openai/codex, then sign in.",
-  opencode: "Install on the Host with npm install -g opencode-ai, then sign in.",
-  pi: "Install on the Host with npm install -g @earendil-works/pi-coding-agent, then sign in.",
-  copilot: "Install the GitHub Copilot CLI (copilot) on the Host, then sign in.",
-  omp: "Install the Oh My Pi CLI (omp) on the Host, then sign in.",
-  antigravity: "Install the Antigravity CLI (agy) on the Host, then run agy once to sign in.",
-  muse: "Install on the Host with curl -fsSL https://dev.meta.ai/install.sh | sh, then sign in.",
-};
+const INSTALL_COMMANDS = new Map<string, string>([
+  ["claude", "curl -fsSL https://claude.ai/install.sh | bash"],
+  ["codex", "npm install -g @openai/codex"],
+  ["opencode", "npm install -g opencode-ai"],
+  ["pi", "npm install -g --ignore-scripts @earendil-works/pi-coding-agent"],
+  ["copilot", "npm install -g @github/copilot"],
+  ["omp", "curl -fsSL https://omp.sh/install | sh"],
+  ["antigravity", "curl -fsSL https://antigravity.google/cli/install.sh | bash"],
+  ["muse", "curl -fsSL https://dev.meta.ai/install.sh | bash"],
+]);
 
-export function providerInstallHint(providerType: string): string {
-  return INSTALL_HINTS[providerType] ?? "Install its CLI on the Host, then sign in.";
+export function providerInstallCommand(providerType: string): string | undefined {
+  return INSTALL_COMMANDS.get(providerType);
 }
 
-/** Only documented shell commands are copyable as commands. */
-export function providerInstallCommand(providerType: string): string | undefined {
-  return providerInstallHint(providerType).match(/with (.+), then sign in\./)?.[1];
+export function providerInstallHint(providerType: string): string {
+  const command = providerInstallCommand(providerType);
+  return command
+    ? `Install on the Host with ${command}, then sign in.`
+    : "Install its CLI on the Host, then sign in.";
 }
 
 /** One environment's view of its providers, enough to tell which connections need a sign-in. */

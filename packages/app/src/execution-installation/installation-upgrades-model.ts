@@ -362,10 +362,6 @@ export function upgradeFailureDetail(upgrade: InstallationUpgrade): string {
   return step.detail ? `${label}: ${step.detail}` : `${label} failed.`;
 }
 
-export function installationUpdateNeedsOwner(entry: InstallationUpdateEntry | null): boolean {
-  return entry?.kind === "question" || entry?.kind === "notice";
-}
-
 const UPGRADE_STATUS_LABELS: Record<InstallationUpgrade["status"], string> = {
   pending: "Waiting for approval",
   approved: "Approved",

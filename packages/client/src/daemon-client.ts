@@ -4541,31 +4541,48 @@ export class DaemonClient {
     return result.tasks;
   }
 
-  /** Previews published in the workspace of this thread, with ratings, picks and comments. */
+  /** Artifacts published in the workspace of this thread, with ratings and comments. */
   async listPreviews(
     agentId: string,
   ): Promise<import("@getpaseo/protocol/previews").PreviewGallery> {
     if (this.lastServerInfoMessage?.features?.previews !== true)
-      throw new Error("Update the daemon to use Previews.");
+      throw new Error("Update the daemon to use Artifacts.");
     const result = await this.sendNamespacedCorrelatedSessionRequest<"previews.list.response">({
       message: { type: "previews.list.request", agentId },
     });
-    if (result.error || !result.gallery) throw new Error(result.error ?? "Previews unavailable");
+    if (result.error || !result.gallery) throw new Error(result.error ?? "Artifacts unavailable");
     return result.gallery;
   }
 
-  /** Rate, approve, pick, remove, or mint a one-time browser pairing ticket. */
+  /** Live preview URL metadata registered across every workspace on this host. */
+  async listGlobalLivePreviews(): Promise<import("@getpaseo/protocol/previews").PreviewGallery> {
+    if (this.lastServerInfoMessage?.features?.artifactsV2 !== true)
+      return { revision: 0, versions: [], variantSets: [] };
+    const result = await this.sendNamespacedCorrelatedSessionRequest<"previews.list.response">({
+      message: { type: "previews.list.request", scope: "globalLiveUrls" },
+    });
+    if (result.error || !result.gallery)
+      throw new Error(result.error ?? "Live previews unavailable");
+    return result.gallery;
+  }
+
+  /** Rate, remove, clear, or mint a one-time browser pairing ticket. */
   async previewsAction(
     action: import("@getpaseo/protocol/previews").PreviewsAction,
     agentId: string,
   ): Promise<{ gallery: import("@getpaseo/protocol/previews").PreviewGallery; ticket?: string }> {
-    if (this.lastServerInfoMessage?.features?.previews !== true)
-      throw new Error("Update the daemon to use Previews.");
+    const features = this.lastServerInfoMessage?.features;
+    if (features?.previews !== true) throw new Error("Update the daemon to use Artifacts.");
+    if (
+      (action.kind === "removeLineage" || action.kind === "clear") &&
+      features.artifactsV2 !== true
+    )
+      throw new Error("Update the daemon to clear artifacts.");
     const result = await this.sendNamespacedCorrelatedSessionRequest<"previews.action.response">({
       message: { type: "previews.action.request", action, agentId },
     });
     if (result.error || !result.gallery)
-      throw new Error(result.error ?? "Preview change unconfirmed");
+      throw new Error(result.error ?? "Artifact change unconfirmed");
     return { gallery: result.gallery, ...(result.ticket ? { ticket: result.ticket } : {}) };
   }
 
@@ -4597,6 +4614,26 @@ export class DaemonClient {
         },
       });
     if (result.error || !result.questions) throw new Error(result.error ?? "Answer unconfirmed");
+    return result.questions;
+  }
+
+  async dismissAgentQuestion(
+    agentId: string,
+    questionId: string,
+  ): Promise<import("@getpaseo/protocol/agent-questions").AgentQuestion[]> {
+    const features = this.lastServerInfoMessage?.features;
+    // COMPAT(agentQuestionDismiss): added December 2026; older daemons do not accept withdraw RPC.
+    if (features?.agentQuestionDismiss !== true)
+      throw new Error("Update the daemon before deleting open questions.");
+    const result =
+      await this.sendNamespacedCorrelatedSessionRequest<"agent.questions.withdraw.response">({
+        message: {
+          type: "agent.questions.withdraw.request",
+          agentId,
+          questionId,
+        },
+      });
+    if (result.error || !result.questions) throw new Error(result.error ?? "Delete unconfirmed");
     return result.questions;
   }
 

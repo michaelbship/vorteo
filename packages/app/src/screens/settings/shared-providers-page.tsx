@@ -1,6 +1,7 @@
+import { DisclosureCaret, disclosureProps } from "@/components/settings/disclosure";
 import { DraggableList, type DraggableRenderItemInfo } from "@/components/draggable-list";
 import type { DraggableListDragHandleProps } from "@/components/draggable-list.types";
-import { ChevronRight, GripVertical } from "lucide-react-native";
+import { GripVertical } from "lucide-react-native";
 import { AdaptiveModalSheet } from "@/components/adaptive-modal-sheet";
 import {
   awaitingFirstConnection,
@@ -22,7 +23,7 @@ import {
   type PressableStateCallbackType,
 } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { CAN_HOVER, hoverGroup, hoverStyle } from "@/styles/hover";
+import { CAN_HOVER, hoverGroup } from "@/styles/hover";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import { useMutation } from "@tanstack/react-query";
@@ -59,7 +60,7 @@ import { ProviderDetail } from "./provider-detail-page";
 import { providerRowAnchorId, useSettingsFocus } from "./settings-focus";
 
 const ThemedGrip = withUnistyles(GripVertical);
-const ThemedChevron = withUnistyles(ChevronRight);
+
 const gripColor = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 
 /** "2 connections", or what is wrong when nothing is enabled. */
@@ -151,7 +152,7 @@ function ProviderFamilyCard({
     () => (isWeb ? ({ "aria-expanded": open } as const) : null),
     [open],
   );
-  const chevronStyle = useMemo(() => [open && styles.chevronExpanded], [open]);
+
   const titleStyle = useCallback(
     ({ pressed }: PressableStateCallbackType) => [
       styles.title,
@@ -167,7 +168,13 @@ function ProviderFamilyCard({
   const summary = familySummary(family, Boolean(firstConnection), t);
   const showInstall = family.installed === false && (!family.controllable || family.enabled);
   const nameBlock = (
-    <FamilyName id={family.id} name={family.name} primary={primary} summary={summary} />
+    <FamilyName
+      expanded={open}
+      id={family.id}
+      name={family.name}
+      primary={primary}
+      summary={summary}
+    />
   );
   return (
     <View
@@ -195,9 +202,6 @@ function ProviderFamilyCard({
           accessibilityState={accessibilityState}
           testID={`provider-family-open-${family.id}`}
         >
-          <View style={chevronStyle}>
-            <ThemedChevron size={16} uniProps={gripColor} />
-          </View>
           {nameBlock}
         </Pressable>
         <View style={styles.trailing}>
@@ -219,20 +223,20 @@ function ProviderFamilyCard({
           ) : null}
           {showInstall ? (
             <Button
-              {...webExpandedProps}
+              {...disclosureProps(open)}
               variant="outline"
               size="sm"
               onPress={toggleExpanded}
               accessibilityState={accessibilityState}
-              accessibilityLabel={`Show ${family.name} install command`}
+              accessibilityLabel={`Show ${family.name} setup instructions`}
             >
-              Show install command
+              Setup instructions
             </Button>
           ) : null}
         </View>
       </View>
       {open ? (
-        <View testID={`provider-family-detail-${family.id}`}>
+        <View style={styles.detailBody} testID={`provider-family-detail-${family.id}`}>
           {showInstall ? <InstallCommand providerType={family.id} name={family.name} /> : null}
           {providerFamilyGroup(family) !== "available" ? (
             <>
@@ -310,10 +314,12 @@ function FamilyDragHandle({
 /** A provider that is installed nowhere: its install command, with a confirmed copy. */
 function InstallCommand({ providerType, name }: { providerType: string; name: string }) {
   const [copied, setCopied] = useState(false);
-  const command = providerInstallCommand(providerType) ?? providerInstallHint(providerType);
+  const command = providerInstallCommand(providerType);
   const copy = useCallback(() => {
-    void Clipboard.setStringAsync(command).then(() => setCopied(true));
+    if (command) void Clipboard.setStringAsync(command).then((success) => setCopied(success));
   }, [command]);
+  if (!command)
+    return <Text style={settingsStyles.rowHint}>{providerInstallHint(providerType)}</Text>;
   return (
     <View style={styles.command}>
       <Text selectable style={styles.commandText}>
@@ -380,11 +386,13 @@ function FamilyOrder({
 }
 
 function FamilyName({
+  expanded,
   id,
   name,
   primary,
   summary,
 }: {
+  expanded: boolean;
   id: string;
   name: string;
   primary: boolean;
@@ -396,6 +404,7 @@ function FamilyName({
         <Text style={settingsStyles.rowTitle} numberOfLines={1}>
           {name}
         </Text>
+        <DisclosureCaret expanded={expanded} />
         {primary ? (
           <View testID={`provider-family-primary-${id}`}>
             <StatusBadge label="Primary" size="xs" variant="success" />
@@ -497,8 +506,6 @@ function ProviderCatalog({
   const reportActionError = useReportActionError();
   const change = useMutation({ mutationFn: save, onError: reportActionError });
   const { primary, automatic } = usePrimaryConnection();
-  const [showAvailable, setShowAvailable] = useState(false);
-  const toggleAvailable = useCallback(() => setShowAvailable((value) => !value), []);
   // One provider open at a time; a provider address opens with it expanded.
   const focus = useSettingsFocus();
   const focusedType = focus?.kind === "provider" ? focus.providerType : null;
@@ -658,14 +665,9 @@ function ProviderCatalog({
       availableFamilies.some((family) => family.id === focusedType)
     ) {
       openedFocus.current = focusedType;
-      setShowAvailable(true);
+      setAdding(true);
     }
   }, [focusedType, availableFamilies]);
-  const availableState = useMemo(() => ({ expanded: showAvailable }), [showAvailable]);
-  const availableWebProps = useMemo(
-    () => (isWeb ? ({ "aria-expanded": showAvailable } as const) : null),
-    [showAvailable],
-  );
   const noDrag = useCallback(() => undefined, []);
   // Providers with nothing connected yet show their own Connect button, so the walkthrough
   // only covers connections that were working and have since expired or signed out.
@@ -708,41 +710,6 @@ function ProviderCatalog({
           testID={enabled ? "shared-provider-order-list" : "shared-provider-off-list"}
         />
       ))}
-      {availableFamilies.length > 0 ? (
-        <View>
-          <Pressable
-            {...availableWebProps}
-            onPress={toggleAvailable}
-            accessibilityRole="button"
-            accessibilityState={availableState}
-            accessibilityLabel={`Available to install, ${availableFamilies.length}`}
-            style={styles.availableToggle}
-            testID="shared-providers-available-toggle"
-          >
-            <ThemedChevron
-              size={16}
-              uniProps={gripColor}
-              style={showAvailable ? styles.chevronExpanded : undefined}
-            />
-            <Text style={settingsStyles.rowTitle}>
-              {`Available to install (${availableFamilies.length})`}
-            </Text>
-          </Pressable>
-          {showAvailable &&
-            availableFamilies.map((family) => (
-              <ProviderFamilyCard
-                key={family.id}
-                family={family}
-                snapshot={data}
-                busy={change.isPending}
-                save={change.mutate}
-                expanded={expanded === family.id}
-                onToggleExpanded={toggleExpanded}
-                drag={noDrag}
-              />
-            ))}
-        </View>
-      ) : null}
       <AdaptiveModalSheet
         testID="provider-add-sheet"
         visible={adding}
@@ -752,6 +719,18 @@ function ProviderCatalog({
         <Text style={settingsStyles.rowHint}>
           Install or sign in once. Vorteo shares providers with every environment.
         </Text>
+        {availableFamilies.map((family) => (
+          <ProviderFamilyCard
+            key={family.id}
+            family={family}
+            snapshot={data}
+            busy={change.isPending}
+            save={change.mutate}
+            expanded={expanded === family.id}
+            onToggleExpanded={toggleExpanded}
+            drag={noDrag}
+          />
+        ))}
         {removedFamilies.map((family) => (
           <RestoreProviderRow
             key={family.id}
@@ -974,16 +953,12 @@ const styles = StyleSheet.create((theme) => ({
   },
   orderLabel: { flex: 1, marginTop: 0 },
   copied: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm },
-  chevronExpanded: { transform: [{ rotate: "90deg" }] },
+
   trailing: { flexDirection: "row", alignItems: "center", gap: theme.spacing[2] },
-  availableToggle: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: theme.spacing[2],
-    minHeight: 44,
-    paddingHorizontal: theme.spacing[3],
-    borderRadius: theme.borderRadius.md,
-    ...hoverStyle({ backgroundColor: theme.colors.interactionHighlight }),
+  detailBody: {
+    borderLeftWidth: 2,
+    borderColor: theme.colors.border,
+    marginLeft: theme.spacing[2],
   },
   skeleton: { height: 96, padding: theme.spacing[3], justifyContent: "center" },
   command: {

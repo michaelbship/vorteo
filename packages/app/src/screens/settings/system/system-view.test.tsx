@@ -25,8 +25,18 @@ vi.mock("react-native", async (importOriginal) => ({
       {children}
     </span>
   ),
-  Pressable: ({ children, onPress }: { children: ReactNode; onPress: () => void }) => (
-    <button type="button" onClick={onPress}>
+  Pressable: ({
+    children,
+    onPress,
+    accessibilityLabel,
+    testID,
+  }: {
+    children: ReactNode;
+    onPress: () => void;
+    accessibilityLabel?: string;
+    testID?: string;
+  }) => (
+    <button type="button" aria-label={accessibilityLabel} data-testid={testID} onClick={onPress}>
       {children}
     </button>
   ),
@@ -101,7 +111,7 @@ it("opens Details once per Health reveal aimed at its environment", () => {
   act(() => revealHealthCard("broker", "host"));
   expect(screen.queryByText("Host card")).not.toBeNull();
   expect(screen.queryByText("Dev card")).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "Host Details" }));
+  fireEvent.click(screen.getByRole("button", { name: "Host" }));
   expect(screen.queryByText("Host card")).toBeNull();
   rerender(<SystemView environments={[row("Host"), row("Dev")]} />);
   expect(screen.queryByText("Host card")).toBeNull();

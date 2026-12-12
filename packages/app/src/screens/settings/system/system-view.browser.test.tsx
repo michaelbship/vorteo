@@ -59,7 +59,7 @@ it.each([390, 1280])(
       );
       act(() => root.render(<Harness updating />));
       expect(container.getBoundingClientRect().height).toBe(height);
-      await page.getByRole("button", { name: "Host Details" }).click();
+      await page.getByRole("button", { name: "Host", exact: true }).click();
       await expect.element(page.getByText("Runtime details")).toBeVisible();
     } finally {
       act(() => root.unmount());

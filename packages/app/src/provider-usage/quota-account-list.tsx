@@ -1,7 +1,8 @@
-import { ChevronDown, ChevronRight } from "lucide-react-native";
+import { DisclosureCaret } from "@/components/settings/disclosure";
+
 import { useCallback, useMemo } from "react";
 import { Pressable, Text, View } from "react-native";
-import { StyleSheet, withUnistyles } from "react-native-unistyles";
+import { StyleSheet } from "react-native-unistyles";
 import { taskCardStyles, TASK_CARD_BODY_INSET } from "@/agent-stream/task-card-styles";
 import {
   sectionDividerBleedStyle,
@@ -12,7 +13,7 @@ import { isWeb } from "@/constants/platform";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
 import { usePanelStore } from "@/stores/panel-store";
-import type { Theme } from "@/styles/theme";
+
 import { bestChoice, rankedRows, type BestChoice, type RankedAccount } from "./best-account";
 import { providerConnectionAction } from "./connection-action";
 import { formatAmount } from "./format";
@@ -26,9 +27,6 @@ import { DayAxis, RunwayLane } from "./runway-lane";
 import { deriveTone } from "./tone";
 import type { ProviderUsageTone, ProviderUsageView } from "./types";
 
-const iconColor = (theme: Theme) => ({ color: theme.colors.foregroundExtraMuted });
-const Down = withUnistyles(ChevronDown, iconColor);
-const Right = withUnistyles(ChevronRight, iconColor);
 const OBSERVED_NOTE = "From last limit message";
 
 type Tone = "ok" | "warning" | "danger" | "stale";
@@ -150,7 +148,7 @@ function AccountRow({
   );
   const { action, usage } = useConnection(account, serverId, view);
   const bleed = useSectionDividerBleed();
-  const Chevron = expanded ? Down : Right;
+
   const label = runwayLabel(account, runway);
   const summary = runwaySummary(account, runway, now);
   const description = `${account.name}, next 7 days: ${runwayDescription(runway, now)}`;
@@ -173,10 +171,10 @@ function AccountRow({
           accessibilityLabel={`${account.name}, ${summary}`}
           testID={`global-quota-toggle-${account.providerId}`}
         >
-          <Chevron size={12} />
           <Text style={styles.name} numberOfLines={1}>
             {account.name}
           </Text>
+          <DisclosureCaret expanded={expanded} />
           {label ? (
             <Text
               style={[styles.label, label.tone === "danger" && styles.danger]}

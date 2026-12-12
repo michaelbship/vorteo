@@ -186,6 +186,51 @@ it("sends the selected paused message once and rejects an outdated expected turn
   }
 }, 60_000);
 
+it("delivers send_now on an unpaused queue even when the active turn already finished or changed", async () => {
+  const received: AgentPromptInput[] = [];
+  const daemon = await createTestPaseoDaemon({
+    agentClients: createTestAgentClients({ onStartTurn: (prompt) => received.push(prompt) }),
+  });
+  const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws`, appVersion: "0.7.2" });
+  try {
+    await client.connect();
+    const agent = await client.createAgent({
+      config: { provider: "codex", cwd: daemon.paseoHome },
+    });
+    // Hold the agent on a pending permission so the queued item stays queued until send_now runs.
+    await client.sendAgentMessage(agent.id, 'printf "ok" > permission.txt');
+    await expect
+      .poll(() => daemon.daemon.agentManager.getAgent(agent.id)?.pendingPermissions.size)
+      .toBe(1);
+    await client.mutateMessageQueue(agent.id, {
+      kind: "enqueue",
+      operationId: "add-unpaused",
+      messageId: "urgent",
+      text: "urgent redirect",
+      attachments: [],
+    });
+    // Client sends an outdated expectedTurnId (e.g. from right before a turn transition).
+    expect(
+      (
+        await client.mutateMessageQueue(agent.id, {
+          kind: "send_now",
+          operationId: "send-unpaused",
+          messageId: "urgent",
+          expectedRevision: 0,
+          expectedTurnId: "stale-turn-id",
+        })
+      ).error,
+    ).toBeNull();
+    await expect.poll(() => received).toEqual(['printf "ok" > permission.txt', "urgent redirect"]);
+    await expect
+      .poll(async () => (await client.readMessageQueue(agent.id)).snapshot?.items.length)
+      .toBe(0);
+  } finally {
+    await client.close();
+    await daemon.close();
+  }
+}, 60_000);
+
 it.each([false, true])(
   "synchronizes two devices and retains queues (owned subscriptions: %s)",
   async (owned) => {

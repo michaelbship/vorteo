@@ -1,4 +1,6 @@
-import { useCallback } from "react";
+import { SettingsSection } from "@/components/settings/headings/settings-section";
+import { NativeSettingsRowContext } from "@/components/settings/reveal-context";
+import { useCallback, useContext } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { SettingsStatusLine } from "@/components/settings/settings-status-line";
@@ -59,6 +61,11 @@ export function InstallationUpgradeSection({ update }: { update: VortonUpdate | 
   const client = useInstallationOwnerClient();
   const status = useInstallationUpgradeStatus(client);
   const { create } = useInstallationUpgradeActions(client);
+  const register = useContext(NativeSettingsRowContext);
+  const statusRef = useCallback(
+    (row: View | null) => register?.("maintenance.updates.status", row),
+    [register],
+  );
   const offer = upgradeOffer({
     status: status.data,
     latestRelease: update?.latestRelease,
@@ -94,7 +101,11 @@ export function InstallationUpgradeSection({ update }: { update: VortonUpdate | 
           ))}
         </View>
       ) : null}
-      {policy ? <UpdatePolicyControls client={client} status={status.data} /> : null}
+      {policy ? (
+        <SettingsSection title="Installation preferences" flush>
+          <UpdatePolicyControls client={client} status={status.data} />
+        </SettingsSection>
+      ) : null}
       {offer ? (
         <>
           <Text style={styles.hint}>
@@ -113,9 +124,15 @@ export function InstallationUpgradeSection({ update }: { update: VortonUpdate | 
           </View>
         </>
       ) : null}
-      {shown ? (
-        <InstallationUpgradeDetails client={client} upgrade={shown} status={status.data} />
-      ) : null}
+      <View ref={statusRef} collapsable={false}>
+        <SettingsSection title="Installation status" flush>
+          {shown ? (
+            <InstallationUpgradeDetails client={client} upgrade={shown} status={status.data} />
+          ) : (
+            <Text style={styles.hint}>No installation in progress</Text>
+          )}
+        </SettingsSection>
+      </View>
       <SettingsStatusLine message={create.error ? toErrorMessage(create.error) : null} />
     </View>
   );
@@ -159,21 +176,20 @@ function UpdatePolicyControls({
   status: UpgradeStatus;
 }) {
   const controlSize = useVortonTouch() ? "md" : "sm";
-  const { changePolicy, check } = useInstallationUpgradeActions(client);
+  const { changePolicy } = useInstallationUpgradeActions(client);
   const setMode = useCallback((mode: UpdateMode) => changePolicy.mutate({ mode }), [changePolicy]);
   const setChannel = useCallback(
     (channel: UpdateChannel) => changePolicy.mutate({ channel }),
     [changePolicy],
   );
-  const checkNow = useCallback(() => check.mutate(), [check]);
   const policy = status.policy;
   if (!policy) return null;
-  const error = changePolicy.error ?? check.error;
+  const error = changePolicy.error;
   return (
     <View style={styles.policy} testID="installation-update-policy">
       <View style={styles.control}>
         <View style={styles.controlText}>
-          <Text style={settingsStyles.rowTitle}>Updates</Text>
+          <Text style={settingsStyles.rowTitle}>Automatic installation</Text>
           <Text style={styles.hint}>
             Automatic installs wait for current work to finish. Security fixes follow the same
             choice.
@@ -189,7 +205,7 @@ function UpdatePolicyControls({
       </View>
       <View style={styles.control}>
         <View style={styles.controlText}>
-          <Text style={settingsStyles.rowTitle}>Channel</Text>
+          <Text style={settingsStyles.rowTitle}>Release channel</Text>
           <Text style={styles.hint}>Beta gets releases first.</Text>
         </View>
         <SegmentedControl
@@ -204,16 +220,6 @@ function UpdatePolicyControls({
         <Text style={[styles.hint, styles.controlText]} testID="installation-update-last-check">
           {lastCheckText(status)}
         </Text>
-        <Button
-          variant="outline"
-          size={controlSize}
-          onPress={checkNow}
-          loading={check.isPending}
-          disabled={check.isPending || changePolicy.isPending}
-          testID="installation-update-check"
-        >
-          Check now
-        </Button>
       </View>
       <SettingsStatusLine message={error ? toErrorMessage(error) : null} />
     </View>

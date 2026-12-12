@@ -1,6 +1,7 @@
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import type { AgentTaskItem } from "@getpaseo/protocol/agent-types";
+import { LinkedText } from "@/components/ui/linked-text";
 import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
 import { checkKeys, taskProgressDescription, taskProgressSummary } from "./task-progress-summary";
 
@@ -36,7 +37,7 @@ export function TaskProgressDetails({ task }: { task: AgentTaskItem }) {
           accessibilityLabel={`${check.done ? "Passed" : "Not yet passed"}: ${check.text}`}
         >
           {check.done ? "✓ " : "○ "}
-          {check.text}
+          <LinkedText>{check.text}</LinkedText>
         </Text>
       ))}
     </View>

@@ -5,6 +5,7 @@ import {
   factoryCodexTurn,
   openManagedFactoryCodex,
   type FactoryManagedCodexAccount,
+  type FactoryBuilderSession,
   type FactoryCodexOpening,
   verifyFactoryCodexConfig,
   verifyFactoryCodexThread,
@@ -375,7 +376,9 @@ interface CodexAppServerClientLike {
 interface CodexAppServerAgentDeps {
   environment?: Record<string, string>;
   /** Resolves fresh installation authority for the already-selected provider on each opening. */
-  factoryManagedAccount?(): Promise<FactoryManagedCodexAccount | null>;
+  factoryManagedAccount?(
+    builder?: FactoryBuilderSession,
+  ): Promise<FactoryManagedCodexAccount | null>;
   factoryOpening?: FactoryCodexOpening;
   workspaceGitService?: Pick<WorkspaceGitService, "resolveRepoRoot">;
   customProvider?: {
@@ -687,9 +690,15 @@ export async function findCodexMicrosoftStoreBinary(): Promise<string | null> {
   return null;
 }
 
+const MACOS_CHATGPT_CODEX_BINARY =
+  "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex";
+
 export async function findDefaultCodexBinary(): Promise<string | null> {
   const pathBinary = await findExecutable("codex");
   if (pathBinary) return pathBinary;
+  if (process.platform === "darwin" && (await probeExecutable(MACOS_CHATGPT_CODEX_BINARY))) {
+    return MACOS_CHATGPT_CODEX_BINARY;
+  }
   return await findCodexMicrosoftStoreBinary();
 }
 
@@ -3949,7 +3958,10 @@ export class CodexAppServerAgentSession implements AgentSession {
 
   private verifiedThreadRollback(userAgent: unknown): boolean {
     if (!this.config.factoryCodexBoundary) return codexServerHasThreadRollback(userAgent);
-    if (typeof userAgent !== "string" || !/\b0\.162\.1\b/u.test(userAgent))
+    const product = typeof userAgent === "string" ? userAgent.trim().split(/\s+/u)[0] : undefined;
+    const separator = product ? product.indexOf("/") : -1;
+    const version = separator > 0 ? product!.slice(separator + 1) : "";
+    if (version !== "0.162.1" && version !== "0.169.0-alpha.11.1")
       throw new Error("This Codex build has no verified Factory sandbox contract.");
     return false;
   }
@@ -8489,14 +8501,19 @@ export class CodexAppServerAgentClient implements AgentClient {
 
   private async openFactoryCodex(
     config: AgentSessionConfig,
+    agentId: string | undefined,
     previous?: { identity: unknown },
   ): Promise<FactoryCodexOpening | undefined> {
     if (!config.factoryCodexBoundary) return undefined;
     const custom = this.deps.customProvider;
     if (custom && custom.extends !== CODEX_PROVIDER)
       throw new Error("Factory requires a verified native Codex provider.");
+    const builder =
+      agentId && config.factoryCodexBoundary === "checkout-write"
+        ? { agentId, cwd: config.cwd }
+        : undefined;
     return openManagedFactoryCodex({
-      account: await this.deps.factoryManagedAccount?.(),
+      account: await this.deps.factoryManagedAccount?.(builder),
       providerId: custom?.id ?? CODEX_PROVIDER,
       runtime: this.runtimeSettings,
       cwd: config.cwd,
@@ -8754,7 +8771,7 @@ export class CodexAppServerAgentClient implements AgentClient {
     const boundary = sessionConfig.factoryCodexBoundary;
     const goalsEnabled = !boundary && (await this.resolveGoalsEnabled());
     const autoReviewEnabled = !boundary && (await this.resolveAutoReviewEnabled());
-    const factoryOpening = await this.openFactoryCodex(sessionConfig);
+    const factoryOpening = await this.openFactoryCodex(sessionConfig, launchContext?.agentId);
     const environment =
       factoryOpening?.environment ??
       buildCodexAppServerEnv(this.runtimeSettings, launchContext?.env);
@@ -8804,7 +8821,7 @@ export class CodexAppServerAgentClient implements AgentClient {
     const boundary = merged.factoryCodexBoundary;
     const goalsEnabled = !boundary && (await this.resolveGoalsEnabled());
     const autoReviewEnabled = !boundary && (await this.resolveAutoReviewEnabled());
-    const factoryOpening = await this.openFactoryCodex(merged, {
+    const factoryOpening = await this.openFactoryCodex(merged, launchContext?.agentId, {
       identity: handle.metadata?.factoryAccountIdentity,
     });
     const environment =

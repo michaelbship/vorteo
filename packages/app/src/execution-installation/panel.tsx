@@ -1,3 +1,5 @@
+import { LabPageStatus, labPageDescription } from "./lab-page-status";
+import { disclosureProps } from "@/components/settings/disclosure";
 import { toErrorMessage } from "@/utils/error-messages";
 import { publishMaintenanceSource } from "./maintenance-model-source";
 import { SettingsStatusLine } from "@/components/settings/settings-status-line";
@@ -95,15 +97,7 @@ import {
   type ReactNode,
 } from "react";
 import { Pressable, Text, View } from "react-native";
-import {
-  CheckSquare,
-  Square,
-  Info,
-  ChevronDown,
-  ChevronUp,
-  Copy,
-  TriangleAlert,
-} from "lucide-react-native";
+import { CheckSquare, Square, Info, Copy, TriangleAlert } from "lucide-react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { isWeb } from "@/constants/platform";
 import { Field, FormTextInput } from "@/components/ui/form-field";
@@ -117,7 +111,10 @@ import { confirmDialog } from "@/utils/confirm-dialog";
 import { JoinedField } from "@/components/settings/joined-field";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Button } from "@/components/ui/button";
+import { CountBadge } from "@/components/ui/count-badge";
 import { Alert } from "@/components/ui/alert";
+import { SidebarSectionButton } from "@/agent-stream/card-disclosure";
+import { TaskCardIcon } from "@/agent-stream/task-card-icon";
 import { useTranslation } from "react-i18next";
 
 import { getHostRuntimeStore, useHostRegistryLoaded } from "@/runtime/host-runtime";
@@ -162,12 +159,6 @@ import type {
   RestartJob,
 } from "@getpaseo/protocol/execution-installation";
 import { restartOperationView } from "./restart-operations";
-
-const expandedDisclosure = { leftIcon: ChevronUp, accessibilityState: { expanded: true } };
-const collapsedDisclosure = { leftIcon: ChevronDown, accessibilityState: { expanded: false } };
-function disclosureProps(expanded: boolean) {
-  return expanded ? expandedDisclosure : collapsedDisclosure;
-}
 
 let panelModel: InstallationPanelModel | null = null;
 // The owner client behind the panel model, shared with owner cards outside the panel.
@@ -396,7 +387,9 @@ function InstallationSession({ model }: { model: InstallationPanelModel }) {
     const inSettings = pathname === "/settings" || pathname.startsWith("/settings/");
     if (!inSettings) router.replace(state.unlocked ? "/settings/general" : "/welcome");
   }, [model, pathname, router, state.busy, state.initialized, state.visible, state.unlocked]);
-  return null;
+  return state.unlocked && state.liveDev?.mode === "live" && !isDemoSession() ? (
+    <LabPageStatus ready={state.liveDev.server.state === "ready"} />
+  ) : null;
 }
 
 /** A restart's badge; a failure the owner dismissed reads Dismissed in history. */
@@ -2524,7 +2517,7 @@ function DeliveryModeCard({ state }: { state: ReturnType<InstallationPanelModel[
       <Text style={settingsStyles.rowTitle}>Live development</Text>
       <Text style={styles.text}>
         {live
-          ? "On, because this is a Lab installation. Your browser runs the interface from the Host's live checkout, and edits there appear within seconds. Other browsers keep the published interface."
+          ? (labPageDescription() ?? "This Lab serves the live interface to signed-in browsers.")
           : "Off. Every browser runs the published interface. Choose Lab as the installation type to turn on live development."}
       </Text>
       {live ? (
@@ -3384,14 +3377,22 @@ export function useRestartsAwaitingApproval(): number {
   return state.unlocked ? state.pendingJobs.length : (state.restartSummary?.requested ?? 0);
 }
 
+const SYSTEM_ATTENTION_ICON = <TaskCardIcon kind="systemAttention" size={14} />;
+
 export function InstallationRestartBanner({
   placement = "sidebar",
+  onBeforeNavigate,
 }: {
   placement?: "floating" | "sidebar" | "rail";
+  onBeforeNavigate?: () => void;
 }) {
   const model = useInstallationSystemModel();
   return model && placement !== "floating" ? (
-    <SystemAttentionNoticeBody model={model} rail={placement === "rail"} />
+    <SystemAttentionNoticeBody
+      model={model}
+      rail={placement === "rail"}
+      onBeforeNavigate={onBeforeNavigate}
+    />
   ) : null;
 }
 export const SystemAttentionNotice = InstallationRestartBanner;
@@ -3399,25 +3400,39 @@ export const SystemAttentionNotice = InstallationRestartBanner;
 function SystemAttentionNoticeBody({
   model,
   rail,
+  onBeforeNavigate,
 }: {
   model: InstallationPanelModel;
   rail: boolean;
+  onBeforeNavigate?: () => void;
 }) {
   const state = useSyncExternalStore(model.subscribe, model.getState, model.getState);
   const router = useRouter();
   // An open settings page scrolls to the health list and focuses it. Pushing a route there would
   // stack a second settings page over the first, and do nothing when System is already named.
   const open = useCallback(() => {
+    onBeforeNavigate?.();
     if (!requestSettingsJump(SYSTEM_HEALTH_TARGET)) router.push(SYSTEM_HEALTH_ROUTE);
-  }, [router]);
+  }, [onBeforeNavigate, router]);
   const client = useInstallationOwnerClient();
   const upgrades = useInstallationUpgradeStatus(client);
   // The Health list's rows: the installation rows read here, plus the provider, primary
   // connection and update rows the list last published. No provider query runs from here.
   const extras = useHealthExtrasCount();
   const count = systemHealthItems(state, upgradesStillOpen(upgrades.data)).length + extras;
-  if (!count) return null;
   const label = `System needs attention (${count})`;
+  const badge = useMemo(
+    () => (
+      <CountBadge
+        count={count}
+        label={String(count)}
+        accessibilityLabel={label}
+        testID="installation-restart-banner-count"
+      />
+    ),
+    [count, label],
+  );
+  if (!count) return null;
   if (rail)
     return (
       <Tooltip delayDuration={300}>
@@ -3436,21 +3451,20 @@ function SystemAttentionNoticeBody({
       </Tooltip>
     );
   return (
-    <Button
-      variant="ghost"
-      onPress={open}
-      leftIcon={TriangleAlert}
-      textStyle={styles.systemNoticeText}
+    <SidebarSectionButton
+      icon={SYSTEM_ATTENTION_ICON}
+      title="System needs attention"
+      count={badge}
+      accessibilityLabel={label}
       accessibilityHint="Opens the System health list"
+      onPress={open}
       testID="installation-restart-banner"
-    >
-      {label}
-    </Button>
+    />
   );
 }
 
 const styles = StyleSheet.create((theme) => ({
-  systemNoticeText: { fontSize: theme.fontSize.sm, color: theme.colors.foreground },
+  systemNoticeText: { fontSize: theme.fontSize.sm, color: theme.colors.foregroundMuted },
   reviewControl: (touch: boolean) => ({
     minHeight: touch ? CONTROL_HEIGHTS.md.xs : CONTROL_HEIGHTS.md.md,
   }),

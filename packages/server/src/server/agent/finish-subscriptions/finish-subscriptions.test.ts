@@ -165,6 +165,31 @@ test("retains intent until parent dispatch acknowledgment, then restart sends no
   expect(restarted.observation.waits).toHaveLength(0);
 });
 
+// At shutdown, agent message delivery refuses a notification still waiting for the coordinator's
+// turn as a restart hold. The stored outcome must arrive after restart, not a "not running" notice.
+test("a notification refused at shutdown is delivered once after restart with the child's report", async () => {
+  const first = await scenario(
+    undefined,
+    0,
+    1,
+    (signal) => new Promise((resolve) => signal.addEventListener("abort", resolve, { once: true })),
+  );
+  await first.service.register(intent);
+  await until(() => first.observation.waits.length === 1);
+  first.observation.waits[0]!.result.resolve(outcome("idle"));
+  await until(() => first.delivery.prompts.length === 1);
+  first.delivery.acknowledgments[0]!.reject(new RestartHoldError());
+  await new Promise((resolve) => setImmediate(resolve));
+  await first.service.close();
+  const restarted = await scenario(first.home);
+  await until(() => restarted.delivery.prompts.length === 1);
+  expect(restarted.delivery.prompts[0]).toContain("finished");
+  expect(restarted.delivery.prompts[0]).toContain("Partial work saved");
+  expect(restarted.observation.waits).toHaveLength(0);
+  restarted.delivery.acknowledgments[0]!.resolve("steered");
+  await expect.poll(async () => (await restarted.store.list()).length).toBe(0);
+});
+
 test("restart coalesces predecessor and queued candidate into one settled notification", async () => {
   const first = await scenario();
   await first.service.register(intent);

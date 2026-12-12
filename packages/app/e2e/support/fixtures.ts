@@ -113,8 +113,6 @@ const test = daemonTest.extend<{
   vortonMode: boolean;
   defaultMockProfile: boolean;
   defaultMockProfileSeed: void;
-  dismissWorktreeSetupCallout: boolean;
-  worktreeSetupCalloutHandler: void;
   sidebarStateReset: void;
   /** Specs start past first-run setup; onboarding specs opt out to see a fresh install. */
   e2eOnboardingCompleted: boolean;
@@ -127,39 +125,11 @@ const test = daemonTest.extend<{
 }>({
   vortonMode: [false, { option: true }],
   defaultMockProfile: [true, { option: true }],
-  dismissWorktreeSetupCallout: [true, { option: true }],
-  // Seeded git projects have no worktree setup commands, so the "Set up worktree scripts" notice
-  // appears over the composer's bottom-right actions. Dismiss it whenever it shows; specs about
-  // the notice opt out with `dismissWorktreeSetupCallout: false`.
   // Sidebar grouping, filters and collapsed sections sync through the host, so one test's choices
   // would otherwise carry into the next. Start each test from the default sidebar.
   sidebarStateReset: [
     async ({}, provide) => {
       await resetSidebarState().catch(() => undefined);
-      await provide();
-    },
-    { auto: true },
-  ],
-  worktreeSetupCalloutHandler: [
-    async ({ page, dismissWorktreeSetupCallout }, provide) => {
-      if (dismissWorktreeSetupCallout) {
-        const dismiss = page.getByTestId(/^worktree-setup-callout-.*-dismiss$/).first();
-        await page.addLocatorHandler(
-          dismiss,
-          async () => {
-            // An open overlay, such as the command center, can cover the notice. Dispatching the
-            // click reaches its Pressable without a pointer, so the overlay stays open.
-            // The notice can also disappear between detection and the click, for example when
-            // the route changes; give up quickly then, so the handler never holds the test.
-            await dismiss
-              .dispatchEvent("click", undefined, { timeout: 2_000 })
-              .catch(() => undefined);
-          },
-          // Several projects can each show a notice; the handler runs again for the next one
-          // instead of waiting for every notice to disappear at once.
-          { noWaitAfter: true },
-        );
-      }
       await provide();
     },
     { auto: true },

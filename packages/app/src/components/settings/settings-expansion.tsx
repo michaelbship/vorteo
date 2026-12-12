@@ -4,7 +4,7 @@ import { StyleSheet } from "react-native-unistyles";
 import { SettingsInfoTip } from "@/components/settings/headings/settings-info-tip";
 import { CardHeaderStatus } from "@/components/ui/card-header-status";
 import { settingsStyles } from "@/styles/settings";
-import { isWeb } from "@/constants/platform";
+import { webHeadingLevel, useSettingsHeadingLevel } from "./headings/heading-level";
 
 const ExpansionDepth = createContext(0);
 
@@ -20,12 +20,11 @@ export function SettingsExpansion({ children, testID }: { children: ReactNode; t
   );
 }
 
-// React Native Web renders a header role without a level as h1. Groups inside an expanded
-// card sit under the pane's sections, so they are level 4.
-const headingLevel = isWeb ? ({ "aria-level": 4 } as object) : {};
-
 const styles = StyleSheet.create((theme) => ({
   region: {
+    borderLeftWidth: 2,
+    borderColor: theme.colors.border,
+    marginLeft: theme.spacing[2],
     backgroundColor: theme.colors.surface2,
     borderRadius: theme.borderRadius.lg,
     padding: theme.spacing[3],
@@ -62,6 +61,7 @@ export function SettingsExpansionHeader({
   trailing?: ReactNode;
   testID?: string;
 }) {
+  const level = useSettingsHeadingLevel();
   return (
     <View style={[settingsStyles.row, settingsStyles.rowBorder, styles.header]} testID={testID}>
       <View style={styles.headerTitle}>
@@ -69,7 +69,7 @@ export function SettingsExpansionHeader({
           style={styles.headerText}
           numberOfLines={1}
           accessibilityRole="header"
-          {...headingLevel}
+          {...webHeadingLevel(level)}
         >
           {title}
         </Text>

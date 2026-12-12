@@ -5,10 +5,18 @@ import {
   connectionsNeedingSignIn,
   groupInstallationProviders,
   providerFamilyGroup,
+  providerInstallCommand,
   providersNeedingAttention,
   type SignInSource,
   type ProviderDetectionSource,
 } from "./shared-providers-model";
+
+test("returns the Antigravity installer for copying and leaves unknown CLIs without a command", () => {
+  expect(providerInstallCommand("antigravity")).toBe(
+    "curl -fsSL https://antigravity.google/cli/install.sh | bash",
+  );
+  expect(providerInstallCommand("custom")).toBeUndefined();
+});
 
 test("groups duplicate environment runtimes but preserves distinct accounts even with matching names", () => {
   const family = groupInstallationProviders([

@@ -21,6 +21,8 @@ import { useGridRows } from "../grid-row";
 
 interface CardDemand {
   height: number;
+  /** Natural content height of a resized card, so it can grow into unused space. */
+  contentHeight?: number;
   /** Collapsed tiles share flex lines; the column measures their rows itself. */
   compact?: boolean;
   /** Undefined for accessory rows, which do not participate in disclosure layout. */
@@ -42,8 +44,14 @@ function gridDemands(
   rows: ReadonlyMap<string, number>,
 ): Map<string, CardGridDemand> {
   const grid = new Map<string, CardGridDemand>();
-  for (const [id, { height, compact, expanded, fixed }] of demands) {
-    grid.set(id, { height, expanded, fixed, row: compact ? rows.get(id) : undefined });
+  for (const [id, { height, contentHeight, compact, expanded, fixed }] of demands) {
+    grid.set(id, {
+      height,
+      contentHeight,
+      expanded,
+      fixed,
+      row: compact ? rows.get(id) : undefined,
+    });
   }
   return grid;
 }
@@ -51,12 +59,14 @@ function gridDemands(
 interface CardColumnLayout {
   heights: ReadonlyMap<string, number>;
   allCollapsed: boolean;
+  openCount?: number;
   measure: (
     id: string,
     height: number | null,
     compact?: boolean,
     expanded?: boolean,
     fixed?: boolean,
+    contentHeight?: number,
   ) => void;
   onTileLayout: (id: string, event: LayoutChangeEvent) => void;
 }
@@ -82,11 +92,13 @@ export function CardColumn({ children }: { children: ReactNode }) {
       isCompact?: boolean,
       expanded?: boolean,
       fixed?: boolean,
+      contentHeight?: number,
     ) => {
       setDemands((previous) => {
         const before = previous.get(id);
         if (
           (before?.height === demand &&
+            before?.contentHeight === contentHeight &&
             before?.compact === isCompact &&
             before?.expanded === expanded &&
             before?.fixed === fixed) ||
@@ -95,7 +107,7 @@ export function CardColumn({ children }: { children: ReactNode }) {
           return previous;
         const next = new Map(previous);
         if (demand === null) next.delete(id);
-        else next.set(id, { height: demand, compact: isCompact, expanded, fixed });
+        else next.set(id, { height: demand, contentHeight, compact: isCompact, expanded, fixed });
         return next;
       });
     },
@@ -105,7 +117,8 @@ export function CardColumn({ children }: { children: ReactNode }) {
     const heights = allocateGridCardHeights(height, gridDemands(demands, rows));
     const cards = [...demands.values()].filter((demand) => demand.expanded !== undefined);
     const allCollapsed = cards.length > 0 && cards.every((card) => !card.expanded);
-    return { heights, measure, onTileLayout, allCollapsed };
+    const openCount = cards.filter((card) => card.expanded).length;
+    return { heights, measure, onTileLayout, allCollapsed, openCount };
   }, [height, demands, rows, measure, onTileLayout]);
   return (
     <View

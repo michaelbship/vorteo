@@ -3,9 +3,6 @@ import { expect, test } from "../support/fixtures";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
 import { ensureExplorerSidebar } from "../support/helpers/workspace-tabs";
 
-// This spec handles the "Set up worktree scripts" notice itself.
-test.use({ dismissWorktreeSetupCallout: false });
-
 // Literal shell commands and copyright markers must survive Markdown rendering.
 test.describe("Plan card markdown", () => {
   test("renders plan text verbatim", async ({ page }, info) => {
@@ -21,7 +18,6 @@ test.describe("Plan card markdown", () => {
       await page.setViewportSize({ width: 1400, height: 400 });
       await openAgentRoute(page, session);
       await ensureExplorerSidebar(page);
-      await page.getByTestId(/^worktree-setup-callout-.*-dismiss$/).click();
 
       const planCard = page.getByTestId("permission-plan-card").filter({ visible: true });
       await expect(planCard.getByTestId("permission-request-question")).toBeVisible();

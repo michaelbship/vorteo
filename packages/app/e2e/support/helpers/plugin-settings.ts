@@ -1,7 +1,7 @@
 import { copyPluginExample } from "./plugin-fixture";
 import { expect, test as base, type Page } from "../fixtures";
 import { gotoAppShell, openSettings } from "./app";
-import { goBackInSettings, openCompactSettings, openHostSection } from "./settings";
+import { openCompactSettings, openHostSection } from "./settings";
 import { getServerId } from "./server-id";
 import { connectNewWorkspaceDaemonClient } from "./new-workspace";
 
@@ -40,9 +40,16 @@ export async function openCompactDisplaySettings(page: Page) {
   await openCompactSettings(page, new URL(page.url()).pathname);
   await openPluginScreen(page);
 }
+async function openDisplayMenu(page: Page) {
+  const actions = page.getByRole("button", { name: "Actions for settings-example", exact: true });
+  const manage = page.getByTestId("plugin-list-summary-open");
+  await expect(actions.or(manage).first()).toBeVisible();
+  if (!(await actions.isVisible())) await manage.click();
+  await actions.click();
+}
 async function openPluginScreen(page: Page) {
   await openHostSection(page, getServerId(), "plugins");
-  await page.getByRole("button", { name: "Actions for settings-example", exact: true }).click();
+  await openDisplayMenu(page);
   await page.getByRole("menuitem", { name: "Display", exact: true }).click();
   await expect(page.getByRole("switch", { name: "Show metadata" })).toBeVisible();
 }
@@ -98,19 +105,20 @@ export async function discardTitle(page: Page) {
   await expectSavedTitle(page, "Agent monitor");
 }
 export async function returnAndReopenSettings(page: Page) {
-  await goBackInSettings(page);
-  const actions = page.getByRole("button", { name: "Actions for settings-example", exact: true });
-  await expect(actions).toBeVisible();
-  await actions.click();
+  await returnToPluginsPage(page);
+  await openDisplayMenu(page);
   await page.getByRole("menuitem", { name: "Display", exact: true }).click();
   await expect(page.getByRole("switch", { name: "Show metadata" })).toBeVisible();
 }
 export async function returnToPluginsPage(page: Page) {
-  await page.getByRole("button", { name: "Back to plugins", exact: true }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Close", exact: true }).click();
   // Plugins now belongs to Projects & integrations on the continuous Settings page.
   await expect(page).toHaveURL(/\/settings\/projects$/);
   await expect(
-    page.getByRole("button", { name: "Actions for settings-example", exact: true }),
+    page
+      .getByRole("button", { name: "Actions for settings-example", exact: true })
+      .or(page.getByTestId("plugin-list-summary-open"))
+      .first(),
   ).toBeVisible();
 }
 export async function expectSettingsUnavailable(page: Page) {

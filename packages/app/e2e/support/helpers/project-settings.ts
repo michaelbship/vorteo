@@ -50,18 +50,22 @@ export async function openProjects(page: Page): Promise<void> {
 }
 
 export async function openProjectSettings(page: Page, projectName: string): Promise<void> {
-  await page.getByRole("button", { name: `Edit ${projectName}`, exact: true }).click();
+  await navigateToProjectSettings(page, projectName);
   await expect(page.getByRole("textbox", { name: "Worktree setup commands" })).toBeVisible({
     timeout: 30_000,
   });
 }
 
 export async function navigateToProjectSettings(page: Page, projectName: string): Promise<void> {
-  await page.getByRole("button", { name: `Edit ${projectName}`, exact: true }).click();
+  const edit = page.getByRole("button", { name: `Edit ${projectName}`, exact: true });
+  const showAll = page.getByTestId("projects-list-summary-summary-open");
+  await expect(edit.or(showAll).first()).toBeVisible();
+  if (!(await edit.isVisible())) await showAll.click();
+  await edit.click();
 }
 
 export async function returnToProjectsList(page: Page): Promise<void> {
-  await page.getByRole("button", { name: "Back to projects", exact: true }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Close", exact: true }).click();
   await expect(page).toHaveURL(projectsListUrl());
 }
 
@@ -155,7 +159,7 @@ export async function expectProjectEditFailed(page: Page, detail: string): Promi
 }
 
 export async function expectProjectTitle(page: Page, projectName: string): Promise<void> {
-  await expect(page.getByRole("main").getByText(projectName, { exact: true })).toBeVisible();
+  await expect(page.getByRole("dialog", { name: projectName, exact: true })).toBeVisible();
 }
 
 // --- Error-state assertions ---
@@ -217,7 +221,7 @@ export async function expectProjectSettingsFormHidden(page: Page): Promise<void>
 }
 
 export async function expectNoEditableTarget(page: Page): Promise<void> {
-  await expect(page.getByTestId("project-settings-back-button")).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByTestId("project-no-editable-target")).toBeVisible({ timeout: 30_000 });
 }
 
 export async function expectProjectHostContextHidden(page: Page): Promise<void> {
