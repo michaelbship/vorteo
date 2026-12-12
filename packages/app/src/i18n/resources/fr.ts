@@ -1301,7 +1301,8 @@ export const fr: TranslationResources = {
       failed: "Échec",
       readyToReview: "À relire",
       working: "En cours",
-      done: "Terminé",
+      done: "Inactif",
+      waiting: "En attente",
     },
     display: {
       showBackground: "Afficher les espaces en arrière-plan",
@@ -2176,6 +2177,7 @@ export const fr: TranslationResources = {
     pillLabelMany: "{{count}} sous-agents",
     pillLabelWorking: "{{count}} en cours",
     pillLabelFailed: "{{count}} en échec",
+    finishedCount: "{{count}} terminés",
     pillLabelNeedsInputOne: "1 attend une réponse",
     pillLabelNeedsInputMany: "{{count}} attendent une réponse",
     pillLabelReadyToReview: "{{count}} à relire",

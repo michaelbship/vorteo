@@ -1353,7 +1353,8 @@ export const zhCN: TranslationResources = {
       failed: "失败",
       readyToReview: "待查看",
       working: "运行中",
-      done: "已完成",
+      done: "空闲",
+      waiting: "等待中",
     },
     display: {
       showBackground: "显示后台工作区",
@@ -2188,6 +2189,7 @@ export const zhCN: TranslationResources = {
     pillLabelMany: "{{count}} 个 subagent",
     pillLabelWorking: "{{count}} 个运行中",
     pillLabelFailed: "{{count}} 个失败",
+    finishedCount: "{{count}} 个已完成",
     pillLabelNeedsInputOne: "1 个需要输入",
     pillLabelNeedsInputMany: "{{count}} 个需要输入",
     pillLabelReadyToReview: "{{count}} 个待查看",

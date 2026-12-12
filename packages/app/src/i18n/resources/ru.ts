@@ -1291,7 +1291,8 @@ export const ru: TranslationResources = {
       failed: "Ошибка",
       readyToReview: "На проверку",
       working: "В работе",
-      done: "Готово",
+      done: "Простаивает",
+      waiting: "Ждёт других",
     },
     display: {
       showBackground: "Показать фоновые пространства",
@@ -2164,6 +2165,7 @@ export const ru: TranslationResources = {
     pillLabelMany: "Субагентов: {{count}}",
     pillLabelWorking: "{{count}} в работе",
     pillLabelFailed: "{{count}} с ошибкой",
+    finishedCount: "{{count}} завершено",
     pillLabelNeedsInputOne: "1 ожидает ввода",
     pillLabelNeedsInputMany: "{{count}} ожидают ввода",
     pillLabelReadyToReview: "{{count}} на проверку",

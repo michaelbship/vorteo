@@ -1325,7 +1325,8 @@ export const ptBR: TranslationResources = {
       failed: "Com falha",
       readyToReview: "Para revisar",
       working: "Em execução",
-      done: "Concluído",
+      done: "Ocioso",
+      waiting: "Aguardando",
     },
     display: {
       showBackground: "Mostrar espaços em segundo plano",
@@ -2186,6 +2187,7 @@ export const ptBR: TranslationResources = {
     pillLabelMany: "{{count}} subagentes",
     pillLabelWorking: "{{count}} em execução",
     pillLabelFailed: "{{count}} com falha",
+    finishedCount: "{{count}} concluídos",
     pillLabelNeedsInputOne: "1 precisa de resposta",
     pillLabelNeedsInputMany: "{{count}} precisam de resposta",
     pillLabelReadyToReview: "{{count}} para revisar",
