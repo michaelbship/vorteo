@@ -6,6 +6,8 @@ import { fileURLToPath } from "node:url";
 import { expect, test } from "vitest";
 import { createTestLogger } from "../../../../../test-utils/test-logger.js";
 import { stopTrackedHelperProcesses } from "../../../../../utils/helper-process-tracker.js";
+import { terminateWithTreeKill, type ProcessTerminator } from "../../../../../utils/tree-kill.js";
+import { createManagedProcessRegistry } from "../../../../managed-processes/managed-processes.js";
 import { OpenCodeBridge } from "../bridge.js";
 import { provisionLocalBridge } from "./bridge-provisioning.js";
 import { V2Runtime } from "./runtime.js";
@@ -88,19 +90,11 @@ test("a runtime shut down while an acquire waits never starts a helper", async (
     expect(existsSync(launches)).toBe(false);
   } finally {
     await runtime.shutdown();
-    if (existsSync(launches))
-      for (const pid of (await readFile(launches, "utf8")).split("\n").filter(Boolean))
-        try {
-          process.kill(Number(pid), "SIGTERM");
-        } catch {
-          // Already gone.
-        }
     await rm(root, { recursive: true, force: true });
   }
 });
 
-test("test teardown stops a helper whose runtime was never shut down", async () => {
-  const root = await mkdtemp(path.join(tmpdir(), "paseo-opencode-tracked-"));
+async function writeFakeServer(root: string): Promise<string> {
   const script = path.join(root, "server.cjs");
   await writeFile(
     script,
@@ -115,29 +109,71 @@ test("test teardown stops a helper whose runtime was never shut down", async () 
     server.listen(0, '127.0.0.1', () => console.log('server listening on http://127.0.0.1:' + server.address().port));
   `,
   );
+  return script;
+}
+
+test("test teardown stops a helper whose runtime was never shut down", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "paseo-opencode-tracked-"));
+  const script = await writeFakeServer(root);
   const runtime = new V2Runtime({
     logger: createTestLogger(),
     selection: { kind: "owned" },
     settings: { command: { mode: "replace", argv: [process.execPath, script] } },
   });
-  let pid = 0;
   try {
     const connection = await runtime.acquire();
-    pid = (await connection.client.server.info()).pid;
+    const pid = (await connection.client.server.info()).pid;
     expect(await stopTrackedHelperProcesses()).toBe(1);
     expect(() => process.kill(pid, 0)).toThrow();
     expect(await stopTrackedHelperProcesses()).toBe(0);
   } finally {
     await runtime.shutdown();
-    if (pid)
-      try {
-        process.kill(pid, "SIGTERM");
-      } catch {
-        // Already gone.
-      }
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test.each(["rejection", "kill-timeout"])(
+  "teardown reports %s and keeps the helper recoverable",
+  async (failure) => {
+    const root = await mkdtemp(path.join(tmpdir(), "paseo-opencode-cleanup-"));
+    const script = await writeFakeServer(root);
+    const logger = createTestLogger();
+    const managedProcesses = createManagedProcessRegistry({
+      paseoHome: root,
+      logger,
+      processTable: { inspect: async () => ({ status: "not-found" }) },
+      terminateProcess: terminateWithTreeKill,
+    });
+    let fail = true;
+    const terminateProcess: ProcessTerminator = async (child, options) => {
+      if (!fail) return terminateWithTreeKill(child, options);
+      if (failure === "rejection") throw new Error("stop rejected");
+      return "kill-timeout";
+    };
+    const runtime = new V2Runtime({
+      logger,
+      managedProcesses,
+      terminateProcess,
+      selection: { kind: "owned" },
+      settings: { command: { mode: "replace", argv: [process.execPath, script] } },
+    });
+    try {
+      const connection = await runtime.acquire();
+      const { pid } = await connection.client.server.info();
+      await expect.poll(() => managedProcesses.list()).toMatchObject([{ pid }]);
+      await expect.soft(stopTrackedHelperProcesses()).rejects.toThrow(AggregateError);
+      expect(await managedProcesses.list()).toMatchObject([{ pid }]);
+      fail = false;
+      expect(await stopTrackedHelperProcesses()).toBe(1);
+      expect(await managedProcesses.list()).toEqual([]);
+      expect(() => process.kill(pid, 0)).toThrow();
+    } finally {
+      fail = false;
+      await runtime.shutdown();
+      await rm(root, { recursive: true, force: true });
+    }
+  },
+);
 
 test("reports a bridge port change that has not been applied", async () => {
   const root = await mkdtemp(path.join(tmpdir(), "paseo-opencode-port-"));

@@ -34,7 +34,7 @@ const testHome = isolateTestEnvironment(process.env, os.tmpdir());
 
 afterAll(async () => {
   // Hooks run last-registered first, so this runs after every suite's own teardown.
-  const stopped = await stopTrackedHelperProcesses();
+  const stopped = await stopTrackedHelperProcesses({ close: true });
   if (stopped > 0)
     console.warn(`Stopped ${stopped} helper server(s) left running; shut down what a test starts.`);
   rmSync(testHome, { recursive: true, force: true });
