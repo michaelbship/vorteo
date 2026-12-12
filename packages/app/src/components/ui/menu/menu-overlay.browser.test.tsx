@@ -219,12 +219,17 @@ describe("anchored menu entrance and reduced motion", () => {
     );
   }
 
+  function nextFrame(): Promise<void> {
+    return new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+  }
+
+  /** Checks every frame, so placement is seen well inside the 150 ms entrance. */
   async function openMenuAndWaitForPlacement(): Promise<HTMLElement> {
     mountMenuAbovePill(<View testID="body" style={SHORT} />);
-    for (let attempt = 0; attempt < 50; attempt += 1) {
+    for (let frame = 0; frame < 120; frame += 1) {
       const panel = element("panel");
       if (panel.getBoundingClientRect().left >= 0) return panel;
-      await wait(20);
+      await nextFrame();
     }
     throw new Error("the menu was never placed");
   }

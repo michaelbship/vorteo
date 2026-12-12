@@ -83,8 +83,9 @@ function useWebContentEntering({
     const animation = document
       .getElementById(surfaceNativeID)
       ?.animate(WEB_CONTENT_ENTERING_KEYFRAMES, CONTENT_ENTERING_DURATION_MS);
-    // Closing or re-placing before the entrance ends cancels it, so it never finishes on a
-    // surface that has gone or moved.
+    // Closing the surface turns `placed` false, and unmounting runs this cleanup too: either
+    // cancels a running entrance, so it never finishes after the surface has gone. Moving an
+    // open surface (content that grows) neither restarts nor cancels it.
     return () => animation?.cancel();
   }, [placed, surfaceNativeID]);
 }
