@@ -75,12 +75,16 @@ export function upgradeTarget(): string {
   return "installation";
 }
 
-/** A pending instruction request written against older instructions can no longer apply. */
+/** Use the coordinator's latest staleness result when it is available. */
 export function instructionRequestIsStale(
-  request: { status: string; baseRevision: number },
+  request: { status: string; baseRevision: number; stale?: boolean },
   currentRevision: number,
 ): boolean {
-  return request.status === "pending" && request.baseRevision !== currentRevision;
+  if (request.status !== "pending") return false;
+  // COMPAT(instructionStaleFlag): added 2026-12-12, remove after 2027-06-12 once every
+  // coordinator in use sends `stale`. Older coordinators omit the flag.
+  if (typeof request.stale === "boolean") return request.stale;
+  return request.baseRevision !== currentRevision;
 }
 
 /**
