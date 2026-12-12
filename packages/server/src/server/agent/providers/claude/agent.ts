@@ -2183,10 +2183,15 @@ export class ClaudeAgentClient implements AgentClient {
     if (!sessionId) return null;
     const { cwd } = coerceSessionMetadata(handle.metadata);
     const configDir = claudeConfigDir(this.buildProviderEnv(launchEnv));
-    // Long transcripts are read to the end; the time limit keeps a stuck disk from holding it.
-    return readClaudeGoal(
-      await claudeTranscriptPath({ cwd, sessionId, configDir }),
-      AbortSignal.timeout(CLAUDE_GOAL_READ_TIMEOUT_MS),
+    // One time limit covers finding the transcript, which may walk every project of the
+    // account, and reading it to the end, so a slow walk or a stuck disk ends in an error
+    // instead of holding the caller. The signal stops the read stream at the same moment.
+    const signal = AbortSignal.timeout(CLAUDE_GOAL_READ_TIMEOUT_MS);
+    return withTimeout(
+      (async () =>
+        readClaudeGoal(await claudeTranscriptPath({ cwd, sessionId, configDir }), signal))(),
+      CLAUDE_GOAL_READ_TIMEOUT_MS,
+      "Reading the Claude goal from the session transcript timed out",
     );
   }
 

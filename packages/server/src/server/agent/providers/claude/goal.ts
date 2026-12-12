@@ -19,6 +19,8 @@ export async function readClaudeGoal(
     if (error.code === "ENOENT" || error.code === "ENOTDIR") return null;
     throw error;
   });
+  // A read that ran out of time has not found out whether a goal is set.
+  signal?.throwIfAborted();
   if (!stats) return null;
   // A pipe or device in the transcript's place would block the read.
   if (!stats.isFile()) throw new Error("The Claude transcript is not a regular file");
@@ -44,6 +46,8 @@ function goalStatus(line: string): Record<string, unknown> | null {
     throw error;
   }
   if (typeof entry !== "object" || entry === null) return null;
+  // Claude Code reads a goal only from attachment records, whatever else nests one.
+  if ((entry as Record<string, unknown>).type !== "attachment") return null;
   const attachment: unknown = (entry as Record<string, unknown>).attachment;
   if (typeof attachment !== "object" || attachment === null) return null;
   const status = attachment as Record<string, unknown>;

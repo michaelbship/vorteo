@@ -24,6 +24,12 @@ test("a session's goal is what its last goal entry says, as Claude Code reads it
       // Claude Code restores nothing from a last entry that names no condition.
       [SET + status({ met: false }), null],
       [SET + "not json goal_status\n", "the build passes"],
+      // Claude Code ignores a goal status nested in a record that is not an attachment.
+      [
+        SET +
+          `${JSON.stringify({ type: "user", attachment: { type: "goal_status", met: true, condition: "the build passes" } })}\n`,
+        "the build passes",
+      ],
     ] as const) {
       await writeFile(transcript, entries);
       expect(await readClaudeGoal(transcript)).toBe(goal);
@@ -31,6 +37,10 @@ test("a session's goal is what its last goal entry says, as Claude Code reads it
     // A session with no transcript yet has no goal; anything else in its place is an error,
     // so a switch says the goal could not be checked instead of that there was none.
     expect(await readClaudeGoal(join(folder, "missing.jsonl"))).toBeNull();
+    // A read that ran out of time has not checked, even when no transcript turned up.
+    await expect(
+      readClaudeGoal(join(folder, "missing.jsonl"), AbortSignal.abort()),
+    ).rejects.toThrow();
     await mkdir(join(folder, "folder.jsonl"));
     await expect(readClaudeGoal(join(folder, "folder.jsonl"))).rejects.toThrow();
   } finally {
