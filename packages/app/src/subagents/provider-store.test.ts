@@ -2,6 +2,7 @@ import { DaemonConnectionError } from "@getpaseo/client/internal/daemon-client";
 import { afterEach, describe, expect, test } from "vitest";
 import type { ProviderSubagentDescriptorPayload } from "@getpaseo/protocol/messages";
 import {
+  invalidateProviderSubagentLists,
   observeProviderSubagentTimeline,
   providerSubagentKey,
   refreshProviderSubagents,
@@ -821,6 +822,68 @@ describe("resyncing after the update feed resubscribes", () => {
 
     await resyncProviderSubagents(daemon.client, SERVER_ID);
 
+    expect(daemon.requested).toEqual([PARENT_ID]);
+  });
+
+  test("reuses successful lists only while the update feed is ready", async () => {
+    const daemon = fakeDaemon({});
+    await refreshProviderSubagents(daemon.client, SERVER_ID, PARENT_ID);
+    await refreshProviderSubagents(daemon.client, SERVER_ID, PARENT_ID);
+    expect(daemon.requested).toEqual([PARENT_ID, PARENT_ID]);
+
+    daemon.requested.length = 0;
+    await resyncProviderSubagents(daemon.client, SERVER_ID);
+    await refreshProviderSubagents(daemon.client, SERVER_ID, PARENT_ID);
+    expect(daemon.requested).toEqual([PARENT_ID]);
+
+    invalidateProviderSubagentLists(daemon.client, SERVER_ID);
+    await refreshProviderSubagents(daemon.client, SERVER_ID, PARENT_ID);
+    expect(daemon.requested).toEqual([PARENT_ID, PARENT_ID]);
+  });
+
+  test("starts a new list when the feed becomes ready during an earlier request", async () => {
+    const daemon = fakeDaemon({ [PARENT_ID]: [child(SUBAGENT_ID, PARENT_ID, "running")] });
+    const oldSnapshot = await daemon.client.listProviderSubagents(PARENT_ID);
+    const delayedList = Promise.withResolvers<typeof oldSnapshot>();
+    daemon.requested.length = 0;
+    const client = {
+      listProviderSubagents: (parentAgentId: string) => {
+        if (daemon.requested.length > 0) return daemon.client.listProviderSubagents(parentAgentId);
+        daemon.requested.push(parentAgentId);
+        return delayedList.promise;
+      },
+    };
+    const firstList = refreshProviderSubagents(client, SERVER_ID, PARENT_ID);
+    daemon.lists[PARENT_ID] = [child(SUBAGENT_ID, PARENT_ID, "completed")];
+    const resynced = resyncProviderSubagents(client, SERVER_ID);
+    try {
+      expect(daemon.requested).toEqual([PARENT_ID, PARENT_ID]);
+      await resynced;
+      expect(status(PARENT_ID, SUBAGENT_ID)).toBe("completed");
+    } finally {
+      delayedList.resolve(oldSnapshot);
+      await Promise.all([firstList, resynced]);
+    }
+
+    await refreshProviderSubagents(client, SERVER_ID, PARENT_ID);
+    expect(status(PARENT_ID, SUBAGENT_ID)).toBe("completed");
+    expect(daemon.requested).toEqual([PARENT_ID, PARENT_ID]);
+  });
+
+  test("retries a failed list while the update feed is ready", async () => {
+    const daemon = fakeDaemon({});
+    let failing = true;
+    const flaky = {
+      listProviderSubagents: async (parentAgentId: string) => {
+        if (failing) throw new Error("Timed out");
+        return daemon.client.listProviderSubagents(parentAgentId);
+      },
+    };
+    await resyncProviderSubagents(flaky, SERVER_ID);
+    daemon.requested.length = 0;
+    await expect(refreshProviderSubagents(flaky, SERVER_ID, PARENT_ID)).rejects.toThrow();
+    failing = false;
+    await refreshProviderSubagents(flaky, SERVER_ID, PARENT_ID);
     expect(daemon.requested).toEqual([PARENT_ID]);
   });
 });

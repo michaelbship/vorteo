@@ -71,33 +71,63 @@ export function providerSubagentLifecycleStatus(
 
 type ProviderSubagentListClient = Pick<DaemonClient, "listProviderSubagents">;
 
-const pendingListRequests = new WeakMap<ProviderSubagentListClient, Map<string, Promise<void>>>();
+interface ProviderSubagentListScope {
+  pending: Map<string, Promise<void>>;
+  // Only a confirmed update feed can keep completed lists current.
+  listed?: Set<string>;
+}
+
+const listScopesByClient = new WeakMap<
+  ProviderSubagentListClient,
+  Map<string, ProviderSubagentListScope>
+>();
+
+function getListScopes(client: ProviderSubagentListClient) {
+  let scopes = listScopesByClient.get(client);
+  if (!scopes) {
+    scopes = new Map();
+    listScopesByClient.set(client, scopes);
+  }
+  return scopes;
+}
+
+export function invalidateProviderSubagentLists(
+  client: ProviderSubagentListClient,
+  serverId: string,
+): void {
+  listScopesByClient.get(client)?.delete(serverId);
+}
 
 export function refreshProviderSubagents(
   client: ProviderSubagentListClient,
   serverId: string,
   parentAgentId: string,
 ): Promise<void> {
-  const requestKey = `${serverId}\0${parentAgentId}`;
-  let clientRequests = pendingListRequests.get(client);
-  if (!clientRequests) {
-    clientRequests = new Map();
-    pendingListRequests.set(client, clientRequests);
+  const scopes = getListScopes(client);
+  let scope = scopes.get(serverId);
+  if (!scope) {
+    scope = { pending: new Map() };
+    scopes.set(serverId, scope);
   }
-  const pending = clientRequests.get(requestKey);
-  if (pending) return pending;
+  const { pending, listed } = scope;
+  const inFlight = pending.get(parentAgentId);
+  if (inFlight) return inFlight;
+  if (listed?.has(parentAgentId)) return Promise.resolve();
 
   useProviderSubagentStore.getState().trackParent(serverId, parentAgentId);
   const request = client
     .listProviderSubagents(parentAgentId)
     .then((payload) => {
+      // A list started before the current feed was ready may be missing updates.
+      if (scopes.get(serverId) !== scope) return undefined;
       useProviderSubagentStore.getState().replaceList(serverId, parentAgentId, payload.subagents);
+      listed?.add(parentAgentId);
       return undefined;
     })
     .finally(() => {
-      clientRequests?.delete(requestKey);
+      pending.delete(parentAgentId);
     });
-  clientRequests.set(requestKey, request);
+  pending.set(parentAgentId, request);
   return request;
 }
 
@@ -114,6 +144,7 @@ export async function resyncProviderSubagents(
   client: ProviderSubagentListClient,
   serverId: string,
 ): Promise<void> {
+  getListScopes(client).set(serverId, { pending: new Map(), listed: new Set() });
   const serverPrefix = `${serverId}\0`;
   const parentAgentIds = [...useProviderSubagentStore.getState().trackedParents]
     .filter((key) => key.startsWith(serverPrefix))
