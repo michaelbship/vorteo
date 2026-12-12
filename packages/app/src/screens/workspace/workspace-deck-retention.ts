@@ -1,7 +1,7 @@
 import type { ActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
 
-export const WORKSPACE_DECK_MAX_MOUNTED_WORKSPACES = 10;
-export const WORKSPACE_DECK_INACTIVE_TTL_MS = 10 * 60 * 1000;
+export const WORKSPACE_DECK_MAX_MOUNTED_WORKSPACES = 2;
+export const WORKSPACE_DECK_INACTIVE_TTL_MS = 2 * 60 * 1000;
 
 export interface RetainedWorkspaceSelection {
   selection: ActiveWorkspaceSelection;
@@ -18,6 +18,7 @@ interface ReconcileRetainedWorkspaceSelectionsInput {
   now: number;
   maxMountedWorkspaces?: number;
   inactiveTtlMs?: number;
+  modifiedWorkspaceKeys?: ReadonlySet<string>;
 }
 
 interface GetNextWorkspaceDeckExpirationDelayInput {
@@ -25,6 +26,7 @@ interface GetNextWorkspaceDeckExpirationDelayInput {
   activeSelection: ActiveWorkspaceSelection | null;
   now: number;
   inactiveTtlMs?: number;
+  modifiedWorkspaceKeys?: ReadonlySet<string>;
 }
 
 interface WorkspaceDeckEntryMountInput {
@@ -72,6 +74,7 @@ export function reconcileRetainedWorkspaceSelections({
   now,
   maxMountedWorkspaces = WORKSPACE_DECK_MAX_MOUNTED_WORKSPACES,
   inactiveTtlMs = WORKSPACE_DECK_INACTIVE_TTL_MS,
+  modifiedWorkspaceKeys,
 }: ReconcileRetainedWorkspaceSelectionsInput): RetainedWorkspaceSelection[] {
   const maxSelections = activeSelection
     ? Math.max(1, maxMountedWorkspaces)
@@ -79,13 +82,14 @@ export function reconcileRetainedWorkspaceSelections({
   const nextEntries: RetainedWorkspaceSelection[] = [];
   const seenSelectionKeys = new Set<string>();
 
-  function appendEntry(entry: RetainedWorkspaceSelection): void {
-    if (nextEntries.length >= maxSelections) {
-      return;
-    }
+  let ordinarySelectionCount = 0;
+
+  function appendEntry(entry: RetainedWorkspaceSelection, hasUnsavedWork = false): void {
     const selectionKey = getWorkspaceSelectionKey(entry.selection);
-    if (seenSelectionKeys.has(selectionKey)) {
-      return;
+    if (seenSelectionKeys.has(selectionKey)) return;
+    if (!hasUnsavedWork) {
+      if (ordinarySelectionCount >= maxSelections) return;
+      ordinarySelectionCount += 1;
     }
     seenSelectionKeys.add(selectionKey);
     nextEntries.push(entry);
@@ -100,10 +104,9 @@ export function reconcileRetainedWorkspaceSelections({
       continue;
     }
     const inactiveSince = entry.inactiveSince ?? now;
-    if (now - inactiveSince >= inactiveTtlMs) {
-      continue;
-    }
-    appendEntry({ selection: entry.selection, inactiveSince });
+    const hasUnsavedWork = modifiedWorkspaceKeys?.has(getWorkspaceSelectionKey(entry.selection));
+    if (!hasUnsavedWork && now - inactiveSince >= inactiveTtlMs) continue;
+    appendEntry({ selection: entry.selection, inactiveSince }, hasUnsavedWork);
   }
 
   if (areRetainedWorkspaceSelectionListsEqual(currentEntries, nextEntries)) {
@@ -117,13 +120,15 @@ export function getNextWorkspaceDeckExpirationDelay({
   activeSelection,
   now,
   inactiveTtlMs = WORKSPACE_DECK_INACTIVE_TTL_MS,
+  modifiedWorkspaceKeys,
 }: GetNextWorkspaceDeckExpirationDelayInput): number | null {
   let nextExpirationDelay: number | null = null;
 
   for (const entry of entries) {
     if (
       areWorkspaceSelectionsEqual(entry.selection, activeSelection) ||
-      entry.inactiveSince === null
+      entry.inactiveSince === null ||
+      modifiedWorkspaceKeys?.has(getWorkspaceSelectionKey(entry.selection))
     ) {
       continue;
     }

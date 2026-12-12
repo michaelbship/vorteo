@@ -186,8 +186,11 @@ function EditableTextFile({
     return () => model.dispose({ flush: true });
   }, [model]);
   useEffect(() => {
-    tab.setModified(snapshot.modified);
-  }, [snapshot.modified, tab]);
+    const publishModified = () => tab.setModified(model.getSnapshot().modified);
+    const unsubscribe = model.subscribe(publishModified);
+    publishModified();
+    return unsubscribe;
+  }, [model, tab]);
 
   const handleReload = useCallback(() => {
     if (!snapshot.modified) {

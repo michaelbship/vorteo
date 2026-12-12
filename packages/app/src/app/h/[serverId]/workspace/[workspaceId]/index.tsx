@@ -12,6 +12,10 @@ import { useHasHydratedWorkspaces, useWorkspaceExists } from "@/stores/session-s
 import { useDirectoryDemand } from "@/hooks/use-directory-demand";
 import type { WorkspaceTabTarget } from "@/workspace-tabs/model";
 import { WorkspaceScreen } from "@/screens/workspace/workspace-screen";
+import {
+  getModifiedWorkspaceKeys,
+  useModifiedWorkspaceKeys,
+} from "@/panels/panel-instance-attributes";
 import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import {
   areRetainedWorkspaceSelectionListsEqual,
@@ -147,6 +151,7 @@ function HostWorkspaceRouteContent() {
 }
 
 function WorkspaceDeck() {
+  const modifiedWorkspaceKeys = useModifiedWorkspaceKeys();
   const activeSelection = useActiveWorkspaceSelection();
   const [retainedSelections, setRetainedSelections] = useState<RetainedWorkspaceSelection[]>(() =>
     activeSelection ? [{ selection: activeSelection, inactiveSince: null }] : [],
@@ -164,9 +169,10 @@ function WorkspaceDeck() {
         currentEntries: retainedSelections,
         activeSelection,
         now: reconciliationNow,
+        modifiedWorkspaceKeys,
         maxMountedWorkspaces: resolveWorkspaceDeckRetentionLimit({ isNative }),
       }),
-    [activeSelection, reconciliationNow, retainedSelections],
+    [activeSelection, modifiedWorkspaceKeys, reconciliationNow, retainedSelections],
   );
   const renderedSelections = useMemo(
     () =>
@@ -190,6 +196,7 @@ function WorkspaceDeck() {
     const expirationDelay = getNextWorkspaceDeckExpirationDelay({
       entries: nextRetainedSelections,
       activeSelection,
+      modifiedWorkspaceKeys,
       now: reconciliationNow,
     });
     if (expirationDelay === null) {
@@ -201,12 +208,13 @@ function WorkspaceDeck() {
           currentEntries: current,
           activeSelection,
           now: Date.now(),
+          modifiedWorkspaceKeys: getModifiedWorkspaceKeys(),
           maxMountedWorkspaces: resolveWorkspaceDeckRetentionLimit({ isNative }),
         }),
       );
     }, expirationDelay + 1);
     return () => clearTimeout(timeout);
-  }, [activeSelection, nextRetainedSelections, reconciliationNow]);
+  }, [activeSelection, modifiedWorkspaceKeys, nextRetainedSelections, reconciliationNow]);
 
   return (
     <RenderProfile id="WorkspaceDeck">

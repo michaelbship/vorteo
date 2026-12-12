@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
+import { useCallback, useLayoutEffect, useMemo, useSyncExternalStore } from "react";
 import { usePaneContext } from "@/panels/pane-context";
 import { buildWorkspaceTabPersistenceKey } from "@/workspace-tabs/model";
 
@@ -14,7 +14,13 @@ export interface PanelInstanceAttributes {
 }
 
 const DEFAULT_ATTRIBUTES: PanelInstanceAttributes = { modified: false };
-const attributesByPanel = new Map<string, PanelInstanceAttributes>();
+interface ModifiedPanel {
+  workspaceKey: string;
+  attributes: PanelInstanceAttributes;
+}
+
+const attributesByPanel = new Map<string, ModifiedPanel>();
+let modifiedWorkspaceKeys: ReadonlySet<string> = new Set();
 const listenersByPanel = new Map<string, Set<() => void>>();
 const allListeners = new Set<() => void>();
 let attributesRevision = 0;
@@ -32,13 +38,16 @@ export function getWorkspacePanelAttributes(
   workspaceKey: string,
   tabId: string,
 ): PanelInstanceAttributes {
-  return attributesByPanel.get(buildWorkspacePanelKey(workspaceKey, tabId)) ?? DEFAULT_ATTRIBUTES;
+  return (
+    attributesByPanel.get(buildWorkspacePanelKey(workspaceKey, tabId))?.attributes ??
+    DEFAULT_ATTRIBUTES
+  );
 }
 
 export function getPanelInstanceAttributes(
   identity: PanelInstanceIdentity,
 ): PanelInstanceAttributes {
-  return attributesByPanel.get(buildPanelInstanceKey(identity)) ?? DEFAULT_ATTRIBUTES;
+  return attributesByPanel.get(buildPanelInstanceKey(identity))?.attributes ?? DEFAULT_ATTRIBUTES;
 }
 
 export function setPanelInstanceAttributes(
@@ -46,18 +55,48 @@ export function setPanelInstanceAttributes(
   attributes: PanelInstanceAttributes,
 ): void {
   const key = buildPanelInstanceKey(identity);
-  const previous = attributesByPanel.get(key) ?? DEFAULT_ATTRIBUTES;
+  const previous = attributesByPanel.get(key)?.attributes ?? DEFAULT_ATTRIBUTES;
   if (
     previous.modified === attributes.modified &&
     previous.suspendPendingSave === attributes.suspendPendingSave
   ) {
     return;
   }
-  if (attributes.modified) attributesByPanel.set(key, attributes);
-  else attributesByPanel.delete(key);
+  if (attributes.modified) {
+    const workspaceKey = buildWorkspaceTabPersistenceKey(identity) ?? "";
+    attributesByPanel.set(key, { workspaceKey, attributes });
+  } else {
+    attributesByPanel.delete(key);
+  }
+  const nextWorkspaceKeys = new Set(
+    Array.from(attributesByPanel.values(), (panel) => panel.workspaceKey),
+  );
+  if (
+    nextWorkspaceKeys.size !== modifiedWorkspaceKeys.size ||
+    [...nextWorkspaceKeys].some((workspaceKey) => !modifiedWorkspaceKeys.has(workspaceKey))
+  ) {
+    modifiedWorkspaceKeys = nextWorkspaceKeys;
+  }
   attributesRevision += 1;
   for (const listener of listenersByPanel.get(key) ?? []) listener();
   for (const listener of allListeners) listener();
+}
+
+function subscribeAllPanelAttributes(listener: () => void): () => void {
+  allListeners.add(listener);
+  return () => allListeners.delete(listener);
+}
+
+export function getModifiedWorkspaceKeys(): ReadonlySet<string> {
+  return modifiedWorkspaceKeys;
+}
+
+export function useModifiedWorkspaceKeys(): ReadonlySet<string> {
+  return useSyncExternalStore(
+    subscribeAllPanelAttributes,
+    getModifiedWorkspaceKeys,
+    getModifiedWorkspaceKeys,
+  );
 }
 
 export function useModifiedPanelTabIds(input: {
@@ -66,10 +105,7 @@ export function useModifiedPanelTabIds(input: {
   tabIds: string[];
 }): Set<string> {
   const revision = useSyncExternalStore(
-    useCallback((listener: () => void) => {
-      allListeners.add(listener);
-      return () => allListeners.delete(listener);
-    }, []),
+    subscribeAllPanelAttributes,
     () => attributesRevision,
     () => attributesRevision,
   );
@@ -119,13 +155,31 @@ export function usePanelInstanceAttributes({
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
 
-export function usePublishPanelInstanceAttributes(attributes: PanelInstanceAttributes): void {
+/** Publishes edits before a navigation in the same event can evict the workspace. */
+export function useSetPanelModified(
+  suspendPendingSave?: PanelInstanceAttributes["suspendPendingSave"],
+): (modified: boolean) => void {
   const { serverId, workspaceId, tabId } = usePaneContext();
-  const modified = attributes.modified;
-  const suspendPendingSave = attributes.suspendPendingSave;
-  useEffect(() => {
-    const identity = { serverId, workspaceId, tabId };
-    setPanelInstanceAttributes(identity, { modified, suspendPendingSave });
-    return () => setPanelInstanceAttributes(identity, DEFAULT_ATTRIBUTES);
-  }, [modified, serverId, suspendPendingSave, tabId, workspaceId]);
+  const registration = useMemo(
+    () => ({ identity: { serverId, workspaceId, tabId }, active: true }),
+    [serverId, workspaceId, tabId],
+  );
+  useLayoutEffect(() => {
+    registration.active = true;
+    return () => {
+      registration.active = false;
+      setPanelInstanceAttributes(registration.identity, DEFAULT_ATTRIBUTES);
+    };
+  }, [registration]);
+
+  return useCallback(
+    (modified: boolean) => {
+      if (!registration.active) return;
+      setPanelInstanceAttributes(registration.identity, {
+        modified,
+        suspendPendingSave: modified ? suspendPendingSave : undefined,
+      });
+    },
+    [registration, suspendPendingSave],
+  );
 }
