@@ -5,3 +5,5 @@
 ## Maintenance review
 
 Updated the Environment-aware project organization entry and the Standing overview in the README. The menu and its backdrop now have a dedicated slot, so workspace rows no longer need a scrim over their trailing marks. The Chromium component test exercises keyboard activation and access to the fixed controls in crowded rows on both sides of the width cutoff. The existing Standing spec retains its context-menu checks.
+
+The compact project flyout uses the sidebar's live title and status measurements. The portal fixture verifies the flyout's indentation budget at the largest interface text size.
