@@ -136,7 +136,7 @@ describe("reviewInstructionRequest", () => {
     const stale = review({ appendSystemPrompt: "Rule one" }, true, "Newer rule");
     expect(stale.effect).toBe("stale");
     expect(stale.marked).toBe(false);
-    expect(stale.lines).toEqual([{ kind: "added", text: "Rule one" }]);
+    expect(stale.lines).toEqual([{ kind: "added", text: "Rule· one" }]);
   });
 
   it("is stale only while pending against an older revision", () => {
@@ -230,9 +230,27 @@ describe("revealHiddenCharacters", () => {
       text: "a[U+2028]b[U+2029]c",
       hidden: 2,
     });
-    // A line that differs only by a hidden character is a visible change, not a kept line.
+    // An invisible combining character is a visible edit. Literal labels in the
+    // requester's name and reason remain distinguishable from real hidden characters.
     expect(
-      reviewInstructionRequest({ ...clean, appendSystemPrompt: "Ru\u200Ble" }, "Rule", false),
-    ).toMatchObject({ added: 1, removed: 1, kept: 0 });
+      reviewInstructionRequest(
+        {
+          ...clean,
+          appendSystemPrompt: "Ru\u034Fle",
+          requester: "Builds [U+200B]\u200B",
+          reason: "Why [U+200B]\u200B",
+        },
+        "Rule",
+        false,
+      ),
+    ).toMatchObject({
+      hidden: 3,
+      lines: [
+        { kind: "removed", text: "Rule" },
+        { kind: "added", text: "Ru[U+034F]le" },
+      ],
+      requester: "Builds [U+005B]U+200B][U+200B]",
+      reason: "Why [U+005B]U+200B][U+200B]",
+    });
   });
 });

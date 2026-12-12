@@ -68,6 +68,30 @@ it("writes out hidden characters wherever the agent put them", () => {
   expect(root.textContent).not.toMatch(/[​‮]/u);
   expect(part("requester")).toBe("Builds[U+202E]");
   expect(part("reason")).toBe("Because[U+200B]");
-  expect(part("changes")).toBe("Rule[U+200B] one");
+  expect(part("changes")).toBe("Rule[U+200B]· one");
   expect(screen.getByTestId(`instruction-${id}-hidden`)).toBeTruthy();
+});
+
+it("distinguishes blank lines, spaces, tabs and line endings from literal markers", () => {
+  draw({
+    appendSystemPrompt:
+      "\n \n\t\nRule\r\nRule\n Rule\nRule \nA  B\n\u00a0\n[U+00A0]\n[blank]\n[space]\n[tab]\n[CR]\n·\n¶\n",
+  });
+  const changes = screen.getByTestId(`instruction-${id}-changes`);
+  const rows = Array.from(changes.children, (row) => row.textContent ?? "");
+  expect(rows[0]).not.toBe(rows[1]);
+  expect(rows.at(-1)).toBe(rows[0]);
+  expect(new Set(rows.slice(0, -1)).size).toBe(rows.length - 1);
+  for (const row of rows) expect(row).not.toMatch(/^$|^ | $| {2}|[\t\r\u00a0]/);
+
+  // Soft wrapping can hide a space or mimic a newline. The visible characters must differ.
+  const visible = (appendSystemPrompt: string) => {
+    draw({ appendSystemPrompt });
+    return part("changes").replace(/\s/gu, "");
+  };
+  const word = "W".repeat(22);
+  const joined = visible(word + "next");
+  expect(visible(word + " next")).not.toBe(joined);
+  expect(visible(word + "\nnext")).not.toBe(joined);
+  expect(visible(word + " next")).not.toBe(visible(word + "\nnext"));
 });

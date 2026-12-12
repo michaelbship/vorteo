@@ -61,14 +61,13 @@ const DOCUMENT: Record<Effect, { title: string; badge: string; quiet: boolean }>
   stale: { title: "Proposed instructions", badge: "Cannot be applied", quiet: true },
 };
 
-/** Who is given what once the request is applied. Removed lines are named only when shown. */
+/** What Apply saves in the System prompt setting. Removed lines are named only when shown. */
 function outcome(effect: Effect, counts: Counts): string {
   if (effect === "none") return "Nothing changes for any agent.";
-  if (effect === "remove")
-    return "Agents in this installation are no longer given any shared instructions.";
+  if (effect === "remove") return "The System prompt setting is cleared.";
   return counts.removed
-    ? "Every agent in this installation is given the text above, without the removed lines."
-    : "Every agent in this installation is given exactly the text above.";
+    ? "The System prompt setting saves the proposed instructions without the removed lines."
+    : "The proposed instructions become the System prompt setting.";
 }
 
 function sentAt(createdAt: string): string | null {
@@ -184,6 +183,7 @@ export function InstructionRequestReview({
             effect={effect}
             lines={lines}
             marked={review.marked}
+            showWhitespaceKey={review.showWhitespaceKey}
           />
         ) : null}
       </Section>
@@ -194,8 +194,9 @@ export function InstructionRequestReview({
           {effect === "none" ? null : (
             <>
               <Bullet>
-                New sessions start with the change. Running sessions keep the instructions they
-                have; reloading a session or restarting the daemon sends it the new text.
+                New sessions use the updated setting. The daemon trims surrounding whitespace when
+                composing the prompt. Running sessions keep their instructions until a reload or
+                daemon restart.
               </Bullet>
               <Bullet>
                 Cursor, Copilot, Kimi, Kiro and other ACP sessions always keep the instructions they
@@ -266,11 +267,13 @@ function InstructionDocument({
   effect,
   lines,
   marked,
+  showWhitespaceKey,
 }: {
   requestId: string;
   effect: Effect;
   lines: InstructionReviewLine[];
   marked: boolean;
+  showWhitespaceKey: boolean;
 }) {
   const [showAll, setShowAll] = useState(false);
   const toggle = useCallback(() => setShowAll((value) => !value), []);
@@ -301,6 +304,13 @@ function InstructionDocument({
             <Text style={styles.text}>Unmarked lines stay the same</Text>
           </View>
         ) : null}
+        {showWhitespaceKey ? (
+          <Text style={styles.text}>
+            In multiline reviews, ¶ starts each line. Wrapped text has no new ¶. A dot (·) marks a
+            word space. [space] marks other spaces, [blank] an empty line, [tab] a tab and [CR] a
+            carriage return.
+          </Text>
+        ) : null}
         <View testID={`instruction-${requestId}-changes`}>
           {rows.map((row) =>
             "folded" in row ? (
@@ -311,7 +321,12 @@ function InstructionDocument({
                 </Text>
               </View>
             ) : (
-              <DocumentLine key={row.key} line={row.line} marked={marked} />
+              <DocumentLine
+                key={row.key}
+                line={row.line}
+                marked={marked}
+                multiline={lines.length > 1}
+              />
             ),
           )}
         </View>
@@ -330,7 +345,15 @@ function InstructionDocument({
 const MARK = { added: "+", removed: "−", same: "" } as const;
 const SPOKEN = { added: "Added: ", removed: "Removed: ", same: "" } as const;
 
-function DocumentLine({ line, marked }: { line: InstructionReviewLine; marked: boolean }) {
+function DocumentLine({
+  line,
+  marked,
+  multiline,
+}: {
+  line: InstructionReviewLine;
+  marked: boolean;
+  multiline: boolean;
+}) {
   const changed = marked && line.kind !== "same";
   const tone = changed && (line.kind === "added" ? styles.added : styles.removed);
   return (
@@ -344,9 +367,9 @@ function DocumentLine({ line, marked }: { line: InstructionReviewLine; marked: b
       accessibilityLabel={changed ? `${SPOKEN[line.kind]}${line.text}` : undefined}
     >
       {marked ? <Text style={[styles.mark, tone]}>{MARK[line.kind]}</Text> : null}
+      {multiline ? <Text style={styles.text}>¶</Text> : null}
       <Text selectable style={[styles.lineText, tone]}>
-        {/* An empty line keeps its height, so blank lines in the text stay visible. */}
-        {line.text || " "}
+        {line.text}
       </Text>
     </View>
   );

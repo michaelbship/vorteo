@@ -69,14 +69,21 @@ export function reviewInstructionLines(current: string, proposed: string): Instr
 
 /**
  * Characters that draw nothing, reorder what is drawn or break a line unseen: format characters
- * (zero-width, bidi controls, Unicode tags), private-use characters, Unicode line and paragraph
+ * (zero-width, bidi controls, Unicode tags), default-ignorable characters such as combining
+ * grapheme joiners, private-use characters, Unicode line and paragraph
  * separators, and control characters other than newline, carriage return and tab. The
  * coordinator refuses most of them in proposed text and reasons; the review still names any it
  * is given, so the owner never approves text that reads differently from what it is.
  */
-const HIDDEN_CHARACTER = /[\p{Cf}\p{Co}\p{Zl}\p{Zp}]|(?![\n\r\t])\p{Cc}/gu;
+const HIDDEN_CHARACTER =
+  /[\p{Cf}\p{Default_Ignorable_Code_Point}\p{Co}\p{Zl}\p{Zp}]|(?![\n\r\t])\p{Cc}/gu;
 /** A name is one line, so every control character in it counts, line breaks included. */
-const HIDDEN_IN_ONE_LINE = /[\p{Cf}\p{Co}\p{Zl}\p{Zp}\p{Cc}]/gu;
+const HIDDEN_IN_ONE_LINE = /[\p{Cf}\p{Default_Ignorable_Code_Point}\p{Co}\p{Zl}\p{Zp}\p{Cc}]/gu;
+
+function codePointLabel(character: string): string {
+  const code = character.codePointAt(0) ?? 0;
+  return `[U+${code.toString(16).toUpperCase().padStart(4, "0")}]`;
+}
 
 /** The text with each hidden character replaced by its visible code point, such as [U+200B]. */
 export function revealHiddenCharacters(
@@ -86,8 +93,7 @@ export function revealHiddenCharacters(
   let hidden = 0;
   const revealed = text.replace(oneLine ? HIDDEN_IN_ONE_LINE : HIDDEN_CHARACTER, (character) => {
     hidden++;
-    const code = character.codePointAt(0) ?? 0;
-    return `[U+${code.toString(16).toUpperCase().padStart(4, "0")}]`;
+    return codePointLabel(character);
   });
   return { text: revealed, hidden };
 }
@@ -112,6 +118,7 @@ export interface InstructionRequestReview {
   kept: number;
   /** Added and removed lines carry marks only where they mix with kept lines. */
   marked: boolean;
+  showWhitespaceKey: boolean;
   /** Anything but the Host credential, so a source this app does not know is never trusted. */
   untrusted: boolean;
   /** The agent's name for itself and its reason, with hidden characters named. */
@@ -121,14 +128,41 @@ export interface InstructionRequestReview {
   hidden: number;
 }
 
+function escapeCodePointLabels(text: string): string {
+  return text.replace(/\[(?=U\+[0-9A-F]{4,6}\])/gu, codePointLabel);
+}
+
+// Escape literal markers first. Keep a wrap opportunity after each visible word space.
+function displayLine(text: string): string {
+  if (!text) return "[blank]";
+  return escapeCodePointLabels(text)
+    .replace(/\[(?=(?:blank|space|tab|CR)\])/gu, codePointLabel)
+    .replace(/[·¶]/gu, codePointLabel)
+    .replace(/ +/gu, (spaces, offset: number, source: string) =>
+      spaces.length === 1 &&
+      /\S/u.test(source.charAt(offset - 1)) &&
+      /\S/u.test(source.charAt(offset + 1))
+        ? "· "
+        : "[space]".repeat(spaces.length),
+    )
+    .replace(/(?! )\p{Zs}/gu, codePointLabel)
+    .replaceAll("\t", "[tab]")
+    .replaceAll("\r", "[CR]");
+}
+
 /** The decisions the owner's review rests on, kept apart from how they are drawn. */
 export function reviewInstructionRequest(
   request: { environment: string; appendSystemPrompt: string; requester?: string; reason?: string },
   current: string,
   stale: boolean,
 ): InstructionRequestReview {
+  let showWhitespaceKey = false;
   const lines = reviewInstructionLines(stale ? "" : current, request.appendSystemPrompt).map(
-    (line) => ({ kind: line.kind, text: revealHiddenCharacters(line.text).text }),
+    (line) => {
+      const visible = displayLine(line.text);
+      if (visible !== line.text) showWhitespaceKey = true;
+      return { kind: line.kind, text: revealHiddenCharacters(visible).text };
+    },
   );
   let added = 0;
   let removed = 0;
@@ -142,14 +176,15 @@ export function reviewInstructionRequest(
   else if (added === 0 && removed === 0) effect = "none";
   else if (kept === 0 && removed === 0) effect = "add";
   else if (kept === 0 && added === 0) effect = "remove";
-  const requester = revealHiddenCharacters(request.requester ?? "", true);
-  const reason = revealHiddenCharacters(request.reason ?? "");
+  const requester = revealHiddenCharacters(escapeCodePointLabels(request.requester ?? ""), true);
+  const reason = revealHiddenCharacters(escapeCodePointLabels(request.reason ?? ""));
   return {
     effect,
     lines,
     added,
     removed,
     kept,
+    showWhitespaceKey: showWhitespaceKey || lines.length > 1,
     marked: effect === "change",
     untrusted: request.environment !== "host",
     requester: requester.text,
