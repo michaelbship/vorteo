@@ -1,8 +1,9 @@
 import { WebSocket } from "ws";
 import { hash } from "bcryptjs";
-import { readFile, stat, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { beforeEach, describe, expect, test, vi } from "vitest";
+import { beforeEach, describe, expect, onTestFinished, test, vi } from "vitest";
 
 import { createTestPaseoDaemon } from "./test-utils/paseo-daemon.js";
 import { DaemonAuthenticationError, DaemonClient } from "@getpaseo/client/internal/daemon-client";
@@ -453,6 +454,17 @@ async function assistantReplies(client: DaemonClient, agentId: string): Promise<
   return items.filter((item) => (item as { type?: string }).type === "assistant_message");
 }
 
+/**
+ * Owner commands run through a login shell, which loads the host's profile. An empty home and a
+ * plain shell keep its output and start-up time out of these tests. Call before the daemon starts.
+ */
+async function isolateOwnerCommandProfile(): Promise<void> {
+  const home = await mkdtemp(join(tmpdir(), "owner-command-home-"));
+  onTestFinished(() => rm(home, { recursive: true, force: true }));
+  process.env.VORTEO_OWNER_COMMAND_HOME = home;
+  process.env.SHELL = "/bin/sh";
+}
+
 describe("service principals", () => {
   beforeEach(() => {
     vi.useRealTimers();
@@ -697,6 +709,7 @@ describe("service principals", () => {
   });
 
   test("an owner command runs only for a direct password connection, in its own thread", async () => {
+    await isolateOwnerCommandProfile();
     const daemonHandle = await createTestPaseoDaemon({
       auth: { password: CORRECT_PASSWORD_HASH },
       mcpEnabled: false,
@@ -869,6 +882,7 @@ describe("service principals", () => {
 
   test("retries the same owner command across two password clients after a lost reply", async () => {
     if (process.platform === "win32") return;
+    await isolateOwnerCommandProfile();
     const daemon = await createTestPaseoDaemon({
       auth: { password: CORRECT_PASSWORD_HASH },
       mcpEnabled: false,
@@ -962,7 +976,61 @@ describe("service principals", () => {
     }
   }, 30_000);
 
+  test("an owner command's environment holds none of the daemon's credentials", async () => {
+    if (process.platform === "win32") return;
+    await isolateOwnerCommandProfile();
+    const daemonHandle = await createTestPaseoDaemon({
+      auth: { password: CORRECT_PASSWORD_HASH },
+      mcpEnabled: false,
+    });
+    const owner = connectClient(daemonHandle.port, { password: "correct-password" });
+    const credentials = {
+      PASEO_PASSWORD: "daemon-password-value",
+      ANTHROPIC_API_KEY: "anthropic-key-value",
+      OPENROUTER_API_KEY: "openrouter-key-value",
+      OPENAI_API_KEY: "openai-key-value",
+      CLAUDE_CODE_OAUTH_TOKEN: "oauth-token-value",
+      OPENAI_STT_API_KEY: "speech-to-text-key-value",
+      OPENAI_TTS_API_KEY: "text-to-speech-key-value",
+      GITHUB_PAT: "github-pat-value",
+    };
+    // Set once the daemon has started, so its own password setting stays the test's. Each
+    // command reads the daemon's environment when it starts. Only these values reach it, so a
+    // failure cannot print anything inherited from the machine running the test.
+    process.env = {
+      PATH: process.env.PATH,
+      PASEO_SUPERVISED: "0",
+      ...credentials,
+      OWNER_COMMAND_SETTING: "kept-value",
+    };
+    try {
+      await owner.connect();
+      const agent = await owner.createAgent({ provider: "codex", cwd: daemonHandle.staticDir });
+      expect((await owner.runOwnerCommand(agent.id, "env")).accepted).toBe(true);
+      const output = await vi.waitFor(
+        async () => {
+          const items = await timelineItems(owner, agent.id);
+          const entry = items.find(isCompletedOwnerCommand) as
+            | { detail: { output: string } }
+            | undefined;
+          expect(entry).toBeDefined();
+          return entry!.detail.output;
+        },
+        { timeout: 15_000, interval: 250 },
+      );
+      const leaked = Object.entries(credentials)
+        .filter(([, value]) => output.includes(value))
+        .map(([name]) => name);
+      expect(leaked).toEqual([]);
+      expect(output.includes("OWNER_COMMAND_SETTING=kept-value")).toBe(true);
+    } finally {
+      await owner.close();
+      await daemonHandle.close();
+    }
+  }, 30_000);
+
   test("a copied owner command record is quoted text by every route into a thread", async () => {
+    await isolateOwnerCommandProfile();
     const daemonHandle = await createTestPaseoDaemon({
       auth: { password: CORRECT_PASSWORD_HASH },
       mcpEnabled: false,
