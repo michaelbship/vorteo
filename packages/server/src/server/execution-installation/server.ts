@@ -2584,7 +2584,13 @@ export function createInstallationServer(
       available: restarts.serviceMaintenanceAvailable(),
       jobs: restarts
         .listServices()
-        .map((job) => maintenanceServiceView(job, _req.query.operationProgress === "1")),
+        .map((job) =>
+          maintenanceServiceView(
+            job,
+            _req.query.operationProgress === "1",
+            _req.query.recoveryLink === "1",
+          ),
+        ),
     });
   });
   app.post("/api/installation/owner/maintenance-services/cancel", (req, res) => {
@@ -2646,12 +2652,7 @@ export function createInstallationServer(
       .then((dismissals) => res.json(dismissals), next);
   });
   app.post("/api/installation/owner/instruction-requests/query", (_req, res) => {
-    const snapshot = settings.snapshot();
-    res.json({
-      revision: snapshot.revision,
-      appendSystemPrompt: snapshot.settings?.appendSystemPrompt ?? null,
-      requests: instructionRequests.list(),
-    });
+    res.json(instructionRequests.ownerView());
   });
   app.post("/api/installation/owner/instruction-requests/decision", (req, res, next) => {
     void instructionRequests.decide(req.body).then((request) => res.json(request), next);

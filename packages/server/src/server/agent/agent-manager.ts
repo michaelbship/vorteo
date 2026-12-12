@@ -42,7 +42,7 @@ import {
 } from "./task-checklist/model.js";
 import type { AgentTaskItem } from "@getpaseo/protocol/agent-types";
 import { installationProviderReference } from "@getpaseo/protocol/installation-settings";
-import type { MutableDaemonConfig } from "@getpaseo/protocol/messages";
+import type { AgentSnapshotPayload, MutableDaemonConfig } from "@getpaseo/protocol/messages";
 import {
   readInstallationSettingsForLaunch,
   InstallationSettingsAdmissionError,
@@ -158,7 +158,12 @@ import {
 import { usageLimitContinuationText } from "./usage-limit/resume-service.js";
 import { buildArchivedAgentRecord, type ArchivedStoredAgentRecord } from "./agent-archive.js";
 import { advertisedConversationSettings } from "./imported-conversation-settings.js";
-import { restoreStoredUsage, toStoredAgentRecord } from "./agent-projections.js";
+import {
+  buildStoredAgentPayload,
+  restoreStoredUsage,
+  toStoredAgentRecord,
+} from "./agent-projections.js";
+import { boundBackgroundWork, loseRunningBackgroundWork } from "./background-work.js";
 import type {
   StoredAgentRecord,
   AgentStorage,
@@ -881,6 +886,9 @@ interface ManagedAgentBase {
   journal?: import("@getpaseo/protocol/agent-journal").AgentJournalEntry[];
   questions?: import("@getpaseo/protocol/agent-questions").AgentQuestion[];
   tasks?: import("./agent-sdk-types.js").AgentTaskItem[];
+  /** Runtime data, never persisted. Advance updatedAt when changing live rows so late full
+   * responses cannot replace a newer report. */
+  backgroundWork?: import("./agent-sdk-types.js").AgentBackgroundWorkItem[];
   queueGoalHold?: import("../message-queue/goal-hold.js").QueueGoalHold;
   goalSubmissions?: import("./agent-storage.js").GoalSubmission[];
   profileSwitches?: import("./profile-switch/history.js").ProfileSwitchRecord[];
@@ -2118,6 +2126,11 @@ export class AgentManager {
   private readonly providerEnabled = new Map<AgentProvider, boolean>();
   private readonly providerDefinitions = new Map<AgentProvider, ProviderEnabledFlag>();
   private readonly agents = new Map<string, LiveManagedAgent>();
+  // Keep the bounded closing list for subsequent saved reads in this worker only.
+  private readonly closedBackgroundWork = new Map<
+    string,
+    NonNullable<ManagedAgent["backgroundWork"]>
+  >();
   private readonly timelineStore: InMemoryAgentTimelineStore;
   private readonly providerSubagents = new ProviderSubagentStore();
   // Replay can retain a running descriptor indefinitely. Only the attached runtime
@@ -3982,13 +3995,20 @@ export class AgentManager {
     };
   }
 
+  private nextAgentUpdatedAt(previous: Date): Date {
+    return new Date(Math.max(Date.now(), previous.getTime() + 1));
+  }
+
   private touchUpdatedAt(agent: ManagedAgent): Date {
-    const nowMs = Date.now();
-    const previousMs = agent.updatedAt.getTime();
-    const nextMs = nowMs > previousMs ? nowMs : previousMs + 1;
-    const next = new Date(nextMs);
-    agent.updatedAt = next;
-    return next;
+    agent.updatedAt = this.nextAgentUpdatedAt(agent.updatedAt);
+    return agent.updatedAt;
+  }
+
+  private replacementUpdatedAt(agent: ManagedAgentClosed): Date {
+    // Reload and profile switch clear the retired rows when they register a new runtime.
+    return agent.backgroundWork?.length
+      ? this.nextAgentUpdatedAt(agent.updatedAt)
+      : agent.updatedAt;
   }
 
   private nextStoredUpdatedAt(record: StoredAgentRecord): string {
@@ -4405,6 +4425,20 @@ export class AgentManager {
     return agent?.session?.usageSession?.() ?? null;
   }
 
+  projectStoredAgent(
+    record: StoredAgentRecord,
+    validProviders: Iterable<AgentProvider>,
+  ): AgentSnapshotPayload {
+    const payload = buildStoredAgentPayload(record, validProviders);
+    const backgroundWork = this.readClosedBackgroundWork(record);
+    return backgroundWork ? { ...payload, backgroundWork } : payload;
+  }
+
+  private readClosedBackgroundWork(record: StoredAgentRecord) {
+    if (record.archivedAt || record.internal || this.agents.has(record.id)) return undefined;
+    return this.closedBackgroundWork.get(record.id);
+  }
+
   getAgent(id: string): ManagedAgent | null {
     const agent = this.agents.get(id);
     return agent ? { ...agent } : null;
@@ -4551,8 +4585,19 @@ export class AgentManager {
     return saved.fetch(id, options);
   }
 
-  listProviderSubagents(parentAgentId: string): ProviderSubagentDescriptor[] {
-    this.requirePublicAgent(parentAgentId);
+  listProviderSubagents(
+    parentAgentId: string,
+    savedParent?: StoredAgentRecord | null,
+  ): ProviderSubagentDescriptor[] {
+    // An unloaded public parent can already have descriptors restored from saved history.
+    if (
+      this.agents.has(parentAgentId) ||
+      savedParent?.id !== parentAgentId ||
+      savedParent.internal ||
+      savedParent.archivedAt
+    ) {
+      this.requirePublicAgent(parentAgentId);
+    }
     return this.providerSubagents.list(parentAgentId);
   }
 
@@ -5288,7 +5333,7 @@ export class AgentManager {
         createdByAgentId: existing.createdByAgentId,
         launchEnv: existing.launchEnv,
         createdAt: existing.createdAt,
-        updatedAt: existing.updatedAt,
+        updatedAt: this.replacementUpdatedAt(closedExisting),
         lastUserMessageAt: existing.lastUserMessageAt,
         historyPrimed: rehydrateFromDisk ? false : preservedHistoryPrimed,
         lastUsage: preservedLastUsage,
@@ -5759,7 +5804,7 @@ export class AgentManager {
         owner: source.owner,
         createdByAgentId: source.createdByAgentId,
         createdAt: source.createdAt,
-        updatedAt: source.updatedAt,
+        updatedAt: closedExisting ? this.replacementUpdatedAt(closedExisting) : source.updatedAt,
         lastUserMessageAt: source.lastUserMessageAt,
         historyPrimed: true,
         ...(includeStoredRows ? { timelineRows: sourceRows } : {}),
@@ -6430,6 +6475,7 @@ export class AgentManager {
         config: buildStoredAgentConfig(record),
         runtimeInfo: undefined,
         lifecycle: "closed",
+        backgroundWork: this.readClosedBackgroundWork(record),
         createdAt: new Date(record.createdAt),
         updatedAt,
         availableModes: [],
@@ -9483,6 +9529,7 @@ export class AgentManager {
       this.subscribeToSession(managed);
       await this.drainSessionEvents(managed.id);
       this.assertAgentRegistrationActive(managed);
+      this.closedBackgroundWork.delete(resolvedAgentId);
       return { ...managed };
     } catch (error) {
       if (!registered) {
@@ -9760,8 +9807,16 @@ export class AgentManager {
       turnId,
     }));
     this.runs.clearAgentRun(agent.id);
+    const running = agent.backgroundWork?.some((item) => item.status === "running");
+    // Idle release and plain reopen preserve the activity time when no rows are running.
+    if (running) this.touchUpdatedAt(agent);
+    const backgroundWork =
+      agent.backgroundWork && loseRunningBackgroundWork(agent.backgroundWork, new Date());
+    if (backgroundWork?.length && !agent.internal)
+      this.closedBackgroundWork.set(agent.id, backgroundWork);
     return {
       ...agent,
+      backgroundWork,
       lifecycle: "closed",
       session: null,
       activeForegroundTurnId: null,
@@ -9780,6 +9835,7 @@ export class AgentManager {
   }
 
   private discardRetainedAgentState(agentId: string): void {
+    this.closedBackgroundWork.delete(agentId);
     this.privateAcceptanceOutput.delete(agentId);
     this.completeRetainedTimelines.delete(agentId);
     this.timelineStore.delete(agentId);
@@ -10035,6 +10091,20 @@ export class AgentManager {
     this.emitState(agent, { persist: false });
   }
 
+  private observeBackgroundWork(
+    agent: ManagedAgent,
+    event: Extract<AgentStreamEvent, { type: "background_work" }>,
+  ): void {
+    const backgroundWork = boundBackgroundWork(event.items);
+    if (isDeepStrictEqual(agent.backgroundWork ?? [], backgroundWork)) return;
+    const restoring = event.fromHostSnapshot === true && agent.backgroundWork === undefined;
+    // The first host read preserves last-used order. Clients keep a directory list
+    // observed during a timeline request when the reply has the same activity time.
+    if (!restoring) this.touchUpdatedAt(agent);
+    agent.backgroundWork = backgroundWork;
+    this.emitState(agent, { persist: false });
+  }
+
   private async dispatchSessionEvent(
     agent: ActiveManagedAgent,
     event: AgentStreamEvent,
@@ -10044,6 +10114,10 @@ export class AgentManager {
     }
     if (event.type === "goal_changed") {
       this.observeGoalState(agent, event.state);
+      return;
+    }
+    if (event.type === "background_work") {
+      this.observeBackgroundWork(agent, event);
       return;
     }
     if (event.type === "provider_subagent") {
