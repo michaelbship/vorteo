@@ -5,7 +5,6 @@ import { Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import {
-  CircleAlert,
   CirclePause,
   Factory,
   Globe,
@@ -27,7 +26,7 @@ import {
   selectWorkspaceServiceSummary,
   workspaceServiceLabelKey,
 } from "@/components/sidebar/workspace-meta-row";
-import { StatusRing } from "@/components/status-ring";
+import { StatusMark } from "@/components/status-mark";
 import { useWorkspaceQueueCount } from "@/message-queue/workspace-queue-count";
 import { useWorkspaceOpenQuestionCount } from "@/open-questions/workspace-count";
 import { useWorkspaceSubagentCount } from "@/subagents/workspace-count";
@@ -36,12 +35,10 @@ import {
   formatChecklistProgressDetail,
 } from "@/task-checklist/progress-flower";
 import { reviewWaitSummary, showsReviewWait } from "@/task-checklist/review-wait";
-import { ReviewWaitHourglass } from "@/task-checklist/review-wait-hourglass";
 import { useWorkspaceReviewTasks } from "@/task-checklist/use-workspace-review-tasks";
 import { useWorkspaceChecklistProgress } from "@/task-checklist/workspace-progress";
 import { resolveWorkspaceScriptLink } from "@/utils/workspace-script-links";
 import { agentStateWord, type SidebarStatusKeyState } from "@/utils/sidebar-agent-state";
-import { getStatusDotColor } from "@/utils/status-dot-color";
 import {
   FACTORY_MANAGED_EXPLANATION,
   useFactoryMembership,
@@ -53,7 +50,6 @@ import {
 } from "@/workspace/lifecycle/system-membership";
 import type { Theme } from "@/styles/theme";
 
-const ThemedCircleAlert = withUnistyles(CircleAlert);
 const ThemedCirclePause = withUnistyles(CirclePause);
 const ThemedFactory = withUnistyles(Factory);
 const ThemedGlobe = withUnistyles(Globe);
@@ -66,10 +62,6 @@ const ThemedServer = withUnistyles(Server);
 const mutedColor = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 const warningColor = (theme: Theme) => ({ color: theme.colors.statusWarning });
 const dangerColor = (theme: Theme) => ({ color: theme.colors.statusDanger });
-const needsInputAlertColor = (theme: Theme) => ({
-  color: theme.colors.surface0,
-  fill: getStatusDotColor({ theme, bucket: "needs_input" }) ?? undefined,
-});
 
 function IconLegendRow({
   label,
@@ -103,16 +95,14 @@ function StatusIconRow({
   if (state === "running") {
     return (
       <IconLegendRow label={label} testID="hover-card-icon-status-running">
-        <View style={styles.ringScale}>
-          <StatusRing variant="task" tempo="calm" />
-        </View>
+        <StatusMark state="running" surface="popover" />
       </IconLegendRow>
     );
   }
   if (state === "needs_input") {
     return (
       <IconLegendRow label={label} testID="hover-card-icon-status-needs-input">
-        <ThemedCircleAlert size={13} uniProps={needsInputAlertColor} />
+        <StatusMark state="needs_input" surface="popover" />
       </IconLegendRow>
     );
   }
@@ -122,23 +112,21 @@ function StatusIconRow({
     const reviewLabel = firstTitle ? `${summary.heading}: ${firstTitle}` : summary.heading;
     return (
       <IconLegendRow label={reviewLabel} testID="hover-card-icon-status-review">
-        <View style={styles.hourglassScale}>
-          <ReviewWaitHourglass muted />
-        </View>
+        <StatusMark state="waiting" surface="popover" />
       </IconLegendRow>
     );
   }
   if (state === "attention") {
     return (
       <IconLegendRow label={label} testID="hover-card-icon-status-attention">
-        <View style={styles.attentionDot} />
+        <StatusMark state="attention" surface="popover" />
       </IconLegendRow>
     );
   }
   if (state === "failed") {
     return (
       <IconLegendRow label={label} testID="hover-card-icon-status-failed">
-        <View style={styles.failedDot} />
+        <StatusMark state="failed" surface="popover" />
       </IconLegendRow>
     );
   }
@@ -365,24 +353,6 @@ const styles = StyleSheet.create((theme) => ({
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.sm,
     fontWeight: theme.fontWeight.normal,
-  },
-  ringScale: {
-    transform: [{ scale: 0.65 }],
-  },
-  hourglassScale: {
-    transform: [{ scale: 0.78 }],
-  },
-  attentionDot: {
-    width: 7,
-    height: 7,
-    borderRadius: theme.borderRadius.full,
-    backgroundColor: getStatusDotColor({ theme, bucket: "attention" }) ?? undefined,
-  },
-  failedDot: {
-    width: 7,
-    height: 7,
-    borderRadius: theme.borderRadius.full,
-    backgroundColor: getStatusDotColor({ theme, bucket: "failed" }) ?? undefined,
   },
   codeBadge: {
     backgroundColor: theme.colors.surface2,
