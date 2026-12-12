@@ -250,7 +250,8 @@ export interface AgentSteerOptions extends AgentRunOptions {
 // mints one. Rewinding to the message needs it.
 export type SteerResult =
   | { status: "accepted"; providerMessageId?: string }
-  | { status: "unavailable" };
+  | { status: "unavailable" }
+  | { status: "busy"; message: string };
 
 export interface SteerActiveTurnOptions extends AgentSteerOptions {
   expectedTurnId: string;

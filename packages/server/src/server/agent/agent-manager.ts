@@ -8320,6 +8320,10 @@ export class AgentManager {
     if (result.status === "accepted") {
       return { status: "steered" };
     }
+    if (result.status === "busy") {
+      if (fallback === "defer") return { status: "busy" };
+      throw new Error(result.message);
+    }
     if (fallback === "defer") {
       return agent.activeForegroundTurnId === null && agent.activeTurnId === expectedTurnId
         ? { status: "inactive" }
