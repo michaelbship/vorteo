@@ -178,6 +178,7 @@ export function toAgentPayload(
 
   const payload: AgentSnapshotPayload = {
     ...(agent.tasks === undefined ? {} : { tasks: agent.tasks }),
+    ...(agent.backgroundWork === undefined ? {} : { backgroundWork: agent.backgroundWork }),
     ...(agent.journal === undefined ? {} : { journal: agent.journal }),
     ...(agent.questions === undefined ? {} : { questions: snapshotQuestions(agent.questions) }),
     id: agent.id,
@@ -334,6 +335,63 @@ export function buildStoredAgentPayload(
     ...storedUsagePayload(record.lastUsage),
     ...(providerAvailable ? {} : { providerUnavailable: true }),
   };
+}
+
+function compactSummaryTask(
+  task: NonNullable<AgentSnapshotPayload["tasks"]>[number],
+): NonNullable<AgentSnapshotPayload["tasks"]>[number] {
+  return {
+    text: task.text,
+    completed: task.completed,
+    ...(task.id !== undefined ? { id: task.id } : {}),
+    ...(task.status !== undefined ? { status: task.status } : {}),
+    ...(task.owner !== undefined ? { owner: task.owner } : {}),
+    ...(task.progress !== undefined ? { progress: task.progress } : {}),
+    ...(task.source !== undefined ? { source: task.source } : {}),
+    ...(task.checks !== undefined ? { checks: task.checks } : {}),
+  };
+}
+
+function compactSummaryPersistence(
+  persistence: AgentSnapshotPayload["persistence"],
+): AgentSnapshotPayload["persistence"] {
+  if (!persistence?.metadata) {
+    return persistence;
+  }
+  const {
+    systemPrompt: _systemPrompt,
+    daemonAppendSystemPrompt: _daemonAppendSystemPrompt,
+    ...remainingMetadata
+  } = persistence.metadata;
+  const next: NonNullable<AgentSnapshotPayload["persistence"]> = {
+    provider: persistence.provider,
+    sessionId: persistence.sessionId,
+    ...(persistence.nativeHandle !== undefined ? { nativeHandle: persistence.nativeHandle } : {}),
+  };
+  if (Object.keys(remainingMetadata).length > 0) {
+    next.metadata = remainingMetadata;
+  }
+  return next;
+}
+
+/**
+ * Lightweight directory projection for sidebar and global-badge consumers.
+ * Omits thread journals, closed question history, heavy task prose/metadata,
+ * and large prompt strings stored in persistence metadata.
+ */
+export function projectAgentSnapshotSummary(snapshot: AgentSnapshotPayload): AgentSnapshotPayload {
+  const { journal: _journal, ...withoutJournal } = snapshot;
+  const projected: AgentSnapshotPayload = {
+    ...withoutJournal,
+    persistence: compactSummaryPersistence(snapshot.persistence),
+  };
+  if (snapshot.questions !== undefined) {
+    projected.questions = snapshot.questions.filter((question) => question.status === "open");
+  }
+  if (snapshot.tasks !== undefined) {
+    projected.tasks = snapshot.tasks.map(compactSummaryTask);
+  }
+  return projected;
 }
 
 export function toAgentListItemPayload(agent: AgentSnapshotPayload): AgentListItemPayload {
@@ -541,6 +599,8 @@ function projectPersistenceHandleForWire(
     return projected;
   }
   delete projected.metadata.mcpServers;
+  delete projected.metadata.systemPrompt;
+  delete projected.metadata.daemonAppendSystemPrompt;
   if (Object.keys(projected.metadata).length === 0) {
     delete projected.metadata;
   }

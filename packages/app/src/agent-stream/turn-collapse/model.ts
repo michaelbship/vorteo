@@ -59,8 +59,30 @@ function hasWork(summary: TurnSummary): boolean {
   return Object.keys(paseoActions).length > 0 || Object.values(counts).some((count) => count > 0);
 }
 
-function staysVisibleWhenCollapsed(item: StreamItem): boolean {
-  return isTurnTrigger(item) || item.kind === "compaction";
+/**
+ * An assistant reply followed by an idle pause before the next event indicates the agent yielded
+ * to the user and later woke up without an explicit trigger row (e.g. a session reusing one
+ * turnId across background wakeups). Continuous in-turn commentary before a tool call fires
+ * immediately and folds behind the turn summary.
+ */
+const YIELDED_REPLY_GAP_MS = 15_000;
+
+function isYieldedAssistantReply(
+  item: Extract<StreamItem, { kind: "assistant_message" }>,
+  next: StreamItem | undefined,
+): boolean {
+  return (
+    next !== undefined &&
+    next.timestamp.getTime() - item.timestamp.getTime() >= YIELDED_REPLY_GAP_MS
+  );
+}
+
+function staysVisibleWhenCollapsed(item: StreamItem, next: StreamItem | undefined): boolean {
+  if (isTurnTrigger(item) || item.kind === "compaction") return true;
+  if (item.kind === "assistant_message") {
+    return isYieldedAssistantReply(item, next);
+  }
+  return false;
 }
 
 function findLastAssistantIndex(tail: StreamItem[], start: number, end: number): number {
@@ -71,10 +93,11 @@ function findLastAssistantIndex(tail: StreamItem[], start: number, end: number):
 }
 
 /**
- * Folds each answered turn into its user message: everything the agent did before its last
- * message collapses into one summary line, and that message stays in the chat. A turn folds
- * only once it is complete, its user message is loaded, and it sent messages or called tools
- * before its reply. Reasoning is revealed only when the turn opens.
+ * Folds each answered turn into its user message: tool calls, reasoning and in-turn commentary
+ * before the reply collapse into one summary line, while wakeup-separated segments and yielded
+ * assistant replies stay readable in chronological order. A turn folds only once it is complete,
+ * its host message is loaded, and it has foldable work or folded commentary before its reply.
+ * Reasoning is revealed only when the turn opens.
  */
 export function collapseTurns(input: CollapseTurnsInput): TurnCollapse {
   const { tail } = input;
@@ -84,24 +107,37 @@ export function collapseTurns(input: CollapseTurnsInput): TurnCollapse {
   const hostIdByFoldedMessageId = new Map<string, string>();
   const hostIdByHiddenRowId = new Map<string, string>();
 
-  let runStart = 0;
-  const flushRun = (runEnd: number) => {
-    const host = tail[runStart - 1];
-    const isClosed = runEnd < tail.length || !input.isLatestTurnOpen;
-    const replyIndex = findLastAssistantIndex(tail, runStart, runEnd);
+  const flushSegment = (
+    host: StreamItem | undefined,
+    segStart: number,
+    segEnd: number,
+    isClosed: boolean,
+  ) => {
+    const replyIndex = findLastAssistantIndex(tail, segStart, segEnd);
     if (
       !host ||
       (host.kind !== "user_message" && host.kind !== "tool_call") ||
       !isClosed ||
-      replyIndex <= runStart
+      replyIndex <= segStart
     ) {
-      output.push(...tail.slice(runStart, runEnd));
+      output.push(...tail.slice(segStart, segEnd));
       return;
     }
-    const folded = tail.slice(runStart, replyIndex);
+    const folded = tail.slice(segStart, replyIndex);
+    const keepVisibleIds = new Set<string>();
+    for (let offset = 0; offset < folded.length; offset += 1) {
+      const item = folded[offset]!;
+      const next = tail[segStart + offset + 1];
+      if (staysVisibleWhenCollapsed(item, next)) {
+        keepVisibleIds.add(item.id);
+      }
+    }
     const summary = summarizeTurn(folded, input.getGroupedCalls);
-    if (!hasWork(summary) && !folded.some((item) => item.kind === "assistant_message")) {
-      output.push(...tail.slice(runStart, runEnd));
+    const hasFoldedAssistant = folded.some(
+      (item) => item.kind === "assistant_message" && !keepVisibleIds.has(item.id),
+    );
+    if (!hasWork(summary) && !hasFoldedAssistant) {
+      output.push(...tail.slice(segStart, segEnd));
       return;
     }
     const expanded = input.expandedHostIds.has(host.id);
@@ -114,15 +150,39 @@ export function collapseTurns(input: CollapseTurnsInput): TurnCollapse {
         )
       : folded;
     for (const item of revealed) {
-      if (staysVisibleWhenCollapsed(item)) continue;
+      if (keepVisibleIds.has(item.id)) continue;
       hostIdByFoldedMessageId.set(getStreamItemMessageId(item), host.id);
       if (expanded) nestedItemIds.add(item.id);
       else hostIdByHiddenRowId.set(item.id, host.id);
     }
-    output.push(
-      ...(expanded ? revealed : folded.filter((item) => staysVisibleWhenCollapsed(item))),
-    );
-    output.push(...tail.slice(replyIndex, runEnd));
+    output.push(...(expanded ? revealed : folded.filter((item) => keepVisibleIds.has(item.id))));
+    output.push(...tail.slice(replyIndex, segEnd));
+  };
+
+  let runStart = 0;
+  const flushRun = (runEnd: number) => {
+    const isRunClosed = runEnd < tail.length || !input.isLatestTurnOpen;
+    let segStart = runStart;
+    let segHost = tail[runStart - 1];
+    let sawAssistantInSegment = false;
+
+    for (let index = runStart; index < runEnd; index += 1) {
+      const item = tail[index]!;
+      if (item.kind === "assistant_message") {
+        sawAssistantInSegment = true;
+        continue;
+      }
+      if (sawAssistantInSegment && isTurnTrigger(item)) {
+        // An assistant reply was already delivered before this wakeup trigger, so close the
+        // preceding segment as its own turn and let the wakeup host its continuation.
+        flushSegment(segHost, segStart, index, true);
+        output.push(item);
+        segHost = item;
+        segStart = index + 1;
+        sawAssistantInSegment = false;
+      }
+    }
+    flushSegment(segHost, segStart, runEnd, isRunClosed);
   };
 
   for (let index = 0; index < tail.length; index += 1) {

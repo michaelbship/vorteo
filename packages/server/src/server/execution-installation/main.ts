@@ -1,3 +1,4 @@
+import { effectiveInstallationConfig } from "./effective-installation-config.js";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createPreviewBrokerDeploymentExecutor } from "./preview-broker-deployment-executor.js";
@@ -54,7 +55,8 @@ const configFile = process.argv[2];
 if (!configFile) throw new Error("Usage: installation-entrypoint <private-config-file>");
 // The exact bytes this coordinator runs; settings changes judge a silent restart against them.
 const configText = readFileSync(configFile, "utf8");
-const config = parseInstallationConfig(configText);
+const installedConfig = parseInstallationConfig(configText);
+const { config } = effectiveInstallationConfig(installedConfig);
 const logger = pino({ name: "vorteo-installation" });
 const startupFence = loadCoordinatorStartupFence({
   installationId: config.public.installationId,

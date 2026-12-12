@@ -73,6 +73,8 @@ export interface Agent {
   tasks?: TodoEntry[];
   journal?: import("@getpaseo/protocol/agent-journal").AgentJournalEntry[];
   questions?: import("@getpaseo/protocol/agent-questions").AgentQuestion[];
+  /** Background commands and monitors the provider reports; runtime state, never cached. */
+  backgroundWork?: import("@getpaseo/protocol/agent-background-work").AgentBackgroundWorkItem[];
   goalState?: import("@getpaseo/protocol/agent-goals").AgentGoalState;
   profile?: { id: string; name: string };
   quotaPausedAt?: string;
@@ -114,6 +116,10 @@ export interface Agent {
   parentAgentId: string | null;
   labels: Record<string, string>;
   projectPlacement?: ProjectPlacementPayload | null;
+  /** True when the latest snapshot came from a directory summary projection rather than a full agent read. */
+  isSummary?: boolean;
+  /** Monotonic client-local revision bumped on summary updates so open views hydrate fresh detail. */
+  summaryRevision?: number;
 }
 
 export interface WorkspaceDescriptor {

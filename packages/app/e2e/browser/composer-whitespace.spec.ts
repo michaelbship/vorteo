@@ -356,7 +356,9 @@ test("fullscreen submit rejection retains the editable draft and supports retry"
     await enterComposerFullscreen(page);
     await sendComposerWithButton(page);
     await expectWorkspaceHeaderVisible(page);
-    await expect(page.getByRole("alert")).toHaveText("Requested mock prompt rejection");
+    await expect(page.getByTestId("composer-input-area").getByRole("alert")).toHaveText(
+      "Requested mock prompt rejection",
+    );
     await enterComposerFullscreen(page);
     await expectFullscreenErrorAboveSend(page);
     await expect(composerLocator(page)).toHaveValue(draft);
@@ -399,7 +401,8 @@ test("the reserved band beside the inline editor focuses it", async ({ page }) =
     await expectComposerVisible(page);
     const exitButton = page.getByRole("button", { name: "Exit fullscreen", exact: true });
     const fullscreenButton = page.getByRole("button", { name: "Fullscreen", exact: true });
-    const longDraft = "Band first line\nBand second line\nBand third line";
+    const longDraft =
+      "Band first line\nBand second line\nBand third line\nBand fourth line\nBand fifth line\nBand sixth line\nBand seventh line\nBand eighth line";
     await writeCompactDraft(page, longDraft);
     await expect(fullscreenButton).toBeVisible();
     const button = (await fullscreenButton.boundingBox())!;

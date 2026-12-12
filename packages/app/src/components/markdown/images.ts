@@ -46,6 +46,7 @@ export function useMarkdownSource(
     () =>
       prepareMarkdownSource(text, context.workspaceRoot, {
         supportsSvg: isWeb,
+        inlineImageGalleries: isWeb,
         commandNames,
         forgeReferencePattern,
       }),
@@ -135,6 +136,7 @@ export function useMarkdownSource(
   );
   const pendingImages = new Set(sources.filter((_source, index) => statuses[index] === "pending"));
   return {
+    galleries: prepared.galleries,
     markdown: prepared.render(resolved, unavailableImages, pendingImages),
     linkRecognition: prepared.linkRecognition,
     linkSource: prepared.linkSource,

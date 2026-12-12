@@ -25,7 +25,7 @@ function ProfileActionBase({
   height: number;
 }) {
   const reducedMotion = useReducedMotion();
-  const arrow = useMemo(() => <ThemedArrowRight accessible={false} />, []);
+  const arrow = useMemo(() => <ThemedArrowRight aria-hidden />, []);
   const progress = useRef(new Animated.Value(0)).current;
   const [mounted, setMounted] = useState(visible);
   useEffect(() => {
@@ -57,9 +57,8 @@ function ProfileActionBase({
   );
   return (
     <Animated.View
-      style={[styles.viewport, viewport]}
+      style={[styles.viewport, viewport, { pointerEvents: visible ? "auto" : "none" }]}
       testID="preset-action-area"
-      pointerEvents={visible ? "auto" : "none"}
       accessibilityElementsHidden={!visible}
       importantForAccessibility={visible ? "auto" : "no-hide-descendants"}
     >

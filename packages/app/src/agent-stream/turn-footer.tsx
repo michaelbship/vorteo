@@ -20,6 +20,8 @@ import { useStreamColumnWidthStyle } from "./columns/column-width";
 import { AssistantForkMenu } from "@/components/assistant-fork-menu";
 import { SyncedLoader } from "@/components/synced-loader";
 import { useRetainedPanelActive } from "@/components/retained-panel";
+import type { RunningCommandActivity } from "./running-command-summary";
+import { RunningCommandTicker } from "./running-command-ticker";
 
 const ThemedSyncedLoader = withUnistyles(SyncedLoader);
 const workingIndicatorColorMapping = (theme: Theme) => ({ color: theme.colors.foreground });
@@ -45,6 +47,7 @@ export type InFlightTurnForkHandler = (target: AssistantForkTarget) => Promise<v
 export const TurnFooter = memo(function TurnFooter({
   isRunning,
   inFlightTurnStartedAt,
+  latestActivity = null,
   host,
   strategy,
   supportsTimelineCursor,
@@ -53,6 +56,7 @@ export const TurnFooter = memo(function TurnFooter({
 }: {
   isRunning: boolean;
   inFlightTurnStartedAt: Date | null;
+  latestActivity?: RunningCommandActivity | null;
   host: TurnFooterHost | null;
   strategy: TurnContentStrategy;
   supportsTimelineCursor: boolean;
@@ -64,6 +68,7 @@ export const TurnFooter = memo(function TurnFooter({
       <TurnFooterRow>
         <RunningTurnFooter
           inFlightTurnStartedAt={inFlightTurnStartedAt}
+          latestActivity={latestActivity}
           onForkInFlightTurn={onForkInFlightTurn}
         />
       </TurnFooterRow>
@@ -115,9 +120,11 @@ export const CompletedTurnFooterRow = memo(function CompletedTurnFooterRow({
 
 const WorkingIndicator = memo(function WorkingIndicator({
   inFlightTurnStartedAt = null,
+  latestActivity = null,
   onForkInFlightTurn,
 }: {
   inFlightTurnStartedAt?: Date | null;
+  latestActivity?: RunningCommandActivity | null;
   onForkInFlightTurn?: InFlightTurnForkHandler;
 }) {
   const active = useRetainedPanelActive();
@@ -136,21 +143,32 @@ const WorkingIndicator = memo(function WorkingIndicator({
           testID="turn-working-elapsed"
         />
       ) : null}
+      <RunningCommandTicker
+        activity={latestActivity}
+        active={active}
+        textStyle={stylesheet.workingTickerText}
+      />
     </View>
   );
 });
 
 function RunningTurnFooter({
   inFlightTurnStartedAt,
+  latestActivity,
   onForkInFlightTurn,
 }: {
   inFlightTurnStartedAt: Date | null;
+  latestActivity?: RunningCommandActivity | null;
   onForkInFlightTurn?: InFlightTurnForkHandler;
 }) {
   return (
-    <View style={stylesheet.turnFooterSlot} testID="turn-working-indicator">
+    <View
+      style={[stylesheet.turnFooterSlot, stylesheet.runningTurnFooterSlot]}
+      testID="turn-working-indicator"
+    >
       <WorkingIndicator
         inFlightTurnStartedAt={inFlightTurnStartedAt}
+        latestActivity={latestActivity}
         onForkInFlightTurn={onForkInFlightTurn}
       />
     </View>
@@ -233,7 +251,13 @@ const stylesheet = StyleSheet.create((theme) => ({
     minHeight: 24,
     paddingBottom: TURN_FOOTER_BOTTOM_SPACING,
   },
+  runningTurnFooterSlot: {
+    width: "100%",
+    alignSelf: "stretch",
+  },
   turnFooterContent: {
+    flex: 1,
+    minWidth: 0,
     height: 24,
     flexDirection: "row",
     alignItems: "center",
@@ -241,9 +265,13 @@ const stylesheet = StyleSheet.create((theme) => ({
     gap: theme.spacing[3],
   },
   workingElapsed: {
+    flexShrink: 0,
     color: theme.colors.foregroundMuted,
     fontSize: STREAM_METADATA_FONT_SIZE,
     fontVariant: ["tabular-nums"],
+  },
+  workingTickerText: {
+    fontSize: STREAM_METADATA_FONT_SIZE,
   },
   workingLoader: {
     marginLeft: -2,

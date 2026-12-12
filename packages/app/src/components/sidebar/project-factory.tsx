@@ -7,7 +7,7 @@ import { create } from "zustand";
 import { useTranslation } from "react-i18next";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { AdaptiveModalSheet } from "@/components/adaptive-modal-sheet";
-import { ActionFooter } from "@/components/ui/action-footer";
+import { ActionFooter, ActionFooterLeading } from "@/components/ui/action-footer";
 import { Button } from "@/components/ui/button";
 import { LeanSetupPolicy, type ApprovedSetupPolicy } from "./lean-setup-policy";
 
@@ -149,9 +149,11 @@ function FactoryDialog({ request }: { request: Request }) {
   const footer = useMemo(
     () => (
       <ActionFooter>
-        <Button variant="secondary" onPress={close} disabled={pending}>
-          {t("common.actions.cancel")}
-        </Button>
+        <ActionFooterLeading>
+          <Button variant="secondary" onPress={close} disabled={pending}>
+            {t("common.actions.cancel")}
+          </Button>
+        </ActionFooterLeading>
         <Button
           onPress={onSubmit}
           disabled={

@@ -125,6 +125,10 @@ export const OWNER_ROUTE_FRONT_DOORS: Readonly<Record<string, FrontDoor>> = {
   "/api/installation/owner/name": { agent: "request-installation-change" },
   "/api/installation/owner/custom-domain/change": { agent: "request-installation-change" },
   "/api/installation/owner/installation-type/change": { agent: "request-installation-change" },
+  "/api/installation/owner/dev-environment/change": {
+    excluded: "dev-environment-lifecycle",
+    why: "Changes which environment can run agents or permanently removes its managed container.",
+  },
   "/api/installation/owner/live-dev/change": { agent: "request-installation-change" },
   "/api/installation/owner/settings": { agent: "request-installation-change" },
   "/api/installation/owner/queued-actions/:id/decision": { agent: "request-installation-change" },

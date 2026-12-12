@@ -1,4 +1,13 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, test } from "vitest";
@@ -17,6 +26,10 @@ import {
   type LabHostRestartState,
   type LabUpdatePorts,
 } from "./lab-self-update.js";
+import { runLogged } from "./lab-self-update-runtime.js";
+import { InstallationManagement } from "./management.js";
+import { changeMaintenanceDelegation, maintenanceDelegationStatus } from "./owner-delegation.js";
+import { InstallationRestarts, type RestartExecutor } from "./restarts.js";
 
 let directory: string;
 
@@ -207,4 +220,178 @@ test("cancelling during the build stops it and leaves both releases selected", a
   expect(state.host).toBe("/releases/old");
   expect(calls).toEqual(["build"]);
   expect(await updates.active()).toBeNull();
+});
+
+test("installation management lists and cancels stuck Lab updates, source upgrades, and release upgrades with durable receipts", async () => {
+  if (typeof process.getuid !== "function") return;
+  chmodSync(directory, 0o700);
+  const rawStateDir = path.join(directory, "state");
+  mkdirSync(rawStateDir, { mode: 0o700 });
+  chmodSync(rawStateDir, 0o700);
+  const stateDir = realpathSync(rawStateDir);
+  const { ports, state } = fakePorts();
+  const updates = new LabSelfUpdates(createLabUpdateJournal(directory), ports);
+  const requested = await updates.request({}, "host-agent");
+  await updates.drain();
+  expect((await updates.active())?.id).toBe(requested.id);
+
+  let sourceJob = { id: randomUUID(), revision: randomUUID(), status: "pending" };
+  let releaseJob = { id: randomUUID(), revision: randomUUID(), status: "approved" };
+  const initialDelegation = maintenanceDelegationStatus(stateDir);
+  changeMaintenanceDelegation(stateDir, {
+    expectedRevision: initialDelegation.revision,
+    enabled: true,
+  });
+  const management = new InstallationManagement(
+    stateDir,
+    new InstallationRestarts({ read: () => [], write: () => {} }, {} as RestartExecutor),
+    undefined,
+    () => ({
+      installationId: "inst-lab-test",
+      hostAgentTokenHash: "a".repeat(64),
+      containerAgentTokenHash: "b".repeat(64),
+      ownerPasswordHash: "c".repeat(64),
+    }),
+    {
+      follow: () => null,
+      settings: {
+        list: () => [],
+        decide: () => {
+          throw new Error("unused");
+        },
+      },
+      labUpdates: () => updates,
+      sourceUpgrades: () => ({
+        list: () => [sourceJob],
+        decide: async (id, revision, decision) => {
+          expect({ id, revision, decision }).toEqual({
+            id: sourceJob.id,
+            revision: sourceJob.revision,
+            decision: "cancel",
+          });
+          sourceJob = { ...sourceJob, revision: randomUUID(), status: "cancelled" };
+          return sourceJob;
+        },
+      }),
+      releaseUpgrades: () => ({
+        list: () => [releaseJob],
+        decide: (id, revision, decision) => {
+          expect({ id, revision, decision }).toEqual({
+            id: releaseJob.id,
+            revision: releaseJob.revision,
+            decision: "cancel",
+          });
+          releaseJob = { ...releaseJob, revision: randomUUID(), status: "cancelled" };
+          return releaseJob;
+        },
+      }),
+    },
+  );
+
+  const snapshot = await management.snapshot();
+  const labEntry = snapshot.jobs.find(
+    (item) => item.kind === "lab-update" && item.id === requested.id,
+  );
+  expect(labEntry).toMatchObject({ kind: "lab-update", status: "running" });
+
+  // Stale revision is rejected.
+  await expect(
+    management.cancel({
+      receiptId: randomUUID(),
+      authorityRevision: snapshot.authority.revision,
+      kind: "lab-update",
+      id: labEntry!.id,
+      revision: randomUUID(),
+      jobSha256: labEntry!.jobSha256,
+    }),
+  ).rejects.toThrow(/changed/);
+
+  // Exact match cancels the running Lab update and unblocks a subsequent request.
+  const labReceiptId = randomUUID();
+  const labReceipt = await management.cancel({
+    receiptId: labReceiptId,
+    authorityRevision: snapshot.authority.revision,
+    kind: "lab-update",
+    id: labEntry!.id,
+    revision: labEntry!.revision,
+    jobSha256: labEntry!.jobSha256,
+  });
+  expect(labReceipt).toMatchObject({
+    actor: "host-agent",
+    status: "completed",
+    result: { id: requested.id, status: "cancelled" },
+  });
+  expect(management.receipt(labReceiptId)).toMatchObject({ status: "completed" });
+  expect((await updates.get(requested.id))?.detail).toContain("installation management");
+  expect(await updates.active()).toBeNull();
+  expect(state.host).toBe("/releases/old");
+  const next = await updates.request({}, "host-agent");
+  expect(next.status).toBe("approved");
+
+  // Source upgrades and release upgrades are also cancellable through installation management.
+  for (const kind of ["source-upgrade", "release-upgrade"] as const) {
+    const entry = snapshot.jobs.find((item) => item.kind === kind)!;
+    const receipt = await management.cancel({
+      receiptId: randomUUID(),
+      authorityRevision: snapshot.authority.revision,
+      kind,
+      id: entry.id,
+      revision: entry.revision,
+      jobSha256: entry.jobSha256,
+    });
+    expect(receipt).toMatchObject({ status: "completed", result: { status: "cancelled" } });
+  }
+});
+
+test("runLogged settles when an exited build leaves an orphan grandchild holding stdout open", async () => {
+  if (process.platform === "win32") return;
+  const controller = new AbortController();
+  const output = await runLogged({
+    command: process.execPath,
+    args: [
+      "-e",
+      [
+        "const { spawn } = require('node:child_process');",
+        "process.stdout.write('build-done\\n');",
+        "spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], { stdio: ['ignore', 'inherit', 'ignore'] });",
+        "process.exit(0);",
+      ].join(""),
+    ],
+    cwd: directory,
+    env: process.env,
+    log: path.join(directory, "orphan.log"),
+    pidFile: path.join(directory, "orphan.pid"),
+    signal: controller.signal,
+    exitDrainGraceMs: 150,
+    stopKillGraceMs: 150,
+  });
+  expect(output).toContain("build-done");
+});
+
+test("runLogged escalates to SIGKILL when a cancelled command ignores SIGTERM", async () => {
+  if (process.platform === "win32") return;
+  const controller = new AbortController();
+  const readyFile = path.join(directory, "ready");
+  const run = runLogged({
+    command: process.execPath,
+    args: [
+      "-e",
+      [
+        "const fs = require('node:fs');",
+        "process.on('SIGTERM', () => {});",
+        "fs.writeFileSync(process.argv[1], 'ready');",
+        "setTimeout(() => {}, 30000);",
+      ].join(""),
+      readyFile,
+    ],
+    cwd: directory,
+    env: process.env,
+    log: path.join(directory, "ignore-term.log"),
+    pidFile: path.join(directory, "ignore-term.pid"),
+    signal: controller.signal,
+    stopKillGraceMs: 150,
+  });
+  await expect.poll(() => existsSync(readyFile), { timeout: 5_000 }).toBe(true);
+  controller.abort();
+  await expect(run).rejects.toThrow(/stopped \(SIGKILL\)/);
 });

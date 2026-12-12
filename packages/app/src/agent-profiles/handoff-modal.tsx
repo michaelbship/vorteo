@@ -1,4 +1,4 @@
-import { ActionFooter } from "@/components/ui/action-footer";
+import { ActionFooter, ActionFooterLeading } from "@/components/ui/action-footer";
 import { createDestinationWorkspace } from "./internal/destination-workspaces";
 import { generateMessageId } from "@/types/stream";
 import { useHostFeature } from "@/runtime/host-features";
@@ -132,9 +132,11 @@ export function ProfileHandoffModal({
   const footer = useMemo(
     () => (
       <ActionFooter style={styles.actions}>
-        <Button variant="ghost" onPress={close} disabled={state.pending}>
-          Cancel
-        </Button>
+        <ActionFooterLeading>
+          <Button variant="ghost" onPress={close} disabled={state.pending}>
+            Cancel
+          </Button>
+        </ActionFooterLeading>
         <Button onPress={submit} disabled={!canSubmit} testID="preset-handoff-confirm">
           {state.pending ? "Starting..." : confirmLabel}
         </Button>

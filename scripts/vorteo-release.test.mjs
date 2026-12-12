@@ -27,6 +27,9 @@ import {
   startsOnTag,
 } from "./lib/workflow-triggers.mjs";
 import {
+  createAcceptanceReceipt,
+  verifyAcceptanceReceipt,
+  ReleaseRefusal,
   RELEASE_BRANCHES,
   createTag,
   createRelease,
@@ -166,7 +169,21 @@ test("prepare picks the next build; tags go only on prepared commits, never repe
     () => prepareTag({ cwd: clone, channel: "stable", commit: "HEAD" }),
     /needs release-26\.10\.3000-beta/,
   );
-  const beta = prepareTag({ cwd: clone, channel: "beta", commit: "HEAD" });
+  run(clone, "switch", "--quiet", "--detach", legacy);
+  const divergent = versionCommit(clone, "26.10.2900", { push: false });
+  run(clone, "switch", "--quiet", "main");
+  assert.throws(
+    () =>
+      prepareTag({
+        cwd: clone,
+        channel: "beta",
+        commit: first,
+        upgradeFrom: legacy + "," + divergent,
+      }),
+    /cannot preserve installed source/,
+  );
+  assert.equal(run(clone, "tag", "--list"), "");
+  const beta = prepareTag({ cwd: clone, channel: "beta", commit: first, upgradeFrom: legacy });
   assert.equal(beta.name, "release-26.10.3000-beta");
   assert.equal(beta.previous, null);
   assert.equal(createTag(beta, env).commit, first);
@@ -598,4 +615,131 @@ test("existing duplicate pages require asset reconciliation before any mutation"
   );
   assert.equal(calls.length, 1);
   assert.equal(calls[0][0], "api");
+});
+
+test("beta rechecks newer preparations before creating any tag", () => {
+  const { root, origin, clone } = fixture();
+  const commit = versionCommit(clone, "26.10.3000");
+  const args = { cwd: clone, channel: "beta", commit };
+  const plan = prepareTag(args);
+  const newer = versionCommit(clone, "26.10.3001");
+  for (const attempt of [() => prepareTag(args), () => createTag(plan, gitleaksEnv(root))]) {
+    assert.throws(attempt, new RegExp(`26.10.3001.*${newer.slice(0, 9)}.*origin/main.*superseded`));
+  }
+  for (const repo of [clone, origin]) assert.equal(run(repo, "tag", "--list", plan.name), "");
+});
+
+test("direct and synthetic acceptance bind to the prepared tree through promotion", () => {
+  const { root, clone } = fixture();
+  const commit = versionCommit(clone, "26.10.3000");
+  const unrelated = versionCommit(clone, "26.10.3000", { label: "Unreleased" });
+  for (const channel of ["beta", "stable"]) {
+    const args = { cwd: clone, channel, commit };
+    const plan = prepareTag(args);
+    const effectiveCommit =
+      channel === "beta"
+        ? commit
+        : run(clone, "commit-tree", plan.tree, "-p", commit, "-m", "integration");
+    const receipt = createAcceptanceReceipt(plan, {
+      preparedBy: { installation: "Builds", repository: "example/project", branch: "main", pr: 1 },
+      acceptedBy: {
+        installation: "Lab",
+        effectiveCommit,
+        reviewedCommit: commit,
+        acceptedAt: "2026-12-09T01:00:00Z",
+      },
+      evidence: [{ kind: "smoke", summary: "Upgrade completed" }],
+    });
+    for (const [field, value] of [
+      ["extra", 1],
+      ["preparedBy.extra", 1],
+      ["acceptedBy.extra", 1],
+      ["preparedBy.branch", "other"],
+      ["evidence", [{ ...receipt.evidence[0], extra: 1 }]],
+      ["acceptedBy.effectiveCommit", plan.tree],
+      ["commit", unrelated],
+      ["tree", unrelated],
+      ["acceptedBy.reviewedCommit", unrelated],
+      ["channel", "nightly"],
+      ["releaseVersion", "26.10.3001"],
+      ["acceptedBy.installation", ""],
+      ["preparedBy.installation", ""],
+      ["evidence", []],
+      ["acceptedBy.effectiveCommit", unrelated],
+      ["acceptedBy.acceptedAt", "yesterday"],
+    ]) {
+      const invalid = structuredClone(receipt);
+      const keys = field.split(".");
+      (keys.length === 2 ? invalid[keys[0]] : invalid)[keys.at(-1)] = value;
+      assert.throws(() => verifyAcceptanceReceipt(plan, invalid), ReleaseRefusal);
+    }
+    const file = path.join(root, "receipt.json");
+    writeFileSync(file, "{");
+    assert.throws(() => prepareTag({ ...args, acceptanceReceipt: file }), ReleaseRefusal);
+    writeFileSync(file, JSON.stringify(receipt));
+    const verifyCli = (...extra) =>
+      execFileSync(
+        process.execPath,
+        [
+          path.resolve("scripts/vorteo-release.mjs"),
+          "receipt",
+          "--channel",
+          channel,
+          "--commit",
+          commit,
+          "--acceptance-receipt",
+          file,
+          ...extra,
+        ],
+        { cwd: clone, encoding: "utf8", stdio: "pipe" },
+      );
+    assert.deepEqual(JSON.parse(verifyCli()), receipt);
+    assert.throws(() => verifyCli("--branch", "other"), /preparedBy\.branch/);
+    const verified = prepareTag({ ...args, acceptanceReceipt: file });
+    verified.acceptanceReceipt.tree = unrelated;
+    assert.throws(() => createTag(verified, gitleaksEnv(root)), ReleaseRefusal);
+    assert.equal(
+      createTag(prepareTag({ ...args, acceptanceReceipt: file }), gitleaksEnv(root)).commit,
+      commit,
+    );
+    if (channel === "beta") versionCommit(clone, "26.10.3001");
+  }
+});
+
+test("beta refuses an indeterminate remote release version", () => {
+  const { root, clone } = fixture();
+  const commit = versionCommit(clone, "26.10.3000");
+  const args = { cwd: clone, channel: "beta", commit };
+  const plan = prepareTag(args);
+  for (const manifest of ['{"version":["26.10.3000"]}', '{"version":"nightly"}', "{}", "{", null]) {
+    if (manifest === null) rmSync(path.join(clone, "package.json"));
+    else writeFileSync(path.join(clone, "package.json"), manifest);
+    run(clone, "commit", "-am", "Invalid branch manifest");
+    run(clone, "push", "origin", "HEAD:main");
+    assert.throws(() => prepareTag(args), ReleaseRefusal);
+    assert.throws(() => createTag(plan, gitleaksEnv(root)), ReleaseRefusal);
+  }
+});
+
+test("tagging checks effective commits acquired by its final fetch", () => {
+  const { root, origin, clone } = fixture();
+  const commit = versionCommit(clone, "26.10.3000");
+  const tagger = path.join(root, "tagger");
+  run(root, "clone", origin, tagger);
+  const effectiveCommit = versionCommit(clone, "26.10.3000", { push: false, label: "Unreleased" });
+  const args = { cwd: tagger, channel: "beta", commit };
+  const receipt = createAcceptanceReceipt(prepareTag(args), {
+    preparedBy: { installation: "Builds", repository: "example/project", branch: "main" },
+    acceptedBy: {
+      installation: "Lab",
+      reviewedCommit: commit,
+      effectiveCommit,
+      acceptedAt: "2026-12-09T01:00:00Z",
+    },
+    evidence: [{ kind: "smoke", summary: "Upgrade completed" }],
+  });
+  const plan = prepareTag({ ...args, acceptanceReceipt: receipt });
+  run(clone, "push", "origin", "HEAD:main");
+  assert.throws(() => createTag(plan, gitleaksEnv(root)), /effectiveCommit tree/);
+  for (const repo of [tagger, origin]) assert.equal(run(repo, "tag", "--list", plan.name), "");
 });

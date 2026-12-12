@@ -69,3 +69,17 @@ it("retains the draft and exposes a failed local save", async () => {
     error: "Storage full",
   });
 });
+
+it("queues an idle thread's refused send with its attachments and preserves newer input", async () => {
+  const { state, input } = fixture(async () => {});
+  input.isAgentRunning = false;
+  input.submitMessage = async () => {
+    state.text = "Next draft";
+    throw Object.assign(new Error("Held for maintenance"), { code: "restart_hold" });
+  };
+  input.queueHeldMessage = async (message) => {
+    expect(message).toEqual({ message: "Keep this", attachments: ["image"] });
+  };
+  expect(await submitAgentInput(input)).toBe("queued");
+  expect(state).toEqual({ text: "Next draft", attachments: [], processing: false, error: null });
+});

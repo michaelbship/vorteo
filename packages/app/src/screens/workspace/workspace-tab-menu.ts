@@ -162,7 +162,11 @@ function getCloseButtonTestId(tab: WorkspaceTabDescriptor): string {
   if (tab.target.kind === "working_diff" || tab.target.kind === "changes_tree") {
     return `workspace-working-diff-close-${encodeFilePathForPathSegment(buildDeterministicWorkspaceTabId(tab.target))}`;
   }
-  if (tab.target.kind === "files" || tab.target.kind === "pull_request") {
+  if (
+    tab.target.kind === "files" ||
+    tab.target.kind === "pull_request" ||
+    tab.target.kind === "shared_files"
+  ) {
     return `workspace-${tab.target.kind}-close`;
   }
   if (tab.target.kind === "plugin") {
@@ -325,24 +329,6 @@ export function buildWorkspaceTabMenuEntries(
   });
   if (tab.target.kind === "agent") {
     const { agentId } = tab.target;
-    if (input.onSendToFactory)
-      entries.push({
-        kind: "item",
-        key: "send-to-factory",
-        label: i18n.t("projectFactory.send"),
-        testID: `${menuTestIDBase}-send-to-factory`,
-        onSelect: () => {
-          void input.onSendToFactory?.();
-        },
-      });
-    if (input.onMakeForeman)
-      entries.push({
-        kind: "item",
-        key: "make-foreman",
-        label: i18n.t("projectFactory.makeForeman"),
-        testID: `${menuTestIDBase}-make-foreman`,
-        onSelect: () => input.onMakeForeman?.(),
-      });
     entries.push({
       kind: "item",
       key: "reload-agent",

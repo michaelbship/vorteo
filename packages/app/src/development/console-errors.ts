@@ -57,10 +57,26 @@ export function startDevelopmentConsoleCapture() {
     });
   }
   const original = console.error;
+  let forwarding = false;
   console.error = function (...args: unknown[]) {
     original.apply(console, args);
-    capture(args);
+    if (!forwarding) capture(args);
   };
-  window.addEventListener("error", (event) => capture([event.error ?? event.message]));
-  window.addEventListener("unhandledrejection", (event) => capture([event.reason]));
+  function captureUncaught(kind: "error" | "unhandledrejection", value: unknown) {
+    capture([value]);
+    // Forward uncaught window events through Metro's console.error hook so live-dev metro.log
+    // records them alongside direct console.error calls on every Lab footprint.
+    forwarding = true;
+    try {
+      original.call(console, `[vorteo-dev-console:${kind}]`, value);
+    } finally {
+      forwarding = false;
+    }
+  }
+  window.addEventListener("error", (event) =>
+    captureUncaught("error", event.error ?? event.message),
+  );
+  window.addEventListener("unhandledrejection", (event) =>
+    captureUncaught("unhandledrejection", event.reason),
+  );
 }

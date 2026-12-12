@@ -1,9 +1,16 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { matchesGlob } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import { claimMarker, FactoryGitHubError } from "../project/claims.js";
-import { issueBrief, issueTrust, readIssueFacts, readTrustedAccounts } from "../project/trust.js";
+import {
+  issueBrief,
+  issueTrust,
+  readIssueFacts,
+  readTrustedAccounts,
+  type IssueFacts,
+  type TrustedAccounts,
+} from "../project/trust.js";
 import { BuilderGitRefusal, type BuilderPublishReceipt } from "./builder-git.js";
 import {
   builderPlanInstructions,
@@ -11,6 +18,7 @@ import {
   createProjectBuilderRuntime,
   readBuilderPlanReply,
   type BuilderPublicationOptions,
+  type ReplyLedger,
 } from "./builder-runtime.js";
 import { plan } from "./dispatcher.js";
 import {
@@ -22,7 +30,11 @@ import {
 } from "./private-plan.js";
 import { protectedChanges } from "./protected-paths.js";
 import { acceptanceEventId } from "./router.js";
-import { inspectPausedWorktree, PausedBuilderRefusal } from "./machines/host-worktree-custody.js";
+import {
+  inspectPausedWorktree,
+  PausedBuilderRefusal,
+  verifiedBuilderPool,
+} from "./machines/host-worktree-custody.js";
 import { createPrimaryGateRuntime, type PrimaryGateRuntimeOptions } from "./gate-runtime.js";
 import {
   disclosureReceipt,
@@ -31,6 +43,7 @@ import {
   type IssueComment,
 } from "./issue-comments.js";
 import { createLeanGitHub, type LeanGitHubFacts, type LeanGitHubOptions } from "./github.js";
+import { GitHubWriteBudgetExceeded } from "./github-write-budget.js";
 import { deriveStages, type IssueLedger } from "./issue-state.js";
 import { allowsMachineAction, resolveMachineRoles } from "./machines/roles.js";
 import type { ObservedSubmissionOptions } from "./machines/observed-submission.js";
@@ -91,9 +104,16 @@ import {
 } from "./runner-adapters.js";
 import {
   createRunnerWorkspaceResolver,
+  prepareBuilderFastForward,
+  fastForwardBuilderCheckout,
   type RunnerWorkspaceDependencies,
 } from "./runner-workspaces.js";
-import { runnerStatusFromAgent, type LaunchLedger, type RunnerRecord } from "./runners.js";
+import {
+  runnerStatusFromAgent,
+  type BoundRunnerOpenInput,
+  type LaunchLedger,
+  type RunnerRecord,
+} from "./runners.js";
 import { createLeanReconciler } from "./service.js";
 import {
   dryRunDiscoveries,
@@ -191,6 +211,8 @@ export interface LeanRuntimeOptions extends GitHubOptions {
     readyForAcceptance(issue: number, head: string): Promise<boolean>;
     reconcileSecondary(issue: number): Promise<boolean>;
   };
+  /** Optional revision-bound triage approval check run on the exact facts snapshot passed to the Builder brief. */
+  verifyTriageApproval?: (facts: IssueFacts, trusted: TrustedAccounts) => Promise<void>;
   machineReviewPolicy?(): Promise<MergeReviewPolicy | null>;
   machineRunnerPlacement?(): Promise<{ configCommit: string; placement: "host" } | null>;
   projectId: string;
@@ -293,6 +315,8 @@ function executionState(
   };
 }
 
+const builderBusyReason = "Waiting for the assigned Builder to finish its active turn.";
+
 type PlanRecord = NonNullable<AdmissionFacts["plan"]>;
 type NonMergeAction = Exclude<DispatchAction, { kind: "merge" }>;
 type OpenEvidence = Extract<MergeEvidence, { kind: "open" }>;
@@ -305,7 +329,14 @@ interface RuntimeGo {
   claimGeneration?: string;
 }
 
+interface BuilderPublicationWait {
+  agentId: string;
+  reason: string;
+  questionId: string;
+}
+
 interface RuntimeLedger extends IssueLedger, IssueJudgmentLedger {
+  builderPublicationWaits?: Record<string, BuilderPublicationWait>;
   runners: LaunchLedger["runners"];
   pendingRunnerLaunches?: LaunchLedger["pendingRunnerLaunches"];
   builderPublications?: Record<string, BuilderPublishReceipt>;
@@ -412,6 +443,8 @@ interface VerifiedHostedChecks {
   hosted: "passing" | "absent";
   configCommit: string;
 }
+
+class SecondaryRecoveryRefusal extends Error {}
 
 const fullHead = z.string().regex(/^[a-f0-9]{40}$/);
 const lanes: Lane[] = ["intake", "merge", "delivery", "releaseBuild", "mechanic"];
@@ -1013,6 +1046,12 @@ export function createLeanRuntime(options: LeanRuntimeOptions, shared?: LeanOper
     const input = await adapter.readIssueGateInputs(number, head);
     return input?.configCommit === placement?.configCommit ? input : null;
   });
+  async function expectedReviewerProviderType(): Promise<string> {
+    const fromPolicy = (await hostReviewPolicy())?.providerType;
+    if (fromPolicy) return fromPolicy;
+    return options.runner.requiredProviderTypes?.reviewer ?? "claude";
+  }
+
   const recipeGates = options.primaryGates
     ? createPrimaryGateRuntime({
         ...options.primaryGates,
@@ -1025,12 +1064,17 @@ export function createLeanRuntime(options: LeanRuntimeOptions, shared?: LeanOper
         readInputs: readAuthorizedGateInputs,
         async approvedClaudeHead(number, head) {
           requireIssue(number);
-          const approval = await exactApproval(await ledger(), head);
+          const [approval, expectedProviderType] = await Promise.all([
+            exactApproval(await ledger(), head),
+            expectedReviewerProviderType(),
+          ]);
           const launch = approval.reviewAccountSelection ?? approval.foreignReview?.launch;
           if (
             approval.verdict?.approved !== true ||
             approval.verdict.source !== "local-runner" ||
-            approval.reviewer?.providerType !== "claude" ||
+            !approval.reviewer?.providerType ||
+            approval.reviewer.providerType !== expectedProviderType ||
+            approval.reviewer.agentId === approval.lead?.agentId ||
             launch?.reviewerAgentId !== approval.reviewer.agentId
           )
             return null;
@@ -1138,7 +1182,13 @@ export function createLeanRuntime(options: LeanRuntimeOptions, shared?: LeanOper
     const saved = (await ledger()).runtimeSecurityReviews?.[issue];
     if (!subject || saved?.key !== subject.key) return false;
     if (!(await securityAccountAllowed(saved.binding))) return false;
-    return isSecurityReviewApproved(saved.evidence, { issue, ...subject, binding: saved.binding });
+    const expectedProviderType = await expectedReviewerProviderType();
+    return isSecurityReviewApproved(saved.evidence, {
+      issue,
+      ...subject,
+      binding: saved.binding,
+      expectedProviderType,
+    });
   }
 
   async function securityAccountAllowed(binding: SecurityReviewBinding): Promise<boolean> {
@@ -1179,12 +1229,13 @@ export function createLeanRuntime(options: LeanRuntimeOptions, shared?: LeanOper
       ].join("\n"),
     });
     if (!binding) return;
+    const expectedProviderType = await expectedReviewerProviderType();
     const valid =
       binding.purpose === "security-review" &&
       binding.issue === issue &&
       binding.headSha === subject.headSha &&
       binding.runner.role === "reviewer" &&
-      binding.runner.providerType === "claude" &&
+      binding.runner.providerType === expectedProviderType &&
       binding.runner.serverId === null &&
       binding.runner.agentId !== subject.builder.agentId &&
       binding.runner.agentId !== subject.primaryReviewer.agentId;
@@ -1206,12 +1257,14 @@ export function createLeanRuntime(options: LeanRuntimeOptions, shared?: LeanOper
     if (!(await primaryAuthority())) return;
     const result = await port.result(saved.binding);
     if (result.kind === "waiting") return;
+    const expectedProviderType = await expectedReviewerProviderType();
     const evidence =
       result.kind === "finished"
         ? readSecurityReviewEvidence({
             ...subject,
             issue,
             binding: saved.binding,
+            expectedProviderType,
             reply: result.reply,
             reviewedAt: now().toISOString(),
           })
@@ -1482,24 +1535,34 @@ export function createLeanRuntime(options: LeanRuntimeOptions, shared?: LeanOper
           const target = data.runtimeBuilderHead?.[issue];
           if (
             assigned?.agentId !== agentId ||
-            currentStatus(assigned)?.kind !== "idle" ||
-            options.runner.agentManager.hasInFlightRun(agentId) ||
             !go ||
             !go.plan.revision ||
             target?.planId !== go.plan.revision
           )
             return null;
+          if (
+            currentStatus(assigned)?.kind !== "idle" ||
+            options.runner.agentManager.hasInFlightRun(agentId)
+          )
+            throw new BuilderGitRefusal(builderBusyReason);
           const facts = await adapter.readFacts([issue]);
           const admission = facts.issues.find((entry) => entry.number === issue);
-          if (
-            !admission?.trust.trusted ||
-            admission.labels.includes("factory:blocked") ||
-            !admission.go ||
-            !isDeepStrictEqual(admission.plan, go.plan) ||
-            !(await verifyLease(facts))
-          )
-            return null;
-          if (!(await publicationAuthority(go.plan))) return null;
+          if (!admission?.trust.trusted || admission.labels.includes("factory:blocked"))
+            throw new BuilderGitRefusal(
+              "The issue is blocked or lacks a current trusted approval.",
+            );
+          if (!admission.go || !isDeepStrictEqual(admission.plan, go.plan))
+            throw new BuilderGitRefusal(
+              "The current private plan and go approval no longer match.",
+            );
+          if (!(await verifyLease(facts)))
+            throw new BuilderGitRefusal(
+              "Factory could not verify exclusive ownership of the issue lease.",
+            );
+          if (!(await publicationAuthority(go.plan)))
+            throw new BuilderGitRefusal(
+              "The current Host policy or claim does not authorize this Builder plan.",
+            );
           const [repo, protectedPaths] = await Promise.all([
             get(root, z.object({ default_branch: z.string() })),
             options.releaseRecipeFiles(),
@@ -1634,6 +1697,7 @@ export function createLeanRuntime(options: LeanRuntimeOptions, shared?: LeanOper
     ]);
     const trust = await issueTrust(facts, trusted);
     if (!trust.trusted) throw new Error(trust.reason);
+    await options.verifyTriageApproval?.(facts, trusted);
     return issueBrief(facts, trusted);
   }
 
@@ -1779,9 +1843,12 @@ export function createLeanRuntime(options: LeanRuntimeOptions, shared?: LeanOper
 
   async function openRunnerOrDefer(
     role: RunnerRef["role"],
+    secondaryRecovery?: BoundRunnerOpenInput["secondaryRecovery"],
   ): Promise<Awaited<ReturnType<typeof runners.open>> | null> {
     try {
-      return await runners.open(await runnerInput(role));
+      const input: BoundRunnerOpenInput = await runnerInput(role);
+      if (secondaryRecovery) input.secondaryRecovery = secondaryRecovery;
+      return await runners.open(input);
     } catch (error) {
       if (role === "lead" && error instanceof BuilderContinuityError) {
         await deferOpenLeadRunners();
@@ -1868,6 +1935,32 @@ export function createLeanRuntime(options: LeanRuntimeOptions, shared?: LeanOper
     return head === binding.head || (allowPublished && publishedHead === head);
   }
 
+  // Recipe inputs on main belong to the owner-authorized baseline. The issue's
+  // own changes still pass the full protected-file check in claim preparation.
+  async function permitsSecondaryBaseAdvance(workBase: string, config: string): Promise<boolean> {
+    const comparison = await get(
+      `${root}/compare/${workBase}...${config}?per_page=1`,
+      z.object({
+        status: z.string(),
+        merge_base_commit: z.object({ sha: fullHead }),
+        files: z.array(
+          z.object({ filename: z.string(), previous_filename: z.string().optional() }),
+        ),
+      }),
+    );
+    // GitHub caps comparison files at 300. An incomplete list cannot establish policy continuity.
+    const paths = comparison.files.flatMap((file) => [
+      file.filename,
+      ...(file.previous_filename ? [file.previous_filename] : []),
+    ]);
+    return (
+      comparison.status === "ahead" &&
+      comparison.merge_base_commit.sha === workBase &&
+      comparison.files.length < 300 &&
+      !protectedChanges(paths, []).length
+    );
+  }
+
   async function readPeerClaim(binding: Omit<PrivatePlanBinding, "planRevision">) {
     if (binding.issue !== issue || binding.repository !== repository || !adapter.machineLease)
       return null;
@@ -1929,12 +2022,267 @@ export function createLeanRuntime(options: LeanRuntimeOptions, shared?: LeanOper
     };
   }
 
-  async function canOpenBuilder(): Promise<boolean> {
+  function pendingDigest(data: RuntimeLedger) {
+    const reservation = Object.values(data.pendingRunnerLaunches ?? {}).find(
+      (launch) => launch.issue === issue,
+    );
+    return reservation ? key(reservation) : null;
+  }
+
+  function savedTransition(data: RuntimeLedger, primary: string, target: string) {
+    const saved = data.secondaryBaseTransitions?.[issue];
+    if (
+      saved &&
+      (saved.to !== target ||
+        saved.primary !== primary ||
+        saved.repository !== repository ||
+        saved.installation !== here)
+    )
+      throw new SecondaryRecoveryRefusal(
+        "The saved secondary recovery target or authority changed.",
+      );
+    return saved;
+  }
+
+  async function advanceSecondaryLaunch(
+    binding: Omit<PrivatePlanBinding, "planRevision">,
+    target: string,
+  ): Promise<NonNullable<BoundRunnerOpenInput["secondaryRecovery"]>> {
+    const port = adapter.machineLease;
+    if (!port?.advanceUnstartedBase)
+      throw new SecondaryRecoveryRefusal("Atomic secondary claim recovery is unavailable.");
+    const before = await ledger();
+    const saved = savedTransition(before, binding.primary, target);
+    const pendingLaunchDigest = saved ? saved.pendingLaunchDigest : pendingDigest(before);
+    const nextGeneration = saved?.nextGeneration ?? randomUUID();
+    let savedWorkspace: string | null = saved?.workspaceId ?? null;
+    let expectedPaths = saved ? { cwd: saved.cwd, repo: saved.repoRoot } : null;
+    async function checkPendingLaunch(data: RuntimeLedger, launchingId?: string) {
+      const previous = Object.values(data.pendingRunnerLaunches ?? {}).filter(
+        (pendingLaunch) =>
+          pendingLaunch.issue === issue && pendingLaunch.runner.agentId !== launchingId,
+      );
+      if (
+        (launchingId && (!data.pendingRunnerLaunches?.[launchingId] || previous.length > 0)) ||
+        previous.length > 1 ||
+        previous.some(
+          (pendingLaunch) =>
+            pendingLaunch.runner.role !== "lead" ||
+            pendingLaunch.runner.installation !== here ||
+            pendingLaunch.runner.serverId !== null,
+        )
+      )
+        throw new SecondaryRecoveryRefusal(
+          "The issue has competing or unverified pending launches.",
+        );
+      for (const pendingLaunch of previous) {
+        if (
+          pendingLaunch.secondaryGeneration !== nextGeneration &&
+          key(pendingLaunch) !== pendingLaunchDigest
+        )
+          throw new SecondaryRecoveryRefusal(
+            "The pending Builder reservation changed during claim recovery.",
+          );
+        if (pendingLaunch.workspaceId) {
+          if (savedWorkspace && savedWorkspace !== pendingLaunch.workspaceId)
+            throw new SecondaryRecoveryRefusal("The pending launch now owns another workspace.");
+          savedWorkspace = pendingLaunch.workspaceId;
+        }
+        if (
+          (await options.runner.agentStorage.get(pendingLaunch.runner.agentId)) ||
+          options.runner.agentManager.getAgent(pendingLaunch.runner.agentId) ||
+          options.runner.agentManager.hasInFlightRun(pendingLaunch.runner.agentId)
+        )
+          throw new SecondaryRecoveryRefusal(
+            "The previous Builder launch has a saved or running session.",
+          );
+      }
+    }
+    async function checkUnstartedIssue(facts: LeanGitHubFacts, data: RuntimeLedger) {
+      const admission = facts.issues.find((entry) => entry.number === issue);
+      if (
+        !admission?.trust.trusted ||
+        !admission.labels.includes("factory:ready") ||
+        admission.labels.includes("factory:blocked") ||
+        admission.plan ||
+        admission.go ||
+        issuePull(facts) ||
+        facts.defaultBranchSha !== target ||
+        !(await verifyLease(facts)) ||
+        activeIssueHold(data, issue, now())
+      )
+        throw new SecondaryRecoveryRefusal(
+          "The ready issue, default branch, or exclusive local lease changed.",
+        );
+      if (
+        hasSavedBuilderPlan(data) ||
+        Object.values(data.runners).some((r) => r.role === "lead" && r.issue === issue) ||
+        Object.values(data.hostBuilderAssignments ?? {}).some((a) => a.issue === issue) ||
+        Object.values(data.builderPublications ?? {}).some((r) => r.issue === issue)
+      )
+        throw new SecondaryRecoveryRefusal("Factory found previous Builder work on this claim.");
+    }
+    async function checkWorkspace(workspaceId: string) {
+      if (savedWorkspace && savedWorkspace !== workspaceId)
+        throw new SecondaryRecoveryRefusal(
+          "The pending launch belongs to another Builder workspace.",
+        );
+      const ws = await options.workspace.workspaces.get(workspaceId);
+      const paths =
+        ws && ws.workspaceId === workspaceId
+          ? await verifiedBuilderPool(options.paseoHome, projectId, issue, ws)
+          : null;
+      if (!paths)
+        throw new SecondaryRecoveryRefusal(
+          "The saved Builder workspace does not match its Factory pool and claim branch.",
+        );
+      if (expectedPaths && !isDeepStrictEqual(paths, expectedPaths))
+        throw new SecondaryRecoveryRefusal("The saved Builder workspace location changed.");
+      const head = await inspectPausedWorktree(paths.cwd, paths.repo, branch, repository, {
+        requireUntouched: true,
+      });
+      return { head, ...paths };
+    }
+    async function requireAuthority(generation: string, head: string, launchingId?: string) {
+      const [facts, data] = await Promise.all([adapter.readFacts([issue]), ledger()]);
+      await checkUnstartedIssue(facts, data);
+      await checkPendingLaunch(data, launchingId);
+      const { config } = await options.context();
+      const roles = resolveMachineRoles(config, here).roles;
+      const claim = (await port?.readClaim(issue))?.record;
+      if (
+        !roles?.directSecondary ||
+        (await secondaryPrimary()) !== binding.primary ||
+        (await hostPlacement())?.configCommit !== target ||
+        !claim ||
+        claim.installation !== here ||
+        claim.generation !== generation ||
+        claim.workBase !== head ||
+        claim.released ||
+        claim.expiresAt * 1000 <= +now() ||
+        claim.publishedHead ||
+        claim.submission ||
+        (await branchHead(branch)) !== head
+      )
+        throw new SecondaryRecoveryRefusal(
+          "The original claim, branch head, or owner policy changed.",
+        );
+    }
+    async function resolveOriginalWorkspace() {
+      await requireAuthority(binding.generation, binding.head);
+      // The normal resolver can provision missing workspaces. An existing reservation
+      // must prove it still owns its original checkout before entering that path.
+      if (savedWorkspace) await checkWorkspace(savedWorkspace);
+      const initial = await resolveWorkspace({ projectId, issue, role: "lead", brief: "" });
+      if (initial.authorizedBuilderHead !== binding.head)
+        throw new SecondaryRecoveryRefusal("The authorized Builder branch moved before recovery.");
+      return initial.workspaceId;
+    }
+    const workspaceId = saved?.workspaceId ?? (await resolveOriginalWorkspace());
+    const checkout = await checkWorkspace(workspaceId);
+    expectedPaths = { cwd: checkout.cwd, repo: checkout.repo };
+    const transition = saved ?? {
+      cwd: checkout.cwd,
+      repoRoot: checkout.repo,
+      from: binding.head,
+      to: target,
+      generation: binding.generation,
+      nextGeneration,
+      pendingLaunchDigest,
+      workspaceId,
+      primary: binding.primary,
+      repository,
+      installation: here,
+    };
+    const advanceBase = port.advanceUnstartedBase;
+    async function advanceRemoteClaim() {
+      await requireAuthority(transition.generation, transition.from);
+      if (
+        checkout.head !== transition.from ||
+        !(await permitsSecondaryBaseAdvance(transition.from, target))
+      )
+        throw new SecondaryRecoveryRefusal(
+          "The original checkout or owner policy changed before claim recovery.",
+        );
+      await prepareBuilderFastForward(checkout.repo, transition.from, target);
+      // Record the successor generation before Git can acknowledge either ref.
+      await state.mutate(projectId, (data) => {
+        const transitions = (data.secondaryBaseTransitions ??= {});
+        if (transitions[issue] && !isDeepStrictEqual(transitions[issue], transition))
+          throw new SecondaryRecoveryRefusal("Another secondary recovery is already recorded.");
+        transitions[issue] = transition;
+      });
+      await advanceBase(issue, transition, async () => {
+        await requireAuthority(transition.generation, transition.from);
+        if (
+          (await checkWorkspace(workspaceId)).head !== transition.from ||
+          !isDeepStrictEqual((await ledger()).secondaryBaseTransitions?.[issue], transition)
+        )
+          throw new SecondaryRecoveryRefusal(
+            "The saved Builder checkout or recovery changed before the claim update.",
+          );
+      });
+    }
+    if (binding.generation === transition.generation) await advanceRemoteClaim();
+    // A crash after the atomic push leaves either the old pristine checkout or the already advanced one.
+    async function reconcileCheckout() {
+      const resume = await checkWorkspace(workspaceId);
+      await requireAuthority(transition.nextGeneration, target);
+      if (resume.head === transition.from)
+        await fastForwardBuilderCheckout(resume.cwd, branch, transition.from, target);
+      else if (resume.head !== target)
+        throw new SecondaryRecoveryRefusal("The Builder checkout changed during recovery.");
+    }
+    await reconcileCheckout();
+    savedWorkspace = workspaceId;
+    const recovery = {
+      generation: transition.nextGeneration,
+      async verify(id = workspaceId, launchingId?: string) {
+        if ((await checkWorkspace(id)).head !== target)
+          throw new SecondaryRecoveryRefusal(
+            "The Builder checkout does not match the new claim base.",
+          );
+        await requireAuthority(transition.nextGeneration, target, launchingId);
+      },
+    };
+    await recovery.verify();
+    return recovery;
+  }
+
+  async function recoverSecondaryLaunch(
+    binding: Omit<PrivatePlanBinding, "planRevision">,
+    target: string,
+  ) {
+    try {
+      return await advanceSecondaryLaunch(binding, target);
+    } catch (error) {
+      privatePlanRecoveryWait =
+        error instanceof SecondaryRecoveryRefusal || error instanceof PausedBuilderRefusal
+          ? error.message
+          : "Factory could not complete the atomic claim and checkout recovery. Check the daemon log.";
+      if (!(error instanceof SecondaryRecoveryRefusal || error instanceof PausedBuilderRefusal))
+        throw error;
+      return false;
+    }
+  }
+
+  async function canOpenBuilder(): Promise<
+    boolean | NonNullable<BoundRunnerOpenInput["secondaryRecovery"]>
+  > {
     if (await holds("intake")) return true;
     const primary = await secondaryPrimary();
     if (!primary || !publication) return false;
     const binding = await localPeerScope(primary);
-    if (!binding || !(await exactPeerClaim(binding, false))) return false;
+    if (!binding) return false;
+    const placement = await hostPlacement();
+    if (!placement) return false;
+    if (
+      binding.head !== placement.configCommit ||
+      (await ledger()).secondaryBaseTransitions?.[issue]
+    ) {
+      return recoverSecondaryLaunch(binding, placement.configCommit);
+    }
+    if (!(await exactPeerClaim(binding, false))) return false;
     const { config } = await options.context();
     if (resolveMachineRoles(config, here).roles?.directSecondary) return true;
     if (!options.privatePlanPeer) return false;
@@ -2993,7 +3341,8 @@ export function createLeanRuntime(options: LeanRuntimeOptions, shared?: LeanOper
     action: Extract<NonMergeAction, { kind: "open-runner" }>,
     facts: LeanGitHubFacts,
   ): Promise<void> {
-    if (action.role === "lead" && !(await canOpenBuilder())) return;
+    const permission = action.role === "lead" ? await canOpenBuilder() : true;
+    if (!permission) return;
     if (action.role === "foreman-op") {
       await routeAcceptance();
       return;
@@ -3002,7 +3351,20 @@ export function createLeanRuntime(options: LeanRuntimeOptions, shared?: LeanOper
       const pull = issuePull(facts);
       if (!pull || !pull.reviewEligible) return;
     }
-    const opened = await openRunnerOrDefer(action.role);
+    const recovery = typeof permission === "object" ? permission : undefined;
+    let opened;
+    try {
+      opened = await openRunnerOrDefer(action.role, recovery);
+    } catch (error) {
+      if (!recovery) throw error;
+      privatePlanRecoveryWait =
+        error instanceof SecondaryRecoveryRefusal || error instanceof PausedBuilderRefusal
+          ? error.message
+          : "Factory could not verify or start the saved secondary Builder launch. Check the daemon log.";
+      if (!(error instanceof SecondaryRecoveryRefusal || error instanceof PausedBuilderRefusal))
+        throw error;
+      return;
+    }
     if (!opened) return;
     if (!("parked" in opened)) {
       await rememberPark(null, facts);
@@ -3302,6 +3664,68 @@ export function createLeanRuntime(options: LeanRuntimeOptions, shared?: LeanOper
     wake();
   }
 
+  async function clearPublicationWait(wait: BuilderPublicationWait) {
+    const questions = operationInput.questions;
+    const old = (await questions.readQuestions(wait.agentId)).find((q) => q.id === wait.questionId);
+    if (old?.status === "open")
+      await questions.mutateQuestions(wait.agentId, { operation: "withdraw", id: wait.questionId });
+    await state.mutate(projectId, (current: RuntimeLedger) => {
+      if (current.builderPublicationWaits?.[issue]?.questionId === wait.questionId)
+        delete current.builderPublicationWaits[issue];
+    });
+  }
+
+  async function publicationWait(runner: RunnerRecord, reason: string | null) {
+    const data: RuntimeLedger & ReplyLedger = await ledger();
+    const wait = data.builderPublicationWaits?.[issue];
+    if (wait && (wait.agentId !== runner.agentId || !reason)) await clearPublicationWait(wait);
+    if (!reason) return;
+    if (!wait || wait.agentId !== runner.agentId || wait.reason !== reason) {
+      await state.mutate(projectId, (current: RuntimeLedger) => {
+        const waits = (current.builderPublicationWaits ??= {});
+        const previous = waits[issue];
+        waits[issue] = {
+          agentId: runner.agentId,
+          reason,
+          questionId: previous?.questionId ?? randomUUID(),
+        };
+      });
+      return;
+    }
+    // A local question is visible in the global Open questions card. It grants no issue action.
+    const pending = Object.values(data.builderReplyPublications ?? {}).some(
+      (entry) => entry.issue === issue && entry.agentId === runner.agentId && entry.pull === null,
+    );
+    if (
+      reason === builderBusyReason ||
+      !pending ||
+      !(await builderAuthority()) ||
+      builder(data)?.agentId !== runner.agentId
+    )
+      return;
+    const questions = operationInput.questions;
+    const prior = (await questions.readQuestions(runner.agentId)).find(
+      (q) => q.id === wait.questionId,
+    );
+    if (prior) {
+      if (prior.status === "open" && prior.why !== reason)
+        await questions.mutateQuestions(runner.agentId, {
+          operation: "update",
+          id: prior.id,
+          why: reason,
+        });
+      return;
+    }
+    await questions.mutateQuestions(runner.agentId, {
+      operation: "ask",
+      id: wait.questionId,
+      question: `How should the Factory operator resolve the blocked review pull request for issue #${issue}?`,
+      why: reason,
+      recommendedDefault:
+        "Keep the pushed commit for review and resolve the reported publication refusal.",
+    });
+  }
+
   async function captureBuilder(runner: RunnerRecord): Promise<void> {
     if (!publication) return;
     try {
@@ -3309,6 +3733,11 @@ export function createLeanRuntime(options: LeanRuntimeOptions, shared?: LeanOper
       if (!reply) {
         if ((await ledger()).replanRequests?.[issue])
           await captureBuilderPlan(runner.agentId, null);
+        return;
+      }
+      if (await publication.resumePendingPull(runner)) {
+        await publicationWait(runner, null);
+        wake();
         return;
       }
       const proposed = readBuilderPlanReply(reply, issue);
@@ -3319,12 +3748,15 @@ export function createLeanRuntime(options: LeanRuntimeOptions, shared?: LeanOper
       } else {
         await captureBuilderPlan(runner.agentId, null);
       }
+      await publicationWait(runner, null);
     } catch (error) {
-      if (!(error instanceof BuilderGitRefusal)) throw error;
+      if (!(error instanceof BuilderGitRefusal || error instanceof GitHubWriteBudgetExceeded))
+        throw error;
       options.runner.logger.warn(
-        { issue, agentId: runner.agentId, error },
+        { issue, agentId: runner.agentId, reason: error.message },
         "Factory refused Builder publication",
       );
+      await publicationWait(runner, error.message);
     }
   }
 
@@ -3912,7 +4344,9 @@ export function createLeanRuntime(options: LeanRuntimeOptions, shared?: LeanOper
     const hold = activeIssueHold(data, issue, now());
     let stageName = stage?.kind ?? "queued";
     let waitingOn =
-      privatePlanRecoveryWait ?? issueWaitReason(stage, entry, data.runtimeClaims?.[issue]?.status);
+      data.builderPublicationWaits?.[issue]?.reason ??
+      privatePlanRecoveryWait ??
+      issueWaitReason(stage, entry, data.runtimeClaims?.[issue]?.status);
     const deadlines = Object.entries(data.deadlines)
       .filter(([id, wait]) => id.startsWith(waitPrefix(issue)) && wait.firedAt === null)
       .map(([, wait]) => wait.deadline)
@@ -4062,9 +4496,9 @@ export function createLeanRuntime(options: LeanRuntimeOptions, shared?: LeanOper
     archived?: true,
   ): Promise<string> {
     const workspace = await pausedWorkspace(runner, archived);
-    if (!workspace.mainRepoRoot)
-      throw new PausedBuilderRefusal("The Builder's repository identity is unavailable.");
-    const head = await inspectPausedWorktree(workspace.cwd, workspace.mainRepoRoot, branch);
+    const paths = await verifiedBuilderPool(options.paseoHome, projectId, issue, workspace);
+    if (!paths) throw new PausedBuilderRefusal("The Builder's repository identity is unavailable.");
+    const head = await inspectPausedWorktree(paths.cwd, paths.repo, branch, repository);
     const remote = await branchHead(branch);
     if (head === remote) return remote;
     const publications = Object.values((await ledger()).builderPublications ?? {});
@@ -4327,6 +4761,12 @@ export function createLeanOperationGroup(
     },
     async lastReply(runner) {
       return (await runnerPort(runner)).lastReply(runner);
+    },
+    async lastReplyReceipt(runner) {
+      const port = await runnerPort(runner);
+      if (port.lastReplyReceipt) return port.lastReplyReceipt(runner);
+      const text = await port.lastReply(runner);
+      return text ? { text, id: "" } : null;
     },
     async close(runner, reason) {
       if (!(await active())) return { refused: "Factory execution is fenced." };

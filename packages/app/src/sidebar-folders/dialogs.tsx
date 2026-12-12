@@ -5,7 +5,7 @@ import { useTranslation } from "react-i18next";
 import type { SidebarFolderScope } from "@getpaseo/protocol/sidebar-state";
 import { AdaptiveModalSheet } from "@/components/adaptive-modal-sheet";
 import { AdaptiveRenameModal } from "@/components/rename-modal";
-import { ActionFooter } from "@/components/ui/action-footer";
+import { ActionFooter, ActionFooterLeading } from "@/components/ui/action-footer";
 import { Button } from "@/components/ui/button";
 import { SelectField } from "@/components/ui/select-field";
 import { confirmDialog } from "@/utils/confirm-dialog";
@@ -135,9 +135,11 @@ function MoveToFolderModal({
   const footer = useMemo(
     () => (
       <ActionFooter style={styles.actions}>
-        <Button variant="ghost" onPress={close}>
-          {t("sidebar.folders.dialogs.cancel")}
-        </Button>
+        <ActionFooterLeading>
+          <Button variant="ghost" onPress={close}>
+            {t("sidebar.folders.dialogs.cancel")}
+          </Button>
+        </ActionFooterLeading>
         <Button
           onPress={submit}
           disabled={selected === (currentParent ?? TOP_LEVEL)}

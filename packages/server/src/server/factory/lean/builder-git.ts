@@ -50,6 +50,8 @@ export interface BuilderGitAuthority {
   workspaceId: string;
   /** Stable identity of the daemon-approved plan revision for this Builder. */
   planId: string;
+  /** Head issued with the approved publication instructions, when bound by the runtime. */
+  expectedHead?: string;
   approvedPaths: readonly string[];
   protectedPaths: readonly string[];
   baseBranch: string;
@@ -246,6 +248,7 @@ export function createBuilderGit(deps: BuilderGitDependencies) {
       before.workspaceId !== after.workspaceId ||
       before.planId !== after.planId ||
       before.baseBranch !== after.baseBranch ||
+      before.expectedHead !== after.expectedHead ||
       binding.machineClaim?.generation !== fresh.machineClaim?.generation ||
       binding.machineClaim?.providerType !== fresh.machineClaim?.providerType
     ) {
@@ -391,7 +394,9 @@ export function createBuilderGit(deps: BuilderGitDependencies) {
     const query = new URLSearchParams({ state: "open", head: `${owner}:${binding.branch}` });
     const result = await deps.github.rest("GET", `${prefix}/pulls?${query}`);
     if (result.status !== 200)
-      throw new BuilderGitRefusal("Factory could not check the issue branch's open pull request.");
+      throw new BuilderGitRefusal(
+        `GitHub returned HTTP ${result.status} while listing the issue branch's open pull requests.`,
+      );
     const matches = z.array(pull).parse(result.body);
     if (matches.length > 1)
       throw new BuilderGitRefusal("More than one pull request matches this issue branch.");
@@ -442,6 +447,10 @@ export function createBuilderGit(deps: BuilderGitDependencies) {
       throw new BuilderGitRefusal(
         "The exact head has no Factory publication receipt for this plan.",
       );
+    if (binding.authority.expectedHead && receipt.previousHead !== binding.authority.expectedHead)
+      throw new BuilderGitRefusal(
+        "The pushed commit does not match the base issued for this Builder plan.",
+      );
     const existing = await findPull(binding);
     if (existing) {
       const result = verifiedPull(existing, binding, deps.repository, input.expectedHead);
@@ -471,7 +480,7 @@ export function createBuilderGit(deps: BuilderGitDependencies) {
     const opened = result.status === 201 ? pull.parse(result.body) : await findPull(binding);
     if (!opened)
       throw new BuilderGitRefusal(
-        "GitHub did not open an identifiable pull request for this Builder.",
+        `GitHub returned HTTP ${result.status} when opening the review pull request. No matching open pull request was found.`,
       );
     const verified = verifiedPull(opened, binding, deps.repository, input.expectedHead);
     await requireAtomicPublication(binding, input.expectedHead);

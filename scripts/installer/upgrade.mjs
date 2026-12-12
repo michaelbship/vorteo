@@ -37,6 +37,7 @@ import {
 } from "./dev-release.mjs";
 import { createJournalHandle, readJournal } from "./journal.mjs";
 import { PLAN_VERSION } from "./plan.mjs";
+import { effectiveConfigModule, installedDevParticipation } from "./dev-participation.mjs";
 import { InstallerError, writeJson } from "./primitives.mjs";
 import { STEPS, pointLink } from "./steps.mjs";
 import { writeSystemSource } from "../lib/system-source.mjs";
@@ -415,6 +416,7 @@ export async function createUpgradePlan(
       "Update settings need the coordinator to run a release that has them.",
       "Upgrade the installation first.",
     );
+  const dev = await installedDevParticipation(installPlan);
   const plan = {
     version: PLAN_VERSION,
     kind: "upgrade",
@@ -424,7 +426,8 @@ export async function createUpgradePlan(
     upgrade,
     from: { version: installed.version, revision: installed.revision, release: installed.release },
     to: { version: target.version, revision: target.revision, release: target.release },
-    devContainer: Boolean(installPlan.devContainer),
+    devContainer: dev.enabled,
+    ...(dev.revision ? { devLifecycleRevision: dev.revision } : {}),
     updatePolicy: target.updatePolicy,
     // Settings alone keep the release the coordinator runs now.
     release: upgrade
@@ -438,7 +441,7 @@ export async function createUpgradePlan(
     },
     settings,
     steps: upgradeSteps({
-      devContainer: Boolean(installPlan.devContainer),
+      devContainer: dev.enabled,
       upgrade,
       settings: hasSettings,
       restartCoordinator: policyChanged,
@@ -460,7 +463,8 @@ async function modules(s) {
   return s.context.upgradeModules;
 }
 
-const config = (s) => JSON.parse(readFileSync(s.install.plan.paths.coordinatorConfig, "utf8"));
+const config = (s) =>
+  s.effectiveConfig ?? JSON.parse(readFileSync(s.install.plan.paths.coordinatorConfig, "utf8"));
 const interfaceJournal = (s) =>
   path.join(s.install.plan.paths.coordinatorState, "upgrades", "journal.json");
 const UPGRADES_DIST = path.join(SERVER_DIST, "execution-installation", "release-upgrades.js");
@@ -800,7 +804,16 @@ async function waitFor(s, probe, timeoutMs) {
   }
 }
 
+function assertSupportedDevParticipation(s) {
+  if (s.plan.devLifecycleRevision && !existsSync(path.join(s.plan.release, effectiveConfigModule)))
+    throw new InstallerError(
+      "The target release does not support the current Dev participation setting.",
+      "Choose a release that supports optional Dev environments.",
+    );
+}
+
 async function hostStep(s) {
+  assertSupportedDevParticipation(s);
   assertNoInterfaceUpgrade(s);
   const { connectInstallationDaemon } = await modules(s);
   const current = config(s);
@@ -867,6 +880,7 @@ function supersede(s) {
 }
 
 async function coordinatorStep(s) {
+  assertSupportedDevParticipation(s);
   assertNoInterfaceUpgrade(s);
   const port = s.install.plan.ports.coordinator;
   let before = null;
@@ -1302,6 +1316,12 @@ async function coordinatorLifecycleConflict(s) {
  */
 async function followCheck(s) {
   const { plan, install, manager } = s;
+  const participation = await installedDevParticipation(install.plan);
+  if (participation.revision && !existsSync(path.join(plan.release, effectiveConfigModule)))
+    throw new InstallerError(
+      "The selected Host release cannot preserve the Dev participation setting.",
+      "Use a release with optional Dev support before moving the coordinator.",
+    );
   const { paths, services } = install.plan;
   if (realpathSync(paths.hostReleaseLink) !== plan.release)
     throw new InstallerError(
@@ -1492,7 +1512,13 @@ function openUpgradeJournal(plan, context) {
       `${plan.paths.journal} belongs to installation ${existing.installationId}.`,
       "Pass this installation's folder with --root.",
     );
-  if (existing && !existing.completedAt && existing.plan.to.revision === plan.to.revision)
+  if (
+    existing &&
+    !existing.completedAt &&
+    existing.plan.to.revision === plan.to.revision &&
+    existing.plan.devContainer === plan.devContainer &&
+    existing.plan.devLifecycleRevision === plan.devLifecycleRevision
+  )
     return createJournalHandle(plan.paths.journal, existing, context.now);
   const carried = existing && !existing.completedAt ? existing.outputs : {};
   const keep = ["previousHost", "previousCoordinator", "devPreviousImage", "devPreviousRelease"];
@@ -1545,7 +1571,16 @@ export async function applyUpgrade(plan, context, emit) {
   const installJournal = createJournalHandle(install.file, install.data, context.now);
   const release = lockUpgrade(context.root);
   try {
-    return await runUpgrade(plan, context, emit, install, installJournal);
+    const participation = await installedDevParticipation(install.data.plan);
+    if (
+      plan.devContainer !== participation.enabled ||
+      plan.devLifecycleRevision !== participation.revision
+    )
+      throw new InstallerError(
+        "Dev participation changed since this upgrade was planned.",
+        "Plan the upgrade again with the current Dev setting.",
+      );
+    return await runUpgrade(plan, context, emit, install, installJournal, participation.config);
   } finally {
     release();
   }
@@ -1594,11 +1629,12 @@ function lockUpgrade(root) {
   };
 }
 
-async function runUpgrade(plan, context, emit, install, installJournal) {
+async function runUpgrade(plan, context, emit, install, installJournal, effectiveConfig) {
   const journal = openUpgradeJournal(plan, context);
   const state = {
     plan: journal.data.plan,
     install: { plan: install.data.plan, outputs: install.data.outputs },
+    effectiveConfig,
     installJournal,
     context,
     journal,

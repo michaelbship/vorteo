@@ -5,6 +5,8 @@ import type {
   FactoryLeanView,
 } from "../../../../../../plugins/factory/shared/lean";
 
+import type { FactoryQueue } from "../queue";
+
 type IssueLine = FactoryLeanStatus["issues"][number];
 
 const LEAN_TILE_ROLES = [
@@ -54,6 +56,82 @@ export function leanStageBarIssues(lines: readonly IssueLine[]): FactoryQueueIss
       pr: null,
       agents: [],
     }));
+}
+
+type BoardIssue = FactoryQueue["issues"][number];
+
+function boardAgents(
+  runners: LeanRunner[] | undefined,
+  previous: BoardIssue["agents"],
+): BoardIssue["agents"] {
+  if (!runners) return previous;
+  return runners.map((runner) => ({
+    agentId: runner.agentId,
+    serverId: runner.serverId,
+    role: runner.role === "builder" ? "worker" : "reviewer",
+    status: previous.find((agent) => agent.agentId === runner.agentId)?.status ?? "unknown",
+  }));
+}
+
+function boardPull(
+  pr: IssueLine["pr"],
+  previous: BoardIssue["pr"],
+  repository: string,
+): BoardIssue["pr"] {
+  if (!pr) return previous;
+  const checks = pr.checks;
+  return {
+    number: pr.number,
+    headSha: pr.headSha,
+    url: `https://github.com/${repository}/pull/${pr.number}`,
+    checks: checks === "passing" || checks === "failing" || checks === "pending" ? checks : null,
+    reviewDecision: previous?.headSha === pr.headSha ? previous.reviewDecision : null,
+  };
+}
+
+function boardStage(line: IssueLine, old?: BoardIssue) {
+  const stage = QUEUE_STAGES[line.stage] ?? old?.stage ?? "queued";
+  let label: BoardIssue["label"] = "running";
+  if (stage === "blocked") label = "blocked";
+  if (stage === "queued") label = old?.label ?? "ready";
+  return { stage, label };
+}
+
+/** The GitHub queue includes unclaimed issues. The Lean ledger owns runner placement and stage. */
+export function leanBoardQueue(
+  queue: FactoryQueue | null,
+  status: FactoryLeanStatus | null,
+  view: FactoryLeanView | null,
+  repository: string | null,
+  serverId: string,
+): FactoryQueue | null {
+  if (!queue || !repository) return queue;
+  const lines = status?.issues ?? view?.inFlight;
+  if (!lines) return queue;
+  const issues = new Map(queue.issues.map((issue) => [issue.number, issue]));
+  const groups = new Map(
+    leanRunnerGroups(status, view, serverId).map((group) => [group.issue, group.runners]),
+  );
+  for (const line of lines) {
+    if (line.stage === "merged") {
+      issues.delete(line.issue);
+      continue;
+    }
+    const old = issues.get(line.issue);
+    const { stage, label } = boardStage(line, old);
+    const agents = boardAgents(groups.get(line.issue), old?.agents ?? []);
+    issues.set(line.issue, {
+      number: line.issue,
+      title: line.title,
+      url: old?.url ?? `https://github.com/${repository}/issues/${line.issue}`,
+      stage,
+      label,
+      claim: old?.claim,
+      pr: boardPull(line.pr, old?.pr ?? null, repository),
+      agents,
+    });
+  }
+  return { ...queue, issues: [...issues.values()] };
 }
 
 export function leanMachineName(installation: string, machines: FactoryLeanView["machines"]) {

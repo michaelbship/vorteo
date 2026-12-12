@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { QueueItem, QueueOperation, QueueSnapshot } from "@getpaseo/protocol/message-queue";
 import { QueueAttachmentStore } from "./attachments.js";
-import { MessageQueueStore, QueueStoreError } from "./store.js";
+import { MessageQueueStore, QueueStoreError, type QueueMutationOptions } from "./store.js";
 import { QueueDeliveryWorker, type QueueDeliveryPort } from "./delivery.js";
 import type { AgentStreamEvent } from "../agent/agent-sdk-types.js";
 import { answerMessageId } from "../agent/questions/model.js";
@@ -119,16 +119,27 @@ export class MessageQueueService {
     }
   }
 
-  /** The stable operation ID makes a retried answer enqueue at most once. */
+  /**
+   * The stable operation ID makes a retried answer enqueue at most once.
+   * Answered questions jump ahead of ordinary queued messages so an answer that
+   * cannot steer into an active turn runs first as soon as the turn ends.
+   */
   async queueQuestionAnswer(agentId: string, questionId: string, text: string): Promise<void> {
     const id = answerMessageId(questionId);
-    await this.mutate(agentId, {
-      kind: "enqueue",
-      operationId: id,
-      messageId: id,
-      attachments: [],
-      text,
-    });
+    await this.trackQueueMutation(agentId, () =>
+      this.mutateQueued(
+        agentId,
+        {
+          kind: "enqueue",
+          operationId: id,
+          messageId: id,
+          attachments: [],
+          text,
+        },
+        undefined,
+        { insertAtFront: true },
+      ),
+    );
   }
 
   /**
@@ -397,6 +408,7 @@ export class MessageQueueService {
     agentId: string,
     operation: QueueOperation,
     beforeCommit?: () => Promise<void>,
+    options?: QueueMutationOptions,
   ): Promise<QueueSnapshot> {
     await this.initialize();
     const generation = this.stopGenerations.get(agentId) ?? 0;
@@ -406,7 +418,7 @@ export class MessageQueueService {
     try {
       if (operation.kind === "enqueue" || operation.kind === "edit")
         await this.attachments.capture(operation.attachments);
-      snapshot = await this.store.mutate(agentId, operation, beforeCommit);
+      snapshot = await this.store.mutate(agentId, operation, beforeCommit, options);
     } catch (error) {
       releaseSuspension?.();
       this.wake(agentId);

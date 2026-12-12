@@ -128,6 +128,8 @@ export interface DeliveryHostPolicy {
   sensitivePaths: readonly string[];
   releaseRecipeFiles: readonly string[];
   allowSameAccount: boolean;
+  /** Expected provider type for the configured reviewer; defaults to "claude". */
+  reviewerProviderType?: string;
 }
 
 export interface DeliveryHostGateOptions {
@@ -140,6 +142,8 @@ export interface DeliveryHostGateOptions {
   readPrimary?(): Promise<string | null>;
   readRecipeGrant?(): Promise<StoredDeliveryRecipeGrant | null>;
   readCheckoutDigest?(): Promise<string | null>;
+  /** Resolve a configured provider account or type string to its canonical providerType. */
+  resolveProviderType?(provider: string): string | null;
   /** Override only with an authenticated policy reader pinned to the named commit. */
   readPolicy?(commit: string): Promise<DeliveryHostPolicy | null>;
   /** Explicitly trusted installed commit for a project with no successful delivery receipt. */
@@ -273,8 +277,10 @@ function exactLocalReview(ledger: DeliveryLedger, intent: MergeIntent, policy: D
     candidate.approved === true &&
     candidate.sha === head &&
     sameRunner(candidate.reviewer, reviewer);
+  const expectedReviewerType = policy.reviewerProviderType ?? "claude";
   if (
-    reviewer.providerType !== "claude" ||
+    reviewer.providerType !== expectedReviewerType ||
+    lead.agentId === reviewer.agentId ||
     ![verdict, ledger.localVerdicts?.[issue]].every(isBoundVerdict)
   )
     return null;
@@ -359,6 +365,7 @@ function securityPassed(
       builder: local.lead,
       primaryReviewer: local.reviewer,
       binding: security.binding,
+      expectedProviderType: policy.reviewerProviderType ?? "claude",
     }),
   );
 }
@@ -473,10 +480,16 @@ export function createLeanDeliveryHostGate(options: DeliveryHostGateOptions): Re
     if (options.readPolicy) return options.readPolicy(commit);
     const policy = await canonicalSettings(await readCommit(commit));
     if (!policy) return null;
+    const configuredReviewer = policy.providers?.reviewer ?? policy.reviewer?.provider;
+    const reviewerProviderType =
+      configuredReviewer && options.resolveProviderType
+        ? (options.resolveProviderType(configuredReviewer) ?? configuredReviewer)
+        : (configuredReviewer ?? "claude");
     return {
       sensitivePaths: policy.sensitivePaths ?? [],
       releaseRecipeFiles: policy.releaseRecipeFiles ?? [],
       allowSameAccount: policy.review?.allowSameAccount === true,
+      reviewerProviderType,
     };
   }
 

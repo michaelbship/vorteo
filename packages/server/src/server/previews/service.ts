@@ -1,4 +1,5 @@
 import type {
+  ClearArtifactsInput,
   GetPreviewFeedbackInput,
   PreviewAnnotation,
   PreviewGallery,
@@ -6,14 +7,18 @@ import type {
   PreviewVersion,
   PreviewsAction,
   PublishPreviewInput,
+  RemoveArtifactInput,
 } from "@getpaseo/protocol/previews";
 import { PreviewError, previewScope, type PreviewStore } from "./store.js";
+
+type DescribeAgent = (agentId: string) => { title?: string | null; workspaceId?: string } | null;
 
 export interface PreviewsServiceOptions {
   store: PreviewStore;
   /** Hand a message to the authoring thread's durable queue. Absent when the daemon cannot. */
   deliver?: (agentId: string, messageId: string, text: string) => Promise<void>;
-  describeAgent: (agentId: string) => { title?: string; workspaceId?: string } | null;
+  describeAgent: DescribeAgent;
+  describeStoredAgent?: DescribeAgent;
   onChanged: (revision: number) => void;
   /**
    * Render a snapshot to a PNG file, loading nothing outside `allowedPrefix`. Absent or
@@ -79,10 +84,7 @@ export function previewFeedbackMessage(
         `  Scrolled to: x ${Math.round(selection.scroll.x)}, y ${Math.round(selection.scroll.y)}`,
       );
   }
-  lines.push(
-    "",
-    "Call get_preview_feedback to read all ratings, picks and comments on this artifact.",
-  );
+  lines.push("", "Call get_artifact_feedback to read all ratings and comments on this artifact.");
   return lines.join("\n");
 }
 
@@ -109,12 +111,18 @@ export class PreviewsService {
     return gallery;
   }
 
+  private describeAgent(agentId: string) {
+    return (
+      this.options.describeAgent(agentId) ?? this.options.describeStoredAgent?.(agentId) ?? null
+    );
+  }
+
   /**
    * The previews one thread may see: those published in its workspace, or only its own
    * when it has no workspace. Previews are never shown across workspaces.
    */
   private scopeOf(agentId: string): string {
-    const workspaceId = this.options.describeAgent(agentId)?.workspaceId;
+    const workspaceId = this.describeAgent(agentId)?.workspaceId;
     return previewScope({ agentId, ...(workspaceId ? { workspaceId } : {}) });
   }
 
@@ -138,8 +146,80 @@ export class PreviewsService {
     return this.scoped(await this.options.store.gallery(), agentId);
   }
 
+  /** Live preview URL metadata registered across all workspaces on this host. */
+  async globalLiveUrls(): Promise<PreviewGallery> {
+    const gallery = await this.options.store.gallery();
+    return {
+      revision: gallery.revision,
+      versions: gallery.versions.filter(
+        (version) => version.kind === "url" && Boolean(version.liveUrl),
+      ),
+      variantSets: [],
+    };
+  }
+
+  freezeQuestionMedia(
+    sourcePath: string,
+  ): Promise<{ id: string; mimeType: string; sha256: string }> {
+    return this.options.store.freezeQuestionMedia(sourcePath);
+  }
+
+  resolveQuestionMedia(
+    mediaId: string,
+  ): Promise<{ file: string; mimeType: string; sha256: string; identity?: string } | null> {
+    return this.options.store.resolveQuestionMedia(mediaId);
+  }
+
+  removeQuestionMedia(mediaId: string): Promise<void> {
+    return this.options.store.removeQuestionMedia(mediaId);
+  }
+
+  cloneQuestionMedia(
+    mediaId: string,
+  ): Promise<{ id: string; mimeType: string; sha256: string } | null> {
+    return this.options.store.cloneQuestionMedia(mediaId);
+  }
+
+  async removeArtifact(input: RemoveArtifactInput, agentId: string): Promise<{ removed: number }> {
+    if (!input.versionId && !input.lineage && !input.url) {
+      throw new PreviewError(
+        "invalid",
+        "Provide versionId, lineage, or url to remove an artifact.",
+      );
+    }
+    const scope = this.scopeOf(agentId);
+    let removed = 0;
+    if (input.versionId) {
+      const before = await this.galleryFor(agentId);
+      if (!before.versions.some((version) => version.id === input.versionId)) {
+        throw new PreviewError("not_found", "That artifact is not in this workspace.");
+      }
+      await this.options.store.remove(input.versionId);
+      removed += 1;
+    }
+    if (input.lineage) {
+      removed += await this.options.store.removeLineage(scope, input.lineage);
+    }
+    if (input.url) {
+      removed += await this.options.store.removeByUrl(scope, input.url);
+    }
+    if (removed > 0) await this.changed();
+    return { removed };
+  }
+
+  async clearArtifacts(input: ClearArtifactsInput, agentId: string): Promise<{ removed: number }> {
+    const scope = this.scopeOf(agentId);
+    const removed = await this.options.store.clearScope(scope, {
+      agentId: input.scope === "workspace" ? undefined : agentId,
+      olderThanHours: input.olderThanHours,
+      includeLiveUrls: input.includeLiveUrls,
+    });
+    if (removed > 0) await this.changed();
+    return { removed };
+  }
+
   async publish(input: PublishPreviewInput, agentId: string): Promise<PreviewVersion> {
-    const described = this.options.describeAgent(agentId);
+    const described = this.describeAgent(agentId);
     const version = await this.options.store.publish(input, {
       agentId,
       ...(described?.title ? { agentTitle: described.title } : {}),
@@ -229,12 +309,26 @@ export class PreviewsService {
     const store = this.options.store;
     const before = await this.galleryFor(agentId);
     if (action.kind === "ticket") return { gallery: before, ticket: store.mintTicket() };
+    if (action.kind === "clear") {
+      await store.clearScope(this.scopeOf(agentId), {
+        agentId: action.scope === "thread" ? agentId : undefined,
+        olderThanHours: action.olderThanHours,
+        includeLiveUrls: action.includeLiveUrls,
+      });
+      return { gallery: this.scoped(await this.changed(), agentId) };
+    }
+    if (action.kind === "removeLineage") {
+      const removed = await store.removeLineage(this.scopeOf(agentId), action.lineage);
+      if (removed === 0)
+        throw new PreviewError("not_found", "That artifact is not in this workspace.");
+      return { gallery: this.scoped(await this.changed(), agentId) };
+    }
     // An action reaches only what the acting thread's card can show.
     const inScope =
       action.kind === "pick"
         ? before.variantSets.some((set) => set.id === action.variantSetId)
         : before.versions.some((version) => version.id === action.versionId);
-    if (!inScope) throw new PreviewError("not_found", "That preview is not in this workspace.");
+    if (!inScope) throw new PreviewError("not_found", "That artifact is not in this workspace.");
     if (action.kind === "rate") await store.rate(action.versionId, action.rating);
     else if (action.kind === "approve") await store.approve(action.versionId, action.approved);
     else if (action.kind === "pick")

@@ -8,12 +8,29 @@ import type {
   SidebarWorkspacePlacement,
 } from "@/hooks/sidebar-workspaces-view-model";
 
-type FactoryWorkspaceState = Pick<ProjectFactoryState, "serverId" | "projectId" | "state"> & {
+type FactoryWorkspaceState = Pick<
+  ProjectFactoryState,
+  "serverId" | "projectId" | "state" | "mode"
+> & {
   roles: readonly { workspaceId: string | null }[];
 };
 function hasProjectFactory(state: FactoryWorkspaceState): boolean {
   if (state.state === "on" || state.state === "paused") return true;
   return state.state === "unavailable" && state.roles.some((role) => role.workspaceId !== null);
+}
+
+/**
+ * Lean Factory cards render only Lead and Mechanic tiles (not a Crew list), so non-role
+ * standing workspaces stay in the project's Standing section instead of folding into Factory.
+ */
+function foldsStandingIntoFactory(
+  state: FactoryWorkspaceState | undefined,
+  activeStates: readonly FactoryWorkspaceState[],
+  projectHasFactory: boolean,
+): boolean {
+  if (state) return state.mode !== "lean";
+  if (activeStates.length > 0) return activeStates.some((candidate) => candidate.mode !== "lean");
+  return projectHasFactory;
 }
 
 /**
@@ -92,7 +109,8 @@ export function splitFactoryWorkspaces(
     const supported = supportedHosts.get(workspace.serverId) === true;
     const nativeMember =
       supported && entry?.factoryMembership?.installationId.startsWith("project-factory:");
-    const standingMember = projectHasFactory && entry?.standing;
+    const standingMember =
+      foldsStandingIntoFactory(state, activeStates, projectHasFactory) && entry?.standing;
     const systemMechanic =
       !state && projectHasFactory && entry?.systemMembership?.role === "optimization-runner";
     const issueMember = isActiveIssueMember(workspace, entry, activeStates);

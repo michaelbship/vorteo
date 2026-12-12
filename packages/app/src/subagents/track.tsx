@@ -21,7 +21,7 @@ import { Pressable, Text, View } from "react-native";
 import type { AgentAddress } from "@getpaseo/protocol/addresses";
 
 import { useTranslation } from "react-i18next";
-import { BrushCleaning, Archive, Unlink, X } from "lucide-react-native";
+import { BrushCleaning, Archive, ChevronDown, ChevronRight, Unlink, X } from "lucide-react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useProviderIcon } from "@/components/provider-icons";
 import { useHosts } from "@/runtime/host-runtime";
@@ -38,6 +38,7 @@ import {
   useTooltipTouchInteraction,
 } from "@/components/ui/tooltip";
 import { mutedIconColorMapping } from "@/components/ui/icon-button-chrome";
+import { SubagentRowStatusKey } from "./row-status-key";
 import { paneContentToolbarIconSize } from "@/components/ui/pane-content-toolbar";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { isNative, isWeb } from "@/constants/platform";
@@ -53,6 +54,7 @@ import { useSheetPanePage } from "@/screens/workspace/sheet-pane";
 import type { SheetTab } from "@/stores/workspace-layout-store";
 import { isActiveSubagent, type SubagentRow } from "./select";
 import { isFinishedSubagent } from "./archive-finished";
+import { confirmDialog } from "@/utils/confirm-dialog";
 import { useProviderSubagentStore } from "./provider-store";
 import type { ArchiveFinishedStatus } from "./use-archive-finished";
 import {
@@ -60,12 +62,18 @@ import {
   buildSubagentRowDetails,
   buildSubagentRowPresentationData,
   countFinishedSubagents,
+  pageSubagentRows,
+  groupSubagentRows,
+  subagentRowGroup,
+  type SubagentRowGroup,
 } from "./track-presentation";
 
 const ThemedX = withUnistyles(X);
 const ThemedArchive = withUnistyles(Archive);
 const ThemedUnlink = withUnistyles(Unlink);
 const ThemedLoadingSpinner = withUnistyles(LoadingSpinner);
+const ThemedChevronDown = withUnistyles(ChevronDown);
+const ThemedChevronRight = withUnistyles(ChevronRight);
 
 const foregroundColorMapping = (theme: Theme) => ({ color: theme.colors.foreground });
 const foregroundMutedColorMapping = (theme: Theme) => ({
@@ -75,6 +83,10 @@ const foregroundMutedColorMapping = (theme: Theme) => ({
 const inheritedIconColorMapping = isWeb
   ? () => ({ color: "currentColor" })
   : foregroundMutedColorMapping;
+// Finished rows sit one step quieter than working ones, and so do their marks and actions.
+const quietIconColorMapping = isWeb
+  ? () => ({ color: "currentColor" })
+  : (theme: Theme) => ({ color: theme.colors.foregroundExtraMuted });
 
 export interface SubagentsTrackProps {
   inline?: boolean;
@@ -88,7 +100,7 @@ export interface SubagentsTrackProps {
    */
   sheetTabFor?: (row: SubagentRow) => SheetTab | null;
   onArchiveSubagent: (address: AgentAddress) => void;
-  onArchiveFinished?: () => void;
+  onArchiveFinished?: (addresses: readonly AgentAddress[]) => void;
   archiveFinishedStatus?: ArchiveFinishedStatus;
   onDetachSubagent?: (address: AgentAddress) => void;
 }
@@ -124,9 +136,6 @@ export function SubagentsTrack({
 }: SubagentsTrackProps): ReactElement | null {
   const { t } = useTranslation();
   const sheetPanePage = useSheetPanePage();
-  const sheets = rows.map(sheetTabFor);
-  const pages = sheets.flatMap((sheet) => (sheet ? [sheetPanePage(sheet)] : []));
-  const pill = buildSubagentPillPresentation(t, rows);
   if (rows.length === 0 && archiveFinishedStatus.kind === "idle") return null;
 
   const groups = (["paseo", "provider"] as const).map((kind) => (
@@ -153,6 +162,9 @@ export function SubagentsTrack({
   if (inline) {
     return <View style={cardGridGroupStyle}>{groups}</View>;
   }
+  const sheets = rows.map(sheetTabFor);
+  const pages = sheets.flatMap((sheet) => (sheet ? [sheetPanePage(sheet)] : []));
+  const pill = buildSubagentPillPresentation(t, rows);
   return (
     <ComposerTrackPill
       pages={pages}
@@ -186,31 +198,68 @@ function SubagentsGroup({
     kind === "paseo" ? "subagents" : "providerSubagents",
   );
   const toggleExpanded = useCallback(() => setExpanded((value) => !value), [setExpanded]);
+  const [visibleCount, setVisibleCount] = useState(24);
+  const showMore = useCallback(() => setVisibleCount((count) => count + 24), []);
   const status = kind === "paseo" ? archiveFinishedStatus : IDLE_ARCHIVE_FINISHED_STATUS;
-  const clearFinished = useCallback(() => {
+  const archiveCount = countFinishedSubagents(rows);
+  const clearFinished = useCallback(async () => {
     if (kind === "paseo") {
-      onArchiveFinished?.();
+      const addresses = rows.flatMap((row) =>
+        row.kind === "paseo" && isFinishedSubagent(row) ? [{ ...row.address }] : [],
+      );
+      if (
+        addresses.length > 1 &&
+        !(await confirmDialog({
+          title: `Archive ${addresses.length} finished subagents?`,
+          message: "This archives the finished threads belonging to this parent.",
+          confirmLabel: "Archive finished",
+          cancelLabel: t("common.actions.cancel"),
+        }))
+      )
+        return;
+      onArchiveFinished?.(addresses);
       return;
     }
+    const idsByParent = new Map<string, string[]>();
     for (const row of rows) {
       if (row.kind === "provider" && isFinishedSubagent(row)) {
-        useProviderSubagentStore.getState().hideFromTrack(serverId, row.parentAgentId, [row.id]);
+        const ids = idsByParent.get(row.parentAgentId) ?? [];
+        ids.push(row.id);
+        idsByParent.set(row.parentAgentId, ids);
       }
     }
-  }, [kind, onArchiveFinished, rows, serverId]);
+    for (const [parentId, ids] of idsByParent) {
+      useProviderSubagentStore.getState().hideFromTrack(serverId, parentId, ids);
+    }
+  }, [kind, onArchiveFinished, rows, serverId, t]);
   const title = kind === "paseo" ? t("subagents.workersTitle") : t("subagents.providerTitle");
-  const countBadge = useMemo(
-    () => <CountBadge label={String(rows.length)} accessibilityLabel={title} />,
-    [rows.length, title],
-  );
-  const working = rows.some(isActiveSubagent);
+  const groups = useMemo(() => groupSubagentRows(rows), [rows]);
+  const [finishedOpen, setFinishedOpen] = useState(false);
+  const toggleFinished = useCallback(() => setFinishedOpen((value) => !value), []);
+  // Finished over total, the way the Tasks card counts: a bare total cannot say how many are live.
+  // The same rows the fold names, so a failed worker is never counted as finished.
+  const finishedCount = groups.finished.length;
+  const countBadge = useMemo(() => {
+    const total =
+      rows.length === 1
+        ? t("subagents.pillLabelOne")
+        : t("subagents.pillLabelMany", { count: rows.length });
+    return (
+      <CountBadge
+        count={rows.length}
+        label={`${finishedCount} / ${rows.length}`}
+        accessibilityLabel={`${t("subagents.finishedCount", { count: finishedCount })}, ${total}`}
+        testID={`subagents-group-${kind}-count`}
+      />
+    );
+  }, [finishedCount, kind, rows.length, t]);
+  const activeCount = groups.working.filter(isActiveSubagent).length;
   const activityIndicator = useMemo(
-    () => (working ? <SubagentActivityRing count={rows.length} label={title} /> : null),
-    [working, rows.length, title],
+    () => (activeCount > 0 ? <SubagentActivityRing count={activeCount} label={title} /> : null),
+    [activeCount, title],
   );
   if (rows.length === 0 && status.kind === "idle") return null;
   const canClear = kind === "provider" || Boolean(onArchiveFinished);
-  const showClear = canClear && (countFinishedSubagents(rows) > 0 || status.kind !== "idle");
   const header = (
     <>
       <CardDisclosure
@@ -229,29 +278,56 @@ function SubagentsGroup({
         >
           {kind === "paseo" ? t("subagents.workersInfo") : t("subagents.providerInfo")}
         </TaskCardInfo>
-        {showClear ? (
+        {canClear ? (
           <ArchiveFinishedRow
             inline
+            eligibleCount={archiveCount}
             status={status}
-            disabled={status.kind === "archiving"}
+            disabled={status.kind === "archiving" || archiveCount === 0}
             onPress={clearFinished}
           />
         ) : null}
       </TaskCardActions>
     </>
   );
+  const renderRow = (row: SubagentRow) => (
+    <SubagentsTrackRow
+      key={row.kind === "paseo" ? `row:${row.address.serverId}:${row.id}` : `row:${row.id}`}
+      inline={inline}
+      row={row}
+      serverId={serverId}
+      sheetTabId={inline ? null : (rowActions.sheetTabFor?.(row)?.tab.tabId ?? null)}
+      {...rowActions}
+    />
+  );
+  // Ordered by what the reader would do about a row: act on it, watch it, or ignore it.
+  const page = pageSubagentRows(groups, visibleCount, finishedOpen);
+  // Keep all visible worker rows in one keyed list as they move between groups.
   const body = expanded ? (
     <View>
-      {rows.map((row) => (
-        <SubagentsTrackRow
-          key={row.kind === "paseo" ? `${row.address.serverId}:${row.id}` : row.id}
+      {[
+        ...page.live.map(renderRow),
+        page.showFold && (
+          <FinishedFoldRow
+            key="finished-fold"
+            inline={inline}
+            count={groups.finished.length}
+            expanded={finishedOpen}
+            onPress={toggleFinished}
+          />
+        ),
+        ...page.finished.map(renderRow),
+      ]}
+      {page.remaining > 0 && (
+        <ComposerTrackRow
+          accessibilityLabel="Show more subagents"
+          onPress={showMore}
+          closeOnSelect={false}
           inline={inline}
-          row={row}
-          serverId={serverId}
-          sheetTabId={inline ? null : (rowActions.sheetTabFor?.(row)?.tab.tabId ?? null)}
-          {...rowActions}
-        />
-      ))}
+        >
+          <Text style={styles.rowLabel}>Show more ({page.remaining})</Text>
+        </ComposerTrackRow>
+      )}
     </View>
   ) : null;
   return (
@@ -269,6 +345,50 @@ function SubagentsGroup({
         </>
       )}
     </View>
+  );
+}
+
+/**
+ * The line finished rows fold behind while something is still live. It is a row, not a divider:
+ * it sits on the same rail and opens the rows in place.
+ */
+function FinishedFoldRow({
+  inline,
+  count,
+  expanded,
+  onPress,
+}: {
+  inline?: boolean;
+  count: number;
+  expanded: boolean;
+  onPress: () => void;
+}): ReactElement {
+  const { t } = useTranslation();
+  const label = t("subagents.finishedCount", { count });
+  const Chevron = expanded ? ThemedChevronDown : ThemedChevronRight;
+  const chevron = <Chevron size={ROW_ICON_SIZE} uniProps={quietIconColorMapping} />;
+  return (
+    <ComposerTrackRow
+      accessibilityLabel={label}
+      expanded={expanded}
+      inline={inline}
+      // The rows it reveals land inside the panel, so choosing it keeps the panel open.
+      closeOnSelect={false}
+      testID="subagents-track-finished-fold"
+      onPress={onPress}
+    >
+      {inline ? (
+        <TaskCardRowIcon style={styles.quietIconColor}>{chevron}</TaskCardRowIcon>
+      ) : (
+        <View style={styles.quietIconColor}>{chevron}</View>
+      )}
+      <Text
+        style={[styles.rowLabel, inline && taskCardStyles.rowText, styles.labelFinished]}
+        numberOfLines={1}
+      >
+        {label}
+      </Text>
+    </ComposerTrackRow>
   );
 }
 
@@ -296,11 +416,13 @@ function SubagentActivityRing({ count, label }: { count: number; label: string }
  */
 export function ArchiveFinishedRow({
   inline,
+  eligibleCount,
   status,
   disabled,
   onPress,
 }: {
   inline?: boolean;
+  eligibleCount: number;
   status: ArchiveFinishedStatus;
   disabled: boolean;
   onPress: () => void;
@@ -343,7 +465,7 @@ export function ArchiveFinishedRow({
     [inline, status, t],
   );
 
-  let actionLabel = t("subagents.archiveFinishedAction");
+  let actionLabel = `${t("subagents.archiveFinishedAction")} (${eligibleCount})`;
   if (status.kind === "archiving")
     actionLabel = `Clearing ${status.completedCount}/${status.totalCount}`;
   if (status.kind === "failed") actionLabel = "Retry cleanup";
@@ -354,7 +476,6 @@ export function ArchiveFinishedRow({
         disabled={disabled}
         loading={status.kind === "archiving"}
         testID="subagents-track-archive-finished"
-        iconOnly
         leftIcon={BrushCleaning}
         tooltipDescription={`${actionLabel}. Clears finished sub-agents from this track. Running sub-agents remain.`}
         accessibilityLabel={
@@ -362,7 +483,9 @@ export function ArchiveFinishedRow({
             ? "Retry clearing finished"
             : t("subagents.archiveFinishedAction")
         }
-      />
+      >
+        {actionLabel}
+      </TaskCardAction>
     );
   }
 
@@ -418,6 +541,7 @@ export function SubagentsTrackRow({
   const displayLabel =
     presentation.titleState === "loading" ? t("common.states.loading") : presentation.label;
   const details = buildSubagentRowDetails(t, row);
+  const group = subagentRowGroup(row);
   const [detailsOpen, setDetailsOpen] = useState(false);
   // On touch, the first tap on a row shows its details and the next tap opens it. Native
   // tooltips dismiss through a modal that swallows that next tap, so the reveal outlives it.
@@ -464,6 +588,7 @@ export function SubagentsTrackRow({
   const canArchive = row.kind === "paseo" || isFinishedSubagent(row);
   const canDetach = row.kind === "paseo" && Boolean(onDetachSubagent);
   const detailsText = details.join("\n");
+  const statusKey = useMemo(() => <SubagentRowStatusKey row={row} />, [row]);
 
   const renderRow = useCallback(
     // On web the status knockout follows the row's CSS hover fill through ROW_SURFACE_VAR, so
@@ -473,84 +598,96 @@ export function SubagentsTrackRow({
       const icon = (
         <WorkspaceTabIcon
           presentation={presentation}
+          active={group === "needsYou"}
+          iconColor={group === "finished" ? styles.finishedTone.color : undefined}
           backdrop={pressed && !inline ? "surface2" : "surface1"}
         />
       );
       return (
-        <>
+        <Tooltip
+          open={detailsOpen}
+          onOpenChange={changeDetailsOpen}
+          delayDuration={250}
+          enabledOnDesktop
+          enabledOnMobile
+        >
           {/* The status icon and title reveal everything the row no longer prints. */}
-          <Tooltip
-            open={detailsOpen}
-            onOpenChange={changeDetailsOpen}
-            delayDuration={250}
-            enabledOnDesktop
-            enabledOnMobile
-          >
-            <TooltipTrigger asChild>
-              <View
-                style={[styles.rowMain, inline && styles.rowMainInline]}
-                testID={`subagents-track-details-${row.id}`}
+          <TooltipTrigger asChild>
+            <View
+              style={[styles.rowMain, inline && styles.rowMainInline]}
+              testID={`subagents-track-details-${row.id}`}
+            >
+              {inline ? (
+                <TaskCardRowIcon testID={`subagents-track-icon-${row.id}`}>{icon}</TaskCardRowIcon>
+              ) : (
+                icon
+              )}
+              <Text
+                style={[styles.rowLabel, inline && taskCardStyles.rowText, labelStyleFor(group)]}
+                numberOfLines={1}
+                testID={`subagents-track-label-${row.id}`}
               >
-                {inline ? (
-                  <TaskCardRowIcon testID={`subagents-track-icon-${row.id}`}>
-                    {icon}
-                  </TaskCardRowIcon>
-                ) : (
-                  icon
-                )}
+                {displayLabel}
+              </Text>
+              {remoteHostLabel ? (
                 <Text
-                  style={[styles.rowLabel, inline && taskCardStyles.rowText]}
+                  style={styles.rowTrailing}
                   numberOfLines={1}
-                  testID={`subagents-track-label-${row.id}`}
+                  testID={`subagents-track-host-${row.id}`}
                 >
-                  {displayLabel}
+                  {remoteHostLabel}
                 </Text>
-                {remoteHostLabel ? (
-                  <Text
-                    style={styles.rowTrailing}
-                    numberOfLines={1}
-                    testID={`subagents-track-host-${row.id}`}
-                  >
-                    {remoteHostLabel}
-                  </Text>
-                ) : null}
-              </View>
-            </TooltipTrigger>
-            <TooltipContent maxWidth={440} testID={`subagents-track-tooltip-${row.id}`}>
-              <TooltipText label={displayLabel} description={detailsText || undefined} />
-            </TooltipContent>
-          </Tooltip>
-          {canArchive ? (
-            <SubagentRowActions
-              compact={isCompact}
-              inline={inline}
-              rowId={row.id}
-              displayLabel={displayLabel}
-              revealOnHover={!actionsAlwaysVisible}
-              onDetachPress={canDetach ? handleDetachPress : undefined}
-              onArchivePress={handleArchivePress}
-              providerNative={row.kind === "provider"}
-            />
-          ) : null}
-        </>
+              ) : null}
+            </View>
+          </TooltipTrigger>
+          <TooltipContent maxWidth={440} testID={`subagents-track-tooltip-${row.id}`}>
+            <TooltipText label={displayLabel} description={detailsText || undefined} />
+            {statusKey}
+          </TooltipContent>
+        </Tooltip>
       );
     },
     [
       inline,
-      actionsAlwaysVisible,
       changeDetailsOpen,
       detailsOpen,
       detailsText,
       displayLabel,
-      handleArchivePress,
-      handleDetachPress,
-      canArchive,
-      canDetach,
+      group,
       presentation,
       remoteHostLabel,
       row.id,
-      row.kind,
+      statusKey,
+    ],
+  );
+
+  const trailingActions = useMemo(
+    () =>
+      canArchive ? (
+        <SubagentRowActions
+          compact={isCompact}
+          inline={inline}
+          rowId={row.id}
+          displayLabel={displayLabel}
+          revealOnHover={!actionsAlwaysVisible}
+          quiet={group === "finished"}
+          onDetachPress={canDetach ? handleDetachPress : undefined}
+          onArchivePress={handleArchivePress}
+          providerNative={row.kind === "provider"}
+        />
+      ) : undefined,
+    [
+      actionsAlwaysVisible,
+      canArchive,
+      canDetach,
+      displayLabel,
+      group,
+      handleArchivePress,
+      handleDetachPress,
+      inline,
       isCompact,
+      row.id,
+      row.kind,
     ],
   );
 
@@ -564,6 +701,7 @@ export function SubagentsTrackRow({
       testID={`subagents-track-row-${row.id}`}
       opensPage={sheetTabId ?? undefined}
       onPress={handlePress}
+      trailing={trailingActions}
     >
       {renderRow}
     </ComposerTrackRow>
@@ -578,6 +716,7 @@ function SubagentRowActions({
   displayLabel,
   compact,
   revealOnHover,
+  quiet,
   onDetachPress,
   onArchivePress,
   providerNative,
@@ -588,6 +727,8 @@ function SubagentRowActions({
   compact: boolean;
   /** Keep the actions invisible until the row is hovered or focused. */
   revealOnHover: boolean;
+  /** Rest one step dimmer, for a finished row. */
+  quiet: boolean;
   onDetachPress?: () => void;
   onArchivePress: () => void;
   providerNative: boolean;
@@ -605,6 +746,7 @@ function SubagentRowActions({
           accessibilityLabel={t("subagents.detachAction", { label: displayLabel })}
           tooltipLabel={t("subagents.detachTooltip")}
           inline={inline}
+          quiet={quiet}
           icon="detach"
           onPress={onDetachPress}
           testID={`subagents-track-detach-${rowId}`}
@@ -622,6 +764,7 @@ function SubagentRowActions({
           providerNative ? t("subagents.dismissTooltip") : t("subagents.archiveTooltip")
         }
         inline={inline}
+        quiet={quiet}
         icon={providerNative ? "dismiss" : "archive"}
         onPress={onArchivePress}
         testID={`subagents-track-archive-${rowId}`}
@@ -638,9 +781,11 @@ function renderSubagentActionIcon(
   icon: SubagentActionIcon,
   pressed: boolean,
   size: number,
+  quiet: boolean,
 ): ReactElement {
   // Hover brightens through the button's CSS color (`actionButton`); press stays in JS.
-  const uniProps = pressed ? foregroundColorMapping : inheritedIconColorMapping;
+  const restMapping = quiet ? quietIconColorMapping : inheritedIconColorMapping;
+  const uniProps = pressed ? foregroundColorMapping : restMapping;
   if (icon === "dismiss") return <ThemedX size={size} uniProps={uniProps} />;
   if (icon === "detach") {
     return <ThemedUnlink size={size} uniProps={uniProps} />;
@@ -654,11 +799,13 @@ function SubagentActionButton({
   testID,
   tooltipLabel,
   icon,
+  quiet,
   onPress,
 }: {
   accessibilityLabel: string;
   tooltipLabel: string;
   inline?: boolean;
+  quiet: boolean;
   icon: SubagentActionIcon;
   onPress: () => void;
   testID: string;
@@ -674,10 +821,13 @@ function SubagentActionButton({
           accessibilityLabel={accessibilityLabel}
           testID={testID}
           onPress={onPress}
-          style={[styles.actionButton, inline ? rowActionStyle : touch && styles.touchAction]}
+          style={[
+            quiet ? styles.actionButtonQuiet : styles.actionButton,
+            inline ? rowActionStyle : touch && styles.touchAction,
+          ]}
           hitSlop={inline ? undefined : 8}
         >
-          {({ pressed }) => renderSubagentActionIcon(icon, pressed, ROW_ICON_SIZE)}
+          {({ pressed }) => renderSubagentActionIcon(icon, pressed, ROW_ICON_SIZE, quiet)}
         </Pressable>
       </TooltipTrigger>
       <TooltipContent side="top" align="center" offset={8}>
@@ -711,6 +861,20 @@ const styles = StyleSheet.create((theme) => ({
     fontSize: theme.fontSize.base,
     color: theme.colors.foreground,
   },
+  // Three levels, one per group: bright asks for you, normal is working, quiet is finished. A
+  // finished row lifts back to normal under the pointer, because it is still a link.
+  labelNeedsYou: { color: theme.colors.foreground },
+  labelWorking: { color: theme.colors.foregroundMuted },
+  labelFinished: {
+    color: theme.colors.foregroundExtraMuted,
+    ...groupHoverStyle(COMPOSER_TRACK_ROW_HOVER_GROUP, { color: theme.colors.foregroundMuted }),
+  },
+  finishedTone: { color: theme.colors.foregroundExtraMuted },
+  quietIconColor: groupHoverStyle(
+    COMPOSER_TRACK_ROW_HOVER_GROUP,
+    { color: theme.colors.foregroundMuted },
+    { color: theme.colors.foregroundExtraMuted },
+  ),
   // Title over facts. The facts sit under the title rather than beside it, so a long task name
   // keeps the row's full width and neither line truncates the other.
   rowText: {
@@ -754,6 +918,12 @@ const styles = StyleSheet.create((theme) => ({
     justifyContent: "center",
     ...hoverStyle({ color: theme.colors.foreground }, { color: theme.colors.foregroundMuted }),
   },
+  actionButtonQuiet: {
+    padding: theme.spacing[1],
+    alignItems: "center",
+    justifyContent: "center",
+    ...hoverStyle({ color: theme.colors.foreground }, { color: theme.colors.foregroundExtraMuted }),
+  },
   tooltipText: {
     fontSize: theme.fontSize.sm,
     color: theme.colors.foreground,
@@ -770,3 +940,9 @@ const styles = StyleSheet.create((theme) => ({
 }));
 
 const HEADING_ICON = <TaskCardIcon kind="subagents" />;
+
+/** Read during render, so the colour follows the active theme. */
+function labelStyleFor(group: SubagentRowGroup) {
+  if (group === "needsYou") return styles.labelNeedsYou;
+  return group === "working" ? styles.labelWorking : styles.labelFinished;
+}

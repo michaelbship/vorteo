@@ -1,4 +1,4 @@
-import React, { memo, useCallback, useRef, type ReactNode } from "react";
+import React, { memo, useCallback, useEffect, useRef, type ReactNode } from "react";
 import { ScrollView } from "@/components/ui/scroll-view";
 import { Wrench } from "lucide-react-native";
 import { StyleSheet } from "react-native-unistyles";
@@ -8,6 +8,7 @@ import { useIsCompactFormFactor } from "@/constants/layout";
 import { useOverviewSummaryLabel } from "./label";
 import type { OverviewToolCallGroup } from "./model";
 import { OverviewToolCallGroupSheet } from "./sheet";
+import { useStickToBottomScroll } from "./stick-to-bottom";
 
 interface OverviewGroupProps {
   group: OverviewToolCallGroup;
@@ -29,9 +30,13 @@ export const OverviewToolCallGroupView = memo(function OverviewToolCallGroupView
   const scrollRef = useRef<ScrollView>(null);
   const isCompact = useIsCompactFormFactor();
   const aggregateSummary = useOverviewSummaryLabel(group.summary);
-  const scrollToLatest = useCallback(() => {
-    scrollRef.current?.scrollToEnd({ animated: false });
-  }, []);
+  const { handleScroll, handleContentSizeChange, resetStickToBottom } =
+    useStickToBottomScroll(scrollRef);
+  useEffect(() => {
+    if (!expanded) {
+      resetStickToBottom();
+    }
+  }, [expanded, resetStickToBottom]);
   const toggle = useCallback(() => {
     onExpandedChange(group.run.id, !expanded);
   }, [expanded, group.run.id, onExpandedChange]);
@@ -46,12 +51,14 @@ export const OverviewToolCallGroupView = memo(function OverviewToolCallGroupView
         contentContainerStyle={styles.content}
         nestedScrollEnabled
         showsVerticalScrollIndicator
-        onContentSizeChange={scrollToLatest}
+        scrollEventThrottle={16}
+        onScroll={handleScroll}
+        onContentSizeChange={handleContentSizeChange}
       >
         <IndentRail>{children}</IndentRail>
       </ScrollView>
     ),
-    [children, scrollToLatest],
+    [children, handleContentSizeChange, handleScroll],
   );
 
   if (isCompact) {

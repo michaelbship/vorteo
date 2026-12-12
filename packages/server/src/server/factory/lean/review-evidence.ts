@@ -594,6 +594,8 @@ interface SecurityReviewContext {
   builder: RunnerRef;
   primaryReviewer: RunnerRef;
   binding: SecurityReviewBinding;
+  /** Expected provider type for the dedicated security reviewer; defaults to "claude". */
+  expectedProviderType?: string;
 }
 
 export interface SecurityReviewEvidence {
@@ -619,11 +621,12 @@ const securityReply = z.strictObject({
 function securityBindingValid(context: SecurityReviewContext): boolean {
   const { issue, headSha, builder, primaryReviewer, binding } = context;
   const { runner, selection } = binding;
+  const expectedProviderType = context.expectedProviderType ?? "claude";
   const local =
     binding.purpose === "security-review" &&
     binding.issue === issue &&
     binding.headSha === headSha &&
-    runner.providerType === "claude";
+    runner.providerType === expectedProviderType;
   if (
     !local ||
     !hasKnownReviewAccounts(builder, runner) ||

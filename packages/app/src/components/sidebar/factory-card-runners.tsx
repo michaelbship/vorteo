@@ -316,6 +316,14 @@ const RunnerRow = memo(function RunnerRow({
 
 function RunnerTooltip({ issue }: { issue: RunnerIssue }) {
   const { t } = useTranslation();
+  const track = factoryRunnerTrack(issue);
+  const stage = t(`projectFactory.stages.${issue.stage}`);
+  const statusLabel = track.step
+    ? t(track.danger ? "sidebar.factoryCard.trackDanger" : "sidebar.factoryCard.trackCurrent", {
+        step: t(`sidebar.factoryCard.steps.${track.step}`),
+        stage,
+      })
+    : stage;
   const lines: string[] = issue.tag ? [issue.tag] : [];
   if (issue.pr) {
     lines.push(
@@ -337,10 +345,24 @@ function RunnerTooltip({ issue }: { issue: RunnerIssue }) {
   }
   if (issue.agents.length === 0) lines.push(t("sidebar.factoryCard.noAgents"));
   return (
-    <TooltipText
-      label={t("sidebar.factoryCard.issue", { number: issue.number, title: issue.title })}
-      description={lines.join("\n")}
-    />
+    <View style={styles.runnerTooltip}>
+      <TooltipText
+        label={t("sidebar.factoryCard.issue", { number: issue.number, title: issue.title })}
+        description={lines.join("\n")}
+      />
+      <View style={styles.runnerTooltipIconRow}>
+        <View style={styles.runnerTooltipIconSlot}>
+          {track.danger ? (
+            <ThemedCircleAlert size={12} uniProps={dangerColor} />
+          ) : (
+            <View style={styles.runnerTooltipRing}>
+              <StatusRing variant="task" tempo="calm" />
+            </View>
+          )}
+        </View>
+        <Text style={styles.runnerTooltipIconLabel}>{statusLabel}</Text>
+      </View>
+    </View>
   );
 }
 
@@ -414,4 +436,13 @@ const styles = StyleSheet.create((theme) => ({
   current: { backgroundColor: theme.colors.accent },
   danger: { backgroundColor: theme.colors.statusDanger },
   pending: { backgroundColor: theme.colors.border },
+  runnerTooltip: { gap: theme.spacing[1.5] },
+  runnerTooltipIconRow: { flexDirection: "row", alignItems: "center", gap: theme.spacing[1.5] },
+  runnerTooltipIconSlot: { width: 16, height: 16, alignItems: "center", justifyContent: "center" },
+  runnerTooltipRing: { transform: [{ scale: 0.65 }] },
+  runnerTooltipIconLabel: {
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.sm,
+    flexShrink: 1,
+  },
 }));

@@ -1,3 +1,4 @@
+import { requiredDevParticipationModule } from "./effective-installation-config.js";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
@@ -37,6 +38,10 @@ import { createServiceControl, managedServices } from "./service-control.js";
 
 const COORDINATOR_READY_TIMEOUT_MS = 120_000;
 const BUILD_TIMEOUT_MS = 60 * 60_000;
+/** Grace window for buffered stdout to finish after the direct child exits before killing orphans. */
+const EXIT_DRAIN_GRACE_MS = 5_000;
+/** Grace window after SIGTERM before escalating to SIGKILL on cancel/timeout. */
+const STOP_KILL_GRACE_MS = 5_000;
 /** Lab releases kept beyond the selected and previous ones. */
 const KEEP_NEWEST_LAB_RELEASES = 3;
 const LAB_RELEASE = /^lab-\d{8}T\d{6}Z-[0-9a-f]{8}$/;
@@ -102,12 +107,24 @@ async function stopRecordedBuild(pidFile: string): Promise<void> {
   await rm(pidFile, { force: true });
 }
 
+function signalProcessGroup(child: ReturnType<typeof spawn>, signal: NodeJS.Signals): void {
+  if (!child.pid) return;
+  try {
+    if (process.platform === "win32") child.kill(signal);
+    else process.kill(-child.pid, signal);
+  } catch {
+    /* already gone */
+  }
+}
+
 /**
  * Runs one command in its own process group with output appended to `log` and its PID in
- * `pidFile`. Abort and timeout stop the whole group, so npm's children stop with it.
+ * `pidFile`. Abort and timeout stop the whole group, so npm's children stop with it; an
+ * exited leader with an orphan grandchild holding stdout open drains briefly, kills the
+ * remaining group, and always settles instead of wedging the build step.
  * Resolves with standard output.
  */
-async function runLogged(input: {
+export async function runLogged(input: {
   command: string;
   args: string[];
   cwd: string;
@@ -115,6 +132,9 @@ async function runLogged(input: {
   log: string;
   pidFile: string;
   signal: AbortSignal;
+  timeoutMs?: number;
+  exitDrainGraceMs?: number;
+  stopKillGraceMs?: number;
 }): Promise<string> {
   if (input.signal.aborted) throw new Error("Cancelled");
   const log = await open(input.log, "a", 0o600);
@@ -130,16 +150,9 @@ async function runLogged(input: {
     await log.close();
   }
   if (child.pid) await writeFile(input.pidFile, `${child.pid}\n`, { mode: 0o600 });
-  const stop = () => {
-    if (child.pid && child.exitCode === null)
-      try {
-        process.kill(-child.pid, "SIGTERM");
-      } catch {
-        /* already gone */
-      }
-  };
-  const timer = setTimeout(stop, BUILD_TIMEOUT_MS);
-  input.signal.addEventListener("abort", stop, { once: true });
+  const timeoutMs = input.timeoutMs ?? BUILD_TIMEOUT_MS;
+  const exitDrainGraceMs = input.exitDrainGraceMs ?? EXIT_DRAIN_GRACE_MS;
+  const stopKillGraceMs = input.stopKillGraceMs ?? STOP_KILL_GRACE_MS;
   let output = "";
   child.stdout?.on("data", (chunk: Buffer) => {
     output += chunk.toString();
@@ -148,17 +161,53 @@ async function runLogged(input: {
   const exit = await new Promise<{ code: number | null; signal: string | null; error?: Error }>(
     (resolve) => {
       let settled = false;
+      let killTimer: ReturnType<typeof setTimeout> | null = null;
+      let drainTimer: ReturnType<typeof setTimeout> | null = null;
+      let exited: { code: number | null; signal: string | null } | null = null;
       const settle = (value: { code: number | null; signal: string | null; error?: Error }) => {
         if (settled) return;
         settled = true;
+        clearTimeout(timer);
+        if (killTimer) clearTimeout(killTimer);
+        if (drainTimer) clearTimeout(drainTimer);
+        input.signal.removeEventListener("abort", stop);
         resolve(value);
       };
+      const forceClose = (fallback: { code: number | null; signal: string | null }) => {
+        signalProcessGroup(child, "SIGKILL");
+        child.stdout?.destroy();
+        settle(exited ?? fallback);
+      };
+      const stop = () => {
+        signalProcessGroup(child, "SIGTERM");
+        if (!killTimer) {
+          killTimer = setTimeout(
+            () => forceClose({ code: null, signal: "SIGKILL" }),
+            stopKillGraceMs,
+          );
+        }
+      };
+      const timer = setTimeout(stop, timeoutMs);
+      input.signal.addEventListener("abort", stop, { once: true });
       child.on("error", (error) => settle({ code: null, signal: null, error }));
+      child.on("exit", (code, signal) => {
+        exited = { code, signal };
+        if (!drainTimer) {
+          drainTimer = setTimeout(() => {
+            signalProcessGroup(child, "SIGTERM");
+            child.stdout?.destroy();
+            const orphanKill = setTimeout(
+              () => signalProcessGroup(child, "SIGKILL"),
+              stopKillGraceMs,
+            );
+            orphanKill.unref();
+            settle({ code, signal });
+          }, exitDrainGraceMs);
+        }
+      });
       child.on("close", (code, signal) => settle({ code, signal }));
     },
   );
-  clearTimeout(timer);
-  input.signal.removeEventListener("abort", stop);
   await rm(input.pidFile, { force: true });
   await writeFile(input.log, output, { flag: "a" }).catch(() => undefined);
   if (exit.error) throw exit.error;
@@ -393,6 +442,11 @@ export function createLabSelfUpdateRuntime(input: {
         throw new Error("The installed coordinator release has no static interface to keep.");
       await rm(web, { recursive: true, force: true });
       await clone(currentWeb, web, "web-ui.log");
+      const participationModule = requiredDevParticipationModule(config, release);
+      if (participationModule && !(await exists(participationModule)))
+        throw new Error(
+          "The candidate release does not support the current Dev participation setting.",
+        );
       for (const file of [SUPERVISOR_ENTRYPOINT, COORDINATOR_ENTRYPOINT])
         if (!(await exists(path.join(release, file))))
           throw new Error(`The build did not produce ${file}.`);

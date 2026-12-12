@@ -1,4 +1,8 @@
-import { ActionFooter } from "@/components/ui/action-footer";
+import {
+  ActionFooter,
+  ActionFooterLeading,
+  ActionFooterTrailing,
+} from "@/components/ui/action-footer";
 import React, { useCallback, useMemo } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
@@ -176,58 +180,62 @@ export function ResetDialogActions(props: ResetDialogProps) {
   const canRepair = result && Boolean(flow.result?.refreshError);
   return (
     <ActionFooter style={styles.actions}>
-      {reviewing ? (
-        <Button
-          variant="ghost"
-          onPress={props.onBack}
-          disabled={flow.busy}
-          style={styles.touchTarget}
-        >
-          Back
-        </Button>
-      ) : (
-        <Button
-          variant="ghost"
-          onPress={props.onClose}
-          disabled={flow.busy}
-          style={styles.touchTarget}
-        >
-          Close
-        </Button>
-      )}
-      {flow.stage === "browse" ? (
-        <Button
-          variant="ghost"
-          onPress={props.onRefresh}
-          disabled={flow.busy || !props.connected}
-          style={styles.touchTarget}
-        >
-          Refresh
-        </Button>
-      ) : null}
-      {!result ? (
-        <Button
-          variant="default"
-          onPress={props.onAct}
-          disabled={flow.busy || !props.enabled}
-          loading={flow.busy}
-          style={styles.touchTarget}
-          testID="provider-reset-action"
-        >
-          {action}
-        </Button>
-      ) : null}
-      {canRepair ? (
-        <Button
-          variant="default"
-          onPress={props.onAct}
-          disabled={flow.busy || !props.connected}
-          loading={flow.busy}
-          style={styles.touchTarget}
-        >
-          Retry result recovery
-        </Button>
-      ) : null}
+      <ActionFooterLeading>
+        {reviewing ? (
+          <Button
+            variant="ghost"
+            onPress={props.onBack}
+            disabled={flow.busy}
+            style={styles.touchTarget}
+          >
+            Back
+          </Button>
+        ) : (
+          <Button
+            variant="ghost"
+            onPress={props.onClose}
+            disabled={flow.busy}
+            style={styles.touchTarget}
+          >
+            Close
+          </Button>
+        )}
+      </ActionFooterLeading>
+      <ActionFooterTrailing>
+        {flow.stage === "browse" ? (
+          <Button
+            variant="ghost"
+            onPress={props.onRefresh}
+            disabled={flow.busy || !props.connected}
+            style={styles.touchTarget}
+          >
+            Refresh
+          </Button>
+        ) : null}
+        {!result ? (
+          <Button
+            variant="default"
+            onPress={props.onAct}
+            disabled={flow.busy || !props.enabled}
+            loading={flow.busy}
+            style={styles.touchTarget}
+            testID="provider-reset-action"
+          >
+            {action}
+          </Button>
+        ) : null}
+        {canRepair ? (
+          <Button
+            variant="default"
+            onPress={props.onAct}
+            disabled={flow.busy || !props.connected}
+            loading={flow.busy}
+            style={styles.touchTarget}
+          >
+            Retry result recovery
+          </Button>
+        ) : null}
+      </ActionFooterTrailing>
     </ActionFooter>
   );
 }

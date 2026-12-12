@@ -10,6 +10,7 @@ import { LegacyQueueImport } from "@/message-queue/legacy-import";
 
 import { splitComposerAttachmentsForSubmit } from "@/composer/attachments/submit";
 import { useMobileComposerLayout, MOBILE_COMPOSER_MARGIN } from "./mobile-layout";
+import { useVortonTouch } from "@/vorton-touch";
 import { GoalBar } from "@/goals/goal-bar";
 import { GoalDetails } from "@/goals/goal-details";
 import { useAgentGoal } from "@/goals/use-agent-goal";
@@ -207,8 +208,8 @@ const EMPTY_ATTACHMENT_SCOPE_KEYS: readonly string[] = [];
 function noop() {}
 const noopCallback = () => {};
 
-function resolveComposerButtonIconSize(): number {
-  return isWeb ? ICON_SIZE.md : ICON_SIZE.lg;
+function resolveComposerButtonIconSize(touch: boolean): number {
+  return touch || !isWeb ? ICON_SIZE.lg : ICON_SIZE.md;
 }
 
 function resolveIsComposerLocked(
@@ -272,22 +273,34 @@ function resolveCheckoutRemoteUrl(
   return checkoutStatus?.remoteUrl ?? null;
 }
 
-function buildCancelButtonStyle(isConnected: boolean, isCancellingAgent: boolean): object[] {
+function buildCancelButtonStyle(
+  isConnected: boolean,
+  isCancellingAgent: boolean,
+  touch: boolean,
+): object[] {
   const disabled = !isConnected || isCancellingAgent ? styles.buttonDisabled : undefined;
-  return [styles.cancelButton, disabled].filter((value): value is object => Boolean(value));
+  return [styles.cancelButton, touch ? styles.touchActionButton : undefined, disabled].filter(
+    (value): value is object => Boolean(value),
+  );
 }
 
 function buildRealtimeVoiceButtonStyle(
   voiceButtonDisabled: boolean,
   reserveLeadingSpace: boolean,
+  touch: boolean,
 ): object[] {
   // Browser-owned hover; a disabled button keeps its rest look.
   const hoveredStyle = voiceButtonDisabled ? styles.iconButtonRest : styles.iconButtonHoverable;
   const disabledStyle = voiceButtonDisabled ? styles.buttonDisabled : undefined;
-  const reserveStyle = reserveLeadingSpace ? styles.realtimeVoiceButtonCompactReserve : undefined;
-  return [styles.realtimeVoiceButton, reserveStyle, hoveredStyle, disabledStyle].filter(
-    (value): value is object => Boolean(value),
-  );
+  const reserveStyle =
+    !touch && reserveLeadingSpace ? styles.realtimeVoiceButtonCompactReserve : undefined;
+  return [
+    styles.realtimeVoiceButton,
+    touch ? styles.touchActionButton : undefined,
+    reserveStyle,
+    hoveredStyle,
+    disabledStyle,
+  ].filter((value): value is object => Boolean(value));
 }
 
 function buildAgentStateSelector(serverId: string, agentId: string) {
@@ -867,8 +880,10 @@ interface ComposerProps {
   serverId: string;
   workspaceId?: string | null;
   isPaneFocused: boolean;
-  onSubmitMessage?: (payload: MessagePayload) => Promise<void>;
-  onSubmitGoal?: (payload: MessagePayload) => Promise<void>;
+  onSubmitMessage?: (payload: MessagePayload) => Promise<void | "deferred">;
+  /** External destinations must use the same editor text, attachment selection and upload gate. */
+  draftSubmissionRef?: React.Ref<() => MessagePayload | null>;
+  onSubmitGoal?: (payload: MessagePayload) => Promise<void | "deferred">;
   onClientSlashCommand?: (command: ClientSlashCommand) => Promise<void>;
   /** When true, the submit button is enabled even without text or images (e.g. external attachment selected). */
   hasExternalContent?: boolean;
@@ -1185,6 +1200,7 @@ function ComposerContentImpl({
   serverId,
   workspaceId,
   onSubmitMessage,
+  draftSubmissionRef,
   onSubmitGoal,
   onClientSlashCommand,
   hasExternalContent = false,
@@ -1227,7 +1243,8 @@ function ComposerContentImpl({
 }: ComposerContentProps) {
   const mode = resolveComposerInputMode(inputMode);
   const { t } = useTranslation();
-  const buttonIconSize = resolveComposerButtonIconSize();
+  const touch = useVortonTouch();
+  const buttonIconSize = resolveComposerButtonIconSize(touch);
   const client = useHostRuntimeClient(serverId);
   const [goalDetailsOpen, setGoalDetailsOpen] = useState(false);
   const openGoalDetails = useCallback(() => setGoalDetailsOpen(true), []);
@@ -1518,8 +1535,7 @@ function ComposerContentImpl({
     async (text: string, submitAttachments: ComposerAttachment[]) => {
       onMessageSent?.();
       if (onSubmitMessageRef.current) {
-        await onSubmitMessageRef.current({ text, attachments: submitAttachments, cwd });
-        return;
+        return onSubmitMessageRef.current({ text, attachments: submitAttachments, cwd });
       }
       if (!sendAgentMessageRef.current) {
         throw new Error(t("workspace.terminal.hostDisconnected"));
@@ -1636,11 +1652,24 @@ function ComposerContentImpl({
         queueMessage: ({ message: queuedText, attachments: queuedAttachments }) => {
           return queueMessage(queuedText, queuedAttachments);
         },
+        queueHeldMessage:
+          supportsMessageQueue && !isParentManagedSubmit
+            ? async ({ message, attachments: heldAttachments }) => {
+                await commitComposerQueue({
+                  serverId,
+                  agentId,
+                  cwd,
+                  text: message,
+                  attachments: heldAttachments,
+                });
+                clearSentAttachments(heldAttachments);
+              }
+            : undefined,
         submitMessage: async ({ message: submitText, attachments: submitAttachments }) => {
           if (submitBehavior !== "preserve-and-lock") {
             beginSubmit(submitAttachments);
           }
-          await submitMessage(submitText, submitAttachments);
+          return submitMessage(submitText, submitAttachments);
         },
         clearDraft,
         setUserInput: replaceUserInput,
@@ -1674,6 +1703,9 @@ function ComposerContentImpl({
       beginSubmit,
       clearDraft,
       completeSubmit,
+      clearSentAttachments,
+      cwd,
+      supportsMessageQueue,
       hasExternalContent,
       isAgentRunning,
       queueMessage,
@@ -1719,6 +1751,8 @@ function ComposerContentImpl({
   });
   const clearGoalDraft = useCallback(
     (submittedDraft: string) => {
+      // A new workspace owns cleanup and can still be awaiting a destination choice.
+      if (submitBehavior === "preserve-and-lock") return;
       if (textSource.getSnapshot() === submittedDraft) replaceUserInput("");
       const sent = goalSubmissionAttachments.current;
       setSelectedAttachments((current) =>
@@ -1727,7 +1761,7 @@ function ComposerContentImpl({
       clearSentAttachments(sent);
       goalSubmissionAttachments.current = [];
     },
-    [replaceUserInput, textSource, setSelectedAttachments, clearSentAttachments],
+    [replaceUserInput, textSource, setSelectedAttachments, clearSentAttachments, submitBehavior],
   );
 
   const handleSubmit = useCallback(
@@ -2006,15 +2040,15 @@ function ComposerContentImpl({
   );
 
   const cancelButtonStyle = useMemo(
-    () => buildCancelButtonStyle(isConnected, isCancellingAgent),
-    [isConnected, isCancellingAgent],
+    () => buildCancelButtonStyle(isConnected, isCancellingAgent, touch),
+    [isConnected, isCancellingAgent, touch],
   );
 
   const isVoiceSwitching = voice?.isVoiceSwitching ?? false;
   const voiceButtonDisabled = !isConnected || isVoiceSwitching;
   const realtimeVoiceButtonStyle = useCallback(
-    () => buildRealtimeVoiceButtonStyle(voiceButtonDisabled, isCompactLayout),
-    [isCompactLayout, voiceButtonDisabled],
+    () => buildRealtimeVoiceButtonStyle(voiceButtonDisabled, isCompactLayout, touch),
+    [isCompactLayout, voiceButtonDisabled, touch],
   );
 
   const activeActionContent = useMemo(
@@ -2386,6 +2420,19 @@ function ComposerContentImpl({
     isSubmitLoadingVisible ||
     (waitForForgeAutoAttachOnSubmit && isForgeResolving);
 
+  useImperativeHandle(
+    draftSubmissionRef,
+    () => () =>
+      isSubmitDisabled
+        ? null
+        : {
+            text: messageInputRef.current?.getText() ?? textSource.getSnapshot(),
+            attachments: selectedAttachments,
+            cwd,
+          },
+    [cwd, isSubmitDisabled, selectedAttachments, textSource],
+  );
+
   // Disable drops while submitting/uploading: the submit path clears and restores attachments,
   // so a drop in that window would be lost or land on a locked draft. `disabled` hides the
   // backdrop and rejects the drop atomically, instead of accepting a drop with no feedback.
@@ -2664,12 +2711,18 @@ const styles = StyleSheet.create((theme: Theme) => ({
     backgroundColor: theme.colors.palette.red[600],
     alignItems: "center",
     justifyContent: "center",
-    marginLeft: theme.spacing[1],
+  },
+  touchActionButton: {
+    width: 44,
+    height: 44,
+    minWidth: 44,
+    minHeight: 44,
+    marginLeft: 0,
   },
   rightControls: {
     flexDirection: "row",
     alignItems: "center",
-    gap: theme.spacing[1],
+    gap: theme.spacing[1.5],
   },
   contextWindowMeterSlot: {
     width: 28,

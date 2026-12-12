@@ -15,6 +15,8 @@ import {
   type PreviewVersion,
   type PublishPreviewInput,
 } from "@getpaseo/protocol/previews";
+import { mediaIdentity } from "../file-download/media.js";
+import { clipMime, QuestionMediaIdSchema } from "@getpaseo/protocol/agent-questions";
 import { z } from "zod";
 
 /** A snapshot larger than this is refused rather than silently truncated. */
@@ -25,7 +27,17 @@ const COPY_DEADLINE_MS = 60_000;
 /** Unprotected versions kept per artifact before the oldest are pruned. */
 export const KEEP_UNRATED_PER_LINEAGE = 8;
 const MAX_REVIEW_KEYS = 20;
+const QUESTION_MEDIA_MAX_BYTES = 25 * 1024 * 1024;
 const IMAGE_EXTENSIONS = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".svg"]);
+const IMAGE_MIME_BY_EXT: Record<string, string> = {
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".gif": "image/gif",
+  ".webp": "image/webp",
+  ".avif": "image/avif",
+  ".svg": "image/svg+xml",
+};
 
 const IndexSchema = z.object({
   version: z.literal(1),
@@ -150,6 +162,153 @@ export class PreviewStore {
     return path.join(this.versionDir(versionId), "thumbnail.png");
   }
 
+  questionMediaDir(mediaId: string): string {
+    return path.join(this.root, "question-media", mediaId);
+  }
+
+  /**
+   * Freeze one image file privately for a question option. Stored outside the Artifacts
+   * gallery index so decision comparisons never clutter the Artifacts card.
+   */
+  async freezeQuestionMedia(
+    sourcePath: string,
+  ): Promise<{ id: string; mimeType: string; sha256: string }> {
+    if (!sourcePath || !path.isAbsolute(sourcePath))
+      throw new PreviewError("invalid", "Question media path must be an absolute image file path.");
+    const source = path.resolve(sourcePath);
+    const id = newVersionId();
+    const mediaDir = this.questionMediaDir(id);
+    const destination = path.join(mediaDir, "files");
+    await fs.mkdir(destination, { recursive: true, mode: 0o700 });
+    try {
+      const mime = clipMime(source);
+      if (mime) {
+        const parent = await fs.lstat(path.dirname(source));
+        const stat = await fs.lstat(source);
+        if (!parent.isDirectory() || !stat.isFile() || stat.nlink !== 1)
+          throw new PreviewError("invalid", "Choose a regular audio or video file.");
+        const identity = mediaIdentity(stat);
+        const sha256 = createHash("sha256")
+          .update(JSON.stringify([source, identity]))
+          .digest("hex");
+        await fs.writeFile(
+          path.join(mediaDir, "meta.json"),
+          JSON.stringify({ source, identity, sha256 }),
+          { mode: 0o600 },
+        );
+        return { id, mimeType: mime, sha256 };
+      }
+      const copied = await copySnapshot(source, destination);
+      if (!copied.entry)
+        throw new PreviewError(
+          "invalid",
+          "Question media path must point to a single image file, not a directory.",
+        );
+      if (copied.bytes > QUESTION_MEDIA_MAX_BYTES)
+        throw new PreviewError("too_large", "Question media images must be 25 MB or smaller.");
+      assertKindMatches("image", copied.entry);
+      const frozenFile = resolveSnapshotPath(destination, copied.entry);
+      if (!frozenFile)
+        throw new PreviewError("invalid", "Could not resolve copied question media file.");
+      const bytes = await fs.readFile(frozenFile);
+      const sha256 = createHash("sha256").update(bytes).digest("hex");
+      const mimeType =
+        IMAGE_MIME_BY_EXT[path.extname(copied.entry).toLowerCase()] ?? "application/octet-stream";
+      await fs.writeFile(
+        path.join(mediaDir, "meta.json"),
+        JSON.stringify({ entry: copied.entry, mimeType, sha256 }),
+        { mode: 0o600 },
+      );
+      return { id, mimeType, sha256 };
+    } catch (error) {
+      await fs.rm(mediaDir, { recursive: true, force: true });
+      throw error;
+    }
+  }
+
+  /** Locate a frozen question media file by its unguessable token. */
+  async resolveQuestionMedia(
+    mediaId: string,
+  ): Promise<{ file: string; mimeType: string; sha256: string; identity?: string } | null> {
+    if (!QuestionMediaIdSchema.safeParse(mediaId).success) return null;
+    const mediaDir = this.questionMediaDir(mediaId);
+    try {
+      const raw = await fs.readFile(path.join(mediaDir, "meta.json"), "utf8");
+      const meta = JSON.parse(raw) as {
+        entry?: unknown;
+        mimeType?: unknown;
+        sha256?: unknown;
+        source?: unknown;
+        identity?: unknown;
+      };
+      if (
+        typeof meta.source === "string" &&
+        path.isAbsolute(meta.source) &&
+        typeof meta.identity === "string" &&
+        typeof meta.sha256 === "string"
+      ) {
+        const mime = clipMime(meta.source);
+        if (mime)
+          return {
+            file: meta.source,
+            identity: meta.identity,
+            mimeType: mime,
+            sha256: meta.sha256,
+          };
+      }
+      if (typeof meta.entry !== "string" || !meta.entry) return null;
+      const file = resolveSnapshotPath(path.join(mediaDir, "files"), meta.entry);
+      if (!file) return null;
+      const mimeType =
+        typeof meta.mimeType === "string" && meta.mimeType
+          ? meta.mimeType
+          : (IMAGE_MIME_BY_EXT[path.extname(meta.entry).toLowerCase()] ??
+            "application/octet-stream");
+      const sha256 =
+        typeof meta.sha256 === "string" && meta.sha256
+          ? meta.sha256
+          : createHash("sha256")
+              .update(await fs.readFile(file))
+              .digest("hex");
+      return { file, mimeType, sha256 };
+    } catch {
+      return null;
+    }
+  }
+
+  /** Delete one frozen question-media directory (used on rollback or replacement). */
+  async removeQuestionMedia(mediaId: string): Promise<void> {
+    if (!QuestionMediaIdSchema.safeParse(mediaId).success) return;
+    await fs.rm(this.questionMediaDir(mediaId), { recursive: true, force: true });
+  }
+
+  /**
+   * Clone an existing frozen question media item into a new independent directory so each
+   * question owns its own assets and retiring one question's media never breaks another.
+   */
+  async cloneQuestionMedia(
+    mediaId: string,
+  ): Promise<{ id: string; mimeType: string; sha256: string } | null> {
+    const resolved = await this.resolveQuestionMedia(mediaId);
+    if (!resolved) return null;
+    if (resolved.identity) {
+      const id = newVersionId();
+      const directory = this.questionMediaDir(id);
+      await fs.mkdir(directory, { recursive: true, mode: 0o700 });
+      try {
+        await fs.copyFile(
+          path.join(this.questionMediaDir(mediaId), "meta.json"),
+          path.join(directory, "meta.json"),
+        );
+        return { id, mimeType: resolved.mimeType, sha256: resolved.sha256 };
+      } catch (error) {
+        await fs.rm(directory, { recursive: true, force: true });
+        throw error;
+      }
+    }
+    return this.freezeQuestionMedia(resolved.file);
+  }
+
   private async load(): Promise<Index> {
     if (this.index) return this.index;
     try {
@@ -237,6 +396,7 @@ export class PreviewStore {
           lineage: input.lineage,
           number,
           title: input.title,
+          ...(input.description?.trim() ? { description: input.description.trim() } : {}),
           kind: input.kind,
           createdAt: new Date().toISOString(),
           ...(input.note?.trim() ? { note: input.note.trim() } : {}),
@@ -244,7 +404,6 @@ export class PreviewStore {
           ...(author.agentTitle ? { agentTitle: author.agentTitle.slice(0, 200) } : {}),
           ...(author.workspaceId ? { workspaceId: author.workspaceId } : {}),
           ...frozen,
-          hasThumbnail: false,
           ...(variantSetId ? { variantSetId, variantLabel: input.variantSet!.label } : {}),
           rating: null,
           approved: false,
@@ -277,7 +436,7 @@ export class PreviewStore {
   private async freeze(
     id: string,
     input: PublishPreviewInput,
-  ): Promise<Pick<PreviewVersion, "entry" | "liveUrl" | "sizeBytes">> {
+  ): Promise<Pick<PreviewVersion, "entry" | "liveUrl" | "sizeBytes" | "hasThumbnail">> {
     if (input.kind === "url") {
       let url: URL;
       try {
@@ -287,7 +446,37 @@ export class PreviewStore {
       }
       if (url.protocol !== "https:" && url.protocol !== "http:")
         throw new PreviewError("invalid", "Only http and https preview links can be published.");
-      return { liveUrl: url.toString(), sizeBytes: 0 };
+      if (!input.thumbnailPath) {
+        return { liveUrl: url.toString(), sizeBytes: 0, hasThumbnail: false };
+      }
+      if (!path.isAbsolute(input.thumbnailPath)) {
+        throw new PreviewError("invalid", "thumbnailPath must be an absolute image file path.");
+      }
+      const source = path.resolve(input.thumbnailPath);
+      const destination = this.filesDir(id);
+      await fs.mkdir(destination, { recursive: true, mode: 0o700 });
+      try {
+        const copied = await copySnapshot(source, destination);
+        if (!copied.entry) {
+          throw new PreviewError(
+            "invalid",
+            "thumbnailPath must point to a single image file, not a directory.",
+          );
+        }
+        if (copied.bytes > QUESTION_MEDIA_MAX_BYTES) {
+          throw new PreviewError("too_large", "Live preview thumbnails must be 25 MB or smaller.");
+        }
+        assertKindMatches("image", copied.entry);
+        return {
+          liveUrl: url.toString(),
+          entry: copied.entry,
+          sizeBytes: copied.bytes,
+          hasThumbnail: true,
+        };
+      } catch (error) {
+        await fs.rm(this.versionDir(id), { recursive: true, force: true });
+        throw error;
+      }
     }
     if (!input.path || !path.isAbsolute(input.path))
       throw new PreviewError("invalid", "path must be an absolute file or directory path.");
@@ -307,7 +496,7 @@ export class PreviewStore {
           throw new PreviewError("invalid", `Entry file ${entry} was not found in ${source}.`);
       }
       assertKindMatches(input.kind, entry);
-      return { entry, sizeBytes };
+      return { entry, sizeBytes, hasThumbnail: false };
     } catch (error) {
       await fs.rm(this.versionDir(id), { recursive: true, force: true });
       throw error;
@@ -369,6 +558,98 @@ export class PreviewStore {
       }
       index.variantSets = index.variantSets.filter((set) => set.versionIds.length > 0);
       await fs.rm(this.versionDir(versionId), { recursive: true, force: true });
+    });
+  }
+
+  removeLineage(scope: string, lineage: string): Promise<number> {
+    return this.mutate(async (index) => {
+      const removedIds = index.versions
+        .filter((version) => previewScope(version) === scope && version.lineage === lineage)
+        .map((version) => version.id);
+      if (removedIds.length === 0) return 0;
+      const removedSet = new Set(removedIds);
+      index.versions = index.versions.filter((version) => !removedSet.has(version.id));
+      for (const set of index.variantSets) {
+        set.versionIds = set.versionIds.filter((id) => !removedSet.has(id));
+        if (set.winnerVersionId && removedSet.has(set.winnerVersionId)) {
+          set.winnerVersionId = null;
+          set.reason = null;
+          set.pickedAt = null;
+        }
+      }
+      index.variantSets = index.variantSets.filter((set) => set.versionIds.length > 0);
+      for (const id of removedIds)
+        await fs.rm(this.versionDir(id), { recursive: true, force: true });
+      return removedIds.length;
+    });
+  }
+
+  removeByUrl(scope: string, url: string): Promise<number> {
+    return this.mutate(async (index) => {
+      let targetOrigin: string | null = null;
+      try {
+        targetOrigin = new URL(url).origin;
+      } catch {
+        targetOrigin = null;
+      }
+      const removedIds = index.versions
+        .filter((version) => {
+          if (previewScope(version) !== scope || version.kind !== "url" || !version.liveUrl)
+            return false;
+          if (version.liveUrl === url) return true;
+          if (!targetOrigin) return false;
+          try {
+            return new URL(version.liveUrl).origin === targetOrigin;
+          } catch {
+            return false;
+          }
+        })
+        .map((version) => version.id);
+      if (removedIds.length === 0) return 0;
+      const removedSet = new Set(removedIds);
+      index.versions = index.versions.filter((version) => !removedSet.has(version.id));
+      for (const id of removedIds)
+        await fs.rm(this.versionDir(id), { recursive: true, force: true });
+      return removedIds.length;
+    });
+  }
+
+  clearScope(
+    scope: string,
+    options: { agentId?: string; olderThanHours?: number; includeLiveUrls?: boolean } = {},
+  ): Promise<number> {
+    return this.mutate(async (index) => {
+      const cutoffMs =
+        options.olderThanHours !== undefined
+          ? Date.now() - options.olderThanHours * 60 * 60_000
+          : null;
+      const removedIds = index.versions
+        .filter((version) => {
+          if (previewScope(version) !== scope) return false;
+          if (options.agentId && version.agentId !== options.agentId) return false;
+          if (!options.includeLiveUrls && version.kind === "url") return false;
+          if (cutoffMs !== null) {
+            const created = Date.parse(version.createdAt);
+            if (!Number.isFinite(created) || created > cutoffMs) return false;
+          }
+          return true;
+        })
+        .map((version) => version.id);
+      if (removedIds.length === 0) return 0;
+      const removedSet = new Set(removedIds);
+      index.versions = index.versions.filter((version) => !removedSet.has(version.id));
+      for (const set of index.variantSets) {
+        set.versionIds = set.versionIds.filter((id) => !removedSet.has(id));
+        if (set.winnerVersionId && removedSet.has(set.winnerVersionId)) {
+          set.winnerVersionId = null;
+          set.reason = null;
+          set.pickedAt = null;
+        }
+      }
+      index.variantSets = index.variantSets.filter((set) => set.versionIds.length > 0);
+      for (const id of removedIds)
+        await fs.rm(this.versionDir(id), { recursive: true, force: true });
+      return removedIds.length;
     });
   }
 

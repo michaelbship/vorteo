@@ -47,8 +47,7 @@ import {
   ControlledSession,
 } from "../test-utils/controlled-provider-session.js";
 import { createSessionHostConnector } from "./connector.js";
-import { createAgentProviderRuntime } from "../agent/provider-runtime.js";
-import { resolveFactoryCodexAccount } from "../execution-installation/accounts/codex-signin-consumer.js";
+import { createAgentProviderRuntime, factoryAccountRouting } from "../agent/provider-runtime.js";
 import type { DaemonConfigStore } from "../daemon-config-store.js";
 import type { FactoryManagedCodexAccount } from "../agent/providers/codex/factory-boundary.js";
 import { createAppliedSeqStore } from "./applied-store.js";
@@ -225,8 +224,17 @@ test("daemon provider runtime routes the installed account through the session h
       snapshotManager: {
         providerOverrides,
         sessionHost: { connector: fixture.newConnector(), isEnabled: () => true, logger },
-        resolveFactoryManagedCodexAccount: (id) =>
-          resolveFactoryCodexAccount(store, home, "host", id, async () => "/native/bin/codex"),
+        ...factoryAccountRouting(
+          { environment: "host" },
+          store,
+          home,
+          "host",
+          async (builder, id, key) => {
+            expect(builder).toEqual({ agentId: "managed-runtime-agent", cwd: confined.cwd });
+            expect([id, key]).toEqual([providerId, definition.id]);
+            return "/opt/factory/bin/codex";
+          },
+        ).snapshotOptions,
       },
     });
     cleanups.push(() => runtime.shutdown());
@@ -238,6 +246,7 @@ test("daemon provider runtime routes the installed account through the session h
   expect(fixture.factoryInputs[0]?.factoryManagedCodex).toMatchObject({
     providerId,
     codexHome,
+    codexBinary: "/opt/factory/bin/codex",
     accountKey: definition.id,
   });
   const handle = { provider: "codex", sessionId: "managed-runtime-thread", metadata: confined };

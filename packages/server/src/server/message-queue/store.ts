@@ -3,6 +3,7 @@ import { mkdir, open, readFile, readdir, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
 import type { AgentStreamEvent } from "../agent/agent-sdk-types.js";
+import { answeredQuestionId } from "../agent/questions/model.js";
 import { classifyQueueAcceptance } from "./evidence.js";
 import {
   QueueAcceptedMessageSchema,
@@ -87,6 +88,11 @@ interface RestartContinuationRelease {
   owner: string;
   outcome: "ready" | "cancelled";
   keepContinuation: boolean;
+}
+
+export interface QueueMutationOptions {
+  /** Place an enqueued item ahead of ordinary queued messages while preserving in-flight and earlier prioritized items. */
+  insertAtFront?: boolean;
 }
 
 // The daemon is the single writer. Each task's read/modify/commit belongs in this
@@ -686,6 +692,7 @@ export class MessageQueueStore {
     agentId: string,
     input: QueueOperation,
     beforeCommit?: () => Promise<void>,
+    options?: QueueMutationOptions,
   ): Promise<QueueSnapshot> {
     const operation = OperationSchema.parse(input);
     if (JSON.stringify(operation).length > 1_000_000)
@@ -716,7 +723,7 @@ export class MessageQueueStore {
         (restart.phase !== "held" || restart.abandoned || record.snapshot.paused)
       )
         return record.snapshot;
-      apply(record, operation, this.now());
+      apply(record, operation, this.now(), options);
       record.snapshot.revision += 1;
       record.receipts.push({
         operationId: operation.operationId,
@@ -783,6 +790,7 @@ function apply(
   record: QueueRecord,
   operation: Exclude<QueueOperation, QueueEditHoldOperation>,
   now: number,
+  options?: QueueMutationOptions,
 ): void {
   const snapshot = record.snapshot;
   if (operation.kind === "reorder") {
@@ -790,20 +798,7 @@ function apply(
     return;
   }
   if (operation.kind === "enqueue") {
-    if (record.messageIds.includes(operation.messageId))
-      throw new QueueStoreError("message_conflict", "This message ID has already been used.");
-    if (snapshot.items.length >= 100) throw new QueueStoreError("full", "The queue is full.");
-    assertContent(operation);
-    snapshot.items.push({
-      id: operation.messageId,
-      text: operation.text,
-      attachments: operation.attachments,
-      ...(operation.context ? { context: operation.context } : {}),
-      revision: 0,
-      createdAt: new Date().toISOString(),
-      delivery: { status: "queued" },
-    });
-    record.messageIds.push(operation.messageId);
+    enqueue(record, operation, options);
     return;
   }
   if (operation.kind === "pause") {
@@ -869,6 +864,47 @@ function apply(
   // Submitting the edit releases its hold in the same commit.
   delete item.editHold;
   item.revision += 1;
+}
+
+function enqueue(
+  record: QueueRecord,
+  operation: Extract<QueueOperation, { kind: "enqueue" }>,
+  options?: QueueMutationOptions,
+): void {
+  const snapshot = record.snapshot;
+  if (record.messageIds.includes(operation.messageId))
+    throw new QueueStoreError("message_conflict", "This message ID has already been used.");
+  if (snapshot.items.length >= 100) throw new QueueStoreError("full", "The queue is full.");
+  assertContent(operation);
+  const created: QueueItem = {
+    id: operation.messageId,
+    text: operation.text,
+    attachments: operation.attachments,
+    ...(operation.context ? { context: operation.context } : {}),
+    revision: 0,
+    createdAt: new Date().toISOString(),
+    delivery: { status: "queued" },
+  };
+  if (options?.insertAtFront) {
+    snapshot.items.splice(frontInsertIndex(snapshot.items), 0, created);
+  } else {
+    snapshot.items.push(created);
+  }
+  record.messageIds.push(operation.messageId);
+}
+
+function frontInsertIndex(items: readonly QueueItem[]): number {
+  let index = 0;
+  while (index < items.length) {
+    const existing = items[index]!;
+    const staysAhead =
+      existing.delivery.status !== "queued" ||
+      Boolean(existing.sendNow) ||
+      answeredQuestionId(existing.id) !== null;
+    if (!staysAhead) break;
+    index += 1;
+  }
+  return index;
 }
 
 function clearImmediateRequests(snapshot: QueueSnapshot): void {

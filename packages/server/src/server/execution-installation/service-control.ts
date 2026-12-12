@@ -27,7 +27,7 @@ export type ManagedServices = z.infer<typeof ManagedServicesSchema>;
 export type CommandRunner = (
   command: string,
   args: readonly string[],
-  options?: { timeoutMs?: number },
+  options?: { timeoutMs?: number; maxBuffer?: number },
 ) => Promise<string>;
 
 const execFileAsync = promisify(execFile);
@@ -35,7 +35,7 @@ const execFileAsync = promisify(execFile);
 export const runCommand: CommandRunner = async (command, args, options) => {
   const { stdout } = await execFileAsync(command, [...args], {
     timeout: options?.timeoutMs ?? 120_000,
-    maxBuffer: 1024 * 1024,
+    maxBuffer: options?.maxBuffer ?? 1024 * 1024,
   });
   return stdout;
 };

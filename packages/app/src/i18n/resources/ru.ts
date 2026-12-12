@@ -4,7 +4,35 @@ import { pluginSettings } from "./plugin-settings";
 
 export const ru: TranslationResources = {
   previewStatus: previewStatus.ru,
-  projectFactory: en.projectFactory,
+  projectFactory: {
+    ...en.projectFactory,
+    lean: {
+      ...en.projectFactory.lean,
+      policyPrimary: "Основная машина",
+      policyPrimaryHint:
+        "Меняет основную машину для всех настроенных очередей, включая закреплённые.",
+      policyBuilder: "Провайдер сборщика",
+      policyBuilderHint: "Выберите тип провайдера для новых сборок.",
+      policyScratch: "В тестовых проектах для всех трёх ролей используется одна учётная запись.",
+      policyChanges: "Предлагаемые изменения",
+      policyInvalid:
+        "Проверьте JSON политики. Укажите одну основную машину и одного провайдера сборщика.",
+      policyStale:
+        "Политика изменилась или её не удалось обновить. Скопируйте изменения, закройте редактор и откройте его снова.",
+      policyUnavailable: "{{name}} (недоступен локально)",
+      pendingBeta: "Бета-версия в очереди",
+      betaWindow: "Доставка не раньше {{time}}",
+      betaHeld: "Приостановлено",
+      holdBeta: "Приостановить выпуск бета-версии",
+      holdBetaHint:
+        "Приостановка отменит этот запуск. Следующая партия изменений может добавить новую бета-версию в очередь.",
+      confirmHoldBeta: "Отменить этот запуск бета-версии",
+      holdingBeta: "Отмена…",
+      betaCancelled: "Запуск бета-версии отменён.",
+      unlockBeta:
+        "Разблокируйте управление установкой, чтобы приостановить выпуск этой бета-версии.",
+    },
+  },
   factorySetup: en.factorySetup,
   projectHostTarget: en.projectHostTarget,
   vorteoSetup: en.vorteoSetup,
@@ -310,6 +338,9 @@ export const ru: TranslationResources = {
     empty: "Сессий пока нет",
     noMatches: "Подходящих сессий не найдено",
     tooManyMatches: "Слишком много совпадений — уточните запрос",
+    messageSearchPartial_one: "В 1 сессии не удалось выполнить поиск по тексту сообщений",
+    messageSearchPartial_other:
+      "В {{count}} сессиях не удалось выполнить поиск по тексту сообщений",
     hostLoadFailed: "{{host}}: не удалось загрузить историю",
     searchPlaceholder: "Поиск по истории",
     actions: {
@@ -319,6 +350,10 @@ export const ru: TranslationResources = {
   },
   agentList: {
     fallbackTitle: "Новая сессия",
+    messageMatch: {
+      user: "Вы:",
+      assistant: "Ответ:",
+    },
     dateSections: {
       recent: "Недавние",
       today: "Сегодня",
@@ -1256,7 +1291,8 @@ export const ru: TranslationResources = {
       failed: "Ошибка",
       readyToReview: "На проверку",
       working: "В работе",
-      done: "Готово",
+      done: "Простаивает",
+      waiting: "Ждёт других",
     },
     display: {
       showBackground: "Показать фоновые пространства",
@@ -2129,6 +2165,7 @@ export const ru: TranslationResources = {
     pillLabelMany: "Субагентов: {{count}}",
     pillLabelWorking: "{{count}} в работе",
     pillLabelFailed: "{{count}} с ошибкой",
+    finishedCount: "{{count}} завершено",
     pillLabelNeedsInputOne: "1 ожидает ввода",
     pillLabelNeedsInputMany: "{{count}} ожидают ввода",
     pillLabelReadyToReview: "{{count}} на проверку",
@@ -2138,6 +2175,36 @@ export const ru: TranslationResources = {
     archiveTooltip: "Архивировать субагента",
     archiveFinishedAction: "Убрать завершённые",
     archiveFinishedRetry: "Повторить ({{failed}}/{{total}})",
+  },
+  backgroundWork: {
+    title: "Фоновая работа",
+    runningCount: "Выполняется: {{count}}",
+    info: "Команды и мониторы, которые агент оставил работать после завершения своего хода. Когда один из них завершается или что-то сообщает, агент получает уведомление, и этот поток просыпается сам. Они завершаются, если среда выполнения агента перезапускается.",
+    kind: {
+      command: "Фоновая команда",
+      monitor: "Монитор",
+      other: "Фоновая задача",
+    },
+    status: {
+      running: "Выполняется",
+      completed: "Завершено",
+      failed: "Ошибка",
+      stopped: "Остановлено",
+      lost: "Потеряно",
+      other: "Неизвестно",
+    },
+    explain: {
+      commandRunning:
+        "Всё ещё выполняется. Когда команда завершится, агент получит уведомление, и этот поток проснётся сам.",
+      monitorRunning:
+        "Наблюдает. Каждое новое сообщение будит этот поток, чтобы агент мог отреагировать.",
+      otherRunning: "Всё ещё выполняется. Агент получит уведомление, когда задача завершится.",
+      completed: "Завершено без ошибок. Результат у агента.",
+      failed: "Завершено с ошибкой. Агент уведомлён.",
+      stopped: "Остановлено намеренно. Это не ошибка.",
+      lost: "Среда выполнения агента перезапустилась, и работа завершилась вместе с ней. Попросите агента запустить её снова, если она ещё нужна.",
+      other: "Эта версия приложения не распознаёт состояние.",
+    },
   },
   panels: {
     draft: {
@@ -2200,6 +2267,33 @@ export const ru: TranslationResources = {
       subtitle: "Файлы рабочего пространства",
       tooltip: "Просмотр файлов рабочего пространства",
       chooseFile: "Выберите файл",
+    },
+    sharedFiles: {
+      incomplete: "Не удалось прочитать историю некоторых веток.",
+      label: "Общие файлы",
+      subtitle: "Файлы, которыми делились в этом рабочем пространстве",
+      tooltip: "Просмотр файлов из тредов этого рабочего пространства",
+      filterLabel: "Тип",
+      filterAll: "Все",
+      filterImages: "Изображения",
+      filterFiles: "Файлы",
+      searchPlaceholder: "Поиск по общим файлам",
+      clearSearch: "Очистить поиск",
+      emptyTitle: "Общих файлов пока нет",
+      emptyDescription:
+        "Здесь появляются загруженные вами файлы и файлы, на которые агенты ссылаются в ответах.",
+      noMatches: "Нет подходящих файлов",
+      unsupported: "Обновите этот хост, чтобы видеть общие файлы.",
+      loadFailed: "Не удалось загрузить общие файлы.",
+      retry: "Повторить",
+      fromYou: "Вы",
+      fromAgent: "Агент",
+      detail: "{{sender}} · {{thread}}",
+      missing: "{{sender}} · {{thread}} · больше нет на хосте",
+      open: "Открыть {{name}}",
+      openThread: "Открыть тред {{thread}}",
+      untitledThread: "Тред без названия",
+      truncated: "Показаны только самые новые файлы.",
     },
     pullRequest: {
       label: "PR",

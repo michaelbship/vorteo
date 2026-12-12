@@ -73,6 +73,7 @@ import {
 import type { HealthDismissalQueue } from "@getpaseo/protocol/health-dismissals";
 import {
   sessionHostActionDisabledReason,
+  sessionHostFailureResolved,
   sessionHostOperationTitle,
   sessionHostPlanLines,
   sessionHostRequestDisabledReason,
@@ -110,7 +111,10 @@ import { confirmDialog } from "@/utils/confirm-dialog";
 import { JoinedField } from "@/components/settings/joined-field";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Button } from "@/components/ui/button";
+import { CountBadge } from "@/components/ui/count-badge";
 import { Alert } from "@/components/ui/alert";
+import { SidebarSectionButton } from "@/agent-stream/card-disclosure";
+import { TaskCardIcon } from "@/agent-stream/task-card-icon";
 import { useTranslation } from "react-i18next";
 
 import { getHostRuntimeStore, useHostRegistryLoaded } from "@/runtime/host-runtime";
@@ -2203,7 +2207,7 @@ function HelperRequest({
         superseded={superseded}
         model={model}
         busy={busy}
-        dismissQueue={dismissQueue}
+        dismissQueue={job.stage === "recovered" ? null : dismissQueue}
         noun="native helper request"
       />
       <Text style={styles.text}>{helperReviewSummary(job)}</Text>
@@ -2593,7 +2597,11 @@ function sessionHostJobs(
   const overview = state.sessionHost;
   if (!overview) return [];
   const jobs = withDismissals(overview.jobs, state.healthDismissals, "session-host");
-  const counted = new Set(recordsNeedingReview(jobs, byTargetAndOperation).map((job) => job.id));
+  const counted = new Set(
+    recordsNeedingReview(jobs, byTargetAndOperation)
+      .filter((job) => !sessionHostFailureResolved(job, overview.status))
+      .map((job) => job.id),
+  );
   const decided = new Set(state.decidedIds);
   return jobs
     .filter((job) => inShown(jobOwnerState(job, counted.has(job.id)), decided.has(job.id), only))
@@ -2648,7 +2656,7 @@ function SessionHostCard({
             model={model}
             busy={state.busy}
             superseded={isSupersededFailure(job, jobs, byTargetAndOperation)}
-            dismissQueue={dismissQueue}
+            dismissQueue={sessionHostFailureResolved(job, overview.status) ? null : dismissQueue}
           />
         ))}
       </>
@@ -3319,14 +3327,22 @@ export function useRestartsAwaitingApproval(): number {
   return state.unlocked ? state.pendingJobs.length : (state.restartSummary?.requested ?? 0);
 }
 
+const SYSTEM_ATTENTION_ICON = <TaskCardIcon kind="systemAttention" size={14} />;
+
 export function InstallationRestartBanner({
   placement = "sidebar",
+  onBeforeNavigate,
 }: {
   placement?: "floating" | "sidebar" | "rail";
+  onBeforeNavigate?: () => void;
 }) {
   const model = useInstallationSystemModel();
   return model && placement !== "floating" ? (
-    <SystemAttentionNoticeBody model={model} rail={placement === "rail"} />
+    <SystemAttentionNoticeBody
+      model={model}
+      rail={placement === "rail"}
+      onBeforeNavigate={onBeforeNavigate}
+    />
   ) : null;
 }
 export const SystemAttentionNotice = InstallationRestartBanner;
@@ -3334,25 +3350,39 @@ export const SystemAttentionNotice = InstallationRestartBanner;
 function SystemAttentionNoticeBody({
   model,
   rail,
+  onBeforeNavigate,
 }: {
   model: InstallationPanelModel;
   rail: boolean;
+  onBeforeNavigate?: () => void;
 }) {
   const state = useSyncExternalStore(model.subscribe, model.getState, model.getState);
   const router = useRouter();
   // An open settings page scrolls to the health list and focuses it. Pushing a route there would
   // stack a second settings page over the first, and do nothing when System is already named.
   const open = useCallback(() => {
+    onBeforeNavigate?.();
     if (!requestSettingsJump(SYSTEM_HEALTH_TARGET)) router.push(SYSTEM_HEALTH_ROUTE);
-  }, [router]);
+  }, [onBeforeNavigate, router]);
   const client = useInstallationOwnerClient();
   const upgrades = useInstallationUpgradeStatus(client);
   // The Health list's rows: the installation rows read here, plus the provider, primary
   // connection and update rows the list last published. No provider query runs from here.
   const extras = useHealthExtrasCount();
   const count = systemHealthItems(state, upgradesStillOpen(upgrades.data)).length + extras;
-  if (!count) return null;
   const label = `System needs attention (${count})`;
+  const badge = useMemo(
+    () => (
+      <CountBadge
+        count={count}
+        label={String(count)}
+        accessibilityLabel={label}
+        testID="installation-restart-banner-count"
+      />
+    ),
+    [count, label],
+  );
+  if (!count) return null;
   if (rail)
     return (
       <Tooltip delayDuration={300}>
@@ -3371,21 +3401,20 @@ function SystemAttentionNoticeBody({
       </Tooltip>
     );
   return (
-    <Button
-      variant="ghost"
-      onPress={open}
-      leftIcon={TriangleAlert}
-      textStyle={styles.systemNoticeText}
+    <SidebarSectionButton
+      icon={SYSTEM_ATTENTION_ICON}
+      title="System needs attention"
+      count={badge}
+      accessibilityLabel={label}
       accessibilityHint="Opens the System health list"
+      onPress={open}
       testID="installation-restart-banner"
-    >
-      {label}
-    </Button>
+    />
   );
 }
 
 const styles = StyleSheet.create((theme) => ({
-  systemNoticeText: { fontSize: theme.fontSize.sm, color: theme.colors.foreground },
+  systemNoticeText: { fontSize: theme.fontSize.sm, color: theme.colors.foregroundMuted },
   reviewControl: (touch: boolean) => ({
     minHeight: touch ? CONTROL_HEIGHTS.md.xs : CONTROL_HEIGHTS.md.md,
   }),
