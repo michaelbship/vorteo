@@ -10,7 +10,10 @@ import { useRetainedPanelActive } from "@/components/retained-panel";
 
 import { PaneProvider, type PaneContextValue } from "@/panels/pane-context";
 import { getModifiedWorkspaceKeys, useSetPanelModified } from "@/panels/panel-instance-attributes";
-import { reconcileRetainedWorkspaceSelections } from "@/screens/workspace/workspace-deck-retention";
+import {
+  reconcileRetainedWorkspaceSelections,
+  WORKSPACE_DECK_MAX_MOUNTED_WORKSPACES,
+} from "@/screens/workspace/workspace-deck-retention";
 
 function LoadingWorkspaces() {
   const active = useRetainedPanelActive();
@@ -140,11 +143,15 @@ it("protects a panel that reports unsaved work just before workspace eviction", 
   document.body.append(host);
   const root = createRoot(host);
   const workspace = (workspaceId: string) => ({ serverId: pane.serverId, workspaceId });
+  const recentWorkspaceIds = Array.from(
+    { length: WORKSPACE_DECK_MAX_MOUNTED_WORKSPACES - 1 },
+    (_, index) => `recent-${index + 1}`,
+  );
   let selectedWorkspaces: string[] = [];
   function switchWorkspace() {
     selectedWorkspaces = reconcileRetainedWorkspaceSelections({
       currentEntries: [
-        { selection: workspace("checklist"), inactiveSince: null },
+        ...recentWorkspaceIds.map((id) => ({ selection: workspace(id), inactiveSince: 400 })),
         { selection: workspace(pane.workspaceId), inactiveSince: 0 },
       ],
       activeSelection: workspace("report"),
@@ -177,7 +184,7 @@ it("protects a panel that reports unsaved work just before workspace eviction", 
 
   try {
     const oldSetter = mountAndEdit();
-    expect(selectedWorkspaces).toEqual(["report", "checklist", "notes"]);
+    expect(selectedWorkspaces).toEqual(["report", ...recentWorkspaceIds, "notes"]);
     act(() => root.render(null));
     act(() => oldSetter(true));
     expect(getModifiedWorkspaceKeys().has("host:notes")).toBe(false);

@@ -12,7 +12,10 @@ import {
 import type { WorkspaceTabDescriptor } from "@/screens/workspace/workspace-tabs-types";
 import { usePaneContext, usePaneFocus, type PaneContextValue } from "@/panels/pane-context";
 import { getModifiedWorkspaceKeys, useSetPanelModified } from "@/panels/panel-instance-attributes";
-import { reconcileRetainedWorkspaceSelections } from "@/screens/workspace/workspace-deck-retention";
+import {
+  reconcileRetainedWorkspaceSelections,
+  WORKSPACE_DECK_INACTIVE_TTL_MS,
+} from "@/screens/workspace/workspace-deck-retention";
 import { definePanel, registerPanel } from "@/panels/panel-registry";
 
 interface ProbeSnapshot {
@@ -157,7 +160,7 @@ describe("WorkspacePaneContent", () => {
       ],
       activeSelection: { serverId: "server-a", workspaceId: "report" },
       modifiedWorkspaceKeys,
-      now: 120_001,
+      now: WORKSPACE_DECK_INACTIVE_TTL_MS,
     });
     expect(retained.map(({ selection }) => selection.workspaceId)).toEqual([
       "report",

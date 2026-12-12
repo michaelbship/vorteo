@@ -1,7 +1,7 @@
 ### Fixes
 
 - Stop web loading spinners, nine-dot loaders and status rings when their tab or panel is hidden or reduced motion is enabled.
-- Retain up to two ordinary workspaces on web and one on native. Inactive workspaces expire after two minutes. Workspaces with unsaved panel changes stay mounted until saved or discarded.
+- Keep workspaces with unsaved panel changes mounted until the changes are saved or discarded. The usual limits of ten workspaces for ten minutes on web and one on native still apply to other workspaces.
 
 ## Maintenance review
 
