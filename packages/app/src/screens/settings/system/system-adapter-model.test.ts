@@ -10,6 +10,12 @@ import {
   type InstallationSystemState,
 } from "./system-adapter-model";
 import { systemHealthItems } from "./health-model";
+import { helperReviewFixture } from "@/execution-installation/helper-review.fixture";
+import {
+  brokerDeploymentReviewFixture,
+  brokerReviewFixture,
+} from "@/execution-installation/preview-broker-review.fixture";
+import { monitorReviewFixture } from "@/execution-installation/preview-monitor-review.fixture";
 const empty = new InstallationPanelModel({} as InstallationClient).getState();
 const job = (id: string, status: RestartJob["status"], createdAt = id): RestartJob => ({
   id,
@@ -479,4 +485,153 @@ it("counts only unresolved service failures after a reviewed recovery", () => {
   expect(counts(jobs)).toEqual([{ id: "services", count: 1 }]);
   const unrelated = record("failed", "4", { target: "recovery-launcher" });
   expect(counts([...jobs, unrelated])).toEqual([{ id: "services", count: 2 }]);
+});
+
+const recovery = { status: "failed", stage: "recovery_required" } as const;
+const helperRecovery = {
+  ...helperReviewFixture,
+  ...recovery,
+  plan: {
+    ...helperReviewFixture.plan,
+    previous: {
+      ...helperReviewFixture.plan.candidate,
+      sourceCommit: "c".repeat(40),
+      artifactSha256: "d".repeat(64),
+    },
+  },
+};
+const rollback = {
+  ...helperReviewFixture,
+  id: "00000000-0000-4000-8000-000000000005",
+  operation: "native-helper-rollback",
+  plan: {
+    ...helperReviewFixture.plan,
+    operation: "native-helper-rollback",
+    candidate: helperRecovery.plan.previous,
+    recoveryOf: {
+      id: helperRecovery.id,
+      revision: helperRecovery.revision,
+      planSha256: helperRecovery.planSha256,
+    },
+  },
+} satisfies InstallationSystemState["helperJobs"][number];
+const brokerRecovery = {
+  ...brokerReviewFixture,
+  ...recovery,
+  approvedAt: brokerReviewFixture.createdAt,
+};
+const heldRebind = {
+  ...brokerRecovery,
+  observation: {
+    kind: "precommit-held",
+    id: brokerRecovery.id,
+    planSha256: brokerRecovery.planSha256,
+    workerPlanSha256: brokerRecovery.planSha256,
+    reason: "commit-absent",
+    configSelections: ["original", "candidate"],
+    inventorySha256: [brokerRecovery.planSha256],
+  },
+} satisfies InstallationSystemState["brokerJobs"][number];
+const unresolvedDeployment = {
+  ...brokerDeploymentReviewFixture,
+  ...recovery,
+  approvedAt: brokerDeploymentReviewFixture.createdAt,
+  observation: {
+    kind: "unresolved",
+    id: brokerDeploymentReviewFixture.id,
+    planSha256: brokerDeploymentReviewFixture.planSha256,
+    reason: "evidence-unconfirmed",
+  },
+} satisfies InstallationSystemState["brokerJobs"][number];
+
+type RecoveryCase = [
+  string,
+  Partial<InstallationSystemState>,
+  string,
+  NonNullable<ReturnType<typeof systemHealthItems>[number]["jobCounts"]>?,
+];
+
+it.each<RecoveryCase>([
+  ["verify the helper", { helperJobs: [helperRecovery] }, "verify"],
+  ["review a prepared rollback", { helperJobs: [helperRecovery, rollback] }, "rollback-waiting"],
+  [
+    "verify while rollback artifacts are still being checked",
+    { helperJobs: [helperRecovery, { ...rollback, stage: "preparing" }] },
+    "verify",
+    { recovery: 1, preparing: 1, waiting: 0, failed: 0 },
+  ],
+  [
+    "wait for an approved rollback",
+    { helperJobs: [helperRecovery, { ...rollback, status: "approved" }] },
+    "rollback-approved",
+  ],
+  [
+    "wait for a running rollback",
+    { helperJobs: [helperRecovery, { ...rollback, status: "running", stage: "installing" }] },
+    "rollback-approved",
+  ],
+  [
+    "verify the latest failed rollback",
+    { helperJobs: [helperRecovery, { ...rollback, ...recovery }] },
+    "verify",
+  ],
+  [
+    "verify the latest failure when a sibling rollback is prepared for the older record",
+    {
+      helperJobs: [
+        helperRecovery,
+        rollback,
+        { ...rollback, ...recovery, id: "00000000-0000-4000-8000-000000000007" },
+      ],
+    },
+    "verify",
+  ],
+  ["wait for a broker observation", { brokerJobs: [brokerRecovery] }, "checking"],
+  [
+    "ask a Host agent when a broker recovery receipt cannot be observed",
+    { brokerJobs: [{ ...brokerRecovery, approvedAt: undefined }] },
+    "host-agent",
+  ],
+  ["ask a Host agent about a held rebind", { brokerJobs: [heldRebind] }, "host-agent"],
+  [
+    "ask a Host agent about an unresolved deployment",
+    { brokerJobs: [unresolvedDeployment] },
+    "host-agent",
+  ],
+  [
+    "ask a Host agent about a monitor",
+    { monitorJobs: [{ ...monitorReviewFixture, ...recovery }] },
+    "host-agent",
+  ],
+  [
+    "prioritize an observed broker failure over a check still in progress",
+    { brokerJobs: [brokerRecovery, unresolvedDeployment] },
+    "host-agent",
+  ],
+  [
+    "prioritize a prepared rollback over another record to verify",
+    {
+      helperJobs: [
+        { ...helperRecovery, id: "00000000-0000-4000-8000-000000000006" },
+        helperRecovery,
+        rollback,
+      ],
+    },
+    "rollback-waiting",
+  ],
+  [
+    "prioritize verification over another rollback in progress",
+    {
+      helperJobs: [
+        helperRecovery,
+        { ...rollback, status: "running", stage: "installing" },
+        { ...helperRecovery, id: "00000000-0000-4000-8000-000000000006" },
+      ],
+    },
+    "verify",
+  ],
+])("gives recovery guidance to %s", (_description, override, step, jobCounts) => {
+  const rows = systemHealthItems({ ...empty, unlocked: true, ...override });
+  expect(rows).toEqual([expect.objectContaining({ recoveryStep: step })]);
+  if (jobCounts) expect(rows[0].jobCounts).toEqual(jobCounts);
 });

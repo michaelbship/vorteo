@@ -1328,6 +1328,7 @@ function InstallationServiceRequests({
           job={job}
           model={model}
           busy={state.busy}
+          helperJobs={helperJobs}
           anchored={job.id === helperAnchor}
           superseded={isSupersededFailure(job, helperJobs, byTarget)}
           dismissQueue={dismissible ? "native-helper" : null}
@@ -2175,6 +2176,7 @@ function HelperRequest({
   job,
   model,
   busy,
+  helperJobs,
   anchored = false,
   superseded = false,
   dismissQueue = null,
@@ -2182,6 +2184,7 @@ function HelperRequest({
   job: NativeHelperJob;
   model: InstallationPanelModel;
   busy: boolean;
+  helperJobs: readonly NativeHelperJob[];
   /** Where this queue's Health Fix lands. */
   anchored?: boolean;
   /** Failed, then replaced by a later success on the same target. */
@@ -2238,7 +2241,14 @@ function HelperRequest({
       ) : null}
       <ActionFooter style={styles.actions}>
         {actions.map((action) => (
-          <HelperActionButton key={action} job={job} model={model} busy={busy} action={action} />
+          <HelperActionButton
+            key={action}
+            job={job}
+            model={model}
+            busy={busy}
+            helperJobs={helperJobs}
+            action={action}
+          />
         ))}
       </ActionFooter>
     </View>
@@ -2249,11 +2259,13 @@ function HelperActionButton({
   job,
   model,
   busy,
+  helperJobs,
   action,
 }: {
   job: NativeHelperJob;
   model: InstallationPanelModel;
   busy: boolean;
+  helperJobs: readonly NativeHelperJob[];
   action: HelperReviewAction;
 }) {
   const size = useVortonTouch() ? "md" : "sm";
@@ -2270,7 +2282,7 @@ function HelperActionButton({
       testID={`helper-${job.id}-${action}`}
       size={size}
       variant={action === "approve" ? "destructive" : "outline"}
-      disabledReason={helperActionDisabledReason(job, action, { busy, unlocked: true })}
+      disabledReason={helperActionDisabledReason(job, action, { busy, unlocked: true, helperJobs })}
       onPress={onPress}
     >
       {labels[action]}
