@@ -1,7 +1,11 @@
 import type { PromptDispatchDisposition } from "../agent-prompt.js";
 import { randomUUID } from "node:crypto";
 import type { AgentPromptInput, AgentPromptContentBlock } from "../agent-sdk-types.js";
-import { prepareAgentMessage, type AgentPromptSource } from "./envelope.js";
+import {
+  prepareAgentMessage,
+  type AgentPromptSource,
+  type OwnerCommandDeliveryOutcome,
+} from "./envelope.js";
 
 interface Message {
   recipientId: string;
@@ -14,6 +18,7 @@ interface Message {
   activeTurnBehavior?: "steer" | "interrupt";
   beforeDispatch?: () => void;
   onDispatch?: (disposition: PromptDispatchDisposition) => void;
+  onOwnerCommandSettled?: (outcome: OwnerCommandDeliveryOutcome) => void;
   /**
    * The sender sends this message again after a daemon restart, as finish subscriptions do. A
    * copy not yet dispatched is refused at shutdown, so the recipient neither gets it twice nor has
@@ -55,6 +60,8 @@ export type AgentMessageDispatchResult = PromptDispatchDisposition | "deferred" 
 interface DispatchRequest {
   recipientId: string;
   messageIds: readonly string[];
+  /** The batch's finished owner commands: their source is set only by the daemon's own service. */
+  ownerCommandIds: readonly string[];
   prompt: AgentPromptInput;
   activeTurnBehavior: "steer" | "interrupt";
   sessionMode?: string;
@@ -70,6 +77,7 @@ interface DispatchRequest {
   /** The batch already waited for one owner message, so it goes next (fair interleaving). */
   yieldedToOwner: boolean;
   onDispatch(disposition: PromptDispatchDisposition): void;
+  onOwnerCommandSettled(id: string, outcome: OwnerCommandDeliveryOutcome): void;
 }
 interface Dependencies {
   dispatch(request: DispatchRequest): Promise<AgentMessageDispatchResult>;
@@ -296,6 +304,9 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     const request: DispatchRequest = {
       recipientId,
       messageIds: messages.map((message) => message.receipt.messageId),
+      ownerCommandIds: messages
+        .filter((message) => message.source.kind === "owner-command")
+        .map((message) => message.receipt.messageId),
       prompt,
       activeTurnBehavior: messages[0]!.activeTurnBehavior ?? "steer",
       sessionMode: messages.find((message) => message.sessionMode)?.sessionMode,
@@ -312,6 +323,12 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
         !closed && isSteer(messages[0]!) && !messages.some((message) => message.sessionMode),
       yieldToOwner: !closed && isSteer(messages[0]!),
       yieldedToOwner: messages.some((message) => message.yieldedToOwner),
+      onOwnerCommandSettled: (id, outcome) => {
+        const message = messages.find(
+          (entry) => entry.receipt.messageId === id && entry.source.kind === "owner-command",
+        );
+        message?.onOwnerCommandSettled?.(outcome);
+      },
       onDispatch: (disposition) => {
         handedOff = true;
         for (const message of messages) {
@@ -399,7 +416,9 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       sequence += 1;
       const receipt: Receipt = {
         status: "queued",
-        messageId: message.messageId ?? randomUUID(),
+        // A sender's empty identifier would make its envelope unreadable, and with it every
+        // message that shares the batch.
+        messageId: message.messageId || randomUUID(),
         dispatched,
       };
       const admitted: Admitted = { ...message, receipt, resolve, reject, sequence };

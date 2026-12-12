@@ -3,7 +3,8 @@ import {
   AgentTimelineItemPayloadSchema,
   ProfileSwitchTimelineItemSchema,
 } from "@getpaseo/protocol/messages";
-import type { AgentStreamEvent, AgentProvider } from "../agent-sdk-types.js";
+import type { AgentStreamEvent, AgentProvider, AgentTimelineItem } from "../agent-sdk-types.js";
+import { ownerCommandTimelineId } from "../agent-messages/index.js";
 import type { AgentTimelineRow } from "../agent-timeline-store-types.js";
 
 export const ProfileSwitchRecordSchema = z.object({
@@ -15,6 +16,7 @@ export type ProfileSwitchRecord = z.infer<typeof ProfileSwitchRecordSchema>;
 export const SwitchHistoryEventSchema = z.object({
   timestamp: z.string(),
   turnId: z.string().optional(),
+  origin: z.literal("owner-command").optional(),
   item: AgentTimelineItemPayloadSchema,
 });
 export type SwitchHistoryEvent = z.infer<typeof SwitchHistoryEventSchema>;
@@ -42,8 +44,15 @@ export function* selectSwitchSegmentEvents(
   }
   for (let index = start; index < rows.length; index += 1) {
     const row = rows[index];
+    const ownerCommand =
+      ownerCommandTimelineId(row.item) &&
+      (row.item.type === "notification" ||
+        (row.item.type === "tool_call" &&
+          row.item.name === "owner_command" &&
+          row.item.metadata?.ownerCommand === true));
     yield {
       timestamp: row.timestamp,
+      ...(ownerCommand ? { origin: "owner-command" as const } : {}),
       ...(row.turnId ? { turnId: row.turnId } : {}),
       item: row.item,
     };
@@ -55,8 +64,10 @@ export async function* prependSwitchHistory(
   retained: AsyncIterable<SwitchHistoryEvent> | Iterable<SwitchHistoryEvent> | null,
   provider: AgentProvider,
   history: AsyncIterable<AgentStreamEvent> | Iterable<AgentStreamEvent>,
+  retainedOrigins: WeakMap<AgentTimelineItem, boolean>,
 ): AsyncGenerator<AgentStreamEvent> {
   for await (const event of retained ?? []) {
+    retainedOrigins.set(event.item, event.origin === "owner-command");
     yield {
       type: "timeline",
       provider,

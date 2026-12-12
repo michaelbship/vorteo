@@ -112,6 +112,28 @@ source's permission mode, thinking option and features, and refuse targets that 
 them, including any target in another provider family. App switches send no explanation and
 keep their earlier behaviour, including switches between provider families.
 
+### Native session refusals and continuing in a copy
+
+`send_agent_message_response` may carry an optional `refusal` when the thread's native session
+could not be resumed. `kind` is an open set of codes (`native_session_busy` today) and
+`holder.kind` names the program holding the session when the daemon can tell; clients tolerate
+codes added later and fall back to `error`, which states the same in words. `errorCode` stays the
+single literal `restart_hold`: released clients validate it as a literal and would reject the
+whole reply for any other value, so new refusals never use it.
+
+`agent.native_session.continue_in_copy.request` requires `server_info.features.agentNativeSessionCopy`;
+the client refuses it before sending to older hosts. The daemon refuses it for threads it governs
+and for a loaded thread with an in-flight turn or permission. It closes an eligible idle runtime before
+copying. A repeat is accepted only when the current session records the refused session as its
+origin. Moving the thread to a copy leaves the draft in the composer.
+`COMPAT(agentNativeSessionCopy)`, added 2026-12-12.
+
+For sessions running under the durable session host, workers request typed refusals with
+the `[native-session-busy-v1]` prefix on the existing hello release label. New hosts send the
+optional `nativeSessionBusy` error field only to those workers. Older hosts ignore the prefix
+and keep their text error. Older workers receive the same text-only frame from new hosts.
+The prefix preserves the existing Factory capability suffixes. `COMPAT(sessionHostNativeSessionBusy)`.
+
 ## Client capability ownership
 
 The client package advertises the protocol behavior it implements. Add each new capability to
@@ -512,6 +534,8 @@ The persisted `daemon` config schema is strict, so a daemon older than this chan
 `server_info.features.previewRestart` gates `workspace.script.restart_preview.request`. The daemon advertises it only when it has a password, and accepts the request only when the socket that sent it was admitted with that password. The kind is kept per socket, not per session: a session can hold several sockets after resumes, so a weaker credential that reuses the owner app's clientId cannot borrow the app's admission, now or after the app reconnects. Local-credential, service, plugin and password-less sessions are refused with `refusalCode: "owner_app_only"`. The response says only whether the request was accepted; the outcome arrives as `preview.restart` in `script_status_update`.
 
 What the password check proves, in plain words: the caller knew the daemon password. That keeps out tools and agents that sign in with the local credential file, service and plugin sessions, and in Dev the container's agents. It is not proof that the caller is the owner. On the Host the daemon's password file is readable by the daemon's OS user, so Host agents can learn it, and every session the Host routes to Dev arrives as password-admitted because the Host connects to Dev with Dev's password. The check is enough for this request only because it grants nothing an agent cannot already do through the preview helper. Do not reuse it for a more powerful request before caller identity is bound to authenticated authority (#525).
+
+Owner commands (`server_info.features.ownerCommand`, `agent.owner_command.run.request`) are the one accepted exception. They run a shell command as the daemon's OS account, which is more than the preview helper grants. For them the check proves the same thing: the caller knew the password. It is accepted for now because the daemon takes the request only from a connection admitted with the password and holding workspace write permission that reaches it directly or through the relay, and refuses sessions routed through a connected host, so the Host's saved copy of Dev's password cannot run a command in Dev. The residual risk: a process that can read the password can run a command and leave a record that says the owner ran it. Aubrey accepted that risk on 2026-12-12. Revisit this exception when #525 lands.
 
 A refusal for the restart limits uses `refusalCode: "capacity"`, separate from `"busy"`, which means this preview already has a request in flight. A client that does not know a code shows the response's `error` text. `server_info.features.previewStop` adds mode `"stop"` to that request, under the same password gate and the one-request-per-preview rule. A stop is not refused for review, an archived workspace or the start limits, and does not count toward those limits, because stopping is always safe. Outcomes in `preview.restart` carry `mode` (`"start"`, `"restart"` or `"stop"`), optional and absent from older daemons, so a client words a failed or unconfirmed stop as a stop. `server_info.features.previewStopOutcome` says the daemon fills `mode` on every outcome. A daemon released between the two advertises `previewStop` without it and reports a failed stop like a failed start, so clients send broker stops only when both are present and otherwise end the terminal as before. `previewStop` also adds `preview.origin`, the broker's reserved HTTPS origin, on every reserved service, stopped or running. A stop goes through the broker, so it records as an explicit stop. An older daemon rejects mode `"stop"`, so clients send it only with `previewStop`.
 

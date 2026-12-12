@@ -10,12 +10,15 @@ import {
   type ChecklistGithubObservationPort,
 } from "./task-checklist/wake-service.js";
 import type { AgentGoals } from "./agent-sdk-types.js";
+import { OwnerCommandLedger } from "../owner-command/owner-command-ledger.js";
 import { createIdleRuntimeCleanup } from "./idle-runtime-cleanup/index.js";
 
 import {
   prepareAgentMessage,
   formatAgentMessage,
+  formatOwnerCommandBody,
   formatSystemNotificationPrompt,
+  OwnerCommandDelivery,
 } from "./agent-messages/index.js";
 
 import { expect, test, vi, onTestFinished } from "vitest";
@@ -72,6 +75,7 @@ import { getOpenAgentTabLabel, PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/
 import { startAgentRun, setupFinishNotification } from "./agent-prompt.js";
 
 import { StaleProviderSessionError } from "./stale-provider-session-error.js";
+import { findNativeSessionBusyError, NativeSessionBusyError } from "./native-session-busy.js";
 
 import { ensureAgentLoaded, ensureUnarchivedAgentLoaded } from "./agent-loading.js";
 
@@ -4787,6 +4791,212 @@ test("setAgentMode persists the selected mode across session reload", async () =
   expect(reloaded.currentModeId).toBe("full-access");
 });
 
+test("a thread another program writes continues in a native copy, forked once", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-native-copy-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  let beforeClose: (() => Promise<void>) | undefined;
+  let editDuringFork: (() => Promise<void>) | undefined;
+  class HeldElsewhereClient extends TestAgentClient {
+    readonly forked: string[] = [];
+    override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+      const session = new TestAgentSession(config);
+      session.describePersistence = () => ({ provider: "codex", sessionId: "held-thread" });
+      const close = session.close.bind(session);
+      session.close = async () => {
+        await beforeClose?.();
+        await close();
+      };
+      return session;
+    }
+    override async resumeSession(
+      handle: AgentPersistenceHandle,
+      config?: Partial<AgentSessionConfig>,
+    ): Promise<AgentSession> {
+      if (handle.sessionId === "held-thread") {
+        throw new NativeSessionBusyError({
+          provider: "codex",
+          sessionId: handle.sessionId,
+          holder: { kind: "chatgpt_desktop" },
+          canContinueInCopy: true,
+        });
+      }
+      const session = new TestAgentSession({ provider: "codex", cwd: config?.cwd ?? workdir });
+      session.describePersistence = () => ({ provider: "codex", sessionId: handle.sessionId });
+      return session;
+    }
+    readonly forkEnvs: Array<Record<string, string> | undefined> = [];
+    async forkNativeSession(
+      handle: AgentPersistenceHandle,
+      options: { cwd: string; env?: Record<string, string> },
+    ): Promise<AgentPersistenceHandle> {
+      this.forked.push(handle.sessionId);
+      this.forkEnvs.push(options.env);
+      // A fork takes seconds; the owner may rename the thread meanwhile.
+      await editDuringFork?.();
+      return { provider: "codex", sessionId: "copy-thread", nativeHandle: "copy-thread" };
+    }
+  }
+  const client = new HeldElsewhereClient();
+  const manager = new AgentManager({
+    clients: { codex: client },
+    // The account's configured home outranks a thread's saved launch environment, as on resume.
+    providerDefinitions: {
+      codex: { enabled: true, configuredEnv: { CODEX_HOME: "/selected-account" } },
+    },
+    registry: storage,
+    logger,
+  });
+  const deps = { agentManager: manager, agentStorage: storage, logger };
+  try {
+    // A loaded, idle thread whose Codex process lost the thread (it restarted while another
+    // program opened it): its runtime is closed under the same lock, then it is copied.
+    const loadedIdle = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    const closeEntered = deferred<void>();
+    const releaseClose = deferred<void>();
+    beforeClose = () => {
+      closeEntered.resolve();
+      return releaseClose.promise;
+    };
+    const copyWhileIdle = manager.continueInNativeCopy(loadedIdle.id, {
+      expectedSessionId: "held-thread",
+    });
+    await closeEntered.promise;
+    try {
+      expect(() => manager.streamAgent(loadedIdle.id, "send during close")).toThrow(
+        "closing its idle session",
+      );
+    } finally {
+      releaseClose.resolve();
+      beforeClose = undefined;
+      await copyWhileIdle;
+    }
+    expect(manager.getAgent(loadedIdle.id)).toBeNull();
+    expect((await storage.get(loadedIdle.id))?.persistence?.sessionId).toBe("copy-thread");
+    expect(client.forked).toEqual(["held-thread"]);
+    client.forked.length = 0;
+    client.forkEnvs.length = 0;
+
+    const created = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    await manager.closeAgent(created.id);
+    await storage.flush();
+
+    // A Factory thread stays on its governed native thread: refused, nothing copied.
+    const factory = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    await manager.closeAgent(factory.id);
+    await storage.flush();
+    const factoryRecord = (await storage.get(factory.id))!;
+    await storage.upsert({
+      ...factoryRecord,
+      config: { ...factoryRecord.config, factoryCodexBoundary: "no-tool-effects" },
+    });
+    await expect(
+      manager.continueInNativeCopy(factory.id, { expectedSessionId: "held-thread" }),
+    ).rejects.toThrow();
+    expect(client.forked).toEqual([]);
+
+    const createdRecord = (await storage.get(created.id))!;
+    await storage.upsert({ ...createdRecord, launchEnv: { CODEX_HOME: "/stale-home" } });
+    await expect(ensureAgentLoaded(created.id, deps)).rejects.toBeInstanceOf(
+      NativeSessionBusyError,
+    );
+    editDuringFork = async () => {
+      const current = (await storage.get(created.id))!;
+      await storage.upsert({ ...current, title: "Renamed during the copy" });
+    };
+    await manager.continueInNativeCopy(created.id, { expectedSessionId: "held-thread" });
+    editDuringFork = undefined;
+    // A second press for the same refusal finds the thread already moved and forks nothing.
+    await manager.continueInNativeCopy(created.id, { expectedSessionId: "held-thread" });
+    expect(client.forked).toEqual(["held-thread"]);
+    // The copy is made in the Codex home the resume will read.
+    expect(client.forkEnvs[0]?.CODEX_HOME).toBe("/selected-account");
+    // Only the saved session changed; the rename made during the fork is kept, and the copy
+    // remembers the conversation it came from.
+    expect(await storage.get(created.id)).toMatchObject({
+      title: "Renamed during the copy",
+      persistence: { sessionId: "copy-thread", metadata: { forkedFrom: "held-thread" } },
+    });
+
+    await expect(
+      manager.continueInNativeCopy(created.id, { expectedSessionId: "another-thread" }),
+    ).rejects.toThrow("This thread now uses another conversation");
+    expect(client.forked).toEqual(["held-thread"]);
+
+    // A send that read the old pointer before the copy resumes the copy, not the original.
+    const loaded = await manager.resumeAgentFromPersistence(
+      { provider: "codex", sessionId: "held-thread", nativeHandle: "held-thread" },
+      { cwd: workdir },
+      created.id,
+    );
+    expect(loaded.id).toBe(created.id);
+    expect(loaded.persistence?.sessionId).toBe("copy-thread");
+    await manager.runAgent(created.id, "sent on the copy");
+    await storage.flush();
+    // A provider refresh during a completed turn does not return the daemon's copy lineage.
+    await storage.upsert({ ...createdRecord, title: "Renamed during the copy" });
+    await storage.flush();
+    const reopened = new AgentStorage(join(workdir, "agents"), logger);
+    expect(await reopened.get(created.id)).toMatchObject({
+      title: "Renamed during the copy",
+      persistence: {
+        provider: "codex",
+        sessionId: "copy-thread",
+        metadata: { forkedFrom: "held-thread" },
+      },
+    });
+  } finally {
+    for (const agent of manager.listAgents()) await manager.closeAgent(agent.id);
+    await storage.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test("a busy refusal raised as a loaded thread starts its turn keeps its type", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-busy-start-"));
+  class HeldAtStartSession extends TestAgentSession {
+    override async startTurn(): Promise<{ turnId: string }> {
+      // A loaded thread whose Codex process restarted finds the thread held on reconnect, after
+      // the time a reconnect takes; the caller is already waiting for the turn to start.
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      throw new NativeSessionBusyError({
+        provider: "codex",
+        sessionId: "held-thread",
+        holder: null,
+        canContinueInCopy: true,
+      });
+    }
+  }
+  class HeldAtStartClient extends TestAgentClient {
+    override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+      return new HeldAtStartSession(config);
+    }
+  }
+  const manager = new AgentManager({ clients: { codex: new HeldAtStartClient() }, logger });
+  try {
+    const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    // As the send handler does: wait for the turn once the run has been dispatched.
+    await expect(startAgentRun(manager, agent.id, "continue", logger)).resolves.toEqual({
+      disposition: "turn_started",
+    });
+    const startError = await manager.waitForAgentRunStart(agent.id).then(
+      () => null,
+      (error: unknown) => error,
+    );
+    expect(findNativeSessionBusyError(startError)).not.toBeNull();
+  } finally {
+    for (const agent of manager.listAgents()) await manager.closeAgent(agent.id);
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
 test("reload releases the original writer before resuming the same session", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-reload-writer-"));
   const storage = new AgentStorage(join(workdir, "agents"), logger);
@@ -7278,6 +7488,80 @@ test("retires loaded agents when their plugin provider is replaced", async () =>
     expect(replacement.resumeOverrides).toEqual([
       expect.objectContaining({ cwd: workdir, provider }),
     ]);
+  } finally {
+    await manager.closeAgent(created.id).catch(() => undefined);
+    await manager.flush().catch(() => undefined);
+    await storage.flush().catch(() => undefined);
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test("an owner command delivery retried after a stale session is still the daemon's own", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-stale-owner-command-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const provider = "plugin-provider";
+
+  class StaleSession extends CloseRecordingTestAgentSession {
+    override async startTurn(): Promise<{ turnId: string }> {
+      throw new StaleProviderSessionError("stale-bridge");
+    }
+  }
+  class StaleClient extends TestAgentClient {
+    constructor() {
+      super(provider);
+    }
+    override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+      const session = new StaleSession(config);
+      session.describePersistence = () => ({ provider, sessionId: "plugin-session" });
+      return session;
+    }
+  }
+
+  const replacement = new ResumeTrackingTestAgentClient(provider);
+  const manager = new AgentManager({
+    clients: { [provider]: new StaleClient() },
+    providerDefinitions: { [provider]: { enabled: true } },
+    registry: storage,
+    logger,
+  });
+  const created = await manager.createAgent({ provider, cwd: workdir }, undefined, {
+    workspaceId: undefined,
+  });
+  const record = formatAgentMessage({
+    id: "command-1",
+    source: { kind: "owner-command", command: "ls", outcome: "exited", exitCode: 0 },
+    text: formatOwnerCommandBody("notes.txt"),
+  });
+  // The daemon's record: the text counts only with the delivery's permit, once.
+  manager.setOwnerCommandRecords({
+    isIssuedRecord: (_agentId, _id, text) => text === record,
+    takeDelivery: (permit, agentId, id, text) =>
+      permit instanceof OwnerCommandDelivery && text === record && permit.take(agentId, id),
+  });
+
+  const accepted = vi.fn();
+  try {
+    manager.updateProviderRegistry({
+      providerDefinitions: { [provider]: { enabled: true } },
+      clients: { [provider]: replacement },
+    });
+    await startAgentRun(manager, created.id, record, logger, {
+      onDispatch: () => expect(accepted).not.toHaveBeenCalled(),
+      runOptions: {
+        clientMessageId: "command-1",
+        ownerCommandDelivery: new OwnerCommandDelivery(created.id, ["command-1"], accepted),
+      },
+    });
+    await replacement.waitForRetryStart();
+    await manager.waitForAgentEvent(created.id);
+    expect(accepted).toHaveBeenCalledExactlyOnceWith("command-1", "accepted");
+    // The first session threw before taking the prompt, so the second still gets the record
+    // as the daemon's own: the thread shows the command, not the record's text as a message.
+    const timeline = manager.getTimeline(created.id);
+    expect(timeline.filter((item) => item.type === "user_message")).toEqual([]);
+    expect(timeline).toContainEqual(
+      expect.objectContaining({ type: "tool_call", name: "owner_command" }),
+    );
   } finally {
     await manager.closeAgent(created.id).catch(() => undefined);
     await manager.flush().catch(() => undefined);
@@ -14797,10 +15081,16 @@ test("hydrateTimeline keeps provider user_message items when no canonical user h
   expect(assistantMessages).toHaveLength(2);
 });
 
-test("hydrateTimeline preserves provider replay timestamps and marks missing ones untrusted", async () => {
+test("history rebuild inserts recovered owner commands at their recorded times", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-history-timestamps-"));
   const storagePath = join(workdir, "agents");
   const storage = new AgentStorage(storagePath, logger);
+  const command = "printf sample";
+  const deliveredRecord = formatAgentMessage({
+    id: "delivered",
+    source: { kind: "owner-command", command, cwd: workdir, outcome: "exited", exitCode: 0 },
+    text: formatOwnerCommandBody("sample"),
+  });
 
   class TimestampedHistorySession extends TestAgentSession {
     async *streamHistory(): AsyncGenerator<AgentStreamEvent> {
@@ -14814,6 +15104,18 @@ test("hydrateTimeline preserves provider replay timestamps and marks missing one
         type: "timeline",
         provider: this.provider,
         item: { type: "assistant_message", text: "no original timestamp" },
+      };
+      yield {
+        type: "timeline",
+        provider: this.provider,
+        timestamp: "2026-05-01T10:03:00.000Z",
+        item: { type: "user_message", text: "later", messageId: "msg_history_2" },
+      };
+      yield {
+        type: "timeline",
+        provider: this.provider,
+        timestamp: "2026-05-01T10:04:00.000Z",
+        item: { type: "user_message", text: deliveredRecord },
       };
     }
   }
@@ -14831,7 +15133,7 @@ test("hydrateTimeline preserves provider replay timestamps and marks missing one
     }
 
     async resumeSession(): Promise<AgentSession> {
-      throw new Error("Not used in this test");
+      return new TimestampedHistorySession({ provider: "codex", cwd: workdir });
     }
   }
 
@@ -14853,15 +15155,87 @@ test("hydrateTimeline preserves provider replay timestamps and marks missing one
     { workspaceId: undefined },
   );
 
-  await manager.hydrateTimelineFromProvider(snapshot.id, { force: true });
-  const timeline = manager.fetchTimeline(snapshot.id, { direction: "tail", limit: 0 }).rows;
-
-  expect(timeline).toHaveLength(2);
-  expect(timeline[0]).toMatchObject({
-    timestamp: "2026-05-01T10:00:00.000Z",
-    item: { type: "user_message", text: "hello", messageId: "msg_history_1" },
+  const beforeRestart = new OwnerCommandLedger(workdir, () => new Date("2026-05-01T10:02:00.000Z"));
+  await beforeRestart.begin({
+    agentId: snapshot.id,
+    id: "interrupted",
+    command,
+    cwd: workdir,
   });
-  expect(timeline[1]?.timestamp).toEqual(expect.any(String));
+  await beforeRestart.begin({ agentId: snapshot.id, id: "delivered", command, cwd: workdir });
+  await beforeRestart.finish(snapshot.id, "delivered", {
+    command,
+    cwd: workdir,
+    outcome: "exited",
+    exitCode: 0,
+    output: "sample",
+  });
+  await beforeRestart.settleDelivery(snapshot.id, "delivered", "delivered");
+  let now = "2026-05-01T10:06:00.000Z";
+  const recovered = new OwnerCommandLedger(workdir, () => new Date(now));
+  await recovered.load();
+  now = "2026-05-01T10:07:00.000Z";
+  await recovered.begin({ agentId: snapshot.id, id: "stopped", command, cwd: workdir });
+  await recovered.finish(snapshot.id, "stopped", {
+    command,
+    cwd: workdir,
+    outcome: "canceled",
+    output: "",
+  });
+  now = "2026-05-01T10:08:00.000Z";
+  await recovered.begin({ agentId: snapshot.id, id: "undelivered", command, cwd: workdir });
+  await recovered.finish(snapshot.id, "undelivered", {
+    command,
+    cwd: workdir,
+    outcome: "exited",
+    output: "",
+  });
+  await recovered.settleDelivery(snapshot.id, "undelivered", "delivery-failed");
+  manager.setOwnerCommandRecords(recovered);
+  const readRecovery = vi.spyOn(recovered, "recoveryTimeline");
+  const expected = [
+    { type: "user_message", text: "hello" },
+    { type: "assistant_message", text: "no original timestamp" },
+    { type: "tool_call", callId: "paseo-owner-command:interrupted" },
+    { type: "user_message", text: "later" },
+    { type: "tool_call", callId: "paseo-owner-command:delivered", status: "completed" },
+    { type: "tool_call", callId: "paseo-owner-command:stopped", status: "canceled" },
+    { type: "tool_call", callId: "paseo-owner-command:undelivered" },
+    { type: "notification", id: "paseo-owner-command:undelivered:delivery" },
+  ];
+  try {
+    for (const force of [true, false]) {
+      if (!force) {
+        await manager.reloadAgentSession(snapshot.id, undefined, { rehydrateFromDisk: true });
+      }
+      await manager.hydrateTimelineFromProvider(snapshot.id, { force });
+      const readsAfterRebuild = readRecovery.mock.calls.length;
+      const timeline = manager.fetchTimeline(snapshot.id, { direction: "tail", limit: 0 }).rows;
+      expect(timeline.map(({ item }) => item)).toMatchObject(expected);
+      expect(timeline[0]?.timestamp).toBe("2026-05-01T10:00:00.000Z");
+      expect(timeline[1]?.timestamp).toEqual(expect.any(String));
+      expect(timeline[2]?.timestamp).toBe("2026-05-01T10:02:00.000Z");
+      expect(manager.getTimeline(snapshot.id)).toMatchObject(expected);
+      expect(readRecovery.mock.calls.length).toBe(readsAfterRebuild);
+    }
+
+    const record = await storage.get(snapshot.id);
+    expect(record).toBeTruthy();
+    const readSaved = () =>
+      manager.readStoredSwitchHistory(
+        record!,
+        new TimestampedHistorySession({ provider: "codex", cwd: workdir }).streamHistory(),
+      );
+    const saved = await manager.fetchSavedTimeline(snapshot.id, { limit: 0 }, readSaved);
+    expect(saved.rows.map(({ item }) => item)).toMatchObject(expected);
+    const next = await manager.fetchSavedTimeline(snapshot.id, { limit: 0 }, readSaved);
+    expect(next.epoch).toBe(saved.epoch);
+  } finally {
+    await manager.closeAgent(snapshot.id);
+    await manager.flush();
+    await storage.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  }
 });
 
 test("provider user_message is recorded from the live stream", async () => {

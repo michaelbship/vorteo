@@ -2,6 +2,7 @@ import type { SidebarStateChange } from "@getpaseo/protocol/sidebar-state";
 import {
   WORKSPACE_MATCH_DRAFT_MAX_LENGTH,
   type HeldRestart,
+  type SendAgentMessageResponseMessage,
   type WorkspaceMatch,
 } from "@getpaseo/protocol/messages";
 import type {
@@ -1990,7 +1991,12 @@ export class DaemonClient {
     this.resetConnectTimeout();
     this.disposeTransport(1000, "Client closed");
     this.providerSnapshotUpdates.clear();
-    this.clearWaiters(new Error("Daemon client closed"));
+    this.clearWaiters(
+      new DaemonConnectionError("Daemon client closed", "DAEMON_CONNECTION_LOST", {
+        serverId: this.lastServerInfoMessage?.serverId,
+      }),
+      true,
+    );
     await this.owned.close();
     this.creations.close();
     this.rejectPendingSendQueue(new Error("Daemon client closed"));
@@ -3435,6 +3441,61 @@ export class DaemonClient {
     });
   }
 
+  /**
+   * Runs a shell command the owner typed in a thread's composer. Requires
+   * `server_info.features.ownerCommand` and a password-admitted connection. The response says
+   * only whether the command started; its output and result arrive as timeline items.
+   */
+  async runOwnerCommand(
+    agentId: string,
+    command: string,
+    requestId?: string,
+    submissionKey?: string,
+  ): Promise<
+    Extract<SessionOutboundMessage, { type: "agent.owner_command.run.response" }>["payload"]
+  > {
+    // COMPAT(ownerCommandSubmissionKey): an older daemon would silently drop the key.
+    if (submissionKey && this.lastServerInfoMessage?.features?.ownerCommandSubmissionKey !== true) {
+      throw new Error("Update the server before retrying a command by submission key.");
+    }
+    try {
+      return await this.sendCorrelatedSessionRequest({
+        requestId,
+        message: {
+          type: "agent.owner_command.run.request",
+          agentId,
+          command,
+          ...(submissionKey ? { submissionKey } : {}),
+        },
+        responseType: "agent.owner_command.run.response",
+      });
+    } catch (error) {
+      if (isWaiterTimeoutError(error)) {
+        throw new DaemonConnectionError(
+          "The server did not confirm the command.",
+          "DAEMON_REQUEST_TIMEOUT",
+          { outcome: "unknown" },
+        );
+      }
+      throw error;
+    }
+  }
+
+  /** Stops a running owner command. The agent is not prompted with a stopped command. */
+  async cancelOwnerCommand(
+    agentId: string,
+    commandId: string,
+    requestId?: string,
+  ): Promise<
+    Extract<SessionOutboundMessage, { type: "agent.owner_command.cancel.response" }>["payload"]
+  > {
+    return this.sendCorrelatedSessionRequest({
+      requestId,
+      message: { type: "agent.owner_command.cancel.request", agentId, commandId },
+      responseType: "agent.owner_command.cancel.response",
+    });
+  }
+
   async archiveWorkspace(
     workspaceId: string,
     requestId?: string,
@@ -3690,6 +3751,29 @@ export class DaemonClient {
       },
     });
     return { archivedAt: result.archivedAt };
+  }
+
+  /**
+   * Continues a thread whose native session another program writes in a copy of that session.
+   * `expectedSessionId` is the session the send refusal named. Requires the host capability.
+   */
+  async continueAgentInNativeCopy(agentId: string, expectedSessionId: string): Promise<void> {
+    if (this.lastServerInfoMessage?.features?.agentNativeSessionCopy !== true) {
+      throw new Error("Update the host to continue a thread in a copy.");
+    }
+    const payload =
+      await this.sendNamespacedCorrelatedSessionRequest<"agent.native_session.continue_in_copy.response">(
+        {
+          message: {
+            type: "agent.native_session.continue_in_copy.request",
+            agentId,
+            expectedSessionId,
+          },
+        },
+      );
+    if (!payload.accepted) {
+      throw new Error(payload.error ?? "continueAgentInNativeCopy rejected");
+    }
   }
 
   async detachAgent(agentId: string): Promise<void> {
@@ -4367,10 +4451,7 @@ export class DaemonClient {
         return msg.payload;
       },
     });
-    if (!payload.accepted) {
-      const error = new Error(payload.error ?? "sendAgentMessage rejected");
-      throw payload.errorCode ? Object.assign(error, { code: payload.errorCode }) : error;
-    }
+    if (!payload.accepted) throw sendRejection(payload);
     return payload.deliveryStatus ? { deliveryStatus: payload.deliveryStatus } : {};
   }
 
@@ -9503,4 +9584,11 @@ function resolveAgentConfig(options: CreateAgentRequestOptions): AgentSessionCon
     provider: merged.provider,
     cwd: merged.cwd,
   };
+}
+
+/** A refused send as an error, carrying the host's code and refusal when it gave them. */
+function sendRejection(payload: SendAgentMessageResponseMessage["payload"]): Error {
+  const error = new Error(payload.error ?? "sendAgentMessage rejected");
+  if (payload.refusal) Object.assign(error, { refusal: payload.refusal });
+  return payload.errorCode ? Object.assign(error, { code: payload.errorCode }) : error;
 }

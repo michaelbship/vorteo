@@ -154,6 +154,28 @@ export const ko: TranslationResources = {
     },
   },
   composer: {
+    nativeSessionBusy: {
+      message:
+        "{{holder}}에서 이 대화를 열고 있어 Vorteo가 쓸 수 없습니다. 메시지는 전송되지 않았으며 입력란에 그대로 있습니다.",
+      quitApp:
+        "해당 앱이 실행 중인 컴퓨터에서 앱을 종료하세요. 창만 닫으면 대화가 해제되지 않을 수 있습니다. 그런 다음 다시 시도하세요.",
+      closeThere: "그곳에서 대화를 닫은 다음 다시 시도하세요.",
+      tryAgain: "다시 시도",
+      continueInCopy: "사본에서 계속",
+      copyHint: "대화의 복사본에서 이 스레드를 계속합니다. 초안은 입력란에 남습니다.",
+      reconnect: "호스트에 다시 연결한 다음 다시 시도하세요.",
+      holders: {
+        chatgpt_desktop: "ChatGPT 데스크톱 앱",
+        codex_desktop: "Codex 데스크톱 앱",
+        vscode_extension: "VS Code의 Codex 확장",
+        cursor_extension: "Cursor의 Codex 확장",
+        codex_daemon: "Codex 백그라운드 앱 서버",
+        codex_cli: "터미널의 Codex 세션",
+        vorteo: "다른 Vorteo 세션",
+        other: "다른 프로그램({{program}})",
+        unknown: "다른 Codex 프로그램",
+      },
+    },
     placeholders: {
       desktop: "에이전트에게 메시지를 보내거나 @files 태그, /commands, /skills를 사용하세요",
       mobile: "메시지, @files, /commands",

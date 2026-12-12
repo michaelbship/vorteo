@@ -1,3 +1,4 @@
+import { findNativeSessionBusyError } from "../agent/native-session-busy.js";
 import { realpath } from "node:fs/promises";
 import { isDeepStrictEqual } from "node:util";
 import type { Logger } from "pino";
@@ -151,6 +152,18 @@ function resumeConfig(handle: AgentPersistenceHandle, overrides?: Partial<AgentS
     overrides = { ...overrides, factoryCodexBoundary: boundary };
   }
   return { config, overrides };
+}
+
+/** Members that act on a provider's native session files; the host forwards them unchanged. */
+function forwardNativeSessionMembers(inner: AgentClient) {
+  return {
+    archiveNativeSession: inner.archiveNativeSession?.bind(inner),
+    unarchiveNativeSession: inner.unarchiveNativeSession?.bind(inner),
+    // A goal kept inside a native session is read from the account's files, outside the host.
+    nativeGoalCommand: inner.nativeGoalCommand,
+    readNativeGoal: inner.readNativeGoal?.bind(inner),
+    forkNativeSession: inner.forkNativeSession?.bind(inner),
+  };
 }
 
 /**
@@ -481,6 +494,8 @@ export function createHostedAgentClient(input: {
         ...(factoryManagedCodex ? { factoryManagedCodex } : {}),
       });
     } catch (error) {
+      const busy = findNativeSessionBusyError(error);
+      if (busy) throw busy;
       // The host already runs this agent's session: take it over rather than start another.
       if (error instanceof SessionHostClientError && error.code === "conflict") {
         const existing = await attachExisting({
@@ -744,11 +759,7 @@ export function createHostedAgentClient(input: {
     // Quota-governed sessions need trusted in-process callbacks; they never run in the host.
     openQuotaGovernedSession: inner.openQuotaGovernedSession?.bind(inner),
     openAccountLoginSession: inner.openAccountLoginSession?.bind(inner),
-    archiveNativeSession: inner.archiveNativeSession?.bind(inner),
-    unarchiveNativeSession: inner.unarchiveNativeSession?.bind(inner),
-    // A goal kept inside a native session is read from the account's files, outside the host.
-    nativeGoalCommand: inner.nativeGoalCommand,
-    readNativeGoal: inner.readNativeGoal?.bind(inner),
+    ...forwardNativeSessionMembers(inner),
     shutdown: inner.shutdown?.bind(inner),
   } satisfies { [K in keyof Required<AgentClient>]: AgentClient[K] };
 }

@@ -232,6 +232,11 @@ export interface UsageLimitReport {
 export interface AgentRunOptions {
   /** Trusted runtime-only authority, checked immediately before native dispatch. Never wire input. */
   automaticRecoveryPermit?: QuotaAdmissionPermit;
+  /**
+   * Trusted runtime-only: this hand-off is the daemon's own delivery of these finished owner
+   * commands. Checked and removed immediately before native dispatch. Never wire input.
+   */
+  ownerCommandDelivery?: import("./agent-messages/envelope.js").OwnerCommandDelivery;
   origin?: "agent";
   queuedMessage?: import("@getpaseo/protocol/message-queue").QueueItem;
   intent?: "goal";
@@ -461,6 +466,7 @@ export type AgentTimelineItem =
   | { type: "error"; message: string }
   | {
       type: "notification";
+      id?: string;
       level: "info" | "warning" | "error";
       message: string;
       /** Optional longer text the client shows on request, such as a full command. */
@@ -1094,6 +1100,14 @@ export interface AgentClient {
    * Called before Paseo clears its archived flag so provider resume can succeed.
    */
   unarchiveNativeSession?(handle: AgentPersistenceHandle): Promise<void>;
+  /**
+   * Copy a native session into a new one with its whole history, without taking the original
+   * from whichever program writes it. Returns the copy's handle; it is resumed as usual.
+   */
+  forkNativeSession?(
+    handle: AgentPersistenceHandle,
+    options: { cwd: string; env?: Record<string, string> },
+  ): Promise<AgentPersistenceHandle>;
   /**
    * Release any provider-owned resources held by this client (background
    * processes, sockets, cached subprocesses, etc.). Called when the daemon
