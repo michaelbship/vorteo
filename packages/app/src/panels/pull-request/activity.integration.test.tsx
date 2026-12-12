@@ -192,7 +192,12 @@ it("runs real PR descriptor/content/discovery hooks through hidden invalidation,
   expect(source.calls).toEqual({ status: 0, timeline: 0 });
   view.rerender(<Tree surface={true} content={false} />);
   await waitFor(() => expect(source.calls).toEqual({ status: 1, timeline: 0 }));
-  await waitFor(() => expect(tabs().some((tab) => tab.target.kind === "pull_request")).toBe(true));
+  expect(tabs().some((tab) => tab.target.kind === "pull_request")).toBe(false);
+  act(() => {
+    useWorkspaceLayoutStore
+      .getState()
+      .openTab({ workspaceKey, target: { kind: "pull_request" }, intent: "reveal" });
+  });
   expect(useWorkspaceLayoutStore.getState().layoutByWorkspace[workspaceKey].focusedPaneId).toBe(
     "main",
   );

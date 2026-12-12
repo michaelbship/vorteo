@@ -40,7 +40,10 @@ import {
   type HostedSessionRouting,
 } from "../session-host/hosted-agent-client.js";
 import { CodexAppServerAgentClient } from "./providers/codex-app-server-agent.js";
-import type { FactoryManagedCodexAccount } from "./providers/codex/factory-boundary.js";
+import type {
+  FactoryBuilderSession,
+  FactoryManagedCodexAccount,
+} from "./providers/codex/factory-boundary.js";
 import { CopilotACPAgentClient } from "./providers/copilot-acp-agent.js";
 import { CursorACPAgentClient } from "./providers/cursor-acp-agent.js";
 import { GenericACPAgentClient } from "./providers/generic-acp-agent.js";
@@ -111,6 +114,7 @@ export interface RegisteredProviderDefinition extends AgentProviderDefinition {
 
 export type ResolveFactoryManagedCodexAccount = (
   providerId: string,
+  builder?: FactoryBuilderSession,
 ) => Promise<FactoryManagedCodexAccount | null>;
 
 export interface BuildProviderRegistryOptions {
@@ -214,7 +218,8 @@ const PROVIDER_CLIENT_FACTORIES: Record<string, ProviderClientFactory> = {
   codex: (logger, runtimeSettings, options) => {
     const resolver = options?.resolveFactoryManagedCodexAccount;
     const factoryManagedAccount = resolver
-      ? () => resolver(options?.customProvider?.id ?? "codex")
+      ? (builder?: FactoryBuilderSession) =>
+          resolver(options?.customProvider?.id ?? "codex", builder)
       : undefined;
     const client = new CodexAppServerAgentClient(logger, runtimeSettings, {
       workspaceGitService: options?.workspaceGitService,

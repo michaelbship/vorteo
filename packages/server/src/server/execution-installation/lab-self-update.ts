@@ -289,7 +289,11 @@ export class LabSelfUpdates {
    * tracked Host restart still waits. A dispatched restart or coordinator swap cannot be
    * cancelled; request a rollback instead.
    */
-  cancel(id: string, revision: string): Promise<LabUpdate> {
+  cancel(
+    id: string,
+    revision: string,
+    actor: "owner" | "host-agent" = "owner",
+  ): Promise<LabUpdate> {
     return this.exclusive(async () => {
       const record = this.records.find((item) => item.id === id);
       if (!record) throw new RestartRequestError("Lab update not found");
@@ -315,7 +319,10 @@ export class LabSelfUpdates {
       return project(
         await this.save(record, {
           status: "cancelled",
-          detail: "Cancelled by the owner before anything restarted.",
+          detail:
+            actor === "host-agent"
+              ? "Cancelled under installation management before anything restarted."
+              : "Cancelled by the owner before anything restarted.",
           finishedAt: this.ports.now().toISOString(),
           steps: record.steps.map((item) =>
             unfinished(item)
