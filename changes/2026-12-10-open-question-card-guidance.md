@@ -1,6 +1,6 @@
 ### Changed
 
-- Agents are instructed to use the Open questions card for confirmations, clarifications, preferences and other questions whenever question tools are available.
+- Agents are instructed to use the Open questions card for confirmations, clarifications, preferences and other questions whenever question tools are available. Agents may ask in plain conversation only when question tools are unavailable.
 
 ## Maintenance review
 
