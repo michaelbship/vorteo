@@ -677,13 +677,15 @@ Package imports resolve through package exports to compiled `dist/` output, not 
 Use the named root build targets instead of remembering workspace dependency chains:
 
 ```bash
-npm run build:client       # protocol -> client
-npm run build:server-deps  # highlight -> relay -> protocol -> client
+npm run build:client       # protocol, Relay, then client
+npm run build:server-deps  # client build, then highlight and plugin
 npm run build:server       # server-deps -> server -> cli
-npm run build:app-deps     # highlight -> protocol -> client -> expo-two-way-audio
+npm run build:app-deps     # highlight, client build, plugin, then expo-two-way-audio
 ```
 
 Use `npm run build:server` whenever you have changed any daemon/server-facing package and need clean cross-package types or runtime behavior.
+
+The Host release installer runs `build:server` before `build:app-deps:after-server` and `build:daemon-web-ui:after-app-deps`. The server build compiles protocol, Relay, client, highlight and plugin. Keep app-only dependencies in both app dependency targets. The web targets share the same Expo export.
 
 The app Metro config disables Watchman and uses Metro's node crawler for exports. Keep that invariant unless you have verified production app exports on machines with and without Watchman installed; distro Watchman builds can differ in capabilities and change Metro's crawl behavior.
 
