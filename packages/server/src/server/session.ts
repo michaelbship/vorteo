@@ -8504,6 +8504,7 @@ export class Session {
     limit: number;
   }): Promise<FetchAgentsResponseEntry[]> {
     const entries: FetchAgentsResponseEntry[] = [];
+    const skipped: string[] = [];
     let next = 0;
     while (next < read.ids.length && entries.length <= read.limit) {
       const ids = read.ids.slice(next, next + read.limit + 1 - entries.length);
@@ -8513,8 +8514,22 @@ export class Session {
         { ids },
       );
       entries.push(...listed.entries);
+      if (listed.entries.length < ids.length) {
+        const listedIds = new Set(listed.entries.map((entry) => entry.agent.id));
+        skipped.push(...ids.filter((id) => !listedIds.has(id)));
+      }
     }
+    this.resequenceSkippedAgents(skipped);
     return entries;
+  }
+
+  /**
+   * A client commits a paged read as the whole directory, so an agent the read skipped is gone
+   * from that client even when it was hidden only for a moment and comes back unchanged. Each one
+   * is sequenced again, so a changes read after the read's head returns it, or its removal.
+   */
+  private resequenceSkippedAgents(ids: readonly string[]): void {
+    if (ids.length > 0) this.directorySync.resequenceAgents(ids);
   }
 
   /** Projects and sorts what a paged read serves from: all of it, or what follows its cursor. */
@@ -8539,6 +8554,20 @@ export class Session {
       await this.listFetchAgentsEntries({ ...request, page: { limit: Number.MAX_SAFE_INTEGER } })
     ).entries;
     if (!cursor) return { entries: listed, moved: [] };
+    // An expired read kept no order to tell which agents this page skips, so every sequenced
+    // agent this request could list but does not list now counts as skipped.
+    if (!request.filter) {
+      const listedIds = new Set(listed.map((entry) => entry.agent.id));
+      const unlisted = this.directorySync.listAgentsOutside(listedIds);
+      const hidden = await Promise.all(
+        unlisted.map(async (entry) =>
+          (await this.agentDirectory.includes(entry.agent, request.includeBackground))
+            ? entry.agent.id
+            : null,
+        ),
+      );
+      this.resequenceSkippedAgents(hidden.filter((id) => id !== null));
+    }
     const entries: FetchAgentsResponseEntry[] = [];
     const moved: FetchAgentsResponseEntry[] = [];
     // Any sort key but `created_at` can change, so an agent listed after this cursor may now

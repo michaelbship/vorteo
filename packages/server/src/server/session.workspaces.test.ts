@@ -11973,6 +11973,107 @@ test("forwarded governance is admitted only from the host-link socket that sent 
 });
 import { protectAcceptanceNativeSession } from "./agent/private-acceptance-workspace.js";
 
+// Agents 0..5 sort newest first; agent-3 sits in ws-b, the rest in ws-a. Archiving ws-b's record
+// hides agent-3 from active-scope listings without changing the agent itself.
+function createArchivablePagedDirectory() {
+  const session = createSessionForWorkspaceTests();
+  const project = createPersistedProjectRecord({
+    projectId: "proj-paged-hide",
+    rootPath: "/tmp/paged-hide",
+    kind: "non_git",
+    displayName: "paged-hide",
+    createdAt: PAGED_NOW,
+    updatedAt: PAGED_NOW,
+  });
+  const wsA = createPersistedWorkspaceRecord({
+    workspaceId: "ws-a",
+    projectId: project.projectId,
+    cwd: "/tmp/paged-hide/a",
+    kind: "directory",
+    displayName: "a",
+    createdAt: PAGED_NOW,
+    updatedAt: PAGED_NOW,
+  });
+  const wsB = createPersistedWorkspaceRecord({
+    workspaceId: "ws-b",
+    projectId: project.projectId,
+    cwd: "/tmp/paged-hide/b",
+    kind: "directory",
+    displayName: "b",
+    createdAt: PAGED_NOW,
+    updatedAt: PAGED_NOW,
+  });
+  const state = { wsBArchivedAt: null as string | null };
+  const emitted: SessionOutboundMessage[] = [];
+  session.projectRegistry.list = async () => [project];
+  session.projectRegistry.get = async () => project;
+  session.workspaceRegistry.list = async () => [wsA, { ...wsB, archivedAt: state.wsBArchivedAt }];
+  session.workspaceRegistry.get = async (id: string) => {
+    if (id === "ws-a") return wsA;
+    return id === "ws-b" ? { ...wsB, archivedAt: state.wsBArchivedAt } : null;
+  };
+  session.emit = (message) => {
+    if (isSessionOutboundMessage(message)) emitted.push(message);
+  };
+  const agents = Array.from({ length: 6 }, (_, index) =>
+    makeAgent({
+      id: `agent-${index}`,
+      cwd: index === 3 ? "/tmp/paged-hide/b" : "/tmp/paged-hide/a",
+      workspaceId: index === 3 ? "ws-b" : "ws-a",
+      status: "idle",
+      updatedAt: new Date(Date.parse(PAGED_NOW) - index * 60_000).toISOString(),
+    }),
+  );
+  session.listAgentPayloads = async () => agents.map((agent) => ({ ...agent }));
+  session.listAgentPayloadsAmong = async (ids: readonly string[]) => {
+    const byId = new Map(agents.map((agent) => [agent.id, agent]));
+    return structuredClone(ids.flatMap((id) => byId.get(id) ?? []));
+  };
+  const read = async (request: Record<string, unknown>) => {
+    await session.handleMessage({
+      type: "fetch_agents_request",
+      requestId: `read-${emitted.length}`,
+      scope: "active",
+      ...request,
+    });
+    const message = emitted.at(-1);
+    if (message?.type !== "fetch_agents_response") throw new Error("no fetch_agents_response");
+    return message.payload;
+  };
+  return { session, state, read };
+}
+
+test("a changes-only resync from a paged read's cursor returns an agent that read skipped", async () => {
+  const { state, read } = createArchivablePagedDirectory();
+  const page1 = await read({ sync: {}, pagedSync: true, page: { limit: 2 } });
+  state.wsBArchivedAt = PAGED_NOW;
+  const page2 = await read({ page: { limit: 2, cursor: page1.pageInfo.nextCursor } });
+  state.wsBArchivedAt = null;
+  const page3 = await read({ page: { limit: 2, cursor: page2.pageInfo.nextCursor } });
+  const committed = new Set(
+    [page1, page2, page3].flatMap((page) => agentIdsFromEntries(page.entries)),
+  );
+  expect(committed.has("agent-3")).toBe(false);
+
+  // The client reconnects and resumes from the cursor its read's first page returned.
+  const cursor = page1.sync!;
+  const resumed = await read({
+    sync: { generation: cursor.generation, afterSeq: cursor.headSeq },
+    pagedSync: true,
+    page: { limit: 50 },
+  });
+  for (const id of agentIdsFromEntries(resumed.entries)) committed.add(id);
+  for (const removal of resumed.sync!.removals) committed.delete(removal.id);
+  // agent-3 is active again, so a client that resumed must list it.
+  expect([...committed].sort()).toEqual([
+    "agent-0",
+    "agent-1",
+    "agent-2",
+    "agent-3",
+    "agent-4",
+    "agent-5",
+  ]);
+});
 test("listing an unloaded thread after its open pushed children answers those children", async () => {
   const workdir = mkdtempSync(path.join(tmpdir(), "provider-child-list-after-open-"));
   const logger = asSessionLogger(createTestLogger());
