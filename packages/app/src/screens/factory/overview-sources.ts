@@ -1,7 +1,6 @@
 import { useCallback, useMemo, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
-import { projectNameForWorkspace } from "@/hooks/sidebar-workspaces-view-model";
 import { useFetchQueries } from "@/data/query";
 import {
   ProjectFactoryStateSchema,
@@ -21,6 +20,7 @@ import {
   loadFactoryList,
   OWNER_STOP_REASON,
 } from "./factory-reads";
+import { createProjectNameLookupSelector, type ProjectNameLookup } from "./project-names";
 import {
   factoryScopeKey,
   canResumeHost,
@@ -194,21 +194,11 @@ export function useAllFactories(active: boolean): {
 }
 
 /** The sidebar's display name for a project on a host. */
-export function useProjectNames(): (serverId: string, projectId: string) => string | undefined {
-  const sessions = useSessionStore((store) => store.sessions);
-  return useCallback(
-    (serverId: string, projectId: string) => {
-      const session = sessions[serverId];
-      const workspace = Array.from(session?.workspaces.values() ?? []).find(
-        (entry) => entry.projectId === projectId,
-      );
-      const project = session?.projects.get(projectId);
-      return workspace
-        ? projectNameForWorkspace(workspace)
-        : (project?.projectCustomName ?? project?.projectDisplayName);
-    },
-    [sessions],
-  );
+export function useProjectNames(): ProjectNameLookup {
+  // Selecting the sessions object itself handed out a new lookup on every chat write, which
+  // rebuilt every Factory entry. The selector keeps one lookup until a name source changes.
+  const selectLookup = useMemo(createProjectNameLookupSelector, []);
+  return useSessionStore((store) => selectLookup(store.sessions));
 }
 
 export interface StopAllControls {

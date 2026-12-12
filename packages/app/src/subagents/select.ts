@@ -239,6 +239,90 @@ export function selectProviderSubagentsForParent(
   return rows;
 }
 
+type ProviderActiveCounts = ReadonlyMap<string, number>;
+
+interface ProviderActiveCountCache {
+  hiddenFromTrack: ProviderSubagentStoreSnapshot["hiddenFromTrack"];
+  /** Every running child counts under its managed parent: hosts without nesting list them flat. */
+  flat?: ProviderActiveCounts;
+  /** Only running children directly beneath the managed parent count. */
+  topLevel?: ProviderActiveCounts;
+}
+
+const providerActiveCounts = new WeakMap<
+  ProviderSubagentStoreSnapshot["descriptors"],
+  ProviderActiveCountCache
+>();
+
+function buildProviderActiveCounts(
+  state: ProviderSubagentStoreSnapshot,
+  topLevelOnly: boolean,
+): ProviderActiveCounts {
+  const counts = new Map<string, number>();
+  for (const [key, subagent] of state.descriptors) {
+    if (subagent.status !== "running" || state.hiddenFromTrack.has(key)) continue;
+    if (topLevelOnly && (subagent.parentSubagentId ?? null) !== null) continue;
+    // A descriptor's key ends with its own id; what precedes it is the parent prefix that
+    // `selectProviderSubagentsForParent` matches.
+    const parent = key.slice(0, key.length - subagent.id.length);
+    counts.set(parent, (counts.get(parent) ?? 0) + 1);
+  }
+  return counts;
+}
+
+/**
+ * Running provider children the parent's track would list, as
+ * `selectProviderSubagentsForParent(...).filter(isActiveSubagent).length` without its rows.
+ *
+ * A sidebar badge needs a number for every parent of every workspace row, and this selector runs
+ * on each provider-store write, including every child timeline event. Building dated, sorted
+ * rows per parent to count them walked all descriptors once per parent each time. Count every
+ * parent in one walk instead, kept until the descriptors or the hidden set are replaced; the
+ * store replaces both maps on change, and timeline writes leave them alone. Hidden children and
+ * nesting decide which children count even when the descriptors are the same, so the hidden set
+ * and the host's nesting support are part of the cache.
+ */
+export function countActiveProviderSubagentsForParent(
+  state: ProviderSubagentStoreSnapshot,
+  params: Pick<SelectSubagentsParams, "serverId" | "parentAgentId">,
+  supported: boolean,
+  nestingSupported = false,
+): number {
+  if (!supported) return 0;
+  const cached = providerActiveCounts.get(state.descriptors);
+  const cache: ProviderActiveCountCache =
+    cached && cached.hiddenFromTrack === state.hiddenFromTrack
+      ? cached
+      : { hiddenFromTrack: state.hiddenFromTrack };
+  if (cache !== cached) providerActiveCounts.set(state.descriptors, cache);
+  let counts = nestingSupported ? cache.topLevel : cache.flat;
+  if (!counts) {
+    counts = buildProviderActiveCounts(state, nestingSupported);
+    if (nestingSupported) cache.topLevel = counts;
+    else cache.flat = counts;
+  }
+  return counts.get(`${params.serverId}\0${params.parentAgentId}\0`) ?? 0;
+}
+
+/**
+ * Lists the parent's provider children once the host is connected and supports them. The store
+ * they land in is shared, so a caller that only needs the request made can use this without
+ * subscribing to the rows.
+ */
+export function useProviderSubagentsRefresh(serverId: string, parentAgentId: string): boolean {
+  const supported = useSessionStore(
+    (state) => state.sessions[serverId]?.serverInfo?.features?.providerSubagents === true,
+  );
+  const client = useSessionStore((state) => state.sessions[serverId]?.client ?? null);
+
+  useEffect(() => {
+    if (!client || !supported) return;
+    void refreshProviderSubagents(client, serverId, parentAgentId).catch(() => undefined);
+  }, [client, parentAgentId, serverId, supported]);
+
+  return supported;
+}
+
 export function useSubagentsForParent(params: SelectSubagentsParams): SubagentRow[] {
   const { profiles, legacyProfiles } = useAgentProfiles(params.serverId);
   const profileDefinitions = useMemo(
@@ -257,9 +341,7 @@ export function useSubagentsForParent(params: SelectSubagentsParams): SubagentRo
     [serverId, parentAgentId, pendingArchiveIds, profileDefinitions],
   );
   const paseoRows = useStoreWithEqualityFn(useSessionStore, selectPaseoRows, equal);
-  const supported = useSessionStore(
-    (state) => state.sessions[params.serverId]?.serverInfo?.features?.providerSubagents === true,
-  );
+  const supported = useProviderSubagentsRefresh(serverId, parentAgentId);
   const nestingSupported = useSessionStore(
     (state) =>
       state.sessions[params.serverId]?.serverInfo?.features?.providerSubagentNesting === true,
@@ -269,14 +351,6 @@ export function useSubagentsForParent(params: SelectSubagentsParams): SubagentRo
     (state) => selectProviderSubagentsForParent(state, params, supported, nestingSupported),
     equal,
   );
-  const client = useSessionStore((state) => state.sessions[params.serverId]?.client ?? null);
-
-  useEffect(() => {
-    if (!client || !supported) return;
-    void refreshProviderSubagents(client, params.serverId, params.parentAgentId).catch(
-      () => undefined,
-    );
-  }, [client, params.parentAgentId, params.serverId, supported]);
 
   return useMemo(() => {
     if (params.providerParentSubagentId) return providerRows;

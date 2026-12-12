@@ -79,15 +79,18 @@ function buildLeanFloorData(
 const EMPTY_PENDING_ARCHIVE: ReadonlySet<string> = new Set();
 
 function ProjectQuestionCards({ serverId, projectId }: { serverId: string; projectId: string }) {
-  const session = useSessionStore((store) => store.sessions[serverId]);
+  // Questions depend on the host's agents and workspaces only. The session object is replaced
+  // on every chat write, which re-collected every project question.
+  const agents = useSessionStore((store) => store.sessions[serverId]?.agents);
+  const workspaces = useSessionStore((store) => store.sessions[serverId]?.workspaces);
   const projectThreads = useMemo(() => {
-    if (!session) return [];
+    if (!agents || !workspaces) return [];
     const workspaceIds = new Set<string>();
-    for (const [workspaceId, workspace] of session.workspaces.entries()) {
+    for (const [workspaceId, workspace] of workspaces.entries()) {
       if (workspace.projectId === projectId) workspaceIds.add(workspaceId);
     }
     if (workspaceIds.size === 0) return [];
-    const projectAgents = [...session.agents.values()].filter(
+    const projectAgents = [...agents.values()].filter(
       (agent) => agent.workspaceId && workspaceIds.has(agent.workspaceId),
     );
     if (projectAgents.length === 0) return [];
@@ -96,11 +99,11 @@ function ProjectQuestionCards({ serverId, projectId }: { serverId: string; proje
         serverId,
         hostLabel: "",
         agents: projectAgents,
-        workspaces: session.workspaces,
+        workspaces,
         pendingArchive: EMPTY_PENDING_ARCHIVE,
       },
     ]);
-  }, [projectId, serverId, session]);
+  }, [projectId, serverId, agents, workspaces]);
 
   if (projectThreads.length === 0) return null;
 
