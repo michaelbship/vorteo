@@ -333,3 +333,30 @@ it.each([
       );
   },
 );
+
+it("counts only unresolved service failures after a reviewed recovery", () => {
+  const recoveryId = "00000000-0000-4000-8000-000000000001";
+  const recovery = record("failed", "3", { id: recoveryId, target: "maintenance-controller" });
+  const jobs = [
+    record("failed", "1", {
+      target: "maintenance-controller",
+      resolvedBy: { requestId: recoveryId },
+    }),
+    record("failed", "2", {
+      target: "maintenance-controller",
+      resolvedBy: { requestId: recoveryId },
+    }),
+    recovery,
+  ];
+  const counts = (serviceJobs: typeof jobs) => {
+    const state = {
+      ...empty,
+      unlocked: true,
+      serviceQueue: { jobs: serviceJobs },
+    } as unknown as InstallationSystemState;
+    return systemHealthItems(state).map(({ id, count }) => ({ id, count }));
+  };
+  expect(counts(jobs)).toEqual([{ id: "services", count: 1 }]);
+  const unrelated = record("failed", "4", { target: "recovery-launcher" });
+  expect(counts([...jobs, unrelated])).toEqual([{ id: "services", count: 2 }]);
+});

@@ -11,6 +11,8 @@ export interface ReviewableRecord {
   createdAt?: string;
   /** Set by a coordinator that records the owner's dismissal. Optional on the wire. */
   acknowledgedAt?: string;
+  /** Identifies the reviewed recovery that resolved a service maintenance failure. */
+  resolvedBy?: { requestId: string };
 }
 
 /** Groups records that replace each other: a later success here supersedes an earlier failure. */
@@ -49,7 +51,7 @@ export function recordsNeedingReview<T extends ReviewableRecord>(
     if (record.stage === "recovery_required") return true;
     if (record.status === "pending") return true;
     if (record.status !== "failed") return false;
-    if (record.acknowledgedAt) return false;
+    if (record.acknowledgedAt || record.resolvedBy) return false;
     return !isSupersededFailure(record, records, targetKey);
   });
 }
