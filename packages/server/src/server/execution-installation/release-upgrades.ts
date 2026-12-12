@@ -79,11 +79,15 @@ type UpgradePrivate = z.infer<typeof UpgradePrivateSchema>;
  * Release and source upgrade records share every step. Each kind has its own journal file, so a
  * coordinator rolled back to a release without source upgrades never reads a record it refuses.
  */
+// Keep the marker outside the strict private object. Older coordinators strip unknown
+// record fields rather than refusing to load the whole journal during rollback.
+const journalFields = {
+  private: UpgradePrivateSchema,
+  deferredDev: z.enum(["offline", "resuming"]).optional(),
+};
 const UpgradeRecordSchema = z.union([
-  InstallationUpgradeSchema.omit({ effectiveCommit: true }).extend({
-    private: UpgradePrivateSchema,
-  }),
-  SourceUpgradeSchema.omit({ effectiveCommit: true }).extend({ private: UpgradePrivateSchema }),
+  InstallationUpgradeSchema.omit({ effectiveCommit: true }).extend(journalFields),
+  SourceUpgradeSchema.omit({ effectiveCommit: true }).extend(journalFields),
 ]);
 type UpgradeRecord = z.infer<typeof UpgradeRecordSchema>;
 
@@ -183,7 +187,10 @@ export interface UpgradePorts {
   /** The commit a release tag names on GitHub. */
   resolveRelease(release: string): Promise<string>;
   /** Takes a safety snapshot and prunes old ones; returns its id. */
-  snapshot(upgrade: UpgradeJob): Promise<string>;
+  snapshot(upgrade: UpgradeJob, offlineDev?: boolean): Promise<string>;
+  /** Probe the registered daemon without invoking Docker or starting anything. */
+  devOnline(): Promise<boolean>;
+  snapshotBeforeDev(upgrade: UpgradeJob): Promise<void>;
   /** Fetches the tag into the source directory and checks it still names sourceCommit. */
   fetchRelease(upgrade: UpgradeJob): Promise<void>;
   /** False once the owner has turned automatic updates off. */
@@ -251,10 +258,11 @@ type StepResult =
       detail: string;
       private?: Partial<UpgradePrivate>;
       snapshotId?: string;
+      deferredDev?: "offline";
     };
 
 function project(record: UpgradeRecord): UpgradeJob {
-  const { private: _private, ...upgrade } = record;
+  const { private: _private, deferredDev: _deferred, ...upgrade } = record;
   return upgrade;
 }
 
@@ -430,11 +438,56 @@ abstract class UpgradePipeline<Ports extends UpgradePorts = UpgradePorts> {
     throw new RestartRequestError(`An upgrade that is ${record.status} cannot be changed that way`);
   }
 
+  private nextDevCheck = 0;
+
+  private async offline(): Promise<boolean> {
+    return this.ports.hasContainer && !this.ports.devUnmanaged && !(await this.ports.devOnline());
+  }
+
+  private currentTarget(record: UpgradeRecord): boolean {
+    const job = this.projectJob(record);
+    return this.ports.currentCommit() === (job.effectiveCommit ?? job.sourceCommit);
+  }
+
+  /** Only the last installed target may catch up. Never carry an old force decision
+   * across an outage. Admission is checked again after the asynchronous probes. */
+  private async resumeDev(): Promise<void> {
+    const record = this.records.findLast((item) => item.status === "succeeded");
+    if (
+      record?.deferredDev !== "offline" ||
+      !this.ports.hasContainer ||
+      this.ports.devUnmanaged ||
+      this.ports.now().getTime() < this.nextDevCheck ||
+      this.ports.conflict() ||
+      !this.currentTarget(record)
+    )
+      return;
+    this.nextDevCheck = this.ports.now().getTime() + 60_000;
+    if ((await this.offline()) || (await this.ports.busy("container-daemon"))) return;
+    if (
+      this.activeRecord() ||
+      this.ports.conflict() ||
+      !this.records.includes(record) ||
+      !this.currentTarget(record)
+    )
+      return;
+    this.save(record, {
+      deferredDev: "resuming",
+      status: "running",
+      restart: "after-work",
+      detail: "Dev is back online. Updating Dev after current work finishes.",
+      steps: record.steps.map((step) =>
+        step.name === "dev" ? { name: step.name, status: "pending", detail: "" } : step,
+      ),
+    });
+  }
+
   /** Advances the active upgrade as far as it can go now. Safe to call repeatedly. */
   async drain(): Promise<void> {
     if (this.draining) return;
     this.draining = true;
     try {
+      if (!this.activeRecord()) await this.resumeDev();
       for (;;) {
         const record = this.activeRecord();
         if (!record || record.status === "pending") return;
@@ -446,23 +499,30 @@ abstract class UpgradePipeline<Ports extends UpgradePorts = UpgradePorts> {
     }
   }
 
+  private finishUpgrade(record: UpgradeRecord): void {
+    const finished = this.save(record, {
+      status: "succeeded",
+      detail:
+        record.deferredDev === "offline"
+          ? `Host upgraded to ${upgradeTarget(record)}. Dev will update when it reconnects and is idle.`
+          : `Upgraded to ${upgradeTarget(record)}.`,
+      private: { ...record.private, ...FORGET_DEV_BUILD },
+    });
+    if (finished.steps.some((step) => step.name === "dev" && step.status === "succeeded")) {
+      setImmediate(() => {
+        // The update is already terminal, even if warning persistence or logging fails.
+        void this.observeDevTopology(finished).catch(() => undefined);
+      });
+    }
+  }
+
   private async advance(input: UpgradeRecord): Promise<boolean> {
     let record = input;
     if (record.status === "approved")
       record = this.save(record, { status: "running", detail: "Upgrade running." });
     const index = record.steps.findIndex((step) => !this.finished(step));
     if (index === -1) {
-      const finished = this.save(record, {
-        status: "succeeded",
-        detail: `Upgraded to ${upgradeTarget(record)}.`,
-        private: { ...record.private, ...FORGET_DEV_BUILD },
-      });
-      if (finished.steps.some((step) => step.name === "dev" && step.status === "succeeded")) {
-        setImmediate(() => {
-          // The update is already terminal, even if warning persistence or logging fails.
-          void this.observeDevTopology(finished).catch(() => undefined);
-        });
-      }
+      this.finishUpgrade(record);
       return false;
     }
     const step = record.steps[index];
@@ -503,6 +563,7 @@ abstract class UpgradePipeline<Ports extends UpgradePorts = UpgradePorts> {
       // A failure skips the steps that would use and drop these keys.
       private: failed ? { ...privateState, ...FORGET_DEV_BUILD } : privateState,
       steps: failed ? this.skipRemaining(steps, index) : steps,
+      ...(result.deferredDev ? { deferredDev: result.deferredDev } : {}),
       ...(result.snapshotId ? { snapshotId: result.snapshotId } : {}),
       ...(failed ? { status: "failed", detail: result.detail } : {}),
     });
@@ -577,7 +638,24 @@ abstract class UpgradePipeline<Ports extends UpgradePorts = UpgradePorts> {
   private async runSnapshot(record: UpgradeRecord): Promise<StepResult> {
     const adoption = this.runAdoption(record);
     if (adoption) return adoption;
-    const snapshotId = await this.ports.snapshot(project(record));
+    let offline = await this.offline();
+    let snapshotId: string;
+    try {
+      snapshotId = await this.ports.snapshot(project(record), offline);
+    } catch (error) {
+      // Dev may have disconnected during a container-backed capture. Retry the
+      // Host capture once. A Host error still fails the upgrade before restart.
+      if (offline || !(await this.offline())) throw error;
+      offline = true;
+      snapshotId = await this.ports.snapshot(project(record), true);
+    }
+    if (offline)
+      return {
+        status: "succeeded",
+        snapshotId,
+        deferredDev: "offline",
+        detail: `Snapshot ${snapshotId} saved without Dev's offline home.`,
+      };
     return { status: "succeeded", detail: `Snapshot ${snapshotId} saved.`, snapshotId };
   }
 
@@ -631,6 +709,27 @@ abstract class UpgradePipeline<Ports extends UpgradePorts = UpgradePorts> {
     };
   }
 
+  private async prebuildDev(record: UpgradeRecord): Promise<StepResult | null> {
+    if (record.deferredDev) return null;
+    if (!(await this.offline())) {
+      try {
+        await this.buildDevAhead(record);
+        return null;
+      } catch (error) {
+        if (!(await this.offline()))
+          return {
+            status: "failed",
+            detail: `Dev's build failed (${message(error)}). Nothing was restarted.`,
+            private: FORGET_DEV_BUILD,
+          };
+      }
+    }
+    this.save(this.records.find((item) => item.id === record.id) ?? record, {
+      deferredDev: "offline",
+    });
+    return null;
+  }
+
   private async runHost(record: UpgradeRecord): Promise<StepResult> {
     const jobId = record.private.hostJobId;
     if (!jobId) {
@@ -659,7 +758,8 @@ abstract class UpgradePipeline<Ports extends UpgradePorts = UpgradePorts> {
           this.ports.launchHostBuild(project(launched));
           return {
             status: "waiting",
-            detail: "Building the Host release, then Dev's. Nothing restarts until both are built.",
+            detail:
+              "Building the Host release. Online environments build before the Host restarts.",
           };
         }
         const build = this.ports.hostBuild(record.id);
@@ -677,15 +777,8 @@ abstract class UpgradePipeline<Ports extends UpgradePorts = UpgradePorts> {
             detail: `The Host release did not build (${build.detail}). Nothing was restarted.`,
             private: FORGET_DEV_BUILD,
           };
-        try {
-          await this.buildDevAhead(record);
-        } catch (error) {
-          return {
-            status: "failed",
-            detail: `Dev's build failed (${message(error)}). Nothing was restarted.`,
-            private: FORGET_DEV_BUILD,
-          };
-        }
+        const failure = await this.prebuildDev(record);
+        if (failure) return failure;
       }
       // The restart queue holds new work and waits on its own; the installer engine does not.
       if (record.restart === "after-work" && this.ports.directHost) {
@@ -784,11 +877,21 @@ abstract class UpgradePipeline<Ports extends UpgradePorts = UpgradePorts> {
     } catch (error) {
       // Thrown before any swap (preparation or a build), so a retry can start over.
       const latest = this.records.find((item) => item.id === record.id) ?? record;
+      if (!latest.private.devReplacing && (await this.offline())) return this.deferDev();
       this.save(latest, { private: { ...latest.private, ...forget } });
       throw error;
     }
     if (result.status === "waiting") return result;
     return { ...result, private: { ...result.private, ...forget } };
+  }
+
+  private deferDev(): StepResult {
+    return {
+      status: "skipped",
+      deferredDev: "offline",
+      detail: "Dev is unreachable. It will update automatically when online and idle.",
+      private: { devImage: undefined, devPreviousImage: undefined },
+    };
   }
 
   private async runDevStep(record: UpgradeRecord): Promise<StepResult> {
@@ -800,18 +903,33 @@ abstract class UpgradePipeline<Ports extends UpgradePorts = UpgradePorts> {
       };
     if (!this.ports.hasContainer)
       return { status: "skipped", detail: "This installation has no Dev container." };
+    if (!record.private.devReplacing) {
+      if (record.deferredDev === "offline" || (await this.offline())) return this.deferDev();
+      if (record.deferredDev === "resuming") {
+        if (!this.currentTarget(record))
+          return { status: "skipped", detail: "The Host target changed." };
+        await this.ports.snapshotBeforeDev(project(record));
+        record = this.save(record, { deferredDev: undefined });
+      }
+    }
+    const { state: current, persist } = this.persister(record);
+    const state = current();
+    // A mode chosen during the Host step still needs this release's deployment scripts.
+    if (state.devMode && state.devReplacing !== true)
+      await this.ports.refreshDevScripts(project(record));
+    const mode = state.devMode ?? (await this.ports.prepareDev(project(record)));
+    persist({ devMode: mode });
+    if (mode === "release") return this.runDevRelease(record, current, persist);
+    return this.runDevImage(record);
+  }
+
+  private async runDevImage(record: UpgradeRecord): Promise<StepResult> {
     const { state: current, persist } = this.persister(record);
     let state = current();
     const save = (changes: Partial<UpgradePrivate>) => {
       persist(changes);
       state = current();
     };
-    // A mode chosen during the Host step still needs this release's deployment scripts.
-    if (state.devMode && state.devReplacing !== true)
-      await this.ports.refreshDevScripts(project(record));
-    const mode = state.devMode ?? (await this.ports.prepareDev(project(record)));
-    save({ devMode: mode });
-    if (mode === "release") return this.runDevRelease(record, current, persist);
     const previous = state.devPreviousImage ?? (await this.ports.devImage());
     save({ devPreviousImage: previous });
     // Built during the Host step; Docker may have pruned it since.
@@ -825,6 +943,7 @@ abstract class UpgradePipeline<Ports extends UpgradePorts = UpgradePorts> {
     save({ devImage: image });
     if (record.restart === "after-work" && state.devReplacing !== true) {
       const busy = await this.ports.busy("container-daemon");
+      if (busy && (await this.offline())) return this.deferDev();
       if (busy) return { status: "waiting", detail: `Waiting for current Dev work: ${busy}` };
     }
     // A coordinator that restarted while Dev was being recreated checks what runs now.
@@ -915,6 +1034,7 @@ abstract class UpgradePipeline<Ports extends UpgradePorts = UpgradePorts> {
     }
     if (record.restart === "after-work" && state().devReplacing !== true) {
       const busy = await this.ports.busy("container-daemon");
+      if (busy && (await this.offline())) return this.deferDev();
       if (busy) return { status: "waiting", detail: `Waiting for current Dev work: ${busy}` };
     }
     // A coordinator that restarted mid-swap swaps again: the link can be repointed before

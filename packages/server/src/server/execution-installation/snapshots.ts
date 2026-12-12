@@ -339,6 +339,7 @@ export interface InstallationSnapshots {
     reason: InstallationSnapshot["reason"];
     upgradeId?: string;
     release?: string;
+    offlineDev?: boolean;
   }): Promise<InstallationSnapshot>;
   /** Removes the oldest snapshots beyond retention, never one named in `keep`. */
   prune(keep?: readonly string[]): string[];
@@ -432,7 +433,7 @@ export function createInstallationSnapshots(input: {
       });
       return taking;
     },
-    async __takeOnce({ reason, upgradeId, release }) {
+    async __takeOnce({ reason, upgradeId, release, offlineDev }) {
       ensurePrivateDirectory(root);
       await keepOutOfTimeMachine(root);
       for (const name of readdirSync(root))
@@ -443,6 +444,7 @@ export function createInstallationSnapshots(input: {
       ensurePrivateDirectory(path.join(partial, "parts"));
       const sources = input
         .sources()
+        .filter((source) => !(reason === "upgrade" && offlineDev && source.kind === "dev-home"))
         .filter((source) => source.type === "docker" || existsSync(source.path));
       const parts: SnapshotPart[] = [];
       try {

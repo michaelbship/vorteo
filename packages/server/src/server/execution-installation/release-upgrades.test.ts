@@ -59,6 +59,10 @@ function fakePorts(changes: Partial<UpgradePorts> = {}) {
       calls.push("host-build");
     },
     hostBuild: () => ({ status: "succeeded", detail: "Built" }),
+    devOnline: async () => true,
+    snapshotBeforeDev: async () => {
+      calls.push("dev-snapshot");
+    },
     busy: async () => null,
     resolveRelease: async () => RELEASE_COMMIT,
     snapshot: async () => {
@@ -149,6 +153,71 @@ function statuses(upgrades: InstallationUpgrades) {
   const [upgrade] = upgrades.list();
   return { status: upgrade.status, steps: upgrade.steps.map((step) => step.status) };
 }
+
+test("finishes offline, then catches Dev up once after reconnect and idle across coordinator restarts", async () => {
+  let online = false;
+  let working = true;
+  let installed = INSTALLED_COMMIT;
+  const fake = fakePorts({
+    directHost: true,
+    directHostBuild: true,
+    currentCommit: () => installed,
+    devOnline: async () => online,
+    busy: async (target) => (target === "container-daemon" && working ? "busy" : null),
+  });
+  const upgrades = new InstallationUpgrades(journal, fake.ports);
+  await approved(upgrades);
+  fake.finishHost("succeeded");
+  for (let i = 0; i < 4; i++) await upgrades.drain();
+  fake.reportCoordinator("succeeded");
+  installed = RELEASE_COMMIT;
+  await upgrades.drain();
+  expect(statuses(upgrades)).toEqual({
+    status: "succeeded",
+    steps: ["succeeded", "succeeded", "succeeded", "succeeded", "skipped"],
+  });
+  expect(upgrades.dispatching()).toBe(false);
+  const resumed = new InstallationUpgrades(journal, fake.ports);
+  await resumed.drain();
+  online = true;
+  await new InstallationUpgrades(journal, fake.ports).drain();
+  expect(fake.calls.some((call) => call.startsWith("dev-"))).toBe(false);
+  working = false;
+  installed = INSTALLED_COMMIT;
+  await new InstallationUpgrades(journal, fake.ports).drain();
+  expect(fake.calls).not.toContain("dev-snapshot");
+  installed = RELEASE_COMMIT;
+  const ready = new InstallationUpgrades(journal, fake.ports);
+  await ready.drain();
+  await new InstallationUpgrades(journal, fake.ports).drain();
+  expect(statuses(ready).steps.at(-1)).toBe("succeeded");
+  expect(fake.calls.find((call) => call.startsWith("dev-"))).toBe("dev-snapshot");
+  expect(fake.calls.filter((call) => call === "host-request")).toHaveLength(1);
+  expect(fake.calls.filter((call) => call === "dev-verify")).toHaveLength(1);
+});
+
+test("releases an existing Dev wait after disconnection without a replacement", async () => {
+  const fake = fakePorts({
+    busy: async (target) => (target === "container-daemon" ? "unknown" : null),
+  });
+  const upgrades = new InstallationUpgrades(journal, fake.ports);
+  const pending = await upgrades.request("release-26.10.3000");
+  upgrades.decide(pending.id, pending.revision, "approve-after-work");
+  fake.finishHost("succeeded");
+  await upgrades.drain();
+  fake.reportCoordinator("succeeded");
+  await upgrades.drain();
+  await upgrades.drain();
+  expect(statuses(upgrades).steps.at(-1)).toBe("running");
+  const restarted = new InstallationUpgrades(journal, {
+    ...fake.ports,
+    devOnline: async () => false,
+  });
+  await restarted.drain();
+  expect(statuses(restarted).status).toBe("succeeded");
+  expect(statuses(restarted).steps.at(-1)).toBe("skipped");
+  expect(fake.calls).not.toContain("dev-replace sha256:new");
+});
 
 test("keeps an installer-built Host job and requests it only once", async () => {
   // Installer-made Hosts return `installer-<upgrade id>`. The journal once refused that ID,
