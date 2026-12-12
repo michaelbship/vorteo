@@ -1,3 +1,4 @@
+import { withProviderHome } from "./test-utils/provider-home.js";
 import type { AgentPromptInput } from "../agent-sdk-types.js";
 import { afterAll, describe, expect, test, vi } from "vitest";
 import pino from "pino";
@@ -9582,6 +9583,51 @@ describe("Codex app-server provider", () => {
         }),
       }),
     );
+  });
+
+  test("a resumed thread reports a sealed reasoning refusal without retrying or treating it as quota", async () => {
+    function isTurnStartRequest({ method }: { method: string }): boolean {
+      return method === "turn/start";
+    }
+
+    await withProviderHome(async (env) => {
+      const server = createFakeCodexAppServer();
+      const threadId = "thread-1";
+      const session = new CodexAppServerAgentSession(
+        createConfig({ cwd: env.HOME }),
+        { sessionId: threadId },
+        createTestLogger(),
+        async () => server.child,
+        { codexHome: env.CODEX_HOME, environment: { ...env } },
+      );
+      try {
+        const refusal = JSON.stringify({
+          error: {
+            code: "invalid_encrypted_content",
+            message: "Reasoning belongs to another account.",
+          },
+        });
+        await session.connect();
+        expect(await server.waitForRequest("thread/resume")).toMatchObject({ threadId });
+        const { turnId } = await session.startTurn("Continue the conversation");
+        expect(await server.waitForTurnStart()).toMatchObject({ threadId });
+        const failed = waitForNextEvent(session, "turn_failed");
+        server.startsTurn({ threadId, turnId: "native-turn" });
+        server.completeTurn({
+          threadId,
+          turnId: "native-turn",
+          status: "failed",
+          error: { message: refusal, codexErrorInfo: "other" },
+        });
+        const failure = await failed;
+        expect(failure).toMatchObject({ turnId, error: refusal });
+        expect(failure.code).toBeUndefined();
+        expect(server.requests().filter(isTurnStartRequest)).toHaveLength(1);
+        server.assertNoErrors();
+      } finally {
+        await session.close();
+      }
+    });
   });
 
   test.each([
