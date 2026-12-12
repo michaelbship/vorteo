@@ -36,7 +36,8 @@ type Detection = "ready" | "installed" | "missing" | "unknown";
 
 /**
  * "error" means the CLI ran and failed (for example it needs sign-in), so it is installed. A
- * found sign-in the daemon reports signed out or unchecked is installed too, though unavailable.
+ * found sign-in the daemon reports signed out is installed too, though unavailable; one whose
+ * check could not finish says nothing about the CLI, so it is unknown.
  */
 function detectIn(definition: InstallationProvider, source: ProviderDetectionSource): Detection {
   const localId = definition.bindings[source.serverId];
@@ -45,7 +46,8 @@ function detectIn(definition: InstallationProvider, source: ProviderDetectionSou
   const entry = source.entries.find((candidate) => candidate.provider === localId);
   const status = entry?.status;
   if (status === "ready") return "ready";
-  if (status === "error" || (entry?.detected && entry.detected !== "missing")) return "installed";
+  if (entry?.detected === "check-failed") return "unknown";
+  if (status === "error" || entry?.detected === "signed-out") return "installed";
   if (status === "loading") return "unknown";
   return "missing";
 }

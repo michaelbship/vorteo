@@ -3943,6 +3943,62 @@ describe("ProviderSnapshotManager found sign-ins on an installation", () => {
     }
   });
 
+  function keyFails() {
+    return new ProviderSnapshotManager({
+      logger: createTestLogger(),
+      isInstallation: () => true,
+      providerOverrides: othersOff,
+      extraClients: {
+        claude: createExtraClient("claude", {
+          isAvailable: async () => true,
+          getCatalogCacheKey: async () => {
+            throw new Error("Timed out resolving claude catalogue key");
+          },
+        }),
+      },
+    });
+  }
+
+  test("a found sign-in is off before its first check", () => {
+    const snapshots = keyFails();
+    try {
+      const initial = snapshots
+        .getSnapshot()
+        .records.find((record) => record.entry.provider === "claude")?.entry;
+      expect(initial).toMatchObject({ status: "loading", enabled: false });
+    } finally {
+      snapshots.destroy();
+    }
+  });
+
+  test("a found sign-in whose catalogue key cannot be resolved is not there, never an error", async () => {
+    const snapshots = keyFails();
+    try {
+      const entry = await claudeEntry(snapshots);
+      expect(entry).toMatchObject({
+        status: "unavailable",
+        enabled: false,
+        detected: "check-failed",
+      });
+      expect(entry?.error).toBeUndefined();
+    } finally {
+      snapshots.destroy();
+    }
+  });
+
+  test("usage paths start the first check of a found sign-in on a cold daemon", async () => {
+    const isAvailable = vi.fn(async () => true);
+    const snapshots = manager({ installation: true, isAvailable });
+    try {
+      // Nothing has asked for a catalogue yet: the sign-in is out of use, and asking checks it.
+      expect(snapshots.providersOutOfUse()).toContain("claude");
+      await vi.waitFor(() => expect(snapshots.providersOutOfUse()).not.toContain("claude"));
+      expect(isAvailable).toHaveBeenCalledTimes(1);
+    } finally {
+      snapshots.destroy();
+    }
+  });
+
   // Guards behaviour that must not change.
   test("a ready sign-in nobody chose is used, and a standalone daemon keeps today's error", async () => {
     const ready = manager({ installation: true, isAvailable: async () => true });

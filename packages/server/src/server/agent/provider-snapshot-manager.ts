@@ -238,7 +238,7 @@ interface RegistryGeneration {
   order: readonly AgentProvider[];
   providerStates: ReadonlyMap<
     AgentProvider,
-    { initial: ProviderSnapshotRecord; discoveryLimit: LimitFunction }
+    { initial: ProviderSnapshotRecord; discoveryLimit: LimitFunction; foundOnly: boolean }
   >;
 }
 
@@ -883,6 +883,14 @@ export class ProviderSnapshotManager {
     const global = this.targets.get(GLOBAL_PROVIDER_SNAPSHOT_KEY)?.snapshot.records;
     for (const provider of this.generation.order) {
       const entry = global?.find((record) => record.entry.provider === provider)?.entry;
+      // A found sign-in with no settled check yet is checked now, so usage paths that never ask
+      // for a catalogue (the background sampler with no client open) still find it once ready.
+      if (
+        this.foundKind(provider) === "found-only" &&
+        (!entry || entry.status === "loading") &&
+        !this.isProviderRefreshing(provider)
+      )
+        void this.warmUp(createGlobalSnapshotTarget(), [provider]).catch(() => undefined);
       const state = accountState({
         choice: this.providerOverrides?.[provider]?.enabled,
         kind: this.foundKind(provider) ? "found" : "added",
@@ -899,7 +907,14 @@ export class ProviderSnapshotManager {
     overrides: Record<string, ProviderOverride> | undefined = this.providerOverrides,
   ): FoundKind | null {
     const override = overrides?.[provider];
-    if (!this.isInstallation() || !isFoundAccount(provider, override)) return null;
+    // Built-in providers only: plugin providers keep their own behaviour.
+    if (
+      !this.isInstallation() ||
+      !BUILTIN_PROVIDER_IDS.includes(provider) ||
+      this.pluginProviders.has(provider) ||
+      !isFoundAccount(provider, override)
+    )
+      return null;
     return override?.enabled === undefined ? "found-only" : "chosen";
   }
 
@@ -963,13 +978,18 @@ export class ProviderSnapshotManager {
     );
     const providerStates = new Map<
       AgentProvider,
-      { initial: ProviderSnapshotRecord; discoveryLimit: LimitFunction }
+      { initial: ProviderSnapshotRecord; discoveryLimit: LimitFunction; foundOnly: boolean }
     >();
     for (const provider of order) {
       const definition = definitions[provider]!;
       const previous = this.generation?.providerStates.get(provider);
-      if (this.generation?.definitions[provider] === definition) {
-        providerStates.set(provider, previous!);
+      // A found sign-in nobody chose is off until its first check says it is ready.
+      const foundOnly = this.foundKind(provider, overrides) === "found-only";
+      if (
+        this.generation?.definitions[provider] === definition &&
+        previous?.foundOnly === foundOnly
+      ) {
+        providerStates.set(provider, previous);
         continue;
       }
       const custom =
@@ -980,13 +1000,14 @@ export class ProviderSnapshotManager {
         initial: identifyEntry({
           provider,
           status: definition.enabled ? "loading" : "unavailable",
-          enabled: definition.enabled,
+          enabled: definition.enabled && !foundOnly,
           source: custom ? "custom" : "builtin",
           label: definition.label,
           description: definition.description,
           iconSvg: definition.iconSvg,
           defaultModeId: definition.defaultModeId ?? null,
         }),
+        foundOnly,
       });
     }
     return { definitions, order, providerStates };
@@ -1079,11 +1100,23 @@ export class ProviderSnapshotManager {
       if (currentBinding() !== binding) return currentBinding()?.promise;
       binding.force = false;
       binding.key = undefined;
-      binding.failure = identifyEntry({
-        ...this.generation.providerStates.get(provider)!.initial.entry,
-        status: "error",
-        error: toErrorMessage(error),
-      });
+      const found = this.foundKind(provider);
+      // A failed key resolution follows the found-sign-in rule like any other failed check.
+      binding.failure = identifyEntry(
+        found === "found-only"
+          ? {
+              ...this.generation.providerStates.get(provider)!.initial.entry,
+              status: "unavailable",
+              enabled: false,
+              detected: detectionOf(error),
+            }
+          : {
+              ...this.generation.providerStates.get(provider)!.initial.entry,
+              status: "error",
+              error: toErrorMessage(error),
+              ...(found ? { detected: detectionOf(error) } : {}),
+            },
+      );
       this.publishTargets([snapshotCwd]);
       return;
     }
@@ -1391,4 +1424,15 @@ function detectionOf(error: unknown): ProviderDetection {
   const code =
     typeof error === "object" && error !== null ? (error as { code?: unknown }).code : undefined;
   return code === "SIGN_IN_REQUIRED" ? "signed-out" : "check-failed";
+}
+
+/**
+ * A built-in provider's own sign-in that nobody chose, while its first check runs: published as
+ * loading and off so nothing uses it yet. A provider switched off is published as unavailable,
+ * never as loading, so this shape means "wait for the check", not "refuse".
+ */
+export function isFoundSignInAwaitingCheck(
+  entry: Pick<ProviderSnapshotEntry, "status" | "enabled" | "source">,
+): boolean {
+  return entry.status === "loading" && !entry.enabled && entry.source === "builtin";
 }

@@ -111,17 +111,20 @@ test("a found sign-in the Host reports signed out is installed but off, and a mi
       entries: [
         { provider: "claude", status: "unavailable", detected: "signed-out" },
         { provider: "codex", status: "unavailable", detected: "missing" },
+        // A check that could not finish proves nothing about the CLI.
+        { provider: "pi", status: "unavailable", detected: "check-failed" },
       ],
     },
   ];
   const families = groupInstallationProviders(
-    [builtin("claude"), builtin("codex")],
+    [builtin("claude"), builtin("codex"), builtin("pi")],
     "active",
     sources,
   );
   expect(families.map((family) => [family.id, family.enabled, family.installed])).toEqual([
     ["claude", false, true],
     ["codex", false, false],
+    ["pi", false, null],
   ]);
 });
 

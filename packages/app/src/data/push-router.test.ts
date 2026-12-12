@@ -404,6 +404,66 @@ describe("server data push router", () => {
       });
   });
 
+  it("refetches usage on the first config and when a switch goes from unset to on", () => {
+    const queryClient = new QueryClient();
+    const fake = createFakeClient();
+    const serverId = "server-1";
+    const quotaKey = ["providerUsage", serverId];
+    const config = (claude: { enabled?: boolean }) => ({
+      type: "status" as const,
+      payload: {
+        status: "daemon_config_changed" as const,
+        config: { ...daemonConfig, providers: { claude } },
+      },
+    });
+    const unmount = mountServerDataPushRouter({ client: fake.client, queryClient, serverId });
+    try {
+      // The first config may follow usage this client already holds.
+      queryClient.setQueryData(quotaKey, { providers: [] });
+      fake.emit(config({}));
+      expect(queryClient.getQueryState(quotaKey)?.isInvalidated).toBe(true);
+      // Switched on from no choice.
+      queryClient.setQueryData(quotaKey, { providers: [] });
+      fake.emit(config({ enabled: true }));
+      expect(queryClient.getQueryState(quotaKey)?.isInvalidated).toBe(true);
+    } finally {
+      unmount();
+      queryClient.clear();
+    }
+  });
+
+  it("refetches usage when a found sign-in stops or starts being usable", async () => {
+    const queryClient = new QueryClient();
+    const fake = createFakeClient();
+    const serverId = "server-1";
+    const quotaKey = ["providerUsage", serverId];
+    const reportsKey = ["usage", serverId, "reports"];
+    const unmount = mountServerDataPushRouter({ client: fake.client, queryClient, serverId });
+    const update = (status: "ready" | "unavailable", generatedAt: string) =>
+      ({
+        type: "providers_snapshot_update",
+        payload: {
+          entries: [{ provider: "claude", status, enabled: status === "ready", models: [] }],
+          generatedAt,
+        },
+      }) as ProvidersSnapshotUpdateMessage;
+    try {
+      fake.emit(update("ready", "2026-01-01T00:00:00.000Z"));
+      await expect
+        .poll(() => queryClient.getQueryData(providersSnapshotQueryKey(serverId)))
+        .toBeDefined();
+      queryClient.setQueryData(quotaKey, { providers: [] });
+      queryClient.setQueryData(reportsKey, { reports: [] });
+      // Signed out on the Host: the daemon publishes it as off and unavailable.
+      fake.emit(update("unavailable", "2026-01-01T00:00:01.000Z"));
+      await expect.poll(() => queryClient.getQueryState(quotaKey)?.isInvalidated).toBe(true);
+      expect(queryClient.getQueryState(reportsKey)?.isInvalidated).toBe(true);
+    } finally {
+      unmount();
+      queryClient.clear();
+    }
+  });
+
   it.each(["base", "all"] as const)("routes %s diff snapshots and updates", (mode) => {
     const queryClient = new QueryClient();
     const fake = createFakeClient();

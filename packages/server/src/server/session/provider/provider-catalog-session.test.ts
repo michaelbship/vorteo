@@ -14,11 +14,11 @@ import { createProviderSnapshot, findByType } from "../../test-utils/session-stu
 import type { SessionOutboundMessage } from "../../messages.js";
 import {
   GLOBAL_PROVIDER_SNAPSHOT_KEY,
-  type ProviderSnapshotManager,
+  ProviderSnapshotManager,
   type ProviderSnapshot,
   type ProviderSnapshotTransition,
 } from "../../agent/provider-snapshot-manager.js";
-import type { ProviderSnapshotEntry } from "../../agent/agent-sdk-types.js";
+import type { AgentClient, ProviderSnapshotEntry } from "../../agent/agent-sdk-types.js";
 import { ProviderUsageService } from "../../../services/quota-fetcher/service.js";
 import type { ProviderQuotaObservationService } from "../../../services/quota-fetcher/governor-service.js";
 import { expandProviderSnapshot } from "@getpaseo/protocol/provider-snapshot-codec";
@@ -343,6 +343,70 @@ describe("ProviderCatalogSession", () => {
 
     const res = findByType(emitted, "list_provider_models_response");
     expect(res?.payload.error).toBe("Provider codex is disabled");
+  });
+
+  it("waits for a found sign-in's first check instead of refusing it as disabled", async () => {
+    let available!: (value: boolean) => void;
+    const claude: AgentClient = {
+      provider: "claude",
+      capabilities: {
+        supportsStreaming: false,
+        supportsSessionPersistence: false,
+        supportsDynamicModes: false,
+        supportsMcpServers: false,
+        supportsReasoningStream: false,
+        supportsToolInvocations: false,
+      },
+      getCatalogCacheKey: async () => "host",
+      async createSession() {
+        throw new Error("not implemented");
+      },
+      async resumeSession() {
+        throw new Error("not implemented");
+      },
+      // Ready only after the request has started.
+      isAvailable: () => new Promise<boolean>((resolve) => (available = resolve)),
+      fetchCatalog: async () => ({
+        models: [{ provider: "claude", id: "fixture-model", label: "Fixture" }],
+        modes: [],
+      }),
+    };
+    const manager = new ProviderSnapshotManager({
+      logger: pino({ level: "silent" }),
+      isInstallation: () => true,
+      // Every other built-in is off, so no real provider program is asked.
+      providerOverrides: {
+        codex: { enabled: false },
+        copilot: { enabled: false },
+        opencode: { enabled: false },
+        pi: { enabled: false },
+      },
+      extraClients: { claude },
+    });
+    const { subsystem, emitted } = makeSubsystem({
+      visibleProviders: new Set(["claude"]),
+      snapshot: {
+        getSnapshot: (cwd?: string) => manager.getSnapshot(cwd),
+        warmUpSnapshotForCwd: (
+          options: Parameters<ProviderSnapshotManager["warmUpSnapshotForCwd"]>[0],
+        ) => manager.warmUpSnapshotForCwd(options),
+      },
+    });
+    try {
+      const request = subsystem.handleListProviderModelsRequest({
+        type: "list_provider_models_request",
+        provider: "claude",
+        requestId: "m1",
+      });
+      await vi.waitFor(() => expect(available).toBeDefined());
+      available(true);
+      await request;
+      const res = findByType(emitted, "list_provider_models_response");
+      expect(res?.payload.error).toBeNull();
+      expect(res?.payload.models?.map((model) => model.id)).toEqual(["fixture-model"]);
+    } finally {
+      manager.destroy();
+    }
   });
 
   it("hides compatibility-only entries from list_provider_models", async () => {
