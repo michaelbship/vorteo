@@ -1299,11 +1299,14 @@ export class AgentStorage {
 
   /**
    * True when applySnapshot(agent, options) queued now would leave the stored record exactly as it
-   * is. It is judged in this agent's write queue, where that save would run, by building the record
-   * that save would write; it writes nothing. A missing record or a failed queued write is false.
+   * is apart from updatedAt and lastActivityAt, and the stored updatedAt is not older than
+   * minUpdatedAt. It is judged in this agent's write queue, where that save would run, by building
+   * the record that save would write; it writes nothing. A missing record or a failed queued write
+   * is false.
    */
   async isSnapshotStored(
     agent: ManagedAgent,
+    minUpdatedAt?: Date,
     options?: { title?: string | null; internal?: boolean },
   ): Promise<boolean> {
     await this.load();
@@ -1312,7 +1315,16 @@ export class AgentStorage {
       if (!existing) return null;
       const record = snapshotRecord(agent, existing, options);
       completeRecordWrite({ record, existing, options: {} });
-      stored = isSameStoredValue(record, existing);
+      // Both timestamps come from the live agent's updatedAt, which every streamed event advances
+      // without a save, so stored ones already trail a running agent; a skipped save differs from
+      // a save only in not advancing them. minUpdatedAt still catches a stale writer that put back
+      // a record older only in them.
+      stored =
+        (minUpdatedAt === undefined || Date.parse(existing.updatedAt) >= minUpdatedAt.getTime()) &&
+        isSameStoredValue(
+          { ...record, updatedAt: undefined, lastActivityAt: undefined },
+          { ...existing, updatedAt: undefined, lastActivityAt: undefined },
+        );
       return null;
     }).catch(() => undefined);
     return stored;

@@ -2353,6 +2353,8 @@ export class AgentManager {
   private readonly lifecycleMutationTails = new Map<string, Promise<void>>();
   /** Live agents whose save failed after their state changed, until their state is broadcast. */
   private readonly stateNotBroadcast = new Set<string>();
+  /** The updatedAt of each live agent's last broadcast state. */
+  private readonly broadcastUpdatedAt = new Map<string, Date>();
   private readonly pendingCancellations = new Map<string, Promise<unknown>>();
   /** Threads whose running turn has produced model output on a session still unconfirmed. */
   private readonly carriedTurnOutput = new Set<string>();
@@ -8014,13 +8016,15 @@ export class AgentManager {
       // Clients resend labels the agent already has. Such a write is neither persisted nor
       // broadcast; the session answers its sender with the agent (Session.handleUpdateAgentRequest).
       // It is skipped only when saving the live agent would store exactly the record already
-      // stored, judged in the agent's write queue after its queued writes, so a skip never leaves
-      // storage different from a save (one that failed, or a stale writer that put an old record
-      // back, leaves a difference and the resend saves). Other windows learn state only from a
-      // broadcast, so an agent whose failed save was never broadcast is not skipped either.
+      // stored, apart from the activity times streaming advances without a save, and that record
+      // is not older than the last broadcast. This is judged in the agent's write queue after its
+      // queued writes, so a skip never leaves storage different from a save (one that failed, or a
+      // stale writer that put an old record back, leaves a difference and the resend saves). Other
+      // windows learn state only from a broadcast, so an agent whose failed save was never
+      // broadcast is not skipped either.
       if (isLabelPatchApplied(liveAgent.labels, patch) && !this.stateNotBroadcast.has(agentId)) {
         if (!this.registry) return { record: null, live: true };
-        if (await this.registry.isSnapshotStored(liveAgent)) {
+        if (await this.registry.isSnapshotStored(liveAgent, this.broadcastUpdatedAt.get(agentId))) {
           return { record: await this.registry.get(agentId), live: true };
         }
       }
@@ -10991,6 +10995,7 @@ export class AgentManager {
     this.agents.delete(agent.id);
     this.previousStatuses.delete(agent.id);
     this.stateNotBroadcast.delete(agent.id);
+    this.broadcastUpdatedAt.delete(agent.id);
     if (agent.unsubscribeSession) {
       agent.unsubscribeSession();
       agent.unsubscribeSession = null;
@@ -12754,6 +12759,7 @@ export class AgentManager {
     );
 
     this.stateNotBroadcast.delete(agent.id);
+    if (this.agents.has(agent.id)) this.broadcastUpdatedAt.set(agent.id, agent.updatedAt);
     this.dispatch({
       type: "agent_state",
       agent: { ...agent },

@@ -54,6 +54,7 @@ import {
 } from "./agent-manager.js";
 
 import { AgentStorage, StoredAgentRecord } from "./agent-storage.js";
+import { attachAgentStoragePersistence } from "../persistence-hooks.js";
 
 import { cancelAgentRunCommand } from "./lifecycle-command.js";
 
@@ -9607,6 +9608,136 @@ test("a label resend does not wait for another agent's queued save", async () =>
     for (const release of held) release();
     vi.restoreAllMocks();
     await manager.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+// Old clients resend the open-tab label of sub-agent tabs, typically while those workers run. Every
+// stream event moves the live agent's updatedAt without a save, so a skip that compares updatedAt
+// never matches while a turn streams: each resend saves and broadcasts, and each broadcast makes
+// every old window resend again. The production persistence hook is attached, as in bootstrap.
+test("label resends to a streaming agent are neither saved nor broadcast", async () => {
+  const session = new SteeringTestSession({ provider: "codex", cwd: process.cwd() });
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-label-resend-streaming-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const manager = new AgentManager({
+    clients: {
+      codex: new (class extends TestAgentClient {
+        override async createSession(): Promise<AgentSession> {
+          return session;
+        }
+      })(),
+    },
+    registry: storage,
+    logger,
+  });
+  const detach = attachAgentStoragePersistence(logger, manager, storage);
+  try {
+    const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: "ws-a",
+    });
+    await manager.setLabels(agent.id, { team: "infra" });
+    const run = (async () => {
+      for await (const _event of manager.streamAgent(agent.id, "work", {
+        clientMessageId: "work",
+      })) {
+      }
+    })();
+    await manager.waitForAgentRunStart(agent.id);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    await manager.flush();
+
+    const internal = manager as unknown as {
+      writeLabels: (...args: unknown[]) => Promise<unknown>;
+    };
+    const writeLabels = internal.writeLabels.bind(manager);
+    let inLabelWrite = false;
+    vi.spyOn(internal, "writeLabels").mockImplementation(async (...args: unknown[]) => {
+      inLabelWrite = true;
+      try {
+        return await writeLabels(...args);
+      } finally {
+        inLabelWrite = false;
+      }
+    });
+    let labelBroadcasts = 0;
+    manager.subscribe(
+      (event) => {
+        if (event.type === "agent_state" && event.agent.id === agent.id && inLabelWrite)
+          labelBroadcasts += 1;
+      },
+      { replayState: false },
+    );
+    for (let index = 0; index < 20; index += 1) {
+      session.pushEvent({
+        type: "timeline",
+        provider: "codex",
+        turnId: "active-turn-1",
+        item: { type: "assistant_message", text: `chunk ${index}` },
+      });
+      await new Promise((resolve) => setTimeout(resolve, 2));
+      await manager.setLabels(agent.id, { team: "infra" });
+    }
+    expect(manager.getAgent(agent.id)?.lifecycle).toBe("running");
+    expect(labelBroadcasts).toBe(0);
+
+    session.pushEvent({ type: "turn_completed", provider: "codex", turnId: "active-turn-1" });
+    await run;
+  } finally {
+    detach();
+    vi.restoreAllMocks();
+    await manager.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+// After a daemon restart the stored record is the one parsed from disk, not the object a save
+// built. At most the first resend may save; later resends must match.
+test("after a restart, label resends to a loaded agent save at most once", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-label-resend-restart-"));
+  const first = new AgentStorage(join(workdir, "agents"), logger);
+  const before = new AgentManager({
+    clients: { codex: new TestAgentClient() },
+    registry: first,
+    logger,
+  });
+  const detachFirst = attachAgentStoragePersistence(logger, before, first);
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const manager = new AgentManager({
+    clients: { codex: new TestAgentClient() },
+    registry: storage,
+    logger,
+  });
+  const detach = attachAgentStoragePersistence(logger, manager, storage);
+  try {
+    const created = await before.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: "ws-a",
+    });
+    await before.setLabels(created.id, { team: "infra" });
+    for await (const _event of before.streamAgent(created.id, "hello", { clientMessageId: "m1" })) {
+    }
+    await before.flush();
+    detachFirst();
+
+    await storage.initialize();
+    await ensureAgentLoaded(created.id, { agentManager: manager, agentStorage: storage, logger });
+    await manager.flush();
+    let broadcasts = 0;
+    manager.subscribe(
+      (event) => {
+        if (event.type === "agent_state" && event.agent.id === created.id) broadcasts += 1;
+      },
+      { replayState: false },
+    );
+    for (let index = 0; index < 3; index += 1) {
+      await manager.setLabels(created.id, { team: "infra" });
+      await manager.flush();
+    }
+    expect(broadcasts).toBeLessThanOrEqual(1);
+  } finally {
+    detach();
+    await manager.flush();
+    await before.flush();
     rmSync(workdir, { recursive: true, force: true });
   }
 });
