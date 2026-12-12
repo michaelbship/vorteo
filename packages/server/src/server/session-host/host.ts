@@ -23,6 +23,7 @@ import {
   SESSION_HOST_PROTOCOL_VERSION,
   FACTORY_CODEX_HELLO_SUFFIX,
   FACTORY_CLOSE_HELLO_SUFFIX,
+  CLAUDE_MEMORY_POOL_HELLO_SUFFIX,
   FACTORY_PRIVATE_ACCEPTANCE_HELLO_SUFFIX,
   type FactoryOrphanClose,
   type FactoryManagedCodexBinding,
@@ -160,6 +161,7 @@ export interface SessionHostOptions {
   factoryManagedCodex?: true;
   /** Set only when this Host uses provider code with private Acceptance handling. */
   factoryPrivateAcceptance?: true;
+  claudeMemoryPool?: true;
   /** Records authentication, attach and detach outcomes. */
   audit?: SessionHostAuditSink;
   /** Reported to workers and the audit log. */
@@ -317,6 +319,19 @@ function preserveErrors(_key: string, value: unknown): unknown {
 function dropped(reason: DroppedEvent["reason"], bytes?: number): string {
   const marker: DroppedEvent = { type: "session_host_event_dropped", reason, bytes };
   return JSON.stringify(marker);
+}
+
+function parseHelloRelease(release: string | undefined) {
+  const suffix = [
+    CLAUDE_MEMORY_POOL_HELLO_SUFFIX,
+    FACTORY_PRIVATE_ACCEPTANCE_HELLO_SUFFIX,
+    FACTORY_CLOSE_HELLO_SUFFIX,
+    FACTORY_CODEX_HELLO_SUFFIX,
+  ].find((candidate) => release?.endsWith(candidate));
+  return {
+    clientRelease: suffix ? release?.slice(0, -suffix.length) || undefined : release,
+    requestsMemoryPool: suffix === CLAUDE_MEMORY_POOL_HELLO_SUFFIX,
+  };
 }
 
 /**
@@ -835,11 +850,8 @@ export async function startSessionHost(options: SessionHostOptions): Promise<Ses
         release?.endsWith(FACTORY_PRIVATE_ACCEPTANCE_HELLO_SUFFIX) === true;
       const factoryPrivateAcceptance =
         factoryManagedCodex && requestedPrivateAcceptance && options.factoryPrivateAcceptance;
-      const factorySuffix = [
-        FACTORY_PRIVATE_ACCEPTANCE_HELLO_SUFFIX,
-        FACTORY_CLOSE_HELLO_SUFFIX,
-        FACTORY_CODEX_HELLO_SUFFIX,
-      ].find((suffix) => release?.endsWith(suffix));
+      const { clientRelease, requestsMemoryPool } = parseHelloRelease(release);
+      const claudeMemoryPool = options.claudeMemoryPool && requestsMemoryPool;
       phase = "ready";
       clearTimeout(helloTimer);
       reader.setMaxFrameBytes(limits.maxFrameBytes);
@@ -852,9 +864,7 @@ export async function startSessionHost(options: SessionHostOptions): Promise<Ses
           event: "hello_accepted",
           connectionId,
           clientPid: hello.data.client.pid,
-          clientRelease: factorySuffix
-            ? release?.slice(0, -factorySuffix.length) || undefined
-            : release,
+          clientRelease,
         });
       connection.send({
         type: "hello",
@@ -864,6 +874,7 @@ export async function startSessionHost(options: SessionHostOptions): Promise<Ses
         ...(factoryManagedCodex ? { factoryManagedCodex: true as const } : {}),
         ...(factoryOrphanClose ? { factoryOrphanClose: true as const } : {}),
         ...(factoryPrivateAcceptance ? { factoryPrivateAcceptance } : {}),
+        ...(claudeMemoryPool ? { claudeMemoryPool: true as const } : {}),
       });
     }
 

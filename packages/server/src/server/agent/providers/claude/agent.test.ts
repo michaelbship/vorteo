@@ -1517,7 +1517,9 @@ describe("ClaudeAgentSession features", () => {
       for (const { name, config, pooled } of cases) {
         expect(await launch(config, "team"), name).toEqual(pooled);
       }
-      expect((await fs.stat(pool)).mode & 0o777).toBe(0o700);
+      const poolStats = await fs.stat(pool);
+      expect(poolStats.isDirectory()).toBe(true);
+      if (process.platform !== "win32") expect(poolStats.mode & 0o777).toBe(0o700);
     } finally {
       await fs.rm(root, { recursive: true, force: true });
     }

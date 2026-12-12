@@ -1,10 +1,19 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import pino from "pino";
 import { afterEach, expect, test } from "vitest";
+import { findExecutableWithoutProbing } from "../../executable-resolution/executable-resolution.js";
 import type { AgentClient } from "../agent/agent-sdk-types.js";
 import { claudeMemoryPoolDirectory } from "../agent/providers/claude/memory-pool.js";
 import { CONTROLLED_SESSION_CAPABILITIES } from "../test-utils/controlled-provider-session.js";
@@ -491,7 +500,19 @@ test("a hosted Claude session launches with its account's memory pool under the 
     { mode: 0o755 },
   );
   // An empty test module name makes the host load its production provider clients.
-  await startHost(home, { [SESSION_HOST_TEST_CLIENT_MODULE_ENV]: "" });
+  // The host probes the default Claude command independently of the session override.
+  symlinkSync(process.execPath, path.join(home, "node"));
+  symlinkSync(claude, path.join(home, "claude"));
+  // The host inspects descendants when it shuts down the stand-in.
+  const ps = await findExecutableWithoutProbing("ps", { cwd: home, path: process.env.PATH });
+  if (!ps) throw new Error("The session host fixture requires ps.");
+  symlinkSync(ps, path.join(home, "ps"));
+  await startHost(home, {
+    [SESSION_HOST_TEST_CLIENT_MODULE_ENV]: "",
+    HOME: home,
+    CLAUDE_CONFIG_DIR: path.join(home, "config"),
+    PATH: home,
+  });
   const logger = pino({ level: "silent" });
   const connector = createSessionHostConnector({ paths: sessionHostPaths(home), logger });
   cleanups.push(() => void connector.close());

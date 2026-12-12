@@ -485,7 +485,7 @@ The persisted `daemon` config schema is strict, so a daemon older than this chan
 
 A provider definition accepts optional `memoryPool`, a name of 1 to 64 letters, digits, hyphens or underscores. No WebSocket message or capability changes. The client's provider config schema does not declare the field and passes unknown provider fields through, so an app of any age keeps it when it reads config and when it patches a provider; the daemon merges a provider patch over the stored entry, so a patch that omits it keeps it. A daemon older than the field strips it when it parses `config.json`, launches that provider without a pool, and writes the file back without it on its next settings write, so a rollback loses the setting. Set it again after upgrading. A future settings control must require a daemon capability before it writes the field, because an older daemon drops it silently.
 
-The session host builds Claude clients from the runtime settings the daemon sends as plain JSON. A session host older than the field ignores it, so a session it hosts runs without the pool until the host restarts on the installed release.
+`COMPAT(claudeMemoryPool)` protects the private session-host protocol. A new worker requests support through the existing hello release label. Only a host that receives this request and supports pools replies with the optional `claudeMemoryPool` flag. Older workers receive the previous strict reply. A worker connected to an older host can attach to an existing session. It refuses new pooled opens, including resumes, until the host is updated. Unpooled launches are unchanged.
 
 ## Managed preview state and restart
 

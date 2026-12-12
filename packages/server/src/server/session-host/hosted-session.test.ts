@@ -366,6 +366,39 @@ test("a dropped connection reattaches and the turn keeps going without a failure
   ).toEqual(["before", "while reconnecting", "after"]);
 });
 
+test("a pooled Claude client takes over existing sessions but refuses new ones on an older host", async () => {
+  const fixture = await hostedFixture();
+  const connector = createSessionHostConnector({
+    paths: sessionHostPaths(fixture.home),
+    logger,
+    retryAfterMs: 0,
+  });
+  cleanups.push(() => connector.close());
+  const { client, local } = localClient();
+  const pooled = createHostedAgentClient({
+    inner: client,
+    runtimeSettings: { memoryPool: "team" },
+    routing: { connector, isEnabled: () => true, logger },
+  });
+  await expect(pooled.createSession(config, { agentId: "new" })).rejects.toMatchObject({
+    code: "version",
+  });
+  await expect(
+    pooled.resumeSession(
+      { provider: "claude", sessionId: "saved", metadata: { cwd: config.cwd } },
+      config,
+      { agentId: "new" },
+    ),
+  ).rejects.toMatchObject({ code: "version" });
+  expect(fixture.hosted).toHaveLength(0);
+  const first = await fixture.client.createSession(config, { agentId: "existing" });
+  const existing = await pooled.createSession(config, { agentId: "existing" });
+  expect(existing).toBeInstanceOf(HostedAgentSession);
+  expect(fixture.hosted).toHaveLength(1);
+  expect(local).toHaveLength(0);
+  await expect.poll(() => (first as HostedAgentSession).hostedStatus).toBe("fenced");
+});
+
 test("private open and resume require a capable Host before sending content", async () => {
   const older = await hostedFixture();
   const capable = await hostedFixture({ privateAcceptance: true });

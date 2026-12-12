@@ -10,7 +10,7 @@ import {
   type LoggedHistoryPage,
   MAX_FRAME_BYTES,
   SESSION_HOST_PROTOCOL_VERSION,
-  FACTORY_PRIVATE_ACCEPTANCE_HELLO_SUFFIX,
+  CLAUDE_MEMORY_POOL_HELLO_SUFFIX,
   SELF_PROBE_RELEASE,
   type FactoryManagedCodexBinding,
   type FactoryOrphanClose,
@@ -84,6 +84,7 @@ interface Greeting {
   factoryOrphanClose?: true;
   factoryManagedCodex?: true;
   factoryPrivateAcceptance?: true;
+  claudeMemoryPool?: true;
   host: HostIdentity;
   mcpToken: string;
 }
@@ -117,6 +118,7 @@ export interface SessionHostClient {
   readonly mcpToken: string;
   readonly factoryManagedCodex?: true;
   readonly factoryPrivateAcceptance?: true;
+  readonly claudeMemoryPool?: true;
   /** True once the connection has ended. */
   readonly closed: boolean;
   closeFactoryOrphan?(input: FactoryOrphanClose): Promise<void>;
@@ -224,6 +226,7 @@ export async function connectSessionHost(
           factoryManagedCodex: reply.factoryManagedCodex,
           factoryOrphanClose: reply.factoryOrphanClose,
           factoryPrivateAcceptance: reply.factoryPrivateAcceptance,
+          claudeMemoryPool: reply.claudeMemoryPool,
         });
         greeted = null;
         return;
@@ -348,10 +351,8 @@ export async function connectSessionHost(
           release:
             options.release === SELF_PROBE_RELEASE
               ? options.release
-              : (options.release ?? "").slice(
-                  0,
-                  200 - FACTORY_PRIVATE_ACCEPTANCE_HELLO_SUFFIX.length,
-                ) + FACTORY_PRIVATE_ACCEPTANCE_HELLO_SUFFIX,
+              : (options.release ?? "").slice(0, 200 - CLAUDE_MEMORY_POOL_HELLO_SUFFIX.length) +
+                CLAUDE_MEMORY_POOL_HELLO_SUFFIX,
         },
       }),
     );
@@ -461,6 +462,7 @@ export async function connectSessionHost(
     mcpToken,
     factoryManagedCodex,
     factoryPrivateAcceptance,
+    claudeMemoryPool: greeting.claudeMemoryPool,
     closeFactoryOrphan: factoryOrphanClose
       ? async (input) => {
           const value = await call((requestId) => ({

@@ -395,6 +395,7 @@ export async function startSessionHostService(
       mcpToken,
       factoryManagedCodex: true,
       factoryPrivateAcceptance: injectedClient ? undefined : true,
+      claudeMemoryPool: injectedClient ? undefined : true,
       openSession: createProviderSessionFactory({
         logger: sessionLogger,
         createClient,

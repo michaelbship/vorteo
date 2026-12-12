@@ -1,7 +1,11 @@
+import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import { lstat, readFile, realpath, stat } from "node:fs/promises";
 import path from "node:path";
+import { promisify } from "node:util";
 import { MEMORY_POOL_NAME_PATTERN } from "@getpaseo/protocol/provider-config";
-import { claudeProjectDirName } from "./project-dir.js";
+
+const execute = promisify(execFile);
 
 export type ClaudeMemoryPoolFailure = "outside-pools" | "no-daemon-home";
 
@@ -26,31 +30,32 @@ export interface ClaudeMemoryPoolLocation {
   cwd: string;
 }
 
-/**
- * `<paseo home>/memory-pools/claude/<pool>/<project>`. The project is named the way Claude Code
- * names its own memory folder, so every account in the pool, in any worktree or subfolder of one
- * repository, reaches the same folder.
- */
+// Claude's transcript encoder collapses punctuation and separators. Hash the full resolved
+// root for pooled notes. The underscore keeps these keys disjoint from earlier draft folders.
 export async function claudeMemoryPoolDirectory(input: ClaudeMemoryPoolLocation): Promise<string> {
   const pools = path.resolve(input.paseoHome, "memory-pools", "claude");
-  const project = await claudeProjectDirName(await claudeMemoryProjectRoot(input.cwd));
-  const directory = path.resolve(pools, input.pool, project);
-  const isPoolName = MEMORY_POOL_NAME_PATTERN.test(input.pool);
+  const root = await claudeMemoryProjectRoot(input.cwd);
+  if (!root || !MEMORY_POOL_NAME_PATTERN.test(input.pool)) {
+    throw new ClaudeMemoryPoolError(input.pool, input.cwd, "outside-pools");
+  }
+  const project = `sha256_${createHash("sha256").update(root).digest("hex")}`;
+  // Pool names are case-sensitive even on a case-insensitive volume.
+  const pool = `pool_${Buffer.from(input.pool).toString("hex")}`;
+  const directory = path.resolve(pools, pool, project);
   const isProjectInPool = path.dirname(path.dirname(directory)) === pools;
-  if (!isPoolName || !isProjectInPool) {
+  if (!isProjectInPool) {
     throw new ClaudeMemoryPoolError(input.pool, input.cwd, "outside-pools");
   }
   return directory;
 }
 
 /**
- * Claude Code keys memory by the repository that holds the working folder, so a subfolder or a
- * linked worktree shares its repository's memory; outside git it keys by the working folder. The
- * repository is the nearest folder with a `.git` entry, except for a linked worktree, which is
- * keyed by its repository's main checkout, or by the repository's own folder when it is bare.
- * Reads git's layout instead of running git at every launch. A submodule is its own repository.
+ * The nearest checkout or bare repository owns the working folder. A confirmed linked
+ * worktree uses its main checkout, or the common Git directory for a bare repository or
+ * separately located metadata. Outside a repository, use the resolved working folder.
+ * A submodule and its confirmed linked worktrees use the submodule's common Git directory.
  */
-async function claudeMemoryProjectRoot(cwd: string): Promise<string> {
+export async function claudeMemoryProjectRoot(cwd: string): Promise<string> {
   const start = await realpathIfPresent(cwd);
   if (start === null) return cwd;
   for (let folder = start; ; folder = path.dirname(folder)) {
@@ -58,30 +63,44 @@ async function claudeMemoryProjectRoot(cwd: string): Promise<string> {
     const marker = path.join(folder, ".git");
     const kind = await markerKind(marker);
     if (kind === "directory" || kind === "link") return folder;
-    if (kind === "file") return (await repositoryOfWorktree(marker)) ?? folder;
+    if (kind === "file") return (await repositoryOfGitPointer(marker)) ?? folder;
+    // A bare repository has no .git entry. Stop before an enclosing checkout claims it.
+    if (await isBareRepository(folder)) return folder;
     if (path.dirname(folder) === folder) return start;
   }
 }
 
+async function isBareRepository(folder: string): Promise<boolean> {
+  const headPath = path.join(folder, "HEAD");
+  if ((await markerKind(headPath)) !== "file") return false;
+  if ((await markerKind(path.join(folder, "objects"))) !== "directory") return false;
+  if ((await markerKind(path.join(folder, "refs"))) !== "directory") return false;
+  const head = await readIfPresent(headPath);
+  if (head === null) return false;
+  // Git requires a symbolic ref or a detached object ID in HEAD.
+  return /^(?:ref: refs\/[^\s]+|[\da-f]{40}|[\da-f]{64})$/iu.test(head.trimEnd());
+}
+
 /**
- * The repository a linked worktree's `.git` file belongs to, or null when the file is not a
- * worktree's. A `.git` file is only a claim: an extracted archive can hold one that names any
- * repository on the machine, and its memory with it. So the claim counts only when that
- * repository confirms it, as Claude Code requires: the git folder the file names sits directly
- * in the repository's `worktrees` folder, and its `gitdir` record points back at this file
- * itself. `marker` must be the folder's own regular file: a link to a genuine worktree's `.git`
- * file would carry that worktree's whole confirmation with it. Anything unreadable or missing is
- * no confirmation.
+ * A pointer alone cannot establish repository ownership. For a linked worktree, the common
+ * directory must own the worktree record and that record must point back to this file. For a
+ * primary checkout with external metadata, only its own core.worktree can confirm the checkout.
+ * The caller accepts a regular file only, so a symlink cannot borrow another checkout's proof.
  */
-async function repositoryOfWorktree(marker: string): Promise<string | null> {
+async function repositoryOfGitPointer(marker: string): Promise<string | null> {
   const pointer = /^gitdir: (.+?)\r?\n?$/u.exec((await readIfPresent(marker)) ?? "")?.[1];
   if (pointer === undefined) return null;
-  const gitDir = await realpathIfPresent(path.resolve(path.dirname(marker), pointer));
+  const checkout = path.dirname(marker);
+  const gitDir = await realpathIfPresent(path.resolve(checkout, pointer));
   if (gitDir === null) return null;
   const [commonDir, backlink] = await Promise.all([
     readIfPresent(path.join(gitDir, "commondir")),
     readIfPresent(path.join(gitDir, "gitdir")),
   ]);
+  if (commonDir === null && backlink === null) {
+    const primary = await configuredCheckout(gitDir);
+    return primary === checkout ? repositoryKey(gitDir) : null;
+  }
   if (commonDir === null || backlink === null) return null;
   const [common, claimedBy] = await Promise.all([
     realpathIfPresent(path.resolve(gitDir, commonDir.trim())),
@@ -89,7 +108,29 @@ async function repositoryOfWorktree(marker: string): Promise<string | null> {
   ]);
   if (common === null || claimedBy !== marker) return null;
   if (path.dirname(gitDir) !== path.join(common, "worktrees")) return null;
-  return path.basename(common) === ".git" ? path.dirname(common) : common;
+  return repositoryKey(common);
+}
+
+function repositoryKey(commonDir: string): string {
+  return path.basename(commonDir) === ".git" ? path.dirname(commonDir) : commonDir;
+}
+
+async function configuredCheckout(gitDir: string): Promise<string | null> {
+  // Read only this metadata directory's config. Includes could source another repository.
+  const config = path.join(gitDir, "config");
+  if ((await markerKind(config)) !== "file") return null;
+  try {
+    const { stdout } = await execute(
+      "git",
+      ["config", "--no-includes", "--file", config, "--null", "--get", "core.worktree"],
+      { timeout: 5_000, maxBuffer: 8192, windowsHide: true },
+    );
+    const worktree = stdout.endsWith("\0") ? stdout.slice(0, -1) : "";
+    return worktree ? await realpathIfPresent(path.resolve(gitDir, worktree)) : null;
+  } catch {
+    // A missing key, failed probe or unreadable config provides no confirmation.
+    return null;
+  }
 }
 
 /**

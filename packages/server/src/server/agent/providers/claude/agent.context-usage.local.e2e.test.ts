@@ -10,7 +10,8 @@ import { startClaudeMessagesFixture } from "../../../test-utils/claude-messages-
 import { buildProviderRegistry } from "../../provider-registry.js";
 import { collectSessionTurnEvents } from "../test-utils/session-stream-adapter.js";
 import { ClaudeAgentClient } from "./agent.js";
-import { claudeMemoryPoolDirectory } from "./memory-pool.js";
+import { claudeMemoryPoolDirectory, claudeMemoryProjectRoot } from "./memory-pool.js";
+import { claudeProjectDirName } from "./project-dir.js";
 
 // Exercise the real Claude Code process against a local Messages API fixture.
 // The input counter's location is the only difference between the two backends.
@@ -242,12 +243,9 @@ function createRepositoryWithWorktree(root: string): RepositoryWithWorktree {
   return { repo, worktree };
 }
 
-// Claude Code names its own memory folder in the system prompt. When an update changes how it
-// names a project, the pool would split from it, so compare the two on the real binary: in a
-// subfolder, a linked worktree, a worktree of a bare repository, under a `.git` file that is no
-// worktree's, in a worktree whose repository record is stale, and under planted `.git` files
-// and links that claim another repository.
-test("Claude Code names a project's memory folder as the pool does in each git layout", async () => {
+// Compare project selection using Claude's native naming scheme. The pool hashes that
+// same root separately so that different projects cannot collide under Claude's encoding.
+test("Claude Code and the memory pool select the same project root in each git layout", async () => {
   const root = await realpath(await mkdtemp(path.join(tmpdir(), "claude-memory-keys-")));
   const { repo, worktree } = createRepositoryWithWorktree(root);
   const folder = async (...parts: string[]) => {
@@ -316,8 +314,10 @@ test("Claude Code names a project's memory folder as the pool does in each git l
   try {
     const layouts = [subfolder, worktree, bareWorktree, garbled, stale, planted, hijack, linked];
     for (const cwd of layouts) {
-      const pooled = await claudeMemoryPoolDirectory({ paseoHome: root, pool: "team", cwd });
-      expect(await memoryFoldersNamedIn(cwd), cwd).toEqual([path.basename(pooled)]);
+      const projectRoot = await claudeMemoryProjectRoot(cwd);
+      expect(await memoryFoldersNamedIn(cwd), cwd).toEqual([
+        await claudeProjectDirName(projectRoot),
+      ]);
     }
   } finally {
     try {

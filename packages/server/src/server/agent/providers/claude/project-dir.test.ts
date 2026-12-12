@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import {
   appendFile,
@@ -295,32 +295,27 @@ test("an account whose own settings name another service does not take a session
   }
 });
 
-test("a memory pool gives one folder per project, named as Claude Code names the project", async () => {
+test("a memory pool separates repositories even when Claude gives them the same project name", async () => {
   const root = await mkdtemp(join(tmpdir(), "paseo-claude-memory-pool-"));
   try {
     const paseoHome = join(root, "paseo-home");
     const pools = join(paseoHome, "memory-pools", "claude");
     const project = await ensureDir(join(root, "work project"));
-    const other = await ensureDir(join(root, "other"));
+    const other = await ensureDir(join(root, "work-project"));
+    git(project, "init", "-q");
+    git(other, "init", "-q");
     const linked = join(root, "linked");
     await symlink(project, linked);
     const directory = (pool: string, cwd: string) =>
       claudeMemoryPoolDirectory({ paseoHome, pool, cwd });
-    const claudeName = async (cwd: string, account: string) =>
-      basename(await claudeProjectDir(cwd, { configDir: join(root, account) }));
-
-    // Two accounts name the project alike, so both reach the pool's one folder for it.
     const shared = await directory("team", project);
-    expect(shared).toBe(join(pools, "team", await claudeName(project, "account-a")));
-    expect(shared).toBe(join(pools, "team", await claudeName(project, "account-b")));
-    // Claude Code resolves a linked working folder to its target, and so does the pool.
+    // Claude's project names collapse spaces and hyphens, but these are separate repositories.
+    expect(await claudeProjectDirName(other)).toBe(await claudeProjectDirName(project));
+    expect(await directory("team", other)).not.toBe(shared);
+    expect((await directory("Team", project)).toLowerCase()).not.toBe(shared.toLowerCase());
+    expect(dirname(shared)).toBe(join(pools, "pool_7465616d"));
     expect(await directory("team", linked)).toBe(shared);
-    expect(await directory("team", other)).toBe(
-      join(pools, "team", await claudeName(other, "account-a")),
-    );
-    expect(await directory("solo", project)).toBe(
-      join(pools, "solo", await claudeName(project, "account-a")),
-    );
+    expect(await directory("solo", project)).toBe(join(pools, "pool_736f6c6f", basename(shared)));
 
     for (const pool of [
       "",
@@ -335,16 +330,13 @@ test("a memory pool gives one folder per project, named as Claude Code names the
     ]) {
       await expect(directory(pool, project)).rejects.toThrow(ClaudeMemoryPoolError);
     }
-    // Claude Code's name never holds a separator or a dot; an empty one would be the pool itself.
     await expect(directory("team", "")).rejects.toThrow(ClaudeMemoryPoolError);
   } finally {
     await rm(root, { recursive: true, force: true });
   }
 });
 
-// Claude Code 2.1.330 names a project's memory folder after the repository that holds the working
-// folder: the main checkout for a linked worktree, the folder holding `.git` otherwise, and the
-// working folder outside git. The pool follows the same rule; each row was measured on the binary.
+// Synthetic Git layouts exercise project identity independently of Claude transcript naming.
 test("a memory pool keys a project by its repository's main checkout, or by the folder outside git", async () => {
   const root = await realpath(await mkdtemp(join(tmpdir(), "paseo-claude-memory-keys-")));
   try {
@@ -355,11 +347,23 @@ test("a memory pool keys a project by its repository's main checkout, or by the 
     const worktree = join(root, "worktree");
     git(repo, "worktree", "add", "-q", "-b", "feature", worktree);
     await ensureDir(join(worktree, "nested"));
-    // A submodule's `.git` file points at its own git folder, which has no `commondir`.
-    const submodule = await ensureDir(join(repo, "vendor", "lib"));
-    await ensureDir(join(repo, ".git", "modules", "lib"));
-    await writeFile(join(submodule, ".git"), "gitdir: ../../.git/modules/lib\n");
+    // A submodule records its primary checkout in core.worktree.
+    const source = await ensureDir(join(root, "source"));
+    git(source, "init", "-q");
+    git(source, "commit", "-q", "--allow-empty", "-m", "init");
+    git(repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", source, "vendor/lib");
+    const submodule = join(repo, "vendor", "lib");
+    const submoduleWorktree = join(root, "submodule-worktree");
+    const submoduleMetadata = join(repo, ".git", "modules", "vendor", "lib");
+    git(submodule, "worktree", "add", "-q", "-b", "subfeature", submoduleWorktree);
     await ensureDir(join(submodule, "src"));
+    const copiedSubmodule = await ensureDir(join(root, "copied-submodule"));
+    await writeFile(join(copiedSubmodule, ".git"), `gitdir: ${submoduleMetadata}\n`);
+
+    const fixtures = await ensureDir(join(repo, "fixtures"));
+    await ensureDir(join(fixtures, "objects"));
+    await ensureDir(join(fixtures, "refs"));
+    await writeFile(join(fixtures, "HEAD"), "an ordinary fixture\n");
     const plain = await ensureDir(join(root, "plain", "sub"));
     // A `.git` file that is no worktree's still marks its folder as the project.
     const dangling = await ensureDir(join(root, "dangling", "sub"));
@@ -367,7 +371,7 @@ test("a memory pool keys a project by its repository's main checkout, or by the 
     const garbled = await ensureDir(join(root, "garbled", "sub"));
     await writeFile(join(root, "garbled", ".git"), "not a pointer\n");
     // A worktree of a bare repository belongs to the bare repository's folder.
-    const bare = join(root, "bare.git");
+    const bare = join(repo, "nested-bare");
     git(root, "clone", "-q", "--bare", repo, bare);
     const bareWorktree = join(root, "bare-worktree");
     git(bare, "worktree", "add", "-q", "-b", "other", bareWorktree);
@@ -400,19 +404,38 @@ test("a memory pool keys a project by its repository's main checkout, or by the 
       basename(
         await claudeMemoryPoolDirectory({ paseoHome: join(root, "home"), pool: "team", cwd }),
       );
-    const nameOf = (folder: string) => claudeProjectDirName(folder);
+    const nameOf = (folder: string) =>
+      `sha256_${createHash("sha256").update(folder).digest("hex")}`;
+
+    // A separate git directory has no backlink to its original checkout. A copy of its
+    // pointer is indistinguishable, so only confirmed linked worktrees can share the metadata root.
+    const separate = await ensureDir(join(root, "separate"));
+    const metadata = join(root, "metadata");
+    git(separate, "init", "-q", "--separate-git-dir", metadata);
+    git(separate, "commit", "-q", "--allow-empty", "-m", "init");
+    const branch = join(root, "branch");
+    git(separate, "worktree", "add", "-q", "-b", "branch", branch);
+    const copied = await ensureDir(join(root, "copied"));
+    await writeFile(join(copied, ".git"), await readFile(join(separate, ".git")));
 
     const keyings: Array<[cwd: string, keyedBy: string]> = [
       [repo, repo],
+      [separate, separate],
+      [copied, copied],
+      [branch, metadata],
       [join(repo, "sub", "deep"), repo],
       [linked, repo],
       [worktree, repo],
       [join(worktree, "nested"), repo],
-      [join(submodule, "src"), submodule],
+      [join(submodule, "src"), submoduleMetadata],
+      [submoduleWorktree, submoduleMetadata],
+      [copiedSubmodule, copiedSubmodule],
+      [fixtures, repo],
       [join(root, "plain"), join(root, "plain")],
       [plain, plain],
       [dangling, join(root, "dangling")],
       [garbled, join(root, "garbled")],
+      [bare, bare],
       [bareWorktree, bare],
       [stale, stale],
       [planted, join(root, "planted")],
@@ -426,7 +449,7 @@ test("a memory pool keys a project by its repository's main checkout, or by the 
     for (const [cwd, keyedBy] of keyings) {
       const key = await keyOf(cwd).catch((error: unknown) => `failed: ${String(error)}`);
       keyed.push(`${relative(root, cwd)} -> ${key}`);
-      expected.push(`${relative(root, cwd)} -> ${await nameOf(keyedBy)}`);
+      expected.push(`${relative(root, cwd)} -> ${nameOf(keyedBy)}`);
     }
     expect(keyed).toEqual(expected);
   } finally {

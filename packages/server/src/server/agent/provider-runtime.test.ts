@@ -61,17 +61,15 @@ test("a provider definition's memory pool reaches Claude Code under the daemon's
   const paseoHome = join(root, "home");
   const cwd = join(root, "project");
   await mkdir(cwd);
-  // Stands in for Claude Code: answers the version probe and records the arguments of a launch.
+  // Node runs a portable stand-in that records the settings passed at launch.
   const argvFile = join(root, "argv.json");
   const claude = join(root, "claude.mjs");
   await writeFile(
     claude,
     [
-      "#!/usr/bin/env node",
       'import fs from "node:fs";',
       "const args = process.argv.slice(2);",
-      'if (args.includes("--version")) console.log("2.1.330 (Claude Code)");',
-      `else fs.writeFileSync(${JSON.stringify(argvFile)}, JSON.stringify(args));`,
+      `fs.writeFileSync(${JSON.stringify(argvFile)}, JSON.stringify(args));`,
     ].join("\n"),
     { mode: 0o755 },
   );
@@ -83,7 +81,8 @@ test("a provider definition's memory pool reaches Claude Code under the daemon's
         "claude-pooled": {
           extends: "claude",
           label: "Pooled",
-          command: [claude],
+          command: [process.execPath, claude],
+          env: { HOME: root, CLAUDE_CONFIG_DIR: join(root, "config"), PATH: root },
           memoryPool: "team",
         },
       },
