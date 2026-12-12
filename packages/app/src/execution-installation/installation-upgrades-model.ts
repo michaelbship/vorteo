@@ -316,6 +316,20 @@ export function upgradeDurationText(
 }
 
 /**
+ * The facts of `upgradeDurationText` and the release card on one short line, for the compact
+ * sidebar card: what restarts, how long, and that a safety snapshot comes first.
+ */
+export function upgradeFactsLine(
+  estimate: UpgradeDurationEstimate | null,
+  hasDev: boolean,
+): string {
+  const restart = hasDev ? "Restarts the Host and Dev" : "Restarts the Host";
+  let time = hasDev ? "about 20 to 30 min" : "about 5 to 15 min";
+  if (estimate) time = `last time about ${minutes(estimate.totalMs)} min`;
+  return `${restart} · ${time} · safety snapshot first`;
+}
+
+/**
  * What approval does and how long it should take. `whenIdle` describes the path that waits for
  * agents to finish; `upgrades` is the installation's history, for the duration estimate.
  */

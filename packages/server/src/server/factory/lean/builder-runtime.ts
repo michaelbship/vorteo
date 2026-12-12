@@ -15,6 +15,7 @@ import {
   BuilderGitRefusal,
   builderOpenPullInput,
   type BuilderGitDependencies,
+  type BuilderPublishReceipt,
 } from "./builder-git.js";
 import { builderGitMethods } from "./builder-git-tools.js";
 import {
@@ -22,6 +23,7 @@ import {
   createMacBuilderUploader,
   type BuilderUploadSession,
 } from "./builder-upload.js";
+import type { RunnerRecord } from "./runners.js";
 import type { LeanLedger, LeanStateStore, RunnerRef } from "./types.js";
 
 const replyHeader = "FACTORY BUILDER READY";
@@ -107,7 +109,8 @@ interface BuilderRuntimeDependencies {
   readApprovedPlan(agentId: string): Promise<ApprovedPlan | null>;
 }
 
-interface ReplyLedger extends LeanLedger {
+export interface ReplyLedger extends LeanLedger {
+  builderPublications?: Record<string, BuilderPublishReceipt>;
   builderReplyPublications?: {
     [key: string]: { issue: number; agentId: string; head: string; pull: number | null };
   };
@@ -248,21 +251,62 @@ export function createProjectBuilderRuntime(deps: BuilderRuntimeDependencies) {
         };
       });
     }
+    return openReplyPull(runner, key, receipt.head);
+  }
+
+  // A later conversation turn may replace READY while GitHub is acknowledging the push.
+  // Resume only a receipt for the current Builder's issued plan and its original base.
+  async function resumePendingPull(runner: RunnerRecord): Promise<boolean> {
+    if (runner.role !== "lead" || runner.serverId !== null || runner.issue !== issue) return false;
+    const saved: ReplyLedger = await state.read(projectId);
+    const pending = Object.entries(saved.builderReplyPublications ?? {}).filter(
+      ([, reply]) =>
+        reply.agentId === runner.agentId && reply.issue === issue && reply.pull === null,
+    );
+    if (!pending.length) return false;
+    const plan = await deps.readApprovedPlan(runner.agentId);
+    if (!plan)
+      throw new BuilderGitRefusal(
+        "The pushed Builder commit is waiting for current plan authority.",
+      );
+    const candidates = pending.filter(([, reply]) =>
+      Object.values(saved.builderPublications ?? {}).some(
+        (receipt) =>
+          receipt.issue === issue &&
+          receipt.builderAgentId === runner.agentId &&
+          receipt.head === reply.head &&
+          Boolean(receipt.pushedAt) &&
+          receipt.planId === plan.planId &&
+          receipt.previousHead === plan.expectedHead,
+      ),
+    );
+    if (!candidates.length) return false;
+    const [key, receipt] = candidates[0]!;
+    if (candidates.some(([, other]) => other.head !== receipt.head))
+      throw new BuilderGitRefusal("Multiple pending commit heads match this Builder plan.");
+    return openReplyPull(runner, key, receipt.head);
+  }
+
+  async function openReplyPull(runner: RunnerRef, key: string, expectedHead: string) {
     const opened = pull.parse(
       await ingress.invoke(runner.agentId, builderGitMethods.openPullRequest, {
         issue,
-        expectedHead: receipt.head,
+        expectedHead,
       }),
     );
-    if (opened.head !== receipt.head)
+    if (opened.head !== expectedHead)
       throw new BuilderGitRefusal("Factory could not verify the published pull request head.");
     await state.mutate(projectId, (ledger: ReplyLedger) => {
-      (ledger.builderReplyPublications ??= {})[key] = {
-        issue,
-        agentId: runner.agentId,
-        head: receipt.head,
-        pull: opened.number,
-      };
+      const saved = ledger.builderReplyPublications?.[key];
+      if (
+        !saved ||
+        saved.issue !== issue ||
+        saved.agentId !== runner.agentId ||
+        saved.head !== expectedHead ||
+        (saved.pull !== null && saved.pull !== opened.number)
+      )
+        throw new BuilderGitRefusal("The pending review publication changed before confirmation.");
+      saved.pull = opened.number;
     });
     return true;
   }
@@ -270,6 +314,7 @@ export function createProjectBuilderRuntime(deps: BuilderRuntimeDependencies) {
   return {
     ingress,
     capture,
+    resumePendingPull,
     verifyBuilderPublication: createBuilderPublicationVerifier(state, projectId),
   };
 }

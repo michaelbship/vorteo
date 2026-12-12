@@ -3299,3 +3299,40 @@ it("live lease comments record identity and paused cleanup resolves pre-existing
     await rm(home, { recursive: true, force: true });
   }
 });
+
+it("only lets the verified Host owner change this project's runner capacity", async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), "lean-owner-capacity-"));
+  try {
+    const fixture = operationalFixture(home, () => new Date());
+    const runtime = fixture.open().runtime;
+    const handlers = createLeanHandlers(
+      (id) => (id === "fixture" ? runtime : null),
+      () => new Date(),
+      {
+        ownerIngressReady: async () => true,
+      },
+    );
+    const method = "factory.lean.local.set";
+    const input = { projectId: "fixture", runners: 2 };
+    await expect(
+      handlers.invokeSocket(method, input, {
+        principalId: "owner",
+        credential: "password",
+      }),
+    ).rejects.toThrow();
+    await expect(handlers.invokeOwner(method, input, async () => false)).rejects.toThrow();
+    await expect(
+      handlers.invokeOwner(method, { ...input, projectId: "elsewhere" }, async () => true),
+    ).rejects.toThrow();
+    expect((await fixture.state.read("fixture")).local.runners).toBe(1);
+    await expect(handlers.invokeOwner(method, input, async () => true)).resolves.toMatchObject({
+      runners: 2,
+    });
+    expect((await createLeanStateStore(home).read("fixture")).local).toEqual({
+      runners: 2,
+      heavyQueueLimit: 0,
+    });
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});

@@ -7,6 +7,13 @@ import { z } from "zod";
 
 export type FactoryCodexBoundary = "checkout-write" | "no-tool-effects";
 
+/** Daemon launch or attachment identity. Executable paths never come from session config. */
+export interface FactoryBuilderSession {
+  agentId: string;
+  cwd?: string;
+  workspaceId?: string;
+}
+
 /** Fresh, non-secret provenance from the trusted installation registry for one provider opening. */
 export interface FactoryManagedCodexAccount {
   providerId: string;

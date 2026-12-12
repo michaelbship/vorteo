@@ -42,6 +42,15 @@ vi.mock("@/execution-installation/panel", () => ({
   useInstallationOwnerClient: () => ({}),
   useInstallationSystemModel: () => mocks.systemModel,
   InstallationRestartBanner: () => null,
+  // The System section (components/sidebar/global-system-card.tsx) now holds the update card.
+  SYSTEM_ATTENTION_ICON: null,
+  useSystemAttention: () => ({
+    items: [],
+    count: 0,
+    label: "System needs attention (0)",
+    locked: false,
+  }),
+  useOpenSystemHealth: () => () => {},
 }));
 vi.mock("@/execution-installation/maintenance-status", () => ({
   MaintenanceSidebarRow: () => null,

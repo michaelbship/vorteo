@@ -35,6 +35,16 @@ export const es: TranslationResources = {
       },
     },
     lean: {
+      prsPerBeta: "Solicitudes de cambio por beta",
+      capacity: "Máximo de Builders simultáneos",
+      capacityHint: "Se aplica al trabajo nuevo de este proyecto en este Host (1–32).",
+      capacityReadOnly: "Este Host no permite editar la capacidad.",
+
+      editPolicy: "Editar la política de Factory",
+      proposePolicy: "Proponer cambio de política",
+      policyScope:
+        "Los cambios se aplican a todos los Hosts inscritos cuando se integra la propuesta en {{branch}}.",
+
       privateFollowUps: {
         title: "Seguimientos privados",
         locked:

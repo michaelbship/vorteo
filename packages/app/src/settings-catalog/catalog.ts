@@ -467,6 +467,15 @@ export const SETTINGS_ENTRIES: readonly SettingsEntryDefinition[] = [
     requiresInstallation: true,
   },
   {
+    id: "general.installation.devEnvironment",
+    pane: "general.installation",
+    label: "Dev container",
+    hint: "Ignore, resume or permanently remove this installation’s managed Dev environment.",
+    keywords: ["docker", "container", "host only", "ignore", "remove", "resume"],
+    scope: installation,
+    requiresInstallation: true,
+  },
+  {
     id: "general.installation.timeZone",
     pane: "general.installation",
     label: "Time zone",
@@ -655,13 +664,8 @@ export const SETTINGS_ENTRIES: readonly SettingsEntryDefinition[] = [
     keywords: ["reorder", "drag", "priority"],
     scope: installation,
   },
-  {
-    id: "accounts.profiles.default",
-    pane: "workspaces.newWorkspace",
-    label: "Default profile",
-    keywords: ["preset", "default configuration"],
-    scope: installation,
-  },
+  // No "Default profile" here: it led to the per-account default profiles in New workspace,
+  // dropped on 11 December (886d0ec6).
   {
     id: "accounts.profiles.list",
     pane: "accounts.profiles",
@@ -1028,13 +1032,7 @@ export const SETTINGS_ENTRIES: readonly SettingsEntryDefinition[] = [
     keywords: ["new chat", "last used", "subscription", "gateway", "account"],
     scope: device,
   },
-  {
-    id: "workspaces.newWorkspace.profile",
-    pane: "workspaces.newWorkspace",
-    label: "Default profile",
-    keywords: ["new chat", "preset", "model"],
-    scope: installation,
-  },
+  // No per-account "Default profile" rows: dropped on 11 December (886d0ec6).
   {
     id: "workspaces.projects.list",
     pane: "workspaces.projects",

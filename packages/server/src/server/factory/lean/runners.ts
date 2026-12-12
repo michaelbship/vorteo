@@ -20,6 +20,10 @@ import type {
 } from "./types.js";
 
 export interface BoundRunnerOpenInput extends RunnerOpenInput {
+  secondaryRecovery?: {
+    generation: string;
+    verify(workspaceId?: string, launchingId?: string): Promise<void>;
+  };
   foreignReview?: ForeignReviewOpenEvidence;
 }
 
@@ -65,6 +69,7 @@ interface LaunchIdentity {
 }
 
 export interface PendingRunnerLaunch {
+  secondaryGeneration?: string;
   runner: RunnerRef & { installation?: string };
   issue: number | null;
   workspaceId: string | null;
@@ -224,7 +229,8 @@ export function createRunnerPort(deps: RunnerDependencies): LeanRunnerPort {
   async function open(input: BoundRunnerOpenInput): Promise<Open> {
     if (input.projectId !== deps.projectId)
       throw new Error("Runner belongs to a different project.");
-    await reconcileLaunches(input.issue);
+    await input.secondaryRecovery?.verify();
+    await reconcileLaunches(input.issue, input.secondaryRecovery);
     const ledger = await deps.state.read(deps.projectId);
     const previous = latest(ledger.runners, input);
     if (previous && previous.closedAt === null) {
@@ -426,7 +432,7 @@ export function createRunnerPort(deps: RunnerDependencies): LeanRunnerPort {
   }
 
   async function reserveLaunch(
-    input: RunnerOpenInput,
+    input: BoundRunnerOpenInput,
     serverId: string | null,
     choice: SelectedChoice,
     attempt: number,
@@ -446,7 +452,13 @@ export function createRunnerPort(deps: RunnerDependencies): LeanRunnerPort {
         openedAt: deps.now().toISOString(),
       };
       state.pendingRunnerLaunches ??= {};
-      state.pendingRunnerLaunches[id] = { runner, issue: input.issue, choice, workspaceId: null };
+      state.pendingRunnerLaunches[id] = {
+        runner,
+        issue: input.issue,
+        choice,
+        workspaceId: null,
+        ...(input.secondaryRecovery && { secondaryGeneration: input.secondaryRecovery.generation }),
+      };
       return id;
     });
     return {
@@ -473,12 +485,31 @@ export function createRunnerPort(deps: RunnerDependencies): LeanRunnerPort {
     });
   }
 
-  async function reconcileLaunches(issue: number | null | undefined): Promise<void> {
+  async function reconcileLaunches(
+    issue: number | null | undefined,
+    recovery?: BoundRunnerOpenInput["secondaryRecovery"],
+  ): Promise<void> {
     if (!deps.discoverAgent) return;
     const ledger: LaunchLedger = await deps.state.read(deps.projectId);
     for (const intent of Object.values(ledger.pendingRunnerLaunches ?? {})) {
       if (issue !== undefined && intent.issue !== issue) continue;
       const found = await deps.discoverAgent(intent);
+      if (recovery) {
+        if (found !== "missing") throw new Error("A previous Factory launch still has a session.");
+        await recovery.verify(intent.workspaceId ?? undefined);
+        await deps.state.mutate(deps.projectId, (data: LaunchLedger) => {
+          const id = intent.runner.agentId;
+          if (
+            !data.pendingRunnerLaunches ||
+            !isDeepStrictEqual(data.pendingRunnerLaunches[id], intent) ||
+            data.hostBuilderAssignments?.[id] ||
+            data.runners[id]
+          )
+            throw new Error("The saved Builder launch changed during recovery.");
+          delete data.pendingRunnerLaunches[id];
+        });
+        continue;
+      }
       if (found === "unverified") {
         throw new Error(
           "Factory found an agent that could not be matched to its saved launch intent.",

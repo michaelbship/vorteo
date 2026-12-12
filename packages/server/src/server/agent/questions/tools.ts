@@ -18,7 +18,7 @@ const QuestionMediaToolSchema = z.object({
   path: z
     .string()
     .optional()
-    .describe("Absolute path to an image file on disk to attach to this choice."),
+    .describe("Absolute path to an image, audio or video file on disk to attach to this choice."),
   caption: z.string().optional().describe("Optional short caption shown in the gallery."),
 });
 
@@ -150,7 +150,7 @@ export function createQuestionTools(
       name: "update_questions",
       title: "Ask or revise a question for the owner",
       description:
-        "Ask the owner a blocking question, revise an open question, or withdraw one. ask requires fresh UUID id, question, why, and recommendedDefault; optional blocks (checklist task IDs), input (confirm/choice/multi/text; pass recommendedOptionIds for non-text; attach 1+ preview images directly to choice/multi options via media: [{ path, caption? }] instead of publishing them to Artifacts), and defaultAppliesAfter (ISO UTC >=15m ahead; null on update clears). Write why as Markdown (paragraphs, bullets with sub-bullets, numbered steps, **bold**); keep question to one plain line and option descriptions and recommendedDefault plain and short. Continue independent work while waiting; never answer your own question.",
+        "Ask the owner a blocking question, revise an open question, or withdraw one. ask requires fresh UUID id, question, why, and recommendedDefault; optional blocks (checklist task IDs), input (confirm/choice/multi/text; pass recommendedOptionIds for non-text; attach 1+ images or audio/video clips directly to choice/multi options via media: [{ path, caption? }] instead of publishing them to Artifacts), and defaultAppliesAfter (ISO UTC >=15m ahead; null on update clears). Write why as Markdown (paragraphs, bullets with sub-bullets, numbered steps, **bold**); keep question to one plain line and option descriptions and recommendedDefault plain and short. Continue independent work while waiting; never answer your own question.",
       inputSchema: UpdateQuestionsToolSchema,
       handler: async (input) => {
         if (!callerAgentId?.trim()) {

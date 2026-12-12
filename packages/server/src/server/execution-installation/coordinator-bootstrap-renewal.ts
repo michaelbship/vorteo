@@ -1,3 +1,4 @@
+import { readDevEnvironmentRecord } from "./dev-environment-state.js";
 import { REVIEWED_CONFIGURATION_SETTINGS } from "@getpaseo/protocol/coordinator-configuration-settings";
 import { performance } from "node:perf_hooks";
 import { createHash } from "node:crypto";
@@ -310,9 +311,13 @@ async function readRenewalAuthority(input: RenewalInput) {
   const admission = BootstrapAdmissionSetupSchema.parse(
     readPrivateBootstrapConfiguration(input.setup.admissionSetupFile, uid),
   );
+  const anchor = readBootstrapHostBinding(admission.configurationFile, input.setup.daemonId);
+  if (readDevEnvironmentRecord(anchor.stateDirectory, anchor.binding.installationId))
+    throw new BootstrapRequestConflict(
+      "The owner disabled this Dev container's bootstrap admission.",
+    );
   const roots = await (input.ports?.writableMountRoots?.() ??
     inspectBootstrapWritableMountRoots(admission));
-  const anchor = readBootstrapHostBinding(admission.configurationFile, input.setup.daemonId);
   readCompatibleJournal(anchor.stateDirectory);
   const records = new FileBootstrapRequestJournal(anchor.stateDirectory).read();
   if (input.dispatchedRequest) {

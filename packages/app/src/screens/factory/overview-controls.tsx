@@ -98,7 +98,7 @@ export function FactoryRunControls({ serverId, projectId, state, controls }: Con
           {notice}
         </Text>
       ) : null}
-      {state.workers.planning !== undefined ? (
+      {state.mode !== "lean" && state.workers.planning !== undefined ? (
         <View style={styles.switchGroup}>
           <Text style={styles.text}>{t("projectFactory.planning")}</Text>
           <Switch
@@ -158,7 +158,7 @@ export function FactoryModelsAndRoles({
   state,
 }: Omit<ControlTarget, "controls">) {
   const { t } = useTranslation();
-  const assignments = factoryRoleAssignments(state);
+  const assignments = state.mode === "lean" ? null : factoryRoleAssignments(state);
   return (
     <SettingsCard testID="factory-models-and-roles">
       {state.home ? <FactoryHomeRow home={state.home} /> : null}

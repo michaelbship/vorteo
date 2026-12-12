@@ -4,13 +4,25 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, expect, test, vi } from "vitest";
 import { page } from "vitest/browser";
 
-// The "New workspace" settings section with a workspace default account already stored. Since
-// 11 December (b5d1f3a7) there is no default account: nothing sets it or shows it.
+// The "New workspace" settings section with a workspace default account and default profiles per
+// account already stored. Since 11 December there is no default account (b5d1f3a7) and no
+// default profile per account (886d0ec6): nothing sets them or shows them.
 
 const env = vi.hoisted(() => ({
   settings: {
-    workspaceDefaults: { environment: null, account: "claude-work", profilesByAccount: {} },
+    workspaceDefaults: {
+      environment: null,
+      account: "claude-work",
+      profilesByAccount: {
+        "claude-home": "shared-profile/claude/planner",
+        "claude-work": "shared-profile/claude/fable-h",
+      } as Record<string, string>,
+    },
   },
+  profiles: [
+    { id: "shared-profile/claude/fable-h", name: "Fable H", provider: "claude", model: "fable" },
+    { id: "shared-profile/claude/planner", name: "Planner", provider: "claude", model: "fable" },
+  ],
 }));
 
 // Synchronous on purpose: never give both host-runtime and use-providers-snapshot an
@@ -67,7 +79,7 @@ vi.mock("@/hooks/use-daemon-config", () => {
 });
 vi.mock("@/agent-profiles/internal/use-agent-profiles", () => {
   const result = {
-    profiles: [],
+    profiles: env.profiles,
     legacyProfiles: [],
     supportsSharedPreferences: true,
     accountIndependent: true,
@@ -135,7 +147,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-test("there is no default account to set or see, even with one stored", async () => {
+async function mountSection() {
   vi.stubGlobal("React", React);
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   await page.viewport(1280, 900);
@@ -150,10 +162,25 @@ test("there is no default account to set or see, even with one stored", async ()
       </QueryClientProvider>,
     );
   });
+}
+
+test("there is no default account to set or see, even with one stored", async () => {
+  await mountSection();
   // The section itself is there, with its other settings.
   await expect.element(page.getByText("Default environment")).toBeVisible();
   await expect.element(page.getByText("New threads open on")).toBeVisible();
   await page.screenshot({ path: ".vitest-screenshots/workspace-defaults-section.png" });
-  expect(container.textContent).not.toContain("Default account");
-  expect(container.textContent).not.toContain("account for new workspaces");
+  expect(container!.textContent).not.toContain("Default account");
+  expect(container!.textContent).not.toContain("account for new workspaces");
+});
+
+test("there is no default profile per account to set or see, even with ones stored", async () => {
+  await mountSection();
+  await expect.element(page.getByText("Default environment")).toBeVisible();
+  await expect.element(page.getByText("New threads open on")).toBeVisible();
+  // Until 11 December: "Home default profile" and "Work default profile", each with "Provider
+  // default" and the library's profiles to choose from.
+  expect(container!.textContent).not.toMatch(/default profile/i);
+  expect(container!.textContent).not.toContain("Provider default");
+  expect(container!.textContent).not.toContain("a default profile for each account");
 });

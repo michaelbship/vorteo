@@ -14,6 +14,8 @@ const env = vi.hoisted(() => ({
   calls: [] as string[],
   settings: { workspaceDefaults: { account: null as string | null, profilesByAccount: {} } },
   formPreferences: {} as Record<string, unknown>,
+  /** The shared profile list's default and order, as the draft reads it (useLibraryStart). */
+  library: undefined as { defaultProfileId: string | null; order: string[] } | undefined,
   lastUsed: { version: 1 } as Record<string, unknown>,
   lastUsedItems: new Map<string, string>(),
   providers: [
@@ -174,6 +176,9 @@ vi.mock("@/agent-profiles/internal/use-agent-profiles", () => ({
     supportsLaunch: true,
     saveProfiles: vi.fn(),
   }),
+}));
+vi.mock("@/execution-installation/library-start", () => ({
+  useLibraryStart: () => env.library,
 }));
 vi.mock("@/agent-profiles/use-preset-data", () => ({
   usePresetData: () => ({
@@ -625,5 +630,126 @@ describe("a stored workspace default account", () => {
     await expect.poll(() => latest?.composerState?.selectedProvider).toBeTruthy();
     expect(composer().accountChosenByOwner).toBe(false);
     expect((await createRequest()).config).not.toHaveProperty("accountChosenByOwner");
+  });
+});
+
+// Since 11 December (886d0ec6) an account has no default profile of its own: a stored one is
+// ignored, and an account starts on the library's one default profile when it fits, else the
+// first profile that fits. The profile used last still wins whenever it applies.
+describe("a stored per-account default profile", () => {
+  const FABLE = "shared-profile/claude/fable-h";
+  const PLANNER = "shared-profile/claude/planner";
+  const CODEX_FIRST = "shared-profile/codex/reviewer";
+  const CODEX_GROUP_DEFAULT = "shared-profile/codex/builder";
+  const library = env.profiles;
+  /**
+   * Planner is the shared list's one default. The daemon's per-provider rows mark it too, as the
+   * Claude group's default (provider-preferences.ts, isDefault from defaultWorkflowId).
+   */
+  const plannerIsLibraryDefault = () => {
+    env.profiles = library.map((profile) =>
+      profile.id === PLANNER ? { ...profile, isDefault: true } : profile,
+    );
+    env.library = { defaultProfileId: PLANNER, order: library.map((profile) => profile.id) };
+  };
+  /**
+   * Two Codex profiles after the Claude ones; the Codex group keeps its own stored default, its
+   * second profile (review S1: only the default's own type gets the list's default on save).
+   */
+  const withCodexGroupDefault = () => {
+    plannerIsLibraryDefault();
+    const codex = [
+      { id: CODEX_FIRST, name: "Reviewer", provider: "codex", model: "astra" },
+      {
+        id: CODEX_GROUP_DEFAULT,
+        name: "Builder",
+        provider: "codex",
+        model: "astra",
+        isDefault: true,
+      },
+    ];
+    env.profiles = [...env.profiles, ...codex];
+    env.library = {
+      defaultProfileId: PLANNER,
+      order: env.profiles.map((profile) => profile.id),
+    };
+  };
+
+  afterEach(() => {
+    env.profiles = library;
+    env.library = undefined;
+  });
+
+  test("pressing the account lands on the library's default profile, not the stored one", async () => {
+    plannerIsLibraryDefault();
+    env.settings = {
+      workspaceDefaults: { account: null, profilesByAccount: { "claude-work": FABLE } },
+    };
+    await mountDraft("draft:account-profile");
+    await expect.poll(() => latest?.composerState?.selectedProvider).toBeTruthy();
+    await page.getByTestId("preset-account-claude-work").click();
+    await expect.poll(() => composer().selectedProvider).toBe("claude-work");
+    await expect.poll(() => composer().selectedProfileId).toBe(PLANNER);
+    expect(composer().accountChosenByOwner).toBe(true);
+    const request = await createRequest();
+    expect(request.config).toMatchObject({ provider: "claude-work", profileId: PLANNER });
+  });
+
+  test("with no library default, pressing the account lands on the first profile that fits", async () => {
+    env.settings = {
+      workspaceDefaults: { account: null, profilesByAccount: { "claude-work": PLANNER } },
+    };
+    await mountDraft("draft:account-profile");
+    await expect.poll(() => latest?.composerState?.selectedProvider).toBeTruthy();
+    await page.getByTestId("preset-account-claude-work").click();
+    await expect.poll(() => composer().selectedProvider).toBe("claude-work");
+    await expect.poll(() => composer().selectedProfileId).toBe(FABLE);
+  });
+
+  test("a draft on an account with no profile chosen starts on the library's default profile", async () => {
+    plannerIsLibraryDefault();
+    env.settings = {
+      workspaceDefaults: { account: null, profilesByAccount: { "claude-work": FABLE } },
+    };
+    // The last-used account fills the account in, with no profile.
+    env.formPreferences = { provider: "claude-work" };
+    await mountDraft("draft:account-profile");
+    await expect.poll(() => latest?.composerState?.selectedProfileId).toBe(PLANNER);
+    expect(composer().selectedProvider).toBe("claude-work");
+  });
+
+  test("the profile used last still wins over the library's default", async () => {
+    plannerIsLibraryDefault();
+    env.settings = { workspaceDefaults: { account: null, profilesByAccount: {} } };
+    await mountDraft("draft:first");
+    await expect.poll(() => latest?.composerState?.selectedProvider).toBeTruthy();
+    await page.getByTestId("preset-account-claude-work").click();
+    await page.getByTestId(`preset-row-${FABLE}`).click();
+    await expect.poll(() => composer().selectedProfileId).toBe(FABLE);
+    await createRequest();
+    await expect.poll(() => env.lastUsed).toMatchObject({ overall: FABLE });
+    await nextDraft("draft:second");
+    await expect.poll(() => composer().selectedProfileId).toBe(FABLE);
+  });
+
+  test("pressing a Codex account lands on its first profile in the list's order, not its group default", async () => {
+    withCodexGroupDefault();
+    await mountDraft("draft:account-profile");
+    await expect.poll(() => latest?.composerState?.selectedProvider).toBeTruthy();
+    await page.getByTestId("preset-account-codex-team").click();
+    await expect.poll(() => composer().selectedProvider).toBe("codex-team");
+    await expect.poll(() => composer().selectedProfileId).toBe(CODEX_FIRST);
+    const request = await createRequest();
+    expect(request.config).toMatchObject({ provider: "codex-team", profileId: CODEX_FIRST });
+  });
+
+  test("without the shared list (owner access locked), a group default still does not decide", async () => {
+    withCodexGroupDefault();
+    env.library = undefined;
+    await mountDraft("draft:account-profile");
+    await expect.poll(() => latest?.composerState?.selectedProvider).toBeTruthy();
+    await page.getByTestId("preset-account-codex-team").click();
+    await expect.poll(() => composer().selectedProvider).toBe("codex-team");
+    await expect.poll(() => composer().selectedProfileId).toBe(CODEX_FIRST);
   });
 });

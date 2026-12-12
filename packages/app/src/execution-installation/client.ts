@@ -1,4 +1,9 @@
 import {
+  DevEnvironmentStatusSchema,
+  type DevEnvironmentChange,
+  type DevEnvironmentStatus,
+} from "@getpaseo/protocol/dev-environment";
+import {
   CustomDomainStatusSchema,
   type CustomDomainStatus,
 } from "@getpaseo/protocol/custom-domain";
@@ -731,6 +736,19 @@ export class InstallationClient {
         return null;
       throw error;
     }
+  }
+
+  async devEnvironment(): Promise<DevEnvironmentStatus | null> {
+    try {
+      return DevEnvironmentStatusSchema.parse(await this.request("dev-environment/query", {}));
+    } catch (error) {
+      if (error instanceof InstallationRouteUnavailable) return null;
+      throw error;
+    }
+  }
+
+  async changeDevEnvironment(change: DevEnvironmentChange): Promise<DevEnvironmentStatus> {
+    return DevEnvironmentStatusSchema.parse(await this.request("dev-environment/change", change));
   }
 
   private installationTypeSupported = false;

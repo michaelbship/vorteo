@@ -1,3 +1,4 @@
+import { DevEnvironmentRow } from "./dev-environment-row";
 import { Text } from "react-native";
 import { settingsStyles } from "@/styles/settings";
 import { InstallationTypeRow } from "./installation-type-section";
@@ -54,6 +55,7 @@ function UnlockedInstallationNameSection() {
           />
         </SettingsRow>
         <TimeZoneRow />
+        <DevEnvironmentRow />
       </SettingsCard>
       {/* Stable or Lab is chosen once, so it waits behind Advanced. */}
       <SettingsAdvancedGroup testID="settings-installation-advanced">

@@ -121,3 +121,25 @@ describe("no video or frame loads from a question's why", () => {
     });
   }
 });
+
+// The web renderer groups image links into an inline gallery before the image pass; a question's
+// why must not get one, or the gallery would load what the image pass turns into links.
+describe("no image gallery forms from a question's why", () => {
+  const PROBE = "https://qm-probe.test/g.png";
+  for (const [name, why] of [
+    ["one image link", `See [shot](${PROBE}).`],
+    ["neighbouring image links", `[a](${PROBE})\n![b](${PROBE})`],
+  ] as const) {
+    it(`${name}: no gallery, no image`, () => {
+      const prepared = prepareMarkdownSource(questionMarkdown(why), undefined, {
+        noImages: true,
+        inlineImageGalleries: true,
+      });
+      expect(prepared.galleries.size).toBe(0);
+      const source = prepared.render();
+      expect(source).not.toContain("vorteo-image-gallery:");
+      expect(imagesIn(source)).toEqual([]);
+      expect(source).toContain("qm-probe.test/g.png");
+    });
+  }
+});

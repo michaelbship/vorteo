@@ -8,11 +8,8 @@ import type {
 } from "@getpaseo/protocol/session-host-maintenance";
 import type { InstallationPanelModel } from "./panel-model";
 import type { RestartSummary } from "@getpaseo/protocol/execution-installation";
-import {
-  InstallationControls,
-  InstallationRestartBanner,
-  InstallationSystemDetails,
-} from "./panel";
+import { InstallationControls, InstallationSystemDetails } from "./panel";
+import { GlobalSystemCard } from "@/components/sidebar/global-system-card";
 import { useSessionStore } from "@/stores/session-store";
 import { sessionHostJobFixture, sessionHostStatusFixture } from "./session-host-review.fixture";
 import { brokerReviewFixture } from "./preview-broker-review.fixture";
@@ -62,6 +59,10 @@ vi.mock("./safety-snapshots", () => ({ SafetySnapshotsCard: () => null }));
 vi.mock("./installation-upgrade-card", () => ({
   InstallationUpgradeCard: () => null,
   CoordinatorFollowCard: () => null,
+  // The System section's update card (open-questions/installation-update.tsx) imports these.
+  UpgradeAcknowledgeButton: () => null,
+  UpgradeDecisionButtons: () => null,
+  UpgradeReleaseNotes: () => null,
 }));
 vi.mock("./coordinator-settings-card", () => ({ CoordinatorSettingsCard: () => null }));
 vi.mock("./installation-change-card", () => ({ InstallationChangesCard: () => null }));
@@ -480,20 +481,18 @@ test("a pending session host request raises one System notice while controls are
     });
     await act(() => model.initialize());
     await act(() => model.lock());
-    act(() => root.render(<InstallationRestartBanner placement="sidebar" />));
+    // The wide sidebar shows the notice as its own "System needs attention" section.
+    act(() => root.render(<GlobalSystemCard />));
     const banner = () =>
-      container.querySelector<HTMLElement>('[data-testid="installation-restart-banner"]');
+      container.querySelector<HTMLElement>('[data-testid="global-system-card-section"]');
 
     summary = { ...idle, sessionHost: { requested: 1, queued: 0, running: 0 } };
     await act(() => model.refresh());
-    expect(banner()?.getAttribute("aria-label")).toBe("System needs attention (1)");
-    expect(banner()?.getAttribute("aria-expanded")).toBeNull();
-    expect(
-      container.querySelector('[data-testid="installation-restart-banner-title"]')?.textContent,
-    ).toBe("System needs attention");
-    expect(
-      container.querySelector('[data-testid="installation-restart-banner-count"]')?.textContent,
-    ).toBe("1");
+    const count = container.querySelector('[data-testid="global-system-card-count"]');
+    // The badge's text carries the section's spoken count.
+    expect(count?.querySelector('[aria-label="System needs attention (1)"]')).not.toBeNull();
+    expect(banner()?.textContent).toContain("System needs attention");
+    expect(count?.textContent).toBe("1");
 
     // Queued work does not need another approval notice.
     summary = { ...idle, sessionHost: { requested: 0, queued: 1, running: 0 } };

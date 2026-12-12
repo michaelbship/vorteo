@@ -47,6 +47,7 @@ function managed(
   return {
     id,
     status,
+    turn: paseo(id, status).turn,
     parentAgentId: "parent",
     archivedAt: null,
     ...overrides,
@@ -64,6 +65,19 @@ function deferred<T>() {
 }
 
 describe("createArchiveFinishedSubagents", () => {
+  it("does not substitute another environment's newly finished child after confirmation", async () => {
+    const a = paseo("a"),
+      b = paseo("b");
+    const archive = createArchiveFinishedSubagents([a, b], {
+      parentAgentId: "parent",
+      getManagedSubagent: (address) => managed(address.agentId),
+      archiveManagedSubagent: async () => {},
+      dismissProviderSubagents: () => {},
+    });
+    const confirmed = [a.address, b.address];
+    archive.setRows([a, { ...b, address: { ...b.address, serverId: "another-host" } }]);
+    expect((await archive.archiveFinished(confirmed)).archivedPaseoIds).toEqual(["a"]);
+  });
   it("dismisses provider rows before sequential managed archives and reports combined progress", async () => {
     const first = deferred<void>();
     const second = deferred<void>();
@@ -153,6 +167,30 @@ describe("createArchiveFinishedSubagents", () => {
       failures: [],
     });
     expect(events).toEqual(["dismiss:native", "archive:done"]);
+  });
+
+  it("neither counts nor offers an idle worker whose turn is still open", async () => {
+    const open = {
+      ...paseo("open"),
+      turn: { phase: "open" as const, turnId: null, startedAt: null, cancellationRequestId: null },
+    };
+    const events: string[] = [];
+    const archive = createArchiveFinishedSubagents([open, paseo("done")], {
+      parentAgentId: "parent",
+      getManagedSubagent: ({ agentId: id }) =>
+        id === "open" ? managed("open", "idle", { turn: open.turn }) : managed(id),
+      archiveManagedSubagent: async ({ agentId: id }) => {
+        events.push(`archive:${id}`);
+      },
+      dismissProviderSubagents: () => {},
+    });
+
+    expect(archive.getState().eligibleCount).toBe(1);
+    await expect(archive.archiveFinished()).resolves.toMatchObject({
+      archivedPaseoIds: ["done"],
+      skippedPaseoIds: [],
+    });
+    expect(events).toEqual(["archive:done"]);
   });
 
   it("retains failure through optimistic rollback, retries current rows, and resets for a later eligible-set change", async () => {
@@ -409,7 +447,7 @@ describe("createArchiveFinishedSubagents", () => {
       ["resumed", managed("resumed")],
       ["archived", managed("archived", "idle", { archivedAt: new Date() })],
       ["reparented", managed("reparented", "idle", { parentAgentId: "other-parent" })],
-      ["running", managed("running", "running")],
+      ["running", managed("running", "idle", { turn: paseo("running", "running").turn })],
       ["initializing", managed("initializing", "initializing")],
     ]);
     const archived: string[] = [];

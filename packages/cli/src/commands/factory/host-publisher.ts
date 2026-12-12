@@ -37,6 +37,7 @@ const descriptor = z.strictObject({
   repository: repositoryKey,
   provider: z.literal("codex"),
   path: z.string().refine(isAbsolute),
+  builderPath: z.string().refine(isAbsolute).optional(),
 });
 type Descriptor = z.infer<typeof descriptor>;
 
@@ -147,6 +148,13 @@ function matches(saved: Descriptor, identity: LocalIdentity, repository: string)
   );
 }
 
+function matchesExecutables(saved: Descriptor, requested: Descriptor): boolean {
+  return (
+    saved.path === requested.path &&
+    (requested.builderPath === undefined || saved.builderPath === requested.builderPath)
+  );
+}
+
 async function writeDescriptor(directory: string, file: string, value: Descriptor) {
   const temporary = await mkdtemp(join(directory, ".write-"));
   const source = join(temporary, "descriptor.json");
@@ -210,7 +218,14 @@ export async function readHostPublisherStatus(
 
 export async function configureHostPublisher(
   identity: LocalIdentity,
-  input: { action: Action; projectId: string; repository: string; provider: string; path?: string },
+  input: {
+    action: Action;
+    projectId: string;
+    repository: string;
+    provider: string;
+    path?: string;
+    builderPath?: string;
+  },
 ): Promise<HostPublisherStatus> {
   if (input.provider !== "codex")
     throw new Error(`Host publication does not support provider "${input.provider}". Use codex.`);
@@ -252,9 +267,10 @@ export async function configureHostPublisher(
     repository,
     provider: "codex",
     path: await executable(input.path, target.uid),
+    ...(input.builderPath && { builderPath: await executable(input.builderPath, target.uid) }),
   });
   if (saved) {
-    if (saved.path !== registered.path)
+    if (!matchesExecutables(saved, registered))
       throw new Error(
         "This publisher is already configured with another executable. Disable that exact entry first.",
       );
@@ -266,7 +282,7 @@ export async function configureHostPublisher(
         if (
           !concurrent ||
           !matches(concurrent, identity, repository) ||
-          concurrent.path !== registered.path
+          !matchesExecutables(concurrent, registered)
         )
           throw new Error("The publisher entry changed. Inspect it before trying again.");
       },
@@ -298,7 +314,12 @@ export function createHostPublisherCommand(action: Action): Command {
     ),
   );
   if (action === "enable")
-    command.requiredOption("--path <absolute>", "Trusted native provider executable");
+    command
+      .requiredOption("--path <absolute>", "Trusted native publisher executable")
+      .option(
+        "--builder-path <absolute>",
+        "OpenAI-signed native Codex executable for this project’s managed Builders",
+      );
   return command.action(
     withOutput(async (projectId: string, options: CommandOptions, _command: Command) => {
       if (process.platform !== "darwin" || options.daemonTarget.kind !== "instance")
@@ -318,6 +339,7 @@ export function createHostPublisherCommand(action: Action): Command {
             repository: String(options.repository),
             provider: String(options.provider),
             path: typeof options.path === "string" ? options.path : undefined,
+            builderPath: typeof options.builderPath === "string" ? options.builderPath : undefined,
           },
         );
         return { type: "single" as const, data, schema: publisherSchema };
