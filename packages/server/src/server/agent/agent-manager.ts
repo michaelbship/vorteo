@@ -206,7 +206,14 @@ import type {
   ProfileSwitchEndpoint,
   ProfileSwitchTimelineItem,
 } from "@getpaseo/protocol/agent-types";
-import { parseAgentMessage, projectAgentMessages } from "./agent-messages/index.js";
+import {
+  isOwnerCommandCallId,
+  parseAgentMessage,
+  projectAgentMessages,
+  quoteUnissuedOwnerCommandRecords,
+  type IssuedOwnerCommandRecord,
+  type OwnerCommandRecords,
+} from "./agent-messages/index.js";
 import { isStaleProviderSessionError } from "./stale-provider-session-error.js";
 import { isSessionHostFrameTooLargeError } from "../session-host/client.js";
 import {
@@ -1209,6 +1216,16 @@ export interface RetiredInternalAgent {
   lastMessage: string | null;
 }
 
+interface OwnerCommandHandOff<Options> {
+  prompt: AgentPromptInput;
+  /** The caller's options without the delivery permit. */
+  options: Options | undefined;
+  /** The owner command records that went through as the daemon's own delivery. */
+  delivered: ReadonlySet<string>;
+  /** The provider did not take the prompt, so the delivery may try again. */
+  declined(): void;
+}
+
 export class AgentManager {
   private creatorWatchProbe?: (creatorAgentId: string, childAgentId: string) => boolean;
   private readonly permissionOwnerEscalationMs: number;
@@ -2153,6 +2170,7 @@ export class AgentManager {
   private appendSystemPrompt: string;
   private ownerTimeZone: string | null;
   private onAgentAttention?: AgentAttentionCallback;
+  private ownerCommandRecords: OwnerCommandRecords | null = null;
   private onAgentArchived?: AgentArchivedCallback;
   private onWorkspaceStateMayHaveChanged?: (params: { cwd: string }) => void;
   private messageQueueControl:
@@ -2872,6 +2890,57 @@ export class AgentManager {
       this.manualQuotaOverrideAgents.delete(agentId);
       throw error;
     }
+  }
+
+  /** The daemon's record of owner commands it ran; without one, no text earns the owner mark. */
+  setOwnerCommandRecords(records: OwnerCommandRecords): void {
+    this.ownerCommandRecords = records;
+  }
+
+  private issuedOwnerCommand(agentId: string): IssuedOwnerCommandRecord {
+    return (messageId, record) =>
+      this.ownerCommandRecords?.isIssuedRecord(agentId, messageId, record) === true;
+  }
+
+  /** A thread rebuilt from history shows each command once, at its first appearance. */
+  private issuedOwnerCommandOnce(agentId: string): IssuedOwnerCommandRecord {
+    const seen = new Set<string>();
+    const issued = this.issuedOwnerCommand(agentId);
+    return (messageId, record) => {
+      if (seen.has(messageId) || !issued(messageId, record)) return false;
+      seen.add(messageId);
+      return true;
+    };
+  }
+
+  /**
+   * Every prompt passes here on its way to a provider, whichever way its text arrived. An
+   * owner command record goes through as written only when this hand-off is the daemon's own
+   * delivery of it, once. The delivery permit is spent here and never reaches the provider.
+   */
+  private handOff<Options extends AgentRunOptions>(
+    agentId: string,
+    prompt: AgentPromptInput,
+    options: Options | undefined,
+  ): OwnerCommandHandOff<Options> {
+    const { ownerCommandDelivery: permit, ...rest } = options ?? ({} as Options);
+    const delivered = new Set<string>();
+    const checked = quoteUnissuedOwnerCommandRecords(
+      prompt,
+      (messageId, record) => {
+        const own =
+          this.ownerCommandRecords?.takeDelivery(permit, agentId, messageId, record) === true;
+        if (own) delivered.add(messageId);
+        return own;
+      },
+      options?.clientMessageId,
+    );
+    return {
+      prompt: checked,
+      options: options ? (rest as Options) : undefined,
+      delivered,
+      declined: () => permit?.giveBack(delivered),
+    };
   }
 
   setAgentAttentionCallback(callback: AgentAttentionCallback): void {
@@ -7955,8 +8024,9 @@ export class AgentManager {
     pendingRun: PendingForegroundRun;
     prompt: AgentPromptInput;
     options?: AgentRunOptions;
-  }): Promise<string> {
+  }): Promise<{ turnId: string; ownerCommands: ReadonlySet<string> }> {
     const { agent, agentId, pendingRun, prompt, options } = params;
+    let handOff: OwnerCommandHandOff<AgentRunOptions> | undefined;
     try {
       const factoryRunner = this.factoryProjects.has(agentId)
         ? await this.factoryHostRunner(agentId, agent.workspaceId)
@@ -7971,13 +8041,17 @@ export class AgentManager {
         this.privateAcceptanceOutput.delete(agentId);
         await this.requireRegistry().recordFactoryAcceptanceReply(agentId, undefined);
       }
-      const result = await agent.session.startTurn(prompt, options);
+      handOff = this.handOff(agentId, prompt, options);
+      const result = await agent.session.startTurn(handOff.prompt, handOff.options);
       if (pendingRun.settled) {
         throw new Error(`Agent ${agentId} run was canceled before its turn started`);
       }
-      return result.turnId;
+      return { turnId: result.turnId, ownerCommands: handOff.delivered };
     } catch (error) {
       const visibleError = this.acceptanceStartError(agentId, error);
+      // A stale session never took the prompt, and the caller starts the same run again on
+      // a fresh session: the delivery is still to be made.
+      if (isStaleProviderSessionError(error)) handOff?.declined();
       if (pendingRun.settled) {
         throw visibleError;
       }
@@ -8130,13 +8204,14 @@ export class AgentManager {
     const streamForwarder = async function* streamForwarder(this: AgentManager) {
       let turnId: string;
       let turnStream: ReturnType<AgentRunState["createTurnStream"]> | null = null;
-      turnId = await this.startPendingForegroundTurn({
+      const started = await this.startPendingForegroundTurn({
         agent,
         agentId,
         pendingRun,
         prompt,
         options,
       });
+      turnId = started.turnId;
 
       if (isReplacement) {
         agent.pendingReplacement = false;
@@ -8171,6 +8246,7 @@ export class AgentManager {
           origin: options.origin,
           queuedMessage: options.queuedMessage,
           turnId,
+          ownerCommands: started.ownerCommands,
           providerMessageId:
             stagedSubmittedPromptEcho?.item.type === "user_message"
               ? stagedSubmittedPromptEcho.item.messageId
@@ -8341,8 +8417,9 @@ export class AgentManager {
       return { status: "unavailable" };
     }
     const result = await this.runSteerAdmission(agent, expectedTurnId, async () => {
-      const admission = await agent.session.steerActiveTurn!(prompt, {
-        ...options,
+      const handOff = this.handOff(agentId, prompt, options);
+      const admission = await agent.session.steerActiveTurn!(handOff.prompt, {
+        ...handOff.options,
         expectedTurnId,
       });
       if (admission.status === "accepted") {
@@ -8354,7 +8431,10 @@ export class AgentManager {
           admission.providerMessageId,
           options?.intent,
           options?.origin,
+          handOff.delivered,
         );
+      } else {
+        handOff.declined();
       }
       return admission;
     });
@@ -8398,8 +8478,9 @@ export class AgentManager {
 
     const result = agent.session.steerActiveTurn
       ? await this.runSteerAdmission(agent, expectedTurnId, async () => {
-          const admission = await agent.session.steerActiveTurn!(prompt, {
-            ...options,
+          const handOff = this.handOff(agentId, prompt, options);
+          const admission = await agent.session.steerActiveTurn!(handOff.prompt, {
+            ...handOff.options,
             expectedTurnId,
           });
           if (admission.status === "accepted") {
@@ -8411,7 +8492,10 @@ export class AgentManager {
               admission.providerMessageId,
               options?.intent,
               options?.origin,
+              handOff.delivered,
             );
+          } else {
+            handOff.declined();
           }
           return admission;
         })
@@ -8538,6 +8622,7 @@ export class AgentManager {
     providerMessageId: string | undefined,
     intent?: "goal",
     origin?: "agent",
+    ownerCommands?: ReadonlySet<string>,
   ): Promise<void> {
     if (!clientMessageId) {
       return;
@@ -8547,6 +8632,7 @@ export class AgentManager {
       turnId: expectedTurnId,
       intent,
       origin,
+      ownerCommands,
       ...(providerMessageId ? { providerMessageId } : {}),
     });
     this.emitState(agent);
@@ -10319,13 +10405,14 @@ export class AgentManager {
   ): Promise<void> {
     const historyEvents: Extract<AgentStreamEvent, { type: "timeline" }>[] = [];
     const providerSubagentEvents: Extract<AgentStreamEvent, { type: "provider_subagent" }>[] = [];
+    const issuedOwnerCommand = this.issuedOwnerCommandOnce(agent.id);
     for await (const rawEvent of this.streamHistoryWithSubmissions(
       agent,
       agent.session.streamHistory(),
     )) {
       const event = limitAgentStreamEventContent(rawEvent);
       if (event.type === "timeline") {
-        for (const item of projectAgentMessages(event.item)) {
+        for (const item of projectAgentMessages(event.item, issuedOwnerCommand)) {
           historyEvents.push({ ...event, item });
         }
       } else if (event.type === "provider_subagent") {
@@ -10385,6 +10472,7 @@ export class AgentManager {
     const historyEvents: Extract<AgentStreamEvent, { type: "timeline" }>[] = [];
     const historySubagentEvents: Extract<AgentStreamEvent, { type: "provider_subagent" }>[] = [];
     agent.historyPrimed = false;
+    const issuedOwnerCommand = this.issuedOwnerCommandOnce(agent.id);
     try {
       // Collect the whole replay before touching either store. A stream that fails
       // halfway then leaves the committed timeline as it was, instead of a partial
@@ -10398,7 +10486,7 @@ export class AgentManager {
         if (event.type !== "timeline") {
           continue;
         }
-        for (const item of projectAgentMessages(event.item)) {
+        for (const item of projectAgentMessages(event.item, issuedOwnerCommand)) {
           historyEvents.push({ ...event, item });
         }
       }
@@ -10747,7 +10835,7 @@ export class AgentManager {
     event.item = mergeProviderChecklistEvent(event.item, agent.tasks);
     flags.shouldDispatchEvent = false;
     flags.shouldNotifyWaiters = false;
-    for (const item of projectAgentMessages(event.item)) {
+    for (const item of projectAgentMessages(event.item, this.issuedOwnerCommand(agent.id))) {
       if (
         item.type === "user_message" &&
         item.clientMessageId &&
@@ -11032,6 +11120,9 @@ export class AgentManager {
     turnId?: string,
     options?: { providerMessageId?: string },
   ): AgentStreamEvent {
+    // The daemon starts an owner command's entry outside any turn. Recording its delivery
+    // under a turn would give clients a second identity for the same entry.
+    if (item.type === "tool_call" && isOwnerCommandCallId(item.callId)) turnId = undefined;
     const row = this.recordTimeline(agentId, item, { ...options, turnId });
     const event: AgentStreamEvent = {
       type: "timeline",
@@ -11089,6 +11180,7 @@ export class AgentManager {
           intent?: "goal";
           origin?: "agent";
           queuedMessage?: QueueItem;
+          ownerCommands?: ReadonlySet<string>;
         } = "accepted",
     suppliedOptions?: {
       messageId?: string;
@@ -11097,28 +11189,37 @@ export class AgentManager {
       intent?: "goal";
       origin?: "agent";
       queuedMessage?: QueueItem;
+      /** The owner command records this hand-off delivered as the daemon's own. */
+      ownerCommands?: ReadonlySet<string>;
     },
   ): void {
     if (this.isPrivateFactoryAcceptance(agent.id)) return;
     const outcome = typeof outcomeOrOptions === "string" ? outcomeOrOptions : "accepted";
     const options =
       (typeof outcomeOrOptions === "string" ? suppliedOptions : outcomeOrOptions) ?? {};
-    const items = projectAgentMessages({
-      type: "user_message",
-      text: options.queuedMessage ? options.queuedMessage.text : submittedPromptText(prompt),
-      ...(options.queuedMessage
-        ? {
-            queue: {
-              attachments: options.queuedMessage.attachments,
-              context: options.queuedMessage.context,
-            },
-          }
-        : {}),
-      ...(options.intent ? { intent: options.intent } : {}),
-      ...(options.origin ? { origin: options.origin } : {}),
-      clientMessageId,
-      ...(options?.messageId ? { messageId: options.messageId } : {}),
-    });
+    const items = projectAgentMessages(
+      {
+        type: "user_message",
+        text: options.queuedMessage ? options.queuedMessage.text : submittedPromptText(prompt),
+        ...(options.queuedMessage
+          ? {
+              queue: {
+                attachments: options.queuedMessage.attachments,
+                context: options.queuedMessage.context,
+              },
+            }
+          : {}),
+        ...(options.intent ? { intent: options.intent } : {}),
+        ...(options.origin ? { origin: options.origin } : {}),
+        clientMessageId,
+        ...(options?.messageId ? { messageId: options.messageId } : {}),
+      },
+      // Only what the hand-off delivered as the daemon's own earns the entry here. The same
+      // text accepted from any other route is shown as the message it is.
+      (messageId, record) =>
+        options.ownerCommands?.has(messageId) === true &&
+        this.issuedOwnerCommand(agent.id)(messageId, record),
+    );
     if (
       (options.queuedMessage || answeredQuestionId(clientMessageId)) &&
       options.providerMessageId

@@ -6,6 +6,8 @@ export type AgentInputSubmitResult = "noop" | "queued" | "submitted" | "failed";
 
 export interface AgentInputSubmitActionInput<TAttachment> {
   message: string;
+  /** Raw editor text to restore after a failed send, including an owner-command escape. */
+  draftText?: string;
   attachments: TAttachment[];
   hasExternalContent?: boolean;
   allowEmptySubmit?: boolean;
@@ -71,18 +73,25 @@ export async function submitAgentInput<TAttachment>(
   } catch (error) {
     input.onSubmitError?.(error);
     if (shouldClearOnSubmit) {
-      // The composer was cleared on submit, so anything in it now is a newer draft. Put the
-      // failed message back above it instead of replacing it.
-      const draft = input.getUserInput?.() ?? "";
-      input.setUserInput(
-        draft.trim() && trimmedMessage ? `${trimmedMessage}\n\n${draft}` : trimmedMessage || draft,
-      );
-      input.setAttachments([...attachments, ...(input.getAttachments?.() ?? [])]);
+      restoreFailedDraft(input, trimmedMessage);
     }
     reportSendFailure(input, error);
     input.setIsProcessing(false);
     return "failed";
   }
+}
+
+function restoreFailedDraft<TAttachment>(
+  input: AgentInputSubmitActionInput<TAttachment>,
+  trimmedMessage: string,
+): void {
+  // The composer was cleared on submit. Put the failed text above any newer draft.
+  const draft = input.getUserInput?.() ?? "";
+  const failedDraft = input.draftText?.trim() ? input.draftText : trimmedMessage;
+  input.setUserInput(
+    draft.trim() && failedDraft ? `${failedDraft}\n\n${draft}` : failedDraft || draft,
+  );
+  input.setAttachments([...input.attachments, ...(input.getAttachments?.() ?? [])]);
 }
 
 async function sendOrQueueHeldMessage<TAttachment>(
