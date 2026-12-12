@@ -25,7 +25,9 @@ import {
   getPreferredPluginContributionHost,
   rememberPluginContributionHost,
 } from "../contribution-host";
-import { useInstalledPlugins } from "../registry";
+import { useAppSettings } from "@/hooks/use-settings";
+import type { PluginThemeSnapshot } from "@/hooks/use-settings/storage";
+import { useInstalledPlugins, type PluginCatalogStatus } from "../registry";
 import type { InstalledPlugin } from "../types";
 
 const hexColorSchema = z
@@ -114,6 +116,8 @@ export interface PluginThemeOption {
   name: string;
   swatch: string;
   theme: Theme;
+  /** The theme as the plugin registered it, with its name resolved; remembered for startup. */
+  contribution: PluginThemeContribution;
 }
 
 interface PluginThemeTarget {
@@ -257,30 +261,39 @@ function buildPluginTheme(contribution: PluginThemeContribution): Theme {
  * picked in this session wins, so a peer connecting or dropping does not repaint the app.
  * Otherwise the host running the newest daemon wins, so a client connected to an older and a newer
  * daemon shows the newer copy of a built-in theme. A valid version beats a missing or unparsable
- * one, and registry order breaks ties.
+ * one. Between equal versions the remembered startup copy's host (`fallbackHost`) wins, so a
+ * reload keeps that palette without repainting; it never outranks a newer daemon. Otherwise
+ * registry order breaks ties.
  */
 function selectTarget(
   id: string,
   targets: PluginThemeTarget[],
   hostVersions: ReadonlyMap<string, string | null>,
+  fallbackHost: string | undefined,
 ): PluginThemeTarget {
   const preferredHost = getPreferredPluginContributionHost(id);
   const preferred = targets.find((target) => target.serverId === preferredHost);
   if (preferred) return preferred;
-  return targets.reduce((newest, target) =>
-    compareDaemonVersions(
-      hostVersions.get(target.serverId) ?? null,
-      hostVersions.get(newest.serverId) ?? null,
-    ) > 0
-      ? target
-      : newest,
+  const version = (target: PluginThemeTarget) => hostVersions.get(target.serverId) ?? null;
+  const newest = targets.reduce((best, target) =>
+    compareDaemonVersions(version(target), version(best)) > 0 ? target : best,
   );
+  const remembered = targets.find((target) => target.serverId === fallbackHost);
+  if (remembered && compareDaemonVersions(version(remembered), version(newest)) === 0) {
+    return remembered;
+  }
+  return newest;
 }
 
+/**
+ * The installed themes, one per id. Several hosts can answer one id; `selectTarget` decides which.
+ * `fallbackHosts` maps a theme id to the remembered startup copy's host, used only as a tie-break.
+ */
 export function collectPluginThemes(
   plugins: InstalledPlugin[],
   supportedHosts: ReadonlySet<string>,
   hostVersions: ReadonlyMap<string, string | null> = new Map(),
+  fallbackHosts: ReadonlyMap<string, string> = new Map(),
 ): PluginThemeOption[] {
   const targetsById = new Map<string, PluginThemeTarget[]>();
   for (const plugin of plugins) {
@@ -295,16 +308,18 @@ export function collectPluginThemes(
   }
 
   return [...targetsById].flatMap(([id, targets]) => {
-    const target = selectTarget(id, targets, hostVersions);
+    const target = selectTarget(id, targets, hostVersions, fallbackHosts.get(id));
     const theme = buildPluginThemeOrSkip(id, target.contribution);
     if (!theme) return [];
+    const name = target.plugin.i18n.resolve(target.contribution.name, target.plugin.locale);
     return [
       {
         id,
         serverId: target.serverId,
-        name: target.plugin.i18n.resolve(target.contribution.name, target.plugin.locale),
+        name,
         swatch: target.contribution.colors.background,
         theme,
+        contribution: { ...target.contribution, name },
       },
     ];
   });
@@ -325,6 +340,97 @@ function buildPluginThemeOrSkip(id: string, contribution: PluginThemeContributio
   }
 }
 
+/** What startup remembers of the selected plugin theme. */
+export function pluginThemeSnapshot(
+  option: PluginThemeOption,
+  daemonVersion: string | null,
+): PluginThemeSnapshot {
+  return {
+    id: option.id,
+    serverId: option.serverId,
+    name: option.name,
+    contribution: { ...option.contribution },
+    daemonVersion,
+  };
+}
+
+/** The selected plugin theme to paint, and whether the remembered startup copy should be cleared. */
+export interface SelectedPluginTheme {
+  option: PluginThemeOption | null;
+  /**
+   * The remembered copy can never stand in again: its host answered without the theme, is no
+   * longer configured on this device, or the copy does not validate. The selection itself stays.
+   */
+  discardSnapshot: boolean;
+}
+
+/**
+ * The plugin theme to paint. While the remembered theme's host is configured and has not answered
+ * (its catalog is loading, or its request failed; it is asked again on reconnect), the remembered copy stands in, so a reload
+ * does not flash the default theme and a host that never connects keeps it. The live option wins
+ * once the remembered host answers, or at once when it comes from that host.
+ */
+export function resolveSelectedPluginTheme(input: {
+  pluginThemeId: string | null;
+  snapshot: PluginThemeSnapshot | null;
+  options: readonly PluginThemeOption[];
+  snapshotHostStatus: PluginCatalogStatus;
+  /** The hosts configured on this device, or null while that list is still loading. */
+  configuredHosts: ReadonlySet<string> | null;
+  /** Daemon versions of connected hosts; a host missing here counts as an unknown version. */
+  hostVersions?: ReadonlyMap<string, string | null>;
+}): SelectedPluginTheme {
+  const { pluginThemeId, snapshot, options, snapshotHostStatus, configuredHosts } = input;
+  const hostVersions = input.hostVersions ?? new Map<string, string | null>();
+  const live = options.find((option) => option.id === pluginThemeId) ?? null;
+  const current = snapshot !== null && snapshot.id === pluginThemeId ? snapshot : null;
+  if (!current) return { option: live, discardSnapshot: false };
+  // A host that is no longer configured never answers, so its catalog would read as loading
+  // forever; one that answered without the theme no longer has it.
+  const hostGone = configuredHosts !== null && !configuredHosts.has(current.serverId);
+  const answeredWithout = snapshotHostStatus === "ready" && live === null;
+  if (hostGone || answeredWithout) return { option: live, discardSnapshot: live === null };
+  const waiting = snapshotHostStatus !== "ready";
+  // Another host may answer the same id first. The remembered host wins a tie between equal or
+  // unknown daemon versions (see `selectTarget`), and before it connects its version is the one
+  // recorded with the copy. So keep the copy unless the live host is strictly newer: a newer
+  // daemon's theme paints at once and the copy never pins an older palette.
+  const copyVersion = hostVersions.get(current.serverId) ?? current.daemonVersion ?? null;
+  const tie =
+    live !== null &&
+    compareDaemonVersions(hostVersions.get(live.serverId) ?? null, copyVersion) <= 0;
+  if (live && !(waiting && live.serverId !== current.serverId && tie))
+    return { option: live, discardSnapshot: false };
+  const option = snapshotOption(current);
+  if (!option) return { option: live, discardSnapshot: live === null };
+  return { option, discardSnapshot: false };
+}
+
+/** The remembered copy as a paintable option, or null when this version cannot validate or build it. */
+function snapshotOption(snapshot: PluginThemeSnapshot): PluginThemeOption | null {
+  // The stored name is the resolved translation, which the contribution's 60-character name rule
+  // does not bound; validate the rest with a placeholder and paint the stored name.
+  const parsed = contributionSchema.safeParse({ ...snapshot.contribution, name: "theme" });
+  if (!parsed.success) return null;
+  // Startup trusts this copy before any screen exists, so any build error drops it.
+  let theme: Theme | null;
+  try {
+    theme = buildPluginThemeOrSkip(snapshot.id, parsed.data);
+  } catch (error) {
+    console.warn(`[Plugins] Dropped the remembered theme ${snapshot.id}:`, error);
+    theme = null;
+  }
+  if (!theme) return null;
+  return {
+    id: snapshot.id,
+    serverId: snapshot.serverId,
+    name: snapshot.name,
+    swatch: parsed.data.colors.background,
+    theme,
+    contribution: { ...parsed.data, name: snapshot.name },
+  };
+}
+
 export function rememberPluginThemeHost(option: PluginThemeOption): void {
   rememberPluginContributionHost(option.id, option.serverId);
 }
@@ -339,6 +445,16 @@ function supportedThemeHosts(support: ReadonlyMap<string, boolean>): Set<string>
 
 export function usePluginThemeCatalog(): PluginThemeOption[] {
   const plugins = useInstalledPlugins();
+  const { settings } = useAppSettings();
+  const rememberedId = settings.pluginThemeSnapshot?.id;
+  const rememberedHost = settings.pluginThemeSnapshot?.serverId;
+  const fallbackHosts = useMemo(
+    () =>
+      rememberedId && rememberedHost
+        ? new Map([[rememberedId, rememberedHost]])
+        : new Map<string, string>(),
+    [rememberedId, rememberedHost],
+  );
   const serverIds = useMemo(
     () => [...new Set(plugins.map((plugin) => plugin.serverId))],
     [plugins],
@@ -356,7 +472,8 @@ export function usePluginThemeCatalog(): PluginThemeOption[] {
         plugins,
         supportedThemeHosts(support),
         new Map(serverIds.map((serverId, index) => [serverId, versions[index] ?? null])),
+        fallbackHosts,
       ),
-    [plugins, serverIds, support, versions],
+    [fallbackHosts, plugins, serverIds, support, versions],
   );
 }

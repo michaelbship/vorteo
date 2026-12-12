@@ -876,6 +876,27 @@ that report the same version tie. The app resolves that id
 against the installed catalog on every change; an id nothing contributes falls back to the default
 preference instead of painting the reserved slot's placeholder colors.
 
+Plugins load only after their host connects, so the app also remembers the live selected theme as
+`pluginThemeSnapshot`: its id, host, resolved name and contribution. At startup, while that host
+is configured and has not answered (its plugin catalog is loading, or its catalog request failed;
+it is asked again when the host reconnects or its plugins change),
+`resolveSelectedPluginTheme` paints the remembered copy, validated again, so a reload keeps the
+theme instead of flashing the default. A configured host that never connects keeps the copy until
+it answers or the user picks another theme; there is no timed fallback. The copy is cleared, and the
+app falls back as above, when its host answers without the theme, is no longer configured on this
+device (removed, or back with a new server id), or the copy no longer validates; the selection
+itself stays, so the theme returns if its plugin does. The copy does not decide which host's theme
+wins: its host only breaks a tie between hosts with equal or unknown daemon versions, after the
+host picked this session and before registry order, and never outranks a newer daemon. While its
+host has not connected, its version is the one recorded with the copy (`daemonVersion`; a copy
+without it counts as unknown), and the copy stays over another host's live theme unless that host
+runs a strictly newer daemon. Only the live theme is written back, so a plugin update that
+changes the theme refreshes the copy. The copy is saved on its own, without rewriting other app
+settings, and only while the stored selection is still that theme; a failed save is not retried in
+the same session. A theme registered with `addTheme` after the plugin's setup arrives after the
+catalog reads as ready, so its copy is cleared and saved again on every start; register themes
+during setup.
+
 Existing plugin authors should follow the standalone [v0.8 runtime-entry migration guide](../public-docs/plugins/migration.md).
 
 See `plugin-examples/local-plugin` for a native surface, `plugin-examples/linear` for a complete

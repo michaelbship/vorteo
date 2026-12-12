@@ -90,11 +90,29 @@ export interface WorkspaceDefaults {
   profilesByAccount: Record<string, string>;
 }
 
+/**
+ * The selected plugin theme as last loaded, so startup can paint it before its host's plugins
+ * load. `contribution` is the theme as the plugin registered it, validated again before use.
+ */
+export interface PluginThemeSnapshot {
+  id: string;
+  serverId: string;
+  name: string;
+  contribution: Record<string, unknown>;
+  /**
+   * The daemon version of `serverId` when the copy was saved, so startup can compare it with a
+   * host that answers before `serverId` has connected. Absent in copies saved before this field.
+   */
+  daemonVersion?: string | null;
+}
+
 export interface AppSettings {
   workspaceDefaults: WorkspaceDefaults;
   theme: ThemePreference;
   /** Which contributed theme `theme: "plugin"` selects. */
   pluginThemeId: string | null;
+  /** The selected plugin theme as last loaded; see `PluginThemeSnapshot`. */
+  pluginThemeSnapshot: PluginThemeSnapshot | null;
   language: AppLanguage;
   sendBehavior: SendBehavior;
   serviceUrlBehavior: ServiceUrlBehavior;
@@ -160,6 +178,7 @@ export interface Settings extends AppSettings {
 export const DEFAULT_CLIENT_SETTINGS: AppSettings = {
   theme: DEFAULT_THEME_PREFERENCE,
   pluginThemeId: null,
+  pluginThemeSnapshot: null,
   language: "system",
   workspaceDefaults: { environment: null, account: null, profilesByAccount: {} },
   sendBehavior: "steer",
@@ -244,6 +263,16 @@ const StoredAppSettingsSchema = z
   .looseObject({
     theme: z.string().catch(DEFAULT_THEME_PREFERENCE),
     pluginThemeId: z.string().nullable().catch(null),
+    pluginThemeSnapshot: z
+      .object({
+        id: z.string(),
+        serverId: z.string(),
+        name: z.string(),
+        contribution: z.record(z.string(), z.unknown()),
+        daemonVersion: z.string().nullable().optional().catch(null),
+      })
+      .nullable()
+      .catch(null),
     language: z
       .enum(["system", "ar", "en", "es", "fr", "ja", "ko", "pt-BR", "ru", "zh-CN"])
       .catch("system"),
@@ -413,12 +442,20 @@ export async function saveAppSettings(input: {
   const next = { ...current, ...updates };
   const optimistic = input.queryClient.setQueryData<AppSettings>(APP_SETTINGS_QUERY_KEY, next);
   try {
-    await writeAppSettings(
-      input.deps.storage,
-      (await readSettingsObject(input.deps.storage, APP_SETTINGS_KEY)) ??
-        StoredAppSettingsSchema.parse({}),
-      next,
-    );
+    // The remembered plugin theme can be saved in the background while this save waits in the
+    // queue; unless this save sets it, write the copy the cache holds when its turn comes.
+    const setsCopy = "pluginThemeSnapshot" in updates;
+    await queueSettingsWrite(async () => {
+      const cached = input.queryClient.getQueryData<AppSettings>(APP_SETTINGS_QUERY_KEY);
+      const latest =
+        !setsCopy && cached ? { ...next, pluginThemeSnapshot: cached.pluginThemeSnapshot } : next;
+      await writeAppSettings(
+        input.deps.storage,
+        (await readSettingsObject(input.deps.storage, APP_SETTINGS_KEY)) ??
+          StoredAppSettingsSchema.parse({}),
+        latest,
+      );
+    });
   } catch (error) {
     // A delayed failure must not undo a newer settings change.
     if (input.queryClient.getQueryData(APP_SETTINGS_QUERY_KEY) === optimistic) {
@@ -426,6 +463,65 @@ export async function saveAppSettings(input: {
     }
     throw error;
   }
+}
+
+let settingsWrites: Promise<unknown> = Promise.resolve();
+
+/**
+ * Runs one read-then-write of the app settings blob after the previous one has finished. A save
+ * that reads the blob and writes it back would otherwise put back an older blob over a save that
+ * landed in between; on iOS and Android each storage call is a separate native round trip.
+ */
+export function queueSettingsWrite<T>(write: () => Promise<T>): Promise<T> {
+  const run = settingsWrites.then(write, write);
+  settingsWrites = run.catch(() => undefined);
+  return run;
+}
+
+/**
+ * Writes only the remembered plugin theme. The app saves it in the background, without a user
+ * action, so it must not write this window's other settings over a change made in another window,
+ * nor rewrite stored values this version does not know: it replaces the one key in the stored
+ * object as read. `themeId` is the selection this window acts for: when the stored selection is
+ * another theme, or a clear would remove another theme's copy, another window has moved on and
+ * nothing is written. The cache is patched after the write succeeds, so a failing write leaves
+ * nothing to revert.
+ */
+export async function savePluginThemeSnapshot(input: {
+  queryClient: QueryClient;
+  themeId: string;
+  snapshot: PluginThemeSnapshot | null;
+  deps: SettingsDeps;
+}): Promise<"saved" | "skipped"> {
+  const outcome = await queueSettingsWrite(async () => {
+    const raw = await input.deps.storage.getItem(APP_SETTINGS_KEY);
+    let decoded: unknown = null;
+    try {
+      decoded = raw === null ? null : JSON.parse(raw);
+    } catch {
+      decoded = null;
+    }
+    const object =
+      typeof decoded === "object" && decoded !== null && !Array.isArray(decoded) ? decoded : {};
+    const stored = StoredAppSettingsSchema.parse(object);
+    const storedCopyId = stored.pluginThemeSnapshot?.id;
+    if (stored.pluginThemeId !== input.themeId) return "skipped" as const;
+    if (input.snapshot === null && storedCopyId !== undefined && storedCopyId !== input.themeId) {
+      return "skipped" as const;
+    }
+    await input.deps.storage.setItem(
+      APP_SETTINGS_KEY,
+      JSON.stringify({ ...object, pluginThemeSnapshot: input.snapshot }),
+    );
+    // Inside the queue, so a settings save queued behind this one writes this copy.
+    input.queryClient.setQueryData<AppSettings>(APP_SETTINGS_QUERY_KEY, (current) =>
+      current && current.pluginThemeId === input.themeId
+        ? { ...current, pluginThemeSnapshot: input.snapshot }
+        : current,
+    );
+    return "saved" as const;
+  });
+  return outcome;
 }
 
 export async function loadAppSettingsFromStorage(deps: SettingsDeps): Promise<AppSettings> {
