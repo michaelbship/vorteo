@@ -102,6 +102,7 @@ import {
   CustomDomainUnavailable,
 } from "./custom-domain.js";
 import { launchHandoff } from "./coordinator-handoff.js";
+import { liveBlocker } from "./live-dev/readiness.js";
 import { LiveDevStateError } from "./live-dev/state.js";
 import { createInstallationProfiles } from "./profiles/runtime.js";
 import { createInstallationNameStore } from "./installation-name.js";
@@ -814,7 +815,7 @@ export function createInstallationServer(
     coordinatorRequestOpen: () =>
       coordinatorRequests !== undefined &&
       openBootstrapRequests(coordinatorRequests.list()).length > 0,
-    labUpdateActive: () => labRuntime.updates.activeLoaded() !== null,
+    labUpdateActive: () => labRuntime.updates.blocksCoordinatorRestart(),
   });
   const restartBlocker = (self: CoordinatorRestart) =>
     coordinatorRestartBlocker(restartState, self);
@@ -836,6 +837,9 @@ export function createInstallationServer(
         return "Wait for the custom domain change to finish before a lab self-update.";
       return null;
     },
+  });
+  const labJournalReady = labRuntime.updates.active().catch((error) => {
+    logger.warn({ err: error }, "Lab update journal is unavailable");
   });
   /**
    * Why a source upgrade cannot be requested or approved now, beyond the job checks: only a
@@ -936,6 +940,7 @@ export function createInstallationServer(
         cancelStaleCoordinatorUpdates();
         discoverMaintenanceServices();
         await standingRuntime.refresh(restarts.list());
+        await labJournalReady;
         await restarts.drain();
         // An installation from before the installer moves to its layout after a Host update.
         releaseRuntime?.adoptAfterSourceUpdate();
@@ -3046,16 +3051,25 @@ export function createInstallationServer(
     void change.then((status) => res.json(status), next);
   });
   const installationTypeStatus = async () => {
-    const record = await reportedInstallationType(config.stateDir);
-    const reason = await labRuntime.blocker();
-    return {
-      type: record.type,
-      revision: record.revision,
-      changedAt: record.changedAt,
-      labUpdateAvailable: reason === null,
-      labUpdateReason: reason,
-      releaseChannel: record.releaseChannel,
-    };
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      await liveDev.sync();
+      const live = await liveDev.status();
+      const reason = await labRuntime.blocker();
+      const record = await reportedInstallationType(config.stateDir);
+      if (record.revision !== live.revision) continue;
+      return {
+        liveBlocker: live.requirements ? liveBlocker(live.requirements) : null,
+        type: record.type,
+        revision: record.revision,
+        changedAt: record.changedAt,
+        labUpdateAvailable: reason === null,
+        labUpdateReason: reason,
+        releaseChannel: record.releaseChannel,
+      };
+    }
+    throw new RestartRequestError(
+      "The installation type changed while reading its status. Try again.",
+    );
   };
   app.post("/api/installation/owner/dev-environment/query", (_req, res) => {
     if (!devEnvironment) return void res.sendStatus(404);
