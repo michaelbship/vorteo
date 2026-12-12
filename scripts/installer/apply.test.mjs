@@ -471,6 +471,46 @@ describe("release build", () => {
       ["run", "postinstall"],
     ]);
   });
+
+  test.each([
+    {
+      name: "a release with both reuse scripts",
+      scripts: {
+        "build:app-deps:after-server": "audio",
+        "build:daemon-web-ui:after-app-deps": "export",
+      },
+      built: ["build:server", "build:app-deps:after-server", "build:daemon-web-ui:after-app-deps"],
+    },
+    {
+      name: "a release without both reuse scripts",
+      scripts: { "build:app-deps:after-server": "audio" },
+      built: ["build:server", "build:app-deps", "build:daemon-web-ui"],
+    },
+  ])("selects the release build scripts for $name", async ({ scripts, built }) => {
+    const root = mkdtempSync(path.join(os.tmpdir(), "vorteo-release-build-"));
+    const release = path.join(root, "releases", "abc");
+    const run = fakeRunner();
+    try {
+      mkdirSync(release, { recursive: true });
+      writeFileSync(path.join(release, "package.json"), JSON.stringify({ scripts }));
+      await buildRelease({
+        release,
+        revision: "abc",
+        sourceDirectory: root,
+        logDir: path.join(root, "logs"),
+        runCommand: run,
+      });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+    const builds = run.calls
+      .filter(
+        ({ command, args }) =>
+          command === "npm" && args[0] === "run" && args[1].startsWith("build:"),
+      )
+      .map(({ args }) => args[1]);
+    expect(builds).toEqual(built);
+  });
 });
 
 describe("lifecycle", () => {
