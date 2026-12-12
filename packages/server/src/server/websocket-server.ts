@@ -2731,6 +2731,7 @@ export class VoiceAssistantWebSocketServer {
         agentForkContextCursor: true,
         // COMPAT(providerSubagents): added in v0.1.107, remove gate after 2027-01-12.
         providerSubagents: true,
+        restoredProviderSubagentLists: true,
         agentTaskSnapshots: true,
         agentChecklistMutations: true,
         checklistBlockedStatus: true,

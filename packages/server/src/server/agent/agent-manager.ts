@@ -4518,8 +4518,19 @@ export class AgentManager {
     return saved.fetch(id, options);
   }
 
-  listProviderSubagents(parentAgentId: string): ProviderSubagentDescriptor[] {
-    this.requirePublicAgent(parentAgentId);
+  listProviderSubagents(
+    parentAgentId: string,
+    savedParent?: StoredAgentRecord | null,
+  ): ProviderSubagentDescriptor[] {
+    // An unloaded public parent can already have descriptors restored from saved history.
+    if (
+      this.agents.has(parentAgentId) ||
+      savedParent?.id !== parentAgentId ||
+      savedParent.internal ||
+      savedParent.archivedAt
+    ) {
+      this.requirePublicAgent(parentAgentId);
+    }
     return this.providerSubagents.list(parentAgentId);
   }
 
