@@ -9,6 +9,7 @@ interface SelectionInput {
   selectedProfileId?: string;
   selectedProfileName?: string;
   currentProvider?: string;
+  currentModel?: string | null;
   /** Supplied only for a running conversation without a matching preset. */
   conversation?: { providerLabel?: string; modelLabel?: string };
   selected?: { name: string; provider: string };
@@ -25,8 +26,7 @@ interface SelectionInput {
 export function selectedPresetPresentation(input: SelectionInput) {
   const emptyLabel = "Choose profile";
   const fullName = input.selectedProfileName ?? input.selected?.name ?? emptyLabel;
-  const definition = input.definitions?.find((row) => row.id === input.selectedProfileId);
-  const providerId = input.currentProvider ?? input.selected?.provider ?? definition?.provider;
+  const { definition, providerId, model } = selectedPresetTarget(input);
   const account = selectedAccountCaption(input, providerId);
   const resetLabel = selectedResetLabel(input, providerId);
   const accountLabel = account?.caption;
@@ -34,7 +34,7 @@ export function selectedPresetPresentation(input: SelectionInput) {
   const triggerLabel = input.conversation
     ? settings || emptyLabel
     : profileTriggerLabel(input, fullName, definition, accountLabel, resetLabel);
-  const reading = quotaReading(input.view, providerId, input.now);
+  const reading = quotaReading(input.view, providerId, input.now, { model });
   const { remaining, statusLabel } = reading;
   const showWarning = Boolean(input.selectedProfileId) && Boolean(reading.authRecovery);
   const showRing = Boolean(input.selectedProfileId) && Boolean(reading.window);
@@ -44,6 +44,13 @@ export function selectedPresetPresentation(input: SelectionInput) {
   if (showWarning) accessibilityLabel += ", account disconnected, open profiles to reconnect";
   if (showRing) accessibilityLabel += usageAccessibilityLabel(remaining, statusLabel);
   return { triggerLabel, showWarning, showRing, remaining, statusLabel, accessibilityLabel };
+}
+
+function selectedPresetTarget(input: SelectionInput) {
+  const definition = input.definitions?.find((row) => row.id === input.selectedProfileId);
+  const providerId = input.currentProvider ?? input.selected?.provider ?? definition?.provider;
+  const model = input.currentModel ?? definition?.model;
+  return { definition, providerId, model };
 }
 
 function captionAccessibility(
