@@ -1841,6 +1841,21 @@ describe("timeline eviction", () => {
     expect(await cache.readTimeline(SERVER_ID, "other")).toBeUndefined();
   });
 
+  it("does not evict the timeline a read is waiting for ahead of chats held in memory", async () => {
+    const maxBytes = await twoChatBudget();
+    const storage = new MemoryStorage();
+    const cache = createCache(storage, maxBytes);
+    // The viewer holds "other" and "live" in memory; the user now opens "reopened" from the cache.
+    cache.trackTimelinesInUse(SERVER_ID, () => ["other", "live"]);
+    cache.commitTimeline(SERVER_ID, "reopened", chat("reopened", "x", 1));
+    await cache.flush();
+    cache.commitTimeline(SERVER_ID, "other", chat("other", "y", 2));
+    await cache.flush();
+    cache.commitTimeline(SERVER_ID, "live", chat("live", "z", 3));
+
+    expect(await cache.readTimeline(SERVER_ID, "reopened")).toEqual(chat("reopened", "x", 1));
+  });
+
   it("leaves a chat another tab evicted missing until it changes, within the budget", async () => {
     const maxBytes = await twoChatBudget();
     const storage = new MemoryStorage();

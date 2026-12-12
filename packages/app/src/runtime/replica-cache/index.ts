@@ -2326,7 +2326,7 @@ export class ReplicaCache {
     projectedTotal: number,
     evictedTimelines: Map<string, ReplicaRowKey>,
   ): number {
-    const timelines: Array<{ serverId: string; row: StoredRowEntry; spared: boolean }> = [];
+    const timelines: Array<{ serverId: string; row: StoredRowEntry; spared: number }> = [];
     const reads = [...this.activeReads];
     for (const serverId of projectedBytes.keys()) {
       const rows = projectedRows.get(serverId) ?? this.storedRows.get(serverId);
@@ -2334,16 +2334,18 @@ export class ReplicaCache {
       for (const row of rows?.values() ?? []) {
         if (row.kind !== "timeline") continue;
         const key = { serverId, kind: row.kind, id: row.id };
-        const spared = inUse.has(row.id) || reads.some((read) => matchesReplicaRead(read, key));
+        const reading = reads.some((read) => matchesReplicaRead(read, key));
+        const spared = 2 * Number(reading) + Number(!reading && inUse.has(row.id));
         timelines.push({ serverId, row, spared });
       }
     }
-    // A timeline a read is waiting for goes last, since the read flushes this write first, and so
-    // does a chat on screen or held in memory, which may have been last active long ago. Ties
-    // rank by key, so the order depends only on what the rows hold.
+    // A timeline a read is waiting for goes last, since the read flushes this write first and needs
+    // its row now. Before it goes a chat on screen or held in memory, which may have been last
+    // active long ago but needs its row only after a reload. Ties rank by key, so the order
+    // depends only on what the rows hold.
     timelines.sort(
       (left, right) =>
-        Number(left.spared) - Number(right.spared) ||
+        left.spared - right.spared ||
         left.row.recency - right.row.recency ||
         compareIds(left.serverId, right.serverId) ||
         compareIds(left.row.id, right.row.id),
