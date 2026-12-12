@@ -1,6 +1,6 @@
 import { bestChoice, rankedRows } from "./best-account";
 import type { QuotaAccount } from "./global-quota";
-import { runwaySummary, type Runway } from "./runway";
+import { formatShortMoment, runwaySummary, type Runway } from "./runway";
 
 /**
  * One account's week for the sidebar footer: the same lane the quotas card draws, at a size
@@ -77,11 +77,20 @@ export function quotaCellSeries(accounts: readonly QuotaAccount[], now: number):
         name: account.name,
         family,
         runway,
-        summary: runwaySummary(account, runway, now),
+        summary: footerSummary(account, runway, now),
         best: account.providerId === best,
       },
     ];
   });
+}
+
+function footerSummary(account: QuotaAccount, runway: Runway, now: number): string {
+  const summary = runwaySummary(account, runway, now);
+  const runOut = runway.events.find((event) => event.kind === "runsOut");
+  if (!runOut) return summary;
+  const time = formatShortMoment(runOut.time, now, undefined, { approximate: true });
+  const change = runOut.after === "credits" ? "switches to credits" : "runs out";
+  return `${summary} · ${change} around ${time}`;
 }
 
 const SPENT_NOW = -1;

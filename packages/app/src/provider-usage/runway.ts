@@ -10,8 +10,6 @@ const WEEK_MS = 7 * DAY_MS;
 /** The daemon's guard in `paceProjection`: earlier in a window a few requests swing the rate. */
 const PACE_MIN_ELAPSED_SHARE = 0.1;
 const PACE_MIN_ELAPSED_MS = 15 * 60_000;
-/** Windows that reset together report moments a few seconds apart. */
-const RESET_CLUSTER_MS = 60_000;
 
 /**
  * What an account can do at a moment: work on its plan, work on a plan that is running low or
@@ -48,6 +46,8 @@ export interface Runway {
   events: RunwayEvent[];
   /** The state at now. */
   state: RunwayState;
+  /** Reset of the active limiting allowance, ignoring expired readings. */
+  currentReset: string | null;
   /** When an account on credits or out regains its plan; null when no reset is known. */
   returnsAt: string | null;
   /** The next reset past the horizon, when none falls inside it. */
@@ -103,31 +103,47 @@ export function accountRunway(
   now: number,
   horizonMs = RUNWAY_HORIZON_MS,
 ): Runway {
-  const allowances = account.disconnected ? [] : accountAllowances(account, now);
+  const measured = account.disconnected ? [] : accountAllowances(account, now);
+  const active = measured.filter((entry) => entry.resetsAt === null || entry.resetsAt > now);
+  // A refresh must confirm availability when every measured allowance has already expired.
+  const allowances = active.length ? measured : active;
   const end = now + horizonMs;
-  const resetTimes = uniqueSorted(
-    allowances
-      .map((entry) => entry.resetsAt)
-      .filter((at): at is number => at !== null && at > now && at <= end),
-  );
+  // Nearby labels can share space, but each reset can independently restore capacity.
+  const resetTimes = Array.from(
+    new Set(
+      allowances
+        .map((entry) => entry.resetsAt)
+        .filter((at): at is number => at !== null && at > now && at <= end),
+    ),
+  ).sort((left, right) => left - right);
   const segments = laneSegments(allowances, resetTimes, now, end, account);
   const state = segments[0]!.state;
+  const events = laneEvents(allowances, resetTimes, now, end, account);
   const waiting = state === "credits" || state === "out";
-  // The limit lifts at its reset even when what follows is unknown.
-  const recovery = segments.find(
-    (segment) => segment.state !== "credits" && segment.state !== "out",
-  );
-  const returnsAt =
-    waiting && recovery ? new Date(now + recovery.start * horizonMs).toISOString() : null;
+  // A limit can lift at the very end of the lane, with no segment after it.
+  const recovery = waiting
+    ? events.find(
+        (event) => event.kind === "reset" && event.after !== "credits" && event.after !== "out",
+      )
+    : undefined;
+  const limiting = active.sort(
+    (left, right) =>
+      left.remaining - right.remaining ||
+      (left.resetsAt ?? Infinity) - (right.resetsAt ?? Infinity),
+  )[0];
+  const fallbackReset = parseTime(account.resetsAt);
+  const currentReset =
+    limiting?.resetsAt ?? (fallbackReset !== null && fallbackReset > now ? fallbackReset : null);
   const later = allowances
     .map((entry) => entry.resetsAt)
     .filter((at): at is number => at !== null && at > end)
     .sort((left, right) => left - right)[0];
   return {
     segments,
-    events: laneEvents(allowances, resetTimes, segments, now, end, account),
+    events,
     state,
-    returnsAt,
+    currentReset: currentReset === null ? null : new Date(currentReset).toISOString(),
+    returnsAt: recovery?.time ?? null,
     laterReset:
       resetTimes.length === 0 && later !== undefined ? new Date(later).toISOString() : null,
   };
@@ -239,6 +255,7 @@ function averageRate(
 }
 
 function allowanceLevel(entry: Allowance, t: number, now: number): number {
+  if (entry.runsOutAt !== null && t >= entry.runsOutAt) return 0;
   return Math.max(0, entry.remaining - entry.rate * (t - now));
 }
 
@@ -264,13 +281,15 @@ function probeAt(
   t: number,
   now: number,
   account: Pick<QuotaAccount, "observed" | "credits">,
+  { beforeReset = false } = {},
 ): Probe {
   if (!allowances.length) return { level: null, state: "unknown", fresh: false };
   let level = 100;
   let anyReset = false;
   let untouched = true;
+  const resetBoundary = beforeReset ? t - 1 : t;
   for (const entry of allowances) {
-    const reset = entry.resetsAt !== null && entry.resetsAt <= t;
+    const reset = entry.resetsAt !== null && entry.resetsAt <= resetBoundary;
     if (reset && account.observed) return { level: null, state: "unknown", fresh: false };
     if (reset) anyReset = true;
     else {
@@ -282,15 +301,15 @@ function probeAt(
 }
 
 function runwayState(level: number, credits: number | null): RunwayState {
-  if (Math.round(level) <= 0) return credits === null ? "out" : "credits";
+  if (level <= 0) return credits === null ? "out" : "credits";
   // The same percent reads as a warning wherever tone.ts colors usage: 30% left or less.
   const tone = deriveTone(100 - level);
   if (tone === "danger") return "critical";
   return tone === "default" ? "capacity" : "low";
 }
 
-/** Levels where a falling window changes how it reads: low, very low, rounds to zero, spent. */
-const LEVEL_THRESHOLDS = [30, 10, 0.5, 0];
+/** Levels where a falling window changes how it reads: low, very low, spent. */
+const LEVEL_THRESHOLDS = [30, 10, 0];
 
 /** Every moment the lane's slope or state can change; between two of them it is one line. */
 function lanePoints(
@@ -323,33 +342,18 @@ function lanePoints(
 function laneEvents(
   allowances: readonly Allowance[],
   resetTimes: readonly number[],
-  segments: readonly RunwaySegment[],
-  now: number,
-  end: number,
-  account: Pick<QuotaAccount, "observed" | "credits">,
-): RunwayEvent[] {
-  return [
-    ...resetEvents(allowances, resetTimes, now, end, account),
-    ...runOutEvents(allowances, segments, now, end),
-  ].sort((left, right) => left.at - right.at);
-}
-
-/** A reset earns a mark only when it changes what the account can use. */
-function resetEvents(
-  allowances: readonly Allowance[],
-  resetTimes: readonly number[],
   now: number,
   end: number,
   account: Pick<QuotaAccount, "observed" | "credits">,
 ): RunwayEvent[] {
   const events: RunwayEvent[] = [];
   for (const at of resetTimes) {
-    const before = probeAt(allowances, at - RESET_CLUSTER_MS, now, account);
-    // A reset exactly at the horizon has no stretch after it; what follows is a full allowance.
-    const after = at >= end ? null : probeAt(allowances, at, now, account);
-    if (after && !resetChanges(before, after)) continue;
+    // Evaluate both sides at the same moment so a concurrent run-out cannot trigger a reset mark.
+    const before = probeAt(allowances, at, now, account, { beforeReset: true });
+    const after = probeAt(allowances, at, now, account);
+    if (!resetChanges(before, after)) continue;
     const resetting = allowances
-      .filter((entry) => entry.resetsAt !== null && inCluster(entry.resetsAt, at))
+      .filter((entry) => entry.resetsAt === at)
       .sort((left, right) => left.remaining - right.remaining)[0];
     events.push({
       kind: "reset",
@@ -357,68 +361,31 @@ function resetEvents(
       time: new Date(at).toISOString(),
       window: resetting?.label ?? null,
       before: before.state,
-      after: after?.state ?? "capacity",
+      after: after.state,
     });
   }
-  return events;
-}
-
-function inCluster(resetsAt: number, at: number): boolean {
-  return at - resetsAt >= 0 && at - resetsAt < RESET_CLUSTER_MS;
+  // Only the daemon projects exhaustion. A rounded percentage can reach zero earlier.
+  const runOutTimes = new Set(allowances.map((entry) => entry.runsOutAt));
+  for (const at of runOutTimes) {
+    if (at === null || at > end) continue;
+    const before = probeAt(allowances, at - 1, now, account);
+    const after = probeAt(allowances, at, now, account);
+    if (!isDrawn(before.state) || (after.state !== "out" && after.state !== "credits")) continue;
+    events.push({
+      kind: "runsOut",
+      at: (at - now) / (end - now),
+      time: new Date(at).toISOString(),
+      window: null,
+      before: before.state,
+      after: after.state,
+    });
+  }
+  return events.sort((left, right) => left.at - right.at);
 }
 
 function resetChanges(before: Probe, after: Probe): boolean {
   if (before.state !== after.state || before.fresh !== after.fresh) return true;
   return Math.abs((before.level ?? 0) - (after.level ?? 0)) > 0.5;
-}
-
-/** Where a falling stretch reaches nothing: the pace has spent the plan before its reset. */
-function runOutEvents(
-  allowances: readonly Allowance[],
-  segments: readonly RunwaySegment[],
-  now: number,
-  end: number,
-): RunwayEvent[] {
-  const horizonMs = end - now;
-  const events: RunwayEvent[] = [];
-  for (let index = 1; index < segments.length; index += 1) {
-    const segment = segments[index]!;
-    const previous = segments[index - 1]!;
-    const spent = segment.state === "out" || segment.state === "credits";
-    if (!spent || !isDrawn(previous.state) || previous.to >= previous.from) continue;
-    // The stretch turns at the level that rounds to zero; the mark sits where it is truly spent.
-    const boundary = now + segment.start * horizonMs;
-    const spentAt = allowances
-      .filter((entry) => entry.rate > 0 && (entry.resetsAt === null || entry.resetsAt > boundary))
-      .map((entry) => entry.runsOutAt ?? now + entry.remaining / entry.rate)
-      .filter((at) => at >= boundary)
-      .sort((left, right) => left - right)[0];
-    const at = Math.min(spentAt ?? boundary, now + segment.end * horizonMs);
-    events.push({
-      kind: "runsOut",
-      at: (at - now) / horizonMs,
-      time: new Date(at).toISOString(),
-      window: null,
-      before: previous.state,
-      after: segment.state,
-    });
-  }
-  return events;
-}
-
-/**
- * Windows that reset together report moments a few seconds apart; one mark stands for each
- * cluster, at its latest moment so every window in it has reset there.
- */
-function uniqueSorted(times: number[]): number[] {
-  const sorted = [...times].sort((left, right) => left - right);
-  const unique: number[] = [];
-  for (const at of sorted) {
-    const last = unique.length - 1;
-    if (last >= 0 && at - unique[last]! < RESET_CLUSTER_MS) unique[last] = at;
-    else unique.push(at);
-  }
-  return unique;
 }
 
 /**
@@ -461,9 +428,15 @@ export function formatShortMoment(
   { approximate = false }: { approximate?: boolean } = {},
 ): string | null {
   if (!iso) return null;
-  const exact = new Date(iso);
-  if (!Number.isFinite(exact.getTime())) return null;
-  const date = approximate ? new Date(Math.round(exact.getTime() / HOUR_MS) * HOUR_MS) : exact;
+  const date = new Date(iso);
+  if (!Number.isFinite(date.getTime())) return null;
+  // Round by local minutes, including in zones offset by a quarter or half hour.
+  if (approximate) {
+    const minutes = Number(
+      new Intl.DateTimeFormat("en-US", { timeZone, minute: "numeric" }).format(date),
+    );
+    date.setUTCMinutes(date.getUTCMinutes() + (minutes >= 30 ? 60 : 0) - minutes, 0, 0);
+  }
   const dayKey = new Intl.DateTimeFormat("en-CA", { timeZone, dateStyle: "short" });
   const time = new Intl.DateTimeFormat(undefined, {
     timeZone,
@@ -482,6 +455,11 @@ function formatDay(iso: string, timeZone?: string): string {
   );
 }
 
+function remainingLabel(runway: Runway): string {
+  const percent = Math.round(runway.segments[0]!.from);
+  return percent === 0 ? "<1%" : `${percent}%`;
+}
+
 /** The account in one line, such as "23% left · resets Tue 10:40 PM", for speech and Best now. */
 export function runwaySummary(
   account: QuotaAccount,
@@ -496,8 +474,8 @@ export function runwaySummary(
     case "capacity":
     case "low":
     case "critical": {
-      const resets = formatShortMoment(account.resetsAt, now, timeZone);
-      const left = `${Math.round(account.remaining!)}% left`;
+      const resets = formatShortMoment(runway.currentReset, now, timeZone);
+      const left = `${remainingLabel(runway)} left`;
       return resets ? `${left} · resets ${resets}` : left;
     }
     case "credits": {
@@ -526,9 +504,9 @@ export function runwayValue(account: QuotaAccount, runway: Runway): RunwayValue 
     case "capacity":
     case "low":
     case "critical": {
-      const tones = { capacity: "default", low: "warning", critical: "danger" } as const;
+      const tones = { capacity: "default", low: "warning", critical: "warning" } as const;
       return {
-        strong: `${Math.round(account.remaining!)}%`,
+        strong: remainingLabel(runway),
         after: " left",
         tone: tones[runway.state],
       };

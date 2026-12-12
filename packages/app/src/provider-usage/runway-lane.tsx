@@ -140,8 +140,7 @@ function LaneArt({
   // A sliver stays visible however little is left.
   const y = (level: number) => Math.min(1 + (1 - level / 100) * (height - 1), height - 2);
   const tone = (state: Drawn) => {
-    if (state === "critical") return colors.bad;
-    return state === "low" ? colors.low : colors.ok;
+    return state === "capacity" ? colors.ok : colors.low;
   };
   const first = runway.segments[0];
   const id = (suffix: string) => (testID ? `${testID}-${suffix}` : undefined);
@@ -589,6 +588,7 @@ function flatLane(state: RunwayState, percent: number, fresh = false): Runway {
     events: [],
     state,
     returnsAt: null,
+    currentReset: null,
     laterReset: null,
   };
 }

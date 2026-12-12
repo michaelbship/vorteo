@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { bestChoice, rankedRows, rankAccounts } from "./best-account";
 import { quotaAccounts, type QuotaAccount } from "./global-quota";
 import { LIMIT_OBSERVATION_DETAIL_ID } from "./quota-reading";
+import { quotaCellSeries } from "./quota-timeline";
 import {
   accountRunway,
   dayTicks,
@@ -182,6 +183,7 @@ describe("accountRunway", () => {
       { kind: "reset", time: sunday8am, before: "out", after: "capacity" },
     ]);
     expect(runway.events[0]!.at).toBeCloseTo(fraction(runsOutAt), 9);
+    expect(quotaCellSeries([account!], now)[0]?.summary).toContain("runs out around");
     expect(runwayLabels(account!, runway, now, zone)).toEqual([
       { at: runway.events[0]!.at, parts: [{ text: "runs out ~Wed 9 AM", tone: "danger" }] },
       { at: fraction(sunday8am), parts: [{ text: "back Sun 8:00 AM" }] },
@@ -199,6 +201,68 @@ describe("accountRunway", () => {
     const runway = accountRunway(account!, now);
     expect(runway.segments[0]).toMatchObject({ state: "low", from: 20, to: 20 });
     expect(runway.events.map((event) => event.kind)).toEqual(["reset"]);
+  });
+
+  it("keeps a positive fraction available until reset even if it rounds to zero", () => {
+    const { claude } = accountsOf([
+      usage("claude", {
+        windows: [{ id: "five_hour", label: "Session", remainingPct: 0.6, resetsAt: hours(0.01) }],
+      }),
+    ]);
+    const runway = accountRunway(claude!, now);
+    expect(runway.events).toMatchObject([{ kind: "reset", before: "critical", after: "capacity" }]);
+    expect(spans(runway).map(({ state }) => state)).toEqual(["critical", "capacity"]);
+  });
+
+  it("marks only a run-out when a full window resets at the same instant", () => {
+    const instant = hours(4);
+    const { codex } = accountsOf([
+      usage("codex", {
+        windows: [
+          { id: "session", label: "5-hour", remainingPct: 100, resetsAt: instant },
+          {
+            id: "weekly",
+            label: "Weekly",
+            remainingPct: 40,
+            runsOutAt: instant,
+            resetsAt: hours(42),
+          },
+        ],
+      }),
+    ]);
+    const runway = accountRunway(codex!, now);
+    const simultaneous = runway.events.filter((event) => event.time === instant);
+    expect(simultaneous).toMatchObject([{ kind: "runsOut", before: "critical", after: "out" }]);
+  });
+
+  it("checks what actually recovers at the end of the week", () => {
+    const { claude } = accountsOf([
+      usage("claude", {
+        windows: [
+          { id: "weekly", label: "Weekly", remainingPct: 100, resetsAt: hours(168) },
+          { id: "monthly", label: "Monthly", remainingPct: 0, resetsAt: hours(192) },
+        ],
+      }),
+    ]);
+    expect(accountRunway(claude!, now).events).toEqual([]);
+    const observed = accounts["claude-1"]!;
+    const runway = accountRunway(observed, now, Date.parse(tonight11pm) - now);
+    expect(runway.events).toMatchObject([{ kind: "reset", after: "unknown" }]);
+    expect(runway.returnsAt).toBe(tonight11pm);
+  });
+
+  it("uses the active allowance after a stale session has reset", () => {
+    const { codex } = accountsOf([
+      usage("codex", {
+        windows: [
+          { id: "session", label: "5-hour", remainingPct: 0, resetsAt: hours(-1) },
+          { id: "weekly", label: "Weekly", remainingPct: 78, resetsAt: tuesday1040pm },
+        ],
+      }),
+    ]);
+    const runway = accountRunway(codex!, now);
+    expect(runwayValue(codex!, runway)?.strong).toBe("78%");
+    expect(runwaySummary(codex!, runway, now, zone)).toBe("78% left · resets Tue 10:40 PM");
   });
 
   it("stays level for a window whose length is not known", () => {
@@ -265,6 +329,28 @@ describe("accountRunway", () => {
       { state: "capacity", start: fraction(resetsAt), end: 1 },
     ]);
     expect(runway.events.map((event) => event.at)).toEqual([fraction(resetsAt)]);
+  });
+
+  it("marks when capacity returns even if two more windows reset 45 seconds apart", () => {
+    const { claude } = accountsOf([
+      usage("claude", {
+        windows: [
+          { id: "five_hour", label: "Session", remainingPct: 0, resetsAt: hours(4) },
+          { id: "seven_day", label: "Weekly", remainingPct: 100, resetsAt: hours(4 + 45 / 3600) },
+          {
+            id: "seven_day_opus",
+            label: "Opus",
+            remainingPct: 100,
+            resetsAt: hours(4 + 90 / 3600),
+          },
+        ],
+      }),
+    ]);
+    const runway = accountRunway(claude!, now);
+    expect(runway.events).toMatchObject([
+      { kind: "reset", time: hours(4), before: "out", after: "capacity" },
+    ]);
+    expect(runway.returnsAt).toBe(hours(4));
   });
 
   it("stays out across the week when nothing says when the limit lifts", () => {
@@ -449,6 +535,21 @@ describe("Best now", () => {
     expect(choice?.next?.account.providerId).toBe("codex-1");
   });
 
+  it("prefers measured capacity when another account's only reading has expired", () => {
+    const { expired, live } = accountsOf([
+      usage("expired", {
+        windows: [{ id: "session", label: "5-hour", remainingPct: 0, resetsAt: hours(-1) }],
+      }),
+      usage("live", {
+        windows: [{ id: "weekly", label: "Weekly", remainingPct: 80, resetsAt: hours(42) }],
+      }),
+    ]);
+    const choice = bestChoice(rankedRows([expired!, live!], now), now, zone);
+    expect(choice?.best.account.providerId).toBe("live");
+    expect(choice?.next?.runway.state).toBe("unknown");
+    expect(quotaCellSeries([expired!, live!], now).map((cell) => cell.key)).toEqual(["live"]);
+  });
+
   it("prefers the earlier reset between equal accounts, because that capacity expires first", () => {
     const { early, late } = accountsOf([
       usage("late", {
@@ -499,6 +600,11 @@ describe("time labels", () => {
     expect(formatShortMoment(tonight11pm, now, zone)).toBe("11:00 PM");
     expect(formatShortMoment(tuesday1040pm, now, zone)).toBe("Tue 10:40 PM");
     expect(formatShortMoment(null, now, zone)).toBeNull();
+  });
+
+  it("rounds a projection to the nearest local hour in a fractional-offset zone", () => {
+    const at = "2026-11-03T14:55:00.000Z";
+    expect(formatShortMoment(at, now, "Asia/Kathmandu", { approximate: true })).toBe("9 PM");
   });
 
   it("ticks at each local midnight inside the week", () => {

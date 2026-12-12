@@ -6,7 +6,7 @@ import { MiniLane } from "./runway-lane";
 
 /**
  * Each account's lane in miniature with its short name beneath. The name carries the state:
- * red when out or nearly out, amber when low, and brightest for the account to use now.
+ * red when out, amber when low or nearly out, and brightest for the account to use now.
  * Accessible text lives on the trigger around the cells, which names every account.
  */
 export const QuotaCells = memo(function QuotaCells({
@@ -20,7 +20,7 @@ export const QuotaCells = memo(function QuotaCells({
     <View style={styles.cells} accessibilityElementsHidden importantForAccessibility="no">
       {cells.map((cell) => {
         const { state } = cell.series.runway;
-        const spent = state === "out" || state === "critical";
+        const low = state === "low" || state === "critical";
         return (
           <View key={cell.key} style={styles.cell} testID={`sidebar-footer-quota-cell-${cell.key}`}>
             <MiniLane runway={cell.series.runway} width={cellWidth} />
@@ -28,8 +28,8 @@ export const QuotaCells = memo(function QuotaCells({
               style={[
                 styles.name,
                 cell.series.best && styles.best,
-                state === "low" && styles.low,
-                spent && styles.spent,
+                low && styles.low,
+                state === "out" && styles.spent,
               ]}
               numberOfLines={1}
             >

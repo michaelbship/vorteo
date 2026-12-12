@@ -50,9 +50,9 @@ function compareRanked(left: RankedAccount, right: RankedAccount): number {
   const tier = TIER[left.runway.state] - TIER[right.runway.state];
   if (tier !== 0) return tier;
   if (TIER[left.runway.state] === 0) {
-    const remaining = (right.account.remaining ?? 0) - (left.account.remaining ?? 0);
+    const remaining = right.runway.segments[0]!.from - left.runway.segments[0]!.from;
     if (Math.round(remaining) !== 0) return remaining;
-    const reset = earliest(left.account.resetsAt, right.account.resetsAt);
+    const reset = earliest(left.runway.currentReset, right.runway.currentReset);
     if (reset !== 0) return reset;
   } else {
     const back = earliest(left.runway.returnsAt, right.runway.returnsAt);
@@ -96,7 +96,7 @@ function bestReason(entry: RankedAccount, now: number, timeZone?: string): strin
     .filter((window) => !window.separate && window.remaining !== null)
     .every((window) => Math.round(window.remaining!) >= 100);
   if (runway.state === "capacity" && full && account.windows.length > 1) {
-    const resets = formatShortMoment(account.resetsAt, now, timeZone);
+    const resets = formatShortMoment(runway.currentReset, now, timeZone);
     return resets ? `Full on every window · resets ${resets}` : "Full on every window";
   }
   return runwaySummary(account, runway, now, timeZone);

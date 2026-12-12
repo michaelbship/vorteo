@@ -323,8 +323,7 @@ function Meter({ remaining, tone, label }: { remaining: number; tone: Tone; labe
   const fill = useMemo(
     () => [
       styles.fill,
-      tone === "warning" && styles.warningFill,
-      tone === "danger" && styles.dangerFill,
+      (tone === "warning" || tone === "danger") && styles.warningFill,
       tone === "stale" && styles.staleFill,
       { width: `${remaining}%` as `${number}%` },
     ],
@@ -609,8 +608,7 @@ const styles = StyleSheet.create((theme) => ({
     backgroundColor: theme.colors.foregroundMuted,
     opacity: 0.55,
   },
-  warningFill: { backgroundColor: theme.colors.statusWarning, opacity: 1 },
-  dangerFill: { backgroundColor: theme.colors.destructive, opacity: 1 },
+  warningFill: { backgroundColor: theme.colors.statusDotWarning, opacity: 1 },
   staleFill: { backgroundColor: theme.colors.foregroundExtraMuted },
   momentRow: { alignSelf: "flex-start", maxWidth: "100%" },
   moment: {
