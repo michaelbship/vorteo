@@ -9459,8 +9459,67 @@ test("setLabels does not skip a resend while a failed move has not been broadcas
   }
 });
 
+// A whole-record writer in another lane (the usage-limit hold) reads the stored record while the
+// move's save is on disk and writes it back after it. No save failed; the resend saves the live
+// agent because storage is not what a save would write.
+test("a label resend repairs a move a stale record write put back", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-label-resend-stale-writer-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const manager = new AgentManager({
+    clients: { codex: new TestAgentClient() },
+    registry: storage,
+    logger,
+  });
+  try {
+    const snapshot = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: "ws-a",
+    });
+    await manager.setLabels(snapshot.id, { team: "infra" });
+    await manager.flush();
+    const internal = storage as unknown as { writeRecord: (r: StoredAgentRecord) => Promise<void> };
+    const realWrite = internal.writeRecord.bind(storage);
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    let entered!: () => void;
+    const moveWriting = new Promise<void>((resolve) => (entered = resolve));
+    const slow = vi
+      .spyOn(internal, "writeRecord")
+      .mockImplementationOnce(async (record: StoredAgentRecord) => {
+        entered();
+        await gate;
+        return realWrite(record);
+      });
+    const move = manager.moveAgent(snapshot.id, {
+      from: "ws-a",
+      to: { workspaceId: "ws-b", cwd: workdir },
+      at: new Date().toISOString(),
+      by: null,
+    });
+    await moveWriting;
+    // The move's save is on disk; the hold update reads the record and queues a write of it.
+    const hold = manager.updateUsageLimitHold(snapshot.id, () => null);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    release();
+    await move;
+    await hold;
+    slow.mockRestore();
+    await manager.flush();
+    expect(manager.getAgent(snapshot.id)?.workspaceId).toBe("ws-b");
+    // The stale writer put the old workspace back, with no failed save.
+    expect((await storage.get(snapshot.id))?.workspaceId).toBe("ws-a");
+
+    await manager.setLabels(snapshot.id, { team: "infra" });
+    await manager.flush();
+
+    expect((await storage.get(snapshot.id))?.workspaceId).toBe("ws-b");
+  } finally {
+    await manager.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
 // A broadcast that saves nothing (as after a usage-hold or background-work update) leaves the
-// stored record behind a failed move; only a save marks the live agent stored again.
+// stored record behind a failed move; only a save stores the live agent again.
 test("a label resend still saves a failed move after a broadcast that saved nothing", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-label-resend-quiet-broadcast-"));
   const storage = new AgentStorage(join(workdir, "agents"), logger);

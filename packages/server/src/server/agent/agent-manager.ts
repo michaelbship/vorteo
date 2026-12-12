@@ -2353,12 +2353,6 @@ export class AgentManager {
   private readonly lifecycleMutationTails = new Map<string, Promise<void>>();
   /** Live agents whose save failed after their state changed, until their state is broadcast. */
   private readonly stateNotBroadcast = new Set<string>();
-  /**
-   * Live agents whose snapshot save failed, by the number of the newest failed save, until a save
-   * started after it succeeds. A broadcast does not clear it: only a save stores the live state.
-   */
-  private readonly stateNotSaved = new Map<string, number>();
-  private snapshotSaves = 0;
   private readonly pendingCancellations = new Map<string, Promise<unknown>>();
   /** Threads whose running turn has produced model output on a session still unconfirmed. */
   private readonly carriedTurnOutput = new Set<string>();
@@ -8019,20 +8013,16 @@ export class AgentManager {
       await this.assertControllerSettled(liveAgent);
       // Clients resend labels the agent already has. Such a write is neither persisted nor
       // broadcast; the session answers its sender with the agent (Session.handleUpdateAgentRequest).
-      // A failed save (of labels, a move, attention) leaves the live agent ahead of the stored
-      // record and of every other window, which learns it only from a broadcast, so a retry saves
-      // and broadcasts again until a save succeeds and a broadcast follows it. This agent's queued
-      // saves land first: one built from an older record can put old labels back.
-      if (
-        isLabelPatchApplied(liveAgent.labels, patch) &&
-        !this.stateNotBroadcast.has(agentId) &&
-        !this.stateNotSaved.has(agentId)
-      ) {
-        await this.registry?.waitForPendingWrite(agentId);
-        const record = this.registry ? await this.registry.get(agentId) : null;
-        const isStored =
-          !this.registry || (record !== null && isLabelPatchApplied(record.labels, patch));
-        if (isStored) return { record, live: true };
+      // It is skipped only when saving the live agent would store exactly the record already
+      // stored, judged in the agent's write queue after its queued writes, so a skip never leaves
+      // storage different from a save (one that failed, or a stale writer that put an old record
+      // back, leaves a difference and the resend saves). Other windows learn state only from a
+      // broadcast, so an agent whose failed save was never broadcast is not skipped either.
+      if (isLabelPatchApplied(liveAgent.labels, patch) && !this.stateNotBroadcast.has(agentId)) {
+        if (!this.registry) return { record: null, live: true };
+        if (await this.registry.isSnapshotStored(liveAgent)) {
+          return { record: await this.registry.get(agentId), live: true };
+        }
       }
       liveAgent.labels = applyLabelPatch(liveAgent.labels, patch);
       this.touchUpdatedAt(liveAgent);
@@ -11001,7 +10991,6 @@ export class AgentManager {
     this.agents.delete(agent.id);
     this.previousStatuses.delete(agent.id);
     this.stateNotBroadcast.delete(agent.id);
-    this.stateNotSaved.delete(agent.id);
     if (agent.unsubscribeSession) {
       agent.unsubscribeSession();
       agent.unsubscribeSession = null;
@@ -11442,30 +11431,19 @@ export class AgentManager {
     await this.saveSnapshot(this.registry, agent, options);
   }
 
-  /**
-   * Saves an agent's snapshot and keeps its save-failure marks. The record is built from the live
-   * agent when the write runs, so a save started after a failed one stores what that one missed.
-   */
+  /** Saves an agent's snapshot and marks a live agent whose save failed as not broadcast. */
   private async saveSnapshot(
     registry: AgentStorage,
     agent: ManagedAgent,
     options?: { title?: string | null; internal?: boolean },
   ): Promise<void> {
-    const save = ++this.snapshotSaves;
     try {
       await registry.applySnapshot(agent, options);
     } catch (error) {
       // The caller usually changed live state and broadcasts only after this save succeeds. A copy
-      // of the live agent (a team pause saves copies) marks it too; only the live agent clears.
-      if (this.agents.has(agent.id)) {
-        this.stateNotBroadcast.add(agent.id);
-        this.stateNotSaved.set(agent.id, Math.max(save, this.stateNotSaved.get(agent.id) ?? 0));
-      }
+      // of the live agent (a team pause saves copies) marks it too.
+      if (this.agents.has(agent.id)) this.stateNotBroadcast.add(agent.id);
       throw error;
-    }
-    const failed = this.stateNotSaved.get(agent.id);
-    if (failed !== undefined && failed < save && this.agents.get(agent.id) === agent) {
-      this.stateNotSaved.delete(agent.id);
     }
   }
 
