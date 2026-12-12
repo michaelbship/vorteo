@@ -212,7 +212,14 @@ const PROVIDER_CLIENT_FACTORIES: Record<string, ProviderClientFactory> = {
     const client = new ClaudeAgentClient({ logger, runtimeSettings });
     // Durable sessions phase 1 hosts Claude only; the wrapper defers to the setting per session.
     return options?.sessionHost
-      ? createHostedAgentClient({ inner: client, runtimeSettings, routing: options.sessionHost })
+      ? createHostedAgentClient({
+          inner: client,
+          runtimeSettings,
+          routing: options.sessionHost,
+          // The account only: a custom provider in the request would change how the host builds
+          // Claude.
+          accountId: options?.customProvider?.id,
+        })
       : client;
   },
   codex: (logger, runtimeSettings, options) => {

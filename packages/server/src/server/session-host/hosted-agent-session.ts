@@ -163,7 +163,7 @@ export interface HostedAgentSessionOptions {
    * Where this worker records the last event it applied. The record is written before the host
    * hears about it, so a later worker never treats an unapplied event as applied.
    */
-  applied?: { store: AppliedSeqStore; agentId: string; hostId: string };
+  applied?: { store: AppliedSeqStore; agentId: string; hostId: string; account?: string };
   /**
    * Set when this worker adopts a session another worker was driving. History is rebuilt from
    * the provider's saved history plus logged events through throughSeq, and later events are held
@@ -671,8 +671,9 @@ export class HostedAgentSession implements AgentSession {
         await this.forgetApplied();
       }
       // The host no longer runs a lost session, and its agent is moving to a fresh session. A
-      // record left behind would make the next startup report the agent lost a second time.
-      if (status === "lost") await this.forgetApplied();
+      // record left behind would make the next startup report the agent lost a second time. A
+      // session lost to a silent host may still run there, so its owner stays.
+      if (status === "lost") await this.forgetApplied(false);
     } catch (error) {
       this.options.logger.warn(
         { err: error },
@@ -1012,9 +1013,17 @@ export class HostedAgentSession implements AgentSession {
     }
   }
 
-  private async forgetApplied(): Promise<void> {
+  private async forgetApplied(closed = true): Promise<void> {
     const applied = this.options.applied;
-    if (applied) await applied.store.remove(applied.agentId);
+    if (!applied) return;
+    await applied.store.remove(applied.agentId);
+    // Only this session's account, once the host closed it: another account's unresolved open
+    // keeps its evidence.
+    if (closed && applied.account)
+      await applied.store.removeOwner(applied.agentId, {
+        hostId: applied.hostId,
+        accounts: [applied.account],
+      });
   }
 
   private handleDetached(channel: HostedSession, reason: HostedSessionDetachReason): void {

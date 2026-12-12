@@ -5,7 +5,7 @@ import pino from "pino";
 import { afterEach, expect, test } from "vitest";
 import { ensureAgentLoaded } from "../agent/agent-loading.js";
 import { AgentManager } from "../agent/agent-manager.js";
-import type { AgentClient, AgentTimelineItem } from "../agent/agent-sdk-types.js";
+import type { AgentClient, AgentSession, AgentTimelineItem } from "../agent/agent-sdk-types.js";
 import { AgentStorage } from "../agent/agent-storage.js";
 import {
   CONTROLLED_SESSION_CAPABILITIES,
@@ -13,7 +13,12 @@ import {
 } from "../test-utils/controlled-provider-session.js";
 import { createAppliedSeqStore, type AppliedSeqStore } from "./applied-store.js";
 import { loadAdoptedAgents, planHostedStartup } from "./boot-attach.js";
-import { connectSessionHost } from "./client.js";
+import {
+  connectSessionHost,
+  SessionHostClientError,
+  type HostedSession,
+  type SessionHostClient,
+} from "./client.js";
 import { createSessionHostConnector, type SessionHostConnector } from "./connector.js";
 import { createHostedAgentClient, type HostedAdoption } from "./hosted-agent-client.js";
 import { startHostedIdleRelease } from "./idle-release.js";
@@ -24,6 +29,8 @@ import {
   type SessionHostPaths,
 } from "./host-files.js";
 import { startSessionHost, type SessionHost } from "./host.js";
+import { createTestAgentClient } from "../test-utils/fake-agent-client.js";
+import { buildProviderRegistry } from "../agent/provider-registry.js";
 import { createProviderSessionFactory } from "./provider-sessions.js";
 
 const logger = pino({ level: process.env.DEBUG_HOSTED ? "debug" : "silent" });
@@ -130,6 +137,14 @@ function startWorker(
     list: () => realApplied.list(),
     write: (agentId, record) => (dead ? Promise.resolve() : realApplied.write(agentId, record)),
     remove: (agentId) => (dead ? Promise.resolve() : realApplied.remove(agentId)),
+    readOwner: (agentId) => realApplied.readOwner(agentId),
+    listOwners: () => realApplied.listOwners(),
+    addOwner: (agentId, hostId, account) =>
+      dead ? Promise.resolve() : realApplied.addOwner(agentId, hostId, account),
+    confirmOwner: (agentId, hostId, account) =>
+      dead ? Promise.resolve() : realApplied.confirmOwner(agentId, hostId, account),
+    removeOwner: (agentId, only) =>
+      dead ? Promise.resolve() : realApplied.removeOwner(agentId, only),
   };
   const routing: Parameters<typeof planHostedStartup>[0]["routing"] = {
     connector,
@@ -999,4 +1014,583 @@ test("a host that stays silent past the reattach window fails the load instead o
   expect(second.local).toEqual([]);
   expect(providers).toHaveLength(1);
   expect(await second.applied.read(agent.id)).not.toBeNull();
+});
+
+const SOURCE = "source-account";
+const TARGET = "target-account";
+
+interface InterruptedSwitch {
+  path: string;
+  /** What the host runs for the thread when the next worker starts, and for which account. */
+  hosted: { account: string; lastSeq: number } | null;
+  /** An open for this account the host has accepted but not finished: neither listed nor attachable. */
+  openingFor?: string;
+  /** The in-flight open finishes before the thread loads; otherwise only after a first load. */
+  opensBeforeLoad?: true;
+  /** The owner the dead worker left behind, if any. */
+  owner: string | null;
+  /** The account the thread's saved record names. */
+  recorded: string;
+  /** What startup planning does with the thread's session, or false when it did not run. */
+  startup: "closes" | "adopts" | "nothing" | false;
+  /** The target opens and its close never reaches the host, as when registration fails. */
+  strandTarget?: true;
+  /**
+   * The host opens the target, then the worker gets this instead of the reply: a dropped
+   * connection, a reply it cannot read, or the host's own failure after installing the session.
+   */
+  lostReply?: "disconnected" | "invalid_frame" | "failed";
+  /** The host stops answering this worker right after its first attach, while staying alive. */
+  silentAfterAttach?: true;
+  /** An adoption registered for this account, however it came to be. */
+  adoptionFor?: string;
+  /** Load by creating a session, as a switch does, instead of resuming the record. */
+  create?: true;
+  closeFails?: true;
+  /** Durable sessions turned off since the session opened. */
+  disabled?: true;
+  /** The host is alive but does not answer this worker. */
+  unreachable?: true;
+  /** The account whose client loads the thread: the one its record names. */
+  load: string;
+  /** What the thread drives afterwards: a host session for an account, the worker, or a failure. */
+  drives: string | "worker" | RegExp;
+  opens: number;
+  /** The recorded owner accounts once the thread has loaded. */
+  ownerAfterLoad: string[] | null;
+  /** The owner accounts recorded when the thread took over an existing session. */
+  ownerAtTakeover?: string[];
+}
+
+interface FakeSession {
+  account: string;
+  lastSeq: number;
+}
+
+/** A session host that knows sessions by agent id only, as the real one does. */
+function fakeSwitchHost(
+  row: InterruptedSwitch,
+  applied: AppliedSeqStore,
+  agentId: string,
+  hostId: string,
+) {
+  const state = {
+    hosted: row.hosted ? { ...row.hosted } : (null as FakeSession | null),
+    opening: row.openingFor ?? (null as string | null),
+    closeFailures: row.closeFails ? Number.POSITIVE_INFINITY : 0,
+    opens: 0,
+    ownerAtOpen: [] as string[][],
+    ownerAtTakeover: [] as string[][],
+    closedFor: [] as string[],
+    loseNextReply: null as string | null,
+    unreachable: row.unreachable === true,
+    goSilent: row.silentAfterAttach === true,
+  };
+  const finishOpening = () => {
+    if (state.opening) state.hosted = { account: state.opening, lastSeq: 0 };
+    state.opening = null;
+    state.unreachable = false;
+  };
+  const snapshot = {
+    id: "native-session",
+    persistence: { provider: "codex", sessionId: "native-session" },
+    activeTurnId: null,
+    pendingPermissions: [],
+    features: [],
+  };
+  function channelFor(session: FakeSession): HostedSession {
+    return {
+      sessionId: agentId,
+      attach: { provider: "codex", lastSeq: session.lastSeq, snapshot },
+      lastSeq: () => session.lastSeq,
+      subscribe: () => () => {},
+      onDetached: () => {},
+      acknowledge: () => {},
+      async call(request) {
+        if (request.method !== "close") return null;
+        if (state.closeFailures > 0) {
+          state.closeFailures -= 1;
+          throw new Error("The host did not answer the close");
+        }
+        if (state.hosted === session) state.hosted = null;
+        state.closedFor.push(session.account);
+        return null;
+      },
+      async history() {
+        return { events: [], complete: true } as never;
+      },
+      release: () => {},
+    };
+  }
+  // Like the real host, an open in flight is reserved but neither listed nor attachable.
+  const host: SessionHostClient = {
+    host: { id: hostId, pid: 1, startedAt: "2026-12-12T00:00:00Z" },
+    mcpToken: "fixture-token",
+    closed: false,
+    async list() {
+      return state.hosted
+        ? [
+            {
+              sessionId: agentId,
+              provider: "codex",
+              lastSeq: state.hosted.lastSeq,
+              attached: false,
+              snapshot,
+            },
+          ]
+        : [];
+    },
+    async attach(request) {
+      if (state.goSilent) {
+        state.goSilent = false;
+        state.unreachable = true;
+      }
+      if (!state.hosted)
+        throw new SessionHostClientError("not_found", "This session is not hosted.");
+      // A replaying attach takes the session over; a null one only closes it.
+      if (request.afterSeq !== null)
+        state.ownerAtTakeover.push((await applied.readOwner(agentId))?.accounts ?? []);
+      return channelFor(state.hosted);
+    },
+    async open(request) {
+      if (state.hosted || state.opening)
+        throw new SessionHostClientError("conflict", "This session is already hosted.");
+      state.ownerAtOpen.push((await applied.readOwner(agentId))?.accounts ?? []);
+      state.opens += 1;
+      // Like the real host, the provider is built from the settings in the open request.
+      const config = request.config as unknown as { customProvider?: { id: string } };
+      state.hosted = { account: config.customProvider?.id ?? request.provider, lastSeq: 0 };
+      const lost = state.loseNextReply;
+      if (lost) {
+        state.loseNextReply = null;
+        state.opens -= 1;
+        throw new SessionHostClientError(
+          lost as "disconnected" | "invalid_frame" | "failed",
+          "The open's reply did not arrive",
+        );
+      }
+      return channelFor(state.hosted);
+    },
+    onClose: () => {},
+    close: () => {},
+  };
+  const connector: SessionHostConnector = {
+    connect: async () => (state.unreachable ? null : host),
+    current: () => (state.unreachable ? null : host),
+    present: async () => true,
+    hostState: async () => "alive",
+    knownMcpTokens: () => [],
+    close: () => {},
+  };
+  return { connector, channelFor, finishOpening, state, snapshot };
+}
+
+/**
+ * The target's open reaches the host but its reply does not reach the worker. Without the host's
+ * own answer nothing may run in the worker and the claim stays; the host's refusal closes what it
+ * installed, after which the worker may run the session.
+ */
+async function openTargetWithoutReply(
+  lost: NonNullable<InterruptedSwitch["lostReply"]>,
+  state: ReturnType<typeof fakeSwitchHost>["state"],
+  open: () => Promise<AgentSession>,
+): Promise<void> {
+  state.loseNextReply = lost;
+  if (lost !== "failed") {
+    await expect(open()).rejects.toThrow(/may still be opening/);
+    expect(state.hosted?.account).toBe(TARGET);
+    return;
+  }
+  const local = await open();
+  expect(local.isDurablyHosted?.()).not.toBe(true);
+  expect(state.hosted).toBeNull();
+  expect(state.closedFor).toEqual([TARGET]);
+}
+
+/** What the thread drives after loading, and that closing it ends that session and its owner. */
+async function expectDriven(
+  row: InterruptedSwitch,
+  session: AgentSession,
+  state: ReturnType<typeof fakeSwitchHost>["state"],
+  applied: AppliedSeqStore,
+  agentId: string,
+): Promise<void> {
+  expect(state.opens).toBe(row.opens);
+  if (row.opens > 0) expect(state.ownerAtOpen.at(-1)).toContain(row.load);
+  expect((await applied.readOwner(agentId))?.accounts ?? null).toEqual(row.ownerAfterLoad);
+  if (row.ownerAtTakeover) expect(state.ownerAtTakeover.at(-1)).toEqual(row.ownerAtTakeover);
+  state.closedFor.length = 0;
+  if (row.drives === "worker") {
+    expect(session.isDurablyHosted?.()).not.toBe(true);
+    expect(state.hosted).toBeNull();
+    return;
+  }
+  expect(session.isDurablyHosted?.()).toBe(true);
+  expect(state.hosted?.account).toBe(row.drives);
+  // Closing what the thread drives closes the session opened for its recorded account.
+  await session.close();
+  expect(state.closedFor).toEqual([row.drives]);
+  expect(await applied.readOwner(agentId)).toBeNull();
+}
+
+/**
+ * A thread switching from SOURCE to TARGET, interrupted at each point the session host can be
+ * left holding a session its record does not name. Whatever happened, the thread must end up
+ * driving a host session opened for the account it records, a worker session once the other
+ * account's session is closed, or fail without driving anything.
+ */
+test.each<InterruptedSwitch>([
+  {
+    path: "the worker died after saving the owner, before the host opened the target",
+    hosted: null,
+    owner: TARGET,
+    recorded: SOURCE,
+    startup: "nothing",
+    load: SOURCE,
+    drives: SOURCE,
+    opens: 1,
+    ownerAfterLoad: [SOURCE],
+  },
+  {
+    path: "the worker died after the target opened; the idle target is closed at startup",
+    hosted: { account: TARGET, lastSeq: 0 },
+    owner: TARGET,
+    recorded: SOURCE,
+    startup: "closes",
+    load: SOURCE,
+    drives: SOURCE,
+    opens: 1,
+    ownerAfterLoad: [SOURCE],
+  },
+  {
+    path: "the worker died after the target recorded an event; startup closes it, not adopts it",
+    hosted: { account: TARGET, lastSeq: 1 },
+    owner: TARGET,
+    recorded: SOURCE,
+    startup: "closes",
+    load: SOURCE,
+    drives: SOURCE,
+    opens: 1,
+    ownerAfterLoad: [SOURCE],
+  },
+  {
+    path: "the worker died while the host was opening the target, which finished after startup",
+    hosted: null,
+    openingFor: TARGET,
+    opensBeforeLoad: true,
+    owner: TARGET,
+    recorded: SOURCE,
+    startup: "nothing",
+    load: SOURCE,
+    drives: SOURCE,
+    opens: 1,
+    ownerAfterLoad: [SOURCE],
+  },
+  {
+    path: "the target is still opening when the thread loads; the load waits it out, then closes it",
+    hosted: null,
+    openingFor: TARGET,
+    owner: TARGET,
+    recorded: SOURCE,
+    startup: false,
+    load: SOURCE,
+    drives: SOURCE,
+    opens: 1,
+    ownerAfterLoad: [SOURCE],
+  },
+  {
+    path: "startup did not decide the target; loading the thread closes it, not attaches it",
+    hosted: { account: TARGET, lastSeq: 0 },
+    owner: TARGET,
+    recorded: SOURCE,
+    startup: false,
+    load: SOURCE,
+    drives: SOURCE,
+    opens: 1,
+    ownerAfterLoad: [SOURCE],
+  },
+  {
+    path: "registration failed and the target's close did not reach the host",
+    hosted: null,
+    owner: null,
+    recorded: SOURCE,
+    startup: false,
+    strandTarget: true,
+    load: SOURCE,
+    drives: SOURCE,
+    opens: 2,
+    ownerAfterLoad: [SOURCE],
+  },
+  {
+    path: "the host opened the target but its reply was lost; nothing ran in the worker",
+    hosted: null,
+    owner: null,
+    recorded: SOURCE,
+    startup: false,
+    lostReply: "disconnected",
+    load: SOURCE,
+    drives: SOURCE,
+    opens: 1,
+    ownerAfterLoad: [SOURCE],
+  },
+  {
+    path: "the host opened the target but its reply could not be read; nothing ran in the worker",
+    hosted: null,
+    owner: null,
+    recorded: SOURCE,
+    startup: false,
+    lostReply: "invalid_frame",
+    load: SOURCE,
+    drives: SOURCE,
+    opens: 1,
+    ownerAfterLoad: [SOURCE],
+  },
+  {
+    path: "the host refused the target after installing it; what it installed is closed first",
+    hosted: null,
+    owner: null,
+    recorded: SOURCE,
+    startup: false,
+    lostReply: "failed",
+    load: SOURCE,
+    drives: SOURCE,
+    opens: 1,
+    ownerAfterLoad: [SOURCE],
+  },
+  {
+    path: "a conflicting open's retry finds the host silent; the load fails, nothing runs locally",
+    hosted: null,
+    openingFor: TARGET,
+    silentAfterAttach: true,
+    owner: TARGET,
+    recorded: SOURCE,
+    startup: false,
+    load: SOURCE,
+    drives: SOURCE,
+    opens: 1,
+    ownerAfterLoad: [SOURCE],
+  },
+  {
+    path: "a startup adoption registered for another account is closed when the thread loads",
+    hosted: { account: TARGET, lastSeq: 1 },
+    owner: null,
+    recorded: SOURCE,
+    startup: false,
+    adoptionFor: TARGET,
+    load: SOURCE,
+    drives: SOURCE,
+    opens: 1,
+    ownerAfterLoad: [SOURCE],
+  },
+  {
+    path: "with durable sessions off, an owner alone still closes the target before the worker runs",
+    hosted: { account: TARGET, lastSeq: 0 },
+    owner: TARGET,
+    recorded: SOURCE,
+    startup: false,
+    disabled: true,
+    load: SOURCE,
+    drives: "worker",
+    opens: 0,
+    ownerAfterLoad: null,
+  },
+  {
+    path: "with durable sessions off and the target still opening, one hosted open settles it",
+    hosted: null,
+    openingFor: TARGET,
+    owner: TARGET,
+    recorded: SOURCE,
+    startup: false,
+    disabled: true,
+    load: SOURCE,
+    drives: SOURCE,
+    opens: 1,
+    ownerAfterLoad: [SOURCE],
+  },
+  {
+    path: "with durable sessions off, the settling open finds the host silent; the load fails",
+    hosted: null,
+    openingFor: TARGET,
+    silentAfterAttach: true,
+    owner: TARGET,
+    recorded: SOURCE,
+    startup: false,
+    disabled: true,
+    load: SOURCE,
+    drives: "worker",
+    opens: 0,
+    ownerAfterLoad: null,
+  },
+  {
+    path: "a host that does not answer, holding the target with an owner alone, fails the load",
+    hosted: { account: TARGET, lastSeq: 0 },
+    owner: TARGET,
+    recorded: SOURCE,
+    startup: false,
+    unreachable: true,
+    load: SOURCE,
+    drives: /may still be opening/,
+    opens: 0,
+    ownerAfterLoad: [TARGET],
+  },
+  {
+    path: "the other account's session cannot be closed; the load fails and nothing runs",
+    hosted: { account: TARGET, lastSeq: 0 },
+    owner: TARGET,
+    recorded: SOURCE,
+    startup: false,
+    closeFails: true,
+    load: SOURCE,
+    drives: /did not answer/,
+    opens: 0,
+    ownerAfterLoad: [TARGET],
+  },
+  {
+    path: "the switch committed; the target is adopted as before",
+    hosted: { account: TARGET, lastSeq: 1 },
+    owner: TARGET,
+    recorded: TARGET,
+    startup: "adopts",
+    load: TARGET,
+    drives: TARGET,
+    opens: 0,
+    ownerAfterLoad: [TARGET],
+  },
+  {
+    path: "the source's close was skipped while reconnecting; the target opens over it",
+    hosted: { account: SOURCE, lastSeq: 0 },
+    owner: SOURCE,
+    recorded: TARGET,
+    startup: false,
+    create: true,
+    load: TARGET,
+    drives: TARGET,
+    opens: 1,
+    ownerAfterLoad: [TARGET],
+  },
+  {
+    path: "a session opened before owners were recorded is still adopted at startup",
+    hosted: { account: SOURCE, lastSeq: 1 },
+    owner: null,
+    recorded: SOURCE,
+    startup: "adopts",
+    load: SOURCE,
+    drives: SOURCE,
+    opens: 0,
+    ownerAfterLoad: null,
+  },
+  {
+    path: "a session opened before owners were recorded is taken over on demand; its owner stays unknown",
+    hosted: { account: SOURCE, lastSeq: 0 },
+    owner: null,
+    recorded: SOURCE,
+    startup: false,
+    load: SOURCE,
+    drives: SOURCE,
+    opens: 0,
+    ownerAfterLoad: null,
+    // Nothing is claimed before the takeover, so a crash there cannot record a false owner.
+    ownerAtTakeover: [],
+  },
+])("an account switch cut short never drives another account's session: $path", async (row) => {
+  const agentId = "switching-thread";
+  const paths = sessionHostPaths(scratch("hosted-owner-"));
+  const applied = createAppliedSeqStore(paths);
+  const hostId = "fake-host";
+  if (row.owner) await applied.addOwner(agentId, hostId, row.owner);
+
+  const fake = fakeSwitchHost(row, applied, agentId, hostId);
+  const { connector, channelFor, finishOpening, state, snapshot } = fake;
+  const routing = {
+    connector,
+    logger,
+    isEnabled: () => !row.disabled,
+    reattach: { windowMs: 200, initialDelayMs: 10, maxDelayMs: 20 },
+    adoptions: new Map<string, HostedAdoption>(),
+    applied,
+  };
+  const worker = (account: string) =>
+    createHostedAgentClient({
+      inner: createTestAgentClient("codex"),
+      routing,
+      customProvider: { id: account, label: account, extends: "codex" },
+    });
+  const launch = { agentId };
+  const config = { provider: "codex", cwd: "/scratch" };
+  const load = () =>
+    row.create
+      ? worker(row.load).createSession(config, launch)
+      : worker(row.load).resumeSession(snapshot.persistence, config, launch);
+
+  if (row.strandTarget) {
+    // The target opens, its registration fails, and closing it does not reach the host.
+    const target = await worker(TARGET).createSession(config, launch);
+    state.closeFailures = 1;
+    await expect(target.close()).rejects.toThrow(/did not answer/);
+    expect(state.hosted?.account).toBe(TARGET);
+  }
+  if (row.lostReply)
+    await openTargetWithoutReply(row.lostReply, state, () =>
+      worker(TARGET).createSession(config, launch),
+    );
+  if (row.adoptionFor && state.hosted) {
+    routing.adoptions.set(agentId, {
+      channel: channelFor(state.hosted),
+      hostId,
+      throughSeq: 0,
+      lossy: false,
+      account: row.adoptionFor,
+    });
+  }
+  if (row.startup) {
+    const plan = await planHostedStartup({
+      routing,
+      agents: { get: async () => ({ provider: row.recorded, cwd: "/scratch" }) },
+      logger,
+    });
+    expect(plan.closed).toEqual(row.startup === "closes" ? [agentId] : []);
+    expect(plan.adopted).toEqual(row.startup === "adopts" ? [agentId] : []);
+  }
+  if (row.opensBeforeLoad) finishOpening();
+  if (state.opening) {
+    // Neither taking over the in-flight open nor running the provider in the worker is safe.
+    await expect(load()).rejects.toThrow(/may still be opening/);
+    expect(state.opens).toBe(0);
+    finishOpening();
+  }
+
+  if (row.drives instanceof RegExp) {
+    await expect(load()).rejects.toThrow(row.drives);
+    expect(state.hosted?.account).toBe(TARGET);
+    expect(state.opens).toBe(0);
+    expect((await applied.readOwner(agentId))?.accounts ?? null).toEqual(row.ownerAfterLoad);
+    return;
+  }
+  await expectDriven(row, await load(), state, applied, agentId);
+});
+
+test("a hosted Claude account records its registered provider id, not the base provider", async () => {
+  const agentId = "derived-claude-thread";
+  const applied = createAppliedSeqStore(sessionHostPaths(scratch("hosted-owner-")));
+  const row: InterruptedSwitch = {
+    path: "registry",
+    hosted: null,
+    owner: null,
+    recorded: "claude-two",
+    startup: false,
+    load: "claude-two",
+    drives: "claude-two",
+    opens: 1,
+    ownerAfterLoad: ["claude-two"],
+  };
+  const { connector, state } = fakeSwitchHost(row, applied, agentId, "fake-host");
+  const registry = buildProviderRegistry(logger, {
+    providerOverrides: { "claude-two": { extends: "claude", label: "Claude two" } },
+    sessionHost: { connector, logger, isEnabled: () => true, applied },
+  });
+  await registry["claude-two"]!.createClient(logger).createSession(
+    { provider: "claude-two", cwd: "/scratch" },
+    { agentId },
+  );
+  expect(state.ownerAtOpen).toEqual([["claude-two"]]);
 });
