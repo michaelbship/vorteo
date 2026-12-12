@@ -159,10 +159,19 @@ export function usePanelInstanceAttributes({
 export function useSetPanelModified(
   suspendPendingSave?: PanelInstanceAttributes["suspendPendingSave"],
 ): (modified: boolean) => void {
-  const { serverId, workspaceId, tabId } = usePaneContext();
+  const { serverId, workspaceId, layoutWorkspace, tabId } = usePaneContext();
+  const layoutServerId = layoutWorkspace?.serverId;
+  const layoutWorkspaceId = layoutWorkspace?.workspaceId;
   const registration = useMemo(
-    () => ({ identity: { serverId, workspaceId, tabId }, active: true }),
-    [serverId, workspaceId, tabId],
+    () => ({
+      identity: {
+        serverId: layoutServerId ?? serverId,
+        workspaceId: layoutWorkspaceId ?? workspaceId,
+        tabId,
+      },
+      active: true,
+    }),
+    [layoutServerId, layoutWorkspaceId, serverId, workspaceId, tabId],
   );
   useLayoutEffect(() => {
     registration.active = true;

@@ -2,7 +2,7 @@ import React, { createContext, useContext, type ReactNode } from "react";
 import invariant from "tiny-invariant";
 import { Portal } from "@gorhom/portal";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
-import type { WorkspaceTabTarget } from "@/workspace-tabs/model";
+import type { WorkspaceTabEnvironment, WorkspaceTabTarget } from "@/workspace-tabs/model";
 import type { WorkspaceFileOpenRequest } from "@/workspace/file-open";
 import type { OpenInSidePaneSource } from "@/workspace-tabs/open-beside";
 import type { PaneHost } from "@/panels/panel-manifest";
@@ -10,6 +10,8 @@ import type { PaneHost } from "@/panels/panel-manifest";
 export interface PaneContextValue {
   serverId: string;
   workspaceId: string;
+  /** The workspace whose layout hosts the tab, which can target another environment. */
+  layoutWorkspace?: WorkspaceTabEnvironment;
   host: PaneHost;
   tabId: string;
   target: WorkspaceTabTarget;

@@ -11,11 +11,14 @@ import {
 } from "@/screens/workspace/workspace-pane-content";
 import type { WorkspaceTabDescriptor } from "@/screens/workspace/workspace-tabs-types";
 import { usePaneContext, usePaneFocus, type PaneContextValue } from "@/panels/pane-context";
+import { getModifiedWorkspaceKeys, useSetPanelModified } from "@/panels/panel-instance-attributes";
+import { reconcileRetainedWorkspaceSelections } from "@/screens/workspace/workspace-deck-retention";
 import { definePanel, registerPanel } from "@/panels/panel-registry";
 
 interface ProbeSnapshot {
   paneContextValue: PaneContextValue;
   focus: ReturnType<typeof usePaneFocus>;
+  setModified: ReturnType<typeof useSetPanelModified>;
 }
 
 const snapshots: ProbeSnapshot[] = [];
@@ -25,7 +28,8 @@ const unmountCount = vi.fn();
 function ProbePanel() {
   const paneContextValue = usePaneContext();
   const focus = usePaneFocus();
-  snapshots.push({ paneContextValue, focus });
+  const setModified = useSetPanelModified();
+  snapshots.push({ paneContextValue, focus, setModified });
 
   useEffect(() => {
     mountCount();
@@ -38,7 +42,7 @@ function ProbePanel() {
 }
 
 // The workspace screen registers the real panels; this probe stands in for each kind the tests open.
-for (const kind of ["agent", "draft"] as const) {
+for (const kind of ["agent", "draft", "file"] as const) {
   registerPanel(
     definePanel(kind, {
       component: ProbePanel,
@@ -104,7 +108,7 @@ describe("WorkspacePaneContent", () => {
     });
     act(() => {
       root?.render(
-        <WorkspacePaneContent content={content} isPaneFocused isWorkspaceFocused={true} />,
+        <WorkspacePaneContent content={buildContent()} isPaneFocused isWorkspaceFocused={true} />,
       );
     });
 
@@ -124,6 +128,45 @@ describe("WorkspacePaneContent", () => {
       isInteractive: true,
       focusPane: expect.any(Function),
     });
+  });
+
+  it("retains the hosting workspace for unsaved edits in a group member file", () => {
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+    const member = { serverId: "member-host", workspaceId: "member-workspace" };
+    const content = buildContent({
+      key: "member-file",
+      tabId: "member-file",
+      kind: "file",
+      target: { kind: "file", path: "notes.md", environment: member },
+    });
+    act(() => {
+      root?.render(<WorkspacePaneContent content={content} isPaneFocused isWorkspaceFocused />);
+    });
+    const snapshot = snapshots[0];
+    expect(snapshot?.paneContextValue).toMatchObject(member);
+    act(() => snapshot?.setModified(true));
+
+    const modifiedWorkspaceKeys = getModifiedWorkspaceKeys();
+    expect(modifiedWorkspaceKeys).toEqual(new Set(["server-a:workspace-a"]));
+    const retained = reconcileRetainedWorkspaceSelections({
+      currentEntries: [
+        { selection: { serverId: "server-a", workspaceId: "review" }, inactiveSince: null },
+        { selection: { serverId: "server-a", workspaceId: "workspace-a" }, inactiveSince: 0 },
+      ],
+      activeSelection: { serverId: "server-a", workspaceId: "report" },
+      modifiedWorkspaceKeys,
+      now: 120_001,
+    });
+    expect(retained.map(({ selection }) => selection.workspaceId)).toEqual([
+      "report",
+      "review",
+      "workspace-a",
+    ]);
+
+    act(() => snapshot?.setModified(false));
+    expect(getModifiedWorkspaceKeys().size).toBe(0);
   });
 
   it("exposes the pane host to its content", () => {

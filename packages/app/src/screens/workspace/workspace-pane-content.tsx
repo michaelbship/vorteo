@@ -70,6 +70,7 @@ export function buildWorkspacePaneContentModel({
     paneContextValue: {
       serverId: tab.target.environment?.serverId ?? normalizedServerId,
       workspaceId: tab.target.environment?.workspaceId ?? normalizedWorkspaceId,
+      layoutWorkspace: { serverId: normalizedServerId, workspaceId: normalizedWorkspaceId },
       host,
       tabId: tab.tabId,
       target: tab.target,
@@ -112,8 +113,11 @@ export function WorkspacePaneContent({
   onFocusPane,
 }: WorkspacePaneContentProps) {
   const { Component, key, paneContextValue } = content;
+  const layoutServerId = paneContextValue.layoutWorkspace?.serverId;
+  const layoutWorkspaceId = paneContextValue.layoutWorkspace?.workspaceId;
   const openTab = useStableEvent(paneContextValue.openTab);
   const openPreferredTarget = useStableEvent(paneContextValue.openPreferredTarget);
+  const hasOpenTargetToSide = paneContextValue.openTargetToSide !== undefined;
   const openTargetToSide = useStableEvent(paneContextValue.openTargetToSide ?? (() => undefined));
   const closeCurrentTab = useStableEvent(paneContextValue.closeCurrentTab);
   const retargetCurrentTab = useStableEvent(paneContextValue.retargetCurrentTab);
@@ -124,6 +128,10 @@ export function WorkspacePaneContent({
     () => ({
       serverId: paneContextValue.serverId,
       workspaceId: paneContextValue.workspaceId,
+      layoutWorkspace:
+        layoutServerId !== undefined && layoutWorkspaceId !== undefined
+          ? { serverId: layoutServerId, workspaceId: layoutWorkspaceId }
+          : undefined,
       host: paneContextValue.host,
       tabId: paneContextValue.tabId,
       target: paneContextValue.target,
@@ -131,7 +139,7 @@ export function WorkspacePaneContent({
       panelRevision: paneContextValue.panelRevision,
       openTab,
       openPreferredTarget,
-      openTargetToSide: paneContextValue.openTargetToSide ? openTargetToSide : undefined,
+      openTargetToSide: hasOpenTargetToSide ? openTargetToSide : undefined,
       closeCurrentTab,
       retargetCurrentTab,
       setCurrentTabState,
@@ -151,8 +159,10 @@ export function WorkspacePaneContent({
       paneContextValue.target,
       paneContextValue.state,
       paneContextValue.workspaceId,
+      layoutServerId,
+      layoutWorkspaceId,
       paneContextValue.host,
-      paneContextValue.openTargetToSide,
+      hasOpenTargetToSide,
       retargetCurrentTab,
       setCurrentTabState,
     ],
