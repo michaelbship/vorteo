@@ -462,9 +462,18 @@ abstract class UpgradePipeline<Ports extends UpgradePorts = UpgradePorts> {
     return this.ports.hasContainer && !this.ports.devUnmanaged && !(await this.ports.devOnline());
   }
 
-  private currentTarget(record: UpgradeRecord): boolean {
+  // A missing revision cannot prove that a newer installation superseded this job.
+  // After a swap starts, the same job still owns verification and rollback.
+  private devTargetBlocker(record: UpgradeRecord): StepResult | null {
+    if (!record.deferredDev || record.private.devReplacing) return null;
+    const installed = this.ports.currentCommit();
+    if (installed === null)
+      return {
+        status: "waiting",
+        detail: "Waiting to verify the installed Host revision before updating Dev.",
+      };
     const job = this.projectJob(record);
-    return this.ports.currentCommit() === (job.effectiveCommit ?? job.sourceCommit);
+    return installed === (job.effectiveCommit ?? job.sourceCommit) ? null : STALE_DEV;
   }
 
   /** Only the last installed target may catch up. Never carry an old force decision
@@ -477,7 +486,7 @@ abstract class UpgradePipeline<Ports extends UpgradePorts = UpgradePorts> {
       this.ports.devUnmanaged ||
       this.ports.now().getTime() < this.nextDevCheck ||
       this.ports.conflict() ||
-      !this.currentTarget(record)
+      this.devTargetBlocker(record)
     )
       return;
     this.nextDevCheck = this.ports.now().getTime() + 60_000;
@@ -486,7 +495,7 @@ abstract class UpgradePipeline<Ports extends UpgradePorts = UpgradePorts> {
       this.activeRecord() ||
       this.ports.conflict() ||
       !this.records.includes(record) ||
-      !this.currentTarget(record)
+      this.devTargetBlocker(record)
     )
       return;
     this.save(record, {
@@ -921,12 +930,6 @@ abstract class UpgradePipeline<Ports extends UpgradePorts = UpgradePorts> {
     };
   }
 
-  // Once replacement starts the same job owns verification and rollback even if
-  // the Host changes. Until then a deferred job must still match the installed Host.
-  private staleDev(record: UpgradeRecord): boolean {
-    return !!record.deferredDev && !record.private.devReplacing && !this.currentTarget(record);
-  }
-
   private async runDevStep(record: UpgradeRecord): Promise<StepResult> {
     if (this.ports.devUnmanaged)
       return {
@@ -938,13 +941,15 @@ abstract class UpgradePipeline<Ports extends UpgradePorts = UpgradePorts> {
       return { status: "skipped", detail: "This installation has no Dev container." };
     if (!record.private.devReplacing) {
       if (record.deferredDev === "offline" || (await this.offline())) return this.deferDev();
-      if (this.staleDev(record)) return STALE_DEV;
+      const blocked = this.devTargetBlocker(record);
+      if (blocked) return blocked;
       if (record.deferredDev === "resuming") {
         await this.ports.snapshotBeforeDev(project(record));
-        if (this.staleDev(record)) return STALE_DEV;
         record = this.save(this.records.find((item) => item.id === record.id) ?? record, {
           deferredDev: "prepared",
         });
+        const afterSnapshot = this.devTargetBlocker(record);
+        if (afterSnapshot) return afterSnapshot;
       }
     }
     const { state: current, persist } = this.persister(record);
@@ -978,13 +983,15 @@ abstract class UpgradePipeline<Ports extends UpgradePorts = UpgradePorts> {
     save({ devImage: image });
     if (record.restart === "after-work" && state.devReplacing !== true) {
       const busy = await this.ports.busy("container-daemon");
-      if (this.staleDev(record)) return STALE_DEV;
+      const blocked = this.devTargetBlocker(record);
+      if (blocked) return blocked;
       if (busy && (await this.offline())) return this.deferDev();
       if (busy) return { status: "waiting", detail: `Waiting for current Dev work: ${busy}` };
     }
     // A coordinator that restarted while Dev was being recreated checks what runs now.
     const resumed = state.devReplacing === true && (await this.ports.devImage()) === image;
-    if (this.staleDev(record)) return STALE_DEV;
+    const beforeSwap = this.devTargetBlocker(record);
+    if (beforeSwap) return beforeSwap;
     save({ devReplacing: true });
     try {
       if (!resumed) await this.ports.replaceDevImage(image);
@@ -1071,13 +1078,15 @@ abstract class UpgradePipeline<Ports extends UpgradePorts = UpgradePorts> {
     }
     if (record.restart === "after-work" && state().devReplacing !== true) {
       const busy = await this.ports.busy("container-daemon");
-      if (this.staleDev(record)) return STALE_DEV;
+      const blocked = this.devTargetBlocker(record);
+      if (blocked) return blocked;
       if (busy && (await this.offline())) return this.deferDev();
       if (busy) return { status: "waiting", detail: `Waiting for current Dev work: ${busy}` };
     }
     // A coordinator that restarted mid-swap swaps again: the link can be repointed before
     // Dev's daemon restarted, and only the restart proves which release runs.
-    if (this.staleDev(record)) return STALE_DEV;
+    const beforeSwap = this.devTargetBlocker(record);
+    if (beforeSwap) return beforeSwap;
     persist({ devReplacing: true });
     const was = previous === "none" ? "its image's daemon" : `release ${previous}`;
     try {

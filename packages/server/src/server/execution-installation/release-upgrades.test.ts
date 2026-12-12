@@ -305,6 +305,40 @@ test.each(["image", "release"] as const)(
   },
 );
 
+test.each(["snapshot", "idle"] as const)(
+  "retries after an unreadable Host revision following the %s check",
+  async (phase) => {
+    const { ports, calls, upgrades } = await deferredUpgrade();
+    let readable = true;
+    let probes = 0;
+    ports.currentCommit = () => (readable ? RELEASE_COMMIT : null);
+    ports.prepareDev = async () => (phase === "snapshot" ? "image" : "release");
+    ports.snapshotBeforeDev = async () => {
+      calls.push("dev-snapshot");
+      if (phase === "snapshot") readable = false;
+    };
+    ports.busy = async () => {
+      if (++probes === 2 && phase === "idle") readable = false;
+      return null;
+    };
+    await upgrades.drain();
+    const resumed = new InstallationUpgrades(journal, ports);
+    await resumed.drain();
+    expect(resumed.active()?.status).toBe("running");
+    const swaps = () =>
+      calls.filter((call) => call.startsWith("dev-replace") || call.startsWith("dev-select"));
+    expect(swaps()).toHaveLength(0);
+    expect(calls).not.toContain("dev-verify");
+    readable = true;
+    await resumed.drain();
+    await resumed.drain();
+    expect(statuses(resumed).steps.at(-1)).toBe("succeeded");
+    expect(swaps()).toHaveLength(1);
+    expect(calls.filter((call) => call === "dev-verify")).toHaveLength(1);
+    expect(calls.filter((call) => call === "dev-snapshot")).toHaveLength(1);
+  },
+);
+
 test("abandons catch-up before building if the Host changes during the snapshot", async () => {
   const { ports, calls, upgrades } = await deferredUpgrade();
   ports.snapshotBeforeDev = async () => {
