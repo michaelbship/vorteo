@@ -89,44 +89,57 @@ export class AgentDirectory {
 /**
  * Keeps the rest of one paged directory read, keyed by the cursor its last page issued, so
  * later pages are served from the projection the first page sorted instead of projecting the
- * whole directory again. Reads expire on a timer and the oldest are dropped, so abandoned reads
- * do not leak; `clear` releases them all when the session ends.
+ * whole directory again. Reads expire on a timer, and the oldest are dropped once more than
+ * `maxReads` reads or `maxEntries` entries in all are kept (the newest read always stays), so
+ * abandoned reads do not leak; `clear` releases them all when the session ends.
  */
 export class AgentDirectoryPages<T> {
   private readonly reads = new Map<string, { entries: T[]; expiresAt: number }>();
+  private keptEntries = 0;
   private expiryTimer: ReturnType<typeof setTimeout> | null = null;
 
-  constructor(private readonly options: { ttlMs: number; maxReads: number }) {}
+  constructor(private readonly options: { ttlMs: number; maxReads: number; maxEntries: number }) {}
 
   take(key: string): T[] | null {
     this.prune();
     const read = this.reads.get(key);
     if (!read) return null;
-    this.reads.delete(key);
+    this.drop(key);
     this.scheduleExpiry();
     return read.entries;
   }
 
   keep(key: string, entries: T[]): void {
     this.prune();
-    this.reads.delete(key);
+    this.drop(key);
     this.reads.set(key, { entries, expiresAt: Date.now() + this.options.ttlMs });
+    this.keptEntries += entries.length;
     for (const oldest of this.reads.keys()) {
-      if (this.reads.size <= this.options.maxReads) break;
-      this.reads.delete(oldest);
+      if (oldest === key) break;
+      if (this.reads.size <= this.options.maxReads && this.keptEntries <= this.options.maxEntries)
+        break;
+      this.drop(oldest);
     }
     this.scheduleExpiry();
   }
 
   clear(): void {
     this.reads.clear();
+    this.keptEntries = 0;
     this.scheduleExpiry();
+  }
+
+  private drop(key: string): void {
+    const read = this.reads.get(key);
+    if (!read) return;
+    this.reads.delete(key);
+    this.keptEntries -= read.entries.length;
   }
 
   private prune(): void {
     const now = Date.now();
     for (const [key, read] of this.reads) {
-      if (read.expiresAt <= now) this.reads.delete(key);
+      if (read.expiresAt <= now) this.drop(key);
     }
   }
 

@@ -8374,10 +8374,13 @@ export class Session {
       : this.listFetchAgentsEntries(request);
   }
 
-  // Later pages of a paged read come from the projection its first page sorted.
+  // Later pages of a paged read come from the projection its first page sorted. Every window on
+  // one origin shares this session, so the bound is on entries kept in all: enough for many
+  // windows reading a large directory at once without evicting each other's reads.
   private readonly agentPages = new AgentDirectoryPages<FetchAgentsResponseEntry>({
     ttlMs: 30_000,
-    maxReads: 4,
+    maxReads: 64,
+    maxEntries: 4096,
   });
 
   /**

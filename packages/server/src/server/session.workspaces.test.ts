@@ -4232,6 +4232,33 @@ test("a title read whose kept pages expired still lists a renamed agent", async 
   }
 });
 
+// Every window on one origin shares this session, so several windows reading at once (as all do
+// when they reconnect after a daemon restart) must not evict each other's kept reads: a
+// continuation whose read was evicted repeats every agent before its cursor.
+test("five interleaved paged reads stay within twice the directory each", async () => {
+  const count = 150;
+  const { read } = createPagedAgentDirectory(count);
+  const readers = 5;
+  const cursors: (string | null | undefined)[] = Array.from({ length: readers }, () => undefined);
+  const received = Array.from({ length: readers }, () => 0);
+  const ids = Array.from({ length: readers }, () => new Set<string>());
+  let active = readers;
+  while (active > 0) {
+    active = 0;
+    for (let reader = 0; reader < readers; reader += 1) {
+      const cursor = cursors[reader];
+      if (cursor === null) continue;
+      const page = await read({ page: cursor ? { limit: 15, cursor } : { limit: 15 } });
+      received[reader] += page.entries.length;
+      for (const id of agentIdsFromEntries(page.entries)) ids[reader].add(id);
+      cursors[reader] = page.pageInfo.nextCursor;
+      if (page.pageInfo.nextCursor) active += 1;
+    }
+  }
+  for (const set of ids) expect(set.size).toBe(count);
+  for (const total of received) expect(total).toBeLessThanOrEqual(2 * count);
+});
+
 test("legacy unscoped fetch_agents keeps global workspace behavior", async () => {
   const session = createSessionForWorkspaceTests();
   const legacyRoot = path.resolve("/tmp/legacy");
