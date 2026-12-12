@@ -486,7 +486,14 @@ test("a pending session host request raises one System notice while controls are
 
     summary = { ...idle, sessionHost: { requested: 1, queued: 0, running: 0 } };
     await act(() => model.refresh());
-    expect(banner()?.textContent).toBe("System needs attention (1)");
+    expect(banner()?.getAttribute("aria-label")).toBe("System needs attention (1)");
+    expect(banner()?.getAttribute("aria-expanded")).toBeNull();
+    expect(
+      container.querySelector('[data-testid="installation-restart-banner-title"]')?.textContent,
+    ).toBe("System needs attention");
+    expect(
+      container.querySelector('[data-testid="installation-restart-banner-count"]')?.textContent,
+    ).toBe("1");
 
     // Queued work does not need another approval notice.
     summary = { ...idle, sessionHost: { requested: 0, queued: 1, running: 0 } };

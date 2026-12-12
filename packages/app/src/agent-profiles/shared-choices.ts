@@ -152,7 +152,7 @@ export function sharedChoiceState(input: {
 }
 
 /** An unset model resolves to the catalog's default, as the daemon does at launch. */
-export function effectiveModel(
+function effectiveModel(
   entry: Pick<ProviderSnapshotEntry, "models"> | undefined,
   modelId: string | null | undefined,
 ) {
@@ -194,4 +194,19 @@ export function profileLaunchSummary(input: {
   return [model?.label ?? (modelId || "Provider default model"), reasoning?.label]
     .filter(Boolean)
     .join(" · ");
+}
+
+/** Compare resolved choices, including provider aliases and implicit reasoning defaults. */
+export function profileModelDiffers(
+  entry: Pick<ProviderSnapshotEntry, "models"> | undefined,
+  saved: Pick<AgentProfile, "model" | "thinkingOptionId">,
+  current: { model?: string | null; thinkingOptionId?: string | null },
+) {
+  if (!current.model || !entry?.models?.length) return false;
+  const expected = effectiveModel(entry, saved.model);
+  if (!expected) return false;
+  return (
+    expected.id !== effectiveModel(entry, current.model)?.id ||
+    effectiveReasoning({ entry, ...saved })?.id !== effectiveReasoning({ entry, ...current })?.id
+  );
 }

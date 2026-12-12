@@ -5,6 +5,7 @@ import { Factory, LockKeyhole, Repeat2, CirclePause } from "lucide-react-native"
 import { router } from "expo-router";
 import { useVortonTouch } from "@/vorton-touch";
 import { Tooltip, TooltipTrigger, TooltipContent, TooltipText } from "@/components/ui/tooltip";
+import { useInsideWorkspaceHoverCard } from "@/components/workspace-hover-card-scope";
 import { useWorkspaceScheduleState } from "./scheduled";
 import type { SidebarWorkspaceEntry } from "@/hooks/use-sidebar-workspaces-list";
 import type { Theme } from "@/styles/theme";
@@ -110,6 +111,8 @@ export function WorkspaceLifecycleIndicators({
   );
 }
 function IndicatorTooltip({ label, children }: { label: string; children: ReactElement }) {
+  const insideHoverCard = useInsideWorkspaceHoverCard();
+  if (insideHoverCard) return children;
   return (
     <Tooltip>
       <TooltipTrigger asChild>{children}</TooltipTrigger>

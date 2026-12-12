@@ -450,6 +450,15 @@ export const SETTINGS_ENTRIES: readonly SettingsEntryDefinition[] = [
     requiresInstallation: true,
   },
   {
+    id: "general.installation.devEnvironment",
+    pane: "general.installation",
+    label: "Dev container",
+    hint: "Ignore, resume or permanently remove this installation’s managed Dev environment.",
+    keywords: ["docker", "container", "host only", "ignore", "remove", "resume"],
+    scope: installation,
+    requiresInstallation: true,
+  },
+  {
     id: "general.installation.timeZone",
     pane: "general.installation",
     label: "Time zone",

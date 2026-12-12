@@ -1,7 +1,7 @@
 ### Fixes
 
-- A conversation without a profile, such as an imported session, shows its account, model, reasoning level and permissions in the composer instead of Choose profile, and names a saved profile with the same settings.
+- The composer shows a thread’s permission mode alongside its other settings when it has no saved profile.
 
 ## Maintenance review
 
-The responsive profile selection entry and the launch presets guide describe the conversation settings caption. Profile matching, switching and the picker are unchanged. README overview and onboarding are unchanged.
+The responsive profile selection entry describes the caption. The picker leaves saved profiles and thread settings unchanged.

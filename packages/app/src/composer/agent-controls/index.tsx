@@ -408,6 +408,7 @@ function pickDesktopModel({
 type AgentControlsSlice = {
   provider: string;
   cwd: string | null;
+  currentModeId: string | null;
   runtimeModelId: string | null;
   model: string | null | undefined;
   features: AgentFeature[] | undefined;
@@ -428,6 +429,7 @@ function selectAgentControlsSlice(
   return {
     provider: currentAgent.provider,
     cwd: currentAgent.cwd,
+    currentModeId: currentAgent.currentModeId,
     runtimeModelId: currentAgent.runtimeInfo?.model ?? null,
     model: currentAgent.model,
     features: currentAgent.features,
@@ -1602,9 +1604,6 @@ export const AgentControls = memo(function AgentControls({
   const quotaPausedAt = useSessionStore(
     (state) => state.sessions[serverId]?.agents.get(agentId)?.quotaPausedAt,
   );
-  const currentModeId = useSessionStore(
-    (state) => state.sessions[serverId]?.agents.get(agentId)?.currentModeId,
-  );
   const pickerRequested = useIsProfilePickerRequested({ serverId, agentId });
   const agent = useSessionStore(
     useShallow((state) => selectAgentControlsSlice(state, serverId, agentId)),
@@ -1863,6 +1862,7 @@ export const AgentControls = memo(function AgentControls({
         <PresetControls
           serverId={serverId}
           profiles={presetPicker}
+          existingConversation
           selectedProfileId={selectedProfileId}
           selectedProfileName={selectedProfileName}
           activeProfileId={selectedProfileId}
@@ -1871,9 +1871,8 @@ export const AgentControls = memo(function AgentControls({
           onOpenRequestHandled={clearProfilePickerRequest}
           currentProvider={agent.provider}
           currentModel={modelSelection.activeModelId}
+          currentModeId={agent.currentModeId}
           currentThinkingOptionId={modelSelection.selectedThinkingId}
-          currentModeId={currentModeId}
-          currentFeatures={agent.features}
           onEdit={handleEditAgentProfiles}
           disabled={!client}
         />

@@ -1,9 +1,8 @@
-import { ExecutionEnvironmentIcon } from "@/execution-installation/environment-icon";
 import { EnvironmentPresetMenu } from "./environment-preset-menu";
 import { AccountDisconnectedIcon } from "@/provider-usage/reconnect-control";
+import { RemainingRing } from "@/provider-usage/remaining-ring";
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import type { AgentProfile } from "@getpaseo/protocol/messages";
-import type { AgentFeature, ProviderSnapshotEntry } from "@getpaseo/protocol/agent-types";
 import { Text, View } from "react-native";
 import { useWindowDimensions } from "@/appearance/interface-geometry";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
@@ -11,18 +10,19 @@ import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { ComboboxTrigger } from "@/components/ui/combobox-trigger";
 import { Combobox, type ComboboxDesktopPlacement } from "@/components/ui/combobox";
 import { useRetainedPanelActive } from "@/components/retained-panel";
+import { useProviderIcon } from "@/components/provider-icons";
+import { AgentProfileGlyph } from "./internal/agent-profile-glyph";
+import { resolveAgentProfileIconKey } from "./internal/profile-appearance";
 import { usePresetData } from "./use-preset-data";
 import type { AgentProfilePicker } from "./internal/use-agent-profile-picker";
 import { useAgentProfiles } from "./internal/use-agent-profiles";
 import { NEW_WORKSPACE_CARD_HEIGHT, useIsCompactFormFactor } from "@/constants/layout";
 import { useVortonTouch } from "@/vorton-touch";
-import { RemainingRing } from "@/provider-usage/remaining-ring";
 import { useCompactProfileName } from "./use-compact-profile-name";
 import { canonicalProfileId } from "@getpaseo/protocol/provider-preferences";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { selectedPresetPresentation } from "./selected-preset-presentation";
-import { effectiveReasoning } from "./shared-choices";
-import { activeConfiguration } from "./active-configuration";
+import { presentationChoices } from "./presentation-choices";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
 
 const PROFILE_SNAP_POINTS = ["90%"];
@@ -31,28 +31,86 @@ const PendingSpinner = withUnistyles(LoadingSpinner, (theme) => ({
 }));
 const EMPTY_OPTIONS: { id: string; label: string }[] = [];
 
+function resolveSelectedProviderId(input: {
+  currentProvider?: string;
+  selectedProvider?: string;
+  definitions: AgentProfile[] | null;
+  selectedProfileId?: string;
+}): string | undefined {
+  if (input.currentProvider) return input.currentProvider;
+  if (input.selectedProvider) return input.selectedProvider;
+  return input.definitions?.find((row) => row.id === input.selectedProfileId)?.provider;
+}
+
+function resolveSelectedProfileIcon(input: {
+  selectedIcon?: string;
+  definitions: AgentProfile[] | null;
+  selectedProfileId?: string;
+}): string | null {
+  const raw =
+    input.selectedIcon ||
+    input.definitions?.find((row) => row.id === input.selectedProfileId)?.icon;
+  return resolveAgentProfileIconKey(raw);
+}
+
+function PresetProviderGlyph({
+  profileIcon,
+  providerId,
+  serverId,
+  size,
+}: {
+  profileIcon?: string | null;
+  providerId?: string;
+  serverId: string | null;
+  size: number;
+}) {
+  const ProviderIcon = useProviderIcon(providerId ?? "", serverId);
+  if (profileIcon) return <AgentProfileGlyph icon={profileIcon} color="none" size={size} />;
+  if (!providerId) return null;
+  return <ProviderIcon size={size} color={styles.providerIcon.color} />;
+}
+
 function PresetStatusIcon({
   waiting,
   showWarning,
   showRing,
   remaining,
   stale,
+  profileIcon,
+  providerId,
+  serverId,
 }: {
   waiting: boolean;
   showWarning: boolean;
   showRing: boolean;
   remaining: number | null;
   stale: boolean;
+  profileIcon?: string | null;
+  providerId?: string;
+  serverId: string | null;
 }) {
   if (waiting) return <PendingSpinner size="small" style={styles.pendingRing} />;
   if (showWarning) return <AccountDisconnectedIcon />;
-  if (showRing)
+  if (showRing) {
     return (
-      <View style={styles.ring}>
-        <RemainingRing remaining={remaining} stale={stale} />
-      </View>
+      <RemainingRing remaining={remaining} stale={stale}>
+        <PresetProviderGlyph
+          profileIcon={profileIcon}
+          providerId={providerId}
+          serverId={serverId}
+          size={11}
+        />
+      </RemainingRing>
     );
-  return null;
+  }
+  return (
+    <PresetProviderGlyph
+      profileIcon={profileIcon}
+      providerId={providerId}
+      serverId={serverId}
+      size={16}
+    />
+  );
 }
 
 interface PresetControlsProps {
@@ -62,12 +120,11 @@ interface PresetControlsProps {
   selectedProfileId?: string;
   selectedProfileName?: string;
   activeProfileId?: string;
+  existingConversation?: boolean;
   currentProvider?: string;
+  currentModeId?: string | null;
   currentModel?: string | null;
   currentThinkingOptionId?: string | null;
-  /** A running conversation's permissions and feature values, for its caption without a profile. */
-  currentModeId?: string | null;
-  currentFeatures?: readonly AgentFeature[];
   quotaPausedAt?: string;
   onEdit?: () => void;
   disabled: boolean;
@@ -106,22 +163,6 @@ export function activePresetPicker(input: {
 }) {
   return input.enabled && input.supported ? input.picker : null;
 }
-/** The composer's live choices win; the selected profile fills anything not yet resolved. */
-function selectedReasoning(input: {
-  definition: AgentProfile | undefined;
-  entries: readonly ProviderSnapshotEntry[] | undefined;
-  currentProvider?: string;
-  currentModel?: string | null;
-  currentThinkingOptionId?: string | null;
-}) {
-  const provider = input.currentProvider ?? input.definition?.provider;
-  return effectiveReasoning({
-    entry: input.entries?.find((entry) => entry.provider === provider),
-    model: input.currentModel ?? input.definition?.model,
-    thinkingOptionId: input.currentThinkingOptionId ?? input.definition?.thinkingOptionId,
-  });
-}
-
 /** Opens the picker, first fitting it to the window when the placement is "fit". */
 function usePickerFit(
   desktopPlacement: ComboboxDesktopPlacement | "fit",
@@ -157,11 +198,11 @@ export function PresetControls({
   selectedProfileId: storedProfileId,
   selectedProfileName,
   activeProfileId,
+  existingConversation,
   currentProvider,
   currentModel,
-  currentThinkingOptionId,
   currentModeId,
-  currentFeatures,
+  currentThinkingOptionId,
   disabled,
   openRequested = false,
   onOpenRequestHandled,
@@ -231,61 +272,44 @@ export function PresetControls({
     if (!active) setOpen(false);
   }, [active, setOpen]);
   const selected = profiles.rows.find((row) => row.id === selectedProfileId);
+  const selectedProviderId = resolveSelectedProviderId({
+    currentProvider,
+    selectedProvider: selected?.provider,
+    definitions,
+    selectedProfileId,
+  });
+  const selectedProfileIcon = resolveSelectedProfileIcon({
+    selectedIcon: selected?.icon,
+    definitions,
+    selectedProfileId,
+  });
   const compactName = useCompactProfileName(controlsRef, isCompact);
-  const reasoning = selectedReasoning({
-    definition: definitions?.find((row) => row.id === selectedProfileId),
+  const presentation = presentationChoices({
+    existingConversation,
+    selectedProfileId,
+    accountIndependent,
+    providers: config?.providers ?? {},
+    definitions,
     entries,
     currentProvider,
     currentModel,
+    currentModeId,
     currentThinkingOptionId,
   });
-  const configuration = useMemo(
-    () =>
-      activeConfiguration({
-        settings: {
-          provider: currentProvider,
-          model: currentModel,
-          thinkingOptionId: currentThinkingOptionId,
-          modeId: currentModeId,
-          features: currentFeatures,
-        },
-        entry: entries?.find((entry) => entry.provider === currentProvider),
-        definitions,
-        providers: config?.providers,
-      }),
-    [
+  const { triggerLabel, showWarning, showRing, remaining, statusLabel, accessibilityLabel } =
+    selectedPresetPresentation({
+      compactName,
+      selectedProfileId,
+      selectedProfileName,
       currentProvider,
-      currentModel,
-      currentThinkingOptionId,
-      currentModeId,
-      currentFeatures,
-      entries,
+      selected,
       definitions,
-      config?.providers,
-    ],
-  );
-  const {
-    triggerLabel,
-    describesConversation,
-    showWarning,
-    showRing,
-    remaining,
-    statusLabel,
-    accessibilityLabel,
-  } = selectedPresetPresentation({
-    compactName,
-    selectedProfileId,
-    selectedProfileName,
-    currentProvider,
-    selected,
-    definitions,
-    entries,
-    view,
-    now,
-    resetCounts,
-    reasoningLabel: reasoning?.label,
-    configuration,
-  });
+      entries,
+      view,
+      now,
+      resetCounts,
+      ...presentation,
+    });
   const fit = usePickerFit(desktopPlacement, anchorRef, setOpen);
   const show = fit.show;
   const select = useCallback(
@@ -324,11 +348,7 @@ export function PresetControls({
     );
   return (
     <View ref={controlsRef} style={controlsStyle} testID="preset-controls">
-      <View
-        ref={anchorRef}
-        collapsable={false}
-        style={describesConversation ? styles.settingsTrigger : styles.trigger}
-      >
+      <View ref={anchorRef} collapsable={false} style={styles.trigger}>
         <ComboboxTrigger
           style={styles.toolbarTrigger}
           accessibilityRole="button"
@@ -344,8 +364,10 @@ export function PresetControls({
             showRing={showRing}
             remaining={remaining}
             stale={Boolean(statusLabel)}
+            profileIcon={selectedProfileIcon}
+            providerId={selectedProviderId}
+            serverId={serverId}
           />
-          <ExecutionEnvironmentIcon serverId={serverId} />
           <Text style={styles.toolbarText} numberOfLines={1}>
             {triggerLabel}
           </Text>
@@ -402,7 +424,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   inlineCompact: { height: 340, maxHeight: "100%", flexShrink: 1, minHeight: 0, width: "100%" },
   touchControls: { flexShrink: 1, flexWrap: "nowrap" },
-  centerControls: { justifyContent: "center", marginHorizontal: 8 },
+  centerControls: { flex: 1, justifyContent: "flex-start", marginHorizontal: 0 },
   controls: {
     minWidth: 0,
     flexShrink: 1,
@@ -412,22 +434,22 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.spacing[2],
   },
   trigger: { minWidth: 0, maxWidth: 360, flexShrink: 1 },
-  // Four settings and a matching profile outgrow a profile name's width; narrow composers shrink it.
-  settingsTrigger: { minWidth: 0, maxWidth: 520, flexShrink: 1 },
   toolbarText: {
-    color: theme.colors.foregroundMuted,
-    fontSize: theme.fontSize.base,
+    minWidth: 0,
+    flexShrink: 1,
+    color: theme.colors.foregroundExtraMuted,
+    fontSize: theme.fontSize.sm,
     fontWeight: theme.fontWeight.normal,
   },
   toolbarTrigger: {
-    gap: theme.spacing[2],
+    gap: theme.spacing[1.5],
     height: 28,
     minHeight: 28,
     justifyContent: "center",
-    paddingHorizontal: theme.spacing[2],
+    paddingHorizontal: 0,
     borderWidth: 0,
     borderRadius: theme.borderRadius["2xl"],
   },
-  pendingRing: { width: 28, height: 28, marginRight: theme.spacing[1] },
-  ring: { marginRight: theme.spacing[1] },
+  pendingRing: { width: 22, height: 22 },
+  providerIcon: { color: theme.colors.foregroundMuted },
 }));

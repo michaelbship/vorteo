@@ -11,13 +11,7 @@ import {
 } from "./select";
 import { refreshProviderSubagents, useProviderSubagentStore } from "./provider-store";
 
-export function WorkspaceSubagentCount({
-  serverId,
-  workspaceId,
-}: {
-  serverId: string;
-  workspaceId: string;
-}) {
+export function useWorkspaceSubagentCount(serverId: string, workspaceId: string): number {
   const pending = usePendingArchiveAgentIds(serverId);
   const parents = useSessionStore(
     useShallow((state) => {
@@ -74,7 +68,17 @@ export function WorkspaceSubagentCount({
     for (const parent of parents)
       void refreshProviderSubagents(client, serverId, parent).catch(() => undefined);
   }, [client, supported, serverId, parents]);
-  const count = managedCount + providerCount;
+  return managedCount + providerCount;
+}
+
+export function WorkspaceSubagentCount({
+  serverId,
+  workspaceId,
+}: {
+  serverId: string;
+  workspaceId: string;
+}) {
+  const count = useWorkspaceSubagentCount(serverId, workspaceId);
   return count ? (
     <CountBadge
       label={`A${count}`}

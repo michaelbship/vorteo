@@ -400,17 +400,17 @@ function ConnectionsSection({ host, showTitle }: { host: HostProfile; showTitle:
     () => (
       <ActionFooter style={styles.confirmActions}>
         <ActionFooterLeading>
-          <Button
-            variant="destructive"
-            onPress={handleConfirmRemove}
-            disabled={isRemovingConnection}
-            testID="remove-connection-confirm"
-          >
-            {t("settings.host.connections.removeAction")}
+          <Button variant="secondary" onPress={handleCancelConfirm} disabled={isRemovingConnection}>
+            {t("common.actions.cancel")}
           </Button>
         </ActionFooterLeading>
-        <Button variant="secondary" onPress={handleCancelConfirm} disabled={isRemovingConnection}>
-          {t("common.actions.cancel")}
+        <Button
+          variant="destructive"
+          onPress={handleConfirmRemove}
+          disabled={isRemovingConnection}
+          testID="remove-connection-confirm"
+        >
+          {t("settings.host.connections.removeAction")}
         </Button>
       </ActionFooter>
     ),
@@ -906,17 +906,17 @@ function RemoveHostSection({
     () => (
       <ActionFooter style={styles.confirmActions}>
         <ActionFooterLeading>
-          <Button
-            variant="destructive"
-            onPress={handleConfirmRemove}
-            disabled={isRemoving}
-            testID="remove-host-confirm"
-          >
-            {t("settings.host.connections.removeAction")}
+          <Button variant="secondary" onPress={handleCancel} disabled={isRemoving}>
+            {t("common.actions.cancel")}
           </Button>
         </ActionFooterLeading>
-        <Button variant="secondary" onPress={handleCancel} disabled={isRemoving}>
-          {t("common.actions.cancel")}
+        <Button
+          variant="destructive"
+          onPress={handleConfirmRemove}
+          disabled={isRemoving}
+          testID="remove-host-confirm"
+        >
+          {t("settings.host.connections.removeAction")}
         </Button>
       </ActionFooter>
     ),

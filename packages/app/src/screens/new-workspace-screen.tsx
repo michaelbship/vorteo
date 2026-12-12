@@ -159,6 +159,7 @@ import {
   type ListTerminalsPayload,
   upsertCreatedTerminalPayload,
 } from "./workspace/terminals/state";
+import { placeCreatedWorkspaceInFolder } from "@/sidebar-folders/actions";
 import { captureWorkspaceDraftCleanup } from "./new-workspace/background-handoff";
 import { useNewWorkspaceScreenPresence } from "./new-workspace/screen-presence";
 
@@ -213,6 +214,7 @@ interface NewWorkspaceScreenProps {
   sourceDirectory?: string;
   projectId?: string;
   projectViewKey?: string;
+  folderId?: string;
   displayName?: string;
   draftId?: string;
 }
@@ -1651,6 +1653,7 @@ export function NewWorkspaceScreen({
   sourceDirectory: sourceDirectoryProp,
   projectId,
   projectViewKey,
+  folderId,
   displayName: displayNameProp,
   draftId,
 }: NewWorkspaceScreenProps) {
@@ -2094,6 +2097,13 @@ export function NewWorkspaceScreen({
         serverId: selectedServerId,
         createFailedMessage: t("newWorkspace.errors.createWorktreeFailed"),
       });
+      if (folderId) {
+        placeCreatedWorkspaceInFolder({
+          folderId,
+          projectKey: selectedProject.viewKey,
+          workspaceKey: `${selectedServerId}:${normalizedWorkspace.workspace.id}`,
+        });
+      }
       setCreationResult(normalizedWorkspace);
       return normalizedWorkspace;
     },
@@ -2101,6 +2111,7 @@ export function NewWorkspaceScreen({
       resolveProjectDirectory,
       creationIdentity,
       creationResult,
+      folderId,
       effectiveIsolation,
       mergeWorkspaces,
       queryClient,

@@ -12,6 +12,7 @@ import {
   type ProjectRegistry,
   type WorkspaceRegistry,
 } from "../../workspace-registry.js";
+import { createEvidenceGit } from "./gate-bootstrap.js";
 import type { LocalRunnerDependencies } from "./runner-adapters.js";
 import type { RunnerOpenInput, RunnerRole } from "./types.js";
 
@@ -172,6 +173,7 @@ export function runnerTitle(role: RunnerRole, issue: number | null, issueTitle?:
     reviewer: "Reviewer",
     delivery: "Delivery",
     mechanic: "Mechanic",
+    scout: "Scout",
   }[role];
   if (issue === null) return `Factory ${name}`;
   const title = issueTitle?.replace(/\s+/g, " ").trim().slice(0, 240);
@@ -300,6 +302,60 @@ async function fetchAuthorizedHead(
       "The authorized branch moved. Reconcile the current head before opening a runner.",
     );
   }
+}
+
+/** Fetch only the authorized trunk object; an unstarted checkout can move only by fast-forward. */
+export async function prepareBuilderFastForward(
+  repository: string,
+  from: string,
+  to: string,
+): Promise<void> {
+  if (!shaPattern.test(from) || !shaPattern.test(to) || from === to)
+    throw new Error("Invalid Builder base transition.");
+  try {
+    await git(repository, ["cat-file", "-e", to + "^{commit}"]);
+  } catch {
+    await git(repository, [
+      "-c",
+      "credential.helper=",
+      "-c",
+      "credential.helper=!gh auth git-credential",
+      "fetch",
+      "--no-tags",
+      "--no-recurse-submodules",
+      "--no-write-fetch-head",
+      "origin",
+      to,
+    ]);
+  }
+  await git(repository, ["merge-base", "--is-ancestor", from, to]);
+}
+
+export async function fastForwardBuilderCheckout(
+  cwd: string,
+  branch: string,
+  from: string,
+  to: string,
+): Promise<void> {
+  if (!shaPattern.test(from) || !shaPattern.test(to))
+    throw new Error("Invalid Builder base transition.");
+  const run = createEvidenceGit();
+  if (
+    (await run(cwd, ["symbolic-ref", "--quiet", "HEAD"])).trim() !== `refs/heads/${branch}` ||
+    (await run(cwd, ["rev-parse", "HEAD^{commit}"])).trim() !== from
+  )
+    throw new Error("The Builder checkout moved before the fast-forward.");
+  await run(cwd, [
+    "-c",
+    "core.fsmonitor=false",
+    "-c",
+    "submodule.recurse=false",
+    "merge",
+    "--ff-only",
+    "--no-overwrite-ignore",
+    "--no-autostash",
+    to,
+  ]);
 }
 
 async function verifyWorktree(input: {

@@ -66,6 +66,7 @@ Replace `preview` with the configured script name. Repeating `start` adopts the 
   - Restart only if the service itself is down: a named `status` that stays failed, or the server not answering on its port.
 - An owner's stop, an uninstall and a reboot always close previews; start them again.
 - Open the returned `https://` URL and confirm the app actually rendered: a browser snapshot or screenshot showing real content, not just an HTTP 200. Check that HMR or the WebSocket connects when the app needs it.
+- Register every active preview right away with `publish_artifact` (`kind: "url"`) so it appears cleanly in **Artifacts** and the global **Live previews** sidebar instead of falling back to a raw lowercase script slug (`preview`, `playtest`, `web`, `dev`) or branch/issue slug (`lean-ui`, `issue-720`). Give it a vivid, descriptive, memorable Title Case name that tells the owner what makes this preview worth opening (for example, `"Jet Hex-Tail Fold (Vehicle Lab v2)"` or `"Solar Telemetry Studio"`) plus a crisp one-line `description`. Call `remove_artifact` when you intentionally retire it.
 - Share exactly the `https://…ts.net:PORT/` origin the broker returned, plus any app path.
 
 ## When the broker fails

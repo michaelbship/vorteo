@@ -1099,6 +1099,33 @@ function NewWorktreeButton({
   );
 }
 
+function FolderWorkspaceButton({
+  project,
+  target,
+  folder,
+  onBeforeNavigate,
+}: {
+  project: SidebarProjectEntry;
+  target: SidebarProjectHostTarget;
+  folder: { id: string; name: string };
+  onBeforeNavigate?: () => void;
+}) {
+  const onPress = useSidebarNewWorkspaceRoute({
+    project,
+    displayName: project.projectName,
+    target,
+    folderId: folder.id,
+    onBeforeNavigate,
+  });
+  return (
+    <NewWorktreeButton
+      displayName={folder.name}
+      onPress={onPress}
+      testID={`sidebar-folder-new-workspace-${folder.id}`}
+    />
+  );
+}
+
 const ghostRowPlusIconProps = densityIconProps("sm", currentColorMapping);
 const ghostRowPlusIconPressedProps = densityIconProps("sm", foregroundColorMapping);
 
@@ -1528,8 +1555,14 @@ function WorkspaceRowInner({
 
   const accessibilityState = useMemo(() => ({ selected }), [selected]);
 
+  const showPinMarker = Boolean(isPinned) && !leadingProjectName;
+
   return (
-    <SidebarWorkspaceRowFrame workspace={workspace} isDragging={isDragging}>
+    <SidebarWorkspaceRowFrame
+      workspace={workspace}
+      isDragging={isDragging}
+      showPinMarker={showPinMarker}
+    >
       {({ contextMenuOpen, onContextMenuOpenChange }) => {
         const isDesktop = !isTouchPlatform;
         const serviceSummary = isDesktop ? selectWorkspaceServiceSummary(workspace.scripts) : null;
@@ -2239,11 +2272,27 @@ function SidebarFocusActions({
   onWorkspacePress?: () => void;
   part: FocusActionPart;
 }) {
-  // Folders and sections have no create action; their menu stays hover-revealed.
-  if (part === "create" && focus.kind !== "project") return null;
   if (focus.kind === "folder") {
     const folder = world.folders[focus.folderId];
-    return folder ? <SidebarFolderMenuButton folder={folder} /> : null;
+    if (!folder) return null;
+    if (part === "menu") return <SidebarFolderMenuButton folder={folder} />;
+    const scope = folder.scope;
+    if (scope.kind !== "project") return null;
+    const project = projects.find((entry) => entry.viewKey === scope.projectKey);
+    if (!project) return null;
+    const { trailingAction } = buildSidebarProjectRowModel({
+      project,
+      collapsed: false,
+      supportsMultiplicityByServerId,
+    });
+    return trailingAction.kind === "new_workspace" ? (
+      <FolderWorkspaceButton
+        project={project}
+        target={trailingAction.target}
+        folder={folder}
+        onBeforeNavigate={onWorkspacePress}
+      />
+    ) : null;
   }
   if (focus.kind === "section" || focus.kind === "pinned") return null;
   const project = projects.find((entry) => entry.viewKey === focus.projectKey);
@@ -2553,7 +2602,16 @@ function ProjectBlock({
             drag={rowDrag}
             isDragging={isActive}
             dragHandleProps={rowDragHandleProps}
-          />
+          >
+            {rowModel.trailingAction.kind === "new_workspace" && (
+              <FolderWorkspaceButton
+                project={project}
+                target={rowModel.trailingAction.target}
+                folder={row.folder}
+                onBeforeNavigate={onWorkspacePress}
+              />
+            )}
+          </SidebarFolderRow>
         );
       }
       return renderWorkspaceRow(row.item, {
@@ -2563,7 +2621,14 @@ function ProjectBlock({
         indentLevel: childLevel + row.depth,
       });
     },
-    [childLevel, folderScope, renderWorkspaceRow],
+    [
+      childLevel,
+      folderScope,
+      onWorkspacePress,
+      project,
+      renderWorkspaceRow,
+      rowModel.trailingAction,
+    ],
   );
 
   const describeWorkRow = useMemo(() => workRowDescriber(project.viewKey), [project.viewKey]);
