@@ -6,7 +6,10 @@ import { darkTheme, lightTheme } from "@/styles/theme";
 import {
   collectPluginThemes,
   parsePluginThemeContribution,
+  pluginThemeSnapshot,
   rememberPluginThemeHost,
+  resolveSelectedPluginTheme,
+  type PluginThemeOption,
 } from "./themes";
 import { createMarkdownStyles } from "@/components/markdown/styles";
 import { toPluginTheme } from "./theme";
@@ -414,5 +417,107 @@ describe("collectPluginThemes", () => {
     const picked = collectPluginThemes(plugins, SUPPORTED, versions);
     expect(picked[0]?.serverId).toBe("host-a");
     expect(picked[0]?.theme.colors.surface0).toBe("#eff1f5");
+  });
+});
+
+// A plugin theme arrives only after its host's plugin catalog loads, so a reload painted the
+// default theme first. The selected theme is remembered and painted until that host answers.
+describe("resolveSelectedPluginTheme", () => {
+  const shaped = {
+    ...MOCHA,
+    shape: { sidebarControlHeight: 28, headerHeight: 36, splitButtonHeight: 26, tabHeight: 28 },
+  };
+  const [live] = collectPluginThemes([installed("host-a", [shaped])], new Set(["host-a"]));
+  const snapshot = pluginThemeSnapshot(live, "26.12.1100");
+  const input = {
+    pluginThemeId: live.id,
+    snapshot,
+    options: [] as PluginThemeOption[],
+    snapshotHostStatus: "loading" as const,
+    configuredHosts: new Set(["host-a"]) as ReadonlySet<string> | null,
+  };
+  const resolve = (overrides: Partial<Parameters<typeof resolveSelectedPluginTheme>[0]>) =>
+    resolveSelectedPluginTheme({ ...input, ...overrides });
+
+  it("paints the copy until its host answers, and clears it only for a definite reason", () => {
+    const loading = resolve({});
+    expect(loading.option?.theme.colors.surface0).toBe(live.theme.colors.surface0);
+    expect(loading.option?.theme.shape).toEqual(live.theme.shape);
+    // A failed catalog request has not answered either; it is asked again on reconnect.
+    expect(resolve({ snapshotHostStatus: "error" }).option?.id).toBe(live.id);
+    // Until the host list itself has loaded, the copy still paints.
+    expect(resolve({ configuredHosts: null }).option?.id).toBe(live.id);
+    expect(resolve({ options: [live] })).toEqual({ option: live, discardSnapshot: false });
+
+    // Answered without the theme, removed from this device (or back under a new id), or a copy
+    // this version cannot validate: nothing to paint, and the copy is cleared.
+    for (const gone of [
+      resolve({ snapshotHostStatus: "ready" }),
+      resolve({ configuredHosts: new Set(["host-b"]) }),
+      resolve({
+        snapshot: { ...snapshot, contribution: { ...snapshot.contribution, colors: "x" } },
+      }),
+    ]) {
+      expect(gone).toEqual({ option: null, discardSnapshot: true });
+    }
+    // Another theme selected: the copy is neither painted nor cleared.
+    expect(resolve({ pluginThemeId: "other/theme/x" })).toEqual({
+      option: null,
+      discardSnapshot: false,
+    });
+    // A translated name longer than a contribution name may be still restores.
+    const longName = "A very long translated theme name that runs past sixty characters";
+    expect(resolve({ snapshot: { ...snapshot, name: longName } }).option?.name).toBe(longName);
+  });
+
+  // Two hosts answer the same id with different palettes. After a reload the remembered host wins
+  // only a tie between equal or unknown daemon versions; a newer daemon always wins.
+  it("lets the remembered host break a version tie, never outrank a newer daemon", () => {
+    // Its own plugin id, so no host picked earlier in this file applies.
+    const fresh = (serverId: string, theme: PluginThemeContribution) => ({
+      ...installed(serverId, [theme]),
+      id: "peer-test",
+    });
+    const remembered = pluginThemeSnapshot(
+      collectPluginThemes([fresh("host-z", MOCHA_FORK)], new Set(["host-z"]))[0],
+      "26.12.1100",
+    );
+    const both = new Set(["host-b", "host-z"]);
+    const fallback = new Map([[remembered.id, "host-z"]]);
+    const equal = new Map([
+      ["host-b", "26.12.1100"],
+      ["host-z", "26.12.1100"],
+    ]);
+    const newerB = new Map([
+      ["host-b", "26.12.1200"],
+      ["host-z", "26.12.1100"],
+    ]);
+    const base = { pluginThemeId: remembered.id, snapshot: remembered, configuredHosts: both };
+
+    // host-b answers first while host-z has not connected, so only host-b's version is live and
+    // host-z's is the one recorded with the copy. The copy stays unless host-b is strictly newer.
+    const [peerOnly] = collectPluginThemes([fresh("host-b", MOCHA)], both);
+    const peerFirst = (peerVersion: string, copyVersion: string | null | undefined) =>
+      resolve({
+        ...base,
+        snapshot: { ...remembered, daemonVersion: copyVersion },
+        options: [peerOnly],
+        hostVersions: new Map([["host-b", peerVersion]]),
+      }).option?.serverId;
+    expect(peerFirst("26.12.1100", "26.12.1200")).toBe("host-z");
+    expect(peerFirst("26.12.1100", "26.12.1100")).toBe("host-z");
+    expect(peerFirst("26.12.1200", "26.12.1100")).toBe("host-b");
+    // A copy saved without the version (an older app) counts as an unknown, older version.
+    expect(peerFirst("26.12.1100", undefined)).toBe("host-b");
+
+    // Both answered. host-b sorts first, so without the tie-break it would win the tie.
+    const plugins = [fresh("host-b", MOCHA), fresh("host-z", MOCHA_FORK)];
+    const tie = collectPluginThemes(plugins, both, equal, fallback);
+    const answered = resolve({ ...base, options: tie, snapshotHostStatus: "ready" });
+    expect(answered.option?.serverId).toBe("host-z");
+    expect(answered.option?.theme.colors.surface0).toBe(
+      resolve({ ...base, options: [peerOnly], hostVersions: equal }).option?.theme.colors.surface0,
+    );
+    expect(collectPluginThemes(plugins, both, newerB, fallback)[0]?.serverId).toBe("host-b");
   });
 });
