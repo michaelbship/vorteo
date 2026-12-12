@@ -482,10 +482,10 @@ test("owner commands add only optional fields and reuse the shell tool call", ()
   expect(
     ServerInfoStatusPayloadSchema.parse({
       ...legacy,
-      ownerCommandAccount: "mike",
+      ownerCommandAccount: "sample-operator",
       features: { ownerCommand: true },
     }),
-  ).toMatchObject({ ownerCommandAccount: "mike", features: { ownerCommand: true } });
+  ).toMatchObject({ ownerCommandAccount: "sample-operator", features: { ownerCommand: true } });
   // The thread entry is the tool call older clients already parse: no new item type.
   const entry = {
     type: "tool_call",

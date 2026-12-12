@@ -114,6 +114,7 @@ export function ComposerOwnerCommandNotice({
       try {
         const result = await client.cancelOwnerCommand(agentId, runningId);
         if (result.error) setStopError(result.error);
+        else if (!result.canceled) setStopError("The command has already stopped or finished.");
       } catch (error) {
         setStopError(
           error instanceof Error ? toErrorMessage(error) : "The command was not stopped.",

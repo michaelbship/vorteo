@@ -148,7 +148,7 @@ export interface MessageInputProps {
   submissionError?: React.ReactNode;
   value: string;
   onChangeText: (text: string) => void;
-  /** An edit the owner made in the box itself, reported before onChangeText; never a replaceText. */
+  /** A verified keyboard edit, reported before onChangeText. */
   onUserEdit?: (text: string) => void;
   onSubmit: (payload: MessagePayload) => void;
   /** When true, the submit button is enabled even without text or images (e.g. external attachment selected). */
@@ -736,7 +736,7 @@ interface ComposerTextSurfaceProps {
   readOnlyTextStyle: React.ComponentProps<typeof Text>["style"];
   placeholder: string;
   accessibilityLabel: string;
-  onChangeText: (text: string) => void;
+  onChangeText: (text: string, typed?: boolean) => void;
   onExternalTextChange: () => void;
   onFocus: () => void;
   onBlur: () => void;
@@ -767,9 +767,9 @@ function ComposerTextSurface(props: ComposerTextSurfaceProps): React.ReactElemen
     if (!isWeb) setMeasurementText(props.value);
   }, [props.value, props.textReplacementKey]);
   const handleTextChange = useCallback(
-    (text: string) => {
+    (text: string, typed?: boolean) => {
       if (!isWeb) setMeasurementText(text);
-      onChangeText(text);
+      onChangeText(text, typed);
     },
     [onChangeText, setMeasurementText],
   );
@@ -1124,6 +1124,7 @@ function sendMessageImpl(ctx: SendMessageContext): void {
   ctx.exitFullscreen();
   ctx.onSubmit({
     text: trimmed,
+    rawText: ctx.value,
     attachments: ctx.attachments,
     cwd: ctx.cwd,
     forceSend: true,
@@ -1150,7 +1151,12 @@ function queueMessageImpl(ctx: QueueMessageContext): void {
   const trimmed = ctx.value.trim();
   if (!trimmed && ctx.attachments.length === 0) return;
   ctx.exitFullscreen();
-  ctx.onQueue({ text: trimmed, attachments: ctx.attachments, cwd: ctx.cwd });
+  ctx.onQueue({
+    text: trimmed,
+    rawText: ctx.value,
+    attachments: ctx.attachments,
+    cwd: ctx.cwd,
+  });
   ctx.replaceText("");
   ctx.onMinimizeHeight();
 }
@@ -2166,11 +2172,11 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
     const { buttonIcon, buttonKeys, buttonDisabled, buttonKind } = buttonPresentation;
 
     const handleInputChange = useCallback(
-      (nextValue: string) => {
+      (nextValue: string, typed?: boolean) => {
         updateComposerHeightForText?.(valueRef.current, nextValue);
         valueRef.current = nextValue;
         updateLiveTextPresence(nextValue);
-        onUserEdit?.(nextValue);
+        if (typed) onUserEdit?.(nextValue);
         onChangeText(nextValue);
       },
       [onChangeText, onUserEdit, updateComposerHeightForText, updateLiveTextPresence],

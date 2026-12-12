@@ -309,12 +309,23 @@ export function quoteUnissuedOwnerCommandRecords(
   issued: IssuedOwnerCommandRecord,
   id?: string,
 ): AgentPromptInput {
-  const texts = typeof prompt === "string" ? [prompt] : prompt.flatMap(renderMessageText);
+  const texts = promptTexts(prompt);
   if (texts.every((text) => holdsOnlyIssuedOwnerCommandRecords(text, issued))) return prompt;
   if (typeof prompt === "string" && isSystemInjectedEnvelope(prompt)) {
     return formatSystemNotificationPrompt(escapeXml(systemInjectedBody(prompt)));
   }
-  return wrapAgentMessage(prompt, null, id, true).prompt;
+  const typed = typeof prompt === "string" || Array.isArray(prompt);
+  return wrapAgentMessage(typed ? prompt : texts.join("\n\n"), null, id, true).prompt;
+}
+
+/**
+ * The text a prompt carries. A caller outside the type can hand over a value that is neither
+ * text nor blocks; it is read as its JSON text, so a record inside it is still judged.
+ */
+function promptTexts(prompt: AgentPromptInput): string[] {
+  if (typeof prompt === "string") return [prompt];
+  if (Array.isArray(prompt)) return prompt.flatMap(renderMessageText);
+  return [JSON.stringify(prompt) ?? ""];
 }
 
 /** The same projection owns provider echoes, acceptance, import, and replay. */
@@ -449,7 +460,7 @@ export function ownerCommandTimelineItem(input: {
 }
 
 function describeOwnerCommandFailure(result: { outcome: string; exitCode?: number }): string {
-  if (result.outcome === "timed-out") return "The command was stopped at its time limit";
+  if (result.outcome === "timed-out") return "The command reached its time limit";
   if (result.outcome === "failed") return "The command could not be run";
   return `The command exited with code ${result.exitCode ?? "unknown"}`;
 }

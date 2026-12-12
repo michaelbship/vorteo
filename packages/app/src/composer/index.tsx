@@ -1823,13 +1823,13 @@ function ComposerContentImpl({
     declined: restoreDeclinedOwnerCommand,
   });
   const submitOwnerCommand = useCallback(
-    (submitted: string, hasAttachments: boolean, gesture: "send" | "queue"): boolean => {
-      const text = ownerCommandSubmission(textSource.getSnapshot(), submitted);
+    (payload: MessagePayload, hasAttachments: boolean, gesture: "send" | "queue"): boolean => {
+      const { text, typed } = ownerCommandSubmission(payload, ownerCommandIntent.typedAsCommand);
       const decision = decideOwnerCommand({
         text,
         hasAttachments,
         supported: supportsOwnerCommand && hasAgent,
-        typed: ownerCommandIntent.typedAsCommand(text),
+        typed,
         gesture,
       });
       if (decision.action === "message") return false;
@@ -1837,14 +1837,7 @@ function ComposerContentImpl({
       askBeforeOwnerCommand(decision.command, text);
       return true;
     },
-    [
-      askBeforeOwnerCommand,
-      hasAgent,
-      ownerCommandIntent,
-      runOwnerCommand,
-      supportsOwnerCommand,
-      textSource,
-    ],
+    [askBeforeOwnerCommand, hasAgent, ownerCommandIntent, runOwnerCommand, supportsOwnerCommand],
   );
 
   const handleSubmit = useCallback(
@@ -1863,7 +1856,7 @@ function ComposerContentImpl({
         commands: pluginClientSlashCommands,
       });
       if (pluginSlashCommand && runPluginClientSlashCommand(pluginSlashCommand)) return;
-      if (submitOwnerCommand(payload.text, outgoingAttachments.length > 0, "send")) return;
+      if (submitOwnerCommand(payload, outgoingAttachments.length > 0, "send")) return;
 
       if (blurOnSubmit) {
         messageInputRef.current?.blur();
@@ -2086,7 +2079,7 @@ function ComposerContentImpl({
       });
       if (pluginSlashCommand && runPluginClientSlashCommand(pluginSlashCommand)) return;
       // A command cannot wait in the queue. It runs now, and only once the owner confirms it.
-      if (submitOwnerCommand(payload.text, outgoingAttachments.length > 0, "queue")) return;
+      if (submitOwnerCommand(payload, outgoingAttachments.length > 0, "queue")) return;
       setSendError(null);
       setIsProcessing(true);
       try {
@@ -2524,22 +2517,22 @@ function ComposerContentImpl({
   const messageInputAutoFocus = autoFocus && isDesktopWebBreakpoint && hasFinePointer;
   const submitLoadingPressHandler = isAgentRunning ? handleCancelAgent : undefined;
   const sendErrorNode = useMemo(
-    () =>
-      // Failed, held or queued (#720): each renders differently, never one as another.
-      sendError ? (
-        <ComposerSendError serverId={serverId} message={sendError} style={styles.sendErrorText} />
-      ) : (
-        <>
+    () => (
+      <>
+        {sendError ? (
+          <ComposerSendError serverId={serverId} message={sendError} style={styles.sendErrorText} />
+        ) : (
           <ComposerQueuedNotice queuedAt={queuedAt} />
-          <ComposerOwnerCommandNotice
-            serverId={serverId}
-            agentId={hasAgent ? agentId : undefined}
-            textSource={textSource}
-            hasAttachments={selectedAttachments.length > 0}
-            intent={ownerCommandIntent}
-          />
-        </>
-      ),
+        )}
+        <ComposerOwnerCommandNotice
+          serverId={serverId}
+          agentId={hasAgent ? agentId : undefined}
+          textSource={textSource}
+          hasAttachments={selectedAttachments.length > 0}
+          intent={ownerCommandIntent}
+        />
+      </>
+    ),
     [
       agentId,
       hasAgent,

@@ -2243,7 +2243,7 @@ export async function createPaseoDaemon(
   await scheduleService.start();
 
   agentManager.setAgentArchivedCallback(async (agentId) => {
-    void wsServer?.ownerCommands.stopThread(agentId);
+    await wsServer?.ownerCommands.stopThread(agentId, "archive");
     try {
       await scheduleService.completeForAgent(agentId);
     } catch (error) {

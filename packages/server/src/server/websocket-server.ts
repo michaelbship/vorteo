@@ -888,6 +888,8 @@ export class VoiceAssistantWebSocketServer {
     });
     this.ownerCommands = new OwnerCommandService({
       ledger: ownerCommandLedger,
+      threadRecord: (agentId) =>
+        agentManager.getAgent(agentId)?.internal ? null : agentStorage.getLoadedRecord(agentId),
       resolveCwd: async (agentId) =>
         (await ensureAgentLoaded(agentId, { agentManager, agentStorage, logger: this.logger })).cwd,
       appendTimelineItem: (agentId, item) => agentManager.appendTimelineItem(agentId, item),
@@ -1671,7 +1673,7 @@ export class VoiceAssistantWebSocketServer {
 
   private sendHelloResponse(ws: WebSocketLike, session: Session, hello: WSHelloMessage): void {
     // The peer learns our support from this ordinary response before receiving chunks.
-    this.sendToClient(ws, this.createServerInfoMessage(session, [ws]));
+    this.sendToClient(ws, this.createServerInfoMessage(session, ws));
     this.chunkedSocket(ws).enabled = hello.capabilities?.[CLIENT_CAPS.binaryChunkingV1] === true;
   }
 
@@ -2009,6 +2011,7 @@ export class VoiceAssistantWebSocketServer {
   }
 
   private createSessionConnection(params: {
+    sessionKey: string;
     ws: WebSocketLike;
     clientId: string;
     appVersion: string | null;
@@ -2096,7 +2099,7 @@ export class VoiceAssistantWebSocketServer {
       session,
       principalId: admission.principalId,
       hubExecutionAgents: admission.hubExecutionAgents,
-      sessionKey: sessionConnectionKey(admission.principalId, clientId),
+      sessionKey: params.sessionKey,
       clientId,
       appVersion,
       clientCapabilities,
@@ -2319,7 +2322,11 @@ export class VoiceAssistantWebSocketServer {
     if (message.appVersion) {
       pending.identity.appVersion = message.appVersion;
     }
-    const sessionKey = sessionConnectionKey(admitted.principalId, clientId);
+    const sessionKey = sessionConnectionKey(
+      admitted.principalId,
+      clientId,
+      message.sessionPermissions,
+    );
     const existing = pluginId ? undefined : this.externalSessionsByKey.get(sessionKey);
     this.runtimeMetrics.traffic.hello({
       connectionId: pending.identity.connectionId,
@@ -2336,6 +2343,7 @@ export class VoiceAssistantWebSocketServer {
     const connectionLogger = pending.connectionLogger.child({ clientId });
     this.incrementRuntimeCounter("helloNew");
     const connection = this.createSessionConnection({
+      sessionKey,
       ws,
       clientId,
       appVersion: message.appVersion ?? null,
@@ -2538,11 +2546,12 @@ export class VoiceAssistantWebSocketServer {
    */
   private ownerCommandOffer(
     session: Session,
-    sockets: Iterable<WebSocketLike>,
+    socket: WebSocketLike,
   ): { account: { ownerCommandAccount?: string }; feature: { ownerCommand?: true } } {
     const offered =
       !!this.passwordHash &&
-      [...sockets].some((socket) => session.ownerCommandRefusal(socket) === null);
+      session.allowsPermission("workspace.write") &&
+      session.ownerCommandRefusal(socket) === null;
     if (!offered) return { account: {}, feature: {} };
     return {
       account: { ownerCommandAccount: ownerCommandAccount() },
@@ -2552,10 +2561,10 @@ export class VoiceAssistantWebSocketServer {
 
   private buildServerInfoStatusPayload(
     session: Session,
-    sockets: Iterable<WebSocketLike>,
+    socket: WebSocketLike,
   ): ServerInfoStatusPayload {
     const leanAvailable = this.pluginRuntime?.supportsLeanFactoryReads?.() === true;
-    const ownerCommand = this.ownerCommandOffer(session, sockets);
+    const ownerCommand = this.ownerCommandOffer(session, socket);
     return {
       status: "server_info",
       protocolVersion: WS_PROTOCOL_VERSION,
@@ -2926,15 +2935,12 @@ export class VoiceAssistantWebSocketServer {
     };
   }
 
-  private createServerInfoMessage(
-    session: Session,
-    sockets: Iterable<WebSocketLike>,
-  ): WSOutboundMessage {
+  private createServerInfoMessage(session: Session, socket: WebSocketLike): WSOutboundMessage {
     return {
       type: "session",
       message: {
         type: "status",
-        payload: this.buildServerInfoStatusPayload(session, sockets),
+        payload: this.buildServerInfoStatusPayload(session, socket),
       },
     };
   }
@@ -2961,16 +2967,12 @@ export class VoiceAssistantWebSocketServer {
   }
 
   private broadcastCapabilitiesUpdate(): void {
-    for (const connection of new Set(this.sessions.values())) {
-      if (
-        ![...connection.sockets].some((socket) =>
-          connection.session.wantsSourceEvent(socket, "status.server_info"),
-        )
-      )
-        continue;
-      connection.session.publish({
+    // Sockets sharing a session can have different credentials and command offers.
+    for (const [socket, { session }] of this.sessions) {
+      if (!session.wantsSourceEvent(socket, "status.server_info")) continue;
+      session.publishToSource(socket, {
         type: "status",
-        payload: this.buildServerInfoStatusPayload(connection.session, connection.sockets),
+        payload: this.buildServerInfoStatusPayload(session, socket),
       });
     }
   }
@@ -3853,7 +3855,16 @@ function servicesHelloIsCompatible(
   );
 }
 
-function sessionConnectionKey(principalId: string, clientId: string): string {
+function sessionConnectionKey(
+  principalId: string,
+  clientId: string,
+  ceiling: readonly DaemonPermission[] | undefined,
+): string {
+  // Authorization covers the whole session, including request and response delivery.
+  // Only resume an owner session with the same permission ceiling as the original hello.
+  if (principalId === "owner" && ceiling) {
+    return JSON.stringify([principalId, clientId, [...new Set(ceiling)].sort()]);
+  }
   return JSON.stringify([principalId, clientId]);
 }
 

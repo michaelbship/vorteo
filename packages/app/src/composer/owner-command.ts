@@ -1,4 +1,5 @@
 import type { StreamItem } from "@/types/stream";
+import type { MessagePayload } from "./types";
 
 const OWNER_COMMAND_CALL_ID_PREFIX = "paseo-owner-command:";
 
@@ -41,52 +42,25 @@ export function decideOwnerCommand(input: {
     : { action: "confirm", command };
 }
 
-/**
- * The input trims the text it submits. The decision is made on the text as it stands in the
- * box, so a leading space keeps it a message. Text that never stood in the box, such as a
- * dictated send, is judged as submitted.
- */
-export function ownerCommandSubmission(boxText: string, submitted: string): string {
-  return boxText.trim() === submitted.trim() ? boxText : submitted;
+/** Classify the live editor value. A submission without editor provenance always asks first. */
+export function ownerCommandSubmission(
+  payload: Pick<MessagePayload, "text" | "rawText">,
+  typedAsCommand: (text: string) => boolean,
+): { text: string; typed: boolean } {
+  const { text, rawText } = payload;
+  return { text: rawText ?? text, typed: rawText !== undefined && typedAsCommand(rawText) };
 }
 
-// Characters that draw nothing, reorder what is drawn, or pass for an ordinary space.
-const HIDDEN_CHARACTER_RANGES: readonly (readonly [number, number])[] = [
-  [0x00, 0x08],
-  [0x0b, 0x1f],
-  [0x7f, 0xa0],
-  [0xad, 0xad],
-  [0x34f, 0x34f],
-  [0x61c, 0x61c],
-  [0x115f, 0x1160],
-  [0x17b4, 0x17b5],
-  [0x180b, 0x180f],
-  [0x2000, 0x200f],
-  [0x2028, 0x202f],
-  [0x2800, 0x2800],
-  [0x205f, 0x206f],
-  [0x3000, 0x3000],
-  [0x3164, 0x3164],
-  [0xfe00, 0xfe0f],
-  [0xfeff, 0xfeff],
-  [0xffa0, 0xffa0],
-  [0xfff9, 0xfffb],
-  [0xe0000, 0xe007f],
-  [0xe0100, 0xe01ef],
-];
-
-/**
- * The command with every such character written out as its code point, so the owner confirms
- * what will run and not what it was dressed to look like. Tabs and line breaks stay as they are.
- */
+// Escape the marker delimiters too, so literal text cannot imitate a hidden character.
+// Keep ordinary spaces and line breaks so multiline commands stay readable.
 export function showHiddenCharacters(text: string): string {
-  let shown = "";
-  for (const character of text) {
-    const code = character.codePointAt(0) ?? 0;
-    const hidden = HIDDEN_CHARACTER_RANGES.some(([from, to]) => code >= from && code <= to);
-    shown += hidden ? `⟨U+${code.toString(16).toUpperCase().padStart(4, "0")}⟩` : character;
-  }
-  return shown;
+  return text.replace(
+    /[\p{Default_Ignorable_Code_Point}\p{Cc}\p{Cf}\p{Z}\u2800⟨⟩]/gu,
+    (character) => {
+      if (character === " " || character === "\n") return character;
+      return `⟨U+${character.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}⟩`;
+    },
+  );
 }
 
 export interface OwnerCommandIntent {
@@ -108,7 +82,7 @@ export function trackOwnerCommandIntent(
 ): OwnerCommandIntent {
   if (text === previous.text) return previous;
   if (source !== "typed") return { text, typed: false };
-  if (text === "!") return { text, typed: true };
+  if (text === "!" && !previous.text) return { text, typed: true };
   return {
     text,
     typed: previous.typed && isKeystroke(previous.text, text) && text.startsWith("!"),

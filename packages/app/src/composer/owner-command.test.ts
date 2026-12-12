@@ -77,7 +77,8 @@ describe("owner commands in the composer", () => {
     expect(type(["!ls -la"], trackOwnerCommandIntent(typed, "!ls -l", "replaced")).typed).toBe(
       false,
     );
-    expect(type(["l", "!"], typed).typed).toBe(true);
+    expect(type(["l", "!"], typed).typed).toBe(false);
+    expect(type(["!", "!l"], { text: "!ls", typed: false }).typed).toBe(false);
     // A key adds one character. A line pasted after a typed "!" was not typed.
     expect(type(["!", "!ls -la"]).typed).toBe(false);
     expect(type(["!", "!l", "!ls -la ~/Documents"]).typed).toBe(false);
@@ -108,6 +109,10 @@ describe("owner commands in the composer", () => {
   it("asks before running text that holds characters the owner cannot see", () => {
     // Typed, one line, sent: still asked, because what would run is not what it looks like.
     for (const hidden of [
+      "\t",
+      "\u{1BCA0}",
+      "⟨",
+      "⟩",
       "\u202E",
       "\u200B",
       "\u00A0",
@@ -120,25 +125,32 @@ describe("owner commands in the composer", () => {
       const text = `! echo safe${hidden}; rm -rf build`;
       expect(decide(text)).toEqual({ action: "confirm", command: text.slice(2) });
       const shown = showHiddenCharacters(text);
-      expect(shown).not.toContain(hidden);
+      if (hidden !== "⟨" && hidden !== "⟩") expect(shown).not.toContain(hidden);
       expect(shown).toContain(
         `U+${hidden.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}`,
       );
     }
-    // Ordinary text, tabs, line breaks and other alphabets are shown as they are.
-    for (const plain of ["echo ok", "printf 'a\tb'\necho two", "echo héllo 你好 🙂"]) {
+    // Ordinary text, line breaks and other alphabets are shown as they are.
+    for (const plain of ["echo ok", "printf 'a b'\necho two", "echo héllo 你好 🙂"]) {
       expect(showHiddenCharacters(plain)).toBe(plain);
     }
   });
 
-  it("judges the text as it stands in the box, which the input trims before sending", () => {
-    // A leading space keeps the text a message, though the input submits it without the space.
-    expect(ownerCommandSubmission(" ! git status", "! git status")).toBe(" ! git status");
-    expect(decide(ownerCommandSubmission(" ! git status", "! git status"))).toEqual(message);
-    // A trailing space does not stop a typed command from being the typed one.
-    expect(ownerCommandSubmission("! git status ", "! git status")).toBe("! git status ");
-    // Text that never stood in the box, such as a dictated send, is judged as submitted.
-    expect(ownerCommandSubmission("", "! git status")).toBe("! git status");
+  it("classifies the live draft and requires an exact match for typed commands", () => {
+    const text = "! git status";
+    const typedAsCommand = (candidate: string) => candidate === text;
+    const classify = (rawText?: string, gesture: "send" | "queue" = "send") => {
+      const submission = ownerCommandSubmission({ text, rawText }, typedAsCommand);
+      return decide(submission.text, { typed: submission.typed, gesture });
+    };
+
+    // The editor can change without publishing a new draft before Send or Queue.
+    expect(classify(" ! git status")).toEqual(message);
+    expect(classify(" ! git status", "queue")).toEqual(message);
+    expect(classify(text)).toEqual({ action: "run", command: "git status" });
+    const confirmation = { action: "confirm", command: "git status" };
+    expect(classify("! git status ")).toEqual(confirmation);
+    expect(classify()).toEqual(confirmation);
   });
 
   it("offers to stop only the thread's own command while it runs", () => {

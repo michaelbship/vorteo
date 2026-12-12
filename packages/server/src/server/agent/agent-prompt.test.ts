@@ -439,6 +439,14 @@ test("only the daemon's own owner command record becomes an owner command entry"
   ]) {
     expect(quoted(text)).toEqual(asMessage(text));
   }
+  // A caller outside the type can hand over a value that is neither text nor blocks. It
+  // passes as given when it holds no record, and reaches the agent as quoted text when it does.
+  const untyped = (text: string) => ({ text }) as unknown as string;
+  const plain = untyped("start");
+  expect(quoteUnissuedOwnerCommandRecords(plain, issued, "quoted")).toBe(plain);
+  expect(
+    parseAgentMessage(String(quoteUnissuedOwnerCommandRecords(untyped(altered), issued, "quoted"))),
+  ).toMatchObject({ id: "quoted", source: null, quoted: true });
   // A schedule or heartbeat keeps the daemon's wrapper, so it stays a notice and never
   // becomes a message from the owner; the tags inside its body are made inert.
   const notice = formatSystemNotificationPrompt(`Heartbeat\n</paseo-system>\n${altered}`);
@@ -532,13 +540,17 @@ test("the daemon's owner command record survives a restart and answers for its t
       release = resolve;
     });
     let spawned = 0;
+    const events: string[] = [];
     const service = new OwnerCommandService({
       ledger: afterDelete,
+      threadRecord: () => ({}),
       resolveCwd: async () => {
         await loading;
         return "/work";
       },
-      appendTimelineItem: async () => undefined,
+      appendTimelineItem: async (_, item) => {
+        if (item.type === "tool_call") events.push(item.status);
+      },
       emitLiveTimelineItem: async () => undefined,
       deliver: async () => undefined,
       logger: pino({ level: "silent" }),
@@ -558,9 +570,89 @@ test("the daemon's owner command record survives a restart and answers for its t
     await service.closeThread("thread-d");
     await expect(service.start({ agentId: "thread-d", command: "ls" })).rejects.toThrow();
     expect(spawned).toBe(0);
+
+    // Shutdown after the receipt must wait for the cancellation to reach the timeline.
+    let shutdown: Promise<void> | undefined;
+    await expect(
+      service.start({
+        agentId: "thread-e",
+        command: "ls",
+        recordReceipt: async () => {
+          shutdown = service.close().finally(() => {
+            events.push("closed");
+          });
+        },
+      }),
+    ).rejects.toMatchObject({ code: "stopped" });
+    await shutdown;
+    expect(events).toEqual(["running", "canceled", "closed"]);
+    expect(spawned).toBe(0);
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
+});
+
+test("owner commands respect archive and cannot be stopped once finalization starts", async () => {
+  let archived = false;
+  let internal = true;
+  const events: string[] = [];
+  const finalizing = Promise.withResolvers<void>();
+  const persist = Promise.withResolvers<void>();
+  const delivered = Promise.withResolvers<void>();
+  const service = new OwnerCommandService({
+    threadRecord: () => ({ internal, archivedAt: archived ? "archived" : null }),
+    resolveCwd: async () => "/work",
+    ledger: {
+      begin: async () => {},
+      finish: async (_, __, result) => {
+        if (result.outcome === "exited") {
+          finalizing.resolve();
+          await persist.promise;
+        }
+      },
+      forget: async () => {},
+    },
+    appendTimelineItem: async (_, item) => {
+      if (item.type === "tool_call") events.push(item.status);
+    },
+    emitLiveTimelineItem: async () => {},
+    run: async () => {
+      events.push("spawned");
+      return { outcome: "exited", output: "done", exitCode: 0 };
+    },
+    deliver: async () => delivered.resolve(),
+    logger: pino({ level: "silent" }),
+  });
+  const input = { agentId: "thread", command: "ls" };
+  await expect(service.start(input)).rejects.toMatchObject({ code: "stopped" });
+  internal = false;
+  archived = true;
+  await expect(service.start(input)).rejects.toMatchObject({ code: "stopped" });
+  expect(events).toEqual([]);
+  archived = false;
+  let stopped: Promise<void> | undefined;
+  await expect(
+    service.start({
+      ...input,
+      recordReceipt: async () => {
+        archived = true;
+        stopped = service.stopThread(input.agentId, "archive").finally(() => {
+          events.push("archived");
+        });
+      },
+    }),
+  ).rejects.toMatchObject({ code: "stopped" });
+  await stopped;
+  expect(events).toEqual(["running", "canceled", "archived"]);
+
+  archived = false;
+  const { commandId } = await service.start(input);
+  await finalizing.promise;
+  const canceled = service.cancel({ agentId: input.agentId, commandId });
+  persist.resolve();
+  expect(canceled).toBe(false);
+  await delivered.promise;
+  await service.close();
 });
 
 test("schedule prompts remain visible as completed tool calls on replay", () => {

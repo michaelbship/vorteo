@@ -103,6 +103,8 @@ interface OwnerCommandDelivery {
 export interface OwnerCommandServiceDependencies {
   /** The daemon's own record of what it ran; the only source of the owner mark. */
   ledger: Pick<OwnerCommandLedger, "begin" | "finish" | "forget">;
+  /** Only durable, unarchived threads can keep the receipt and timeline entry. */
+  threadRecord(agentId: string): { internal?: boolean; archivedAt?: string | null } | null;
   /** Loads the thread if needed and returns its working folder. */
   resolveCwd(agentId: string): Promise<string>;
   appendTimelineItem(agentId: string, item: AgentTimelineItem): Promise<unknown>;
@@ -118,6 +120,7 @@ export interface OwnerCommandServiceDependencies {
 interface RunningOwnerCommand {
   id: string;
   abort: AbortController;
+  phase: "loading" | "starting" | "running" | "finishing";
   /** Settles when the request to start it has either launched the command or given up. */
   starting: Promise<void>;
   finished: Promise<void>;
@@ -150,18 +153,20 @@ export class OwnerCommandService {
     if (this.running.has(agentId)) {
       throw new OwnerCommandRefusal("busy", "Another command is still running in this thread");
     }
+    const unavailable = () => {
+      const record = this.dependencies.threadRecord(agentId);
+      return !record || record.internal || record.archivedAt;
+    };
     const stopped = () =>
-      new OwnerCommandRefusal(
-        "stopped",
-        "The thread was archived or deleted, so the command was not started",
-      );
-    if (this.deleted.has(agentId)) throw stopped();
+      new OwnerCommandRefusal("stopped", "Commands require a saved, unarchived thread");
+    if (this.deleted.has(agentId) || unavailable()) throw stopped();
     const id = randomUUID();
     const abort = new AbortController();
     let started = () => {};
     const entry: RunningOwnerCommand = {
       id,
       abort,
+      phase: "loading",
       starting: new Promise<void>((resolve) => {
         started = resolve;
       }),
@@ -173,16 +178,18 @@ export class OwnerCommandService {
       const cwd = await this.dependencies.resolveCwd(agentId);
       // The thread may have been archived or deleted while it loaded. Nothing is recorded
       // or launched for it then.
-      if (abort.signal.aborted) throw stopped();
+      if (abort.signal.aborted || unavailable()) throw stopped();
+      entry.phase = "starting";
       await this.dependencies.ledger.begin({ id, agentId, command, cwd, ...input.caller });
       await input.recordReceipt?.(id, command);
       await this.dependencies.appendTimelineItem(agentId, runningItem({ id, command, cwd }));
-      if (abort.signal.aborted) {
+      if (abort.signal.aborted || unavailable()) {
         // Stopped after its entry was written: the entry is closed, and no process starts.
         await this.closeUnstarted({ agentId, id, command, cwd });
         throw stopped();
       }
-      entry.finished = this.run({ agentId, id, command, cwd, signal: abort.signal }).finally(() => {
+      entry.phase = "running";
+      entry.finished = this.run({ agentId, id, command, cwd, entry }).finally(() => {
         if (this.running.get(agentId) === entry) this.running.delete(agentId);
       });
     } catch (error) {
@@ -212,7 +219,13 @@ export class OwnerCommandService {
 
   cancel(input: { agentId: string; commandId: string }): boolean {
     const entry = this.running.get(input.agentId);
-    if (!entry || entry.id !== input.commandId) return false;
+    if (
+      !entry ||
+      entry.id !== input.commandId ||
+      entry.phase === "finishing" ||
+      entry.abort.signal.aborted
+    )
+      return false;
     entry.abort.abort();
     return true;
   }
@@ -221,10 +234,13 @@ export class OwnerCommandService {
    * An archived or deleted thread runs nothing: its command stops and is not given to the
    * agent. Resolves once the command has ended and its entry is written.
    */
-  async stopThread(agentId: string): Promise<void> {
+  async stopThread(agentId: string, reason?: "archive"): Promise<void> {
     const entry = this.running.get(agentId);
     if (!entry) return;
     entry.abort.abort();
+    // Loading waits for the archive lifecycle lock. No record exists yet and the abort
+    // check after loading prevents launch, so the archive must not wait for that lock here.
+    if (reason === "archive" && entry.phase === "loading") return;
     // A command still being started sees the stop before it launches anything.
     await entry.starting;
     await entry.finished;
@@ -248,9 +264,7 @@ export class OwnerCommandService {
   /** Stops every running command; none outlives the daemon. */
   async close(): Promise<void> {
     this.closed = true;
-    const entries = [...this.running.values()];
-    for (const entry of entries) entry.abort.abort();
-    await Promise.all(entries.map((entry) => entry.finished));
+    await Promise.all([...this.running.keys()].map((agentId) => this.stopThread(agentId)));
   }
 
   private async run(input: {
@@ -258,7 +272,7 @@ export class OwnerCommandService {
     id: string;
     command: string;
     cwd: string;
-    signal: AbortSignal;
+    entry: RunningOwnerCommand;
   }): Promise<void> {
     const { agentId, id, command, cwd } = input;
     const { logger } = this.dependencies;
@@ -277,7 +291,7 @@ export class OwnerCommandService {
         command,
         cwd,
         env: createExternalProcessEnv(process.env, this.dependencies.envOverrides ?? {}),
-        signal: input.signal,
+        signal: input.entry.abort.signal,
         onOutput: (output) => {
           latest = output;
           timer ??= setTimeout(emitLive, LIVE_UPDATE_INTERVAL_MS);
@@ -289,9 +303,12 @@ export class OwnerCommandService {
         output: error instanceof Error ? error.message : String(error),
       };
     } finally {
+      input.entry.phase = "finishing";
       if (timer) clearTimeout(timer);
     }
 
+    // An accepted stop wins even if the runner had already resolved in this turn.
+    if (input.entry.abort.signal.aborted) result = { outcome: "canceled", output: result.output };
     try {
       // Recorded before the agent can be told. Without the record the agent still gets the
       // output, but as quoted text, and a rebuilt thread shows it as a plain message.
@@ -305,7 +322,7 @@ export class OwnerCommandService {
         ownerCommandTimelineItem({ id, command, cwd, ...result }),
       );
       // The owner stopped it, so the thread keeps the entry and the agent is not prompted.
-      if (result.outcome === "canceled") return;
+      if (result.outcome === "canceled" || input.entry.abort.signal.aborted) return;
       const source: OwnerCommandSource = {
         kind: "owner-command",
         command,

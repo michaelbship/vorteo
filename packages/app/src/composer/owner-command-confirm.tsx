@@ -75,8 +75,7 @@ export function useOwnerCommandConfirmation(input: {
         </View>
         {shown === request.command ? null : (
           <Text style={styles.note} testID="owner-command-confirm-hidden">
-            This text holds characters that cannot be seen. Each is written out above as its code,
-            such as ⟨U+202E⟩.
+            Hidden characters and marker brackets are shown above by their code, such as ⟨U+202E⟩.
           </Text>
         )}
         <Text style={styles.note}>
