@@ -558,6 +558,9 @@ async function processRunning(s, pattern) {
 const hostBuildPattern = (s) => `host-release.*--root ${regexpEscape(s.install.plan.paths.root)}`;
 const hostBuildRunning = (s) => processRunning(s, hostBuildPattern(s));
 
+/** A coordinator restarting itself through its handoff helper (coordinator-handoff.ts). */
+const handoffPattern = (s) => `coordinator-handoff-main\\.js .*${regexpEscape(config(s).stateDir)}`;
+
 /** `hold` says why the installer may not replace it, with its own fix when it has one. */
 function refuseSourceUpgrade(s, hold) {
   const source = activeSourceUpgrade(s);
@@ -596,8 +599,7 @@ async function sourceUpgradeHold(s) {
       reason: `A Host build for this installation is still running (pgrep -f '${build}' lists it).`,
       fix: "Wait for the build to finish. If it is hung, stop the process that command lists, then rerun the installer: it then replaces the source upgrade.",
     };
-  const state = regexpEscape(config(s).stateDir);
-  const handoff = `coordinator-handoff-main\\.js .*${state}`;
+  const handoff = handoffPattern(s);
   if (await processRunning(s, handoff))
     return {
       reason: `A coordinator handoff for this installation is still running (pgrep -f '${handoff}' lists it).`,
@@ -698,11 +700,14 @@ function upgradeHistory(file) {
     if (error.code === "ENOENT") return null;
     throw damaged(error.message);
   }
-  const { upgrades } = journal ?? {};
-  if (!Array.isArray(upgrades) || !upgrades.every((item) => item && typeof item === "object"))
+  const records = journal?.upgrades ?? journal?.updates;
+  if (!Array.isArray(records) || !records.every((item) => item && typeof item === "object"))
     throw damaged("it holds no list of upgrades");
   return journal;
 }
+
+/** A coordinator journal's records: `upgrades`, or `updates` in the Lab update journal. */
+const recordsOf = (journal) => journal?.upgrades ?? journal?.updates ?? [];
 
 /** True when the coordinator step rewrites the coordinator's journals (takeOver). */
 const takesOver = (s) => Boolean(s.outputs.supersede?.length || s.outputs.devDeferred);
@@ -805,6 +810,7 @@ async function check(s) {
     });
   // Without Docker, Dev waits for the new coordinator when it can update Dev later; any other
   // target has to update Dev now.
+  if (!canDeferDev(s)) refuseTouchingDev(s, false);
   if (s.plan.devContainer && !canDeferDev(s)) {
     try {
       await context.run(install.plan.executables.docker, [
@@ -1224,7 +1230,7 @@ function takeOver(s) {
 /** The statuses of which the coordinator admits one upgrade at a time (upgradeIsActive). */
 const ADMITTED = new Set(["pending", "approved", "running"]);
 const sameBytes = (a, b) => (a && b ? a.equals(b) : a === b);
-const recordsIn = (bytes) => (bytes ? JSON.parse(String(bytes)).upgrades : []);
+const recordsIn = (bytes) => (bytes ? recordsOf(JSON.parse(String(bytes))) : []);
 
 /**
  * Takes back the cancelled Dev waits and the deferred Dev record when the new coordinator does
@@ -1257,26 +1263,60 @@ function undoTakeover(s) {
     }
     const journal = upgradeHistory(file);
     if (!journal) continue;
+    const records = recordsOf(journal);
     const was = new Map(recordsIn(data).map((item) => [item.id, item]));
     let changed = false;
     for (const mine of recordsIn(wrote)) {
       const original = was.get(mine.id);
       if (JSON.stringify(original) === JSON.stringify(mine)) continue;
-      const index = journal.upgrades.findIndex(
+      const index = records.findIndex(
         (item) =>
           item.id === mine.id && item.revision === mine.revision && item.status === mine.status,
       );
       if (index < 0) continue;
       const competes =
         ADMITTED.has(original?.status) &&
-        journal.upgrades.some((item, at) => at !== index && ADMITTED.has(item.status));
+        records.some((item, at) => at !== index && ADMITTED.has(item.status));
       if (competes) continue;
-      journal.upgrades.splice(index, 1, ...(original ? [original] : []));
+      records.splice(index, 1, ...(original ? [original] : []));
       changed = true;
     }
     if (changed) writeJson(file, journal);
   }
   delete s.takenOver;
+}
+
+/**
+ * Waits for a coordinator that is ready and stays up: a process other than `before`, the one
+ * that answered before the restart, and not fenced by a coordinator update.
+ */
+async function coordinatorReady(s, port, before) {
+  // As coordinator-handoff.ts waitForCoordinator. A fenced one answers without a top-level pid.
+  const pid = await waitFor(
+    s,
+    async () => {
+      const health = await coordinatorHealth(s, port);
+      if (typeof health.pid !== "number" || health.bootstrap?.fenced)
+        throw new Error("the coordinator answers but is not ready");
+      if (before !== null && health.pid === before)
+        throw new Error("the previous coordinator is still answering");
+      return health.pid;
+    },
+    COORDINATOR_READY_MS,
+  );
+  // The same process must still answer a little later; launchd restarts one that crashes.
+  await s.context.sleep(s.context.readyTimeoutMs ? 10 : COORDINATOR_STABLE_MS);
+  // A busy coordinator may miss one probe; only a new pid, a fence or silence fails it.
+  let again;
+  for (let attempt = 0; attempt < 3 && !again; attempt += 1) {
+    try {
+      again = await coordinatorHealth(s, port);
+    } catch {
+      if (attempt < 2) await s.context.sleep(s.context.readyTimeoutMs ? 1 : 2_000);
+    }
+  }
+  if (again?.pid !== pid || again.bootstrap?.fenced)
+    throw new Error("the coordinator stopped answering after it started");
 }
 
 async function coordinatorStep(s) {
@@ -1302,35 +1342,7 @@ async function coordinatorStep(s) {
     // A stuck interface upgrade would resume in the new coordinator and move the Host back
     // to its older target. End it while no coordinator runs to rewrite the journal.
     ...(takesOver(s) ? { between: () => takeOver(s), undo: () => undoTakeover(s) } : {}),
-    ready: async () => {
-      // As coordinator-handoff.ts waitForCoordinator: a new process, not fenced by a
-      // coordinator update. A fenced one answers without a top-level pid.
-      const pid = await waitFor(
-        s,
-        async () => {
-          const health = await coordinatorHealth(s, port);
-          if (typeof health.pid !== "number" || health.bootstrap?.fenced)
-            throw new Error("the coordinator answers but is not ready");
-          if (before !== null && health.pid === before)
-            throw new Error("the previous coordinator is still answering");
-          return health.pid;
-        },
-        COORDINATOR_READY_MS,
-      );
-      // The same process must still answer a little later; launchd restarts one that crashes.
-      await s.context.sleep(s.context.readyTimeoutMs ? 10 : COORDINATOR_STABLE_MS);
-      // A busy coordinator may miss one probe; only a new pid, a fence or silence fails it.
-      let again;
-      for (let attempt = 0; attempt < 3 && !again; attempt += 1) {
-        try {
-          again = await coordinatorHealth(s, port);
-        } catch {
-          if (attempt < 2) await s.context.sleep(s.context.readyTimeoutMs ? 1 : 2_000);
-        }
-      }
-      if (again?.pid !== pid || again.bootstrap?.fenced)
-        throw new Error("the coordinator stopped answering after it started");
-    },
+    ready: () => coordinatorReady(s, port, before),
   });
   return { message: `The coordinator runs ${label(s.plan.to)}.` };
 }
@@ -1426,9 +1438,31 @@ const canDeferDev = (s) =>
  * promises the later update; Dev coming back meanwhile only makes that update start sooner.
  */
 async function devDeferred(s) {
-  if (!canDeferDev(s)) return false;
-  if (s.outputs.devDeferred === undefined) s.journal.output({ devDeferred: await devOffline(s) });
-  return s.outputs.devDeferred;
+  if (!canDeferDev(s)) return refuseTouchingDev(s, false);
+  if (s.outputs.devDeferred === undefined) {
+    // Refused before it is recorded: a rerun without --leave-dev decides again.
+    const offline = (await devOffline(s)) || refuseTouchingDev(s, true);
+    s.journal.output({ devDeferred: offline });
+  }
+  return s.outputs.devDeferred || refuseTouchingDev(s, true);
+}
+
+/**
+ * Returns false, the answer for an upgrade that updates Dev itself, unless the run was started
+ * with --leave-dev: that one stops here instead. The first Dev step asks before the snapshot
+ * and every restart, so a refused run has built a release and changed nothing else. `deferrable`
+ * says the target could have left Dev for later, had Dev been out of reach.
+ */
+function refuseTouchingDev(s, deferrable) {
+  if (!s.leaveDev || !s.plan.upgrade || !s.plan.devContainer) return false;
+  throw new InstallerError(
+    deferrable
+      ? "This run was told to leave Dev alone, and Dev can be reached, so the upgrade would update it now."
+      : "This run was told to leave Dev alone, and the target cannot update Dev later on its own.",
+    deferrable
+      ? "Run the upgrade without --leave-dev to update Dev with it."
+      : "Upgrade to a tagged release whose coordinator updates an offline Dev later, or run without --leave-dev.",
+  );
 }
 
 const DEV_DEFERRED =
@@ -1930,6 +1964,363 @@ export async function followHostRelease(context, emit, { checkOnly = false } = {
   }
 }
 
+// Cancelling from outside the coordinator ---------------------------------------------------
+
+// True for the same reason as FOLLOW_RESTART_NOTICE: only the coordinator's service restarts.
+export const CANCEL_RESTART_NOTICE =
+  "Restarting only the coordinator, on the release it already runs, to end the request. Running Host and Dev agents keep working; Installation controls and agent maintenance requests pause until it answers.";
+
+const labJournal = (s) =>
+  path.join(s.install.plan.paths.coordinatorState, "lab-updates", "journal.json");
+const updatePolicyFile = (s) =>
+  path.join(s.install.plan.paths.coordinatorState, "update-policy.json");
+
+/** Every request the coordinator still counts as active, in the journals a cancel may edit. */
+function activeRequests(s) {
+  return [
+    { kind: "upgrade", file: interfaceJournal(s) },
+    { kind: "source upgrade", file: sourceJournal(s) },
+    { kind: "Lab update", file: labJournal(s) },
+  ].flatMap(({ kind, file }) =>
+    recordsOf(upgradeHistory(file))
+      .filter((item) => ADMITTED.has(item.status))
+      .map((item) => ({ kind, file, item })),
+  );
+}
+
+function requestName({ kind, item }) {
+  if (kind === "upgrade") return `The upgrade to ${item.release}`;
+  if (kind === "source upgrade")
+    return `The source upgrade to commit ${String(item.sourceCommit).slice(0, 12)}`;
+  return "The Lab update";
+}
+
+const unfinishedStep = (item) =>
+  (item.steps ?? []).find((step) => ["pending", "running"].includes(step.status));
+
+/** The process group of a Lab update's build, while it runs (lab-self-update-runtime.ts). */
+function labBuildRunning(file, item) {
+  let pid;
+  try {
+    pid = Number(readFileSync(path.join(path.dirname(file), item.id, "build.pid"), "utf8").trim());
+    if (!Number.isInteger(pid) || pid <= 1) return null;
+    process.kill(pid, 0);
+    return pid;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Why a request may not be ended from outside the coordinator (`refusal`, with its `fix`), or
+ * what to look at once it has been (`caution`). One that has not started ends at once. A
+ * running upgrade ends only where that strands nothing: it waits for Dev's work, or its record
+ * has not changed for 10 minutes and no Host build or coordinator handoff of this installation
+ * runs. A Lab update ends only before it restarts anything; after that its own rollback in
+ * Installation controls returns the Host to the previous release.
+ * @returns {Promise<{refusal?: string, fix?: string, caution?: string}>}
+ */
+async function cancelVerdict(s, { kind, file, item }) {
+  if (item.status !== "running") return {};
+  const step = unfinishedStep(item);
+  if (kind === "Lab update") {
+    if (step && step.name !== "build")
+      return {
+        refusal: `It is already restarting the ${step.name === "host" ? "Host daemon" : "coordinator"}.`,
+        fix: "Roll it back in Installation controls instead.",
+      };
+    const build = labBuildRunning(file, item);
+    return build
+      ? {
+          refusal: `Its build (process group ${build}) is still running.`,
+          fix: `Wait for the build, or stop it with \`kill -- -${build}\`, then run the command again.`,
+        }
+      : {};
+  }
+  if (waitsOnDev(item)) return {};
+  if (!settled(s, file))
+    return {
+      refusal: "Its record changed in the last 10 minutes, so it may still be advancing.",
+      fix: "Run the command again once it has not changed for 10 minutes.",
+    };
+  const build = hostBuildPattern(s);
+  if (await processRunning(s, build))
+    return {
+      refusal: `A Host build for this installation is still running (pgrep -f '${build}' lists it).`,
+      fix: "Wait for the build to finish. If it is hung, stop the process that command lists, then run the command again.",
+    };
+  const handoff = handoffPattern(s);
+  if (await processRunning(s, handoff))
+    return {
+      refusal: `A coordinator handoff for this installation is still running (pgrep -f '${handoff}' lists it).`,
+      fix: "Wait for the coordinator to finish restarting, then run the command again.",
+    };
+  return {
+    caution: `It stopped during its ${step?.name ?? "last"} step, which may be half done. Check the installation afterwards with \`vorteo doctor\`.`,
+  };
+}
+
+/**
+ * Ends the active requests `ids` name in one coordinator journal the way the coordinator's own
+ * cancel does: finished steps stand and the rest are not run. Written with no coordinator
+ * running; each record keeps its revision, which undoTakeover matches to take the cancel back.
+ */
+function cancelIn(s, { kind, file }, ids, detail) {
+  const journal = upgradeHistory(file);
+  const ended = recordsOf(journal).filter(
+    (item) => ids.includes(item.id) && ADMITTED.has(item.status),
+  );
+  for (const item of ended) {
+    item.status = "cancelled";
+    item.detail = detail;
+    // The coordinator offers to retry an upgrade that kept its wait.
+    delete item.safeWait;
+    if (kind === "Lab update") {
+      // The Lab journal's own cancel stamps the end and resets each unfinished step.
+      item.finishedAt = s.context.now().toISOString();
+      item.steps = (item.steps ?? []).map((step) =>
+        ["pending", "running"].includes(step.status)
+          ? { name: step.name, status: "skipped", detail: "Not run." }
+          : step,
+      );
+    } else
+      for (const step of item.steps ?? [])
+        if (["pending", "running"].includes(step.status))
+          Object.assign(step, { status: "skipped", detail });
+  }
+  if (ended.length) writeJson(file, journal);
+}
+
+const UPDATES_CHOICE =
+  "Run it again with --pause-updates to switch updates to manual in the same step, keeping the channel (turn automatic updates back on in Settings, Maintenance once a release that fixes the problem is installed), or with --keep-automatic to leave them as they are.";
+
+/**
+ * Ends install requests the coordinator cannot end itself: release upgrades, source upgrades
+ * and Lab updates that are pending, approved or stuck while running (cancelVerdict). Releases
+ * 26.12.1003 to 26.12.1006 hold an upgrade that waits on an unreachable Dev for good, refuse to
+ * cancel it and refuse every other update meanwhile, so this is the way out that needs no newer
+ * coordinator. The owner runs it from a terminal, or an agent on the Host does: only the
+ * coordinator's service restarts, on the release it already runs, so the Host daemon, Dev,
+ * Docker, both release links and running agents are left alone.
+ *
+ * The coordinator caches its journals, so they are edited while it is stopped, and only if the
+ * requests are then exactly the ones reviewed. When the coordinator does not come back, the
+ * cancel is taken back record by record (undoTakeover) and the coordinator starts again.
+ *
+ * A coordinator on automatic updates checks for releases a minute after it starts and may begin
+ * the next one, which can stick the same way. Cancelling an upgrade there needs the caller's
+ * choice: `pauseUpdates` switches the saved policy to manual, keeping its channel, or
+ * `keepAutomatic` leaves it. `checkOnly` reports what would happen and changes nothing.
+ */
+export async function cancelUpgrade(
+  context,
+  emit,
+  { checkOnly = false, id, by, pauseUpdates = false, keepAutomatic = false } = {},
+) {
+  const { plan: installPlan } = loadInstall(context.root).data;
+  const s = {
+    install: { plan: installPlan },
+    context,
+    outputs: {},
+    manager: createServiceManager(installPlan.services.manager, context),
+  };
+  if (checkOnly) return reportCancel(s, emit, id);
+  const unlock = lockUpgrade(context.root);
+  // A closed terminal waits for the coordinator to be back, as during a service switch.
+  switching += 1;
+  try {
+    const review = await reviewCancel(s, id);
+    const { requests, policy, automatic } = review;
+    if (!requests.length) {
+      emit({ status: "note", message: nothingToCancel(id) });
+      emit({ result: { cancelled: [] } });
+      return true;
+    }
+    refuseCancel(review, { pauseUpdates, keepAutomatic });
+    const pause = automatic && pauseUpdates;
+    emit({ step: "cancel", status: "progress", message: CANCEL_RESTART_NOTICE });
+    await cancelWhileStopped(s, review, {
+      id,
+      pause,
+      detail: `Cancelled outside the coordinator${by ? ` by ${by}` : ""}. Completed steps were kept.`,
+    });
+    for (const request of requests)
+      emit({
+        status: "note",
+        message: `${requestName(request)} is cancelled; its finished steps were kept.${request.caution ? ` ${request.caution}` : ""}`,
+      });
+    if (pause)
+      emit({
+        status: "note",
+        message: `Updates are now manual on the ${policy.channel === "beta" ? "beta" : "stable"} channel, so the coordinator offers new releases and installs none on its own. Turn automatic updates back on in Settings, Maintenance.`,
+      });
+    emit({
+      result: {
+        cancelled: requests.map((request) => {
+          const { kind, id: ended, release } = describeRequest(request);
+          return release ? { kind, id: ended, release } : { kind, id: ended };
+        }),
+        updatesPaused: pause,
+      },
+    });
+    return true;
+  } finally {
+    switching -= 1;
+    unlock();
+  }
+}
+
+/** The active requests a cancel is about, all of them or the one `id` names. */
+const cancelTargets = (s, id) =>
+  activeRequests(s).filter((request) => !id || request.item.id === id);
+
+/** What identifies the reviewed requests; the cancel writes only while it still matches. */
+const cancelSignature = (requests) =>
+  requests
+    .map(({ file, item }) => JSON.stringify([file, item.id, item.revision ?? null, item.status]))
+    .toSorted()
+    .join("\n");
+
+/** The pid of the coordinator that answers health, or null when none does. */
+async function coordinatorPid(s) {
+  try {
+    return (await coordinatorHealth(s, s.install.plan.ports.coordinator)).pid ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Each target with its verdict, the saved update policy, and whether that policy would start
+ * another release once a cancelled release upgrade no longer holds the queue.
+ */
+async function reviewCancel(s, id) {
+  const requests = [];
+  for (const request of cancelTargets(s, id))
+    requests.push({ ...request, ...(await cancelVerdict(s, request)) });
+  const policy = readJson(updatePolicyFile(s))?.policy;
+  const automatic =
+    policy?.mode === "automatic" && requests.some((request) => request.kind === "upgrade");
+  return { requests, policy, automatic };
+}
+
+/** A reviewed request as the command reports it. */
+function describeRequest({ kind, item, refusal, fix, caution }) {
+  const described = { kind, id: item.id, status: item.status };
+  if (item.release) described.release = item.release;
+  const step = unfinishedStep(item);
+  if (step) described.step = step.name;
+  described.cancellable = !refusal;
+  if (refusal) Object.assign(described, { reason: refusal, fix });
+  if (caution) described.caution = caution;
+  return described;
+}
+
+const nothingToCancel = (id) =>
+  id
+    ? `No active install request has the ID ${id}.`
+    : "No install request is pending, approved or running.";
+
+const AUTOMATIC_NEXT =
+  "This installation installs new releases automatically, so its coordinator may start the next one about a minute after the cancel.";
+
+/** `cancel-upgrade --check`: says what a cancel would do and changes nothing. */
+async function reportCancel(s, emit, id) {
+  const { requests, automatic } = await reviewCancel(s, id);
+  const answers = (await coordinatorPid(s)) !== null;
+  for (const request of requests) {
+    const verdict = request.refusal
+      ? `It cannot be cancelled now. ${request.refusal} ${request.fix}`
+      : `It can be cancelled.${request.caution ? ` ${request.caution}` : ""}`;
+    emit({
+      status: "note",
+      message: `${requestName(request)} is ${request.item.status}. ${verdict}`,
+    });
+  }
+  if (!requests.length)
+    emit({
+      status: "note",
+      message: `${nothingToCancel(id)}${answers ? "" : " The coordinator does not answer; run the installer with --repair."}`,
+    });
+  if (automatic) emit({ status: "note", message: `${AUTOMATIC_NEXT} ${UPDATES_CHOICE}` });
+  emit({
+    result: {
+      requests: requests.map((request) => describeRequest(request)),
+      automaticUpdates: automatic,
+      coordinatorAnswers: answers,
+    },
+  });
+  return true;
+}
+
+/** Throws unless every reviewed request may end and an automatic installation got its choice. */
+function refuseCancel({ requests, automatic }, { pauseUpdates, keepAutomatic }) {
+  const refused = requests.find((request) => request.refusal);
+  if (refused)
+    throw new InstallerError(
+      `${requestName(refused)} is ${refused.item.status} and cannot be cancelled now. ${refused.refusal}`,
+      refused.fix,
+    );
+  if (automatic && pauseUpdates === keepAutomatic)
+    throw new InstallerError(
+      pauseUpdates ? "Pass either --pause-updates or --keep-automatic, not both." : AUTOMATIC_NEXT,
+      UPDATES_CHOICE,
+    );
+}
+
+/**
+ * Stops the coordinator, ends the reviewed requests, switches updates to manual when `pause`,
+ * and starts the coordinator again. A failure anywhere takes the edits back with the coordinator
+ * stopped, starts it and throws.
+ */
+async function cancelWhileStopped(s, { requests, policy }, { id, pause, detail }) {
+  const { plan } = s.install;
+  const service = plan.services.coordinator;
+  const before = await coordinatorPid(s);
+  const ready = () => coordinatorReady(s, plan.ports.coordinator, before);
+  const reviewed = cancelSignature(requests);
+  let paused;
+  const undo = () => {
+    undoTakeover(s);
+    // The policy goes back only while it still is what the cancel wrote.
+    if (paused && sameBytes(journalCopy(paused.before.file).data, paused.after.data)) {
+      privateWrite(paused.before.file, paused.before.data);
+      utimesSync(paused.before.file, paused.before.atime, paused.before.mtime);
+    }
+  };
+  try {
+    await stopService(s, service);
+    // The coordinator had its last chance to end, advance or start a request as it stopped.
+    if (cancelSignature(cancelTargets(s, id)) !== reviewed)
+      throw new InstallerError(
+        "An install request changed while the coordinator stopped",
+        "Run the command again to review the requests as they are now.",
+      );
+    const ids = requests.map((request) => request.item.id);
+    // One journal for each kind of request.
+    const journals = new Map(requests.map((request) => [request.file, request]));
+    s.takenOver = [...journals.keys()].map((file) => ({ before: journalCopy(file) }));
+    for (const request of journals.values()) cancelIn(s, request, ids, detail);
+    for (const taken of s.takenOver) taken.after = journalCopy(taken.before.file);
+    if (pause) {
+      paused = { before: journalCopy(updatePolicyFile(s)) };
+      writeJson(updatePolicyFile(s), { version: 1, policy: { ...policy, mode: "manual" } });
+      paused.after = journalCopy(updatePolicyFile(s));
+    }
+    await s.manager.start(service);
+    await ready();
+  } catch (error) {
+    // returnService stops the coordinator again when it can, undoes the edits and starts it.
+    const restored = await returnService(s, { service, ready, undo });
+    throw new InstallerError(
+      `The cancel did not complete: ${error.message.replace(/\.$/, "")}.${restored || " The requests and the coordinator are as they were."}`,
+      error.fix ??
+        `The coordinator's logs are in ${plan.paths.logs}. Run the command again; if the coordinator does not answer, run the installer with --repair.`,
+      { cause: error },
+    );
+  }
+}
+
 export const UPGRADE_STEPS = {
   "upgrade-check": check,
   "upgrade-release": releaseStep,
@@ -2005,8 +2396,13 @@ export function validateUpgradePlan(plan, context) {
   return plan;
 }
 
-/** Applies an upgrade plan, resuming an unfinished one. Returns false on failure. */
-export async function applyUpgrade(plan, context, emit) {
+/**
+ * Applies an upgrade plan, resuming an unfinished one. Returns false on failure. With
+ * `leaveDev` the run never builds, restarts or replaces Dev: it leaves an unreachable Dev to
+ * the new coordinator, and stops before the snapshot and any restart when it would have to
+ * update Dev itself (refuseTouchingDev).
+ */
+export async function applyUpgrade(plan, context, emit, { leaveDev = false } = {}) {
   validateUpgradePlan(plan, context);
   const install = loadInstall(context.root);
   if (install.data.installationId !== plan.installationId)
@@ -2026,7 +2422,10 @@ export async function applyUpgrade(plan, context, emit) {
         "Dev participation changed since this upgrade was planned.",
         "Plan the upgrade again with the current Dev setting.",
       );
-    return await runUpgrade(plan, context, emit, install, installJournal, participation.config);
+    return await runUpgrade(plan, context, emit, install, installJournal, {
+      effectiveConfig: participation.config,
+      leaveDev,
+    });
   } finally {
     release();
   }
@@ -2075,12 +2474,14 @@ function lockUpgrade(root) {
   };
 }
 
-async function runUpgrade(plan, context, emit, install, installJournal, effectiveConfig) {
+async function runUpgrade(plan, context, emit, install, installJournal, options) {
+  const { effectiveConfig, leaveDev } = options;
   const journal = openUpgradeJournal(plan, context);
   const state = {
     plan: journal.data.plan,
     install: { plan: install.data.plan, outputs: install.data.outputs },
     effectiveConfig,
+    leaveDev,
     installJournal,
     context,
     journal,
