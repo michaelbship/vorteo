@@ -125,11 +125,15 @@ const ThemedPin = withUnistyles(Pin);
  */
 export function SidebarWorkspaceRowFrame({
   workspace,
+  loading,
+  showProjectIcon,
   isDragging = false,
   showPinMarker = false,
   children,
 }: {
   workspace: SidebarWorkspaceEntry;
+  loading?: boolean;
+  showProjectIcon?: boolean;
   isDragging?: boolean;
   showPinMarker?: boolean;
   children: (input: {
@@ -142,6 +146,8 @@ export function SidebarWorkspaceRowFrame({
   return (
     <WorkspaceHoverCard
       workspace={workspace}
+      loading={loading}
+      showProjectIcon={showProjectIcon}
       prHint={workspace.prHint}
       isDragging={isDragging}
       disabled={contextMenuOpen}

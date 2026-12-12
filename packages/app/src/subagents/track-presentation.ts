@@ -5,7 +5,6 @@ import type { ComposerTrackPillSegment } from "@/composer/tracks";
 import type { SidebarStateBucket } from "@/utils/sidebar-agent-state";
 import {
   agentStateWord,
-  describedAgentState,
   deriveSidebarStateBucket,
   STATUS_BUCKET_ORDER,
 } from "@/utils/sidebar-agent-state";
@@ -13,12 +12,15 @@ import type { SubagentRow } from "./select";
 import { isFinishedSubagent } from "./archive-finished";
 import { providerSubagentLifecycleStatus } from "./provider-store";
 
-function presentationStatus(row: SubagentRow) {
-  if (row.kind === "paseo") {
-    if (row.turn.phase === "open") return "running";
-    return row.status === "running" ? "idle" : row.status;
-  }
-  return providerSubagentLifecycleStatus(row.status);
+function subagentStatusBucket(row: SubagentRow): SidebarStateBucket {
+  const status =
+    row.kind === "provider" ? providerSubagentLifecycleStatus(row.status) : presentationStatus(row);
+  return deriveSidebarStateBucket({ status, requiresAttention: false });
+}
+
+function presentationStatus(row: Extract<SubagentRow, { kind: "paseo" }>) {
+  if (row.turn.phase === "open") return "running";
+  return row.status === "running" ? "idle" : row.status;
 }
 
 export interface SubagentRowPresentationData {
@@ -47,17 +49,13 @@ export function buildSubagentRowPresentationData(row: SubagentRow): SubagentRowP
   const label = repeatsTitle ? title : (description ?? title);
   const secondaryTitle = description && !repeatsTitle ? title : null;
   const subtitle = resolveRowLabel(row.subtitle) ?? secondaryTitle;
-  const status = presentationStatus(row);
   return {
     key: `${row.kind}_subagent_${row.id}`,
     kind: "agent",
     label: label ?? "",
     subtitle: subtitle ?? "",
     titleState: label ? "ready" : "loading",
-    statusBucket: deriveSidebarStateBucket({
-      status,
-      requiresAttention: false,
-    }),
+    statusBucket: subagentStatusBucket(row),
   };
 }
 
@@ -66,9 +64,7 @@ export function buildSubagentRowPresentationData(row: SubagentRow): SubagentRowP
  * runs once and ends, so it has no thread state and keeps the provider's status.
  */
 export function subagentRowState(row: SubagentRow): SidebarStateBucket | null {
-  if (row.kind === "provider") return null;
-  const bucket = buildSubagentRowPresentationData(row).statusBucket;
-  return describedAgentState(bucket, presentationStatus(row));
+  return row.kind === "paseo" ? subagentStatusBucket(row) : null;
 }
 
 /**
@@ -77,7 +73,7 @@ export function subagentRowState(row: SubagentRow): SidebarStateBucket | null {
  */
 export function buildSubagentRowDetails(t: TFunction, row: SubagentRow): string[] {
   const data = buildSubagentRowPresentationData(row);
-  const state = subagentRowState(row);
+  const state = row.kind === "paseo" ? data.statusBucket : null;
   const status = state ? agentStateWord(state, t) : t(`subagents.providerStatus.${row.status}`);
   // Provider rows are named by their task; the worker type ("Explore") is the other title.
   const workerType = row.kind === "provider" ? resolveRowLabel(row.title) : null;

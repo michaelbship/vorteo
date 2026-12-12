@@ -3,7 +3,6 @@ import {
   AGENT_STATE_WORD_KEYS,
   agentStateFromStatus,
   aggregateSidebarStateBuckets,
-  describedAgentState,
   deriveSidebarStateBucket,
   type SidebarStateBucket,
   STATUS_BUCKET_ORDER,
@@ -118,19 +117,6 @@ describe("agentStateFromStatus", () => {
   it("leaves a status that is not an agent's lifecycle to its own surface", () => {
     expect(agentStateFromStatus("canceled")).toBeNull();
     expect(agentStateFromStatus("future_internal_status")).toBeNull();
-  });
-});
-
-describe("describedAgentState", () => {
-  it("never contradicts a mark that already says something", () => {
-    expect(describedAgentState("needs_input", "running")).toBe("needs_input");
-    expect(describedAgentState("attention", "idle")).toBe("attention");
-  });
-
-  it("describes a quiet mark on a starting agent as working, and on an idle one as quiet", () => {
-    expect(describedAgentState("done", "initializing")).toBe("running");
-    expect(describedAgentState("done", "idle")).toBe("done");
-    expect(describedAgentState(null, "idle")).toBe("done");
   });
 });
 

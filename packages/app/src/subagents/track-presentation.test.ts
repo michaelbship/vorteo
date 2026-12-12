@@ -8,6 +8,7 @@ import {
   buildSubagentRowPresentationData,
   countFinishedSubagents,
   resolveRowLabel,
+  subagentRowState,
 } from "./track-presentation";
 
 function row(
@@ -372,15 +373,17 @@ describe("buildSubagentRowDetails", () => {
     ]);
   });
 
-  it("describes a worker in the words the sidebar uses, with starting counted as working", () => {
+  it("uses the shared label and key state for the mark shown on a managed worker", () => {
+    const starting = row({ id: "s", status: "initializing" });
+    const startingBucket = buildSubagentRowPresentationData(starting).statusBucket;
+    const idle = getStatusBucketLabel("done", i18n.t);
     const working = getStatusBucketLabel("running", i18n.t);
-    expect(buildSubagentRowDetails(i18n.t, row({ id: "s", status: "initializing" }))).toEqual([
-      working,
-    ]);
+
+    expect(startingBucket).toBe("done");
+    expect(subagentRowState(starting)).toBe(startingBucket);
+    expect(buildSubagentRowDetails(i18n.t, starting)).toEqual([idle]);
     expect(buildSubagentRowDetails(i18n.t, row({ id: "r", status: "running" }))).toEqual([working]);
-    expect(buildSubagentRowDetails(i18n.t, row({ id: "i" }))).toEqual([
-      getStatusBucketLabel("done", i18n.t),
-    ]);
+    expect(buildSubagentRowDetails(i18n.t, row({ id: "i" }))).toEqual([idle]);
   });
 
   it("reports an idle worker without usage as idle only", () => {

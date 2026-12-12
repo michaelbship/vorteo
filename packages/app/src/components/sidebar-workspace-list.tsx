@@ -1570,6 +1570,8 @@ function WorkspaceRowInner({
   return (
     <SidebarWorkspaceRowFrame
       workspace={workspace}
+      loading={isArchiving || isCreating}
+      showProjectIcon={Boolean(leadingProjectName)}
       isDragging={isDragging}
       showPinMarker={showPinMarker}
     >

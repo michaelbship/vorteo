@@ -99,19 +99,6 @@ export function agentStateFromStatus(status: string): SidebarStateBucket | null 
   }
 }
 
-/**
- * The state a row is described as when it has both a mark and a lifecycle status. Whatever the
- * mark shows wins, so the word never contradicts it; a quiet mark on an agent that is starting
- * is described as working.
- */
-export function describedAgentState(
-  bucket: SidebarStateBucket | null,
-  status: string,
-): SidebarStateBucket {
-  if (bucket && bucket !== "done") return bucket;
-  return agentStateFromStatus(status) ?? "done";
-}
-
 /** The hover key's entries: every state once, with the one being pointed at marked current. */
 export function statusKeyEntries(
   current: SidebarStatusKeyState,
