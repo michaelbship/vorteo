@@ -20,3 +20,8 @@ export function sidebarToolbarFit(availableWidth: number): number {
   );
   return Math.max(0, Math.min(SIDEBAR_TOOLBAR_OPTIONAL_BUTTONS, buttons - FIXED_BUTTONS));
 }
+
+/** Whether collapse, search and the actions menu fit side by side in `availableWidth`. */
+export function sidebarToolbarFixedControlsFit(availableWidth: number): boolean {
+  return availableWidth - SIDEBAR_TOOLBAR_GROUP_GAP >= FIXED_BUTTONS * SIDEBAR_TOOLBAR_BUTTON_SIZE;
+}

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { sidebarToolbarFit } from "./sidebar-toolbar-fit";
+import { sidebarToolbarFit, sidebarToolbarFixedControlsFit } from "./sidebar-toolbar-fit";
 
 describe("sidebarToolbarFit", () => {
   it("shows every button once six fit with a gap between the groups", () => {
@@ -20,5 +20,13 @@ describe("sidebarToolbarFit", () => {
     expect(sidebarToolbarFit(0)).toBe(0);
     expect(sidebarToolbarFit(2000)).toBe(3);
     expect(sidebarToolbarFit(Infinity)).toBe(3);
+  });
+});
+
+describe("sidebarToolbarFixedControlsFit", () => {
+  it("reports when collapse, search and the menu no longer fit side by side", () => {
+    // Beside a hidden browser title bar's traffic lights, a narrow sidebar has less than this.
+    expect(sidebarToolbarFixedControlsFit(140)).toBe(true);
+    expect(sidebarToolbarFixedControlsFit(139)).toBe(false);
   });
 });
