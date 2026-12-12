@@ -15,6 +15,17 @@ Theme identity includes surfaces and shell textures. The appearance catalog reco
 semantic adapters in `packages/app/src/styles/theme.ts` keep working text,
 status signals and terminal output readable.
 
+Two token groups beyond the palette describe how the chrome looks, so an appearance can change it
+without a mode switch: every component renders the same tree and reads tokens.
+
+- **Shape tokens** (`theme.shape`): panel and control radii, sidebar control, header, split-button
+  and tab heights, tab padding and the gap inside a tab. Each field in `ThemeShape` names exactly
+  what it moves. Every built-in appearance uses `VORTON_SHAPE`. Layout math that cannot live in a
+  stylesheet reads active values with `useThemeDimension()`. Toolbar fit uses the same button size as the rendered controls, including the fixed touch target.
+- **Signal tokens** (`footnote*`, `glyph*`, `artworkFilter`): how loudly diff stats, CI and
+  service footnotes, the merged pull-request glyph, the context meter and project icons speak.
+  Built-in appearances keep them in the text tones and show project icons in grayscale.
+
 Native builds embed the licensed Barlow, Barlow Condensed, Manrope and Space
 Grotesk faces through Expo's font plugin. See the [native font assets](../packages/app/assets/appearance-fonts/README.md)
 for provenance, weight registration and native rebuild requirements. Keep
