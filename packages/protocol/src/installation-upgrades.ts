@@ -196,7 +196,12 @@ export type UpdateMode = z.infer<typeof UpdateModeSchema>;
 export const UpdateChannelSchema = z.enum(["stable", "beta"]);
 export type UpdateChannel = z.infer<typeof UpdateChannelSchema>;
 
+const waitLimit = z.enum(["1h", "6h", "24h", "off"]);
+export type UpgradeWaitLimit = z.infer<typeof waitLimit>;
+
 export const UpdatePolicySchema = z.object({
+  /** Present in status when the coordinator supports bounded waits. */
+  waitLimit: waitLimit.optional(),
   mode: UpdateModeSchema,
   channel: UpdateChannelSchema,
 });
@@ -206,6 +211,7 @@ export const DEFAULT_UPDATE_POLICY: UpdatePolicy = { mode: "manual", channel: "s
 
 /** POST /api/installation/owner/update-policy. Omitted fields keep their value. */
 export const UpdatePolicyChangeSchema = z.strictObject({
+  waitLimit: waitLimit.optional(),
   mode: UpdateModeSchema.optional(),
   channel: UpdateChannelSchema.optional(),
 });
@@ -244,12 +250,21 @@ export const UpdateCheckSchema = z.object({
 export type UpdateCheck = z.infer<typeof UpdateCheckSchema>;
 
 export const InstallationUpgradeSchema = z.object({
+  /** A safe pause before dispatch, retained on timeout to offer recovery. */
+  safeWait: z
+    .object({
+      step: z.enum(["host", "dev", "coordinator"]),
+      reason: z.enum(["work", "snapshot", "revision", "cleanup"]),
+      since: z.string().datetime(),
+    })
+    .optional(),
   id: z.string().uuid(),
   /** Changes on every transition; decisions must name the revision they reviewed. */
   revision: z.string().uuid(),
   release: ReleaseTagSchema,
   /** The commit the tag named when the owner reviewed it. Fetching must match it. */
   sourceCommit: CommitSchema,
+  effectiveCommit: CommitSchema.optional(),
   /** The installed Host source when the upgrade was requested. */
   previousCommit: CommitSchema.nullable(),
   createdAt: z.string().datetime(),
@@ -291,6 +306,7 @@ export const UpgradeStatusSchema = z.object({
   current: z
     .object({
       sourceCommit: CommitSchema,
+      reviewedCommit: CommitSchema.optional(),
       release: ReleaseTagSchema.nullable(),
       /** Set when a source upgrade installed a commit ahead of this release. */
       aheadOf: ReleaseTagSchema.optional(),
@@ -322,7 +338,16 @@ export type UpgradeRequest = z.infer<typeof UpgradeRequestSchema>;
  */
 export const UpgradeDecisionSchema = z.strictObject({
   revision: z.string().uuid(),
-  decision: z.enum(["approve", "approve-after-work", "reject", "cancel", "acknowledge"]),
+  decision: z.enum([
+    "approve",
+    "approve-after-work",
+    "reject",
+    "cancel",
+    "cancel-remaining",
+    "defer-dev",
+    "retry-wait",
+    "acknowledge",
+  ]),
 });
 export type UpgradeDecision = z.infer<typeof UpgradeDecisionSchema>;
 
@@ -360,6 +385,7 @@ export const SourceUpgradeStatusSchema = z.object({
   current: z
     .object({
       sourceCommit: CommitSchema,
+      reviewedCommit: CommitSchema.optional(),
       /** The release the installed commit was installed from or, ahead of a release, contains. */
       lastRelease: ReleaseTagSchema.nullable(),
       /** True when the installed commit came from a source upgrade, ahead of `lastRelease`. */
@@ -393,7 +419,15 @@ export type SourceUpgradeRollbackRequest = z.infer<typeof SourceUpgradeRollbackR
 /** POST /api/installation/owner/source-upgrades/:id/decision. Never approved automatically. */
 export const SourceUpgradeDecisionSchema = z.strictObject({
   revision: z.string().uuid(),
-  decision: z.enum(["approve", "approve-after-work", "reject", "cancel"]),
+  decision: z.enum([
+    "approve",
+    "approve-after-work",
+    "reject",
+    "cancel",
+    "cancel-remaining",
+    "defer-dev",
+    "retry-wait",
+  ]),
 });
 export type SourceUpgradeDecision = z.infer<typeof SourceUpgradeDecisionSchema>;
 
@@ -581,6 +615,7 @@ export type CoordinatorSettingsDecision = z.infer<typeof CoordinatorSettingsDeci
  * and Builds. Older coordinators return 404.
  */
 export const AgentUpdateStatusSchema = z.object({
+  current: UpgradeStatusSchema.shape.current.optional(),
   policy: UpdatePolicySchema,
   check: UpdateCheckSchema,
   /** The upgrade waiting for approval or running, without coordinator-private state. */

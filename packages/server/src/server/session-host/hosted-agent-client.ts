@@ -24,7 +24,10 @@ import {
   type HostedSessionLoss,
   type HostedSessionLossReason,
 } from "./hosted-agent-session.js";
-import type { FactoryManagedCodexAccount } from "../agent/providers/codex/factory-boundary.js";
+import type {
+  FactoryBuilderSession,
+  FactoryManagedCodexAccount,
+} from "../agent/providers/codex/factory-boundary.js";
 import type { ResolveFactoryManagedCodexAccount } from "../agent/provider-registry.js";
 import { FactoryManagedCodexBindingSchema, type FactoryManagedCodexBinding } from "./protocol.js";
 import type { HostedOpenRequest } from "./session-contract.js";
@@ -169,19 +172,24 @@ export function createHostedAgentClient(input: {
   routing: HostedSessionRouting;
   /** The derived provider this client was built for, so the host builds the same one. */
   customProvider?: { id: string; label: string; extends: string };
-  factoryManagedAccount?(): Promise<FactoryManagedCodexAccount | null>;
+  factoryManagedAccount?(
+    builder?: FactoryBuilderSession,
+  ): Promise<FactoryManagedCodexAccount | null>;
 }): AgentClient {
   const { inner, routing } = input;
   const logger = routing.logger.child({ module: "session-host", provider: inner.provider });
 
   async function managedBinding(
+    agentId: string,
     config: AgentSessionConfig,
     client?: SessionHostClient,
   ): Promise<FactoryManagedCodexBinding | undefined> {
     if (config.factoryCodexBoundary === undefined) return undefined;
     if (client && client.factoryManagedCodex !== true)
       throw new Error("The session host does not support confined Codex accounts.");
-    const account = await input.factoryManagedAccount?.();
+    const builder =
+      config.factoryCodexBoundary === "checkout-write" ? { agentId, cwd: config.cwd } : undefined;
+    const account = await input.factoryManagedAccount?.(builder);
     const parsed = FactoryManagedCodexBindingSchema.safeParse({
       ...account,
       boundary: config.factoryCodexBoundary,
@@ -236,7 +244,7 @@ export function createHostedAgentClient(input: {
       const client = await routing.connector.connect({ force: true });
       if (!client) throw new HostedReattachPendingError("The session host is not answering yet.");
       if (expectedHost && client.host.id !== expectedHost) return null;
-      const factoryManagedCodex = await managedBinding(config, client);
+      const factoryManagedCodex = await managedBinding(agentId, config, client);
       const attach = (seq: number | null) =>
         client.attach({
           sessionId: agentId,
@@ -310,7 +318,7 @@ export function createHostedAgentClient(input: {
     requirePrivateAcceptance?: true;
   }): Promise<HostedAgentSession | null> {
     const { client, agentId, requirePrivateAcceptance } = params;
-    const factoryManagedCodex = await managedBinding(params.config, client);
+    const factoryManagedCodex = await managedBinding(params.agentId, params.config, client);
     const attach = (afterSeq: number | null) =>
       client.attach({
         sessionId: agentId,
@@ -482,7 +490,7 @@ export function createHostedAgentClient(input: {
     }
     const existingPoolSession = await attachBeforeUnsupportedPoolOpen(client, params);
     if (existingPoolSession) return existingPoolSession;
-    const factoryManagedCodex = await managedBinding(params.config, client);
+    const factoryManagedCodex = await managedBinding(params.agentId, params.config, client);
     const request = factoryManagedCodex
       ? {
           ...params.request,
@@ -584,7 +592,7 @@ export function createHostedAgentClient(input: {
       config.factoryCodexBoundary === undefined
     )
       return null;
-    const factoryManagedCodex = await managedBinding(config);
+    const factoryManagedCodex = await managedBinding(agentId, config);
     if (!isDeepStrictEqual(adoption.factoryManagedCodex, factoryManagedCodex))
       throw new Error("The hosted Factory account binding changed before adoption.");
     const verified = await hasPrivateAttachment(

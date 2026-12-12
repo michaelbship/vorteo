@@ -119,7 +119,10 @@ test.describe("New workspace entry points", () => {
       await expect(
         page
           .getByTestId("new-workspace-profile-selector")
-          .locator('[data-testid^="preset-environment-"][role="button"]'),
+          .locator(
+            '[data-testid^="preset-environment-"]:not([data-testid="preset-environment-card"])',
+          )
+          .getByRole("button"),
       ).toHaveCount(1);
     } finally {
       await seeded.cleanup();

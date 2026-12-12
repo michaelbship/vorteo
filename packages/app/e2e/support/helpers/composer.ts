@@ -523,7 +523,8 @@ export async function expectNoCollapsedVisibleComposer(page: Page): Promise<void
     return Reflect.get(window, "__composerGeometryFrames") as { input: number; root: number }[];
   });
   expect(frames.length).toBeGreaterThan(0);
-  expect(frames.filter((frame) => frame.root < 42 || frame.input < 42)).toEqual([]);
+  // Compact single-line mobile composers intentionally start their textarea at 28px inside a >=42px card.
+  expect(frames.filter((frame) => frame.root < 42 || frame.input < 28)).toEqual([]);
 }
 
 /** Exercise the quick-return race before a hidden pane gets a rendering frame. */

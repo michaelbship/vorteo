@@ -1,7 +1,12 @@
 import { hostReleaseCleanupDeleting } from "./host-release-retention.js";
 
 /** Operations that restart the coordinator process. */
-export type CoordinatorRestart = "upgrade" | "follow" | "settings" | "custom-domain";
+export type CoordinatorRestart =
+  | "upgrade"
+  | "follow"
+  | "settings"
+  | "custom-domain"
+  | "dev-environment";
 
 /** Synchronous views of every lifecycle job a coordinator restart must not interrupt. */
 export interface CoordinatorRestartState {
@@ -9,6 +14,7 @@ export interface CoordinatorRestartState {
   followDispatching(): boolean;
   settingsDispatching(): boolean;
   customDomainRunning(): boolean;
+  devEnvironmentChanging?(): boolean;
   /** A Host restart or source update job that is approved or running. */
   hostJobBusy(): boolean;
   /** A bootstrap coordinator request that is open. */
@@ -50,6 +56,8 @@ export function coordinatorRestartBlocker(
     return "Wait for the coordinator settings change to finish.";
   if (self !== "custom-domain" && state.customDomainRunning())
     return "Wait for the custom domain change to finish.";
+  if (self !== "dev-environment" && state.devEnvironmentChanging?.())
+    return "Wait for the Dev environment change to finish.";
   if (self === "upgrade") return null;
   if (state.hostJobBusy()) return "Wait for the approved Host restart or update to finish.";
   if (state.coordinatorRequestOpen()) return "Wait for the open coordinator request to finish.";

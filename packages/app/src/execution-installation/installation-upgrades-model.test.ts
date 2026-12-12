@@ -9,6 +9,7 @@ import type {
 } from "@getpaseo/protocol/installation-upgrades";
 import {
   activeUpgrade,
+  canRetryUpgradeWait,
   coordinatorFollowView,
   DELEGATION_VISIBLE_POLL_MS,
   installationChangesPollMs,
@@ -243,11 +244,49 @@ describe("release upgrades", () => {
     );
     expect(pendingUpgradeDecisions(status)).toEqual(["approve-after-work", "approve", "reject"]);
     expect(pendingUpgradeDecisions(upgrades([]))).toEqual(["approve", "reject"]);
-    // An upgrade waiting for current work offers only Install now.
+    // Older coordinators only support installing now.
     const waiting = {
       ...upgrade("running", "2026-10-30T00:00:00.000Z"),
       restart: "after-work" as const,
     };
+    const paused = {
+      ...waiting,
+      safeWait: { step: "dev", reason: "work", since: waiting.createdAt },
+    } as const;
+    expect(upgradeDecisions(status, paused)).toEqual(["defer-dev", "cancel-remaining", "approve"]);
+    expect(
+      upgradeDecisions(status, { ...paused, safeWait: { ...paused.safeWait, step: "host" } }),
+    ).toEqual(["cancel-remaining", "approve"]);
+    const expired = { ...paused, status: "failed", effectiveCommit: "b".repeat(40) } as const;
+    const history = { ...status, upgrades: [expired] };
+    expect(upgradeDecisions(history, expired)).toEqual(["retry-wait"]);
+    expect(upgradeDecisions({ ...history, current: null }, expired)).toEqual([]);
+    const changed = { ...status.current!, sourceCommit: "c".repeat(40) };
+    expect(upgradeDecisions({ ...history, current: changed }, expired)).toEqual([]);
+    const rollback = {
+      ...upgrade("succeeded", waiting.createdAt),
+      id: "other",
+      steps: [{ name: "host", status: "succeeded", detail: "" } as const],
+    };
+    expect(upgradeDecisions(upgrades([rollback, expired]), expired)).toEqual([]);
+    const source = {
+      ...expired,
+      kind: "source-upgrade",
+      reason: "Update",
+      requestedBy: "Owner",
+      lastRelease: null,
+    } as const;
+    const sources = {
+      available: true,
+      detail: "",
+      upgrades: [source],
+      current: { ...changed, lastRelease: null, ahead: true },
+      rollback: { available: false, detail: "" },
+    };
+    expect(canRetryUpgradeWait(sources, source)).toBe(false);
+    sources.current.sourceCommit = source.effectiveCommit;
+    expect(canRetryUpgradeWait(sources, source)).toBe(true);
+    expect(installationUpdateEntry({ ...status, upgrades: [expired] })?.kind).toBe("notice");
     expect(upgradeDecisions(status, waiting)).toEqual(["approve"]);
     expect(upgradeDecisions(status, { ...waiting, restart: "now" as const })).toEqual([]);
   });

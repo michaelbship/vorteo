@@ -8,6 +8,8 @@ import { settingsStyles } from "@/styles/settings";
 import { confirmDialog } from "@/utils/confirm-dialog";
 import { toErrorMessage } from "@/utils/error-messages";
 import { useVortonTouch } from "@/vorton-touch";
+import { canRetryUpgradeWait } from "./installation-upgrades-model";
+import { confirmWaitAction } from "./installation-upgrade-card";
 import type { InstallationClient } from "./client";
 import { useSourceUpgradeActions, useSourceUpgrades } from "./use-installation-upgrades";
 
@@ -32,9 +34,11 @@ const RECENT_MS = 24 * 60 * 60_000;
  * grant approved says when it starts; Cancel stops it until it is running.
  */
 export function SourceUpgradesCard({ client }: { client: InstallationClient | null }) {
-  const upgrades = (useSourceUpgrades(client).data?.upgrades ?? []).filter(
+  const status = useSourceUpgrades(client).data;
+  const upgrades = (status?.upgrades ?? []).filter(
     (upgrade) =>
       ["pending", "approved", "running"].includes(upgrade.status) ||
+      canRetryUpgradeWait(status, upgrade) ||
       Date.now() - Date.parse(upgrade.createdAt) < RECENT_MS,
   );
   if (!client || upgrades.length === 0) return null;
@@ -46,6 +50,7 @@ export function SourceUpgradesCard({ client }: { client: InstallationClient | nu
           key={`${upgrade.id}:${upgrade.revision}`}
           client={client}
           upgrade={upgrade}
+          canRetry={canRetryUpgradeWait(status, upgrade)}
         />
       ))}
     </View>
@@ -55,9 +60,11 @@ export function SourceUpgradesCard({ client }: { client: InstallationClient | nu
 function SourceUpgradeRow({
   client,
   upgrade,
+  canRetry,
 }: {
   client: InstallationClient;
   upgrade: SourceUpgrade;
+  canRetry: boolean;
 }) {
   const controlSize = useVortonTouch() ? "md" : "sm";
   const decide = useSourceUpgradeActions(client);
@@ -79,6 +86,19 @@ function SourceUpgradeRow({
     () => decide.mutate({ upgrade, decision: "cancel" }),
     [decide, upgrade],
   );
+  const stop = useCallback(
+    async (decision: "cancel-remaining" | "defer-dev") => {
+      if (await confirmWaitAction(decision)) decide.mutate({ upgrade, decision });
+    },
+    [decide, upgrade],
+  );
+  const stopRemaining = useCallback(() => void stop("cancel-remaining"), [stop]);
+  const deferDev = useCallback(() => void stop("defer-dev"), [stop]);
+  const retry = useCallback(
+    () => decide.mutate({ upgrade, decision: "retry-wait" }),
+    [decide, upgrade],
+  );
+  const paused = upgrade.status === "running" && upgrade.safeWait;
   const pending = upgrade.status === "pending";
   const canCancel = pending || upgrade.status === "approved";
   return (
@@ -97,7 +117,12 @@ function SourceUpgradeRow({
         {upgrade.reason} Requested by {upgrade.requestedBy}.
       </Text>
       <Text style={styles.text}>{upgrade.detail}</Text>
-      {pending || canCancel ? (
+      {paused ? (
+        <Text style={styles.text}>
+          {upgrade.steps.find((step) => step.status === "running")?.detail}
+        </Text>
+      ) : null}
+      {pending || canCancel || paused || canRetry ? (
         <View style={styles.actions}>
           {pending ? (
             <Button
@@ -119,6 +144,31 @@ function SourceUpgradeRow({
               testID="source-upgrade-reject"
             >
               Reject
+            </Button>
+          ) : null}
+          {paused && paused.step === "dev" ? (
+            <Button
+              variant="outline"
+              size={controlSize}
+              onPress={deferDev}
+              disabled={decide.isPending}
+            >
+              Defer Dev
+            </Button>
+          ) : null}
+          {paused ? (
+            <Button
+              variant="outline"
+              size={controlSize}
+              onPress={stopRemaining}
+              disabled={decide.isPending}
+            >
+              Cancel remaining steps
+            </Button>
+          ) : null}
+          {canRetry ? (
+            <Button size={controlSize} onPress={retry} disabled={decide.isPending}>
+              Retry
             </Button>
           ) : null}
           {canCancel ? (

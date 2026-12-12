@@ -101,6 +101,7 @@ vi.mock("@/components/adaptive-modal-sheet", () => ({
 }));
 vi.mock("@/components/ui/action-footer", () => ({
   ActionFooter: ({ children }: React.PropsWithChildren) => <div>{children}</div>,
+  ActionFooterLeading: ({ children }: React.PropsWithChildren) => <div>{children}</div>,
 }));
 vi.mock("@/components/ui/form-field", () => ({
   FormTextInput: ({

@@ -1,6 +1,8 @@
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { constants } from "node:fs";
 import { access, lstat, mkdir, mkdtemp, open, realpath, rmdir, stat } from "node:fs/promises";
-import { isAbsolute, join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import { z } from "zod";
 import type { BuilderPublicationOptions } from "./builder-runtime.js";
 
@@ -19,12 +21,86 @@ const managedProvision = z.strictObject({
   repository: provision.shape.repository,
   provider: z.literal("codex"),
   path: provision.shape.codexPath,
+  builderPath: provision.shape.codexPath.optional(),
 });
 
 /** Trusted by the daemon launcher, never accepted from a repository or an RPC caller. */
 export interface ManagedPublisherHost {
   environment: "host" | "container";
   serverId: string;
+}
+
+async function readManagedProvision(
+  paseoHome: string,
+  serverId: string,
+  projectId: string,
+  repository: string,
+  uid: number,
+) {
+  const fileProject = projectKey.parse(projectId);
+  if (!isAbsolute(paseoHome)) throw new Error("Host publication requires an absolute daemon home.");
+  const home = await realpath(paseoHome).catch(absent);
+  if (!home) return undefined;
+  await requireDirectory(home, uid, 0o077);
+  const factory = join(home, "factory");
+  if (!(await lstat(factory).catch(absent))) return undefined;
+  await requireDirectory(factory, uid, 0o022);
+  const descriptors = join(factory, "lean-host-publishers");
+  if (!(await lstat(descriptors).catch(absent))) return undefined;
+  await requireDirectory(descriptors, uid, 0o077);
+  const file = join(descriptors, `${fileProject}.codex.json`);
+  const config = await readProvision(file, uid, managedProvision).catch(absent);
+  if (
+    !config ||
+    config.projectId !== projectId ||
+    config.repository.toLowerCase() !== repository.toLowerCase() ||
+    config.serverId !== serverId
+  )
+    return undefined;
+  return { factory, file, config };
+}
+
+/** Only the explicit Builder setting can select a session executable. The upload
+ * helper can have a different purpose and is never an implicit session command. */
+export async function readManagedBuilderExecutable(
+  paseoHome: string,
+  serverId: string,
+  projectId: string,
+  repository: string,
+) {
+  const uid = process.getuid?.();
+  if (process.platform !== "darwin" || uid === undefined) return null;
+  const provisioned = await readManagedProvision(paseoHome, serverId, projectId, repository, uid);
+  const binary = provisioned?.config.builderPath;
+  if (!binary) return null;
+  if ((await realpath(binary)) !== binary)
+    throw new Error("The provisioned Factory Builder executable moved.");
+  for (let current = binary; ; current = dirname(current)) {
+    const info = await lstat(current);
+    const expected = current === binary ? info.isFile() : info.isDirectory();
+    if (!expected || (info.uid !== 0 && info.uid !== uid) || info.mode & 0o022)
+      throw new Error(
+        "The provisioned Factory Builder executable has unsafe ownership or permissions.",
+      );
+    if (dirname(current) === current) break;
+  }
+  await access(binary, constants.X_OK);
+  // A script or another team's binary must never see the managed account home.
+  await promisify(execFile)(
+    "/usr/bin/codesign",
+    [
+      "--verify",
+      "--strict",
+      '-R=anchor apple generic and identifier "codex" and certificate leaf[subject.OU] = "2DC432GLL2"',
+      binary,
+    ],
+    { timeout: 15000 },
+  ).catch((cause: unknown) => {
+    throw new Error("The provisioned Builder executable needs a valid OpenAI Codex signature.", {
+      cause,
+    });
+  });
+  return binary;
 }
 
 /**
@@ -54,27 +130,15 @@ export function createManagedHostBuilderPublication(input: {
         provider !== "codex"
       )
         return undefined;
-      const fileProject = projectKey.parse(projectId);
-      if (!isAbsolute(input.paseoHome))
-        throw new Error("Host publication requires an absolute daemon home.");
-      const home = await realpath(input.paseoHome).catch(absent);
-      if (!home) return undefined;
-      await requireDirectory(home, uid, 0o077);
-      const factory = join(home, "factory");
-      if (!(await lstat(factory).catch(absent))) return undefined;
-      await requireDirectory(factory, uid, 0o022);
-      const descriptors = join(factory, "lean-host-publishers");
-      if (!(await lstat(descriptors).catch(absent))) return undefined;
-      await requireDirectory(descriptors, uid, 0o077);
-      const file = join(descriptors, `${fileProject}.codex.json`);
-      const config = await readProvision(file, uid, managedProvision).catch(absent);
-      if (
-        !config ||
-        config.projectId !== projectId ||
-        config.repository.toLowerCase() !== repository.toLowerCase() ||
-        config.serverId !== input.identity.serverId
-      )
-        return undefined;
+      const provisioned = await readManagedProvision(
+        input.paseoHome,
+        input.identity.serverId,
+        projectId,
+        repository,
+        uid,
+      );
+      if (!provisioned) return undefined;
+      const { factory, file, config } = provisioned;
       if (closed) return undefined;
       const key = JSON.stringify(config);
       let publisher = cache.get(key);

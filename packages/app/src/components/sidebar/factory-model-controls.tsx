@@ -39,7 +39,9 @@ export function FactoryModelControls(target: Target) {
     );
   return (
     <View style={textStyles.pickers}>
-      {target.stages && state.data.workers.plannerProfileId !== undefined ? (
+      {target.stages &&
+      state.data.mode !== "lean" &&
+      state.data.workers.plannerProfileId !== undefined ? (
         <ModelPicker
           target={target}
           state={state.data}
@@ -59,7 +61,7 @@ export function FactoryModelControls(target: Target) {
         field="reviewerProfileId"
         label={t(target.stages ? "projectFactory.review" : "projectFactory.reviewerModel")}
       />
-      {target.stages && state.data.workers.issueAgents ? (
+      {target.stages && state.data.mode !== "lean" && state.data.workers.issueAgents ? (
         <IssueAgentsPicker target={target} state={state.data} />
       ) : null}
     </View>

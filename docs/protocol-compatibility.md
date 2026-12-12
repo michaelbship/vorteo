@@ -377,6 +377,24 @@ update message for older standalone daemons. Sidebar patches merge individual pr
 maps, while concurrent changes to the same field use the last accepted write. Initialization
 only fills an absent shared state; reconnecting never replaces it with an old device cache.
 
+`server_info.features.sidebarStateEvents` advertises explicit `sidebar.state.changed` push
+subscriptions, and `server_info.features.sidebarStateConditionalRead` advertises optional
+`ifNoneMatchRevision` on `sidebar.state.read.request` with optional `notModified: true` on
+the response. Clients omit `ifNoneMatchRevision` and refuse `sidebar.state.changed`
+subscriptions before transmission on older daemons that do not advertise these flags, keeping
+a tagged polling fallback (`COMPAT(sidebarStateEvents)`). Older clients never subscribe to
+`sidebar.state.changed` and never receive it unsolicited because `legacyWantsEvent` returns
+`false`.
+
+## Schedule change events
+
+`server_info.features.scheduleEvents` advertises explicit `schedule.changed` push
+subscriptions emitted on persisted schedule mutations (`upsert` and `delete`). The SDK
+refuses `schedule.changed` subscriptions before transmission when the host does not advertise
+the flag, and the app falls back to 15-second polling (`COMPAT(scheduleEvents)`). Older
+clients never subscribe to `schedule.changed` and never receive it unsolicited because
+`legacyWantsEvent` returns `false`. Outbound delivery stays gated on `automation.manage`.
+
 ## Sidebar folders
 
 `server_info.features.sidebarFolders` advertises that the sidebar authority stores folders. The
@@ -508,3 +526,7 @@ In Dev, the broker channel is in the container's home and agent-writable, so the
 Coordinators from #639 serve two owner-session routes: `POST /api/installation/owner/health-dismissals/query` lists the owner's dismissals of failed maintenance records, and `POST /api/installation/owner/health-dismissals` records one for a failed preview broker, preview monitor, native helper, session host, service maintenance or restart record. Dismissals live beside the records because the job schemas are strict, so a new field on a job would fail older interfaces reading a newer coordinator. Older coordinators answer 404, which the interface reads as "Dismiss is unavailable" and stops asking for a minute; `COMPAT(healthDismissals)` marks that read. Readers take `queue` as a string, so a newer coordinator's queues do not break an older interface. The write is owner-only: front-door.ts lists it under the owner-only operation `health-dismissal`, so no agent door or maintenance grant reaches it.
 
 The same coordinators accept the existing `acknowledge` upgrade decision for any failed upgrade, not only a finished automatic one, and report optional `acknowledgesFailures: true` on the upgrade status. The status schema is not strict and is read tolerantly, so older interfaces ignore the flag. Interfaces offer Dismiss on a failed upgrade that was not automatic only when the flag is present; `COMPAT(acknowledgesFailures)` marks that check.
+
+## Question option media and Artifacts v2
+
+Daemons advertise `features.agentQuestionMedia`, `features.agentQuestionDismiss`, and `features.artifactsV2`. `QuestionOption` gains an optional `media` array (`id`, `caption`, `mimeType`) served from `/api/previews/question-media/:mediaId`; older clients ignore the optional array, and newer clients accept options without it. Clients send `agent.questions.withdraw.request` (and receive `agent.questions.withdraw.response`) to let the owner delete an open question without delivering an answer only when `features.agentQuestionDismiss === true`, so older daemons never receive the unknown message type. `PreviewVersion` gains an optional `description` field; older clients ignore it. Clients send `previews.list.request` with `scope: "globalLiveUrls"` and `previews.action.request` with `kind: "removeLineage"` or `kind: "clear"` only when `features.artifactsV2 === true`, so older daemons never receive unknown request fields or action variants. Existing `previews.*` routes and `publish_preview` / `get_preview_feedback` tools remain wire-compatible.

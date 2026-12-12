@@ -4,6 +4,7 @@ import {
   computeCanStartDictation,
   type MessageInputEnterContext,
   resolveComposerSurfacePresentation,
+  shouldKeepDraftVisibleDuringOverlay,
   resolveComposerSurfaceText,
   resolveGlyphRailOffset,
   resolveMessageInputEnterAction,
@@ -52,9 +53,10 @@ function createDictationKeyboard({
 }
 
 describe("composer surface presentation", () => {
-  it("shows only the input when no voice overlay is active", () => {
+  it("shows only the input and toolbar when no voice overlay is active", () => {
     expect(resolveComposerSurfacePresentation(false)).toEqual({
       input: { opacity: 1, pointerEvents: "auto" },
+      toolbar: { opacity: 1, pointerEvents: "auto" },
       overlay: { opacity: 0, pointerEvents: "none" },
     });
   });
@@ -62,8 +64,47 @@ describe("composer surface presentation", () => {
   it("shows only the voice overlay while voice UI is active", () => {
     expect(resolveComposerSurfacePresentation(true)).toEqual({
       input: { opacity: 0, pointerEvents: "none" },
+      toolbar: { opacity: 0, pointerEvents: "none" },
       overlay: { opacity: 1, pointerEvents: "auto" },
     });
+  });
+
+  it("keeps the draft surface visible above the voice overlay while hiding the toolbar when requested", () => {
+    expect(resolveComposerSurfacePresentation(true, { keepDraftVisible: true })).toEqual({
+      input: { opacity: 1, pointerEvents: "none" },
+      toolbar: { opacity: 0, pointerEvents: "none" },
+      overlay: { opacity: 1, pointerEvents: "auto" },
+    });
+  });
+
+  it("keeps draft visible only for mobile non-fullscreen dictation with existing text or attachments", () => {
+    expect(
+      shouldKeepDraftVisibleDuringOverlay({
+        mobileComposerEnabled: true,
+        showDictationOverlay: true,
+        isFullscreen: false,
+        hasLiveText: true,
+        attachmentCount: 0,
+      }),
+    ).toBe(true);
+    expect(
+      shouldKeepDraftVisibleDuringOverlay({
+        mobileComposerEnabled: true,
+        showDictationOverlay: true,
+        isFullscreen: false,
+        hasLiveText: false,
+        attachmentCount: 0,
+      }),
+    ).toBe(false);
+    expect(
+      shouldKeepDraftVisibleDuringOverlay({
+        mobileComposerEnabled: false,
+        showDictationOverlay: true,
+        isFullscreen: false,
+        hasLiveText: true,
+        attachmentCount: 0,
+      }),
+    ).toBe(false);
   });
 });
 
