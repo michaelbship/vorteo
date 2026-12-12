@@ -63,7 +63,12 @@ import { InMemoryAgentTimelineStore } from "./agent-timeline-store.js";
 
 import { limitAgentTimelineItemContent } from "./agent-timeline-content.js";
 
-import { toAgentPayload } from "./agent-projections.js";
+import {
+  buildStoredAgentPayload,
+  projectAgentSnapshotSummary,
+  toAgentPayload,
+} from "./agent-projections.js";
+import { importSessionFromPersistence } from "./provider-session-import.js";
 
 import { projectTimelineRows } from "./timeline-projection.js";
 
@@ -102,6 +107,7 @@ import type {
   ImportProviderSessionInput,
   ImportProviderSessionContext,
   ResolveAgentDefaultModeInput,
+  ConversationSettingsReading,
 } from "./agent-sdk-types.js";
 
 import type { PaseoToolCatalog } from "./tools/types.js";
@@ -7579,6 +7585,141 @@ test("resumeAgentFromPersistence keeps metadata config, applies overrides, and p
       PASEO_AGENT_CWD: workdir,
     },
   });
+});
+
+test("importProviderSession continues on the conversation's advertised model and level, else marks the default", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-import-settings-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const readings: Record<string, ConversationSettingsReading | null> = {
+    "thread-known": { modelIds: ["gpt-5.2-codex"], thinkingOptionId: "high" },
+    "thread-dated": { modelIds: ["gpt-5.2-codex-20251201"], thinkingOptionId: "medium" },
+    "thread-retired": { modelIds: ["gpt-4-retired"], thinkingOptionId: "medium" },
+    "thread-unknown": null,
+  };
+  const levels = (ids: string[]) => ids.map((id) => ({ id, label: id }));
+  let catalogReads = 0;
+
+  class SettingsClient extends TestAgentClient {
+    override async fetchCatalog() {
+      const firstRead = ++catalogReads === 1;
+      return {
+        models: [
+          {
+            provider: this.provider,
+            id: "gpt-5.4",
+            label: "GPT-5.4",
+            isDefault: firstRead,
+            thinkingOptions: levels(["low", "medium", "high"]),
+          },
+          {
+            provider: this.provider,
+            id: "gpt-5.2-codex",
+            label: "GPT-5.2 Codex",
+            isDefault: !firstRead,
+            thinkingOptions: levels(["low", "high"]),
+          },
+        ],
+        modes: [],
+      };
+    }
+
+    async readConversationSettings(input: { providerHandleId: string }) {
+      return readings[input.providerHandleId] ?? null;
+    }
+
+    async importSession(input: ImportProviderSessionInput, context: ImportProviderSessionContext) {
+      return importSessionFromPersistence({
+        provider: "codex",
+        request: input,
+        context,
+        resumeSession: this.resumeSession.bind(this),
+        readSettings: () => this.readConversationSettings(input),
+        persistence: {
+          provider: "codex",
+          sessionId: input.providerHandleId,
+          metadata: { systemPrompt: "Synthetic imported system prompt" },
+        },
+      });
+    }
+  }
+
+  const client = new SettingsClient();
+  const manager = new AgentManager({
+    clients: { codex: client },
+    registry: storage,
+    logger,
+  });
+  const cases = [
+    {
+      handle: "thread-known",
+      model: "gpt-5.2-codex",
+      thinkingOptionId: "high",
+      defaultModelId: undefined,
+    },
+    {
+      handle: "thread-dated",
+      model: "gpt-5.2-codex",
+      thinkingOptionId: null,
+      defaultModelId: undefined,
+    },
+    {
+      handle: "thread-retired",
+      model: "gpt-5.4",
+      thinkingOptionId: "medium",
+      defaultModelId: "gpt-5.4",
+    },
+    {
+      handle: "thread-unknown",
+      model: "gpt-5.4",
+      thinkingOptionId: null,
+      defaultModelId: "gpt-5.4",
+    },
+  ];
+
+  for (const { handle, ...settings } of cases) {
+    catalogReads = 0;
+    const agent = await manager.importProviderSession({
+      provider: "codex",
+      providerHandleId: handle,
+      cwd: workdir,
+      workspaceId: "ws-imported-settings",
+    });
+    const live = toAgentPayload(agent);
+    expect(live).toMatchObject({
+      model: settings.model,
+      thinkingOptionId: settings.thinkingOptionId,
+    });
+    expect(live.defaultModelId).toBe(settings.defaultModelId);
+    expect(catalogReads).toBe(1);
+    const launch = client.resumeOverrides.at(-1);
+    expect(launch?.model).toBe(settings.model);
+    expect(launch?.thinkingOptionId).toBe(settings.thinkingOptionId ?? undefined);
+
+    const record = await storage.get(agent.id);
+    if (!record) throw new Error("Imported settings were not saved");
+    const saved = buildStoredAgentPayload(record, ["codex"]);
+    const reloaded = await manager.reloadAgentSession(agent.id);
+    const reloadedSnapshot = toAgentPayload(reloaded);
+    expect(client.resumeOverrides.at(-1)).toMatchObject({ model: settings.model });
+    for (const snapshot of [live, saved, reloadedSnapshot]) {
+      expect(snapshot.model).toBe(settings.model);
+      expect(snapshot.thinkingOptionId).toBe(settings.thinkingOptionId);
+      expect(snapshot.defaultModelId).toBe(settings.defaultModelId);
+      expect(snapshot.persistence?.metadata?.systemPrompt).toBeUndefined();
+      const summary = projectAgentSnapshotSummary({
+        ...snapshot,
+        persistence: {
+          provider: "codex",
+          sessionId: handle,
+          metadata: { systemPrompt: "Synthetic imported system prompt" },
+        },
+      });
+      expect(summary.model).toBe(settings.model);
+      expect(summary.thinkingOptionId).toBe(settings.thinkingOptionId);
+      expect(summary.defaultModelId).toBe(settings.defaultModelId);
+      expect(summary.persistence?.metadata?.systemPrompt).toBeUndefined();
+    }
+  }
 });
 
 test("importProviderSession imports the selected session without listing and publishes ready state", async () => {

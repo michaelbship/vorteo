@@ -145,6 +145,7 @@ import {
   type ImportableProviderSession,
   type ListImportableSessionsOptions,
   type UsageLimitReport,
+  type AgentModelDefinition,
 } from "./agent-sdk-types.js";
 import type { AgentUsageLimitResumeAction, UsageLimitHold } from "@getpaseo/protocol/usage-limit";
 import {
@@ -154,6 +155,7 @@ import {
 } from "./usage-limit/account-quota-gate.js";
 import { usageLimitContinuationText } from "./usage-limit/resume-service.js";
 import { buildArchivedAgentRecord, type ArchivedStoredAgentRecord } from "./agent-archive.js";
+import { advertisedConversationSettings } from "./imported-conversation-settings.js";
 import { restoreStoredUsage, toStoredAgentRecord } from "./agent-projections.js";
 import type {
   StoredAgentRecord,
@@ -510,6 +512,7 @@ function buildStoredAgentConfig(record: StoredAgentRecord): AgentSessionConfig {
   if (record.config.toolAccess === "none") config.toolAccess = "none";
   config.factoryCodexBoundary = record.config.factoryCodexBoundary;
   config.factoryReviewHead = record.config.factoryReviewHead;
+  config.defaultModelId = record.config.defaultModelId;
   return stripInternalPaseoMcpServer(config);
 }
 
@@ -5055,12 +5058,16 @@ export class AgentManager {
       throw new Error(`Provider '${input.provider}' does not support importing sessions`);
     }
 
+    const models = await this.readWorkspaceModelCatalog(client, input.cwd);
+    const fallbackModelId = (models.find((model) => model.isDefault) ?? models[0])?.id;
     const { storedConfig, launchConfig, paseoToolPolicy } = await this.prepareSessionConfig(
       {
         provider: input.provider,
         cwd: input.cwd,
+        model: fallbackModelId,
       },
       resolvedAgentId,
+      { resolveDefaultModel: false },
     );
     this.paseoToolPolicies.set(resolvedAgentId, paseoToolPolicy);
     const launchContext = await this.buildLaunchContext(
@@ -5082,13 +5089,22 @@ export class AgentManager {
         providerHandleId: input.providerHandleId,
         cwd: input.cwd,
       },
-      { config: providerLaunchConfig, storedConfig, launchContext },
+      {
+        config: providerLaunchConfig,
+        storedConfig,
+        launchContext,
+        // The provider reads the conversation's own model and level after its private-session
+        // check; only what the catalog advertises is applied.
+        resolveConversationSettings: (reading) =>
+          advertisedConversationSettings({ reading, models, fallbackModelId }),
+      },
     );
     await this.requireExternalMcpSupport(imported.session, providerLaunchConfig, launchContext);
     let handedToRegistration = false;
     try {
       const importedConfig = await this.normalizeConfig(
         stripInternalPaseoMcpServer(imported.config),
+        { resolveDefaultModel: imported.conversationSettings === undefined },
       );
       const timelineRows = buildImportedTimelineRows(imported.timeline);
       const initialTitle = resolveImportedAgentTitle(importedConfig, timelineRows);
@@ -11650,22 +11666,26 @@ export class AgentManager {
     }
   }
 
+  private async readWorkspaceModelCatalog(
+    client: AgentClient,
+    cwd: string,
+  ): Promise<AgentModelDefinition[]> {
+    try {
+      const catalog = await client.fetchCatalog({ scope: "workspace", cwd, force: false });
+      return catalog.models;
+    } catch {
+      // Leave model selection to the provider when its catalog cannot be loaded.
+      return [];
+    }
+  }
+
   private async resolveDefaultModelId(config: AgentSessionConfig): Promise<string | undefined> {
     const client = this.clients.get(config.provider);
     if (!client) {
       return undefined;
     }
-    try {
-      const catalog = await client.fetchCatalog({
-        scope: "workspace",
-        cwd: config.cwd,
-        force: false,
-      });
-      return (catalog.models.find((model) => model.isDefault) ?? catalog.models[0])?.id;
-    } catch {
-      // Provider may not support model listing — leave model undefined.
-      return undefined;
-    }
+    const models = await this.readWorkspaceModelCatalog(client, config.cwd);
+    return (models.find((model) => model.isDefault) ?? models[0])?.id;
   }
 
   private assertFactoryProviderOpen(
@@ -11758,6 +11778,7 @@ export class AgentManager {
       env?: Record<string, string>;
       purpose?: AgentResumePurpose;
       workspaceId?: string;
+      resolveDefaultModel?: boolean;
     } = {},
   ): Promise<PreparedSessionConfig> {
     if (config.controllerExecutionId)
@@ -11775,6 +11796,7 @@ export class AgentManager {
     const storedConfig = await this.normalizeConfig(stripInternalPaseoMcpServer(source), {
       env: options.env,
       purpose: options.purpose,
+      resolveDefaultModel: options.resolveDefaultModel,
     });
     if (toolLess) {
       if (options.purpose !== "history") this.assertToolLessProvider(storedConfig.provider);
