@@ -9,6 +9,7 @@
 // agents, ports, routes and data stay where they are; the previous release stays in
 // host/releases, so a rollback only repoints a link. The journal at state/upgrade.json
 // lets a rerun resume at the step that failed.
+import { randomUUID } from "node:crypto";
 import {
   existsSync,
   linkSync,
@@ -589,6 +590,7 @@ async function sourceUpgradeHold(s) {
  * coordinators cannot be told to hold off, so each restart checks again first.
  */
 function assertNoInterfaceUpgrade(s) {
+  assertNoLabUpdate(s);
   const [active] = activeInterfaceUpgrades(s);
   if (active)
     throw new InstallerError(
@@ -600,6 +602,7 @@ function assertNoInterfaceUpgrade(s) {
 
 async function check(s) {
   const { install, context } = s;
+  assertNoLabUpdate(s);
   // Two upgrades at once would fight over the links; the interface's goes first, unless
   // it is stuck, when this upgrade replaces it.
   const active = activeInterfaceUpgrades(s);
@@ -799,6 +802,13 @@ async function switchService(s, { link, service, output, ready, name, between })
     let restored = "";
     if (previous && previous !== target) {
       try {
+        await s.beforeSwitch?.(name);
+        const selected = realpathSync(link);
+        if (selected !== target)
+          throw new Error(
+            `The ${name} release link now selects ${path.basename(selected)} and was left in place.`,
+            { cause: error },
+          );
         pointLink(link, previous);
         // A stop that succeeded before the failure left launchd without the job.
         if (await manager.isRegistered(service)) await manager.restart(service);
@@ -1258,15 +1268,20 @@ async function finish(s) {
           version: plan.to.version,
           release: plan.to.release,
           ...(s.outputs.snapshotId ? { snapshotId: s.outputs.snapshotId } : {}),
+          ...(s.outputs.endedLab ? { endedLab: s.outputs.endedLab } : {}),
           completedAt: context.now().toISOString(),
         },
       ].slice(-20),
     });
   }
+  if (plan.upgrade) reconcileCompletedFollow(s);
   s.journal.complete();
+  const recovery = s.outputs.endedLab
+    ? ` Ended Lab update ${s.outputs.endedLab} while the coordinator was stopped. The installer then upgraded this installation.`
+    : "";
   return {
     message: plan.upgrade
-      ? `Upgraded to ${label(plan.to)}. The previous release stays in ${s.outputs.previousHost ?? path.dirname(plan.release)}.`
+      ? `The Host and coordinator now run ${label(plan.to)}. The previous release stays in ${s.outputs.previousHost ?? path.dirname(plan.release)}.${recovery}`
       : "Saved the settings.",
   };
 }
@@ -1306,11 +1321,8 @@ function interfaceWorkConflict(s, state) {
   )
     return "A custom domain change is in progress.";
   const active = (items, statuses) => (items ?? []).find((item) => statuses.includes(item.status));
-  const lab = active(readJson(path.join(state, "lab-updates", "journal.json"))?.updates, [
-    "approved",
-    "running",
-  ]);
-  if (lab) return `A lab update is ${lab.status}.`;
+  const lab = activeLabUpdate(state);
+  if (lab) return `A lab update is ${lab.job.status}.`;
   // Source upgrades run the interface upgrade's steps from their own journal.
   const source = active(readJson(path.join(state, "source-upgrades", "journal.json"))?.upgrades, [
     "approved",
@@ -1323,6 +1335,165 @@ function interfaceWorkConflict(s, state) {
     "running",
   ]);
   return follow ? `A coordinator update from Installation controls is ${follow.status}.` : null;
+}
+
+function activeLabUpdate(state) {
+  const directory = path.join(state, "lab-updates");
+  const file = path.join(directory, "journal.json");
+  try {
+    const contents = readFileSync(file, "utf8");
+    const journal = JSON.parse(contents);
+    if (journal.version !== 1 || !Array.isArray(journal.updates))
+      throw new Error("Unknown Lab update journal format");
+    const job = journal.updates.find((item) => ["approved", "running"].includes(item.status));
+    return job ? { directory, file, contents, journal, job } : null;
+  } catch (error) {
+    if (error.code === "ENOENT") return null;
+    throw new InstallerError(
+      `The Lab update journal at ${file} could not be verified.`,
+      "Restore a readable copy or use a coordinator that supports this journal, then rerun the installer.",
+      { cause: error },
+    );
+  }
+}
+
+function labUpdateRefusal(job, beforeUpgrade = false) {
+  const step = job.steps?.find((item) => item.status === "running")?.name ?? job.status;
+  const result = beforeUpgrade
+    ? "Host and coordinator were not touched."
+    : "This release switch did not run.";
+  return new InstallerError(
+    `A Lab update (${job.id}) is in progress: ${step}. ${result}`,
+    "Wait for it to finish or cancel it in Installation controls, then rerun the installer to resume.",
+  );
+}
+
+function assertNoLabUpdate(s) {
+  const active = activeLabUpdate(config(s).stateDir);
+  if (active) throw labUpdateRefusal(active.job);
+}
+
+function processExists(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error.code !== "ESRCH";
+  }
+}
+
+async function labWorkRunning(s, { directory, job }) {
+  if (!/^[0-9a-f-]{36}$/i.test(job.id)) throw labUpdateRefusal(job);
+  const work = path.join(directory, job.id);
+  let pid;
+  try {
+    pid = Number(readFileSync(path.join(work, "build.pid"), "utf8"));
+    if (!Number.isInteger(pid) || pid < 2) return true;
+  } catch (error) {
+    if (error.code !== "ENOENT") return true;
+  }
+  if (pid && (processExists(pid) || processExists(-pid))) return true;
+  try {
+    await s.context.run("pgrep", ["-f", `coordinator-handoff-main\\.js .*${regexpEscape(work)}`]);
+    return true;
+  } catch (error) {
+    // A failed probe cannot establish that it is safe to take over.
+    return error.code !== 1;
+  }
+}
+
+/** A stalled Lab job cannot be cancelled through a coordinator that has stopped answering. */
+async function recoverStalledLabUpdate(s, emit) {
+  const active = activeLabUpdate(config(s).stateDir);
+  if (!active) return null;
+  const { file, contents, journal, job } = active;
+  const port = s.install.plan.ports.coordinator;
+  const healthy = await coordinatorHealth(s, port).then(
+    () => true,
+    () => false,
+  );
+  if (healthy) throw labUpdateRefusal(job, true);
+  const cutoff = statSync(file).mtimeMs + SOURCE_UPGRADE_STALE_MS;
+  if (s.context.now().getTime() < cutoff)
+    throw new InstallerError(
+      `A Lab update (${job.id}) is in progress, but the coordinator is not answering.`,
+      `If nothing changes, rerun the installer after ${new Date(cutoff).toISOString()}; it will then end that update and continue.`,
+    );
+  if (await labWorkRunning(s, active)) throw labUpdateRefusal(job);
+  const answered = await waitFor(s, () => coordinatorHealth(s, port), COORDINATOR_READY_MS).then(
+    () => true,
+    () => false,
+  );
+  if (answered || (await labWorkRunning(s, active))) throw labUpdateRefusal(job);
+
+  retireStalledLabRestarts(config(s).stateDir, active);
+  const detail = "Ended by the installer while the coordinator was stopped.";
+  Object.assign(job, {
+    status: "failed",
+    revision: randomUUID(),
+    detail,
+    finishedAt: s.context.now().toISOString(),
+  });
+  for (const step of job.steps ?? [])
+    if (["pending", "running"].includes(step.status))
+      Object.assign(step, { status: "failed", detail });
+  writeJson(file, journal, () => {
+    if (readFileSync(file, "utf8") !== contents) throw labUpdateRefusal(job);
+  });
+  emit({
+    status: "note",
+    message: `Ended Lab update ${job.id}: it had not changed for 10 minutes, nothing was building or switching, and the coordinator was not answering. Continuing the upgrade.`,
+  });
+  return job.id;
+}
+
+function retireStalledLabRestarts(stateDir, active) {
+  const { job } = active;
+  const file = path.join(stateDir, "restart-jobs.json");
+  let contents;
+  try {
+    contents = readFileSync(file, "utf8");
+  } catch (error) {
+    if (error.code === "ENOENT") return;
+    throw error;
+  }
+  const jobs = JSON.parse(contents);
+  const reasons = [`Lab self-update (${job.id}):`, `Lab self-update rollback (${job.id}):`];
+  const pending = jobs.filter(
+    (restart) =>
+      typeof restart.id === "string" &&
+      restart.target === "host" &&
+      ["pending", "approved"].includes(restart.status) &&
+      (restart.id === job.hostRestartId ||
+        restart.id === job.private?.rollbackRestartId ||
+        (restart.requester === "Lab self-update" &&
+          reasons.some((reason) => restart.reason?.startsWith(reason)))),
+  );
+  if (!pending.length) return;
+  // Keep the finish-turns metadata. The replacement coordinator releases terminal holds.
+  for (const restart of pending)
+    Object.assign(restart, {
+      status: "rejected",
+      revision: randomUUID(),
+      detail: "Cancelled when the installer ended the stalled Lab update.",
+    });
+  writeJson(file, jobs, () => {
+    if (
+      readFileSync(active.file, "utf8") !== active.contents ||
+      readFileSync(file, "utf8") !== contents
+    )
+      throw labUpdateRefusal(job);
+  });
+}
+
+function reconcileCompletedFollow(s) {
+  const file = path.join(s.context.root, FOLLOW_JOURNAL);
+  const unfinished = unfinishedFollow(file, s.plan.installationId);
+  if (!unfinished) return;
+  // A verified full upgrade completed both switches, replacing the unfinished follow target.
+  unfinished.completedAt = s.context.now().toISOString();
+  unfinished.supersededBy = s.plan.to.revision;
+  writeJson(file, unfinished);
 }
 
 /** Open owner-reviewed coordinator requests, read with the release's own journal code. */
@@ -1546,13 +1717,22 @@ export const UPGRADE_STEPS = {
  * any other starts afresh, keeping the releases an unfinished one recorded as previous
  * so a rollback still returns to what ran before either.
  */
-function openUpgradeJournal(plan, context) {
+function readUpgradeJournalForPlan(plan) {
   const existing = readJournal(plan.paths.journal);
   if (existing && existing.installationId !== plan.installationId)
     throw new InstallerError(
       `${plan.paths.journal} belongs to installation ${existing.installationId}.`,
       "Pass this installation's folder with --root.",
     );
+  if (existing && !existing.completedAt && Boolean(existing.plan.upgrade) !== plan.upgrade)
+    throw new InstallerError(
+      `An unfinished ${existing.plan.upgrade ? "installation upgrade" : "settings update"} has a different mode from this request.`,
+      "Rerun the original installer operation to finish it first.",
+    );
+  return existing;
+}
+
+function openUpgradeJournal(plan, context, existing) {
   if (
     existing &&
     !existing.completedAt &&
@@ -1671,7 +1851,23 @@ function lockUpgrade(root) {
 }
 
 async function runUpgrade(plan, context, emit, install, installJournal, effectiveConfig) {
-  const journal = openUpgradeJournal(plan, context);
+  const preflight = { plan, context, install: install.data, effectiveConfig };
+  const existing = readUpgradeJournalForPlan(plan);
+  if (!plan.upgrade && plan.steps.includes("upgrade-coordinator")) assertNoLabUpdate(preflight);
+  // Do not create an unfinished installer journal while an active Lab job owns the update.
+  const endedLab = plan.upgrade ? await recoverStalledLabUpdate(preflight, emit) : null;
+  if (plan.upgrade) {
+    const { hostReleaseLink, coordinatorReleaseLink } = install.data.plan.paths;
+    const host = linkedRelease(hostReleaseLink)?.release;
+    const coordinator = linkedRelease(coordinatorReleaseLink)?.release;
+    if (host && coordinator && host !== coordinator)
+      emit({
+        status: "note",
+        message: `Before this upgrade: Host ${path.basename(host)}, coordinator ${path.basename(coordinator)}.`,
+      });
+  }
+  const journal = openUpgradeJournal(plan, context, existing);
+  if (endedLab) journal.output({ endedLab });
   const state = {
     plan: journal.data.plan,
     install: { plan: install.data.plan, outputs: install.data.outputs },
@@ -1681,6 +1877,8 @@ async function runUpgrade(plan, context, emit, install, installJournal, effectiv
     journal,
     outputs: journal.data.outputs,
     manager: createServiceManager(install.data.plan.services.manager, context),
+    // Resumed upgrades skip completed steps. The lock stays held through the last switch.
+    beforeSwitch: () => assertNoLabUpdate(state),
   };
   if (!(await runSteps(state.plan.steps, state, emit, { stopAfter: exitAfterHangup })))
     return false;

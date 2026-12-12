@@ -815,7 +815,7 @@ export function createInstallationServer(
     coordinatorRequestOpen: () =>
       coordinatorRequests !== undefined &&
       openBootstrapRequests(coordinatorRequests.list()).length > 0,
-    labUpdateActive: () => labRuntime.updates.activeLoaded() !== null,
+    labUpdateActive: () => labRuntime.updates.blocksCoordinatorRestart(),
   });
   const restartBlocker = (self: CoordinatorRestart) =>
     coordinatorRestartBlocker(restartState, self);
@@ -837,6 +837,9 @@ export function createInstallationServer(
         return "Wait for the custom domain change to finish before a lab self-update.";
       return null;
     },
+  });
+  const labJournalReady = labRuntime.updates.active().catch((error) => {
+    logger.warn({ err: error }, "Lab update journal is unavailable");
   });
   /**
    * Why a source upgrade cannot be requested or approved now, beyond the job checks: only a
@@ -937,6 +940,7 @@ export function createInstallationServer(
         cancelStaleCoordinatorUpdates();
         discoverMaintenanceServices();
         await standingRuntime.refresh(restarts.list());
+        await labJournalReady;
         await restarts.drain();
         // An installation from before the installer moves to its layout after a Host update.
         releaseRuntime?.adoptAfterSourceUpdate();

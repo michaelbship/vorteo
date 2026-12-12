@@ -250,6 +250,8 @@ Agent mode adds `VORTEO_STATUS installed-version`, `target-version`, and `upgrad
 
 ### Installation type and lab self-updates
 
+The full installer refuses to switch releases while a Lab update is active. When it finds a stalled Lab update, it can end it after checking the journal age, build and handoff activity, and coordinator health. Lab reports an installer lock or incomplete installer journal and explains how to resume. See [installer overlap](live-dev-mode.md#installer-overlap).
+
 Every installation has a type. **Stable**, the default, installs tagged releases through the upgrades above. **Lab** also rebuilds itself from its live checkout without a tag; its changes reach `main` later through the build role's usual pull request. Only the owner changes the type, in Installation settings.
 
 - **State.** The type is stored in `<stateDir>/installation-type.json` as `{version, type, changedAt}`. A missing file reads as Stable. Owner routes `POST /api/installation/owner/installation-type/query` and `/change` (`{expectedRevision, type}`) read and change it behind the owner session check, with the schemas in `packages/protocol/src/installation-type.ts`. A stale revision is refused. An unreadable record reports Stable with the revision `unreadable`, never Lab, and only a change to Stable may use that revision. The status reports `labUpdateAvailable` and `labUpdateReason`.
