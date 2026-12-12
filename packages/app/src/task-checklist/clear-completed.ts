@@ -12,12 +12,22 @@ export async function clearCompletedTasks(
   mutate: (mutation: ChecklistMutation) => Promise<AgentTaskItem[]>,
 ): Promise<void> {
   const candidates = tasks.filter(canClearTask);
+  const deletedIds = new Set<string>();
   let current = tasks;
   for (const candidate of candidates) {
-    const task = current.find((item) => item.source === "vorteo" && item.id === candidate.id);
+    const id = candidate.id!;
+    const task = current.find((item) => item.source === "vorteo" && item.id === id);
     if (!task || !canClearTask(task)) continue;
-    // Each deletion removes dependency links. Use its returned snapshot for the next
-    // optimistic guard, and stop on conflicts rather than deleting a reopened task.
-    current = await mutate({ operation: "delete", id: task.id!, expectedTask: task });
+
+    // The response tells us which tasks are still completed. Only our own dependency
+    // removals can change the confirmed snapshot used as the guard.
+    const expectedTask = candidate.blockedBy
+      ? {
+          ...candidate,
+          blockedBy: candidate.blockedBy.filter((dependencyId) => !deletedIds.has(dependencyId)),
+        }
+      : candidate;
+    current = await mutate({ operation: "delete", id, expectedTask });
+    deletedIds.add(id);
   }
 }

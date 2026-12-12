@@ -1,6 +1,9 @@
+import { isDeepStrictEqual } from "node:util";
 import { expect, test, vi } from "vitest";
 import { clearCompletedTasks } from "./clear-completed";
 import type { AgentTaskItem } from "@getpaseo/protocol/agent-types";
+import { mutateChecklist } from "@getpaseo/protocol/checklist-model";
+import type { ChecklistMutation } from "@getpaseo/protocol/task-checklist";
 import { checklistFormMutation, openChecklistForm, updateChecklistForm } from "./form-model";
 
 test("new tasks stay pending and editing carries the original task for conflict detection", () => {
@@ -57,6 +60,23 @@ test("clear completed uses dependency-cleaned snapshots and preserves unfinished
     [{ operation: "delete", id: "done", expectedTask: done }],
     [{ operation: "delete", id: "dependent", expectedTask: updated }],
   ]);
+});
+
+test("clear completed rejects a replacement for a later confirmed task", async () => {
+  const replacement: AgentTaskItem = { ...dependent, text: "Replacement task" };
+  let stored = [done, replacement];
+  async function mutate(mutation: ChecklistMutation) {
+    stored = mutateChecklist(stored, mutation, {
+      createId: () => "new-task",
+      equal: isDeepStrictEqual,
+    });
+    return stored;
+  }
+
+  await expect(clearCompletedTasks([done, dependent], mutate)).rejects.toMatchObject({
+    code: "conflict",
+  });
+  expect(stored).toEqual([{ ...replacement, blockedBy: [] }]);
 });
 
 test("clear completed skips tasks reopened during cleanup and stops on stale-edit failures", async () => {
