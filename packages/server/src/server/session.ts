@@ -634,7 +634,10 @@ export interface SessionOptions {
   agentStorage: AgentStorage;
   messageReceipts: Pick<MessageReceipts, "send">;
   agentMessages: AgentMessageDelivery;
-  ownerCommands?: Pick<OwnerCommandService, "start" | "cancel" | "closeThread" | "forgetThread">;
+  ownerCommands?: Pick<
+    OwnerCommandService,
+    "start" | "cancel" | "closeThread" | "forgetThread" | "reserveIdleThreadForNativeCopy"
+  >;
   creationService: Pick<CreationService, "create" | "subscribe">;
   projectRegistry: ProjectRegistry;
   workspaceRegistry: WorkspaceRegistry;
@@ -1065,9 +1068,7 @@ export class Session {
   private readonly workspaceScripts: WorkspaceScriptsService;
   private readonly messageReceipts: Pick<MessageReceipts, "send">;
   private readonly agentMessages: AgentMessageDelivery;
-  private readonly ownerCommands:
-    | Pick<OwnerCommandService, "start" | "cancel" | "closeThread" | "forgetThread">
-    | undefined;
+  private readonly ownerCommands: SessionOptions["ownerCommands"];
   private readonly createAgentLifecycleDispatch: CreateAgentLifecycleDispatch;
   private readonly creationService: Pick<CreationService, "create" | "subscribe">;
 
@@ -4545,32 +4546,39 @@ export class Session {
 
     // Closed to new commands, then stopped, before the thread closes: its last entry is
     // written while the thread exists, and nothing can start in it from here on.
-    await this.ownerCommands?.closeThread(agentId);
-
-    // File-backed storage still needs an early delete fence before closeAgent().
-    beginAgentDeleteIfSupported(this.agentStorage, agentId);
+    const releaseCommands = knownAgent ? await this.ownerCommands?.closeThread(agentId) : undefined;
 
     try {
-      await closeAgentCommand({ agentManager: this.agentManager }, agentId);
-    } catch (error) {
-      this.sessionLogger.warn(
-        { err: error, agentId },
-        `Failed to close agent ${agentId} during delete`,
-      );
-    }
+      // File-backed storage still needs an early delete fence before closeAgent().
+      beginAgentDeleteIfSupported(this.agentStorage, agentId);
 
-    // Drain queued persistence from the just-closed agent before removing its
-    // durable snapshot, otherwise an in-flight background write can recreate it.
-    await this.agentManager.flush();
+      try {
+        await closeAgentCommand({ agentManager: this.agentManager }, agentId);
+      } catch (error) {
+        this.sessionLogger.warn(
+          { err: error, agentId },
+          `Failed to close agent ${agentId} during delete`,
+        );
+      }
 
-    try {
-      await this.agentStorage.remove(agentId);
-      await this.agentManager.deleteAgentState(agentId);
-      await this.ownerCommands?.forgetThread(agentId);
-      // Directory removal is daemon-wide; agent_deleted below stays a source-scoped RPC reply.
-      if (knownAgent) this.agentManager.notifyAgentRemoved(knownAgent);
-    } catch (error) {
-      this.sessionLogger.error({ err: error, agentId }, `Failed to fully delete agent ${agentId}`);
+      // Drain queued persistence from the just-closed agent before removing its
+      // durable snapshot, otherwise an in-flight background write can recreate it.
+      await this.agentManager.flush();
+
+      try {
+        await this.agentStorage.remove(agentId);
+        await this.agentManager.deleteAgentState(agentId);
+        if (knownAgent) await this.ownerCommands?.forgetThread(agentId);
+        // Directory removal is daemon-wide; agent_deleted below stays a source-scoped RPC reply.
+        if (knownAgent) this.agentManager.notifyAgentRemoved(knownAgent);
+      } catch (error) {
+        this.sessionLogger.error(
+          { err: error, agentId },
+          `Failed to fully delete agent ${agentId}`,
+        );
+      }
+    } finally {
+      releaseCommands?.();
     }
 
     this.emit({
@@ -4641,7 +4649,11 @@ export class Session {
       respond(msg.agentId, resolved.error);
       return;
     }
+    let releaseCommands: (() => void) | undefined;
     try {
+      // Reserve admission before taking the lifecycle lock. An in-flight command needs the
+      // runtime to finish its timeline write, which an archive can be waiting for.
+      releaseCommands = this.ownerCommands?.reserveIdleThreadForNativeCopy(resolved.agentId);
       await this.agentManager.continueInNativeCopy(resolved.agentId, {
         expectedSessionId: msg.expectedSessionId,
       });
@@ -4660,6 +4672,8 @@ export class Session {
         resolved.agentId,
         findNativeSessionBusyError(error)?.message ?? errorToFriendlyMessage(error),
       );
+    } finally {
+      releaseCommands?.();
     }
   }
 
@@ -9952,10 +9966,10 @@ export class Session {
         payload: {
           requestId,
           agentId,
-          accepted: commandId !== null,
+          accepted: commandId !== null && refusal === undefined,
           commandId,
           refusalCode: refusal instanceof OwnerCommandRefusal ? refusal.code : null,
-          error: commandId !== null ? null : failure,
+          error: commandId !== null && refusal === undefined ? null : failure,
         },
       });
     };
@@ -9974,6 +9988,7 @@ export class Session {
       const { commandId } = await this.ownerCommands.start({
         agentId: resolved.agentId,
         command: request.command,
+        submissionKey: request.submissionKey,
         caller: { clientId: this.clientId, credential: this.credentialFor(source) ?? undefined },
         // Written before the command starts: the receipt shows the daemon saw this command
         // from a password-admitted owner session, and a command with no receipt never runs.
@@ -9988,7 +10003,11 @@ export class Session {
       });
       respond(resolved.agentId, commandId);
     } catch (error) {
-      respond(resolved.agentId, null, error);
+      respond(
+        resolved.agentId,
+        error instanceof OwnerCommandRefusal ? (error.commandId ?? null) : null,
+        error,
+      );
     }
   }
 
@@ -10012,11 +10031,19 @@ export class Session {
       respond(request.agentId, false, resolved.error);
       return;
     }
-    respond(
-      resolved.agentId,
-      this.ownerCommands.cancel({ agentId: resolved.agentId, commandId }),
-      null,
-    );
+    try {
+      respond(
+        resolved.agentId,
+        this.ownerCommands.cancel({ agentId: resolved.agentId, commandId }),
+        null,
+      );
+    } catch (error) {
+      respond(
+        resolved.agentId,
+        false,
+        error instanceof Error ? error.message : "The command could not be stopped.",
+      );
+    }
   }
 
   // COMPAT(desktopEditorBridge): added in v0.1.88, remove after 2026-12-03 once old clients no longer call daemon editor RPCs.

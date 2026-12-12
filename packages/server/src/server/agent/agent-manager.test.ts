@@ -10,6 +10,7 @@ import {
   type ChecklistGithubObservationPort,
 } from "./task-checklist/wake-service.js";
 import type { AgentGoals } from "./agent-sdk-types.js";
+import { OwnerCommandLedger } from "../owner-command/owner-command-ledger.js";
 import { createIdleRuntimeCleanup } from "./idle-runtime-cleanup/index.js";
 
 import {
@@ -7534,19 +7535,22 @@ test("an owner command delivery retried after a stale session is still the daemo
       permit instanceof OwnerCommandDelivery && text === record && permit.take(agentId, id),
   });
 
+  const accepted = vi.fn();
   try {
     manager.updateProviderRegistry({
       providerDefinitions: { [provider]: { enabled: true } },
       clients: { [provider]: replacement },
     });
     await startAgentRun(manager, created.id, record, logger, {
+      onDispatch: () => expect(accepted).not.toHaveBeenCalled(),
       runOptions: {
         clientMessageId: "command-1",
-        ownerCommandDelivery: new OwnerCommandDelivery(created.id, ["command-1"]),
+        ownerCommandDelivery: new OwnerCommandDelivery(created.id, ["command-1"], accepted),
       },
     });
     await replacement.waitForRetryStart();
     await manager.waitForAgentEvent(created.id);
+    expect(accepted).toHaveBeenCalledExactlyOnceWith("command-1", "accepted");
     // The first session threw before taking the prompt, so the second still gets the record
     // as the daemon's own: the thread shows the command, not the record's text as a message.
     const timeline = manager.getTimeline(created.id);
@@ -14972,10 +14976,16 @@ test("hydrateTimeline keeps provider user_message items when no canonical user h
   expect(assistantMessages).toHaveLength(2);
 });
 
-test("hydrateTimeline preserves provider replay timestamps and marks missing ones untrusted", async () => {
+test("history rebuild inserts recovered owner commands at their recorded times", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-history-timestamps-"));
   const storagePath = join(workdir, "agents");
   const storage = new AgentStorage(storagePath, logger);
+  const command = "printf sample";
+  const deliveredRecord = formatAgentMessage({
+    id: "delivered",
+    source: { kind: "owner-command", command, cwd: workdir, outcome: "exited", exitCode: 0 },
+    text: formatOwnerCommandBody("sample"),
+  });
 
   class TimestampedHistorySession extends TestAgentSession {
     async *streamHistory(): AsyncGenerator<AgentStreamEvent> {
@@ -14989,6 +14999,18 @@ test("hydrateTimeline preserves provider replay timestamps and marks missing one
         type: "timeline",
         provider: this.provider,
         item: { type: "assistant_message", text: "no original timestamp" },
+      };
+      yield {
+        type: "timeline",
+        provider: this.provider,
+        timestamp: "2026-05-01T10:03:00.000Z",
+        item: { type: "user_message", text: "later", messageId: "msg_history_2" },
+      };
+      yield {
+        type: "timeline",
+        provider: this.provider,
+        timestamp: "2026-05-01T10:04:00.000Z",
+        item: { type: "user_message", text: deliveredRecord },
       };
     }
   }
@@ -15006,7 +15028,7 @@ test("hydrateTimeline preserves provider replay timestamps and marks missing one
     }
 
     async resumeSession(): Promise<AgentSession> {
-      throw new Error("Not used in this test");
+      return new TimestampedHistorySession({ provider: "codex", cwd: workdir });
     }
   }
 
@@ -15028,15 +15050,87 @@ test("hydrateTimeline preserves provider replay timestamps and marks missing one
     { workspaceId: undefined },
   );
 
-  await manager.hydrateTimelineFromProvider(snapshot.id, { force: true });
-  const timeline = manager.fetchTimeline(snapshot.id, { direction: "tail", limit: 0 }).rows;
-
-  expect(timeline).toHaveLength(2);
-  expect(timeline[0]).toMatchObject({
-    timestamp: "2026-05-01T10:00:00.000Z",
-    item: { type: "user_message", text: "hello", messageId: "msg_history_1" },
+  const beforeRestart = new OwnerCommandLedger(workdir, () => new Date("2026-05-01T10:02:00.000Z"));
+  await beforeRestart.begin({
+    agentId: snapshot.id,
+    id: "interrupted",
+    command,
+    cwd: workdir,
   });
-  expect(timeline[1]?.timestamp).toEqual(expect.any(String));
+  await beforeRestart.begin({ agentId: snapshot.id, id: "delivered", command, cwd: workdir });
+  await beforeRestart.finish(snapshot.id, "delivered", {
+    command,
+    cwd: workdir,
+    outcome: "exited",
+    exitCode: 0,
+    output: "sample",
+  });
+  await beforeRestart.settleDelivery(snapshot.id, "delivered", "delivered");
+  let now = "2026-05-01T10:06:00.000Z";
+  const recovered = new OwnerCommandLedger(workdir, () => new Date(now));
+  await recovered.load();
+  now = "2026-05-01T10:07:00.000Z";
+  await recovered.begin({ agentId: snapshot.id, id: "stopped", command, cwd: workdir });
+  await recovered.finish(snapshot.id, "stopped", {
+    command,
+    cwd: workdir,
+    outcome: "canceled",
+    output: "",
+  });
+  now = "2026-05-01T10:08:00.000Z";
+  await recovered.begin({ agentId: snapshot.id, id: "undelivered", command, cwd: workdir });
+  await recovered.finish(snapshot.id, "undelivered", {
+    command,
+    cwd: workdir,
+    outcome: "exited",
+    output: "",
+  });
+  await recovered.settleDelivery(snapshot.id, "undelivered", "delivery-failed");
+  manager.setOwnerCommandRecords(recovered);
+  const readRecovery = vi.spyOn(recovered, "recoveryTimeline");
+  const expected = [
+    { type: "user_message", text: "hello" },
+    { type: "assistant_message", text: "no original timestamp" },
+    { type: "tool_call", callId: "paseo-owner-command:interrupted" },
+    { type: "user_message", text: "later" },
+    { type: "tool_call", callId: "paseo-owner-command:delivered", status: "completed" },
+    { type: "tool_call", callId: "paseo-owner-command:stopped", status: "canceled" },
+    { type: "tool_call", callId: "paseo-owner-command:undelivered" },
+    { type: "notification", id: "paseo-owner-command:undelivered:delivery" },
+  ];
+  try {
+    for (const force of [true, false]) {
+      if (!force) {
+        await manager.reloadAgentSession(snapshot.id, undefined, { rehydrateFromDisk: true });
+      }
+      await manager.hydrateTimelineFromProvider(snapshot.id, { force });
+      const readsAfterRebuild = readRecovery.mock.calls.length;
+      const timeline = manager.fetchTimeline(snapshot.id, { direction: "tail", limit: 0 }).rows;
+      expect(timeline.map(({ item }) => item)).toMatchObject(expected);
+      expect(timeline[0]?.timestamp).toBe("2026-05-01T10:00:00.000Z");
+      expect(timeline[1]?.timestamp).toEqual(expect.any(String));
+      expect(timeline[2]?.timestamp).toBe("2026-05-01T10:02:00.000Z");
+      expect(manager.getTimeline(snapshot.id)).toMatchObject(expected);
+      expect(readRecovery.mock.calls.length).toBe(readsAfterRebuild);
+    }
+
+    const record = await storage.get(snapshot.id);
+    expect(record).toBeTruthy();
+    const readSaved = () =>
+      manager.readStoredSwitchHistory(
+        record!,
+        new TimestampedHistorySession({ provider: "codex", cwd: workdir }).streamHistory(),
+      );
+    const saved = await manager.fetchSavedTimeline(snapshot.id, { limit: 0 }, readSaved);
+    expect(saved.rows.map(({ item }) => item)).toMatchObject(expected);
+    const next = await manager.fetchSavedTimeline(snapshot.id, { limit: 0 }, readSaved);
+    expect(next.epoch).toBe(saved.epoch);
+  } finally {
+    await manager.closeAgent(snapshot.id);
+    await manager.flush();
+    await storage.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  }
 });
 
 test("provider user_message is recorded from the live stream", async () => {

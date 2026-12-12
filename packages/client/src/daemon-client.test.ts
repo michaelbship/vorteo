@@ -594,6 +594,26 @@ test("connection errors preserve legacy outcome flags and upstream context", () 
   expect(error.cause).toBe(cause);
 });
 
+test("closing a client with a submitted owner command preserves the unknown outcome", async () => {
+  const transport = createMockTransport();
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "owner-command-transport-replaced",
+    transportFactory: () => transport.transport,
+    reconnect: { enabled: false },
+  });
+  clients.push(client);
+  const connecting = client.connect();
+  transport.triggerOpen({ features: { ownerCommand: true, ownerCommandSubmissionKey: true } });
+  await connecting;
+  const request = client
+    .runOwnerCommand("sample", "printf sample", "in-flight")
+    .catch((error: unknown) => error);
+  expect(parseSentFrame(transport.sent[0])).toMatchObject({ requestId: "in-flight" });
+  await client.close();
+  expect(isRequestOutcomeUnknown(await request)).toBe(true);
+});
+
 test("a message whose reply is lost to a dropped connection has an unknown outcome", async () => {
   const transport = createMockTransport();
   const client = new DaemonClient({

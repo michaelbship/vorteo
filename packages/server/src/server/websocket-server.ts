@@ -843,7 +843,7 @@ export class VoiceAssistantWebSocketServer {
           (await this.messageQueue.hasPendingItems(batch.recipientId))
         )
           return "yield_to_owner";
-        const { disposition } = await sendPreparedPromptToAgent({
+        const { disposition, skipped } = await sendPreparedPromptToAgent({
           agentManager,
           agentStorage,
           agentId: batch.recipientId,
@@ -862,6 +862,7 @@ export class VoiceAssistantWebSocketServer {
                   ownerCommandDelivery: ownerCommandLedger.permitDelivery(
                     batch.recipientId,
                     batch.ownerCommandIds,
+                    batch.onOwnerCommandSettled,
                   ),
                 }
               : {}),
@@ -869,7 +870,7 @@ export class VoiceAssistantWebSocketServer {
           onDispatch: batch.onDispatch,
           logger: this.logger,
         });
-        if (disposition === "turn_started")
+        if (disposition === "turn_started" && !skipped)
           await waitForAgentRunStartWithTimeout(agentManager, batch.recipientId);
         return disposition;
       },
@@ -893,6 +894,12 @@ export class VoiceAssistantWebSocketServer {
       resolveCwd: async (agentId) =>
         (await ensureAgentLoaded(agentId, { agentManager, agentStorage, logger: this.logger })).cwd,
       appendTimelineItem: (agentId, item) => agentManager.appendTimelineItem(agentId, item),
+      appendFinalTimelineItem: async (agentId, item) => {
+        if (!agentManager.getAgent(agentId)) {
+          await ensureAgentLoaded(agentId, { agentManager, agentStorage, logger: this.logger });
+        }
+        return agentManager.appendTimelineItem(agentId, item);
+      },
       emitLiveTimelineItem: (agentId, item) => agentManager.emitLiveTimelineItem(agentId, item),
       // A steer: the record joins a running turn, or starts one when the thread is idle. It
       // never brings back a thread the owner archived while the command ran.
@@ -1524,6 +1531,7 @@ export class VoiceAssistantWebSocketServer {
   public async closeAgentDeliveries(): Promise<void> {
     await this.ownerCommands.close();
     await this.agentMessages.close();
+    await this.ownerCommands.flushDeliveryWrites();
   }
 
   public async close(): Promise<void> {
@@ -2547,7 +2555,10 @@ export class VoiceAssistantWebSocketServer {
   private ownerCommandOffer(
     session: Session,
     socket: WebSocketLike,
-  ): { account: { ownerCommandAccount?: string }; feature: { ownerCommand?: true } } {
+  ): {
+    account: { ownerCommandAccount?: string };
+    feature: { ownerCommand?: true; ownerCommandSubmissionKey?: true };
+  } {
     const offered =
       !!this.passwordHash &&
       session.allowsPermission("workspace.write") &&
@@ -2555,7 +2566,7 @@ export class VoiceAssistantWebSocketServer {
     if (!offered) return { account: {}, feature: {} };
     return {
       account: { ownerCommandAccount: ownerCommandAccount() },
-      feature: { ownerCommand: true },
+      feature: { ownerCommand: true, ownerCommandSubmissionKey: true },
     };
   }
 

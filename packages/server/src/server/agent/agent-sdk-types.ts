@@ -466,6 +466,7 @@ export type AgentTimelineItem =
   | { type: "error"; message: string }
   | {
       type: "notification";
+      id?: string;
       level: "info" | "warning" | "error";
       message: string;
       /** Optional longer text the client shows on request, such as a full command. */

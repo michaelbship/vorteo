@@ -1474,7 +1474,7 @@ export async function createPaseoDaemon(
   );
   // Loaded before any thread is: a thread rebuilt from its provider's history shows an
   // owner command only where this record says the daemon ran one.
-  const ownerCommandLedger = new OwnerCommandLedger(config.paseoHome);
+  const ownerCommandLedger = new OwnerCommandLedger(config.paseoHome, undefined, logger);
   await ownerCommandLedger.load();
   agentManager.setOwnerCommandRecords(ownerCommandLedger);
   await agentStorage.initialize();
@@ -2630,6 +2630,7 @@ export async function createPaseoDaemon(
     isProtected: (agentId) =>
       finishSubscriptions.hasPendingForCaller(agentId) ||
       finishSubscriptions.hasPendingForChild(agentId) ||
+      (wsServer?.ownerCommands.hasRunningCommand(agentId) ?? false) ||
       (wsServer?.agentMessages.hasPending(agentId) ?? false),
     logger,
   });

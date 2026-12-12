@@ -18,6 +18,8 @@ import { SwitchHistoryStore } from "./history-store.js";
 import { createTestLogger } from "../../../test-utils/test-logger.js";
 import { resolveAndValidateCreateAgentMode } from "../create-agent-mode.js";
 import { AgentManager } from "../agent-manager.js";
+import { formatAgentMessage, formatOwnerCommandBody } from "../agent-messages/index.js";
+import { OwnerCommandLedger } from "../../owner-command/owner-command-ledger.js";
 import { ProviderSnapshotManager } from "../provider-snapshot-manager.js";
 import { claudeProjectDirSync } from "../providers/claude/project-dir.js";
 import { selectProfileSwitchCandidates, switchAgentProfileCommand } from "./command.js";
@@ -1296,6 +1298,147 @@ test("an unloaded thread switches without the previous provider and retains its 
     await reader.hydrateTimelineFromProvider(agent.id);
     expect((await reader.getTimelineRows(agent.id))[0]?.item).toEqual(rows[0].item);
     await reader.closeAgent(agent.id);
+  } finally {
+    await manager.flush();
+    cleanup();
+  }
+});
+
+test("a cold profile switch retains recovered owner commands and their provenance", async () => {
+  const { workdir, storage, manager, cleanup } = await fixture();
+  try {
+    const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    await manager.closeAgent(agent.id);
+    const command = "printf sample";
+    const result = { command, cwd: workdir, outcome: "exited" as const, exitCode: 0 };
+    let now = "2026-05-01T10:02:00.000Z";
+    const original = new OwnerCommandLedger(workdir, () => new Date(now));
+    await original.begin({ agentId: agent.id, id: "interrupted", command, cwd: workdir });
+    now = "2026-05-01T10:03:00.000Z";
+    await original.begin({ agentId: agent.id, id: "delivered", command, cwd: workdir });
+    await original.finish(agent.id, "delivered", { ...result, output: "sample" });
+    await original.settleDelivery(agent.id, "delivered", "delivered");
+    now = "2026-05-01T10:06:00.000Z";
+    const recovered = new OwnerCommandLedger(workdir, () => new Date(now));
+    await recovered.load();
+    manager.setOwnerCommandRecords(recovered);
+
+    const dependencies = switchDependencies(manager, storage);
+    dependencies.providerSnapshotManager.readSessionHistory = async function* () {
+      yield {
+        type: "timeline",
+        provider: "codex",
+        timestamp: "2026-05-01T10:00:00.000Z",
+        item: { type: "user_message", text: "Earlier" },
+      };
+      yield {
+        type: "timeline",
+        provider: "codex",
+        timestamp: "2026-05-01T10:03:00.000Z",
+        item: {
+          type: "user_message",
+          text: formatAgentMessage({
+            id: "delivered",
+            source: { kind: "owner-command", ...result },
+            text: formatOwnerCommandBody("sample"),
+          }),
+        },
+      };
+      yield {
+        type: "timeline",
+        provider: "codex",
+        timestamp: "2026-05-01T10:05:00.000Z",
+        item: {
+          type: "tool_call",
+          callId: "paseo-owner-command:delivered",
+          name: "owner_command",
+          status: "completed",
+          error: null,
+          detail: { type: "shell", command, output: "provider supplied", exitCode: 0 },
+        },
+      };
+    };
+    await switchAgentProfileCommand(dependencies, { agentId: agent.id, provider: "claude" });
+    const expected = [
+      { type: "user_message", text: "Earlier" },
+      { type: "tool_call", callId: "paseo-owner-command:interrupted", name: "owner_command" },
+      {
+        type: "tool_call",
+        callId: "paseo-owner-command:delivered",
+        name: "owner_command",
+        detail: { output: "sample" },
+      },
+      {
+        type: "tool_call",
+        callId: "agent:paseo-owner-command:delivered",
+        name: "agent_owner_command",
+      },
+      { type: "profile_switch" },
+    ];
+    expect(manager.getTimeline(agent.id)).toMatchObject(expected);
+
+    const record = await storage.get(agent.id);
+    const profileSwitch = record?.profileSwitches?.at(-1);
+    if (!record || !profileSwitch) throw new Error("Missing switch record");
+    const segment = await storage.switchHistory.read(agent.id, profileSwitch.marker.switchId);
+    if (!segment) throw new Error("Missing retained segment");
+    const retained = [];
+    for await (const event of segment) retained.push(event);
+    expect(retained.map(({ item }) => item)).toMatchObject(expected);
+    expect(retained.filter(({ origin }) => origin === "owner-command")).toHaveLength(2);
+
+    await manager.reloadAgentSession(agent.id, undefined, { rehydrateFromDisk: true });
+    await manager.hydrateTimelineFromProvider(agent.id);
+    expect(manager.getTimeline(agent.id)).toMatchObject(expected);
+
+    const legacyId = randomUUID();
+    await storage.switchHistory.writeSegment(agent.id, {
+      switchId: legacyId,
+      previousSwitchId: null,
+      maxBytes: 20_000,
+      events: [
+        {
+          timestamp: "2026-05-01T10:03:00.000Z",
+          item: {
+            type: "tool_call",
+            callId: "paseo-owner-command:delivered",
+            name: "owner_command",
+            status: "completed",
+            error: null,
+            detail: { type: "shell", command, output: "unverified segment output", exitCode: 0 },
+            metadata: { ownerCommand: true },
+          },
+        },
+      ],
+    });
+    const legacy = await manager.readStoredSwitchHistory(
+      {
+        ...record,
+        profileSwitches: [
+          { ...profileSwitch, marker: { ...profileSwitch.marker, switchId: legacyId } },
+        ],
+      },
+      dependencies.providerSnapshotManager.readSessionHistory(),
+    );
+    // The synthetic provider still supplies the verified record. The old segment's claim
+    // cannot create a second owner row or substitute its output.
+    const restored = legacy.filter(
+      ({ item }) => item.type === "tool_call" && item.callId === "paseo-owner-command:delivered",
+    );
+    expect(restored.map(({ item }) => item)).toMatchObject([
+      { name: "owner_command", detail: { output: "sample" } },
+    ]);
+    expect(
+      legacy.some(
+        ({ item }) =>
+          item.type === "tool_call" &&
+          item.detail.type === "shell" &&
+          item.detail.output === "unverified segment output",
+      ),
+    ).toBe(false);
+    await manager.closeAgent(agent.id);
   } finally {
     await manager.flush();
     cleanup();

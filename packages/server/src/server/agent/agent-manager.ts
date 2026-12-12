@@ -208,6 +208,7 @@ import type {
 } from "@getpaseo/protocol/agent-types";
 import {
   isOwnerCommandCallId,
+  ownerCommandTimelineId,
   parseAgentMessage,
   projectAgentMessages,
   quoteUnissuedOwnerCommandRecords,
@@ -1222,6 +1223,7 @@ interface OwnerCommandHandOff<Options> {
   options: Options | undefined;
   /** The owner command records that went through as the daemon's own delivery. */
   delivered: ReadonlySet<string>;
+  accepted(): void;
   /** The provider did not take the prompt, so the delivery may try again. */
   declined(): void;
 }
@@ -2939,6 +2941,7 @@ export class AgentManager {
       prompt: checked,
       options: options ? (rest as Options) : undefined,
       delivered,
+      accepted: () => permit?.confirm(delivered),
       declined: () => permit?.giveBack(delivered),
     };
   }
@@ -4550,6 +4553,56 @@ export class AgentManager {
     return this.timelineStore.fetch(id, options);
   }
 
+  private mergeRecoveredOwnerCommands<T extends { item: AgentTimelineItem; timestamp?: string }>(
+    agentId: string,
+    rows: T[],
+    createRow: (recovered: { item: AgentTimelineItem; timestamp: string }) => T,
+  ): T[] {
+    const recovery = this.ownerCommandRecords?.recoveryTimeline?.(agentId);
+    if (!recovery?.length) return rows;
+
+    const callStatuses = new Map<string, string>();
+    const noticeIds = new Set<string>();
+    for (const { item } of rows) {
+      if (item.type === "tool_call") {
+        callStatuses.set(item.callId, item.status);
+      } else if (item.type === "notification" && item.id) {
+        noticeIds.add(item.id);
+      }
+    }
+    const missing = recovery
+      .filter(({ item }) => {
+        if (item.type === "tool_call") {
+          const status = callStatuses.get(item.callId);
+          return !status || (status === "running" && item.status !== "running");
+        }
+        if (item.type === "notification" && item.id) return !noticeIds.has(item.id);
+        return true;
+      })
+      .sort((a, b) => Date.parse(a.timestamp) - Date.parse(b.timestamp));
+    if (missing.length === 0) return rows;
+
+    // Preserve provider order, including rows without a timestamp. A recovered item goes
+    // before the first later timestamp and gets its sequence number during the rebuild.
+    const recoveredCalls = new Set(
+      missing.flatMap(({ item }) =>
+        item.type === "tool_call" && item.status !== "running" ? [item.callId] : [],
+      ),
+    );
+    const merged: T[] = [];
+    let next = 0;
+    for (const row of rows) {
+      if (row.item.type === "tool_call" && recoveredCalls.has(row.item.callId)) continue;
+      const time = row.timestamp ? Date.parse(row.timestamp) : NaN;
+      while (next < missing.length && Date.parse(missing[next]!.timestamp) < time) {
+        merged.push(createRow(missing[next++]!));
+      }
+      merged.push(row);
+    }
+    for (const entry of missing.slice(next)) merged.push(createRow(entry));
+    return merged;
+  }
+
   /** True when a closed agent's retained timeline held its full history when it closed. */
   hasCompleteRetainedTimeline(id: string): boolean {
     return (
@@ -4571,13 +4624,24 @@ export class AgentManager {
     )
       throw new Error("The private Factory Acceptance transcript is unavailable.");
     // Reading committed history must not require starting its original provider.
-    if (this.durableTimelineStore) return this.durableTimelineStore.fetchCommitted(id, options);
+    if (this.durableTimelineStore && !this.ownerCommandRecords?.recoveryTimeline?.(id).length)
+      return this.durableTimelineStore.fetchCommitted(id, options);
     // A closed runtime can still have rows recorded before it obtained a native handle, and a
     // runtime closed in this process keeps its complete timeline, which it also resumes with.
-    if (savedSource?.useRetainedTimeline && this.timelineStore.has(id))
+    if (savedSource?.useRetainedTimeline && this.timelineStore.has(id)) {
       return this.timelineStore.fetch(id, options);
-    if (!loadLegacyRows) throw new Error("Saved timeline storage is unavailable");
-    const rows = await this.savedTimelineReads.run(loadLegacyRows);
+    }
+    let rows: AgentTimelineRow[];
+    if (this.durableTimelineStore) {
+      rows = this.mergeRecoveredOwnerCommandRows(
+        id,
+        await this.durableTimelineStore.getCommittedRows(id),
+      );
+    } else if (loadLegacyRows) {
+      rows = await this.savedTimelineReads.run(loadLegacyRows);
+    } else {
+      throw new Error("Saved timeline storage is unavailable");
+    }
     // Native transcripts predate durable timelines. Keep pagination stable across reads,
     // and reset cursors if the transcript changes, without registering a live session.
     // Hash row by row: one string for a whole long transcript can exceed the heap.
@@ -4586,6 +4650,15 @@ export class AgentManager {
     const saved = new InMemoryAgentTimelineStore();
     saved.initialize(id, { rows, epoch: hash.digest("hex") });
     return saved.fetch(id, options);
+  }
+
+  private mergeRecoveredOwnerCommandRows(id: string, rows: AgentTimelineRow[]): AgentTimelineRow[] {
+    const merged = this.mergeRecoveredOwnerCommands(id, rows, (recovered) => ({
+      ...recovered,
+      seq: 0,
+    }));
+    if (merged === rows) return rows;
+    return merged.map((row, index) => Object.assign({}, row, { seq: index + 1 }));
   }
 
   listProviderSubagents(parentAgentId: string): ProviderSubagentDescriptor[] {
@@ -5353,14 +5426,10 @@ export class AgentManager {
       throw new ProfileSwitchError(
         "The original transcript could not be read. Restore access to the original account and retry; this thread has not changed.",
       );
+    const replay = await this.collectHistoryReplay(record, events, { passive: true });
+    for (const event of replay.children) onProviderSubagent?.(event);
     const rows: AgentTimelineRow[] = [];
-    for await (const rawEvent of this.streamHistoryWithSubmissions(record, events, {
-      passive: true,
-    })) {
-      const event = limitAgentStreamEventContent(rawEvent);
-      if (event.type === "provider_subagent") onProviderSubagent?.(event);
-      if (event.type !== "timeline") continue;
-      if (event.item.type === "user_message" && isSystemInjectedEnvelope(event.item.text)) continue;
+    for (const event of replay.timeline) {
       rows.push({
         seq: rows.length + 1,
         timestamp: event.timestamp ?? record.createdAt,
@@ -8043,6 +8112,7 @@ export class AgentManager {
       }
       handOff = this.handOff(agentId, prompt, options);
       const result = await agent.session.startTurn(handOff.prompt, handOff.options);
+      handOff.accepted();
       if (pendingRun.settled) {
         throw new Error(`Agent ${agentId} run was canceled before its turn started`);
       }
@@ -8423,6 +8493,7 @@ export class AgentManager {
         expectedTurnId,
       });
       if (admission.status === "accepted") {
+        handOff.accepted();
         await this.recordAcceptedSteer(
           agent,
           prompt,
@@ -8484,6 +8555,7 @@ export class AgentManager {
             expectedTurnId,
           });
           if (admission.status === "accepted") {
+            handOff.accepted();
             await this.recordAcceptedSteer(
               agent,
               prompt,
@@ -9606,15 +9678,21 @@ export class AgentManager {
       agent.historyPrimed = true;
       return;
     }
-    const initial = agent.session.initialTimeline;
-    if (!initial?.length) return;
+    const initial = agent.session.initialTimeline ?? [];
     if (!agent.historyPrimed) {
+      if (initial.length === 0) return;
       // Legacy/imported chats need their existing history before startup rows.
       await this.primeTimelineFromLegacyProviderHistory(agent, false, history);
     } else {
-      for (const entry of buildImportedTimelineRows(initial)) {
+      const rows = buildImportedTimelineRows(initial);
+      const seed =
+        this.timelineStore.getLatestSeq(agent.id) === null
+          ? this.mergeRecoveredOwnerCommandRows(agent.id, rows)
+          : rows;
+      for (const entry of seed) {
         this.recordTimeline(agent.id, entry.item, { timestamp: entry.timestamp });
       }
+      if (initial.length === 0) return;
     }
     this.refreshSessionPersistence(agent);
   }
@@ -10341,12 +10419,81 @@ export class AgentManager {
     }
   }
 
-  private async *streamHistoryWithSubmissions(
+  private projectHistoryItem(
+    agentId: string,
+    item: AgentTimelineItem,
+    retained: boolean | undefined,
+    issued: IssuedOwnerCommandRecord,
+    passive: boolean,
+  ): AgentTimelineItem[] {
+    if (retained !== undefined) {
+      const commandId = ownerCommandTimelineId(item);
+      if (commandId && this.ownerCommandRecords?.hasCommand?.(agentId, commandId)) {
+        // Legacy segments could contain raw provider tool calls. Use the ledger row for
+        // those IDs. Newly marked segments can keep the daemon's original output.
+        return retained ? [item] : [];
+      }
+    }
+    if (passive && item.type === "user_message" && isSystemInjectedEnvelope(item.text)) return [];
+    const projected = projectAgentMessages(item, issued);
+    if (!passive || item.type === "tool_call") return projected;
+    return projected.some((entry) => entry.type === "tool_call" && entry.name === "owner_command")
+      ? projected
+      : [item];
+  }
+
+  private async collectHistoryReplay(
     agent: Pick<ActiveManagedAgent, "id" | "provider" | "profileSwitches" | "goalSubmissions">,
     history: AsyncIterable<AgentStreamEvent> | Iterable<AgentStreamEvent>,
     options?: { passive: boolean },
+  ) {
+    const timeline: Extract<AgentStreamEvent, { type: "timeline" }>[] = [];
+    const children: Extract<AgentStreamEvent, { type: "provider_subagent" }>[] = [];
+    const issued = this.issuedOwnerCommandOnce(agent.id);
+    const retained = new WeakMap<AgentTimelineItem, boolean>();
+    for await (const rawEvent of this.streamHistoryWithSubmissions(
+      agent,
+      history,
+      retained,
+      options,
+    )) {
+      const event = limitAgentStreamEventContent(rawEvent);
+      if (rawEvent.type === "timeline" && event.type === "timeline") {
+        for (const item of this.projectHistoryItem(
+          agent.id,
+          event.item,
+          retained.get(rawEvent.item),
+          issued,
+          options?.passive === true,
+        )) {
+          timeline.push({ ...event, item });
+        }
+      } else if (event.type === "provider_subagent") {
+        children.push(event);
+      }
+    }
+    return {
+      children,
+      timeline: this.mergeRecoveredOwnerCommands(agent.id, timeline, (recovered) => ({
+        ...recovered,
+        type: "timeline" as const,
+        provider: agent.provider,
+      })),
+    };
+  }
+
+  private async *streamHistoryWithSubmissions(
+    agent: Pick<ActiveManagedAgent, "id" | "provider" | "profileSwitches" | "goalSubmissions">,
+    history: AsyncIterable<AgentStreamEvent> | Iterable<AgentStreamEvent>,
+    retained: WeakMap<AgentTimelineItem, boolean>,
+    options?: { passive: boolean },
   ): AsyncGenerator<AgentStreamEvent> {
-    history = prependSwitchHistory(await this.readSwitchHistory(agent), agent.provider, history);
+    history = prependSwitchHistory(
+      await this.readSwitchHistory(agent),
+      agent.provider,
+      history,
+      retained,
+    );
     if (!agent.goalSubmissions?.length && !this.messageQueueControl) {
       yield* history;
       return;
@@ -10403,22 +10550,10 @@ export class AgentManager {
     broadcast: boolean,
     broadcastTimeline: boolean,
   ): Promise<void> {
-    const historyEvents: Extract<AgentStreamEvent, { type: "timeline" }>[] = [];
-    const providerSubagentEvents: Extract<AgentStreamEvent, { type: "provider_subagent" }>[] = [];
-    const issuedOwnerCommand = this.issuedOwnerCommandOnce(agent.id);
-    for await (const rawEvent of this.streamHistoryWithSubmissions(
+    const { timeline, children } = await this.collectHistoryReplay(
       agent,
       agent.session.streamHistory(),
-    )) {
-      const event = limitAgentStreamEventContent(rawEvent);
-      if (event.type === "timeline") {
-        for (const item of projectAgentMessages(event.item, issuedOwnerCommand)) {
-          historyEvents.push({ ...event, item });
-        }
-      } else if (event.type === "provider_subagent") {
-        providerSubagentEvents.push(event);
-      }
-    }
+    );
 
     this.agentStreamCoalescer.flushAndDiscard(agent.id);
     await this.deleteCommittedTimeline(agent.id);
@@ -10431,14 +10566,14 @@ export class AgentManager {
         this.dispatch({ type: "provider_subagent", event });
       }
     }
-    for (const event of providerSubagentEvents) {
+    for (const event of children) {
       const update = this.applyProviderChildHistory(agent, event);
       if (broadcast) {
         this.dispatch({ type: "provider_subagent", event: update });
       }
     }
     agent.tasks = managedChecklist(agent.tasks);
-    for (const event of historyEvents) {
+    for (const event of timeline) {
       event.item = mergeProviderChecklistEvent(event.item, agent.tasks);
       const row = this.recordTimeline(
         agent.id,
@@ -10469,27 +10604,13 @@ export class AgentManager {
       | Iterable<AgentStreamEvent> = agent.session.streamHistory(),
   ): Promise<void> {
     const deferredBroadcast = typeof broadcast === "function";
-    const historyEvents: Extract<AgentStreamEvent, { type: "timeline" }>[] = [];
-    const historySubagentEvents: Extract<AgentStreamEvent, { type: "provider_subagent" }>[] = [];
     agent.historyPrimed = false;
-    const issuedOwnerCommand = this.issuedOwnerCommandOnce(agent.id);
+    let replay: Awaited<ReturnType<AgentManager["collectHistoryReplay"]>>;
     try {
       // Collect the whole replay before touching either store. A stream that fails
       // halfway then leaves the committed timeline as it was, instead of a partial
       // copy the next attempt would append to.
-      for await (const rawEvent of this.streamHistoryWithSubmissions(agent, history)) {
-        const event = limitAgentStreamEventContent(rawEvent);
-        if (event.type === "provider_subagent") {
-          historySubagentEvents.push(event);
-          continue;
-        }
-        if (event.type !== "timeline") {
-          continue;
-        }
-        for (const item of projectAgentMessages(event.item, issuedOwnerCommand)) {
-          historyEvents.push({ ...event, item });
-        }
-      }
+      replay = await this.collectHistoryReplay(agent, history);
     } catch (error) {
       this.logger.warn({ err: error, agentId: agent.id }, "Failed to hydrate provider history");
       throw error;
@@ -10504,7 +10625,7 @@ export class AgentManager {
       row: AgentTimelineRow;
     }> = [];
     const providerSubagentEvents: AgentManagerEvent[] = [];
-    for (const event of historySubagentEvents) {
+    for (const event of replay.children) {
       const update = this.applyProviderChildHistory(agent, event);
       const managerEvent: AgentManagerEvent = { type: "provider_subagent", event: update };
       if (deferredBroadcast) {
@@ -10514,7 +10635,7 @@ export class AgentManager {
       }
     }
     agent.tasks = managedChecklist(agent.tasks);
-    for (const event of historyEvents) {
+    for (const event of replay.timeline) {
       event.item = mergeProviderChecklistEvent(event.item, agent.tasks);
       const row = this.recordTimeline(
         agent.id,
