@@ -6,6 +6,7 @@ import type { AssistantMessageItem, StreamItem, TodoEntry } from "@/types/stream
 import type { TurnLivenessTransition } from "@/timeline/turn-liveness";
 import {
   applyStreamEvent,
+  canInheritReplyMetadata,
   flushHeadToTail,
   hydrateStreamState,
   isAgentToolCallItem,
@@ -782,21 +783,22 @@ function replaceLiveAssistantWithProjectedText(params: {
   if (!current || current.kind !== "assistant_message") {
     return null;
   }
-  if (
-    !canCombineAssistantText(current, event.item, current.turnId, event.turnId) ||
-    !event.item.text.startsWith(current.text)
-  ) {
+  if (!event.item.text.startsWith(current.text)) {
     return null;
   }
+  const { model: currentModel, turnId: currentTurnId, ...row } = current;
+  const inheritMetadata = canInheritReplyMetadata(current, event.item.messageId, event.turnId);
+  const model = event.item.model ?? (inheritMetadata ? currentModel : undefined);
+  const turnId = event.turnId ?? (inheritMetadata ? currentTurnId : undefined);
   const next = [...head];
   next[index] = {
-    ...current,
+    ...row,
     text: event.item.text,
     timestamp,
     timelineCursor,
-    ...(event.turnId ? { turnId: event.turnId } : {}),
+    ...(turnId !== undefined ? { turnId } : {}),
     ...(event.item.messageId ? { messageId: event.item.messageId } : {}),
-    ...(event.item.model ? { model: event.item.model } : {}),
+    ...(model !== undefined ? { model } : {}),
   };
   return next;
 }
@@ -820,16 +822,11 @@ function reconcileOverlappingProjectedAssistant(params: {
   }
 
   const projectedTurnId = unit.event.turnId;
-  const projected = unit.event.item;
-  const projectedText = projected.text;
-  const projectedMessageId = projected.messageId;
+  const projectedText = unit.event.item.text;
+  const projectedMessageId = unit.event.item.messageId;
   const matches = (item: StreamItem) => {
-    if (
-      item.kind !== "assistant_message" ||
-      !canCombineAssistantText(item, projected, item.turnId, projectedTurnId)
-    )
-      return false;
-    if (projectedMessageId && item.messageId) return true;
+    if (item.kind !== "assistant_message") return false;
+    if (projectedMessageId && item.messageId) return item.messageId === projectedMessageId;
     return projectedText.startsWith(item.text);
   };
   const findMatch = (items: StreamItem[]) => {
@@ -845,9 +842,14 @@ function reconcileOverlappingProjectedAssistant(params: {
     return { tail: params.tail, head: params.head, reconciled: false };
   }
 
-  const turnId = projectedTurnId ?? match.current.turnId;
+  const inheritMetadata = canInheritReplyMetadata(
+    match.current,
+    projectedMessageId,
+    projectedTurnId,
+  );
+  const turnId = projectedTurnId ?? (inheritMetadata ? match.current.turnId : undefined);
   const messageId = projectedMessageId ?? match.current.messageId;
-  const model = unit.event.item.model ?? match.current.model;
+  const model = unit.event.item.model ?? (inheritMetadata ? match.current.model : undefined);
   const replacement: AssistantMessageItem = {
     kind: "assistant_message",
     id: match.current.id,

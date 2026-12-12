@@ -336,7 +336,7 @@ Journal entries and append input accept optional `machineContext` text for agent
 
 ## Reply models
 
-Daemons advertise `features.agentReplyModel` and add an optional `model` to `assistant_message` timeline items, holding the model the provider reported for that reply. The app shows it in the turn footer only with the capability. Older clients ignore the field, since generated validators pass unknown keys through and Zod object schemas strip them; newer clients accept replies without it and show no model. Chunk merging on both sides keeps a reply's model and never joins replies that report different models. The app's local timeline cache stores the field; an older app's strict cache schema rejects such a cache row and refetches it from the daemon. No request changes, and the configured model is never substituted.
+Daemons advertise `features.agentReplyModel` and add an optional `model` to `assistant_message` timeline items, holding the model the provider reported for that reply. The app shows it in the turn footer only with the capability. Older clients ignore the field, since generated validators pass unknown keys through and Zod object schemas strip them; newer clients accept replies without it and show no model. Chunk merging on both sides keeps a reply's model and never joins replies that report different models. The app's local timeline cache stores the field; an older app's strict cache schema rejects such a cache row and refetches it from the daemon. A newer app can reuse rows stored by an older app, so those rows keep their original grouping and may omit the model until history is refetched. No request changes, and the configured model is never substituted.
 
 ## Open questions
 

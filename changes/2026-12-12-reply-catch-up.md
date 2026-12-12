@@ -1,6 +1,6 @@
 ### Fixes
 
-- Keep the earlier reply footer visible when a profile switch resumes work without a prompt. Restore missing timing on older replies and preserve distinct replies with matching text prefixes on reconnect.
+- Keep the earlier reply footer visible when a profile switch resumes work without a prompt. Restore missing timing on older replies and preserve reported models during catch-up.
 
 ## Maintenance review
 

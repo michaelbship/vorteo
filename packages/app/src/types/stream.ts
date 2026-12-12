@@ -615,6 +615,17 @@ function ensureUniqueReplacementHeadAssistantIds(
   return changed ? nextHead : head;
 }
 
+/** A text match can identify a row for display without identifying the reply it represents. */
+export function canInheritReplyMetadata(
+  earlier: Pick<AssistantMessageItem, "messageId" | "turnId">,
+  laterMessageId: string | undefined,
+  laterTurnId: string | undefined,
+): boolean {
+  return earlier.messageId !== undefined
+    ? earlier.messageId === laterMessageId
+    : earlier.turnId !== undefined && earlier.turnId === laterTurnId;
+}
+
 function mergeReplacementTailAssistant(
   reconciledTail: StreamItem[],
   unreconciledHead: StreamItem[],
@@ -627,14 +638,23 @@ function mergeReplacementTailAssistant(
   const mergedId = remainingTail.some((item) => item.id === liveAssistant.id)
     ? tailAssistant.id
     : liveAssistant.id;
+  const inheritMetadata = canInheritReplyMetadata(
+    tailAssistant,
+    liveAssistant.messageId,
+    liveAssistant.turnId,
+  );
   const head = ensureUniqueReplacementHeadAssistantIds(remainingTail, [
     ...unreconciledHead.slice(0, liveAssistantIndex),
     {
       ...liveAssistant,
       id: mergedId,
       text,
-      ...(!liveAssistant.model && tailAssistant.model ? { model: tailAssistant.model } : {}),
-      ...(!liveAssistant.turnId && tailAssistant.turnId ? { turnId: tailAssistant.turnId } : {}),
+      ...(inheritMetadata && !liveAssistant.model && tailAssistant.model
+        ? { model: tailAssistant.model }
+        : {}),
+      ...(inheritMetadata && !liveAssistant.turnId && tailAssistant.turnId
+        ? { turnId: tailAssistant.turnId }
+        : {}),
     },
     ...unreconciledHead.slice(liveAssistantIndex + 1),
   ]);
@@ -660,7 +680,6 @@ function preserveReplacementHead(
           isAfterCanonicalCoverage(item.timelineCursor, canonicalCoverage) ||
           (item.kind === "assistant_message" &&
             canonicalTailAssistant?.kind === "assistant_message" &&
-            canCombineAssistantText(canonicalTailAssistant, item) &&
             item.text.startsWith(canonicalTailAssistant.text)),
       )
     : currentHead.filter(
@@ -687,8 +706,7 @@ function preserveReplacementHead(
   if (
     liveAssistant.kind !== "assistant_message" ||
     !tailAssistant ||
-    tailAssistant.kind !== "assistant_message" ||
-    !canCombineAssistantText(tailAssistant, liveAssistant)
+    tailAssistant.kind !== "assistant_message"
   ) {
     return {
       tail: reconciledTail,

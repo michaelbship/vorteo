@@ -384,9 +384,9 @@ function layoutSegmentItem(
   });
 }
 
-// Keyed by history array identity; inner key encodes the inputs that affect history layout.
-// History layout is stable across text-chunk flushes because the liveHead boundary item's
-// kind and id don't change when only its text grows.
+// The history array owns the timing for completed history footers. The live boundary
+// determines where those footers belong. Keying the first non-notice row below the
+// boundary catches notice classification changes even when the boundary row keeps its ID.
 const historyLayoutCache = new WeakMap<StreamItem[], Map<string, StreamLayoutItem[]>>();
 
 function boundaryCacheKey(item: StreamItem | null): string {
