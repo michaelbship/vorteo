@@ -1,3 +1,4 @@
+import { sidebarIndentStyle } from "./indent";
 import { SidebarDisclosureBody } from "./disclosure-body";
 import { useScrollReporter } from "../use-scroll-divider";
 import { AllFactoriesSection } from "./factory-all-section";
@@ -63,7 +64,6 @@ import {
   SidebarWorkspaceMenuReveal,
   SidebarWorkspaceTrailingActionSlot,
   SidebarWorkspaceTrailingDetails,
-  sidebarWorkspaceRowStyles,
 } from "@/components/sidebar/sidebar-workspace-row-content";
 import { useOpenKebabMenuVisibility } from "@/components/sidebar/use-open-kebab-menu-visibility";
 import { getSidebarRowBackdrop } from "@/components/sidebar/sidebar-row-backdrop";
@@ -871,12 +871,14 @@ function StatusWorkspaceRowInnerContent({
       showProjectIcon={Boolean(projectName)}
       isDragging={isDragging}
       showPinMarker={showPinMarker}
+      indentLevel={1}
     >
-      {({ contextMenuOpen, onContextMenuOpenChange }) => {
+      {({ contextMenuOpen, onContextMenuOpenChange, indentLevel, rowInset }) => {
         const showShortcut = showShortcutBadge && shortcutNumber !== null;
         const {
           trailingPresentation,
           showKebab: showKebabInSlot,
+          reserveMenuSpace,
           renderSlot,
         } = resolveTrailingActionVisibility({
           workspace,
@@ -923,7 +925,7 @@ function StatusWorkspaceRowInnerContent({
               disabled={isArchiving}
               accessibilityRole="button"
               accessibilityState={accessibilityState}
-              style={workspaceRowStyle}
+              style={[workspaceRowStyle, sidebarIndentStyle(indentLevel, rowInset)]}
               highlightStyle={styles.workspaceRowPressed}
               onPressIn={handlePressIn}
               onTouchMove={moveDragPress}
@@ -951,6 +953,7 @@ function StatusWorkspaceRowInnerContent({
                     trailing={trailing}
                     trailingPresentation={trailingPresentation}
                     showKebab={showKebabInSlot}
+                    reserveMenuSpace={reserveMenuSpace}
                     showPinMarker={Boolean(isPinned) && inStatusGroup}
                     isPinned={isPinned}
                     onTogglePin={onTogglePin}
@@ -981,6 +984,7 @@ function StatusWorkspaceActionSlot({
   trailing,
   trailingPresentation,
   showKebab,
+  reserveMenuSpace,
   showPinMarker,
   isPinned,
   onTogglePin,
@@ -1000,6 +1004,7 @@ function StatusWorkspaceActionSlot({
   trailing: SidebarWorkspaceTrailing;
   trailingPresentation: SidebarWorkspaceTrailingPresentation;
   showKebab: boolean;
+  reserveMenuSpace: boolean;
   showPinMarker: boolean;
   isPinned?: boolean;
   onTogglePin?: () => void;
@@ -1026,6 +1031,7 @@ function StatusWorkspaceActionSlot({
       <SidebarWorkspaceTrailingDetails workspace={workspace} showPinMarker={showPinMarker} />
       <SidebarWorkspaceMenuReveal
         visible={kebab.showKebab}
+        reserved={reserveMenuSpace}
         pinned={kebab.menuProps.open}
         backdrop={menuBackdrop}
       >
@@ -1072,8 +1078,6 @@ function getStatusWorkspaceRowStyle({
   // leaving the hover fill out.
   return [
     styles.workspaceRow,
-    // Status groups and the Pinned section both indent their rows from their heading.
-    sidebarWorkspaceRowStyles.rowIndented,
     hoverable && !selected && !isDragging && !isPressed && styles.workspaceRowHoverable,
     selected && styles.sidebarRowSelected,
     isDragging && styles.workspaceRowDragging,

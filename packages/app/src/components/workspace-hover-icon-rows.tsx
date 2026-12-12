@@ -21,7 +21,6 @@ import {
 import { useHosts } from "@/runtime/host-runtime";
 import type { SidebarWorkspaceEntry } from "@/hooks/use-sidebar-workspaces-list";
 import { useAppSettings } from "@/hooks/use-settings";
-import { useSidebarWidth } from "@/components/sidebar/sidebar-width";
 import {
   selectWorkspaceServiceSummary,
   workspaceServiceLabelKey,
@@ -175,8 +174,7 @@ function ActivityIconRows({ workspace }: { workspace: SidebarWorkspaceEntry }) {
   const {
     settings: { sidebarRowItems },
   } = useAppSettings();
-  const width = useSidebarWidth();
-  const badgesVisible = sidebarRowItems.activityBadges && width >= 280;
+  const badgesVisible = sidebarRowItems.activityBadges;
   const openQuestions = useWorkspaceOpenQuestionCount(workspace.serverId, workspace.workspaceId);
   const queuedMessages = useWorkspaceQueueCount(workspace.serverId, workspace.workspaceId);
   const activeSubagents = useWorkspaceSubagentCount(workspace.serverId, workspace.workspaceId);
@@ -232,12 +230,14 @@ function RunningServiceFallbackRow({ workspace }: { workspace: SidebarWorkspaceE
   const service = selectWorkspaceServiceSummary(workspace.scripts);
   if (!service) return null;
   // WorkspacePreviewRows already renders a Globe row for scripts with public preview links.
-  const hasPublicPreview = workspace.scripts.some((script) =>
-    resolveWorkspaceScriptLink({ script, activeConnection: null }).targets.some(
-      (link) => link.kind === "public",
-    ),
+  const serviceHasPublicPreview = workspace.scripts.some(
+    (script) =>
+      script.scriptName === service.name &&
+      resolveWorkspaceScriptLink({ script, activeConnection: null }).targets.some(
+        (link) => link.kind === "public",
+      ),
   );
-  if (hasPublicPreview) return null;
+  if (serviceHasPublicPreview) return null;
   return (
     <IconLegendRow
       label={t(workspaceServiceLabelKey(service), { name: service.name })}

@@ -1,3 +1,7 @@
+import {
+  SidebarProjectDepthContext,
+  useWorkspaceRowDepthLimit,
+} from "@/components/sidebar/workspace-row-budget";
 import { SidebarDisclosureBody } from "./sidebar/disclosure-body";
 import { ProjectMenuItem, type ProjectMenuSurface } from "./sidebar/project-menu-item";
 import { FactoryProjectActions } from "./sidebar/factory-project-actions";
@@ -50,6 +54,7 @@ import { ScrollView } from "@/components/ui/scroll-view";
 import {
   memo,
   useCallback,
+  useContext,
   useMemo,
   useState,
   useEffect,
@@ -956,6 +961,7 @@ function WorkspaceRowRightGroup({
   const {
     trailingPresentation,
     showKebab: showKebabInSlot,
+    reserveMenuSpace,
     renderSlot,
   } = resolveTrailingActionVisibility({
     workspace,
@@ -971,7 +977,9 @@ function WorkspaceRowRightGroup({
     <>
       {sessionMenu.sheet}
       {isCreating ? (
-        <Text style={styles.workspaceCreatingText}>{t("sidebar.workspace.status.creating")}</Text>
+        <Text style={styles.workspaceCreatingText} numberOfLines={1}>
+          {t("sidebar.workspace.status.creating")}
+        </Text>
       ) : null}
       {renderSlot ? (
         <SidebarWorkspaceTrailingActionSlot>
@@ -981,6 +989,7 @@ function WorkspaceRowRightGroup({
           <SidebarWorkspaceTrailingDetails workspace={workspace} showPinMarker={showPinMarker} />
           <SidebarWorkspaceMenuReveal
             visible={kebab.showKebab}
+            reserved={reserveMenuSpace}
             pinned={kebab.menuProps.open}
             backdrop={menuBackdrop}
           >
@@ -1574,8 +1583,14 @@ function WorkspaceRowInner({
       showProjectIcon={Boolean(leadingProjectName)}
       isDragging={isDragging}
       showPinMarker={showPinMarker}
+      indentLevel={indentLevel}
     >
-      {({ contextMenuOpen, onContextMenuOpenChange }) => {
+      {({
+        contextMenuOpen,
+        onContextMenuOpenChange,
+        indentLevel: visibleIndentLevel,
+        rowInset,
+      }) => {
         const isDesktop = !isTouchPlatform;
         const serviceSummary = isDesktop ? selectWorkspaceServiceSummary(workspace.scripts) : null;
         const workspaceRowStyle = getProjectWorkspaceRowStyle({
@@ -1616,7 +1631,7 @@ function WorkspaceRowInner({
               aria-selected={selected}
               accessibilityRole="button"
               accessibilityState={accessibilityState}
-              style={[workspaceRowStyle, density, sidebarIndentStyle(indentLevel)]}
+              style={[workspaceRowStyle, density, sidebarIndentStyle(visibleIndentLevel, rowInset)]}
               highlightStyle={styles.workspaceRowPressed}
               onPressIn={handleWorkspacePressIn}
               onTouchMove={interaction.handleTouchMove}
@@ -2378,6 +2393,8 @@ function ProjectBlock({
   hideEmptyFolders: boolean;
   focus: SidebarProjectBlockFocus | null;
 }) {
+  const outerDepth = useContext(SidebarProjectDepthContext);
+  const depthLimit = useWorkspaceRowDepthLimit();
   const externalDrop = useWorkspaceProjectDrop(project.viewKey);
   const folderScope = useMemo(() => projectFolderScope(project.viewKey), [project.viewKey]);
   const workExternalDrop = useMemo(() => treeRowExternalDrop(externalDrop), [externalDrop]);
@@ -2610,7 +2627,11 @@ function ProjectBlock({
           <SidebarFolderRow
             row={row}
             scope={folderScope}
-            level={childLevel + row.depth}
+            level={Math.max(
+              0,
+              Math.min(outerDepth.logical + childLevel + row.depth, depthLimit) -
+                outerDepth.applied,
+            )}
             drag={rowDrag}
             isDragging={isActive}
             dragHandleProps={rowDragHandleProps}
@@ -2635,6 +2656,8 @@ function ProjectBlock({
     },
     [
       childLevel,
+      depthLimit,
+      outerDepth,
       folderScope,
       onWorkspacePress,
       project,
@@ -3334,6 +3357,26 @@ function useProjectModeView(input: {
   };
 }
 
+function NestedSidebarProject({
+  depth,
+  appliedDepth,
+  children,
+}: {
+  depth: number;
+  appliedDepth: number;
+  children: ReactNode;
+}) {
+  const projectDepth = useMemo(
+    () => ({ logical: depth, applied: appliedDepth }),
+    [appliedDepth, depth],
+  );
+  return (
+    <SidebarProjectDepthContext.Provider value={projectDepth}>
+      <View style={sidebarNestingStyle(appliedDepth)}>{children}</View>
+    </SidebarProjectDepthContext.Provider>
+  );
+}
+
 function ProjectModeListContent({
   onContentSizeChange,
   onScrolledChange,
@@ -3381,6 +3424,7 @@ function ProjectModeListContent({
   onToggleWorkspacePin: ToggleSidebarWorkspacePin;
   onPinnedWorkspaceReorder: (workspaces: SidebarWorkspacePlacement[]) => void;
 }) {
+  const depthLimit = useWorkspaceRowDepthLimit();
   const onScroll = useScrollReporter(onScrolledChange);
   const pinnedExternalDrop = useWorkspaceProjectDrop();
   const hasActiveHostFilter = useSidebarViewStore((state) => state.hostFilters.length > 0);
@@ -3715,12 +3759,13 @@ function ProjectModeListContent({
       dragHandleProps,
     }: DraggableRenderItemInfo<SidebarTreeRow<SidebarProjectEntry>>) => {
       const depth = row.depth + rootFocusOffset;
+      const applied = Math.min(depth, depthLimit);
       if (row.kind === "folder") {
         return (
           <SidebarFolderRow
             row={row}
             scope={ROOT_FOLDER_SCOPE}
-            level={depth}
+            level={applied}
             drag={drag}
             isDragging={isActive}
             dragHandleProps={dragHandleProps}
@@ -3732,9 +3777,15 @@ function ProjectModeListContent({
         isDragging: isActive,
         dragHandleProps,
       });
-      return depth > 0 ? <View style={sidebarNestingStyle(depth)}>{block}</View> : block;
+      return depth > 0 ? (
+        <NestedSidebarProject depth={depth} appliedDepth={applied}>
+          {block}
+        </NestedSidebarProject>
+      ) : (
+        block
+      );
     },
-    [renderProjectBlock, rootFocusOffset],
+    [depthLimit, renderProjectBlock, rootFocusOffset],
   );
 
   const renderPinnedChatRow = useCallback(
@@ -4331,7 +4382,8 @@ const styles = StyleSheet.create((theme) => ({
   workspaceCreatingText: {
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.sm,
-    flexShrink: 0,
+    flexShrink: 1000,
+    minWidth: 0,
   },
   kebabButton: {
     padding: 2,
