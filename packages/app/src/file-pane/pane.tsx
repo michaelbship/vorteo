@@ -1,3 +1,5 @@
+import { clipMime } from "@getpaseo/protocol/agent-questions";
+import { WorkspaceClip } from "@/components/workspace-clip";
 import { usePaneContext } from "@/panels/pane-context";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { PluginFile, PluginTab } from "@getpaseo/plugin/client";
@@ -103,7 +105,19 @@ export function FilePane({
   } else if (!panel) {
     body = (
       <>
-        <Text style={styles.mutedText}>{t("panels.file.binaryPreviewUnavailable")}</Text>
+        {clipMime(path) && target ? (
+          isActive && (
+            <WorkspaceClip
+              key={targetKey}
+              path={path}
+              root={root}
+              serverId={serverId}
+              mime={clipMime(path)!}
+            />
+          )
+        ) : (
+          <Text style={styles.mutedText}>{t("panels.file.binaryPreviewUnavailable")}</Text>
+        )}
         <Text style={styles.mutedText}>{formatFileSize(snapshot.size)}</Text>
         <Button variant="outline" size="sm" onPress={downloadFile}>
           {t("workspace.fileActions.download")}

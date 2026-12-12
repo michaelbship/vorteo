@@ -3,7 +3,11 @@ import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
 import { AdaptiveModalSheet } from "@/components/adaptive-modal-sheet";
-import { ActionFooter } from "@/components/ui/action-footer";
+import {
+  ActionFooter,
+  ActionFooterLeading,
+  ActionFooterTrailing,
+} from "@/components/ui/action-footer";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { toErrorMessage } from "@/utils/error-messages";
@@ -82,22 +86,26 @@ export function ProfileSwitchSheet({
   const footer = useMemo(
     () => (
       <ActionFooter style={styles.actions}>
-        <Button variant="ghost" onPress={close} disabled={pending}>
-          {t("common.actions.cancel")}
-        </Button>
-        {onNewTask ? (
-          <Button
-            variant="outline"
-            onPress={startNewTask}
-            disabled={pending}
-            testID="profile-switch-new-task"
-          >
-            {t("message.profileSwitch.confirm.newTask")}
+        <ActionFooterLeading>
+          <Button variant="ghost" onPress={close} disabled={pending}>
+            {t("common.actions.cancel")}
           </Button>
-        ) : null}
-        <Button onPress={submit} loading={pending} testID="profile-switch-confirm">
-          {submitLabel}
-        </Button>
+        </ActionFooterLeading>
+        <ActionFooterTrailing>
+          {onNewTask ? (
+            <Button
+              variant="outline"
+              onPress={startNewTask}
+              disabled={pending}
+              testID="profile-switch-new-task"
+            >
+              {t("message.profileSwitch.confirm.newTask")}
+            </Button>
+          ) : null}
+          <Button onPress={submit} loading={pending} testID="profile-switch-confirm">
+            {submitLabel}
+          </Button>
+        </ActionFooterTrailing>
       </ActionFooter>
     ),
     [close, startNewTask, submit, pending, submitLabel, t, onNewTask],

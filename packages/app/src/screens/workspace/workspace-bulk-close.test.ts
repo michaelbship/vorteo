@@ -5,6 +5,10 @@ import {
   closeBulkWorkspaceTabs,
 } from "@/screens/workspace/workspace-bulk-close";
 import type { WorkspaceTabDescriptor } from "@/screens/workspace/workspace-tabs-types";
+import { closeInactiveTabs, inactiveTabs, mustPreserveAgentDraft } from "./inactive-tabs";
+import { useDraftStore } from "@/stores/draft-store";
+import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
+import { setPanelInstanceAttributes } from "@/panels/panel-instance-attributes";
 
 function makeAgentTab(id: string): WorkspaceTabDescriptor {
   return {
@@ -34,6 +38,63 @@ function makeFileTab(path: string): WorkspaceTabDescriptor {
 }
 
 describe("workspace bulk close helpers", () => {
+  it("protects unknown and legacy active drafts without migrating them", () => {
+    const hydrated = vi.spyOn(useDraftStore.persist, "hasHydrated").mockReturnValue(false);
+    const previous = useDraftStore.getState().drafts;
+    try {
+      expect(mustPreserveAgentDraft("remote", "child")).toBe(true);
+      hydrated.mockReturnValue(true);
+      expect(mustPreserveAgentDraft("remote", "child")).toBe(false);
+      const input = { text: "keep", images: [{ uri: "legacy" }] };
+      const legacy = {
+        input,
+        lifecycle: "active",
+        version: 1,
+        updatedAt: 1,
+      } as unknown as (typeof previous)[string];
+      useDraftStore.setState({ drafts: { ...previous, "agent:remote:child": legacy } });
+      expect(mustPreserveAgentDraft("remote", "child")).toBe(true);
+      expect(useDraftStore.getState().drafts["agent:remote:child"]).toBe(legacy);
+    } finally {
+      useDraftStore.setState({ drafts: previous });
+      hydrated.mockRestore();
+    }
+  });
+  it("rechecks unsaved work and undoes a layout-only batch", () => {
+    const workspace = { serverId: "test", workspaceId: "inactive", workspaceKey: "test:inactive" };
+    const store = useWorkspaceLayoutStore.getState();
+    const terminal = store.openTab({
+      workspaceKey: workspace.workspaceKey,
+      target: { kind: "terminal", terminalId: "keep-process" },
+      intent: "reveal",
+    });
+    const environment = { serverId: "remote", workspaceId: "remote-workspace" };
+    const file = store.openTab({
+      workspaceKey: workspace.workspaceKey,
+      target: { kind: "file", path: "/edit", environment },
+      intent: "reveal",
+    })!;
+    const before = useWorkspaceLayoutStore.getState().layoutByWorkspace[workspace.workspaceKey];
+    setPanelInstanceAttributes({ ...environment, tabId: file }, { modified: true });
+    expect(inactiveTabs(workspace).map((tab) => tab.tabId)).not.toContain(file);
+    setPanelInstanceAttributes({ ...environment, tabId: file }, { modified: false });
+    const candidates = inactiveTabs(workspace);
+    expect(candidates.map((tab) => tab.tabId)).toContain(file);
+    expect(candidates.map((tab) => tab.tabId)).toContain(terminal);
+    setPanelInstanceAttributes({ ...environment, tabId: file }, { modified: true });
+    try {
+      const undo = closeInactiveTabs(workspace, candidates);
+      const remaining = store.getWorkspaceTabs(workspace.workspaceKey).map((tab) => tab.tabId);
+      expect(remaining).toContain(file);
+      expect(remaining).not.toContain(terminal);
+      expect(undo?.()).toBe(true);
+      expect(useWorkspaceLayoutStore.getState().layoutByWorkspace[workspace.workspaceKey]).toBe(
+        before,
+      );
+    } finally {
+      setPanelInstanceAttributes({ ...environment, tabId: file }, { modified: false });
+    }
+  });
   it("classifies agent, terminal, and passive tabs for shared bulk close handling", () => {
     const groups = classifyBulkClosableTabs([
       makeAgentTab("a1"),

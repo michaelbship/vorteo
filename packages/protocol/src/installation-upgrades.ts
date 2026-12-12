@@ -250,6 +250,7 @@ export const InstallationUpgradeSchema = z.object({
   release: ReleaseTagSchema,
   /** The commit the tag named when the owner reviewed it. Fetching must match it. */
   sourceCommit: CommitSchema,
+  effectiveCommit: CommitSchema.optional(),
   /** The installed Host source when the upgrade was requested. */
   previousCommit: CommitSchema.nullable(),
   createdAt: z.string().datetime(),
@@ -291,6 +292,7 @@ export const UpgradeStatusSchema = z.object({
   current: z
     .object({
       sourceCommit: CommitSchema,
+      reviewedCommit: CommitSchema.optional(),
       release: ReleaseTagSchema.nullable(),
       /** Set when a source upgrade installed a commit ahead of this release. */
       aheadOf: ReleaseTagSchema.optional(),
@@ -360,6 +362,7 @@ export const SourceUpgradeStatusSchema = z.object({
   current: z
     .object({
       sourceCommit: CommitSchema,
+      reviewedCommit: CommitSchema.optional(),
       /** The release the installed commit was installed from or, ahead of a release, contains. */
       lastRelease: ReleaseTagSchema.nullable(),
       /** True when the installed commit came from a source upgrade, ahead of `lastRelease`. */
@@ -581,6 +584,7 @@ export type CoordinatorSettingsDecision = z.infer<typeof CoordinatorSettingsDeci
  * and Builds. Older coordinators return 404.
  */
 export const AgentUpdateStatusSchema = z.object({
+  current: UpgradeStatusSchema.shape.current.optional(),
   policy: UpdatePolicySchema,
   check: UpdateCheckSchema,
   /** The upgrade waiting for approval or running, without coordinator-private state. */

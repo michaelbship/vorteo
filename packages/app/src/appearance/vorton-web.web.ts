@@ -4,6 +4,16 @@ const CSS = `
 @supports (height: 100dvh) {
   html, html body { height: calc(100dvh / var(--interface-scale, 1)); }
 }
+/* Standalone Android windows change size when folding and when the gesture bar moves.
+   Anchor to the window edges, including at non-default interface zoom. */
+@media (display-mode: standalone) {
+  html[data-vorton-android="true"]:not([data-vorton-keyboard="true"]) #root {
+    position: fixed;
+    inset: 0;
+    height: auto;
+    width: auto;
+  }
+}
 /* Safari can pan its visual viewport to the focused editor. Keep the complete shell
    inside that visible rectangle rather than scrolling its workspace header away. */
 html[data-vorton-keyboard="true"] #root {
@@ -78,6 +88,7 @@ html[data-vorton-touch="true"] [data-vorton-inline-pill]::after {
 export function applyVortonWeb(touch: boolean): () => void {
   const root = document.documentElement;
   root.dataset.vortonTouch = String(touch);
+  root.dataset.vortonAndroid = String(/Android/i.test(navigator.userAgent));
   root.dataset.vortonIosStandalone = String(
     "standalone" in navigator &&
       navigator.standalone === true &&
@@ -135,6 +146,7 @@ export function applyVortonWeb(touch: boolean): () => void {
     if (statusBar && originalStatusBar) statusBar.content = originalStatusBar;
     style.remove();
     delete root.dataset.vortonTouch;
+    delete root.dataset.vortonAndroid;
     delete root.dataset.vortonIosStandalone;
   };
 }
