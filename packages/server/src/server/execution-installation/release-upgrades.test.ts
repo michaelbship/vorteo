@@ -1,5 +1,5 @@
 import { createInstallationSnapshots } from "./snapshots.js";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, test } from "vitest";
@@ -237,12 +237,21 @@ async function deferredUpgrade() {
 
 test("retries deferred Dev after a concurrent snapshot finishes", async () => {
   const { ports, calls, upgrades } = await deferredUpgrade();
+  // Keep the owner's capture inside the snapshot lock until the first drain returns.
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
   const service = createInstallationSnapshots({
     root: path.join(directory, "snapshots"),
-    sources: () => [],
+    sources: () => [
+      { type: "docker", kind: "dev-home", docker: "/unused", container: "dev", path: "/home" },
+    ],
     ports: {
       now: ports.now,
-      exportDocker: async () => undefined,
+      exportDocker: async (_source, file) => {
+        entered.resolve();
+        await release.promise;
+        writeFileSync(file, "fixture");
+      },
       importDocker: async () => undefined,
     },
   });
@@ -250,11 +259,19 @@ test("retries deferred Dev after a concurrent snapshot finishes", async () => {
     await service.take({ reason: "upgrade" });
   };
   const first = service.take({ reason: "owner" });
-  await upgrades.drain();
-  await first;
-  expect(calls).not.toContain("dev-build");
+  try {
+    await Promise.race([entered.promise, first]);
+    await upgrades.drain();
+    expect(calls).not.toContain("dev-build");
+    expect(upgrades.active()?.status).toBe("running");
+  } finally {
+    release.resolve();
+    await first;
+  }
   const recovered = new InstallationUpgrades(journal, ports);
   await recovered.drain();
+  await new InstallationUpgrades(journal, ports).drain();
+  expect(calls.filter((call) => call === "dev-build")).toHaveLength(1);
   expect(statuses(recovered).steps.at(-1)).toBe("succeeded");
   expect(calls.filter((call) => call === "dev-verify")).toHaveLength(1);
 });
