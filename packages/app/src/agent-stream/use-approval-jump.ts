@@ -31,16 +31,17 @@ export function useApprovalJump({
 }) {
   const lastId = lastPermission?.request.id;
   const reportError = useStableEvent(onError);
+  const cancel = useStableEvent(() => {
+    if (active && target?.kind === "permission") {
+      useConversationTargetStore.getState().clear(target.requestId);
+    }
+  });
   useEffect(() => {
     if (!active || target?.kind !== "permission") return;
     const { requestId, serverId, agentId, id } = target;
     const store = useConversationTargetStore;
     let abandoned = false;
     const current = () => !abandoned && store.getState().target?.requestId === requestId;
-    const cancel = () => {
-      abandoned = true;
-      store.getState().clear(requestId);
-    };
     if (!current()) return;
     if (!detached && lastId === id && viewportRef.current) {
       viewportRef.current.scrollToBottom("jump-to-bottom");
@@ -68,5 +69,6 @@ export function useApprovalJump({
       for (const name of USER_SCROLL_EVENTS)
         events?.removeEventListener(name, cancel, { capture: true });
     };
-  }, [target, active, detached, lastId, viewportRef, onLanded, reportError]);
+  }, [target, active, detached, lastId, viewportRef, onLanded, reportError, cancel]);
+  return cancel;
 }

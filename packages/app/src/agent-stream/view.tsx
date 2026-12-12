@@ -855,7 +855,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         conversationTarget?.kind === "permission" ? conversationTarget.id : lastApprovalId;
       return threadPermissions(pendingPermissions.values(), agentId, selectedId);
     }, [pendingPermissions, agentId, conversationTarget, lastApprovalId]);
-    useApprovalJump({
+    const cancelApprovalJump = useApprovalJump({
       target: conversationTarget,
       active: isActive,
       detached: isTimelineDetached,
@@ -1631,6 +1631,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
                       routeBottomAnchorRequest,
                       isAuthoritativeHistoryReady,
                       onNearBottomChange: setIsNearBottom,
+                      onUserScrollBegin: cancelApprovalJump,
                       onReadingPositionChange: handleReadingPositionChange,
                       onNearHistoryStart: loadOlder,
                       isLoadingOlderHistory: isLoadingOlder,
