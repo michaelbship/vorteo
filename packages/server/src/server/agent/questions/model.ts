@@ -26,7 +26,7 @@ export class QuestionError extends Error {
 }
 
 export const QUESTION_GUIDANCE =
-  "Ask the owner with update_questions only when a decision genuinely needs them and cannot be resolved from the request, code, or sensible defaults. Keep the question short, explain why it matters in why, list the checklist task IDs it blocks, and always give recommendedDefault. Prefer input kind confirm for yes or no decisions and choice or multi for named alternatives, with recommendedOptionIds; use free text only for open-ended answers. Continue independent work while waiting. The owner's answer arrives as a message in this thread. If defaultAppliesAfter passes without an answer, you may proceed with the recommended default; record that in the journal and leave the question open so the owner can still override it. Withdraw a question as soon as it no longer needs the owner. Never answer your own question.";
+  "Ask the owner with update_questions only when a decision genuinely needs them and cannot be resolved from the request, code, or sensible defaults. Keep the question short, explain why it matters in why, list the checklist task IDs it blocks, and always give recommendedDefault. Prefer input kind confirm for yes or no decisions and choice or multi for named alternatives, with recommendedOptionIds; use free text only for open-ended answers. When the owner compares images, audio tracks or video cuts, attach the matching files directly to each choice or multi option with media: [{ path, caption? }]. Use absolute paths on the question’s host. Images open in the gallery and audio or video clips play in the card. In conversation, use ordinary Markdown file links for inline clip playback. Continue independent work while waiting. The owner's answer arrives as a message in this thread. If defaultAppliesAfter passes without an answer, you may proceed with the recommended default; record that in the journal and leave the question open so the owner can still override it. Withdraw a question as soon as it no longer needs the owner. Never answer your own question.";
 
 interface AskContext {
   askedBy: string;
@@ -75,6 +75,25 @@ type AskedFields = Pick<
   | "recommendedOptionIds"
 >;
 
+/** Normalize option media for idempotent retry comparison, preserving frozen media IDs. */
+function normalizeInputForCompare(input: QuestionInput | undefined): unknown {
+  if (!input) return null;
+  if (input.kind !== "choice" && input.kind !== "multi") return input;
+  return {
+    ...input,
+    options: input.options.map((option) => ({
+      id: option.id,
+      label: option.label,
+      description: option.description ?? null,
+      media:
+        option.media?.map((item) => ({
+          id: item.id ?? null,
+          caption: item.caption ?? null,
+        })) ?? null,
+    })),
+  };
+}
+
 /** Field order is fixed so retried asks compare by value. */
 function askedFields(question: AskedFields): string {
   return JSON.stringify([
@@ -84,7 +103,7 @@ function askedFields(question: AskedFields): string {
     question.recommendedDefault,
     question.blocks ?? [],
     question.defaultAppliesAfter ?? null,
-    question.input ?? null,
+    normalizeInputForCompare(question.input),
     question.recommendedOptionIds ?? null,
   ]);
 }

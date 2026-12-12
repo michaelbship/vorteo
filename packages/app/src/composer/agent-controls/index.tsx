@@ -1860,6 +1860,7 @@ export const AgentControls = memo(function AgentControls({
         <PresetControls
           serverId={serverId}
           profiles={presetPicker}
+          existingConversation
           selectedProfileId={selectedProfileId}
           selectedProfileName={selectedProfileName}
           activeProfileId={selectedProfileId}

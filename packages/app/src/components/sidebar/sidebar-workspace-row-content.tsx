@@ -122,10 +122,12 @@ const ThemedPin = withUnistyles(Pin);
 export function SidebarWorkspaceRowFrame({
   workspace,
   isDragging = false,
+  showPinMarker = false,
   children,
 }: {
   workspace: SidebarWorkspaceEntry;
   isDragging?: boolean;
+  showPinMarker?: boolean;
   children: (input: {
     contextMenuOpen: boolean;
     onContextMenuOpenChange: (open: boolean) => void;
@@ -139,6 +141,7 @@ export function SidebarWorkspaceRowFrame({
       prHint={workspace.prHint}
       isDragging={isDragging}
       disabled={contextMenuOpen}
+      showPinMarker={showPinMarker}
     >
       {children({ contextMenuOpen, onContextMenuOpenChange: setContextMenuOpen })}
     </WorkspaceHoverCard>

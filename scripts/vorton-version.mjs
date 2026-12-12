@@ -29,11 +29,10 @@ const root = JSON.parse(readFileSync("package.json", "utf8"));
 const version = parseVersion(root.version).version;
 const parents = [versionAt(".", "HEAD")];
 const mergeHeadPath = git("rev-parse", "--git-path", "MERGE_HEAD");
-if (existsSync(mergeHeadPath)) {
-  for (const head of readFileSync(mergeHeadPath, "utf8").trim().split(/\s+/)) {
-    parents.push(versionAt(".", head));
-  }
-}
+const mergeHeads = existsSync(mergeHeadPath)
+  ? readFileSync(mergeHeadPath, "utf8").trim().split(/\s+/)
+  : [];
+for (const head of mergeHeads) parents.push(versionAt(".", head));
 // Only additional merge parents may use Paseo's 0.x stable/beta namespace.
 // HEAD and the current root must remain on Vorteo's version line.
 const upstreamVersion = /^0\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-beta\.(0|[1-9]\d*))?$/;
@@ -77,8 +76,20 @@ if (mode === "--hook" || mode === "--check") {
     const [, latest = ""] = staged.split(/^## /m);
     const [heading, ...body] = latest.split(/\r?\n/);
     const match = /^(\S+) - (\d{4}-\d{2}-\d{2})$/.exec(heading);
-    if (!match || match[1] !== label || !/^- \S/m.test(body.join("\n"))) {
-      throw new Error(`Stage a nonempty top ${changelog} entry headed "## ${label} - YYYY-MM-DD".`);
+    // A Lab promotion can adopt the prepared parent's entire tree and its release notes.
+    // Any staged difference keeps the ordinary merge's own notes requirement.
+    const adoptsRelease =
+      match?.[1] === version &&
+      version !== parents[0] &&
+      mergeHeads.some(
+        (head) =>
+          git("diff", "--cached", "--name-only", "--ignore-submodules=none", head, "--") === "",
+      );
+    const expected = adoptsRelease ? version : label;
+    if (!match || match[1] !== expected || !/^- \S/m.test(body.join("\n"))) {
+      throw new Error(
+        `Stage a nonempty top ${changelog} entry headed "## ${expected} - YYYY-MM-DD".`,
+      );
     }
   } else if (label !== UNRELEASED) {
     throw new Error(`A release preparation stages its ${changelog} entry (## ${label}).`);

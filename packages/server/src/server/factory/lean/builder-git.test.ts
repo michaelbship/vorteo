@@ -152,6 +152,19 @@ describe("Builder publication with machine claims", () => {
     expect(rest.mock.calls.filter(([method]) => method === "POST")).toHaveLength(1);
   });
 
+  it("refuses to open a pushed commit after the plan is issued a different base", async () => {
+    const { deps, rest } = await fixture();
+    const read = deps.readAuthority;
+    deps.readAuthority = async (...args) => {
+      const authorized = await read(...args);
+      return authorized && { ...authorized, expectedHead: "f".repeat(40) };
+    };
+    await expect(createBuilderGit(deps).openPullRequest(caller, params)).rejects.toThrow(
+      "base issued",
+    );
+    expect(rest.mock.calls.some(([method]) => method === "POST")).toBe(false);
+  });
+
   it("blocks publication after release and blocks a new generation for the same Builder after reload", async () => {
     const { deps, claim, rest } = await fixture();
     await createBuilderGit(deps).publishedHead(caller, 7);

@@ -5,15 +5,9 @@ import { selectSystemManaged } from "@/workspace/lifecycle/system-membership";
 import { workspaceChecklistProgress } from "./progress";
 import { ChecklistProgressFlower } from "./progress-flower";
 
-export function WorkspaceChecklistProgress({
-  serverId,
-  workspaceId,
-}: {
-  serverId: string;
-  workspaceId: string;
-}) {
+export function useWorkspaceChecklistProgress(serverId: string, workspaceId: string) {
   const pending = usePendingArchiveAgentIds(serverId);
-  const progress = useSessionStore(
+  return useSessionStore(
     useShallow((state) => {
       const session = state.sessions[serverId];
       if (!session?.serverInfo?.features?.agentTaskSnapshots) return null;
@@ -22,6 +16,16 @@ export function WorkspaceChecklistProgress({
       return workspaceChecklistProgress(session.agents.values(), workspaceId, pending);
     }),
   );
+}
+
+export function WorkspaceChecklistProgress({
+  serverId,
+  workspaceId,
+}: {
+  serverId: string;
+  workspaceId: string;
+}) {
+  const progress = useWorkspaceChecklistProgress(serverId, workspaceId);
   if (!progress) return null;
   return (
     <ChecklistProgressFlower

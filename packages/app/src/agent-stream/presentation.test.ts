@@ -943,3 +943,566 @@ describe("machine turn lines", () => {
     expect(split.machineTurns.hostIdByHiddenRowId.get(live[1]!.id)).toBe(live[0]!.id);
   });
 });
+
+describe("multi-wakeup turn collapse preservation", () => {
+  it("keeps replies A, B, and C readable in live streaming and after post-reload hydration", () => {
+    const events: { event: AgentStreamEventPayload; timestamp: Date }[] = [
+      {
+        timestamp: new Date("2026-12-06T12:00:00.000Z"),
+        event: {
+          type: "timeline",
+          provider: "claude",
+          turnId: "turn-multi",
+          item: { type: "user_message", messageId: "user-1", text: "Coordinate the Mira rollout" },
+        },
+      },
+      {
+        timestamp: new Date("2026-12-06T12:00:02.000Z"),
+        event: {
+          type: "timeline",
+          provider: "claude",
+          turnId: "turn-multi",
+          item: {
+            type: "tool_call",
+            callId: "bash-1",
+            name: "Bash",
+            status: "completed",
+            error: null,
+            detail: { type: "shell", command: "git status" },
+          },
+        },
+      },
+      {
+        timestamp: new Date("2026-12-06T12:00:10.000Z"),
+        event: {
+          type: "timeline",
+          provider: "claude",
+          turnId: "turn-multi",
+          item: {
+            type: "assistant_message",
+            messageId: "reply-a",
+            text: "Reply A: audited Mira config and launched background checks.\n\n- Found two gate blockers\n- Started verification subagent",
+          },
+        },
+      },
+      {
+        timestamp: new Date("2026-12-06T12:03:00.000Z"),
+        event: {
+          type: "timeline",
+          provider: "claude",
+          turnId: "turn-multi",
+          item: {
+            type: "tool_call",
+            callId: "task_notification_wake1",
+            name: "task_notification",
+            status: "completed",
+            error: null,
+            detail: { type: "plain_text", text: "Subagent finished checks" },
+            metadata: { synthetic: true, source: "claude_task_notification" },
+          },
+        },
+      },
+      {
+        timestamp: new Date("2026-12-06T12:03:02.000Z"),
+        event: {
+          type: "timeline",
+          provider: "claude",
+          turnId: "turn-multi",
+          item: {
+            type: "tool_call",
+            callId: "bash-2",
+            name: "Bash",
+            status: "completed",
+            error: null,
+            detail: { type: "shell", command: "gh pr comment 275" },
+          },
+        },
+      },
+      {
+        timestamp: new Date("2026-12-06T12:03:15.000Z"),
+        event: {
+          type: "timeline",
+          provider: "claude",
+          turnId: "turn-multi",
+          item: {
+            type: "assistant_message",
+            messageId: "reply-b",
+            text: "Reply B: subagent report verified all 14 tests pass.",
+          },
+        },
+      },
+      {
+        timestamp: new Date("2026-12-06T12:07:00.000Z"),
+        event: {
+          type: "timeline",
+          provider: "claude",
+          turnId: "turn-multi",
+          item: {
+            type: "tool_call",
+            callId: "task_notification_wake2",
+            name: "task_notification",
+            status: "completed",
+            error: null,
+            detail: { type: "plain_text", text: "Follow-up task finished" },
+            metadata: { synthetic: true, source: "claude_task_notification" },
+          },
+        },
+      },
+      {
+        timestamp: new Date("2026-12-06T12:07:05.000Z"),
+        event: {
+          type: "timeline",
+          provider: "claude",
+          turnId: "turn-multi",
+          item: {
+            type: "assistant_message",
+            messageId: "reply-c",
+            text: "Posted comment, standing by.",
+          },
+        },
+      },
+      {
+        timestamp: new Date("2026-12-06T12:07:06.000Z"),
+        event: {
+          type: "turn_completed",
+          provider: "claude",
+          turnId: "turn-multi",
+        },
+      },
+    ];
+
+    // Live streaming pass
+    let liveState: { tail: StreamItem[]; head: StreamItem[] } = { tail: [], head: [] };
+    const livePresent = createStreamPresentation();
+    for (const entry of events) {
+      liveState = applyStreamEvent({
+        ...liveState,
+        event: entry.event,
+        timestamp: entry.timestamp,
+      });
+    }
+    const liveResult = livePresent({
+      ...presentationOptions,
+      display: "collapseTurns",
+      isTurnActive: false,
+      transform: undefined,
+      ...liveState,
+    });
+    const liveReplies = rows(liveResult)
+      .filter((item) => item.kind === "assistant_message")
+      .map((item) => item.text);
+    expect(liveReplies).toEqual([
+      "Reply A: audited Mira config and launched background checks.\n\n- Found two gate blockers\n- Started verification subagent",
+      "Reply B: subagent report verified all 14 tests pass.",
+      "Posted comment, standing by.",
+    ]);
+    expect(liveResult.turns.turnsByHostId.size).toBe(2);
+
+    // Post-reload hydration pass (without turnId, matching legacy/ACP session replay)
+    const replayEvents = events
+      .filter((entry) => entry.event.type === "timeline")
+      .map((entry) => {
+        if (entry.event.type !== "timeline") return entry;
+        const { turnId: _omitted, ...rest } = entry.event;
+        return { timestamp: entry.timestamp, event: rest };
+      });
+    const hydrated = hydrateStreamState(replayEvents);
+    const hydratedResult = createStreamPresentation()({
+      ...presentationOptions,
+      display: "collapseTurns",
+      isTurnActive: false,
+      transform: undefined,
+      tail: hydrated,
+      head: [],
+    });
+    const hydratedReplies = rows(hydratedResult)
+      .filter((item) => item.kind === "assistant_message")
+      .map((item) => item.text);
+    expect(hydratedReplies).toEqual(liveReplies);
+    expect(hydratedResult.turns.turnsByHostId.size).toBe(2);
+  });
+
+  it("keeps replies A, B, and C readable when Antigravity wakes without task_notification rows (live and post-reload)", () => {
+    const events: { event: AgentStreamEventPayload; timestamp: Date }[] = [
+      {
+        timestamp: new Date("2026-12-06T12:00:00.000Z"),
+        event: {
+          type: "timeline",
+          provider: "antigravity",
+          turnId: "acp-turn-1",
+          item: { type: "user_message", messageId: "u-1", text: "Monitor builds and report" },
+        },
+      },
+      {
+        timestamp: new Date("2026-12-06T12:00:05.000Z"),
+        event: {
+          type: "timeline",
+          provider: "antigravity",
+          turnId: "acp-turn-1",
+          item: {
+            type: "tool_call",
+            callId: "cmd-1",
+            name: "Bash",
+            status: "completed",
+            error: null,
+            detail: { type: "shell", command: "gh pr checks 841" },
+          },
+        },
+      },
+      {
+        timestamp: new Date("2026-12-06T12:00:15.000Z"),
+        event: {
+          type: "timeline",
+          provider: "antigravity",
+          turnId: "acp-turn-1",
+          item: {
+            type: "assistant_message",
+            messageId: "ag-reply-a",
+            text: "Reply A: Opened PR #841 and started CI checks.\n\nWaiting for build monitor.",
+          },
+        },
+      },
+      {
+        timestamp: new Date("2026-12-06T12:04:00.000Z"),
+        event: {
+          type: "timeline",
+          provider: "antigravity",
+          turnId: "acp-turn-1",
+          item: {
+            type: "tool_call",
+            callId: "cmd-2",
+            name: "Bash",
+            status: "completed",
+            error: null,
+            detail: { type: "shell", command: "gh pr view 841" },
+          },
+        },
+      },
+      {
+        timestamp: new Date("2026-12-06T12:04:08.000Z"),
+        event: {
+          type: "timeline",
+          provider: "antigravity",
+          turnId: "acp-turn-1",
+          item: {
+            type: "assistant_message",
+            messageId: "ag-reply-b",
+            text: "Reply B: PR checks passed and merge queue started.",
+          },
+        },
+      },
+      {
+        timestamp: new Date("2026-12-06T12:08:00.000Z"),
+        event: {
+          type: "timeline",
+          provider: "antigravity",
+          turnId: "acp-turn-1",
+          item: {
+            type: "assistant_message",
+            messageId: "ag-reply-c",
+            text: "Posted comment, standing by.",
+          },
+        },
+      },
+      {
+        timestamp: new Date("2026-12-06T12:08:01.000Z"),
+        event: {
+          type: "turn_completed",
+          provider: "antigravity",
+          turnId: "acp-turn-1",
+        },
+      },
+    ];
+
+    let liveState: { tail: StreamItem[]; head: StreamItem[] } = { tail: [], head: [] };
+    for (const entry of events) {
+      liveState = applyStreamEvent({
+        ...liveState,
+        event: entry.event,
+        timestamp: entry.timestamp,
+      });
+    }
+    const liveResult = createStreamPresentation()({
+      ...presentationOptions,
+      display: "collapseTurns",
+      isTurnActive: false,
+      transform: undefined,
+      ...liveState,
+    });
+    const expectedReplies = [
+      "Reply A: Opened PR #841 and started CI checks.\n\nWaiting for build monitor.",
+      "Reply B: PR checks passed and merge queue started.",
+      "Posted comment, standing by.",
+    ];
+    expect(
+      rows(liveResult)
+        .filter((item) => item.kind === "assistant_message")
+        .map((item) => item.text),
+    ).toEqual(expectedReplies);
+    expect(liveResult.turns.turnsByHostId.get("u-1")?.summary.tools).toMatchObject({
+      commandCount: 2,
+    });
+
+    const hydrated = hydrateStreamState(
+      events
+        .filter((entry) => entry.event.type === "timeline")
+        .map((entry) => {
+          if (entry.event.type !== "timeline") return entry;
+          const { turnId: _omitted, ...rest } = entry.event;
+          return { timestamp: entry.timestamp, event: rest };
+        }),
+    );
+    const hydratedResult = createStreamPresentation()({
+      ...presentationOptions,
+      display: "collapseTurns",
+      isTurnActive: false,
+      transform: undefined,
+      tail: hydrated,
+      head: [],
+    });
+    expect(
+      rows(hydratedResult)
+        .filter((item) => item.kind === "assistant_message")
+        .map((item) => item.text),
+    ).toEqual(expectedReplies);
+  });
+});
+
+describe("active-turn live work pinning", () => {
+  const thought = (
+    id: string,
+    text: string,
+    status: "loading" | "ready" = "ready",
+  ): StreamItem => ({
+    kind: "thought",
+    id,
+    text,
+    status,
+    timestamp: createTimestamp(10),
+  });
+
+  it("pins the active turn's live expandable work row below mid-turn progress notes while running", () => {
+    const u1 = { ...userMessage("u1", 1), turnId: "turn-active" };
+    const t1 = { ...toolCall("one", "Bash"), turnId: "turn-active" };
+    const t2 = { ...toolCall("two", "Read"), turnId: "turn-active" };
+    const note = {
+      ...assistantMessage("note-1", 4),
+      turnId: "turn-active",
+      text: "Caught and fixed...",
+    };
+
+    const present = createStreamPresentation();
+    const active = present({
+      ...presentationOptions,
+      display: "collapseTurns",
+      isTurnActive: true,
+      activeTurnId: "turn-active",
+      transform: undefined,
+      tail: [u1, t1, t2, note],
+      head: [],
+    });
+
+    expect(rows(active).map((item) => item.id)).toEqual(["u1", "note-1", "tool-one"]);
+    const liveGroup = active.groupsByHostId.get("tool-one");
+    expect(liveGroup?.run.calls.map((call) => call.id)).toEqual(["tool-one", "tool-two"]);
+    expect(liveGroup?.run.isSealed).toBe(false);
+    expect(active.historyGroupUpdatesByHostId.get("tool-one")).toBe(liveGroup);
+  });
+
+  it("consolidates multiple tool bursts and thoughts across mid-turn updates into one stable bottom work row", () => {
+    const u1 = { ...userMessage("u1", 1), turnId: "turn-active" };
+    const t1 = { ...toolCall("one", "Bash"), turnId: "turn-active" };
+    const t2 = { ...toolCall("two", "Read"), turnId: "turn-active" };
+    const note1 = { ...assistantMessage("note-1", 3), turnId: "turn-active", text: "First update" };
+    const t3 = { ...toolCall("three", "Edit"), turnId: "turn-active" };
+    const note2 = {
+      ...assistantMessage("note-2", 5),
+      turnId: "turn-active",
+      text: "Second update",
+    };
+    const liveThought = {
+      ...thought("thought-4", "Checking probe results", "loading"),
+      turnId: "turn-active",
+    };
+
+    const present = createStreamPresentation();
+    const active = present({
+      ...presentationOptions,
+      display: "collapseTurns",
+      isTurnActive: true,
+      activeTurnId: "turn-active",
+      transform: undefined,
+      tail: [u1, t1, t2, note1, t3, note2],
+      head: [liveThought],
+    });
+
+    expect(rows(active).map((item) => item.id)).toEqual(["u1", "note-1", "note-2", "tool-one"]);
+    const liveGroup = active.groupsByHostId.get("tool-one");
+    expect(liveGroup?.run.calls.map((call) => call.id)).toEqual([
+      "tool-one",
+      "tool-two",
+      "tool-three",
+      "thought-4",
+    ]);
+    expect(liveGroup?.isLoading).toBe(true);
+    expect(liveGroup?.run.isSealed).toBe(false);
+    expect(active.readingRowReplacements.get("tool-three")).toBe("tool-one");
+    expect(active.readingRowReplacements.get("thought-4")).toBe("tool-one");
+  });
+
+  it("keeps the live work row pinned below a streaming mid-turn note in head and preserves its host id when settled", () => {
+    const u1 = { ...userMessage("u1", 1), turnId: "turn-active" };
+    const t1 = { ...toolCall("one", "Bash"), turnId: "turn-active" };
+    const t2 = { ...toolCall("two", "Read"), turnId: "turn-active" };
+    const streamingNote = {
+      ...assistantMessage("note-1", 4),
+      turnId: "turn-active",
+      text: "Working on...",
+    };
+
+    const present = createStreamPresentation();
+    const whileStreaming = present({
+      ...presentationOptions,
+      display: "collapseTurns",
+      isTurnActive: true,
+      activeTurnId: "turn-active",
+      transform: undefined,
+      tail: [u1, t1, t2],
+      head: [streamingNote],
+    });
+    expect(rows(whileStreaming).map((item) => item.id)).toEqual(["u1", "note-1", "tool-one"]);
+    expect(whileStreaming.groupsByHostId.get("tool-one")?.run.isSealed).toBe(false);
+
+    const afterSettled = present({
+      ...presentationOptions,
+      display: "collapseTurns",
+      isTurnActive: true,
+      activeTurnId: "turn-active",
+      transform: undefined,
+      tail: [u1, t1, t2, streamingNote],
+      head: [],
+    });
+    expect(rows(afterSettled).map((item) => item.id)).toEqual(["u1", "note-1", "tool-one"]);
+    expect(afterSettled.groupsByHostId.get("tool-one")?.run.calls.map((call) => call.id)).toEqual([
+      "tool-one",
+      "tool-two",
+    ]);
+  });
+
+  it("restores normal turn collapse and chronological order once the turn finishes, and never reorders Full mode", () => {
+    const u1 = { ...userMessage("u1", 1), turnId: "turn-1" };
+    const t1 = { ...toolCall("one", "Bash"), turnId: "turn-1" };
+    const t2 = { ...toolCall("two", "Read"), turnId: "turn-1" };
+    const reply = { ...assistantMessage("reply-1", 4), turnId: "turn-1", text: "All done" };
+
+    const present = createStreamPresentation();
+    const fullActive = present({
+      ...presentationOptions,
+      display: "full",
+      isTurnActive: true,
+      activeTurnId: "turn-1",
+      transform: undefined,
+      tail: [u1, t1, t2, reply],
+      head: [],
+    });
+    expect(rows(fullActive).map((item) => item.id)).toEqual([
+      "u1",
+      "tool-one",
+      "tool-two",
+      "reply-1",
+    ]);
+
+    const collapsedDone = present({
+      ...presentationOptions,
+      display: "collapseTurns",
+      isTurnActive: false,
+      activeTurnId: null,
+      transform: undefined,
+      tail: [u1, t1, t2, reply],
+      head: [],
+    });
+    expect(rows(collapsedDone).map((item) => item.id)).toEqual(["u1", "reply-1"]);
+    expect(collapsedDone.turns.turnsByHostId.has("u1")).toBe(true);
+
+    const overviewDone = present({
+      ...presentationOptions,
+      display: "collapseToolCalls",
+      isTurnActive: false,
+      activeTurnId: null,
+      transform: undefined,
+      tail: [u1, t1, t2, reply],
+      head: [],
+    });
+    expect(rows(overviewDone).map((item) => item.id)).toEqual(["u1", "tool-one", "reply-1"]);
+    expect(overviewDone.groupsByHostId.get("tool-one")?.run.isSealed).toBe(true);
+  });
+
+  it("does not move work out of an earlier completed turn or earlier wakeup segment", () => {
+    const u1 = { ...userMessage("u1", 1), turnId: "turn-old" };
+    const oldT1 = { ...toolCall("old-1", "Bash"), turnId: "turn-old" };
+    const oldT2 = { ...toolCall("old-2", "Read"), turnId: "turn-old" };
+    const oldReply = { ...assistantMessage("old-reply", 4), turnId: "turn-old" };
+
+    const present = createStreamPresentation();
+    const waitingForNewTurn = present({
+      ...presentationOptions,
+      display: "collapseToolCalls",
+      isTurnActive: true,
+      activeTurnId: "turn-new",
+      transform: undefined,
+      tail: [u1, oldT1, oldT2, oldReply],
+      head: [],
+    });
+    expect(rows(waitingForNewTurn).map((item) => item.id)).toEqual([
+      "u1",
+      "tool-old-1",
+      "old-reply",
+    ]);
+
+    const u2 = { ...userMessage("u2", 5), turnId: "turn-new" };
+    const newT1 = { ...toolCall("new-1", "Bash"), turnId: "turn-new" };
+    const newNote = { ...assistantMessage("new-note", 7), turnId: "turn-new" };
+    const activeNewTurn = present({
+      ...presentationOptions,
+      display: "collapseToolCalls",
+      isTurnActive: true,
+      activeTurnId: "turn-new",
+      transform: undefined,
+      tail: [u1, oldT1, oldT2, oldReply, u2, newT1, newNote],
+      head: [],
+    });
+    expect(rows(activeNewTurn).map((item) => item.id)).toEqual([
+      "u1",
+      "tool-old-1",
+      "old-reply",
+      "u2",
+      "new-note",
+      "tool-new-1",
+    ]);
+  });
+
+  it("keeps expanded thoughts inline above when autoExpandReasoning is enabled while still pinning tool calls", () => {
+    const u1 = { ...userMessage("u1", 1), turnId: "turn-active" };
+    const t1 = { ...toolCall("one", "Bash"), turnId: "turn-active" };
+    const t2 = { ...toolCall("two", "Read"), turnId: "turn-active" };
+    const inlineThought = { ...thought("thought-1", "Reasoning visibly"), turnId: "turn-active" };
+
+    const present = createStreamPresentation();
+    const active = present({
+      ...presentationOptions,
+      display: "collapseTurns",
+      isTurnActive: true,
+      activeTurnId: "turn-active",
+      autoExpandReasoning: true,
+      transform: undefined,
+      tail: [u1, t1, t2, inlineThought],
+      head: [],
+    });
+
+    expect(rows(active).map((item) => item.id)).toEqual(["u1", "thought-1", "tool-one"]);
+    expect(active.groupsByHostId.get("tool-one")?.run.calls.map((call) => call.id)).toEqual([
+      "tool-one",
+      "tool-two",
+    ]);
+  });
+});
