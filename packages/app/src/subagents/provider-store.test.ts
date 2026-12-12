@@ -1,6 +1,9 @@
 import { DaemonConnectionError } from "@getpaseo/client/internal/daemon-client";
-import { afterEach, describe, expect, test } from "vitest";
-import type { ProviderSubagentDescriptorPayload } from "@getpaseo/protocol/messages";
+import { afterEach, describe, expect, test, vi } from "vitest";
+import {
+  ServerInfoStatusPayloadSchema,
+  type ProviderSubagentDescriptorPayload,
+} from "@getpaseo/protocol/messages";
 import {
   invalidateProviderSubagentLists,
   observeProviderSubagentTimeline,
@@ -839,6 +842,65 @@ describe("resyncing after the update feed resubscribes", () => {
     invalidateProviderSubagentLists(daemon.client, SERVER_ID);
     await refreshProviderSubagents(daemon.client, SERVER_ID, PARENT_ID);
     expect(daemon.requested).toEqual([PARENT_ID, PARENT_ID]);
+  });
+
+  test.each([
+    {
+      name: "refreshes a reused list after 30 seconds without waiting for the reply",
+      restoredLists: true,
+      expectedRequests: [PARENT_ID, PARENT_ID],
+      finalStatus: undefined,
+    },
+    {
+      name: "keeps published reuse on a host without restored lists",
+      restoredLists: false,
+      expectedRequests: [PARENT_ID],
+      finalStatus: "running",
+    },
+  ])("$name", async ({ restoredLists, expectedRequests, finalStatus }) => {
+    const daemon = fakeDaemon({ [PARENT_ID]: [child(SUBAGENT_ID, PARENT_ID, "running")] });
+    const releaseReply = Promise.withResolvers<void>();
+    const serverInfo = ServerInfoStatusPayloadSchema.parse({
+      status: "server_info",
+      serverId: SERVER_ID,
+      features: restoredLists ? { restoredProviderSubagentLists: true } : {},
+    });
+    const client = {
+      getLastServerInfoMessage: () => serverInfo,
+      listProviderSubagents: async (parentAgentId: string) => {
+        const reply = await daemon.client.listProviderSubagents(parentAgentId);
+        if (daemon.requested.length > 1) await releaseReply.promise;
+        return reply;
+      },
+    };
+
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      await resyncProviderSubagents(client, SERVER_ID);
+      await refreshProviderSubagents(client, SERVER_ID, PARENT_ID);
+      expect(status(PARENT_ID, SUBAGENT_ID)).toBe("running");
+
+      // A history rebuild removed the child without broadcasting a removal.
+      daemon.lists[PARENT_ID] = [];
+      vi.setSystemTime(Date.now() + 29_999);
+      await refreshProviderSubagents(client, SERVER_ID, PARENT_ID);
+      expect(daemon.requested).toEqual([PARENT_ID]);
+
+      vi.setSystemTime(Date.now() + 1);
+      let returned = 0;
+      void refreshProviderSubagents(client, SERVER_ID, PARENT_ID).then(() => ++returned);
+      void refreshProviderSubagents(client, SERVER_ID, PARENT_ID).then(() => ++returned);
+      expect(daemon.requested).toEqual(expectedRequests);
+      await Promise.resolve();
+      expect(returned).toBe(2);
+      expect(status(PARENT_ID, SUBAGENT_ID)).toBe("running");
+
+      releaseReply.resolve();
+      await vi.waitFor(() => expect(status(PARENT_ID, SUBAGENT_ID)).toBe(finalStatus));
+    } finally {
+      releaseReply.resolve();
+      vi.useRealTimers();
+    }
   });
 
   test("starts a new list when the feed becomes ready during an earlier request", async () => {

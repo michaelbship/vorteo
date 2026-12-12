@@ -69,12 +69,16 @@ export function providerSubagentLifecycleStatus(
   return "idle";
 }
 
-type ProviderSubagentListClient = Pick<DaemonClient, "listProviderSubagents">;
+type ProviderSubagentListClient = Pick<DaemonClient, "listProviderSubagents"> &
+  Partial<Pick<DaemonClient, "getLastServerInfoMessage">>;
+
+const PROVIDER_SUBAGENT_LIST_REUSE_MS = 30_000;
 
 interface ProviderSubagentListScope {
   pending: Map<string, Promise<void>>;
-  // Only a confirmed update feed can keep completed lists current.
-  listed?: Set<string>;
+  // Reuse successful reads only while the update feed is ready.
+  lastListed?: Map<string, number>;
+  refreshExpiredLists?: boolean;
 }
 
 const listScopesByClient = new WeakMap<
@@ -109,10 +113,16 @@ export function refreshProviderSubagents(
     scope = { pending: new Map() };
     scopes.set(serverId, scope);
   }
-  const { pending, listed } = scope;
+  const { pending, lastListed } = scope;
+  const listedAt = lastListed?.get(parentAgentId);
+  const hasCachedList = listedAt !== undefined;
+  if (hasCachedList) {
+    if (!scope.refreshExpiredLists) return Promise.resolve();
+    const elapsed = Date.now() - listedAt;
+    if (elapsed >= 0 && elapsed < PROVIDER_SUBAGENT_LIST_REUSE_MS) return Promise.resolve();
+  }
   const inFlight = pending.get(parentAgentId);
-  if (inFlight) return inFlight;
-  if (listed?.has(parentAgentId)) return Promise.resolve();
+  if (inFlight) return hasCachedList ? Promise.resolve() : inFlight;
 
   useProviderSubagentStore.getState().trackParent(serverId, parentAgentId);
   const request = client
@@ -121,14 +131,19 @@ export function refreshProviderSubagents(
       // A list started before the current feed was ready may be missing updates.
       if (scopes.get(serverId) !== scope) return undefined;
       useProviderSubagentStore.getState().replaceList(serverId, parentAgentId, payload.subagents);
-      listed?.add(parentAgentId);
+      lastListed?.set(parentAgentId, Date.now());
       return undefined;
     })
     .finally(() => {
       pending.delete(parentAgentId);
     });
   pending.set(parentAgentId, request);
-  return request;
+  if (!hasCachedList) return request;
+
+  // Some history changes send no update. Reconcile on the next use and keep the previous
+  // rows visible meanwhile. A failed refresh leaves the timestamp expired so use can retry.
+  void request.catch(() => undefined);
+  return Promise.resolve();
 }
 
 function parentPrefix(serverId: string, parentAgentId: string): string {
@@ -144,7 +159,14 @@ export async function resyncProviderSubagents(
   client: ProviderSubagentListClient,
   serverId: string,
 ): Promise<void> {
-  getListScopes(client).set(serverId, { pending: new Map(), listed: new Set() });
+  // COMPAT(restoredProviderSubagentLists): added 2026-12-12. Remove the gate after
+  // 2027-06-12 once the daemon floor returns restored descriptors for unloaded parents.
+  getListScopes(client).set(serverId, {
+    pending: new Map(),
+    lastListed: new Map(),
+    refreshExpiredLists:
+      client.getLastServerInfoMessage?.()?.features?.restoredProviderSubagentLists === true,
+  });
   const serverPrefix = `${serverId}\0`;
   const parentAgentIds = [...useProviderSubagentStore.getState().trackedParents]
     .filter((key) => key.startsWith(serverPrefix))
