@@ -18,7 +18,10 @@ interface Listener {
   emitChanges: (dependencies: number[]) => void;
 }
 interface Runtime {
-  getTheme: (name: string, cssVars?: boolean) => { fontSize: { content: number } };
+  getTheme: (
+    name: string,
+    cssVars?: boolean,
+  ) => { fontSize: { content: number }; shape: { tabHeight: number } };
   updateTheme: (name: string, updater: (theme: object) => object) => void;
 }
 let CSSState: new (services: unknown) => Stylesheet;
@@ -80,20 +83,27 @@ describe("Unistyles web theme changes (#609)", () => {
   // from the previous values, one update behind.
   it("lets subscribers read an in-place theme update while it is announced", () => {
     const { css, listener } = createStylesheet();
+    // A plugin theme switch in the same slot replaces its shape the same way.
+    const before = { fontSize: { content: 15 }, shape: { tabHeight: 28 } };
     const state = {
-      themes: new Map([["active", { fontSize: { content: 15 } }]]),
-      cssThemes: new Map([["active", { fontSize: { content: 15 } }]]),
+      themes: new Map([["active", before]]),
+      cssThemes: new Map([["active", before]]),
       CSSVars: true,
       themeName: "active",
     };
     const runtime = new UnistylesRuntime({ state, listener, registry: { css } });
-    const seen: number[] = [];
-    listener.addListeners([THEME], () =>
-      seen.push(runtime.getTheme("active", true).fontSize.content),
-    );
+    const seen: Array<[number, number]> = [];
+    listener.addListeners([THEME], () => {
+      const theme = runtime.getTheme("active", true);
+      seen.push([theme.fontSize.content, theme.shape.tabHeight]);
+    });
 
-    runtime.updateTheme("active", (theme) => ({ ...theme, fontSize: { content: 14 } }));
+    runtime.updateTheme("active", (theme) => ({
+      ...theme,
+      fontSize: { content: 14 },
+      shape: { tabHeight: 32 },
+    }));
 
-    expect(seen).toEqual([14]);
+    expect(seen).toEqual([[14, 32]]);
   });
 });

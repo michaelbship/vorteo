@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { darkHighlightColors, resolveSyntaxColors } from "@getpaseo/highlight";
 import { REGISTERED_THEMES, type Theme } from "@/styles/theme";
 import { applyAppearance, applyContributedTheme, type AppearanceInput } from "./apply";
+import { readThemeDimension } from "./shape";
 
 // Override the global react-native-unistyles mock (vitest.setup.ts) so that
 // UnistylesRuntime.updateTheme is a spy that records (themeName, updater) calls.
@@ -44,6 +45,7 @@ interface FakeTheme {
   };
   lineHeight: { diff: number };
   contentMaxWidth: number;
+  shape?: Record<string, number>;
   colors: { foreground: string; syntax: Record<string, string> };
 }
 
@@ -151,6 +153,40 @@ describe("applyAppearance", () => {
     }
   });
 
+  it("keeps a selected plugin theme's own typeface in its slot", () => {
+    const authored = REGISTERED_THEMES.pluginDark;
+    const contributedTheme = {
+      ...authored,
+      fontFamily: { ...authored.fontFamily, ui: "contributed-ui" },
+    };
+
+    applyAppearance(makeInput({ contributedTheme }));
+
+    expect(runCapturedUpdater(ALL_THEME_KEYS.indexOf("pluginDark")).fontFamily.ui).toBe(
+      "contributed-ui",
+    );
+  });
+
+  it("keeps a plugin theme's shape, the default on touch, and grows it with the text size", () => {
+    const authored = REGISTERED_THEMES.pluginDark;
+    const contributedTheme = {
+      ...authored,
+      shape: { ...authored.shape, headerHeight: 36, splitButtonHeight: 26, tabHeight: 28 },
+    };
+    const slot = ALL_THEME_KEYS.indexOf("pluginDark");
+
+    applyAppearance(makeInput({ contributedTheme }));
+    expect(runCapturedUpdater(slot).shape).toEqual(contributedTheme.shape);
+
+    updateTheme.mockClear();
+    applyAppearance(makeInput({ contributedTheme, touch: true }));
+    expect(runCapturedUpdater(slot).shape).toEqual(authored.shape);
+
+    updateTheme.mockClear();
+    applyAppearance(makeInput({ contributedTheme, uiBaseFontSize: 21 }));
+    expect(runCapturedUpdater(slot).shape).toMatchObject({ tabHeight: 42, headerHeight: 48 });
+  });
+
   it("passes a non-empty UI font family through trimmed", () => {
     applyAppearance(makeInput({ uiFontFamily: "  Menlo  " }));
 
@@ -247,9 +283,14 @@ describe("applyContributedTheme", () => {
 
   // A plugin theme arrives with the authored sizes. Writing it raw and patching it after it became
   // active left mounted text at the authored content size on web.
-  it("writes a plugin theme with the user's sizes before selecting its slot", () => {
+  it("writes a plugin theme with the user's sizes and its shape before selecting its slot", () => {
     const themes = new Map<string, Theme>(Object.entries(REGISTERED_THEMES));
-    const activated: Array<{ key: string; contentSize: number; contentWidth: number }> = [];
+    const activated: Array<{
+      key: string;
+      contentSize: number;
+      contentWidth: number;
+      headerHeight: number;
+    }> = [];
     runtime.getTheme.mockImplementation((key: string) => themes.get(key));
     updateTheme.mockImplementation((key: string, updater: (theme: Theme) => Theme) => {
       themes.set(key, updater(themes.get(key)!));
@@ -261,15 +302,50 @@ describe("applyContributedTheme", () => {
         key,
         contentSize: theme.fontSize.content,
         contentWidth: theme.contentMaxWidth,
+        headerHeight: theme.shape.headerHeight,
       });
     });
+    const authored = REGISTERED_THEMES.pluginDark;
+    const compact = { ...authored, shape: { ...authored.shape, headerHeight: 36 } };
 
-    applyContributedTheme(
-      REGISTERED_THEMES.pluginDark,
-      makeInput({ contentFontSize: 19, contentMaxWidth: 1000 }),
-    );
+    applyContributedTheme(compact, makeInput({ contentFontSize: 19, contentMaxWidth: 1000 }));
 
-    expect(activated).toEqual([{ key: "pluginDark", contentSize: 19, contentWidth: 1000 }]);
+    expect(activated).toEqual([
+      { key: "pluginDark", contentSize: 19, contentWidth: 1000, headerHeight: 36 },
+    ]);
+  });
+});
+
+describe("switching plugin themes in place", () => {
+  // Two dark plugin themes share one slot. Layout code reads the slot through the same reader as
+  // `useThemeDimension`, so it must see the second theme's sizes as soon as that theme is applied,
+  // and the text-size growth on top of them.
+  it("gives layout the new theme's sizes in the same slot, grown with larger text", () => {
+    const themes = new Map<string, Theme>(Object.entries(REGISTERED_THEMES));
+    runtime.themeName = undefined;
+    runtime.getTheme.mockImplementation((key: string = runtime.themeName!) => themes.get(key));
+    updateTheme.mockImplementation((key: string, updater: (theme: Theme) => Theme) => {
+      themes.set(key, updater(themes.get(key)!));
+    });
+    runtime.setTheme.mockImplementation((key: string) => {
+      runtime.themeName = key;
+    });
+    const authored = REGISTERED_THEMES.pluginDark;
+    const first = { ...authored, shape: { ...authored.shape, headerHeight: 36, tabHeight: 28 } };
+    const second = { ...authored, shape: { ...authored.shape, headerHeight: 40, tabHeight: 32 } };
+    const select = (theme: Theme, uiBaseFontSize = 14) => {
+      const input = makeInput({ contributedTheme: theme, uiBaseFontSize });
+      applyContributedTheme(theme, input);
+      applyAppearance(input);
+      return [readThemeDimension("headerHeight"), readThemeDimension("tabHeight")];
+    };
+
+    expect(select(first)).toEqual([36, 28]);
+    expect(select(second)).toEqual([40, 32]);
+    // 21px text is 1.5x the 14px base: heights grow, never past the 48 and 44 defaults.
+    expect(select(second, 21)).toEqual([48, 44]);
+    expect(select(first, 21)).toEqual([48, 42]);
+    expect(select(first)).toEqual([36, 28]);
   });
 });
 

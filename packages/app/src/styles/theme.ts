@@ -3,7 +3,7 @@ import {
   type AppearanceId,
   type AppearanceDefinition,
 } from "./appearance-catalog";
-import { hexColorWithAlpha } from "@/utils/color";
+import { hexColorWithAlpha, opaqueHexColor } from "@/utils/color";
 import { Platform } from "react-native";
 import { resolveAppearanceFont } from "./appearance-font";
 import { darkHighlightColors, lightHighlightColors } from "@getpaseo/highlight";
@@ -192,9 +192,9 @@ const darkStatusColors = {
 // Dark surfaces swallow more of the tint, so the dark band runs a little stronger.
 function statusTints(colors: typeof lightStatusColors, alphaHex: string) {
   return {
-    statusSuccessTint: `${colors.statusSuccess}${alphaHex}`,
-    statusDangerTint: `${colors.statusDanger}${alphaHex}`,
-    statusWarningTint: `${colors.statusWarning}${alphaHex}`,
+    statusSuccessTint: `${opaqueHexColor(colors.statusSuccess)}${alphaHex}`,
+    statusDangerTint: `${opaqueHexColor(colors.statusDanger)}${alphaHex}`,
+    statusWarningTint: `${opaqueHexColor(colors.statusWarning)}${alphaHex}`,
   };
 }
 
@@ -247,8 +247,8 @@ const darkStatusDotColors = {
 
 // Signal tokens — the small status marks beside a title: a diff stat, a CI or service footnote,
 // a merged pull-request glyph, the context meter. The built-in appearances keep them in the text
-// tones, so a row's marks read as one quiet line. `artworkFilter` is the CSS filter over a
-// project's own icon artwork.
+// tones, so a row's marks read as one quiet line; a plugin theme may map them to its status family
+// through `coloredSignalColors`. `artworkFilter` is the CSS filter over a project's own icon artwork.
 function quietSignalColors(muted: string, extraMuted: string) {
   return {
     footnoteSuccess: extraMuted,
@@ -259,6 +259,21 @@ function quietSignalColors(muted: string, extraMuted: string) {
     glyphWarning: muted,
     glyphMerged: muted,
     artworkFilter: "grayscale(1)",
+  };
+}
+
+/** The signal tokens in a status family, for a plugin theme whose marks should carry status. */
+export function coloredSignalColors(
+  colors: typeof lightStatusColors,
+): Omit<ReturnType<typeof quietSignalColors>, "artworkFilter"> {
+  return {
+    footnoteSuccess: colors.statusSuccess,
+    footnoteDanger: colors.statusDanger,
+    footnoteWarning: colors.statusWarning,
+    glyphSuccess: colors.statusSuccess,
+    glyphDanger: colors.statusDanger,
+    glyphWarning: colors.statusWarning,
+    glyphMerged: colors.statusMerged,
   };
 }
 
@@ -316,6 +331,10 @@ export function buildLightSemanticColors(tint: LightThemeConfig) {
     surfaceSidebar: tint.surfaceSidebar,
     surfaceSidebarHover: tint.surface3,
     surfaceSidebarSelected: tint.surface4,
+    // The active workspace tab and the cards' surface. Each defaults to what those used before;
+    // a theme may tint selection or lift the cards without touching anything else.
+    surfaceSelectedTab: tint.surface2,
+    surfacePanel: tint.surfaceSidebar,
     surfaceWorkspace: tint.surface0,
     interactionHighlight: "rgba(0, 0, 0, 0.06)",
 
@@ -430,6 +449,10 @@ export function buildDarkSemanticColors(tint: DarkThemeConfig) {
     surfaceSidebar: tint.surfaceSidebar,
     surfaceSidebarHover: tint.surface1,
     surfaceSidebarSelected: tint.surface2,
+    // The active workspace tab and the cards' surface. Each defaults to what those used before;
+    // a theme may tint selection or lift the cards without touching anything else.
+    surfaceSelectedTab: tint.surface2,
+    surfacePanel: tint.surfaceSidebar,
     surfaceWorkspace: tint.surface1,
     interactionHighlight: "rgba(255, 255, 255, 0.08)",
 
@@ -585,7 +608,10 @@ export interface ThemeShape {
   controlRadius: number;
   /** Height of the sidebar toolbar and footer buttons and the settings search field. */
   sidebarControlHeight: number;
-  /** Height of the top toolbar: the workspace tab row, the settings sidebar header and the card column header. */
+  /**
+   * Height of the top toolbar: the workspace tab row, the settings sidebar header, the card column
+   * header and the header row of full-screen pages on desktop.
+   */
   headerHeight: number;
   /** Height of the split buttons in the top toolbar (commit, open in editor) and the workspace menu target. */
   splitButtonHeight: number;
@@ -610,6 +636,33 @@ export const VORTON_SHAPE: ThemeShape = {
   tabPaddingHorizontal: 12,
   tabContentGap: 10,
 };
+
+/**
+ * The shape a theme renders with. Touch and compact layouts keep `VORTON_SHAPE`, whatever the theme
+ * authors, so primary targets stay 44px. On pointer layouts a compact shape's heights grow with the
+ * interface text size, never past the default, so enlarged labels still fit.
+ */
+export function resolveThemeShape({
+  shape,
+  touch,
+  uiBaseFontSize,
+}: {
+  shape: ThemeShape;
+  touch: boolean;
+  uiBaseFontSize: number;
+}): ThemeShape {
+  if (touch) return VORTON_SHAPE;
+  const scale = uiBaseFontSize / FONT_SIZE.base;
+  if (scale <= 1) return shape;
+  const grow = (value: number, max: number) => Math.min(max, Math.round(value * scale));
+  return {
+    ...shape,
+    sidebarControlHeight: grow(shape.sidebarControlHeight, VORTON_SHAPE.sidebarControlHeight),
+    headerHeight: grow(shape.headerHeight, VORTON_SHAPE.headerHeight),
+    splitButtonHeight: grow(shape.splitButtonHeight, VORTON_SHAPE.splitButtonHeight),
+    tabHeight: grow(shape.tabHeight, VORTON_SHAPE.tabHeight),
+  };
+}
 
 // Chat and markdown content column; the appearance updater patches the user's width in.
 export const DEFAULT_CONTENT_MAX_WIDTH = 820;
@@ -906,6 +959,11 @@ export function appearanceStatusColors(light: boolean) {
         statusWarning: "#d5b997",
         statusMerged: "#c5b5e3",
       };
+  return statusFamilyColors(status, light);
+}
+
+/** A status family with its badge tints; dark surfaces swallow more tint, so theirs is stronger. */
+export function statusFamilyColors(status: typeof lightStatusColors, light: boolean) {
   return {
     ...status,
     ...statusTints(status, light ? "1f" : "29"),

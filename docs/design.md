@@ -20,11 +20,20 @@ without a mode switch: every component renders the same tree and reads tokens.
 
 - **Shape tokens** (`theme.shape`): panel and control radii, sidebar control, header, split-button
   and tab heights, tab padding and the gap inside a tab. Each field in `ThemeShape` names exactly
-  what it moves. Every built-in appearance uses `VORTON_SHAPE`. Layout math that cannot live in a
-  stylesheet reads active values with `useThemeDimension()`. Toolbar fit uses the same button size as the rendered controls, including the fixed touch target.
+  what it moves. Every built-in appearance uses `VORTON_SHAPE`; a plugin theme may author a more
+  compact set for pointer layouts. Touch and compact layouts always use `VORTON_SHAPE`, so primary
+  targets stay 44px, and compact heights grow with the interface text size up to the default.
+  Layout math that cannot live in a stylesheet reads active values with `useThemeDimension()`.
+  Toolbar fit uses the same button size as the rendered controls, including the fixed touch target.
 - **Signal tokens** (`footnote*`, `glyph*`, `artworkFilter`): how loudly diff stats, CI and
   service footnotes, the merged pull-request glyph, the context meter and project icons speak.
-  Built-in appearances keep them in the text tones and show project icons in grayscale.
+  Built-in appearances keep them in the text tones and show project icons in grayscale; a
+  [plugin theme](plugins.md#contribute-a-theme) may map them to its status family and show project
+  icons in color.
+- **Selection and panel surfaces** (`surfaceSidebarSelected`, `surfaceSelectedTab`,
+  `surfacePanel`): the selected sidebar row, the active workspace tab and the cards in the card
+  column. Built-in appearances paint the tab with `surface2` and the cards with `surfaceSidebar`; a
+  plugin theme may tint selection with its accent or lift the cards onto their own surface.
 
 Native builds embed the licensed Barlow, Barlow Condensed, Manrope and Space
 Grotesk faces through Expo's font plugin. See the [native font assets](../packages/app/assets/appearance-fonts/README.md)

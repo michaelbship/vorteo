@@ -1724,7 +1724,7 @@ const styles = StyleSheet.create((theme) => ({
   ),
   tabRestSurface: rowSurface(theme.colors.surface0),
   tabRestSidebar: rowSurface(theme.colors.surfaceSidebar),
-  tabActiveSurface: rowSurface(theme.colors.surface2),
+  tabActiveSurface: rowSurface(theme.colors.surfaceSelectedTab),
   tabActiveSidebar: rowSurface(theme.colors.surfaceSidebarSelected),
   tabIconHoverLift: {
     ...groupHoverStyle(
@@ -1748,6 +1748,7 @@ const styles = StyleSheet.create((theme) => ({
   ),
   tabActive: {
     ...floatingControlSurface(theme),
+    backgroundColor: theme.colors.surfaceSelectedTab,
     borderRadius: theme.shape.tabRadius,
   },
   tabHoverFrame: {
