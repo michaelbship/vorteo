@@ -8,7 +8,6 @@ import {
 } from "@/components/sidebar/factory-state";
 import { useInstalledPlugins } from "@/plugins/registry";
 import { useHosts } from "@/runtime/host-runtime";
-import { useSessionStore } from "@/stores/session-store";
 import { confirmDialog } from "@/utils/confirm-dialog";
 import {
   ProjectFactoryListSchema,
@@ -20,7 +19,7 @@ import {
   loadFactoryList,
   OWNER_STOP_REASON,
 } from "./factory-reads";
-import { createProjectNameLookupSelector, type ProjectNameLookup } from "./project-names";
+import { useProjectNames } from "./project-names";
 import {
   factoryScopeKey,
   canResumeHost,
@@ -193,13 +192,8 @@ export function useAllFactories(active: boolean): {
   return { entries, loading, updatedAt, hosts };
 }
 
-/** The sidebar's display name for a project on a host. */
-export function useProjectNames(): ProjectNameLookup {
-  // Selecting the sessions object itself handed out a new lookup on every chat write, which
-  // rebuilt every Factory entry. The selector keeps one lookup until a name source changes.
-  const selectLookup = useMemo(createProjectNameLookupSelector, []);
-  return useSessionStore((store) => selectLookup(store.sessions));
-}
+/** The sidebar's display name for a project on a host; kept here for existing callers. */
+export { useProjectNames };
 
 export interface StopAllControls {
   /** Some host has Factories running that nobody else holds. */

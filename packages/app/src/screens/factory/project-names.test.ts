@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { ProjectDescriptor, WorkspaceDescriptor } from "@/stores/session-store";
-import { createProjectNameLookupSelector, type ProjectNameSources } from "./project-names";
+import {
+  createProjectNameLookupSelector,
+  hostProjectName,
+  type ProjectNameSources,
+} from "./project-names";
 
 function workspace(id: string, projectId: string, projectDisplayName: string): WorkspaceDescriptor {
   return {
@@ -76,5 +80,30 @@ describe("createProjectNameLookupSelector", () => {
     const afterRemoval = select({ a: renamed });
     expect(afterRemoval).not.toBe(afterRename);
     expect(afterRemoval("b", "shared")).toBeUndefined();
+  });
+
+  // Factory cards look names up per project from selectors that run on every store write. Each
+  // lookup used to copy and search the host's workspace map; one walk must serve all of them.
+  it("answers every project on a host from one walk of its workspaces", () => {
+    class WalkCountingWorkspaces extends Map<string, WorkspaceDescriptor> {
+      walks = 0;
+      override values() {
+        this.walks += 1;
+        return super.values();
+      }
+    }
+    const workspaces = new WalkCountingWorkspaces(
+      Array.from({ length: 20 }, (_, index) => {
+        const entry = workspace(`ws-${index}`, `project-${index % 10}`, `Project ${index % 10}`);
+        return [entry.id, entry] as const;
+      }),
+    );
+    const sources: ProjectNameSources = { workspaces, projects: new Map() };
+
+    for (let index = 0; index < 10; index += 1) {
+      expect(hostProjectName(sources, `project-${index}`)).toBe(`Project ${index}`);
+      expect(hostProjectName(sources, `project-${index}`)).toBe(`Project ${index}`);
+    }
+    expect(workspaces.walks).toBe(1);
   });
 });

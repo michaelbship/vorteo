@@ -19,8 +19,6 @@ import { PLUGIN_SURFACE_MESSAGES } from "@/plugins/surface-contribution";
 import { useFetchQuery } from "@/data/query";
 import { quotaAccounts } from "@/provider-usage/global-quota";
 import { useProviderUsage } from "@/provider-usage/use-provider-usage";
-import { useShallow } from "zustand/shallow";
-import { useSessionStore, type Agent } from "@/stores/session-store";
 import { navigateToAgent } from "@/utils/navigate-to-agent";
 import {
   activeDrains,
@@ -50,6 +48,7 @@ import {
   sampleQuotaAccounts,
 } from "./overview-sample";
 import { useAllFactories, useFactoryHosts, useProjectNames, useStopAll } from "./overview-sources";
+import { useFactoryAgentsByHost } from "./session-reads";
 import { factoryListQueryKey } from "./factory-reads";
 import { projectFactoryOverviewRoute, projectFactorySettingsRoute } from "./routes";
 import { useFactoryPlugin, type FactoryAvailability } from "./availability";
@@ -274,15 +273,7 @@ function useOverviewData(input: {
   active: boolean;
 }): FactoryOverviewData {
   const { scope, serverId, focus, entries, queue, active, sample = false } = input;
-  // The board reads agents only. The sessions object is replaced on every chat write, which
-  // rebuilt the whole overview; each host's agent map changes only when an agent does.
-  const agentsByHost = useSessionStore(
-    useShallow((store) => {
-      const byHost: Record<string, ReadonlyMap<string, Agent>> = {};
-      for (const host in store.sessions) byHost[host] = store.sessions[host].agents;
-      return byHost;
-    }),
-  );
+  const agentsByHost = useFactoryAgentsByHost();
   const usage = useProviderUsage(serverId, { pollUsage: true, enabled: active });
   const factoryHosts = useFactoryHosts();
   // Global stop and resume act on whole hosts, so only All Factories, which sees every project

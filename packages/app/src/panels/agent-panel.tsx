@@ -1,4 +1,4 @@
-import { useProviderSubagentsRefresh } from "@/subagents";
+import { useAgentPanelRequests } from "./agent-panel-requests";
 import { AgentLoadRecovery, AgentProviderRecoveryFooter } from "@/profile-switch/load-recovery";
 import { useHostFeature } from "@/runtime/host-features";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -1230,11 +1230,8 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
   // The dock lays out fullscreen for the same session the composer edits in.
   const composerEditingSession = useComposerEditingSession("chat");
   const isComposerFullscreen = useComposerFullscreen(composerEditingSession);
-  // The tracks beside the transcript read this thread's checklist, sub-agent rows, finished-row
-  // archive state and plugin pills (AgentHistoryTracks). Reading them here as well re-rendered
-  // the whole chat on every checklist or child update. This panel keeps only the request that
-  // lists provider children, so it is still made when the panel mounts, tracks or not.
-  useProviderSubagentsRefresh(serverId, agentId);
+  // Requests only: the tracks own the checklist, sub-agent and plugin pill data. See the hook.
+  useAgentPanelRequests(serverId, agentId);
   const hasActiveComposer = !agentState.archivedAt && !isArchivingCurrentAgent;
   const parentAgentId = useParentAgentId(serverId, agentId);
   // With a composer the parent is a pill above it; without one, the box takes the composer's place.

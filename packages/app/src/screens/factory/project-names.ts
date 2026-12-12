@@ -1,5 +1,10 @@
+import { useMemo } from "react";
 import { projectNameForWorkspace } from "@/hooks/sidebar-workspaces-view-model";
-import type { ProjectDescriptor, WorkspaceDescriptor } from "@/stores/session-store";
+import {
+  useSessionStore,
+  type ProjectDescriptor,
+  type WorkspaceDescriptor,
+} from "@/stores/session-store";
 
 const namesByWorkspaces = new WeakMap<
   ReadonlyMap<string, WorkspaceDescriptor>,
@@ -90,4 +95,12 @@ export function createProjectNameLookupSelector(): (
     };
     return lookup;
   };
+}
+
+/** The sidebar's display name for a project on a host. */
+export function useProjectNames(): ProjectNameLookup {
+  // Selecting the sessions object itself handed out a new lookup on every chat write, which
+  // rebuilt every Factory entry. The selector keeps one lookup until a name source changes.
+  const selectLookup = useMemo(createProjectNameLookupSelector, []);
+  return useSessionStore((store) => selectLookup(store.sessions));
 }
