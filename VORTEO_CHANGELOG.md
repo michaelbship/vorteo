@@ -10,6 +10,10 @@
 - When the new coordinator wrote its upgrade history before it failed to start, the installer takes back only its own unchanged records and keeps everything the coordinator added or advanced. It edits that history only after the coordinator is confirmed stopped, and a rerun no longer rewrites a handoff record the coordinator has already advanced.
 - A failed coordinator start no longer puts a replaced upgrade back to waiting beside another upgrade the new coordinator took on, so the history never holds two active upgrades. A rerun also hands Dev over again when an older coordinator rewrote the handoff record without its marker.
 
+### Maintenance
+
+- The installer's list of upgrade statuses the coordinator admits one at a time is now a set, which the repository's lint rules require. Behavior is unchanged.
+
 ## Unreleased - 2026-12-02
 
 ### Maintenance

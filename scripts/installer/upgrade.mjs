@@ -1222,7 +1222,7 @@ function takeOver(s) {
 }
 
 /** The statuses of which the coordinator admits one upgrade at a time (upgradeIsActive). */
-const ADMITTED = ["pending", "approved", "running"];
+const ADMITTED = new Set(["pending", "approved", "running"]);
 const sameBytes = (a, b) => (a && b ? a.equals(b) : a === b);
 const recordsIn = (bytes) => (bytes ? JSON.parse(String(bytes)).upgrades : []);
 
@@ -1268,8 +1268,8 @@ function undoTakeover(s) {
       );
       if (index < 0) continue;
       const competes =
-        ADMITTED.includes(original?.status) &&
-        journal.upgrades.some((item, at) => at !== index && ADMITTED.includes(item.status));
+        ADMITTED.has(original?.status) &&
+        journal.upgrades.some((item, at) => at !== index && ADMITTED.has(item.status));
       if (competes) continue;
       journal.upgrades.splice(index, 1, ...(original ? [original] : []));
       changed = true;
