@@ -292,6 +292,8 @@ export interface LightThemeConfig {
   borderAccent: string;
   accent: string;
   accentBright: string;
+  // The primary button's hover fill; defaults to the brighter accent.
+  accentHover?: string;
   // Accent-coloured text; defaults to the accent in light themes and its brighter variant in dark.
   accentText?: string;
   accentForeground?: string;
@@ -351,6 +353,7 @@ export function buildLightSemanticColors(tint: LightThemeConfig) {
     accentSubtle: hexColorWithAlpha(tint.accent, 0.13),
     accentSubtleHovered: hexColorWithAlpha(tint.accent, 0.2),
     accentBright: tint.accentBright,
+    accentHover: tint.accentHover ?? tint.accentBright,
     accentText: tint.accentText ?? tint.accent,
     accentForeground: tint.accentForeground ?? tint.surface0,
 
@@ -409,6 +412,8 @@ export interface DarkThemeConfig {
   borderAccent: string;
   accent: string;
   accentBright: string;
+  // The primary button's hover fill; defaults to the brighter accent.
+  accentHover?: string;
   // Accent-coloured text; defaults to the accent in light themes and its brighter variant in dark.
   accentText?: string;
   accentForeground?: string;
@@ -469,6 +474,7 @@ export function buildDarkSemanticColors(tint: DarkThemeConfig) {
     accentSubtle: hexColorWithAlpha(tint.accent, 0.13),
     accentSubtleHovered: hexColorWithAlpha(tint.accent, 0.2),
     accentBright: tint.accentBright,
+    accentHover: tint.accentHover ?? tint.accentBright,
     accentText: tint.accentText ?? tint.accentBright,
     accentForeground: tint.accentForeground ?? "#ffffff",
 

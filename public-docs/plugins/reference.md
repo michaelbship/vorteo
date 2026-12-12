@@ -1308,6 +1308,7 @@ These optional colors refine tones the palette otherwise derives. Omit any you d
 | `strongFill`          | Secondary button hover and the light sidebar's selected row      | `ring`                        |
 | `strongBorder`        | Outline button borders                                           | `border`                      |
 | `accentBright`        | Primary button hover and, in dark themes, links and accent text  | `accent`                      |
+| `accentHover`         | Primary button hover only, under `accentForeground`              | `accentBright`                |
 | `accentForeground`    | Text and icons on accent fills                                   | `background`                  |
 | `faintForeground`     | The quietest text and passive chrome                             | `ring`                        |
 | `destructive`         | Destructive buttons and text                                     | The built-in red              |

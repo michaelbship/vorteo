@@ -71,8 +71,13 @@ export interface PluginThemeColors {
   strongFill?: string;
   /** Outline button borders. Defaults to `border`. */
   strongBorder?: string;
-  /** Primary button hover and, in dark themes, accent-colored text. Defaults to `accent`. */
+  /**
+   * Accent-colored text in dark themes and, unless `accentHover` is set, the primary button's
+   * hover fill. Defaults to `accent`.
+   */
   accentBright?: string;
+  /** The primary button's hover fill, under `accentForeground`. Defaults to `accentBright`. */
+  accentHover?: string;
   /** Text and icons on accent fills. Defaults to `background`. */
   accentForeground?: string;
   /** The quietest text and passive chrome. Defaults to `ring`. */

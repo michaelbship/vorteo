@@ -157,7 +157,7 @@ Destructive is a color, not a click. Restart-daemon and remove-host are `<Button
 
 The button is `<Button>` (`packages/app/src/components/ui/button.tsx`). It has five variants. Each has one job.
 
-`default` is the one primary action on a surface — a solid borderless `accent` fill (`accentBright` on hover). At most one per page. The primary slot inside an `<AdaptiveModalSheet>` and the highlighted action on the welcome screen are the canonical uses.
+`default` is the one primary action on a surface — a solid borderless `accent` fill (`accentHover` on hover, which follows `accentBright` unless a plugin theme sets it). At most one per page. The primary slot inside an `<AdaptiveModalSheet>` and the highlighted action on the welcome screen are the canonical uses.
 
 `secondary` is the paired action when two actions carry equal weight — a solid borderless `surface3` fill (`surface4` on hover), keeping visual noise low without bold contrast outlines. The component default is `secondary`, which matches its frequency in the codebase.
 

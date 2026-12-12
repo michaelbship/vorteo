@@ -138,6 +138,25 @@ describe("plugin theme palettes", () => {
     expect(theme.colors.accentBright).toBe("#cdd6f4");
   });
 
+  // The primary button's hover sits under `accentForeground`; `accentHover` lets a theme give it a
+  // fill without moving the dark themes' accent text, which `accentBright` also drives.
+  it("maps accentHover to the primary hover token, falling back to accentBright", () => {
+    const hosts = new Set(["host-a"]);
+    const plain = collectPluginThemes([installed("host-a", [MOCHA])], hosts)[0].theme;
+    expect(plain.colors.accentHover).toBe(plain.colors.accentBright);
+
+    const hover = "#2a7f55";
+    // Through the parser `addTheme` uses, so a schema that dropped the field would fail here.
+    const { colors } = parsePluginThemeContribution({
+      ...MOCHA,
+      colors: { ...MOCHA.colors, accentHover: hover },
+    });
+    const withHover = { ...MOCHA, colors };
+    const theme = collectPluginThemes([installed("host-a", [withHover])], hosts)[0].theme;
+    expect(theme.colors.accentHover).toBe(hover);
+    expect(theme.colors.accentBright).toBe(plain.colors.accentBright);
+  });
+
   it("keeps the status and syntax tokens the built-in dark themes use", () => {
     const theme = collectPluginThemes([installed("host-a", [MOCHA])], new Set(["host-a"]))[0].theme;
 

@@ -832,7 +832,8 @@ for the runtime-patching rules the appearance settings share.
 
 Optional fields refine the expansion. Extra `colors` set derived tones the small palette otherwise
 infers (among them `selection`, which tints the selected sidebar row and the active tab through
-`surfaceSidebarSelected` and `surfaceSelectedTab`, and `panel`, the cards' `surfacePanel`),
+`surfaceSidebarSelected` and `surfaceSelectedTab`, `panel`, the cards' `surfacePanel`, and
+`accentHover`, the primary button's hover fill, which otherwise follows `accentBright`),
 `status` replaces the status family (badge tints derive from it), `statusMarks: "colored"`
 maps the [signal tokens](design.md#1-character) to that status family, `projectIcons: "color"`
 drops the grayscale filter, and `font: "system"` uses the platform's interface font instead of the
