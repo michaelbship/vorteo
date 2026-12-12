@@ -10263,15 +10263,16 @@ export class Session {
         command: request.command,
         submissionKey: request.submissionKey,
         caller: { clientId: this.clientId, credential: this.credentialFor(source) ?? undefined },
+        ...(request.origin === "reply" ? { origin: "reply" as const } : {}),
         // Written before the command starts: the receipt shows the daemon saw this command
         // from a password-admitted owner session, and a command with no receipt never runs.
-        recordReceipt: (id, command) =>
+        recordReceipt: (id, text) =>
           this.ownerEvidence.record({
             taskId: resolved.agentId,
             principalId: this.principalId,
             clientId: this.clientId,
             messageId: id,
-            text: `! ${command}`,
+            text,
           }),
       });
       respond(resolved.agentId, commandId);
