@@ -549,8 +549,13 @@ test("downloads a file over direct TCP with its original filename and bytes", as
   await gotoWorkspace(page, workspace.workspaceId);
   await openFileExplorer(page);
 
+  const transfer = page.waitForRequest(
+    (request) => new URL(request.url()).pathname === "/api/files/download",
+  );
+  const initialPage = page.url();
   const downloaded = await downloadFileFromExplorer(page, fileName);
-  const url = new URL(downloaded.url());
+  expect(page.url()).toBe(initialPage);
+  const url = new URL((await transfer).url());
   expect(url.protocol).toBe("http:");
   expect(url.port).toBe(getE2EDaemonPort());
   expect(url.pathname).toBe("/api/files/download");

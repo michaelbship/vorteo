@@ -151,7 +151,7 @@ export function createPrimaryGateRuntime(options: PrimaryGateRuntimeOptions) {
     ) {
       return parked(
         "review",
-        "Wait for approved Claude review on the exact head before running Host gates.",
+        "Wait for approved review on the exact head before running Host gates.",
       );
     }
     const saved = await receipts.read(targetForInputs(input), selected);
@@ -166,10 +166,15 @@ export function createPrimaryGateRuntime(options: PrimaryGateRuntimeOptions) {
     if (saved.some((receipt) => receipt !== null && !gatePassed(receipt))) {
       return parked("commands", "A configured issue command failed on this head.");
     }
-    if (selected.some(({ where }, index) => !saved[index] && !available(where))) {
+    const missingWhere = selected.find(
+      ({ where }, index) => !saved[index] && !available(where),
+    )?.where;
+    if (missingWhere) {
       return parked(
         "executor",
-        "Wait for a trusted credential-free executor on the configured primary.",
+        missingWhere === "host"
+          ? 'Configured issueGates declare where: "host", which has no verified credential-free Host executor on this primary. Switch issueGates to where: "container" (backed by factory-gate-executor.json) or provision a trusted Host gate boundary.'
+          : 'Configured issueGates declare where: "container", but factory-gate-executor.json is not provisioned and verified on this primary.',
       );
     }
     if (step === "complete" || !run)

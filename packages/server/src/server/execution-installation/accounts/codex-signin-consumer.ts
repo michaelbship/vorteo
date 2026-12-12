@@ -107,7 +107,7 @@ export async function resolveFactoryCodexAccount(
   paseoHome: string,
   serverId: string,
   providerId: string,
-  resolveBinary: () => Promise<string | null>,
+  resolveBinary: (accountKey: string) => Promise<string | null>,
 ) {
   const definition = await activeFactoryDefinition(store, serverId, providerId);
   if (!definition) return null;
@@ -127,7 +127,7 @@ export async function resolveFactoryCodexAccount(
     : Boolean(definition.accountId && entry.data.installationAccountId === definition.accountId);
   if (!matchesAccount) return null;
   pinCodexHome(codexHome);
-  const codexBinary = await resolveBinary();
+  const codexBinary = await resolveBinary(definition.id);
   if (!codexBinary || !isAbsolute(codexBinary)) return null;
   return { providerId, accountKey: definition.id, codexHome, codexBinary };
 }
@@ -627,8 +627,11 @@ export function mountCodexSignInConsumer(app: Express, options: ConsumerOptions)
           const { excluded, home } = await authorizeLegacy(delivery);
           if (delivery.access && excluded) throw new CodexSignInDeliveryError();
           const pinned = pinnedHome(delivery.providerId, home, delivery.adoption.target);
-          const receipt = await legacyConsumerFor(delivery.providerId, pinned).apply(delivery);
-          options.onApplied?.(delivery.providerId);
+          const { receipt, changed } = await legacyConsumerFor(
+            delivery.providerId,
+            pinned,
+          ).applyWithResult(delivery);
+          if (changed) options.onApplied?.(delivery.providerId);
           res.json(receipt);
           return;
         }
@@ -646,8 +649,10 @@ export function mountCodexSignInConsumer(app: Express, options: ConsumerOptions)
         await mkdir(home, { recursive: true, mode: 0o700 });
         secureAccountHome(home);
         if (delivery.access) accountHome(delivery.providerId);
-        const receipt = await consumerFor(delivery.providerId, home).apply(delivery);
-        options.onApplied?.(delivery.providerId);
+        const { receipt, changed } = await consumerFor(delivery.providerId, home).applyWithResult(
+          delivery,
+        );
+        if (changed) options.onApplied?.(delivery.providerId);
         res.json(receipt);
       } catch (error) {
         refuse(res, error);

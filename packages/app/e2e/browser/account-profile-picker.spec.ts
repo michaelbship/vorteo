@@ -41,8 +41,7 @@ test("profile cards use border selection, a separate activation action, and comp
     await openAgentRoute(page, workspace);
     await expectComposerVisible(page);
 
-    await expect(page.getByTestId("agent-preset-selector")).toContainText("Choose profile");
-    await page.getByTestId("agent-preset-selector").click();
+    await page.getByRole("button", { name: /Conversation settings.*E2E fast stream/i }).click();
     await expect(
       page.getByTestId("account-preset-menu").getByText("Choose profile", { exact: true }),
     ).toBeVisible();

@@ -1,3 +1,9 @@
+import { DevEnvironmentChangeSchema } from "@getpaseo/protocol/dev-environment";
+import {
+  allowDevChangeRequest,
+  createDevEnvironmentManagement,
+} from "./dev-environment-management.js";
+import { DevEnvironmentConflict } from "./dev-environment-lifecycle.js";
 import { ClaudeOAuthRecoveryRequestSchema } from "./accounts/claude-oauth-recovery.js";
 import { forwardLeanOwnerAction, leanOwnerSocketPath } from "../factory/lean/owner-ingress.js";
 import { InstallationManagement } from "./management.js";
@@ -793,7 +799,9 @@ export function createInstallationServer(
     logger,
   });
   // One check for every coordinator restart, at request, approval and dispatch.
+  let devEnvironment: ReturnType<typeof createDevEnvironmentManagement> | undefined;
   const restartState = coordinatorRestartState({
+    devEnvironmentChanging: () => Boolean(devEnvironment?.busy()),
     upgradeActive: () =>
       Boolean(releaseRuntime?.upgrades?.active() ?? releaseRuntime?.sourceUpgrades?.active()),
     followDispatching: () => Boolean(releaseRuntime?.coordinatorFollow.dispatching()),
@@ -910,7 +918,7 @@ export function createInstallationServer(
     }
   }
   const drainRestarts = async () => {
-    if (drainInProgress) return;
+    if (drainInProgress || devEnvironment?.fenced()) return;
     drainInProgress = true;
     try {
       if (startupReleased()) {
@@ -991,9 +999,10 @@ export function createInstallationServer(
       ?.slice(cookieName(req).length + 1);
   const configuredPasswordFile =
     config.ownerPasswordFile ?? path.resolve(config.stateDir, "../..", "owner-password");
+  const configFile = files?.configFile;
   const customDomain = createCustomDomain({
     config,
-    configFile: files?.configFile,
+    configFile,
     logger,
     ports: {
       connect: (kind) => connectInstallationDaemon(config, kind),
@@ -1014,6 +1023,30 @@ export function createInstallationServer(
       return Boolean(sessions.expiresAt(token));
     },
     secureCookies,
+  });
+  devEnvironment = createDevEnvironmentManagement({
+    config,
+    configFile,
+    conflict: () => restartBlocker("dev-environment"),
+    assertIdle() {
+      if (
+        drainInProgress ||
+        serviceDiscovery ||
+        [
+          ...restarts.list(),
+          ...restarts.listBrokers(),
+          ...restarts.listBrokerDeployments(),
+          ...restarts.listMonitors(),
+          ...restarts.listHelpers(),
+          ...restarts.listSessionHosts(),
+          ...restarts.listServices(),
+        ].some((job) => job.status === "running" || job.status === "approved")
+      ) {
+        throw new RestartRequestError(
+          "Installation maintenance is in progress. Retry when it finishes.",
+        );
+      }
+    },
   });
   const app = express();
   app.disable("x-powered-by");
@@ -1066,6 +1099,13 @@ export function createInstallationServer(
     res.setHeader("X-Frame-Options", "DENY");
     res.setHeader("Referrer-Policy", "no-referrer");
     res.setHeader("Cache-Control", "no-store");
+    next();
+  });
+  app.use((req, res, next) => {
+    if (devEnvironment?.fenced() && !allowDevChangeRequest(req.method, req.path)) {
+      res.status(503).json({ error: "The coordinator is applying a Dev environment change." });
+      return;
+    }
     next();
   });
   // Resolve retained child state before startup activation can rewrite the queue.
@@ -1138,6 +1178,9 @@ export function createInstallationServer(
       follow: () => releaseRuntime?.coordinatorFollow ?? null,
       settings: coordinatorSettings,
       installationChanges: () => queuedActions ?? null,
+      labUpdates: () => labRuntime.updates,
+      sourceUpgrades: () => releaseRuntime?.sourceUpgrades ?? null,
+      releaseUpgrades: () => releaseRuntime?.upgrades ?? null,
     },
   );
   function requireManagementHost(_req: Request, res: Response, next: NextFunction) {
@@ -1153,7 +1196,9 @@ export function createInstallationServer(
     "/api/installation/management/requests",
     authenticateUpdate,
     requireManagementHost,
-    (_req, res) => res.json(management.snapshot()),
+    (_req, res, next) => {
+      void management.snapshot().then((snapshot) => res.json(snapshot), next);
+    },
   );
   app.get(
     "/api/installation/management/receipts/:id",
@@ -1166,7 +1211,12 @@ export function createInstallationServer(
     authenticateUpdate,
     requireManagementHost,
     express.json({ limit: "16kb" }),
-    (req, res) => res.json(management.cancel(req.body)),
+    (req, res, next) => {
+      void management.cancel(req.body).then((receipt) => {
+        res.json(receipt);
+        return drainRestarts();
+      }, next);
+    },
   );
   async function updateCapability(target: RestartJob["target"]) {
     try {
@@ -1683,7 +1733,11 @@ export function createInstallationServer(
   app.use(express.json({ limit: "1mb" }));
   // The pid lets the coordinator handoff helper tell a restarted coordinator from the old one.
   app.get("/api/installation/health", (_req, res) =>
-    res.json({ installationId: config.public.installationId, pid: process.pid }),
+    res.json({
+      installationId: config.public.installationId,
+      pid: process.pid,
+      devEnabled: Boolean(config.container),
+    }),
   );
 
   // Only counts are public. Reasons and task identities require owner access.
@@ -3002,6 +3056,15 @@ export function createInstallationServer(
       releaseChannel: record.releaseChannel,
     };
   };
+  app.post("/api/installation/owner/dev-environment/query", (_req, res) => {
+    if (!devEnvironment) return void res.sendStatus(404);
+    res.json(devEnvironment.status());
+  });
+  app.post("/api/installation/owner/dev-environment/change", (req, res, next) => {
+    if (!devEnvironment) return void res.sendStatus(404);
+    const change = DevEnvironmentChangeSchema.parse(req.body);
+    void devEnvironment.change(change).then((status) => res.json(status), next);
+  });
   app.post("/api/installation/owner/installation-type/query", (_req, res, next) => {
     void installationTypeStatus().then((status) => res.json(status), next);
   });
@@ -3511,7 +3574,10 @@ export function createInstallationServer(
     res.json({
       ...requireUpdates().agentStatus(),
       ...(releaseRuntime
-        ? { coordinatorFollow: releaseRuntime.coordinatorFollow.agentStatus() }
+        ? {
+            current: releaseRuntime.upgradeStatus().current,
+            coordinatorFollow: releaseRuntime.coordinatorFollow.agentStatus(),
+          }
         : {}),
       coordinatorSettings: coordinatorSettings.status(),
     });
@@ -3600,6 +3666,7 @@ export function createInstallationServer(
       return;
     }
     if (
+      error instanceof DevEnvironmentConflict ||
       error instanceof LiveDevStateError ||
       error instanceof LiveDevUnavailable ||
       error instanceof InstallationTypeStateError

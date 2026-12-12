@@ -4,7 +4,6 @@ import { useArchiveAgent } from "@/hooks/use-archive-agent";
 import { useSessionStore } from "@/stores/session-store";
 import {
   createArchiveFinishedSubagents,
-  type ArchiveFinishedOutcome,
   type ArchiveFinishedState,
   type ArchiveFinishedSubagents,
 } from "./archive-finished";
@@ -20,7 +19,7 @@ export interface UseArchiveFinishedSubagentsInput {
 }
 
 export interface ArchiveFinishedSubagentsCapability extends ArchiveFinishedState {
-  archiveFinished: () => Promise<ArchiveFinishedOutcome>;
+  archiveFinished: ArchiveFinishedSubagents["archiveFinished"];
 }
 
 export function useArchiveFinishedSubagents({

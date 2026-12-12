@@ -683,7 +683,7 @@ export function TerminalPane({
 
   const dispatchTerminalInputEntry = useCallback(
     (entry: PendingTerminalInput): boolean => {
-      if (!client) {
+      if (!client || !isConnected || client.isConnected === false) {
         return false;
       }
 
@@ -711,7 +711,7 @@ export function TerminalPane({
       });
       return true;
     },
-    [client],
+    [client, isConnected],
   );
 
   const flushPendingTerminalInput = useCallback(() => {
@@ -737,11 +737,23 @@ export function TerminalPane({
     }
   }, [dispatchTerminalInputEntry]);
 
+  const sendOrEnqueueTerminalInput = useCallback(
+    (entry: PendingTerminalInput) => {
+      if (pendingTerminalInputRef.current.length > 0) {
+        flushPendingTerminalInput();
+      }
+      if (pendingTerminalInputRef.current.length > 0 || !dispatchTerminalInputEntry(entry)) {
+        enqueuePendingTerminalInput(entry);
+      }
+    },
+    [dispatchTerminalInputEntry, enqueuePendingTerminalInput, flushPendingTerminalInput],
+  );
+
   useEffect(() => {
-    if (!isAttaching && !streamError) {
+    if (isConnected && !isAttaching && !streamError) {
       flushPendingTerminalInput();
     }
-  }, [flushPendingTerminalInput, isAttaching, streamError]);
+  }, [flushPendingTerminalInput, isAttaching, isConnected, streamError]);
 
   const clearPendingModifiers = useCallback(() => {
     setModifiers({ ...EMPTY_MODIFIERS });
@@ -758,24 +770,6 @@ export function TerminalPane({
       if (input.ctrl && input.key.toLowerCase() === "c") {
         filePastes.cancel();
       }
-      if (!client || !terminalIdRef.current) {
-        enqueuePendingTerminalInput({
-          type: "key",
-          input: {
-            ...createTerminalKeyInput({
-              key: input.key,
-              modifiers: {
-                ctrl: input.ctrl,
-                shift: input.shift,
-                alt: input.alt,
-              },
-              meta: input.meta,
-            }),
-          },
-        });
-        return true;
-      }
-
       const pendingEntry: PendingTerminalInput = {
         type: "key",
         input: createTerminalKeyInput({
@@ -788,12 +782,10 @@ export function TerminalPane({
           meta: input.meta,
         }),
       };
-      if (!dispatchTerminalInputEntry(pendingEntry)) {
-        enqueuePendingTerminalInput(pendingEntry);
-      }
+      sendOrEnqueueTerminalInput(pendingEntry);
       return true;
     },
-    [client, dispatchTerminalInputEntry, enqueuePendingTerminalInput, filePastes],
+    [filePastes, sendOrEnqueueTerminalInput],
   );
 
   const handleTerminalData = useCallback(
@@ -831,43 +823,22 @@ export function TerminalPane({
         }
       }
 
-      if (!client || !terminalIdRef.current) {
-        enqueuePendingTerminalInput({
-          type: "data",
-          data,
-        });
-        return;
-      }
-      const pendingEntry: PendingTerminalInput = {
+      sendOrEnqueueTerminalInput({
         type: "data",
         data,
-      };
-      if (!dispatchTerminalInputEntry(pendingEntry)) {
-        enqueuePendingTerminalInput(pendingEntry);
-      }
+      });
     },
-    [
-      clearPendingModifiers,
-      client,
-      dispatchTerminalInputEntry,
-      filePastes,
-      modifiers,
-      sendTerminalKey,
-      enqueuePendingTerminalInput,
-    ],
+    [clearPendingModifiers, filePastes, modifiers, sendOrEnqueueTerminalInput, sendTerminalKey],
   );
 
   const pasteTerminalText = useStableEvent((text: string) => {
-    const entry: PendingTerminalInput = {
+    sendOrEnqueueTerminalInput({
       type: "data",
       data: encodeTerminalPaste({
         text,
         bracketedPaste: inputModeRef.current.bracketedPaste ?? false,
       }),
-    };
-    if (!dispatchTerminalInputEntry(entry)) {
-      enqueuePendingTerminalInput(entry);
-    }
+    });
   });
 
   const handleFilePaste = useStableEvent((file: Promise<TerminalFile | null>) => {

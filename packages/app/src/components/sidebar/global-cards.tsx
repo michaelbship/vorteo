@@ -1,17 +1,35 @@
-import { useCallback, useLayoutEffect, useMemo, useState } from "react";
+import { useCallback, useContext, useLayoutEffect, useMemo, useState } from "react";
 import { View, useWindowDimensions } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
+import { useShallow } from "zustand/shallow";
 import { GlobalOpenQuestionsCard } from "@/open-questions/global-card";
+import { GlobalLivePreviewsCard } from "@/previews/global-live-previews-card";
 import { usePanelStore } from "@/stores/panel-store";
-import { useReportSectionsShown } from "./footer-rules";
+import { useReportSectionsEndRuleShown, useReportSectionsShown } from "./footer-rules";
+import { allocateGlobalCardHeights, computeGlobalCardBudget } from "./global-card-budget";
 import {
   GLOBAL_CARD_KINDS,
   GlobalCardLayoutContext,
+  SidebarHeightContext,
   globalCardLayout,
   isSectionExpanded,
   type GlobalCardKind,
 } from "./global-card-shell";
 import { SidebarSectionRule } from "./sidebar-separator";
+
+type HeightByKind = Partial<Record<GlobalCardKind, number>>;
+
+function updateHeightMap(
+  current: HeightByKind,
+  kind: GlobalCardKind,
+  next: number | undefined,
+): HeightByKind {
+  if (current[kind] === next) return current;
+  const copy = { ...current };
+  if (next === undefined) delete copy[kind];
+  else copy[kind] = next;
+  return copy;
+}
 
 /**
  * Quotas live in the identity row as timelines, so this holds the remaining sections.
@@ -22,8 +40,15 @@ import { SidebarSectionRule } from "./sidebar-separator";
  * while the last one is open, where it clips that section's scrolling body.
  */
 export function SidebarGlobalCards({ onBeforeNavigate }: { onBeforeNavigate?: () => void }) {
-  const { height } = useWindowDimensions();
+  const { height: windowHeight } = useWindowDimensions();
+  const measuredSidebarHeight = useContext(SidebarHeightContext);
+  const sidebarHeight = measuredSidebarHeight ?? windowHeight;
   const [shown, setShownState] = useState<ReadonlySet<GlobalCardKind>>(() => new Set());
+  const [scrolling, setScrollingState] = useState<ReadonlySet<GlobalCardKind>>(() => new Set());
+  const [trailingContentShown, setTrailingContentShown] = useState(false);
+  const [draggedHeights, setDraggedHeights] = useState<HeightByKind>({});
+  const [contentHeights, setContentHeights] = useState<HeightByKind>({});
+
   const setShown = useCallback((kind: GlobalCardKind, visible: boolean) => {
     setShownState((current) => {
       if (current.has(kind) === visible) return current;
@@ -33,25 +58,96 @@ export function SidebarGlobalCards({ onBeforeNavigate }: { onBeforeNavigate?: ()
       return next;
     });
   }, []);
+
+  const setScrolling = useCallback((kind: GlobalCardKind, isScrolling: boolean) => {
+    setScrollingState((current) => {
+      if (current.has(kind) === isScrolling) return current;
+      const next = new Set(current);
+      if (isScrolling) next.add(kind);
+      else next.delete(kind);
+      return next;
+    });
+  }, []);
+
+  const reportDraggedHeight = useCallback((kind: GlobalCardKind, next: number | undefined) => {
+    setDraggedHeights((current) => updateHeightMap(current, kind, next));
+  }, []);
+
+  const reportContentHeight = useCallback((kind: GlobalCardKind, next: number | undefined) => {
+    setContentHeights((current) => updateHeightMap(current, kind, next));
+  }, []);
+
+  const baseLayout = useMemo(() => globalCardLayout(sidebarHeight), [sidebarHeight]);
+  const expandedFlags = usePanelStore(
+    useShallow((state) =>
+      GLOBAL_CARD_KINDS.map(
+        (kind) => shown.has(kind) && isSectionExpanded(state, kind, baseLayout.exclusive, shown),
+      ),
+    ),
+  );
+  const expandedKinds = useMemo(
+    () => GLOBAL_CARD_KINDS.filter((_kind, index) => expandedFlags[index]),
+    [expandedFlags],
+  );
+  const totalBodyBudget = useMemo(
+    () => computeGlobalCardBudget({ sidebarHeight, shownCount: shown.size }),
+    [shown.size, sidebarHeight],
+  );
+  const allocations = useMemo(
+    () =>
+      allocateGlobalCardHeights({
+        totalBodyBudget,
+        defaultMaxBodyHeight: baseLayout.maxBodyHeight,
+        expandedKinds,
+        draggedHeights,
+        contentHeights,
+      }),
+    [baseLayout.maxBodyHeight, contentHeights, draggedHeights, expandedKinds, totalBodyBudget],
+  );
+
   const layout = useMemo(
-    () => ({ ...globalCardLayout(height), shown, setShown }),
-    [height, setShown, shown],
+    () => ({
+      ...baseLayout,
+      shown,
+      setShown,
+      scrolling,
+      setScrolling,
+      setTrailingContentShown,
+      allocations,
+      reportDraggedHeight,
+      reportContentHeight,
+    }),
+    [
+      allocations,
+      baseLayout,
+      reportContentHeight,
+      reportDraggedHeight,
+      scrolling,
+      setScrolling,
+      setShown,
+      shown,
+    ],
   );
+
   const last = GLOBAL_CARD_KINDS.findLast((kind) => shown.has(kind));
-  const lastOpen = usePanelStore((state) =>
-    last ? isSectionExpanded(state, last, layout.exclusive, shown) : false,
-  );
+  const endRuleShown = last ? scrolling.has(last) : false;
   const reportShown = useReportSectionsShown();
-  const anyShown = shown.size > 0;
+  const reportEndRuleShown = useReportSectionsEndRuleShown();
+  const anyShown = shown.size > 0 || trailingContentShown;
   useLayoutEffect(() => {
     reportShown?.(anyShown);
   }, [anyShown, reportShown]);
+  useLayoutEffect(() => {
+    reportEndRuleShown?.(endRuleShown);
+  }, [endRuleShown, reportEndRuleShown]);
   useLayoutEffect(() => () => reportShown?.(false), [reportShown]);
+  useLayoutEffect(() => () => reportEndRuleShown?.(false), [reportEndRuleShown]);
   return (
     <GlobalCardLayoutContext.Provider value={layout}>
       <View style={styles.stack} testID="sidebar-global-cards">
+        <GlobalLivePreviewsCard onBeforeNavigate={onBeforeNavigate} />
         <GlobalOpenQuestionsCard onBeforeNavigate={onBeforeNavigate} />
-        {lastOpen ? <SidebarSectionRule testID="sidebar-global-cards-end-rule" /> : null}
+        {endRuleShown ? <SidebarSectionRule testID="sidebar-global-cards-end-rule" /> : null}
       </View>
     </GlobalCardLayoutContext.Provider>
   );
