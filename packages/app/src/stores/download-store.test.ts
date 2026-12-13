@@ -1,4 +1,8 @@
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { FileHandle, getOpenedFileDownload, type FileSession } from "@/file-panels/file/handle";
 import { defaultHostAppearance } from "@/hosts/appearance";
 import { i18n } from "@/i18n/i18next";
 import {
@@ -403,5 +407,129 @@ describe("download store transport selection", () => {
 
     expect(useDownloadStore.getState().downloads.get(firstId)?.status).toBe("complete");
     expect(useDownloadStore.getState().downloads.get(secondId)?.status).toBe("cancelled");
+  });
+
+  it("downloads authorized opened-file bytes without network fetches and refuses ungranted siblings or changed targets", async () => {
+    const fixtureRoot = mkdtempSync(join(tmpdir(), "vorteo-bytes-download-"));
+    try {
+      const outsideDir = join(fixtureRoot, "outside");
+      mkdirSync(outsideDir, { recursive: true });
+      const openedPath = join(outsideDir, "blueprint.md");
+      const siblingPath = join(outsideDir, "sibling.md");
+      const openedBytes = new TextEncoder().encode("# Authorized blueprint\n");
+      writeFileSync(openedPath, openedBytes);
+      writeFileSync(siblingPath, "# Secret sibling\n");
+
+      const session: FileSession = {
+        async observe(target) {
+          const bytes = readFileSync(target.path);
+          return {
+            initial: {
+              status: "ready",
+              size: bytes.byteLength,
+              modifiedAt: "2026-12-12T00:00:00.000Z",
+              revision: "1",
+              kind: "text",
+              mimeType: "text/markdown",
+            },
+            unsubscribe() {},
+          };
+        },
+        async read(target) {
+          const bytes = new Uint8Array(readFileSync(target.path));
+          return {
+            bytes,
+            size: bytes.byteLength,
+            modifiedAt: "2026-12-12T00:00:00.000Z",
+            revision: "1",
+          };
+        },
+        async write() {
+          throw new Error("Unexpected write");
+        },
+        async createUrl() {
+          return { url: "blob:test/1", release() {} };
+        },
+      };
+
+      const openedHandle = new FileHandle(session, { cwd: "/", path: openedPath }, openedPath);
+      const siblingHandle = new FileHandle(session, { cwd: "/", path: siblingPath }, siblingPath);
+      openedHandle.setObserving(true);
+      siblingHandle.setObserving(true);
+      await openedHandle.file.readText();
+
+      // Web save path (saveFile returns null): opened file downloads exact bytes.
+      const webSaver = createFileSaver();
+      await useDownloadStore.getState().startBytesDownload({
+        serverId: "srv_host",
+        scopeId: "workspace-1",
+        fileName: openedHandle.file.name,
+        mimeType: openedHandle.file.mimeType,
+        readBytes: () => getOpenedFileDownload(openedHandle.file, openedPath)?.bytes ?? null,
+        saveFile: webSaver.save,
+      });
+      const webId = useDownloadStore.getState().activeDownloadId!;
+      expect(useDownloadStore.getState().downloads.get(webId)).toMatchObject({
+        fileName: "blueprint.md",
+        status: "complete",
+        totalBytes: openedBytes.byteLength,
+      });
+      expect(webSaver.savedFiles).toEqual([
+        { bytes: openedBytes, fileName: "blueprint.md", mimeType: "text/markdown" },
+      ]);
+
+      // Native save path (saveFile returns file URI): opened file also succeeds.
+      const nativeSaved: DownloadedBytes[] = [];
+      await useDownloadStore.getState().startBytesDownload({
+        serverId: "srv_host",
+        scopeId: "workspace-1",
+        fileName: openedHandle.file.name,
+        mimeType: openedHandle.file.mimeType,
+        readBytes: () => getOpenedFileDownload(openedHandle.file, openedPath)?.bytes ?? null,
+        saveFile: async (file) => {
+          nativeSaved.push(file);
+          return "file:///cache/blueprint.md";
+        },
+      });
+      const nativeId = useDownloadStore.getState().activeDownloadId!;
+      expect(useDownloadStore.getState().downloads.get(nativeId)).toMatchObject({
+        fileName: "blueprint.md",
+        status: "complete",
+        totalBytes: openedBytes.byteLength,
+      });
+      expect(nativeSaved).toEqual([
+        { bytes: openedBytes, fileName: "blueprint.md", mimeType: "text/markdown" },
+      ]);
+
+      // Changed target path and ungranted sibling are refused and save nothing.
+      const refusedSaver = createFileSaver();
+      await useDownloadStore.getState().startBytesDownload({
+        serverId: "srv_host",
+        scopeId: "workspace-1",
+        fileName: "sibling.md",
+        mimeType: "text/markdown",
+        readBytes: () => getOpenedFileDownload(openedHandle.file, siblingPath)?.bytes ?? null,
+        saveFile: refusedSaver.save,
+      });
+      const changedId = useDownloadStore.getState().activeDownloadId!;
+      expect(useDownloadStore.getState().downloads.get(changedId)?.status).toBe("error");
+
+      await useDownloadStore.getState().startBytesDownload({
+        serverId: "srv_host",
+        scopeId: "workspace-1",
+        fileName: "sibling.md",
+        mimeType: "text/markdown",
+        readBytes: () => getOpenedFileDownload(siblingHandle.file, siblingPath)?.bytes ?? null,
+        saveFile: refusedSaver.save,
+      });
+      const siblingId = useDownloadStore.getState().activeDownloadId!;
+      expect(useDownloadStore.getState().downloads.get(siblingId)?.status).toBe("error");
+      expect(refusedSaver.savedFiles).toEqual([]);
+
+      openedHandle.dispose();
+      siblingHandle.dispose();
+    } finally {
+      rmSync(fixtureRoot, { recursive: true, force: true });
+    }
   });
 });

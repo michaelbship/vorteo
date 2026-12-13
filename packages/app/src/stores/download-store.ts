@@ -74,6 +74,19 @@ interface DownloadState {
     saveFile?: typeof saveDownloadedBytes;
   }) => Promise<void>;
 
+  /**
+   * Saves bytes already authorized and loaded for an open panel without issuing a fresh
+   * path-based token or file-read request to the daemon.
+   */
+  startBytesDownload: (params: {
+    serverId: string;
+    scopeId: string;
+    fileName: string;
+    mimeType: string | null;
+    readBytes: () => Uint8Array | null | Promise<Uint8Array | null>;
+    saveFile?: typeof saveDownloadedBytes;
+  }) => Promise<void>;
+
   updateProgress: (id: string, progress: DownloadProgress) => void;
   completeDownload: (id: string) => void;
   failDownload: (id: string, message: string) => void;
@@ -346,6 +359,101 @@ export const useDownloadStore = create<DownloadState>()((set, get) => ({
         completeDownload: get().completeDownload,
         markCancelled,
       });
+    } catch (error) {
+      if (control.cancelled || isAbortError(error)) {
+        markCancelled();
+        return;
+      }
+      const message = error instanceof Error ? error.message : i18n.t("downloads.failed");
+      if (isWeb) {
+        console.warn("[DownloadStore] Download failed:", message);
+        get().failDownload(id, message);
+        return;
+      }
+      get().failDownload(id, message);
+    } finally {
+      activeControls.delete(id);
+    }
+  },
+
+  startBytesDownload: async ({
+    serverId,
+    scopeId,
+    fileName,
+    mimeType,
+    readBytes,
+    saveFile = saveDownloadedBytes,
+  }) => {
+    const id = generateDownloadId();
+    const control: DownloadControl = {
+      cancelled: false,
+      abortController: new AbortController(),
+      onCancel: null,
+    };
+    activeControls.set(id, control);
+
+    const download: Download = {
+      id,
+      serverId,
+      scopeId,
+      fileName,
+      status: "downloading",
+      phase: "saving",
+      startedAt: Date.now(),
+    };
+
+    set((state) => ({
+      downloads: new Map(state.downloads).set(id, download),
+      activeDownloadId: id,
+    }));
+
+    const markCancelled = () => {
+      set((state) => {
+        const current = state.downloads.get(id);
+        if (!current || current.status !== "downloading") {
+          return state;
+        }
+        const updated = new Map(state.downloads);
+        updated.set(id, {
+          ...current,
+          status: "cancelled",
+          finishedAt: Date.now(),
+        });
+        return { downloads: updated };
+      });
+    };
+
+    try {
+      const bytes = await readBytes();
+      if (control.cancelled) {
+        markCancelled();
+        return;
+      }
+      if (!bytes) {
+        throw new Error(i18n.t("downloads.failed"));
+      }
+      set((state) => {
+        const current = state.downloads.get(id);
+        if (!current || current.status !== "downloading") {
+          return state;
+        }
+        const updated = new Map(state.downloads);
+        updated.set(id, { ...current, totalBytes: bytes.byteLength });
+        return { downloads: updated };
+      });
+      const savedUri = await saveFile({
+        bytes,
+        fileName,
+        mimeType,
+      });
+      if (control.cancelled) {
+        markCancelled();
+        return;
+      }
+      get().completeDownload(id);
+      if (savedUri !== null) {
+        await shareSavedFile(savedUri, mimeType, fileName);
+      }
     } catch (error) {
       if (control.cancelled || isAbortError(error)) {
         markCancelled();
