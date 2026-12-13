@@ -270,6 +270,8 @@ export class ProviderSnapshotManager {
   private readonly resolveFactoryManagedCodexAccount?: ResolveFactoryManagedCodexAccount;
   private readonly isDev: boolean;
   private readonly isInstallation: () => boolean;
+  /** Availability-only answers for found sign-ins, used by usage paths; see foundAvailability. */
+  private readonly availabilityChecks = new Map<AgentProvider, Promise<void> | boolean>();
   private readonly extraClients: Partial<Record<AgentProvider, AgentClient>>;
   private runtimeSettings: AgentProviderRuntimeSettingsMap | undefined;
   private providerOverrides: Record<string, ProviderOverride> | undefined;
@@ -738,6 +740,7 @@ export class ProviderSnapshotManager {
   ): void {
     for (const provider of changed) {
       this.generation.providerStates.get(provider)?.discoveryLimit.clearQueue();
+      this.availabilityChecks.delete(provider);
     }
     this.generation = generation;
     this.providerClients = clients;
@@ -883,22 +886,51 @@ export class ProviderSnapshotManager {
     const global = this.targets.get(GLOBAL_PROVIDER_SNAPSHOT_KEY)?.snapshot.records;
     for (const provider of this.generation.order) {
       const entry = global?.find((record) => record.entry.provider === provider)?.entry;
-      // A found sign-in with no settled check yet is checked now, so usage paths that never ask
-      // for a catalogue (the background sampler with no client open) still find it once ready.
-      if (
-        this.foundKind(provider) === "found-only" &&
-        (!entry || entry.status === "loading") &&
-        !this.isProviderRefreshing(provider)
-      )
-        void this.warmUp(createGlobalSnapshotTarget(), [provider]).catch(() => undefined);
+      const settled = entry && entry.status !== "loading";
       const state = accountState({
         choice: this.providerOverrides?.[provider]?.enabled,
         kind: this.foundKind(provider) ? "found" : "added",
-        signedIn: entry ? entry.status === "ready" && entry.enabled : undefined,
+        signedIn: settled
+          ? entry.status === "ready" && entry.enabled
+          : this.foundAvailability(provider),
       });
       if (state !== "on") off.add(provider);
     }
     return [...off].sort();
+  }
+
+  /**
+   * For usage paths that never ask for a catalogue (the background sampler with no client open):
+   * whether a found sign-in nobody chose answers its availability check, which for Claude asks
+   * whether it is signed in. Only that check runs, once per provider and configuration, never a
+   * catalogue. Undefined until it has answered; a settled snapshot entry takes precedence.
+   */
+  private foundAvailability(provider: AgentProvider): boolean | undefined {
+    if (this.foundKind(provider) !== "found-only") return undefined;
+    const known = this.availabilityChecks.get(provider);
+    if (typeof known === "boolean") return known;
+    if (known) return undefined;
+    const definition = this.generation.definitions[provider];
+    if (!definition?.enabled) return undefined;
+    const client = this.ensureClient(provider, definition);
+    const run = async (): Promise<void> => {
+      let available = false;
+      try {
+        available = await withTimeout(
+          client.isAvailable(undefined, createFetchCatalogOptions({ scope: "global" }, false)),
+          this.refreshTimeoutMs,
+          `Timed out checking ${provider}`,
+        );
+      } catch {
+        available = false;
+      }
+      // A configuration change since the check began discards its answer.
+      if (this.availabilityChecks.get(provider) === check)
+        this.availabilityChecks.set(provider, available);
+    };
+    const check = run();
+    this.availabilityChecks.set(provider, check);
+    return undefined;
   }
 
   /** A provider's own sign-in on an installation daemon, and whether the owner chose it. */

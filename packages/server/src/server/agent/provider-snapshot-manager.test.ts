@@ -3986,14 +3986,38 @@ describe("ProviderSnapshotManager found sign-ins on an installation", () => {
     }
   });
 
-  test("usage paths start the first check of a found sign-in on a cold daemon", async () => {
-    const isAvailable = vi.fn(async () => true);
-    const snapshots = manager({ installation: true, isAvailable });
+  test("usage paths ask a found sign-in's availability on a cold daemon, and fetch no catalogue", async () => {
+    const claudeAvailable = vi.fn(async () => true);
+    const claudeCatalog = vi.fn(async () => ({ models: [], modes: [] }));
+    const piAvailable = vi.fn(async () => true);
+    const piCatalog = vi.fn(async () => ({ models: [], modes: [] }));
+    const snapshots = new ProviderSnapshotManager({
+      logger: createTestLogger(),
+      isInstallation: () => true,
+      // Codex, Copilot and OpenCode are off; Claude and Pi are found sign-ins nobody chose.
+      providerOverrides: {
+        codex: { enabled: false },
+        copilot: { enabled: false },
+        opencode: { enabled: false },
+      },
+      extraClients: {
+        claude: createExtraClient("claude", {
+          isAvailable: claudeAvailable,
+          fetchCatalog: claudeCatalog,
+        }),
+        pi: createExtraClient("pi", { isAvailable: piAvailable, fetchCatalog: piCatalog }),
+      },
+    });
     try {
-      // Nothing has asked for a catalogue yet: the sign-in is out of use, and asking checks it.
+      // Nothing has asked for a catalogue yet: out of use until the availability check answers.
       expect(snapshots.providersOutOfUse()).toContain("claude");
       await vi.waitFor(() => expect(snapshots.providersOutOfUse()).not.toContain("claude"));
-      expect(isAvailable).toHaveBeenCalledTimes(1);
+      expect(snapshots.providersOutOfUse()).not.toContain("pi");
+      expect(claudeAvailable).toHaveBeenCalledTimes(1);
+      expect(piAvailable).toHaveBeenCalledTimes(1);
+      // No model discovery, no provider runtime, for a usage lookup.
+      expect(claudeCatalog).not.toHaveBeenCalled();
+      expect(piCatalog).not.toHaveBeenCalled();
     } finally {
       snapshots.destroy();
     }
