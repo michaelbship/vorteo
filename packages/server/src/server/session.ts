@@ -11916,13 +11916,15 @@ function inheritCallerExecutionNodeBinding(callerConfig?: {
   attachedNodeIds?: readonly string[];
   primaryNodeId?: string;
 }): { attachedNodeIds?: string[]; primaryNodeId?: string } {
-  const callerAttached = callerConfig?.attachedNodeIds;
-  if (!Array.isArray(callerAttached)) {
-    return callerConfig?.primaryNodeId ? { primaryNodeId: callerConfig.primaryNodeId } : {};
+  if (callerConfig === undefined) {
+    return {};
   }
+  const callerAttached = Array.isArray(callerConfig.attachedNodeIds)
+    ? callerConfig.attachedNodeIds
+    : [];
   const callerSet = new Set(callerAttached);
   const primaryNodeId =
-    callerConfig?.primaryNodeId && callerSet.has(callerConfig.primaryNodeId)
+    callerConfig.primaryNodeId && callerSet.has(callerConfig.primaryNodeId)
       ? callerConfig.primaryNodeId
       : undefined;
   return {
@@ -11959,12 +11961,13 @@ export function resolveThreadExecutionNodeBinding(
   }
 
   const normalized = normalizeNodeIds(request.attachedNodeIds, requestedPrimary);
-  if (Array.isArray(callerConfig?.attachedNodeIds)) {
-    return scopeExplicitExecutionNodeBinding(
-      normalized,
-      requestedPrimary,
-      callerConfig.attachedNodeIds,
-    );
+  // Any non-undefined callerConfig represents a parent agent (including restored/legacy
+  // parents whose attachedNodeIds field is absent); require affirmative parent authorization.
+  if (callerConfig !== undefined) {
+    const callerAttached = Array.isArray(callerConfig.attachedNodeIds)
+      ? callerConfig.attachedNodeIds
+      : [];
+    return scopeExplicitExecutionNodeBinding(normalized, requestedPrimary, callerAttached);
   }
 
   if (request.attachedNodeIds !== undefined && normalized.length === 0) {

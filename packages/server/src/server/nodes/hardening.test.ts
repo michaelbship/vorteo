@@ -1,12 +1,19 @@
 import { createHash, createPrivateKey, createSign, X509Certificate } from "node:crypto";
-import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import https from "node:https";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { NodeRegisterInputSchema } from "../../../../protocol/src/nodes.js";
 import { afterEach, describe, expect, it } from "vitest";
-import { NodeMtlsClient, parseNodeTarget, verifyPinnedPeerCertificate } from "./client.js";
+import {
+  NodeMtlsClient,
+  commitPulledFile,
+  parseNodeTarget,
+  verifyPinnedPeerCertificate,
+} from "./client.js";
+import { registerExecutionNodeTools } from "./agent-tools.js";
+import type { PaseoToolConfig, PaseoToolResult } from "../agent/tools/types.js";
 import {
   generateSelfSignedEcdsaCert,
   loadOrCreateHostNodeIdentity,
@@ -413,7 +420,6 @@ describe("Execution Node security hardening", () => {
       const outsideTarget = path.join(tmp, "outside-secret.txt");
       const symTarget = path.join(tmp, "nested", "dir", "symlink-dest.bin");
       await writeFile(outsideTarget, "do-not-overwrite");
-      const { symlink } = await import("node:fs/promises");
       await symlink(outsideTarget, symTarget);
       await expect(
         client.pullFile(
@@ -436,6 +442,108 @@ describe("Execution Node security hardening", () => {
           { authorizedRoot: path.join(tmp, "nested") },
         ),
       ).rejects.toThrow(/symbolic link/i);
+
+      // Refuses creating nested directories through an escaping intermediate symlink
+      const escapeDir = path.join(tmp, "nested", "escape-dir");
+      const outsideParent = path.join(tmp, "outside-parent");
+      await mkdir(outsideParent, { recursive: true });
+      await symlink(outsideParent, escapeDir);
+      await expect(
+        client.pullFile(
+          target,
+          "/work/clip.bin",
+          path.join(escapeDir, "should-not-create", "clip.bin"),
+          {},
+          { overwrite: true, authorizedRoot: path.join(tmp, "nested") },
+        ),
+      ).rejects.toThrow(/symbolic link/i);
+      await expect(
+        readFile(path.join(outsideParent, "should-not-create", "clip.bin")),
+      ).rejects.toThrow();
+
+      // commitPulledFile fails closed when atomic no-replace link is unsupported (ENOSYS/EXDEV)
+      const existingDest = path.join(tmp, "nested", "existing.bin");
+      const stagedTmp = path.join(tmp, "nested", "staged.part");
+      await writeFile(existingDest, "preserve-existing");
+      await writeFile(stagedTmp, "new-content");
+      const enosysLink = async () => {
+        const err = new Error("ENOSYS: link not supported") as NodeJS.ErrnoException;
+        err.code = "ENOSYS";
+        throw err;
+      };
+      await expect(
+        commitPulledFile(stagedTmp, existingDest, false, path.join(tmp, "nested"), enosysLink),
+      ).rejects.toThrow(/atomic no-replace commit is unavailable/i);
+      expect(await readFile(existingDest, "utf8")).toBe("preserve-existing");
+
+      // Public node_transfer entry point preserves in-workspace final symlink and rejects push & pull
+      const workspaceDir = path.join(tmp, "ws-e2e");
+      await mkdir(workspaceDir, { recursive: true });
+      const realInWs = path.join(workspaceDir, "real.bin");
+      const linkInWs = path.join(workspaceDir, "alias.bin");
+      await writeFile(realInWs, "original-in-ws");
+      await symlink(realInWs, linkInWs);
+
+      const home = await makeTempDir("vorteo-transfer-tool-");
+      const reg = new ExecutionNodeRegistry(home, { serverId: "srv_m5", label: "M5" });
+      await reg.registerNode({
+        nodeId: "node_xfer",
+        label: "Transfer Node",
+        endpoint: `127.0.0.1:${port}`,
+        nodeCertPem: nodeIdentity.certPem,
+      });
+      const toolHandlers = new Map<
+        string,
+        { config: PaseoToolConfig; handler: (input: unknown) => Promise<PaseoToolResult> }
+      >();
+      registerExecutionNodeTools(
+        (name, config, handler) => {
+          toolHandlers.set(name, { config, handler });
+        },
+        reg,
+        {
+          hostId: "srv_m5",
+          paseoHome: home,
+          callerAgentId: "agent_xfer",
+          resolveScope: () => ({
+            workspaceId: "ws_xfer",
+            workspaceCwd: workspaceDir,
+            attachedNodeIds: ["node_xfer"],
+          }),
+        },
+      );
+      const xfer = toolHandlers.get("node_transfer")!.handler;
+
+      await expect(
+        xfer({
+          nodeId: "node_xfer",
+          direction: "push",
+          localPath: linkInWs,
+          remotePath: "/work/alias.bin",
+        }),
+      ).rejects.toThrow(/symbolic link/i);
+      await expect(
+        xfer({
+          nodeId: "node_xfer",
+          direction: "pull",
+          localPath: linkInWs,
+          remotePath: "/work/alias.bin",
+          overwrite: true,
+        }),
+      ).rejects.toThrow(/symbolic link/i);
+      expect(await readFile(realInWs, "utf8")).toBe("original-in-ws");
+
+      // Existing destination preserved when pull overwrite: false through public node_transfer
+      await expect(
+        xfer({
+          nodeId: "node_xfer",
+          direction: "pull",
+          localPath: realInWs,
+          remotePath: "/work/clip.bin",
+          overwrite: false,
+        }),
+      ).rejects.toThrow(/already exists and overwrite is false/i);
+      expect(await readFile(realInWs, "utf8")).toBe("original-in-ws");
     } finally {
       await new Promise<void>((resolve) => srv.close(() => resolve()));
     }

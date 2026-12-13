@@ -7,4 +7,4 @@
 
 ## Maintenance review
 
-Added the Execution Nodes feature entry and its hardened MVP boundaries (affirmative node attachment, Host transfer `O_NOFOLLOW` workspace confinement, `scoped-user` `os.OpenRoot` fs/transfer-only isolation with `exec` disabled, macOS/Linux POSIX targets, and daemon-boundary audit logging) to `docs/vorteo-customizations.md`.
+Added the Execution Nodes feature entry and its hardened MVP boundaries (affirmative node attachment including legacy parent-agent fail-closed inheritance, step-by-step Host transfer containment with preserved final-component `O_NOFOLLOW` and fail-closed atomic no-replace semantics, `scoped-user` `os.OpenRoot` fs/transfer-only isolation with `exec` disabled, macOS/Linux POSIX targets, and daemon-boundary audit logging) to `docs/vorteo-customizations.md`.

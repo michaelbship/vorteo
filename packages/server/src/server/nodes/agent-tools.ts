@@ -1,13 +1,21 @@
-import { readlink, realpath } from "node:fs/promises";
+import { lstat, realpath } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { NodeSummary } from "@getpaseo/protocol/nodes";
 import { z } from "zod";
 import { ensureValidJson } from "../json-utils.js";
 import type { PaseoToolConfig, PaseoToolResult } from "../agent/tools/types.js";
+import { resolveTransferPathInRoot } from "./client.js";
 import type { ExecutionNodeRegistry } from "./registry.js";
 
-const MAX_SYMLINK_DEPTH = 40;
+function expandTildePath(inputPath: string): string {
+  const trimmed = inputPath.trim();
+  if (trimmed === "~") return os.homedir();
+  if (trimmed.startsWith("~/") || trimmed.startsWith("~\\")) {
+    return path.join(os.homedir(), trimmed.slice(2));
+  }
+  return trimmed;
+}
 
 export type RegisterNodeToolFn = (
   name: string,
@@ -28,15 +36,6 @@ export interface ExecutionNodeToolScope {
   };
 }
 
-function expandTildePath(inputPath: string): string {
-  const trimmed = inputPath.trim();
-  if (trimmed === "~") return os.homedir();
-  if (trimmed.startsWith("~/") || trimmed.startsWith("~\\")) {
-    return path.join(os.homedir(), trimmed.slice(2));
-  }
-  return trimmed;
-}
-
 function isSameOrDescendant(targetPath: string, rootPath: string): boolean {
   const normalizedRoot = path.resolve(rootPath);
   const normalizedTarget = path.resolve(targetPath);
@@ -47,55 +46,20 @@ function isSameOrDescendant(targetPath: string, rootPath: string): boolean {
   return normalizedTarget.startsWith(prefix);
 }
 
-async function resolveRealPathWithNonExistentTail(
-  candidatePath: string,
-  depth = 0,
-): Promise<string> {
-  if (depth > MAX_SYMLINK_DEPTH) {
-    throw new Error(`node_transfer refused: symlink loop resolving "${candidatePath}"`);
-  }
-  const tail: string[] = [];
-  let current = path.resolve(candidatePath);
-
-  while (true) {
-    try {
-      const resolvedBase = await realpath(current);
-      return tail.length > 0 ? path.join(resolvedBase, ...tail) : resolvedBase;
-    } catch (err) {
-      const code = (err as NodeJS.ErrnoException)?.code;
-      if (code !== "ENOENT" && code !== "ENOTDIR") {
-        throw err;
-      }
-      const redirected = await tryResolveDanglingSymlink(current, tail);
-      if (redirected !== null) {
-        return resolveRealPathWithNonExistentTail(redirected, depth + 1);
-      }
-      const parent = path.dirname(current);
-      if (parent === current) {
-        return tail.length > 0 ? path.join(current, ...tail) : current;
-      }
-      tail.unshift(path.basename(current));
-      current = parent;
-    }
-  }
-}
-
-async function tryResolveDanglingSymlink(current: string, tail: string[]): Promise<string | null> {
+async function resolveExistingRoot(dirPath: string): Promise<string> {
   try {
-    const linkTarget = await readlink(current);
-    const targetAbs = path.resolve(path.dirname(current), linkTarget);
-    return tail.length > 0 ? path.join(targetAbs, ...tail) : targetAbs;
+    return await realpath(dirPath);
   } catch {
-    return null;
+    return path.resolve(dirPath);
   }
 }
 
 async function assertNotDeniedSensitivePath(
-  resolvedRealPath: string,
+  candidatePath: string,
   originalPath: string,
   paseoHome?: string,
 ): Promise<void> {
-  const segments = resolvedRealPath.split(path.sep);
+  const segments = candidatePath.split(path.sep);
   if (segments.includes(".ssh")) {
     throw new Error(
       `node_transfer refused: localPath "${originalPath}" targets a protected .ssh path`,
@@ -107,12 +71,29 @@ async function assertNotDeniedSensitivePath(
     deniedRoots.push(path.resolve(paseoHome));
   }
   for (const denied of deniedRoots) {
-    const realDenied = await resolveRealPathWithNonExistentTail(denied);
-    if (isSameOrDescendant(resolvedRealPath, realDenied)) {
+    const realDenied = await resolveExistingRoot(denied);
+    if (isSameOrDescendant(candidatePath, realDenied)) {
       throw new Error(
         `node_transfer refused: localPath "${originalPath}" targets a protected Host directory`,
       );
     }
+  }
+}
+
+async function assertFinalComponentNotSymlink(
+  finalPath: string,
+  originalPath: string,
+): Promise<void> {
+  try {
+    const st = await lstat(finalPath);
+    if (st.isSymbolicLink()) {
+      throw new Error(`node_transfer refused: localPath "${originalPath}" is a symbolic link`);
+    }
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") {
+      return;
+    }
+    throw err;
   }
 }
 
@@ -128,21 +109,26 @@ export async function resolveConfinedLocalPath(
   if (!workspaceCwd) {
     throw new Error("node_transfer refused: caller workspace directory is unavailable");
   }
+  const realWorkspaceRoot = await realpath(path.resolve(workspaceCwd));
   const candidate = !path.isAbsolute(expanded)
-    ? path.resolve(workspaceCwd, expanded)
+    ? path.resolve(realWorkspaceRoot, expanded)
     : path.resolve(expanded);
-  const resolvedRealPath = await resolveRealPathWithNonExistentTail(candidate);
 
-  await assertNotDeniedSensitivePath(resolvedRealPath, localPath, options.paseoHome);
+  // Check sensitive Host directories before root walk so protected paths emit a clear error.
+  await assertNotDeniedSensitivePath(candidate, localPath, options.paseoHome);
 
-  const realWorkspaceRoot = await resolveRealPathWithNonExistentTail(path.resolve(workspaceCwd));
-  if (!isSameOrDescendant(resolvedRealPath, realWorkspaceRoot)) {
-    throw new Error(
-      `node_transfer refused: localPath "${localPath}" resolves outside the caller workspace`,
-    );
+  // Resolve step-by-step inside realWorkspaceRoot WITHOUT dereferencing the final component.
+  const { finalPath, parentExists } = await resolveTransferPathInRoot(
+    candidate,
+    workspaceCwd,
+    "allow-missing-tail",
+  );
+  await assertNotDeniedSensitivePath(finalPath, localPath, options.paseoHome);
+  if (parentExists) {
+    await assertFinalComponentNotSymlink(finalPath, localPath);
   }
 
-  return { localPath: resolvedRealPath, authorizedRoot: realWorkspaceRoot };
+  return { localPath: finalPath, authorizedRoot: realWorkspaceRoot };
 }
 
 async function resolveStatusNodes(

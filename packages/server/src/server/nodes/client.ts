@@ -1,7 +1,6 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { constants as fsConstants } from "node:fs";
 import {
-  access,
   link,
   lstat,
   mkdir,
@@ -210,7 +209,7 @@ class PinnedNodeAgent extends https.Agent {
 
 async function assertDestinationAbsent(localPath: string): Promise<void> {
   try {
-    await access(localPath);
+    await lstat(localPath);
   } catch (err) {
     if ((err as NodeJS.ErrnoException)?.code === "ENOENT") {
       return;
@@ -220,17 +219,100 @@ async function assertDestinationAbsent(localPath: string): Promise<void> {
   throw new Error(`Destination file already exists and overwrite is false: ${localPath}`);
 }
 
-async function assertParentWithinAuthorizedRoot(
+function isSameOrWithinDir(candidatePath: string, rootPath: string): boolean {
+  const normRoot = path.resolve(rootPath);
+  const normCandidate = path.resolve(candidatePath);
+  if (normCandidate === normRoot) return true;
+  const prefix = normRoot.endsWith(path.sep) ? normRoot : `${normRoot}${path.sep}`;
+  return normCandidate.startsWith(prefix);
+}
+
+function computeRelativeSegmentsInRoot(
   localPath: string,
-  authorizedRoot: string | undefined,
-): Promise<void> {
-  if (!authorizedRoot) return;
-  const resolvedRoot = await realpath(authorizedRoot);
-  const resolvedParent = await realpath(path.dirname(localPath));
-  const prefix = resolvedRoot.endsWith(path.sep) ? resolvedRoot : `${resolvedRoot}${path.sep}`;
-  if (resolvedParent !== resolvedRoot && !resolvedParent.startsWith(prefix)) {
-    throw new Error(`Host transfer refused: parent directory escaped authorized workspace root`);
+  authorizedRoot: string,
+  realRoot: string,
+): string[] {
+  const resolvedRoot = path.resolve(authorizedRoot);
+  const resolvedLocal = path.isAbsolute(localPath)
+    ? path.resolve(localPath)
+    : path.resolve(realRoot, localPath);
+  let rel: string;
+  if (isSameOrWithinDir(resolvedLocal, realRoot)) {
+    rel = path.relative(realRoot, resolvedLocal);
+  } else if (isSameOrWithinDir(resolvedLocal, resolvedRoot)) {
+    rel = path.relative(resolvedRoot, resolvedLocal);
+  } else {
+    throw new Error(
+      `Host transfer refused: path "${localPath}" is outside the authorized workspace root`,
+    );
   }
+  const segments = rel.split(path.sep).filter((seg) => seg.length > 0 && seg !== ".");
+  if (segments.length === 0 || segments.includes("..")) {
+    throw new Error(
+      `Host transfer refused: path "${localPath}" is outside the authorized workspace root`,
+    );
+  }
+  return segments;
+}
+
+async function walkParentDirsNoSymlink(
+  realRoot: string,
+  parentSegments: readonly string[],
+  mode: "require-existing" | "allow-missing-tail" | "create-missing",
+): Promise<{ dirPath: string; exists: boolean }> {
+  let cur = realRoot;
+  for (const seg of parentSegments) {
+    const next = path.join(cur, seg);
+    let st: Awaited<ReturnType<typeof lstat>> | null = null;
+    try {
+      st = await lstat(next);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") {
+        throw err;
+      }
+      if (mode === "allow-missing-tail") {
+        const rest = parentSegments.slice(parentSegments.indexOf(seg));
+        return { dirPath: path.join(cur, ...rest), exists: false };
+      }
+      if (mode === "require-existing") {
+        throw err;
+      }
+      await mkdir(next, { mode: 0o755 });
+      st = await lstat(next);
+    }
+    if (st.isSymbolicLink()) {
+      throw new Error(`Host transfer refused: parent directory traverses a symbolic link: ${next}`);
+    }
+    if (!st.isDirectory()) {
+      throw new Error(`Host transfer refused: parent path component is not a directory: ${next}`);
+    }
+    cur = next;
+  }
+  const verifiedParent = await realpath(cur);
+  if (!isSameOrWithinDir(verifiedParent, realRoot)) {
+    throw new Error("Host transfer refused: parent directory escaped authorized workspace root");
+  }
+  return { dirPath: cur, exists: true };
+}
+
+/**
+ * Resolves a transfer path step-by-step inside `authorizedRoot` without dereferencing the
+ * final path component, rejecting any intermediate symlink traversal.
+ */
+export async function resolveTransferPathInRoot(
+  localPath: string,
+  authorizedRoot: string,
+  mode: "require-existing" | "allow-missing-tail" | "create-missing",
+): Promise<{ finalPath: string; parentExists: boolean }> {
+  const realRoot = await realpath(authorizedRoot);
+  const segments = computeRelativeSegmentsInRoot(localPath, authorizedRoot, realRoot);
+  const parentSegments = segments.slice(0, -1);
+  const finalName = segments[segments.length - 1]!;
+  const parent = await walkParentDirsNoSymlink(realRoot, parentSegments, mode);
+  return {
+    finalPath: path.join(parent.dirPath, finalName),
+    parentExists: parent.exists,
+  };
 }
 
 async function assertTargetNotSymlink(localPath: string): Promise<void> {
@@ -247,34 +329,38 @@ async function assertTargetNotSymlink(localPath: string): Promise<void> {
   }
 }
 
-async function commitPulledFile(
+export async function commitPulledFile(
   tmpPath: string,
   localPath: string,
   allowOverwrite: boolean,
   authorizedRoot?: string,
-): Promise<void> {
-  await assertParentWithinAuthorizedRoot(localPath, authorizedRoot);
-  await assertTargetNotSymlink(localPath);
+  linkFn: typeof link = link,
+): Promise<string> {
+  let finalPath = localPath;
+  if (authorizedRoot) {
+    const resolved = await resolveTransferPathInRoot(localPath, authorizedRoot, "require-existing");
+    finalPath = resolved.finalPath;
+  }
+  await assertTargetNotSymlink(finalPath);
   if (allowOverwrite) {
-    await rename(tmpPath, localPath);
-    return;
+    await rename(tmpPath, finalPath);
+    return finalPath;
   }
   try {
-    await link(tmpPath, localPath);
+    await linkFn(tmpPath, finalPath);
     await unlink(tmpPath);
+    return finalPath;
   } catch (err) {
     const code = (err as NodeJS.ErrnoException)?.code;
     if (code === "EEXIST") {
-      throw new Error(`Destination file already exists and overwrite is false: ${localPath}`, {
+      throw new Error(`Destination file already exists and overwrite is false: ${finalPath}`, {
         cause: err,
       });
     }
-    if (code === "EXDEV" || code === "EPERM" || code === "ENOSYS") {
-      await assertDestinationAbsent(localPath);
-      await rename(tmpPath, localPath);
-      return;
-    }
-    throw err;
+    throw new Error(
+      `Host transfer refused: atomic no-replace commit is unavailable (${code ?? "unknown error"})`,
+      { cause: err },
+    );
   }
 }
 
@@ -406,8 +492,11 @@ export class NodeMtlsClient {
     attribution: Record<string, string | undefined>,
     options?: { overwrite?: boolean; transferId?: string; authorizedRoot?: string },
   ): Promise<{ transferId: string; bytes: number; sha256: string; path: string }> {
-    await assertParentWithinAuthorizedRoot(localPath, options?.authorizedRoot);
-    const fd = await openRegularSourceNoFollow(localPath);
+    const effectivePath = options?.authorizedRoot
+      ? (await resolveTransferPathInRoot(localPath, options.authorizedRoot, "require-existing"))
+          .finalPath
+      : localPath;
+    const fd = await openRegularSourceNoFollow(effectivePath);
     try {
       const st = await fd.stat();
       const expectedSha256 = await hashOpenHandle(fd, st.size);
@@ -474,9 +563,25 @@ export class NodeMtlsClient {
     options?: { overwrite?: boolean; authorizedRoot?: string },
   ): Promise<{ transferId: string; bytes: number; sha256: string; localPath: string }> {
     const allowOverwrite = options?.overwrite ?? true;
-    await assertTargetNotSymlink(localPath);
-    if (!allowOverwrite) {
-      await assertDestinationAbsent(localPath);
+    let preflightPath = localPath;
+    if (options?.authorizedRoot) {
+      const preflight = await resolveTransferPathInRoot(
+        localPath,
+        options.authorizedRoot,
+        "allow-missing-tail",
+      );
+      preflightPath = preflight.finalPath;
+      if (preflight.parentExists) {
+        await assertTargetNotSymlink(preflightPath);
+        if (!allowOverwrite) {
+          await assertDestinationAbsent(preflightPath);
+        }
+      }
+    } else {
+      await assertTargetNotSymlink(preflightPath);
+      if (!allowOverwrite) {
+        await assertDestinationAbsent(preflightPath);
+      }
     }
 
     const init = await this.requestJson<{
@@ -489,9 +594,23 @@ export class NodeMtlsClient {
       path: remotePath,
     });
 
-    await mkdir(path.dirname(localPath), { recursive: true });
-    await assertParentWithinAuthorizedRoot(localPath, options?.authorizedRoot);
-    const tmpPath = `${localPath}.vorteo-part-${process.pid}-${Date.now()}-${randomBytes(4).toString("hex")}`;
+    let effectivePath = preflightPath;
+    if (options?.authorizedRoot) {
+      const created = await resolveTransferPathInRoot(
+        localPath,
+        options.authorizedRoot,
+        "create-missing",
+      );
+      effectivePath = created.finalPath;
+    } else {
+      await mkdir(path.dirname(effectivePath), { recursive: true });
+    }
+    await assertTargetNotSymlink(effectivePath);
+    if (!allowOverwrite) {
+      await assertDestinationAbsent(effectivePath);
+    }
+
+    const tmpPath = `${effectivePath}.vorteo-part-${process.pid}-${Date.now()}-${randomBytes(4).toString("hex")}`;
     const hash = createHash("sha256");
     const outFd = await open(
       tmpPath,
@@ -527,12 +646,17 @@ export class NodeMtlsClient {
       if (init.sha256 && actualSha !== init.sha256) {
         throw new Error(`Pulled file SHA-256 mismatch (expected ${init.sha256}, got ${actualSha})`);
       }
-      await commitPulledFile(tmpPath, localPath, allowOverwrite, options?.authorizedRoot);
+      const committedPath = await commitPulledFile(
+        tmpPath,
+        effectivePath,
+        allowOverwrite,
+        options?.authorizedRoot,
+      );
       return {
         transferId: init.transferId,
         bytes: init.totalBytes,
         sha256: actualSha,
-        localPath: path.resolve(localPath),
+        localPath: path.resolve(committedPath),
       };
     } catch (err) {
       await outFd.close().catch(() => {});

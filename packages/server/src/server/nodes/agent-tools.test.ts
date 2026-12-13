@@ -240,6 +240,8 @@ describe("registerExecutionNodeTools", () => {
 
     const allowedFile = path.join(workspaceCwd, "clip.mov");
     await writeFile(allowedFile, "hello");
+    const inWorkspaceSymlink = path.join(workspaceCwd, "link-to-clip.mov");
+    await symlink(allowedFile, inWorkspaceSymlink);
     const outsideFile = path.join(outsideDir, "secret.txt");
     await writeFile(outsideFile, "secret");
     const escapeSymlink = path.join(workspaceCwd, "escape-link");
@@ -317,7 +319,7 @@ describe("registerExecutionNodeTools", () => {
         localPath: path.join(workspaceCwd, "..", "outside", "secret.txt"),
         remotePath: "/work/stolen.txt",
       }),
-    ).rejects.toThrow(/outside the caller workspace/i);
+    ).rejects.toThrow(/outside the authorized workspace root|outside the caller workspace/i);
     await expect(
       transfer({
         nodeId: "node_studio",
@@ -325,7 +327,26 @@ describe("registerExecutionNodeTools", () => {
         localPath: path.join(workspaceCwd, "..", "outside", "overwrite.txt"),
         remotePath: "/work/overwrite.txt",
       }),
-    ).rejects.toThrow(/outside the caller workspace/i);
+    ).rejects.toThrow(/outside the authorized workspace root|outside the caller workspace/i);
+
+    // Rejects in-workspace final symlink in BOTH push and pull directions (preserves final-component semantics)
+    await expect(
+      transfer({
+        nodeId: "node_studio",
+        direction: "push",
+        localPath: inWorkspaceSymlink,
+        remotePath: "/work/clip.mov",
+      }),
+    ).rejects.toThrow(/symbolic link/i);
+    await expect(
+      transfer({
+        nodeId: "node_studio",
+        direction: "pull",
+        localPath: inWorkspaceSymlink,
+        remotePath: "/work/clip.mov",
+        overwrite: true,
+      }),
+    ).rejects.toThrow(/symbolic link/i);
 
     // Rejects symlink escaping workspace
     await expect(
@@ -335,7 +356,7 @@ describe("registerExecutionNodeTools", () => {
         localPath: path.join(escapeSymlink, "secret.txt"),
         remotePath: "/work/stolen.txt",
       }),
-    ).rejects.toThrow(/outside the caller workspace/i);
+    ).rejects.toThrow(/symbolic link|outside/i);
 
     // Rejects dangling symlink pointing outside workspace
     await expect(
@@ -345,7 +366,7 @@ describe("registerExecutionNodeTools", () => {
         localPath: danglingSymlink,
         remotePath: "/work/out.txt",
       }),
-    ).rejects.toThrow(/outside the caller workspace/i);
+    ).rejects.toThrow(/symbolic link|outside/i);
 
     // Rejects paseoHome even if nested under workspace
     await expect(
@@ -450,6 +471,25 @@ describe("registerExecutionNodeTools", () => {
     expect(() =>
       resolveThreadExecutionNodeBinding({ attachedNodeIds: ["node_m5"] }, { attachedNodeIds: [] }),
     ).toThrow(/outside the caller's attached node scope/i);
+
+    // Restored/legacy parent agent with missing attachedNodeIds field MUST fail closed (require affirmative parent auth)
+    expect(resolveThreadExecutionNodeBinding({}, {})).toEqual({
+      attachedNodeIds: [],
+    });
+    expect(resolveThreadExecutionNodeBinding({}, { primaryNodeId: "node_m5" })).toEqual({
+      attachedNodeIds: [],
+    });
+    expect(() => resolveThreadExecutionNodeBinding({ attachedNodeIds: ["node_m5"] }, {})).toThrow(
+      /outside the caller's attached node scope/i,
+    );
+    expect(() => resolveThreadExecutionNodeBinding({ primaryNodeId: "node_m5" }, {})).toThrow(
+      /outside the caller's attached node scope/i,
+    );
+
+    // Caller-less trusted owner flow legitimately selects nodes
+    expect(resolveThreadExecutionNodeBinding({ attachedNodeIds: ["node_m5"] }, undefined)).toEqual({
+      attachedNodeIds: ["node_m5"],
+    });
   });
 
   it("emits primary and attached node guidance only when nodes are configured", () => {
