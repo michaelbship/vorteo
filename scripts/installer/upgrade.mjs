@@ -17,6 +17,7 @@ import {
   realpathSync,
   rmSync,
   statSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import path from "node:path";
@@ -38,7 +39,7 @@ import {
 import { createJournalHandle, readJournal } from "./journal.mjs";
 import { PLAN_VERSION } from "./plan.mjs";
 import { effectiveConfigModule, installedDevParticipation } from "./dev-participation.mjs";
-import { InstallerError, writeJson } from "./primitives.mjs";
+import { InstallerError, privateWrite, writeJson } from "./primitives.mjs";
 import { STEPS, pointLink } from "./steps.mjs";
 import { writeSystemSource } from "../lib/system-source.mjs";
 import { compareVersions as compareCalendarVersions, parseTag } from "../vorteo-version.mjs";
@@ -73,7 +74,16 @@ const COMMIT = /^[0-9a-f]{40}$/;
 const SERVER_DIST = "packages/server/dist/server/server";
 // Present in releases whose coordinator offers release updates and update policies.
 const RELEASE_UPDATES = "packages/server/src/server/execution-installation/release-updates.ts";
+const RELEASE_UPGRADES = "packages/server/src/server/execution-installation/release-upgrades.ts";
 const COORDINATOR_READY_MS = 120_000;
+
+/**
+ * True when release-upgrades.ts source `code` belongs to a coordinator that updates a Dev an
+ * upgrade left offline: it resumes a succeeded record marked deferredDev "offline" (resumeDev).
+ * Releases through 26.12.1006 lack it and drop the mark, so their Dev would never be updated.
+ */
+export const updatesOfflineDev = (code) =>
+  code.includes("resumeDev(") && code.includes("deferredDev");
 
 export const UPGRADE_STEP_TITLES = {
   "upgrade-check": "Checking the installation",
@@ -246,8 +256,22 @@ async function targetRelease(context, source, revision, release) {
   } catch {
     updatePolicy = false;
   }
-  // Only a release tag names a release; a test checkout passes its commit instead.
-  return { revision, version, release: parseTag(release ?? "") ? release : null, updatePolicy };
+  let offlineDevUpdate = false;
+  try {
+    offlineDevUpdate = updatesOfflineDev(
+      await git(context, ["show", `${revision}:${RELEASE_UPGRADES}`], source),
+    );
+  } catch {
+    /* a release without that file cannot update Dev later */
+  }
+  return {
+    revision,
+    version,
+    // Only a release tag names a release; a test checkout passes its commit instead.
+    release: parseTag(release ?? "") ? release : null,
+    updatePolicy,
+    offlineDevUpdate,
+  };
 }
 
 /**
@@ -328,6 +352,10 @@ export function summarizeUpgrade(plan) {
         ? "Restart the Host daemon and coordinator, then recreate Dev on the new image; running agent turns stop and agents resume later"
         : "Restart the Host daemon and coordinator; running agent turns stop and agents resume later",
     );
+    if (plan.devContainer && plan.to.release && plan.offlineDevUpdate)
+      lines.push(
+        "Leave Dev untouched when it cannot be reached; the coordinator updates it once it reconnects and is idle",
+      );
     lines.push(
       "Keep the identity, owner password, homes, agents, Projects folder, ports, routes and data",
     );
@@ -429,6 +457,8 @@ export async function createUpgradePlan(
     devContainer: dev.enabled,
     ...(dev.revision ? { devLifecycleRevision: dev.revision } : {}),
     updatePolicy: target.updatePolicy,
+    // Read from the target's own source, so an older tagged release never defers Dev.
+    offlineDevUpdate: target.offlineDevUpdate,
     // Settings alone keep the release the coordinator runs now.
     release: upgrade
       ? path.join(installPlan.paths.host, "releases", target.revision)
@@ -584,38 +614,198 @@ async function sourceUpgradeHold(s) {
   }
 }
 
+/** True when a coordinator journal has not changed for 10 minutes. */
+function settled(s, file) {
+  try {
+    return s.context.now().getTime() - statSync(file).mtimeMs >= SOURCE_UPGRADE_STALE_MS;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * How an interface upgrade's Dev step reads while it waits for Dev's agents to finish
+ * (release-upgrades.ts). Releases 26.12.1003 to 26.12.1006 wait there for as long as Dev
+ * cannot be reached, and their coordinator can neither cancel that upgrade nor start another.
+ */
+const DEV_WAIT = "Waiting for current Dev work";
+
+/**
+ * True when an interface upgrade has moved the Host and coordinator and only waits for Dev's
+ * work, before it began replacing Dev. Ending it there undoes nothing and leaves Dev as it is.
+ */
+function waitsOnDev(item) {
+  const steps = item.steps ?? [];
+  const dev = steps.find((step) => step.name === "dev");
+  return (
+    item.status === "running" &&
+    dev?.status === "running" &&
+    String(dev.detail).startsWith(DEV_WAIT) &&
+    item.private?.devReplacing !== true &&
+    steps.every((step) => step === dev || ["succeeded", "skipped"].includes(step.status))
+  );
+}
+
+const INTERFACE_UPGRADE_FIX =
+  "Wait for it to finish or cancel it in Settings, then rerun the installer to resume.";
+const DEV_WAIT_FIX = `${INTERFACE_UPGRADE_FIX} If it waits for a Dev that cannot be reached, rerun the installer for a tagged release whose coordinator updates an offline Dev later, once the upgrade has waited 10 minutes: the installer then replaces it and keeps its finished steps.`;
+
+/** The upgrades the check found waiting on Dev, while they are still active. */
+const replacedDevWaits = (s) =>
+  (readJson(interfaceJournal(s))?.upgrades ?? []).filter(
+    (item) =>
+      ["approved", "running"].includes(item.status) &&
+      s.outputs.supersedeDevWait?.includes(item.id),
+  );
+
+/**
+ * Confirms that each upgrade to replace still waits on Dev, unchanged for 10 minutes, and that
+ * Dev cannot be reached: with Dev in reach its agents are only busy and the upgrade can finish.
+ */
+async function reviewDevWaits(s) {
+  const waits = replacedDevWaits(s);
+  if (!waits.length) return;
+  const upgrade = `The upgrade to ${waits[0].release} started from the interface`;
+  if (!waits.every(waitsOnDev))
+    throw new InstallerError(`${upgrade} no longer waits for Dev.`, INTERFACE_UPGRADE_FIX);
+  if (!settled(s, interfaceJournal(s)))
+    throw new InstallerError(
+      `${upgrade} changed in the last 10 minutes.`,
+      "Rerun the installer once it has waited on Dev for 10 minutes without a change.",
+    );
+  if (!(await devOffline(s)))
+    throw new InstallerError(
+      `${upgrade} can finish: Dev can be reached again.`,
+      INTERFACE_UPGRADE_FIX,
+    );
+}
+
+/**
+ * A coordinator journal the installer is about to rewrite, or null when there is none yet. One
+ * that exists and cannot be read is refused and left as it is: a fresh journal in its place
+ * would erase the installation's upgrade history, and the coordinator cannot read it either.
+ */
+function upgradeHistory(file) {
+  const damaged = (reason) =>
+    new InstallerError(
+      `The coordinator's upgrade history in ${file} cannot be read (${reason}). The installer left it as it is.`,
+      "Repair that file or move it aside, then rerun the installer. With it moved aside, the coordinator starts an empty history.",
+    );
+  let journal;
+  try {
+    journal = JSON.parse(readFileSync(file, "utf8"));
+  } catch (error) {
+    if (error.code === "ENOENT") return null;
+    throw damaged(error.message);
+  }
+  const { upgrades } = journal ?? {};
+  if (!Array.isArray(upgrades) || !upgrades.every((item) => item && typeof item === "object"))
+    throw damaged("it holds no list of upgrades");
+  return journal;
+}
+
+/** True when the coordinator step rewrites the coordinator's journals (takeOver). */
+const takesOver = (s) => Boolean(s.outputs.supersede?.length || s.outputs.devDeferred);
+
+/**
+ * Reads both coordinator journals in full before the installer rewrites them. Refuses unless
+ * every approved or running upgrade is one the check chose to replace and each that waited on
+ * Dev still does. Returns what identifies those upgrades: the takeover reviews again once the
+ * coordinator has stopped, and goes ahead only when none ended, advanced or began meanwhile.
+ */
+function reviewTakeover(s) {
+  const active = [interfaceJournal(s), sourceJournal(s)].flatMap((file) =>
+    (upgradeHistory(file)?.upgrades ?? [])
+      .filter((item) => ["approved", "running"].includes(item.status))
+      .map((item) => ({ source: file === sourceJournal(s), item })),
+  );
+  for (const { source, item } of active) {
+    const upgrade = source
+      ? `A source upgrade to commit ${String(item.sourceCommit).slice(0, 12)}`
+      : `An upgrade to ${item.release}`;
+    if (!s.outputs.supersede?.includes(item.id))
+      throw new InstallerError(
+        `${upgrade} started from the interface is ${item.status}.`,
+        source ? SOURCE_UPGRADE_FIX : INTERFACE_UPGRADE_FIX,
+      );
+    if (s.outputs.supersedeDevWait?.includes(item.id) && !waitsOnDev(item))
+      throw new InstallerError(
+        `${upgrade} started from the interface no longer waits for Dev.`,
+        INTERFACE_UPGRADE_FIX,
+      );
+  }
+  return active
+    .map(({ source, item }) =>
+      JSON.stringify([source, item.id, item.revision ?? null, item.status]),
+    )
+    .sort();
+}
+
 /**
  * An interface upgrade approved while this one built would change the same links. Old
- * coordinators cannot be told to hold off, so each restart checks again first.
+ * coordinators cannot be told to hold off, so each restart checks again first. Every restart
+ * step calls this, so a journal the takeover could not rewrite safely stops the upgrade before
+ * the Host daemon restarts.
  */
-function assertNoInterfaceUpgrade(s) {
+async function assertNoInterfaceUpgrade(s) {
   const [active] = activeInterfaceUpgrades(s);
   if (active)
     throw new InstallerError(
       `An upgrade to ${active.release} was started from the interface and is ${active.status}.`,
-      "Wait for it to finish or cancel it in Settings, then rerun the installer to resume.",
+      INTERFACE_UPGRADE_FIX,
     );
+  await reviewDevWaits(s);
   refuseSourceUpgrade(s);
+  s.reviewedTakeover = takesOver(s) ? reviewTakeover(s) : undefined;
+}
+
+/**
+ * The approved or running interface upgrades this upgrade replaces, with a note for the owner.
+ * Two upgrades at once would fight over the links, so the interface's goes first unless it can
+ * never finish (stuckInterfaceUpgrade) or only waits on Dev (`devWait`). The second kind is
+ * replaced when Dev is still out of reach once the release is built (reviewDevWaits) and the
+ * target's coordinator can update Dev later (devDeferred).
+ */
+async function replacedInterfaceUpgrades(s) {
+  const active = activeInterfaceUpgrades(s);
+  if (!active.length) return { active, devWait: false, note: "" };
+  const { release, status } = active[0];
+  if (await stuckInterfaceUpgrade(s))
+    return {
+      active,
+      devWait: false,
+      note: ` The stuck interface upgrade to ${release} is replaced.`,
+    };
+  const waits = active.every(waitsOnDev);
+  if (waits && canDeferDev(s) && settled(s, interfaceJournal(s)))
+    return {
+      active,
+      devWait: true,
+      note: ` The interface upgrade to ${release} waits on Dev; it is replaced, keeping its finished steps, if Dev still cannot be reached.`,
+    };
+  throw new InstallerError(
+    `An upgrade to ${release} started from the interface is ${status}.`,
+    waits ? DEV_WAIT_FIX : INTERFACE_UPGRADE_FIX,
+  );
 }
 
 async function check(s) {
   const { install, context } = s;
-  // Two upgrades at once would fight over the links; the interface's goes first, unless
-  // it is stuck, when this upgrade replaces it.
-  const active = activeInterfaceUpgrades(s);
-  if (active.length && !(await stuckInterfaceUpgrade(s)))
-    throw new InstallerError(
-      `An upgrade to ${active[0].release} started from the interface is ${active[0].status}.`,
-      "Wait for it to finish or cancel it in Settings, then rerun the installer.",
-    );
+  const { active, devWait, note } = await replacedInterfaceUpgrades(s);
   const source = activeSourceUpgrade(s);
   if (source) {
     const hold = await sourceUpgradeHold(s);
     if (hold) refuseSourceUpgrade(s, hold);
   }
   const replaced = [...active, ...(source ? [source] : [])];
-  if (replaced.length) s.journal.output({ supersede: replaced.map((item) => item.id) });
-  if (s.plan.devContainer) {
+  if (replaced.length)
+    s.journal.output({
+      supersede: replaced.map((item) => item.id),
+      ...(devWait ? { supersedeDevWait: active.map((item) => item.id) } : {}),
+    });
+  // Without Docker, Dev waits for the new coordinator when it can update Dev later; any other
+  // target has to update Dev now.
+  if (s.plan.devContainer && !canDeferDev(s)) {
     try {
       await context.run(install.plan.executables.docker, [
         "info",
@@ -638,9 +828,7 @@ async function check(s) {
         `${link} does not point at a release.`,
         "Run the installer with --repair, then rerun it.",
       );
-  return {
-    message: `Upgrading from ${label(s.plan.from)} to ${label(s.plan.to)}.${active.length ? ` The stuck interface upgrade to ${active[0].release} is replaced.` : ""}`,
-  };
+  return { message: `Upgrading from ${label(s.plan.from)} to ${label(s.plan.to)}.${note}` };
 }
 
 /**
@@ -735,6 +923,8 @@ async function snapshot(s) {
   const taken = await store.take({
     reason: "upgrade",
     ...(s.plan.to.release ? { release: s.plan.to.release } : {}),
+    // A deferred Dev is not changed here; the coordinator snapshots it before its own update.
+    ...((await devDeferred(s)) ? { offlineDev: true } : {}),
   });
   store.prune([taken.id]);
   s.journal.output({ snapshotId: taken.id });
@@ -765,11 +955,62 @@ async function settingsStep(s) {
 }
 
 /**
+ * Stops `service` and returns only once its manager confirms it no longer runs. The callers
+ * edit files the service writes, so a stop that cannot be confirmed throws instead.
+ */
+async function stopService(s, service) {
+  const { manager } = s;
+  await manager.stop(service);
+  if (manager.kind !== "launchd") return;
+  // launchd unloads after bootout returns, and bootstrapping the label sooner fails. It kills a
+  // job that ignores the stop after 20 seconds, so one still loaded after 30 has not stopped.
+  for (let wait = 0; await manager.isRegistered(service); wait += 1) {
+    if (wait === 120) throw new Error("launchd still had it loaded 30 seconds after the stop");
+    await s.context.sleep(250);
+  }
+}
+
+/**
+ * Returns a service to `previous`, the release it ran before a failed switch, and says how
+ * that went. `undo` reverses what the switch changed while the service was stopped; it runs
+ * with the service stopped again, so neither release's process rewrites what it puts back.
+ * When that stop cannot be confirmed or `undo` fails, the change stays and the service still
+ * starts: a rerun of the step makes the same change again.
+ */
+async function returnService(s, { link, service, ready, previous, undo }) {
+  const { manager } = s;
+  if (!previous && !undo) return "";
+  try {
+    if (previous) pointLink(link, previous);
+    let kept;
+    if (undo) {
+      try {
+        await stopService(s, service);
+        undo();
+      } catch (error) {
+        kept = error;
+      }
+    }
+    // A stop that succeeded before the failure left launchd without the job.
+    if (await manager.isRegistered(service)) await manager.restart(service);
+    else await manager.start(service);
+    await ready();
+    const runs = previous ? ` It runs ${previous} again.` : "";
+    return kept
+      ? `${runs} What the switch changed while it was stopped was not put back (${kept.message.replace(/\.$/, "")}).`
+      : runs;
+  } catch (rollbackError) {
+    return ` Returning it to ${previous ?? "its state before the switch"} failed too (${rollbackError.message}); run the installer with --repair.`;
+  }
+}
+
+/**
  * Points `link` at the new release and restarts `service`, remembering the previous
  * release once. When `ready` fails, the link and service go back and the step fails.
- * `between` runs while the service is stopped, instead of a plain restart.
+ * `between` runs while the service is stopped, instead of a plain restart, and `undo`
+ * reverses it when the switch fails.
  */
-async function switchService(s, { link, service, output, ready, name, between }) {
+async function switchService(s, { link, service, output, ready, name, between, undo }) {
   const { plan, journal, manager } = s;
   // Compared resolved: a home or temporary folder can itself sit behind a symlink.
   const target = realpathSync(plan.release);
@@ -779,39 +1020,31 @@ async function switchService(s, { link, service, output, ready, name, between })
   // Last checks run before the link moves: a refusal after it would restart the service.
   await s.beforeSwitch?.(name);
   switching += 1;
+  // True once the stop is confirmed and `between` may have changed something to undo.
+  let stopped = false;
   try {
     pointLink(link, plan.release);
     s.beforeRestart?.(name);
     if (between) {
-      await manager.stop(service);
-      // launchd unloads after bootout returns; bootstrapping the label sooner fails.
-      for (
-        let wait = 0;
-        manager.kind === "launchd" && wait < 40 && (await manager.isRegistered(service));
-        wait += 1
-      )
-        await s.context.sleep(250);
+      await stopService(s, service);
+      stopped = true;
       between();
       await manager.start(service);
     } else await manager.restart(service);
     await ready();
   } catch (error) {
-    let restored = "";
-    if (previous && previous !== target) {
-      try {
-        pointLink(link, previous);
-        // A stop that succeeded before the failure left launchd without the job.
-        if (await manager.isRegistered(service)) await manager.restart(service);
-        else await manager.start(service);
-        await ready();
-        restored = ` It runs ${previous} again.`;
-      } catch (rollbackError) {
-        restored = ` Returning it to ${previous} failed too (${rollbackError.message}); run the installer with --repair.`;
-      }
-    }
+    const restored = await returnService(s, {
+      link,
+      service,
+      ready,
+      previous: previous && previous !== target ? previous : undefined,
+      undo: stopped ? undo : undefined,
+    });
     throw new InstallerError(
-      `The ${name} did not become ready on ${label(plan.to)}: ${error.message}.${restored}`,
-      `Its logs are in ${s.install.plan.paths.logs}. Fix the problem, then rerun the installer to resume the upgrade.`,
+      `The ${name} did not become ready on ${label(plan.to)}: ${error.message.replace(/\.$/, "")}.${restored}`,
+      // A refused takeover says what to do about the upgrade that stopped it.
+      error.fix ??
+        `Its logs are in ${s.install.plan.paths.logs}. Fix the problem, then rerun the installer to resume the upgrade.`,
       { cause: error },
     );
   } finally {
@@ -855,7 +1088,7 @@ function assertSupportedDevParticipation(s) {
 
 async function hostStep(s) {
   assertSupportedDevParticipation(s);
-  assertNoInterfaceUpgrade(s);
+  await assertNoInterfaceUpgrade(s);
   const { connectInstallationDaemon } = await modules(s);
   const current = config(s);
   await switchService(s, {
@@ -898,31 +1131,203 @@ async function coordinatorHealth(s, port) {
   return body;
 }
 
-/** Ends the replaced upgrades in one coordinator journal. */
-function supersedeIn(file, ids, detail) {
-  const journal = readJson(file);
-  if (!journal) return;
-  for (const item of journal.upgrades)
-    if (ids.includes(item.id) && ["approved", "running"].includes(item.status)) {
-      item.status = "failed";
-      item.detail = detail;
-      for (const step of item.steps ?? [])
-        if (["pending", "running"].includes(step.status))
-          Object.assign(step, { status: "failed", detail });
-    }
+/**
+ * Ends the upgrades `ids` name in one coordinator journal, which is written only when one of
+ * them was still active. With `keep` they only waited on Dev: each ends as the coordinator's
+ * own "cancel remaining steps" does, its finished steps standing.
+ */
+function supersedeIn(file, ids, detail, keep) {
+  const journal = upgradeHistory(file);
+  const ended = (journal?.upgrades ?? []).filter(
+    (item) => ids.includes(item.id) && ["approved", "running"].includes(item.status),
+  );
+  if (!ended.length) return;
+  for (const item of ended) {
+    item.status = keep ? "cancelled" : "failed";
+    item.detail = keep ? `${detail} Completed steps were kept.` : detail;
+    // The coordinator offers to retry a failed upgrade that kept its wait.
+    delete item.safeWait;
+    for (const step of item.steps ?? [])
+      if (["pending", "running"].includes(step.status))
+        Object.assign(step, { status: keep ? "skipped" : "failed", detail: item.detail });
+  }
   writeJson(file, journal);
 }
 
 /** Ends replaced interface and source upgrades while the coordinator is stopped. */
-function supersede(s) {
+function supersede(s, ids, keep = false) {
   const detail = `Replaced by the installer's upgrade to ${label(s.plan.to)}.`;
-  for (const file of [interfaceJournal(s), sourceJournal(s)])
-    supersedeIn(file, s.outputs.supersede, detail);
+  for (const file of [interfaceJournal(s), sourceJournal(s)]) supersedeIn(file, ids, detail, keep);
+}
+
+/**
+ * Records this upgrade in the coordinator's journal as one that moved the Host and left an
+ * offline Dev for later (release-upgrades.ts deferredDev). The new coordinator reads it when it
+ * starts and updates Dev itself once Dev reconnects and is idle, so the record must pass that
+ * journal's schema.
+ *
+ * A record already there under this upgrade's ID is from an earlier run of the step. It stands
+ * once a coordinator has saved it, which gives it a new revision: that coordinator advanced or
+ * finished the catch-up. One that still has the installer's revision is written again. It may
+ * have lost `deferredDev`: after a failed switch that could not take the record back, a previous
+ * coordinator that does not know the key writes the journal without it, and no coordinator
+ * would then ever update Dev.
+ */
+function recordDeferredDev(s) {
+  const { plan, outputs } = s;
+  const file = interfaceJournal(s);
+  // Only a journal that does not exist yet is started here; a damaged one is refused.
+  const journal = upgradeHistory(file) ?? { version: 1, upgrades: [] };
+  const existing = journal.upgrades.find((item) => item.id === outputs.devCatchUp);
+  if (existing && existing.revision !== outputs.devCatchUpRevision) return;
+  const now = s.context.now().toISOString();
+  const done = (name, detail) => ({
+    name,
+    status: "succeeded",
+    detail,
+    startedAt: now,
+    finishedAt: now,
+  });
+  const snapshotId = /^\d{8}T\d{6}(?:\d{3})?Z(?:-\d+)?$/.test(outputs.snapshotId ?? "")
+    ? outputs.snapshotId
+    : undefined;
+  const record = {
+    id: outputs.devCatchUp,
+    revision: outputs.devCatchUpRevision,
+    release: plan.to.release,
+    sourceCommit: plan.to.revision,
+    previousCommit: COMMIT.test(plan.from.revision ?? "") ? plan.from.revision : null,
+    createdAt: now,
+    status: "succeeded",
+    detail: `Host upgraded to ${plan.to.release} by the installer. Dev will update when it reconnects and is idle.`,
+    approvedAt: now,
+    ...(snapshotId ? { snapshotId } : {}),
+    steps: [
+      snapshotId
+        ? done("snapshot", `Snapshot ${snapshotId} saved.`)
+        : { name: "snapshot", status: "skipped", detail: "No snapshot was taken." },
+      done("fetch", `Built ${plan.to.release} with the installer.`),
+      done("host", `The Host runs ${plan.to.revision.slice(0, 12)}.`),
+      done("coordinator", `The coordinator runs ${plan.to.revision.slice(0, 12)}.`),
+      {
+        name: "dev",
+        status: "skipped",
+        detail: "Dev is unreachable. It will update automatically when online and idle.",
+        finishedAt: now,
+      },
+    ],
+    origin: "owner",
+    private: {},
+    deferredDev: "offline",
+  };
+  if (existing) journal.upgrades.splice(journal.upgrades.indexOf(existing), 1, record);
+  else journal.upgrades.push(record);
+  mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  writeJson(file, journal);
+}
+
+/** A coordinator journal's bytes and times, or only its path when it does not exist. */
+function journalCopy(file) {
+  try {
+    const { atime, mtime } = statSync(file);
+    return { file, data: readFileSync(file), atime, mtime };
+  } catch (error) {
+    if (error.code === "ENOENT") return { file };
+    throw error;
+  }
+}
+
+/**
+ * What the installer changes in the coordinator's journals, done while no coordinator runs to
+ * rewrite them: it ends the upgrades it replaces and hands a deferred Dev to the new coordinator.
+ * Nothing is written unless both journals still hold exactly the upgrades reviewed before the
+ * coordinator stopped, which had its last chance to end, advance or start one as it did.
+ */
+function takeOver(s) {
+  if (reviewTakeover(s).join() !== s.reviewedTakeover?.join())
+    throw new Error("an upgrade started from the interface changed while the coordinator stopped");
+  const { supersede: ids = [], supersedeDevWait: waits = [] } = s.outputs;
+  // An upgrade that could never finish stays ended even when the switch fails, as it always
+  // has: no coordinator may resume it and move the Host back to its older target.
+  supersede(
+    s,
+    ids.filter((id) => !waits.includes(id)),
+  );
+  // What follows only holds once the new coordinator runs, so a failed switch takes it back.
+  s.takenOver = [interfaceJournal(s), sourceJournal(s)].map((file) => ({
+    before: journalCopy(file),
+  }));
+  supersede(s, waits, true);
+  if (s.outputs.devDeferred) recordDeferredDev(s);
+  for (const taken of s.takenOver) taken.after = journalCopy(taken.before.file);
+}
+
+/** The statuses of which the coordinator admits one upgrade at a time (upgradeIsActive). */
+const ADMITTED = new Set(["pending", "approved", "running"]);
+const sameBytes = (a, b) => (a && b ? a.equals(b) : a === b);
+const recordsIn = (bytes) => (bytes ? JSON.parse(String(bytes)).upgrades : []);
+
+/**
+ * Takes back the cancelled Dev waits and the deferred Dev record when the new coordinator does
+ * not become ready. The previous coordinator then waits on Dev as before, and no record claims
+ * a finished upgrade to a release that never ran. The new coordinator ran for a moment and may
+ * have written its journals, so:
+ * - a journal the takeover did not change is not written;
+ * - a journal nothing wrote since goes back as it was, times too: the rerun reads them for the
+ *   10-minute rule;
+ * - in any other, only the records the takeover wrote go back, and each only while it still has
+ *   the revision and status the takeover gave it. A record the coordinator added, advanced or
+ *   dropped is the coordinator's and stays as it is. A wait also stays cancelled, its finished
+ *   steps kept, when the coordinator has taken on another upgrade since: it admits one at a
+ *   time, and the later decision is the one that holds.
+ */
+function undoTakeover(s) {
+  for (const { before, after } of s.takenOver ?? []) {
+    const { file, data, atime, mtime } = before;
+    const now = journalCopy(file).data;
+    // A takeover that failed part-way wrote with no coordinator running since.
+    const wrote = after ? after.data : now;
+    if (sameBytes(wrote, data)) continue;
+    if (sameBytes(now, wrote)) {
+      if (data === undefined) rmSync(file, { force: true });
+      else {
+        privateWrite(file, data);
+        utimesSync(file, atime, mtime);
+      }
+      continue;
+    }
+    const journal = upgradeHistory(file);
+    if (!journal) continue;
+    const was = new Map(recordsIn(data).map((item) => [item.id, item]));
+    let changed = false;
+    for (const mine of recordsIn(wrote)) {
+      const original = was.get(mine.id);
+      if (JSON.stringify(original) === JSON.stringify(mine)) continue;
+      const index = journal.upgrades.findIndex(
+        (item) =>
+          item.id === mine.id && item.revision === mine.revision && item.status === mine.status,
+      );
+      if (index < 0) continue;
+      const competes =
+        ADMITTED.has(original?.status) &&
+        journal.upgrades.some((item, at) => at !== index && ADMITTED.has(item.status));
+      if (competes) continue;
+      journal.upgrades.splice(index, 1, ...(original ? [original] : []));
+      changed = true;
+    }
+    if (changed) writeJson(file, journal);
+  }
+  delete s.takenOver;
 }
 
 async function coordinatorStep(s) {
   assertSupportedDevParticipation(s);
-  assertNoInterfaceUpgrade(s);
+  await assertNoInterfaceUpgrade(s);
+  if ((await devDeferred(s)) && !s.outputs.devCatchUp)
+    s.journal.output({
+      devCatchUp: s.context.randomId(),
+      devCatchUpRevision: s.context.randomId(),
+    });
   const port = s.install.plan.ports.coordinator;
   let before = null;
   try {
@@ -937,7 +1342,7 @@ async function coordinatorStep(s) {
     name: "coordinator",
     // A stuck interface upgrade would resume in the new coordinator and move the Host back
     // to its older target. End it while no coordinator runs to rewrite the journal.
-    between: s.outputs.supersede?.length ? () => supersede(s) : undefined,
+    ...(takesOver(s) ? { between: () => takeOver(s), undo: () => undoTakeover(s) } : {}),
     ready: async () => {
       // As coordinator-handoff.ts waitForCoordinator: a new process, not fenced by a
       // coordinator update. A fenced one answers without a top-level pid.
@@ -1014,23 +1419,61 @@ async function imageId(s, reference) {
   }
 }
 
+/** Asks Dev's daemon for its status over the coordinator's route to it. */
+async function reachDev(s) {
+  const { connectInstallationDaemon } = await modules(s);
+  const client = await connectInstallationDaemon(config(s), "container");
+  try {
+    await client.getDaemonStatus({ timeout: 15_000 });
+  } finally {
+    await client.close();
+  }
+}
+
 /** Waits until the coordinator reaches Dev's daemon. */
 async function waitForDev(s) {
-  const { connectInstallationDaemon } = await modules(s);
-  const current = config(s);
-  await waitFor(
-    s,
-    async () => {
-      const client = await connectInstallationDaemon(current, "container");
-      try {
-        await client.getDaemonStatus({ timeout: 15_000 });
-      } finally {
-        await client.close();
-      }
-    },
-    COORDINATOR_READY_MS,
-  );
+  await waitFor(s, () => reachDev(s), COORDINATOR_READY_MS);
 }
+
+/**
+ * True when Dev cannot be updated now: Docker is stopped, or it runs and Dev's daemon does not
+ * answer, as when its gateway is down. Needs the built release, and never starts anything.
+ */
+async function devOffline(s) {
+  try {
+    await s.context.run(s.install.plan.executables.docker, [
+      "info",
+      "--format",
+      "{{.ServerVersion}}",
+    ]);
+    await reachDev(s);
+    return false;
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * True when the target's coordinator can update Dev on its own later, which it does from a
+ * record of a tagged release (recordDeferredDev) when its source has that code
+ * (updatesOfflineDev). A tag alone is not enough: releases through 26.12.1006 drop the mark.
+ */
+const canDeferDev = (s) =>
+  Boolean(s.plan.upgrade && s.plan.devContainer && s.plan.to.release && s.plan.offlineDevUpdate);
+
+/**
+ * True when this upgrade leaves Dev alone: Dev was offline when its first Dev step ran. Decided
+ * once and kept for reruns, since the snapshot then omits Dev and the coordinator's journal
+ * promises the later update; Dev coming back meanwhile only makes that update start sooner.
+ */
+async function devDeferred(s) {
+  if (!canDeferDev(s)) return false;
+  if (s.outputs.devDeferred === undefined) s.journal.output({ devDeferred: await devOffline(s) });
+  return s.outputs.devDeferred;
+}
+
+const DEV_DEFERRED =
+  "Dev cannot be reached and was left as it is. The coordinator updates it once it reconnects and is idle.";
 
 /**
  * Moves Dev to the release, refreshing the deployment's lifecycle scripts first. When the
@@ -1064,7 +1507,8 @@ async function devBuildStep(s) {
   const { journal } = s;
   const input = devInput(s);
   // An interface upgrade would build into the same release folder.
-  assertNoInterfaceUpgrade(s);
+  await assertNoInterfaceUpgrade(s);
+  if (await devDeferred(s)) return { skip: DEV_DEFERRED };
   if (!s.outputs.devMode) journal.output({ devMode: (await devUpgradeMode(input)).mode });
   if (s.outputs.devMode === "release") {
     if (!s.outputs.devPreviousRelease)
@@ -1084,8 +1528,9 @@ async function devBuildStep(s) {
 async function devStep(s) {
   const { journal } = s;
   const input = devInput(s);
+  if (await devDeferred(s)) return { skip: DEV_DEFERRED };
   // Before touching the deployment: an interface upgrade may be running its update.sh.
-  assertNoInterfaceUpgrade(s);
+  await assertNoInterfaceUpgrade(s);
   await refreshDeploymentScripts(input);
   if (!s.outputs.devMode) journal.output({ devMode: (await devUpgradeMode(input)).mode });
   return s.outputs.devMode === "release" ? devReleaseStep(s, input) : devImageStep(s, input);
@@ -1104,7 +1549,7 @@ async function devReleaseStep(s, input) {
   await buildDevRelease(input);
   // After the build and outside the rollback below, so a refusal never touches another
   // upgrade's Dev.
-  assertNoInterfaceUpgrade(s);
+  await assertNoInterfaceUpgrade(s);
   const swap = (release) =>
     context.run("/bin/bash", [path.join(deployment, "update.sh"), "--release", release], {
       env: devEnvironment(s),
@@ -1161,7 +1606,7 @@ async function devImageStep(s, input) {
   }
   // After the build, which takes minutes, and outside the rollback below, so a refusal
   // never touches another upgrade's Dev.
-  assertNoInterfaceUpgrade(s);
+  await assertNoInterfaceUpgrade(s);
   try {
     if ((await runningImage(s)) !== (await imageId(s, image)))
       await context.run("/bin/bash", [path.join(deployment, "update.sh"), image], {
@@ -1192,6 +1637,7 @@ async function devImageStep(s, input) {
 }
 
 async function guestClientStep(s) {
+  if (await devDeferred(s)) return { skip: DEV_DEFERRED };
   // The install step copies the client and skill from the Host release link, which now
   // names the new release, then checks Dev's route to the coordinator.
   return STEPS["guest-client"]({ ...s, plan: s.install.plan, outputs: s.install.outputs });
@@ -1266,7 +1712,7 @@ async function finish(s) {
   s.journal.complete();
   return {
     message: plan.upgrade
-      ? `Upgraded to ${label(plan.to)}. The previous release stays in ${s.outputs.previousHost ?? path.dirname(plan.release)}.`
+      ? `Upgraded to ${label(plan.to)}. The previous release stays in ${s.outputs.previousHost ?? path.dirname(plan.release)}.${s.outputs.devDeferred ? ` ${DEV_DEFERRED}` : ""}`
       : "Saved the settings.",
   };
 }
@@ -1388,7 +1834,7 @@ async function followCheck(s) {
       conflict,
       "Wait for it to finish in Installation controls, then rerun the command.",
     );
-  assertNoInterfaceUpgrade(s);
+  await assertNoInterfaceUpgrade(s);
   return { message: `Moving the coordinator from ${label(plan.from)} to ${label(plan.to)}.` };
 }
 
