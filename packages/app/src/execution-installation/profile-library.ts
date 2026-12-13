@@ -34,6 +34,10 @@ export function useProfileLibrary() {
   const installationId = installation?.installationId;
   const save = useCallback(
     async (expectedRevision: number, library: ProfileLibrary) => {
+      // A poll that left before this save must not land after it and put the older list back.
+      await queryClient.cancelQueries({
+        queryKey: ["installation-profile-library", installationId],
+      });
       try {
         const saved = await requestProfileLibrary({ expectedRevision, library });
         queryClient.setQueryData(["installation-profile-library", installationId], saved);

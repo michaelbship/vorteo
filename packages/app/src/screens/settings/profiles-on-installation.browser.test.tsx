@@ -534,3 +534,43 @@ test("phone: Settings › Profiles and a provider's read-only profiles", async (
   await expect.element(page.getByTestId("shared-provider-profiles")).toBeVisible();
   await page.screenshot({ path: `${CAPTURES}-7-phone-provider.png` });
 });
+
+test("an empty list: Add profile creates the first profile, which becomes the default", async () => {
+  resetCoordinator();
+  coordinator.library = { version: 2, profiles: [], defaultProfileId: null, aliases: {} };
+  await openSettings("profiles", 1280, 900);
+  await expect.element(page.getByTestId("profile-library-empty")).toBeVisible();
+  await page.getByTestId("profile-library-add-profile").click();
+  await page.getByTestId("profile-library-add-profile:claude").click();
+  await expect.element(page.getByTestId("agent-profile-page")).toBeVisible();
+  await page.getByRole("textbox", { name: "Name", exact: true }).fill("Reviewer");
+  await act(async () => {
+    (page.getByTestId("agent-profile-save-button").element() as HTMLElement).click();
+  });
+  await expect.poll(() => coordinator.librarySaves).toBe(1);
+  const created = coordinator.library.profiles[0]!;
+  expect(created).toMatchObject({ name: "Reviewer", provider: "claude" });
+  expect(created.id.startsWith("shared-profile/claude/")).toBe(true);
+  expect(coordinator.library.defaultProfileId).toBe(created.id);
+  await expect.element(page.getByTestId("profile-library-editor")).toBeVisible();
+});
+
+test("deleting a profile nothing else uses, from Edit details, after confirming", async () => {
+  resetCoordinator();
+  vi.stubGlobal("confirm", () => true);
+  await openSettings("profiles", 1280, 900);
+  await page.getByTestId("profile-library-row-shared-profile/codex/fast-worker").click();
+  await page.getByTestId("profile-library-details").getByText("Name", { exact: true }).click();
+  await expect.element(page.getByTestId("agent-profile-page")).toBeVisible();
+  await act(async () => {
+    (page.getByRole("button", { name: "Delete profile" }).element() as HTMLElement).click();
+  });
+  await expect.poll(() => coordinator.librarySaves).toBe(1);
+  expect(coordinator.library.profiles.map((profile) => profile.id)).toEqual([
+    "shared-profile/claude/planner",
+    "shared-profile/claude/deep-work",
+  ]);
+  await expect
+    .element(page.getByTestId("profile-library-row-shared-profile/codex/fast-worker"))
+    .not.toBeInTheDocument();
+});

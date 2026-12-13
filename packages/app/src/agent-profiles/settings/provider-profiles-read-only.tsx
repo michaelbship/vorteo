@@ -66,7 +66,7 @@ export function ProviderProfilesReadOnly({
     <>
       <SettingsExpansionHeader
         title="Profiles"
-        info="Profiles are edited in Settings › Profiles, where a profile can list several models in the order Vorteo tries them."
+        info="Profiles are edited in Settings › Profiles, where a profile can list several models in the order you prefer."
         testID="shared-provider-profiles-header"
       />
       {profiles.length === 0 ? (

@@ -6,6 +6,7 @@ import {
   type ProfileModelEntry,
 } from "@getpaseo/protocol/agent-profile";
 import { sharedProfileType } from "@getpaseo/protocol/profile-library-migration";
+import { sharedProfileId } from "@getpaseo/protocol/provider-preferences";
 import { unchangedSubmitValue, type AgentProfileValue } from "../internal/profile-form-model";
 
 /**
@@ -39,6 +40,56 @@ export function replaceProfile(library: ProfileLibrary, profile: AgentProfile): 
     ...library,
     profiles: library.profiles.map((item) => (item.id === profile.id ? profile : item)),
   };
+}
+
+/**
+ * Adds a profile saved from the profile page's create form: the page's profile-wide fields and
+ * one model of the provider type. The first profile of an empty list becomes the default.
+ */
+export function createProfile(
+  library: ProfileLibrary,
+  providerType: string,
+  workflowId: string,
+  value: AgentProfileValue,
+): { library: ProfileLibrary; id: string } {
+  const id = sharedProfileId(providerType, workflowId);
+  if (findProfile(library, id)) throw new Error(`Profile ${id} already exists.`);
+  const fields: Record<string, unknown> = {};
+  for (const key of WIDE_FIELDS) if (value[key] !== undefined) fields[key] = value[key];
+  const entry: ProfileModelEntry = { ...modelFields(value), provider: providerType } as never;
+  for (const key of ["model", "modeId", "thinkingOptionId"] as const) {
+    if (entry[key] === "") delete entry[key];
+  }
+  const profile = withProfileModels(
+    { ...fields, id, name: value.name, provider: providerType } as AgentProfile,
+    [entry],
+  );
+  return {
+    id,
+    library: {
+      ...library,
+      profiles: [...library.profiles, profile],
+      defaultProfileId: library.defaultProfileId ?? id,
+    },
+  };
+}
+
+/** Why a profile cannot be deleted from the list, or undefined when it can. */
+export function deleteProfileBlocker(library: ProfileLibrary, id: string): string | undefined {
+  if (library.defaultProfileId === id)
+    return "This is the default profile. Make another profile the default before deleting it.";
+  return undefined;
+}
+
+/**
+ * Removes a profile. The coordinator still refuses one that an earlier id or a worker setting
+ * uses, and says which.
+ */
+export function deleteProfile(library: ProfileLibrary, id: string): ProfileLibrary {
+  const blocker = deleteProfileBlocker(library, id);
+  if (blocker) throw new Error(blocker);
+  if (!findProfile(library, id)) throw new Error(`Unknown profile ${id}.`);
+  return { ...library, profiles: library.profiles.filter((profile) => profile.id !== id) };
 }
 
 export function makeDefault(library: ProfileLibrary, id: string): ProfileLibrary {

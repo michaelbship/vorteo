@@ -1,8 +1,11 @@
 import {
+  AgentProfileSchema,
+  ProfileModelEntrySchema,
   profileModels,
   withProfileModels,
   type AgentProfile,
   type ProfileLibrary,
+  type ProfileModelEntry,
 } from "./agent-profile.js";
 import {
   canonicalProfileId,
@@ -36,7 +39,12 @@ export type ProfileMigrationIssueReason =
   /** A worker reference names no profile in the list. */
   | "unresolved-worker"
   /** Several per-provider defaults existed and none was marked as the overall default. */
-  | "default-chosen-by-order";
+  | "default-chosen-by-order"
+  /**
+   * A writer of the per-provider groups merged this profile into another (an older coordinator
+   * consolidating two identical workflows); its further models and id moved to that profile.
+   */
+  | "merged-into-alias";
 
 export interface ProfileMigrationIssue {
   profileId: string;
@@ -334,6 +342,7 @@ export function reconcileProfileLibrary(
   const current = new Map(migrated.library.profiles.map((profile) => [profile.id, profile]));
   const kept = stored.profiles.filter((profile) => current.has(profile.id));
   const keptIds = new Set(kept.map((profile) => profile.id));
+  const issues = [...migrated.issues];
   const profiles = [
     ...kept.map((previous) => {
       const visible = current.get(previous.id) as AgentProfile;
@@ -341,11 +350,14 @@ export function reconcileProfileLibrary(
       // see, including the model older readers launch, even if the list changed it meanwhile;
       // accepted because that save is the owner's latest intent and revisions make a concurrent
       // newer save conflict; to close: retire the per-provider editors after the COMPAT window.
-      const models = [...profileModels(previous)];
-      const index = projectedModelIndex(previous);
-      if (index >= 0) models[index] = profileModels(visible)[0];
-      else models.unshift(profileModels(visible)[0]);
-      const merged = withProfileModels(visible, models);
+      const models = placeVisibleModel(profileModels(previous), projectedModelIndex(previous), {
+        ...unknownFields(profileModels(previous)[projectedModelIndex(previous)], ENTRY_KEYS),
+        ...profileModels(visible)[0],
+      });
+      const merged = withProfileModels(
+        { ...unknownFields(previous, PROFILE_KEYS), ...visible },
+        models,
+      );
       const legacyIds = [...new Set([...(previous.legacyIds ?? []), ...(visible.legacyIds ?? [])])];
       delete merged.isDefault;
       delete merged.legacyIds;
@@ -354,6 +366,7 @@ export function reconcileProfileLibrary(
     }),
     ...migrated.library.profiles.filter((profile) => !keptIds.has(profile.id)),
   ];
+  carryAliasedProfiles(stored, profiles, migrated.library.aliases, issues);
   const ids = new Set(profiles.map((profile) => profile.id));
   const defaultProfileId =
     keptDefault(stored, ids, input.sharedProviderPreferences) ?? migrated.library.defaultProfileId;
@@ -369,9 +382,87 @@ export function reconcileProfileLibrary(
   return {
     library: { ...stored, version: 2, profiles, defaultProfileId, aliases },
     // A stored default was already settled, so list order no longer decides it.
-    issues: migrated.issues.filter(
+    issues: issues.filter(
       (issue) =>
         issue.reason !== "default-chosen-by-order" || defaultProfileId !== stored.defaultProfileId,
     ),
   };
+}
+
+/** Keys this build stores on a profile or model entry; any other key is a later build's. */
+const PROFILE_KEYS = new Set(Object.keys(AgentProfileSchema.shape));
+const ENTRY_KEYS = new Set(Object.keys(ProfileModelEntrySchema.shape));
+
+/** The fields of a stored object this build does not know, kept so a rollback loses nothing. */
+function unknownFields<T extends object>(
+  value: T | undefined,
+  known: ReadonlySet<string>,
+): Partial<T> {
+  if (!value) return {};
+  return Object.fromEntries(Object.entries(value).filter(([key]) => !known.has(key))) as Partial<T>;
+}
+
+const entryKey = (entry: ProfileModelEntry) => `${entry.provider}\u0000${entry.model ?? ""}`;
+
+/**
+ * Puts the model older writers see into its slot. When that model is already elsewhere in the
+ * profile, the model the slot held takes its place: the older edit's settings win for that
+ * model, no model is listed twice, and none is lost. Without a slot it goes first.
+ */
+function placeVisibleModel(
+  stored: readonly ProfileModelEntry[],
+  index: number,
+  visible: ProfileModelEntry,
+): ProfileModelEntry[] {
+  const models = [...stored];
+  if (index < 0) return dedupeModels([visible, ...models]);
+  const elsewhere = models.findIndex(
+    (entry, position) => position !== index && entryKey(entry) === entryKey(visible),
+  );
+  if (elsewhere >= 0) models[elsewhere] = models[index];
+  models[index] = visible;
+  return dedupeModels(models);
+}
+
+/** Keeps the first entry for each provider and model, repairing a list stored with doubles. */
+function dedupeModels(models: readonly ProfileModelEntry[]): ProfileModelEntry[] {
+  const seen = new Set<string>();
+  return models.filter((entry) => {
+    const key = entryKey(entry);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+/**
+ * A stored profile whose id the groups now alias to another kept profile was merged into it by
+ * a writer of the groups. Its further models and its ids move to that profile instead of being
+ * dropped, and the merge is reported.
+ */
+function carryAliasedProfiles(
+  stored: ProfileLibrary,
+  profiles: AgentProfile[],
+  aliases: Readonly<Record<string, string>>,
+  issues: ProfileMigrationIssue[],
+): void {
+  const ids = new Set(profiles.map((profile) => profile.id));
+  for (const gone of stored.profiles) {
+    if (ids.has(gone.id)) continue;
+    const targetId = aliases[gone.id];
+    const index = profiles.findIndex((profile) => profile.id === targetId);
+    if (index < 0) continue;
+    const target = profiles[index];
+    const legacyIds = [
+      ...new Set([...(target.legacyIds ?? []), gone.id, ...(gone.legacyIds ?? [])]),
+    ];
+    profiles[index] = {
+      ...withProfileModels(
+        target,
+        dedupeModels([...profileModels(target), ...profileModels(gone)]),
+      ),
+      legacyIds,
+    };
+    issues.push({ profileId: gone.id, reason: "merged-into-alias" });
+  }
 }

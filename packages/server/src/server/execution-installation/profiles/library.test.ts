@@ -931,3 +931,163 @@ describe("G1: a model the owner pins that equals the group's default model stays
     ).not.toHaveProperty("model");
   });
 });
+
+describe("review round 1: the list and the groups never disagree", () => {
+  const OPUS = { provider: "claude", model: "claude-opus-5-5", thinkingOptionId: "high" };
+  const SONNET = { provider: "claude", model: "claude-sonnet-5-5" };
+  const planner = (library: ProfileLibrary | null | undefined) =>
+    library?.profiles.find((profile) => profile.id === "shared-profile/claude/planner");
+  const keys = (library: ProfileLibrary | null | undefined) => {
+    const found = planner(library);
+    return found ? profileModels(found).map((entry) => entry.model) : null;
+  };
+  const failingLibraryWrites = (journal: Journal) => {
+    const write = journal.writeLibrary.bind(journal);
+    journal.writeLibrary = () => {
+      throw new Error("The disk is full.");
+    };
+    return () => {
+      journal.writeLibrary = write;
+    };
+  };
+
+  test("a failed list write after an older app's rename serves the renamed list at the saved revision, and both apps can save again", async () => {
+    const journal = new Journal();
+    const service = restart(journal);
+    service.takeNotices();
+    const restore = failingLibraryWrites(journal);
+    const groups = structuredClone(journal.state.providers);
+    groups.claude.workflows[0].name = "Planner 2";
+    // The older app's save is applied and answers normally.
+    const saved = await service.patch({
+      expectedRevision: journal.state.revision,
+      providers: groups,
+    });
+    expect(saved.revision).toBe(journal.state.revision);
+    expect(planner(service.ownerProfileLibrary())?.name).toBe("Planner 2");
+    expect(service.takeNotices().join(" ")).toContain("could not be written");
+    // A newer app reads that revision and saves an unrelated edit while the disk is still full:
+    // the save is refused cleanly and nothing changes.
+    const library = structuredClone(service.ownerProfileLibrary() as ProfileLibrary);
+    library.profiles[1] = { ...library.profiles[1], name: "Quick worker" };
+    const revision = journal.state.revision;
+    await expect(service.patchLibrary({ expectedRevision: revision, library })).rejects.toThrow(
+      "The disk is full.",
+    );
+    expect(journal.state.revision).toBe(revision);
+    expect(planner(service.ownerProfileLibrary())?.name).toBe("Planner 2");
+    // Once the disk recovers, the same save from that read succeeds and keeps the rename.
+    restore();
+    await service.patchLibrary({ expectedRevision: revision, library });
+    expect(journal.state.providers.claude.workflows[0].name).toBe("Planner 2");
+    expect(journal.state.providers.claude.workflows[1].name).toBe("Quick worker");
+    expect(planner(journal.library)?.name).toBe("Planner 2");
+    // The older app saves again on the current revision.
+    const again = structuredClone(journal.state.providers);
+    again.codex.workflows[0].name = "Coder 2";
+    await service.patch({ expectedRevision: journal.state.revision, providers: again });
+    expect(planner(service.ownerProfileLibrary())?.name).toBe("Planner 2");
+    expect(restart(journal).ownerProfileLibrary()).toEqual(service.ownerProfileLibrary());
+  });
+
+  test("a failed list write never stops the coordinator from starting; the next pass writes it", async () => {
+    const journal = new Journal();
+    const restore = failingLibraryWrites(journal);
+    const service = restart(journal);
+    expect(service.ownerProfileLibrary()?.profiles).toHaveLength(3);
+    expect(service.takeNotices().join(" ")).toContain("could not be written");
+    expect(journal.library).toBeNull();
+    restore();
+    await service.synchronize();
+    expect(journal.library).toEqual(service.ownerProfileLibrary());
+  });
+
+  test("an older app choosing a model the profile already lists swaps it into place, and an unrelated save still succeeds", async () => {
+    const journal = new Journal();
+    const service = restart(journal);
+    const library = structuredClone(service.ownerProfileLibrary() as ProfileLibrary);
+    library.profiles[0] = withProfileModels(library.profiles[0], [OPUS, SONNET]);
+    await service.patchLibrary({ expectedRevision: journal.state.revision, library });
+    // The older app sees Planner as Opus and changes its model to Sonnet, with its own effort.
+    const groups = structuredClone(journal.state.providers);
+    groups.claude.workflows[0].model = "claude-sonnet-5-5";
+    groups.claude.workflows[0].thinkingOptionId = "low";
+    await service.patch({ expectedRevision: journal.state.revision, providers: groups });
+    expect(keys(service.ownerProfileLibrary())).toEqual(["claude-sonnet-5-5", "claude-opus-5-5"]);
+    expect(profileModels(planner(service.ownerProfileLibrary()) as never)[0]).toMatchObject({
+      model: "claude-sonnet-5-5",
+      thinkingOptionId: "low",
+    });
+    // A newer app edits another profile and saves the whole list.
+    const next = structuredClone(service.ownerProfileLibrary() as ProfileLibrary);
+    next.profiles[2] = { ...next.profiles[2], name: "Coder 2" };
+    await service.patchLibrary({ expectedRevision: journal.state.revision, library: next });
+    expect(journal.state.providers.codex.workflows[0].name).toBe("Coder 2");
+  });
+
+  test("a list save whose groups write and write-back both fail comes back, after a restart, as it was before the save", async () => {
+    const journal = new Journal();
+    const service = restart(journal);
+    const library = structuredClone(service.ownerProfileLibrary() as ProfileLibrary);
+    library.profiles[0] = withProfileModels(library.profiles[0], [OPUS, SONNET]);
+    await service.patchLibrary({ expectedRevision: journal.state.revision, library });
+    const before = structuredClone(journal.library);
+    // Reorder to Sonnet, Opus; the list file is written, then the groups write fails and so
+    // does putting the list file back.
+    const reordered = structuredClone(service.ownerProfileLibrary() as ProfileLibrary);
+    reordered.profiles[0] = withProfileModels(reordered.profiles[0], [SONNET, OPUS]);
+    const write = journal.write.bind(journal);
+    const writeLibrary = journal.writeLibrary.bind(journal);
+    let libraryWrites = 0;
+    journal.write = () => {
+      throw new Error("The disk is full.");
+    };
+    journal.writeLibrary = (value) => {
+      libraryWrites += 1;
+      if (libraryWrites > 1) throw new Error("The disk is full.");
+      writeLibrary(value);
+    };
+    await expect(
+      service.patchLibrary({ expectedRevision: journal.state.revision, library: reordered }),
+    ).rejects.toThrow("The disk is full.");
+    journal.write = write;
+    journal.writeLibrary = writeLibrary;
+    expect(keys(journal.library)).toEqual(["claude-sonnet-5-5", "claude-opus-5-5"]);
+    const restarted = restart(journal).ownerProfileLibrary();
+    expect(keys(restarted)).toEqual(keys(before));
+    // And the next list save is accepted.
+    const service2 = restart(journal);
+    await service2.patchLibrary({
+      expectedRevision: journal.state.revision,
+      library: service2.ownerProfileLibrary() as ProfileLibrary,
+    });
+  });
+
+  test("a rename that would make two profiles of one provider identical is refused, naming it", async () => {
+    const journal = new Journal();
+    const service = restart(journal);
+    const library = structuredClone(service.ownerProfileLibrary() as ProfileLibrary);
+    // Fast worker becomes another "Planner" with the same settings and a further Codex model.
+    library.profiles[1] = withProfileModels(
+      {
+        ...library.profiles[1],
+        name: "Planner",
+        instructions: "Plan before you build.",
+        modeId: "default",
+      },
+      [
+        { ...OPUS, modeId: "default" },
+        { provider: "codex", model: "gpt-6.2-sol" },
+      ],
+    );
+    const refusal = await service
+      .patchLibrary({ expectedRevision: journal.state.revision, library })
+      .then(
+        () => null,
+        (error: unknown) => error,
+      );
+    expect(refusal).toBeInstanceOf(ProfileLibraryInvalid);
+    expect(refusal).toMatchObject({ profileId: "shared-profile/claude/fast-worker" });
+    expect(service.ownerProfileLibrary()?.profiles).toHaveLength(3);
+  });
+});

@@ -8,7 +8,7 @@
 
 ### Fixes
 
-- Settings › Profiles was hidden on every installation, and the editor was mounted only where it could not load its data. It now opens on an installation and on a plain daemon.
+- Settings › Profiles was hidden on every installation, and the editor was mounted only where it could not load its data. It now opens on an installation; a plain daemon keeps the per-provider editor there.
 
 ### Known limitations
 

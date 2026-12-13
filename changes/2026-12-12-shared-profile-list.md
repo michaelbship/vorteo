@@ -1,6 +1,6 @@
 ### Features
 
-- Added version 2 profiles. A profile can list several acceptable models in order, and each model keeps its own permissions, effort and speed. The version 1 fields mirror the first model, so older readers keep launching it.
+- Added version 2 profiles. A profile can list several acceptable models in order, and each model keeps its own permissions, effort and speed. The version 1 fields mirror the first model, and the per-provider groups carry each profile's first model whose provider matches its ID, which is what older readers launch.
 - An installation now keeps one shared profile list for every account. The coordinator builds it once from the per-provider profiles, keeps every profile's ID and settings, and stores it in its own file, `shared-profiles/library.json`, next to the shared profiles. IDs recorded by older threads and callers still resolve.
 - Daemons that ask for the list receive it with installation admission and hold it in memory only. A launch by an earlier profile ID that the per-provider lookup no longer knows resolves through the list.
 - Apps that read the list can save it. A save writes the list and rewrites the per-provider profiles from it in one revision, so older daemons and apps keep launching the same models. If an older app saves in between, the newer save fails with a revision conflict instead of overwriting it. Saves from older apps merge back into the list, so a profile's further models, the list order and the default survive.

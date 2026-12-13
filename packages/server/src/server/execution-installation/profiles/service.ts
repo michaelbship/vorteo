@@ -25,10 +25,15 @@ import { validateProviderPreferences } from "../../agent/provider-preferences/va
 import {
   resolveProviderType,
   isSharedWorkflowProfile,
+  sharedProfileId,
 } from "@getpaseo/protocol/provider-preferences";
 import type { SharedProviderPreferences } from "@getpaseo/protocol/messages";
 import { ProfileLibrarySchema, type ProfileLibrary } from "@getpaseo/protocol/agent-profile";
-import { ProfileListUnavailable, projectLibraryToProviders } from "./library.js";
+import {
+  ProfileLibraryInvalid,
+  ProfileListUnavailable,
+  projectLibraryToProviders,
+} from "./library.js";
 import {
   migrateToProfileLibrary,
   reconcileProfileLibrary,
@@ -64,6 +69,43 @@ function assertWorkerReference(
     return;
   }
   assertRetainedWorkflow(state, type, id, owner);
+}
+
+/**
+ * Refuses a list save whose projection the synchronization pass would merge: two workflows of
+ * one provider that differ only in id. The pass would alias the second to the first and the
+ * list would lose it, with its further models. Only profiles this save changed are refused, so
+ * an unrelated save never fails on such a pair.
+ */
+function assertNoConsolidation(
+  library: ProfileLibrary,
+  previous: ProfileSharingState["providers"],
+  next: ProfileSharingState["providers"],
+): void {
+  const merged = consolidateProfileDefinitions({
+    version: 1,
+    revision: 0,
+    providers: next,
+    legacyProfiles: {},
+  });
+  for (const [type, aliases] of Object.entries(merged.workflowAliases ?? {})) {
+    const workflows = next[type]?.workflows ?? [];
+    const changed = (id: string) =>
+      !isDeepStrictEqual(
+        workflows.find((workflow) => workflow.id === id),
+        previous[type]?.workflows.find((workflow) => workflow.id === id),
+      );
+    for (const [from, to] of Object.entries(aliases)) {
+      if (!workflows.some((workflow) => workflow.id === from)) continue;
+      if (!changed(from) && !changed(to)) continue;
+      const profileId = sharedProfileId(type, from);
+      const name = library.profiles.find((profile) => profile.id === profileId)?.name ?? from;
+      throw new ProfileLibraryInvalid(
+        profileId,
+        `Another ${type} profile has the same name and settings as ${name}. Give it another name.`,
+      );
+    }
+  }
 }
 
 const SourceSchema = z.object({
@@ -128,6 +170,8 @@ export class InstallationProfiles {
   private library: ProfileLibrary | null = null;
   /** Why the stored list could not be read at start; set for the life of this process. */
   private libraryUnavailable: string | null = null;
+  /** The list in memory is newer than `library.json`; the next change or sync pass writes it. */
+  private libraryWritePending = false;
   private notices: string[] = [];
   private queue: Promise<void> = Promise.resolve();
 
@@ -175,22 +219,49 @@ export class InstallationProfiles {
     return structuredClone(this.library);
   }
 
-  /** Merge edits older writers made to the groups back into the stored list. */
+  /**
+   * Merge edits older writers made to the groups back into the stored list. Never throws: the
+   * list is derived from the groups, which are already saved when this runs, so a failed write
+   * keeps the reconciled list in memory, served at the committed revision, and retries later.
+   */
   private refreshLibrary(): void {
     if (!this.state || this.libraryUnavailable !== null) return;
     const first = this.library === null;
+    // Workflow aliases (from consolidation) let the list carry a merged profile's further
+    // models to the profile it was merged into instead of dropping them.
+    const workflowAliases: Record<string, Record<string, string>> = {};
+    for (const source of Object.values(this.state.sources)) {
+      for (const [type, aliases] of Object.entries(source.projection?.workflowAliases ?? {}))
+        workflowAliases[type] = { ...workflowAliases[type], ...aliases };
+    }
     const { library, issues } = reconcileProfileLibrary(this.library, {
       sharedProviderPreferences: {
         version: 1,
         revision: this.state.revision,
         providers: this.state.providers,
         legacyProfiles: {},
+        ...(Object.keys(workflowAliases).length > 0 ? { workflowAliases } : {}),
       },
     });
-    if (isDeepStrictEqual(library, this.library)) return;
-    this.journal.writeLibrary?.(library);
+    const changed = !isDeepStrictEqual(library, this.library);
+    if (!changed && !this.libraryWritePending) return;
     this.library = library;
+    this.writeLibraryFile(library);
     if (first) this.recordMigrationIssues(issues);
+  }
+
+  /** Writes `library.json`; on failure keeps the list in memory and marks the write pending. */
+  private writeLibraryFile(library: ProfileLibrary): void {
+    try {
+      this.journal.writeLibrary?.(library);
+      this.libraryWritePending = false;
+    } catch (error) {
+      if (!this.libraryWritePending)
+        this.notices.push(
+          `The shared profile list could not be written (${error instanceof Error ? error.message : String(error)}). Vorteo serves the list it holds and writes it again on the next profile change or synchronization pass.`,
+        );
+      this.libraryWritePending = true;
+    }
   }
 
   /** Logs once, and keeps, what the first migration to the list could not carry over. */
@@ -328,6 +399,7 @@ export class InstallationProfiles {
       state,
       projectLibraryToProviders(submitted, state.providers),
     );
+    assertNoConsolidation(submitted, state.providers, next.providers);
     const { library } = reconcileProfileLibrary(submitted, {
       sharedProviderPreferences: {
         version: 1,
@@ -341,10 +413,12 @@ export class InstallationProfiles {
       !isDeepStrictEqual(library, this.library)
     ) {
       // The list first: after a crash between the two writes, loading reconciles it with the
-      // groups, whose visible fields win, so neither file can contradict the other.
+      // groups, whose visible fields win, so neither file can contradict the other. A failure
+      // here changes nothing and reaches the caller.
       const previous = this.library;
       this.journal.writeLibrary?.(library);
       this.library = library;
+      this.libraryWritePending = false;
       // KNOWN-LIMITATION(library-shares-revision): a list-only edit (another model, order, the
       // default) bumps the shared revision and re-projects unchanged groups to daemons; accepted
       // because one revision is what makes an older app's concurrent save conflict; to close:
@@ -353,16 +427,18 @@ export class InstallationProfiles {
         this.commit(next);
       } catch (error) {
         // The groups were not saved, so the list goes back to what it was: a failed save
-        // changes nothing. Once the groups are saved, the list stays.
+        // changes nothing. A failed write-back keeps the previous list in memory and retries.
         // KNOWN-LIMITATION(profile-save-half-applied): if the process stops between the two
-        // writes, or this write-back also fails, the list keeps the save's further models and
-        // order while the groups do not; the next start keeps the groups' visible fields and
-        // default; accepted because nothing the groups show is contradicted and the owner can
-        // save again; to close: stamp the list with the groups' revision and drop a list that
-        // is ahead of state.json at load (a ProfileLibrarySchema change).
+        // writes, or the write-back fails and the coordinator restarts before a retry, the next
+        // start reconciles the saved list with the older groups: the groups' model returns to
+        // its slot and the model the save put there takes that model's old place, so no model is
+        // lost or listed twice, but the save's order for that profile can be partly undone and
+        // its further models are kept; accepted because the owner sees a failed save and can
+        // save again; to close: write the list through a pending file stamped with the groups'
+        // revision and promote it only when state.json reached that revision.
         if (this.state === state) {
-          if (previous) this.journal.writeLibrary?.(previous);
           this.library = previous;
+          if (previous) this.writeLibraryFile(previous);
         }
         throw error;
       }
@@ -513,6 +589,7 @@ export class InstallationProfiles {
   }
 
   private async reconcile(): Promise<void> {
+    if (this.libraryWritePending && this.library) this.writeLibraryFile(this.library);
     const observations = await Promise.allSettled(
       this.environments.map((environment) => environment.read()),
     );

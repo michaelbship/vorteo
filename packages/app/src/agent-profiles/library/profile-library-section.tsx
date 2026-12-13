@@ -1,6 +1,6 @@
 import { resolveProviderType } from "@getpaseo/protocol/provider-preferences";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
-import { useCallback, useMemo, useState, type ReactElement, type ReactNode } from "react";
+import { useCallback, useMemo, useRef, useState, type ReactElement, type ReactNode } from "react";
 import { Text, useWindowDimensions, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import {
@@ -27,9 +27,13 @@ import {
 import { AgentProfilePage } from "../settings/agent-profile-page";
 import { AgentProfilesSection } from "../settings/agent-profiles-section";
 import type { AgentProfileValue } from "../internal/profile-form-model";
+import { generateAgentProfileId } from "../internal/profile-id";
 import {
   addModel,
   addModelChoices,
+  createProfile,
+  deleteProfile,
+  deleteProfileBlocker,
   findProfile,
   groupProfiles,
   makeDefault,
@@ -111,10 +115,19 @@ function ProfileLibraryView(props: ViewProps): ReactElement {
   const [openId, setOpenId] = useState<string | undefined>(
     wide ? props.library.profiles[0]?.id : undefined,
   );
+  const [creating, setCreating] = useState<string | null>(null);
   const open = openId ? findProfile(props.library, openId) : undefined;
   const close = useCallback(() => setOpenId(undefined), []);
   const { entries } = useProvidersSnapshot(props.serverId, { cwd: null });
   const typeOf = useProviderTypeOf(props.serverId);
+  const startCreate = useCallback((providerType: string) => {
+    setOpenId(undefined);
+    setCreating(providerType);
+  }, []);
+  const finishCreate = useCallback((createdId: string | null) => {
+    setCreating(null);
+    if (createdId) setOpenId(createdId);
+  }, []);
   const list = (
     <ProfileList
       library={props.library}
@@ -122,11 +135,18 @@ function ProfileLibraryView(props: ViewProps): ReactElement {
       typeOf={typeOf}
       openId={openId}
       onOpen={setOpenId}
+      onCreate={startCreate}
     />
   );
-  const editor = open ? (
-    <ProfileEditor key={open.id} {...props} profile={open} onBack={wide ? undefined : close} />
-  ) : null;
+  let editor: ReactElement | null = null;
+  if (creating)
+    editor = (
+      <NewProfilePage key={creating} {...props} providerType={creating} onDone={finishCreate} />
+    );
+  else if (open)
+    editor = (
+      <ProfileEditor key={open.id} {...props} profile={open} onBack={wide ? undefined : close} />
+    );
   return (
     <SettingsSection title="Profiles" info="Every provider in one list." testID="profile-library">
       {wide ? (
@@ -147,16 +167,23 @@ function ProfileList({
   typeOf,
   openId,
   onOpen,
+  onCreate,
 }: {
   library: ProfileLibrary;
   entries: readonly ProviderSnapshotEntry[] | undefined;
   typeOf: (provider: string) => string;
   openId: string | undefined;
   onOpen: (id: string) => void;
+  onCreate: (providerType: string) => void;
 }): ReactElement {
   const groups = useMemo(() => groupProfiles(library), [library]);
   return (
     <View testID="profile-library-list">
+      {library.profiles.length === 0 ? (
+        <Text style={settingsStyles.rowHint} testID="profile-library-empty">
+          No profiles yet. Add one for a provider below.
+        </Text>
+      ) : null}
       <ProfileGroup
         title="Multi-model"
         profiles={groups.multiModel}
@@ -175,7 +202,82 @@ function ProfileList({
         openId={openId}
         onOpen={onOpen}
       />
+      <AddProfile entries={entries} typeOf={typeOf} onCreate={onCreate} />
     </View>
+  );
+}
+
+/** "Add profile": a profile is created for one provider type, which its id keeps. */
+function AddProfile(props: {
+  entries: readonly ProviderSnapshotEntry[] | undefined;
+  typeOf: (provider: string) => string;
+  onCreate: (providerType: string) => void;
+}): ReactElement {
+  const { onCreate } = props;
+  const options = useMemo(
+    () =>
+      addModelChoices(props.entries ?? [], props.typeOf, isSingleAccountProvider)
+        .filter((choice) => !isSingleAccountProvider(choice.provider))
+        .map((choice) => ({
+          id: choice.provider,
+          value: choice.provider,
+          label: choice.label.replace(/ model$/, " profile"),
+          testID: `profile-library-add-profile:${choice.provider}`,
+        })),
+    [props.entries, props.typeOf],
+  );
+  const choose = useCallback((value: string | null) => value && onCreate(value), [onCreate]);
+  return (
+    <View style={styles.group}>
+      <SelectField
+        label="Add profile"
+        value=""
+        selectedDisplay={null}
+        options={options}
+        onChange={choose}
+        placeholder="Add profile"
+        triggerTestID="profile-library-add-profile"
+        emptyText="No providers connected"
+      />
+    </View>
+  );
+}
+
+/** Today's profile page in its create mode; the new profile joins the shared list on Save. */
+function NewProfilePage(
+  props: ViewProps & { providerType: string; onDone: (createdId: string | null) => void },
+): ReactElement {
+  const { providerType, onDone, save, revision, library } = props;
+  const [workflowId] = useState(generateAgentProfileId);
+  const [blank] = useState<AgentProfile>(() => ({
+    id: workflowId,
+    name: "",
+    provider: providerType,
+    workerProfileId: "",
+    maxWorkers: 2,
+  }));
+  const created = useRef<string | null>(null);
+  const submit = useCallback(
+    async (value: AgentProfileValue) => {
+      const next = createProfile(library, providerType, workflowId, value);
+      try {
+        await save(revision, next.library);
+      } catch (error) {
+        throw new Error(saveErrorMessage(error), { cause: error });
+      }
+      created.current = next.id;
+    },
+    [library, providerType, workflowId, save, revision],
+  );
+  const back = useCallback(() => onDone(created.current), [onDone]);
+  return (
+    <AgentProfilePage
+      serverId={props.serverId}
+      profile={blank}
+      mode="create"
+      onBack={back}
+      onSave={submit}
+    />
   );
 }
 
@@ -310,10 +412,23 @@ function ProfileEditor(
     setDraft(props.profile);
     setMessage(undefined);
   }, [props.profile]);
-  const setDefault = useCallback(
-    () => void run(makeDefault(props.library, draft.id)),
-    [run, props.library, draft.id],
-  );
+  const setDefault = useCallback(async () => {
+    const stored = await run(makeDefault(props.library, draft.id));
+    const saved = stored ? findProfile(stored, draft.id) : undefined;
+    if (!saved || dirty) return;
+    setBase(saved);
+    setDraft(saved);
+  }, [run, props.library, draft.id, dirty]);
+  const pressDefault = useCallback(() => void setDefault(), [setDefault]);
+  const remove = useCallback(async () => {
+    const blocker = deleteProfileBlocker(props.library, draft.id);
+    if (blocker) throw new Error(blocker);
+    try {
+      await props.save(props.revision, deleteProfile(props.library, draft.id));
+    } catch (error) {
+      throw new Error(saveErrorMessage(error), { cause: error });
+    }
+  }, [props, draft.id]);
   const closeTarget = useCallback(() => setTarget(null), []);
   const editDetails = useCallback(() => setTarget({ kind: "details" }), []);
 
@@ -357,7 +472,7 @@ function ProfileEditor(
         </Button>
         <Button
           variant="outline"
-          onPress={setDefault}
+          onPress={pressDefault}
           disabled={isDefault || dirty || saving}
           testID="profile-library-make-default"
         >
@@ -375,6 +490,7 @@ function ProfileEditor(
         target={target}
         onClose={closeTarget}
         onChange={setDraft}
+        onDelete={remove}
       />
     </View>
   );
@@ -391,8 +507,15 @@ function storedLibrary(answer: unknown): ProfileLibrary | undefined {
   return library && Array.isArray(library.profiles) ? library : undefined;
 }
 
+/**
+ * Whether two copies of a profile are the same edit. `isDefault` is left out: the list's
+ * `defaultProfileId` is what the editor reads, and the coordinator moves the flag on a default
+ * change without the profile itself changing.
+ */
 function sameProfile(left: AgentProfile, right: AgentProfile): boolean {
-  return JSON.stringify(left) === JSON.stringify(right);
+  const { isDefault: _left, ...a } = left;
+  const { isDefault: _right, ...b } = right;
+  return JSON.stringify(a) === JSON.stringify(b);
 }
 
 function saveErrorMessage(error: unknown): string {
@@ -599,7 +722,7 @@ function AddModel(props: {
         placeholder="Add a model"
         triggerTestID="profile-library-add-model"
         emptyText="No providers connected"
-        hint="One model: a single-model profile. More: Vorteo tries them in this order, top first."
+        hint="One model: a single-model profile. More: the order you prefer, top first."
       />
     </View>
   );
@@ -650,6 +773,8 @@ function ProfileSubEditor(props: {
   target: EditorTarget;
   onClose: () => void;
   onChange: (profile: AgentProfile) => void;
+  /** Deletes the profile from the list; offered on "Edit details", as on today's page. */
+  onDelete: () => Promise<void>;
 }): ReactElement | null {
   const { profile, target, onChange, onClose } = props;
   const index = target?.kind === "model" ? target.index : 0;
@@ -695,6 +820,7 @@ function ProfileSubEditor(props: {
       profile={single}
       onBack={onClose}
       onSave={apply}
+      onDelete={target.kind === "details" ? props.onDelete : undefined}
       sharedScope={scope}
       modelDetails={target.kind === "details" ? detailsModelNote : undefined}
     />

@@ -121,8 +121,15 @@ vi.mock("@/execution-installation/profile-library", async () => {
           if (revision !== fake.revision) throw new ProfileLibraryChanged();
           fake.revision += 1;
           fake.saves += 1;
-          fake.library = next;
+          // As the coordinator stores it: the default profile carries isDefault, no other does.
+          fake.library = {
+            ...next,
+            profiles: next.profiles.map(({ isDefault: _flag, ...profile }) =>
+              profile.id === next.defaultProfileId ? { ...profile, isDefault: true } : profile,
+            ),
+          };
           for (const listener of fake.listeners) listener();
+          return { profileLibrary: fake.library };
         },
       };
     },
@@ -276,6 +283,13 @@ test("wide: one list, a multi-model profile's models, save, default and a confli
   await page.getByTestId("profile-library-make-default").click();
   await expect.poll(() => stored().defaultProfileId).toBe("shared-profile/claude/planner");
   await page.screenshot({ path: `${CAPTURES}-5-default.png` });
+  // The coordinator marked the profile as the default; the open editor does not count that as a
+  // change made elsewhere, and the next edit saves.
+  expect(page.getByTestId("profile-library-load-latest").query()).toBeNull();
+  await page.getByTestId("profile-model-1").getByRole("button", { name: "Move up" }).click();
+  await page.getByTestId("profile-library-save").click();
+  await expect.poll(() => fake.saves).toBe(4);
+  expect(page.getByTestId("profile-library-message").query()).toBeNull();
 });
 
 test("phone: the list first, then one profile", async () => {

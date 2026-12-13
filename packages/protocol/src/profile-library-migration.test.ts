@@ -235,6 +235,74 @@ describe("reconcileProfileLibrary", () => {
     expect(issues.some((issue) => issue.reason === "default-chosen-by-order")).toBe(false);
   });
 
+  it("an older writer choosing a model the profile already lists swaps it into place: nothing doubled or lost", () => {
+    const stored = migrate().library;
+    const plannerId = "shared-profile/claude/planner";
+    const index = stored.profiles.findIndex((profile) => profile.id === plannerId);
+    stored.profiles[index] = withProfileModels(stored.profiles[index], [
+      ...profileModels(stored.profiles[index]),
+      { provider: "claude", model: "claude-sonnet-5-5" },
+    ]);
+    const edited = structuredClone(perProviderPreferences);
+    const workflow = edited.providers.claude.workflows.find((item) => item.id === "planner");
+    if (!workflow) throw new Error("missing planner");
+    workflow.model = "claude-sonnet-5-5";
+    workflow.thinkingOptionId = "low";
+    const { library } = reconcileProfileLibrary(stored, {
+      agentProfiles: localProfiles,
+      sharedProviderPreferences: edited,
+      providers: accounts,
+    });
+    const planner = library.profiles.find((profile) => profile.id === plannerId);
+    expect(planner && profileModels(planner).map((entry) => entry.model)).toEqual([
+      "claude-sonnet-5-5",
+      "claude-opus-5-5",
+    ]);
+    expect(planner && profileModels(planner)[0]?.thinkingOptionId).toBe("low");
+  });
+
+  it("carries a profile merged into another by an older writer: its further models and id move there", () => {
+    const stored = migrate().library;
+    const fastId = "shared-profile/claude/fast-worker";
+    const index = stored.profiles.findIndex((profile) => profile.id === fastId);
+    stored.profiles[index] = withProfileModels(stored.profiles[index], [
+      ...profileModels(stored.profiles[index]),
+      { provider: "codex", model: "gpt-6.2-sol" },
+    ]);
+    // An older coordinator consolidated Fast worker into Planner and recorded the alias.
+    const merged = structuredClone(perProviderPreferences);
+    merged.providers.claude.workflows = merged.providers.claude.workflows.filter(
+      (workflow) => workflow.id !== "fast-worker",
+    );
+    merged.workflowAliases = { claude: { "fast-worker": "planner" } };
+    const { library, issues } = reconcileProfileLibrary(stored, {
+      agentProfiles: localProfiles,
+      sharedProviderPreferences: merged,
+      providers: accounts,
+    });
+    const planner = library.profiles.find(
+      (profile) => profile.id === "shared-profile/claude/planner",
+    );
+    expect(planner && profileModels(planner).map((entry) => entry.model)).toContain("gpt-6.2-sol");
+    expect(planner?.legacyIds).toContain(fastId);
+    expect(resolveProfileReference(library, fastId)?.id).toBe("shared-profile/claude/planner");
+    expect(issues).toContainEqual({ profileId: fastId, reason: "merged-into-alias" });
+  });
+
+  it("keeps profile and model fields a later build stored, so a rollback loses nothing", () => {
+    const stored = migrate().library;
+    stored.profiles[0] = withProfileModels({ ...stored.profiles[0], futureField: 1 }, [
+      { ...profileModels(stored.profiles[0])[0], futureEntryField: 1 },
+    ]);
+    const { library } = reconcileProfileLibrary(stored, {
+      agentProfiles: localProfiles,
+      sharedProviderPreferences: perProviderPreferences,
+      providers: accounts,
+    });
+    expect(library.profiles[0]).toMatchObject({ futureField: 1 });
+    expect(profileModels(library.profiles[0])[0]).toMatchObject({ futureEntryField: 1 });
+  });
+
   it("is the first migration when nothing is stored", () => {
     expect(
       reconcileProfileLibrary(null, { sharedProviderPreferences: perProviderPreferences }),
