@@ -4,7 +4,34 @@ import { pluginSettings } from "./plugin-settings";
 
 export const fr: TranslationResources = {
   previewStatus: previewStatus.fr,
-  projectFactory: en.projectFactory,
+  projectFactory: {
+    ...en.projectFactory,
+    lean: {
+      ...en.projectFactory.lean,
+      policyPrimary: "Machine principale",
+      policyPrimaryHint:
+        "Change la machine principale de toutes les files configurées, y compris les files épinglées.",
+      policyBuilder: "Fournisseur du Builder",
+      policyBuilderHint: "Choisissez un type de fournisseur pour les prochaines compilations.",
+      policyScratch: "Les projets de test utilisent un seul compte pour les trois rôles.",
+      policyChanges: "Modifications proposées",
+      policyInvalid:
+        "Vérifiez le JSON de la politique. Utilisez une seule machine principale et un seul fournisseur pour le Builder.",
+      policyStale:
+        "La politique a changé ou son actualisation a échoué. Copiez vos modifications, puis fermez et rouvrez l’éditeur.",
+      policyUnavailable: "{{name}} (indisponible en local)",
+      pendingBeta: "Bêta en attente",
+      betaWindow: "Livraison au plus tôt à {{time}}",
+      betaHeld: "En suspens",
+      holdBeta: "Suspendre la bêta",
+      holdBetaHint:
+        "La suspension annule cette exécution. Un lot ultérieur pourra mettre une nouvelle bêta en file d’attente.",
+      confirmHoldBeta: "Annuler cette exécution de la bêta",
+      holdingBeta: "Annulation…",
+      betaCancelled: "Exécution de la bêta annulée.",
+      unlockBeta: "Déverrouillez les commandes d’installation pour suspendre cette bêta.",
+    },
+  },
   factorySetup: en.factorySetup,
   projectHostTarget: en.projectHostTarget,
   vorteoSetup: en.vorteoSetup,
@@ -312,6 +339,8 @@ export const fr: TranslationResources = {
     empty: "Aucune session pour l’instant",
     noMatches: "Aucune session correspondante",
     tooManyMatches: "Trop de résultats — affinez la recherche",
+    messageSearchPartial_one: "Le texte d'1 session n'a pas pu être recherché",
+    messageSearchPartial_other: "Le texte de {{count}} sessions n'a pas pu être recherché",
     hostLoadFailed: "{{host}} : impossible de charger l’historique",
     searchPlaceholder: "Rechercher dans l’historique",
     actions: {
@@ -321,6 +350,10 @@ export const fr: TranslationResources = {
   },
   agentList: {
     fallbackTitle: "Nouvelle session",
+    messageMatch: {
+      user: "Vous :",
+      assistant: "Réponse :",
+    },
     dateSections: {
       recent: "Récents",
       today: "Aujourd’hui",
@@ -1268,7 +1301,8 @@ export const fr: TranslationResources = {
       failed: "Échec",
       readyToReview: "À relire",
       working: "En cours",
-      done: "Terminé",
+      done: "Inactif",
+      waiting: "En attente",
     },
     display: {
       showBackground: "Afficher les espaces en arrière-plan",
@@ -2143,6 +2177,7 @@ export const fr: TranslationResources = {
     pillLabelMany: "{{count}} sous-agents",
     pillLabelWorking: "{{count}} en cours",
     pillLabelFailed: "{{count}} en échec",
+    finishedCount: "{{count}} terminés",
     pillLabelNeedsInputOne: "1 attend une réponse",
     pillLabelNeedsInputMany: "{{count}} attendent une réponse",
     pillLabelReadyToReview: "{{count}} à relire",
@@ -2152,6 +2187,36 @@ export const fr: TranslationResources = {
     archiveTooltip: "Archiver le sous-agent",
     archiveFinishedAction: "Archiver les sous-agents terminés",
     archiveFinishedRetry: "Réessayer ({{failed}}/{{total}})",
+  },
+  backgroundWork: {
+    title: "Travail en arrière-plan",
+    runningCount: "{{count}} en cours",
+    info: "Commandes et moniteurs que cet agent a laissés tourner après la fin de son tour. Quand l’un d’eux se termine ou signale quelque chose, l’agent est prévenu et ce fil se réveille de lui-même. Ils s’arrêtent si l’environnement d’exécution de l’agent redémarre.",
+    kind: {
+      command: "Commande en arrière-plan",
+      monitor: "Moniteur",
+      other: "Tâche en arrière-plan",
+    },
+    status: {
+      running: "En cours",
+      completed: "Terminé",
+      failed: "Échec",
+      stopped: "Arrêté",
+      lost: "Perdu",
+      other: "Inconnu",
+    },
+    explain: {
+      commandRunning:
+        "Toujours en cours. À sa sortie, l’agent est prévenu et ce fil se réveille de lui-même.",
+      monitorRunning:
+        "En surveillance. Chaque nouveau rapport réveille ce fil pour que l’agent puisse réagir.",
+      otherRunning: "Toujours en cours. L’agent est prévenu quand elle se termine.",
+      completed: "Terminé sans erreur. L’agent a le résultat.",
+      failed: "Terminé avec une erreur. L’agent a été prévenu.",
+      stopped: "Arrêté volontairement. Ce n’est pas une erreur.",
+      lost: "L’environnement d’exécution de l’agent a redémarré et ceci s’est arrêté avec lui. Demandez à l’agent de le relancer si vous en avez encore besoin.",
+      other: "Cette version de l’application ne reconnaît pas son état.",
+    },
   },
   panels: {
     draft: {
@@ -2213,6 +2278,33 @@ export const fr: TranslationResources = {
       subtitle: "Fichiers de l’espace de travail",
       tooltip: "Parcourir les fichiers de l’espace de travail",
       chooseFile: "Choisissez un fichier",
+    },
+    sharedFiles: {
+      incomplete: "Impossible de lire l’historique de certaines conversations.",
+      label: "Fichiers partagés",
+      subtitle: "Fichiers partagés dans cet espace de travail",
+      tooltip: "Parcourir les fichiers partagés dans les fils de cet espace de travail",
+      filterLabel: "Type",
+      filterAll: "Tous",
+      filterImages: "Images",
+      filterFiles: "Fichiers",
+      searchPlaceholder: "Rechercher dans les fichiers partagés",
+      clearSearch: "Effacer la recherche",
+      emptyTitle: "Aucun fichier partagé pour l’instant",
+      emptyDescription:
+        "Les fichiers que vous envoyez et ceux que les agents lient dans leurs réponses apparaissent ici.",
+      noMatches: "Aucun fichier ne correspond",
+      unsupported: "Mettez à jour cet hôte pour afficher les fichiers partagés.",
+      loadFailed: "Impossible de charger les fichiers partagés.",
+      retry: "Réessayer",
+      fromYou: "Vous",
+      fromAgent: "Agent",
+      detail: "{{sender}} · {{thread}}",
+      missing: "{{sender}} · {{thread}} · n’est plus sur l’hôte",
+      open: "Ouvrir {{name}}",
+      openThread: "Ouvrir le fil {{thread}}",
+      untitledThread: "Fil sans titre",
+      truncated: "Seuls les fichiers les plus récents sont affichés.",
     },
     pullRequest: {
       label: "Pull request",

@@ -1,11 +1,12 @@
 import { expect, it, vi } from "vitest";
 import type { FactoryReleaseEvent } from "../../../../../plugins/factory/shared/lean";
-import { OwnerAccessExpired } from "@/execution-installation/client";
+import { OwnerAccessExpired, type InstallationClientPorts } from "@/execution-installation/client";
 import {
   afterRecipeGrantError,
   afterResolveError,
   approveRecipeGrant,
   DeliveryResolveRefused,
+  holdLeanBeta,
   inspectRecipeGrant,
   OwnerActionRefused,
   recipeText,
@@ -75,6 +76,23 @@ it.each([
     });
   },
 );
+
+it("holds only the selected pending beta through the owner route and requires cancellation", async () => {
+  const request = vi
+    .fn<InstallationClientPorts["request"]>()
+    .mockResolvedValueOnce({ output: { held: true, cancelled: true } })
+    .mockResolvedValueOnce({ output: { refused: "That beta is no longer pending." } })
+    .mockResolvedValueOnce({ output: { held: true } });
+  await holdLeanBeta(request, "project", "pending-run");
+  expect(request).toHaveBeenCalledExactlyOnceWith("factory/lean", "", {
+    method: "factory.lean.releases.hold",
+    input: { projectId: "project", eventId: "pending-run" },
+  });
+  await expect(holdLeanBeta(request, "project", "pending-run")).rejects.toBeInstanceOf(
+    OwnerActionRefused,
+  );
+  await expect(holdLeanBeta(request, "project", "pending-run")).rejects.toThrow();
+});
 
 it("offers rollback for an earlier successful beta and excludes unidentified or unfrozen builds", () => {
   expect(releaseAction(production, production)).toBeNull();
