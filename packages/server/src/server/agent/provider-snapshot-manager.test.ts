@@ -4023,6 +4023,60 @@ describe("ProviderSnapshotManager found sign-ins on an installation", () => {
     }
   });
 
+  test("an availability check that throws at once leaves the sign-in out of use, with no unhandled rejection", async () => {
+    let attempts = 0;
+    const snapshots = manager({
+      installation: true,
+      // Not async: the throw happens before any promise exists.
+      isAvailable: () => {
+        attempts += 1;
+        throw new Error("Claude check crashed");
+      },
+    });
+    try {
+      expect(snapshots.providersOutOfUse()).toContain("claude");
+      await vi.waitFor(() => expect(attempts).toBe(1));
+      await new Promise((done) => setTimeout(done, 0));
+      expect(snapshots.providersOutOfUse()).toContain("claude");
+    } finally {
+      snapshots.destroy();
+    }
+  });
+
+  test("a found sign-in whose first availability check times out is tried again later and recovers", async ({
+    onTestFinished,
+  }) => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    vi.setSystemTime(1_000_000);
+    let attempts = 0;
+    const snapshots = manager({
+      installation: true,
+      isAvailable: async () => {
+        attempts += 1;
+        if (attempts === 1) throw new Error("Timed out checking claude");
+        return true;
+      },
+    });
+    try {
+      expect(snapshots.providersOutOfUse()).toContain("claude");
+      await vi.waitFor(() => expect(attempts).toBe(1));
+      await new Promise((done) => setTimeout(done, 0));
+      // Unknown, not "no": still out of use, and not asked again within the minute.
+      expect(snapshots.providersOutOfUse()).toContain("claude");
+      expect(attempts).toBe(1);
+      // A later usage read, with the app still closed and nothing reconfigured, asks again.
+      vi.setSystemTime(1_000_000 + 61_000);
+      snapshots.providersOutOfUse();
+      await vi.waitFor(() => expect(snapshots.providersOutOfUse()).not.toContain("claude"));
+      expect(attempts).toBe(2);
+    } finally {
+      snapshots.destroy();
+    }
+  });
+
   // Guards behaviour that must not change.
   test("a ready sign-in nobody chose is used, and a standalone daemon keeps today's error", async () => {
     const ready = manager({ installation: true, isAvailable: async () => true });

@@ -60,6 +60,8 @@ import type { ProviderRegistration } from "@getpaseo/plugin/server/provider";
 import { PluginAgentClientRegistry } from "./plugin-provider.js";
 
 const DEFAULT_REFRESH_TIMEOUT_MS = 120_000;
+/** How soon a found sign-in's availability check that could not finish is tried again. */
+const AVAILABILITY_RETRY_MS = [60_000, 5 * 60_000, 15 * 60_000] as const;
 const MAX_REFRESH_TIMEOUT_MS = 2_147_483_647;
 const DEFAULT_DIAGNOSTIC_TIMEOUT_MS = 120_000;
 const PROVIDER_REFRESH_DEADLINE_ENV = "PASEO_PROVIDER_REFRESH_TIMEOUT_MS";
@@ -271,7 +273,10 @@ export class ProviderSnapshotManager {
   private readonly isDev: boolean;
   private readonly isInstallation: () => boolean;
   /** Availability-only answers for found sign-ins, used by usage paths; see foundAvailability. */
-  private readonly availabilityChecks = new Map<AgentProvider, Promise<void> | boolean>();
+  private readonly availabilityChecks = new Map<
+    AgentProvider,
+    Promise<void> | boolean | { retryAt: number; failures: number }
+  >();
   private readonly extraClients: Partial<Record<AgentProvider, AgentClient>>;
   private runtimeSettings: AgentProviderRuntimeSettingsMap | undefined;
   private providerOverrides: Record<string, ProviderOverride> | undefined;
@@ -909,26 +914,35 @@ export class ProviderSnapshotManager {
     if (this.foundKind(provider) !== "found-only") return undefined;
     const known = this.availabilityChecks.get(provider);
     if (typeof known === "boolean") return known;
-    if (known) return undefined;
+    // A check that could not finish is unknown, and is retried after 1, 5, then every 15 minutes.
+    if (known && !("retryAt" in known)) return undefined;
+    if (known && Date.now() < known.retryAt) return undefined;
+    const failures = known?.failures ?? 0;
     const definition = this.generation.definitions[provider];
     if (!definition?.enabled) return undefined;
     const client = this.ensureClient(provider, definition);
     const run = async (): Promise<void> => {
-      let available = false;
+      let answer: boolean | { retryAt: number; failures: number };
       try {
-        available = await withTimeout(
+        answer = await withTimeout(
           client.isAvailable(undefined, createFetchCatalogOptions({ scope: "global" }, false)),
           this.refreshTimeoutMs,
           `Timed out checking ${provider}`,
         );
-      } catch {
-        available = false;
+      } catch (error) {
+        // Signed out is an answer; a timeout or failed check is not, so it is tried again later.
+        const delay = AVAILABILITY_RETRY_MS[Math.min(failures, AVAILABILITY_RETRY_MS.length - 1)]!;
+        answer =
+          detectionOf(error) === "signed-out"
+            ? false
+            : { retryAt: Date.now() + delay, failures: failures + 1 };
       }
       // A configuration change since the check began discards its answer.
       if (this.availabilityChecks.get(provider) === check)
-        this.availabilityChecks.set(provider, available);
+        this.availabilityChecks.set(provider, answer);
     };
-    const check = run();
+    // Registered before the provider is asked, so even an immediate throw lands in run's catch.
+    const check = Promise.resolve().then(run);
     this.availabilityChecks.set(provider, check);
     return undefined;
   }
