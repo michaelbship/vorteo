@@ -9,6 +9,9 @@ operator can inspect a settled stop by running the installed native broker with
 interpreter in isolated mode. The command prints the exact origin, service,
 workspace, canonical directory, fingerprint, generation and stop time.
 
+Release and retire the reservation while the workspace still resolves in the
+active workspace list. The broker refuses archived or unverifiable workspaces.
+
 The owner reviews that object and submits it as `reservation` alongside
 `"decision": "release"` to `POST /api/installation/owner/preview-reservations/release`
 using the authenticated installation owner origin. The coordinator verifies the

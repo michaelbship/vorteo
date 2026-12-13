@@ -661,7 +661,7 @@ class Fake:
     workspace_state = 'available'
     # The daemon is restarting: its CLI cannot connect.
     daemon_down = False
-    def current(self, w, s, allow_archived=False):
+    def current(self, w, s, require_unique=False):
         if self.daemon_down: raise DaemonUnavailable('Daemon unreachable')
         if self.workspace_state != 'available': raise WorkspaceUnavailable('Unknown, archived or unsupported workspace')
         if w != 'wks_test' or s != 'preview': raise ValueError('Unknown service')
@@ -755,6 +755,15 @@ class Tests(unittest.TestCase):
             def review(operation, value=binding, home=None):
                 return self.b.review_reservation(operation, value, home)
             original = self.b.ledger_path.read_bytes()
+            with patch.object(self.runtime, 'workspace_state', 'archived'), self.assertRaises(WorkspaceUnavailable):
+                review('release', home='/host')
+            self.assertEqual(original, self.b.ledger_path.read_bytes())
+            for field, changed in dict(origin='https://other.test:44444', cwd='/other',
+                                       fingerprint='other', workspaceId='wks_other', service='other',
+                                       stoppedAt=989).items():
+                with self.subTest(field=field), self.assertRaises(ValueError):
+                    review('release', dict(binding, **{field: changed}), '/host')
+                self.assertEqual(original, self.b.ledger_path.read_bytes())
             for operation, value, home in [('retire', binding, None), ('release', binding, '/other'),
                                             ('release', dict(binding, generation='other'), '/host')]:
                 with self.assertRaises(ValueError):
@@ -816,6 +825,24 @@ class Tests(unittest.TestCase):
         self.b.reserve(self.request(), self.runtime.entry)
         self.b = Broker(self.c, self.runtime)
         stale()
+
+    @patch('https_broker.time.time', return_value=1000)
+    def test_fresh_stop_after_retirement_stops_independently_started_service(self, clock):
+        key = 'wks_test.preview'
+        self.b.ledger['retiredStops'] = {key: 990}
+        self.b.save()
+        self.b.handle(dict(self.request('stop'), createdAt=990))
+        self.assertEqual(self.runtime.entry['lifecycle'], 'running')
+        self.assertEqual(self.b.handle(self.request('stop')), {'status': 'stopped'})
+        self.assertEqual(self.runtime.entry['lifecycle'], 'stopped')
+        loaded = Broker(self.c, self.runtime)
+        self.assertEqual(loaded.ledger['retiredStops'][key], 1000)
+        self.assertNotIn(key, loaded.ledger['entries'])
+        clock.return_value = 1001
+        self.runtime.entry['lifecycle'] = 'running'
+        with patch.object(self.runtime, 'lifecycle'), self.assertRaisesRegex(ValueError, 'not confirmed'):
+            loaded.handle(self.request('stop'))
+        self.assertNotIn(key, loaded.ledger['entries'])
 
     def test_oversized_ledger_write_preserves_readable_snapshot(self):
         self.b.save()

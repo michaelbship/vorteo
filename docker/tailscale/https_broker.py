@@ -544,12 +544,12 @@ process.stdout.write(found[0].value);
             raise ValueError('Workspace alias does not resolve to its verified mounted path')
         return canonical
 
-    def current(self, workspace, service, allow_archived=False):
+    def current(self, workspace, service, require_unique=False):
         workspaces = self.cli(['workspace', 'ls'])
-        if allow_archived and sum(w['workspaceId'] == workspace for w in workspaces) != 1:
+        if require_unique and sum(w['workspaceId'] == workspace for w in workspaces) != 1:
             raise ValueError('Reservation workspace identity is ambiguous or missing')
         match = next((w for w in workspaces if w['workspaceId'] == workspace), None)
-        if not match or (match.get('archivedAt') and not allow_archived) or match.get('isolation') not in ('local', 'worktree'):
+        if not match or match.get('archivedAt') or match.get('isolation') not in ('local', 'worktree'):
             raise WorkspaceUnavailable('Unknown, archived or unsupported workspace')
         registered_cwd = match['cwd']
         cwd = self.canonical_workspace_cwd(registered_cwd)
@@ -564,7 +564,7 @@ process.stdout.write(found[0].value);
         cfg = project_config(path)
         definition = cfg.get('scripts', {}).get(service)
         scripts = self.cli(['script', 'ls', '--workspace', workspace])
-        if allow_archived and sum(s['scriptName'] == service for s in scripts) != 1:
+        if require_unique and sum(s['scriptName'] == service for s in scripts) != 1:
             raise ValueError('Reservation service identity is ambiguous or missing')
         entry = next((s for s in scripts if s['scriptName'] == service), None)
         if not entry or entry['type'] != 'service' or not isinstance(definition, dict) or definition.get('type') != 'service':
@@ -1055,7 +1055,9 @@ class Broker:
             worker = self.runtime.daemon_identity()
             self.ledger = json.loads(read_file(self.ledger_path, protected=True)[0])
             key = self.key(binding)
-            entry = self.ledger['entries'][key]
+            entry = self.ledger['entries'].get(key)
+            if entry is None:
+                raise ValueError('No HTTPS reservation')
             port = entry.get('frontend')
             if (type(port) is not int or not self.c['portStart'] <= port <= self.c['portEnd']
                     or any(other.get('frontend') == port for name, other in self.ledger['entries'].items() if name != key)):
@@ -1064,7 +1066,7 @@ class Broker:
                     or entry.get('stopPending') or entry.get('removalPending')
                     or not 0 < entry.get('stoppedAt', 0) <= time.time()):
                 raise ValueError('Reservation needs a settled stop')
-            current = self.runtime.current(binding['workspaceId'], binding['service'], allow_archived=True)
+            current = self.runtime.current(binding['workspaceId'], binding['service'], require_unique=True)
             identity = {name: entry[name] for name in ('workspaceId', 'service', 'cwd', 'fingerprint')}
             if (any(current.get(name) != value for name, value in identity.items())
                     or current.get('lifecycle') != 'stopped'):
@@ -1107,7 +1109,7 @@ class Broker:
                     else:
                         if self.runtime.process_identity(int(pid))['birth'] == birth:
                             raise ValueError('Backend process is still present')
-                again = self.runtime.current(binding['workspaceId'], binding['service'], allow_archived=True)
+                again = self.runtime.current(binding['workspaceId'], binding['service'], require_unique=True)
                 if any(again.get(field) != current.get(field) for field in
                        ('workspaceId', 'service', 'cwd', 'fingerprint', 'port', 'terminalId', 'lifecycle')):
                     raise ValueError('Workspace service changed during retirement')
@@ -1345,10 +1347,17 @@ class Broker:
                     return {'status': 'pending', 'message': entry['error'], 'frontendPort': entry['frontend']}
                 raise outcome
         if r['operation'] == 'stop':
-            if retired_at and (not entry or r['createdAt'] <= retired_at):
-                if not entry and r['createdAt'] > retired_at:
-                    self.ledger['retiredStops'][key] = max(now, r['createdAt'])
-                    self.save()
+            if retired_at and r['createdAt'] <= retired_at:
+                return {'status': 'stopped'}
+            if retired_at and not entry:
+                self.ledger['retiredStops'][key] = max(now, r['createdAt'])
+                self.save()
+                current = self.runtime.current(r['workspaceId'], r['service'], require_unique=True)
+                if current['lifecycle'] == 'running':
+                    self.runtime.lifecycle('stop', current)
+                    current = self.runtime.current(r['workspaceId'], r['service'], require_unique=True)
+                if current['lifecycle'] != 'stopped':
+                    raise ValueError('Service stop was not confirmed')
                 return {'status': 'stopped'}
             if not entry:
                 current = self.runtime.current(r['workspaceId'], r['service'])
