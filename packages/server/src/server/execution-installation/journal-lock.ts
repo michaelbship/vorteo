@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { closeSync, constants, fstatSync, openSync } from "node:fs";
+import { type as osType } from "node:os";
 import { performance } from "node:perf_hooks";
 
 /**
@@ -124,7 +125,14 @@ export function lockDuringOpen(open: OpenWithFlags = openSync): JournalLock {
   };
 }
 
+function hostKernelPlatform(): NodeJS.Platform {
+  // Kernel O_EXLOCK support belongs to Darwin's open(2); cross-platform tests may spoof
+  // process.platform = "darwin" on Linux, where O_EXLOCK (0x20) is ignored by the kernel.
+  if (osType() === "Darwin") return "darwin";
+  return process.platform === "darwin" ? "linux" : process.platform;
+}
+
 /** The lock a journal uses unless one is injected: during open on macOS, the helper elsewhere. */
-export function platformJournalLock(platform: NodeJS.Platform = process.platform): JournalLock {
+export function platformJournalLock(platform: NodeJS.Platform = hostKernelPlatform()): JournalLock {
   return platform === "darwin" ? lockDuringOpen() : lockWithHelper;
 }
