@@ -232,7 +232,8 @@ test("an account switch carries a session's transcript, side folder and checkpoi
 });
 
 test("a failed checkpoint rename rolls back the transcript and tool results", async () => {
-  const root = await mkdtemp(join(tmpdir(), "paseo-claude-rollback-"));
+  // The carry resolves its roots, so the fault below must match the resolved path (macOS /var).
+  const root = await realpath(await mkdtemp(join(tmpdir(), "paseo-claude-rollback-")));
   try {
     const sessionId = randomUUID();
     const sourceConfigDir = join(root, "source");

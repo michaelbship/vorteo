@@ -35,6 +35,8 @@ export async function withProviderHome<T>(run: (env: ProviderHome) => Promise<T>
     // os.homedir() reads the native environment as well.
     vi.stubEnv("HOME", home);
     vi.stubEnv("USERPROFILE", home);
+    // These synthetic keys stand for the host's environment. The temporary home must hide them,
+    // so a test that sees them in a provider's environment has leaked the host's credentials.
     vi.stubEnv("ANTHROPIC_API_KEY", "synthetic-parent-key");
     vi.stubEnv("OPENAI_API_KEY", "synthetic-parent-key");
     process.env = { ...env };
