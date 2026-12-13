@@ -1154,6 +1154,8 @@ describe("review round 1: the list and the groups never disagree", () => {
       | "list"
       | "list-landed"
       | "list-and-undo"
+      | "list-landed-restore-fails"
+      | "list-fails-groups-restore-landed"
       | "clear";
     // A copy of the three files, read by a fresh coordinator with working writes.
     const disk = (from: Journal) =>
@@ -1163,6 +1165,7 @@ describe("review round 1: the list and the groups never disagree", () => {
         pending: structuredClone(from.pending),
       });
     const answeredSaved = () => "saved";
+    const ignore = () => undefined;
     const answerOf = (error: unknown) =>
       error instanceof ProfileSaveUnfinished ? "unfinished" : "refused";
     function inject(journal: Journal, fault: Fault): void {
@@ -1194,6 +1197,26 @@ describe("review round 1: the list and the groups never disagree", () => {
           if (groupWrites > 1) full();
           write(next);
         };
+      // Review round 5 (a): the new list replaces the old one, then its flush fails; putting the
+      // old list back fails before its rename; putting the groups back works.
+      let listWrites = 0;
+      if (fault === "list-landed-restore-fails")
+        journal.writeLibrary = (library) => {
+          listWrites += 1;
+          if (listWrites > 1) full();
+          writeLibrary(library);
+          full();
+        };
+      // Review round 5 (b): the list write fails before its rename; putting the groups back lands,
+      // then throws.
+      if (fault === "list-fails-groups-restore-landed") {
+        journal.writeLibrary = full;
+        journal.write = (next) => {
+          groupWrites += 1;
+          write(next);
+          if (groupWrites > 1) full();
+        };
+      }
       if (fault === "clear") journal.clearPendingLibrary = full;
     }
 
@@ -1205,6 +1228,8 @@ describe("review round 1: the list and the groups never disagree", () => {
       { fault: "list", answer: "refused", after: CONFIRMED },
       { fault: "list-landed", answer: "refused", after: CONFIRMED },
       { fault: "list-and-undo", answer: "unfinished", after: SAVED },
+      { fault: "list-landed-restore-fails", answer: "unfinished", after: CONFIRMED },
+      { fault: "list-fails-groups-restore-landed", answer: "refused", after: CONFIRMED },
       { fault: "clear", answer: "saved", after: SAVED },
     ] as const)(
       "$fault: answered $answer, then restart and rollback",
@@ -1224,6 +1249,14 @@ describe("review round 1: the list and the groups never disagree", () => {
           .patchLibrary({ expectedRevision: journal.state.revision, library: edited })
           .then(answeredSaved, answerOf);
         expect(result).toBe(answer);
+        // What the coordinator serves now matches the disk, in revision and in models.
+        const restarted = restart(disk(journal));
+        expect(service.snapshot()?.revision).toBe(restarted.snapshot()?.revision);
+        expect(keys(restarted.ownerProfileLibrary())).toEqual(after);
+        expect(keys(service.ownerProfileLibrary())).toEqual(after);
+        // A synchronization pass, then a restart, keeps it.
+        await service.synchronize().catch(ignore);
+        expect(keys(service.ownerProfileLibrary())).toEqual(after);
         expect(keys(restart(disk(journal)).ownerProfileLibrary())).toEqual(after);
         // A coordinator from before the list renames Planner in the groups alone.
         const rolledBack = disk(journal);
