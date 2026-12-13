@@ -115,6 +115,14 @@ describe("resolveDefaultLaunch", () => {
     expect(await resolveDefaultLaunch(launch.input, { bareProviderOnly: true })).toEqual({
       provider: "codex",
     });
+
+    // Only another family's limit is known, as a setup-token account's limit message reports it.
+    const familyOnly = { ...metered("claude"), windows: [reading.windows[1]!] };
+    const alone = launchInput(launch.current(), ["claude"], [familyOnly]);
+    expect((await resolveDefaultLaunch(alone.input))?.profileId).toBe(
+      "shared-profile/claude/writer",
+    );
+    expect(await resolveDefaultLaunch(alone.input, { bareProviderOnly: true })).toBeNull();
   });
 
   test("launches with the installation's primary connection, not the first usable provider", async () => {

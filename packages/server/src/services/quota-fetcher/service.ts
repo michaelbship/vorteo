@@ -124,6 +124,13 @@ export class ProviderUsageService {
     return providers.filter((provider) => !switchedOff.has(provider.providerId));
   }
 
+  /** Whether a provider is switched off now, recording any switch change as a read does. */
+  isSwitchedOff(providerId: string): boolean {
+    if (!this.getProviderConfigs) return false;
+    this.forgetSwitchedProviders();
+    return this.providersSwitchedOff().has(providerId);
+  }
+
   invalidate(providerId?: string): void {
     this.generation += 1;
     this.cached = null;

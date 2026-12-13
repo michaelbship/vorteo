@@ -116,11 +116,15 @@ describe("ClaudeLimitObservations", () => {
     expect(observations.readAll("claude-two")).toEqual([
       expect.objectContaining({ claudeModelFamily: "fable" }),
     ]);
-    // A later family stop shows work ran after a stop of the whole account, which is then over.
-    observations.record("claude-two", { error: "You've hit your weekly limit" });
+    // Two turns in flight can stop in either order; a family's stop does not end the account's.
+    observations.record("claude-two", {
+      error: "You've hit your session limit",
+      usageLimit: { window: "five_hour", resetsAt: new Date(NOW + 7 * HOUR).toISOString() },
+    });
     observations.record("claude-two", { error: "You've hit your Opus limit" });
     expect(observations.readAll("claude-two").map((stop) => stop.claudeModelFamily)).toEqual([
       "fable",
+      undefined,
       "opus",
     ]);
   });

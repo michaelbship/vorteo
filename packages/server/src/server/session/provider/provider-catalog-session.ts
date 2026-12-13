@@ -768,6 +768,55 @@ export class ProviderCatalogSession {
     };
   }
 
+  /**
+   * The usage rows and Automatic preview for a reply, without any provider switched off while
+   * this request awaits. The last check runs with no await before the caller sends the reply.
+   */
+  private async switchedOnUsageReply(
+    usage: { fetchedAt: string; providers: ProviderUsage[] },
+    forceRefresh: boolean,
+  ): Promise<{
+    providers: ProviderUsage[];
+    automaticPrimary: AutomaticPrimary | null | undefined;
+  }> {
+    const switchedOn = (list: readonly ProviderUsage[]) =>
+      this.providerUsageService.withoutSwitchedOff(list);
+    const pickGone = (pick: AutomaticPrimary | null | undefined) =>
+      pick != null && this.providerUsageService.isSwitchedOff(pick.providerId);
+    let previewed = switchedOn(usage.providers);
+    let automaticPrimary = await this.host.previewAutomaticPrimary?.(previewed);
+    // Claude shares its Host catalogue across targets. With no global snapshot yet, use the
+    // plain usage reading instead of starting discovery to find an access diagnosis.
+    const snapshot = this.providerSnapshotManager.getCachedGlobalSnapshot();
+    const diagnosed = await Promise.all(
+      previewed.map((provider) =>
+        this.applyHostAccessDiagnosis({
+          provider,
+          fetchedAt: usage.fetchedAt,
+          entry: snapshotEntry(snapshot, provider.providerId),
+          forceRefresh,
+        }),
+      ),
+    );
+    let providers = switchedOn(diagnosed);
+    // Preview again from what is sent while a switch changed under an await. Two passes settle
+    // it; a pick still switched off after them is left out rather than sent.
+    for (
+      let pass = 0;
+      pass < 2 && (providers.length !== previewed.length || pickGone(automaticPrimary));
+      pass += 1
+    ) {
+      const sent = new Set(providers.map((provider) => provider.providerId));
+      previewed = previewed.filter((provider) => sent.has(provider.providerId));
+      automaticPrimary = await this.host.previewAutomaticPrimary?.(previewed);
+      providers = switchedOn(providers);
+    }
+    return {
+      providers,
+      automaticPrimary: pickGone(automaticPrimary) ? undefined : automaticPrimary,
+    };
+  }
+
   async handleProviderUsageListRequest(
     msg: Extract<SessionInboundMessage, { type: "provider.usage.list.request" }>,
   ): Promise<void> {
@@ -776,33 +825,10 @@ export class ProviderCatalogSession {
         forceRefresh: msg.forceRefresh,
         userRefresh: msg.forceRefresh === true,
       });
-      // A provider switched off while this request awaits is left out of the reply and of the
-      // Automatic preview. The last check runs with no await before the response.
-      const switchedOn = (list: readonly ProviderUsage[]) =>
-        this.providerUsageService.withoutSwitchedOff(list);
-      let previewed = switchedOn(usage.providers);
-      let automaticPrimary = await this.host.previewAutomaticPrimary?.(previewed);
-      // Claude shares its Host catalogue across targets. With no global snapshot yet, use the
-      // plain usage reading instead of starting discovery to find an access diagnosis.
-      const snapshot = this.providerSnapshotManager.getCachedGlobalSnapshot();
-      const diagnosed = await Promise.all(
-        previewed.map((provider) =>
-          this.applyHostAccessDiagnosis({
-            provider,
-            fetchedAt: usage.fetchedAt,
-            entry: snapshotEntry(snapshot, provider.providerId),
-            forceRefresh: msg.forceRefresh === true,
-          }),
-        ),
+      const { providers, automaticPrimary } = await this.switchedOnUsageReply(
+        usage,
+        msg.forceRefresh === true,
       );
-      let providers = switchedOn(diagnosed);
-      if (providers.length !== previewed.length) {
-        // Preview once more from what is sent; a later switch is caught by the next request.
-        const sent = new Set(providers.map((provider) => provider.providerId));
-        previewed = previewed.filter((provider) => sent.has(provider.providerId));
-        automaticPrimary = await this.host.previewAutomaticPrimary?.(previewed);
-        providers = switchedOn(providers);
-      }
       this.host.emit({
         type: "provider.usage.list.response",
         payload: {

@@ -218,9 +218,8 @@ export class ClaudeLimitObservations {
     );
     const stops = this.stops.get(providerId) ?? new Map<string, ClaudeLimitObservation>();
     const scope = claudeModelFamily ?? ACCOUNT_WIDE;
-    // A family's stop means work ran after any earlier stop of the whole account, so that one is
-    // over. A stop of the whole account says nothing about when a family's own limit resets.
-    if (claudeModelFamily) stops.delete(ACCOUNT_WIDE);
+    // Turns can fail at the same time, so a later stop of one scope never proves another ended:
+    // each is kept until its own reset. A new stop of the same scope replaces the older one.
     stops.delete(scope);
     stops.set(scope, {
       window: windowFromReport(report?.window) ?? parsed?.window ?? null,

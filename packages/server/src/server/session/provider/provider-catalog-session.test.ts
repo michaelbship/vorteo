@@ -28,7 +28,7 @@ import { previewAutomaticPrimary } from "../../system-project/launch-selection.j
 type SnapshotChangeHandler = (transition: ProviderSnapshotTransition) => void;
 
 interface MakeOptions {
-  usage?: Partial<Pick<ProviderUsageService, "listUsage" | "withoutSwitchedOff">>;
+  usage?: Partial<Pick<ProviderUsageService, "listUsage" | "withoutSwitchedOff" | "isSwitchedOff">>;
   hostSignedIn?: (providerId: string) => Promise<boolean | undefined>;
   quota?: Pick<ProviderQuotaObservationService, "read">;
   reset?: ProviderResetService;
@@ -88,6 +88,7 @@ function makeSubsystem(options: MakeOptions = {}) {
     hostSignedIn: options.hostSignedIn,
     providerUsageService: createStub<ProviderUsageService>({
       withoutSwitchedOff: (providers: readonly ProviderUsage[]) => [...providers],
+      isSwitchedOff: () => false,
       ...options.usage,
     }),
     providerQuotaObservationService: options.quota,
@@ -852,11 +853,18 @@ describe("ProviderCatalogSession", () => {
       usage: {
         listUsage: (options) => usage.listUsage(options),
         withoutSwitchedOff: (list) => usage.withoutSwitchedOff(list),
+        isSwitchedOff: (providerId) => usage.isSwitchedOff(providerId),
       },
       host: {
         previewAutomaticPrimary: async (list) => {
           previews.push(list.map((provider) => provider.providerId));
-          return null;
+          if (previews.length === 1) return null;
+          if (previews.length === 2) {
+            // The account this preview picks, which has no usage reader, is switched off meanwhile.
+            providers = { cursor: { enabled: false }, "codex-picked": { enabled: false } };
+            return { providerId: "codex-picked", label: "Picked" };
+          }
+          return { providerId: blocked.providerId, label: "Claude" };
         },
       },
     });
@@ -875,6 +883,10 @@ describe("ProviderCatalogSession", () => {
       blocked.providerId,
     ]);
     expect(previews.at(-1)).toEqual([blocked.providerId]);
+    expect(response?.payload.automaticPrimary).toEqual({
+      providerId: blocked.providerId,
+      label: "Claude",
+    });
   });
 
   it("rechecks sign-out after an overlapping forced usage refresh", async () => {
