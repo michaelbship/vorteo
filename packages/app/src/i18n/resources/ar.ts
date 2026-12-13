@@ -523,7 +523,56 @@ export const ar: TranslationResources = {
       withTokens: "تم ضغط السياق (رموز{{tokens}}K)",
       completed: "تم ضغط السياق",
     },
-    profileSwitch: en.message.profileSwitch,
+    // The switch marker and recorded-context notes stay English; the dialog has its own wording.
+    profileSwitch: {
+      ...en.message.profileSwitch,
+      confirm: {
+        title: "التبديل إلى {{name}}",
+        lead: {
+          session: "تنتقل هذه السلسلة إلى {{name}} مع محادثتها كاملة",
+          record: "تستمر هذه السلسلة على {{name}} في جلسة جديدة",
+          unknown: "تنتقل هذه السلسلة إلى {{name}}",
+        },
+        goes: {
+          label: "ينتقل مع السلسلة",
+          session: "الجلسة كاملة: كل رسالة ونتيجة أداة وسياق سابق",
+          sessionIfMovable: "الجلسة كاملة، إن استطاع المزوّد نقلها",
+          sessionFallback:
+            "إذا تعذّر على المزوّد نقلها، تبدأ هناك جلسة جديدة من سجل للسلسلة بدلًا من ذلك",
+          sessionFallbackStays:
+            "عندها تبقى نتائج الأدوات والمرفقات وحالة الجلسة الخاصة بالمزوّد السابق في مكانها، وقد تظل الرسائل والملخصات تحتوي على نص حساس",
+          recentMessages: "الرسائل الأخيرة، ضمن حد للحجم",
+          messages: "سجل محدود للرسائل الأخيرة، وأحدث ملخص إن وُجد",
+          toolActivity: "نشاط الأدوات: نوع كل خطوة وحالتها، بالإضافة إلى رمز الخروج لأوامر الصدفة",
+          thread: "قائمة المهام والسجل والأسئلة المفتوحة",
+        },
+        stays: {
+          label: "يبقى في مكانه",
+          toolResults: "نتائج الأدوات، مثل الملفات المقروءة ومخرجات الأوامر",
+          attachments: "المرفقات",
+          providerState: "حالة الجلسة الخاصة لدى المزوّد السابق",
+        },
+        mind: {
+          label: "تذكّر",
+          sensitive: "قد تظل الرسائل والملخصات تحتوي على نص حساس",
+          tokens: "يقرأ الحساب الجديد المحادثة من جديد، وهذا يستهلك رموزًا إضافية",
+          when: "مناسب عندما يبلغ الحساب حدّه، لا كعادة",
+        },
+        busy: {
+          title: "هذه السلسلة ما زالت تعمل",
+          lead: "«إيقاف الدور والتبديل» يعمل مثل «إيقاف»",
+          cancels: "يلغي الدور الحالي",
+          declines: "يرفض طلبات الإذن المفتوحة",
+          pauses: "يوقف الهدف النشط مؤقتًا",
+          resume: "استأنفه بعد التبديل إذا أردت أن يستمر",
+        },
+        switch: "التبديل في هذه السلسلة",
+        switching: "جارٍ التبديل...",
+        stopAndSwitch: "إيقاف الدور والتبديل",
+        stopping: "جارٍ إيقاف الدور...",
+        newTask: "مهمة جديدة بدلًا من ذلك",
+      },
+    },
   },
   importSession: {
     chooseHostTitle: en.importSession.chooseHostTitle,

@@ -968,19 +968,63 @@ export const en = {
     profileSwitch: {
       caption: "Switched from {{from}} to {{to}}",
       captionQuota: "Switched from {{from}} to {{to}} after quota limit",
+      captionCarryAbandoned:
+        "Continued on {{to}} from recorded context in place of the carried conversation",
       fromProfile: "Previous profile: {{name}}",
       toProfile: "New profile: {{name}}",
       carriedContext: "Carried {{chars}} characters of recent conversation as context.",
+      carriedSession: "Carried the whole session, including tool results and earlier context.",
       confirm: {
         title: "Switch to {{name}}",
-        warning:
-          "Switching moves this thread to the selected account and starts a new session there. The new model receives up to 30 recent messages as context, which uses extra tokens and loses tool results and other provider-private state, so avoid switching routinely. It is a good option when one of your accounts reaches its limit.",
+        lead: {
+          session: "This thread moves to {{name}} with its whole conversation",
+          record: "This thread continues on {{name}} in a new session",
+          unknown: "This thread moves to {{name}}",
+        },
+        goes: {
+          label: "Goes with the thread",
+          session: "The whole session: every message, tool result and earlier context",
+          sessionIfMovable: "The whole session, if the provider can move it",
+          sessionFallback:
+            "If the provider cannot move it, a new session starts there from a record of the thread instead",
+          sessionFallbackStays:
+            "Then tool results, attachments and the old provider's private session state stay behind, and messages and summaries may still contain sensitive text",
+          recentMessages: "Recent messages, up to a size limit",
+          messages: "A limited record of recent messages, and the latest summary if available",
+          toolActivity:
+            "Tool activity: the type and status of each step, plus the exit code for shell commands",
+          thread: "Checklist, journal and open questions",
+        },
+        stays: {
+          label: "Stays behind",
+          toolResults: "Tool results, such as files it read and command output",
+          attachments: "Attachments",
+          providerState: "The old provider's private session state",
+        },
+        mind: {
+          label: "Keep in mind",
+          sensitive: "Messages and summaries may still contain sensitive text",
+          tokens: "The new account reads the conversation again, which uses extra tokens",
+          when: "Best when an account reaches its limit, not as a routine",
+        },
+        busy: {
+          title: "This thread is still working",
+          lead: "Stop turn and switch works like Stop",
+          cancels: "Cancels the current turn",
+          declines: "Declines any open permission requests",
+          pauses: "Pauses an active goal",
+          resume: "Resume it after switching if you want it to continue",
+        },
         switch: "Switch in this thread",
         switching: "Switching...",
         stopAndSwitch: "Stop turn and switch",
         stopping: "Stopping turn...",
-        busy: "This thread is still working. Stop turn and switch works like Stop: it cancels the current turn, declines any open permission requests and pauses an active goal, then switches. Resume the goal after switching if you want it to continue.",
         newTask: "New task instead",
+      },
+      recordedContext: {
+        message:
+          "A turn failed on the carried conversation before any turn completed on it. If this account cannot use that conversation, you can continue here in a new session from recorded context. Nothing is sent again.",
+        action: "Continue with recorded context instead",
       },
       quota: { action: "Switch account" },
     },

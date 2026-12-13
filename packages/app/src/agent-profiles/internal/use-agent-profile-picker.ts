@@ -24,6 +24,7 @@ import { ProfileHandoffModal } from "../handoff-modal";
 import { ProfileSwitchSheet, type ProfileSwitchRequest } from "@/profile-switch/confirm-sheet";
 import { offersStopTurn, switchThreadProfile } from "@/profile-switch/switch-thread";
 import { profileSwitchReason } from "@/profile-switch/reason";
+import { switchCarry } from "@/profile-switch/switch-carry";
 import { useHostFeature } from "@/runtime/host-features";
 import { agentProfileApplyAction } from "./apply-action";
 import type {
@@ -156,6 +157,8 @@ export function useAgentProfilePicker(
   const { updatePreferences } = useFormPreferences();
   const supportsLaunch = hostSupportsLaunch;
   const supportsSwitch = useHostFeature(serverId, "agentProfileSwitch");
+  const hostCarriesSession = useHostFeature(serverId, "agentProfileSwitchRecordedContext");
+  const hostFullerRecord = useHostFeature(serverId, "agentProfileSwitchFullerRecord");
   const client = useSessionStore((state) => state.sessions[serverId ?? ""]?.client ?? null);
   const agentCwd = useSessionStore((state) =>
     target.kind === "agent"
@@ -233,6 +236,11 @@ export function useAgentProfilePicker(
       ? offersStopTurn(state.sessions[serverId ?? ""]?.agents.get(target.agentId))
       : false,
   );
+  const switchSourceProvider = useSessionStore((state) =>
+    target.kind === "agent"
+      ? (state.sessions[serverId ?? ""]?.agents.get(target.agentId)?.provider ?? null)
+      : null,
+  );
   const closeSwitch = useCallback(() => setPendingSwitch(null), []);
   const confirmSwitch = useCallback(
     async ({ stopTurn, onStage }: ProfileSwitchRequest) => {
@@ -292,6 +300,13 @@ export function useAgentProfilePicker(
       key: `${target.agentId}:${pendingSwitch.id}:${pendingSwitch.provider}`,
       profileName: pendingSwitch.name,
       busy: switchTargetBusy,
+      carries: switchCarry(
+        switchSourceProvider,
+        pendingSwitch.provider,
+        daemonConfig ? (daemonConfig.providers ?? {}) : null,
+        hostCarriesSession,
+      ),
+      fullerRecord: hostFullerRecord,
       onSwitch: confirmSwitch,
       onNewTask: recovery ? undefined : startSuccessorInstead,
       onClose: closeSwitch,
