@@ -7,4 +7,4 @@
 
 ## Maintenance review
 
-Added the Execution Nodes feature entry and its hardened MVP boundaries (affirmative node attachment including legacy parent-agent fail-closed inheritance, root-bound POSIX `dir_fd` Host transfers across open/mkdir/stage/commit/cleanup with preserved final-component `O_NOFOLLOW` and fail-closed atomic no-replace semantics, `scoped-user` `os.OpenRoot` fs/transfer-only isolation with `exec` disabled, macOS/Linux POSIX targets, and daemon-boundary audit logging) to `docs/vorteo-customizations.md`.
+Added the Execution Nodes feature entry and its hardened MVP boundaries (affirmative node attachment including legacy parent-agent fail-closed inheritance, inherited-FD root-bound POSIX `dir_fd` Host transfers with private `0700` staging, mandatory digest/byte-count validation, preserved final-component `O_NOFOLLOW`, and fail-closed atomic no-replace semantics, `scoped-user` `os.OpenRoot` fs/transfer-only isolation with `exec` disabled, macOS/Linux POSIX targets, and daemon-boundary audit logging) to `docs/vorteo-customizations.md`.

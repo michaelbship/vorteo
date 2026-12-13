@@ -9,6 +9,8 @@ import {
   computeRelativeSegmentsInRoot,
   openRootPullSession,
   openRootPushSession,
+  validateSha256Hex,
+  validateTotalBytes,
 } from "./root-transfer-fs.js";
 import type { WireAuditReceipt } from "./witness.js";
 
@@ -288,7 +290,10 @@ async function findExistingAncestorRoot(localPath: string): Promise<string> {
 }
 
 export class NodeMtlsClient {
-  constructor(private readonly hostIdentity: HostNodeIdentity) {}
+  constructor(
+    private readonly hostIdentity: HostNodeIdentity,
+    private readonly privateStagingRoot?: string,
+  ) {}
 
   async requestRaw(
     target: NodeTargetConfig,
@@ -482,24 +487,33 @@ export class NodeMtlsClient {
   ): Promise<{ transferId: string; bytes: number; sha256: string; localPath: string }> {
     const allowOverwrite = options?.overwrite ?? true;
     const root = options?.authorizedRoot ?? (await findExistingAncestorRoot(localPath));
-    const session = await openRootPullSession(root, localPath, { allowOverwrite });
+    const session = await openRootPullSession(root, localPath, {
+      allowOverwrite,
+      privateStagingRoot: this.privateStagingRoot,
+    });
 
     try {
       const init = await this.requestJson<{
-        transferId: string;
-        totalBytes: number;
-        sha256: string;
+        transferId?: unknown;
+        totalBytes?: unknown;
+        sha256?: unknown;
       }>(target, "POST", "/v1/transfer/init", {
         attribution,
         direction: "pull",
         path: remotePath,
       });
 
+      if (typeof init.transferId !== "string" || !init.transferId.trim()) {
+        throw new Error("Host transfer refused: peer omitted transferId metadata");
+      }
+      const totalBytes = validateTotalBytes(init.totalBytes);
+      const expectedSha256 = validateSha256Hex(init.sha256);
+
       await session.stage();
 
       let offset = 0;
-      while (offset < init.totalBytes) {
-        const len = Math.min(CHUNK_BYTES, init.totalBytes - offset);
+      while (offset < totalBytes) {
+        const len = Math.min(CHUNK_BYTES, totalBytes - offset);
         const res = await this.requestRaw(
           target,
           "GET",
@@ -513,15 +527,27 @@ export class NodeMtlsClient {
             `Transfer pull chunk failed (${res.status}): ${res.body.toString("utf8")}`,
           );
         }
+        if (res.body.length === 0) {
+          throw new Error(
+            `Transfer pull terminated early (EOF at ${offset} of ${totalBytes} bytes)`,
+          );
+        }
+        if (offset + res.body.length > totalBytes) {
+          throw new Error(
+            `Transfer pull exceeded declared totalBytes (${offset + res.body.length} > ${totalBytes})`,
+          );
+        }
         await session.writeChunk(res.body);
         offset += res.body.length;
-        if (res.body.length === 0) break;
       }
 
-      const { sha256: actualSha } = await session.commit(init.sha256 || undefined);
+      const { sha256: actualSha, bytes: committedBytes } = await session.commit(
+        totalBytes,
+        expectedSha256,
+      );
       return {
         transferId: init.transferId,
-        bytes: init.totalBytes,
+        bytes: committedBytes,
         sha256: actualSha,
         localPath: path.resolve(session.finalPath),
       };

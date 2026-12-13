@@ -123,7 +123,10 @@ export class ExecutionNodeRegistry {
 
   private async initAsync(): Promise<void> {
     this.identity = await loadOrCreateHostNodeIdentity(this.paseoHome, this.hostInfo.serverId);
-    this.client = new NodeMtlsClient(this.identity);
+    this.client = new NodeMtlsClient(
+      this.identity,
+      path.join(this.paseoHome, "node-transfer-stage"),
+    );
     try {
       const parsed = JSON.parse(await readFile(this.nodesFile, "utf8")) as StoredNodeRecord[];
       if (Array.isArray(parsed)) {

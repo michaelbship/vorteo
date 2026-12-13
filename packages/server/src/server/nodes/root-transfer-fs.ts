@@ -1,36 +1,61 @@
-import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import { constants as fsConstants } from "node:fs";
-import { access, realpath } from "node:fs/promises";
+import { access, chmod, mkdir, open, realpath, type FileHandle } from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
+import type { Readable, Writable } from "node:stream";
 
 const PYTHON_CANDIDATES = [
   "/usr/bin/python3",
   "/opt/homebrew/bin/python3",
   "/usr/local/bin/python3",
 ];
+const SHA256_HEX_RE = /^[0-9a-f]{64}$/i;
 
 /**
  * Self-contained root-bound POSIX dir_fd helper.
- * Every open, mkdir, stat, link, rename, and unlink stays pinned to open directory file
- * descriptors walked step-by-step from `root_fd` with O_NOFOLLOW — never re-resolving
- * pathnames across push, pull, commit, or cleanup.
+ *
+ * Security invariants:
+ * - FD 3 is the already-opened, Node-authorized root directory handle, verified against
+ *   (expectedRootDev, expectedRootIno) before any operation; no root path string is opened.
+ * - FD 4 (pull mode) is a private 0700 staging root owned by the daemon user outside
+ *   workspace writers' control, verified on the same filesystem (st_dev) as the pinned
+ *   destination parent_fd (failing closed on cross-device mismatch).
+ * - Every traversal, mkdir, stat, stage, publish (linkat/renameat), and cleanup
+ *   (unlinkat/rmdir) operates strictly via dir_fd handles.
+ * - Pull commit requires both exact byte count and mandatory 64-hex SHA-256 verification
+ *   before publishing.
  */
 const ROOT_TRANSFER_PYTHON_HELPER = `
 import errno, hashlib, json, os, stat, sys
 
 DIR_FLAGS = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
-ROOT_FLAGS = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_CLOEXEC", 0)
 READ_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
 STAGE_FLAGS = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+ROOT_FD = 3
+STAGE_ROOT_FD = 4
 
 def write_json(obj):
     sys.stdout.buffer.write((json.dumps(obj, separators=(",", ":")) + "\\n").encode("utf-8"))
     sys.stdout.buffer.flush()
 
 def require_dir_fd_support():
-    required = (os.open, os.mkdir, os.stat, os.link, os.rename, os.unlink)
+    required = (os.open, os.mkdir, os.stat, os.link, os.rename, os.unlink, os.rmdir)
     if not all(fn in os.supports_dir_fd for fn in required):
         raise OSError(errno.ENOSYS, "POSIX dir_fd operations are unsupported on this platform")
+
+def verify_inherited_dir_fd(fd, expected_dev, expected_ino, label, require_private=False):
+    st = os.fstat(fd)
+    if not stat.S_ISDIR(st.st_mode):
+        raise OSError(errno.ENOTDIR, f"Host transfer refused: inherited {label} handle is not a directory")
+    if st.st_dev != int(expected_dev) or st.st_ino != int(expected_ino):
+        raise OSError(errno.EACCES, f"Host transfer refused: inherited {label} identity mismatch")
+    if require_private:
+        if st.st_uid != os.geteuid():
+            raise OSError(errno.EACCES, f"Host transfer refused: {label} is not owned by the daemon user")
+        if (st.st_mode & 0o077) != 0:
+            raise OSError(errno.EACCES, f"Host transfer refused: {label} permissions are not private (0700)")
+    return st
 
 def open_step_dir(parent_fd, seg, create_missing):
     try:
@@ -58,7 +83,6 @@ def open_step_dir(parent_fd, seg, create_missing):
         raise
 
 def walk_parent_fd(root_fd, parent_segments, mode):
-    # mode: "require-existing" | "allow-missing-tail" | "create-missing"
     cur_fd = os.dup(root_fd)
     try:
         for seg in parent_segments:
@@ -100,12 +124,12 @@ def read_exact(stream, length):
     return b"".join(chunks)
 
 def run_push(cfg):
-    root_fd = os.open(cfg["root"], ROOT_FLAGS)
+    verify_inherited_dir_fd(ROOT_FD, cfg["expectedRootDev"], cfg["expectedRootIno"], "authorized root")
     parent_fd = None
     file_fd = None
     try:
         segs = cfg["segments"]
-        parent_fd = walk_parent_fd(root_fd, segs[:-1], "require-existing")
+        parent_fd = walk_parent_fd(ROOT_FD, segs[:-1], "require-existing")
         final_name = segs[-1]
         try:
             file_fd = os.open(final_name, READ_FLAGS, dir_fd=parent_fd)
@@ -152,41 +176,61 @@ def run_push(cfg):
             else:
                 write_json({"ok": False, "error": f"unknown push op: {op}"})
     finally:
-        for fd in (file_fd, parent_fd, root_fd):
+        for fd in (file_fd, parent_fd):
             if fd is not None:
                 try:
                     os.close(fd)
                 except OSError:
                     pass
 
-def cleanup_staged(parent_fd, tmp_fd, tmp_name):
+def cleanup_private_stage(stage_fd, stage_subdir, tmp_fd, payload_present):
     if tmp_fd is not None:
         try:
             os.close(tmp_fd)
         except OSError:
             pass
-    if parent_fd is not None and tmp_name is not None:
+    if stage_fd is not None:
+        if payload_present:
+            try:
+                os.unlink("payload", dir_fd=stage_fd)
+            except OSError:
+                pass
         try:
-            os.unlink(tmp_name, dir_fd=parent_fd)
+            os.close(stage_fd)
+        except OSError:
+            pass
+    if stage_subdir is not None:
+        try:
+            os.rmdir(stage_subdir, dir_fd=STAGE_ROOT_FD)
         except OSError:
             pass
 
 def run_pull(cfg):
-    root_fd = os.open(cfg["root"], ROOT_FLAGS)
+    verify_inherited_dir_fd(ROOT_FD, cfg["expectedRootDev"], cfg["expectedRootIno"], "authorized root")
+    stage_root_st = verify_inherited_dir_fd(
+        STAGE_ROOT_FD,
+        cfg["expectedStageDev"],
+        cfg["expectedStageIno"],
+        "private staging root",
+        require_private=True,
+    )
     parent_fd = None
+    stage_fd = None
+    stage_subdir = None
     tmp_fd = None
-    tmp_name = None
+    payload_present = False
     tmp_identity = None
-    committed = False
     segs = cfg["segments"]
     parent_segs = segs[:-1]
     final_name = segs[-1]
     allow_overwrite = bool(cfg["allowOverwrite"])
     sim_link_err = cfg.get("simulateLinkErrorCode")
+    sim_cross_dev = bool(cfg.get("simulateCrossDevice"))
     h = hashlib.sha256()
+    written_bytes = 0
     try:
         # Step 1: preflight without creating missing directories.
-        pre_fd = walk_parent_fd(root_fd, parent_segs, "allow-missing-tail")
+        pre_fd = walk_parent_fd(ROOT_FD, parent_segs, "allow-missing-tail")
         if pre_fd is not None:
             try:
                 existing = assert_target_not_symlink(pre_fd, final_name)
@@ -203,84 +247,104 @@ def run_pull(cfg):
             cmd = json.loads(line.decode("utf-8"))
             op = cmd.get("op")
             if op == "stage":
-                parent_fd = walk_parent_fd(root_fd, parent_segs, "create-missing")
+                parent_fd = walk_parent_fd(ROOT_FD, parent_segs, "create-missing")
+                pst = os.fstat(parent_fd)
+                if sim_cross_dev or pst.st_dev != stage_root_st.st_dev:
+                    raise OSError(
+                        errno.EXDEV,
+                        "Host transfer refused: private staging directory is on a different filesystem than destination",
+                    )
                 existing = assert_target_not_symlink(parent_fd, final_name)
                 if existing is not None and not allow_overwrite:
                     raise OSError(errno.EEXIST, f"Destination file already exists and overwrite is false: {final_name}")
-                candidate_tmp = f".{final_name}.vorteo-part-{os.getpid()}-{os.urandom(6).hex()}"
-                tmp_fd = os.open(candidate_tmp, STAGE_FLAGS, 0o644, dir_fd=parent_fd)
-                tmp_name = candidate_tmp
+                sub = f"s-{os.getpid()}-{os.urandom(8).hex()}"
+                os.mkdir(sub, 0o700, dir_fd=STAGE_ROOT_FD)
+                stage_subdir = sub
+                stage_fd = os.open(sub, DIR_FLAGS, dir_fd=STAGE_ROOT_FD)
+                tmp_fd = os.open("payload", STAGE_FLAGS, 0o600, dir_fd=stage_fd)
+                payload_present = True
                 tst = os.fstat(tmp_fd)
                 tmp_identity = (tst.st_dev, tst.st_ino)
-                pst = os.fstat(parent_fd)
-                write_json({"ok": True, "tmpName": tmp_name, "parentDev": pst.st_dev, "parentIno": pst.st_ino})
+                write_json({"ok": True, "stageSubdir": stage_subdir, "parentDev": pst.st_dev, "parentIno": pst.st_ino})
             elif op == "write":
                 if tmp_fd is None:
                     raise RuntimeError("pull session not staged")
                 length = int(cmd["len"])
+                if length < 0:
+                    raise ValueError("negative chunk length")
                 data = read_exact(sys.stdin.buffer, length)
                 h.update(data)
                 view = memoryview(data)
-                written = 0
-                while written < len(view):
-                    n = os.write(tmp_fd, view[written:])
+                pos = 0
+                while pos < len(view):
+                    n = os.write(tmp_fd, view[pos:])
                     if n <= 0:
                         raise OSError(errno.EIO, "short write")
-                    written += n
+                    pos += n
+                written_bytes += len(data)
                 write_json({"ok": True})
             elif op == "commit":
-                if parent_fd is None or tmp_fd is None or tmp_name is None:
+                if parent_fd is None or stage_fd is None or tmp_fd is None:
                     raise RuntimeError("pull session not staged")
-                actual_sha = h.hexdigest()
+                expected_bytes = cmd.get("expectedBytes")
                 expected_sha = cmd.get("expectedSha256")
-                if expected_sha and actual_sha != expected_sha:
-                    raise ValueError(f"Pulled file SHA-256 mismatch (expected {expected_sha}, got {actual_sha})")
+                if not isinstance(expected_bytes, int) or isinstance(expected_bytes, bool) or expected_bytes < 0:
+                    raise ValueError("Host transfer refused: missing or invalid expectedBytes metadata")
+                if not isinstance(expected_sha, str) or len(expected_sha) != 64:
+                    raise ValueError("Host transfer refused: missing or invalid expectedSha256 metadata")
+                expected_sha_lower = expected_sha.lower()
+                if any(ch not in "0123456789abcdef" for ch in expected_sha_lower):
+                    raise ValueError("Host transfer refused: expectedSha256 must be 64 hex characters")
+                if written_bytes != expected_bytes:
+                    raise ValueError(f"Host transfer refused: byte count mismatch (expected {expected_bytes}, received {written_bytes})")
+                actual_sha = h.hexdigest()
+                if actual_sha != expected_sha_lower:
+                    raise ValueError(f"Pulled file SHA-256 mismatch (expected {expected_sha_lower}, got {actual_sha})")
+                os.fchmod(tmp_fd, 0o644)
                 os.fsync(tmp_fd)
                 os.close(tmp_fd)
                 tmp_fd = None
-                cur_tmp_st = os.stat(tmp_name, dir_fd=parent_fd, follow_symlinks=False)
+                cur_tmp_st = os.stat("payload", dir_fd=stage_fd, follow_symlinks=False)
                 if (cur_tmp_st.st_dev, cur_tmp_st.st_ino) != tmp_identity:
-                    raise OSError(errno.EIO, "Host transfer refused: staged temp file identity changed")
+                    raise OSError(errno.EIO, "Host transfer refused: staged file identity changed")
                 assert_target_not_symlink(parent_fd, final_name)
                 if allow_overwrite:
-                    os.rename(tmp_name, final_name, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
-                    committed = True
-                    tmp_name = None
+                    os.rename("payload", final_name, src_dir_fd=stage_fd, dst_dir_fd=parent_fd)
+                    payload_present = False
                 else:
                     try:
                         if sim_link_err:
                             err_no = getattr(errno, sim_link_err, errno.ENOSYS)
                             raise OSError(err_no, f"simulated {sim_link_err}")
-                        os.link(tmp_name, final_name, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
+                        os.link("payload", final_name, src_dir_fd=stage_fd, dst_dir_fd=parent_fd)
                     except FileExistsError:
                         raise OSError(errno.EEXIST, f"Destination file already exists and overwrite is false: {final_name}")
                     except OSError as e:
                         code_name = errno.errorcode.get(e.errno, str(e.errno))
                         raise OSError(e.errno, f"Host transfer refused: atomic no-replace commit is unavailable ({code_name})")
-                    committed = True
-                    try:
-                        os.unlink(tmp_name, dir_fd=parent_fd)
-                    finally:
-                        tmp_name = None
-                write_json({"ok": True, "sha256": h.hexdigest()})
+                cleanup_private_stage(stage_fd, stage_subdir, None, payload_present)
+                stage_fd = None
+                stage_subdir = None
+                payload_present = False
+                write_json({"ok": True, "sha256": actual_sha, "bytes": written_bytes})
                 break
             elif op == "abort":
-                cleanup_staged(parent_fd, tmp_fd, tmp_name)
+                cleanup_private_stage(stage_fd, stage_subdir, tmp_fd, payload_present)
                 tmp_fd = None
-                tmp_name = None
+                stage_fd = None
+                stage_subdir = None
+                payload_present = False
                 write_json({"ok": True})
                 break
             else:
                 write_json({"ok": False, "error": f"unknown pull op: {op}"})
     finally:
-        if not committed:
-            cleanup_staged(parent_fd, tmp_fd, tmp_name)
-        for fd in (parent_fd, root_fd):
-            if fd is not None:
-                try:
-                    os.close(fd)
-                except OSError:
-                    pass
+        cleanup_private_stage(stage_fd, stage_subdir, tmp_fd, payload_present)
+        if parent_fd is not None:
+            try:
+                os.close(parent_fd)
+            except OSError:
+                pass
 
 def main():
     try:
@@ -336,6 +400,25 @@ export function computeRelativeSegmentsInRoot(
   return segments;
 }
 
+export function validateSha256Hex(sha256: unknown): string {
+  if (typeof sha256 !== "string" || !SHA256_HEX_RE.test(sha256)) {
+    throw new Error("Host transfer refused: peer omitted or sent malformed 64-hex SHA-256 digest");
+  }
+  return sha256.toLowerCase();
+}
+
+export function validateTotalBytes(totalBytes: unknown): number {
+  if (
+    typeof totalBytes !== "number" ||
+    !Number.isInteger(totalBytes) ||
+    totalBytes < 0 ||
+    !Number.isSafeInteger(totalBytes)
+  ) {
+    throw new Error("Host transfer refused: peer sent invalid totalBytes metadata");
+  }
+  return totalBytes;
+}
+
 async function resolvePythonExecutable(override?: string): Promise<string> {
   if (override) {
     return override;
@@ -351,18 +434,73 @@ async function resolvePythonExecutable(override?: string): Promise<string> {
   return "python3";
 }
 
+function defaultPrivateStagingRoot(): string {
+  const uid = process.getuid?.() ?? process.pid;
+  return path.join(os.tmpdir(), `vorteo-node-stage-${uid}`);
+}
+
+async function openAuthorizedRootHandle(authorizedRoot: string): Promise<{
+  realRoot: string;
+  handle: FileHandle;
+  dev: number;
+  ino: number;
+}> {
+  const realRoot = await realpath(authorizedRoot);
+  const handle = await open(realRoot, fsConstants.O_RDONLY | fsConstants.O_DIRECTORY);
+  try {
+    const st = await handle.stat();
+    if (!st.isDirectory()) {
+      throw new Error("Host transfer refused: authorized root is not a directory");
+    }
+    return { realRoot, handle, dev: Number(st.dev), ino: Number(st.ino) };
+  } catch (err) {
+    await handle.close().catch(() => {});
+    throw err;
+  }
+}
+
+async function openPrivateStagingRootHandle(stagingRootDir: string): Promise<{
+  handle: FileHandle;
+  dev: number;
+  ino: number;
+}> {
+  const resolved = path.resolve(stagingRootDir);
+  await mkdir(resolved, { recursive: true, mode: 0o700 });
+  await chmod(resolved, 0o700);
+  const handle = await open(
+    resolved,
+    fsConstants.O_RDONLY | fsConstants.O_DIRECTORY | fsConstants.O_NOFOLLOW,
+  );
+  try {
+    const st = await handle.stat();
+    if (!st.isDirectory()) {
+      throw new Error("Host transfer refused: private staging root is not a directory");
+    }
+    if (process.getuid && st.uid !== process.getuid()) {
+      throw new Error("Host transfer refused: private staging root is not owned by daemon user");
+    }
+    if ((st.mode & 0o077) !== 0) {
+      throw new Error("Host transfer refused: private staging root permissions are not 0700");
+    }
+    return { handle, dev: Number(st.dev), ino: Number(st.ino) };
+  } catch (err) {
+    await handle.close().catch(() => {});
+    throw err;
+  }
+}
+
 class BinaryLineReader {
   private buffer: Buffer = Buffer.alloc(0);
   private ended = false;
   private failure: Error | null = null;
   private waiter: (() => void) | null = null;
 
-  constructor(proc: ChildProcessWithoutNullStreams) {
-    proc.stdout.on("data", (chunk: Buffer) => {
+  constructor(proc: ChildProcess, stdout: Readable) {
+    stdout.on("data", (chunk: Buffer) => {
       this.buffer = this.buffer.length === 0 ? chunk : Buffer.concat([this.buffer, chunk]);
       this.notify();
     });
-    proc.stdout.on("end", () => {
+    stdout.on("end", () => {
       this.ended = true;
       this.notify();
     });
@@ -420,12 +558,9 @@ class BinaryLineReader {
   }
 }
 
-async function writeStreamChunk(
-  proc: ChildProcessWithoutNullStreams,
-  data: Buffer | string,
-): Promise<void> {
+async function writeStreamChunk(stdin: Writable, data: Buffer | string): Promise<void> {
   await new Promise<void>((resolve, reject) => {
-    proc.stdin.write(data, (err) => {
+    stdin.write(data, (err) => {
       if (err) {
         reject(err);
       } else {
@@ -437,24 +572,32 @@ async function writeStreamChunk(
 
 async function spawnRootTransferHelper(
   cfg: Record<string, unknown>,
+  inheritedFds: readonly number[],
   pythonExecutable?: string,
 ): Promise<{
-  proc: ChildProcessWithoutNullStreams;
+  proc: ChildProcess;
+  stdin: Writable;
   reader: BinaryLineReader;
   stderrRef: { text: string };
 }> {
   const python = await resolvePythonExecutable(pythonExecutable);
   const stderrRef = { text: "" };
   const proc = spawn(python, ["-I", "-B", "-c", ROOT_TRANSFER_PYTHON_HELPER, JSON.stringify(cfg)], {
-    stdio: ["pipe", "pipe", "pipe"],
+    stdio: ["pipe", "pipe", "pipe", ...inheritedFds],
   });
+  if (!proc.stdin || !proc.stdout || !proc.stderr) {
+    proc.kill("SIGTERM");
+    throw new Error("Root-bound transfer helper failed to open stdio pipes");
+  }
+  const stdin = proc.stdin;
+  const stdout = proc.stdout;
   proc.stderr.on("data", (chunk: Buffer) => {
     if (stderrRef.text.length < 4096) {
       stderrRef.text += chunk.toString("utf8");
     }
   });
-  const reader = new BinaryLineReader(proc);
-  return { proc, reader, stderrRef };
+  const reader = new BinaryLineReader(proc, stdout);
+  return { proc, stdin, reader, stderrRef };
 }
 
 function formatHelperError(
@@ -478,36 +621,52 @@ export interface RootPushSession {
 export async function openRootPushSession(
   authorizedRoot: string,
   localPath: string,
-  options?: { pythonExecutable?: string },
+  options?: {
+    pythonExecutable?: string;
+    expectedRootIdentityOverride?: { dev: number; ino: number };
+  },
 ): Promise<RootPushSession> {
-  const realRoot = await realpath(authorizedRoot);
-  const segments = computeRelativeSegmentsInRoot(localPath, authorizedRoot, realRoot);
-  const finalPath = path.join(realRoot, ...segments);
-
+  const root = await openAuthorizedRootHandle(authorizedRoot);
   let helper: Awaited<ReturnType<typeof spawnRootTransferHelper>>;
+  let finalPath: string;
   try {
+    const segments = computeRelativeSegmentsInRoot(localPath, authorizedRoot, root.realRoot);
+    finalPath = path.join(root.realRoot, ...segments);
+    const expected = options?.expectedRootIdentityOverride ?? { dev: root.dev, ino: root.ino };
     helper = await spawnRootTransferHelper(
-      { mode: "push", root: realRoot, segments },
+      {
+        mode: "push",
+        segments,
+        expectedRootDev: expected.dev,
+        expectedRootIno: expected.ino,
+      },
+      [root.handle.fd],
       options?.pythonExecutable,
     );
   } catch (err) {
+    await root.handle.close().catch(() => {});
+    if (err instanceof Error && err.message.includes("outside the authorized workspace root")) {
+      throw err;
+    }
     throw new Error("Host transfer refused: root-bound POSIX dir_fd helper is unavailable", {
       cause: err,
     });
+  } finally {
+    await root.handle.close().catch(() => {});
   }
 
-  const { proc, reader, stderrRef } = helper;
+  const { proc, stdin, reader, stderrRef } = helper;
   let closed = false;
   const close = async () => {
     if (closed) return;
     closed = true;
     try {
-      await writeStreamChunk(proc, `${JSON.stringify({ op: "close" })}\n`);
+      await writeStreamChunk(stdin, `${JSON.stringify({ op: "close" })}\n`);
       await reader.readJsonLine().catch(() => {});
     } catch {
       // ignore on shutdown
     }
-    proc.stdin.end();
+    stdin.end();
     proc.kill("SIGTERM");
   };
 
@@ -526,7 +685,7 @@ export async function openRootPushSession(
       sha256: init.sha256,
       finalPath,
       readChunk: async (offset: number, length: number) => {
-        await writeStreamChunk(proc, `${JSON.stringify({ op: "read", offset, length })}\n`);
+        await writeStreamChunk(stdin, `${JSON.stringify({ op: "read", offset, length })}\n`);
         const hdr = await reader.readJsonLine<{ ok: boolean; error?: string; len?: number }>();
         if (!hdr.ok || hdr.len === undefined) {
           throw formatHelperError(hdr, stderrRef.text, "Host transfer push chunk read failed");
@@ -543,9 +702,12 @@ export async function openRootPushSession(
 
 export interface RootPullSession {
   finalPath: string;
-  stage: () => Promise<{ tmpName: string; parentDev: number; parentIno: number }>;
+  stage: () => Promise<{ stageSubdir: string; parentDev: number; parentIno: number }>;
   writeChunk: (chunk: Buffer) => Promise<void>;
-  commit: (expectedSha256?: string) => Promise<{ sha256: string }>;
+  commit: (
+    expectedBytes: number,
+    expectedSha256: string,
+  ) => Promise<{ sha256: string; bytes: number }>;
   abort: () => Promise<void>;
 }
 
@@ -554,46 +716,67 @@ export async function openRootPullSession(
   localPath: string,
   options: {
     allowOverwrite: boolean;
+    privateStagingRoot?: string;
     pythonExecutable?: string;
     simulateLinkErrorCode?: string;
+    simulateCrossDevice?: boolean;
+    expectedRootIdentityOverride?: { dev: number; ino: number };
   },
 ): Promise<RootPullSession> {
-  const realRoot = await realpath(authorizedRoot);
-  const segments = computeRelativeSegmentsInRoot(localPath, authorizedRoot, realRoot);
-  const finalPath = path.join(realRoot, ...segments);
-
+  const root = await openAuthorizedRootHandle(authorizedRoot);
+  const stagingRootDir = options.privateStagingRoot ?? defaultPrivateStagingRoot();
+  let stageRoot: Awaited<ReturnType<typeof openPrivateStagingRootHandle>> | null = null;
   let helper: Awaited<ReturnType<typeof spawnRootTransferHelper>>;
+  let finalPath: string;
+
   try {
+    const segments = computeRelativeSegmentsInRoot(localPath, authorizedRoot, root.realRoot);
+    finalPath = path.join(root.realRoot, ...segments);
+    stageRoot = await openPrivateStagingRootHandle(stagingRootDir);
+    const expectedRoot = options.expectedRootIdentityOverride ?? { dev: root.dev, ino: root.ino };
     helper = await spawnRootTransferHelper(
       {
         mode: "pull",
-        root: realRoot,
         segments,
         allowOverwrite: options.allowOverwrite,
+        expectedRootDev: expectedRoot.dev,
+        expectedRootIno: expectedRoot.ino,
+        expectedStageDev: stageRoot.dev,
+        expectedStageIno: stageRoot.ino,
         ...(options.simulateLinkErrorCode
           ? { simulateLinkErrorCode: options.simulateLinkErrorCode }
           : {}),
+        ...(options.simulateCrossDevice ? { simulateCrossDevice: true } : {}),
       },
+      [root.handle.fd, stageRoot.handle.fd],
       options.pythonExecutable,
     );
   } catch (err) {
+    await root.handle.close().catch(() => {});
+    await stageRoot?.handle.close().catch(() => {});
+    if (err instanceof Error && err.message.startsWith("Host transfer refused:")) {
+      throw err;
+    }
     throw new Error("Host transfer refused: root-bound POSIX dir_fd helper is unavailable", {
       cause: err,
     });
+  } finally {
+    await root.handle.close().catch(() => {});
+    await stageRoot?.handle.close().catch(() => {});
   }
 
-  const { proc, reader, stderrRef } = helper;
+  const { proc, stdin, reader, stderrRef } = helper;
   let finished = false;
   const abort = async () => {
     if (finished) return;
     finished = true;
     try {
-      await writeStreamChunk(proc, `${JSON.stringify({ op: "abort" })}\n`);
+      await writeStreamChunk(stdin, `${JSON.stringify({ op: "abort" })}\n`);
       await reader.readJsonLine().catch(() => {});
     } catch {
-      // helper cleans up staged temp file in its finally block on EOF/exit
+      // helper cleans up private staging in finally on EOF/exit
     }
-    proc.stdin.end();
+    stdin.end();
     proc.kill("SIGTERM");
   };
 
@@ -610,42 +793,54 @@ export async function openRootPullSession(
   return {
     finalPath,
     stage: async () => {
-      await writeStreamChunk(proc, `${JSON.stringify({ op: "stage" })}\n`);
+      await writeStreamChunk(stdin, `${JSON.stringify({ op: "stage" })}\n`);
       const res = await reader.readJsonLine<{
         ok: boolean;
         error?: string;
-        tmpName?: string;
+        stageSubdir?: string;
         parentDev?: number;
         parentIno?: number;
       }>();
-      if (!res.ok || !res.tmpName || res.parentDev === undefined || res.parentIno === undefined) {
+      if (
+        !res.ok ||
+        !res.stageSubdir ||
+        res.parentDev === undefined ||
+        res.parentIno === undefined
+      ) {
         throw formatHelperError(res, stderrRef.text, "Host transfer pull staging failed");
       }
-      return { tmpName: res.tmpName, parentDev: res.parentDev, parentIno: res.parentIno };
+      return { stageSubdir: res.stageSubdir, parentDev: res.parentDev, parentIno: res.parentIno };
     },
     writeChunk: async (chunk: Buffer) => {
-      await writeStreamChunk(proc, `${JSON.stringify({ op: "write", len: chunk.length })}\n`);
+      await writeStreamChunk(stdin, `${JSON.stringify({ op: "write", len: chunk.length })}\n`);
       if (chunk.length > 0) {
-        await writeStreamChunk(proc, chunk);
+        await writeStreamChunk(stdin, chunk);
       }
       const res = await reader.readJsonLine<{ ok: boolean; error?: string }>();
       if (!res.ok) {
         throw formatHelperError(res, stderrRef.text, "Host transfer pull write failed");
       }
     },
-    commit: async (expectedSha256?: string) => {
+    commit: async (expectedBytes: number, expectedSha256: string) => {
+      const validBytes = validateTotalBytes(expectedBytes);
+      const validSha = validateSha256Hex(expectedSha256);
       await writeStreamChunk(
-        proc,
-        `${JSON.stringify({ op: "commit", ...(expectedSha256 ? { expectedSha256 } : {}) })}\n`,
+        stdin,
+        `${JSON.stringify({ op: "commit", expectedBytes: validBytes, expectedSha256: validSha })}\n`,
       );
-      const res = await reader.readJsonLine<{ ok: boolean; error?: string; sha256?: string }>();
+      const res = await reader.readJsonLine<{
+        ok: boolean;
+        error?: string;
+        sha256?: string;
+        bytes?: number;
+      }>();
       finished = true;
-      proc.stdin.end();
-      if (!res.ok || !res.sha256) {
+      stdin.end();
+      if (!res.ok || !res.sha256 || res.bytes === undefined) {
         proc.kill("SIGTERM");
         throw formatHelperError(res, stderrRef.text, "Host transfer pull commit failed");
       }
-      return { sha256: res.sha256 };
+      return { sha256: res.sha256, bytes: res.bytes };
     },
     abort,
   };

@@ -19,6 +19,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   NodeMtlsClient,
   openRootPullSession,
+  openRootPushSession,
   parseNodeTarget,
   verifyPinnedPeerCertificate,
 } from "./client.js";
@@ -570,21 +571,26 @@ describe("Execution Node security hardening", () => {
         readFile(path.join(outsideParent, "should-not-create", "clip.bin")),
       ).rejects.toThrow();
 
-      // Root-bound pull fails closed when atomic no-replace link is unsupported (ENOSYS) and cleans up temp file
+      // Root-bound pull fails closed when atomic no-replace link is unsupported (ENOSYS) and cleans up private stage
       const noReplaceDir = path.join(tmp, "nested", "noreplace");
+      const customStageRoot = path.join(tmp, "private-stage-enosys");
       await mkdir(noReplaceDir, { recursive: true });
       const targetNoReplace = path.join(noReplaceDir, "fresh.bin");
+      const stageBytes = Buffer.from("new-content", "utf8");
+      const stageSha = createHash("sha256").update(stageBytes).digest("hex");
       const enosysSession = await openRootPullSession(path.join(tmp, "nested"), targetNoReplace, {
         allowOverwrite: false,
+        privateStagingRoot: customStageRoot,
         simulateLinkErrorCode: "ENOSYS",
       });
       await enosysSession.stage();
-      await enosysSession.writeChunk(Buffer.from("new-content", "utf8"));
-      await expect(enosysSession.commit()).rejects.toThrow(
+      await enosysSession.writeChunk(stageBytes);
+      await expect(enosysSession.commit(stageBytes.length, stageSha)).rejects.toThrow(
         /atomic no-replace commit is unavailable/i,
       );
       await expect(readFile(targetNoReplace)).rejects.toThrow();
       expect(await readdir(noReplaceDir)).toEqual([]);
+      expect(await readdir(customStageRoot)).toEqual([]);
 
       // Fails closed when root-bound POSIX dir_fd helper is unavailable
       await expect(
@@ -593,6 +599,31 @@ describe("Execution Node security hardening", () => {
           pythonExecutable: "/nonexistent/vorteo-missing-python3",
         }),
       ).rejects.toThrow(/root-bound POSIX dir_fd helper|ENOENT/i);
+
+      // Fails closed when inherited authorized root identity (dev/ino) does not match trusted handle
+      await expect(
+        openRootPullSession(path.join(tmp, "nested"), targetNoReplace, {
+          allowOverwrite: true,
+          privateStagingRoot: customStageRoot,
+          expectedRootIdentityOverride: { dev: 1, ino: 999_999_999 },
+        }),
+      ).rejects.toThrow(/inherited authorized root identity mismatch/i);
+      await expect(
+        openRootPushSession(path.join(tmp, "nested"), nestedTarget, {
+          expectedRootIdentityOverride: { dev: 1, ino: 999_999_999 },
+        }),
+      ).rejects.toThrow(/inherited authorized root identity mismatch/i);
+
+      // Fails closed on cross-filesystem private staging mismatch without creating destination
+      const xdevSession = await openRootPullSession(path.join(tmp, "nested"), targetNoReplace, {
+        allowOverwrite: true,
+        privateStagingRoot: customStageRoot,
+        simulateCrossDevice: true,
+      });
+      await expect(xdevSession.stage()).rejects.toThrow(/different filesystem/i);
+      await xdevSession.abort();
+      expect(await readdir(noReplaceDir)).toEqual([]);
+      expect(await readdir(customStageRoot)).toEqual([]);
 
       // Public node_transfer entry point preserves in-workspace final symlink and rejects push & pull
       const workspaceDir = path.join(tmp, "ws-e2e");
@@ -744,20 +775,25 @@ describe("Execution Node security hardening", () => {
         overwrite: false,
       });
       await chunkReached;
+      // While staged mid-pull, ZERO temp files appear inside the workspace directory (staging is private outside workspace!)
+      const privateStageDir = path.join(home, "node-transfer-stage");
+      expect(await readdir(liveSub)).toEqual([]);
+      expect((await readdir(privateStageDir)).length).toBe(1);
       // Swap workspace/sub -> outsideDir symlink AFTER stage() pinned parent_fd!
       await rename(liveSub, movedSub);
       await symlink(outsideDir, liveSub);
       srv.releaseChunk();
       await pullPromise;
 
-      // File committed strictly into original movedSub inode; outsideDir completely untouched!
+      // File committed strictly into original movedSub inode; outsideDir untouched; private staging clean!
       expect(await readFile(path.join(movedSub, "pinned.bin"), "utf8")).toBe(
         "root-bound-4k-master-bytes",
       );
       expect(await readdir(movedSub)).toEqual(["pinned.bin"]);
       expect(await readdir(outsideDir)).toEqual([]);
+      expect(await readdir(privateStageDir)).toEqual([]);
 
-      // 3. Concurrent directory swap mid-pull + checksum failure: cleanup unlinks strictly in original dir_fd!
+      // 3. Concurrent directory swap mid-pull + checksum failure: private stage cleaned up, workspace & outside untouched!
       srv.setCorrupt(true);
       const liveSub2 = path.join(workspaceDir, "sub2");
       const movedSub2 = path.join(workspaceDir, "sub2-moved");
@@ -777,12 +813,87 @@ describe("Execution Node security hardening", () => {
       srv.releaseChunk();
       await expect(corruptPullPromise).rejects.toThrow(/SHA-256 mismatch/i);
 
-      // Staged .vorteo-part-* file cleaned up strictly from movedSub2; outsideDir untouched!
+      // Private staging cleaned up; movedSub2 empty; outsideDir untouched!
       expect(await readdir(movedSub2)).toEqual([]);
+      expect(await readdir(privateStageDir)).toEqual([]);
       expect(await readdir(outsideDir)).toEqual(["decoy.txt"]);
       expect(await readFile(path.join(outsideDir, "decoy.txt"), "utf8")).toBe("keep-outside");
     } finally {
       await srv.close();
+    }
+  });
+
+  it("rejects malformed transfer metadata, omitted sha256, early EOF, and oversized streams before publishing", async () => {
+    const nodeIdentity = generateSelfSignedEcdsaCert("malformed-node");
+    const hostIdentity = generateSelfSignedEcdsaCert("malformed-host");
+    const validSha = createHash("sha256").update("abcdef").digest("hex");
+    let initResponse: Record<string, unknown> = {};
+    let chunkBody = Buffer.alloc(0);
+
+    const srv = https.createServer(
+      { cert: nodeIdentity.certPem, key: nodeIdentity.keyPem, minVersion: "TLSv1.3" },
+      (req, res) => {
+        if (req.url === "/v1/transfer/init") {
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify(initResponse));
+          return;
+        }
+        res.writeHead(200, { "Content-Type": "application/octet-stream" });
+        res.end(chunkBody);
+      },
+    );
+    await new Promise<void>((resolve) => srv.listen(0, "127.0.0.1", resolve));
+    const { port } = srv.address() as AddressInfo;
+
+    const tmp = await makeTempDir("vorteo-malformed-xfer-");
+    const ws = path.join(tmp, "ws");
+    const stageRoot = path.join(tmp, "stage");
+    await mkdir(ws, { recursive: true });
+    const client = new NodeMtlsClient(hostIdentity, stageRoot);
+    const target = { endpoint: `127.0.0.1:${port}`, expectedFingerprint: nodeIdentity.fingerprint };
+    const dest = path.join(ws, "out.bin");
+
+    try {
+      // 1. Omitted sha256
+      initResponse = { transferId: "t1", totalBytes: 6 };
+      await expect(
+        client.pullFile(target, "/work/a", dest, {}, { overwrite: false, authorizedRoot: ws }),
+      ).rejects.toThrow(/SHA-256/i);
+      expect(await readdir(ws)).toEqual([]);
+
+      // 2. Malformed sha256
+      initResponse = { transferId: "t2", totalBytes: 6, sha256: "not-a-valid-sha" };
+      await expect(
+        client.pullFile(target, "/work/a", dest, {}, { overwrite: false, authorizedRoot: ws }),
+      ).rejects.toThrow(/SHA-256/i);
+      expect(await readdir(ws)).toEqual([]);
+
+      // 3. Invalid negative totalBytes
+      initResponse = { transferId: "t3", totalBytes: -5, sha256: validSha };
+      await expect(
+        client.pullFile(target, "/work/a", dest, {}, { overwrite: false, authorizedRoot: ws }),
+      ).rejects.toThrow(/totalBytes/i);
+      expect(await readdir(ws)).toEqual([]);
+
+      // 4. Early EOF (0-byte chunk before declared totalBytes)
+      initResponse = { transferId: "t4", totalBytes: 6, sha256: validSha };
+      chunkBody = Buffer.alloc(0);
+      await expect(
+        client.pullFile(target, "/work/a", dest, {}, { overwrite: false, authorizedRoot: ws }),
+      ).rejects.toThrow(/terminated early/i);
+      expect(await readdir(ws)).toEqual([]);
+      expect(await readdir(stageRoot)).toEqual([]);
+
+      // 5. Oversized stream (chunk exceeds declared totalBytes)
+      initResponse = { transferId: "t5", totalBytes: 6, sha256: validSha };
+      chunkBody = Buffer.from("0123456789", "utf8");
+      await expect(
+        client.pullFile(target, "/work/a", dest, {}, { overwrite: false, authorizedRoot: ws }),
+      ).rejects.toThrow(/exceeded declared totalBytes/i);
+      expect(await readdir(ws)).toEqual([]);
+      expect(await readdir(stageRoot)).toEqual([]);
+    } finally {
+      await new Promise<void>((resolve) => srv.close(() => resolve()));
     }
   });
 
