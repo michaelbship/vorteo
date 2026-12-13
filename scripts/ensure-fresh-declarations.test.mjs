@@ -9,8 +9,8 @@ afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
-/** A repository with every source and output folder, stamped at `stampedAt` seconds. */
-function fixture(stampedAt) {
+/** A repository with every source, required output, and stamp folder stamped at `stampedAt` seconds. */
+function fixture(stampedAt, outputMtime = stampedAt) {
   const root = mkdtempSync(path.join(tmpdir(), "fresh-declarations-"));
   roots.push(root);
   for (const target of TARGETS) {
@@ -19,6 +19,13 @@ function fixture(stampedAt) {
       const file = path.join(root, source, "index.ts");
       writeFileSync(file, "export {};\n");
       utimesSync(file, 100, 100);
+    }
+    for (const relOutput of target.requiredOutputs ?? []) {
+      if (outputMtime === null || outputMtime === undefined) continue;
+      const outputPath = path.join(root, relOutput);
+      mkdirSync(path.dirname(outputPath), { recursive: true });
+      writeFileSync(outputPath, "export {};\n");
+      utimesSync(outputPath, outputMtime, outputMtime);
     }
     mkdirSync(path.join(root, target.stamp), { recursive: true });
     if (stampedAt !== undefined) {
@@ -30,13 +37,13 @@ function fixture(stampedAt) {
   return root;
 }
 
-const touch = (root, source) => {
+const touch = (root, source, at = 500) => {
   const file = path.join(root, source, "changed.ts");
   writeFileSync(file, "export const changed = 1;\n");
-  utimesSync(file, 500, 500);
+  utimesSync(file, at, at);
 };
 
-test("nothing is rebuilt when every build is newer than its sources", () => {
+test("nothing is rebuilt when every build and required generated output is newer than its sources", () => {
   const root = fixture(200);
   const runs = [];
   expect(ensureFreshDeclarations(root, (script) => runs.push(script))).toEqual([]);
@@ -54,17 +61,44 @@ test("a changed client or relay source rebuilds the client chain once", () => {
   expect(staleTargets(root)).toEqual([]);
 });
 
-test("a changed protocol source rebuilds through the client, which covers protocol", () => {
+test("a changed protocol source rebuilds through client and plugin, covering protocol", () => {
   const root = fixture(200);
   touch(root, "packages/protocol/src");
-  expect(staleTargets(root)).toEqual(["protocol", "client"]);
+  expect(staleTargets(root)).toEqual(["protocol", "client", "plugin"]);
   const runs = [];
-  ensureFreshDeclarations(root, (script) => runs.push(script));
-  expect(runs).toEqual(["build:client"]);
+  ensureFreshDeclarations(root, (script) => {
+    runs.push(script);
+    if (script === "build:client" || script === "build:protocol") {
+      for (const relOutput of TARGETS[0].requiredOutputs ?? []) {
+        const outputPath = path.join(root, relOutput);
+        mkdirSync(path.dirname(outputPath), { recursive: true });
+        writeFileSync(outputPath, "export {};\n");
+      }
+    }
+  });
+  expect(runs).toEqual(["build:client", "build:plugin"]);
+  expect(staleTargets(root)).toEqual([]);
+});
+
+test("a stale or missing generated AOT validator marks protocol stale even when the stamp is newer", () => {
+  const missingOutputRoot = fixture(200, null);
+  expect(staleTargets(missingOutputRoot)).toEqual(["protocol"]);
+
+  const staleOutputRoot = fixture(600, 50);
+  expect(staleTargets(staleOutputRoot)).toEqual(["protocol"]);
+});
+
+test("a changed plugin source rebuilds only plugin", () => {
+  const root = fixture(200);
+  touch(root, "packages/plugin/src");
+  expect(staleTargets(root)).toEqual(["plugin"]);
+  const runs = [];
+  expect(ensureFreshDeclarations(root, (script) => runs.push(script))).toEqual(["plugin"]);
+  expect(runs).toEqual(["build:plugin"]);
   expect(staleTargets(root)).toEqual([]);
 });
 
 test("a missing stamp counts as stale", () => {
   const root = fixture(undefined);
-  expect(staleTargets(root)).toEqual(["protocol", "client"]);
+  expect(staleTargets(root)).toEqual(["protocol", "client", "plugin"]);
 });
