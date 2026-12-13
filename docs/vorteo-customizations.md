@@ -1,5 +1,7 @@
 # Vorteo customizations beyond Paseo
 
+Maintenance review (2026-12-13): Restores the fork menu on failed assistant turns with no provider message ID (`assistant-fork-menu.spec.ts:42`) while preserving `#828`'s separation of reply timing/model metadata from trailing and interleaved error notices. No protocol or documentation changes.
+
 Maintenance review (2026-12-13): Refreshed the public beta preparation with the shared-instructions browser correction, exact instruction review, and message timing and reply-model updates. The offline recovery and model review changes remain included.
 
 Maintenance review (2026-12-13): Resolves merge conflicts with current `main` across protocol, server, and app timeline reducers without altering behavior or documentation.

@@ -1,8 +1,18 @@
 # Vorteo changelog
 
+## 26.12.1301 - 2026-12-13
+
+You can review model changes, inspect proposed instructions, and finish a Host upgrade while Dev is offline.
+
+### Fixes
+
+- Copy and Fork chat remain available when a reply contains only an error. The footer leaves timing and model details blank when the daemon has none.
+
 ## 26.12.1300 - 2026-12-13
 
-Review newly discovered models before updating conversations. Installation updates can now finish on the Host while Dev is offline and catch Dev up when it is reachable and idle. - Source upgrades can install a reviewed main commit over a tracked Host build when Git verifies preservation of installed changes. Installation status reports both the running and reviewed commits, including when Dev fails after the Host installs successfully. After rollback, status reports public provenance only when an earlier verified upgrade identifies the restored commit. Review the exact text of proposed instruction changes and retain message times and reply models when older history loads.
+Review newly discovered models before updating conversations. Installation updates can now finish on the Host while Dev is offline and catch Dev up when it is reachable and idle.
+
+- Source upgrades can install a reviewed main commit over a tracked Host build when Git verifies preservation of installed changes. Installation status reports both the running and reviewed commits, including when Dev fails after the Host installs successfully. After rollback, status reports public provenance only when an earlier verified upgrade identifies the restored commit. Review the exact text of proposed instruction changes and retain message times and reply models when older history loads.
 
 ### Fixes
 
