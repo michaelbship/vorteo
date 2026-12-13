@@ -16,7 +16,7 @@ import {
   readingFromProviderUsage,
   UsageLimitResumeService,
 } from "./agent/usage-limit/resume-service.js";
-import { usageForLaunchModel } from "./agent/account-pool/model-windows.js";
+import { usageForClaudeRetry, usageForLaunchModel } from "./agent/account-pool/model-windows.js";
 import {
   createConfiguredBootstrapReview,
   deferBootstrapReview,
@@ -2179,16 +2179,22 @@ export async function createPaseoDaemon(
     logger,
     autoResumeEnabled: (provider) =>
       daemonConfigStore.get().providers?.[provider]?.autoResumeAfterUsageLimit !== false,
-    readUsage: async (provider, model) => {
+    readUsage: async (provider, model, claudeModelFamily) => {
       const usage = await providerUsageService.listUsage({ forceRefresh: true });
       const entry = usage.providers.find((candidate) => candidate.providerId === provider);
-      const scoped = entry
-        ? usageForLaunchModel(entry, agentManager.resolveProviderType(provider), model)
-        : undefined;
+      const providerType = agentManager.resolveProviderType(provider);
+      if (!entry) return readingFromProviderUsage(undefined, Date.now());
+      // A teammate can inherit the stop from another family on the same Claude account.
+      const scoped =
+        providerType === "claude"
+          ? usageForClaudeRetry(entry, model, claudeModelFamily)
+          : usageForLaunchModel(entry, providerType, model);
       return readingFromProviderUsage(scoped, Date.now());
     },
     onProviderRecovered: (provider, model) => {
-      accountQuotaGate.clearLiveStop(provider, model, { recordCompletion: true });
+      if (agentManager.resolveProviderType(provider) !== "claude") {
+        accountQuotaGate.clearLiveStop(provider, model, { recordCompletion: true });
+      }
       providerUsageService.invalidate(provider);
       void accountQuotaGate.recheckWaitingAgents(provider);
       notifyScheduleQuotaRecovered?.(provider);

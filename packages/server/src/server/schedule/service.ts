@@ -1,3 +1,4 @@
+import { quotaModelForThread } from "../agent/account-pool/model-windows.js";
 import { formatSystemNotificationPrompt } from "../agent/agent-messages/index.js";
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
@@ -1546,7 +1547,7 @@ export class ScheduleService {
       // Let deleted or archived targets proceed to executeSchedule so ScheduleTargetGoneError completes them.
       if (!record || record.archivedAt) return true;
       provider = record.provider;
-      model = record.config?.model ?? null;
+      model = quotaModelForThread(record) ?? null;
       targetAgentId = record.id;
     } else if (schedule.target.type === "new-agent") {
       provider = schedule.target.config.provider;
@@ -1630,7 +1631,7 @@ export class ScheduleService {
       if (this.agentManager.hasInFlightRun(agent.id)) {
         throw new Error(`Agent ${agent.id} already has an active run`);
       }
-      await this.assertAccountHasRoom(agent.id, agent.provider, agent.config.model);
+      await this.assertAccountHasRoom(agent.id, agent.provider, quotaModelForThread(agent));
       await startAgentRun(this.agentManager, agent.id, wrappedPrompt, this.logger, {
         replaceRunning: true,
         activeTurnBehavior: "steer",

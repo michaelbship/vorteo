@@ -4584,6 +4584,33 @@ describe("ClaudeAgentSession context window usage", () => {
     );
   });
 
+  test.each([
+    { window: "seven_day_overage_included", family: "fable" },
+    { window: "seven_day_opus", family: undefined },
+    { window: "five_hour", family: undefined },
+  ])(
+    "a Fable limit translates model-family scope with window $window",
+    async ({ window, family }) => {
+      const session = await createSessionForTest();
+      const text = "You've hit your Fable limit · resets Dec 10 at 6am (America/Los_Angeles)";
+      await session.translateMessageToEvents({
+        type: "rate_limit_event",
+        rate_limit_info: {
+          status: "rejected",
+          resetsAt: 1_792_000_000,
+          rateLimitType: window,
+        },
+        uuid: "rate-limit-fable",
+        session_id: "session-1",
+      } as unknown as SDKMessage);
+      const events = await session.translateMessageToEvents(limitResult({ result: text }));
+
+      const failed = events.find((event) => event.type === "turn_failed");
+      expect(failed).toMatchObject({ code: "quota_exhausted", usageLimit: { window } });
+      expect(failed?.usageLimit?.claudeModelFamily).toBe(family);
+    },
+  );
+
   test("an assistant rate-limit error alone stops the turn even when the result reports success", async () => {
     const session = await createSessionForTest();
 

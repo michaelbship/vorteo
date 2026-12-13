@@ -1,3 +1,4 @@
+import { ClaudeModelFamilySchema, type ClaudeModelFamily } from "@getpaseo/protocol/usage-limit";
 import type { UsageLimitReport } from "../../agent-sdk-types.js";
 
 /** Which Claude allowance a limit message named, when it named one. */
@@ -8,11 +9,14 @@ export interface ClaudeLimitObservation {
   window: ClaudeLimitWindow | null;
   resetsAt: string | null;
   observedAt: string;
+  /** The model family the limit named; the account's other families were not limited. */
+  claudeModelFamily?: ClaudeModelFamily;
 }
 
 interface ParsedLimitMessage {
   window: ClaudeLimitWindow | null;
   resetsAt: string | null;
+  claudeModelFamily?: ClaudeModelFamily;
 }
 
 /** The parts of a failed turn that describe a usage-limit stop. */
@@ -42,6 +46,34 @@ function windowFromText(text: string): ClaudeLimitWindow | null {
   if (/\bweekly\b/i.test(text)) return "weekly";
   if (/\b(session|5-hour|five-hour)\b/i.test(text)) return "session";
   return null;
+}
+
+// "You've hit your Fable limit". A real Fable stop reported `seven_day_overage_included`, a
+// window that names no family, so the message is the only place the family appears.
+const FAMILY_PATTERN = /\bhit your\s+(?<family>[a-z]+)\s+limit\b/i;
+
+function familyOf(name: string | undefined): ClaudeModelFamily | undefined {
+  const parsed = ClaudeModelFamilySchema.safeParse(name?.toLowerCase());
+  return parsed.success ? parsed.data : undefined;
+}
+
+/**
+ * The Claude model family a usage limit names: from the rate-limit type, such as
+ * `seven_day_opus`, or from the message. Missing or conflicting hints leave the scope account-wide.
+ */
+export function claudeLimitFamily(
+  text: string,
+  window: string | undefined,
+  reportedFamily?: ClaudeModelFamily,
+): ClaudeModelFamily | undefined {
+  // Explicit shared windows constrain every model even when the result also names a family.
+  if (window === "five_hour" || window === "seven_day") return undefined;
+  const windowFamily = familyOf(/^seven_day_([a-z]+)$/.exec(window ?? "")?.[1]);
+  const messageFamily = familyOf(FAMILY_PATTERN.exec(text)?.groups?.family);
+  if (windowFamily && messageFamily && windowFamily !== messageFamily) return undefined;
+  const family = windowFamily ?? messageFamily;
+  if (family && reportedFamily && family !== reportedFamily) return undefined;
+  return family ?? reportedFamily;
 }
 
 /** SDK rate-limit types: `five_hour`, `seven_day`, `seven_day_opus` and similar. */
@@ -140,7 +172,17 @@ function resetFromText(text: string, nowMs: number): string | null {
  */
 export function parseClaudeLimitMessage(text: string, nowMs: number): ParsedLimitMessage | null {
   if (!LIMIT_PATTERN.test(text)) return null;
-  return { window: windowFromText(text), resetsAt: resetFromText(text, nowMs) };
+  const claudeModelFamily = claudeLimitFamily(text, undefined);
+  return {
+    window: windowFromText(text),
+    resetsAt: resetFromText(text, nowMs),
+    ...(claudeModelFamily ? { claudeModelFamily } : {}),
+  };
+}
+
+/** Whether the SDK's own report says anything about the limit. */
+function hasReportedLimit(report: UsageLimitReport | undefined): boolean {
+  return Boolean(report?.resetsAt || report?.window || report?.claudeModelFamily);
 }
 
 export type ClaudeLimitObservationReader = Pick<ClaudeLimitObservations, "read">;
@@ -159,15 +201,20 @@ export class ClaudeLimitObservations {
     const nowMs = this.now();
     const parsed = parseClaudeLimitMessage(stop.error, nowMs);
     const report = stop.usageLimit;
-    const reported = Boolean(report?.resetsAt || report?.window);
-    if (!parsed && !reported) return false;
+    if (!parsed && !hasReportedLimit(report)) return false;
     // The SDK's own reset time is exact; the message's is read from a clock time.
     const reportedReset =
       report?.resetsAt && Date.parse(report.resetsAt) > nowMs ? report.resetsAt : null;
+    const claudeModelFamily = claudeLimitFamily(
+      stop.error,
+      report?.window,
+      report?.claudeModelFamily,
+    );
     this.latest.set(providerId, {
       window: windowFromReport(report?.window) ?? parsed?.window ?? null,
       resetsAt: reportedReset ?? parsed?.resetsAt ?? null,
       observedAt: new Date(nowMs).toISOString(),
+      ...(claudeModelFamily ? { claudeModelFamily } : {}),
     });
     return true;
   }

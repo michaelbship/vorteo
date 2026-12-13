@@ -145,7 +145,6 @@ import {
   type ImportedTimelineEntry,
   type ImportableProviderSession,
   type ListImportableSessionsOptions,
-  type UsageLimitReport,
 } from "./agent-sdk-types.js";
 import type { AgentUsageLimitResumeAction, UsageLimitHold } from "@getpaseo/protocol/usage-limit";
 import {
@@ -153,6 +152,7 @@ import {
   USAGE_LIMIT_UNKNOWN_RESET_MS,
   type AccountQuotaCheck,
 } from "./usage-limit/account-quota-gate.js";
+import { claudeModelFamily, quotaModelForThread } from "./account-pool/model-windows.js";
 import { usageLimitContinuationText } from "./usage-limit/resume-service.js";
 import { buildArchivedAgentRecord, type ArchivedStoredAgentRecord } from "./agent-archive.js";
 import {
@@ -1550,16 +1550,25 @@ export class AgentManager {
     });
   }
 
+  private usageLimitModel(
+    agent: Pick<ManagedAgent | StoredAgentRecord, "provider" | "config" | "runtimeInfo">,
+  ): string | undefined {
+    return quotaModelForThread(agent, this.resolveProviderType(agent.provider));
+  }
+
   /** Records a provider-reported usage stop so the thread can continue after the reset. */
   private holdForUsageLimit(
     agent: ManagedAgent,
-    report: Pick<UsageLimitReport, "resetsAt" | "window"> | undefined,
+    report:
+      | Partial<Pick<UsageLimitHold, "stoppedAt" | "resetsAt" | "window" | "claudeModelFamily">>
+      | undefined,
   ): void {
     const previous = agent.config.usageLimitHold;
     agent.config.usageLimitHold = {
-      stoppedAt: new Date(this.now()).toISOString(),
+      stoppedAt: report?.stoppedAt ?? new Date(this.now()).toISOString(),
       ...(report?.resetsAt ? { resetsAt: report.resetsAt } : {}),
       ...(report?.window ? { window: report.window } : {}),
+      ...(report?.claudeModelFamily ? { claudeModelFamily: report.claudeModelFamily } : {}),
       // A stop right after an automatic continuation counts against the retry limit.
       attempts: previous?.releasedAt ? previous.attempts : 0,
       ...(previous?.optOut ? { optOut: true } : {}),
@@ -1632,6 +1641,11 @@ export class AgentManager {
     // Stamp releasedAt and recover error lifecycle before waking queued work so queue admission
     // immediately sees the released hold and idle runtime.
     const updatedHold = await this.stampReleasedUsageLimitHold(agentId, releasedAt, options.manual);
+    if (!updatedHold) return null;
+    // Resume now overrides admission for this thread without clearing another thread's stop.
+    if (options.manual && this.resolveProviderType(record.provider) === "claude") {
+      this.manualQuotaOverrideAgents.add(agentId);
+    }
     const previousError = this.clearHeldAgentErrorLifecycle(agentId);
     // The stable operation keeps a retried release from queueing twice.
     let outcome: "queued" | "existing" | "paused";
@@ -1661,7 +1675,7 @@ export class AgentManager {
     if (record.config?.quotaPausedAt || this.agents.get(agentId)?.config.quotaPausedAt) {
       await this.releaseQuotaTeam(agentId);
     }
-    if (manual) {
+    if (manual && this.resolveProviderType(record.provider) !== "claude") {
       this.manualQuotaOverrideAgents.add(agentId);
       this.accountQuotaGate?.clearLiveStop(record.provider, record.config?.model);
     }
@@ -1759,7 +1773,7 @@ export class AgentManager {
       const hold = live ? live.config.usageLimitHold : record.config?.usageLimitHold;
       if (!hold || hold.releasedAt) continue;
       result.push({
-        model: (live ? live.config.model : record.config?.model) ?? undefined,
+        model: this.usageLimitModel(live ?? record),
         hold,
       });
     }
@@ -1767,7 +1781,7 @@ export class AgentManager {
       if (live.provider !== provider || seen.has(live.id)) continue;
       const hold = live.config.usageLimitHold;
       if (!hold || hold.releasedAt) continue;
-      result.push({ model: live.config.model ?? undefined, hold });
+      result.push({ model: this.usageLimitModel(live), hold });
     }
     return result;
   }
@@ -1832,11 +1846,11 @@ export class AgentManager {
       this.registry?.getLoadedRecord(agentId) ??
       (live ? undefined : await this.registry?.get(agentId));
     if (stored?.archivedAt) return null;
-    const provider = live?.provider ?? stored?.provider;
-    if (!provider) return null;
+    const thread = live ?? stored;
+    if (!thread) return null;
     return {
-      provider,
-      model: live ? live.config.model : stored?.config?.model,
+      provider: thread.provider,
+      model: this.usageLimitModel(thread),
       hold: live ? live.config.usageLimitHold : stored?.config?.usageLimitHold,
     };
   }
@@ -2674,7 +2688,7 @@ export class AgentManager {
     };
     if (!eligible()) return false;
     const record = this.registry!.getLoadedRecord(agentId)!;
-    if (!(await this.isAccountQuotaAllowed(record.provider, record.config?.model)).allowed)
+    if (!(await this.isAccountQuotaAllowed(record.provider, this.usageLimitModel(record))).allowed)
       return false;
     return eligible();
   }
@@ -2796,13 +2810,17 @@ export class AgentManager {
           }
         }
         if (!eligible() || !triggerEligible()) return null;
-        if (!(await this.isAccountQuotaAllowed(agent.provider, agent.config.model)).allowed)
+        if (
+          !(await this.isAccountQuotaAllowed(agent.provider, this.usageLimitModel(agent))).allowed
+        )
           return null;
         if (!eligible() || !triggerEligible()) return null;
         return queue.withIdleQueue!(agentId, async (queueAllowsStart) => {
           const admissionAllowsStart = () => eligible() && queueAllowsStart();
           if (!admissionAllowsStart() || !triggerEligible()) return null;
-          if (!(await this.isAccountQuotaAllowed(agent.provider, agent.config.model)).allowed)
+          if (
+            !(await this.isAccountQuotaAllowed(agent.provider, this.usageLimitModel(agent))).allowed
+          )
             return null;
           if (!admissionAllowsStart() || !triggerEligible()) return null;
           if (trigger.kind === "review") {
@@ -2833,7 +2851,10 @@ export class AgentManager {
               }
             }
             if (!claimsAllowStart()) return null;
-            if (!(await this.isAccountQuotaAllowed(agent.provider, agent.config.model)).allowed)
+            if (
+              !(await this.isAccountQuotaAllowed(agent.provider, this.usageLimitModel(agent)))
+                .allowed
+            )
               return null;
             if (!claimsAllowStart()) return null;
             const taskIds: string[] = [];
@@ -2875,10 +2896,14 @@ export class AgentManager {
     // streamAgent checks reserve state and reserves the run synchronously.
     // Never route automatic delivery through replacement or steering.
     try {
-      return this.streamAgent(agentId, prompt, {
+      const stream = this.streamAgent(agentId, prompt, {
         clientMessageId: clientMessageId ?? item.id,
         queuedMessage: item,
       });
+      if (this.resolveProviderType(agent.provider) === "claude") {
+        this.manualQuotaOverrideAgents.delete(agentId);
+      }
+      return stream;
     } catch (error) {
       this.manualQuotaOverrideAgents.delete(agentId);
       throw error;
@@ -10796,10 +10821,10 @@ export class AgentManager {
     // data accumulated during streaming isn't lost when the provider omits
     // it from the completion event.
     agent.lastError = undefined;
-    // A completed turn proves the account has room again, so the usage-limit stop is over.
+    // A completed turn can clear a stop that applies to the model that ran.
     if (!params.options?.fromHistory) {
       this.manualQuotaOverrideAgents.delete(agent.id);
-      this.accountQuotaGate?.clearLiveStop(agent.provider, agent.config.model, {
+      this.accountQuotaGate?.clearLiveStop(agent.provider, this.usageLimitModel(agent), {
         recordCompletion: true,
       });
       if (agent.config.usageLimitHold) {
@@ -10849,8 +10874,20 @@ export class AgentManager {
       this.manualQuotaOverrideAgents.delete(agent.id);
     }
     if (event.code === "quota_exhausted" && !options?.fromHistory) {
-      this.usageLimitObserver?.(agent.provider, event, agent.config.model);
-      this.holdForUsageLimit(agent, event.usageLimit);
+      const model = this.usageLimitModel(agent);
+      this.usageLimitObserver?.(agent.provider, event, model);
+      const report = event.usageLimit;
+      // Validate the scope on the originating thread before copying its hold to teammates.
+      const family =
+        this.resolveProviderType(agent.provider) === "claude" ? claudeModelFamily(model) : null;
+      this.holdForUsageLimit(
+        agent,
+        report && {
+          ...report,
+          claudeModelFamily:
+            report.claudeModelFamily === family ? report.claudeModelFamily : undefined,
+        },
+      );
       await this.pauseQuotaTeam(agent);
     }
     // A capacity refusal ends this turn, but the session can accept its next prompt.

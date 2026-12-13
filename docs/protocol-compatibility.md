@@ -511,6 +511,10 @@ The optional `accountQuotaPolicy` key on the mutable daemon config and its patch
 
 The persisted `daemon` config schema is strict, so a daemon older than this change refuses to start while the key is stored: clear it, by patching `accountQuotaPolicy: null` or removing it from `config.json`, before rolling back to an earlier daemon. A daemon with no stored policy needs no preparation.
 
+## Claude model-family limits
+
+`server_info.features.claudeModelFamilyLimits` means the daemon scopes a Claude usage limit to a model family when the report names the family of the stopped thread. The optional `UsageLimitHold.claudeModelFamily` carries the family as a string so future family names stay readable. The gate treats an absent or unrecognized family as account-wide. A continuation hold copied to a teammate retains the originating stop’s scope. Older clients ignore the field, and older daemons drop it when rewriting a hold and apply their account-wide behavior. An app that displays family-specific scope should check the feature and recognize the family before showing it. `COMPAT(claudeModelFamilyLimits)` marks this contract.
+
 ## Managed preview state and restart
 
 `server_info.features.previewStatus` means workspace script payloads may carry an optional `preview` object for a service the preview broker has reserved. It is absent when no broker publishes `preview-status.json`. Its `state`, `stopReason` and `restart.status` are strings, not enums, so a value added later cannot fail an older client's validation; clients treat an unknown value as having no detail. Show `stoppedAt` and `restartedAt` to the minute, never to the second: `restartedAt` can be up to one broker cycle (30 seconds) after the restart that stopped the preview.
