@@ -852,6 +852,25 @@ class Tests(unittest.TestCase):
             self.b.save()
         self.assertEqual(original, self.b.ledger_path.read_bytes())
 
+    @patch('https_broker.time.time', return_value=1000)
+    def test_failed_retired_stop_blocks_starts_but_permits_queued_stop(self, clock):
+        key = 'wks_test.preview'
+        self.b.ledger['retiredStops'] = {key: 990}
+        queued = dict(self.request('stop'), createdAt=995)
+        with patch.object(self.runtime, 'lifecycle', side_effect=subprocess.TimeoutExpired('stop', 1)), self.assertRaises(subprocess.TimeoutExpired):
+            self.b.handle(dict(self.request('stop'), createdAt=1002))
+        loaded = Broker(self.c, self.runtime)
+        for operation in ('start', 'restart'):
+            with self.assertRaisesRegex(ValueError, 'predates'):
+                loaded.handle(dict(self.request(operation), createdAt=1002))
+        self.assertEqual(loaded.handle(queued), {'status': 'stopped'})
+        self.assertEqual(self.runtime.entry['lifecycle'], 'stopped')
+        loaded = Broker(self.c, self.runtime)
+        self.assertNotIn(key, loaded.ledger['entries'])
+        self.assertEqual(loaded.ledger['retiredStops'][key], 1000)
+        with self.assertRaisesRegex(ValueError, 'predates'):
+            loaded.handle(dict(self.request('restart'), createdAt=1002))
+
     def test_reconcile_bounds_legacy_overflow(self):
         self.b.ledger['entries'] = {str(i): {'desired': 'stopped'} for i in range(35)}
         self.b.reconcile_entries()

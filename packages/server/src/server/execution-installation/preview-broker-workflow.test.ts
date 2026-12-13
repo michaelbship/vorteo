@@ -380,22 +380,27 @@ posixTest(
     const address = listener.address();
     if (!address || typeof address === "string") throw Error("Missing test address");
     config.listenPort = address.port;
+    let ownerCookie: string | undefined;
     const request = (
       route: string,
       token?: string,
       body?: unknown,
       origin = `http://127.0.0.1:${address.port}`,
-    ) =>
-      fetch(`http://127.0.0.1:${address.port}/api/installation/${route}`, {
+    ) => {
+      const headers: Record<string, string> = { origin, "content-type": "application/json" };
+      if (token === "owner" && ownerCookie) headers.cookie = ownerCookie;
+      else if (token) headers.authorization = `Bearer ${token}`;
+      return fetch(`http://127.0.0.1:${address.port}/api/installation/${route}`, {
         method: body === undefined ? "GET" : "POST",
-        headers: {
-          ...(token ? { authorization: `Bearer ${token}` } : {}),
-          origin,
-          "content-type": "application/json",
-        },
+        headers,
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       });
+    };
     try {
+      const unlocked = await request("owner/unlock", "owner", {});
+      expect(unlocked.status).toBe(200);
+      ownerCookie = unlocked.headers.get("set-cookie")?.split(";")[0];
+      expect(ownerCookie).toBeTruthy();
       const probe = compatibilityProbe(installationId);
       const input = { id: probe.id, reason: "Broker trust migration", plan: probe.plan };
       expect((await request("broker-rebind-requests", "guest", input)).status).toBe(401);

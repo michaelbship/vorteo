@@ -1325,7 +1325,8 @@ class Broker:
         key = self.key(r)
         entry = self.ledger['entries'].get(key)
         retired_at = self.ledger.get('retiredStops', {}).get(key, 0)
-        stopped_at = max(retired_at, (entry or {}).get('stoppedAt', 0))
+        attempted_at = self.ledger.get('retiredStopAttempts', {}).get(key, 0)
+        stopped_at = max(retired_at, attempted_at, (entry or {}).get('stoppedAt', 0))
         if r['operation'] in ('start', 'restart') and r['createdAt'] <= stopped_at:
             raise ValueError('Start predates explicit stop; submit a new request')
         if r['operation'] == 'status':
@@ -1350,7 +1351,9 @@ class Broker:
             if retired_at and r['createdAt'] <= retired_at:
                 return {'status': 'stopped'}
             if retired_at and not entry:
-                self.ledger['retiredStops'][key] = max(now, r['createdAt'])
+                stop_time = max(now, r['createdAt'])
+                attempts = self.ledger.setdefault('retiredStopAttempts', {})
+                attempts[key] = max(attempted_at, stop_time)
                 self.save()
                 current = self.runtime.current(r['workspaceId'], r['service'], require_unique=True)
                 if current['lifecycle'] == 'running':
@@ -1358,6 +1361,10 @@ class Broker:
                     current = self.runtime.current(r['workspaceId'], r['service'], require_unique=True)
                 if current['lifecycle'] != 'stopped':
                     raise ValueError('Service stop was not confirmed')
+                self.ledger['retiredStops'][key] = stop_time
+                if attempts[key] <= stop_time:
+                    del attempts[key]
+                self.save()
                 return {'status': 'stopped'}
             if not entry:
                 current = self.runtime.current(r['workspaceId'], r['service'])
