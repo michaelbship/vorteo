@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it } from "vitest";
 import { InstructionRequestReview, type InstructionRequest } from "./instruction-request-review";
 
@@ -25,10 +25,10 @@ function request(patch: Partial<InstructionRequest>): InstructionRequest {
   };
 }
 const part = (name: string) => screen.getByTestId(`instruction-${id}-${name}`).textContent ?? "";
-function draw(patch: Partial<InstructionRequest>) {
+function draw(patch: Partial<InstructionRequest>, current = "") {
   cleanup();
   render(
-    <InstructionRequestReview request={request(patch)} current="" stale={false}>
+    <InstructionRequestReview request={request(patch)} current={current} stale={false}>
       {null}
     </InstructionRequestReview>,
   );
@@ -94,4 +94,36 @@ it("distinguishes blank lines, spaces, tabs and line endings from literal marker
   expect(visible(word + " next")).not.toBe(joined);
   expect(visible(word + "\nnext")).not.toBe(joined);
   expect(visible(word + " next")).not.toBe(visible(word + "\nnext"));
+});
+
+it("keeps exact raw instructions collapsed until toggled and renders raw strings without markers", () => {
+  const proposed = "Line one\n  Line two\twith tab";
+  const current = "Old line\nSecond line";
+  draw({ appendSystemPrompt: proposed }, current);
+
+  // Collapsed by default; existing proposed document testID remains intact.
+  expect(screen.getByTestId(`instruction-${id}-proposed`)).toBeTruthy();
+  expect(screen.queryByTestId(`instruction-${id}-exact-proposed`)).toBeNull();
+  expect(screen.queryByTestId(`instruction-${id}-exact-current`)).toBeNull();
+  const toggle = screen.getByTestId(`instruction-${id}-exact-toggle`);
+  expect(toggle.textContent).toBe("Show exact text");
+
+  fireEvent.click(toggle);
+  expect(toggle.textContent).toBe("Hide exact text");
+  expect(screen.getByText("Full proposed instructions (applied exactly)")).toBeTruthy();
+  expect(screen.getByText("Current instructions")).toBeTruthy();
+  expect(part("exact-proposed")).toBe(proposed);
+  expect(part("exact-current")).toBe(current);
+
+  fireEvent.click(toggle);
+  expect(toggle.textContent).toBe("Show exact text");
+  expect(screen.queryByTestId(`instruction-${id}-exact-proposed`)).toBeNull();
+  expect(screen.queryByTestId(`instruction-${id}-exact-current`)).toBeNull();
+});
+
+it("renders (empty) in the exact text blocks when proposed or current instructions are empty", () => {
+  draw({ appendSystemPrompt: "" }, "");
+  fireEvent.click(screen.getByTestId(`instruction-${id}-exact-toggle`));
+  expect(part("exact-proposed")).toBe("(empty)");
+  expect(part("exact-current")).toBe("(empty)");
 });

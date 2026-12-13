@@ -186,6 +186,11 @@ export function InstructionRequestReview({
             showWhitespaceKey={review.showWhitespaceKey}
           />
         ) : null}
+        <ExactInstructionText
+          requestId={request.id}
+          proposed={request.appendSystemPrompt}
+          current={current}
+        />
       </Section>
 
       {effect === "stale" ? null : (
@@ -342,6 +347,62 @@ function InstructionDocument({
   );
 }
 
+/** Exact raw strings without review markers, collapsed until requested. */
+function ExactInstructionText({
+  requestId,
+  proposed,
+  current,
+}: {
+  requestId: string;
+  proposed: string;
+  current: string;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const toggle = useCallback(() => setExpanded((value) => !value), []);
+  return (
+    <View style={styles.exactSection}>
+      <View style={styles.documentFooter}>
+        <Button
+          variant="ghost"
+          size="sm"
+          onPress={toggle}
+          testID={`instruction-${requestId}-exact-toggle`}
+        >
+          {expanded ? "Hide exact text" : "Show exact text"}
+        </Button>
+      </View>
+      {expanded ? (
+        <View style={styles.exactBlocks}>
+          <SettingsExpansion>
+            <View style={styles.document}>
+              <Text style={styles.documentTitle}>Full proposed instructions (applied exactly)</Text>
+              <Text
+                selectable
+                style={styles.exactText}
+                testID={`instruction-${requestId}-exact-proposed`}
+              >
+                {proposed || "(empty)"}
+              </Text>
+            </View>
+          </SettingsExpansion>
+          <SettingsExpansion>
+            <View style={styles.document}>
+              <Text style={styles.documentTitle}>Current instructions</Text>
+              <Text
+                selectable
+                style={styles.exactText}
+                testID={`instruction-${requestId}-exact-current`}
+              >
+                {current || "(empty)"}
+              </Text>
+            </View>
+          </SettingsExpansion>
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
 const MARK = { added: "+", removed: "−", same: "" } as const;
 const SPOKEN = { added: "Added: ", removed: "Removed: ", same: "" } as const;
 
@@ -436,6 +497,9 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.spacing[2],
   },
   documentFooter: { flexDirection: "row" },
+  exactSection: { gap: theme.spacing[2] },
+  exactBlocks: { gap: theme.spacing[2] },
+  exactText: { color: theme.colors.foreground, fontSize: theme.fontSize.sm },
   legend: {
     flexDirection: "row",
     flexWrap: "wrap",
