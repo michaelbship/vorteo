@@ -103,6 +103,49 @@ describe("canonical turn membership", () => {
     expect(completedFooterIds(layout)).toEqual(["answer"]);
   });
 
+  it("keeps a forkable footer on a failed turn whose only output is a system error", () => {
+    const failedError: StreamItem = {
+      kind: "assistant_message",
+      id: "failed-turn-error",
+      timestamp: at(2),
+      text: "[System Error] Requested mock provider failure",
+      timelineCursor: { epoch: "e1", seq: 2 },
+    };
+    const { model, layout } = layoutFor([user("prompt", 0, "failed"), failedError], false);
+
+    expect(model.turnTiming.byItemId.has("failed-turn-error")).toBe(false);
+    expect(completedFooterIds(layout)).toEqual(["failed-turn-error"]);
+    expect(layout.auxiliaryTurnFooter?.timing).toBeUndefined();
+    const strategy = resolveStreamRenderStrategy({ platform: "web", isMobileBreakpoint: false });
+    expect(
+      strategy.collectAssistantResponseContent(
+        layout.auxiliaryTurnFooter!.items,
+        layout.auxiliaryTurnFooter!.startIndex,
+      ),
+    ).toBe("[System Error] Requested mock provider failure");
+
+    // Also works across a history / liveHead segment split and when followed by another prompt.
+    const splitLayout = layoutStream({
+      strategy,
+      isTurnActive: false,
+      history: [user("prompt", 0, "failed")],
+      liveHead: [failedError],
+      timingByItemId: new Map(),
+    });
+    expect(completedFooterIds(splitLayout)).toEqual(["failed-turn-error"]);
+
+    const followed = layoutFor(
+      [
+        user("prompt", 0, "failed"),
+        failedError,
+        user("retry", 5, "second"),
+        assistant("recovered", 7, "second"),
+      ],
+      false,
+    );
+    expect(completedFooterIds(followed.layout)).toEqual(["failed-turn-error", "recovered"]);
+  });
+
   it("keeps one copyable response when a command error arrives between reply chunks", () => {
     const items: StreamItem[] = [
       user("prompt", 0, "run"),

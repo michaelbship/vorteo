@@ -188,6 +188,10 @@ export function createStreamStrategy(config: StreamStrategyConfig): StreamStrate
       return items[neighborIndex];
     },
     collectAssistantResponseContent: (items, startIndex) => {
+      const startItem = items[startIndex];
+      if (startItem && isAssistantErrorNotice(startItem)) {
+        return startItem.kind === "assistant_message" ? startItem.text : "";
+      }
       const messages: string[] = [];
       let laterItem: StreamItem | null = null;
       for (
