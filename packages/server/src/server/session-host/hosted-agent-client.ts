@@ -154,15 +154,15 @@ function resumeConfig(handle: AgentPersistenceHandle, overrides?: Partial<AgentS
   return { config, overrides };
 }
 
-/** Members that act on a provider's native session files; the host forwards them unchanged. */
-function forwardNativeSessionMembers(inner: AgentClient) {
+/** The provider's own native session operations, which run outside the host. */
+function nativeSessionOperations(inner: AgentClient) {
   return {
     archiveNativeSession: inner.archiveNativeSession?.bind(inner),
     unarchiveNativeSession: inner.unarchiveNativeSession?.bind(inner),
+    forkNativeSession: inner.forkNativeSession?.bind(inner),
     // A goal kept inside a native session is read from the account's files, outside the host.
     nativeGoalCommand: inner.nativeGoalCommand,
     readNativeGoal: inner.readNativeGoal?.bind(inner),
-    forkNativeSession: inner.forkNativeSession?.bind(inner),
   };
 }
 
@@ -760,7 +760,7 @@ export function createHostedAgentClient(input: {
     // Quota-governed sessions need trusted in-process callbacks; they never run in the host.
     openQuotaGovernedSession: inner.openQuotaGovernedSession?.bind(inner),
     openAccountLoginSession: inner.openAccountLoginSession?.bind(inner),
-    ...forwardNativeSessionMembers(inner),
+    ...nativeSessionOperations(inner),
     shutdown: inner.shutdown?.bind(inner),
   } satisfies { [K in keyof Required<AgentClient>]: AgentClient[K] };
 }
