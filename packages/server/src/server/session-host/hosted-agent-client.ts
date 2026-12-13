@@ -154,6 +154,15 @@ function resumeConfig(handle: AgentPersistenceHandle, overrides?: Partial<AgentS
   return { config, overrides };
 }
 
+/** The provider's own native session operations, which run outside the host. */
+function nativeSessionOperations(inner: AgentClient) {
+  return {
+    archiveNativeSession: inner.archiveNativeSession?.bind(inner),
+    unarchiveNativeSession: inner.unarchiveNativeSession?.bind(inner),
+    forkNativeSession: inner.forkNativeSession?.bind(inner),
+  };
+}
+
 /**
  * Wraps a provider client so eligible sessions run in the session host when durable sessions are
  * enabled and the host answers. Everything else, including catalog discovery and every session the
@@ -739,6 +748,7 @@ export function createHostedAgentClient(input: {
     listFeatures: inner.listFeatures?.bind(inner),
     listImportableSessions: inner.listImportableSessions?.bind(inner),
     importSession: inner.importSession?.bind(inner),
+    readConversationSettings: inner.readConversationSettings?.bind(inner),
     assertPublicHistory: inner.assertPublicHistory?.bind(inner),
     isAvailable: (signal, options) => inner.isAvailable(signal, options),
     getDiagnostic: inner.getDiagnostic?.bind(inner),
@@ -747,9 +757,7 @@ export function createHostedAgentClient(input: {
     // Quota-governed sessions need trusted in-process callbacks; they never run in the host.
     openQuotaGovernedSession: inner.openQuotaGovernedSession?.bind(inner),
     openAccountLoginSession: inner.openAccountLoginSession?.bind(inner),
-    archiveNativeSession: inner.archiveNativeSession?.bind(inner),
-    unarchiveNativeSession: inner.unarchiveNativeSession?.bind(inner),
-    forkNativeSession: inner.forkNativeSession?.bind(inner),
+    ...nativeSessionOperations(inner),
     shutdown: inner.shutdown?.bind(inner),
   } satisfies { [K in keyof Required<AgentClient>]: AgentClient[K] };
 }

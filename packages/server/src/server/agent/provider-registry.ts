@@ -587,6 +587,7 @@ function nativeSessionOperations(provider: AgentProvider, inner: AgentClient) {
           options: { cwd: string; env?: Record<string, string> },
         ) => ({ ...(await fork({ ...handle, provider: inner.provider }, options)), provider })
       : undefined,
+    readConversationSettings: inner.readConversationSettings?.bind(inner),
     assertPublicHistory: inner.assertPublicHistory?.bind(inner),
     archiveNativeSession: archive
       ? async (handle: AgentPersistenceHandle) => archive({ ...handle, provider: inner.provider })
