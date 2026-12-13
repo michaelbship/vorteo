@@ -309,10 +309,14 @@ class FakeClient implements AgentClient {
 
 class TestSwitchHistory extends SwitchHistoryStore {
   beforeWrite?: () => Promise<void>;
+  testMaxBytes?: number;
 
-  override async writeSegment(...args: Parameters<SwitchHistoryStore["writeSegment"]>) {
+  override async writeSegment(
+    agentId: string,
+    input: Parameters<SwitchHistoryStore["writeSegment"]>[1],
+  ) {
     await this.beforeWrite?.();
-    return super.writeSegment(...args);
+    return super.writeSegment(agentId, { ...input, maxBytes: this.testMaxBytes ?? input.maxBytes });
   }
 }
 
@@ -1299,14 +1303,25 @@ type CarryOutcome =
   | "declined"
   | "resume failed"
   | "held by another thread";
-// Stored before recorded context carried a boundary token; a carried session keeps it as it is.
-const EARLIER_SWITCH =
-  "This thread moved from A to B, and you are continuing it in a new session. " +
-  "Attachments, tool results and provider-private state from the earlier session were not carried over. " +
-  "The thread's goal, checklist, journal and open questions remain available through Vorteo tools. " +
-  "Review the working tree before changing anything, and ask for missing context when necessary. " +
-  "The recorded context below holds up to 30 recent messages from the earlier session." +
-  "\n\n<recorded-context>\nuser_message:\nearlier\n</recorded-context>";
+// Before recorded context carried a boundary token, both the introduction and the payload
+// were stored as plain text. Keep this fixture in that format to exercise saved threads.
+function legacySwitchInstructions(from: string, to: string, context: string): string {
+  return (
+    "This thread moved from " +
+    from +
+    " to " +
+    to +
+    ", and you are continuing it in a new session. " +
+    "Attachments, tool results and provider-private state from the earlier session were not carried over. " +
+    "The thread's goal, checklist, journal and open questions remain available through Vorteo tools. " +
+    "Review the working tree before changing anything, and ask for missing context when necessary. " +
+    "The recorded context below holds up to 30 recent messages from the earlier session." +
+    "\n\n<recorded-context>\n" +
+    context +
+    "\n</recorded-context>"
+  );
+}
+const EARLIER_SWITCH = legacySwitchInstructions("A", "B", "user_message:\nearlier");
 const RECORDED = "recorded: user_message:\n  fix the parser\n\nassistant_message:\n  parser fixed";
 
 /**
@@ -1317,12 +1332,20 @@ async function switchWithinFamily(
   outcome: CarryOutcome,
   /** Runs on the source account, after its recorded history and before the switch. */
   beforeSwitch?: (context: Awaited<ReturnType<typeof fixture>>, agentId: string) => Promise<void>,
+  options?: {
+    previousContext: string;
+    targetConfig: Pick<AgentSessionConfig, "systemPrompt" | "profileLaunch" | "featureValues">;
+  },
 ) {
   const context = await fixture();
   const { workdir, storage, codex, manager } = context;
   const second = outcome === "same account" ? codex : context.second;
   const agent = await manager.createAgent(
-    { provider: "codex", cwd: workdir, systemPrompt: `Profile rules.\n\n${EARLIER_SWITCH}` },
+    {
+      provider: "codex",
+      cwd: workdir,
+      systemPrompt: `Profile rules.\n\n${options?.previousContext ?? EARLIER_SWITCH}`,
+    },
     undefined,
     { workspaceId: undefined },
   );
@@ -1357,7 +1380,7 @@ async function switchWithinFamily(
   }
   const createdBefore = second.created.length;
   const switched = await manager.switchAgentProfile(agent.id, {
-    config: { provider: second.provider, cwd: workdir },
+    config: { provider: second.provider, cwd: workdir, ...options?.targetConfig },
     reason: "manual",
     carriedContextChars: 0,
     carryContext: (text) => `recorded: ${text}`,
@@ -1420,6 +1443,65 @@ test.each([
     }
   },
 );
+
+test("a second native carry skips the oversized fallback segment", async () => {
+  const { manager, storage, agent, workdir, second, codex, record, historyDir, cleanup } =
+    await switchWithinFamily("carried");
+  try {
+    second.locateNativeSession = async (handle) => ({
+      handle,
+      home: "/accounts/second",
+      backend: "codex",
+    });
+    codex.carryNativeSession = async ({ handle }) => ({ ...handle, provider: codex.provider });
+    const sessionId = manager.getAgent(agent.id)?.persistence?.sessionId;
+    await manager.appendTimelineItem(agent.id, {
+      type: "assistant_message",
+      text: "x".repeat(4_096),
+    });
+    storage.switchHistory.testMaxBytes = 1_024;
+    let writes = 0;
+    storage.switchHistory.beforeWrite = async () => {
+      writes += 1;
+    };
+
+    await manager.switchAgentProfile(agent.id, {
+      config: { provider: codex.provider, cwd: workdir },
+      reason: "manual",
+      carriedContextChars: 0,
+    });
+    await manager.flush();
+    const latest = (await storage.get(agent.id))?.profileSwitches?.at(-1);
+    expect(latest?.marker.nativeSession).toBe(true);
+    expect(codex.resumed.at(-1)?.sessionId).toBe(sessionId);
+    expect(writes).toBe(1);
+    const file = `${latest?.marker.switchId}.segment.jsonl`;
+    expect(readdirSync(historyDir)).toEqual([file]);
+    const events = readFileSync(join(historyDir, file), "utf8")
+      .trim()
+      .split("\n")
+      .slice(1)
+      .map((line) => JSON.parse(line).item);
+    expect(events).toEqual([record.marker, latest?.marker]);
+
+    // If the carry is declined, the limit still protects the saved thread.
+    second.carryNativeSession = async () => null;
+    await expect(
+      manager.switchAgentProfile(agent.id, {
+        config: { provider: second.provider, cwd: workdir },
+        reason: "manual",
+        carriedContextChars: 0,
+      }),
+    ).rejects.toThrow("history since its last switch is too large");
+    expect(second.created).toEqual([]);
+    expect((await storage.get(agent.id))?.provider).toBe(codex.provider);
+    expect((await storage.get(agent.id))?.profileSwitches?.at(-1)).toEqual(latest);
+    expect(readdirSync(historyDir)).toEqual([file]);
+  } finally {
+    await manager.flush();
+    cleanup();
+  }
+});
 
 test.each(["carried", "declined"] as const)(
   "reloads and later switches keep every row once after a %s session",
@@ -1727,6 +1809,117 @@ test("a same-account profile switch keeps the failed carry offer on the current 
     cleanup();
   }
 });
+
+test.each([false, true])(
+  "recorded-context recovery keeps the thread settings despite a stale request (restart first: %s)",
+  async (restart) => {
+    const standing = "This thread moved from the legacy test harness. Keep validation offline.";
+    const previousContext = legacySwitchInstructions(
+      "first account",
+      "second\naccount",
+      "older context fixture",
+    );
+    const profileLaunch = {
+      profile: {
+        id: "edited-profile",
+        name: "Original profile",
+        provider: "codex-second",
+        model: "original-model",
+      },
+    };
+    const {
+      manager: original,
+      storage,
+      workdir,
+      agent,
+      second,
+      record,
+      switched,
+      cleanup,
+    } = await switchWithinFamily("carried", undefined, {
+      previousContext,
+      targetConfig: { systemPrompt: standing, profileLaunch, featureValues: { fast: true } },
+    });
+    let manager = original;
+    const owner = await ownerQueue(manager, storage, workdir);
+    try {
+      expect(switched.config.systemPrompt).toContain(previousContext);
+      second.script.outcomes.push({ fail: "invalid_encrypted_content" });
+      await owner.send(agent.id, "try the carried session");
+      await manager.setAgentMode(agent.id, "acceptEdits");
+      await manager.setAgentModel(agent.id, "current-model");
+      await manager.setAgentThinkingOption(agent.id, "high");
+      if (restart) {
+        await manager.closeAgent(agent.id);
+        await manager.flush();
+        const persisted = await storage.get(agent.id);
+        if (!persisted) throw new Error("Missing saved thread");
+        // The last observed feature value takes precedence over the launch configuration.
+        await storage.upsert({
+          ...persisted,
+          features: [{ type: "toggle", id: "fast", label: "Fast", value: false }],
+        });
+        manager = new AgentManager({
+          clients: { "codex-second": second },
+          providerDefinitions: {
+            "codex-second": { enabled: true, derivedFromProviderId: "codex" },
+          },
+          registry: storage,
+          logger: createTestLogger(),
+        });
+      }
+      const dependencies = switchDependencies(manager, storage);
+      const result = await switchAgentProfileCommand(
+        {
+          ...dependencies,
+          providerSnapshotManager: {
+            ...dependencies.providerSnapshotManager,
+            async listModels() {
+              if (restart) throw new Error("Catalog has not loaded");
+              return [];
+            },
+          },
+          getAgentProfiles: () => [
+            {
+              id: "edited-profile",
+              name: "Edited profile",
+              provider: second.provider,
+              modeId: "bypassPermissions",
+              model: "old-model",
+              thinkingOptionId: "low",
+            },
+          ],
+        },
+        {
+          agentId: agent.id,
+          provider: second.provider,
+          profileId: "edited-profile",
+          model: "old-model",
+          thinkingOptionId: "low",
+          recordedContext: true,
+          expectedSwitchId: record.marker.switchId,
+        },
+        { includeResult: true },
+      );
+      expect(result.outcome).toBe("switched");
+      expect(second.created.at(-1)).toMatchObject({
+        provider: second.provider,
+        modeId: "acceptEdits",
+        model: "current-model",
+        thinkingOptionId: "high",
+        featureValues: { fast: !restart },
+        profileLaunch,
+      });
+      const replacement = second.created.at(-1);
+      expect(replacement?.systemPrompt).toContain(standing);
+      expect(replacement?.systemPrompt).not.toContain("older context fixture");
+    } finally {
+      owner.queue.close();
+      await manager.flush();
+      cleanup();
+    }
+  },
+);
 
 test.each([false, true])(
   "choosing recorded context after a failed carried turn leaves what a declined carry leaves (daemon restart first: %s)",
@@ -2135,6 +2328,98 @@ test("successive worker recoveries replace the record and preserve standing inst
     });
     expect(manager.getAgent(agent.id)?.config.systemPrompt).toBe(prompt);
   } finally {
+    await manager.closeAgent(agent.id);
+    cleanup();
+  }
+});
+
+test("recorded-context recoveries keep one handoff record, and a native carry keeps it", async () => {
+  const { manager, storage, workdir, codex, second, cleanup } = await fixture();
+  const standing = "Profile rules.";
+  const agent = await manager.createAgent(
+    { provider: codex.provider, cwd: workdir, systemPrompt: standing },
+    undefined,
+    { workspaceId: undefined },
+  );
+  const owner = await ownerQueue(manager, storage, workdir);
+  const base = switchDependencies(manager, storage);
+  const dependencies = {
+    ...base,
+    providerSnapshotManager: { ...base.providerSnapshotManager, async *readSessionHistory() {} },
+  };
+  const lastSwitchNative = async () =>
+    (await storage.get(agent.id))?.profileSwitches?.at(-1)?.marker.nativeSession === true;
+  const switchTo = async (client: FakeClient, recover?: string) => {
+    const result = await switchAgentProfileCommand(
+      dependencies,
+      {
+        agentId: agent.id,
+        provider: client.provider,
+        ...(recover ? { recordedContext: true, expectedSwitchId: recover } : {}),
+      },
+      { includeResult: true, standingInstructions: standing },
+    );
+    await manager.flush();
+    expect(result.outcome).toBe("switched");
+    return manager.getAgent(agent.id)?.config.systemPrompt ?? "";
+  };
+  const records = (prompt: string) => ({
+    handoffs: prompt.match(/^<profile-switch-handoff-[0-9a-f]{32}>$/gm)?.length ?? 0,
+    contexts: prompt.match(/^<recorded-context(?:-[0-9a-f]{32})?>$/gm)?.length ?? 0,
+    standing: prompt.split(standing).length - 1,
+  });
+  const one = { handoffs: 1, contexts: 1, standing: 1 };
+  try {
+    await manager.appendTimelineItem(agent.id, { type: "user_message", text: "fix the parser" });
+    await manager.appendTimelineItem(agent.id, {
+      type: "assistant_message",
+      text: "parser fixed",
+    });
+    // A switch without native carry leaves a bounded handoff.
+    const first = await switchTo(second);
+    expect(await lastSwitchNative()).toBe(false);
+    expect(records(first)).toEqual(one);
+    expect(recordedContext(first)).toContain("fix the parser");
+
+    for (const client of [codex, second]) {
+      client.locateNativeSession = async (handle) => ({
+        handle,
+        home: `/accounts/${client.provider}`,
+        backend: "codex",
+      });
+      client.carryNativeSession = async (source) => ({
+        ...source.handle,
+        provider: client.provider,
+      });
+    }
+
+    // Twice: a native carry the target account refuses, then "continue with recorded context".
+    let prompt = first;
+    for (const [round, target] of [codex, second].entries()) {
+      const carried = await switchTo(target);
+      expect(await lastSwitchNative()).toBe(true);
+      expect(readCarriedInstructions(carried)).toBe(readCarriedInstructions(prompt));
+      target.script.outcomes.push({ fail: "invalid_encrypted_content" });
+      await owner.send(agent.id, `round ${round + 1}`);
+      const offer = offeredSwitch(manager, agent.id);
+      if (!offer) throw new Error("Expected the recorded-context offer");
+      prompt = await switchTo(target, offer);
+      expect(records(prompt)).toEqual(one);
+      expect(target.created.at(-1)?.systemPrompt).toBe(prompt);
+      const record = recordedContext(prompt);
+      expect(record).toContain("fix the parser");
+      expect(record).toContain(`round ${round + 1}`);
+      expect(record).not.toContain("profile-switch-handoff");
+    }
+
+    // A native carry keeps the handoff in force, still one record.
+    const final = await switchTo(codex);
+    expect(await lastSwitchNative()).toBe(true);
+    expect(records(final)).toEqual(one);
+    expect(readCarriedInstructions(final)).toBe(readCarriedInstructions(prompt));
+    expect(recordedContext(final)).toContain("fix the parser");
+  } finally {
+    owner.queue.close();
     await manager.closeAgent(agent.id);
     cleanup();
   }
