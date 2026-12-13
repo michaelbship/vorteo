@@ -59,8 +59,17 @@ type Record struct {
 	Event       Event  `json:"event"`
 }
 
-// Receipt pairs a Record with its ASN.1 ECDSA signature.
+// Receipt pairs a Record with its ASN.1 ECDSA signature and canonical raw UTF-8 JSON bytes
+// of Record so JS/Node.js witnesses can verify signatures and chain IDs without float64 precision loss.
 type Receipt struct {
+	Record    Record `json:"record"`
+	Signature []byte `json:"sig"`
+	RawRecord string `json:"rawRecord,omitempty"`
+}
+
+// canonicalReceipt is the canonical on-disk and hash-chained wire form of Receipt
+// (excluding the derived RawRecord helper field).
+type canonicalReceipt struct {
 	Record    Record `json:"record"`
 	Signature []byte `json:"sig"`
 }
@@ -73,25 +82,41 @@ func marshalCanonical(v any) []byte {
 	return bytes.TrimSuffix(buf.Bytes(), []byte("\n"))
 }
 
-// Digest returns the domain-separated SHA-256 hash signed by the Node key.
-func (r Record) Digest() []byte {
-	b := marshalCanonical(r)
+func digestOfRaw(rawRecord []byte) []byte {
 	h := sha256.New()
 	h.Write([]byte("vorteo-node-audit-v1\x00"))
-	h.Write(b)
+	h.Write(rawRecord)
 	return h.Sum(nil)
+}
+
+// Digest returns the domain-separated SHA-256 hash signed by the Node key.
+func (r Record) Digest() []byte {
+	return digestOfRaw(marshalCanonical(r))
 }
 
 // Valid verifies the ECDSA signature on the receipt.
 func (rc Receipt) Valid(pub *ecdsa.PublicKey) bool {
-	return rc.Record.Sequence > 0 && ecdsa.VerifyASN1(pub, rc.Record.Digest(), rc.Signature)
+	if rc.Record.Sequence == 0 {
+		return false
+	}
+	canonical := marshalCanonical(rc.Record)
+	if rc.RawRecord != "" && !bytes.Equal([]byte(rc.RawRecord), canonical) {
+		return false
+	}
+	return ecdsa.VerifyASN1(pub, digestOfRaw(canonical), rc.Signature)
 }
 
 // ID returns the canonical SHA-256 digest of the serialized receipt.
 func (rc Receipt) ID() string {
-	b := marshalCanonical(rc)
+	b := marshalCanonical(canonicalReceipt{Record: rc.Record, Signature: rc.Signature})
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
+}
+
+// WithRawRecord returns a copy of rc with RawRecord populated from its canonical Record JSON.
+func (rc Receipt) WithRawRecord() Receipt {
+	rc.RawRecord = string(marshalCanonical(rc.Record))
+	return rc
 }
 
 // WitnessFunc receives signed receipts in real time (e.g. streaming to a connected Host).
@@ -107,6 +132,7 @@ type Logger struct {
 	key     *ecdsa.PrivateKey
 	pub     *ecdsa.PublicKey
 
+	witnessMu sync.Mutex // serializes Append + witness delivery in strict sequence order
 	mu        sync.Mutex
 	f         *os.File
 	last      Receipt
@@ -142,7 +168,26 @@ func Open(dir, nodeID, nodeFP string, key *ecdsa.PrivateKey, mode protocol.Audit
 	headPath := filepath.Join(dir, "head.json")
 	if last.Record.Sequence > 0 {
 		var saved Receipt
-		if err := identity.LoadJSON(headPath, &saved); err != nil || saved.ID() != last.ID() {
+		loadErr := identity.LoadJSON(headPath, &saved)
+		switch {
+		case loadErr == nil && saved.ID() == last.ID():
+			// Exact checkpoint match.
+		case loadErr == nil && saved.Valid(&key.PublicKey) &&
+			last.Record.Sequence == saved.Record.Sequence+1 &&
+			last.Record.Previous == saved.ID():
+			// Strict 1-step forward crash recovery: events.jsonl fsynced before head.json updated.
+			if err := identity.SaveJSON(headPath, canonicalReceipt{Record: last.Record, Signature: last.Signature}); err != nil {
+				f.Close()
+				return nil, fmt.Errorf("advance audit checkpoint after crash recovery: %w", err)
+			}
+		case errors.Is(loadErr, os.ErrNotExist) &&
+			last.Record.Sequence == 1 && last.Record.Previous == "":
+			// Strict 1-step forward crash recovery on the very first record before head.json was written.
+			if err := identity.SaveJSON(headPath, canonicalReceipt{Record: last.Record, Signature: last.Signature}); err != nil {
+				f.Close()
+				return nil, fmt.Errorf("create audit checkpoint after crash recovery: %w", err)
+			}
+		default:
 			f.Close()
 			return nil, errors.New("audit checkpoint mismatch: preserve and reconcile log before restart")
 		}
@@ -207,9 +252,17 @@ func (l *Logger) Head() (uint64, string) {
 }
 
 // Append signs, persists, fsyncs, checkpoints, and witnesses an audit event.
+// Witness delivery is serialized in strict sequence order via witnessMu.
 // In strict mode, any witness error causes Append to return an error (fail-closed).
 func (l *Logger) Append(ev Event) (Receipt, error) {
+	l.witnessMu.Lock()
+	defer l.witnessMu.Unlock()
+
 	l.mu.Lock()
+	if l.f == nil {
+		l.mu.Unlock()
+		return Receipt{}, errors.New("audit logger closed")
+	}
 	if l.fault != nil {
 		err := l.fault
 		l.mu.Unlock()
@@ -236,14 +289,16 @@ func (l *Logger) Append(ev Event) (Receipt, error) {
 		TimestampNs: time.Now().UnixNano(),
 		Event:       ev,
 	}
-	sig, err := ecdsa.SignASN1(rand.Reader, l.key, rec.Digest())
+	rawRec := marshalCanonical(rec)
+	sig, err := ecdsa.SignASN1(rand.Reader, l.key, digestOfRaw(rawRec))
 	if err != nil {
 		l.fault = err
 		l.mu.Unlock()
 		return Receipt{}, err
 	}
-	rc := Receipt{Record: rec, Signature: sig}
-	raw := marshalCanonical(rc)
+	diskRC := canonicalReceipt{Record: rec, Signature: sig}
+	rc := Receipt{Record: rec, Signature: sig, RawRecord: string(rawRec)}
+	raw := marshalCanonical(diskRC)
 	line := append(raw, '\n')
 	if _, err := l.f.Write(line); err != nil {
 		l.fault = err
@@ -255,7 +310,7 @@ func (l *Logger) Append(ev Event) (Receipt, error) {
 		l.mu.Unlock()
 		return Receipt{}, err
 	}
-	if err := identity.SaveJSON(filepath.Join(l.dir, "head.json"), rc); err != nil {
+	if err := identity.SaveJSON(filepath.Join(l.dir, "head.json"), diskRC); err != nil {
 		l.fault = err
 		l.mu.Unlock()
 		return Receipt{}, err
@@ -263,7 +318,7 @@ func (l *Logger) Append(ev Event) (Receipt, error) {
 	l.size += int64(len(line))
 	l.last = rc
 
-	// Snapshot witnesses to call outside the file lock.
+	// Snapshot witnesses to call outside the file lock (still serialized by witnessMu).
 	witnessList := make([]WitnessFunc, 0, len(l.witnesses))
 	for _, fn := range l.witnesses {
 		witnessList = append(witnessList, fn)
@@ -289,11 +344,18 @@ func (l *Logger) Append(ev Event) (Receipt, error) {
 }
 
 // ReadRange reads receipts with Sequence >= afterSeq+1 up to limit entries.
+// Snapshots the committed file size under l.mu so concurrent Append never causes partial-line reads.
 func (l *Logger) ReadRange(afterSeq uint64, limit int) ([]Receipt, error) {
 	if limit <= 0 || limit > 1000 {
 		limit = 200
 	}
-	f, err := os.Open(filepath.Join(l.dir, "events.jsonl"))
+	l.mu.Lock()
+	snapshotSize := l.size
+	closed := l.f == nil
+	l.mu.Unlock()
+
+	logPath := filepath.Join(l.dir, "events.jsonl")
+	f, err := os.Open(logPath)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, nil
@@ -301,8 +363,13 @@ func (l *Logger) ReadRange(afterSeq uint64, limit int) ([]Receipt, error) {
 		return nil, err
 	}
 	defer f.Close()
+	if closed {
+		if st, err := f.Stat(); err == nil {
+			snapshotSize = st.Size()
+		}
+	}
 	var out []Receipt
-	scanner := bufio.NewScanner(f)
+	scanner := bufio.NewScanner(io.LimitReader(f, snapshotSize))
 	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
 	for scanner.Scan() {
 		line := scanner.Bytes()
@@ -314,7 +381,7 @@ func (l *Logger) ReadRange(afterSeq uint64, limit int) ([]Receipt, error) {
 			return nil, err
 		}
 		if rc.Record.Sequence > afterSeq {
-			out = append(out, rc)
+			out = append(out, rc.WithRawRecord())
 			if len(out) >= limit {
 				break
 			}
@@ -347,11 +414,11 @@ func VerifyStream(r io.Reader, pub *ecdsa.PublicKey) (Receipt, error) {
 		if !rc.Valid(pub) || rc.Record.Sequence != last.Record.Sequence+1 || rc.Record.Previous != expectedPrev {
 			return last, fmt.Errorf("broken audit chain at sequence %d", rc.Record.Sequence)
 		}
-		canonical := marshalCanonical(rc)
+		canonical := marshalCanonical(canonicalReceipt{Record: rc.Record, Signature: rc.Signature})
 		if !bytes.Equal(canonical, trimmed) {
 			return last, fmt.Errorf("non-canonical audit record at sequence %d", rc.Record.Sequence)
 		}
-		last = rc
+		last = rc.WithRawRecord()
 	}
 }
 

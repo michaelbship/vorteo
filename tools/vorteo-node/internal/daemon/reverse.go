@@ -30,7 +30,10 @@ func (d *NodeDaemon) runReverseDialLoop(ctx context.Context, peer identity.PeerG
 		if !active {
 			return
 		}
-		err := d.ServeReverseOnce(ctx, live)
+		upgraded, err := d.serveReverseOnce(ctx, live)
+		if upgraded {
+			backoff = time.Second
+		}
 		if err != nil && ctx.Err() == nil {
 			log.Printf("reverse-dial to %s (%s) disconnected: %v; retrying in %s", live.HostID, live.Endpoint, err, backoff)
 		}
@@ -46,9 +49,14 @@ func (d *NodeDaemon) runReverseDialLoop(ctx context.Context, peer identity.PeerG
 // ServeReverseOnce dials peer.Endpoint over pinned TLS 1.3 mTLS, upgrades to the reverse
 // HTTP/1.1 tunnel, and serves all Host-originated requests through the same Node Handler.
 func (d *NodeDaemon) ServeReverseOnce(ctx context.Context, peer identity.PeerGrant) error {
+	_, err := d.serveReverseOnce(ctx, peer)
+	return err
+}
+
+func (d *NodeDaemon) serveReverseOnce(ctx context.Context, peer identity.PeerGrant) (bool, error) {
 	tlsCfg, err := d.Store.ClientTLSConfig(peer.Fingerprint, []byte(peer.CertPEM))
 	if err != nil {
-		return err
+		return false, err
 	}
 	addr := strings.TrimPrefix(strings.TrimPrefix(peer.Endpoint, "https://"), "http://")
 	if idx := strings.IndexByte(addr, '/'); idx >= 0 {
@@ -60,9 +68,21 @@ func (d *NodeDaemon) ServeReverseOnce(ctx context.Context, peer identity.PeerGra
 	}
 	conn, err := dialer.DialContext(ctx, "tcp", addr)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer conn.Close()
+
+	connCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	go func() {
+		<-connCtx.Done()
+		_ = conn.Close()
+	}()
+
+	// Enforce a strict handshake deadline before writing/reading the upgrade exchange.
+	if err := conn.SetDeadline(time.Now().Add(15 * time.Second)); err != nil {
+		return false, err
+	}
 
 	// Send HTTP/1.1 upgrade handshake identifying this Node.
 	handshake := fmt.Sprintf(
@@ -70,16 +90,19 @@ func (d *NodeDaemon) ServeReverseOnce(ctx context.Context, peer identity.PeerGra
 		identity.NodeTLSServerName, ReverseUpgradeProto, d.Store.Config().NodeID, d.Store.FP,
 	)
 	if _, err := io.WriteString(conn, handshake); err != nil {
-		return err
+		return false, err
 	}
 	br := bufio.NewReader(conn)
 	resp, err := http.ReadResponse(br, &http.Request{Method: http.MethodPost})
 	if err != nil {
-		return fmt.Errorf("read reverse upgrade response: %w", err)
+		return false, fmt.Errorf("read reverse upgrade response: %w", err)
 	}
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusSwitchingProtocols {
-		return fmt.Errorf("host refused reverse tunnel with HTTP %d", resp.StatusCode)
+		return false, fmt.Errorf("host refused reverse tunnel with HTTP %d", resp.StatusCode)
+	}
+	if err := conn.SetDeadline(time.Time{}); err != nil {
+		return true, err
 	}
 
 	// Serve incoming HTTP/1.1 requests sent by the Host back over the upgraded TLS stream.
@@ -94,15 +117,11 @@ func (d *NodeDaemon) ServeReverseOnce(ctx context.Context, peer identity.PeerGra
 		}),
 		ReadHeaderTimeout: 15 * time.Second,
 	}
-	go func() {
-		<-ctx.Done()
-		_ = conn.Close()
-	}()
 	err = srv.Serve(ln)
 	if errors.Is(err, io.EOF) || errors.Is(err, http.ErrServerClosed) {
-		return nil
+		return true, nil
 	}
-	return err
+	return true, err
 }
 
 type bufferedConn struct {

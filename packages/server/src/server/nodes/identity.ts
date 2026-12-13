@@ -172,7 +172,10 @@ export async function loadOrCreateHostNodeIdentity(
       readFile(keyPath, "utf8"),
     ]);
     return { certPem, keyPem, fingerprint: fingerprintCertPem(certPem) };
-  } catch {
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") {
+      throw err;
+    }
     const generated = generateSelfSignedEcdsaCert(`Vorteo Host ${serverId}`);
     await mkdir(dir, { recursive: true, mode: 0o700 });
     await chmod(dir, 0o700);

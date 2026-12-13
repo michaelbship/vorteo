@@ -3,6 +3,7 @@
 package updater
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
@@ -12,15 +13,21 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/identity"
 	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/protocol"
 )
+
+const maxArtifactBytes int64 = 256 << 20 // 256 MiB safety cap
 
 // Artifact describes one OS/arch binary inside a release channel manifest.
 type Artifact struct {
@@ -44,9 +51,51 @@ type SignedManifest struct {
 	Signature string          `json:"signature"`
 }
 
-// SignManifest creates a SignedManifest using an Ed25519 private key.
+func marshalCompact(v any) ([]byte, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return nil, err
+	}
+	return bytes.TrimSuffix(buf.Bytes(), []byte("\n")), nil
+}
+
+// ValidateDownloadURL requires https:// unless the URL targets loopback (for local tests).
+func ValidateDownloadURL(rawURL string) error {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return fmt.Errorf("invalid URL %q: %w", rawURL, err)
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "https":
+		if u.Host == "" {
+			return fmt.Errorf("URL missing host: %q", rawURL)
+		}
+		return nil
+	case "http":
+		host := strings.ToLower(u.Hostname())
+		if host == "localhost" {
+			return nil
+		}
+		if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+			return nil
+		}
+		return fmt.Errorf("refusing non-HTTPS URL %q (only https:// or loopback http:// allowed)", rawURL)
+	default:
+		return fmt.Errorf("unsupported URL scheme %q", u.Scheme)
+	}
+}
+
+// SignManifest creates a SignedManifest using an Ed25519 private key over compact JSON payload bytes.
 func SignManifest(payload ManifestPayload, priv ed25519.PrivateKey) (SignedManifest, error) {
-	raw, err := json.Marshal(payload)
+	if !protocol.NameRE.MatchString(payload.Version) {
+		return SignedManifest{}, fmt.Errorf("invalid release version %q", payload.Version)
+	}
+	if payload.Channel != "beta" && payload.Channel != "stable" {
+		return SignedManifest{}, fmt.Errorf("invalid release channel %q", payload.Channel)
+	}
+	raw, err := marshalCompact(payload)
 	if err != nil {
 		return SignedManifest{}, err
 	}
@@ -57,7 +106,8 @@ func SignManifest(payload ManifestPayload, priv ed25519.PrivateKey) (SignedManif
 	}, nil
 }
 
-// VerifyManifest verifies the Ed25519 signature and parses the ManifestPayload.
+// VerifyManifest verifies the Ed25519 signature (canonicalizing insignificant JSON whitespace
+// via json.Compact so pretty-printed manifests never break signatures) and validates payload fields.
 func VerifyManifest(sm SignedManifest, pub ed25519.PublicKey) (ManifestPayload, error) {
 	if len(pub) != ed25519.PublicKeySize {
 		return ManifestPayload{}, errors.New("invalid Ed25519 public key size")
@@ -66,7 +116,14 @@ func VerifyManifest(sm SignedManifest, pub ed25519.PublicKey) (ManifestPayload, 
 	if err != nil || len(sig) != ed25519.SignatureSize {
 		return ManifestPayload{}, errors.New("invalid manifest signature encoding")
 	}
-	if !ed25519.Verify(pub, domainBytes(sm.Payload), sig) {
+	verified := ed25519.Verify(pub, domainBytes(sm.Payload), sig)
+	if !verified {
+		var compact bytes.Buffer
+		if err := json.Compact(&compact, sm.Payload); err == nil {
+			verified = ed25519.Verify(pub, domainBytes(compact.Bytes()), sig)
+		}
+	}
+	if !verified {
 		return ManifestPayload{}, errors.New("manifest signature verification failed")
 	}
 	var payload ManifestPayload
@@ -76,37 +133,144 @@ func VerifyManifest(sm SignedManifest, pub ed25519.PublicKey) (ManifestPayload, 
 	if payload.Version == "" || payload.Channel == "" {
 		return ManifestPayload{}, errors.New("manifest missing channel or version")
 	}
+	if payload.Channel != "beta" && payload.Channel != "stable" {
+		return ManifestPayload{}, fmt.Errorf("unsupported manifest channel %q", payload.Channel)
+	}
+	if !protocol.NameRE.MatchString(payload.Version) {
+		return ManifestPayload{}, fmt.Errorf("invalid manifest version %q", payload.Version)
+	}
 	return payload, nil
 }
 
 func domainBytes(raw []byte) []byte {
-	return append([]byte("vorteo-node-manifest-v1\x00"), raw...)
+	out := make([]byte, 0, len("vorteo-node-manifest-v1\x00")+len(raw))
+	out = append(out, "vorteo-node-manifest-v1\x00"...)
+	out = append(out, raw...)
+	return out
+}
+
+// CompareVersions compares two CalVer/SemVer strings (e.g. "26.12.100-beta.1" vs "26.12.100").
+// Returns -1 if a < b, 0 if a == b, +1 if a > b.
+func CompareVersions(a, b string) int {
+	aCore, aPre, aHasPre := strings.Cut(a, "-")
+	bCore, bPre, bHasPre := strings.Cut(b, "-")
+
+	aParts := strings.Split(aCore, ".")
+	bParts := strings.Split(bCore, ".")
+	n := max(len(aParts), len(bParts))
+	for i := 0; i < n; i++ {
+		var ai, bi int64
+		var aOK, bOK bool
+		if i < len(aParts) {
+			v, err := strconv.ParseInt(aParts[i], 10, 64)
+			if err == nil {
+				ai, aOK = v, true
+			}
+		} else {
+			aOK = true
+		}
+		if i < len(bParts) {
+			v, err := strconv.ParseInt(bParts[i], 10, 64)
+			if err == nil {
+				bi, bOK = v, true
+			}
+		} else {
+			bOK = true
+		}
+		if aOK && bOK {
+			if ai < bi {
+				return -1
+			}
+			if ai > bi {
+				return 1
+			}
+			continue
+		}
+		as, bs := "", ""
+		if i < len(aParts) {
+			as = aParts[i]
+		}
+		if i < len(bParts) {
+			bs = bParts[i]
+		}
+		if as < bs {
+			return -1
+		}
+		if as > bs {
+			return 1
+		}
+	}
+
+	// Same core version: release (no prerelease) > prerelease.
+	if !aHasPre && !bHasPre {
+		return 0
+	}
+	if !aHasPre && bHasPre {
+		return 1
+	}
+	if aHasPre && !bHasPre {
+		return -1
+	}
+	// Compare dot-separated prerelease identifiers numerically when both are integers.
+	ap := strings.Split(aPre, ".")
+	bp := strings.Split(bPre, ".")
+	pn := max(len(ap), len(bp))
+	for i := 0; i < pn; i++ {
+		if i >= len(ap) {
+			return -1
+		}
+		if i >= len(bp) {
+			return 1
+		}
+		ai, aErr := strconv.ParseInt(ap[i], 10, 64)
+		bi, bErr := strconv.ParseInt(bp[i], 10, 64)
+		if aErr == nil && bErr == nil {
+			if ai < bi {
+				return -1
+			}
+			if ai > bi {
+				return 1
+			}
+			continue
+		}
+		if ap[i] < bp[i] {
+			return -1
+		}
+		if ap[i] > bp[i] {
+			return 1
+		}
+	}
+	return 0
 }
 
 // Manager handles staged downloads, atomic symlink swaps, and health-checked rollbacks.
 type Manager struct {
-	ReleasesDir string
-	CurrentLink string
-	PrevLink    string
-	PubKey      ed25519.PublicKey
-	HTTPClient  *http.Client
-	RestartFn   func() error
-	HealthFn    func(ctx context.Context) error
-	RollbackTTL time.Duration
+	ReleasesDir     string
+	CurrentLink     string
+	PrevLink        string
+	PubKey          ed25519.PublicKey
+	ExpectedChannel string // if non-empty, manifest channel must match
+	CurrentVersion  string // if non-empty, refuse downgrades below this version
+	LastPublishedAt int64  // if > 0, refuse manifests with older publishedAt
+	HTTPClient      *http.Client
+	RestartFn       func() error
+	HealthFn        func(ctx context.Context) error
+	RollbackTTL     time.Duration
 }
 
 // ApplyResult summarizes an update attempt and whether rollback occurred.
 type ApplyResult struct {
 	PreviousTarget string `json:"previousTarget,omitempty"`
 	NewVersion     string `json:"newVersion"`
+	NewPublishedAt int64  `json:"newPublishedAt,omitempty"`
 	NewTarget      string `json:"newTarget"`
 	RolledBack     bool   `json:"rolledBack"`
 	Error          string `json:"error,omitempty"`
 }
 
-// ApplyFromManifest verifies a signed manifest, downloads and hashes the matching
-// platform binary, atomically swaps CurrentLink, restarts, and auto-rolls back if
-// HealthFn fails within RollbackTTL (default 60s).
+// ApplyFromManifest verifies a signed manifest, enforces channel, URL, and anti-downgrade rules,
+// downloads and hashes the matching platform binary, atomically swaps CurrentLink, restarts,
+// and auto-rolls back if HealthFn fails within RollbackTTL (default 60s).
 func (m *Manager) ApplyFromManifest(ctx context.Context, sm SignedManifest, platformKey string) (ApplyResult, error) {
 	if platformKey == "" {
 		platformKey = runtime.GOOS + "/" + runtime.GOARCH
@@ -115,12 +279,28 @@ func (m *Manager) ApplyFromManifest(ctx context.Context, sm SignedManifest, plat
 	if err != nil {
 		return ApplyResult{}, err
 	}
+	if m.ExpectedChannel != "" && payload.Channel != m.ExpectedChannel {
+		return ApplyResult{}, fmt.Errorf("manifest channel %q does not match expected channel %q", payload.Channel, m.ExpectedChannel)
+	}
+	if m.LastPublishedAt > 0 && payload.PublishedAt > 0 && payload.PublishedAt < m.LastPublishedAt {
+		return ApplyResult{}, fmt.Errorf("refusing manifest downgrade: publishedAt %d < %d", payload.PublishedAt, m.LastPublishedAt)
+	}
+	if m.CurrentVersion != "" && CompareVersions(payload.Version, m.CurrentVersion) < 0 {
+		return ApplyResult{}, fmt.Errorf("refusing version downgrade: %s < %s", payload.Version, m.CurrentVersion)
+	}
+
 	art, ok := payload.Artifacts[platformKey]
 	if !ok {
 		return ApplyResult{}, fmt.Errorf("no artifact for platform %s in release %s", platformKey, payload.Version)
 	}
+	if err := ValidateDownloadURL(art.URL); err != nil {
+		return ApplyResult{}, err
+	}
 	if !protocol.DigestRE.MatchString(art.SHA256) {
 		return ApplyResult{}, errors.New("invalid artifact sha256 in manifest")
+	}
+	if art.Size < 0 {
+		return ApplyResult{}, errors.New("invalid negative artifact size in manifest")
 	}
 
 	if err := os.MkdirAll(m.ReleasesDir, 0755); err != nil {
@@ -139,6 +319,7 @@ func (m *Manager) ApplyFromManifest(ctx context.Context, sm SignedManifest, plat
 	res := ApplyResult{
 		PreviousTarget: prevTarget,
 		NewVersion:     payload.Version,
+		NewPublishedAt: payload.PublishedAt,
 		NewTarget:      destBin,
 	}
 
@@ -204,6 +385,12 @@ func (m *Manager) waitForHealth(ctx context.Context) error {
 }
 
 func (m *Manager) downloadAndVerify(ctx context.Context, art Artifact, destBin string) error {
+	if err := ValidateDownloadURL(art.URL); err != nil {
+		return err
+	}
+	if art.Size > maxArtifactBytes {
+		return fmt.Errorf("manifest artifact size %d exceeds %d-byte limit", art.Size, maxArtifactBytes)
+	}
 	client := m.HTTPClient
 	if client == nil {
 		client = &http.Client{Timeout: 5 * time.Minute}
@@ -227,8 +414,12 @@ func (m *Manager) downloadAndVerify(ctx context.Context, art Artifact, destBin s
 	tmpName := tmp.Name()
 	defer os.Remove(tmpName)
 
+	readLimit := maxArtifactBytes + 1
+	if art.Size > 0 {
+		readLimit = art.Size + 1
+	}
 	h := sha256.New()
-	n, err := io.Copy(io.MultiWriter(tmp, h), resp.Body)
+	n, err := io.Copy(io.MultiWriter(tmp, h), io.LimitReader(resp.Body, readLimit))
 	if err != nil {
 		tmp.Close()
 		return err
@@ -243,6 +434,9 @@ func (m *Manager) downloadAndVerify(ctx context.Context, art Artifact, destBin s
 	}
 	if err := tmp.Close(); err != nil {
 		return err
+	}
+	if n > maxArtifactBytes {
+		return fmt.Errorf("downloaded artifact exceeds %d-byte limit", maxArtifactBytes)
 	}
 	if art.Size > 0 && n != art.Size {
 		return fmt.Errorf("downloaded size %d != manifest size %d", n, art.Size)
@@ -278,12 +472,15 @@ func ParseHexPubKey(hexKey string) (ed25519.PublicKey, error) {
 	return ed25519.PublicKey(b), nil
 }
 
-// FetchSignedManifest downloads a SignedManifest JSON from url.
-func FetchSignedManifest(ctx context.Context, client *http.Client, url string) (SignedManifest, error) {
+// FetchSignedManifest downloads a SignedManifest JSON from rawURL (requiring https:// or loopback).
+func FetchSignedManifest(ctx context.Context, client *http.Client, rawURL string) (SignedManifest, error) {
+	if err := ValidateDownloadURL(rawURL); err != nil {
+		return SignedManifest{}, err
+	}
 	if client == nil {
 		client = &http.Client{Timeout: 30 * time.Second}
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return SignedManifest{}, err
 	}
@@ -302,7 +499,14 @@ func FetchSignedManifest(ctx context.Context, client *http.Client, url string) (
 	return sm, nil
 }
 
-// PersistPendingUpdate saves a small marker for operator observability.
+// PersistPendingUpdate saves a small marker for operator observability and anti-downgrade tracking.
 func PersistPendingUpdate(stateDir string, res ApplyResult) error {
 	return identity.SaveJSON(filepath.Join(stateDir, "last-update.json"), res)
+}
+
+// LoadLastUpdate reads the previously persisted update marker if present.
+func LoadLastUpdate(stateDir string) (ApplyResult, error) {
+	var res ApplyResult
+	err := identity.LoadJSON(filepath.Join(stateDir, "last-update.json"), &res)
+	return res, err
 }

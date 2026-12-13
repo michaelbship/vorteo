@@ -4,7 +4,9 @@ package sys
 
 import (
 	"bytes"
+	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"os/user"
@@ -66,6 +68,9 @@ func FreeDiskBytes(path string) (int64, error) {
 
 // LookupOSUser resolves a non-root OS account by username.
 func LookupOSUser(username string) (OSUserInfo, error) {
+	if username == "" || username == "root" || username == "0" {
+		return OSUserInfo{}, fmt.Errorf("%w: %q", ErrPrivilegedOSUser, username)
+	}
 	u, err := user.Lookup(username)
 	if err != nil {
 		return OSUserInfo{}, err
@@ -78,10 +83,23 @@ func LookupOSUser(username string) (OSUserInfo, error) {
 	if err != nil {
 		return OSUserInfo{}, err
 	}
+	if uid == 0 || gid == 0 {
+		return OSUserInfo{}, fmt.Errorf("%w: %s (uid=%d, gid=%d)", ErrPrivilegedOSUser, u.Username, uid, gid)
+	}
+	var groups []uint32
+	if gids, err := u.GroupIds(); err == nil {
+		groups = make([]uint32, 0, len(gids))
+		for _, gs := range gids {
+			if g, err := strconv.ParseUint(gs, 10, 32); err == nil {
+				groups = append(groups, uint32(g))
+			}
+		}
+	}
 	return OSUserInfo{
 		Username: u.Username,
 		UID:      uint32(uid),
 		GID:      uint32(gid),
+		Groups:   groups,
 		HomeDir:  u.HomeDir,
 	}, nil
 }
@@ -91,8 +109,9 @@ func ConfigureCommand(cmd *exec.Cmd, osUser *OSUserInfo) {
 	attr := &syscall.SysProcAttr{Setpgid: true}
 	if osUser != nil {
 		attr.Credential = &syscall.Credential{
-			Uid: osUser.UID,
-			Gid: osUser.GID,
+			Uid:    osUser.UID,
+			Gid:    osUser.GID,
+			Groups: append([]uint32(nil), osUser.Groups...),
 		}
 	}
 	cmd.SysProcAttr = attr
@@ -204,4 +223,61 @@ WantedBy={{if .SystemWide}}multi-user.target{{else}}default.target{{end}}
 		return "", err
 	}
 	return out.String(), nil
+}
+
+// RestartRegisteredService restarts the registered Linux systemd unit if installed.
+func RestartRegisteredService() (restarted bool, err error) {
+	bin, err := exec.LookPath("systemctl")
+	if err != nil {
+		return false, nil
+	}
+	if os.Geteuid() == 0 {
+		if _, err := os.Stat("/etc/systemd/system/vorteo-node.service"); err == nil {
+			out, err := exec.Command(bin, "restart", "vorteo-node.service").CombinedOutput()
+			if err != nil {
+				return true, fmt.Errorf("systemctl restart vorteo-node.service: %w (%s)", err, strings.TrimSpace(string(out)))
+			}
+			return true, nil
+		}
+	}
+	home, _ := os.UserHomeDir()
+	if home != "" {
+		unit := filepath.Join(home, ".config", "systemd", "user", "vorteo-node.service")
+		if _, err := os.Stat(unit); err == nil {
+			out, err := exec.Command(bin, "--user", "restart", "vorteo-node.service").CombinedOutput()
+			if err != nil {
+				return true, fmt.Errorf("systemctl --user restart vorteo-node.service: %w (%s)", err, strings.TrimSpace(string(out)))
+			}
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// CheckRegisteredServiceRunning verifies the systemd service is active.
+func CheckRegisteredServiceRunning(ctx context.Context) error {
+	bin, err := exec.LookPath("systemctl")
+	if err != nil {
+		return nil
+	}
+	if os.Geteuid() == 0 {
+		if _, err := os.Stat("/etc/systemd/system/vorteo-node.service"); err == nil {
+			out, err := exec.CommandContext(ctx, bin, "is-active", "vorteo-node.service").CombinedOutput()
+			if err != nil || strings.TrimSpace(string(out)) != "active" {
+				return fmt.Errorf("systemd vorteo-node.service is not active (%s)", strings.TrimSpace(string(out)))
+			}
+			return nil
+		}
+	}
+	home, _ := os.UserHomeDir()
+	if home != "" {
+		unit := filepath.Join(home, ".config", "systemd", "user", "vorteo-node.service")
+		if _, err := os.Stat(unit); err == nil {
+			out, err := exec.CommandContext(ctx, bin, "--user", "is-active", "vorteo-node.service").CombinedOutput()
+			if err != nil || strings.TrimSpace(string(out)) != "active" {
+				return fmt.Errorf("systemd user vorteo-node.service is not active (%s)", strings.TrimSpace(string(out)))
+			}
+		}
+	}
+	return nil
 }

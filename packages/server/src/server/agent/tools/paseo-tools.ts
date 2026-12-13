@@ -4458,14 +4458,19 @@ function maybeRegisterExecutionNodeTools(
   if (!nodeRegistry) return;
   registerExecutionNodeTools(registerTool, nodeRegistry, {
     hostId: options.serverId ?? "local",
+    paseoHome: options.paseoHome,
     callerAgentId,
     resolveScope: () => {
       if (!callerAgentId) return {};
       const managed = agentManager.getAgent(callerAgentId);
+      if (!managed) {
+        return { attachedNodeIds: [] };
+      }
       return {
-        workspaceId: managed?.workspaceId,
-        attachedNodeIds: managed?.config.attachedNodeIds,
-        primaryNodeId: managed?.config.primaryNodeId,
+        workspaceId: managed.workspaceId,
+        workspaceCwd: managed.cwd,
+        attachedNodeIds: managed.config.attachedNodeIds,
+        primaryNodeId: managed.config.primaryNodeId,
       };
     },
   });

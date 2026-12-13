@@ -139,6 +139,9 @@ func EncodePairingToken(tok PairingToken) (string, error) {
 	if tok.HostID == "" || tok.Nonce == "" || tok.HostCertPEM == "" {
 		return "", errors.New("pairing token missing required fields")
 	}
+	if tok.ExpiresAt <= 0 {
+		return "", errors.New("pairing token requires positive expiresAt")
+	}
 	raw, err := json.Marshal(tok)
 	if err != nil {
 		return "", err
@@ -166,7 +169,10 @@ func DecodePairingToken(encoded string, now time.Time) (PairingToken, error) {
 	if !DigestRE.MatchString(tok.HostFingerprint) || tok.HostID == "" || tok.Nonce == "" || tok.HostCertPEM == "" {
 		return tok, errors.New("incomplete pairing token")
 	}
-	if tok.ExpiresAt > 0 && now.Unix() > tok.ExpiresAt {
+	if tok.ExpiresAt <= 0 {
+		return tok, errors.New("pairing token missing expiration")
+	}
+	if now.Unix() > tok.ExpiresAt {
 		return tok, errors.New("pairing token expired")
 	}
 	return tok, nil

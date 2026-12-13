@@ -205,14 +205,49 @@ func TestPairingMTLSRevocationAndProfiles(t *testing.T) {
 		t.Fatal("expected symlink escape read to be denied")
 	}
 
-	// Exec start + bounded wait + audit log verification.
+	// Scoped-user MUST refuse remote exec (HTTP 403) because child processes cannot be OS-jailed without a dedicated OS user.
 	execBody, _ := json.Marshal(protocol.ExecStartRequest{
+		Command: "echo 'should-be-denied'",
+		Cwd:     workDir,
+	})
+	erDenied, err := client.Post("https://"+addr+"/v1/exec/start", "application/json", bytes.NewReader(execBody))
+	if err != nil {
+		t.Fatalf("exec start request error: %v", err)
+	}
+	erDenied.Body.Close()
+	if erDenied.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected scoped-user exec to return 403 Forbidden, got HTTP %d", erDenied.StatusCode)
+	}
+
+	// Verify signed audit chain on disk matches checkpoint (including denied exec & fs escapes).
+	last, err := audit.VerifyFiles(store.Path("node.crt"), store.Path("audit", "events.jsonl"), store.Path("audit", "head.json"))
+	if err != nil || last.Record.Sequence < 4 {
+		t.Fatalf("audit verify failed: seq=%d err=%v", last.Record.Sequence, err)
+	}
+
+	// Full-user node allows remote exec + bounded wait.
+	_, fullStore, fullAddr, fullCleanup := startTestNode(t, protocol.ProfileFullUser, protocol.AuditModeBuffered, []string{workDir})
+	defer fullCleanup()
+	if err := fullStore.AddOrUpdatePeer(identity.PeerGrant{
+		HostID:       decoded.HostID,
+		Label:        decoded.HostLabel,
+		Fingerprint:  decoded.HostFingerprint,
+		CertPEM:      decoded.HostCertPEM,
+		Direction:    "inbound",
+		Tenant:       "aubrey",
+		AllowedRoots: []string{workDir},
+		Capabilities: []protocol.Capability{protocol.CapExec, protocol.CapFSRead, protocol.CapFSWrite, protocol.CapTransfer, protocol.CapTelemetry},
+	}); err != nil {
+		t.Fatalf("fullStore AddOrUpdatePeer: %v", err)
+	}
+	fullClient := hostHTTPClient(hostCert, fullStore.FP)
+	fullExecBody, _ := json.Marshal(protocol.ExecStartRequest{
 		Command: "echo 'mira-render-ok' && pwd",
 		Cwd:     workDir,
 	})
-	er, err := client.Post("https://"+addr+"/v1/exec/start", "application/json", bytes.NewReader(execBody))
+	er, err := fullClient.Post("https://"+fullAddr+"/v1/exec/start", "application/json", bytes.NewReader(fullExecBody))
 	if err != nil || er.StatusCode != 200 {
-		t.Fatalf("exec start failed: %v", err)
+		t.Fatalf("full-user exec start failed: %v", err)
 	}
 	var snap protocol.JobSnapshot
 	_ = json.NewDecoder(er.Body).Decode(&snap)
@@ -221,7 +256,7 @@ func TestPairingMTLSRevocationAndProfiles(t *testing.T) {
 	waitBody, _ := json.Marshal(protocol.ExecWaitRequest{JobID: snap.JobID, TimeoutSec: 10})
 	var waitResp protocol.ExecWaitResponse
 	for i := 0; i < 10; i++ {
-		wr, err := client.Post("https://"+addr+"/v1/exec/wait", "application/json", bytes.NewReader(waitBody))
+		wr, err := fullClient.Post("https://"+fullAddr+"/v1/exec/wait", "application/json", bytes.NewReader(waitBody))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -234,12 +269,6 @@ func TestPairingMTLSRevocationAndProfiles(t *testing.T) {
 	}
 	if waitResp.Job.State != protocol.JobSucceeded {
 		t.Fatalf("expected job succeeded, got %+v", waitResp.Job)
-	}
-
-	// Verify signed audit chain on disk matches checkpoint.
-	last, err := audit.VerifyFiles(store.Path("node.crt"), store.Path("audit", "events.jsonl"), store.Path("audit", "head.json"))
-	if err != nil || last.Record.Sequence < 4 {
-		t.Fatalf("audit verify failed: seq=%d err=%v", last.Record.Sequence, err)
 	}
 
 	// Revoke peer immediately and verify active connection is rejected.
@@ -372,6 +401,16 @@ func TestResumableChunkedTransferAndIdentityGuard(t *testing.T) {
 	}
 	if !bytes.Equal(got.Bytes(), payload) {
 		t.Fatal("pulled bytes differed from original payload")
+	}
+
+	// Invalid pull offset must return HTTP 400 JSON (NOT 200 OK with corrupted binary body).
+	badChunkResp, err := client.Get(fmt.Sprintf("https://%s/v1/transfer/%s/chunk?offset=%d&length=10", addr, pullSt.TransferID, pullSt.TotalBytes+9999))
+	if err != nil {
+		t.Fatal(err)
+	}
+	badChunkResp.Body.Close()
+	if badChunkResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected HTTP 400 on out-of-range pull chunk, got %d", badChunkResp.StatusCode)
 	}
 }
 

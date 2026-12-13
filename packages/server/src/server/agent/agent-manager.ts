@@ -529,7 +529,7 @@ function restoreNodeBinding(
   config: AgentSessionConfig,
   stored: NonNullable<StoredAgentRecord["config"]>,
 ): void {
-  if (stored.attachedNodeIds?.length) {
+  if (stored.attachedNodeIds !== undefined) {
     config.attachedNodeIds = [...stored.attachedNodeIds];
   }
   if (stored.primaryNodeId) {

@@ -1,36 +1,56 @@
 // Package fsops implements profile-enforced remote filesystem operations
-// (list, stat, read, write, edit, glob, search, mkdir, delete) with audit logging.
+// (list, stat, read, write, edit, glob, search, mkdir, delete) with audit logging,
+// Go 1.24 os.OpenRoot kernel jails, and privilege-dropped multi-tenant helper execution.
 package fsops
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"os"
+	"os/exec"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 
 	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/audit"
 	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/identity"
 	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/profile"
 	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/protocol"
+	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/sys"
 )
 
 const (
-	maxReadBytes     = 2 * 1024 * 1024 // 2 MiB inline read cap
-	maxSearchFiles   = 5000
-	maxSearchHits    = 200
-	defaultMaxList   = 500
+	maxReadBytes   = 2 * 1024 * 1024 // 2 MiB inline read cap
+	maxSearchFiles = 5000
+	maxSearchHits  = 200
+	defaultMaxList = 500
 )
+
+// HelperRequest is the JSON stdin payload for `vorteo-node _fs-helper fs`.
+type HelperRequest struct {
+	Access  profile.AccessContext `json:"access"`
+	Request protocol.FSRequest    `json:"request"`
+}
+
+// HelperResponse is the JSON stdout payload for `vorteo-node _fs-helper fs`.
+type HelperResponse struct {
+	Response protocol.FSResponse `json:"response"`
+	Error    string              `json:"error,omitempty"`
+}
 
 // Handler executes audited, profile-scoped filesystem requests.
 type Handler struct {
-	auditLog *audit.Logger
+	auditLog  *audit.Logger
+	HelperBin string // optional override for testing; defaults to os.Executable()
 }
 
 // New creates a new filesystem operations handler.
@@ -38,7 +58,8 @@ func New(aud *audit.Logger) *Handler {
 	return &Handler{auditLog: aud}
 }
 
-// Execute validates capabilities and profile boundaries, logs the audit record, and runs req.
+// Execute validates capabilities and profile boundaries, logs audit intent before mutations,
+// and executes req (dropping privileges via `_fs-helper` in multi-tenant-system).
 func (h *Handler) Execute(access profile.AccessContext, req protocol.FSRequest) (protocol.FSResponse, error) {
 	isWrite := req.Action == "write" || req.Action == "edit" || req.Action == "mkdir" || req.Action == "delete"
 	neededCap := protocol.CapFSRead
@@ -48,6 +69,12 @@ func (h *Handler) Execute(access profile.AccessContext, req protocol.FSRequest) 
 	if err := access.RequireCapability(neededCap); err != nil {
 		return protocol.FSResponse{}, err
 	}
+	switch req.Action {
+	case "list", "stat", "read", "write", "edit", "glob", "search", "mkdir", "delete":
+	default:
+		return protocol.FSResponse{}, fmt.Errorf("unknown fs action: %q", req.Action)
+	}
+
 	resolved, err := access.ResolvePath(req.Path)
 	if err != nil {
 		_, _ = h.auditLog.Append(audit.Event{
@@ -59,37 +86,35 @@ func (h *Handler) Execute(access profile.AccessContext, req protocol.FSRequest) 
 			WorkspaceID: req.Attribution.WorkspaceID,
 			AgentID:     req.Attribution.AgentID,
 			ThreadID:    req.Attribution.ThreadID,
+			RequestID:   req.Attribution.RequestID,
 			Path:        req.Path,
 		})
 		return protocol.FSResponse{}, err
 	}
 
+	// Log-before-mutate: append signed audit intent BEFORE any destructive filesystem operation
+	// so strict witness failures block the mutation completely.
+	if isWrite {
+		if _, audErr := h.auditLog.Append(audit.Event{
+			Action:      "fs." + req.Action,
+			Decision:    "intent",
+			HostID:      access.Peer.HostID,
+			Tenant:      access.Peer.Tenant,
+			WorkspaceID: req.Attribution.WorkspaceID,
+			AgentID:     req.Attribution.AgentID,
+			ThreadID:    req.Attribution.ThreadID,
+			RequestID:   req.Attribution.RequestID,
+			Path:        resolved,
+		}); audErr != nil {
+			return protocol.FSResponse{}, fmt.Errorf("audit refused fs %s: %w", req.Action, audErr)
+		}
+	}
+
 	var resp protocol.FSResponse
-	switch req.Action {
-	case "list":
-		resp, err = h.list(resolved, req.MaxEntries)
-	case "stat":
-		resp, err = h.stat(resolved)
-	case "read":
-		resp, err = h.read(access, resolved, req)
-	case "write":
-		resp, err = h.write(access, resolved, req.Content)
-	case "edit":
-		resp, err = h.edit(access, resolved, req.OldText, req.NewText, req.ReplaceAll)
-	case "glob":
-		resp, err = h.glob(access, resolved, req.Pattern, req.MaxEntries)
-	case "search":
-		resp, err = h.search(access, resolved, req.Query, req.MaxEntries)
-	case "mkdir":
-		if err = os.MkdirAll(resolved, 0755); err == nil {
-			resp = protocol.FSResponse{Path: resolved}
-		}
-	case "delete":
-		if err = os.Remove(resolved); err == nil {
-			resp = protocol.FSResponse{Path: resolved}
-		}
-	default:
-		return protocol.FSResponse{}, fmt.Errorf("unknown fs action: %q", req.Action)
+	if access.Profile == protocol.ProfileMultiTenantSystem {
+		resp, err = h.executeViaHelper(access, req)
+	} else {
+		resp, err = ExecuteLocal(access, req)
 	}
 
 	decision := "allowed"
@@ -107,6 +132,7 @@ func (h *Handler) Execute(access profile.AccessContext, req protocol.FSRequest) 
 		WorkspaceID: req.Attribution.WorkspaceID,
 		AgentID:     req.Attribution.AgentID,
 		ThreadID:    req.Attribution.ThreadID,
+		RequestID:   req.Attribution.RequestID,
 		Path:        resolved,
 		Bytes:       resp.Bytes,
 		SHA256:      resp.SHA256,
@@ -116,14 +142,163 @@ func (h *Handler) Execute(access profile.AccessContext, req protocol.FSRequest) 
 	return resp, err
 }
 
-func (h *Handler) list(dir string, maxEntries int) (protocol.FSResponse, error) {
-	if maxEntries <= 0 || maxEntries > 5000 {
-		maxEntries = defaultMaxList
+// RunHelper implements `vorteo-node _fs-helper fs`, reading a JSON HelperRequest from stdin
+// and writing a JSON HelperResponse to stdout.
+func RunHelper(stdin io.Reader, stdout io.Writer) error {
+	var hreq HelperRequest
+	if err := json.NewDecoder(io.LimitReader(stdin, 16<<20)).Decode(&hreq); err != nil {
+		return encodeHelperResp(stdout, HelperResponse{Error: fmt.Sprintf("decode fs helper request: %v", err)})
 	}
-	items, err := os.ReadDir(dir)
+	// Defense in depth: never execute multi-tenant filesystem operations as root.
+	if hreq.Access.Profile == protocol.ProfileMultiTenantSystem && os.Geteuid() == 0 {
+		return encodeHelperResp(stdout, HelperResponse{Error: "refusing multi-tenant fs helper execution as root (euid=0)"})
+	}
+	resp, err := ExecuteLocal(hreq.Access, hreq.Request)
+	if err != nil {
+		return encodeHelperResp(stdout, HelperResponse{Error: err.Error()})
+	}
+	return encodeHelperResp(stdout, HelperResponse{Response: resp})
+}
+
+func encodeHelperResp(w io.Writer, hr HelperResponse) error {
+	return json.NewEncoder(w).Encode(hr)
+}
+
+func (h *Handler) executeViaHelper(access profile.AccessContext, req protocol.FSRequest) (protocol.FSResponse, error) {
+	u, err := sys.LookupOSUser(access.OSUser)
+	if err != nil {
+		return protocol.FSResponse{}, fmt.Errorf("multi-tenant osUser %q lookup failed: %w", access.OSUser, err)
+	}
+	bin := h.HelperBin
+	if bin == "" {
+		bin, err = os.Executable()
+		if err != nil {
+			return protocol.FSResponse{}, fmt.Errorf("resolve helper executable: %w", err)
+		}
+	}
+	payload, err := json.Marshal(HelperRequest{Access: access, Request: req})
 	if err != nil {
 		return protocol.FSResponse{}, err
 	}
+	cmd := exec.Command(bin, "_fs-helper", "fs")
+	cmd.Stdin = bytes.NewReader(payload)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	cmd.Env = []string{
+		"PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin",
+		"HOME=" + u.HomeDir,
+		"USER=" + u.Username,
+		"LANG=en_US.UTF-8",
+	}
+	// Always set OS credentials when running as root or when target UID differs from current euid.
+	if os.Geteuid() == 0 || uint32(os.Geteuid()) != u.UID {
+		sys.ConfigureCommand(cmd, &u)
+	} else {
+		sys.ConfigureCommand(cmd, nil)
+	}
+	if err := cmd.Run(); err != nil {
+		msg := strings.TrimSpace(stderr.String())
+		if msg != "" {
+			return protocol.FSResponse{}, fmt.Errorf("fs helper failed: %s (%w)", msg, err)
+		}
+		return protocol.FSResponse{}, fmt.Errorf("fs helper failed: %w", err)
+	}
+	var hresp HelperResponse
+	if err := json.Unmarshal(stdout.Bytes(), &hresp); err != nil {
+		return protocol.FSResponse{}, fmt.Errorf("decode fs helper response: %w", err)
+	}
+	if hresp.Error != "" {
+		return protocol.FSResponse{}, errors.New(hresp.Error)
+	}
+	return hresp.Response, nil
+}
+
+// ExecuteLocal performs the profile-jailed filesystem operation in the current OS process
+// using Go 1.24 os.OpenRoot for all restricted roots.
+func ExecuteLocal(access profile.AccessContext, req protocol.FSRequest) (protocol.FSResponse, error) {
+	rootDir, relPath, err := access.ResolveInRoot(req.Path)
+	if err != nil {
+		return protocol.FSResponse{}, err
+	}
+	displayPath := relPath
+	if rootDir != "" {
+		if relPath == "." {
+			displayPath = rootDir
+		} else {
+			displayPath = filepath.Join(rootDir, relPath)
+		}
+	}
+
+	switch req.Action {
+	case "list":
+		return opList(rootDir, relPath, displayPath, req.MaxEntries)
+	case "stat":
+		return opStat(rootDir, relPath, displayPath)
+	case "read":
+		return opRead(access, displayPath, req)
+	case "write":
+		return opWrite(rootDir, relPath, displayPath, req.Content)
+	case "edit":
+		return opEdit(access, rootDir, relPath, displayPath, req.OldText, req.NewText, req.ReplaceAll)
+	case "glob":
+		return opGlob(access, rootDir, relPath, displayPath, req.Pattern, req.MaxEntries)
+	case "search":
+		return opSearch(access, rootDir, relPath, displayPath, req.Query, req.MaxEntries)
+	case "mkdir":
+		if err := opMkdir(rootDir, relPath); err != nil {
+			return protocol.FSResponse{}, err
+		}
+		return protocol.FSResponse{Path: displayPath}, nil
+	case "delete":
+		if err := opDelete(rootDir, relPath); err != nil {
+			return protocol.FSResponse{}, err
+		}
+		return protocol.FSResponse{Path: displayPath}, nil
+	default:
+		return protocol.FSResponse{}, fmt.Errorf("unknown fs action: %q", req.Action)
+	}
+}
+
+func opList(rootDir, relPath, displayPath string, maxEntries int) (protocol.FSResponse, error) {
+	if maxEntries <= 0 || maxEntries > 5000 {
+		maxEntries = defaultMaxList
+	}
+	var items []os.DirEntry
+	if rootDir != "" {
+		r, err := os.OpenRoot(rootDir)
+		if err != nil {
+			return protocol.FSResponse{}, err
+		}
+		defer r.Close()
+		linfo, err := r.Lstat(relPath)
+		if err != nil {
+			return protocol.FSResponse{}, err
+		}
+		if linfo.Mode()&os.ModeSymlink != 0 {
+			return protocol.FSResponse{}, errors.New("refusing to list symlink")
+		}
+		if !linfo.IsDir() {
+			return protocol.FSResponse{}, errors.New("target is not a directory")
+		}
+		f, err := r.Open(relPath)
+		if err != nil {
+			return protocol.FSResponse{}, err
+		}
+		items, err = f.ReadDir(-1)
+		f.Close()
+		if err != nil {
+			return protocol.FSResponse{}, err
+		}
+		sort.Slice(items, func(i, j int) bool { return items[i].Name() < items[j].Name() })
+	} else {
+		var err error
+		items, err = os.ReadDir(relPath)
+		if err != nil {
+			return protocol.FSResponse{}, err
+		}
+	}
+
 	entries := make([]protocol.FSEntry, 0, min(len(items), maxEntries))
 	truncated := false
 	for i, item := range items {
@@ -135,21 +310,34 @@ func (h *Handler) list(dir string, maxEntries int) (protocol.FSResponse, error) 
 		if err != nil {
 			continue
 		}
-		entries = append(entries, toFSEntry(filepath.Join(dir, item.Name()), info))
+		entries = append(entries, toFSEntry(filepath.Join(displayPath, item.Name()), info))
 	}
-	return protocol.FSResponse{Path: dir, Entries: entries, Truncated: truncated}, nil
+	return protocol.FSResponse{Path: displayPath, Entries: entries, Truncated: truncated}, nil
 }
 
-func (h *Handler) stat(target string) (protocol.FSResponse, error) {
-	info, err := os.Lstat(target)
+func opStat(rootDir, relPath, displayPath string) (protocol.FSResponse, error) {
+	var (
+		info os.FileInfo
+		err  error
+	)
+	if rootDir != "" {
+		r, openErr := os.OpenRoot(rootDir)
+		if openErr != nil {
+			return protocol.FSResponse{}, openErr
+		}
+		defer r.Close()
+		info, err = r.Lstat(relPath)
+	} else {
+		info, err = os.Lstat(relPath)
+	}
 	if err != nil {
 		return protocol.FSResponse{}, err
 	}
-	e := toFSEntry(target, info)
-	return protocol.FSResponse{Path: target, Entry: &e, Bytes: info.Size()}, nil
+	e := toFSEntry(displayPath, info)
+	return protocol.FSResponse{Path: displayPath, Entry: &e, Bytes: info.Size()}, nil
 }
 
-func (h *Handler) read(access profile.AccessContext, target string, req protocol.FSRequest) (protocol.FSResponse, error) {
+func opRead(access profile.AccessContext, target string, req protocol.FSRequest) (protocol.FSResponse, error) {
 	f, info, _, err := access.OpenRegularNoFollow(target, os.O_RDONLY, false)
 	if err != nil {
 		return protocol.FSResponse{}, err
@@ -217,30 +405,48 @@ func (h *Handler) read(access profile.AccessContext, target string, req protocol
 	}, nil
 }
 
-func (h *Handler) write(access profile.AccessContext, target, content string) (protocol.FSResponse, error) {
-	if err := access.CheckPath(filepath.Dir(target)); err != nil {
-		return protocol.FSResponse{}, err
-	}
-	if err := os.MkdirAll(filepath.Dir(target), 0755); err != nil {
-		return protocol.FSResponse{}, err
-	}
+func opWrite(rootDir, relPath, displayPath, content string) (protocol.FSResponse, error) {
 	data := []byte(content)
-	if err := identity.AtomicWriteFile(target, data, 0644); err != nil {
+	if rootDir != "" {
+		r, err := os.OpenRoot(rootDir)
+		if err != nil {
+			return protocol.FSResponse{}, err
+		}
+		defer r.Close()
+		digest, n, err := profile.WriteStreamAtomicInRoot(r, rootDir, relPath, bytes.NewReader(data), 0644)
+		if err != nil {
+			return protocol.FSResponse{}, err
+		}
+		return protocol.FSResponse{
+			Path:   displayPath,
+			Bytes:  n,
+			SHA256: digest,
+		}, nil
+	}
+
+	// Unrestricted full-user profile: still refuse overwriting symlinks.
+	if info, err := os.Lstat(relPath); err == nil && info.Mode()&os.ModeSymlink != 0 {
+		return protocol.FSResponse{}, errors.New("refusing to write through symlink")
+	}
+	if err := os.MkdirAll(filepath.Dir(relPath), 0755); err != nil {
+		return protocol.FSResponse{}, err
+	}
+	if err := identity.AtomicWriteFile(relPath, data, 0644); err != nil {
 		return protocol.FSResponse{}, err
 	}
 	sum := sha256.Sum256(data)
 	return protocol.FSResponse{
-		Path:   target,
+		Path:   displayPath,
 		Bytes:  int64(len(data)),
 		SHA256: hex.EncodeToString(sum[:]),
 	}, nil
 }
 
-func (h *Handler) edit(access profile.AccessContext, target, oldText, newText string, replaceAll bool) (protocol.FSResponse, error) {
+func opEdit(access profile.AccessContext, rootDir, relPath, displayPath, oldText, newText string, replaceAll bool) (protocol.FSResponse, error) {
 	if oldText == "" {
 		return protocol.FSResponse{}, errors.New("oldText is required for edit")
 	}
-	f, _, _, err := access.OpenRegularNoFollow(target, os.O_RDONLY, false)
+	f, _, _, err := access.OpenRegularNoFollow(displayPath, os.O_RDONLY, false)
 	if err != nil {
 		return protocol.FSResponse{}, err
 	}
@@ -266,10 +472,38 @@ func (h *Handler) edit(access profile.AccessContext, target, oldText, newText st
 	} else {
 		updated = strings.Replace(orig, oldText, newText, 1)
 	}
-	return h.write(access, target, updated)
+	return opWrite(rootDir, relPath, displayPath, updated)
 }
 
-func (h *Handler) glob(access profile.AccessContext, baseDir, pattern string, maxEntries int) (protocol.FSResponse, error) {
+func opMkdir(rootDir, relPath string) error {
+	if rootDir != "" {
+		r, err := os.OpenRoot(rootDir)
+		if err != nil {
+			return err
+		}
+		defer r.Close()
+		return profile.MkdirAllInRoot(r, relPath, 0755)
+	}
+	return os.MkdirAll(relPath, 0755)
+}
+
+func opDelete(rootDir, relPath string) error {
+	if rootDir != "" {
+		cleanRel := filepath.Clean(relPath)
+		if cleanRel == "." || cleanRel == "" {
+			return errors.New("refusing to delete granted root directory")
+		}
+		r, err := os.OpenRoot(rootDir)
+		if err != nil {
+			return err
+		}
+		defer r.Close()
+		return r.Remove(cleanRel)
+	}
+	return os.Remove(relPath)
+}
+
+func opGlob(access profile.AccessContext, rootDir, relPath, displayPath, pattern string, maxEntries int) (protocol.FSResponse, error) {
 	if pattern == "" {
 		return protocol.FSResponse{}, errors.New("pattern is required for glob")
 	}
@@ -278,46 +512,89 @@ func (h *Handler) glob(access profile.AccessContext, baseDir, pattern string, ma
 	}
 	var entries []protocol.FSEntry
 	truncated := false
-	err := filepath.WalkDir(baseDir, func(path string, d fs.DirEntry, err error) error {
+
+	if rootDir != "" {
+		r, err := os.OpenRoot(rootDir)
 		if err != nil {
+			return protocol.FSResponse{}, err
+		}
+		defer r.Close()
+		start := toFSPath(relPath)
+		err = fs.WalkDir(r.FS(), start, func(p string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return nil
+			}
+			if d.Type()&fs.ModeSymlink != 0 {
+				return nil
+			}
+			if d.IsDir() && (d.Name() == ".git" || d.Name() == "node_modules") {
+				return fs.SkipDir
+			}
+			if p == start {
+				return nil
+			}
+			subRel := strings.TrimPrefix(p, start+"/")
+			if start == "." {
+				subRel = p
+			}
+			matched, _ := filepath.Match(pattern, d.Name())
+			if !matched {
+				matched, _ = filepath.Match(pattern, filepath.FromSlash(subRel))
+			}
+			if matched {
+				if len(entries) >= maxEntries {
+					truncated = true
+					return fs.SkipAll
+				}
+				if info, err := d.Info(); err == nil {
+					full := filepath.Join(rootDir, filepath.FromSlash(p))
+					entries = append(entries, toFSEntry(full, info))
+				}
+			}
 			return nil
+		})
+		if err != nil {
+			return protocol.FSResponse{}, err
 		}
-		if d.IsDir() && (d.Name() == ".git" || d.Name() == "node_modules") {
-			return filepath.SkipDir
-		}
-		if access.CheckPath(path) != nil {
-			if d.IsDir() {
+	} else {
+		err := filepath.WalkDir(displayPath, func(p string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return nil
+			}
+			if d.Type()&fs.ModeSymlink != 0 {
+				return nil
+			}
+			if d.IsDir() && (d.Name() == ".git" || d.Name() == "node_modules") {
 				return filepath.SkipDir
 			}
-			return nil
-		}
-		rel, err := filepath.Rel(baseDir, path)
-		if err != nil || rel == "." {
-			return nil
-		}
-		matched, _ := filepath.Match(pattern, d.Name())
-		if !matched {
-			matched, _ = filepath.Match(pattern, rel)
-		}
-		if matched {
-			if len(entries) >= maxEntries {
-				truncated = true
-				return fs.SkipAll
+			rel, err := filepath.Rel(displayPath, p)
+			if err != nil || rel == "." {
+				return nil
 			}
-			if info, err := d.Info(); err == nil {
-				entries = append(entries, toFSEntry(path, info))
+			matched, _ := filepath.Match(pattern, d.Name())
+			if !matched {
+				matched, _ = filepath.Match(pattern, rel)
 			}
+			if matched {
+				if len(entries) >= maxEntries {
+					truncated = true
+					return fs.SkipAll
+				}
+				if info, err := d.Info(); err == nil {
+					entries = append(entries, toFSEntry(p, info))
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			return protocol.FSResponse{}, err
 		}
-		return nil
-	})
-	if err != nil {
-		return protocol.FSResponse{}, err
 	}
 	sort.Slice(entries, func(i, j int) bool { return entries[i].Path < entries[j].Path })
-	return protocol.FSResponse{Path: baseDir, Entries: entries, Truncated: truncated}, nil
+	return protocol.FSResponse{Path: displayPath, Entries: entries, Truncated: truncated}, nil
 }
 
-func (h *Handler) search(access profile.AccessContext, baseDir, query string, maxEntries int) (protocol.FSResponse, error) {
+func opSearch(access profile.AccessContext, rootDir, relPath, displayPath, query string, maxEntries int) (protocol.FSResponse, error) {
 	if query == "" {
 		return protocol.FSResponse{}, errors.New("query is required for search")
 	}
@@ -329,32 +606,8 @@ func (h *Handler) search(access profile.AccessContext, baseDir, query string, ma
 	filesScanned := 0
 	truncated := false
 
-	err := filepath.WalkDir(baseDir, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return nil
-		}
-		if d.IsDir() {
-			if d.Name() == ".git" || d.Name() == "node_modules" || d.Name() == ".next" {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if !d.Type().IsRegular() || access.CheckPath(path) != nil {
-			return nil
-		}
-		filesScanned++
-		if filesScanned > maxSearchFiles {
-			truncated = true
-			return fs.SkipAll
-		}
-		info, err := d.Info()
-		if err != nil || info.Size() > maxReadBytes {
-			return nil
-		}
-		f, err := os.Open(path)
-		if err != nil {
-			return nil
-		}
+	scanFile := func(f *os.File, fullPath string) error {
+		defer f.Close()
 		scanner := bufio.NewScanner(f)
 		scanner.Buffer(make([]byte, 0, 32*1024), 512*1024)
 		lineNo := 0
@@ -365,21 +618,105 @@ func (h *Handler) search(access profile.AccessContext, baseDir, query string, ma
 				if len(line) > 300 {
 					line = line[:300] + "..."
 				}
-				hits = append(hits, protocol.FSSearchHit{Path: path, Line: lineNo, Text: line})
+				hits = append(hits, protocol.FSSearchHit{Path: fullPath, Line: lineNo, Text: line})
 				if len(hits) >= maxEntries {
 					truncated = true
-					f.Close()
 					return fs.SkipAll
 				}
 			}
 		}
-		f.Close()
 		return nil
-	})
-	if err != nil {
-		return protocol.FSResponse{}, err
 	}
-	return protocol.FSResponse{Path: baseDir, Matches: hits, Truncated: truncated}, nil
+
+	if rootDir != "" {
+		r, err := os.OpenRoot(rootDir)
+		if err != nil {
+			return protocol.FSResponse{}, err
+		}
+		defer r.Close()
+		start := toFSPath(relPath)
+		err = fs.WalkDir(r.FS(), start, func(p string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return nil
+			}
+			if d.Type()&fs.ModeSymlink != 0 {
+				return nil
+			}
+			if d.IsDir() {
+				if d.Name() == ".git" || d.Name() == "node_modules" || d.Name() == ".next" {
+					return fs.SkipDir
+				}
+				return nil
+			}
+			if !d.Type().IsRegular() {
+				return nil
+			}
+			filesScanned++
+			if filesScanned > maxSearchFiles {
+				truncated = true
+				return fs.SkipAll
+			}
+			entryRel := filepath.FromSlash(p)
+			f, err := r.OpenFile(entryRel, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+			if err != nil {
+				return nil
+			}
+			info, err := f.Stat()
+			if err != nil || !info.Mode().IsRegular() || info.Size() > maxReadBytes {
+				f.Close()
+				return nil
+			}
+			return scanFile(f, filepath.Join(rootDir, entryRel))
+		})
+		if err != nil {
+			return protocol.FSResponse{}, err
+		}
+	} else {
+		err := filepath.WalkDir(displayPath, func(p string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return nil
+			}
+			if d.Type()&fs.ModeSymlink != 0 {
+				return nil
+			}
+			if d.IsDir() {
+				if d.Name() == ".git" || d.Name() == "node_modules" || d.Name() == ".next" {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if !d.Type().IsRegular() {
+				return nil
+			}
+			filesScanned++
+			if filesScanned > maxSearchFiles {
+				truncated = true
+				return fs.SkipAll
+			}
+			f, info, _, err := access.OpenRegularNoFollow(p, os.O_RDONLY, false)
+			if err != nil {
+				return nil
+			}
+			if info.Size() > maxReadBytes {
+				f.Close()
+				return nil
+			}
+			return scanFile(f, p)
+		})
+		if err != nil {
+			return protocol.FSResponse{}, err
+		}
+	}
+	return protocol.FSResponse{Path: displayPath, Matches: hits, Truncated: truncated}, nil
+}
+
+func toFSPath(rel string) string {
+	clean := filepath.ToSlash(filepath.Clean(rel))
+	clean = path.Clean(clean)
+	if clean == "" || clean == "/" {
+		return "."
+	}
+	return strings.TrimPrefix(clean, "/")
 }
 
 func toFSEntry(fullPath string, info os.FileInfo) protocol.FSEntry {

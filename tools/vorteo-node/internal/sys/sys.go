@@ -5,6 +5,7 @@ package sys
 
 import (
 	"encoding/json"
+	"errors"
 	"os/exec"
 	"runtime"
 	"strings"
@@ -12,6 +13,9 @@ import (
 
 	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/protocol"
 )
+
+// ErrPrivilegedOSUser is returned when an OS account resolves to uid 0 or gid 0.
+var ErrPrivilegedOSUser = errors.New("refusing privileged OS account (uid=0 or gid=0)")
 
 // ProcessTreeUsage sums live memory and CPU time across a job's process group / subtree.
 type ProcessTreeUsage struct {
@@ -25,6 +29,7 @@ type OSUserInfo struct {
 	Username string
 	UID      uint32
 	GID      uint32
+	Groups   []uint32
 	HomeDir  string
 }
 

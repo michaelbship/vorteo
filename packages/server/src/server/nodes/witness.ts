@@ -39,6 +39,7 @@ export interface WireAuditRecord {
 export interface WireAuditReceipt {
   record: WireAuditRecord;
   sig: string;
+  rawRecord?: string;
 }
 
 export interface WitnessHead {
@@ -46,8 +47,42 @@ export interface WitnessHead {
   id: string;
 }
 
+export function canonicalRecordJson(receipt: WireAuditReceipt): string {
+  return receipt.rawRecord ?? JSON.stringify(receipt.record);
+}
+
+export function canonicalReceiptJson(receipt: WireAuditReceipt): string {
+  return `{"record":${canonicalRecordJson(receipt)},"sig":${JSON.stringify(receipt.sig)}}`;
+}
+
 export function computeAuditReceiptId(rawReceiptJson: string): string {
   return createHash("sha256").update(Buffer.from(rawReceiptJson, "utf8")).digest("hex");
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function jsonDeepEqual(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (Array.isArray(a) && Array.isArray(b)) {
+    return a.length === b.length && a.every((item, idx) => jsonDeepEqual(item, b[idx]));
+  }
+  if (!isPlainRecord(a) || !isPlainRecord(b)) return false;
+  const aKeys = Object.keys(a).filter((k) => a[k] !== undefined);
+  const bKeys = Object.keys(b).filter((k) => b[k] !== undefined);
+  if (aKeys.length !== bKeys.length) return false;
+  return aKeys.every((key) => Object.hasOwn(b, key) && jsonDeepEqual(a[key], b[key]));
+}
+
+function verifyRawRecordConsistency(receipt: WireAuditReceipt): boolean {
+  if (receipt.rawRecord === undefined) return true;
+  try {
+    const parsed: unknown = JSON.parse(receipt.rawRecord);
+    return jsonDeepEqual(parsed, receipt.record);
+  } catch {
+    return false;
+  }
 }
 
 export function verifyWireAuditReceipt(
@@ -56,7 +91,8 @@ export function verifyWireAuditReceipt(
   rawRecordJson?: string,
 ): boolean {
   if (!receipt.record || receipt.record.seq <= 0 || !receipt.sig) return false;
-  const recordStr = rawRecordJson ?? JSON.stringify(receipt.record);
+  if (rawRecordJson === undefined && !verifyRawRecordConsistency(receipt)) return false;
+  const recordStr = rawRecordJson ?? canonicalRecordJson(receipt);
   const pubKey = createPublicKey(nodeCertPem);
   const verifier = createVerify("SHA256");
   verifier.update(Buffer.from("vorteo-node-audit-v1\0", "utf8"));
@@ -107,9 +143,26 @@ export function toNodeAuditEntry(rc: WireAuditReceipt): NodeAuditEntry {
 export class NodeAuditWitness {
   private readonly dir: string;
   private readonly headCache = new Map<string, WitnessHead>();
+  private readonly ingestQueues = new Map<string, Promise<void>>();
 
   constructor(paseoHome: string) {
     this.dir = path.join(paseoHome, "node-audit");
+  }
+
+  private enqueueIngest<T>(nodeId: string, fn: () => Promise<T>): Promise<T> {
+    const prev = this.ingestQueues.get(nodeId) ?? Promise.resolve();
+    const run = prev.then(fn, fn);
+    const settled = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    this.ingestQueues.set(nodeId, settled);
+    void settled.finally(() => {
+      if (this.ingestQueues.get(nodeId) === settled) {
+        this.ingestQueues.delete(nodeId);
+      }
+    });
+    return run;
   }
 
   private logPath(nodeId: string): string {
@@ -136,7 +189,18 @@ export class NodeAuditWitness {
     }
   }
 
-  async ingestReceipts(
+  ingestReceipts(
+    nodeId: string,
+    nodeCertPem: string,
+    nodeFingerprint: string,
+    receipts: WireAuditReceipt[],
+  ): Promise<{ appended: number; head: WitnessHead }> {
+    return this.enqueueIngest(nodeId, () =>
+      this.ingestReceiptsLocked(nodeId, nodeCertPem, nodeFingerprint, receipts),
+    );
+  }
+
+  private async ingestReceiptsLocked(
     nodeId: string,
     nodeCertPem: string,
     nodeFingerprint: string,
@@ -159,12 +223,12 @@ export class NodeAuditWitness {
       if (head.seq > 0 && rc.record.prev !== head.id) {
         throw new Error(`Audit hash chain broken at seq ${rc.record.seq} for node ${nodeId}`);
       }
-      const canonical = JSON.stringify(rc);
-      if (!verifyWireAuditReceipt(rc, nodeCertPem, JSON.stringify(rc.record))) {
+      if (!verifyWireAuditReceipt(rc, nodeCertPem)) {
         throw new Error(`Invalid ECDSA signature on audit receipt seq ${rc.record.seq}`);
       }
-      const nextId = computeAuditReceiptId(canonical);
-      await appendFile(this.logPath(nodeId), `${canonical}\n`, { mode: 0o600 });
+      const nextId = computeAuditReceiptId(canonicalReceiptJson(rc));
+      const persisted = JSON.stringify(rc);
+      await appendFile(this.logPath(nodeId), `${persisted}\n`, { mode: 0o600 });
       head = { seq: rc.record.seq, id: nextId };
       this.headCache.set(nodeId, head);
       await atomicWritePrivateFile(this.headPath(nodeId), `${JSON.stringify(head, null, 2)}\n`);
@@ -213,11 +277,11 @@ export class NodeAuditWitness {
       if (rc.record.seq !== prevSeq + 1 || (prevSeq > 0 && rc.record.prev !== prevId)) {
         return fail(`Broken chain at sequence ${rc.record.seq}`);
       }
-      if (!verifyWireAuditReceipt(rc, nodeCertPem, JSON.stringify(rc.record))) {
+      if (!verifyWireAuditReceipt(rc, nodeCertPem)) {
         return fail(`Invalid signature at sequence ${rc.record.seq}`);
       }
       prevSeq = rc.record.seq;
-      prevId = computeAuditReceiptId(line);
+      prevId = computeAuditReceiptId(canonicalReceiptJson(rc));
       all.push(toNodeAuditEntry(rc));
     }
 

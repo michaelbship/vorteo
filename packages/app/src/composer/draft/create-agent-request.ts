@@ -3,7 +3,10 @@ import type { AgentSnapshotPayload, CreateAgentRequestMessage } from "@getpaseo/
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { encodeImages } from "@/utils/encode-images";
 import type { UserMessageImageAttachment } from "@/types/stream";
-import { getAttachedNodesSelection } from "@/task-environments/attached-nodes-store";
+import {
+  clearAttachedNodes,
+  getAttachedNodesSelection,
+} from "@/task-environments/attached-nodes-store";
 
 export interface WorkspaceDraftAgentRequest {
   workspaceId: string;
@@ -29,7 +32,7 @@ export async function requestWorkspaceDraftAgent(
   const fallbackNodes = getAttachedNodesSelection(serverId);
   const attachedNodeIds = request.attachedNodeIds ?? fallbackNodes.attachedNodeIds;
   const primaryNodeId = request.primaryNodeId ?? fallbackNodes.primaryNodeId;
-  return await client.createAgent({
+  const created = await client.createAgent({
     config: request.config,
     workspaceId: request.workspaceId,
     clientMessageId: request.clientMessageId,
@@ -41,4 +44,8 @@ export async function requestWorkspaceDraftAgent(
     ...(attachedNodeIds.length > 0 ? { attachedNodeIds } : {}),
     ...(primaryNodeId ? { primaryNodeId } : {}),
   });
+  if (serverId) {
+    clearAttachedNodes(serverId);
+  }
+  return created;
 }

@@ -4,11 +4,14 @@ package sys
 
 import (
 	"bytes"
+	"context"
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"os/user"
+	"path/filepath"
 	"regexp"
 	"runtime"
 	"strconv"
@@ -105,6 +108,9 @@ func FreeDiskBytes(path string) (int64, error) {
 
 // LookupOSUser resolves a non-root OS account by username.
 func LookupOSUser(username string) (OSUserInfo, error) {
+	if username == "" || username == "root" || username == "0" {
+		return OSUserInfo{}, fmt.Errorf("%w: %q", ErrPrivilegedOSUser, username)
+	}
 	u, err := user.Lookup(username)
 	if err != nil {
 		return OSUserInfo{}, err
@@ -117,10 +123,23 @@ func LookupOSUser(username string) (OSUserInfo, error) {
 	if err != nil {
 		return OSUserInfo{}, err
 	}
+	if uid == 0 || gid == 0 {
+		return OSUserInfo{}, fmt.Errorf("%w: %s (uid=%d, gid=%d)", ErrPrivilegedOSUser, u.Username, uid, gid)
+	}
+	var groups []uint32
+	if gids, err := u.GroupIds(); err == nil {
+		groups = make([]uint32, 0, len(gids))
+		for _, gs := range gids {
+			if g, err := strconv.ParseUint(gs, 10, 32); err == nil {
+				groups = append(groups, uint32(g))
+			}
+		}
+	}
 	return OSUserInfo{
 		Username: u.Username,
 		UID:      uint32(uid),
 		GID:      uint32(gid),
+		Groups:   groups,
 		HomeDir:  u.HomeDir,
 	}, nil
 }
@@ -130,8 +149,9 @@ func ConfigureCommand(cmd *exec.Cmd, osUser *OSUserInfo) {
 	attr := &syscall.SysProcAttr{Setpgid: true}
 	if osUser != nil {
 		attr.Credential = &syscall.Credential{
-			Uid: osUser.UID,
-			Gid: osUser.GID,
+			Uid:    osUser.UID,
+			Gid:    osUser.GID,
+			Groups: append([]uint32(nil), osUser.Groups...),
 		}
 	}
 	cmd.SysProcAttr = attr
@@ -271,4 +291,52 @@ func RenderServiceUnit(spec ServiceSpec) (string, error) {
 		return "", err
 	}
 	return out.String(), nil
+}
+
+// RestartRegisteredService restarts the registered macOS launchd service if installed.
+// Returns restarted=false when no launchd service is registered (standalone CLI install).
+func RestartRegisteredService() (restarted bool, err error) {
+	target := launchdTarget()
+	if target == "" {
+		return false, nil
+	}
+	out, err := exec.Command("/bin/launchctl", "kickstart", "-k", target).CombinedOutput()
+	if err != nil {
+		return true, fmt.Errorf("launchctl kickstart %s: %w (%s)", target, err, strings.TrimSpace(string(out)))
+	}
+	return true, nil
+}
+
+// CheckRegisteredServiceRunning verifies the launchd service is loaded and running.
+func CheckRegisteredServiceRunning(ctx context.Context) error {
+	target := launchdTarget()
+	if target == "" {
+		return nil
+	}
+	out, err := exec.CommandContext(ctx, "/bin/launchctl", "print", target).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("launchctl print %s: %w (%s)", target, err, strings.TrimSpace(string(out)))
+	}
+	text := string(out)
+	if !strings.Contains(text, "state = running") {
+		return fmt.Errorf("launchd service %s is not running", target)
+	}
+	return nil
+}
+
+func launchdTarget() string {
+	const label = "com.terranlabs.vorteo.node"
+	if os.Geteuid() == 0 {
+		if _, err := os.Stat("/Library/LaunchDaemons/" + label + ".plist"); err == nil {
+			return "system/" + label
+		}
+	}
+	home, _ := os.UserHomeDir()
+	if home != "" {
+		plist := filepath.Join(home, "Library", "LaunchAgents", label+".plist")
+		if _, err := os.Stat(plist); err == nil {
+			return fmt.Sprintf("gui/%d/%s", os.Getuid(), label)
+		}
+	}
+	return ""
 }

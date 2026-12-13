@@ -1,7 +1,13 @@
+import { readlink, realpath } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import type { NodeSummary } from "@getpaseo/protocol/nodes";
 import { z } from "zod";
 import { ensureValidJson } from "../json-utils.js";
 import type { PaseoToolConfig, PaseoToolResult } from "../agent/tools/types.js";
 import type { ExecutionNodeRegistry } from "./registry.js";
+
+const MAX_SYMLINK_DEPTH = 40;
 
 export type RegisterNodeToolFn = (
   name: string,
@@ -12,12 +18,151 @@ export type RegisterNodeToolFn = (
 
 export interface ExecutionNodeToolScope {
   hostId: string;
+  paseoHome?: string;
   callerAgentId?: string;
   resolveScope?: () => {
     workspaceId?: string;
+    workspaceCwd?: string;
     attachedNodeIds?: string[];
     primaryNodeId?: string;
   };
+}
+
+function expandTildePath(inputPath: string): string {
+  const trimmed = inputPath.trim();
+  if (trimmed === "~") return os.homedir();
+  if (trimmed.startsWith("~/") || trimmed.startsWith("~\\")) {
+    return path.join(os.homedir(), trimmed.slice(2));
+  }
+  return trimmed;
+}
+
+function isSameOrDescendant(targetPath: string, rootPath: string): boolean {
+  const normalizedRoot = path.resolve(rootPath);
+  const normalizedTarget = path.resolve(targetPath);
+  if (normalizedTarget === normalizedRoot) return true;
+  const prefix = normalizedRoot.endsWith(path.sep)
+    ? normalizedRoot
+    : `${normalizedRoot}${path.sep}`;
+  return normalizedTarget.startsWith(prefix);
+}
+
+async function resolveRealPathWithNonExistentTail(
+  candidatePath: string,
+  depth = 0,
+): Promise<string> {
+  if (depth > MAX_SYMLINK_DEPTH) {
+    throw new Error(`node_transfer refused: symlink loop resolving "${candidatePath}"`);
+  }
+  const tail: string[] = [];
+  let current = path.resolve(candidatePath);
+
+  while (true) {
+    try {
+      const resolvedBase = await realpath(current);
+      return tail.length > 0 ? path.join(resolvedBase, ...tail) : resolvedBase;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (code !== "ENOENT" && code !== "ENOTDIR") {
+        throw err;
+      }
+      const redirected = await tryResolveDanglingSymlink(current, tail);
+      if (redirected !== null) {
+        return resolveRealPathWithNonExistentTail(redirected, depth + 1);
+      }
+      const parent = path.dirname(current);
+      if (parent === current) {
+        return tail.length > 0 ? path.join(current, ...tail) : current;
+      }
+      tail.unshift(path.basename(current));
+      current = parent;
+    }
+  }
+}
+
+async function tryResolveDanglingSymlink(current: string, tail: string[]): Promise<string | null> {
+  try {
+    const linkTarget = await readlink(current);
+    const targetAbs = path.resolve(path.dirname(current), linkTarget);
+    return tail.length > 0 ? path.join(targetAbs, ...tail) : targetAbs;
+  } catch {
+    return null;
+  }
+}
+
+async function assertNotDeniedSensitivePath(
+  resolvedRealPath: string,
+  originalPath: string,
+  paseoHome?: string,
+): Promise<void> {
+  const segments = resolvedRealPath.split(path.sep);
+  if (segments.includes(".ssh")) {
+    throw new Error(
+      `node_transfer refused: localPath "${originalPath}" targets a protected .ssh path`,
+    );
+  }
+  const home = os.homedir();
+  const deniedRoots = [path.join(home, ".ssh"), path.join(home, ".paseo")];
+  if (paseoHome?.trim()) {
+    deniedRoots.push(path.resolve(paseoHome));
+  }
+  for (const denied of deniedRoots) {
+    const realDenied = await resolveRealPathWithNonExistentTail(denied);
+    if (isSameOrDescendant(resolvedRealPath, realDenied)) {
+      throw new Error(
+        `node_transfer refused: localPath "${originalPath}" targets a protected Host directory`,
+      );
+    }
+  }
+}
+
+export async function resolveConfinedLocalPath(
+  localPath: string,
+  options: { workspaceCwd?: string; callerAgentId?: string; paseoHome?: string },
+): Promise<{ localPath: string; authorizedRoot: string }> {
+  const expanded = expandTildePath(localPath);
+  if (!expanded) {
+    throw new Error("node_transfer refused: localPath cannot be empty");
+  }
+  const workspaceCwd = options.workspaceCwd?.trim();
+  if (!workspaceCwd) {
+    throw new Error("node_transfer refused: caller workspace directory is unavailable");
+  }
+  const candidate = !path.isAbsolute(expanded)
+    ? path.resolve(workspaceCwd, expanded)
+    : path.resolve(expanded);
+  const resolvedRealPath = await resolveRealPathWithNonExistentTail(candidate);
+
+  await assertNotDeniedSensitivePath(resolvedRealPath, localPath, options.paseoHome);
+
+  const realWorkspaceRoot = await resolveRealPathWithNonExistentTail(path.resolve(workspaceCwd));
+  if (!isSameOrDescendant(resolvedRealPath, realWorkspaceRoot)) {
+    throw new Error(
+      `node_transfer refused: localPath "${localPath}" resolves outside the caller workspace`,
+    );
+  }
+
+  return { localPath: resolvedRealPath, authorizedRoot: realWorkspaceRoot };
+}
+
+async function resolveStatusNodes(
+  registry: ExecutionNodeRegistry,
+  input: { nodeId?: string; refresh?: boolean },
+  attached: readonly string[],
+): Promise<NodeSummary[]> {
+  if (attached.length === 0) {
+    return [];
+  }
+  if (input.refresh) {
+    if (input.nodeId) return registry.refreshNodes(input.nodeId);
+    return registry.refreshNodesByIds(attached);
+  }
+  if (input.nodeId) {
+    const one = await registry.getNode(input.nodeId);
+    return one ? [one] : [];
+  }
+  const all = await registry.listNodes();
+  return all.filter((n) => attached.includes(n.nodeId));
 }
 
 export function registerExecutionNodeTools(
@@ -25,14 +170,20 @@ export function registerExecutionNodeTools(
   registry: ExecutionNodeRegistry,
   scope: ExecutionNodeToolScope,
 ): void {
-  const assertAllowedNode = (nodeId: string): void => {
+  const getAttachedNodeIds = (): string[] => {
     const current = scope.resolveScope?.();
-    if (current?.attachedNodeIds && current.attachedNodeIds.length > 0) {
-      if (!current.attachedNodeIds.includes(nodeId)) {
-        throw new Error(
-          `Node "${nodeId}" is not attached to this workspace/thread (attached: ${current.attachedNodeIds.join(", ")})`,
-        );
-      }
+    if (!Array.isArray(current?.attachedNodeIds)) {
+      return [];
+    }
+    return current.attachedNodeIds.filter((id) => id.trim().length > 0);
+  };
+
+  const assertAllowedNode = (nodeId: string): void => {
+    const attached = getAttachedNodeIds();
+    if (!attached.includes(nodeId)) {
+      const detail =
+        attached.length > 0 ? `attached: ${attached.join(", ")}` : "no execution nodes attached";
+      throw new Error(`Node "${nodeId}" is not attached to this workspace/thread (${detail})`);
     }
   };
 
@@ -67,25 +218,18 @@ export function registerExecutionNodeTools(
     async (input: { nodeId?: string; refresh?: boolean }) => {
       if (input.nodeId) assertAllowedNode(input.nodeId);
       const current = scope.resolveScope?.();
-      let all;
-      if (input.refresh) {
-        all = await registry.refreshNodes(input.nodeId);
-      } else if (input.nodeId) {
-        const one = await registry.getNode(input.nodeId);
-        all = one ? [one] : [];
-      } else {
-        all = await registry.listNodes();
-      }
-      const filtered =
-        current?.attachedNodeIds && current.attachedNodeIds.length > 0
-          ? all.filter((n) => current.attachedNodeIds!.includes(n.nodeId))
-          : all;
+      const attached = getAttachedNodeIds();
+      const nodes = await resolveStatusNodes(registry, input, attached);
+      const primaryNodeId =
+        current?.primaryNodeId && attached.includes(current.primaryNodeId)
+          ? current.primaryNodeId
+          : null;
       return {
         content: [],
         structuredContent: ensureValidJson({
-          primaryNodeId: current?.primaryNodeId ?? null,
-          attachedNodeIds: current?.attachedNodeIds ?? null,
-          nodes: filtered,
+          primaryNodeId,
+          attachedNodeIds: attached,
+          nodes,
         }),
       };
     },
@@ -279,24 +423,35 @@ export function registerExecutionNodeTools(
       transferId?: string;
     }) => {
       assertAllowedNode(input.nodeId);
+      const current = scope.resolveScope?.();
+      const confined = await resolveConfinedLocalPath(input.localPath, {
+        workspaceCwd: current?.workspaceCwd,
+        callerAgentId: scope.callerAgentId,
+        paseoHome: scope.paseoHome,
+      });
       const attribution = buildAttribution(input.transferId);
       const data =
         input.direction === "push"
           ? await registry.transferPush(
               input.nodeId,
-              input.localPath,
+              confined.localPath,
               input.remotePath,
               attribution,
               {
                 overwrite: input.overwrite,
                 transferId: input.transferId,
+                authorizedRoot: confined.authorizedRoot,
               },
             )
           : await registry.transferPull(
               input.nodeId,
               input.remotePath,
-              input.localPath,
+              confined.localPath,
               attribution,
+              {
+                overwrite: input.overwrite,
+                authorizedRoot: confined.authorizedRoot,
+              },
             );
       return { content: [], structuredContent: ensureValidJson(data) };
     },

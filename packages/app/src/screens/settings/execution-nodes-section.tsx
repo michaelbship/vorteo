@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import type {
@@ -12,6 +12,7 @@ import { Button } from "@/components/ui/button";
 import { EditingTextInput } from "@/components/ui/text-input";
 import { useHostRuntimeClient } from "@/runtime/host-runtime";
 import { settingsStyles } from "@/styles/settings";
+import { pruneAttachedNodes, removeAttachedNode } from "@/task-environments/attached-nodes-store";
 
 interface AuditPanelState {
   verified: boolean;
@@ -25,6 +26,23 @@ const PROFILES: readonly NodeExecutionProfile[] = [
   "scoped-user",
   "multi-tenant-system",
 ];
+
+const ENDPOINT_EXAMPLE_HINT = "e.g. mac-studio.tailnet.ts.net:9443 or 100.x.y.z:9443";
+
+function isWildcardBindAddress(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed) return true;
+  const withoutScheme = trimmed.replace(/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//, "");
+  const hostPort = withoutScheme.split("/")[0]?.trim() ?? "";
+  if (!hostPort || hostPort.startsWith(":")) return true;
+  if (hostPort.startsWith("[")) {
+    const closeIdx = hostPort.indexOf("]");
+    const host = closeIdx >= 0 ? hostPort.slice(1, closeIdx) : hostPort;
+    return host === "::" || host === "0:0:0:0:0:0:0:0" || host === "0.0.0.0" || host === "*";
+  }
+  const host = hostPort.split(":")[0] ?? "";
+  return host === "0.0.0.0" || host === "*" || host === "";
+}
 
 function formatTelemetry(node: NodeSummary): string {
   const parts: string[] = [
@@ -62,15 +80,53 @@ function parseLinkPayload(raw: string): {
       prof === "full-user" || prof === "scoped-user" || prof === "multi-tenant-system"
         ? prof
         : undefined;
+    const rawListenAddr = typeof parsed.listenAddr === "string" ? parsed.listenAddr.trim() : "";
+    const usableEndpoint =
+      rawListenAddr && !isWildcardBindAddress(rawListenAddr) ? rawListenAddr : undefined;
     return {
       nodeId: typeof parsed.nodeId === "string" ? parsed.nodeId : undefined,
       nodeCertPem: parsed.nodeCertPem,
       profile: validProfile,
-      endpoint: typeof parsed.listenAddr === "string" ? parsed.listenAddr : undefined,
+      endpoint: usableEndpoint,
     };
   } catch {
     return null;
   }
+}
+
+function resolveRegistrationInput(input: {
+  label: string;
+  endpoint: string;
+  certOrJson: string;
+  profile: NodeExecutionProfile;
+}): {
+  nodeId?: string;
+  label: string;
+  endpoint: string;
+  nodeCertPem: string;
+  profile: NodeExecutionProfile;
+} {
+  const parsed = parseLinkPayload(input.certOrJson);
+  const nodeCertPem = parsed?.nodeCertPem ?? input.certOrJson.trim();
+  const targetEndpoint = input.endpoint.trim() || parsed?.endpoint || "";
+  const trimmedLabel = input.label.trim();
+  if (!trimmedLabel || !targetEndpoint || !nodeCertPem) {
+    throw new Error(
+      `Provide a label, reachable Tailscale host:port endpoint (${ENDPOINT_EXAMPLE_HINT}), and node certificate or link JSON.`,
+    );
+  }
+  if (isWildcardBindAddress(targetEndpoint)) {
+    throw new Error(
+      `Endpoint cannot be a wildcard bind address; enter the node's reachable Tailscale address (${ENDPOINT_EXAMPLE_HINT}).`,
+    );
+  }
+  return {
+    nodeId: parsed?.nodeId,
+    label: trimmedLabel,
+    endpoint: targetEndpoint,
+    nodeCertPem,
+    profile: parsed?.profile ?? input.profile,
+  };
 }
 
 function ProfileChoiceButton({
@@ -90,24 +146,139 @@ function ProfileChoiceButton({
   );
 }
 
+function RegisterNodePanel({
+  pairingOffer,
+  formResetKey,
+  label,
+  endpoint,
+  certOrJson,
+  profile,
+  submitting,
+  onChangeLabel,
+  onChangeEndpoint,
+  onChangeCertOrJson,
+  onSelectProfile,
+  onRegister,
+  onCancel,
+}: {
+  pairingOffer: NodePairingOffer;
+  formResetKey: number;
+  label: string;
+  endpoint: string;
+  certOrJson: string;
+  profile: NodeExecutionProfile;
+  submitting: boolean;
+  onChangeLabel: (value: string) => void;
+  onChangeEndpoint: (value: string) => void;
+  onChangeCertOrJson: (value: string) => void;
+  onSelectProfile: (profile: NodeExecutionProfile) => void;
+  onRegister: () => void;
+  onCancel: () => void;
+}) {
+  return (
+    <View style={styles.pairBox} testID="settings-nodes-pair-box">
+      <Text style={styles.pairTitle}>1. Run on the target machine</Text>
+      <Text selectable style={styles.monoBox}>
+        {pairingOffer.command}
+      </Text>
+      <Text style={styles.pairHint}>
+        Expires {new Date(pairingOffer.expiresAt).toLocaleTimeString()} · Host FP{" "}
+        {pairingOffer.hostFingerprint.slice(0, 12)}
+      </Text>
+
+      <Text style={styles.pairTitle}>2. Pin &amp; register the linked node</Text>
+      <EditingTextInput
+        key={`label-${formResetKey}`}
+        style={styles.input}
+        placeholder="Label (e.g. Mac Studio or M5 Max)"
+        initialValue={label}
+        onChangeText={onChangeLabel}
+        testID="settings-nodes-label-input"
+      />
+      <EditingTextInput
+        key={`endpoint-${formResetKey}`}
+        style={styles.input}
+        placeholder={`Tailscale endpoint (${ENDPOINT_EXAMPLE_HINT})`}
+        initialValue={endpoint}
+        onChangeText={onChangeEndpoint}
+        autoCapitalize="none"
+        testID="settings-nodes-endpoint-input"
+      />
+      <Text style={styles.pairHint}>
+        Enter this node&apos;s reachable Tailscale address ({ENDPOINT_EXAMPLE_HINT}). Wildcard bind
+        addresses like 0.0.0.0:9443 in link JSON are ignored.
+      </Text>
+      <EditingTextInput
+        key={`cert-${formResetKey}`}
+        style={styles.multilineInput}
+        placeholder="Paste output JSON from `vorteo-node link` or node.crt PEM"
+        initialValue={certOrJson}
+        onChangeText={onChangeCertOrJson}
+        multiline
+        autoCapitalize="none"
+        testID="settings-nodes-cert-input"
+      />
+      <View style={styles.profileRow}>
+        {PROFILES.map((p) => (
+          <ProfileChoiceButton
+            key={p}
+            value={p}
+            selected={profile === p}
+            onSelect={onSelectProfile}
+          />
+        ))}
+      </View>
+      <View style={styles.headerActions}>
+        <Button
+          variant="default"
+          size="sm"
+          onPress={onRegister}
+          disabled={submitting}
+          testID="settings-nodes-save-btn"
+        >
+          {submitting ? "Pinning..." : "Register node"}
+        </Button>
+        <Button variant="ghost" size="sm" onPress={onCancel}>
+          Cancel
+        </Button>
+      </View>
+    </View>
+  );
+}
+
 function NodeListItem({
   node,
+  hostId,
   auditOpen,
   auditState,
+  confirmingRemove,
   onToggleAudit,
   onToggleDrain,
-  onRemove,
+  onRequestRemove,
+  onConfirmRemove,
+  onCancelRemove,
 }: {
   node: NodeSummary;
+  hostId: string;
   auditOpen: boolean;
   auditState: AuditPanelState | null;
+  confirmingRemove: boolean;
   onToggleAudit: (nodeId: string) => void;
   onToggleDrain: (node: NodeSummary) => void;
-  onRemove: (nodeId: string) => void;
+  onRequestRemove: (nodeId: string) => void;
+  onConfirmRemove: (nodeId: string) => void;
+  onCancelRemove: () => void;
 }) {
   const handleAudit = useCallback(() => onToggleAudit(node.nodeId), [onToggleAudit, node.nodeId]);
   const handleDrain = useCallback(() => onToggleDrain(node), [onToggleDrain, node]);
-  const handleRemove = useCallback(() => onRemove(node.nodeId), [onRemove, node.nodeId]);
+  const handleRequestRemove = useCallback(
+    () => onRequestRemove(node.nodeId),
+    [onRequestRemove, node.nodeId],
+  );
+  const handleConfirmRemove = useCallback(
+    () => onConfirmRemove(node.nodeId),
+    [onConfirmRemove, node.nodeId],
+  );
 
   return (
     <View style={styles.nodeRow} testID={`settings-node-row-${node.nodeId}`}>
@@ -129,10 +300,41 @@ function NodeListItem({
         <Button size="sm" variant="ghost" onPress={handleDrain}>
           {node.draining ? "Resume" : "Drain"}
         </Button>
-        <Button size="sm" variant="ghost" onPress={handleRemove}>
-          Revoke
+        <Button
+          size="sm"
+          variant="ghost"
+          onPress={handleRequestRemove}
+          disabled={confirmingRemove}
+          testID={`settings-node-remove-btn-${node.nodeId}`}
+        >
+          Remove
         </Button>
       </View>
+      {confirmingRemove ? (
+        <View style={styles.confirmBox} testID={`settings-node-confirm-remove-box-${node.nodeId}`}>
+          <Text style={styles.confirmText}>
+            {`Remove from Host? To also revoke this Host's certificate on the remote machine, run \`vorteo-node unlink ${hostId || "<hostId>"}\` there.`}
+          </Text>
+          <View style={styles.rowActions}>
+            <Button
+              size="sm"
+              variant="destructive"
+              onPress={handleConfirmRemove}
+              testID={`settings-node-confirm-remove-${node.nodeId}`}
+            >
+              Remove
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              onPress={onCancelRemove}
+              testID={`settings-node-cancel-remove-${node.nodeId}`}
+            >
+              Cancel
+            </Button>
+          </View>
+        </View>
+      ) : null}
       {auditOpen && auditState ? (
         <View style={styles.auditBox} testID={`settings-node-audit-${node.nodeId}`}>
           <Text style={styles.auditHeader}>
@@ -166,20 +368,66 @@ export function ExecutionNodesSection({ serverId }: { serverId: string | null })
   const [certOrJson, setCertOrJson] = useState("");
   const [profile, setProfile] = useState<NodeExecutionProfile>("full-user");
   const [submitting, setSubmitting] = useState(false);
+  const [formResetKey, setFormResetKey] = useState(0);
 
   const [auditNodeId, setAuditNodeId] = useState<string | null>(null);
   const [auditState, setAuditState] = useState<AuditPanelState | null>(null);
+  const [confirmRemoveNodeId, setConfirmRemoveNodeId] = useState<string | null>(null);
+
+  const serverEpochRef = useRef(0);
+  const loadRequestIdRef = useRef(0);
+  const auditRequestIdRef = useRef(0);
+
+  const resetRegisterForm = useCallback(() => {
+    setLabel("");
+    setEndpoint("");
+    setCertOrJson("");
+    setProfile("full-user");
+    setFormResetKey((prev) => prev + 1);
+  }, []);
+
+  useEffect(() => {
+    serverEpochRef.current += 1;
+    loadRequestIdRef.current += 1;
+    auditRequestIdRef.current += 1;
+
+    setNodes([]);
+    setLoading(false);
+    setError(null);
+    setSupported(true);
+    setPairingOffer(null);
+    setShowRegister(false);
+    setSubmitting(false);
+    setAuditNodeId(null);
+    setAuditState(null);
+    setConfirmRemoveNodeId(null);
+    resetRegisterForm();
+
+    return () => {
+      serverEpochRef.current += 1;
+      loadRequestIdRef.current += 1;
+      auditRequestIdRef.current += 1;
+    };
+  }, [serverId, resetRegisterForm]);
 
   const loadNodes = useCallback(
     async (refresh = false) => {
-      if (!client) return;
+      if (!client || !serverId) return;
+      const epoch = serverEpochRef.current;
+      const requestId = ++loadRequestIdRef.current;
       setLoading(true);
       setError(null);
       try {
         const list = refresh ? await client.refreshNodes() : await client.listNodes();
+        if (serverEpochRef.current !== epoch || loadRequestIdRef.current !== requestId) return;
         setSupported(true);
         setNodes(list);
+        pruneAttachedNodes(
+          serverId,
+          list.map((n) => n.nodeId),
+        );
       } catch (err) {
+        if (serverEpochRef.current !== epoch || loadRequestIdRef.current !== requestId) return;
         const code = (err as { code?: string })?.code;
         if (code === "unsupported_capability") {
           setSupported(false);
@@ -187,10 +435,12 @@ export function ExecutionNodesSection({ serverId }: { serverId: string | null })
           setError(err instanceof Error ? err.message : String(err));
         }
       } finally {
-        setLoading(false);
+        if (serverEpochRef.current === epoch && loadRequestIdRef.current === requestId) {
+          setLoading(false);
+        }
       }
     },
-    [client],
+    [client, serverId],
   );
 
   useEffect(() => {
@@ -203,68 +453,63 @@ export function ExecutionNodesSection({ serverId }: { serverId: string | null })
 
   const handleCreateOffer = useCallback(() => {
     if (!client) return;
+    const epoch = serverEpochRef.current;
     setError(null);
     void (async () => {
       try {
         const offer = await client.createNodePairingOffer({ direction: "inbound" });
+        if (serverEpochRef.current !== epoch) return;
         setPairingOffer(offer);
         setShowRegister(true);
       } catch (err) {
+        if (serverEpochRef.current !== epoch) return;
         setError(err instanceof Error ? err.message : String(err));
       }
     })();
   }, [client]);
 
   const handleCancelRegister = useCallback(() => {
+    resetRegisterForm();
     setShowRegister(false);
     setPairingOffer(null);
-  }, []);
+    setError(null);
+  }, [resetRegisterForm]);
 
   const handleRegister = useCallback(() => {
     if (!client) return;
+    const epoch = serverEpochRef.current;
     setSubmitting(true);
     setError(null);
     void (async () => {
       try {
-        const parsed = parseLinkPayload(certOrJson);
-        const nodeCertPem = parsed?.nodeCertPem ?? certOrJson.trim();
-        const targetEndpoint = endpoint.trim() || parsed?.endpoint || "";
-        if (!label.trim() || !targetEndpoint || !nodeCertPem) {
-          throw new Error(
-            "Provide a label, Tailscale host:port endpoint, and node certificate or link JSON.",
-          );
-        }
-        await client.registerNode({
-          nodeId: parsed?.nodeId,
-          label: label.trim(),
-          endpoint: targetEndpoint,
-          nodeCertPem,
-          profile: parsed?.profile ?? profile,
-          direction: "inbound",
-        });
-        setLabel("");
-        setEndpoint("");
-        setCertOrJson("");
+        const registration = resolveRegistrationInput({ label, endpoint, certOrJson, profile });
+        await client.registerNode({ ...registration, direction: "inbound" });
+        if (serverEpochRef.current !== epoch) return;
+        resetRegisterForm();
         setShowRegister(false);
         setPairingOffer(null);
         await loadNodes(true);
       } catch (err) {
+        if (serverEpochRef.current !== epoch) return;
         setError(err instanceof Error ? err.message : String(err));
       } finally {
-        setSubmitting(false);
+        if (serverEpochRef.current === epoch) setSubmitting(false);
       }
     })();
-  }, [client, certOrJson, endpoint, label, profile, loadNodes]);
+  }, [client, certOrJson, endpoint, label, profile, loadNodes, resetRegisterForm]);
 
   const handleToggleDrain = useCallback(
     (node: NodeSummary) => {
       if (!client) return;
+      const epoch = serverEpochRef.current;
       setError(null);
       void (async () => {
         try {
           await client.setNodeDrain(node.nodeId, !node.draining);
+          if (serverEpochRef.current !== epoch) return;
           await loadNodes(false);
         } catch (err) {
+          if (serverEpochRef.current !== epoch) return;
           setError(err instanceof Error ? err.message : String(err));
         }
       })();
@@ -272,38 +517,56 @@ export function ExecutionNodesSection({ serverId }: { serverId: string | null })
     [client, loadNodes],
   );
 
-  const handleRemove = useCallback(
+  const handleRequestRemove = useCallback((nodeId: string) => {
+    setConfirmRemoveNodeId(nodeId);
+  }, []);
+
+  const handleCancelRemove = useCallback(() => {
+    setConfirmRemoveNodeId(null);
+  }, []);
+
+  const handleConfirmRemove = useCallback(
     (nodeId: string) => {
-      if (!client) return;
+      if (!client || !serverId) return;
+      const epoch = serverEpochRef.current;
       setError(null);
       void (async () => {
         try {
           await client.removeNode(nodeId);
+          if (serverEpochRef.current !== epoch) return;
+          removeAttachedNode(serverId, nodeId);
+          setConfirmRemoveNodeId(null);
           if (auditNodeId === nodeId) {
+            auditRequestIdRef.current += 1;
             setAuditNodeId(null);
             setAuditState(null);
           }
           await loadNodes(false);
         } catch (err) {
+          if (serverEpochRef.current !== epoch) return;
           setError(err instanceof Error ? err.message : String(err));
         }
       })();
     },
-    [client, auditNodeId, loadNodes],
+    [client, serverId, auditNodeId, loadNodes],
   );
 
   const handleViewAudit = useCallback(
     (nodeId: string) => {
       if (!client) return;
       if (auditNodeId === nodeId) {
+        auditRequestIdRef.current += 1;
         setAuditNodeId(null);
         setAuditState(null);
         return;
       }
+      const epoch = serverEpochRef.current;
+      const requestId = ++auditRequestIdRef.current;
       setError(null);
       void (async () => {
         try {
           const res = await client.listNodeAudit(nodeId, 30);
+          if (serverEpochRef.current !== epoch || auditRequestIdRef.current !== requestId) return;
           setAuditNodeId(nodeId);
           setAuditState({
             verified: res.verified,
@@ -312,6 +575,7 @@ export function ExecutionNodesSection({ serverId }: { serverId: string | null })
             error: res.error,
           });
         } catch (err) {
+          if (serverEpochRef.current !== epoch || auditRequestIdRef.current !== requestId) return;
           setError(err instanceof Error ? err.message : String(err));
         }
       })();
@@ -351,66 +615,21 @@ export function ExecutionNodesSection({ serverId }: { serverId: string | null })
         ) : null}
 
         {pairingOffer && showRegister ? (
-          <View style={styles.pairBox} testID="settings-nodes-pair-box">
-            <Text style={styles.pairTitle}>1. Run on the target machine</Text>
-            <Text selectable style={styles.monoBox}>
-              {pairingOffer.command}
-            </Text>
-            <Text style={styles.pairHint}>
-              Expires {new Date(pairingOffer.expiresAt).toLocaleTimeString()} · Host FP{" "}
-              {pairingOffer.hostFingerprint.slice(0, 12)}
-            </Text>
-
-            <Text style={styles.pairTitle}>2. Pin &amp; register the linked node</Text>
-            <EditingTextInput
-              style={styles.input}
-              placeholder="Label (e.g. Mac Studio or M5 Max)"
-              initialValue={label}
-              onChangeText={setLabel}
-              testID="settings-nodes-label-input"
-            />
-            <EditingTextInput
-              style={styles.input}
-              placeholder="Tailscale endpoint (e.g. studio.tailnet.ts.net:9443)"
-              initialValue={endpoint}
-              onChangeText={setEndpoint}
-              autoCapitalize="none"
-              testID="settings-nodes-endpoint-input"
-            />
-            <EditingTextInput
-              style={[styles.input, styles.multilineInput]}
-              placeholder="Paste output JSON from `vorteo-node link` or node.crt PEM"
-              initialValue={certOrJson}
-              onChangeText={setCertOrJson}
-              multiline
-              autoCapitalize="none"
-              testID="settings-nodes-cert-input"
-            />
-            <View style={styles.profileRow}>
-              {PROFILES.map((p) => (
-                <ProfileChoiceButton
-                  key={p}
-                  value={p}
-                  selected={profile === p}
-                  onSelect={setProfile}
-                />
-              ))}
-            </View>
-            <View style={styles.headerActions}>
-              <Button
-                variant="default"
-                size="sm"
-                onPress={handleRegister}
-                disabled={submitting}
-                testID="settings-nodes-save-btn"
-              >
-                {submitting ? "Pinning..." : "Register node"}
-              </Button>
-              <Button variant="ghost" size="sm" onPress={handleCancelRegister}>
-                Cancel
-              </Button>
-            </View>
-          </View>
+          <RegisterNodePanel
+            pairingOffer={pairingOffer}
+            formResetKey={formResetKey}
+            label={label}
+            endpoint={endpoint}
+            certOrJson={certOrJson}
+            profile={profile}
+            submitting={submitting}
+            onChangeLabel={setLabel}
+            onChangeEndpoint={setEndpoint}
+            onChangeCertOrJson={setCertOrJson}
+            onSelectProfile={setProfile}
+            onRegister={handleRegister}
+            onCancel={handleCancelRegister}
+          />
         ) : null}
 
         {nodes.length === 0 ? (
@@ -425,11 +644,15 @@ export function ExecutionNodesSection({ serverId }: { serverId: string | null })
             <NodeListItem
               key={node.nodeId}
               node={node}
+              hostId={serverId}
               auditOpen={auditNodeId === node.nodeId}
               auditState={auditState}
+              confirmingRemove={confirmRemoveNodeId === node.nodeId}
               onToggleAudit={handleViewAudit}
               onToggleDrain={handleToggleDrain}
-              onRemove={handleRemove}
+              onRequestRemove={handleRequestRemove}
+              onConfirmRemove={handleConfirmRemove}
+              onCancelRemove={handleCancelRemove}
             />
           ))
         )}
@@ -469,6 +692,16 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.spacing[2],
     flexWrap: "wrap",
   },
+  confirmBox: {
+    padding: theme.spacing[2],
+    backgroundColor: theme.colors.surface2,
+    borderRadius: theme.borderRadius.sm,
+    gap: theme.spacing[2],
+  },
+  confirmText: {
+    fontSize: theme.fontSize.code,
+    color: theme.colors.foreground,
+  },
   pairBox: {
     padding: theme.spacing[3],
     gap: theme.spacing[2],
@@ -502,6 +735,14 @@ const styles = StyleSheet.create((theme) => ({
     backgroundColor: theme.colors.surface0,
   },
   multilineInput: {
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+    borderRadius: theme.borderRadius.sm,
+    paddingHorizontal: theme.spacing[2],
+    paddingVertical: theme.spacing[2],
+    fontSize: theme.fontSize.sm,
+    color: theme.colors.foreground,
+    backgroundColor: theme.colors.surface0,
     minHeight: 72,
     textAlignVertical: "top",
   },

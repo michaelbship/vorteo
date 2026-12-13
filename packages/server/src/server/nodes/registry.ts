@@ -93,11 +93,16 @@ function buildNodeSummary(rec: StoredNodeRecord, head: WitnessHead): NodeSummary
   };
 }
 
+const AUDIT_PAGE_SIZE = 500;
+const MAX_AUDIT_SYNC_PAGES = 100;
+const NODE_ID_REGEX = /^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$/;
+
 export class ExecutionNodeRegistry {
   private readonly nodesFile: string;
   private readonly witness: NodeAuditWitness;
   private readonly records = new Map<string, StoredNodeRecord>();
   private readyPromise: Promise<void> | null = null;
+  private saveQueue: Promise<void> = Promise.resolve();
   private identity!: HostNodeIdentity;
   private client!: NodeMtlsClient;
 
@@ -164,13 +169,25 @@ export class ExecutionNodeRegistry {
 
   async registerNode(input: NodeRegisterInput): Promise<NodeSummary> {
     await this.ensureReady();
+    const direction = input.direction ?? "inbound";
+    const endpoint = input.endpoint.trim();
+    if (direction === "outbound" && !endpoint) {
+      throw new Error(
+        "Outbound reverse-dial Execution Nodes without an inbound endpoint are not yet supported in Cycle 1; configure an inbound Tailscale mTLS endpoint on the node (e.g. <tailscale-host>:9443) and register with direction 'inbound' or 'both'.",
+      );
+    }
     const fingerprint = fingerprintCertPem(input.nodeCertPem);
     const nodeId = input.nodeId?.trim() || `node_${fingerprint.slice(0, 12)}`;
+    if (!NODE_ID_REGEX.test(nodeId)) {
+      throw new Error(
+        `Invalid nodeId "${nodeId}": must start with an alphanumeric character and contain only letters, digits, '.', '_', or '-' (max 96 chars)`,
+      );
+    }
     const record: StoredNodeRecord = {
       nodeId,
       label: input.label.trim(),
-      endpoint: input.endpoint.trim(),
-      direction: input.direction ?? "inbound",
+      endpoint,
+      direction,
       fingerprint,
       nodeCertPem: input.nodeCertPem,
       profile: input.profile ?? "full-user",
@@ -219,6 +236,16 @@ export class ExecutionNodeRegistry {
     }
     await Promise.all(Array.from(this.records.keys()).map((id) => this.refreshOne(id)));
     return this.listNodes();
+  }
+
+  async refreshNodesByIds(nodeIds: readonly string[]): Promise<NodeSummary[]> {
+    await this.ensureReady();
+    const uniqueIds = Array.from(new Set(nodeIds)).filter((id) => this.records.has(id));
+    await Promise.all(uniqueIds.map((id) => this.refreshOne(id)));
+    return uniqueIds
+      .map((id) => this.records.get(id))
+      .filter((rec): rec is StoredNodeRecord => rec !== undefined)
+      .map((rec) => buildNodeSummary(rec, this.witness.getCachedHead(rec.nodeId)));
   }
 
   async setDrain(nodeId: string, draining: boolean): Promise<NodeSummary> {
@@ -308,7 +335,7 @@ export class ExecutionNodeRegistry {
     localPath: string,
     remotePath: string,
     attribution: Record<string, string | undefined>,
-    options?: { overwrite?: boolean; transferId?: string },
+    options?: { overwrite?: boolean; transferId?: string; authorizedRoot?: string },
   ) {
     await this.ensureReady();
     const rec = this.requireRecord(nodeId);
@@ -328,10 +355,17 @@ export class ExecutionNodeRegistry {
     remotePath: string,
     localPath: string,
     attribution: Record<string, string | undefined>,
+    options?: { overwrite?: boolean; authorizedRoot?: string },
   ) {
     await this.ensureReady();
     const rec = this.requireRecord(nodeId);
-    const res = await this.client.pullFile(this.targetFor(rec), remotePath, localPath, attribution);
+    const res = await this.client.pullFile(
+      this.targetFor(rec),
+      remotePath,
+      localPath,
+      attribution,
+      options,
+    );
     await this.syncAuditSafe(rec);
     return res;
   }
@@ -363,10 +397,26 @@ export class ExecutionNodeRegistry {
   }
 
   private async syncAuditFromNode(rec: StoredNodeRecord): Promise<void> {
-    const head = await this.witness.getHead(rec.nodeId);
-    const page = await this.client.fetchAuditEvents(this.targetFor(rec), head.seq, 500);
-    if (page.events?.length) {
-      await this.witness.ingestReceipts(rec.nodeId, rec.nodeCertPem, rec.fingerprint, page.events);
+    for (let pageIndex = 0; pageIndex < MAX_AUDIT_SYNC_PAGES; pageIndex++) {
+      const head = await this.witness.getHead(rec.nodeId);
+      const page = await this.client.fetchAuditEvents(
+        this.targetFor(rec),
+        head.seq,
+        AUDIT_PAGE_SIZE,
+      );
+      const events = page.events ?? [];
+      if (events.length === 0) {
+        return;
+      }
+      const { appended } = await this.witness.ingestReceipts(
+        rec.nodeId,
+        rec.nodeCertPem,
+        rec.fingerprint,
+        events,
+      );
+      if (events.length < AUDIT_PAGE_SIZE || appended === 0) {
+        return;
+      }
     }
   }
 
@@ -388,10 +438,17 @@ export class ExecutionNodeRegistry {
     };
   }
 
-  private async save(): Promise<void> {
-    await atomicWritePrivateFile(
-      this.nodesFile,
-      `${JSON.stringify(Array.from(this.records.values()), null, 2)}\n`,
+  private save(): Promise<void> {
+    const write = () =>
+      atomicWritePrivateFile(
+        this.nodesFile,
+        `${JSON.stringify(Array.from(this.records.values()), null, 2)}\n`,
+      );
+    const next = this.saveQueue.then(write, write);
+    this.saveQueue = next.then(
+      () => undefined,
+      () => undefined,
     );
+    return next;
   }
 }

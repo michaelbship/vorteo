@@ -36,21 +36,40 @@ sha256_file() {
   fi
 }
 
+atomic_symlink() {
+  local target="$1"
+  local link_path="$2"
+  local tmp_link="${link_path}.tmp.$$"
+  rm -f "$tmp_link"
+  ln -s "$target" "$tmp_link"
+  mv -f "$tmp_link" "$link_path"
+}
+
 OS="$(os_name)"
 ARCH="$(arch_name)"
 ASSET="vorteo-node-${OS}-${ARCH}"
 
 if [ -z "$TAG" ]; then
-  # Resolve newest node-* release matching channel.
-  API_URL="https://api.github.com/repos/${REPO}/releases?per_page=20"
-  TAG="$(curl -fsSL "$API_URL" | awk -v ch="$CHANNEL" '
-    /"tag_name":/ {
-      gsub(/[",]/, "", $2);
-      if ($2 ~ /^node-/) {
-        if (ch == "beta" && $2 ~ /-beta\./) { print $2; exit }
-        if (ch == "stable" && $2 !~ /-beta\./) { print $2; exit }
-      }
-    }')"
+  # Resolve newest node-* release matching channel across paginated GitHub Releases (100/page).
+  for PAGE in 1 2 3 4 5; do
+    API_URL="https://api.github.com/repos/${REPO}/releases?per_page=100&page=${PAGE}"
+    BODY="$(curl -fsSL "$API_URL")"
+    TAG="$(printf '%s\n' "$BODY" | awk -v ch="$CHANNEL" '
+      /"tag_name":/ {
+        gsub(/[",]/, "", $2);
+        if ($2 ~ /^node-/) {
+          if (ch == "beta" && $2 ~ /-beta\./) { print $2; exit }
+          if (ch == "stable" && $2 !~ /-beta\./) { print $2; exit }
+        }
+      }')"
+    if [ -n "$TAG" ]; then
+      break
+    fi
+    # Stop paginating once an empty page is returned.
+    if ! printf '%s\n' "$BODY" | grep -q '"tag_name"'; then
+      break
+    fi
+  done
   if [ -z "$TAG" ]; then
     echo "No vorteo-node release found for channel '${CHANNEL}' in ${REPO}." >&2
     exit 1
@@ -77,8 +96,8 @@ fi
 mkdir -p "$STATE_DIR" "$RELEASE_DIR" "$(dirname "$BIN_LINK")"
 chmod 700 "$STATE_DIR"
 install -m 755 "${TMP_DIR}/${ASSET}" "${RELEASE_DIR}/vorteo-node"
-ln -sfn "${RELEASE_DIR}/vorteo-node" "${STATE_DIR}/current"
-ln -sfn "${STATE_DIR}/current" "$BIN_LINK"
+atomic_symlink "${RELEASE_DIR}/vorteo-node" "${STATE_DIR}/current"
+atomic_symlink "${STATE_DIR}/current" "$BIN_LINK"
 
 if [ ! -f "${STATE_DIR}/config.json" ]; then
   "${STATE_DIR}/current" init --state "$STATE_DIR" --profile "$PROFILE" --channel "$CHANNEL" >/dev/null

@@ -88,6 +88,15 @@ func New(store *identity.Store) (*NodeDaemon, error) {
 	return d, nil
 }
 
+// ReloadPeers forces an immediate reload of peers.json and refreshes live peer witnesses.
+func (d *NodeDaemon) ReloadPeers() error {
+	if err := d.Store.ReloadPeers(); err != nil {
+		return err
+	}
+	d.registerPeerWitnesses()
+	return nil
+}
+
 // Close shuts down background workers and flushes durable stores.
 func (d *NodeDaemon) Close() error {
 	d.Scheduler.Stop()
@@ -267,7 +276,11 @@ func (d *NodeDaemon) handleExecStart(w http.ResponseWriter, r *http.Request) {
 	}
 	snap, err := d.Scheduler.Submit(access, req)
 	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, err.Error())
+		code := http.StatusBadRequest
+		if strings.Contains(err.Error(), "capability \"exec\"") || strings.Contains(err.Error(), "not granted") {
+			code = http.StatusForbidden
+		}
+		writeJSONError(w, code, err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, snap)
@@ -432,10 +445,15 @@ func (d *NodeDaemon) handleTransferGet(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		length, _ := strconv.ParseInt(r.URL.Query().Get("length"), 10, 64)
-		w.Header().Set("Content-Type", "application/octet-stream")
-		if _, err := d.Transfers.ReadChunk(access, id, offset, length, w); err != nil {
+		var buf bytes.Buffer
+		if _, err := d.Transfers.ReadChunk(access, id, offset, length, &buf); err != nil {
 			writeJSONError(w, http.StatusBadRequest, err.Error())
+			return
 		}
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.Header().Set("Content-Length", strconv.Itoa(buf.Len()))
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(buf.Bytes())
 		return
 	}
 	writeJSONError(w, http.StatusNotFound, "unknown transfer route")

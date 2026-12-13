@@ -1,0 +1,589 @@
+import { createHash, createPrivateKey, createSign, X509Certificate } from "node:crypto";
+import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import https from "node:https";
+import type { AddressInfo } from "node:net";
+import os from "node:os";
+import path from "node:path";
+import { NodeRegisterInputSchema } from "../../../../protocol/src/nodes.js";
+import { afterEach, describe, expect, it } from "vitest";
+import { NodeMtlsClient, parseNodeTarget, verifyPinnedPeerCertificate } from "./client.js";
+import {
+  generateSelfSignedEcdsaCert,
+  loadOrCreateHostNodeIdentity,
+  type HostNodeIdentity,
+} from "./identity.js";
+import { ExecutionNodeRegistry } from "./registry.js";
+import {
+  canonicalReceiptJson,
+  computeAuditReceiptId,
+  NodeAuditWitness,
+  type WireAuditReceipt,
+} from "./witness.js";
+
+const tempDirs: string[] = [];
+
+async function makeTempDir(prefix: string): Promise<string> {
+  const dir = await mkdtemp(path.join(os.tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(async () => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop()!;
+    try {
+      await chmod(dir, 0o700);
+    } catch {
+      // ignore
+    }
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+function signAuditRecord(nodeIdentity: HostNodeIdentity, rawRecord: string): string {
+  const privKey = createPrivateKey(nodeIdentity.keyPem);
+  const signer = createSign("SHA256");
+  signer.update(Buffer.from("vorteo-node-audit-v1\0", "utf8"));
+  signer.update(Buffer.from(rawRecord, "utf8"));
+  return signer.sign(privKey).toString("base64");
+}
+
+function makeSignedReceipt(
+  nodeIdentity: HostNodeIdentity,
+  seq: number,
+  prev: string,
+  tsLiteral: string,
+  action = "exec.submit",
+): WireAuditReceipt {
+  const rawRecord = `{"seq":${seq},"prev":${JSON.stringify(prev)},"bootId":"boot_1","nodeId":"node_linux","nodeFp":${JSON.stringify(nodeIdentity.fingerprint)},"ts":${tsLiteral},"event":{"action":${JSON.stringify(action)},"decision":"allow","metadata":{"10":"ten","2":"two"}}}`;
+  const sig = signAuditRecord(nodeIdentity, rawRecord);
+  return {
+    record: JSON.parse(rawRecord),
+    sig,
+    rawRecord,
+  };
+}
+
+function startRogueMitmServer(rogueIdentity: HostNodeIdentity): Promise<{
+  port: number;
+  getReceived: () => { httpRequest: boolean; appBytes: number };
+  close: () => Promise<void>;
+}> {
+  let httpRequest = false;
+  let appBytes = 0;
+
+  const srv = https.createServer(
+    {
+      cert: rogueIdentity.certPem,
+      key: rogueIdentity.keyPem,
+      minVersion: "TLSv1.3",
+    },
+    (_req, res) => {
+      httpRequest = true;
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: true }));
+    },
+  );
+  srv.on("secureConnection", (tlsSocket) => {
+    tlsSocket.on("data", (chunk: Buffer) => {
+      appBytes += chunk.length;
+    });
+  });
+
+  return new Promise((resolve) => {
+    srv.listen(0, "127.0.0.1", () => {
+      const { port } = srv.address() as AddressInfo;
+      resolve({
+        port,
+        getReceived: () => ({ httpRequest, appBytes }),
+        close: () => new Promise<void>((done) => srv.close(() => done())),
+      });
+    });
+  });
+}
+
+function startPagedAuditServer(
+  nodeIdentity: HostNodeIdentity,
+  allReceipts: WireAuditReceipt[],
+  headId: string,
+): Promise<{
+  port: number;
+  getPageRequests: () => number;
+  close: () => Promise<void>;
+}> {
+  let pageRequests = 0;
+  const totalEvents = allReceipts.length;
+
+  const srv = https.createServer(
+    {
+      cert: nodeIdentity.certPem,
+      key: nodeIdentity.keyPem,
+      minVersion: "TLSv1.3",
+    },
+    (req, res) => {
+      const url = new URL(req.url ?? "/", "https://vorteo-node");
+      if (url.pathname === "/v1/status") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            nodeId: "node_paged",
+            name: "Paged Node",
+            version: "1.0.0",
+            channel: "beta",
+            wireVersion: 1,
+            fingerprint: nodeIdentity.fingerprint,
+            profile: "scoped-user",
+            auditMode: "buffered",
+            os: "linux",
+            arch: "arm64",
+            hostname: "paged",
+            capabilities: [],
+            telemetry: {
+              cpuCores: 8,
+              load1: 0.1,
+              load5: 0.1,
+              totalMemoryMiB: 16384,
+              freeMemoryMiB: 8192,
+              reservedMemoryMiB: 0,
+              availableMemoryMiB: 8192,
+              diskFreeBytes: 1_000_000_000,
+              pressure: "green",
+              ladderRung: 0,
+              activeJobs: 0,
+              queuedJobs: 0,
+            },
+            auditHeadSeq: totalEvents,
+            draining: false,
+            observedAt: Date.now(),
+          }),
+        );
+        return;
+      }
+      if (url.pathname === "/v1/audit/events") {
+        pageRequests++;
+        const after = Number(url.searchParams.get("after") ?? "0");
+        const limit = Number(url.searchParams.get("limit") ?? "500");
+        const slice = allReceipts.filter((r) => r.record.seq > after).slice(0, limit);
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            headSeq: totalEvents,
+            headId,
+            events: slice,
+          }),
+        );
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    },
+  );
+
+  return new Promise((resolve) => {
+    srv.listen(0, "127.0.0.1", () => {
+      const { port } = srv.address() as AddressInfo;
+      resolve({
+        port,
+        getPageRequests: () => pageRequests,
+        close: () => new Promise<void>((done) => srv.close(() => done())),
+      });
+    });
+  });
+}
+
+describe("Execution Node security hardening", () => {
+  it("C1: aborts TLS handshake on pinned fingerprint mismatch BEFORE any HTTP bytes reach a rogue MITM server", async () => {
+    const rogueIdentity = generateSelfSignedEcdsaCert("rogue-mitm");
+    const expectedIdentity = generateSelfSignedEcdsaCert("expected-node");
+    const hostIdentity = generateSelfSignedEcdsaCert("vorteo-host");
+    const rogue = await startRogueMitmServer(rogueIdentity);
+
+    try {
+      const client = new NodeMtlsClient(hostIdentity);
+      await expect(
+        client.requestRaw(
+          {
+            endpoint: `127.0.0.1:${rogue.port}`,
+            expectedFingerprint: expectedIdentity.fingerprint,
+          },
+          "POST",
+          "/v1/exec/start",
+          JSON.stringify({ command: "SUPER_SECRET_TOKEN=topsecret" }),
+        ),
+      ).rejects.toThrow(/Pinned node certificate mismatch/i);
+
+      // Give the rogue server a tick to observe any leaked bytes if the handshake had not aborted.
+      await new Promise((r) => setTimeout(r, 50));
+      expect(rogue.getReceived()).toEqual({ httpRequest: false, appBytes: 0 });
+    } finally {
+      await rogue.close();
+    }
+  });
+
+  it("C1: enforces certificate validity dates and non-empty raw DER in verifyPinnedPeerCertificate", () => {
+    const nodeIdentity = generateSelfSignedEcdsaCert("valid-node");
+    const x509 = new X509Certificate(nodeIdentity.certPem);
+    const peerCert = {
+      raw: x509.raw,
+      valid_from: x509.validFrom,
+      valid_to: x509.validTo,
+    } as never;
+
+    expect(verifyPinnedPeerCertificate(peerCert, nodeIdentity.fingerprint)).toBeUndefined();
+
+    // Expired cert (nowMs past valid_to)
+    const afterExpiry = Date.parse(x509.validTo) + 60_000;
+    expect(
+      verifyPinnedPeerCertificate(peerCert, nodeIdentity.fingerprint, afterExpiry)?.message,
+    ).toMatch(/expired or not yet valid/i);
+
+    // Not-yet-valid cert (nowMs before valid_from)
+    const beforeStart = Date.parse(x509.validFrom) - 60_000;
+    expect(
+      verifyPinnedPeerCertificate(peerCert, nodeIdentity.fingerprint, beforeStart)?.message,
+    ).toMatch(/expired or not yet valid/i);
+
+    // Missing / empty raw bytes
+    expect(
+      verifyPinnedPeerCertificate({ raw: Buffer.alloc(0) } as never, nodeIdentity.fingerprint)
+        ?.message,
+    ).toMatch(/Missing peer TLS certificate/i);
+  });
+
+  it("C4: verifies Go-style 64-bit nanosecond timestamp receipts via rawRecord without float64 precision loss", async () => {
+    const home = await makeTempDir("vorteo-witness-c4-");
+    const nodeIdentity = generateSelfSignedEcdsaCert("linux-node");
+    const witness = new NodeAuditWitness(home);
+
+    // 1797200000123456789 exceeds Number.MAX_SAFE_INTEGER (9007199254740991) and rounds in JS float64!
+    expect(String(Number("1797200000123456789"))).not.toBe("1797200000123456789");
+
+    const rc1 = makeSignedReceipt(nodeIdentity, 1, "", "1797200000123456789", "exec.submit");
+    const id1 = computeAuditReceiptId(canonicalReceiptJson(rc1));
+    const rc2 = makeSignedReceipt(nodeIdentity, 2, id1, "1797200000987654321", "transfer.complete");
+
+    const ingest = await witness.ingestReceipts(
+      "node_linux",
+      nodeIdentity.certPem,
+      nodeIdentity.fingerprint,
+      [rc1, rc2],
+    );
+    expect(ingest.appended).toBe(2);
+    expect(ingest.head.seq).toBe(2);
+
+    // Persisted JSONL preserves rawRecord so verifyAndList succeeds across fresh witness instance
+    const freshWitness = new NodeAuditWitness(home);
+    const verified = await freshWitness.verifyAndList("node_linux", nodeIdentity.certPem, 10);
+    expect(verified.verified).toBe(true);
+    expect(verified.error).toBeNull();
+    expect(verified.headSeq).toBe(2);
+    expect(verified.entries.map((e) => e.action)).toEqual(["transfer.complete", "exec.submit"]);
+
+    // Tampering rc.record while keeping rawRecord/sig intact is rejected
+    const tampered: WireAuditReceipt = {
+      ...rc1,
+      record: { ...rc1.record, event: { ...rc1.record.event, action: "forged.action" } },
+    };
+    const witness2 = new NodeAuditWitness(await makeTempDir("vorteo-witness-tamper-"));
+    await expect(
+      witness2.ingestReceipts("node_linux", nodeIdentity.certPem, nodeIdentity.fingerprint, [
+        tampered,
+      ]),
+    ).rejects.toThrow(/Invalid ECDSA signature/i);
+  });
+
+  it("H3: serializes concurrent ingestReceipts calls per nodeId without duplicating sequences or corrupting the chain", async () => {
+    const home = await makeTempDir("vorteo-witness-h3-");
+    const nodeIdentity = generateSelfSignedEcdsaCert("concurrent-node");
+    const witness = new NodeAuditWitness(home);
+
+    const receipts: WireAuditReceipt[] = [];
+    let prev = "";
+    for (let seq = 1; seq <= 12; seq++) {
+      const rc = makeSignedReceipt(
+        nodeIdentity,
+        seq,
+        prev,
+        `17972000001234567${String(seq).padStart(2, "0")}`,
+      );
+      prev = computeAuditReceiptId(canonicalReceiptJson(rc));
+      receipts.push(rc);
+    }
+
+    // Fire 6 overlapping concurrent ingests for the same node
+    const results = await Promise.all([
+      witness.ingestReceipts(
+        "node_race",
+        nodeIdentity.certPem,
+        nodeIdentity.fingerprint,
+        receipts.slice(0, 6),
+      ),
+      witness.ingestReceipts(
+        "node_race",
+        nodeIdentity.certPem,
+        nodeIdentity.fingerprint,
+        receipts.slice(0, 6),
+      ),
+      witness.ingestReceipts(
+        "node_race",
+        nodeIdentity.certPem,
+        nodeIdentity.fingerprint,
+        receipts.slice(0, 10),
+      ),
+      witness.ingestReceipts("node_race", nodeIdentity.certPem, nodeIdentity.fingerprint, receipts),
+      witness.ingestReceipts("node_race", nodeIdentity.certPem, nodeIdentity.fingerprint, receipts),
+      witness.ingestReceipts(
+        "node_race",
+        nodeIdentity.certPem,
+        nodeIdentity.fingerprint,
+        receipts.slice(4),
+      ),
+    ]);
+
+    const totalAppended = results.reduce((sum, r) => sum + r.appended, 0);
+    expect(totalAppended).toBe(12);
+
+    const verified = await witness.verifyAndList("node_race", nodeIdentity.certPem, 50);
+    expect(verified.verified).toBe(true);
+    expect(verified.error).toBeNull();
+    expect(verified.headSeq).toBe(12);
+    expect(verified.entries).toHaveLength(12);
+  });
+
+  it("C6: pullFile honors overwrite: false and creates parent directories", async () => {
+    const nodeIdentity = generateSelfSignedEcdsaCert("transfer-node");
+    const hostIdentity = generateSelfSignedEcdsaCert("transfer-host");
+    const payload = Buffer.from("rendered-frame-bytes", "utf8");
+    const payloadSha = createHash("sha256").update(payload).digest("hex");
+
+    const srv = https.createServer(
+      {
+        cert: nodeIdentity.certPem,
+        key: nodeIdentity.keyPem,
+        minVersion: "TLSv1.3",
+      },
+      (req, res) => {
+        if (req.url === "/v1/transfer/init") {
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(
+            JSON.stringify({
+              transferId: "xfer_1",
+              totalBytes: payload.length,
+              sha256: payloadSha,
+            }),
+          );
+          return;
+        }
+        res.writeHead(200, { "Content-Type": "application/octet-stream" });
+        res.end(payload);
+      },
+    );
+    await new Promise<void>((resolve) => srv.listen(0, "127.0.0.1", resolve));
+    const { port } = srv.address() as AddressInfo;
+
+    const tmp = await makeTempDir("vorteo-pull-c6-");
+    const nestedTarget = path.join(tmp, "nested", "dir", "clip.bin");
+    const client = new NodeMtlsClient(hostIdentity);
+    const target = { endpoint: `127.0.0.1:${port}`, expectedFingerprint: nodeIdentity.fingerprint };
+
+    try {
+      // Creates missing parent directory and writes file when absent
+      const first = await client.pullFile(
+        target,
+        "/work/clip.bin",
+        nestedTarget,
+        {},
+        { overwrite: false },
+      );
+      expect(first.sha256).toBe(payloadSha);
+      expect(await readFile(nestedTarget, "utf8")).toBe("rendered-frame-bytes");
+
+      // Refuses overwrite when overwrite: false and preserves original contents
+      await writeFile(nestedTarget, "keep-me");
+      await expect(
+        client.pullFile(target, "/work/clip.bin", nestedTarget, {}, { overwrite: false }),
+      ).rejects.toThrow(/already exists and overwrite is false/i);
+      expect(await readFile(nestedTarget, "utf8")).toBe("keep-me");
+
+      // Allows overwrite when overwrite: true
+      await client.pullFile(target, "/work/clip.bin", nestedTarget, {}, { overwrite: true });
+      expect(await readFile(nestedTarget, "utf8")).toBe("rendered-frame-bytes");
+
+      // Refuses symlink destination even when overwrite: true
+      const outsideTarget = path.join(tmp, "outside-secret.txt");
+      const symTarget = path.join(tmp, "nested", "dir", "symlink-dest.bin");
+      await writeFile(outsideTarget, "do-not-overwrite");
+      const { symlink } = await import("node:fs/promises");
+      await symlink(outsideTarget, symTarget);
+      await expect(
+        client.pullFile(
+          target,
+          "/work/clip.bin",
+          symTarget,
+          {},
+          { overwrite: true, authorizedRoot: path.join(tmp, "nested") },
+        ),
+      ).rejects.toThrow(/symbolic link/i);
+      expect(await readFile(outsideTarget, "utf8")).toBe("do-not-overwrite");
+
+      // Refuses symlink source on pushFile via O_NOFOLLOW
+      await expect(
+        client.pushFile(
+          target,
+          symTarget,
+          "/work/upload.bin",
+          {},
+          { authorizedRoot: path.join(tmp, "nested") },
+        ),
+      ).rejects.toThrow(/symbolic link/i);
+    } finally {
+      await new Promise<void>((resolve) => srv.close(() => resolve()));
+    }
+  });
+
+  it("M8: parseNodeTarget handles IPv4, hostname, default port, and bracketed IPv6 endpoints", () => {
+    expect(parseNodeTarget("[fd7a:115c:a1e0::1]:9443")).toEqual({
+      host: "fd7a:115c:a1e0::1",
+      port: 9443,
+    });
+    expect(parseNodeTarget("[fd7a:115c:a1e0::1]")).toEqual({
+      host: "fd7a:115c:a1e0::1",
+      port: 9443,
+    });
+    expect(parseNodeTarget("https://[fd7a:115c:a1e0::1]:8443/v1/status")).toEqual({
+      host: "fd7a:115c:a1e0::1",
+      port: 8443,
+    });
+    expect(parseNodeTarget("100.64.0.10:9444")).toEqual({
+      host: "100.64.0.10",
+      port: 9444,
+    });
+    expect(parseNodeTarget("studio.tailnet.ts.net")).toEqual({
+      host: "studio.tailnet.ts.net",
+      port: 9443,
+    });
+    expect(parseNodeTarget("https://studio.tailnet.ts.net:443/")).toEqual({
+      host: "studio.tailnet.ts.net",
+      port: 443,
+    });
+  });
+
+  it("M8: loadOrCreateHostNodeIdentity rethrows non-ENOENT errors without overwriting existing host.crt/host.key", async () => {
+    const home = await makeTempDir("vorteo-identity-m8-");
+    const initial = await loadOrCreateHostNodeIdentity(home, "srv_test");
+    const certPath = path.join(home, "node-identity", "host.crt");
+    const keyPath = path.join(home, "node-identity", "host.key");
+
+    // Simulate EACCES by removing read permission on host.key
+    await chmod(keyPath, 0o000);
+    try {
+      // Only assert EACCES if not running as root (root bypasses chmod 000)
+      if (process.getuid?.() !== 0) {
+        await expect(loadOrCreateHostNodeIdentity(home, "srv_test")).rejects.toMatchObject({
+          code: "EACCES",
+        });
+      }
+    } finally {
+      await chmod(keyPath, 0o600);
+    }
+
+    // Existing identity must remain completely untouched
+    expect(await readFile(certPath, "utf8")).toBe(initial.certPem);
+    expect(await readFile(keyPath, "utf8")).toBe(initial.keyPem);
+
+    // Also verify corrupt PEM (non-ENOENT error) is rethrown instead of overwriting
+    await writeFile(certPath, "NOT A VALID PEM");
+    await expect(loadOrCreateHostNodeIdentity(home, "srv_test")).rejects.toThrow();
+    expect(await readFile(certPath, "utf8")).toBe("NOT A VALID PEM");
+  });
+
+  it("M2 & H1: validates nodeId format in protocol schema and rejects outbound nodes without inbound endpoint", async () => {
+    const certPem = generateSelfSignedEcdsaCert("valid-node").certPem;
+
+    expect(
+      NodeRegisterInputSchema.safeParse({
+        nodeId: "mac-studio_01.prod",
+        label: "Mac Studio",
+        endpoint: "100.64.0.2:9443",
+        nodeCertPem: certPem,
+      }).success,
+    ).toBe(true);
+
+    for (const badId of ["../escape", "node/a", "node:1", ".leadingdot", "-leadingdash", "a b"]) {
+      expect(
+        NodeRegisterInputSchema.safeParse({
+          nodeId: badId,
+          label: "Bad",
+          endpoint: "100.64.0.2:9443",
+          nodeCertPem: certPem,
+        }).success,
+      ).toBe(false);
+    }
+
+    const home = await makeTempDir("vorteo-registry-h1-");
+    const registry = new ExecutionNodeRegistry(home, {
+      serverId: "srv_m5",
+      label: "M5 Host",
+    });
+
+    await expect(
+      registry.registerNode({
+        nodeId: "../escape",
+        label: "Bad ID",
+        endpoint: "100.64.0.2:9443",
+        nodeCertPem: certPem,
+      }),
+    ).rejects.toThrow(/Invalid nodeId/i);
+
+    await expect(
+      registry.registerNode({
+        nodeId: "node_outbound_only",
+        label: "Outbound Only",
+        endpoint: "",
+        direction: "outbound",
+        nodeCertPem: certPem,
+      }),
+    ).rejects.toThrow(/Cycle 1.*Tailscale inbound mTLS|inbound Tailscale mTLS/i);
+  });
+
+  it("H3: syncs audit backlogs exceeding 500 events across multiple pages", async () => {
+    const nodeIdentity = generateSelfSignedEcdsaCert("paged-node");
+    const totalEvents = 510;
+    const allReceipts: WireAuditReceipt[] = [];
+    let prev = "";
+    for (let seq = 1; seq <= totalEvents; seq++) {
+      const rc = makeSignedReceipt(
+        nodeIdentity,
+        seq,
+        prev,
+        `179720000012345${String(seq).padStart(4, "0")}`,
+      );
+      prev = computeAuditReceiptId(canonicalReceiptJson(rc));
+      allReceipts.push(rc);
+    }
+
+    const paged = await startPagedAuditServer(nodeIdentity, allReceipts, prev);
+
+    try {
+      const home = await makeTempDir("vorteo-registry-pages-");
+      const registry = new ExecutionNodeRegistry(home, {
+        serverId: "srv_m5",
+        label: "M5 Host",
+      });
+      await registry.registerNode({
+        nodeId: "node_paged",
+        label: "Paged Node",
+        endpoint: `127.0.0.1:${paged.port}`,
+        nodeCertPem: nodeIdentity.certPem,
+      });
+
+      const audit = await registry.syncAndListAudit("node_paged", 20);
+      expect(audit.verified).toBe(true);
+      expect(audit.error).toBeNull();
+      expect(audit.headSeq).toBe(totalEvents);
+      expect(paged.getPageRequests()).toBeGreaterThanOrEqual(2);
+    } finally {
+      await paged.close();
+    }
+  });
+});

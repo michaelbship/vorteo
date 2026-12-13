@@ -6530,7 +6530,7 @@ export class Session {
     });
     config = { ...config, cwd: intent.cwd };
     const nodeBinding = resolveThreadExecutionNodeBinding(request, callerAgent?.config);
-    if (nodeBinding.attachedNodeIds?.length) {
+    if (nodeBinding.attachedNodeIds !== undefined) {
       config = { ...config, attachedNodeIds: nodeBinding.attachedNodeIds };
     }
     if (nodeBinding.primaryNodeId) {
@@ -11912,31 +11912,67 @@ function normalizeNodeIds(ids: readonly string[] | undefined, primaryNodeId?: st
   return out;
 }
 
+function inheritCallerExecutionNodeBinding(callerConfig?: {
+  attachedNodeIds?: readonly string[];
+  primaryNodeId?: string;
+}): { attachedNodeIds?: string[]; primaryNodeId?: string } {
+  const callerAttached = callerConfig?.attachedNodeIds;
+  if (!Array.isArray(callerAttached)) {
+    return callerConfig?.primaryNodeId ? { primaryNodeId: callerConfig.primaryNodeId } : {};
+  }
+  const callerSet = new Set(callerAttached);
+  const primaryNodeId =
+    callerConfig?.primaryNodeId && callerSet.has(callerConfig.primaryNodeId)
+      ? callerConfig.primaryNodeId
+      : undefined;
+  return {
+    attachedNodeIds: [...callerAttached],
+    ...(primaryNodeId ? { primaryNodeId } : {}),
+  };
+}
+
+function scopeExplicitExecutionNodeBinding(
+  normalized: string[],
+  requestedPrimary: string | undefined,
+  callerAttached: readonly string[],
+): { attachedNodeIds: string[]; primaryNodeId?: string } {
+  const callerSet = new Set(callerAttached);
+  const scoped = normalized.filter((id) => callerSet.has(id));
+  if (normalized.length > 0 && scoped.length === 0) {
+    throw new Error("Requested execution nodes are outside the caller's attached node scope");
+  }
+  const primary =
+    requestedPrimary && callerSet.has(requestedPrimary) ? requestedPrimary : undefined;
+  return {
+    attachedNodeIds: scoped,
+    ...(primary ? { primaryNodeId: primary } : {}),
+  };
+}
+
 export function resolveThreadExecutionNodeBinding(
   request: { attachedNodeIds?: readonly string[]; primaryNodeId?: string },
   callerConfig?: { attachedNodeIds?: readonly string[]; primaryNodeId?: string },
 ): { attachedNodeIds?: string[]; primaryNodeId?: string } {
   const requestedPrimary = request.primaryNodeId?.trim() || undefined;
-  const hasExplicit = Boolean(requestedPrimary || request.attachedNodeIds !== undefined);
-  const callerAttached = callerConfig?.attachedNodeIds;
-  const callerSet = callerAttached?.length ? new Set(callerAttached) : null;
-
-  if (!hasExplicit) {
-    return {
-      ...(callerAttached?.length ? { attachedNodeIds: [...callerAttached] } : {}),
-      ...(callerConfig?.primaryNodeId ? { primaryNodeId: callerConfig.primaryNodeId } : {}),
-    };
+  if (!requestedPrimary && request.attachedNodeIds === undefined) {
+    return inheritCallerExecutionNodeBinding(callerConfig);
   }
 
   const normalized = normalizeNodeIds(request.attachedNodeIds, requestedPrimary);
-  const scoped = callerSet ? normalized.filter((id) => callerSet.has(id)) : normalized;
-  const primary =
-    requestedPrimary && (!callerSet || callerSet.has(requestedPrimary))
-      ? requestedPrimary
-      : undefined;
+  if (Array.isArray(callerConfig?.attachedNodeIds)) {
+    return scopeExplicitExecutionNodeBinding(
+      normalized,
+      requestedPrimary,
+      callerConfig.attachedNodeIds,
+    );
+  }
+
+  if (request.attachedNodeIds !== undefined && normalized.length === 0) {
+    return { attachedNodeIds: [] };
+  }
 
   return {
-    ...(scoped.length ? { attachedNodeIds: scoped } : {}),
-    ...(primary ? { primaryNodeId: primary } : {}),
+    ...(normalized.length ? { attachedNodeIds: normalized } : {}),
+    ...(requestedPrimary ? { primaryNodeId: requestedPrimary } : {}),
   };
 }

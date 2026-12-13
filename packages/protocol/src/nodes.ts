@@ -89,8 +89,16 @@ export const NodePairingOfferSchema = z.object({
 });
 export type NodePairingOffer = z.infer<typeof NodePairingOfferSchema>;
 
+export const NODE_ID_REGEX = /^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$/;
+
 export const NodeRegisterInputSchema = z.object({
-  nodeId: z.string().min(1).max(128).optional(),
+  nodeId: z
+    .string()
+    .regex(
+      NODE_ID_REGEX,
+      "nodeId must start with an alphanumeric character and contain only letters, digits, '.', '_', or '-' (max 96 chars)",
+    )
+    .optional(),
   label: z.string().min(1).max(128),
   endpoint: z.string().max(512),
   nodeCertPem: z.string().min(32).max(16384),

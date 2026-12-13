@@ -4,13 +4,25 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"math"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"time"
 
 	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/protocol"
+)
+
+const (
+	// MaxPressureTTLSeconds caps how long a single external pressure reservation can last.
+	MaxPressureTTLSeconds = 600
+	// MaxSingleChargeUnits caps a single external charge request to prevent overflow/DoS.
+	MaxSingleChargeUnits = 1e9
+	// DarwinMaxUnixSocketPath is the macOS sockaddr_un.sun_path hard byte limit (including NUL).
+	DarwinMaxUnixSocketPath = 104
 )
 
 // PressureUpdate is sent by an external high-priority service (such as oMLX or a thin
@@ -19,7 +31,7 @@ type PressureUpdate struct {
 	Source         string                 `json:"source"`
 	Level          protocol.PressureLevel `json:"level"`
 	ReservedMemMiB *int64                 `json:"reservedMemoryMiB,omitempty"`
-	TTLSeconds     int                    `json:"ttlSeconds,omitempty"` // default 120s
+	TTLSeconds     int                    `json:"ttlSeconds,omitempty"` // default 120s, clamped <= 600s
 }
 
 // ExternalCharge bills external resource consumption (e.g. oMLX GPU-seconds) into the
@@ -33,13 +45,21 @@ type ExternalCharge struct {
 	MemGiBSec     float64 `json:"memGiBSec,omitempty"`
 }
 
+func validateChargeValue(v float64) bool {
+	return !math.IsNaN(v) && !math.IsInf(v, 0) && v >= 0 && v <= MaxSingleChargeUnits
+}
+
 // StartPressureHook exposes a local-only Unix socket (mode 0600) so external services
 // (like oMLX on the Studio) can report RAM reservations, latency pressure, and GPU-second charges.
 func (s *Scheduler) StartPressureHook(ctx context.Context, socketPath string) error {
 	if socketPath == "" {
 		return nil
 	}
-	if err := os.MkdirAll(filepath.Dir(socketPath), 0700); err != nil {
+	if runtime.GOOS == "darwin" && len(socketPath) >= DarwinMaxUnixSocketPath {
+		return fmt.Errorf("pressure socket path %q (%d bytes) exceeds macOS %d-byte Unix socket limit", socketPath, len(socketPath), DarwinMaxUnixSocketPath)
+	}
+	parentDir := filepath.Dir(socketPath)
+	if err := os.MkdirAll(parentDir, 0700); err != nil {
 		return err
 	}
 	_ = os.Remove(socketPath)
@@ -71,7 +91,11 @@ func (s *Scheduler) StartPressureHook(ctx context.Context, socketPath string) er
 			http.Error(w, "invalid json", http.StatusBadRequest)
 			return
 		}
-		if req.Tenant == "" || req.DominantUnits < 0 {
+		if req.Tenant == "" ||
+			!validateChargeValue(req.DominantUnits) ||
+			!validateChargeValue(req.CPUSec) ||
+			!validateChargeValue(req.GPUSec) ||
+			!validateChargeValue(req.MemGiBSec) {
 			http.Error(w, "invalid charge", http.StatusBadRequest)
 			return
 		}

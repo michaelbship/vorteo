@@ -19,6 +19,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/protocol"
@@ -65,6 +66,31 @@ type Config struct {
 	DefaultRoot      string                    `json:"defaultRoot,omitempty"`
 }
 
+type fileMeta struct {
+	exists  bool
+	modTime time.Time
+	size    int64
+	dev     uint64
+	ino     uint64
+}
+
+func statFileMeta(path string) fileMeta {
+	info, err := os.Stat(path)
+	if err != nil {
+		return fileMeta{}
+	}
+	m := fileMeta{
+		exists:  true,
+		modTime: info.ModTime(),
+		size:    info.Size(),
+	}
+	if st, ok := info.Sys().(*syscall.Stat_t); ok {
+		m.dev = uint64(st.Dev)
+		m.ino = uint64(st.Ino)
+	}
+	return m
+}
+
 // Store owns a Node's state directory, identity keypair, config, and peer grants.
 type Store struct {
 	Root string
@@ -72,9 +98,10 @@ type Store struct {
 	FP   string
 	Key  *ecdsa.PrivateKey
 
-	mu     sync.RWMutex
-	config Config
-	peers  map[string]PeerGrant // keyed by SHA-256 cert fingerprint
+	mu        sync.RWMutex
+	config    Config
+	peers     map[string]PeerGrant // keyed by SHA-256 cert fingerprint
+	peersMeta fileMeta
 }
 
 // FingerprintDER returns the lowercase hex SHA-256 digest of a DER certificate.
@@ -290,8 +317,9 @@ func Open(root string) (*Store, error) {
 	if !ok {
 		return nil, errors.New("node private key must be ECDSA P-256")
 	}
+	peersPath := filepath.Join(root, "peers.json")
 	var peerList []PeerGrant
-	if err := LoadJSON(filepath.Join(root, "peers.json"), &peerList); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := LoadJSON(peersPath, &peerList); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
 	peers := make(map[string]PeerGrant, len(peerList))
@@ -299,12 +327,13 @@ func Open(root string) (*Store, error) {
 		peers[p.Fingerprint] = p
 	}
 	return &Store{
-		Root:   root,
-		Cert:   cert,
-		FP:     FingerprintDER(cert.Certificate[0]),
-		Key:    ecKey,
-		config: cfg,
-		peers:  peers,
+		Root:      root,
+		Cert:      cert,
+		FP:        FingerprintDER(cert.Certificate[0]),
+		Key:       ecKey,
+		config:    cfg,
+		peers:     peers,
+		peersMeta: statFileMeta(peersPath),
 	}, nil
 }
 
@@ -370,30 +399,89 @@ func (s *Store) AddOrUpdatePeer(grant PeerGrant) error {
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	_ = s.reloadPeersLocked()
 	s.peers[fp] = grant
 	return s.savePeersLocked()
 }
 
-// RevokePeer marks a linked Host (matched by hostId or fingerprint) as revoked immediately.
+// RevokePeer marks ALL linked Host entries matching hostId or fingerprint as revoked immediately.
 func (s *Store) RevokePeer(idOrFP string) (PeerGrant, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	_ = s.reloadPeersLocked()
+	now := time.Now().Unix()
+	var revoked PeerGrant
+	matched := 0
 	for fp, p := range s.peers {
 		if fp == idOrFP || p.HostID == idOrFP {
 			p.Revoked = true
-			p.RevokedAt = time.Now().Unix()
+			p.RevokedAt = now
 			s.peers[fp] = p
-			if err := s.savePeersLocked(); err != nil {
-				return PeerGrant{}, err
-			}
-			return p, nil
+			revoked = p
+			matched++
 		}
 	}
-	return PeerGrant{}, fmt.Errorf("peer not found: %s", idOrFP)
+	if matched == 0 {
+		return PeerGrant{}, fmt.Errorf("peer not found: %s", idOrFP)
+	}
+	if err := s.savePeersLocked(); err != nil {
+		return PeerGrant{}, err
+	}
+	return revoked, nil
+}
+
+// ReloadPeers unconditionally reloads peers.json from disk (e.g. on SIGHUP).
+func (s *Store) ReloadPeers() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.reloadPeersForceLocked()
+}
+
+func (s *Store) maybeReloadPeers() {
+	meta := statFileMeta(s.Path("peers.json"))
+	s.mu.RLock()
+	same := meta == s.peersMeta
+	s.mu.RUnlock()
+	if same {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_ = s.reloadPeersLocked()
+}
+
+func (s *Store) reloadPeersLocked() error {
+	meta := statFileMeta(s.Path("peers.json"))
+	if meta == s.peersMeta {
+		return nil
+	}
+	return s.reloadPeersForceLocked()
+}
+
+func (s *Store) reloadPeersForceLocked() error {
+	peersPath := s.Path("peers.json")
+	meta := statFileMeta(peersPath)
+	var peerList []PeerGrant
+	if err := LoadJSON(peersPath, &peerList); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			s.peers = make(map[string]PeerGrant)
+			s.peersMeta = meta
+			return nil
+		}
+		return err
+	}
+	peers := make(map[string]PeerGrant, len(peerList))
+	for _, p := range peerList {
+		peers[p.Fingerprint] = p
+	}
+	s.peers = peers
+	s.peersMeta = meta
+	return nil
 }
 
 // LookupPeer returns an active (non-revoked) PeerGrant for the given certificate fingerprint.
 func (s *Store) LookupPeer(fp string) (PeerGrant, bool) {
+	s.maybeReloadPeers()
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	p, ok := s.peers[fp]
@@ -405,6 +493,7 @@ func (s *Store) LookupPeer(fp string) (PeerGrant, bool) {
 
 // Peers returns a snapshot of all registered peers (active and revoked).
 func (s *Store) Peers() []PeerGrant {
+	s.maybeReloadPeers()
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	out := make([]PeerGrant, 0, len(s.peers))
@@ -414,8 +503,14 @@ func (s *Store) Peers() []PeerGrant {
 	return out
 }
 
+// ListPeers is an alias for Peers that returns all registered peers after live reload check.
+func (s *Store) ListPeers() []PeerGrant {
+	return s.Peers()
+}
+
 // ActivePeers returns all non-revoked peers.
 func (s *Store) ActivePeers() []PeerGrant {
+	s.maybeReloadPeers()
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	out := make([]PeerGrant, 0, len(s.peers))
@@ -427,12 +522,49 @@ func (s *Store) ActivePeers() []PeerGrant {
 	return out
 }
 
+// ConsumePairingNonce records a pairing token nonce in stateDir to prevent replay attacks,
+// pruning expired nonces at the same time.
+func (s *Store) ConsumePairingNonce(nonce string, expiresAt int64, now time.Time) error {
+	if nonce == "" {
+		return errors.New("pairing nonce is required")
+	}
+	if expiresAt <= 0 {
+		return errors.New("pairing token missing expiration")
+	}
+	nowSec := now.Unix()
+	if nowSec > expiresAt {
+		return errors.New("pairing token expired")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	noncePath := s.Path("consumed-nonces.json")
+	nonces := make(map[string]int64)
+	if err := LoadJSON(noncePath, &nonces); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	for k, exp := range nonces {
+		if exp < nowSec {
+			delete(nonces, k)
+		}
+	}
+	if _, used := nonces[nonce]; used {
+		return errors.New("pairing token nonce already consumed")
+	}
+	nonces[nonce] = expiresAt
+	return SaveJSON(noncePath, nonces)
+}
+
 func (s *Store) savePeersLocked() error {
 	list := make([]PeerGrant, 0, len(s.peers))
 	for _, p := range s.peers {
 		list = append(list, p)
 	}
-	return SaveJSON(s.Path("peers.json"), list)
+	peersPath := s.Path("peers.json")
+	if err := SaveJSON(peersPath, list); err != nil {
+		return err
+	}
+	s.peersMeta = statFileMeta(peersPath)
+	return nil
 }
 
 // ServerTLSConfig builds a strict TLS 1.3 mTLS config that accepts ONLY active pinned peers.

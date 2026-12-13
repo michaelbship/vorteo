@@ -10,6 +10,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"runtime"
@@ -19,10 +20,12 @@ import (
 
 	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/audit"
 	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/daemon"
+	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/fsops"
 	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/identity"
 	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/profile"
 	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/protocol"
 	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/sys"
+	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/transfer"
 	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/updater"
 )
 
@@ -94,6 +97,8 @@ func run(args []string) error {
 		return cmdManifest(args[1:])
 	case "update":
 		return cmdUpdate(args[1:])
+	case "_fs-helper":
+		return cmdFSHelper(args[1:])
 	case "-h", "--help", "help":
 		printUsage()
 		return nil
@@ -150,6 +155,10 @@ func cmdInit(args []string) error {
 	if cfg.PressureSocket == "" {
 		cfg.PressureSocket = filepath.Join(*stateDir, "pressure.sock")
 	}
+	if runtime.GOOS == "darwin" && len(cfg.PressureSocket) >= 100 {
+		fmt.Fprintf(os.Stderr, "warning: pressure socket path %q (%d bytes) is near or exceeds macOS's 104-byte Unix socket limit; consider passing --pressure-socket with a shorter path\n",
+			cfg.PressureSocket, len(cfg.PressureSocket))
+	}
 	store, err := identity.Init(*stateDir, cfg)
 	if err != nil {
 		return err
@@ -173,7 +182,7 @@ func cmdLink(args []string) error {
 	osUser := fs.String("os-user", "", "dedicated OS username (required for multi-tenant-system)")
 	roots := fs.String("roots", "", "comma-separated allowed directory roots for this host")
 	defaultRoot := fs.String("default-root", "", "default working directory for this host")
-	caps := fs.String("capabilities", "exec,fs:read,fs:write,transfer,telemetry", "comma-separated capabilities")
+	caps := fs.String("capabilities", "", "comma-separated capabilities (defaults to profile-allowed set)")
 	weight := fs.Float64("share-weight", 1.0, "relative DRF fair-share weight")
 	if err := fs.Parse(reorderFlagsFirst(args)); err != nil {
 		return err
@@ -195,9 +204,20 @@ func cmdLink(args []string) error {
 			rootList = append(rootList, t)
 		}
 	}
+	capsSpec := *caps
+	if strings.TrimSpace(capsSpec) == "" {
+		if store.Config().Profile == protocol.ProfileScopedUser {
+			capsSpec = "fs:read,fs:write,transfer,telemetry"
+		} else {
+			capsSpec = "exec,fs:read,fs:write,transfer,telemetry"
+		}
+	}
 	var capList []protocol.Capability
-	for _, c := range strings.Split(*caps, ",") {
+	for _, c := range strings.Split(capsSpec, ",") {
 		if t := strings.TrimSpace(c); t != "" {
+			if store.Config().Profile == protocol.ProfileScopedUser && protocol.Capability(t) == protocol.CapExec {
+				return errors.New("cannot grant capability \"exec\" under scoped-user profile; use full-user or multi-tenant-system")
+			}
 			capList = append(capList, protocol.Capability(t))
 		}
 	}
@@ -220,6 +240,9 @@ func cmdLink(args []string) error {
 	}
 	if _, err := profile.Resolve(store.Config(), grant); err != nil {
 		return fmt.Errorf("invalid grant for profile %s: %w", store.Config().Profile, err)
+	}
+	if err := store.ConsumePairingNonce(tok.Nonce, tok.ExpiresAt, time.Now()); err != nil {
+		return fmt.Errorf("pairing token rejected: %w", err)
 	}
 	if err := store.AddOrUpdatePeer(grant); err != nil {
 		return err
@@ -297,6 +320,25 @@ func cmdServe(args []string) error {
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+
+	sighupCh := make(chan os.Signal, 1)
+	signal.Notify(sighupCh, syscall.SIGHUP)
+	defer signal.Stop(sighupCh)
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-sighupCh:
+				if err := d.ReloadPeers(); err != nil {
+					fmt.Fprintf(os.Stderr, "vorteo-node: SIGHUP peer reload failed: %v\n", err)
+				} else {
+					fmt.Fprintf(os.Stderr, "vorteo-node: reloaded peers.json (%d active peers)\n", len(store.ActivePeers()))
+				}
+			}
+		}
+	}()
+
 	fmt.Fprintf(os.Stderr, "vorteo-node %s listening on %s (profile=%s, fp=%s)\n",
 		daemon.BuildVersion, store.Config().ListenAddr, store.Config().Profile, store.FP[:16])
 	return d.Serve(ctx)
@@ -340,13 +382,21 @@ func cmdDoctor(args []string) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	var warnings []string
+	warnings := []string{}
 	store, err := identity.Open(*stateDir)
 	if err != nil {
 		return fmt.Errorf("state check failed: %w", err)
 	}
 	cfg := store.Config()
+	if keyInfo, err := os.Lstat(store.Path("node.key")); err == nil {
+		if keyInfo.Mode().Perm()&0o077 != 0 {
+			warnings = append(warnings, fmt.Sprintf("node.key permissions %04o are too permissive; run chmod 0600 on node.key", keyInfo.Mode().Perm()))
+		}
+	}
 	if runtime.GOOS == "darwin" {
+		if cfg.PressureSocket != "" && len(cfg.PressureSocket) >= 100 {
+			warnings = append(warnings, fmt.Sprintf("pressure socket path %q (%d bytes) is near or exceeds macOS's 104-byte Unix socket limit; configure a shorter pressureSocket path", cfg.PressureSocket, len(cfg.PressureSocket)))
+		}
 		for _, r := range cfg.AllowedRoots {
 			if profile.IsMacOSTCCProtected(r) {
 				warnings = append(warnings, fmt.Sprintf("allowed root %s is macOS TCC-protected (Desktop/Documents/Downloads); background jobs may fail without Full Disk Access", r))
@@ -373,6 +423,7 @@ func cmdDoctor(args []string) error {
 		"warnings":     warnings,
 	}
 	enc := json.NewEncoder(os.Stdout)
+	enc.SetEscapeHTML(false)
 	enc.SetIndent("", "  ")
 	return enc.Encode(report)
 }
@@ -469,8 +520,9 @@ func cmdManifest(args []string) error {
 		if err != nil {
 			return err
 		}
+		// Emit compact JSON (no SetIndent) so json.RawMessage payload bytes stay exact.
 		enc := json.NewEncoder(os.Stdout)
-		enc.SetIndent("", "  ")
+		enc.SetEscapeHTML(false)
 		return enc.Encode(sm)
 	case "verify":
 		fs := flag.NewFlagSet("manifest verify", flag.ContinueOnError)
@@ -498,15 +550,30 @@ func cmdManifest(args []string) error {
 	}
 }
 
+func cmdFSHelper(args []string) error {
+	if len(args) < 1 {
+		return errors.New("usage: vorteo-node _fs-helper <fs|transfer-pull-stat|transfer-pull-chunk|transfer-push-publish>")
+	}
+	switch args[0] {
+	case "fs":
+		return fsops.RunHelper(os.Stdin, os.Stdout)
+	case "transfer-pull-stat", "transfer-pull-chunk", "transfer-push-publish":
+		return transfer.RunHelper(args[0], os.Stdin, os.Stdout)
+	default:
+		return fmt.Errorf("unknown _fs-helper mode %q", args[0])
+	}
+}
+
 func cmdUpdate(args []string) error {
 	if len(args) < 1 {
-		return errors.New("usage: vorteo-node update <check|apply> [--state ...] [--manifest-url ...] [--pub ...]")
+		return errors.New("usage: vorteo-node update <check|apply> [--state ...] [--manifest-url ...] [--pub ...] [--rollback-ttl 60s]")
 	}
 	sub := args[0]
 	fs := flag.NewFlagSet("update", flag.ContinueOnError)
 	stateDir := fs.String("state", defaultStateDir(), "node state directory")
 	manifestURL := fs.String("manifest-url", "", "signed manifest URL")
 	pubHex := fs.String("pub", "", "Ed25519 public key hex")
+	rollbackTTL := fs.Duration("rollback-ttl", 60*time.Second, "health check timeout before automatic rollback")
 	if err := fs.Parse(args[1:]); err != nil {
 		return err
 	}
@@ -538,23 +605,56 @@ func cmdUpdate(args []string) error {
 	if err != nil {
 		return err
 	}
+	if cfg.UpdateChannel != "" && payload.Channel != cfg.UpdateChannel {
+		return fmt.Errorf("manifest channel %q does not match configured channel %q", payload.Channel, cfg.UpdateChannel)
+	}
 	if sub == "check" {
 		enc := json.NewEncoder(os.Stdout)
+		enc.SetEscapeHTML(false)
 		enc.SetIndent("", "  ")
 		return enc.Encode(map[string]any{
 			"currentVersion": daemon.BuildVersion,
 			"latestVersion":  payload.Version,
 			"channel":        payload.Channel,
-			"updateNeeded":   payload.Version != daemon.BuildVersion,
+			"updateNeeded":   updater.CompareVersions(payload.Version, daemon.BuildVersion) > 0,
 		})
 	}
 	if sub == "apply" {
+		var lastPublishedAt int64
+		if prev, err := updater.LoadLastUpdate(store.Root); err == nil && !prev.RolledBack {
+			lastPublishedAt = prev.NewPublishedAt
+		}
+		currentLink := store.Path("current")
+		serviceRestarted := false
 		mgr := &updater.Manager{
-			ReleasesDir: store.Path("releases"),
-			CurrentLink: store.Path("current"),
-			PrevLink:    store.Path("previous"),
-			PubKey:      pub,
-			RollbackTTL: 60 * time.Second,
+			ReleasesDir:     store.Path("releases"),
+			CurrentLink:     currentLink,
+			PrevLink:        store.Path("previous"),
+			PubKey:          pub,
+			ExpectedChannel: cfg.UpdateChannel,
+			CurrentVersion:  daemon.BuildVersion,
+			LastPublishedAt: lastPublishedAt,
+			RollbackTTL:     *rollbackTTL,
+			RestartFn: func() error {
+				restarted, err := sys.RestartRegisteredService()
+				serviceRestarted = restarted
+				return err
+			},
+			HealthFn: func(ctx context.Context) error {
+				out, err := exec.CommandContext(ctx, currentLink, "version").CombinedOutput()
+				if err != nil {
+					return fmt.Errorf("new binary version check failed: %w (%s)", err, strings.TrimSpace(string(out)))
+				}
+				if !strings.Contains(string(out), "vorteo-node ") {
+					return fmt.Errorf("unexpected version output: %q", strings.TrimSpace(string(out)))
+				}
+				if serviceRestarted {
+					if err := sys.CheckRegisteredServiceRunning(ctx); err != nil {
+						return err
+					}
+				}
+				return nil
+			},
 		}
 		res, err := mgr.ApplyFromManifest(context.Background(), sm, "")
 		_ = updater.PersistPendingUpdate(store.Root, res)
@@ -562,6 +662,7 @@ func cmdUpdate(args []string) error {
 			return err
 		}
 		enc := json.NewEncoder(os.Stdout)
+		enc.SetEscapeHTML(false)
 		enc.SetIndent("", "  ")
 		return enc.Encode(res)
 	}

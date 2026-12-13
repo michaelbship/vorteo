@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -28,10 +29,12 @@ import (
 )
 
 const (
-	defaultJobMemMiB     int64 = 512
-	defaultSamplePeriod        = 5 * time.Second
-	calmStepDownInterval       = 1 * time.Minute
-	maxWaitSeconds             = 50
+	defaultJobMemMiB      int64 = 512
+	defaultSamplePeriod         = 5 * time.Second
+	calmStepDownInterval        = 1 * time.Minute
+	maxWaitSeconds              = 50
+	defaultMaxJobLogBytes int64 = 64 << 20 // 64 MiB per-job log cap
+	safeDefaultPath             = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
 )
 
 type jobEntry struct {
@@ -45,8 +48,63 @@ type jobEntry struct {
 	cmd            *exec.Cmd
 	lastCPUSec     float64
 	lastSampleTime time.Time
+	doneOnce       sync.Once
 	doneCh         chan struct{}
 	updateCh       chan struct{}
+}
+
+func (j *jobEntry) closeDone() {
+	j.doneOnce.Do(func() {
+		close(j.doneCh)
+	})
+}
+
+type efficiencyOp struct {
+	pgid       int
+	background bool
+}
+
+func applyEfficiencyOps(ops []efficiencyOp) {
+	for _, op := range ops {
+		_ = sys.ApplyEfficiencyMode(op.pgid, op.background)
+	}
+}
+
+type cappedLogWriter struct {
+	mu        sync.Mutex
+	f         *os.File
+	written   int64
+	limit     int64
+	truncated bool
+}
+
+func (w *cappedLogWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.limit <= 0 {
+		return w.f.Write(p)
+	}
+	if w.written >= w.limit {
+		return len(p), nil
+	}
+	rem := w.limit - w.written
+	if int64(len(p)) <= rem {
+		n, err := w.f.Write(p)
+		w.written += int64(n)
+		return n, err
+	}
+	if rem > 0 {
+		n, err := w.f.Write(p[:rem])
+		w.written += int64(n)
+		if err != nil {
+			return n, err
+		}
+	}
+	if !w.truncated {
+		w.truncated = true
+		_, _ = w.f.Write([]byte("\n[vorteo-node: log output truncated at size limit]\n"))
+	}
+	return len(p), nil
 }
 
 // PressureState summarizes the scheduler's current external pressure and ladder rung.
@@ -63,15 +121,17 @@ type PressureState struct {
 
 // Scheduler owns job admission, DRF fair-share ordering, throttling, and process tracking.
 type Scheduler struct {
-	jobsDir    string
-	store      *identity.Store
-	ledger     *ledger.Store
-	auditLog   *audit.Logger
-	sampleTick time.Duration
+	jobsDir     string
+	store       *identity.Store
+	ledger      *ledger.Store
+	auditLog    *audit.Logger
+	sampleTick  time.Duration
+	maxLogBytes int64
 
 	mu              sync.Mutex
 	jobs            map[string]*jobEntry
-	idempotency     map[string]string // tenant+key -> jobID
+	idempotency     map[string]string        // tenant+key -> jobID
+	inFlightIdem    map[string]chan struct{} // tenant+key currently being submitted
 	queue           []*jobEntry
 	running         []*jobEntry
 	totalMemMiB     int64
@@ -110,8 +170,10 @@ func New(jobsDir string, store *identity.Store, led *ledger.Store, aud *audit.Lo
 		ledger:        led,
 		auditLog:      aud,
 		sampleTick:    defaultSamplePeriod,
+		maxLogBytes:   defaultMaxJobLogBytes,
 		jobs:          make(map[string]*jobEntry),
 		idempotency:   make(map[string]string),
+		inFlightIdem:  make(map[string]chan struct{}),
 		totalMemMiB:   totalMem,
 		reservedOSMiB: reservedOS,
 		pressureLevel: protocol.PressureGreen,
@@ -172,15 +234,21 @@ func (s *Scheduler) ApplyPressure(u PressureUpdate) error {
 	default:
 		return fmt.Errorf("invalid pressure level %q", u.Level)
 	}
+	if u.ReservedMemMiB != nil && *u.ReservedMemMiB < 0 {
+		return errors.New("reservedMemoryMiB must be non-negative")
+	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if u.ReservedMemMiB != nil && *u.ReservedMemMiB >= 0 {
+	if u.ReservedMemMiB != nil {
 		s.extReservedMiB = *u.ReservedMemMiB
 	}
-	ttl := time.Duration(u.TTLSeconds) * time.Second
-	if ttl <= 0 {
-		ttl = 120 * time.Second
+	ttlSec := u.TTLSeconds
+	if ttlSec <= 0 {
+		ttlSec = 120
 	}
+	if ttlSec > MaxPressureTTLSeconds {
+		ttlSec = MaxPressureTTLSeconds
+	}
+	ttl := time.Duration(ttlSec) * time.Second
 	if u.Level != "" {
 		s.pressureLevel = u.Level
 		s.pressureExpires = s.now().Add(ttl)
@@ -197,7 +265,9 @@ func (s *Scheduler) ApplyPressure(u PressureUpdate) error {
 			s.lastCalmAt = s.now()
 		}
 	}
-	s.applyLadderLocked()
+	effOps := s.applyLadderLocked()
+	s.mu.Unlock()
+	applyEfficiencyOps(effOps)
 	return nil
 }
 
@@ -220,27 +290,38 @@ func (s *Scheduler) PressureStatus() PressureState {
 // FairShareFor returns a tenant's live DRF fair-share standing.
 func (s *Scheduler) FairShareFor(tenant string) protocol.FairShareView {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	share := s.tenantShareLocked(tenant)
+	runningCopy := append([]*jobEntry(nil), s.running...)
+	queueCopy := append([]*jobEntry(nil), s.queue...)
+	s.mu.Unlock()
+
 	view := protocol.FairShareView{
 		Tenant:        tenant,
 		ShareFraction: share,
 		DecayedUsage:  s.ledger.Usage(tenant),
 	}
-	for _, j := range s.running {
-		if j.snap.Tenant != tenant {
+	for _, j := range runningCopy {
+		j.mu.Lock()
+		match := j.snap.Tenant == tenant
+		borrowed := j.snap.Borrowed
+		paused := j.snap.State == protocol.JobPaused
+		j.mu.Unlock()
+		if !match {
 			continue
 		}
 		view.ActiveJobs++
-		if j.snap.Borrowed {
+		if borrowed {
 			view.BorrowedJobs++
 		}
-		if j.snap.State == protocol.JobPaused {
+		if paused {
 			view.PausedJobs++
 		}
 	}
-	for _, j := range s.queue {
-		if j.snap.Tenant == tenant {
+	for _, j := range queueCopy {
+		j.mu.Lock()
+		match := j.snap.Tenant == tenant
+		j.mu.Unlock()
+		if match {
 			view.QueuedJobs++
 		}
 	}
@@ -250,6 +331,21 @@ func (s *Scheduler) FairShareFor(tenant string) protocol.FairShareView {
 // Submit validates, audits, enqueues, and dispatches a managed job.
 func (s *Scheduler) Submit(access profile.AccessContext, req protocol.ExecStartRequest) (protocol.JobSnapshot, error) {
 	if err := access.RequireCapability(protocol.CapExec); err != nil {
+		if s.auditLog != nil {
+			_, _ = s.auditLog.Append(audit.Event{
+				Action:         "exec.submit",
+				Decision:       "denied",
+				Reason:         err.Error(),
+				HostID:         access.Peer.HostID,
+				Tenant:         access.Peer.Tenant,
+				WorkspaceID:    req.Attribution.WorkspaceID,
+				AgentID:        req.Attribution.AgentID,
+				ThreadID:       req.Attribution.ThreadID,
+				RequestID:      req.Attribution.RequestID,
+				Path:           req.Cwd,
+				CommandSummary: req.Command,
+			})
+		}
 		return protocol.JobSnapshot{}, err
 	}
 	if strings.TrimSpace(req.Command) == "" && len(req.Argv) == 0 {
@@ -269,6 +365,11 @@ func (s *Scheduler) Submit(access profile.AccessContext, req protocol.ExecStartR
 	if req.MemoryMiB <= 0 {
 		req.MemoryMiB = defaultJobMemMiB
 	}
+	for k, v := range req.Env {
+		if k == "" || strings.ContainsRune(k, '=') || strings.ContainsRune(k, 0) || strings.ContainsRune(v, 0) {
+			return protocol.JobSnapshot{}, errors.New("invalid environment variable key or value")
+		}
+	}
 
 	var osUser *sys.OSUserInfo
 	if access.OSUser != "" {
@@ -280,28 +381,56 @@ func (s *Scheduler) Submit(access profile.AccessContext, req protocol.ExecStartR
 	}
 
 	tenant := access.Peer.Tenant
-	s.mu.Lock()
+	idemKey := ""
 	if req.IdempotencyKey != "" {
-		if existingID, ok := s.idempotency[tenant+":"+req.IdempotencyKey]; ok {
-			if existing, ok := s.jobs[existingID]; ok {
-				existing.mu.Lock()
-				snap := existing.snap
-				existing.mu.Unlock()
+		idemKey = tenant + ":" + req.IdempotencyKey
+	}
+
+	var inFlightCh chan struct{}
+	for {
+		s.mu.Lock()
+		if idemKey != "" {
+			if existingID, ok := s.idempotency[idemKey]; ok {
+				if existing, ok := s.jobs[existingID]; ok {
+					existing.mu.Lock()
+					snap := existing.snap
+					existing.mu.Unlock()
+					s.mu.Unlock()
+					return snap, nil
+				}
+			}
+			if waitCh, pending := s.inFlightIdem[idemKey]; pending {
 				s.mu.Unlock()
-				return snap, nil
+				<-waitCh
+				continue
 			}
 		}
-	}
-	if s.draining {
+		if s.draining {
+			s.mu.Unlock()
+			return protocol.JobSnapshot{}, errors.New("node is draining for maintenance or update")
+		}
+		poolMem := s.buildPoolMemLocked()
+		if req.MemoryMiB > poolMem && poolMem > 0 {
+			s.mu.Unlock()
+			return protocol.JobSnapshot{}, fmt.Errorf("requested memory %d MiB exceeds node compute pool %d MiB", req.MemoryMiB, poolMem)
+		}
+		if idemKey != "" {
+			inFlightCh = make(chan struct{})
+			s.inFlightIdem[idemKey] = inFlightCh
+		}
 		s.mu.Unlock()
-		return protocol.JobSnapshot{}, errors.New("node is draining for maintenance or update")
+		break
 	}
-	poolMem := s.buildPoolMemLocked()
-	if req.MemoryMiB > poolMem && poolMem > 0 {
-		s.mu.Unlock()
-		return protocol.JobSnapshot{}, fmt.Errorf("requested memory %d MiB exceeds node compute pool %d MiB", req.MemoryMiB, poolMem)
+	if inFlightCh != nil {
+		defer func() {
+			s.mu.Lock()
+			if cur, ok := s.inFlightIdem[idemKey]; ok && cur == inFlightCh {
+				delete(s.inFlightIdem, idemKey)
+				close(inFlightCh)
+			}
+			s.mu.Unlock()
+		}()
 	}
-	s.mu.Unlock()
 
 	jobID, err := identity.RandomHex(8)
 	if err != nil {
@@ -366,8 +495,12 @@ func (s *Scheduler) Submit(access profile.AccessContext, req protocol.ExecStartR
 
 	s.mu.Lock()
 	s.jobs[jobID] = entry
-	if req.IdempotencyKey != "" {
-		s.idempotency[tenant+":"+req.IdempotencyKey] = jobID
+	if idemKey != "" {
+		s.idempotency[idemKey] = jobID
+		if cur, ok := s.inFlightIdem[idemKey]; ok && cur == inFlightCh {
+			delete(s.inFlightIdem, idemKey)
+			close(inFlightCh)
+		}
 	}
 	s.queue = append(s.queue, entry)
 	s.mu.Unlock()
@@ -490,9 +623,19 @@ func (s *Scheduler) Cancel(tenant, jobID string) (protocol.JobSnapshot, error) {
 			entry.snap.FinishedAt = s.now().Unix()
 			snap := entry.snap
 			entry.mu.Unlock()
-			close(entry.doneCh)
+			entry.closeDone()
 			s.mu.Unlock()
-			_, _ = s.auditLog.Append(audit.Event{Action: "exec.cancel", Decision: "allowed", Tenant: tenant, JobID: jobID})
+			_, _ = s.auditLog.Append(audit.Event{
+				Action:      "exec.cancel",
+				Decision:    "allowed",
+				HostID:      snap.HostID,
+				Tenant:      snap.Tenant,
+				WorkspaceID: entry.req.Attribution.WorkspaceID,
+				AgentID:     entry.req.Attribution.AgentID,
+				ThreadID:    entry.req.Attribution.ThreadID,
+				RequestID:   entry.req.Attribution.RequestID,
+				JobID:       jobID,
+			})
 			return snap, nil
 		}
 	}
@@ -501,22 +644,48 @@ func (s *Scheduler) Cancel(tenant, jobID string) (protocol.JobSnapshot, error) {
 	entry.mu.Lock()
 	pgid := entry.pgid
 	entry.snap.State = protocol.JobCancelled
+	snap := entry.snap
 	entry.mu.Unlock()
 
 	if pgid > 0 {
 		_ = sys.SignalProcessGroup(pgid, syscall.SIGCONT)
 		_ = sys.SignalProcessGroup(pgid, syscall.SIGTERM)
-		go func(p int) {
-			time.Sleep(3 * time.Second)
-			_ = sys.SignalProcessGroup(p, syscall.SIGKILL)
-		}(pgid)
+		scheduleGuardedKill(pgid, 3*time.Second, entry.doneCh)
 	}
-	_, _ = s.auditLog.Append(audit.Event{Action: "exec.cancel", Decision: "allowed", Tenant: tenant, JobID: jobID})
+	_, _ = s.auditLog.Append(audit.Event{
+		Action:      "exec.cancel",
+		Decision:    "allowed",
+		HostID:      snap.HostID,
+		Tenant:      snap.Tenant,
+		WorkspaceID: entry.req.Attribution.WorkspaceID,
+		AgentID:     entry.req.Attribution.AgentID,
+		ThreadID:    entry.req.Attribution.ThreadID,
+		RequestID:   entry.req.Attribution.RequestID,
+		JobID:       jobID,
+	})
 
 	entry.mu.Lock()
-	snap := entry.snap
+	snap = entry.snap
 	entry.mu.Unlock()
 	return snap, nil
+}
+
+func scheduleGuardedKill(pgid int, delay time.Duration, done <-chan struct{}) {
+	go func() {
+		timer := time.NewTimer(delay)
+		defer timer.Stop()
+		select {
+		case <-done:
+			return
+		case <-timer.C:
+			select {
+			case <-done:
+				return
+			default:
+				_ = sys.SignalProcessGroup(pgid, syscall.SIGKILL)
+			}
+		}
+	}()
 }
 
 // dispatch admits queued jobs in DRF fair-share order while memory fits.
@@ -630,11 +799,20 @@ func (s *Scheduler) pickNextQueuedLocked(freeMem int64) (int, bool) {
 }
 
 func (s *Scheduler) startProcess(entry *jobEntry) {
-	logFile, err := os.OpenFile(entry.logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
-	if err != nil {
-		s.finishJob(entry, -1, fmt.Errorf("open log: %w", err))
+	entry.mu.Lock()
+	if entry.snap.State == protocol.JobCancelled {
+		entry.mu.Unlock()
+		s.finishJob(entry, -1, 0, errors.New("cancelled before start"))
 		return
 	}
+	entry.mu.Unlock()
+
+	logFile, err := os.OpenFile(entry.logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
+	if err != nil {
+		s.finishJob(entry, -1, 0, fmt.Errorf("open log: %w", err))
+		return
+	}
+	logWriter := &cappedLogWriter{f: logFile, limit: s.maxLogBytes}
 
 	var cmd *exec.Cmd
 	if len(entry.req.Argv) > 0 {
@@ -643,22 +821,24 @@ func (s *Scheduler) startProcess(entry *jobEntry) {
 		cmd = exec.Command("/bin/sh", "-c", entry.req.Command)
 	}
 	cmd.Dir = entry.req.Cwd
-	cmd.Stdout = logFile
-	cmd.Stderr = logFile
-
-	// Build clean environment inheriting minimal baseline plus caller-supplied vars.
-	env := minimalEnv(entry.osUser)
-	for k, v := range entry.req.Env {
-		if k != "" && !strings.ContainsRune(k, '=') && !strings.ContainsRune(k, 0) {
-			env = append(env, k+"="+v)
-		}
-	}
-	cmd.Env = env
+	cmd.Stdout = logWriter
+	cmd.Stderr = logWriter
+	cmd.Env = buildJobEnv(entry.access.Profile, entry.osUser, entry.req.Env)
 	sys.ConfigureCommand(cmd, entry.osUser)
+
+	// Re-check cancellation right before Start().
+	entry.mu.Lock()
+	if entry.snap.State == protocol.JobCancelled {
+		entry.mu.Unlock()
+		logFile.Close()
+		s.finishJob(entry, -1, 0, errors.New("cancelled before start"))
+		return
+	}
+	entry.mu.Unlock()
 
 	if err := cmd.Start(); err != nil {
 		logFile.Close()
-		s.finishJob(entry, -1, err)
+		s.finishJob(entry, -1, 0, err)
 		return
 	}
 
@@ -667,22 +847,35 @@ func (s *Scheduler) startProcess(entry *jobEntry) {
 	entry.cmd = cmd
 	entry.pgid = pgid
 	borrowed := entry.snap.Borrowed
+	cancelledDuringStart := entry.snap.State == protocol.JobCancelled
 	entry.mu.Unlock()
 
-	// Rung 0: Always run builds below interactive/inference priority.
-	nice := 5
-	if borrowed || entry.req.Priority == protocol.PriorityBackground {
-		nice = 15
+	if cancelledDuringStart {
+		_ = sys.SignalProcessGroup(pgid, syscall.SIGCONT)
+		_ = sys.SignalProcessGroup(pgid, syscall.SIGTERM)
+		scheduleGuardedKill(pgid, 3*time.Second, entry.doneCh)
+	} else {
+		// Rung 0: Always run builds below interactive/inference priority.
+		nice := 5
+		if borrowed || entry.req.Priority == protocol.PriorityBackground {
+			nice = 15
+		}
+		_ = sys.ApplyPriority(pgid, nice)
 	}
-	_ = sys.ApplyPriority(pgid, nice)
 
-	// Enforce optional timeout.
+	// Enforce optional timeout, waking paused jobs with SIGCONT before SIGTERM
+	// and gating delayed SIGKILL on entry.doneCh so reaped PIDs are never signaled.
 	var timeoutTimer *time.Timer
 	if entry.req.TimeoutSec > 0 {
 		timeoutTimer = time.AfterFunc(time.Duration(entry.req.TimeoutSec)*time.Second, func() {
+			select {
+			case <-entry.doneCh:
+				return
+			default:
+			}
+			_ = sys.SignalProcessGroup(pgid, syscall.SIGCONT)
 			_ = sys.SignalProcessGroup(pgid, syscall.SIGTERM)
-			time.Sleep(2 * time.Second)
-			_ = sys.SignalProcessGroup(pgid, syscall.SIGKILL)
+			scheduleGuardedKill(pgid, 2*time.Second, entry.doneCh)
 		})
 	}
 
@@ -701,11 +894,15 @@ func (s *Scheduler) startProcess(entry *jobEntry) {
 				exitCode = -1
 			}
 		}
-		s.finishJob(entry, exitCode, waitErr)
+		var procCPUSec float64
+		if cmd.ProcessState != nil {
+			procCPUSec = cmd.ProcessState.UserTime().Seconds() + cmd.ProcessState.SystemTime().Seconds()
+		}
+		s.finishJob(entry, exitCode, procCPUSec, waitErr)
 	}()
 }
 
-func (s *Scheduler) finishJob(entry *jobEntry, exitCode int, runErr error) {
+func (s *Scheduler) finishJob(entry *jobEntry, exitCode int, procCPUSec float64, runErr error) {
 	s.mu.Lock()
 	for i, r := range s.running {
 		if r == entry {
@@ -713,7 +910,40 @@ func (s *Scheduler) finishJob(entry *jobEntry, exitCode int, runErr error) {
 			break
 		}
 	}
+	poolMem := max(s.buildPoolMemLocked(), 1)
+	now := s.now()
 	s.mu.Unlock()
+
+	// Final DRF charge for elapsed CPU/memory delta so sub-5s jobs are billed accurately.
+	entry.mu.Lock()
+	started := entry.snap.StartedAt > 0
+	prevCPU := entry.lastCPUSec
+	prevTime := entry.lastSampleTime
+	memLimit := entry.snap.MemoryMiB
+	rssMiB := entry.snap.MeasuredRSSMiB
+	mult := entry.snap.Priority.CostMultiplier()
+	tenant := entry.snap.Tenant
+	if procCPUSec > entry.lastCPUSec {
+		entry.lastCPUSec = procCPUSec
+		entry.snap.CPUTimeSec = procCPUSec
+	}
+	entry.lastSampleTime = now
+	entry.mu.Unlock()
+
+	if started && !prevTime.IsZero() {
+		dt := now.Sub(prevTime).Seconds()
+		if dt < 0.001 {
+			dt = 0.001
+		}
+		cores := float64(max(runtime.NumCPU(), 1))
+		deltaCPU := max(0.0, procCPUSec-prevCPU)
+		effectiveMemMiB := max(rssMiB, memLimit)
+		cpuShare := (deltaCPU / dt) / cores
+		memShare := float64(effectiveMemMiB) / float64(poolMem)
+		dominantUnits := max(cpuShare, memShare) * dt * mult
+		memGiBSec := (float64(effectiveMemMiB) / 1024.0) * dt
+		_ = s.ledger.Charge(tenant, dominantUnits, deltaCPU, 0, memGiBSec)
+	}
 
 	entry.mu.Lock()
 	if entry.snap.State != protocol.JobCancelled {
@@ -728,7 +958,7 @@ func (s *Scheduler) finishJob(entry *jobEntry, exitCode int, runErr error) {
 	}
 	code := exitCode
 	entry.snap.ExitCode = &code
-	entry.snap.FinishedAt = s.now().Unix()
+	entry.snap.FinishedAt = now.Unix()
 	if st, err := os.Stat(entry.logPath); err == nil {
 		entry.snap.LogBytes = st.Size()
 	}
@@ -747,6 +977,7 @@ func (s *Scheduler) finishJob(entry *jobEntry, exitCode int, runErr error) {
 		WorkspaceID: entry.req.Attribution.WorkspaceID,
 		AgentID:     entry.req.Attribution.AgentID,
 		ThreadID:    entry.req.Attribution.ThreadID,
+		RequestID:   entry.req.Attribution.RequestID,
 		JobID:       snap.JobID,
 		ExitCode:    &code,
 		Metadata: map[string]string{
@@ -755,13 +986,14 @@ func (s *Scheduler) finishJob(entry *jobEntry, exitCode int, runErr error) {
 		},
 	})
 
-	close(entry.doneCh)
+	entry.closeDone()
 	s.dispatch()
 }
 
 func (s *Scheduler) sampleAndMaintain() {
 	s.mu.Lock()
 	now := s.now()
+	var effOps []efficiencyOp
 	if s.pressureLevel != protocol.PressureGreen && now.After(s.pressureExpires) {
 		s.pressureLevel = protocol.PressureGreen
 		s.lastCalmAt = now
@@ -769,12 +1001,14 @@ func (s *Scheduler) sampleAndMaintain() {
 	if s.pressureLevel == protocol.PressureGreen && s.ladderRung > 0 && now.Sub(s.lastCalmAt) >= calmStepDownInterval {
 		s.ladderRung--
 		s.lastCalmAt = now
-		s.applyLadderLocked()
+		effOps = s.applyLadderLocked()
 	}
 	runningCopy := append([]*jobEntry(nil), s.running...)
 	poolMem := max(s.buildPoolMemLocked(), 1)
-	cores := float64(max(sys.CollectTelemetry(s.jobsDir).CPUCores, 1))
+	cores := float64(max(runtime.NumCPU(), 1))
 	s.mu.Unlock()
+
+	applyEfficiencyOps(effOps)
 
 	for _, j := range runningCopy {
 		j.mu.Lock()
@@ -784,6 +1018,9 @@ func (s *Scheduler) sampleAndMaintain() {
 		memLimit := j.snap.MemoryMiB
 		mult := j.snap.Priority.CostMultiplier()
 		tenant := j.snap.Tenant
+		hostID := j.snap.HostID
+		jobID := j.snap.JobID
+		attr := j.req.Attribution
 		j.mu.Unlock()
 
 		if pgid <= 0 {
@@ -815,25 +1052,44 @@ func (s *Scheduler) sampleAndMaintain() {
 		if memLimit > 0 && rssMiB > (memLimit*115)/100 {
 			_ = sys.SignalProcessGroup(pgid, syscall.SIGKILL)
 			_, _ = s.auditLog.Append(audit.Event{
-				Action:   "exec.oom_kill",
-				Decision: "denied",
-				Reason:   fmt.Sprintf("process tree RSS %d MiB exceeded budget %d MiB", rssMiB, memLimit),
-				Tenant:   tenant,
-				JobID:    j.snap.JobID,
+				Action:      "exec.oom_kill",
+				Decision:    "denied",
+				Reason:      fmt.Sprintf("process tree RSS %d MiB exceeded budget %d MiB", rssMiB, memLimit),
+				HostID:      hostID,
+				Tenant:      tenant,
+				WorkspaceID: attr.WorkspaceID,
+				AgentID:     attr.AgentID,
+				ThreadID:    attr.ThreadID,
+				RequestID:   attr.RequestID,
+				JobID:       jobID,
 			})
 		}
 	}
 	s.dispatch()
 }
 
-// applyLadderLocked applies the 4-rung throttling/pause ladder across active jobs.
-func (s *Scheduler) applyLadderLocked() {
+// applyLadderLocked applies the 4-rung throttling/pause ladder across active jobs and returns
+// efficiency-mode operations to execute outside s.mu and j.mu.
+func (s *Scheduler) applyLadderLocked() []efficiencyOp {
 	// Sort running newest-first so newest borrowers yield first.
-	ordered := append([]*jobEntry(nil), s.running...)
+	type sortableJob struct {
+		entry     *jobEntry
+		startedAt int64
+	}
+	ordered := make([]sortableJob, 0, len(s.running))
+	for _, r := range s.running {
+		r.mu.Lock()
+		st := r.snap.StartedAt
+		r.mu.Unlock()
+		ordered = append(ordered, sortableJob{entry: r, startedAt: st})
+	}
 	sort.Slice(ordered, func(i, j int) bool {
-		return ordered[i].snap.StartedAt > ordered[j].snap.StartedAt
+		return ordered[i].startedAt > ordered[j].startedAt
 	})
-	for _, j := range ordered {
+
+	var effOps []efficiencyOp
+	for _, item := range ordered {
+		j := item.entry
 		j.mu.Lock()
 		pgid := j.pgid
 		borrowed := j.snap.Borrowed
@@ -844,14 +1100,16 @@ func (s *Scheduler) applyLadderLocked() {
 				_ = sys.SignalProcessGroup(pgid, syscall.SIGCONT)
 				j.snap.State = protocol.JobRunning
 			}
-			_ = sys.ApplyEfficiencyMode(pgid, false)
+			if pgid > 0 {
+				effOps = append(effOps, efficiencyOp{pgid: pgid, background: false})
+			}
 		case 1:
 			if j.snap.State == protocol.JobPaused {
 				_ = sys.SignalProcessGroup(pgid, syscall.SIGCONT)
 				j.snap.State = protocol.JobRunning
 			}
-			if borrowed || bg {
-				_ = sys.ApplyEfficiencyMode(pgid, true)
+			if (borrowed || bg) && pgid > 0 {
+				effOps = append(effOps, efficiencyOp{pgid: pgid, background: true})
 			}
 		case 2:
 			if borrowed || bg {
@@ -859,6 +1117,10 @@ func (s *Scheduler) applyLadderLocked() {
 					_ = sys.SignalProcessGroup(pgid, syscall.SIGSTOP)
 					j.snap.State = protocol.JobPaused
 				}
+			} else if j.snap.State == protocol.JobPaused {
+				// Stepping down from Rung 3 -> 2 resumes in-share normal/urgent jobs immediately.
+				_ = sys.SignalProcessGroup(pgid, syscall.SIGCONT)
+				j.snap.State = protocol.JobRunning
 			}
 		case 3:
 			if j.snap.State == protocol.JobRunning {
@@ -868,6 +1130,7 @@ func (s *Scheduler) applyLadderLocked() {
 		}
 		j.mu.Unlock()
 	}
+	return effOps
 }
 
 func (s *Scheduler) buildPoolMemLocked() int64 {
@@ -955,10 +1218,40 @@ func readLogSlice(path string, offset, maxBytes int64) (string, int64, bool) {
 	return string(buf[:n]), nextOff, nextOff < size
 }
 
-func minimalEnv(osUser *sys.OSUserInfo) []string {
-	pathVal := os.Getenv("PATH")
-	if pathVal == "" {
-		pathVal = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+func isDangerousMultiTenantEnv(key string) bool {
+	upper := strings.ToUpper(key)
+	if strings.HasPrefix(upper, "LD_") || strings.HasPrefix(upper, "DYLD_") {
+		return true
+	}
+	switch upper {
+	case "BASH_ENV", "ENV", "IFS", "GCONV_PATH", "HOSTALIASES",
+		"LOCALDOMAIN", "MALLOC_TRACE", "NLSPATH", "RESOLV_HOST_CONF", "RES_OPTIONS":
+		return true
+	}
+	return false
+}
+
+func buildJobEnv(prof protocol.ExecutionProfile, osUser *sys.OSUserInfo, callerEnv map[string]string) []string {
+	multiTenant := prof == protocol.ProfileMultiTenantSystem || osUser != nil
+	env := minimalEnv(osUser, multiTenant)
+	for k, v := range callerEnv {
+		if k == "" || strings.ContainsRune(k, '=') || strings.ContainsRune(k, 0) || strings.ContainsRune(v, 0) {
+			continue
+		}
+		if multiTenant && isDangerousMultiTenantEnv(k) {
+			continue
+		}
+		env = append(env, k+"="+v)
+	}
+	return env
+}
+
+func minimalEnv(osUser *sys.OSUserInfo, multiTenant bool) []string {
+	pathVal := safeDefaultPath
+	if !multiTenant {
+		if p := os.Getenv("PATH"); p != "" {
+			pathVal = p
+		}
 	}
 	home := os.Getenv("HOME")
 	userName := os.Getenv("USER")

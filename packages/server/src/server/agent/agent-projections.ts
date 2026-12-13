@@ -127,7 +127,9 @@ function projectNodeBinding(
   config: StoredAgentRecord["config"],
 ): Pick<AgentSnapshotPayload, "attachedNodeIds" | "primaryNodeId"> {
   return {
-    ...(config?.attachedNodeIds?.length ? { attachedNodeIds: [...config.attachedNodeIds] } : {}),
+    ...(config?.attachedNodeIds !== undefined
+      ? { attachedNodeIds: [...config.attachedNodeIds] }
+      : {}),
     ...(config?.primaryNodeId ? { primaryNodeId: config.primaryNodeId } : {}),
   };
 }
@@ -570,7 +572,9 @@ function copyLaunchState(config: AgentSessionConfig, serializable: SerializableA
   if (config.factoryCodexBoundary) serializable.factoryCodexBoundary = config.factoryCodexBoundary;
   if (config.factoryReviewHead) serializable.factoryReviewHead = config.factoryReviewHead;
   if (config.defaultModelId) serializable.defaultModelId = config.defaultModelId;
-  if (config.attachedNodeIds?.length) serializable.attachedNodeIds = [...config.attachedNodeIds];
+  if (config.attachedNodeIds !== undefined) {
+    serializable.attachedNodeIds = [...config.attachedNodeIds];
+  }
   if (config.primaryNodeId) serializable.primaryNodeId = config.primaryNodeId;
 }
 
