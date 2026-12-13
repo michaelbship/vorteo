@@ -4,6 +4,7 @@ import path from "node:path";
 import pino from "pino";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { registerExecutionNodeTools } from "./agent-tools.js";
+import { captureWorkspaceRootIdentity } from "./client.js";
 import type { ExecutionNodeRegistry } from "./registry.js";
 import { createPaseoToolCatalog } from "../agent/tools/paseo-tools.js";
 import type { PaseoToolConfig, PaseoToolResult } from "../agent/tools/types.js";
@@ -258,6 +259,7 @@ describe("registerExecutionNodeTools", () => {
       transferPull: vi.fn().mockResolvedValue({ transferId: "xfer_pull", bytes: 5, sha256: "abc" }),
     } as unknown as ExecutionNodeRegistry;
 
+    const workspaceRootIdentity = await captureWorkspaceRootIdentity(workspaceCwd);
     registerExecutionNodeTools(
       (name, config, handler) => {
         handlers.set(name, { config, handler });
@@ -270,6 +272,7 @@ describe("registerExecutionNodeTools", () => {
         resolveScope: () => ({
           workspaceId: "ws_cinema",
           workspaceCwd,
+          workspaceRootIdentity,
           attachedNodeIds: ["node_studio"],
         }),
       },

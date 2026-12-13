@@ -11,6 +11,7 @@ import {
   preflightAuthorizedRootPath,
   type AuthorizedRootHandle,
   type DeniedDirectoryIdentity,
+  type WorkspaceRootIdentity,
 } from "./client.js";
 import type { ExecutionNodeRegistry } from "./registry.js";
 
@@ -37,6 +38,7 @@ export interface ExecutionNodeToolScope {
   resolveScope?: () => {
     workspaceId?: string;
     workspaceCwd?: string;
+    workspaceRootIdentity?: WorkspaceRootIdentity;
     attachedNodeIds?: string[];
     primaryNodeId?: string;
   };
@@ -108,7 +110,12 @@ async function collectDeniedDirectoryIdentities(
 
 export async function resolveConfinedLocalPath(
   localPath: string,
-  options: { workspaceCwd?: string; callerAgentId?: string; paseoHome?: string },
+  options: {
+    workspaceCwd?: string;
+    workspaceRootIdentity?: WorkspaceRootIdentity;
+    callerAgentId?: string;
+    paseoHome?: string;
+  },
 ): Promise<{ localPath: string; authorizedRoot: AuthorizedRootHandle }> {
   const expanded = expandTildePath(localPath);
   if (!expanded) {
@@ -118,12 +125,16 @@ export async function resolveConfinedLocalPath(
   if (!workspaceCwd) {
     throw new Error("node_transfer refused: caller workspace directory is unavailable");
   }
+  if (!options.workspaceRootIdentity) {
+    throw new Error("node_transfer refused: trusted workspace directory identity is unavailable");
+  }
   const deniedIdentities = await collectDeniedDirectoryIdentities(options.paseoHome);
-  // Acquire the authorized root descriptor with O_NOFOLLOW and verify it from `/` via
-  // no-follow dir_fd traversal, then evaluate all path policy directly on that exact FD.
+  // Acquire the workspace directory handle with O_NOFOLLOW (without calling realpath on a
+  // mutable path) and verify its (dev, ino) matches the trusted identity captured at grant time.
   const authorizedRoot = await openAuthorizedRootHandle(
     path.resolve(workspaceCwd),
     deniedIdentities,
+    options.workspaceRootIdentity,
   );
   try {
     const candidate = !path.isAbsolute(expanded)
@@ -141,7 +152,7 @@ export async function resolveConfinedLocalPath(
     const finalPath = path.join(authorizedRoot.realRoot, ...segments);
     await assertNotDeniedSensitivePath(finalPath, localPath, options.paseoHome);
 
-    // Verify acquisition from `/` with O_NOFOLLOW and evaluate path policy directly on FD 3.
+    // Verify acquisition from `/` with O_NOFOLLOW against canonicalPath and evaluate path policy on FD 3.
     await preflightAuthorizedRootPath(authorizedRoot, segments);
 
     return { localPath: finalPath, authorizedRoot };
@@ -432,6 +443,7 @@ export function registerExecutionNodeTools(
       const current = scope.resolveScope?.();
       const confined = await resolveConfinedLocalPath(input.localPath, {
         workspaceCwd: current?.workspaceCwd,
+        workspaceRootIdentity: current?.workspaceRootIdentity,
         callerAgentId: scope.callerAgentId,
         paseoHome: scope.paseoHome,
       });

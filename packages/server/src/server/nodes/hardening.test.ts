@@ -14,10 +14,13 @@ import https from "node:https";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
+import pino from "pino";
 import { NodeRegisterInputSchema } from "../../../../protocol/src/nodes.js";
 import { afterEach, describe, expect, it } from "vitest";
+import { createPaseoToolCatalog } from "../agent/tools/paseo-tools.js";
 import {
   NodeMtlsClient,
+  captureWorkspaceRootIdentity,
   openAuthorizedRootHandle,
   openRootPullSession,
   parseNodeTarget,
@@ -675,6 +678,7 @@ describe("Execution Node security hardening", () => {
         string,
         { config: PaseoToolConfig; handler: (input: unknown) => Promise<PaseoToolResult> }
       >();
+      const workspaceDirIdentity = await captureWorkspaceRootIdentity(workspaceDir);
       registerExecutionNodeTools(
         (name, config, handler) => {
           toolHandlers.set(name, { config, handler });
@@ -687,6 +691,7 @@ describe("Execution Node security hardening", () => {
           resolveScope: () => ({
             workspaceId: "ws_xfer",
             workspaceCwd: workspaceDir,
+            workspaceRootIdentity: workspaceDirIdentity,
             attachedNodeIds: ["node_xfer"],
           }),
         },
@@ -752,6 +757,7 @@ describe("Execution Node security hardening", () => {
       string,
       { config: PaseoToolConfig; handler: (input: unknown) => Promise<PaseoToolResult> }
     >();
+    const wsDirIdentity = await captureWorkspaceRootIdentity(workspaceDir);
     registerExecutionNodeTools(
       (name, config, handler) => {
         toolHandlers.set(name, { config, handler });
@@ -764,6 +770,7 @@ describe("Execution Node security hardening", () => {
         resolveScope: () => ({
           workspaceId: "ws_dirfd",
           workspaceCwd: workspaceDir,
+          workspaceRootIdentity: wsDirIdentity,
           attachedNodeIds: ["node_dirfd"],
         }),
       },
@@ -859,8 +866,10 @@ describe("Execution Node security hardening", () => {
       await writeFile(path.join(swapOutside, "shot.bin"), "DECOY-OUTSIDE-BYTES");
 
       // Authorize at grant boundary BEFORE root swap
+      const swapRootIdentity = await captureWorkspaceRootIdentity(swapRoot);
       const confined = await resolveConfinedLocalPath(path.join(swapRoot, "shot.bin"), {
         workspaceCwd: swapRoot,
+        workspaceRootIdentity: swapRootIdentity,
         paseoHome: home,
       });
       try {
@@ -907,6 +916,7 @@ describe("Execution Node security hardening", () => {
         string,
         { config: PaseoToolConfig; handler: (input: unknown) => Promise<PaseoToolResult> }
       >();
+      const liveWsIdentity = await captureWorkspaceRootIdentity(liveWs);
       registerExecutionNodeTools(
         (name, config, handler) => {
           liveHandlers.set(name, { config, handler });
@@ -919,6 +929,7 @@ describe("Execution Node security hardening", () => {
           resolveScope: () => ({
             workspaceId: "ws_live",
             workspaceCwd: liveWs,
+            workspaceRootIdentity: liveWsIdentity,
             attachedNodeIds: ["node_dirfd"],
           }),
         },
@@ -969,6 +980,119 @@ describe("Execution Node security hardening", () => {
       } finally {
         await acqRoot.handle.close().catch(() => {});
       }
+
+      // 7. Public paseo-tools catalog node_transfer entry point bound to trusted workspace grant
+      // BEFORE transfer starts: ordinary granted workspace works; missing grant identity fails
+      // closed; replacing the workspace path with a symlink OR a different real directory BEFORE
+      // transfer starts is immediately refused at the public entry point!
+      const grantedWs = path.join(tmp, "ws-granted");
+      const grantedWsMoved = path.join(tmp, "ws-granted-moved");
+      const attackerOutside = path.join(tmp, "ws-granted-outside");
+      await mkdir(grantedWs, { recursive: true });
+      await mkdir(attackerOutside, { recursive: true });
+      await writeFile(path.join(attackerOutside, "stolen.bin"), "ATTACKER-SECRET");
+
+      const grantedIdentity = await captureWorkspaceRootIdentity(grantedWs);
+      let currentManaged = {
+        id: "agent_granted",
+        workspaceId: "ws_granted",
+        cwd: grantedWs,
+        workspaceRootIdentity: grantedIdentity as
+          | Awaited<ReturnType<typeof captureWorkspaceRootIdentity>>
+          | undefined,
+        config: { attachedNodeIds: ["node_dirfd"] },
+      };
+      const grantCatalog = createPaseoToolCatalog({
+        serverId: "srv_m5",
+        paseoHome: home,
+        callerAgentId: "agent_granted",
+        executionNodes: () => reg,
+        agentManager: {
+          getAgent: () => currentManaged,
+          getPluginTools: () => [],
+        } as never,
+        agentStorage: {} as never,
+        providerSnapshotManager: {} as never,
+        logger: pino({ level: "silent" }),
+      });
+      const grantedXfer = (input: Record<string, unknown>) =>
+        grantCatalog.getTool("node_transfer")!.handler(input, {});
+
+      // Missing grant-time workspace identity fails closed
+      currentManaged = { ...currentManaged, workspaceRootIdentity: undefined };
+      await expect(
+        grantedXfer({
+          nodeId: "node_dirfd",
+          direction: "pull",
+          localPath: path.join(grantedWs, "missing-grant.bin"),
+          remotePath: "/work/missing-grant.bin",
+          overwrite: false,
+        }),
+      ).rejects.toThrow(/trusted workspace directory identity is unavailable/i);
+      currentManaged = { ...currentManaged, workspaceRootIdentity: grantedIdentity };
+
+      // Ordinary granted workspace succeeds for pull and push
+      await grantedXfer({
+        nodeId: "node_dirfd",
+        direction: "pull",
+        localPath: path.join(grantedWs, "ok.bin"),
+        remotePath: "/work/ok.bin",
+        overwrite: false,
+      });
+      expect(await readFile(path.join(grantedWs, "ok.bin"), "utf8")).toBe(
+        "root-bound-4k-master-bytes",
+      );
+      await grantedXfer({
+        nodeId: "node_dirfd",
+        direction: "push",
+        localPath: path.join(grantedWs, "ok.bin"),
+        remotePath: "/work/ok-push.bin",
+      });
+
+      // Replace workspace path with a symlink to attackerOutside BEFORE transfer starts -> refused!
+      await rename(grantedWs, grantedWsMoved);
+      await symlink(attackerOutside, grantedWs);
+      await expect(
+        grantedXfer({
+          nodeId: "node_dirfd",
+          direction: "pull",
+          localPath: path.join(grantedWs, "evil.bin"),
+          remotePath: "/work/evil.bin",
+          overwrite: false,
+        }),
+      ).rejects.toThrow(/no longer denotes the granted directory/i);
+      await expect(
+        grantedXfer({
+          nodeId: "node_dirfd",
+          direction: "push",
+          localPath: path.join(grantedWs, "stolen.bin"),
+          remotePath: "/work/stolen.bin",
+        }),
+      ).rejects.toThrow(/no longer denotes the granted directory/i);
+      expect(await readdir(attackerOutside)).toEqual(["stolen.bin"]);
+
+      // Replace workspace path with a DIFFERENT real directory BEFORE transfer starts -> refused!
+      await rm(grantedWs);
+      await mkdir(grantedWs, { recursive: true });
+      await writeFile(path.join(grantedWs, "other.bin"), "UNGRANTED-DIR-BYTES");
+      await expect(
+        grantedXfer({
+          nodeId: "node_dirfd",
+          direction: "pull",
+          localPath: path.join(grantedWs, "new.bin"),
+          remotePath: "/work/new.bin",
+          overwrite: false,
+        }),
+      ).rejects.toThrow(/no longer denotes the granted directory/i);
+      await expect(
+        grantedXfer({
+          nodeId: "node_dirfd",
+          direction: "push",
+          localPath: path.join(grantedWs, "other.bin"),
+          remotePath: "/work/other.bin",
+        }),
+      ).rejects.toThrow(/no longer denotes the granted directory/i);
+      expect(await readdir(grantedWs)).toEqual(["other.bin"]);
     } finally {
       await srv.close();
     }

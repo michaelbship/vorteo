@@ -4469,6 +4469,7 @@ function maybeRegisterExecutionNodeTools(
       return {
         workspaceId: managed.workspaceId,
         workspaceCwd: managed.cwd,
+        workspaceRootIdentity: managed.workspaceRootIdentity,
         attachedNodeIds: managed.config.attachedNodeIds,
         primaryNodeId: managed.config.primaryNodeId,
       };

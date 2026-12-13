@@ -29,6 +29,7 @@ import {
   type ConfirmedLeadLaunch,
   type LeadLaunchRecord,
 } from "./lead-launch/model.js";
+import { captureWorkspaceRootIdentity, type WorkspaceRootIdentity } from "../nodes/client.js";
 import {
   AGENT_LAUNCH_GUIDANCE,
   composeSystemPromptParts,
@@ -911,6 +912,8 @@ interface ManagedAgentBase {
   id: string;
   provider: AgentProvider;
   cwd: string;
+  /** Trusted (dev, ino, canonicalPath) captured at session registration for Host transfer confinement. */
+  workspaceRootIdentity?: WorkspaceRootIdentity;
   /**
    * Workspace this agent belongs to, stamped at creation. Independent of cwd:
    * cwd answers "where does it run", workspaceId answers "which workspace owns it".
@@ -9491,6 +9494,7 @@ export class AgentManager {
       });
 
       Object.assign(managed, authority);
+      managed.workspaceRootIdentity = await tryCaptureWorkspaceRootIdentity(managed.cwd);
       await this.restoreGoalPersistence(managed, options);
       // Read history before publishing the agent: a provider failure must leave the
       // session unregistered so the registration catch closes it.
@@ -12426,4 +12430,14 @@ function collectQuestionMediaIds(
     }
   }
   return ids;
+}
+
+async function tryCaptureWorkspaceRootIdentity(
+  cwd: string,
+): Promise<WorkspaceRootIdentity | undefined> {
+  try {
+    return await captureWorkspaceRootIdentity(cwd);
+  } catch {
+    return undefined;
+  }
 }

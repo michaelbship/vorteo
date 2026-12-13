@@ -15,6 +15,7 @@ import {
 import type { WireAuditReceipt } from "./witness.js";
 
 export {
+  captureWorkspaceRootIdentity,
   computeRelativeSegmentsInRoot,
   openAuthorizedRootHandle,
   openRootPullSession,
@@ -22,6 +23,7 @@ export {
   preflightAuthorizedRootPath,
   type AuthorizedRootHandle,
   type DeniedDirectoryIdentity,
+  type WorkspaceRootIdentity,
 } from "./root-transfer-fs.js";
 
 const CHUNK_BYTES = 4 * 1024 * 1024;

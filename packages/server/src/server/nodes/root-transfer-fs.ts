@@ -1,6 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { constants as fsConstants } from "node:fs";
-import { access, mkdir, open, realpath, type FileHandle } from "node:fs/promises";
+import { access, lstat, mkdir, open, realpath, type FileHandle } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { Readable, Writable } from "node:stream";
@@ -512,6 +512,12 @@ export interface DeniedDirectoryIdentity {
   ino: number;
 }
 
+export interface WorkspaceRootIdentity {
+  dev: number;
+  ino: number;
+  canonicalPath: string;
+}
+
 export interface AuthorizedRootHandle {
   realRoot: string;
   handle: FileHandle;
@@ -520,25 +526,86 @@ export interface AuthorizedRootHandle {
   deniedIdentities?: DeniedDirectoryIdentity[];
 }
 
-export async function openAuthorizedRootHandle(
-  authorizedRoot: string,
-  deniedIdentities?: DeniedDirectoryIdentity[],
-): Promise<AuthorizedRootHandle> {
-  const realRoot = await realpath(authorizedRoot);
+/**
+ * Captures the trusted (dev, ino, canonicalPath) identity of a workspace directory at
+ * workspace/thread grant time without following a symlink at the final component.
+ */
+export async function captureWorkspaceRootIdentity(
+  workspaceCwd: string,
+): Promise<WorkspaceRootIdentity> {
+  const resolved = path.resolve(workspaceCwd);
   const handle = await open(
-    realRoot,
+    resolved,
     fsConstants.O_RDONLY | fsConstants.O_DIRECTORY | fsConstants.O_NOFOLLOW,
   );
   try {
     const st = await handle.stat();
     if (!st.isDirectory()) {
-      throw new Error("Host transfer refused: authorized root is not a directory");
+      throw new Error("Workspace grant refused: workspace path is not a directory");
+    }
+    const canonicalPath = await realpath(resolved);
+    const lst = await lstat(canonicalPath);
+    if (
+      lst.isSymbolicLink() ||
+      Number(lst.dev) !== Number(st.dev) ||
+      Number(lst.ino) !== Number(st.ino)
+    ) {
+      throw new Error("Workspace grant refused: workspace path changed during capture");
     }
     return {
-      realRoot,
-      handle,
       dev: Number(st.dev),
       ino: Number(st.ino),
+      canonicalPath,
+    };
+  } finally {
+    await handle.close().catch(() => {});
+  }
+}
+
+export async function openAuthorizedRootHandle(
+  authorizedRoot: string,
+  deniedIdentities?: DeniedDirectoryIdentity[],
+  expectedGrantIdentity?: WorkspaceRootIdentity,
+): Promise<AuthorizedRootHandle> {
+  const targetPath = expectedGrantIdentity
+    ? path.resolve(authorizedRoot)
+    : await realpath(authorizedRoot);
+  let handle: FileHandle;
+  try {
+    handle = await open(
+      targetPath,
+      fsConstants.O_RDONLY | fsConstants.O_DIRECTORY | fsConstants.O_NOFOLLOW,
+    );
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    if (code === "ELOOP" || code === "ENOTDIR") {
+      throw new Error(
+        "Host transfer refused: workspace path is a symbolic link or non-directory and no longer denotes the granted directory",
+        { cause: err },
+      );
+    }
+    throw err;
+  }
+  try {
+    const st = await handle.stat();
+    if (!st.isDirectory()) {
+      throw new Error("Host transfer refused: authorized root is not a directory");
+    }
+    const dev = Number(st.dev);
+    const ino = Number(st.ino);
+    if (
+      expectedGrantIdentity &&
+      (dev !== expectedGrantIdentity.dev || ino !== expectedGrantIdentity.ino)
+    ) {
+      throw new Error(
+        "Host transfer refused: workspace path no longer denotes the granted directory",
+      );
+    }
+    return {
+      realRoot: expectedGrantIdentity ? expectedGrantIdentity.canonicalPath : targetPath,
+      handle,
+      dev,
+      ino,
       ...(deniedIdentities?.length ? { deniedIdentities } : {}),
     };
   } catch (err) {
