@@ -54,6 +54,16 @@ function releaseVersion(versions: string[], increment: number) {
   return `${base}${base.includes("-beta.") ? "." : "-"}vorteo.${counter}`;
 }
 const json = (value: unknown) => JSON.stringify(value, null, 2) + "\n";
+/**
+ * Validate parsed JSON but return the original object. Zod rebuilds passthrough objects
+ * with declared keys first, which moved package-lock.json's "name" and "requires" to the
+ * end on every combined source batch and made later release upgrades conflict.
+ */
+function validated<T extends z.ZodTypeAny>(schema: T, text: string): z.infer<T> {
+  const value: unknown = JSON.parse(text);
+  schema.parse(value);
+  return value as z.infer<T>;
+}
 
 /** Reads `commit:file` texts, in one git process when the caller supports it. */
 function readFiles(git: InertGit, commit: string, files: readonly string[]) {
@@ -64,7 +74,7 @@ function readFiles(git: InertGit, commit: string, files: readonly string[]) {
 
 /** Pinned coordinator implementation of only the repository's generated version fields. */
 export async function releaseMetadata(git: InertGit, commit: string) {
-  const root = manifestSchema.parse(JSON.parse(await git("show", `${commit}:package.json`)));
+  const root = validated(manifestSchema, await git("show", `${commit}:package.json`));
   const workspaces = z.array(z.string()).parse(root.workspaces);
   for (const workspace of workspaces) {
     if (
@@ -80,8 +90,8 @@ export async function releaseMetadata(git: InertGit, commit: string) {
   ];
   const texts = await readFiles(git, commit, files);
   for (const [index, workspace] of workspaces.entries())
-    manifests.set(`${workspace}/package.json`, manifestSchema.parse(JSON.parse(texts[index]!)));
-  const lock = lockSchema.parse(JSON.parse(texts.at(-1)!));
+    manifests.set(`${workspace}/package.json`, validated(manifestSchema, texts[index]!));
+  const lock = validated(lockSchema, texts.at(-1)!);
   const names = new Set([...manifests.values()].map((item) => item.name));
   if (lock.version !== root.version) throw new Error("Root lock version differs from manifest");
   for (const [file, pkg] of manifests) {

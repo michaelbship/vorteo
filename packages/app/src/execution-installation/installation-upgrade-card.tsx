@@ -193,6 +193,7 @@ function headline(upgrade: InstallationUpgrade, elapsed: string | null): string 
     case "succeeded":
       return elapsed ? `Upgraded to ${release} in ${elapsed}` : `Upgraded to ${release}`;
     case "failed":
+      if (upgrade.safeWait) return `Installation wait expired for ${release}`;
       return elapsed
         ? `Upgrade to ${release} failed after ${elapsed}`
         : `Upgrade to ${release} failed`;
@@ -435,9 +436,28 @@ export function UpgradeReleaseNotes({
   );
 }
 
+export function confirmWaitAction(action: "cancel-remaining" | "defer-dev") {
+  if (action === "defer-dev")
+    return confirmDialog({
+      title: "Defer Dev?",
+      message: "Keep the Host update. Dev will update automatically when it is online and idle.",
+      confirmLabel: "Defer Dev",
+    });
+  return confirmDialog({
+    title: "Cancel remaining steps?",
+    message:
+      "Completed steps stay installed. This upgrade will stop without scheduling Dev to catch up.",
+    confirmLabel: "Cancel remaining steps",
+    destructive: true,
+  });
+}
+
 const DECISION_LABELS: Partial<Record<UpgradeDecision["decision"], string>> = {
   "approve-after-work": "Install after current work",
   reject: "Skip this release",
+  "cancel-remaining": "Cancel remaining steps",
+  "defer-dev": "Defer Dev",
+  "retry-wait": "Retry",
 };
 
 /**
@@ -463,6 +483,9 @@ export function UpgradeDecisionButtons({
   const canWait = supportsUpdatePolicy(status);
   const choose = useCallback(
     async (decision: UpgradeDecision["decision"]) => {
+      if (decision === "cancel-remaining" || decision === "defer-dev") {
+        if (!(await confirmWaitAction(decision))) return;
+      }
       if (decision === "approve" && canWait) {
         const confirmed = await confirmDialog({
           title: `Install Vorteo ${releaseVersionLabel(upgrade.release)} now?`,
@@ -477,11 +500,18 @@ export function UpgradeDecisionButtons({
     [canWait, decide, status.container, status.upgrades, upgrade],
   );
   if (decisions.length === 0 && !statusButton) return null;
+  const multipleSidebarDecisions = Boolean(statusButton && decisions.length > 1);
   return (
     <View style={styles.decisions}>
       <View style={styles.actions}>
         {statusButton ? <View style={styles.statusAction}>{statusButton}</View> : null}
-        <View style={statusButton ? styles.sidebarDecisions : styles.actions}>
+        <View
+          style={
+            statusButton
+              ? [styles.sidebarDecisions, multipleSidebarDecisions && styles.sidebarDecisionsMulti]
+              : styles.actions
+          }
+        >
           {(statusButton
             ? decisions.toSorted((a, b) => Number(a === "approve") - Number(b === "approve"))
             : decisions
@@ -489,7 +519,10 @@ export function UpgradeDecisionButtons({
             <DecisionButton
               key={decision}
               decision={decision}
-              primary={statusButton ? decision === "approve" : decision === decisions[0]}
+              primary={
+                decision !== "cancel-remaining" &&
+                (statusButton ? decision === "approve" : decision === decisions[0])
+              }
               size={controlSize}
               label={DECISION_LABELS[decision] ?? (canWait ? "Install now" : "Install")}
               pending={decide.isPending}
@@ -499,7 +532,9 @@ export function UpgradeDecisionButtons({
           ))}
         </View>
       </View>
-      <SettingsStatusLine message={decide.error ? toErrorMessage(decide.error) : null} />
+      {!statusButton || decide.error ? (
+        <SettingsStatusLine message={decide.error ? toErrorMessage(decide.error) : null} />
+      ) : null}
     </View>
   );
 }
@@ -542,10 +577,12 @@ export function UpgradeAcknowledgeButton({
   client,
   upgrade,
   accessibilityLabel,
+  statusButton,
 }: {
   client: InstallationClient;
   upgrade: InstallationUpgrade;
   accessibilityLabel?: string;
+  statusButton?: ReactNode;
 }) {
   const controlSize = useVortonTouch() ? "md" : "sm";
   const { decide } = useInstallationUpgradeActions(client);
@@ -556,6 +593,7 @@ export function UpgradeAcknowledgeButton({
   return (
     <View style={styles.decisions}>
       <View style={styles.actions}>
+        {statusButton ? <View style={styles.statusAction}>{statusButton}</View> : null}
         <Button
           variant="outline"
           size={controlSize}
@@ -568,7 +606,9 @@ export function UpgradeAcknowledgeButton({
           Dismiss
         </Button>
       </View>
-      <SettingsStatusLine message={decide.error ? toErrorMessage(decide.error) : null} />
+      {!statusButton || decide.error ? (
+        <SettingsStatusLine message={decide.error ? toErrorMessage(decide.error) : null} />
+      ) : null}
     </View>
   );
 }
@@ -632,7 +672,7 @@ function StatusIcon({ status }: { status: IconStatus }) {
 
 const styles = StyleSheet.create((theme) => ({
   cardBody: { padding: theme.spacing[4], gap: theme.spacing[2] },
-  item: { gap: theme.spacing[2] },
+  item: { gap: theme.spacing[2], minWidth: 0, maxWidth: "100%" },
   header: { flexDirection: "row", alignItems: "center", gap: theme.spacing[2] },
   title: {
     flex: 1,
@@ -685,20 +725,37 @@ const styles = StyleSheet.create((theme) => ({
     fontSize: theme.fontSize.sm - 1,
   },
   muted: { color: theme.colors.foregroundMuted },
-  notes: { gap: theme.spacing[1.5] },
+  notes: { gap: theme.spacing[1.5], minWidth: 0, maxWidth: "100%" },
   security: { flexDirection: "row" },
   link: { flexDirection: "row" },
   statusAction: { marginRight: "auto" },
   sidebarDecisions: {
     flexDirection: "row",
     flexWrap: "wrap",
+    alignItems: "center",
     justifyContent: "flex-end",
     marginLeft: "auto",
+    maxWidth: "100%",
+    minWidth: 0,
+    flexShrink: 1,
     gap: theme.spacing[2],
   },
-  decisions: { gap: theme.spacing[1.5] },
+  sidebarDecisionsMulti: {
+    width: "100%",
+    marginLeft: 0,
+    justifyContent: "flex-start",
+  },
+  decisions: { gap: theme.spacing[1.5], minWidth: 0, maxWidth: "100%" },
   summary: { color: theme.colors.foreground, fontSize: theme.fontSize.sm },
-  actions: { flexDirection: "row", flexWrap: "wrap", gap: theme.spacing[2] },
+  actions: {
+    width: "100%",
+    maxWidth: "100%",
+    minWidth: 0,
+    flexDirection: "row",
+    flexWrap: "wrap",
+    alignItems: "center",
+    gap: theme.spacing[2],
+  },
   text: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm },
   error: { color: theme.colors.destructive, fontSize: theme.fontSize.base },
 }));

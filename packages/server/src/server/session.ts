@@ -55,6 +55,7 @@ import {
 } from "../services/provider-login/create-account.js";
 import type { ProviderLoginService } from "../services/provider-login/service.js";
 import { WorkspaceTitleSuggestionError } from "./workspace-title-suggestions.js";
+import type { WorkspaceMatchSuggestions } from "./workspace-match-suggestions.js";
 import { type WorkspaceRuntimeStore } from "./workspace-runtime-store/index.js";
 import type { AgentMessageDelivery } from "./agent/agent-messages/index.js";
 import { AgentDirectory } from "./agent/directory.js";
@@ -93,6 +94,7 @@ import {
   type ScriptStatusUpdateMessage,
   type StartWorkspaceScriptRequest,
   type WorkspaceScriptListRequest,
+  type WorkspaceSharedFilesListRequest,
   type WorkspaceScriptStartRequest,
   type WorkspaceScriptStopRequest,
   type WorkspaceScriptRestartPreviewRequest,
@@ -117,6 +119,11 @@ import {
 import { CursorError } from "./pagination/cursor.js";
 import { SortablePager, type SortSpec } from "./pagination/sortable-pager.js";
 import { matchesAgentHistoryQuery } from "./agent-history-search.js";
+import { isClaudeFamily } from "./agent/transcript-search/transcript-file-resolver.js";
+import type {
+  TranscriptMatchResult,
+  TranscriptTextIndex,
+} from "./agent/transcript-search/transcript-text-index.js";
 import type { SpeechToTextProvider, TextToSpeechProvider } from "./speech/speech-provider.js";
 import type { TurnDetectionProvider } from "./speech/turn-detection-provider.js";
 import {
@@ -162,7 +169,11 @@ import {
   CLIENT_SHUTDOWN_RPC_REASON,
   normalizeClientRestartRpcReason,
 } from "./lifecycle-reasons.js";
-import { DirectorySyncService } from "./directory-sync/index.js";
+import {
+  DirectorySyncCursorError,
+  DirectorySyncService,
+  isDirectorySyncPageCursor,
+} from "./directory-sync/index.js";
 import {
   assertWorkspaceAutomationAllowedForWorkspace,
   clearWorkspaceAutomationBlock,
@@ -181,6 +192,7 @@ import {
 } from "./agent/agent-manager.js";
 import { isRestartHoldError } from "./agent/restart-hold.js";
 import { buildTimelinePromptIndex } from "./agent/timeline-prompt-index.js";
+import { buildWorkspaceSharedFileIndex, isExistingFile } from "./agent/timeline-shared-files.js";
 import { ProviderSnapshotManager } from "./agent/provider-snapshot-manager.js";
 import type {
   AgentManagerEvent,
@@ -223,7 +235,7 @@ import {
   setAgentModeCommand,
   updateAgentCommand,
 } from "./agent/lifecycle-command.js";
-import { buildStoredAgentPayload, toAgentPayload } from "./agent/agent-projections.js";
+import { projectAgentSnapshotSummary, toAgentPayload } from "./agent/agent-projections.js";
 import { assertPluginTimelineDataSize } from "./agent/agent-timeline-content.js";
 import { parsePluginClientId } from "./plugins/plugin-session-identity.js";
 import { buildAgentForkContextAttachment } from "./agent/activity-curator.js";
@@ -493,6 +505,45 @@ function agentDirectorySearchQuery(request: AgentDirectoryRequestMessage): strin
   if (request.type !== "fetch_agent_history_request") return "";
   return request.search?.trim() ?? "";
 }
+
+/**
+ * Whether this request asked for message text as well as names. Matching entries keep the
+ * requested chronological order either way: the cursor paginates that order, so a relevance
+ * re-rank would make the next page unreachable.
+ */
+function agentDirectorySearchesMessages(request: AgentDirectoryRequestMessage): boolean {
+  return (
+    request.type === "fetch_agent_history_request" && request.searchScope === "names_and_messages"
+  );
+}
+
+/**
+ * How many sessions one request may read message text for. Each read can open a transcript and
+ * parse it, so an unbounded scan would block the daemon on a query that matches few names.
+ */
+const MESSAGE_SEARCH_SESSION_BUDGET = 150;
+/** Stands in for a session the budget stopped us from reading. */
+const UNSEARCHED_SESSION: TranscriptMatchResult = { status: "unavailable" };
+
+/** Reported only when something was actually skipped, and never on a names-only reply. */
+function optionalSkippedCount(count: number): { messageSearchSkipped?: number } {
+  return count > 0 ? { messageSearchSkipped: count } : {};
+}
+
+/** Whether a searched candidate belongs in the page, and whether its text was fully read. */
+function resolveSearchedEntry(
+  row: { entry: FetchAgentsResponseEntry; nameMatch: boolean },
+  messageResult: TranscriptMatchResult | null,
+): { entry: FetchAgentsResponseEntry | null; notFullySearched: boolean } {
+  if (row.nameMatch) return { entry: row.entry, notFullySearched: false };
+  if (!messageResult) return { entry: null, notFullySearched: false };
+  if (messageResult.status === "match") {
+    return { entry: { ...row.entry, messageMatch: messageResult.match }, notFullySearched: false };
+  }
+  // Searched partially, or not at all: either way this session cannot be claimed to hold no
+  // match, so the response counts it as not fully searched.
+  return { entry: null, notFullySearched: messageResult.status !== "none" };
+}
 type FetchAgentsRequestFilter = NonNullable<FetchAgentsRequestMessage["filter"]>;
 type FetchAgentsRequestSort = NonNullable<FetchAgentsRequestMessage["sort"]>[number];
 type FetchAgentsResponsePayload = Extract<
@@ -615,6 +666,8 @@ export interface SessionOptions {
   worktreesRoot?: string;
   projectsFolder?: ProjectsFolderConfig;
   agentManager: AgentManager;
+  /** Shared message-text index. Omitted in tests and by hosts that do not offer the wider scope. */
+  transcriptTextIndex?: TranscriptTextIndex;
   agentStorage: AgentStorage;
   messageReceipts: Pick<MessageReceipts, "send">;
   agentMessages: AgentMessageDelivery;
@@ -634,6 +687,11 @@ export interface SessionOptions {
   workspaceGitService: WorkspaceGitService;
   workspaceRuntimeStore: WorkspaceRuntimeStore;
   workspaceAutoName: WorkspaceAutoName;
+  /**
+   * Related-workspace suggestions for unsent drafts. WebSocketServer always supplies it; only
+   * tests that do not exercise the suggestion construct a session without one.
+   */
+  workspaceMatchSuggestions?: WorkspaceMatchSuggestions;
   sidebarState?: SidebarStateStore;
   daemonConfigStore: DaemonConfigStore;
   pluginRuntime?: {
@@ -956,6 +1014,7 @@ export class Session {
   private readonly rewindInitiators = new Map<string, object | undefined>();
 
   private agentManager: AgentManager;
+  private readonly transcriptTextIndex: TranscriptTextIndex | undefined;
   private readonly agentStorage: AgentStorage;
   private readonly projectRegistry: ProjectRegistry;
   private readonly workspaceRegistry: WorkspaceRegistry;
@@ -967,6 +1026,7 @@ export class Session {
   private readonly workspaceGitService: WorkspaceGitService;
   private readonly workspaceRuntimeStore: WorkspaceRuntimeStore;
   private readonly workspaceAutoName: WorkspaceAutoName;
+  private readonly workspaceMatchSuggestions: WorkspaceMatchSuggestions | undefined;
   private readonly gitMutation: GitMutationService;
   private readonly workspaceProvisioning: WorkspaceProvisioningService;
   private readonly workspaceRecovery: WorkspaceRecoveryService;
@@ -1090,6 +1150,7 @@ export class Session {
       workspaceGitService,
       workspaceRuntimeStore,
       workspaceAutoName,
+      workspaceMatchSuggestions,
       daemonConfigStore,
       pluginRuntime,
       orchestrationSkills,
@@ -1177,6 +1238,7 @@ export class Session {
       logger: this.sessionLogger,
     });
     this.agentManager = agentManager;
+    this.transcriptTextIndex = options.transcriptTextIndex;
     this.agentStorage = agentStorage;
     this.setAgentGrants(options.agentGrants);
     this.projectRegistry = projectRegistry;
@@ -1193,6 +1255,7 @@ export class Session {
       logger: this.sessionLogger,
     });
     this.workspaceAutoName = workspaceAutoName;
+    this.workspaceMatchSuggestions = workspaceMatchSuggestions;
     this.workspaceProvisioning = createWorkspaceProvisioningService({
       lifecycle: this.pluginRuntime,
       serverId,
@@ -2452,7 +2515,7 @@ export class Session {
       this.providerSnapshotManager.listRegisteredProviderIds({ enabledOnly: true }),
     ),
   ): AgentSnapshotPayload {
-    return buildStoredAgentPayload(record, registeredProviderIds);
+    return this.agentManager.projectStoredAgent(record, registeredProviderIds);
   }
 
   private isProviderVisibleToClient(provider: string): boolean {
@@ -2999,6 +3062,20 @@ export class Session {
       case "sidebar.state.read.request": {
         if (!this.sidebarState) throw new Error("Sidebar synchronization is unavailable");
         return this.sidebarState.read().then((snapshot) => {
+          if (
+            msg.ifNoneMatchRevision !== undefined &&
+            snapshot.state !== null &&
+            snapshot.revision === msg.ifNoneMatchRevision
+          ) {
+            return this.emit({
+              type: "sidebar.state.read.response",
+              payload: {
+                requestId: msg.requestId,
+                snapshot: { revision: snapshot.revision, state: null },
+                notModified: true,
+              },
+            });
+          }
           return this.emit({
             type: "sidebar.state.read.response",
             payload: { requestId: msg.requestId, snapshot },
@@ -3926,6 +4003,8 @@ export class Session {
         return this.handleProjectRemoveRequest(msg);
       case "workspace.title.suggest.request":
         return this.handleWorkspaceTitleSuggestRequest(msg);
+      case "workspace.match.suggest.request":
+        return this.handleWorkspaceMatchSuggestRequest(msg);
       case "workspace.title.set.request":
         return this.handleWorkspaceTitleSetRequest(msg.workspaceId, msg.title, msg.requestId);
       case "workspace.project.set.request":
@@ -4128,6 +4207,8 @@ export class Session {
         return this.handleStartWorkspaceScriptRequest(msg);
       case "workspace.script.list.request":
         return this.handleWorkspaceScriptListRequest(msg);
+      case "workspace.shared_files.list.request":
+        return this.handleWorkspaceSharedFilesListRequest(msg);
       case "workspace.script.start.request":
         return this.handleWorkspaceScriptStartRequest(msg);
       case "workspace.script.stop.request":
@@ -4209,7 +4290,8 @@ export class Session {
       case "agent.checklist.mutate.request":
         return this.handleChecklistRequest(msg);
       case "agent.questions.answer.request":
-        return this.handleQuestionAnswerRequest(msg);
+      case "agent.questions.withdraw.request":
+        return this.handleQuestionRequest(msg);
       case "previews.list.request":
       case "previews.action.request":
         return this.handlePreviewsRequest(msg);
@@ -4228,18 +4310,24 @@ export class Session {
         this.handleRegisterPushToken(msg.token);
         return;
       case "push.unregister.request":
-        this.pushNotifications.revoke(msg.token);
-        if (this.currentClientMetadata().pushToken?.trim() === msg.token.trim()) {
-          this.currentClientMetadata().pushToken = null;
-        }
-        this.emit({
-          type: "push.unregister.response",
-          payload: { requestId: msg.requestId },
-        });
+        this.handlePushUnregisterRequest(msg);
         return;
       default:
         return this.dispatchBootstrapMessage(msg);
     }
+  }
+
+  private handlePushUnregisterRequest(
+    msg: Extract<SessionInboundMessage, { type: "push.unregister.request" }>,
+  ): void {
+    this.pushNotifications.revoke(msg.token);
+    if (this.currentClientMetadata().pushToken?.trim() === msg.token.trim()) {
+      this.currentClientMetadata().pushToken = null;
+    }
+    this.emit({
+      type: "push.unregister.response",
+      payload: { requestId: msg.requestId },
+    });
   }
 
   public resetPeakInflight(): void {
@@ -5024,6 +5112,36 @@ export class Session {
           accepted: false,
           removedWorkspaceIds: [],
           error: getErrorMessageOr(error, "Failed to remove project"),
+        },
+      });
+    }
+  }
+
+  /**
+   * Related-workspace suggestions for a draft the user has not sent. Advisory, so a failure
+   * reports no matches with the reason attached rather than surfacing as a request error.
+   */
+  private async handleWorkspaceMatchSuggestRequest(
+    request: Extract<SessionInboundMessage, { type: "workspace.match.suggest.request" }>,
+  ): Promise<void> {
+    const { requestId } = request;
+    try {
+      const matches =
+        (await this.workspaceMatchSuggestions?.suggest({
+          draft: request.draft,
+          projectId: request.projectId,
+        })) ?? [];
+      this.emit({
+        type: "workspace.match.suggest.response",
+        payload: { requestId, matches, error: null },
+      });
+    } catch (error) {
+      this.emit({
+        type: "workspace.match.suggest.response",
+        payload: {
+          requestId,
+          matches: [],
+          error: getErrorMessageOr(error, "Failed to suggest related workspaces"),
         },
       });
     }
@@ -7078,14 +7196,19 @@ export class Session {
     try {
       if (!previews) throw new Error("Previews are not available on this daemon.");
       if (msg.type === "previews.list.request") {
+        let gallery: Awaited<ReturnType<typeof previews.galleryFor>>;
+        if (msg.scope === "globalLiveUrls") {
+          gallery = await previews.globalLiveUrls();
+        } else if (msg.agentId) {
+          gallery = await previews.galleryFor(msg.agentId);
+        } else {
+          gallery = { revision: 0, versions: [], variantSets: [] };
+        }
         this.emit({
           type: "previews.list.response",
           payload: {
             requestId: msg.requestId,
-            // Previews belong to a workspace. A request that names no thread sees none.
-            gallery: msg.agentId
-              ? await previews.galleryFor(msg.agentId)
-              : { revision: 0, versions: [], variantSets: [] },
+            gallery,
             error: null,
           },
         });
@@ -7115,6 +7238,18 @@ export class Session {
             },
       );
     }
+  }
+
+  private async handleQuestionRequest(
+    msg: Extract<
+      SessionInboundMessage,
+      { type: "agent.questions.answer.request" | "agent.questions.withdraw.request" }
+    >,
+  ): Promise<void> {
+    if (msg.type === "agent.questions.withdraw.request") {
+      return this.handleQuestionWithdrawRequest(msg);
+    }
+    return this.handleQuestionAnswerRequest(msg);
   }
 
   private async handleQuestionAnswerRequest(
@@ -7149,6 +7284,29 @@ export class Session {
       );
     } catch (error) {
       reply(null, error instanceof Error ? error.message : "The answer could not be saved.");
+    }
+  }
+
+  private async handleQuestionWithdrawRequest(
+    msg: Extract<SessionInboundMessage, { type: "agent.questions.withdraw.request" }>,
+  ): Promise<void> {
+    const reply = (questions: AgentQuestion[] | null, error: string | null) =>
+      this.emit({
+        type: "agent.questions.withdraw.response",
+        payload: { agentId: msg.agentId, requestId: msg.requestId, questions, error },
+      });
+    try {
+      // Agent bridges, tools and hubs share the daemon credential but never speak for the owner.
+      if (this.clientType !== "mobile" && this.clientType !== "browser")
+        throw new Error("Delete open questions from the Vorteo app.");
+      await ensureUnarchivedAgentLoaded(msg.agentId, {
+        agentManager: this.agentManager,
+        agentStorage: this.agentStorage,
+        logger: this.sessionLogger,
+      });
+      reply(await this.agentManager.dismissQuestion(msg.agentId, msg.questionId), null);
+    } catch (error) {
+      reply(null, error instanceof Error ? error.message : "The question could not be deleted.");
     }
   }
 
@@ -7714,9 +7872,13 @@ export class Session {
     getPlacement: (workspaceId: string | undefined) => Promise<ProjectPlacementPayload | null>;
     filter: AgentUpdatesFilter | undefined;
     search?: string;
-  }): Promise<FetchAgentsResponseEntry[]> {
-    const { candidates, limit, getPlacement, filter, search } = params;
+    messageSearch?: { query: string; index: TranscriptTextIndex };
+  }): Promise<{ entries: FetchAgentsResponseEntry[]; messageSearchSkipped: number }> {
+    const { candidates, limit, getPlacement, filter, search, messageSearch } = params;
     const matchedEntries: FetchAgentsResponseEntry[] = [];
+    let messageSearchSkipped = 0;
+    let skippedAtCursor = 0;
+    let messageSearchExamined = 0;
     const batchSize = 25;
     for (
       let start = 0;
@@ -7730,33 +7892,82 @@ export class Session {
           return project ? { agent, project } : null;
         }),
       );
-      for (const entry of batchEntries) {
-        if (!entry) {
+      const rows = batchEntries.flatMap((entry) =>
+        entry && matchesAgentUpdatesFilter({ agent: entry.agent, project: entry.project, filter })
+          ? [{ entry, nameMatch: !search || matchesAgentHistoryQuery(search, entry) }]
+          : [],
+      );
+      // A query that matches few names would otherwise read every transcript in the history,
+      // on the event loop, for one keystroke. Past the budget the remaining sessions are
+      // reported as not searched, which the client already surfaces.
+      // One pass over the batch's remaining sessions, so reading transcripts overlaps instead
+      // of serializing one file at a time behind the rows ahead of it.
+      const messageResults = messageSearch
+        ? await Promise.all(
+            rows.map((row) => {
+              if (row.nameMatch) return Promise.resolve(null);
+              const { agent } = row.entry;
+              if (
+                messageSearchExamined >= MESSAGE_SEARCH_SESSION_BUDGET ||
+                !agent.persistence?.sessionId ||
+                isPrivateAcceptanceWorkspace(agent.cwd) ||
+                this.agentManager.isPrivateFactoryAcceptance(agent.id) ||
+                !isClaudeFamily(agent.persistence.provider ?? agent.provider, (provider) =>
+                  this.agentManager.providerFamily(provider),
+                )
+              ) {
+                return Promise.resolve(UNSEARCHED_SESSION);
+              }
+              messageSearchExamined += 1;
+              return messageSearch.index.match(row.entry.agent, messageSearch.query);
+            }),
+          )
+        : [];
+      for (const [index, row] of rows.entries()) {
+        const resolved = resolveSearchedEntry(row, messageResults[index] ?? null);
+        if (!resolved.entry) {
+          if (resolved.notFullySearched) messageSearchSkipped += 1;
           continue;
         }
-        if (
-          !matchesAgentUpdatesFilter({
-            agent: entry.agent,
-            project: entry.project,
-            filter,
-          })
-        ) {
-          continue;
-        }
-        if (search && !matchesAgentHistoryQuery(search, entry)) continue;
-        matchedEntries.push(entry);
+        matchedEntries.push(resolved.entry);
+        if (matchedEntries.length === limit) skippedAtCursor = messageSearchSkipped;
         if (matchedEntries.length > limit) {
-          break;
+          // The next page starts at the cursor and counts the skipped rows in this lookahead.
+          return { entries: matchedEntries, messageSearchSkipped: skippedAtCursor };
         }
       }
     }
-    return matchedEntries;
+    return { entries: matchedEntries, messageSearchSkipped };
+  }
+
+  /**
+   * The message-text search this request asked for, when it asked for one and this session may
+   * have it. Absent means names only, which is every `fetch_agents_request`.
+   *
+   * History needs only `workspace.read`, while reading a conversation needs an `agent.read`
+   * grant for that exact agent. Message excerpts are conversation content, so a service session
+   * is refused outright rather than handed name-only results it would report as a text search.
+   */
+  private resolveMessageSearch(
+    request: AgentDirectoryRequestMessage,
+    search: string,
+  ): { query: string; index: TranscriptTextIndex } | undefined {
+    if (!agentDirectorySearchesMessages(request)) return undefined;
+    if (this.isServicePrincipal()) {
+      throw new SessionRequestError(
+        "message_search_forbidden",
+        "Searching message text needs an agent grant, which daemon-wide workspace access is not.",
+      );
+    }
+    if (!search || !this.transcriptTextIndex) return undefined;
+    return { query: search, index: this.transcriptTextIndex };
   }
 
   private async listFetchAgentsEntries(request: AgentDirectoryRequestMessage): Promise<{
     entries: FetchAgentsResponseEntry[];
     pageInfo: FetchAgentsResponsePageInfo;
     searchTruncated?: boolean;
+    messageSearchSkipped?: number;
   }> {
     const filter =
       request.type === "fetch_agent_history_request" &&
@@ -7805,6 +8016,7 @@ export class Session {
     };
 
     const search = agentDirectorySearchQuery(request);
+    const messageSearch = this.resolveMessageSearch(request, search);
     let candidates = [...agents];
     candidates.sort((left, right) => this.agentsPager.compare(left, right, sort));
     const cursorToken = request.page?.cursor;
@@ -7817,12 +8029,13 @@ export class Session {
 
     const limit = request.page?.limit ?? 200;
 
-    const matchedEntries = await this.collectFetchAgentsEntries({
+    const { entries: matchedEntries, messageSearchSkipped } = await this.collectFetchAgentsEntries({
       candidates,
       limit,
       getPlacement,
       filter,
       search,
+      messageSearch,
     });
 
     const pagedEntries = matchedEntries.slice(0, limit);
@@ -7839,6 +8052,7 @@ export class Session {
         prevCursor: request.page?.cursor ?? null,
         hasMore,
       },
+      ...optionalSkippedCount(messageSearchSkipped),
     };
   }
 
@@ -8534,6 +8748,7 @@ export class Session {
             ...(request.includeBackground ? { includeBackground: true } : {}),
           },
           syncEnabled: Boolean(request.sync),
+          projection: request.projection ?? "full",
           emit: (message) => {
             if (message.type === "agent_update") owner.emit(message);
           },
@@ -8541,9 +8756,20 @@ export class Session {
         this.refreshObservationProducers();
       }
 
-      const payload = request.sync
-        ? await this.readAgentDirectorySync(request)
-        : await this.listFetchAgentsEntries(request);
+      const rawPayload =
+        request.sync || isDirectorySyncPageCursor(request.page?.cursor)
+          ? await this.readAgentDirectorySync(request)
+          : await this.listFetchAgentsEntries(request);
+      const payload =
+        request.projection === "summary"
+          ? {
+              ...rawPayload,
+              entries: rawPayload.entries.map((entry) => ({
+                ...entry,
+                agent: projectAgentSnapshotSummary(entry.agent),
+              })),
+            }
+          : rawPayload;
       const snapshotUpdatedAtByAgentId = new Map<string, number>();
       for (const entry of payload.entries) {
         const parsedUpdatedAt = Date.parse(entry.agent.updatedAt);
@@ -8964,17 +9190,28 @@ export class Session {
       includeBackground: true,
       page: { limit: Number.MAX_SAFE_INTEGER },
     });
-    const result = this.directorySync.synchronizeAgents(
-      snapshot.entries,
-      request.sync ?? {},
-      request.includeBackground,
+    const visibleIds = new Set<string>();
+    await Promise.all(
+      snapshot.entries.map(async (entry) => {
+        if (await this.agentDirectory.includes(entry.agent, request.includeBackground)) {
+          visibleIds.add(entry.agent.id);
+        }
+      }),
     );
-    const entries = await Promise.all(
-      result.entries.map(async (entry) =>
-        (await this.agentDirectory.includes(entry.agent, request.includeBackground)) ? entry : null,
-      ),
-    );
-    return { ...result, entries: entries.filter((entry) => entry !== null) };
+    try {
+      return this.directorySync.synchronizeAgents(
+        snapshot.entries,
+        request.sync,
+        request.includeBackground,
+        request.page,
+        (entry) => visibleIds.has(entry.agent.id),
+      );
+    } catch (error) {
+      if (error instanceof DirectorySyncCursorError) {
+        throw new SessionRequestError("invalid_cursor", error.message);
+      }
+      throw error;
+    }
   }
 
   private async readWorkspaceDirectorySync(
@@ -9639,6 +9876,118 @@ export class Session {
     return this.workspaceScripts.start(request);
   }
 
+  private async *sharedFilePages(workspaceId: string, coverage: { incomplete: boolean }) {
+    const records = await this.agentStorage.listByWorkspace(workspaceId);
+    for (const record of records) {
+      if (
+        record.archivedAt ||
+        record.internal ||
+        record.factoryPrivateAcceptance ||
+        isPrivateAcceptanceWorkspace(record.cwd)
+      )
+        continue;
+      try {
+        yield* this.threadFilePages(record);
+      } catch (err) {
+        coverage.incomplete = true;
+        this.sessionLogger.debug(
+          { err, agentId: record.id },
+          "Shared files skipped unavailable history",
+        );
+      }
+    }
+  }
+
+  private async *threadFilePages(record: StoredAgentRecord) {
+    const agentId = record.id;
+    const cwd = record.cwd;
+    const persistence = record.persistence?.sessionId ? record.persistence : null;
+    // Native replay materializes one transcript. Read it once, then discard it before
+    // moving to the next thread. Never resume a provider just to show this panel.
+    const rows = await this.agentManager.readUnpagedHistory(agentId, async () => {
+      if (persistence && !this.readsHistoryPassively(persistence.provider)) {
+        throw new Error("This provider does not support passive history reads.");
+      }
+      return this.agentManager.readStoredSwitchHistory(
+        persistence ? record : { ...record, persistence: null },
+        persistence
+          ? this.providerSnapshotManager.readSessionHistory(persistence, {
+              ...buildConfigOverrides(record),
+              provider: record.provider,
+              cwd,
+            })
+          : (async function* () {})(),
+      );
+    });
+    if (rows) {
+      for (let offset = 0; offset < rows.length; offset += 128) {
+        yield { agentId, cwd, rows: rows.slice(offset, offset + 128) };
+      }
+      return;
+    }
+    let cursor: AgentTimelineCursor | undefined;
+    for (;;) {
+      const page = await this.agentManager.fetchSavedTimeline(
+        agentId,
+        {
+          direction: cursor ? "before" : "tail",
+          cursor,
+          limit: 128,
+        },
+        undefined,
+        { useRetainedTimeline: true },
+      );
+      if (
+        cursor &&
+        (page.epoch !== cursor.epoch || (page.startSeq !== null && page.startSeq >= cursor.seq))
+      ) {
+        throw new Error("Thread history changed. Refresh shared files.");
+      }
+      yield { agentId, cwd, rows: page.rows.map((row) => ({ ...row, seq: row.seqEnd })) };
+      if (!page.hasOlder || page.startSeq === null) break;
+      cursor = { epoch: page.epoch, seq: page.startSeq };
+    }
+  }
+
+  private async handleWorkspaceSharedFilesListRequest(
+    request: WorkspaceSharedFilesListRequest,
+  ): Promise<void> {
+    try {
+      // Workspace-wide service access does not grant access to every thread's timeline.
+      if (this.isServicePrincipal()) throw new Error("Shared files require a user session.");
+      const coverage = { incomplete: false };
+      const index = await buildWorkspaceSharedFileIndex({
+        threads: this.sharedFilePages(request.workspaceId, coverage),
+        isFile: isExistingFile,
+      });
+      this.emit({
+        type: "workspace.shared_files.list.response",
+        payload: {
+          requestId: request.requestId,
+          workspaceId: request.workspaceId,
+          ...index,
+          ...coverage,
+          error: null,
+        },
+      });
+    } catch (error) {
+      this.sessionLogger.error(
+        { err: error, workspaceId: request.workspaceId },
+        "Failed to handle workspace.shared_files.list.request",
+      );
+      this.emit({
+        type: "workspace.shared_files.list.response",
+        payload: {
+          requestId: request.requestId,
+          workspaceId: request.workspaceId,
+          files: [],
+          truncated: false,
+          error: error instanceof Error ? error.message : String(error),
+        },
+      });
+    }
+  }
+
   private async handleWorkspaceScriptListRequest(
     request: WorkspaceScriptListRequest,
   ): Promise<void> {
@@ -10254,12 +10603,24 @@ export class Session {
     return PASSIVE_HISTORY_PROVIDER_FAMILIES.has(current);
   }
 
+  private shouldFallbackFromUnreadableSavedTimeline(
+    error: unknown,
+    record: StoredAgentRecord,
+    registeredProviders: readonly AgentSnapshotPayload["provider"][],
+  ): boolean {
+    const unreadable =
+      error instanceof Error && error.message.startsWith(UNREADABLE_TRANSCRIPT_MESSAGE);
+    return unreadable && isStoredAgentProviderAvailable(record, registeredProviders);
+  }
+
   private async fetchControlTimeline(
     agentId: string,
     options: AgentTimelineFetchOptions,
     retryHistory: boolean,
+    includeAgent = true,
   ): Promise<{
-    agentPayload: AgentSnapshotPayload;
+    agentPayload: AgentSnapshotPayload | null;
+    provider: AgentSnapshotPayload["provider"];
     fetchedControlTimeline: AgentTimelineFetchResult;
   }> {
     const { live, record } = await this.readControlTimelineSource(agentId);
@@ -10268,7 +10629,9 @@ export class Session {
     });
     const fetchSaved = async (saved: StoredAgentRecord) => {
       const persistence = saved.persistence?.sessionId ? saved.persistence : null;
-      const agentPayload = this.buildStoredAgentPayload(saved, new Set(registeredProviders));
+      const agentPayload = includeAgent
+        ? this.buildStoredAgentPayload(saved, new Set(registeredProviders))
+        : null;
       const fetchedControlTimeline = await this.agentManager.fetchSavedTimeline(
         agentId,
         options,
@@ -10304,7 +10667,7 @@ export class Session {
             this.agentManager.hasCompleteRetainedTimeline(agentId),
         },
       );
-      return { agentPayload, fetchedControlTimeline };
+      return { agentPayload, provider: saved.provider, fetchedControlTimeline };
     };
     // Reading history never resumes a thread. A resumed thread stays registered with its
     // whole history resident, so a client paging every saved thread could exhaust the heap.
@@ -10322,9 +10685,7 @@ export class Session {
         // A thread created and never prompted, or whose transcript is gone, replays nothing.
         // The saved reader refuses that so an account switch never treats a lost transcript
         // as empty; a timeline read loads such a thread instead, as before 26.11.1600.
-        const unreadable =
-          error instanceof Error && error.message.startsWith(UNREADABLE_TRANSCRIPT_MESSAGE);
-        if (!unreadable || !isStoredAgentProviderAvailable(record, registeredProviders)) {
+        if (!this.shouldFallbackFromUnreadableSavedTimeline(error, record, registeredProviders)) {
           throw error;
         }
       }
@@ -10346,7 +10707,8 @@ export class Session {
       return fetchSaved(latest);
     }
     return {
-      agentPayload: await this.buildAgentPayload(agent),
+      agentPayload: includeAgent ? await this.buildAgentPayload(agent) : null,
+      provider: agent.provider,
       fetchedControlTimeline: this.agentManager.fetchTimeline(agentId, options),
     };
   }
@@ -10375,7 +10737,8 @@ export class Session {
       : undefined;
 
     try {
-      const { agentPayload, fetchedControlTimeline } = await this.fetchControlTimeline(
+      const includeAgent = msg.includeAgent !== false;
+      const { agentPayload, provider, fetchedControlTimeline } = await this.fetchControlTimeline(
         msg.agentId,
         {
           direction,
@@ -10384,6 +10747,7 @@ export class Session {
           wholeTurns: msg.wholeTurns,
         },
         msg.retryHistory === true,
+        includeAgent,
       );
       const selectedTimeline = {
         timeline: fetchedControlTimeline,
@@ -10411,7 +10775,7 @@ export class Session {
           payload: {
             requestId: msg.requestId,
             agentId: msg.agentId,
-            agent: agentPayload,
+            agent: includeAgent ? agentPayload : null,
             direction,
             projection,
             epoch: selectedTimeline.timeline.epoch,
@@ -10426,7 +10790,7 @@ export class Session {
             ...(msg.mergeWindow === true ? { mergeWindow: true } : {}),
             entries: entries.map((entry) => {
               const payloadEntry = {
-                provider: agentPayload.provider,
+                provider,
                 item: entry.item,
                 timestamp: entry.timestamp,
                 seqStart: entry.seqStart,
@@ -10606,10 +10970,8 @@ export class Session {
     msg: Extract<SessionInboundMessage, { type: "agent.provider_subagents.list.request" }>,
   ): Promise<void> {
     try {
-      // The sidebar polls this for every thread, so it must never start or resume a provider
-      // session: that made each poll retry threads that cannot load. Provider subagents live
-      // only in a loaded session, so an unloaded thread has none to report. Opening the thread
-      // loads it, and its subagents then arrive through `agent.provider_subagents.update`.
+      // Reads may come from the sidebar. Use in-memory descriptors, including those already
+      // restored from saved history, without starting or resuming a provider session.
       const record = await this.agentStorage.get(msg.parentAgentId);
       if (record?.archivedAt) {
         throw new Error(`Agent is archived: ${msg.parentAgentId}`);
@@ -10627,7 +10989,7 @@ export class Session {
         payload: {
           requestId: msg.requestId,
           parentAgentId: msg.parentAgentId,
-          subagents: loaded ? this.agentManager.listProviderSubagents(msg.parentAgentId) : [],
+          subagents: this.agentManager.listProviderSubagents(msg.parentAgentId, record),
           error: null,
         },
       });
@@ -11382,38 +11744,38 @@ function isValidGitHubRepoSegment(value: string): boolean {
   return /^[A-Za-z0-9._-]+$/u.test(value);
 }
 
+const DIRECT_SESSION_EVENT_CATEGORIES = new Set<SessionEventSubscription>([
+  "project.update",
+  "providers_snapshot_update",
+  "agent_attention_required",
+  "agent_permission_request",
+  "agent_permission_resolved",
+  "checkout_status_update",
+  "script_status_update",
+  "workspace_setup_progress",
+  "agent.provider_subagents.update",
+  "terminal_attention_required",
+  "activity_log",
+  "hub.execution.agent.update",
+  "hub.execution.agent.stream",
+  "sidebar.state.changed",
+  "schedule.changed",
+]);
+
+const STATUS_SESSION_EVENT_CATEGORIES: Readonly<Record<string, SessionEventSubscription>> = {
+  server_info: "status.server_info",
+  daemon_config_changed: "status.daemon_config_changed",
+  plugin_catalog_changed: "status.plugin_catalog_changed",
+  plugin_settings_changed: "status.plugin_settings_changed",
+};
+
 function sessionEventCategory(message: SessionOutboundMessage): SessionEventSubscription | null {
-  switch (message.type) {
-    case "project.update":
-    case "providers_snapshot_update":
-    case "agent_attention_required":
-    case "agent_permission_request":
-    case "agent_permission_resolved":
-    case "checkout_status_update":
-    case "script_status_update":
-    case "workspace_setup_progress":
-    case "agent.provider_subagents.update":
-    case "terminal_attention_required":
-    case "activity_log":
-    case "hub.execution.agent.update":
-    case "hub.execution.agent.stream":
-      return message.type;
-    case "status":
-      switch (message.payload.status) {
-        case "server_info":
-          return "status.server_info";
-        case "daemon_config_changed":
-          return "status.daemon_config_changed";
-        case "plugin_catalog_changed":
-          return "status.plugin_catalog_changed";
-        case "plugin_settings_changed":
-          return "status.plugin_settings_changed";
-        default:
-          return null;
-      }
-    default:
-      return null;
+  if (message.type === "status") {
+    return STATUS_SESSION_EVENT_CATEGORIES[message.payload.status] ?? null;
   }
+  return DIRECT_SESSION_EVENT_CATEGORIES.has(message.type as SessionEventSubscription)
+    ? (message.type as SessionEventSubscription)
+    : null;
 }
 
 // COMPAT(ownedSubscriptions): added in v0.8.0, remove implicit event delivery after 2027-03-09.
@@ -11431,6 +11793,9 @@ function legacyWantsEvent(
       return !capabilities.has(CLIENT_CAPS.explicitEventSubscriptions);
     case "agent.provider_subagents.update":
       return capabilities.has(CLIENT_CAPS.providerSubagents);
+    case "sidebar.state.changed":
+    case "schedule.changed":
+      return false;
     default:
       return true;
   }

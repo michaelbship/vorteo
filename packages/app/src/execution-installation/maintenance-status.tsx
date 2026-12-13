@@ -5,8 +5,9 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { Wrench } from "lucide-react-native";
 import { useIsFloatingHeader } from "@/components/floating-header";
-import { SidebarSeparator } from "@/components/sidebar/sidebar-separator";
+import { SidebarSectionRule } from "@/components/sidebar/sidebar-separator";
 import { useFooterLeadingRule } from "@/components/sidebar/footer-rules";
+import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { requestSettingsJump } from "@/screens/settings/settings-jump";
@@ -37,9 +38,13 @@ import { sendNotice } from "@/composer/submit";
  */
 
 const MaintenanceIcon = withUnistyles(Wrench);
+const ThemedSpinner = withUnistyles(LoadingSpinner);
 const iconColor = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
+const spinnerColor = (theme: Theme) => ({ color: theme.colors.foreground });
 const phoneIconColor = (theme: Theme) => ({ color: theme.colors.accentText });
 const warningIconColor = (theme: Theme) => ({ color: theme.colors.statusWarning });
+const SIDEBAR_SPINNER_SIZE = 28;
+const PHONE_SPINNER_SIZE = 20;
 
 // ---------------------------------------------------------------------------------------------
 // Words. Plain English, shared by every surface, as the rest of Settings > System is written.
@@ -104,6 +109,10 @@ function hasMaintenance(progress: LiveMaintenance | null): progress is LiveMaint
   );
 }
 
+function isMaintenanceActive(progress: LiveMaintenance | null): boolean {
+  return Boolean(progress && (progress.locked || progress.operations.length > 0));
+}
+
 const SYSTEM_ROUTE = "/settings/health";
 
 /** Opens Settings > System at the operation, or at the page top when locked or several run. */
@@ -142,42 +151,61 @@ export function MaintenanceSidebarRow({
 }) {
   const progress = useMaintenanceProgress();
   const shown = hasMaintenance(progress);
+  const active = isMaintenanceActive(progress);
   const rule = useFooterLeadingRule("maintenance", shown);
   const now = useClock(shown);
   const open = useOpenMaintenance(progress, onBeforeNavigate);
   if (!shown) return null;
   const { title, detail, overdue } = summary(progress, now);
   return (
-    <Tooltip>
-      <TooltipTrigger asChild>
-        <PressHighlight
-          style={rail ? styles.rail : styles.row}
-          highlightStyle={styles.pressed}
-          accessibilityRole="button"
-          accessibilityLabel={`${title}. ${detail}`}
-          accessibilityHint="Opens System settings at this operation"
-          onPress={open}
-          testID="sidebar-maintenance-status"
-        >
-          {rule ? <SidebarSeparator edge="top" /> : null}
-          <MaintenanceIcon size={16} uniProps={overdue ? warningIconColor : iconColor} />
-          {rail ? null : (
-            <View style={styles.copy}>
-              <Text style={styles.title} numberOfLines={1}>
-                {title}
-              </Text>
-              <Text style={styles.description} numberOfLines={2}>
-                {detail}
-              </Text>
-            </View>
-          )}
-        </PressHighlight>
-      </TooltipTrigger>
-      <TooltipContent side="right">
-        <Text style={styles.title}>{title}</Text>
-        <Text style={styles.description}>{detail}</Text>
-      </TooltipContent>
-    </Tooltip>
+    <>
+      {rule ? <SidebarSectionRule testID="sidebar-maintenance-rule" /> : null}
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <PressHighlight
+            style={rail ? styles.rail : styles.row}
+            highlightStyle={styles.pressed}
+            accessibilityRole="button"
+            accessibilityLabel={`${title}. ${detail}`}
+            accessibilityHint="Opens System settings at this operation"
+            onPress={open}
+            testID="sidebar-maintenance-status"
+          >
+            <MaintenanceIcon size={14} uniProps={overdue ? warningIconColor : iconColor} />
+            {rail ? null : (
+              <>
+                <View style={styles.copy}>
+                  <Text style={styles.title} numberOfLines={1}>
+                    {title}
+                  </Text>
+                  <Text style={styles.description} numberOfLines={2}>
+                    {detail}
+                  </Text>
+                </View>
+                {active ? (
+                  <View
+                    style={styles.spinner}
+                    aria-hidden
+                    importantForAccessibility="no-hide-descendants"
+                    testID="sidebar-maintenance-spinner"
+                  >
+                    <ThemedSpinner
+                      size={SIDEBAR_SPINNER_SIZE}
+                      prominent
+                      uniProps={overdue ? warningIconColor : spinnerColor}
+                    />
+                  </View>
+                ) : null}
+              </>
+            )}
+          </PressHighlight>
+        </TooltipTrigger>
+        <TooltipContent side="right">
+          <Text style={styles.title}>{title}</Text>
+          <Text style={styles.description}>{detail}</Text>
+        </TooltipContent>
+      </Tooltip>
+    </>
   );
 }
 
@@ -215,6 +243,7 @@ export function MaintenancePhoneBar({ topBorder }: { topBorder?: boolean } = {})
   const enabled = useContext(MaintenancePhoneEntryContext);
   const progress = useMaintenanceProgress();
   const shown = enabled && hasMaintenance(progress);
+  const active = isMaintenanceActive(progress);
   const insets = useSafeAreaInsets();
   const floating = useIsFloatingHeader();
   const showTopBorder = topBorder ?? floating;
@@ -251,6 +280,20 @@ export function MaintenancePhoneBar({ topBorder }: { topBorder?: boolean } = {})
           <Text style={styles.phoneDetail} numberOfLines={1}>
             {line.detail}
           </Text>
+          {active ? (
+            <View
+              style={styles.phoneSpinner}
+              aria-hidden
+              importantForAccessibility="no-hide-descendants"
+              testID="phone-maintenance-spinner"
+            >
+              <ThemedSpinner
+                size={PHONE_SPINNER_SIZE}
+                prominent
+                uniProps={line.overdue ? warningIconColor : phoneIconColor}
+              />
+            </View>
+          ) : null}
         </View>
       </PressHighlight>
     </View>
@@ -324,6 +367,7 @@ const styles = StyleSheet.create((theme) => ({
     minHeight: 48,
   },
   copy: { flex: 1, minWidth: 0 },
+  spinner: { flexShrink: 0, alignItems: "center", justifyContent: "center" },
   title: { fontSize: theme.fontSize.sm, lineHeight: 16, color: theme.colors.foreground },
   description: { fontSize: theme.fontSize.sm, lineHeight: 16, color: theme.colors.foregroundMuted },
   pressed: { backgroundColor: theme.colors.surface2 },
@@ -365,6 +409,12 @@ const styles = StyleSheet.create((theme) => ({
     fontSize: theme.fontSize.sm,
     fontWeight: theme.fontWeight.normal,
     color: theme.colors.foregroundMuted,
+  },
+  phoneSpinner: {
+    marginLeft: "auto",
+    flexShrink: 0,
+    alignItems: "center",
+    justifyContent: "center",
   },
   detail: { gap: theme.spacing[2], paddingTop: theme.spacing[1] },
   detailOperation: { gap: 2 },

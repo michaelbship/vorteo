@@ -84,6 +84,9 @@ it("serves populated projects, workspaces, checklists and timelines through the 
       question.recommendedDefault,
     );
     expect(answered.find((entry) => entry.id === question.id)?.status).toBe("answered");
+    const [secondQuestion] = asking[1].agent.questions!;
+    const afterDismiss = await client.dismissAgentQuestion(asking[1].agent.id, secondQuestion.id);
+    expect(afterDismiss.find((entry) => entry.id === secondQuestion.id)).toBeUndefined();
   } finally {
     await client.close();
   }

@@ -254,8 +254,15 @@ const ThemedArrowRight = withUnistyles(ArrowRight);
 // Calm like the Pinned and Factory glyphs below it.
 const factoryIcon = <SidebarFactoryIcon calm cssHover />;
 const styles = StyleSheet.create((theme) => ({
-  // A column on the folder row's rails; it grows with its lines instead of centering one.
-  summary: { flexDirection: "column", alignItems: "stretch", gap: theme.spacing[0.5] },
+  // A column on the folder row's rails; overrides density's zero vertical padding so the top and
+  // bottom lines keep symmetric breathing room inside the hover/selected pill.
+  summary: {
+    flexDirection: "column",
+    alignItems: "stretch",
+    gap: theme.spacing[0.5],
+    paddingTop: theme.spacing[2],
+    paddingBottom: theme.spacing[2],
+  },
   hoverable: hoverStyle({ backgroundColor: theme.colors.surfaceSidebarHover }),
   selected: {
     backgroundColor: theme.colors.surfaceSidebarSelected,

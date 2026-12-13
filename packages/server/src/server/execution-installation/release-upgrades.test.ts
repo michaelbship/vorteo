@@ -1,4 +1,6 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { ReleaseUpdates } from "./release-updates.js";
+import { createInstallationSnapshots } from "./snapshots.js";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, test } from "vitest";
@@ -59,6 +61,10 @@ function fakePorts(changes: Partial<UpgradePorts> = {}) {
       calls.push("host-build");
     },
     hostBuild: () => ({ status: "succeeded", detail: "Built" }),
+    devOnline: async () => true,
+    snapshotBeforeDev: async () => {
+      calls.push("dev-snapshot");
+    },
     busy: async () => null,
     resolveRelease: async () => RELEASE_COMMIT,
     snapshot: async () => {
@@ -150,6 +156,242 @@ function statuses(upgrades: InstallationUpgrades) {
   return { status: upgrade.status, steps: upgrade.steps.map((step) => step.status) };
 }
 
+test("finishes offline, then catches Dev up once after reconnect and idle across coordinator restarts", async () => {
+  let online = false;
+  let working = true;
+  let installed = INSTALLED_COMMIT;
+  const fake = fakePorts({
+    directHost: true,
+    directHostBuild: true,
+    currentCommit: () => installed,
+    devOnline: async () => online,
+    busy: async (target) => (target === "container-daemon" && working ? "busy" : null),
+  });
+  const upgrades = new InstallationUpgrades(journal, fake.ports);
+  await approved(upgrades);
+  fake.finishHost("succeeded");
+  for (let i = 0; i < 4; i++) await upgrades.drain();
+  fake.reportCoordinator("succeeded");
+  installed = RELEASE_COMMIT;
+  await upgrades.drain();
+  expect(statuses(upgrades)).toEqual({
+    status: "succeeded",
+    steps: ["succeeded", "succeeded", "succeeded", "succeeded", "skipped"],
+  });
+  expect(upgrades.dispatching()).toBe(false);
+  const resumed = new InstallationUpgrades(journal, fake.ports);
+  await resumed.drain();
+  online = true;
+  await new InstallationUpgrades(journal, fake.ports).drain();
+  expect(fake.calls.some((call) => call.startsWith("dev-"))).toBe(false);
+  working = false;
+  installed = INSTALLED_COMMIT;
+  await new InstallationUpgrades(journal, fake.ports).drain();
+  expect(fake.calls).not.toContain("dev-snapshot");
+  installed = RELEASE_COMMIT;
+  const ready = new InstallationUpgrades(journal, fake.ports);
+  await ready.drain();
+  await new InstallationUpgrades(journal, fake.ports).drain();
+  expect(statuses(ready).steps.at(-1)).toBe("succeeded");
+  expect(fake.calls.find((call) => call.startsWith("dev-"))).toBe("dev-snapshot");
+  expect(fake.calls.filter((call) => call === "host-request")).toHaveLength(1);
+  expect(fake.calls.filter((call) => call === "dev-verify")).toHaveLength(1);
+});
+
+test("releases an existing Dev wait after disconnection without a replacement", async () => {
+  const fake = fakePorts({
+    busy: async (target) => (target === "container-daemon" ? "unknown" : null),
+  });
+  const upgrades = new InstallationUpgrades(journal, fake.ports);
+  const pending = await upgrades.request("release-26.10.3000");
+  upgrades.decide(pending.id, pending.revision, "approve-after-work");
+  fake.finishHost("succeeded");
+  await upgrades.drain();
+  fake.reportCoordinator("succeeded");
+  await upgrades.drain();
+  await upgrades.drain();
+  expect(statuses(upgrades).steps.at(-1)).toBe("running");
+  const restarted = new InstallationUpgrades(journal, {
+    ...fake.ports,
+    devOnline: async () => false,
+  });
+  await restarted.drain();
+  expect(statuses(restarted).status).toBe("succeeded");
+  expect(statuses(restarted).steps.at(-1)).toBe("skipped");
+  expect(fake.calls).not.toContain("dev-replace sha256:new");
+});
+
+async function deferredUpgrade() {
+  const fake = fakePorts({ devOnline: async () => false });
+  const upgrades = new InstallationUpgrades(journal, fake.ports);
+  const job = await approved(upgrades);
+  fake.finishHost("succeeded");
+  await upgrades.drain();
+  fake.reportCoordinator("succeeded");
+  await upgrades.drain();
+  await upgrades.drain();
+  expect(statuses(upgrades).steps.at(-1)).toBe("skipped");
+  fake.ports.devOnline = async () => true;
+  fake.ports.currentCommit = () => RELEASE_COMMIT;
+  return { ...fake, upgrades, id: job.id };
+}
+
+test("retries deferred Dev after a concurrent snapshot finishes", async () => {
+  const { ports, calls, upgrades } = await deferredUpgrade();
+  // Keep the owner's capture inside the snapshot lock until the first drain returns.
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const service = createInstallationSnapshots({
+    root: path.join(directory, "snapshots"),
+    sources: () => [
+      { type: "docker", kind: "dev-home", docker: "/unused", container: "dev", path: "/home" },
+    ],
+    ports: {
+      now: ports.now,
+      exportDocker: async (_source, file) => {
+        entered.resolve();
+        await release.promise;
+        writeFileSync(file, "fixture");
+      },
+      importDocker: async () => undefined,
+    },
+  });
+  ports.snapshotBeforeDev = async () => {
+    await service.take({ reason: "upgrade" });
+  };
+  const first = service.take({ reason: "owner" });
+  try {
+    await Promise.race([entered.promise, first]);
+    await upgrades.drain();
+    expect(calls).not.toContain("dev-build");
+    expect(upgrades.active()?.status).toBe("running");
+  } finally {
+    release.resolve();
+    await first;
+  }
+  const recovered = new InstallationUpgrades(journal, ports);
+  await recovered.drain();
+  await new InstallationUpgrades(journal, ports).drain();
+  expect(calls.filter((call) => call === "dev-build")).toHaveLength(1);
+  expect(statuses(recovered).steps.at(-1)).toBe("succeeded");
+  expect(calls.filter((call) => call === "dev-verify")).toHaveLength(1);
+});
+
+async function deferredWithRejections() {
+  const fake = await deferredUpgrade();
+  const { ports, upgrades } = fake;
+  ports.resolveRelease = async () => "c".repeat(40);
+  for (let i = 0; i < 21; i++) {
+    const offer = await upgrades.request("release-26.10.3001");
+    upgrades.decide(offer.id, offer.revision, "reject");
+  }
+  let probes = 0;
+  ports.busy = async () => (++probes === 2 ? "busy" : null);
+  expect(journal.read()).toHaveLength(20);
+  return fake;
+}
+
+test("keeps an expired catch-up retry across pruning and restart", async () => {
+  const { ports, calls, upgrades, id, advanceClock } = await deferredWithRejections();
+  // Keep all requests in memory until expiry. Reloading earlier masks eviction.
+  await upgrades.drain();
+  expect(upgrades.active()?.safeWait?.step).toBe("dev");
+  advanceClock(25 * 3600000);
+  await upgrades.drain();
+  expect(upgrades.active()).toBeNull();
+  expect(journal.read()).toHaveLength(20);
+  const recovered = new InstallationUpgrades(journal, ports);
+  const failed = recovered.list().find((job) => job.id === id);
+  expect(failed?.status).toBe("failed");
+  recovered.decide(id, failed!.revision, "retry-wait");
+  await recovered.drain();
+  await new InstallationUpgrades(journal, ports).drain();
+  expect(calls.filter((call) => call.startsWith("dev-replace"))).toHaveLength(1);
+  expect(calls.filter((call) => call === "dev-verify")).toHaveLength(1);
+});
+
+test("retains deferred and running Dev across twenty later rejected requests and reloads", async () => {
+  const { ports, calls, id } = await deferredWithRejections();
+  const resumed = new InstallationUpgrades(journal, ports);
+  await resumed.drain();
+  expect(resumed.active()?.id).toBe(id);
+  const ready = new InstallationUpgrades(journal, ports);
+  await ready.drain();
+  expect(
+    ready
+      .list()
+      .find((item) => item.id === id)
+      ?.steps.at(-1)?.status,
+  ).toBe("succeeded");
+  expect(calls.filter((call) => call === "dev-verify")).toHaveLength(1);
+});
+
+test.each(["image", "release"] as const)(
+  "does not swap a stale %s after waiting for idle",
+  async (mode) => {
+    const { ports, calls, upgrades } = await deferredUpgrade();
+    ports.prepareDev = async () => mode;
+    let probes = 0;
+    ports.busy = async () => {
+      if (++probes === 2) return "busy";
+      if (probes === 3) ports.currentCommit = () => INSTALLED_COMMIT;
+      return null;
+    };
+    await upgrades.drain();
+    expect(upgrades.active()?.status).toBe("running");
+    const resumed = new InstallationUpgrades(journal, ports);
+    await resumed.drain();
+    expect(
+      calls.some((call) => call.startsWith("dev-replace") || call.startsWith("dev-select")),
+    ).toBe(false);
+    expect(statuses(resumed).steps.at(-1)).toBe("skipped");
+  },
+);
+
+test.each(["snapshot", "idle"] as const)(
+  "retries after an unreadable Host revision following the %s check",
+  async (phase) => {
+    const { ports, calls, upgrades } = await deferredUpgrade();
+    let readable = true;
+    let probes = 0;
+    ports.currentCommit = () => (readable ? RELEASE_COMMIT : null);
+    ports.prepareDev = async () => (phase === "snapshot" ? "image" : "release");
+    ports.snapshotBeforeDev = async () => {
+      calls.push("dev-snapshot");
+      if (phase === "snapshot") readable = false;
+    };
+    ports.busy = async () => {
+      if (++probes === 2 && phase === "idle") readable = false;
+      return null;
+    };
+    await upgrades.drain();
+    const resumed = new InstallationUpgrades(journal, ports);
+    await resumed.drain();
+    expect(resumed.active()?.status).toBe("running");
+    const swaps = () =>
+      calls.filter((call) => call.startsWith("dev-replace") || call.startsWith("dev-select"));
+    expect(swaps()).toHaveLength(0);
+    expect(calls).not.toContain("dev-verify");
+    readable = true;
+    await resumed.drain();
+    await resumed.drain();
+    expect(statuses(resumed).steps.at(-1)).toBe("succeeded");
+    expect(swaps()).toHaveLength(1);
+    expect(calls.filter((call) => call === "dev-verify")).toHaveLength(1);
+    expect(calls.filter((call) => call === "dev-snapshot")).toHaveLength(1);
+  },
+);
+
+test("abandons catch-up before building if the Host changes during the snapshot", async () => {
+  const { ports, calls, upgrades } = await deferredUpgrade();
+  ports.snapshotBeforeDev = async () => {
+    ports.currentCommit = () => INSTALLED_COMMIT;
+  };
+  await upgrades.drain();
+  expect(calls).not.toContain("dev-build");
+  expect(statuses(upgrades).steps.at(-1)).toBe("skipped");
+});
+
 test("keeps an installer-built Host job and requests it only once", async () => {
   // Installer-made Hosts return `installer-<upgrade id>`. The journal once refused that ID,
   // so every tick relaunched the Host build and the upgrade stayed running forever.
@@ -229,6 +471,99 @@ test("runs every step in order and records each one", async () => {
     steps: ["succeeded", "succeeded", "succeeded", "succeeded", "succeeded"],
   });
   expect(upgrades.list()[0].snapshotId).toBe("20261030T120000000Z");
+});
+
+async function pausedDev() {
+  const fake = fakePorts({ busy: async () => "agents working" });
+  const upgrades = new InstallationUpgrades(journal, fake.ports);
+  const pending = await upgrades.request("release-26.10.3000");
+  upgrades.decide(pending.id, pending.revision, "approve-after-work");
+  fake.finishHost("succeeded");
+  await upgrades.drain();
+  fake.reportCoordinator("succeeded");
+  await upgrades.drain();
+  await upgrades.drain();
+  fake.ports.currentCommit = () => RELEASE_COMMIT;
+  const job = upgrades.active()!;
+  expect(job.safeWait?.step).toBe("dev");
+  return { ...fake, upgrades, job };
+}
+
+test.each(["cancel-remaining", "defer-dev"] as const)(
+  "owner can %s only between safe polls",
+  async (action) => {
+    const { ports, upgrades, calls, job } = await pausedDev();
+    const poll = upgrades.drain();
+    expect(() => upgrades.decide(job.id, job.revision, action)).toThrow();
+    await poll;
+    const done = upgrades.decide(job.id, job.revision, action);
+    expect(done.steps.slice(0, 4)).toEqual(job.steps.slice(0, 4));
+    expect(done.status).toBe(action === "defer-dev" ? "succeeded" : "cancelled");
+    expect(done.safeWait).toBeUndefined();
+    expect(calls).not.toContain("dev-verify");
+    expect(() => upgrades.decide(job.id, job.revision, action)).toThrow();
+    ports.busy = async () => null;
+    await new InstallationUpgrades(journal, ports).drain();
+    expect(calls.filter((call) => call === "dev-verify")).toHaveLength(
+      action === "defer-dev" ? 1 : 0,
+    );
+  },
+);
+
+test("an expired Dev wait survives restart, releases the queue and retries only by owner decision", async () => {
+  const { ports, advanceClock, calls, job, upgrades } = await pausedDev();
+  ports.waitLimit = () => "1h";
+  advanceClock(59 * 60000);
+  await upgrades.drain();
+  expect(upgrades.active()?.revision).toBe(job.revision);
+  advanceClock(60000);
+  ports.busy = async () => null;
+  const resumed = new InstallationUpgrades(journal, ports);
+  const read = Promise.withResolvers<ReturnType<ReleaseUpdates["policy"]>>();
+  const updates = new ReleaseUpdates({ read: () => read.promise, write: async () => {} }, resumed, {
+    now: ports.now,
+    listReleases: async () => [],
+    installedVersion: () => null,
+  });
+  ports.waitLimit = () => updates.waitLimit();
+  const beforeLoad = [...calls];
+  const loading = updates.load();
+  await resumed.drain();
+  expect(resumed.active()?.revision).toBe(job.revision);
+  expect(calls).toEqual(beforeLoad);
+  read.resolve({ mode: "manual", channel: "stable", waitLimit: "1h" });
+  await loading;
+  await resumed.drain();
+  expect(resumed.active()).toBeNull();
+  expect(calls).not.toContain("dev-verify");
+  const expired = resumed.list()[0];
+  expect(expired.status).toBe("failed");
+  expect(expired.safeWait).toEqual(job.safeWait);
+  resumed.decide(job.id, expired.revision, "retry-wait");
+  await resumed.drain();
+  expect(calls.filter((call) => call === "host-request")).toHaveLength(1);
+  expect(calls.filter((call) => call === "dev-verify")).toHaveLength(1);
+});
+
+test("Host wait respects disabled expiry, refuses Dev deferral and requires new approval on retry", async () => {
+  const fake = fakePorts({ directHost: true, busy: async () => "busy", waitLimit: () => "off" });
+  const upgrades = new InstallationUpgrades(journal, fake.ports);
+  const request = await upgrades.request("release-26.10.3000");
+  upgrades.decide(request.id, request.revision, "approve-after-work");
+  await upgrades.drain();
+  fake.advanceClock(25 * 3600000);
+  await upgrades.drain();
+  const job = upgrades.active()!;
+  expect(job.safeWait?.step).toBe("host");
+  expect(() => upgrades.decide(job.id, job.revision, "defer-dev")).toThrow();
+  fake.ports.waitLimit = () => "24h";
+  await upgrades.drain();
+  const expired = upgrades.list()[0];
+  expect(expired.status).toBe("failed");
+  const retried = upgrades.decide(job.id, expired.revision, "retry-wait");
+  expect(retried).toMatchObject({ status: "pending", id: job.id });
+  expect(retried.revision).not.toBe(expired.revision);
+  expect(fake.calls).not.toContain("host-request");
 });
 
 test("after current work, the Dev step waits for Dev agents until the owner installs now", async () => {
@@ -508,6 +843,7 @@ test("a coordinator that restarted while Dev was recreated verifies before repla
       steps: record.steps.map((step, index) =>
         index === 4 ? { ...step, status: "running", detail: "" } : step,
       ),
+      deferredDev: "prepared",
       private: { ...record.private, devReplacing: true },
     },
   ]);
@@ -606,8 +942,52 @@ function fakeSourcePorts(
 
 const SOURCE_REQUEST = { commit: SOURCE_COMMIT, reason: "Hotfix", requestedBy: "Owner" };
 
+test("a rollback to the original Host cannot revive a superseded pre-Host wait", async () => {
+  let installed = INSTALLED_COMMIT;
+  const fake = fakeSourcePorts(
+    {},
+    {
+      currentCommit: () => installed,
+      directHost: true,
+      busy: async () => "busy",
+      coordinatorReplacement: "Already current",
+      hasContainer: false,
+    },
+  );
+  const sources = new SourceUpgrades(journal, fake.ports);
+  const first = await sources.request({ ...SOURCE_REQUEST, commit: RELEASE_COMMIT });
+  await sources.decide(first.id, first.revision, "approve-after-work");
+  await sources.drain();
+  fake.advanceClock(25 * 3600000);
+  await sources.drain();
+  const expired = sources.list()[0];
+  expect(expired.safeWait?.step).toBe("host");
+  fake.ports.busy = async () => null;
+  async function install(job: typeof first) {
+    await sources.decide(job.id, job.revision, "approve");
+    await sources.drain();
+    fake.finishHost("succeeded");
+    installed = job.sourceCommit;
+    await sources.drain();
+    expect(sources.list()[0].status).toBe("succeeded");
+  }
+  const next = await sources.request(SOURCE_REQUEST);
+  await install(next);
+  await install(await sources.requestRollback(next.id, "Owner"));
+  expect(installed).toBe(INSTALLED_COMMIT);
+  const recovered = new SourceUpgrades(journal, fake.ports);
+  await expect(recovered.decide(first.id, expired.revision, "retry-wait")).rejects.toThrow();
+  expect(recovered.active()).toBeNull();
+  expect(recovered.list()[0].rollbackOf).toBe(next.id);
+});
+
 test.each([
   { name: "a commit not on main", facts: { onMain: false }, refusal: "not on main" },
+  {
+    name: "lost installed code",
+    facts: { containsInstalled: false, preservationRefusal: "Lost app.ts" },
+    refusal: "Lost app.ts",
+  },
   { name: "a downgrade", facts: { containsInstalled: false }, refusal: "downgrade" },
   {
     name: "failed required checks",
@@ -855,6 +1235,27 @@ async function movedHost() {
   await sources.drain();
   return { fake, sources, upgrade: sources.list()[0] };
 }
+
+test("a tracked Host commit identifies the reviewed upgrade without changing its journal", async () => {
+  const { fake, sources, upgrade } = await movedHost();
+  const effective = "d".repeat(40);
+  fake.ports.currentCommit = () => effective;
+  fake.ports.effectiveCommit = (id) => (id === upgrade.id ? effective : null);
+  expect(sources.rollbackOffer().available).toBe(true);
+  expect(sources.list()[0]).toMatchObject({
+    sourceCommit: SOURCE_COMMIT,
+    effectiveCommit: effective,
+  });
+  expect(readFileSync(path.join(directory, "journal.json"), "utf8")).not.toContain(
+    "effectiveCommit",
+  );
+  fake.ports.installedReviewedCommit = (commit) => (commit === effective ? SOURCE_COMMIT : null);
+  await expect(sources.request(SOURCE_REQUEST)).rejects.toThrow(
+    "The Host already runs this commit.",
+  );
+  fake.ports.currentCommit = () => INSTALLED_COMMIT;
+  expect(sources.rollbackOffer().available).toBe(false);
+});
 
 test("the owner can roll the Host back for 24 hours, even after a later step failed", async () => {
   const { fake, sources, upgrade } = await movedHost();

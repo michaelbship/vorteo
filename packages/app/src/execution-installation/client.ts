@@ -1,4 +1,9 @@
 import {
+  DevEnvironmentStatusSchema,
+  type DevEnvironmentChange,
+  type DevEnvironmentStatus,
+} from "@getpaseo/protocol/dev-environment";
+import {
   CustomDomainStatusSchema,
   type CustomDomainStatus,
 } from "@getpaseo/protocol/custom-domain";
@@ -733,6 +738,19 @@ export class InstallationClient {
     }
   }
 
+  async devEnvironment(): Promise<DevEnvironmentStatus | null> {
+    try {
+      return DevEnvironmentStatusSchema.parse(await this.request("dev-environment/query", {}));
+    } catch (error) {
+      if (error instanceof InstallationRouteUnavailable) return null;
+      throw error;
+    }
+  }
+
+  async changeDevEnvironment(change: DevEnvironmentChange): Promise<DevEnvironmentStatus> {
+    return DevEnvironmentStatusSchema.parse(await this.request("dev-environment/change", change));
+  }
+
   private installationTypeSupported = false;
 
   /** Null on coordinators without installation types. */
@@ -1105,6 +1123,8 @@ export class InstallationClient {
       (path.startsWith("restarts") || path === "maintenance-services/query")
     )
       query = `${query}${query.includes("?") ? "&" : "?"}operationProgress=1`;
+    if (SERVICE_RECOVERY_LINK && path === "maintenance-services/query")
+      query = `${query}${query.includes("?") ? "&" : "?"}recoveryLink=1`;
     return this.ports.request(query, this.password, body);
   }
 }
@@ -1115,6 +1135,12 @@ export class InstallationClient {
 // older app's parse; older coordinators read flags by name and ignore this one. Remove the gate
 // once every published app includes the fields.
 export const OPERATION_PROGRESS = "OPERATION_PROGRESS_REPLY" in installationProtocol;
+
+// COMPAT(serviceRecoveryLink): added 2026-12-07. Asks for a failed service attempt's resolving
+// recovery only when this app's protocol exports SERVICE_RECOVERY_LINK_REPLY, which ships with
+// the strict view schema that defines `resolvedBy`; older coordinators ignore the flag. Remove
+// the gate once every published app includes the field.
+export const SERVICE_RECOVERY_LINK = "SERVICE_RECOVERY_LINK_REPLY" in installationProtocol;
 
 export async function requestInstallationOwner(
   path: string,

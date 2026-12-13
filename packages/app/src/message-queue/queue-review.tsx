@@ -58,7 +58,7 @@ export function ComposerQueuedNotice({ queuedAt }: { queuedAt: number | null }) 
   if (remaining <= 0) return null;
   return (
     <Text accessibilityRole="text" style={styles.queued} testID="composer-queued-notice">
-      {"✓ Queued. It sends when this turn finishes; see Queue above to edit it or send it now."}
+      {"✓ Queued. Open Queue above to review or edit your message."}
     </Text>
   );
 }

@@ -21,6 +21,8 @@ import { createInstallationServer } from "./server.js";
 import type { InstallationConfig } from "./config.js";
 import { publishInstalledMountTopology } from "./managed-mount-topology.js";
 import {
+  INSTALLED_LINEAGE_REF,
+  provideInstalledCommit,
   releaseIntegrationCommit,
   adoptionRequired,
   createDevTopologyDeadline,
@@ -333,6 +335,33 @@ test("source upgrade routes accept only the owner of a Stable installation", asy
     path.join(config.stateDir, "installation-type.json"),
     JSON.stringify({ version: 1, type: "lab", changedAt: "2026-11-07T12:00:00.000Z" }),
   );
+  const hostRelease = path.join(root, "releases", INSTALLED);
+  touch(path.join(hostRelease, ".installer-release.json"), JSON.stringify({ revision: INSTALLED }));
+  symlinkSync(hostRelease, config.deployment!.hostReleaseLink!);
+  const id = "00000000-0000-4000-8000-0000000000b1";
+  touch(
+    path.join(stateDir, "source-upgrades", "journal.json"),
+    JSON.stringify({
+      version: 1,
+      upgrades: [
+        {
+          id,
+          revision: id,
+          kind: "source-upgrade",
+          reason: "Hotfix",
+          requestedBy: "Owner",
+          lastRelease: null,
+          sourceCommit: INSTALLED,
+          previousCommit: null,
+          createdAt: new Date().toISOString(),
+          status: "succeeded",
+          detail: "Installed.",
+          steps: [{ name: "host", status: "succeeded", detail: "Installed." }],
+          private: { hostJobId: `installer-${id}` },
+        },
+      ],
+    }),
+  );
   const app = createInstallationServer(
     config,
     { restart: async () => Promise.reject(new Error("No daemon restart")) } as never,
@@ -374,7 +403,21 @@ test("source upgrade routes accept only the owner of a Stable installation", asy
     expect(JSON.stringify(await refused.json())).toContain("Stable installations");
     const status = await post("/query", "owner-pass", {});
     expect(status.status).toBe(200);
-    expect((await status.json()).upgrades).toEqual([]);
+    expect((await status.json()).upgrades).toHaveLength(1);
+    const get = async (route: string) => {
+      const response = await fetch(`http://127.0.0.1:${address.port}/api/installation/${route}`, {
+        headers: { authorization: "Bearer host-agent-key" },
+      });
+      expect(response.status).toBe(200);
+      return response.json();
+    };
+    expect(await get("update-status")).toMatchObject({
+      current: { sourceCommit: INSTALLED, reviewedCommit: INSTALLED },
+    });
+    expect(await get(`source-upgrades/${id}`)).toMatchObject({
+      sourceCommit: INSTALLED,
+      effectiveCommit: INSTALLED,
+    });
   } finally {
     await new Promise((resolve) => listener.close(resolve));
   }
@@ -535,3 +578,604 @@ for (const extra of [false, true]) {
     ).toMatch(/^[a-f0-9]{40}$/);
   });
 }
+
+test("release integration accepts source batches that differ from the release only in proven bookkeeping", async () => {
+  const source = path.join(root, "bookkeeping");
+  mkdirSync(source, { recursive: true });
+  const run = (args: string[]) =>
+    execFileSync("git", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+  const git = (args: string[]) => run(["-C", source, ...args]);
+  const json = (value: unknown) => JSON.stringify(value, null, 2) + "\n";
+  // The repository's release layout: a private root that pins its workspace as "*", a
+  // public workspace that pins the other at the root version, and a lockfile declaring
+  // the same dependencies plus one external package.
+  const manifests = (
+    version: string,
+    external: Record<string, string>,
+    options: {
+      reorderedLock?: boolean;
+      internalPin?: string;
+      workspaceVersion?: string;
+      lockedPin?: string;
+    } = {},
+  ) => {
+    const dependencies = { "@x/a": "*", ...external };
+    const internal = { "@x/a": options.internalPin ?? version };
+    const workspaceVersion = options.workspaceVersion ?? version;
+    const packages = {
+      "": { name: "paseo", version, workspaces: ["packages/a", "packages/b"], dependencies },
+      "packages/a": { name: "@x/a", version: workspaceVersion },
+      "packages/b": {
+        name: "@x/b",
+        version,
+        dependencies: { "@x/a": options.lockedPin ?? internal["@x/a"] },
+      },
+      ...Object.fromEntries(
+        Object.entries(external).map(([name, pin]) => [`node_modules/${name}`, { version: pin }]),
+      ),
+    };
+    const lock = options.reorderedLock
+      ? { version, lockfileVersion: 3, packages, name: "paseo", requires: true }
+      : { name: "paseo", version, lockfileVersion: 3, requires: true, packages };
+    const rootManifest = {
+      name: "paseo",
+      version,
+      private: true,
+      workspaces: ["packages/a", "packages/b"],
+    };
+    return {
+      "package.json": json({ ...rootManifest, dependencies }),
+      "packages/a/package.json": json({ name: "@x/a", version: workspaceVersion }),
+      "packages/b/package.json": json({ name: "@x/b", version, dependencies: internal }),
+      "package-lock.json": json(lock),
+    };
+  };
+  const commit = (message: string, files: Record<string, string | null>) => {
+    for (const [file, content] of Object.entries(files)) {
+      const target = path.join(source, file);
+      if (content === null) rmSync(target);
+      else touch(target, content);
+    }
+    git(["add", "-A"]);
+    git(["commit", "-qm", message]);
+    return git(["rev-parse", "HEAD"]);
+  };
+  git(["init", "-q"]);
+  git(["config", "user.name", "Test"]);
+  git(["config", "user.email", "test@example.com"]);
+  const history = "## 26.11.100 - 2026-11-01\n\n- Old\n";
+  const fragment = "### Fixes\n\n- Fix x\n\n## Maintenance review\n\nReviewed x.\n";
+  const initial = commit("initial", {
+    ...manifests("26.11.100", { ext: "1.0.0" }),
+    "VORTEO_CHANGELOG.md": `# Changes\n\n${history}`,
+    "docs/vorteo-customizations.md": "# Inventory\n\nBody\n",
+    "fixtures/demo/package.json": json({ name: "demo", version: "1.0.0" }),
+    "app.ts": "export const x = 1;\n",
+  });
+  // The Host installs a combined batch: a fix with its fragment, a new dependency, the
+  // coordinator's own changelog entry and a lockfile with reordered top-level keys.
+  const batch = {
+    ...manifests("26.11.100", { ext: "1.0.0", b: "2.0.0" }, { reorderedLock: true }),
+    "VORTEO_CHANGELOG.md": `# Changes\n\n## Unreleased - 2026-12-03\n\n### Maintenance\n\n- Combine 1 source contributions; retain their release notes below\n\n${history}`,
+    "changes/2026-12-03-fix-x.md": fragment,
+    "app.ts": "export const x = 2;\n",
+  };
+  const installed = commit("Combine reviewed source contributions", batch);
+  // Main receives the same work as a pull request, then release preparation folds the
+  // fragment into the changelog and inventory and bumps every version.
+  git(["checkout", "-q", "--detach", initial]);
+  commit("Pull request", {
+    ...batch,
+    ...manifests("26.11.100", { ext: "1.0.0", b: "2.0.0" }),
+    "VORTEO_CHANGELOG.md": `# Changes\n\n${history}`,
+  });
+  const prepared = {
+    ...manifests("26.12.700", { ext: "1.0.0", b: "2.0.0" }),
+    "VORTEO_CHANGELOG.md": `# Changes\n\n## 26.12.700 - 2026-12-07\n\n### Fixes\n\n- Fix x\n\n${history}`,
+    "docs/vorteo-customizations.md":
+      "# Inventory\n\nMaintenance review (2026-12-03): Reviewed x.\n\nBody\n",
+    "changes/2026-12-03-fix-x.md": null,
+  };
+  const release = commit("Prepare release 26.12.700", prepared);
+  const integrate = (base: string, target = release) =>
+    releaseIntegrationCommit(source, base, target, async (args) => run(args));
+  const staged = await integrate(installed);
+  expect(git(["rev-parse", `${staged}^{tree}`])).toBe(git(["rev-parse", `${release}^{tree}`]));
+  expect(git(["rev-parse", `${staged}^1`, `${staged}^2`]).split("\n")).toEqual([
+    installed,
+    release,
+  ]);
+
+  // Each installed change the release would drop is refused, naming the path.
+  const refusals: {
+    name: string;
+    installed: Record<string, string>;
+    release?: Record<string, string>;
+    path: string;
+  }[] = [
+    { name: "conflicting code", installed: { "app.ts": "export const x = 3;\n" }, path: "app.ts" },
+    {
+      name: "a dependency the release lacks",
+      installed: manifests(
+        "26.11.100",
+        { ext: "1.0.0", b: "2.0.0", c: "3.0.0" },
+        { reorderedLock: true },
+      ),
+      path: "package-lock.json",
+    },
+    {
+      // Version masking once equated these two external pins.
+      name: "an external pin equal to a version",
+      installed: manifests("26.11.100", { ext: "26.11.100", b: "2.0.0" }, { reorderedLock: true }),
+      release: manifests("26.12.700", { ext: "26.12.700", b: "2.0.0" }),
+      path: "package.json",
+    },
+    {
+      name: "a custom internal range",
+      installed: manifests("26.11.100", { ext: "1.0.0", b: "2.0.0" }, { internalPin: "^26.0.0" }),
+      path: "packages/b/package.json",
+    },
+    {
+      name: "a workspace version that differs from the root",
+      installed: manifests(
+        "26.11.100",
+        { ext: "1.0.0", b: "2.0.0" },
+        { workspaceVersion: "9.9.9" },
+      ),
+      path: "packages/a/package.json",
+    },
+    {
+      name: "a lock declaration that differs from its manifest",
+      installed: manifests("26.11.100", { ext: "1.0.0", b: "2.0.0" }, { lockedPin: "^26.0.0" }),
+      path: "package-lock.json",
+    },
+    {
+      // Parsing would hide this; only canonical manifests are compared.
+      name: "a text-only manifest edit",
+      installed: {
+        "packages/a/package.json": JSON.stringify({ name: "@x/a", version: "26.11.100" }) + "\n",
+      },
+      path: "packages/a/package.json",
+    },
+    {
+      // Node reads export conditions in order, so the release's order would drop one.
+      name: "a nested key order the release changes",
+      installed: {
+        "packages/a/package.json": json({
+          name: "@x/a",
+          version: "26.11.100",
+          exports: { ".": { require: "./r.js", default: "./d.js" } },
+        }),
+      },
+      release: {
+        "packages/a/package.json": json({
+          name: "@x/a",
+          version: "26.12.700",
+          exports: { ".": { default: "./d.js", require: "./r.js" } },
+        }),
+      },
+      path: "packages/a/package.json",
+    },
+    {
+      // "- Fix" is only a substring of the release's "- Fix x".
+      name: "a fragment matched only by a substring",
+      installed: {
+        "changes/2026-12-03-fix.md": "### Fixes\n\n- Fix\n\n## Maintenance review\n\nReviewed x.\n",
+      },
+      path: "changes/2026-12-03-fix.md",
+    },
+    {
+      // The release files "- Fix x" under Fixes, not the installed fragment's Security.
+      name: "a fragment filed under another category",
+      installed: {
+        "changes/2026-12-03-fix-x.md": fragment.replace("### Fixes", "### Security"),
+      },
+      path: "changes/2026-12-03-fix-x.md",
+    },
+    {
+      name: "a whitespace-only changelog edit",
+      installed: {
+        "VORTEO_CHANGELOG.md": batch["VORTEO_CHANGELOG.md"].replace("\n\n- Old", "\n\n\n- Old"),
+      },
+      path: "VORTEO_CHANGELOG.md",
+    },
+    {
+      name: "a manifest outside the workspaces",
+      installed: { "fixtures/demo/package.json": json({ name: "demo", version: "2.0.0" }) },
+      path: "fixtures/demo/package.json",
+    },
+    {
+      name: "an unconsumed fragment",
+      installed: { "changes/2026-12-04-other.md": "- Other\n\n## Maintenance review\n\nOther.\n" },
+      path: "changes/2026-12-04-other.md",
+    },
+    {
+      name: "a changelog entry the release lacks",
+      installed: {
+        "VORTEO_CHANGELOG.md": `${batch["VORTEO_CHANGELOG.md"].replace("## Unreleased", "## Unreleased - 2026-12-04\n\n- Hand note\n\n## Unreleased")}`,
+      },
+      path: "VORTEO_CHANGELOG.md",
+    },
+  ];
+  for (const refusal of refusals) {
+    git(["checkout", "-q", "--detach", installed]);
+    const diverged = commit(refusal.name, refusal.installed);
+    let target = release;
+    if (refusal.release) {
+      git(["checkout", "-q", "--detach", release]);
+      target = commit(`${refusal.name} in the release`, refusal.release);
+    }
+    await expect(integrate(diverged, target), refusal.name).rejects.toThrow(refusal.path);
+  }
+});
+
+test.each(["direct", "tracked"])(
+  "source upgrade preserves installed changes on a %s Host",
+  async (layout) => {
+    const installation = installerInstallation();
+    const { config } = installation;
+    const source = config.deployment!.sourceDirectory;
+    const remote = path.join(root, "public");
+    const updates = path.join(root, "updates");
+    const git = (args: string[]) =>
+      execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.com", ...args], {
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "pipe"],
+      }).trim();
+    git(["init", "-qb", "main", remote]);
+    const commit = (repo: string, title: string) => {
+      git(["-C", repo, "add", "."]);
+      git(["-C", repo, "commit", "-qm", title]);
+      return git(["-C", repo, "rev-parse", "HEAD"]);
+    };
+    const release = "release-26.11.3001";
+    touch(
+      path.join(remote, ".github/rulesets/main.json"),
+      JSON.stringify({
+        rules: [
+          {
+            type: "required_status_checks",
+            parameters: { required_status_checks: [{ context: "changes", integration_id: 1 }] },
+          },
+        ],
+      }),
+    );
+    const history = "# Changes\n\n## 26.11.3001 - 2026-11-30\n\n- Initial release\n";
+    touch(path.join(remote, "VORTEO_CHANGELOG.md"), history);
+    const lock = {
+      name: "paseo",
+      version: "26.11.3001",
+      lockfileVersion: 3,
+      packages: { "": { name: "paseo", version: "26.11.3001" } },
+    };
+    touch(
+      path.join(remote, "package.json"),
+      JSON.stringify({ name: "paseo", version: lock.version, workspaces: [] }, null, 2),
+    );
+    touch(path.join(remote, "package-lock.json"), JSON.stringify(lock, null, 2));
+    const initial = commit(remote, "initial");
+    git(["-C", remote, "tag", release]);
+    git(["clone", "-q", remote, updates]);
+    touch(path.join(remote, "app.ts"), "export const ready = true;\n");
+    const reviewed = commit(remote, "prepared main");
+    git(["clone", "-q", "--no-local", remote, source]);
+    let running = initial;
+    const setDirect = (sha: string) => {
+      const dir = path.join(root, "releases", sha);
+      touch(path.join(dir, ".installer-release.json"), JSON.stringify({ revision: sha }));
+      const link = config.deployment!.hostReleaseLink!;
+      rmSync(link, { force: true });
+      symlinkSync(dir, link);
+    };
+    if (layout === "tracked") {
+      touch(path.join(updates, "app.ts"), "export const ready = true;\n");
+      touch(
+        path.join(updates, "VORTEO_CHANGELOG.md"),
+        history.replace(
+          "## 26.",
+          "## Unreleased - 2026-12-03\n\n### Maintenance\n\n- Combine 1 source contributions; retain their release notes below\n\n## 26.",
+        ),
+      );
+      touch(
+        path.join(updates, "package-lock.json"),
+        JSON.stringify(
+          {
+            packages: lock.packages,
+            ...Object.fromEntries(Object.entries(lock).filter(([k]) => k !== "packages")),
+          },
+          null,
+          2,
+        ),
+      );
+      const contribution = commit(updates, "reviewed contribution");
+      running = git([
+        "-C",
+        updates,
+        "commit-tree",
+        contribution + "^{tree}",
+        "-p",
+        initial,
+        "-p",
+        contribution,
+        "-m",
+        "Combine installed batch",
+      ]);
+      git(["-C", updates, "checkout", "-q", "--detach", running]);
+      git(["-C", updates, "update-ref", `refs/vorteo-publications/${running}`, running]);
+      expect(() => git(["-C", source, "cat-file", "-e", running])).toThrow();
+      config.sourceUpdates = {
+        sourceRepository: updates,
+        releaseRoot: root,
+        currentReleaseLink: path.join(root, "current"),
+        webDirectory: root,
+        toolingDirectory: root,
+        integrationRef: "refs/heads/integration",
+      };
+    } else setDirect(initial);
+    const jobs: RestartJob[] = [];
+    const staged = vi.fn();
+    const makeRuntime = () =>
+      createReleaseUpgradeRuntime({
+        config,
+        configFile: installation.configFile,
+        entrypoint: path.join(installation.release, COORDINATOR),
+        logger: createTestLogger(),
+        run: async (command, args) => {
+          if (command !== "git") throw new Error("Unexpected command " + command);
+          return git(args.map((arg) => (arg.startsWith("https://") ? remote : arg)));
+        },
+        restarts: {
+          list: () => jobs,
+          request: (input: { reason: string }, _actor: string, update: RestartJob["update"]) => {
+            const job = { ...hostUpdate("tracked", "succeeded"), reason: input.reason, update };
+            jobs.push(job);
+            return job;
+          },
+          decide: () => {},
+        } as unknown as InstallationRestarts,
+        hostUpdates: {
+          source: () => ({ baseCommit: running }),
+          stage: staged,
+        } as unknown as NonNullable<
+          Parameters<typeof createReleaseUpgradeRuntime>[0]["hostUpdates"]
+        >,
+      });
+    const rt = makeRuntime();
+    const sources = rt.sourceUpgrades!;
+    const ports = sources["ports"];
+    const checks = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      Response.json({
+        total_count: 1,
+        check_runs: [
+          { id: 1, name: "changes", status: "completed", conclusion: "success", app: { id: 1 } },
+        ],
+      }),
+    );
+    try {
+      const job = await sources.request({
+        commit: reviewed,
+        reason: "Pre-tag acceptance",
+        requestedBy: "Owner",
+      });
+      await ports.fetchRelease(job);
+      const offMain = git([
+        "-C",
+        source,
+        "commit-tree",
+        reviewed + "^{tree}",
+        "-p",
+        reviewed,
+        "-m",
+        "not main",
+      ]);
+      expect((await ports.inspectSource(offMain, running)).onMain).toBe(false);
+      await expect(ports.fetchRelease({ ...job, sourceCommit: offMain })).rejects.toThrow(
+        "no longer on main",
+      );
+      if (layout === "tracked") {
+        const installed = running;
+        touch(path.join(updates, "lost.ts"), "installed only\n");
+        running = commit(updates, "installed only");
+        git(["-C", updates, "update-ref", `refs/vorteo-publications/${running}`, running]);
+        expect((await ports.inspectSource(reviewed, running)).preservationRefusal).toContain(
+          "lost.ts",
+        );
+        await expect(ports.fetchRelease({ ...job, previousCommit: running })).rejects.toThrow(
+          "lost.ts",
+        );
+        await expect(ports.requestHostUpdate(job)).rejects.toThrow("lost.ts");
+        const missing = "f".repeat(40);
+        const refusal = (await ports.inspectSource(reviewed, missing)).preservationRefusal;
+        expect(refusal).toContain("couldn't find remote ref");
+        await expect(ports.fetchRelease({ ...job, previousCommit: missing })).rejects.toThrow(
+          refusal!,
+        );
+        running = installed;
+        await ports.requestHostUpdate(job);
+        expect(staged).toHaveBeenCalledOnce();
+        const bundle = path.join(root, "received.bundle");
+        writeFileSync(bundle, staged.mock.calls[0][1]);
+        git(["-C", updates, "fetch", bundle, config.sourceUpdates!.integrationRef]);
+        running = git(["-C", updates, "rev-parse", "FETCH_HEAD"]);
+        expect(running).toBe(jobs[0].update!.sourceCommit);
+        expect(git(["-C", updates, "rev-parse", running + "^{tree}"])).toBe(
+          git(["-C", source, "rev-parse", reviewed + "^{tree}"]),
+        );
+        expect(running).not.toBe(reviewed);
+      } else {
+        running = reviewed;
+        setDirect(running);
+      }
+      // Resume from the receipts a completed Host installation and upgrade leave.
+      const file = path.join(config.stateDir, "source-upgrades", "journal.json");
+      const journal = JSON.parse(readFileSync(file, "utf8"));
+      journal.upgrades[0].status = "succeeded";
+      if (layout === "direct") journal.upgrades[0].private.hostJobId = `installer-${job.id}`;
+      for (const step of journal.upgrades[0].steps)
+        Object.assign(step, { status: "succeeded", finishedAt: new Date().toISOString() });
+      touch(file, JSON.stringify(journal));
+      const resumed = makeRuntime();
+      expect(resumed.upgradeStatus().current).toMatchObject({
+        sourceCommit: running,
+        reviewedCommit: reviewed,
+        aheadOf: release,
+      });
+      expect(resumed.sourceUpgradeStatus().current).toMatchObject({
+        sourceCommit: running,
+        reviewedCommit: reviewed,
+        lastRelease: release,
+        ahead: true,
+      });
+      expect(resumed.sourceUpgrades!.list()[0]).toMatchObject({
+        sourceCommit: reviewed,
+        effectiveCommit: running,
+      });
+      await expect(
+        resumed.sourceUpgrades!.request({
+          commit: reviewed,
+          reason: "repeat",
+          requestedBy: "Owner",
+        }),
+      ).rejects.toThrow("already runs");
+      expect(resumed.sourceUpgrades!.rollbackOffer().available).toBe(layout === "direct");
+
+      const [record] = journal.upgrades;
+      record.status = "failed";
+      record.steps.find((step: { name: string }) => step.name === "dev").status = "failed";
+      touch(file, JSON.stringify(journal));
+      const failed = makeRuntime();
+      expect(failed.sourceUpgradeStatus().current).toMatchObject({
+        sourceCommit: running,
+        reviewedCommit: reviewed,
+        lastRelease: release,
+        ahead: true,
+      });
+      expect(failed.upgradeStatus().current).toMatchObject({
+        reviewedCommit: reviewed,
+        aheadOf: release,
+      });
+      await expect(
+        failed.sourceUpgrades!.request({
+          commit: reviewed,
+          reason: "repeat",
+          requestedBy: "Owner",
+        }),
+      ).rejects.toThrow("already runs");
+      expect(failed.sourceUpgrades!.rollbackOffer()).toMatchObject({
+        upgradeId: job.id,
+        commit: job.previousCommit,
+        available: layout === "direct",
+      });
+
+      if (layout === "direct") {
+        setDirect(initial);
+        const rollbackId = "00000000-0000-4000-8000-0000000000c1";
+        journal.upgrades.push({
+          ...record,
+          id: rollbackId,
+          status: "succeeded",
+          rollbackOf: job.id,
+          sourceCommit: initial,
+          previousCommit: reviewed,
+          private: { hostJobId: `installer-${rollbackId}` },
+          steps: record.steps.map((step: object) => ({ ...step, status: "succeeded" })),
+        });
+        touch(file, JSON.stringify(journal));
+        const restored = makeRuntime();
+        expect(restored.sourceUpgradeStatus().current).toEqual({
+          sourceCommit: initial,
+          lastRelease: null,
+          ahead: false,
+        });
+        expect(restored.upgradeStatus().current).toEqual({ sourceCommit: initial, release: null });
+
+        const priorId = "00000000-0000-4000-8000-0000000000c2";
+        journal.upgrades.unshift({
+          ...record,
+          id: priorId,
+          status: "succeeded",
+          sourceCommit: initial,
+          previousCommit: null,
+          lastRelease: "release-26.10.3000",
+          private: { hostJobId: `installer-${priorId}` },
+          steps: journal.upgrades[1].steps,
+        });
+        touch(file, JSON.stringify(journal));
+        const known = makeRuntime();
+        expect(known.sourceUpgradeStatus().current).toEqual({
+          sourceCommit: initial,
+          reviewedCommit: initial,
+          lastRelease: "release-26.10.3000",
+          ahead: true,
+        });
+        expect(known.upgradeStatus().current).toEqual({
+          sourceCommit: initial,
+          reviewedCommit: initial,
+          release: null,
+          aheadOf: "release-26.10.3000",
+        });
+      }
+    } finally {
+      checks.mockRestore();
+    }
+  },
+  30000,
+);
+
+test("a release check finds the installed commit in the source-update repository", async () => {
+  const run = (args: string[]) =>
+    execFileSync("git", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+  const git = async (args: string[]) => run(args);
+  // Source updates build the installed commit in the source-update repository; the release
+  // checkout fetches only tags, so it never sees that commit (job 05df1e0c on M2).
+  const updates = path.join(root, "updates");
+  mkdirSync(updates);
+  run(["-C", updates, "init", "-q"]);
+  run(["-C", updates, "config", "user.name", "Test"]);
+  run(["-C", updates, "config", "user.email", "test@example.com"]);
+  touch(path.join(updates, "app.ts"), "1\n");
+  run(["-C", updates, "add", "-A"]);
+  run(["-C", updates, "commit", "-qm", "initial"]);
+  const initial = run(["-C", updates, "rev-parse", "HEAD"]);
+  touch(path.join(updates, "app.ts"), "2\n");
+  run(["-C", updates, "commit", "-qam", "fix"]);
+  const fix = run(["-C", updates, "rev-parse", "HEAD"]);
+  const tree = run(["-C", updates, "rev-parse", "HEAD^{tree}"]);
+  const installed = run([
+    "-C",
+    updates,
+    "commit-tree",
+    tree,
+    "-p",
+    initial,
+    "-p",
+    fix,
+    "-m",
+    "Combine",
+  ]);
+  run(["-C", updates, "update-ref", `refs/vorteo-publications/${installed}`, installed]);
+  const source = path.join(root, "source");
+  run(["clone", "-q", "--bare", "--no-local", updates, source]);
+  // CI runners have no global Git identity.
+  run(["-C", source, "config", "user.name", "Test"]);
+  run(["-C", source, "config", "user.email", "test@example.com"]);
+  const release = run(["-C", source, "commit-tree", tree, "-p", fix, "-m", "release"]);
+  await expect(releaseIntegrationCommit(source, installed, release, git)).rejects.toThrow(
+    `The installed Host commit ${installed} is not in ${source}`,
+  );
+
+  await provideInstalledCommit(source, installed, updates, git);
+  expect(run(["-C", source, "rev-parse", INSTALLED_LINEAGE_REF])).toBe(installed);
+  const staged = await releaseIntegrationCommit(source, installed, release, git);
+  expect(run(["-C", source, "rev-parse", `${staged}^{tree}`])).toBe(tree);
+
+  // Without either ref there, it refuses and keeps each of Git's errors.
+  const fresh = path.join(root, "fresh");
+  run(["clone", "-q", "--bare", "--no-local", updates, fresh]);
+  run(["-C", updates, "update-ref", "-d", `refs/vorteo-publications/${installed}`]);
+  await expect(provideInstalledCommit(fresh, installed, updates, git)).rejects.toThrow(
+    /refs\/vorteo-publications\/.*couldn't find remote ref.*refs\/vorteo-updates\/approved/,
+  );
+  // A refused fetch leaves no ref behind that names anything but the installed commit.
+  expect(run(["-C", fresh, "for-each-ref", "refs/vorteo-installed/"])).toBe("");
+});

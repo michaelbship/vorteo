@@ -342,6 +342,16 @@ The daemon accepts answers only from sessions whose hello declared `mobile` or `
 
 Daemons that validate typed questions also advertise `features.agentQuestionInputs`. Questions gain optional `input`, `recommendedOptionIds`, `answerOptionIds`, `answerNote` and `answerSource` fields, and the answer request gains optional `optionIds`, `note` and `source`. `recommendedDefault` and `answer` stay required strings, so an older client shows a typed question as free text and can still answer it in text, which the daemon accepts. The client sends the new answer fields only when the daemon advertises the capability; an older daemon would strip them anyway. A typed question's `input` is part of the ask retry identity, so reusing an ID with different options is a conflict.
 
+## Background work
+
+Daemons advertise `features.agentBackgroundWork`. Full and summary agent snapshots carry an optional `backgroundWork` array. Each snapshot replaces the previous list. An empty array or an omitted field clears it. Older clients ignore the field. Newer clients show an unfamiliar `kind` or `status` as a generic row and still accept the snapshot. Both values are open strings.
+
+The list lives in memory. Closing a runtime marks running items as `lost`. The worker keeps up to ten outcomes for saved reads until the thread is reopened, archived or deleted, or until the worker restarts. The saved client replica and daemon thread record omit the list. The first timeline read restores it after a page reload without a directory change. If the client receives a directory snapshot or update for the thread while a timeline read is in flight, it keeps the directory list when the reply has the same activity timestamp.
+
+When a host advertises `backgroundWorkList` in the session capabilities, the worker calls `getBackgroundWork` after attach, including adoption and reattach, and after a replay gap. The reply includes the host event sequence it covers so a later provider report stays authoritative. The initial read preserves last-used order. A repair that changes an existing list advances the snapshot timestamp. The strict attach snapshot has the same shape. Older session hosts without the call depend on the events they send. Older workers skip an unknown stream event and may report a gap in playback.
+
+`COMPAT(agentBackgroundWork)` was added in December 2026. Gate the card on the capability until the supported daemon floor includes it.
+
 ## Queue edit holds
 
 Daemons advertise `features.messageQueueEditHold` when `agent.queue.mutate.request` accepts the
@@ -376,6 +386,24 @@ new unsolicited message types. New clients gate requests on the capability and s
 update message for older standalone daemons. Sidebar patches merge individual project
 maps, while concurrent changes to the same field use the last accepted write. Initialization
 only fills an absent shared state; reconnecting never replaces it with an old device cache.
+
+`server_info.features.sidebarStateEvents` advertises explicit `sidebar.state.changed` push
+subscriptions, and `server_info.features.sidebarStateConditionalRead` advertises optional
+`ifNoneMatchRevision` on `sidebar.state.read.request` with optional `notModified: true` on
+the response. Clients omit `ifNoneMatchRevision` and refuse `sidebar.state.changed`
+subscriptions before transmission on older daemons that do not advertise these flags, keeping
+a tagged polling fallback (`COMPAT(sidebarStateEvents)`). Older clients never subscribe to
+`sidebar.state.changed` and never receive it unsolicited because `legacyWantsEvent` returns
+`false`.
+
+## Schedule change events
+
+`server_info.features.scheduleEvents` advertises explicit `schedule.changed` push
+subscriptions emitted on persisted schedule mutations (`upsert` and `delete`). The SDK
+refuses `schedule.changed` subscriptions before transmission when the host does not advertise
+the flag, and the app falls back to 15-second polling (`COMPAT(scheduleEvents)`). Older
+clients never subscribe to `schedule.changed` and never receive it unsolicited because
+`legacyWantsEvent` returns `false`. Outbound delivery stays gated on `automation.manage`.
 
 ## Sidebar folders
 
@@ -447,6 +475,8 @@ The coordinator records steps from its own transitions and clock in its private 
 
 On `maintenance-services/query`, the same flag adds `startedAt`, `step`, `stepStartedAt` and `finishedAt`. These are derived from timestamps the maintenance journal already keeps. The restart and maintenance view schemas are strict for older clients, so without the flag the replies are unchanged. The protocol package exports `OPERATION_PROGRESS_REPLY` from `execution-installation` only when both schemas define the fields; clients send the flag only when that export exists. `COMPAT(operationProgress)` marks both gates and the export; remove them once every owner client floor includes the fields.
 
+On the same route, `recoveryLink=1` adds an optional `resolvedBy: { requestId }` to a failed attempt that a later reviewed recovery resolved, when that recovery verified the service ready. Only the recovery's id leaves protected storage. System Health then stops counting the attempt; this matters when the recovery itself failed, having found the service ready on its previous runtime, so no later success supersedes the attempt. The view schema is strict for older clients, so without the flag the reply is unchanged. The protocol package exports `SERVICE_RECOVERY_LINK_REPLY` from `execution-installation` only when the view schema defines the field, and clients send the flag only when that export exists; older coordinators ignore it and older clients never send it. `COMPAT(serviceRecoveryLink)`, added 2026-12-07.
+
 Daemons advertise `restartImpactTurnStart` and then add an optional `turnStartedAt` to each restart impact agent. The coordinator relays it only from daemons that advertise it, marked `COMPAT(restartImpactTurnStart)`. It is journaled impact data on a non-strict object, so it reaches clients with or without `operationProgress=1`; the daemon capability, not the query flag, gates it. A refused `send_agent_message_response` may carry an optional `errorCode: "restart_hold"`. The payload is not strict, so older apps keep reading only `error`.
 
 ## Unavailable-provider thread recovery
@@ -502,3 +532,7 @@ In Dev, the broker channel is in the container's home and agent-writable, so the
 Coordinators from #639 serve two owner-session routes: `POST /api/installation/owner/health-dismissals/query` lists the owner's dismissals of failed maintenance records, and `POST /api/installation/owner/health-dismissals` records one for a failed preview broker, preview monitor, native helper, session host, service maintenance or restart record. Dismissals live beside the records because the job schemas are strict, so a new field on a job would fail older interfaces reading a newer coordinator. Older coordinators answer 404, which the interface reads as "Dismiss is unavailable" and stops asking for a minute; `COMPAT(healthDismissals)` marks that read. Readers take `queue` as a string, so a newer coordinator's queues do not break an older interface. The write is owner-only: front-door.ts lists it under the owner-only operation `health-dismissal`, so no agent door or maintenance grant reaches it.
 
 The same coordinators accept the existing `acknowledge` upgrade decision for any failed upgrade, not only a finished automatic one, and report optional `acknowledgesFailures: true` on the upgrade status. The status schema is not strict and is read tolerantly, so older interfaces ignore the flag. Interfaces offer Dismiss on a failed upgrade that was not automatic only when the flag is present; `COMPAT(acknowledgesFailures)` marks that check.
+
+## Question option media and Artifacts v2
+
+Daemons advertise `features.agentQuestionMedia`, `features.agentQuestionDismiss`, and `features.artifactsV2`. `QuestionOption` gains an optional `media` array (`id`, `caption`, `mimeType`) served from `/api/previews/question-media/:mediaId`; older clients ignore the optional array, and newer clients accept options without it. Clients send `agent.questions.withdraw.request` (and receive `agent.questions.withdraw.response`) to let the owner delete an open question without delivering an answer only when `features.agentQuestionDismiss === true`, so older daemons never receive the unknown message type. `PreviewVersion` gains an optional `description` field; older clients ignore it. Clients send `previews.list.request` with `scope: "globalLiveUrls"` and `previews.action.request` with `kind: "removeLineage"` or `kind: "clear"` only when `features.artifactsV2 === true`, so older daemons never receive unknown request fields or action variants. Existing `previews.*` routes and `publish_preview` / `get_preview_feedback` tools remain wire-compatible.

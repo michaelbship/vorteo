@@ -15,6 +15,7 @@ export interface StoredAgentLookup {
     archivedAt?: string | null;
     provider?: string;
     cwd?: string;
+    workspaceId?: string | null;
     factoryPrivateAcceptance?: boolean;
     config?: { factoryCodexBoundary?: string } | null;
   } | null>;
@@ -55,6 +56,8 @@ async function closeHosted(
 }
 
 async function startupFactoryBinding(
+  agentId: string,
+  snapshot: ReturnType<typeof HostedSessionSnapshotSchema.safeParse>,
   placement: HostedSessionSummary["factoryCodexPlacement"],
   stored: Awaited<ReturnType<StoredAgentLookup["get"]>>,
   routing: StartupRouting,
@@ -66,7 +69,16 @@ async function startupFactoryBinding(
       stored.config?.factoryCodexBoundary !== placement.boundary)
   )
     return null;
-  const account = await routing.resolveFactoryManagedCodexAccount?.(placement.providerId);
+  const hostedCwd = snapshot.success ? snapshot.data.persistence?.metadata?.cwd : undefined;
+  const builder =
+    placement.boundary === "checkout-write"
+      ? {
+          agentId,
+          cwd: stored?.cwd ?? (typeof hostedCwd === "string" ? hostedCwd : undefined),
+          workspaceId: stored?.workspaceId ?? undefined,
+        }
+      : undefined;
+  const account = await routing.resolveFactoryManagedCodexAccount?.(placement.providerId, builder);
   const binding = FactoryManagedCodexBindingSchema.safeParse({
     ...account,
     boundary: placement.boundary,
@@ -273,13 +285,15 @@ export async function planHostedStartup(input: {
     const agentId = summary.sessionId;
     try {
       const stored = await input.agents.get(agentId);
+      const snapshot = HostedSessionSnapshotSchema.safeParse(summary.snapshot);
       const factoryManagedCodex = await startupFactoryBinding(
+        agentId,
+        snapshot,
         summary.factoryCodexPlacement,
         stored,
         routing,
       );
       if (factoryManagedCodex === null) return null;
-      const snapshot = HostedSessionSnapshotSchema.safeParse(summary.snapshot);
       const requirePrivateAcceptance = privateAcceptanceRequirement(agentId, stored, snapshot);
       const running =
         !snapshot.success ||

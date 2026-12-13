@@ -1063,6 +1063,27 @@ test.runIf(process.platform === "darwin")(
 );
 
 test.runIf(process.platform === "darwin")(
+  "suspended Dev admission refuses renewal before consulting Docker",
+  async () => {
+    const f = await fixture();
+    f.save(path.join(f.state, "dev-environment.json"), {
+      version: 1,
+      state: "ignored",
+      environmentId: "dev",
+      installationId: f.identity.installationId,
+      revision: randomUUID(),
+    });
+    const writableMountRoots = vi.fn(async () => {
+      throw new Error("Docker is offline");
+    });
+    await expect(f.derive({ ports: { ...f.ports, writableMountRoots } })).rejects.toThrow(
+      "owner disabled",
+    );
+    expect(writableMountRoots).not.toHaveBeenCalled();
+  },
+);
+
+test.runIf(process.platform === "darwin")(
   "absence alone permits legacy; failed renewal, writable mounts and changed process lifetime never fall back",
   async () => {
     const f = await fixture();

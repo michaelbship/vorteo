@@ -103,3 +103,41 @@ it.each([false, true])("prevents duplicate actions while processing with touch=%
   expect(host.querySelector('[aria-label="message.dictation.insert"]')).toBeNull();
   expect(host.querySelector('[aria-label="message.dictation.insertAndSend"]')).toBeNull();
 });
+it.each([
+  [false, false],
+  [true, true],
+])(
+  "renders failure status, save audio, retry, and discard actions cleanly with touch=%s compact=%s",
+  (touch, compact) => {
+    mode.touch = touch;
+    mode.compact = compact;
+    const retry = vi.fn();
+    const discard = vi.fn();
+    const save = vi.fn();
+    act(() =>
+      root.render(
+        <DictationOverlay
+          volume={0}
+          duration={0}
+          isRecording={false}
+          isProcessing={false}
+          status="failed"
+          persistenceNotice="Your recording is kept."
+          onCancel={vi.fn()}
+          onDiscard={discard}
+          onAccept={vi.fn()}
+          onAcceptAndSend={vi.fn()}
+          onRetry={retry}
+          onSave={save}
+        />,
+      ),
+    );
+    expect(host.textContent).toContain("message.dictation.failedRetry Your recording is kept.");
+    act(() => button("saveAudio").click());
+    expect(save).toHaveBeenCalledTimes(1);
+    act(() => button("retry").click());
+    expect(retry).toHaveBeenCalledTimes(1);
+    act(() => button("cancel").click());
+    expect(discard).toHaveBeenCalledTimes(1);
+  },
+);

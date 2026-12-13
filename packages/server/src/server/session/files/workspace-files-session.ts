@@ -468,6 +468,9 @@ export class WorkspaceFilesSession {
           cwd,
           path: info.path,
           token: entry.token,
+          playbackToken: /^(audio|video)\//.test(info.mimeType)
+            ? this.downloadTokenStore.issuePlaybackToken(entry, info.identity)
+            : undefined,
           fileName: entry.fileName,
           mimeType: entry.mimeType,
           size: entry.size,

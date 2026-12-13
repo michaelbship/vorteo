@@ -17,6 +17,7 @@ import {
   openSubagentsTrack,
   rejectNextManagedSubagentArchiveRequest,
   seedParentWithSubagent,
+  seedSubagent,
 } from "../support/helpers/subagents";
 
 test.describe("Archive finished subagents", () => {
@@ -84,15 +85,38 @@ test.describe("Archive finished subagents", () => {
       parentTitle: "Independent cleanup supervisor",
       childTitle: "Finished Vorteo child",
     });
+    const children = [agents.child];
+    for (let i = 1; i < 25; i++) {
+      children.push(
+        await seedSubagent(workspace, { parentId: agents.parent.id, title: `Finished child ${i}` }),
+      );
+    }
     await provideCompletedChild(page, agents.parent.id);
     await openAgentRoute(page, { workspaceId: agents.workspaceId, agentId: agents.parent.id });
     const workers = page.getByTestId("subagents-group-paseo");
     const providers = page.getByTestId("subagents-group-provider");
     await expect(providers).toBeVisible();
+    await openSubagentsTrack(page);
+    const rows = workers.getByTestId(/^subagents-track-row-/);
+    await expect(rows).toHaveCount(24);
+    await expect(workers.getByRole("button", { name: "Show more subagents" })).toBeVisible();
+    await expect(workers.getByTestId("subagents-track-archive-finished")).toContainText("(25)");
+    page.once("dialog", (dialog) => dialog.accept());
     await workers.getByTestId("subagents-track-archive-finished").click();
-    await expectManagedSubagentArchived(workspace, agents.child.id);
     await expect(workers).toHaveCount(0);
+    await Promise.all(children.map((child) => expectManagedSubagentArchived(workspace, child.id)));
     await expect(providers.getByTestId("subagents-track-row-provider-review")).toBeVisible();
+    const parentTab = page.getByTestId(`workspace-tab-agent_${agents.parent.id}`).first();
+    await page.reload();
+    await expect(parentTab).toBeVisible();
+    await page.getByRole("button", { name: "More actions", exact: true }).click();
+    page.once("dialog", (dialog) => dialog.accept());
+    await page.getByText("Close inactive tabs", { exact: true }).click();
+    await expect(parentTab).toHaveCount(0);
+    await page.reload();
+    await expect(page.getByRole("button", { name: "More actions", exact: true })).toBeVisible();
+    await expect(parentTab).toHaveCount(0);
+    await expectManagedSubagentUnarchived(workspace, agents.parent.id);
   });
 
   test("archives a finished managed child from the track", async ({ page }) => {

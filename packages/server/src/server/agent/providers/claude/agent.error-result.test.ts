@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { withProviderHome } from "../test-utils/provider-home.js";
 import { createTestLogger } from "../../../../test-utils/test-logger.js";
 import { collectSessionTurnEvents } from "../test-utils/session-stream-adapter.js";
@@ -15,6 +15,8 @@ interface ScriptedTurn {
   // Assistant text the model wrote before or after it.
   before?: string;
   after?: string;
+  // A turn Claude starts by itself after this one, as when a background task wakes it.
+  wake?: string;
   isError: boolean;
   subtype?:
     | "error_max_turns"
@@ -86,6 +88,32 @@ function scriptedQuery(turns: ScriptedTurn[]): ClaudeQueryFactory {
           permission_denials: [],
           uuid: `result-${index}`,
         };
+        if (turn.wake) {
+          yield {
+            type: "system",
+            subtype: "init",
+            session_id: "error-session",
+            permissionMode: "default",
+            model: "claude-opus-5-5",
+          };
+          yield assistant(`wake-${index}`, turn.wake);
+          yield {
+            type: "result",
+            subtype: "success",
+            session_id: "error-session",
+            duration_ms: 1,
+            duration_api_ms: 0,
+            is_error: false,
+            num_turns: 1,
+            result: turn.wake,
+            stop_reason: "stop_sequence",
+            total_cost_usd: 0,
+            usage: { input_tokens: 10, output_tokens: 5, cache_read_input_tokens: 0 },
+            modelUsage: {},
+            permission_denials: [],
+            uuid: `wake-result-${index}`,
+          };
+        }
       }
     })();
     return Object.assign(messages, {
@@ -133,6 +161,10 @@ async function runTurns(turns: ScriptedTurn[], resume?: string) {
       await session.close();
     }
   });
+}
+
+function completedTurns(events: Awaited<ReturnType<typeof runTurns>>[number]) {
+  return events.filter((event) => event.type === "turn_completed");
 }
 
 function assistantTexts(events: Awaited<ReturnType<typeof runTurns>>[number]): string[] {
@@ -229,6 +261,34 @@ test("an overload reply the turn moves past is still shown", async () => {
   expect(terminal(recovered)).toMatchObject({ type: "turn_completed" });
   expect(assistantTexts(recovered)).toEqual(["API Error: 529 Overloaded", "Recovered."]);
 });
+
+test("Claude's own limit sentence is not shown as a reply by the turn after the stop", () =>
+  withProviderHome(async (env) => {
+    const client = new ClaudeAgentClient({
+      logger: createTestLogger(),
+      runtimeSettings: { env: { ...env } },
+      queryFactory: scriptedQuery([{ errorReply: LIMIT, isError: true, wake: "Build finished." }]),
+      resolveBinary: async () => join(env.PATH, "unavailable"),
+      resolveBinaryVersion: async () => null,
+    });
+    const session = await client.createSession({ provider: "claude", cwd: env.HOME });
+    try {
+      const observed: Awaited<ReturnType<typeof runTurns>>[number] = [];
+      session.subscribe((event) => {
+        observed.push(event);
+      });
+      const limited = await collectSessionTurnEvents(session, "turn 1");
+      expect(terminal(limited)).toMatchObject({ type: "turn_failed", code: "quota_exhausted" });
+
+      // Claude then starts a turn of its own. Nobody prompted it, so nothing reset the session.
+      await vi.waitFor(() => {
+        expect(completedTurns(observed)).toHaveLength(1);
+      });
+      expect(assistantTexts(observed)).toEqual(["Build finished."]);
+    } finally {
+      await session.close();
+    }
+  }));
 
 test("a stopped usage limit remains a quota failure even when the result reports success", async () => {
   const usage = { inputTokens: 120, cachedInputTokens: 80, outputTokens: 30, totalCostUsd: 0.012 };

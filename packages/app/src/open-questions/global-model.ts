@@ -2,6 +2,7 @@ import type { AgentQuestion } from "@getpaseo/protocol/agent-questions";
 import type { AgentPermissionRequest } from "@getpaseo/protocol/agent-types";
 import type { Agent, WorkspaceDescriptor } from "@/stores/session-store";
 import type { TodoEntry } from "@/types/stream";
+import { resolveQuestionForgeContext, type QuestionForgeContext } from "./forge-references";
 
 /** One host's threads, as the global card reads them from the session store. */
 export interface QuestionHostInput {
@@ -26,7 +27,13 @@ export interface QuestionHostInput {
   approvalsSupported?: boolean;
   workspaces: ReadonlyMap<
     string,
-    Pick<WorkspaceDescriptor, "name" | "title" | "projectDisplayName" | "projectCustomName">
+    Pick<WorkspaceDescriptor, "name" | "title" | "projectDisplayName" | "projectCustomName"> &
+      Partial<
+        Pick<
+          WorkspaceDescriptor,
+          "projectId" | "forge" | "gitRuntime" | "githubRuntime" | "project"
+        >
+      >
   >;
   pendingArchive: ReadonlySet<string>;
 }
@@ -41,6 +48,7 @@ export interface ThreadQuestions {
   hostLabel: string | null;
   questions: AgentQuestion[];
   tasks: readonly TodoEntry[];
+  forgeContext?: QuestionForgeContext | null;
 }
 
 const EMPTY_TASKS: readonly TodoEntry[] = [];
@@ -68,6 +76,16 @@ export function collectThreadQuestions(hosts: readonly QuestionHostInput[]): Thr
         hostLabel: host.hostLabel,
         questions,
         tasks: agent.tasks ?? EMPTY_TASKS,
+        forgeContext: resolveQuestionForgeContext(
+          agent,
+          host.workspaces as ReadonlyMap<
+            string,
+            Pick<
+              WorkspaceDescriptor,
+              "projectId" | "forge" | "gitRuntime" | "githubRuntime" | "project"
+            >
+          >,
+        ),
       });
     }
   }

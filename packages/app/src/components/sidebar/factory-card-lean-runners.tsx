@@ -145,7 +145,7 @@ const styles = StyleSheet.create((theme) => ({
     borderRadius: theme.borderRadius.sm,
   },
   rowTouch: { minHeight: LIST_ROW_TOUCH_HEIGHT },
-  rowHoverable: hoverStyle({ backgroundColor: theme.colors.surface2 }),
+  rowHoverable: hoverStyle({ backgroundColor: theme.colors.surfaceSidebarHover }),
   rowPressed: { backgroundColor: theme.colors.surface2 },
   summary: { flex: 1, flexDirection: "row", alignItems: "center", gap: theme.spacing[2] },
   activity: { width: 16, alignItems: "center" },

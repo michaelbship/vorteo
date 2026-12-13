@@ -206,3 +206,13 @@ test.each([
 test("a ruleset without required checks is an error, never a pass", () => {
   expect(() => requiredChecksOf(JSON.stringify({ rules: [] }))).toThrow("no required checks");
 });
+
+test("keeps the owner's wait limit across policy edits and coordinator reloads", async () => {
+  const { updates } = harness([]);
+  await updates.changePolicy({ waitLimit: "6h" });
+  await updates.changePolicy({ mode: "automatic" });
+  const restarted = harness([]).updates;
+  expect(restarted.waitLimit()).toBeNull();
+  await restarted.load();
+  expect(restarted.waitLimit()).toBe("6h");
+});

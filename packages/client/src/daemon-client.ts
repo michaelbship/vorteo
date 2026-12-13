@@ -1,5 +1,9 @@
 import type { SidebarStateChange } from "@getpaseo/protocol/sidebar-state";
-import type { HeldRestart } from "@getpaseo/protocol/messages";
+import {
+  WORKSPACE_MATCH_DRAFT_MAX_LENGTH,
+  type HeldRestart,
+  type WorkspaceMatch,
+} from "@getpaseo/protocol/messages";
 import type {
   DashboardGetScopedRequest,
   DashboardGetScopedResponse,
@@ -464,6 +468,14 @@ export type DaemonEvent =
       type: "providers_snapshot_update";
       payload: Extract<SessionOutboundMessage, { type: "providers_snapshot_update" }>["payload"];
     }
+  | {
+      type: "sidebar.state.changed";
+      payload: Extract<SessionOutboundMessage, { type: "sidebar.state.changed" }>["payload"];
+    }
+  | {
+      type: "schedule.changed";
+      payload: Extract<SessionOutboundMessage, { type: "schedule.changed" }>["payload"];
+    }
   | { type: "error"; message: string };
 
 export type DaemonEventHandler = (event: DaemonEvent) => void;
@@ -795,6 +807,8 @@ export interface FetchAgentTimelineOptions {
   limit?: number;
   projection?: FetchAgentTimelineProjection;
   mergeWindow?: boolean;
+  /** When false and supported by the host, omit the full agent snapshot from timeline pages. */
+  includeAgent?: boolean;
   requestId?: string;
   timeout?: number;
 }
@@ -1558,6 +1572,7 @@ function buildFetchAgentsRequest(
     ...(options?.page ? { page: options.page } : {}),
     ...(options?.subscribe ? { subscribe: options.subscribe } : {}),
     ...(options?.sync ? { sync: options.sync } : {}),
+    ...(options?.projection ? { projection: options.projection } : {}),
     ...(options?.includeBackground !== undefined
       ? { includeBackground: options.includeBackground }
       : {}),
@@ -1651,6 +1666,7 @@ export class DaemonClient {
   private runtimeMetrics: DaemonClientRuntimeMetrics | null = null;
   private pingProbe: PingProbe | null = null;
   private connectionVerification: DaemonTransport | null = null;
+  private inboundFrameCount = 0;
   private livenessHeartbeatTimer: ReturnType<typeof setTimeout> | null = null;
   private lastLivenessRttMs: number | null = null;
   private consecutiveLivenessFailures = 0;
@@ -1914,6 +1930,7 @@ export class DaemonClient {
         }),
         transport.onMessage((data) => {
           if (this.transport !== transport) return;
+          this.inboundFrameCount += 1;
           const bytes = asUint8Array(data);
           try {
             if (typeof data === "string" || bytes)
@@ -2019,11 +2036,15 @@ export class DaemonClient {
     const transport = this.transport;
     if (!transport || this.connectionVerification === transport) return;
     this.connectionVerification = transport;
+    const inboundFramesAtSend = this.inboundFrameCount;
     // A session probe has its own deadline, independent of a heartbeat that the OS
     // may have suspended. A successful response also proves the session can serve RPCs.
     void this.ping({ timeoutMs: 3_000 })
       .catch((error: unknown) => {
         if (this.transport !== transport || this.connectionState.status !== "connected") return;
+        // A busy page can process its pong seconds late. Frames that arrived on this transport
+        // since the probe was sent show the socket is alive, so the check is inconclusive.
+        if (isWaiterTimeoutError(error) && this.inboundFrameCount !== inboundFramesAtSend) return;
         this.disposeTransport(1001, "Connection verification failed");
         this.scheduleReconnect({
           reason: error instanceof Error ? error.message : String(error),
@@ -2888,6 +2909,9 @@ export class DaemonClient {
         if (query.type === "workspace.setup.subscribe.request")
           this.requireWorkspaceSetupObservation();
         if (query.type === "plugin.rpc.subscribe.request") this.requirePluginSubscriptions();
+        if (query.type === "session.events.set_subscription.request") {
+          this.requireEventSubscriptionCapabilities(query.events as SessionEventSubscription[]);
+        }
         const requestId = this.createRequestId(options?.requestId);
         const request = SessionInboundMessageSchema.parse({ ...query, requestId });
         try {
@@ -2959,10 +2983,17 @@ export class DaemonClient {
   ): OwnedSubscription<FetchAgentsPayload> {
     if (options.includeBackground || options.filter?.includeBackground)
       this.requireBackgroundWorkspaces();
-    const { signal, requestId, timeout, ...query } = options;
+    const { signal, requestId, timeout, projection, ...query } = options;
+    // COMPAT(agentDirectorySummary): added 2026-11-30, remove gate after 2027-05-30.
+    const supportsSummary = this.lastServerInfoMessage?.features?.agentDirectorySummary === true;
     return this.observe(
       "fetch_agents_response",
-      { ...query, type: "fetch_agents_request", subscribe: {} },
+      {
+        ...query,
+        ...(supportsSummary && projection ? { projection } : {}),
+        type: "fetch_agents_request",
+        subscribe: {},
+      },
       { signal, requestId, timeout },
     );
   }
@@ -2996,7 +3027,14 @@ export class DaemonClient {
       return { ...(await subscription.ready), subscription };
     }
     const resolvedRequestId = this.createRequestId(options?.requestId);
-    const message = buildFetchAgentsRequest(options, resolvedRequestId);
+    // COMPAT(agentDirectorySummary): added 2026-11-30, remove gate after 2027-05-30.
+    const supportsSummary = this.lastServerInfoMessage?.features?.agentDirectorySummary === true;
+    const message = buildFetchAgentsRequest(
+      options && !supportsSummary && options.projection
+        ? { ...options, projection: undefined }
+        : options,
+      resolvedRequestId,
+    );
     return this.sendRequest({
       requestId: resolvedRequestId,
       message,
@@ -3022,6 +3060,7 @@ export class DaemonClient {
       requestId: resolvedRequestId,
       ...(options?.filter ? { filter: options.filter } : {}),
       ...(options?.search ? { search: options.search } : {}),
+      ...(options?.searchScope ? { searchScope: options.searchScope } : {}),
       ...(options?.sort ? { sort: options.sort } : {}),
       ...(options?.page ? { page: options.page } : {}),
     });
@@ -3336,6 +3375,19 @@ export class DaemonClient {
       message: { type: "workspace.script.list.request", workspaceId },
       responseType: "workspace.script.list.response",
     });
+  }
+
+  async listWorkspaceSharedFiles(
+    workspaceId: string,
+  ): Promise<
+    Extract<SessionOutboundMessage, { type: "workspace.shared_files.list.response" }>["payload"]
+  > {
+    const payload = await this.sendCorrelatedSessionRequest({
+      message: { type: "workspace.shared_files.list.request", workspaceId },
+      responseType: "workspace.shared_files.list.response",
+    });
+    if (payload.error) throw new Error(payload.error);
+    return payload;
   }
 
   async startWorkspaceScriptWithStatus(
@@ -3750,6 +3802,31 @@ export class DaemonClient {
     return payload.titles;
   }
 
+  /**
+   * Existing workspaces already working on the draft's subject, best first, so a new chat can
+   * continue there. Advisory: an empty list is the normal answer and never an error. Requires the
+   * host's `workspaceMatchSuggestions` feature.
+   */
+  async suggestWorkspaceMatches(input: {
+    draft: string;
+    projectId?: string | undefined;
+    requestId?: string;
+  }): Promise<WorkspaceMatch[]> {
+    const payload = await this.sendCorrelatedSessionRequest({
+      ...(input.requestId ? { requestId: input.requestId } : {}),
+      message: {
+        type: "workspace.match.suggest.request",
+        // The daemon bounds the draft it accepts, and a hint must never fail on length.
+        draft: input.draft.slice(0, WORKSPACE_MATCH_DRAFT_MAX_LENGTH),
+        ...(input.projectId ? { projectId: input.projectId } : {}),
+      },
+      responseType: "workspace.match.suggest.response",
+      timeout: 120_000,
+    });
+    if (payload.error) throw new Error(payload.error);
+    return payload.matches;
+  }
+
   async setWorkspaceTitle(
     workspaceId: string,
     title: string | null,
@@ -4024,6 +4101,9 @@ export class DaemonClient {
     // COMPAT(agentTimelineHistoryRetry): added November 2026. Revisit after 2027-05-11.
     const supportsHistoryRetry =
       this.lastServerInfoMessage?.features?.agentTimelineHistoryRetry === true;
+    // COMPAT(timelineOmitAgent): added 2026-11-30, remove gate after 2027-05-30.
+    const supportsTimelineOmitAgent =
+      this.lastServerInfoMessage?.features?.timelineOmitAgent === true;
     const resolvedRequestId = this.createRequestId(options.requestId);
     const message = SessionInboundMessageSchema.parse({
       type: "fetch_agent_timeline_request",
@@ -4038,6 +4118,9 @@ export class DaemonClient {
       ...(typeof options.limit === "number" ? { limit: options.limit } : {}),
       ...(options.projection ? { projection: options.projection } : {}),
       ...(options.mergeWindow === true ? { mergeWindow: true } : {}),
+      ...(supportsTimelineOmitAgent && options.includeAgent !== undefined
+        ? { includeAgent: options.includeAgent }
+        : {}),
     });
 
     const payload = await this.sendRequest({
@@ -4507,31 +4590,48 @@ export class DaemonClient {
     return result.tasks;
   }
 
-  /** Previews published in the workspace of this thread, with ratings, picks and comments. */
+  /** Artifacts published in the workspace of this thread, with ratings and comments. */
   async listPreviews(
     agentId: string,
   ): Promise<import("@getpaseo/protocol/previews").PreviewGallery> {
     if (this.lastServerInfoMessage?.features?.previews !== true)
-      throw new Error("Update the daemon to use Previews.");
+      throw new Error("Update the daemon to use Artifacts.");
     const result = await this.sendNamespacedCorrelatedSessionRequest<"previews.list.response">({
       message: { type: "previews.list.request", agentId },
     });
-    if (result.error || !result.gallery) throw new Error(result.error ?? "Previews unavailable");
+    if (result.error || !result.gallery) throw new Error(result.error ?? "Artifacts unavailable");
     return result.gallery;
   }
 
-  /** Rate, approve, pick, remove, or mint a one-time browser pairing ticket. */
+  /** Live preview URL metadata registered across every workspace on this host. */
+  async listGlobalLivePreviews(): Promise<import("@getpaseo/protocol/previews").PreviewGallery> {
+    if (this.lastServerInfoMessage?.features?.artifactsV2 !== true)
+      return { revision: 0, versions: [], variantSets: [] };
+    const result = await this.sendNamespacedCorrelatedSessionRequest<"previews.list.response">({
+      message: { type: "previews.list.request", scope: "globalLiveUrls" },
+    });
+    if (result.error || !result.gallery)
+      throw new Error(result.error ?? "Live previews unavailable");
+    return result.gallery;
+  }
+
+  /** Rate, remove, clear, or mint a one-time browser pairing ticket. */
   async previewsAction(
     action: import("@getpaseo/protocol/previews").PreviewsAction,
     agentId: string,
   ): Promise<{ gallery: import("@getpaseo/protocol/previews").PreviewGallery; ticket?: string }> {
-    if (this.lastServerInfoMessage?.features?.previews !== true)
-      throw new Error("Update the daemon to use Previews.");
+    const features = this.lastServerInfoMessage?.features;
+    if (features?.previews !== true) throw new Error("Update the daemon to use Artifacts.");
+    if (
+      (action.kind === "removeLineage" || action.kind === "clear") &&
+      features.artifactsV2 !== true
+    )
+      throw new Error("Update the daemon to clear artifacts.");
     const result = await this.sendNamespacedCorrelatedSessionRequest<"previews.action.response">({
       message: { type: "previews.action.request", action, agentId },
     });
     if (result.error || !result.gallery)
-      throw new Error(result.error ?? "Preview change unconfirmed");
+      throw new Error(result.error ?? "Artifact change unconfirmed");
     return { gallery: result.gallery, ...(result.ticket ? { ticket: result.ticket } : {}) };
   }
 
@@ -4563,6 +4663,26 @@ export class DaemonClient {
         },
       });
     if (result.error || !result.questions) throw new Error(result.error ?? "Answer unconfirmed");
+    return result.questions;
+  }
+
+  async dismissAgentQuestion(
+    agentId: string,
+    questionId: string,
+  ): Promise<import("@getpaseo/protocol/agent-questions").AgentQuestion[]> {
+    const features = this.lastServerInfoMessage?.features;
+    // COMPAT(agentQuestionDismiss): added December 2026; older daemons do not accept withdraw RPC.
+    if (features?.agentQuestionDismiss !== true)
+      throw new Error("Update the daemon before deleting open questions.");
+    const result =
+      await this.sendNamespacedCorrelatedSessionRequest<"agent.questions.withdraw.response">({
+        message: {
+          type: "agent.questions.withdraw.request",
+          agentId,
+          questionId,
+        },
+      });
+    if (result.error || !result.questions) throw new Error(result.error ?? "Delete unconfirmed");
     return result.questions;
   }
 
@@ -6977,12 +7097,41 @@ export class DaemonClient {
       throw new Error("Update this environment before saving profile skill policies.");
   }
 
-  async readSidebarState() {
+  async readSidebarState(options?: { ifNoneMatchRevision?: number }) {
     this.requireSidebarState();
+    // COMPAT(sidebarStateConditionalRead): added 2026-11-30, remove gate after 2027-05-30;
+    // omit ifNoneMatchRevision for older daemons that do not advertise sidebarStateConditionalRead.
+    const ifNoneMatchRevision =
+      options?.ifNoneMatchRevision !== undefined &&
+      this.lastServerInfoMessage?.features?.sidebarStateConditionalRead === true
+        ? options.ifNoneMatchRevision
+        : undefined;
     return this.sendCorrelatedSessionRequest({
-      message: { type: "sidebar.state.read.request" },
+      message: {
+        type: "sidebar.state.read.request",
+        ...(ifNoneMatchRevision !== undefined ? { ifNoneMatchRevision } : {}),
+      },
       responseType: "sidebar.state.read.response",
     });
+  }
+
+  private requireEventSubscriptionCapabilities(events: readonly SessionEventSubscription[]): void {
+    // COMPAT(sidebarStateEvents): added 2026-11-30, remove gate after 2027-05-30 once the
+    // supported daemon floor advertises sidebarStateEvents.
+    if (
+      events.includes("sidebar.state.changed") &&
+      this.lastServerInfoMessage?.features?.sidebarStateEvents !== true
+    ) {
+      throw new Error("Update the host to observe sidebar state changes.");
+    }
+    // COMPAT(scheduleEvents): added 2026-11-30, remove gate after 2027-05-30 once the
+    // supported daemon floor advertises scheduleEvents.
+    if (
+      events.includes("schedule.changed") &&
+      this.lastServerInfoMessage?.features?.scheduleEvents !== true
+    ) {
+      throw new Error("Update the host to observe schedule changes.");
+    }
   }
 
   async changeSidebarState(change: SidebarStateChange) {
@@ -9197,6 +9346,16 @@ export class DaemonClient {
       case "providers_snapshot_update":
         return {
           type: "providers_snapshot_update",
+          payload: msg.payload,
+        };
+      case "sidebar.state.changed":
+        return {
+          type: "sidebar.state.changed",
+          payload: msg.payload,
+        };
+      case "schedule.changed":
+        return {
+          type: "schedule.changed",
           payload: msg.payload,
         };
       default:

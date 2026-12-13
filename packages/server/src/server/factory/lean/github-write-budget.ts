@@ -16,6 +16,12 @@ const HISTORY_FILE = "reservations.json";
 const MAX_HISTORY_BYTES = 1024 * 1024;
 const LOCK_WAIT_MS = 1_500;
 
+export class GitHubWriteBudgetExceeded extends Error {
+  constructor() {
+    super("Factory reached its GitHub write budget.");
+  }
+}
+
 export type GitHubWriteCharge = (viewer: number, machineCount: number) => void | Promise<void>;
 
 const timestamp = z.number().int().nonnegative();
@@ -204,7 +210,7 @@ function requireCapacity(recent: number[], machineCount: number, minuteCutoff: n
     recent.length >= Math.floor(HOUR_LIMIT / machineCount) ||
     minuteWrites >= Math.floor(MINUTE_LIMIT / machineCount)
   )
-    throw new Error("Factory reached its GitHub write budget.");
+    throw new GitHubWriteBudgetExceeded();
 }
 
 async function readHistory(directory: string, monotonicMs: number): Promise<History | null> {

@@ -554,3 +554,138 @@ it("requeues an unproductive quota-rejected message at the head with a fresh ret
   const persisted = await fullStore.read("full-agent");
   expect(persisted.items).toHaveLength(100);
 });
+
+it("inserts prioritized question answers ahead of ordinary queued items while preserving head deliveries and answer order", async () => {
+  const root = await mkdtemp(join(tmpdir(), "paseo-queue-front-"));
+  roots.push(root);
+  const store = new MessageQueueStore(root);
+  for (const id of ["regular-1", "regular-2"]) {
+    await store.mutate("agent", {
+      kind: "enqueue",
+      operationId: id,
+      messageId: id,
+      text: id,
+      attachments: [],
+    });
+  }
+
+  // First answered question jumps to the very front ahead of regular queued messages.
+  await store.mutate(
+    "agent",
+    {
+      kind: "enqueue",
+      operationId: "question-answer-q1",
+      messageId: "question-answer-q1",
+      text: "Answer 1",
+      attachments: [],
+    },
+    undefined,
+    { insertAtFront: true },
+  );
+  // Second answered question stays behind the first answered question in FIFO order, still ahead of regular messages.
+  await store.mutate(
+    "agent",
+    {
+      kind: "enqueue",
+      operationId: "question-answer-q2",
+      messageId: "question-answer-q2",
+      text: "Answer 2",
+      attachments: [],
+    },
+    undefined,
+    { insertAtFront: true },
+  );
+  expect((await store.read("agent")).items.map((item) => item.id)).toEqual([
+    "question-answer-q1",
+    "question-answer-q2",
+    "regular-1",
+    "regular-2",
+  ]);
+
+  // Replaying an answered question is idempotent and preserves order.
+  await store.mutate(
+    "agent",
+    {
+      kind: "enqueue",
+      operationId: "question-answer-q1",
+      messageId: "question-answer-q1",
+      text: "Answer 1",
+      attachments: [],
+    },
+    undefined,
+    { insertAtFront: true },
+  );
+  expect((await store.read("agent")).items.map((item) => item.id)).toEqual([
+    "question-answer-q1",
+    "question-answer-q2",
+    "regular-1",
+    "regular-2",
+  ]);
+
+  // A dispatching head item stays at index 0 ahead of newly prioritized answers.
+  const store2 = new MessageQueueStore(root);
+  for (const id of ["in-flight", "queued-later"]) {
+    await store2.mutate("agent-2", {
+      kind: "enqueue",
+      operationId: id,
+      messageId: id,
+      text: id,
+      attachments: [],
+    });
+  }
+  const claimed = await store2.claim("agent-2");
+  expect(claimed?.id).toBe("in-flight");
+  await store2.mutate(
+    "agent-2",
+    {
+      kind: "enqueue",
+      operationId: "question-answer-q3",
+      messageId: "question-answer-q3",
+      text: "Answer 3",
+      attachments: [],
+    },
+    undefined,
+    { insertAtFront: true },
+  );
+  expect((await store2.read("agent-2")).items.map((item) => item.id)).toEqual([
+    "in-flight",
+    "question-answer-q3",
+    "queued-later",
+  ]);
+
+  // An explicit send_now item at index 0 also stays ahead of a newly inserted answer.
+  const store3 = new MessageQueueStore(root);
+  for (const id of ["later-1", "urgent"]) {
+    await store3.mutate("agent-3", {
+      kind: "enqueue",
+      operationId: id,
+      messageId: id,
+      text: id,
+      attachments: [],
+    });
+  }
+  await store3.mutate("agent-3", {
+    kind: "send_now",
+    operationId: "send-urgent",
+    messageId: "urgent",
+    expectedRevision: 0,
+    expectedTurnId: "turn-1",
+  });
+  await store3.mutate(
+    "agent-3",
+    {
+      kind: "enqueue",
+      operationId: "question-answer-q4",
+      messageId: "question-answer-q4",
+      text: "Answer 4",
+      attachments: [],
+    },
+    undefined,
+    { insertAtFront: true },
+  );
+  expect((await store3.read("agent-3")).items.map((item) => item.id)).toEqual([
+    "urgent",
+    "question-answer-q4",
+    "later-1",
+  ]);
+});

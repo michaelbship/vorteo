@@ -65,6 +65,8 @@ export function describeToolCall(item: ToolCallItem): ToolCallDescriptor {
   };
 }
 
+const UPDATE_QUESTIONS_TOOL_PATTERN = /(?:^|[_.:/])update_questions$/i;
+
 export function isGroupableToolCall(
   item: StreamItem,
   autoExpandReasoning = false,
@@ -74,7 +76,12 @@ export function isGroupableToolCall(
     return false;
   }
   const descriptor = describeToolCall(item);
-  return descriptor.detail.type !== "plan" && descriptor.name.trim().toLowerCase() !== "speak";
+  const name = descriptor.name.trim().toLowerCase();
+  return (
+    descriptor.detail.type !== "plan" &&
+    name !== "speak" &&
+    !UPDATE_QUESTIONS_TOOL_PATTERN.test(name)
+  );
 }
 
 function createRun(calls: readonly GroupableItem[], isSealed: boolean): ToolCallRun {

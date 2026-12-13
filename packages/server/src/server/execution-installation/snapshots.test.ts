@@ -182,6 +182,9 @@ test("a failed capture leaves no partial snapshot behind", async () => {
   await expect(service.take({ reason: "owner" })).rejects.toThrow("docker unavailable");
   expect(service.list()).toEqual([]);
   expect(readdir(service.root)).toEqual([]);
+  const offline = await service.take({ reason: "upgrade", offlineDev: true });
+  expect(offline.parts.some((part) => part.kind === "dev-home")).toBe(false);
+  expect(offline.parts.some((part) => part.kind === "host-home")).toBe(true);
 });
 
 function readdir(directory: string) {
