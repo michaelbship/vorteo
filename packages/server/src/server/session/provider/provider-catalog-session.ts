@@ -7,6 +7,7 @@ import { compactProviderSnapshot } from "@getpaseo/protocol/provider-snapshot-co
 import type { SessionInboundMessage, SessionOutboundMessage } from "../../messages.js";
 import type { AutomaticPrimary, ProviderUsage } from "@getpaseo/protocol/messages";
 import {
+  isFoundSignInAwaitingCheck,
   isGlobalProviderSnapshotKey,
   resolveSnapshotCwd,
   sameSnapshotRecords,
@@ -382,7 +383,9 @@ export class ProviderCatalogSession {
       manager.getSnapshot(cwd).records.find(({ entry }) => entry.provider === provider)?.entry;
 
     let entry = findEntry();
-    if (entry && !entry.enabled) {
+    // A found sign-in nobody chose is off while its first check runs; wait for that check rather
+    // than refusing it as switched off.
+    if (entry && !entry.enabled && !isFoundSignInAwaitingCheck(entry)) {
       return entry;
     }
     if (!entry || entry.status === "loading") {

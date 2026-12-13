@@ -23,7 +23,7 @@ import { MiniMaxQuotaProvider } from "./providers/minimax.js";
 import { ZaiQuotaProvider } from "./providers/zai.js";
 import { ProviderUsageService } from "./service.js";
 import { ProviderUsageHistory } from "./usage-history.js";
-import { createProviderUsageFetchers } from "./manifest.js";
+import { createProviderUsageFetchers, withProvidersOff } from "./manifest.js";
 import { PROVIDER_USAGE_READER_IDS } from "@getpaseo/protocol/provider-manifest";
 import { ClaudeLimitObservations } from "../../server/agent/providers/claude/limit-observation.js";
 
@@ -752,6 +752,16 @@ describe("configured Codex usage fetchers", () => {
     release();
     expect((await pending).providers).toEqual([]);
     expect(service.peekCachedUsage()?.providers ?? []).toEqual([]);
+  });
+
+  it("never creates a reader for a found sign-in that is out of use", () => {
+    // Base Claude has no saved choice and is not signed in; Codex is ready.
+    const fetchers = createProviderUsageFetchers({
+      logger: createLogger(),
+      providers: withProvidersOff({ codex: {} }, ["claude"]),
+    });
+    expect(fetchers.map((fetcher) => fetcher.providerId)).toContain("codex");
+    expect(fetchers.map((fetcher) => fetcher.providerId)).not.toContain("claude");
   });
 
   it("does not return a provider switched off while usage history loads", async () => {

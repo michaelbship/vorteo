@@ -31,6 +31,21 @@ describe("provider snapshot message schemas", () => {
       ProviderSnapshotEntrySchema.parse({ provider: "claude", status: "ready" }).cliUpdate,
     ).toBeUndefined();
   });
+  test("carries a found sign-in's detection through parsing and compact snapshots", () => {
+    const entry = ProviderSnapshotEntrySchema.parse({
+      provider: "claude",
+      status: "unavailable",
+      enabled: false,
+      detected: "signed-out",
+    });
+    expect(entry.detected).toBe("signed-out");
+    expect(expandProviderSnapshot(compactProviderSnapshot([entry]))[0].detected).toBe("signed-out");
+    // Older daemons send no detection.
+    expect(
+      ProviderSnapshotEntrySchema.parse({ provider: "claude", status: "ready" }).detected,
+    ).toBe(undefined);
+  });
+
   test("defaults missing provider snapshot entry enabled state to true", () => {
     const parsed = ProviderSnapshotEntrySchema.parse({
       provider: "codex",

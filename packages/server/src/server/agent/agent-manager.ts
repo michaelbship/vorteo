@@ -720,6 +720,11 @@ function pickPermissionContext(
 }
 
 export interface AgentManagerOptions {
+  /**
+   * Providers nothing may read or use beyond the registry's own switch: on an installation, a
+   * provider's own sign-in nobody chose that is not ready. Governed quota reads refuse them.
+   */
+  isProviderOutOfUse?: (provider: AgentProvider) => boolean;
   /** Overrides PERMISSION_OWNER_ESCALATION_MS; for tests. */
   permissionOwnerEscalationMs?: number;
   getSharedProviderConfig?: () => MutableDaemonConfig;
@@ -2280,10 +2285,12 @@ export class AgentManager {
   readonly assertWorkspaceArchiveAllowed?: AgentManagerOptions["assertWorkspaceArchiveAllowed"];
   private readonly assertThreadArchiveAllowed?: AgentManagerOptions["assertThreadArchiveAllowed"];
 
+  private readonly isProviderOutOfUseOption?: (provider: AgentProvider) => boolean;
   constructor(options: AgentManagerOptions) {
     this.permissionOwnerEscalationMs =
       options.permissionOwnerEscalationMs ?? PERMISSION_OWNER_ESCALATION_MS;
     this.getSharedProviderConfig = options.getSharedProviderConfig;
+    this.isProviderOutOfUseOption = options.isProviderOutOfUse;
     this.installationSettingsReader = options.installationSettingsReader;
     this.assertWorkspaceArchiveAllowed = options.assertWorkspaceArchiveAllowed;
     this.assertThreadArchiveAllowed = options.assertThreadArchiveAllowed;
@@ -2396,10 +2403,16 @@ export class AgentManager {
     return Array.from(this.clients.keys());
   }
 
+  /** On an installation, a found sign-in nobody chose that is not ready; see the option. */
+  private isProviderOutOfUse(provider: AgentProvider): boolean {
+    return this.isProviderOutOfUseOption?.(provider) === true;
+  }
+
   getQuotaObservationClient(
     provider: AgentProvider,
   ): Pick<AgentClient, "openQuotaObservationSession"> | null {
-    if (this.providerEnabled.get(provider) === false) return null;
+    if (this.providerEnabled.get(provider) === false || this.isProviderOutOfUse(provider))
+      return null;
     return this.clients.get(provider) ?? null;
   }
 
@@ -2415,6 +2428,7 @@ export class AgentManager {
       !this.acceptingAgentRegistrations ||
       this.isRestartDraining() ||
       this.providerEnabled.get(provider) === false ||
+      this.isProviderOutOfUse(provider) ||
       !client ||
       !open
     ) {
@@ -2426,6 +2440,7 @@ export class AgentManager {
         !this.acceptingAgentRegistrations ||
         this.isRestartDraining() ||
         this.providerEnabled.get(provider) === false ||
+        this.isProviderOutOfUse(provider) ||
         this.clients.get(provider) !== client ||
         this.governedClientGenerations.get(provider) !== generation
       ) {

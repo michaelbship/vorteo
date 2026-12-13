@@ -138,7 +138,16 @@ export interface ProviderSnapshotEntry {
   description?: string;
   iconSvg?: string;
   defaultModeId?: string | null;
+  /**
+   * Why a provider's own sign-in on this environment cannot be used: its program is missing,
+   * signed out, or could not be asked. Sent only for a found sign-in, by daemons advertising
+   * `foundAccounts`. A found sign-in nobody chose is then `unavailable` and `enabled: false`.
+   */
+  detected?: ProviderDetection;
 }
+
+export const PROVIDER_DETECTIONS = ["missing", "signed-out", "check-failed"] as const;
+export type ProviderDetection = (typeof PROVIDER_DETECTIONS)[number];
 
 export interface AgentFeatureToggle {
   type: "toggle";

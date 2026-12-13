@@ -94,6 +94,11 @@ interface PluginServiceDependencies {
   factoryLean?: LeanHandlers;
   factoryLeanSetupAvailable?(): boolean;
   usageAgents?: AgentUsageLookup;
+  /**
+   * Providers whose logins no usage source may read: switched off, or a found sign-in nobody
+   * chose that is not ready. Defaults to the providers switched off in the daemon's config.
+   */
+  providersOutOfUse?: () => readonly string[];
   /** Keeps each account's last good usage reading across daemon restarts. */
   usageSnapshotPath?: string;
   settingsDirectory?: string;
@@ -147,11 +152,12 @@ export class PluginService {
       dependencies.usageAgents,
       undefined,
       dependencies.usageSnapshotPath,
-      // Every full usage listing tells the sources which providers are switched off.
-      () =>
-        Object.entries(configStore.get().providers ?? {})
-          .filter(([, provider]) => provider?.enabled === false)
-          .map(([providerId]) => providerId),
+      // Every usage listing checks its logins against the providers out of use at that moment.
+      dependencies.providersOutOfUse ??
+        (() =>
+          Object.entries(configStore.get().providers ?? {})
+            .filter(([, provider]) => provider?.enabled === false)
+            .map(([providerId]) => providerId)),
     );
     this.runtime =
       dependencies.runtime ??
