@@ -290,7 +290,10 @@ describe("registerExecutionNodeTools", () => {
       "/work/out.mov",
       path.join(await realpath(workspaceCwd), "renders", "out.mov"),
       expect.objectContaining({ hostId: "srv_m2", agentId: "agent_mira" }),
-      { overwrite: false, authorizedRoot: await realpath(workspaceCwd) },
+      expect.objectContaining({
+        overwrite: false,
+        authorizedRoot: expect.objectContaining({ realRoot: await realpath(workspaceCwd) }),
+      }),
     );
 
     // Rejects ~/.paseo/node-identity/host.key in BOTH push and pull directions

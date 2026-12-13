@@ -1,6 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { constants as fsConstants } from "node:fs";
-import { access, chmod, mkdir, open, realpath, type FileHandle } from "node:fs/promises";
+import { access, mkdir, open, realpath, type FileHandle } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { Readable, Writable } from "node:stream";
@@ -439,12 +439,16 @@ function defaultPrivateStagingRoot(): string {
   return path.join(os.tmpdir(), `vorteo-node-stage-${uid}`);
 }
 
-async function openAuthorizedRootHandle(authorizedRoot: string): Promise<{
+export interface AuthorizedRootHandle {
   realRoot: string;
   handle: FileHandle;
   dev: number;
   ino: number;
-}> {
+}
+
+export async function openAuthorizedRootHandle(
+  authorizedRoot: string,
+): Promise<AuthorizedRootHandle> {
   const realRoot = await realpath(authorizedRoot);
   const handle = await open(realRoot, fsConstants.O_RDONLY | fsConstants.O_DIRECTORY);
   try {
@@ -466,7 +470,6 @@ async function openPrivateStagingRootHandle(stagingRootDir: string): Promise<{
 }> {
   const resolved = path.resolve(stagingRootDir);
   await mkdir(resolved, { recursive: true, mode: 0o700 });
-  await chmod(resolved, 0o700);
   const handle = await open(
     resolved,
     fsConstants.O_RDONLY | fsConstants.O_DIRECTORY | fsConstants.O_NOFOLLOW,
@@ -619,32 +622,34 @@ export interface RootPushSession {
 }
 
 export async function openRootPushSession(
-  authorizedRoot: string,
+  authorizedRoot: string | AuthorizedRootHandle,
   localPath: string,
   options?: {
     pythonExecutable?: string;
-    expectedRootIdentityOverride?: { dev: number; ino: number };
   },
 ): Promise<RootPushSession> {
-  const root = await openAuthorizedRootHandle(authorizedRoot);
+  const ownsRootHandle = typeof authorizedRoot === "string";
+  const root = ownsRootHandle ? await openAuthorizedRootHandle(authorizedRoot) : authorizedRoot;
   let helper: Awaited<ReturnType<typeof spawnRootTransferHelper>>;
   let finalPath: string;
   try {
-    const segments = computeRelativeSegmentsInRoot(localPath, authorizedRoot, root.realRoot);
+    const rootPathForRel = ownsRootHandle ? authorizedRoot : root.realRoot;
+    const segments = computeRelativeSegmentsInRoot(localPath, rootPathForRel, root.realRoot);
     finalPath = path.join(root.realRoot, ...segments);
-    const expected = options?.expectedRootIdentityOverride ?? { dev: root.dev, ino: root.ino };
     helper = await spawnRootTransferHelper(
       {
         mode: "push",
         segments,
-        expectedRootDev: expected.dev,
-        expectedRootIno: expected.ino,
+        expectedRootDev: root.dev,
+        expectedRootIno: root.ino,
       },
       [root.handle.fd],
       options?.pythonExecutable,
     );
   } catch (err) {
-    await root.handle.close().catch(() => {});
+    if (ownsRootHandle) {
+      await root.handle.close().catch(() => {});
+    }
     if (err instanceof Error && err.message.includes("outside the authorized workspace root")) {
       throw err;
     }
@@ -652,7 +657,9 @@ export async function openRootPushSession(
       cause: err,
     });
   } finally {
-    await root.handle.close().catch(() => {});
+    if (ownsRootHandle) {
+      await root.handle.close().catch(() => {});
+    }
   }
 
   const { proc, stdin, reader, stderrRef } = helper;
@@ -712,7 +719,7 @@ export interface RootPullSession {
 }
 
 export async function openRootPullSession(
-  authorizedRoot: string,
+  authorizedRoot: string | AuthorizedRootHandle,
   localPath: string,
   options: {
     allowOverwrite: boolean;
@@ -720,27 +727,27 @@ export async function openRootPullSession(
     pythonExecutable?: string;
     simulateLinkErrorCode?: string;
     simulateCrossDevice?: boolean;
-    expectedRootIdentityOverride?: { dev: number; ino: number };
   },
 ): Promise<RootPullSession> {
-  const root = await openAuthorizedRootHandle(authorizedRoot);
+  const ownsRootHandle = typeof authorizedRoot === "string";
+  const root = ownsRootHandle ? await openAuthorizedRootHandle(authorizedRoot) : authorizedRoot;
   const stagingRootDir = options.privateStagingRoot ?? defaultPrivateStagingRoot();
   let stageRoot: Awaited<ReturnType<typeof openPrivateStagingRootHandle>> | null = null;
   let helper: Awaited<ReturnType<typeof spawnRootTransferHelper>>;
   let finalPath: string;
 
   try {
-    const segments = computeRelativeSegmentsInRoot(localPath, authorizedRoot, root.realRoot);
+    const rootPathForRel = ownsRootHandle ? authorizedRoot : root.realRoot;
+    const segments = computeRelativeSegmentsInRoot(localPath, rootPathForRel, root.realRoot);
     finalPath = path.join(root.realRoot, ...segments);
     stageRoot = await openPrivateStagingRootHandle(stagingRootDir);
-    const expectedRoot = options.expectedRootIdentityOverride ?? { dev: root.dev, ino: root.ino };
     helper = await spawnRootTransferHelper(
       {
         mode: "pull",
         segments,
         allowOverwrite: options.allowOverwrite,
-        expectedRootDev: expectedRoot.dev,
-        expectedRootIno: expectedRoot.ino,
+        expectedRootDev: root.dev,
+        expectedRootIno: root.ino,
         expectedStageDev: stageRoot.dev,
         expectedStageIno: stageRoot.ino,
         ...(options.simulateLinkErrorCode
@@ -752,7 +759,9 @@ export async function openRootPullSession(
       options.pythonExecutable,
     );
   } catch (err) {
-    await root.handle.close().catch(() => {});
+    if (ownsRootHandle) {
+      await root.handle.close().catch(() => {});
+    }
     await stageRoot?.handle.close().catch(() => {});
     if (err instanceof Error && err.message.startsWith("Host transfer refused:")) {
       throw err;
@@ -761,7 +770,9 @@ export async function openRootPullSession(
       cause: err,
     });
   } finally {
-    await root.handle.close().catch(() => {});
+    if (ownsRootHandle) {
+      await root.handle.close().catch(() => {});
+    }
     await stageRoot?.handle.close().catch(() => {});
   }
 

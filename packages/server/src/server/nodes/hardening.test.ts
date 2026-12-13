@@ -19,11 +19,10 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   NodeMtlsClient,
   openRootPullSession,
-  openRootPushSession,
   parseNodeTarget,
   verifyPinnedPeerCertificate,
 } from "./client.js";
-import { registerExecutionNodeTools } from "./agent-tools.js";
+import { registerExecutionNodeTools, resolveConfinedLocalPath } from "./agent-tools.js";
 import type { PaseoToolConfig, PaseoToolResult } from "../agent/tools/types.js";
 import {
   generateSelfSignedEcdsaCert,
@@ -217,6 +216,8 @@ async function startControllableTransferServer(
   const goodSha = createHash("sha256").update(goodPayload).digest("hex");
   let holdChunkGate: (() => void) | null = null;
   let onChunkRequested: (() => void) | null = null;
+  let holdInitGate: (() => void) | null = null;
+  let onInitRequested: (() => void) | null = null;
   let serveCorrupt = false;
   const pushedChunks: Buffer[] = [];
 
@@ -234,19 +235,29 @@ async function startControllableTransferServer(
         const body = JSON.parse((await readRequestBody(req)).toString("utf8")) as {
           direction: string;
         };
-        res.writeHead(200, { "Content-Type": "application/json" });
-        if (body.direction === "push") {
-          pushedChunks.length = 0;
-          res.end(JSON.stringify({ transferId: "xfer_push", receivedBytes: 0, state: "open" }));
-          return;
+        const respondInit = () => {
+          res.writeHead(200, { "Content-Type": "application/json" });
+          if (body.direction === "push") {
+            pushedChunks.length = 0;
+            res.end(JSON.stringify({ transferId: "xfer_push", receivedBytes: 0, state: "open" }));
+            return;
+          }
+          res.end(
+            JSON.stringify({
+              transferId: "xfer_pull",
+              totalBytes: goodPayload.length,
+              sha256: goodSha,
+            }),
+          );
+        };
+        if (onInitRequested) {
+          const notify = onInitRequested;
+          onInitRequested = null;
+          holdInitGate = respondInit;
+          notify();
+        } else {
+          respondInit();
         }
-        res.end(
-          JSON.stringify({
-            transferId: "xfer_pull",
-            totalBytes: goodPayload.length,
-            sha256: goodSha,
-          }),
-        );
         return;
       }
       if (req.method === "PUT" && req.url?.includes("/chunk")) {
@@ -294,6 +305,15 @@ async function startControllableTransferServer(
     goodSha,
     setCorrupt: (corrupt: boolean) => {
       serveCorrupt = corrupt;
+    },
+    armInitHold: () =>
+      new Promise<void>((resolve) => {
+        onInitRequested = resolve;
+      }),
+    releaseInit: () => {
+      const fn = holdInitGate;
+      holdInitGate = null;
+      fn?.();
     },
     armChunkHold: () =>
       new Promise<void>((resolve) => {
@@ -600,19 +620,27 @@ describe("Execution Node security hardening", () => {
         }),
       ).rejects.toThrow(/root-bound POSIX dir_fd helper|ENOENT/i);
 
-      // Fails closed when inherited authorized root identity (dev/ino) does not match trusted handle
+      // Refuses unsafe pre-existing private staging directory (0o755) without chmod-ing it, and refuses symlink staging path
+      const unsafeStageDir = path.join(tmp, "unsafe-stage-755");
+      await mkdir(unsafeStageDir, { recursive: true, mode: 0o755 });
+      await chmod(unsafeStageDir, 0o755);
       await expect(
         openRootPullSession(path.join(tmp, "nested"), targetNoReplace, {
           allowOverwrite: true,
-          privateStagingRoot: customStageRoot,
-          expectedRootIdentityOverride: { dev: 1, ino: 999_999_999 },
+          privateStagingRoot: unsafeStageDir,
         }),
-      ).rejects.toThrow(/inherited authorized root identity mismatch/i);
+      ).rejects.toThrow(/permissions are not 0700/i);
+      const { stat } = await import("node:fs/promises");
+      expect((await stat(unsafeStageDir)).mode & 0o777).toBe(0o755);
+
+      const symlinkStageDir = path.join(tmp, "symlink-stage");
+      await symlink(customStageRoot, symlinkStageDir);
       await expect(
-        openRootPushSession(path.join(tmp, "nested"), nestedTarget, {
-          expectedRootIdentityOverride: { dev: 1, ino: 999_999_999 },
+        openRootPullSession(path.join(tmp, "nested"), targetNoReplace, {
+          allowOverwrite: true,
+          privateStagingRoot: symlinkStageDir,
         }),
-      ).rejects.toThrow(/inherited authorized root identity mismatch/i);
+      ).rejects.toThrow(/root-bound POSIX dir_fd helper|ELOOP|ENOTDIR/i);
 
       // Fails closed on cross-filesystem private staging mismatch without creating destination
       const xdevSession = await openRootPullSession(path.join(tmp, "nested"), targetNoReplace, {
@@ -818,6 +846,101 @@ describe("Execution Node security hardening", () => {
       expect(await readdir(privateStageDir)).toEqual([]);
       expect(await readdir(outsideDir)).toEqual(["decoy.txt"]);
       expect(await readFile(path.join(outsideDir, "decoy.txt"), "utf8")).toBe("keep-outside");
+
+      // 4. Root-swap AFTER grant/check boundary: both pull and push remain confined to originally authorized workspace root!
+      srv.setCorrupt(false);
+      const swapRoot = path.join(tmp, "ws-swap");
+      const swapMoved = path.join(tmp, "ws-swap-moved");
+      const swapOutside = path.join(tmp, "ws-swap-outside");
+      await mkdir(swapRoot, { recursive: true });
+      await mkdir(swapOutside, { recursive: true });
+      await writeFile(path.join(swapOutside, "shot.bin"), "DECOY-OUTSIDE-BYTES");
+
+      // Authorize at grant boundary BEFORE root swap
+      const confined = await resolveConfinedLocalPath(path.join(swapRoot, "shot.bin"), {
+        workspaceCwd: swapRoot,
+        paseoHome: home,
+      });
+      try {
+        // Replace the workspace root itself with a symlink pointing outside after authorization!
+        await rename(swapRoot, swapMoved);
+        await symlink(swapOutside, swapRoot);
+
+        // Pull stays confined to originally authorized ws-swap-moved inode; ws-swap-outside untouched!
+        await reg.transferPull(
+          "node_dirfd",
+          "/work/shot.bin",
+          confined.localPath,
+          { hostId: "srv_m5" },
+          { overwrite: false, authorizedRoot: confined.authorizedRoot },
+        );
+        expect(await readFile(path.join(swapMoved, "shot.bin"), "utf8")).toBe(
+          "root-bound-4k-master-bytes",
+        );
+        expect(await readFile(path.join(swapOutside, "shot.bin"), "utf8")).toBe(
+          "DECOY-OUTSIDE-BYTES",
+        );
+
+        // Push using the same pinned handle reads strictly from ws-swap-moved (NOT decoy in ws-swap-outside)!
+        const pushed = await reg.transferPush(
+          "node_dirfd",
+          confined.localPath,
+          "/work/shot.bin",
+          { hostId: "srv_m5" },
+          { authorizedRoot: confined.authorizedRoot },
+        );
+        expect(pushed.sha256).toBe(srv.goodSha);
+      } finally {
+        await confined.authorizedRoot.handle.close().catch(() => {});
+      }
+
+      // 5. Public node_transfer entry point with workspace root swapped mid-flight (between authorize/init and stage/commit)
+      const liveWs = path.join(tmp, "ws-live-root");
+      const liveWsMoved = path.join(tmp, "ws-live-root-moved");
+      const liveOutside = path.join(tmp, "ws-live-outside");
+      await mkdir(liveWs, { recursive: true });
+      await mkdir(liveOutside, { recursive: true });
+
+      const liveHandlers = new Map<
+        string,
+        { config: PaseoToolConfig; handler: (input: unknown) => Promise<PaseoToolResult> }
+      >();
+      registerExecutionNodeTools(
+        (name, config, handler) => {
+          liveHandlers.set(name, { config, handler });
+        },
+        reg,
+        {
+          hostId: "srv_m5",
+          paseoHome: home,
+          callerAgentId: "agent_live_swap",
+          resolveScope: () => ({
+            workspaceId: "ws_live",
+            workspaceCwd: liveWs,
+            attachedNodeIds: ["node_dirfd"],
+          }),
+        },
+      );
+      const initReached = srv.armInitHold();
+      const livePull = liveHandlers.get("node_transfer")!.handler({
+        nodeId: "node_dirfd",
+        direction: "pull",
+        localPath: path.join(liveWs, "nested", "live.bin"),
+        remotePath: "/work/live.bin",
+        overwrite: false,
+      });
+      await initReached;
+      // Swap the ENTIRE workspace root directory while node_transfer is in flight!
+      await rename(liveWs, liveWsMoved);
+      await symlink(liveOutside, liveWs);
+      srv.releaseInit();
+      await livePull;
+
+      expect(await readFile(path.join(liveWsMoved, "nested", "live.bin"), "utf8")).toBe(
+        "root-bound-4k-master-bytes",
+      );
+      expect(await readdir(liveOutside)).toEqual([]);
+      expect(await readdir(privateStageDir)).toEqual([]);
     } finally {
       await srv.close();
     }

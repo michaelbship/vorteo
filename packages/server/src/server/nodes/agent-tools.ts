@@ -5,7 +5,11 @@ import type { NodeSummary } from "@getpaseo/protocol/nodes";
 import { z } from "zod";
 import { ensureValidJson } from "../json-utils.js";
 import type { PaseoToolConfig, PaseoToolResult } from "../agent/tools/types.js";
-import { resolveTransferPathInRoot } from "./client.js";
+import {
+  openAuthorizedRootHandle,
+  resolveTransferPathInRoot,
+  type AuthorizedRootHandle,
+} from "./client.js";
 import type { ExecutionNodeRegistry } from "./registry.js";
 
 function expandTildePath(inputPath: string): string {
@@ -100,7 +104,7 @@ async function assertFinalComponentNotSymlink(
 export async function resolveConfinedLocalPath(
   localPath: string,
   options: { workspaceCwd?: string; callerAgentId?: string; paseoHome?: string },
-): Promise<{ localPath: string; authorizedRoot: string }> {
+): Promise<{ localPath: string; authorizedRoot: AuthorizedRootHandle }> {
   const expanded = expandTildePath(localPath);
   if (!expanded) {
     throw new Error("node_transfer refused: localPath cannot be empty");
@@ -109,26 +113,34 @@ export async function resolveConfinedLocalPath(
   if (!workspaceCwd) {
     throw new Error("node_transfer refused: caller workspace directory is unavailable");
   }
-  const realWorkspaceRoot = await realpath(path.resolve(workspaceCwd));
-  const candidate = !path.isAbsolute(expanded)
-    ? path.resolve(realWorkspaceRoot, expanded)
-    : path.resolve(expanded);
+  // Pin the authorized root directory descriptor right at the grant/check boundary so
+  // downstream transfer operations inherit this exact handle without re-opening by pathname.
+  const authorizedRoot = await openAuthorizedRootHandle(path.resolve(workspaceCwd));
+  try {
+    const candidate = !path.isAbsolute(expanded)
+      ? path.resolve(authorizedRoot.realRoot, expanded)
+      : path.resolve(expanded);
 
-  // Check sensitive Host directories before root walk so protected paths emit a clear error.
-  await assertNotDeniedSensitivePath(candidate, localPath, options.paseoHome);
+    // Check sensitive Host directories before root walk so protected paths emit a clear error.
+    await assertNotDeniedSensitivePath(candidate, localPath, options.paseoHome);
 
-  // Resolve step-by-step inside realWorkspaceRoot WITHOUT dereferencing the final component.
-  const { finalPath, parentExists } = await resolveTransferPathInRoot(
-    candidate,
-    workspaceCwd,
-    "allow-missing-tail",
-  );
-  await assertNotDeniedSensitivePath(finalPath, localPath, options.paseoHome);
-  if (parentExists) {
-    await assertFinalComponentNotSymlink(finalPath, localPath);
+    // Resolve step-by-step relative to the pinned root without dereferencing the final component.
+    const { finalPath, parentExists } = await resolveTransferPathInRoot(
+      candidate,
+      authorizedRoot,
+      "allow-missing-tail",
+      workspaceCwd,
+    );
+    await assertNotDeniedSensitivePath(finalPath, localPath, options.paseoHome);
+    if (parentExists) {
+      await assertFinalComponentNotSymlink(finalPath, localPath);
+    }
+
+    return { localPath: finalPath, authorizedRoot };
+  } catch (err) {
+    await authorizedRoot.handle.close().catch(() => {});
+    throw err;
   }
-
-  return { localPath: finalPath, authorizedRoot: realWorkspaceRoot };
 }
 
 async function resolveStatusNodes(
@@ -415,31 +427,35 @@ export function registerExecutionNodeTools(
         callerAgentId: scope.callerAgentId,
         paseoHome: scope.paseoHome,
       });
-      const attribution = buildAttribution(input.transferId);
-      const data =
-        input.direction === "push"
-          ? await registry.transferPush(
-              input.nodeId,
-              confined.localPath,
-              input.remotePath,
-              attribution,
-              {
-                overwrite: input.overwrite,
-                transferId: input.transferId,
-                authorizedRoot: confined.authorizedRoot,
-              },
-            )
-          : await registry.transferPull(
-              input.nodeId,
-              input.remotePath,
-              confined.localPath,
-              attribution,
-              {
-                overwrite: input.overwrite,
-                authorizedRoot: confined.authorizedRoot,
-              },
-            );
-      return { content: [], structuredContent: ensureValidJson(data) };
+      try {
+        const attribution = buildAttribution(input.transferId);
+        const data =
+          input.direction === "push"
+            ? await registry.transferPush(
+                input.nodeId,
+                confined.localPath,
+                input.remotePath,
+                attribution,
+                {
+                  overwrite: input.overwrite,
+                  transferId: input.transferId,
+                  authorizedRoot: confined.authorizedRoot,
+                },
+              )
+            : await registry.transferPull(
+                input.nodeId,
+                input.remotePath,
+                confined.localPath,
+                attribution,
+                {
+                  overwrite: input.overwrite,
+                  authorizedRoot: confined.authorizedRoot,
+                },
+              );
+        return { content: [], structuredContent: ensureValidJson(data) };
+      } finally {
+        await confined.authorizedRoot.handle.close().catch(() => {});
+      }
     },
   );
 }

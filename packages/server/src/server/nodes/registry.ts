@@ -16,7 +16,12 @@ import {
   loadOrCreateHostNodeIdentity,
   type HostNodeIdentity,
 } from "./identity.js";
-import { NodeMtlsClient, type NodeTargetConfig, type NodeWireStatus } from "./client.js";
+import {
+  NodeMtlsClient,
+  type AuthorizedRootHandle,
+  type NodeTargetConfig,
+  type NodeWireStatus,
+} from "./client.js";
 import { NodeAuditWitness, type WitnessHead } from "./witness.js";
 
 interface StoredNodeRecord {
@@ -338,7 +343,11 @@ export class ExecutionNodeRegistry {
     localPath: string,
     remotePath: string,
     attribution: Record<string, string | undefined>,
-    options?: { overwrite?: boolean; transferId?: string; authorizedRoot?: string },
+    options?: {
+      overwrite?: boolean;
+      transferId?: string;
+      authorizedRoot?: string | AuthorizedRootHandle;
+    },
   ) {
     await this.ensureReady();
     const rec = this.requireRecord(nodeId);
@@ -358,7 +367,7 @@ export class ExecutionNodeRegistry {
     remotePath: string,
     localPath: string,
     attribution: Record<string, string | undefined>,
-    options?: { overwrite?: boolean; authorizedRoot?: string },
+    options?: { overwrite?: boolean; authorizedRoot?: string | AuthorizedRootHandle },
   ) {
     await this.ensureReady();
     const rec = this.requireRecord(nodeId);

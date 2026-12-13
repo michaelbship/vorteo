@@ -11,10 +11,16 @@ import {
   openRootPushSession,
   validateSha256Hex,
   validateTotalBytes,
+  type AuthorizedRootHandle,
 } from "./root-transfer-fs.js";
 import type { WireAuditReceipt } from "./witness.js";
 
-export { openRootPullSession, openRootPushSession } from "./root-transfer-fs.js";
+export {
+  openAuthorizedRootHandle,
+  openRootPullSession,
+  openRootPushSession,
+  type AuthorizedRootHandle,
+} from "./root-transfer-fs.js";
 
 const CHUNK_BYTES = 4 * 1024 * 1024;
 
@@ -256,11 +262,15 @@ async function walkParentDirsNoSymlink(
  */
 export async function resolveTransferPathInRoot(
   localPath: string,
-  authorizedRoot: string,
+  authorizedRoot: string | AuthorizedRootHandle,
   mode: "require-existing" | "allow-missing-tail",
+  originalRootPath?: string,
 ): Promise<{ finalPath: string; parentExists: boolean }> {
-  const realRoot = await realpath(authorizedRoot);
-  const segments = computeRelativeSegmentsInRoot(localPath, authorizedRoot, realRoot);
+  const realRoot =
+    typeof authorizedRoot === "string" ? await realpath(authorizedRoot) : authorizedRoot.realRoot;
+  const rootAlias =
+    originalRootPath ?? (typeof authorizedRoot === "string" ? authorizedRoot : realRoot);
+  const segments = computeRelativeSegmentsInRoot(localPath, rootAlias, realRoot);
   const parentSegments = segments.slice(0, -1);
   const finalName = segments[segments.length - 1]!;
   const parent = await walkParentDirsNoSymlink(realRoot, parentSegments, mode);
@@ -418,7 +428,11 @@ export class NodeMtlsClient {
     localPath: string,
     remotePath: string,
     attribution: Record<string, string | undefined>,
-    options?: { overwrite?: boolean; transferId?: string; authorizedRoot?: string },
+    options?: {
+      overwrite?: boolean;
+      transferId?: string;
+      authorizedRoot?: string | AuthorizedRootHandle;
+    },
   ): Promise<{ transferId: string; bytes: number; sha256: string; path: string }> {
     const root = options?.authorizedRoot ?? (await findExistingAncestorRoot(localPath));
     const session = await openRootPushSession(root, localPath);
@@ -483,7 +497,7 @@ export class NodeMtlsClient {
     remotePath: string,
     localPath: string,
     attribution: Record<string, string | undefined>,
-    options?: { overwrite?: boolean; authorizedRoot?: string },
+    options?: { overwrite?: boolean; authorizedRoot?: string | AuthorizedRootHandle },
   ): Promise<{ transferId: string; bytes: number; sha256: string; localPath: string }> {
     const allowOverwrite = options?.overwrite ?? true;
     const root = options?.authorizedRoot ?? (await findExistingAncestorRoot(localPath));
