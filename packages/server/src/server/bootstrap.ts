@@ -1580,6 +1580,14 @@ export async function createPaseoDaemon(
     },
     readHeldThreads: (provider) => agentManager.readHeldThreadsForProvider(provider),
     resolveProviderType: (provider) => agentManager.resolveProviderType(provider),
+    resolveQuotaHooks: (provider) => {
+      const def = providerSnapshotManager.getProviderDefinition(provider);
+      if (!def?.quotaBucketForModel && !def?.quotaBucketForWindow) return undefined;
+      return {
+        quotaBucketForModel: def.quotaBucketForModel,
+        quotaBucketForWindow: def.quotaBucketForWindow,
+      };
+    },
     onQueueWake: (agentId) => agentManager.wakeMessageQueue(agentId),
     onProviderRecovered: (provider) => {
       notifyScheduleQuotaRecovered?.(provider);

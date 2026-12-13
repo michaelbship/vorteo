@@ -5,12 +5,16 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { page } from "vitest/browser";
 import type { InstallationProvider } from "@getpaseo/protocol/installation-provider";
 import type { ProviderUsage } from "./types";
-import { AddClaudeAccountButton } from "./add-account";
+import { AddClaudeAccountButton, AddProviderAccountButton } from "./add-account";
 
 const state = vi.hoisted(() => ({
-  definitions: [] as unknown[],
+  definitions: [] as InstallationProvider[],
   usage: [] as unknown[],
   entries: [] as unknown[],
+  client: null as unknown,
+  feature: true,
+  loginPanelProps: null as Record<string, unknown> | null,
+  savedUpdates: [] as unknown[],
 }));
 
 vi.mock("@/components/adaptive-modal-sheet", async (importOriginal) => ({
@@ -32,7 +36,12 @@ vi.mock("@/components/adaptive-modal-sheet", async (importOriginal) => ({
   ),
 }));
 vi.mock("@/execution-installation/panel", () => ({ PasswordFileHint: () => null }));
-vi.mock("./login-panel", () => ({ ProviderLoginPanel: () => null }));
+vi.mock("./login-panel", () => ({
+  ProviderLoginPanel: (props: Record<string, unknown>) => {
+    state.loginPanelProps = props;
+    return <div data-testid="mock-provider-login-panel" />;
+  },
+}));
 vi.mock("@/execution-installation/owner-access", () => ({
   useOwnerAccess: () => ({
     status: "unlocked",
@@ -55,9 +64,28 @@ vi.mock("@/execution-installation/policy", () => ({
   installationHasDev: () => true,
 }));
 vi.mock("@/execution-installation/settings", () => ({
-  requestInstallationSettings: vi.fn(),
+  requestInstallationSettings: vi.fn(
+    async (update?: { settings?: { providerDefinitions?: InstallationProvider[] } }) => {
+      if (update?.settings?.providerDefinitions) {
+        state.savedUpdates.push(update);
+        state.definitions = update.settings.providerDefinitions;
+      }
+      return {
+        version: 1,
+        revision: 1,
+        sources: {},
+        settings: {
+          providerDefinitions: state.definitions,
+          resourceExclusions: {},
+        },
+      };
+    },
+  ),
   useInstallationSettings: () => ({
-    data: { revision: 1, settings: { providerDefinitions: state.definitions } },
+    data: {
+      revision: 1,
+      settings: { providerDefinitions: state.definitions, resourceExclusions: {} },
+    },
   }),
 }));
 vi.mock("./use-provider-usage", () => ({
@@ -76,11 +104,11 @@ vi.mock("@/hooks/use-daemon-config", () => ({
   useDaemonConfig: () => ({ config: { providers: {} } }),
 }));
 vi.mock("@/runtime/host-features", () => ({
-  useHostFeature: () => true,
+  useHostFeature: () => state.feature,
   useHostFeatureMap: () => new Map(),
 }));
 vi.mock("@/runtime/host-runtime", () => ({
-  useHostRuntimeClient: () => null,
+  useHostRuntimeClient: () => state.client,
   useHostRuntimeIsConnected: () => true,
 }));
 vi.mock("@/stores/session-store", () => ({
@@ -98,6 +126,10 @@ beforeEach(async () => {
   state.definitions = [];
   state.usage = [];
   state.entries = [];
+  state.client = null;
+  state.feature = true;
+  state.loginPanelProps = null;
+  state.savedUpdates = [];
 });
 afterEach(() => {
   act(() => root?.unmount());
@@ -176,4 +208,142 @@ test("with nothing connected the sheet adds the first account without a notice",
   expect(
     sheet.querySelector<HTMLElement>('[data-testid="claude-account-create"]')!.textContent,
   ).toBe("Create account");
+});
+
+const antigravityAccounts = {
+  loginMode: "oauth-code" as const,
+  perEnvironmentSignIn: true,
+  signInButtonLabel: "Open Antigravity sign-in",
+  codeInputPrompt: "Paste the authorization code or callback URL from Google",
+  fields: [
+    {
+      key: "endpoint",
+      label: "Custom endpoint",
+      kind: "url" as const,
+      defaultValue: "https://agy.example.test",
+    },
+  ],
+};
+const oauthCodeAccounts = { loginMode: "oauth-code" as const };
+const noLoginAccounts = { loginMode: "none" as const };
+
+test("AddProviderAccountButton creates a generic account with options and hands off to login panel", async () => {
+  const createProviderAccount = vi.fn(async (_base: string, _creationId: string, name: string) => ({
+    providerId: "antigravity-account-1111",
+    name,
+  }));
+  state.client = { createProviderAccount };
+  const onCreated = vi.fn();
+  container = document.createElement("div");
+  document.body.appendChild(container);
+  root = createRoot(container);
+  const queryClient = new QueryClient();
+
+  act(() =>
+    root!.render(
+      <QueryClientProvider client={queryClient}>
+        <AddProviderAccountButton
+          serverId="host"
+          baseProviderId="antigravity"
+          providerLabel="Antigravity"
+          accounts={antigravityAccounts}
+          onCreated={onCreated}
+        />
+      </QueryClientProvider>,
+    ),
+  );
+
+  await act(async () => {
+    document.querySelector<HTMLElement>('[data-testid="add-antigravity-account"]')!.click();
+  });
+
+  const sheet = document.querySelector<HTMLElement>('[data-testid="sheet"]')!;
+  expect(sheet.querySelector("h2")!.textContent).toBe("Add Antigravity account");
+  expect(
+    sheet.querySelector<HTMLElement>('[data-testid="antigravity-per-environment-signin-hint"]')!
+      .textContent,
+  ).toContain("Sign in separately on each environment");
+  expect(sheet.querySelector('[data-testid="antigravity-account-field-endpoint"]')).not.toBeNull();
+
+  await act(async () => {
+    sheet.querySelector<HTMLElement>('[data-testid="antigravity-account-create"]')!.click();
+  });
+
+  expect(createProviderAccount).toHaveBeenCalledWith(
+    "antigravity",
+    expect.any(String),
+    "Antigravity 1",
+    { endpoint: "https://agy.example.test" },
+  );
+  expect(state.savedUpdates).toHaveLength(1);
+  expect(onCreated).toHaveBeenCalledWith({
+    providerId: "antigravity-account-1111",
+    name: "Antigravity 1",
+  });
+  expect(state.loginPanelProps).toMatchObject({
+    serverId: "host",
+    providerId: "antigravity-account-1111",
+    provider: "antigravity",
+    providerLabel: "Antigravity",
+    accounts: antigravityAccounts,
+  });
+});
+
+test("AddProviderAccountButton gates on genericAccountCreation capability", async () => {
+  state.feature = false;
+  container = document.createElement("div");
+  document.body.appendChild(container);
+  root = createRoot(container);
+  const queryClient = new QueryClient();
+  act(() =>
+    root!.render(
+      <QueryClientProvider client={queryClient}>
+        <AddProviderAccountButton
+          serverId="host"
+          baseProviderId="antigravity"
+          providerLabel="Antigravity"
+          accounts={oauthCodeAccounts}
+        />
+      </QueryClientProvider>,
+    ),
+  );
+  await act(async () => {
+    document.querySelector<HTMLElement>('[data-testid="add-antigravity-account"]')!.click();
+  });
+  const sheet = document.querySelector<HTMLElement>('[data-testid="sheet"]')!;
+  expect(sheet.textContent).toContain("Update this host to add accounts here.");
+});
+
+test("AddProviderAccountButton skips ProviderLoginPanel when loginMode is none", async () => {
+  const createProviderAccount = vi.fn(async (_base: string, _creationId: string, name: string) => ({
+    providerId: "custom-account-1",
+    name,
+  }));
+  state.client = { createProviderAccount };
+  container = document.createElement("div");
+  document.body.appendChild(container);
+  root = createRoot(container);
+  const queryClient = new QueryClient();
+  act(() =>
+    root!.render(
+      <QueryClientProvider client={queryClient}>
+        <AddProviderAccountButton
+          serverId="host"
+          baseProviderId="custom"
+          providerLabel="Custom"
+          accounts={noLoginAccounts}
+        />
+      </QueryClientProvider>,
+    ),
+  );
+  await act(async () => {
+    document.querySelector<HTMLElement>('[data-testid="add-custom-account"]')!.click();
+  });
+  await act(async () => {
+    document.querySelector<HTMLElement>('[data-testid="custom-account-create"]')!.click();
+  });
+  expect(document.querySelector('[data-testid="mock-provider-login-panel"]')).toBeNull();
+  expect(
+    document.querySelector<HTMLElement>('[data-testid="custom-account-created"]')!.textContent,
+  ).toBe("Custom 1 added.");
 });

@@ -1,10 +1,15 @@
 import type { PluginHookAgent } from "@getpaseo/plugin/server";
+import type { JsonValue } from "@getpaseo/protocol/agent-types";
+import { JsonValueSchema, ProviderAccountLoginModeSchema } from "@getpaseo/protocol/provider-login";
 import { UsageScopeSchema, type UsageScope } from "@getpaseo/plugin/server/usage";
 import type {
+  ProviderAccountLoginChallenge,
+  ProviderAccountMetadata,
   ProviderConnectRequest,
   ProviderCatalogOptions,
   ProviderEvent,
   ProviderInput,
+  ProviderLaunch,
   ProviderStatusRequest,
 } from "@getpaseo/plugin/server/provider";
 import {
@@ -14,11 +19,20 @@ import {
 } from "@getpaseo/plugin/server/provider";
 import { z } from "zod";
 
+export interface PluginProviderAccountsMetadata extends ProviderAccountMetadata {
+  hasValidateOptions?: boolean;
+  hasValidateEnv?: boolean;
+  hasPrepareDirectory?: boolean;
+  hasOpenLoginSession?: boolean;
+  hasSignOut?: boolean;
+}
+
 export interface PluginProviderMetadata {
   requiresConfiguration?: boolean;
   hasCatalogCacheKey?: boolean;
   hasStatus?: boolean;
   command?: readonly [string, ...string[]];
+  accounts?: PluginProviderAccountsMetadata;
   id: string;
   label: string;
   description?: string;
@@ -69,6 +83,58 @@ export type PluginProcessRequest =
     }
   | { type: "unsubscribe"; subscriptionId: string }
   | {
+      type: "provider.accounts.validateOptions";
+      requestId: string;
+      providerId: string;
+      options?: Record<string, JsonValue>;
+    }
+  | {
+      type: "provider.accounts.buildEnv";
+      requestId: string;
+      providerId: string;
+      accountDir: string;
+      options?: Record<string, JsonValue>;
+    }
+  | {
+      type: "provider.accounts.validateEnv";
+      requestId: string;
+      providerId: string;
+      env: Record<string, string>;
+      accountDir: string;
+      options?: Record<string, JsonValue>;
+    }
+  | {
+      type: "provider.accounts.prepareDirectory";
+      requestId: string;
+      providerId: string;
+      accountDir: string;
+      realHome: string;
+    }
+  | {
+      type: "provider.accounts.signOut";
+      requestId: string;
+      providerId: string;
+      launch: ProviderLaunch;
+      accountDir: string;
+    }
+  | {
+      type: "provider.accounts.login.open";
+      requestId: string;
+      providerId: string;
+      launch: ProviderLaunch;
+      accountDir: string;
+    }
+  | { type: "provider.accounts.login.start"; requestId: string; sessionId: string }
+  | {
+      type: "provider.accounts.login.submitCode";
+      requestId: string;
+      sessionId: string;
+      code: string;
+    }
+  | { type: "provider.accounts.login.readAccountLabel"; requestId: string; sessionId: string }
+  | { type: "provider.accounts.login.cancel"; requestId: string; sessionId: string }
+  | { type: "provider.accounts.login.dispose"; requestId: string; sessionId: string }
+  | {
       type: "provider.connect";
       providerId: string;
       connectionId: string;
@@ -117,10 +183,39 @@ export type PluginProcessMessage =
     }
   | { type: "provider.event"; connectionId: string; event: ProviderEvent }
   | { type: "provider.closed"; connectionId: string; error?: string }
+  | { type: "provider.accounts.login.complete"; sessionId: string; succeeded: boolean }
   | { type: "paseo_frame"; data: string | Uint8Array; isBinary: boolean }
   | { type: "paseo_close" };
 
 const hooksSchema = z.array(z.string());
+
+const providerAccountOptionFieldSchema = z
+  .object({
+    key: z.string(),
+    label: z.string(),
+    kind: z.enum(["text", "url", "boolean"]),
+    required: z.boolean().optional(),
+    placeholder: z.string().optional(),
+    description: z.string().optional(),
+    defaultValue: z.union([z.string(), z.boolean()]).optional(),
+  })
+  .strict();
+
+const providerAccountMetadataSchema = z
+  .object({
+    loginMode: ProviderAccountLoginModeSchema,
+    fields: z.array(providerAccountOptionFieldSchema).optional(),
+    perEnvironmentSignIn: z.boolean().optional(),
+    signInButtonLabel: z.string().optional(),
+    codeInputPrompt: z.string().optional(),
+    startFailureMessage: z.string().optional(),
+    hasValidateOptions: z.boolean().optional(),
+    hasValidateEnv: z.boolean().optional(),
+    hasPrepareDirectory: z.boolean().optional(),
+    hasOpenLoginSession: z.boolean().optional(),
+    hasSignOut: z.boolean().optional(),
+  })
+  .strict();
 
 const providerMetadataSchema = z
   .object({
@@ -132,7 +227,51 @@ const providerMetadataSchema = z
     hasCatalogCacheKey: z.boolean().optional(),
     hasStatus: z.boolean().optional(),
     command: z.tuple([z.string().min(1)], z.string()).optional(),
+    accounts: providerAccountMetadataSchema.optional(),
   })
+  .strict();
+
+export const providerAccountValidateOptionsResultSchema = z.discriminatedUnion("ok", [
+  z
+    .object({
+      ok: z.literal(true),
+      value: z.record(z.string(), JsonValueSchema).optional(),
+    })
+    .strict(),
+  z.object({ ok: z.literal(false), error: z.string() }).strict(),
+]);
+
+export const providerAccountBuildEnvResultSchema = z
+  .object({ env: z.record(z.string(), z.string()) })
+  .strict();
+
+export const providerAccountValidateEnvResultSchema = z.object({ valid: z.boolean() }).strict();
+
+export const providerAccountOkResultSchema = z.object({ ok: z.literal(true) }).strict();
+
+export const providerAccountSignOutResultSchema = z
+  .object({ warning: z.string().optional() })
+  .strict();
+
+export const providerAccountLoginOpenResultSchema = z
+  .object({
+    sessionId: z.string().min(1),
+    scope: z.string(),
+    hasSubmitCode: z.boolean().optional(),
+    hasReadAccountLabel: z.boolean().optional(),
+  })
+  .strict();
+
+export const providerAccountLoginChallengeSchema: z.ZodType<ProviderAccountLoginChallenge> = z
+  .object({
+    verificationUrl: z.string(),
+    userCode: z.string(),
+    inputRequired: z.boolean().optional(),
+  })
+  .strict();
+
+export const providerAccountLoginLabelResultSchema = z
+  .object({ label: z.string().nullable() })
   .strict();
 const usageSourceMetadataSchema = z
   .object({
@@ -263,6 +402,96 @@ export const PluginProcessRequestSchema: z.ZodType<PluginProcessRequest> = z.dis
     z.object({ type: z.literal("unsubscribe"), subscriptionId: z.string().min(1) }).strict(),
     z
       .object({
+        type: z.literal("provider.accounts.validateOptions"),
+        requestId: z.string().min(1),
+        providerId: z.string().min(1),
+        options: z.record(z.string(), JsonValueSchema).optional(),
+      })
+      .strict(),
+    z
+      .object({
+        type: z.literal("provider.accounts.buildEnv"),
+        requestId: z.string().min(1),
+        providerId: z.string().min(1),
+        accountDir: z.string().min(1),
+        options: z.record(z.string(), JsonValueSchema).optional(),
+      })
+      .strict(),
+    z
+      .object({
+        type: z.literal("provider.accounts.validateEnv"),
+        requestId: z.string().min(1),
+        providerId: z.string().min(1),
+        env: z.record(z.string(), z.string()),
+        accountDir: z.string().min(1),
+        options: z.record(z.string(), JsonValueSchema).optional(),
+      })
+      .strict(),
+    z
+      .object({
+        type: z.literal("provider.accounts.prepareDirectory"),
+        requestId: z.string().min(1),
+        providerId: z.string().min(1),
+        accountDir: z.string().min(1),
+        realHome: z.string().min(1),
+      })
+      .strict(),
+    z
+      .object({
+        type: z.literal("provider.accounts.signOut"),
+        requestId: z.string().min(1),
+        providerId: z.string().min(1),
+        launch: ProviderLaunchSchema,
+        accountDir: z.string().min(1),
+      })
+      .strict(),
+    z
+      .object({
+        type: z.literal("provider.accounts.login.open"),
+        requestId: z.string().min(1),
+        providerId: z.string().min(1),
+        launch: ProviderLaunchSchema,
+        accountDir: z.string().min(1),
+      })
+      .strict(),
+    z
+      .object({
+        type: z.literal("provider.accounts.login.start"),
+        requestId: z.string().min(1),
+        sessionId: z.string().min(1),
+      })
+      .strict(),
+    z
+      .object({
+        type: z.literal("provider.accounts.login.submitCode"),
+        requestId: z.string().min(1),
+        sessionId: z.string().min(1),
+        code: z.string(),
+      })
+      .strict(),
+    z
+      .object({
+        type: z.literal("provider.accounts.login.readAccountLabel"),
+        requestId: z.string().min(1),
+        sessionId: z.string().min(1),
+      })
+      .strict(),
+    z
+      .object({
+        type: z.literal("provider.accounts.login.cancel"),
+        requestId: z.string().min(1),
+        sessionId: z.string().min(1),
+      })
+      .strict(),
+    z
+      .object({
+        type: z.literal("provider.accounts.login.dispose"),
+        requestId: z.string().min(1),
+        sessionId: z.string().min(1),
+      })
+      .strict(),
+    z
+      .object({
         type: z.literal("provider.connect"),
         providerId: z.string().min(1),
         connectionId: z.string().min(1),
@@ -362,6 +591,13 @@ export const PluginProcessMessageSchema: z.ZodType<PluginProcessMessage> = z.dis
         type: z.literal("provider.closed"),
         connectionId: z.string().min(1),
         error: z.string().optional(),
+      })
+      .strict(),
+    z
+      .object({
+        type: z.literal("provider.accounts.login.complete"),
+        sessionId: z.string().min(1),
+        succeeded: z.boolean(),
       })
       .strict(),
     z.object({ type: z.literal("paseo_frame"), ...frameFields }).strict(),

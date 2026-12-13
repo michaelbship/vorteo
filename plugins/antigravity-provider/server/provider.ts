@@ -8,6 +8,7 @@ import type {
 } from "@getpaseo/plugin/server/provider";
 import { z } from "zod";
 import { mapToolCall } from "./tool-calls.js";
+import { createAntigravityAccountSupport } from "./accounts.js";
 import { stripAcpSubcommand, type AntigravityUsage } from "./usage.js";
 
 const legacySession = z.object({
@@ -345,6 +346,23 @@ export function createAntigravityProvider(usage?: AntigravityUsage): ProviderReg
   });
   return {
     ...provider,
+    accounts: createAntigravityAccountSupport(),
+    quotaBucketForModel(model) {
+      const trimmed = model?.trim().toLowerCase();
+      if (!trimmed || /\borchestrator\b/.test(trimmed)) return null;
+      if (/^gemini(?:[-_./]|$)/.test(trimmed)) return "gemini";
+      if (/^(?:claude|gpt|o[134])(?:[-_./]|$)/.test(trimmed)) return "third_party";
+      return null;
+    },
+    quotaBucketForWindow(window) {
+      const label = window.label.trim();
+      const id = window.id.trim();
+      if (/\bgemini\b/i.test(label) || /^gemini(?:[-_]|$)/i.test(id)) return "gemini";
+      if (/\b(?:claude|gpt|third[- ]party)\b/i.test(label) || /^3p(?:[-_]|$)/i.test(id)) {
+        return "third_party";
+      }
+      return null;
+    },
     ...(provider.getCatalogCacheKey
       ? {
           async getCatalogCacheKey(options) {

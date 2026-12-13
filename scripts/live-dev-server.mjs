@@ -7,6 +7,7 @@ import { createRequire } from "node:module";
 import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { ensureFreshDeclarations } from "./ensure-fresh-declarations.mjs";
 
 const origin = new URL(process.env.PASEO_LIVE_DEV_ORIGIN ?? "");
 if (
@@ -42,6 +43,14 @@ process.env.EXPO_PACKAGER_PROXY_URL = origin.origin;
 // The watchers share this process group, so stopping the server stops them.
 const root = fileURLToPath(new URL("..", import.meta.url));
 const npm = process.platform === "win32" ? "npm.cmd" : "npm";
+// Synchronously rebuild any stale protocol AOT validators, client, or plugin declarations BEFORE
+// spawning watchers and Metro. Without this, a git merge/checkout that adds or reorders a protocol
+// message leaves ws-outbound.aot.js out of sync with ws-outbound-schema-metadata.js and crashes
+// the browser bundle at module load.
+const rebuiltOnStart = ensureFreshDeclarations(root);
+if (rebuiltOnStart.length > 0) {
+  console.log(`live-dev: rebuilt stale declarations before start: ${rebuiltOnStart.join(", ")}`);
+}
 // Each watcher keeps its package's declarations current, so after a clean compile it stamps them
 // the way scripts/ensure-fresh-declarations.mjs does. The commit hook then sees fresh declarations
 // and skips its own rebuild, which would otherwise race these watchers in the tree Metro bundles.

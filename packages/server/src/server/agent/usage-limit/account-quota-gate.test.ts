@@ -397,4 +397,94 @@ describe("AccountQuotaGate", () => {
     await gate.recheckWaitingAgents();
     expect(readCachedUsage).toHaveBeenCalledWith({ forceRefresh: true });
   });
+
+  it("delegates custom provider quota buckets via quotaBucketForModel and resolveQuotaHooks", async () => {
+    const now = T0;
+    const reset = new Date(T0 + 30 * MINUTE).toISOString();
+    const bucketForModel = (model: string | null | undefined) => {
+      if (!model) return null;
+      if (model.startsWith("fast-")) return "fast";
+      if (model.startsWith("slow-")) return "slow";
+      return null;
+    };
+
+    expect(quotaBucketKey("custom-plugin", "fast-v1", bucketForModel)).toBe("provider:fast");
+    expect(quotaBucketKey("custom-plugin", "slow-v1", bucketForModel)).toBe("provider:slow");
+    expect(quotaBucketKey("custom-plugin", "other", bucketForModel)).toBe("*");
+    expect(quotaBucketKey("custom-plugin", "fast-v1")).toBe("*");
+    expect(quotaBucketKey("antigravity", "gemini-2.5-pro", bucketForModel)).toBe("gemini");
+    expect(quotaBucketKey("claude", "claude-opus-5-5", bucketForModel)).toBe("claude:opus");
+
+    const holds: Array<{ model?: string; hold: UsageLimitHold }> = [];
+    const usage = makeUsage("custom-acc", [
+      { id: "fast-win", label: "Fast", remainingPct: 100, usedPct: 0 },
+      { id: "slow-win", label: "Slow", remainingPct: 0, usedPct: 100, resetsAt: reset },
+    ]);
+
+    const gate = new AccountQuotaGate({
+      readCachedUsage: async () => ({
+        fetchedAt: new Date(now).toISOString(),
+        providers: [usage],
+      }),
+      readHeldThreads: async () => holds,
+      resolveProviderType: () => "custom-plugin",
+      resolveQuotaHooks: (providerType) =>
+        providerType === "custom-plugin"
+          ? {
+              quotaBucketForModel: bucketForModel,
+              quotaBucketForWindow: ({ id }) => {
+                if (id === "fast-win") return "fast";
+                if (id === "slow-win") return "slow";
+                return null;
+              },
+            }
+          : undefined,
+      now: () => now,
+    });
+
+    // Exhausted slow-win blocks slow-v1 and unbucketed models, while fast-v1 remains allowed.
+    expect(await gate.check("custom-acc", "fast-v1")).toEqual({ allowed: true });
+    expect(await gate.check("custom-acc", "slow-v1")).toEqual({
+      allowed: false,
+      source: "usage_telemetry",
+      resetsAt: reset,
+    });
+    expect(await gate.check("custom-acc", "other")).toEqual({
+      allowed: false,
+      source: "usage_telemetry",
+      resetsAt: reset,
+    });
+
+    // A live stop on fast-v1 blocks fast-v1 and unbucketed models, and clearLiveStop("fast-v2") clears only fast.
+    gate.recordLiveStop("custom-acc", { usageLimit: { resetsAt: reset } }, "fast-v1");
+    expect(await gate.check("custom-acc", "fast-v1")).toEqual({
+      allowed: false,
+      source: "live_stop",
+      resetsAt: reset,
+    });
+    gate.clearLiveStop("custom-acc", "fast-v2");
+    expect(await gate.check("custom-acc", "fast-v1")).toEqual({ allowed: true });
+
+    // Held thread on fast-v1 blocks fast-v2 via stopBucketKey without touching an otherwise healthy bucket.
+    const cleanUsageGate = new AccountQuotaGate({
+      readCachedUsage: async () => ({ fetchedAt: new Date(now).toISOString(), providers: [] }),
+      readHeldThreads: async () => holds,
+      resolveProviderType: () => "custom-plugin",
+      resolveQuotaHooks: () => ({
+        quotaBucketForModel: bucketForModel,
+        quotaBucketForWindow: () => null,
+      }),
+      now: () => now,
+    });
+    holds.push({
+      model: "fast-v1",
+      hold: { stoppedAt: new Date(now - MINUTE).toISOString(), resetsAt: reset, attempts: 0 },
+    });
+    expect(await cleanUsageGate.check("custom-acc", "fast-v2")).toEqual({
+      allowed: false,
+      source: "usage_hold",
+      resetsAt: reset,
+    });
+    expect(await cleanUsageGate.check("custom-acc", "slow-v1")).toEqual({ allowed: true });
+  });
 });

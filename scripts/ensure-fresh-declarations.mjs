@@ -1,10 +1,11 @@
 #!/usr/bin/env node
-// Rebuild the protocol and client declarations that other packages typecheck
-// against, but only when their sources changed since the last successful build.
-// After a branch switch, git touches exactly the files that differ, so a stale
-// build is caught here instead of failing the commit hook's typecheck.
+// Rebuild the protocol, client, and plugin declarations that other packages typecheck
+// and bundle against, but only when their sources changed since the last successful build
+// (or when generated protocol AOT validators are missing/older than protocol sources).
+// After a branch switch or git merge, git touches exactly the files that differ, so a stale
+// build is caught here before the commit hook or live-dev Metro bundler sees it.
 import { execFileSync } from "node:child_process";
-import { existsSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -17,6 +18,11 @@ export const TARGETS = [
     script: "build:protocol",
     stamp: "packages/protocol/dist",
     sources: ["packages/protocol/src", "packages/protocol/codegen", "packages/protocol/scripts"],
+    ignoreSourceSubdirs: ["packages/protocol/src/generated"],
+    requiredOutputs: [
+      "packages/protocol/src/generated/validation/ws-outbound.aot.ts",
+      "packages/protocol/src/generated/validation/ws-outbound-schema-metadata.ts",
+    ],
   },
   {
     // build:client rebuilds protocol and relay first.
@@ -30,28 +36,52 @@ export const TARGETS = [
       "packages/relay/src",
       "packages/client/src",
     ],
+    ignoreSourceSubdirs: ["packages/protocol/src/generated"],
+  },
+  {
+    name: "plugin",
+    script: "build:plugin",
+    stamp: "packages/plugin/dist",
+    sources: ["packages/protocol/src", "packages/plugin/src"],
+    ignoreSourceSubdirs: ["packages/protocol/src/generated"],
   },
 ];
 
-function newestMtime(directory) {
+function newestMtime(directory, ignoredDirs = new Set()) {
   if (!existsSync(directory)) return 0;
   let newest = 0;
   for (const entry of readdirSync(directory, { withFileTypes: true })) {
     const file = path.join(directory, entry.name);
-    if (entry.isDirectory()) newest = Math.max(newest, newestMtime(file));
-    else if (entry.isFile()) newest = Math.max(newest, statSync(file).mtimeMs);
+    if (entry.isDirectory()) {
+      if (ignoredDirs.has(file)) continue;
+      newest = Math.max(newest, newestMtime(file, ignoredDirs));
+    } else if (entry.isFile()) {
+      newest = Math.max(newest, statSync(file).mtimeMs);
+    }
   }
   return newest;
 }
 
-/** Names of targets whose sources are newer than their last successful build. */
+/** Names of targets whose sources are newer than their last successful build or required outputs. */
 export function staleTargets(root, targets = TARGETS) {
   return targets
     .filter((target) => {
       const stamp = path.join(root, target.stamp, STAMP);
       if (!existsSync(stamp)) return true;
+      const ignored = new Set(
+        (target.ignoreSourceSubdirs ?? []).map((subdir) => path.join(root, subdir)),
+      );
+      const newestSource = Math.max(
+        ...target.sources.map((source) => newestMtime(path.join(root, source), ignored)),
+      );
       const built = statSync(stamp).mtimeMs;
-      return target.sources.some((source) => newestMtime(path.join(root, source)) > built);
+      if (newestSource > built) return true;
+      for (const relOutput of target.requiredOutputs ?? []) {
+        const outputPath = path.join(root, relOutput);
+        if (!existsSync(outputPath)) return true;
+        if (newestSource > statSync(outputPath).mtimeMs) return true;
+      }
+      return false;
     })
     .map((target) => target.name);
 }
@@ -60,18 +90,28 @@ export function staleTargets(root, targets = TARGETS) {
 export function ensureFreshDeclarations(root, run = defaultRun, targets = TARGETS) {
   const stale = staleTargets(root, targets);
   const rebuilt = [];
+  const writeStamp = (target) => {
+    const dir = path.join(root, target.stamp);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(path.join(dir, STAMP), `${new Date().toISOString()}\n`);
+  };
   const build = (target) => {
     run(target.script, root);
-    writeFileSync(path.join(root, target.stamp, STAMP), `${new Date().toISOString()}\n`);
+    writeStamp(target);
     rebuilt.push(target.name);
   };
   const client = targets.find((target) => target.name === "client");
   const protocol = targets.find((target) => target.name === "protocol");
+  const plugin = targets.find((target) => target.name === "plugin");
   if (stale.includes("client") && client) {
     build(client);
-    if (protocol)
-      writeFileSync(path.join(root, protocol.stamp, STAMP), `${new Date().toISOString()}\n`);
-  } else if (stale.includes("protocol") && protocol) build(protocol);
+    if (protocol) writeStamp(protocol);
+  } else if (stale.includes("protocol") && protocol) {
+    build(protocol);
+  }
+  if (stale.includes("plugin") && plugin) {
+    build(plugin);
+  }
   return rebuilt;
 }
 

@@ -39,6 +39,7 @@ import type {
 import {
   buildProviderRegistry,
   shutdownAgentClients,
+  toProviderAccountMetadata,
   type ProviderDefinition,
   type ResolveFactoryManagedCodexAccount,
 } from "./provider-registry.js";
@@ -311,7 +312,9 @@ export class ProviderSnapshotManager {
       this.refreshTimeoutMs,
     );
     this.generation = this.createGeneration(
-      this.buildRegistry(this.runtimeSettings, this.providerOverrides),
+      this.buildRegistry(this.runtimeSettings, this.providerOverrides, {
+        allowUnresolvedPluginExtends: true,
+      }),
       this.providerOverrides,
     );
     this.providerClients = {
@@ -407,6 +410,10 @@ export class ProviderSnapshotManager {
     return this.generation.definitions[provider]?.label ?? provider;
   }
 
+  getProviderDefinition(provider: AgentProvider): ProviderDefinition | undefined {
+    return this.generation.definitions[provider];
+  }
+
   getAgentManagerProviderState(): AgentManagerProviderState {
     return this.createAgentManagerState(this.generation.definitions, this.providerClients);
   }
@@ -446,10 +453,14 @@ export class ProviderSnapshotManager {
   private warnUnknownProviderOverrides(): void {
     if (!this.pluginProvidersSettled) return;
     for (const [provider, override] of Object.entries(this.providerOverrides ?? {})) {
-      const unmatched =
-        !override.extends && !override.removed && !this.generation.definitions[provider];
+      const unmatched = !override.removed && !this.generation.definitions[provider];
       if (unmatched) {
-        this.logger.warn({ provider }, "Provider override matches no registered provider");
+        this.logger.warn(
+          { provider, ...(override.extends ? { extends: override.extends } : {}) },
+          override.extends
+            ? "Derived provider extends no registered provider"
+            : "Provider override matches no registered provider",
+        );
       }
     }
   }
@@ -473,14 +484,18 @@ export class ProviderSnapshotManager {
         previousPlugins[provider] !== plugins[provider] &&
         !this.providerOverrides?.[provider]?.extends,
     );
-    const definitions = this.buildRegistry(this.runtimeSettings, this.providerOverrides);
+    const definitions = this.buildRegistry(this.runtimeSettings, this.providerOverrides, {
+      allowUnresolvedPluginExtends: true,
+    });
     const changed = new Set<AgentProvider>();
     for (const provider of new Set([...this.generation.order, ...Object.keys(definitions)])) {
       const before = this.generation.definitions[provider];
       const after = definitions[provider];
+      const baseProviderId = after?.derivedFromProviderId;
       const registrationChanged =
-        previousPlugins[provider] !== plugins[provider] &&
-        !this.providerOverrides?.[provider]?.extends;
+        (previousPlugins[provider] !== plugins[provider] &&
+          !this.providerOverrides?.[provider]?.extends) ||
+        Boolean(baseProviderId && previousPlugins[baseProviderId] !== plugins[baseProviderId]);
       if (
         registrationChanged ||
         !before ||
@@ -799,11 +814,13 @@ export class ProviderSnapshotManager {
   private buildRegistry(
     runtimeSettings: AgentProviderRuntimeSettingsMap | undefined,
     providerOverrides: Record<string, ProviderOverride> | undefined,
+    options?: { allowUnresolvedPluginExtends?: boolean },
   ): Record<AgentProvider, ProviderDefinition> {
     const registry = buildProviderRegistry(this.logger, {
       runtimeSettings,
       providerOverrides,
       pluginProviders: this.pluginProviders.definitions(),
+      ...(options?.allowUnresolvedPluginExtends ? { allowUnresolvedPluginExtends: true } : {}),
       workspaceGitService: this.workspaceGitService,
       managedProcesses: this.managedProcesses,
       openCodeBridge: this.openCodeBridge,
@@ -828,7 +845,8 @@ export class ProviderSnapshotManager {
           client.resolveCreateConfig?.bind(client) ?? definition.resolveCreateConfig,
         isCreateConfigUnattended:
           client.isCreateConfigUnattended?.bind(client) ?? definition.isCreateConfigUnattended,
-        fetchCatalog: (options, _client, context) => client.fetchCatalog(options, context),
+        fetchCatalog: (fetchOptions, _client, context) =>
+          client.fetchCatalog(fetchOptions, context),
       };
     }
 
@@ -948,6 +966,12 @@ export class ProviderSnapshotManager {
       const custom =
         this.pluginProviders.has(provider) ||
         (!BUILTIN_PROVIDER_IDS.includes(provider) && !!overrides?.[provider]?.extends);
+      const accounts = toProviderAccountMetadata(
+        definition.accounts ??
+          (definition.derivedFromProviderId
+            ? definitions[definition.derivedFromProviderId]?.accounts
+            : undefined),
+      );
       providerStates.set(provider, {
         discoveryLimit: previous?.discoveryLimit ?? pLimit({ concurrency: 4, rejectOnClear: true }),
         initial: identifyEntry({
@@ -959,6 +983,7 @@ export class ProviderSnapshotManager {
           description: definition.description,
           iconSvg: definition.iconSvg,
           defaultModeId: definition.defaultModeId ?? null,
+          ...(accounts ? { accounts } : {}),
         }),
       });
     }

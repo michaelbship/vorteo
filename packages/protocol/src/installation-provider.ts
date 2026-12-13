@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { ProviderOverrideSchema } from "./provider-config.js";
+import { JsonValueSchema } from "./provider-login.js";
 
 /**
  * Portable provider policy. Runtime arguments, account homes and credentials stay local.
@@ -39,6 +40,13 @@ export const InstallationProviderSchema = z.strictObject({
         creationId: z.string().uuid(),
         address: z.string().min(1).max(2048),
         plainHttp: z.boolean().optional(),
+        signIn: z.never().optional(),
+      }),
+      z.strictObject({
+        provider: z.literal("generic"),
+        baseProviderId: z.string().min(1).max(64),
+        creationId: z.string().uuid(),
+        options: z.record(z.string(), JsonValueSchema).optional(),
         signIn: z.never().optional(),
       }),
     ])

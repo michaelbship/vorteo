@@ -188,3 +188,60 @@ it("fails a completed sign-in that verification refuses and reports no connectio
   expect(session.disposals).toBe(1);
   await service.dispose();
 });
+
+it("supports plugin sessions without readAccountLabel and client startFailureMessage metadata", async () => {
+  let complete!: (succeeded: boolean) => void;
+  const connected: string[] = [];
+  const service = new ProviderLoginService({
+    getClient: (providerId) => {
+      if (providerId === "failing-plugin") {
+        return {
+          startFailureMessage: "Install the plugin CLI and try again.",
+          openAccountLoginSession: async () => {
+            throw new Error("spawn ENOENT");
+          },
+        };
+      }
+      return {
+        openAccountLoginSession: async () => ({
+          scope: "plugin-scope",
+          async start(onComplete) {
+            complete = onComplete;
+            return {
+              verificationUrl: "https://example.test/activate",
+              userCode: "WXYZ-9999",
+              inputRequired: true,
+            };
+          },
+          async cancel() {},
+          async dispose() {},
+        }),
+      };
+    },
+    onConnected: (id) => connected.push(id),
+    schedule: () => () => {},
+  });
+
+  service.start("failing-plugin");
+  await expect
+    .poll(() => service.read("failing-plugin"))
+    .toMatchObject({
+      status: "failed",
+      message: "Install the plugin CLI and try again.",
+    });
+
+  service.start("plugin-account");
+  await expect
+    .poll(() => service.read("plugin-account"))
+    .toMatchObject({
+      status: "waiting",
+      userCode: "WXYZ-9999",
+      inputRequired: true,
+    });
+  complete(true);
+  await expect
+    .poll(() => service.read("plugin-account"))
+    .toMatchObject({ status: "succeeded", accountLabel: null });
+  expect(connected).toEqual(["plugin-account"]);
+  await service.dispose();
+});

@@ -1,5 +1,6 @@
 import { setTimeout, clearTimeout } from "node:timers";
 import { randomUUID } from "node:crypto";
+import type { ProviderAccountLoginSession } from "@getpaseo/plugin/server/provider";
 import type { ProviderLoginState } from "@getpaseo/protocol/provider-login";
 import type { ProviderLoginSession } from "./session.js";
 
@@ -17,8 +18,12 @@ export const CLAUDE_START_FAILURE =
 /** A sign-in the provider accepted but that this account must refuse; its message is shown. */
 export class ProviderLoginRefusal extends Error {}
 
+type AnyProviderLoginSession = ProviderLoginSession | ProviderAccountLoginSession;
+
 interface LoginClient {
-  openAccountLoginSession?(): Promise<ProviderLoginSession>;
+  openAccountLoginSession?(): Promise<AnyProviderLoginSession>;
+  startFailureMessage?: string;
+  accounts?: { startFailureMessage?: string };
 }
 interface LoginServiceOptions {
   getClient(providerId: string): LoginClient | null;
@@ -37,7 +42,7 @@ interface LoginServiceOptions {
 interface Attempt {
   providerId: string;
   state: ProviderLoginState;
-  session: ProviderLoginSession | null;
+  session: AnyProviderLoginSession | null;
   expiresAt: string;
   stopTimer: () => void;
   task: Promise<void>;
@@ -103,8 +108,9 @@ export class ProviderLoginService {
   }
 
   private async begin(attempt: Attempt, attemptId: string): Promise<void> {
+    let client: LoginClient | null = null;
     try {
-      const client = this.options.getClient(attempt.providerId);
+      client = this.options.getClient(attempt.providerId);
       if (!client?.openAccountLoginSession)
         throw new Error("Provider does not support device sign-in");
       const session = await client.openAccountLoginSession();
@@ -141,7 +147,11 @@ export class ProviderLoginService {
         attempt.state = {
           status: "failed",
           attemptId,
-          message: this.options.startFailureMessage?.(attempt.providerId) ?? START_FAILURE,
+          message:
+            this.options.startFailureMessage?.(attempt.providerId) ??
+            client?.startFailureMessage ??
+            client?.accounts?.startFailureMessage ??
+            START_FAILURE,
         };
       }
       await this.release(attempt);
@@ -164,7 +174,7 @@ export class ProviderLoginService {
     let accountLabel: string | null = null;
     const session = attempt.session;
     try {
-      if (session) accountLabel = await session.readAccountLabel();
+      if (session?.readAccountLabel) accountLabel = await session.readAccountLabel();
     } catch {
       /* Login completion already proves credentials were saved. */
     }

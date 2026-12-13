@@ -189,8 +189,18 @@ export function installationAccountBindingsComplete(
 export function validateProviderAccountSetup(definition: InstallationProvider): void {
   const setup = definition.accountSetup;
   if (!setup) return;
-  const providerId = `${setup.provider}-account-${setup.creationId}`;
-  const providerType = setup.provider === "gateway" ? "claude" : setup.provider;
+  const providerId =
+    setup.provider === "generic"
+      ? `${setup.baseProviderId}-account-${setup.creationId}`
+      : `${setup.provider}-account-${setup.creationId}`;
+  let providerType: string;
+  if (setup.provider === "gateway") {
+    providerType = "claude";
+  } else if (setup.provider === "generic") {
+    providerType = setup.baseProviderId;
+  } else {
+    providerType = setup.provider;
+  }
   if (
     definition.providerType !== providerType ||
     (setup.signIn !== undefined && setup.provider !== "claude") ||

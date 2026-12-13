@@ -1,10 +1,13 @@
 import { validateWorktreePath } from "../../utils/worktree-path.js";
+import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import type { PluginHookPayload } from "@getpaseo/plugin/server";
 import type { PluginWireBeforeRequests, PluginBeforeResults } from "./lifecycle/index.js";
 import type { SessionOpenWireRequest, AttachedAgentTool } from "./agent-tools.js";
 import type { UsageScope } from "@getpaseo/plugin/server/usage";
 import {
   ProviderStatusSchema,
+  type ProviderAccountLoginSession,
+  type ProviderLaunch,
   type ProviderStatus,
   type ProviderStatusRequest,
 } from "@getpaseo/plugin/server/provider";
@@ -36,7 +39,17 @@ import type {
   PluginProviderMetadata,
   PluginUsageSourceMetadata,
 } from "./plugin-process-protocol.js";
-import { PluginProcessMessageSchema } from "./plugin-process-protocol.js";
+import {
+  PluginProcessMessageSchema,
+  providerAccountBuildEnvResultSchema,
+  providerAccountLoginChallengeSchema,
+  providerAccountLoginLabelResultSchema,
+  providerAccountLoginOpenResultSchema,
+  providerAccountOkResultSchema,
+  providerAccountSignOutResultSchema,
+  providerAccountValidateEnvResultSchema,
+  providerAccountValidateOptionsResultSchema,
+} from "./plugin-process-protocol.js";
 import {
   BufferedPluginSubscription,
   type PluginRuntimeSubscription,
@@ -49,6 +62,7 @@ import { readPrebuiltBundles, type PluginBundles } from "./builtin/prebuilt.js";
 const CLIENT_ENTRY_FILENAMES = ["index.client.ts", "index.client.tsx"] as const;
 const SERVER_ENTRY_FILENAMES = ["index.server.ts", "index.server.tsx"] as const;
 const REQUEST_TIMEOUT_MS = 30_000;
+const LOGIN_START_TIMEOUT_MS = 45_000;
 const TOOL_CALL_TIMEOUT_MS = 10 * 60_000;
 const MAX_LOG_ENTRIES = 500;
 const MAX_LOG_BYTES = 256 * 1024;
@@ -95,8 +109,18 @@ interface LoadedPlugin {
   pending: Map<string, PendingInvocation>;
   providerConnections: Map<string, RemoteProviderConnection>;
   providerConnectionTombstones: Set<string>;
+  loginSessions: Map<string, RemoteLoginSession>;
   sessionSocket: PluginSessionSocket | null;
   sessionClosed: Promise<void> | null;
+}
+
+interface RemoteLoginSession {
+  disposed: boolean;
+  completed: boolean;
+  started: boolean;
+  pendingCompletion: boolean | null;
+  disposePromise: Promise<void> | null;
+  onComplete: ((succeeded: boolean) => void) | null;
 }
 
 /** The session socket a loaded plugin currently speaks through. */
@@ -432,6 +456,7 @@ export class PluginRuntime {
     this.plugins.delete(pluginId);
     this.notifySessionOpenChange(loaded);
     this.rejectPending(loaded, `Plugin stopped: ${pluginId}`);
+    this.failLoginSessions(loaded);
     await this.stopPlugin(loaded);
     return true;
   }
@@ -497,6 +522,229 @@ export class PluginRuntime {
         request,
       }),
     );
+  }
+
+  async validateProviderAccountOptions(
+    pluginId: string,
+    providerId: string,
+    options: Readonly<Record<string, JsonValue>> | undefined,
+  ): Promise<{ ok: true; value?: Record<string, JsonValue> } | { ok: false; error: string }> {
+    const loaded = this.requireProviderAccounts(pluginId, providerId, "hasValidateOptions");
+    const raw = await this.request(loaded, {
+      type: "provider.accounts.validateOptions",
+      requestId: randomUUID(),
+      providerId,
+      ...(options !== undefined ? { options: jsonTransportValue({ ...options }) } : {}),
+    });
+    return providerAccountValidateOptionsResultSchema.parse(raw);
+  }
+
+  async buildProviderAccountEnv(
+    pluginId: string,
+    providerId: string,
+    context: { accountDir: string; options?: Readonly<Record<string, JsonValue>> },
+  ): Promise<Record<string, string>> {
+    const loaded = this.requireProviderAccounts(pluginId, providerId);
+    const raw = await this.request(loaded, {
+      type: "provider.accounts.buildEnv",
+      requestId: randomUUID(),
+      providerId,
+      accountDir: context.accountDir,
+      ...(context.options !== undefined
+        ? { options: jsonTransportValue({ ...context.options }) }
+        : {}),
+    });
+    return providerAccountBuildEnvResultSchema.parse(raw).env;
+  }
+
+  async validateProviderAccountEnv(
+    pluginId: string,
+    providerId: string,
+    env: Readonly<Record<string, string>>,
+    context: { accountDir: string; options?: Readonly<Record<string, JsonValue>> },
+  ): Promise<boolean> {
+    const loaded = this.requireProviderAccounts(pluginId, providerId, "hasValidateEnv");
+    const raw = await this.request(loaded, {
+      type: "provider.accounts.validateEnv",
+      requestId: randomUUID(),
+      providerId,
+      env: jsonTransportValue({ ...env }),
+      accountDir: context.accountDir,
+      ...(context.options !== undefined
+        ? { options: jsonTransportValue({ ...context.options }) }
+        : {}),
+    });
+    return providerAccountValidateEnvResultSchema.parse(raw).valid;
+  }
+
+  async prepareProviderAccountDirectory(
+    pluginId: string,
+    providerId: string,
+    context: { accountDir: string; realHome: string },
+  ): Promise<void> {
+    const loaded = this.requireProviderAccounts(pluginId, providerId, "hasPrepareDirectory");
+    const raw = await this.request(loaded, {
+      type: "provider.accounts.prepareDirectory",
+      requestId: randomUUID(),
+      providerId,
+      accountDir: context.accountDir,
+      realHome: context.realHome,
+    });
+    providerAccountOkResultSchema.parse(raw);
+  }
+
+  async signOutProviderAccount(
+    pluginId: string,
+    providerId: string,
+    context: { launch: ProviderLaunch; accountDir: string },
+  ): Promise<{ warning?: string }> {
+    const loaded = this.requireProviderAccounts(pluginId, providerId, "hasSignOut");
+    const raw = await this.request(loaded, {
+      type: "provider.accounts.signOut",
+      requestId: randomUUID(),
+      providerId,
+      launch: jsonTransportValue(context.launch),
+      accountDir: context.accountDir,
+    });
+    return providerAccountSignOutResultSchema.parse(raw);
+  }
+
+  async openProviderAccountLoginSession(
+    pluginId: string,
+    providerId: string,
+    context: { launch: ProviderLaunch; accountDir: string },
+  ): Promise<ProviderAccountLoginSession> {
+    const loaded = this.requireProviderAccounts(pluginId, providerId, "hasOpenLoginSession");
+    const raw = await this.request(loaded, {
+      type: "provider.accounts.login.open",
+      requestId: randomUUID(),
+      providerId,
+      launch: jsonTransportValue(context.launch),
+      accountDir: context.accountDir,
+    });
+    const opened = providerAccountLoginOpenResultSchema.parse(raw);
+    const state: RemoteLoginSession = {
+      disposed: false,
+      completed: false,
+      started: false,
+      pendingCompletion: null,
+      disposePromise: null,
+      onComplete: null,
+    };
+    loaded.loginSessions.set(opened.sessionId, state);
+    const dispose = (): Promise<void> => {
+      if (state.disposePromise) return state.disposePromise;
+      state.disposed = true;
+      state.pendingCompletion = null;
+      loaded.loginSessions.delete(opened.sessionId);
+      if (this.plugins.get(pluginId) !== loaded || !loaded.child?.connected) {
+        state.disposePromise = Promise.resolve();
+        return state.disposePromise;
+      }
+      state.disposePromise = (async () => {
+        const result = await this.request(loaded, {
+          type: "provider.accounts.login.dispose",
+          requestId: randomUUID(),
+          sessionId: opened.sessionId,
+        });
+        providerAccountOkResultSchema.parse(result);
+      })();
+      return state.disposePromise;
+    };
+    return {
+      scope: opened.scope,
+      start: async (onComplete) => {
+        if (state.disposed) throw new Error("Login session is disposed");
+        state.started = false;
+        state.pendingCompletion = null;
+        state.onComplete = onComplete;
+        try {
+          const result = await this.request(loaded, {
+            type: "provider.accounts.login.start",
+            requestId: randomUUID(),
+            sessionId: opened.sessionId,
+          });
+          const challenge = providerAccountLoginChallengeSchema.parse(result);
+          state.started = true;
+          if (state.pendingCompletion !== null && !state.disposed && !state.completed) {
+            const succeeded = state.pendingCompletion;
+            state.pendingCompletion = null;
+            state.completed = true;
+            const timer = setTimeout(() => {
+              if (!state.disposed) state.onComplete?.(succeeded);
+            }, 0);
+            timer.unref?.();
+          }
+          return challenge;
+        } catch (error) {
+          state.pendingCompletion = null;
+          state.onComplete = null;
+          throw error;
+        }
+      },
+      ...(opened.hasSubmitCode !== false
+        ? {
+            submitCode: async (code: string) => {
+              if (state.disposed) throw new Error("Login session is disposed");
+              const result = await this.request(loaded, {
+                type: "provider.accounts.login.submitCode",
+                requestId: randomUUID(),
+                sessionId: opened.sessionId,
+                code,
+              });
+              providerAccountOkResultSchema.parse(result);
+            },
+          }
+        : {}),
+      ...(opened.hasReadAccountLabel !== false
+        ? {
+            readAccountLabel: async () => {
+              if (state.disposed) return null;
+              const result = await this.request(loaded, {
+                type: "provider.accounts.login.readAccountLabel",
+                requestId: randomUUID(),
+                sessionId: opened.sessionId,
+              });
+              return providerAccountLoginLabelResultSchema.parse(result).label;
+            },
+          }
+        : {}),
+      cancel: async () => {
+        if (state.disposed) return;
+        const result = await this.request(loaded, {
+          type: "provider.accounts.login.cancel",
+          requestId: randomUUID(),
+          sessionId: opened.sessionId,
+        });
+        providerAccountOkResultSchema.parse(result);
+      },
+      dispose,
+    };
+  }
+
+  private requireProviderAccounts(
+    pluginId: string,
+    providerId: string,
+    capabilityFlag?:
+      | "hasValidateOptions"
+      | "hasValidateEnv"
+      | "hasPrepareDirectory"
+      | "hasOpenLoginSession"
+      | "hasSignOut",
+  ): LoadedPlugin {
+    const loaded = this.plugins.get(pluginId);
+    if (!loaded?.child) throw new Error(`Plugin is not available: ${pluginId}`);
+    const provider = loaded.providers.find((entry) => entry.id === providerId);
+    if (!provider) {
+      throw new Error(`Plugin ${pluginId} does not contribute provider ${providerId}`);
+    }
+    if (!provider.accounts) {
+      throw new Error(`Provider ${providerId} does not support accounts`);
+    }
+    if (capabilityFlag && !provider.accounts[capabilityFlag]) {
+      throw new Error(`Provider ${providerId} does not support ${capabilityFlag}`);
+    }
+    return loaded;
   }
 
   async connectProvider(
@@ -820,24 +1068,21 @@ export class PluginRuntime {
         signal?.removeEventListener("abort", cancel);
         reject(signal?.reason ?? new Error("Tool call canceled"));
       };
-      const timeout = setTimeout(
-        () => {
-          loaded.pending.delete(requestId);
-          signal?.removeEventListener("abort", cancel);
-          if (message.type === "tool.call")
-            void send(child, { type: "tool.cancel", requestId }).catch(() => {});
-          if (message.type === "hook") {
-            void send(child, { type: "hook.cancel", requestId }).catch(() => {});
-          }
-          // The handler may still start after the daemon gave up on it.
-          if (message.type === "subscribe") {
-            const { subscriptionId } = message;
-            void send(child, { type: "unsubscribe", subscriptionId }).catch(() => {});
-          }
-          reject(new Error(`Plugin RPC timed out: ${pluginId}.${message.type}`));
-        },
-        message.type === "tool.call" ? TOOL_CALL_TIMEOUT_MS : REQUEST_TIMEOUT_MS,
-      );
+      const timeout = setTimeout(() => {
+        loaded.pending.delete(requestId);
+        signal?.removeEventListener("abort", cancel);
+        if (message.type === "tool.call")
+          void send(child, { type: "tool.cancel", requestId }).catch(() => {});
+        if (message.type === "hook") {
+          void send(child, { type: "hook.cancel", requestId }).catch(() => {});
+        }
+        // The handler may still start after the daemon gave up on it.
+        if (message.type === "subscribe") {
+          const { subscriptionId } = message;
+          void send(child, { type: "unsubscribe", subscriptionId }).catch(() => {});
+        }
+        reject(new Error(`Plugin RPC timed out: ${pluginId}.${message.type}`));
+      }, this.requestTimeoutMs(message));
       signal?.addEventListener("abort", cancel, { once: true });
       loaded.pending.set(requestId, {
         resolve: (value) => {
@@ -865,6 +1110,7 @@ export class PluginRuntime {
     for (const plugin of loaded) {
       this.notifySessionOpenChange(plugin);
       this.rejectPending(plugin, `Plugin stopped: ${plugin.id}`);
+      this.failLoginSessions(plugin);
     }
     await Promise.all(loaded.map((plugin) => this.stopPlugin(plugin)));
   }
@@ -898,6 +1144,7 @@ export class PluginRuntime {
         pending: new Map(),
         providerConnections: new Map(),
         providerConnectionTombstones: new Set(),
+        loginSessions: new Map(),
         sessionSocket: null,
         sessionClosed: null,
       };
@@ -1030,6 +1277,7 @@ export class PluginRuntime {
       pending,
       providerConnections: new Map(),
       providerConnectionTombstones: new Set(),
+      loginSessions: new Map(),
       sessionSocket: session.socket,
       sessionClosed: sessionAttachment.closed,
     };
@@ -1139,20 +1387,21 @@ export class PluginRuntime {
     else pending.reject(new Error(message.error));
   }
 
+  private requestTimeoutMs(message: Extract<PluginProcessRequest, { requestId: string }>): number {
+    if (message.type === "tool.call") return TOOL_CALL_TIMEOUT_MS;
+    if (message.type === "provider.accounts.login.start") return LOGIN_START_TIMEOUT_MS;
+    return REQUEST_TIMEOUT_MS;
+  }
+
   private handleProviderMessage(loaded: LoadedPlugin, message: PluginProcessMessage): void {
+    if (message.type === "provider.accounts.login.complete") {
+      this.handleProviderLoginComplete(loaded, message);
+      return;
+    }
     if (!("connectionId" in message)) return;
     const state = loaded.providerConnections.get(message.connectionId);
     if (!state) {
-      if (!loaded.providerConnectionTombstones.has(message.connectionId)) return;
-      if (message.type === "provider.connected" && loaded.child?.connected) {
-        void send(loaded.child, {
-          type: "provider.close",
-          connectionId: message.connectionId,
-        }).catch(() => undefined);
-      }
-      if (message.type === "provider.closed" || message.type === "provider.connect_failed") {
-        loaded.providerConnectionTombstones.delete(message.connectionId);
-      }
+      this.handleTombstoneProviderMessage(loaded, message);
       return;
     }
     if (message.type === "provider.connected") {
@@ -1186,6 +1435,36 @@ export class PluginRuntime {
       state.closed = true;
       this.rejectProviderSends(state, "Provider connection closed");
       state.resolveClosed();
+    }
+  }
+
+  private handleProviderLoginComplete(
+    loaded: LoadedPlugin,
+    message: Extract<PluginProcessMessage, { type: "provider.accounts.login.complete" }>,
+  ): void {
+    const state = loaded.loginSessions.get(message.sessionId);
+    if (!state || state.disposed || state.completed) return;
+    if (!state.started) {
+      state.pendingCompletion = message.succeeded;
+      return;
+    }
+    state.completed = true;
+    state.onComplete?.(message.succeeded);
+  }
+
+  private handleTombstoneProviderMessage(
+    loaded: LoadedPlugin,
+    message: Extract<PluginProcessMessage, { connectionId: string }>,
+  ): void {
+    if (!loaded.providerConnectionTombstones.has(message.connectionId)) return;
+    if (message.type === "provider.connected" && loaded.child?.connected) {
+      void send(loaded.child, {
+        type: "provider.close",
+        connectionId: message.connectionId,
+      }).catch(() => undefined);
+    }
+    if (message.type === "provider.closed" || message.type === "provider.connect_failed") {
+      loaded.providerConnectionTombstones.delete(message.connectionId);
     }
   }
 
@@ -1436,12 +1715,27 @@ export class PluginRuntime {
       this.notifySessionOpenChange(loaded);
     }
     this.rejectPending(loaded, `Plugin process exited: ${loaded.id}`);
+    this.failLoginSessions(loaded);
     for (const state of loaded.providerConnections.values()) {
       this.failRemoteProviderConnection(state, new Error(`Plugin process exited: ${loaded.id}`));
     }
     loaded.providerConnections.clear();
     await loaded.sessionClosed;
     if (wasPublished) this.notify(loaded.id, `Plugin process exited: ${loaded.id}`);
+  }
+
+  private failLoginSessions(loaded: LoadedPlugin): void {
+    const sessions = [...loaded.loginSessions.values()];
+    loaded.loginSessions.clear();
+    for (const state of sessions) {
+      const shouldNotify = state.started && !state.disposed && !state.completed;
+      state.disposed = true;
+      state.pendingCompletion = null;
+      if (shouldNotify) {
+        state.completed = true;
+        state.onComplete?.(false);
+      }
+    }
   }
 
   private async stopPlugin(loaded: LoadedPlugin): Promise<void> {
