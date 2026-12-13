@@ -42,6 +42,7 @@ export const AgentTracks = memo(function AgentTracks({
   tasks,
   archiveFinishedStatus,
   onArchiveFinished,
+  archiveFinishedReady,
   hasPluginComposerPills,
 }: {
   serverId: string;
@@ -52,6 +53,7 @@ export const AgentTracks = memo(function AgentTracks({
   tasks: TodoEntry[] | undefined;
   archiveFinishedStatus: ArchiveFinishedStatus;
   onArchiveFinished: (addresses: readonly AgentAddress[]) => void;
+  archiveFinishedReady: boolean;
   hasPluginComposerPills: boolean;
 }): ReactElement | null {
   const { tabId } = usePaneContext();
@@ -134,6 +136,7 @@ export const AgentTracks = memo(function AgentTracks({
         onArchiveSubagent={archiveSubagent}
         onArchiveFinished={onArchiveFinished}
         archiveFinishedStatus={archiveFinishedStatus}
+        archiveFinishedReady={archiveFinishedReady}
         onDetachSubagent={canDetachSubagents ? detachSubagent : undefined}
       />
       {hasPluginComposerPills ? (
@@ -216,6 +219,7 @@ export function AgentHistoryTracks({
       tasks={tasks}
       archiveFinishedStatus={archive.status}
       onArchiveFinished={archive.archiveFinished}
+      archiveFinishedReady={archive.ready}
       hasPluginComposerPills={hasPluginComposerPills}
     />
   );

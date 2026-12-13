@@ -11783,6 +11783,222 @@ test("bulk archive rechecks a managed worker that failed after the client saw it
   });
 });
 
+test("Clear finished's archive takes a worker released for sitting idle, not one that failed first", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-clear-released-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  // Every turn fails, so the worker given a prompt ends in error before it is released.
+  class FailingSession extends TestAgentSession {
+    override async startTurn(): Promise<{ turnId: string }> {
+      const turnId = "failing-turn";
+      setImmediate(() => {
+        this.pushEvent({ type: "turn_started", provider: this.provider, turnId });
+        this.pushEvent({ type: "turn_failed", provider: this.provider, turnId, error: "Broke" });
+      });
+      return { turnId };
+    }
+  }
+  class FailingClient extends TestAgentClient {
+    override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+      return new FailingSession(config);
+    }
+  }
+  const manager = new AgentManager({
+    clients: { codex: new FailingClient() },
+    registry: storage,
+    logger,
+  });
+  const parent = { serverId: "fixture-server", agentId: randomUUID() };
+  const guarded = { parent, workerServerId: parent.serverId };
+  const createWorker = () =>
+    manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      labels: { [PARENT_AGENT_ID_LABEL]: parent.agentId },
+      workspaceId: undefined,
+    });
+  const released = await createWorker();
+  const failed = await createWorker();
+  onTestFinished(async () => {
+    for (const agent of [released, failed])
+      if (manager.getAgent(agent.id)) await manager.closeAgent(agent.id);
+    rmSync(workdir, { recursive: true, force: true });
+  });
+
+  // The idle release closes the session and saves the worker as `closed`. It is still finished.
+  await manager.closeAgent(released.id);
+  expect((await storage.get(released.id))?.lastStatus).toBe("closed");
+  await expect(manager.archiveAgent(released.id, guarded)).resolves.toEqual({
+    archivedAt: expect.any(String),
+  });
+
+  // A worker that failed and was then released keeps its error, so Clear leaves it.
+  await expect(manager.runAgent(failed.id, "Try")).rejects.toThrow("Broke");
+  await manager.closeAgent(failed.id);
+  expect(await storage.get(failed.id)).toMatchObject({ lastStatus: "closed", lastError: "Broke" });
+  await expect(manager.archiveAgent(failed.id, guarded)).resolves.toBeNull();
+  expect((await storage.get(failed.id))?.archivedAt ?? null).toBeNull();
+});
+
+test("Clear finished's archive keeps a released builder while its reviewer is still running", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-clear-below-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  // Turns start and never end, so a reviewer given a prompt keeps running.
+  class OpenTurnSession extends TestAgentSession {
+    override async startTurn(): Promise<{ turnId: string }> {
+      const turnId = "review-turn";
+      setImmediate(() => this.pushEvent({ type: "turn_started", provider: this.provider, turnId }));
+      return { turnId };
+    }
+  }
+  class OpenTurnClient extends TestAgentClient {
+    override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+      return new OpenTurnSession(config);
+    }
+  }
+  const manager = new AgentManager({
+    clients: { codex: new OpenTurnClient() },
+    registry: storage,
+    logger,
+  });
+  const parent = { serverId: "fixture-server", agentId: randomUUID() };
+  const guarded = { parent, workerServerId: parent.serverId };
+  const builder = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+    labels: { [PARENT_AGENT_ID_LABEL]: parent.agentId },
+    workspaceId: undefined,
+  });
+  const reviewer = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+    labels: { [PARENT_AGENT_ID_LABEL]: builder.id },
+    workspaceId: undefined,
+  });
+  onTestFinished(async () => {
+    for (const agent of [builder, reviewer])
+      if (manager.getAgent(agent.id)) await manager.closeAgent(agent.id);
+    rmSync(workdir, { recursive: true, force: true });
+  });
+  void manager.runAgent(reviewer.id, "Review the change").catch(() => undefined);
+  await expect.poll(() => manager.getAgent(reviewer.id)?.lifecycle).toBe("running");
+  // The builder ended its turn to wait for its reviewer, and the idle release closed it.
+  await manager.closeAgent(builder.id);
+
+  await expect(manager.archiveAgent(builder.id, guarded)).resolves.toBeNull();
+  expect(manager.getAgent(reviewer.id)?.lifecycle).toBe("running");
+  expect((await storage.get(builder.id))?.archivedAt ?? null).toBeNull();
+
+  // Opened in its own tab, the reviewer would be detached rather than archived: the builder
+  // clears and the reviewer keeps running.
+  await manager.setLabels(reviewer.id, { [getOpenAgentTabLabel("tab-1")]: "true" });
+  await expect(manager.archiveAgent(builder.id, guarded)).resolves.toEqual({
+    archivedAt: expect.any(String),
+  });
+  expect(manager.getAgent(reviewer.id)?.lifecycle).toBe("running");
+  expect((await storage.get(reviewer.id))?.archivedAt ?? null).toBeNull();
+});
+
+// One row per clause of the shared rule (protocol `workerHold`), which the app's count uses too.
+// Each worker was released for sitting idle (`closed`) after its hold was recorded.
+test.each<{
+  clause: string;
+  below?: boolean;
+  /** Recorded on the saved worker after its release, as a restart restores it. */
+  afterRelease?: boolean;
+  hold: (manager: AgentManager, storage: AgentStorage, agentId: string) => Promise<void>;
+}>([
+  {
+    clause: "no async question waiting for an answer",
+    afterRelease: true,
+    hold: async (_manager, storage, agentId) => {
+      const record = (await storage.get(agentId))!;
+      const asyncQuestions = [
+        {
+          item: {
+            type: "agentMessage",
+            id: "question-1",
+            delivery: "async",
+            questions: [{ title: "Which branch?" }],
+          },
+        },
+      ];
+      await storage.upsert({
+        ...record,
+        persistence: {
+          provider: "codex",
+          sessionId: "fixture-session",
+          metadata: { provider: "codex", asyncQuestions },
+        },
+      });
+    },
+  },
+  {
+    clause: "no open question in the question box",
+    hold: async (manager, _storage, agentId) => {
+      await manager.mutateQuestions(agentId, {
+        operation: "ask",
+        id: randomUUID(),
+        question: "Ship it?",
+        why: "The change is ready.",
+        recommendedDefault: "Yes",
+      });
+    },
+  },
+  {
+    clause: "nothing on record that will wake it",
+    hold: async (manager, _storage, agentId) => {
+      await manager.mutateChecklist(agentId, {
+        operation: "create",
+        id: "ci",
+        text: "Wait for CI",
+      });
+      await manager.mutateChecklist(agentId, { operation: "update", id: "ci", status: "blocked" });
+    },
+  },
+  {
+    clause: "every worker below finished",
+    below: true,
+    hold: async (manager, _storage, agentId) => {
+      await manager.mutateQuestions(agentId, {
+        operation: "ask",
+        id: randomUUID(),
+        question: "Merge the fix?",
+        why: "The review passed.",
+        recommendedDefault: "Yes",
+      });
+    },
+  },
+])("Clear finished's archive refuses a released worker: $clause", async (row) => {
+  const { below, afterRelease, hold } = row;
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-clear-rule-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const manager = new AgentManager({
+    clients: { codex: new TestAgentClient() },
+    registry: storage,
+    logger,
+  });
+  const parent = { serverId: "fixture-server", agentId: randomUUID() };
+  const worker = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+    labels: { [PARENT_AGENT_ID_LABEL]: parent.agentId },
+    workspaceId: undefined,
+  });
+  const reviewer = below
+    ? await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+        labels: { [PARENT_AGENT_ID_LABEL]: worker.id },
+        workspaceId: undefined,
+      })
+    : null;
+  onTestFinished(async () => {
+    for (const agent of [worker, reviewer])
+      if (agent && manager.getAgent(agent.id)) await manager.closeAgent(agent.id);
+    rmSync(workdir, { recursive: true, force: true });
+  });
+  const held = reviewer ?? worker;
+  if (!afterRelease) await hold(manager, storage, held.id);
+  for (const agent of [reviewer, worker]) if (agent) await manager.closeAgent(agent.id);
+  if (afterRelease) await hold(manager, storage, held.id);
+
+  await expect(
+    manager.archiveAgent(worker.id, { parent, workerServerId: parent.serverId }),
+  ).resolves.toBeNull();
+  expect((await storage.get(worker.id))?.archivedAt ?? null).toBeNull();
+  expect((await storage.get(held.id))?.archivedAt ?? null).toBeNull();
+});
+
 test("clearAgentAttention on errored agent stays cleared until a new error transition", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-attention-error-"));
   const storagePath = join(workdir, "agents");
@@ -20022,8 +20238,10 @@ test.each(["collectingRuntimes", "automaticCloses"] as const)(
   "automatic recovery refuses a runtime held by %s without entering its loader",
   async (barrier) => {
     const f = await restartRecoveryFixture();
-    const holds = Reflect.get(f.manager, barrier);
-    holds.add(f.agent.id);
+    // The collector's holds are a set; automatic closes are a map from thread to close kind.
+    const holds: Set<string> | Map<string, string> = Reflect.get(f.manager, barrier);
+    if (holds instanceof Map) holds.set(f.agent.id, "release");
+    else holds.add(f.agent.id);
     try {
       expect(await f.manager.startRestartRecovery(f.agent.id, "Continue")).toBeNull();
       expect(f.resumes()).toBe(0);

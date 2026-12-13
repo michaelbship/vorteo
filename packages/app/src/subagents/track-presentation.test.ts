@@ -5,12 +5,13 @@ import {
   buildSubagentPillPresentation,
   buildSubagentRowDetails,
   buildSubagentRowPresentationData,
-  countClearableSubagents,
   foldsFinishedSubagents,
   groupSubagentRows,
   pageSubagentRows,
   resolveRowLabel,
 } from "./track-presentation";
+// From the controller's module, where Clear finished has always taken its rule from.
+import { isClearableSubagent } from "./archive-finished";
 
 function row(
   overrides: Partial<PaseoSubagentRow> & Pick<PaseoSubagentRow, "id">,
@@ -32,6 +33,7 @@ function row(
         : { phase: "idle", cancellationRequestId: null }),
     requiresAttention: overrides.requiresAttention ?? false,
     pendingPermissionCount: overrides.pendingPermissionCount,
+    lastError: overrides.lastError ?? null,
     createdAt: overrides.createdAt ?? new Date("2026-04-20T00:00:00.000Z"),
   };
 }
@@ -113,53 +115,40 @@ describe("buildSubagentPillPresentation", () => {
   });
 });
 
-describe("countClearableSubagents", () => {
-  it("excludes failed managed workers and preserves the provider count", () => {
-    const providerRows: SubagentRow[] = [
-      {
-        kind: "provider",
-        id: "native-running",
-        parentAgentId: "parent",
-        provider: "claude",
-        title: "running",
-        description: null,
-        subtitle: null,
-        status: "running",
-        requiresAttention: false,
-        createdAt: new Date("2026-04-20T00:00:00.000Z"),
-      },
-      {
-        kind: "provider",
-        id: "native-failed",
-        parentAgentId: "parent",
-        provider: "claude",
-        title: "failed",
-        description: null,
-        subtitle: null,
-        status: "failed",
-        requiresAttention: true,
-        createdAt: new Date("2026-04-20T00:00:01.000Z"),
-      },
-    ];
-
-    expect(
-      countClearableSubagents([
-        row({ id: "managed-running", status: "running" }),
-        row({ id: "managed-idle", status: "idle" }),
-        row({ id: "managed-error", status: "error" }),
-        ...providerRows,
-      ]),
-    ).toBe(2);
+describe("Clear finished counts the finished group", () => {
+  const native = (id: string, status: ProviderSubagentRow["status"]): ProviderSubagentRow => ({
+    kind: "provider",
+    id,
+    parentAgentId: "parent",
+    provider: "claude",
+    title: "general-purpose",
+    description: id,
+    subtitle: null,
+    status,
+    requiresAttention: status === "failed",
+    createdAt: new Date("2026-04-20T00:00:00.000Z"),
   });
 
-  it("excludes running and initializing managed children", () => {
-    expect(
-      countClearableSubagents([
-        row({ id: "running", status: "running" }),
-        row({ id: "initializing", status: "initializing" }),
-        row({ id: "finished", status: "idle" }),
-      ]),
-    ).toBe(1);
+  it("clears exactly the rows the fold counts, released workers included and failures left", () => {
+    const rows: SubagentRow[] = [
+      row({ id: "idle" }),
+      // The daemon releases an idle worker's session after 30 minutes. It is still finished.
+      row({ id: "released", status: "closed" }),
+      row({ id: "released-after-failure", status: "closed", lastError: "Turn failed" }),
+      row({ id: "error", status: "error" }),
+      row({ id: "running", status: "running" }),
+      row({ id: "initializing", status: "initializing" }),
+      row({ id: "asking", status: "closed", pendingPermissionCount: 1 }),
+      native("native-running", "running"),
+      native("native-failed", "failed"),
+      native("native-completed", "completed"),
+    ];
+    const groups = groupSubagentRows(rows);
+    const ids = (items: SubagentRow[]) => items.map((item) => item.id);
+
+    expect(ids(groups.finished)).toEqual(["idle", "released", "native-completed"]);
+    // The badge, the fold, the button and the confirmation all read this one group.
+    expect(ids(rows.filter(isClearableSubagent))).toEqual(ids(groups.finished));
   });
 });
 
@@ -221,8 +210,8 @@ describe("groupSubagentRows", () => {
     // stopped but still asks for the reader, is never called finished. A canceled one is.
     expect(ids(groups.finished)).toEqual(["d1", "d2", "d3", "native-canceled"]);
     expect(
-      countClearableSubagents([...groups.needsYou, ...groups.working, ...groups.finished]),
-    ).toBe(5);
+      [...groups.needsYou, ...groups.working, ...groups.finished].filter(isClearableSubagent),
+    ).toEqual(groups.finished);
     expect(foldsFinishedSubagents(groups)).toBe(true);
     // A few finished rows take no more room than the fold, and a finished fan-out has nothing
     // left to fold behind.

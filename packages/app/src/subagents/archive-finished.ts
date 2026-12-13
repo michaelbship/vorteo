@@ -1,6 +1,9 @@
 import type { AgentAddress } from "@getpaseo/protocol/addresses";
 import type { Agent } from "@/stores/session-store";
+import { isClearableSubagent, managedWorkerGroupOnHost } from "./row-group";
 import type { SubagentRow } from "./select";
+
+export { hasFinishedTurn, isClearableSubagent } from "./row-group";
 
 export type ArchiveFinishedStatus =
   | { kind: "idle" }
@@ -21,13 +24,26 @@ export interface ArchiveFinishedOutcome {
 
 export type ManagedSubagentSnapshot = Pick<
   Agent,
-  "id" | "status" | "turn" | "parentAgentId" | "archivedAt"
->;
+  "id" | "status" | "turn" | "parentAgentId" | "archivedAt" | "lastError"
+> & {
+  pendingPermissionCount?: number;
+  openQuestionCount?: number;
+  recordedWait?: boolean;
+  unfinishedBelow?: boolean;
+  mainFinishRule?: boolean;
+};
 
 export interface ArchiveFinishedSubagentsDeps {
   parentAgentId: string;
   getManagedSubagent: (address: AgentAddress) => ManagedSubagentSnapshot | undefined;
-  archiveManagedSubagent: (address: AgentAddress) => Promise<void | false>;
+  /**
+   * `guarded` names the archive the worker was selected under: the daemon's guarded archive for a
+   * worker judged by the shared rule, main's plain archive for one judged by main's rule.
+   */
+  archiveManagedSubagent: (
+    address: AgentAddress,
+    options: { guarded: boolean },
+  ) => Promise<void | false>;
   dismissProviderSubagents: (ids: string[]) => void;
 }
 
@@ -38,37 +54,50 @@ export interface ArchiveFinishedSubagents {
   archiveFinished(confirmed?: readonly AgentAddress[]): Promise<ArchiveFinishedOutcome>;
 }
 
-export function hasFinishedTurn(agent: Pick<Agent, "status" | "turn">): boolean {
-  return (
-    agent.status !== "initializing" && agent.status !== "running" && agent.turn.phase === "idle"
-  );
-}
-
-export function isFinishedSubagent(row: SubagentRow): boolean {
-  if (row.kind === "paseo") return hasFinishedTurn(row);
-  return row.status === "completed" || row.status === "failed" || row.status === "canceled";
-}
-
-// A failed worker has finished its turn but should stay visible for inspection.
-export function isClearableSubagent(row: SubagentRow): boolean {
-  if (row.kind === "paseo") return isClearableManagedSubagent(row);
-  return isFinishedSubagent(row);
-}
-
-function isClearableManagedSubagent(agent: Pick<Agent, "status" | "turn">): boolean {
-  return agent.status === "idle" && agent.turn.phase === "idle";
-}
-
 function canArchiveManagedSubagent(
   agent: ManagedSubagentSnapshot | undefined,
   parentAgentId: string,
 ): boolean {
-  return Boolean(
-    agent &&
-    !agent.archivedAt &&
-    agent.parentAgentId === parentAgentId &&
-    isClearableManagedSubagent(agent),
-  );
+  if (!agent || agent.archivedAt || agent.parentAgentId !== parentAgentId) return false;
+  return managedWorkerGroupOnHost(agent) === "finished";
+}
+
+/** The parts of a host connection that decide how Clear finished may archive a worker. */
+export interface ClearArchiveConnection {
+  /** The handshake of the connection now open; null while connecting or reconnecting. */
+  serverInfo(): { features?: { finishedWorkerArchive?: boolean } | null } | null;
+  /** Main's archive, which takes the workers below without checking them. */
+  archivePlain(address: AgentAddress): Promise<{ archivedAt: string }>;
+  /** The daemon's guarded archive; null when it refuses a worker that is not finished. */
+  archiveGuarded(address: AgentAddress): Promise<{ archivedAt: string } | null>;
+}
+
+/** One Clear request: the worker, and the archive it was selected under. */
+export interface ClearArchiveVariables extends AgentAddress {
+  /** Selected under the daemon's guarded archive (shared rule), or main's plain one (main's rule). */
+  guarded: boolean;
+}
+
+/**
+ * The function a Clear finished archive mutation runs. It reads the host's handshake when it runs,
+ * not when Clear was pressed, and sends only the archive the request was selected under: guarded
+ * with guarded, plain with plain. If the host's capability is now different, in either direction,
+ * or unknown because no handshake is in, it sends nothing (null): the rows follow the new
+ * handshake and the owner can press Clear again. So a request paused offline can never cross a
+ * daemon upgrade or rollback.
+ */
+export function clearArchiveMutationFn(
+  connectionFor: (serverId: string) => ClearArchiveConnection | null,
+): (request: ClearArchiveVariables) => Promise<{ archivedAt: string } | null> {
+  return async ({ guarded, ...address }) => {
+    const connection = connectionFor(address.serverId);
+    if (!connection) throw new Error("Worker server is unavailable.");
+    const info = connection.serverInfo();
+    if (!info || (info.features?.finishedWorkerArchive === true) !== guarded) return null;
+    if (guarded) return connection.archiveGuarded(address);
+    // COMPAT(finishedWorkerArchive): a worker judged by main's rule keeps main's plain archive.
+    return connection.archivePlain(address);
+  };
 }
 
 function eligibleSignature(rows: readonly SubagentRow[]): string {
@@ -206,9 +235,12 @@ async function runArchiveFinished(
 
   for (const address of paseoAddresses) {
     const id = address.agentId;
-    if (canArchiveManagedSubagent(deps.getManagedSubagent(address), deps.parentAgentId)) {
+    const current = deps.getManagedSubagent(address);
+    if (current && canArchiveManagedSubagent(current, deps.parentAgentId)) {
       try {
-        const archived = await deps.archiveManagedSubagent(address);
+        const archived = await deps.archiveManagedSubagent(address, {
+          guarded: !current.mainFinishRule,
+        });
         if (archived === false) outcome.skippedPaseoIds.push(id);
         else outcome.archivedPaseoIds.push(id);
       } catch (error) {

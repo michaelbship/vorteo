@@ -1,18 +1,19 @@
 import { useEffect } from "react";
 import { useShallow } from "zustand/shallow";
 import { useSessionStore } from "@/stores/session-store";
-import { usePendingArchiveAgentIds } from "@/hooks/use-archive-agent";
+import { usePendingArchiveAgentIds, usePendingArchiveState } from "@/hooks/use-archive-agent";
 import { getAgentPresentationIndex } from "./workspace-root-policy";
 import { CountBadge } from "@/components/ui/count-badge";
 import {
+  countActiveManagedSubagents,
   isActiveSubagent,
-  selectSubagentsForParent,
   selectProviderSubagentsForParent,
 } from "./select";
 import { refreshProviderSubagents, useProviderSubagentStore } from "./provider-store";
 
 export function useWorkspaceSubagentCount(serverId: string, workspaceId: string): number {
   const pending = usePendingArchiveAgentIds(serverId);
+  const pendingArchive = usePendingArchiveState();
   const parents = useSessionStore(
     useShallow((state) => {
       const session = state.sessions[serverId];
@@ -41,14 +42,7 @@ export function useWorkspaceSubagentCount(serverId: string, workspaceId: string)
   const client = useSessionStore((state) => state.sessions[serverId]?.client);
   // The sidebar counts work in progress; finished children remain available in their cards.
   const managedCount = useSessionStore((state) =>
-    parents.reduce(
-      (sum, parentAgentId) =>
-        sum +
-        selectSubagentsForParent(state, { serverId, parentAgentId }, pending).filter(
-          isActiveSubagent,
-        ).length,
-      0,
-    ),
+    countActiveManagedSubagents(state, serverId, parents, pendingArchive),
   );
   const providerCount = useProviderSubagentStore((state) =>
     parents.reduce(

@@ -52,15 +52,14 @@ import { getPanelManifest } from "@/panels/panel-manifest";
 import { useSheetPanePage } from "@/screens/workspace/sheet-pane";
 import type { SheetTab } from "@/stores/workspace-layout-store";
 import { isActiveSubagent, type SubagentRow } from "./select";
-import { isClearableSubagent, isFinishedSubagent } from "./archive-finished";
 import { confirmDialog } from "@/utils/confirm-dialog";
 import { useProviderSubagentStore } from "./provider-store";
+import { isClearableSubagent } from "./row-group";
 import type { ArchiveFinishedStatus } from "./use-archive-finished";
 import {
   buildSubagentPillPresentation,
   buildSubagentRowDetails,
   buildSubagentRowPresentationData,
-  countClearableSubagents,
   pageSubagentRows,
   groupSubagentRows,
   subagentRowGroup,
@@ -101,6 +100,11 @@ export interface SubagentsTrackProps {
   onArchiveSubagent: (address: AgentAddress) => void;
   onArchiveFinished?: (addresses: readonly AgentAddress[]) => void;
   archiveFinishedStatus?: ArchiveFinishedStatus;
+  /**
+   * False while the host's handshake is missing (connecting or reconnecting): which archive Clear
+   * may use is unknown, so it waits.
+   */
+  archiveFinishedReady?: boolean;
   onDetachSubagent?: (address: AgentAddress) => void;
 }
 
@@ -131,6 +135,7 @@ export function SubagentsTrack({
   onArchiveSubagent,
   onArchiveFinished,
   archiveFinishedStatus = IDLE_ARCHIVE_FINISHED_STATUS,
+  archiveFinishedReady = true,
   onDetachSubagent,
 }: SubagentsTrackProps): ReactElement | null {
   const { t } = useTranslation();
@@ -156,6 +161,7 @@ export function SubagentsTrack({
       onDetachSubagent={onDetachSubagent}
       onArchiveFinished={onArchiveFinished}
       archiveFinishedStatus={archiveFinishedStatus}
+      archiveFinishedReady={archiveFinishedReady}
     />
   ));
   if (inline) {
@@ -190,6 +196,7 @@ function SubagentsGroup({
   rows,
   onArchiveFinished,
   archiveFinishedStatus = IDLE_ARCHIVE_FINISHED_STATUS,
+  archiveFinishedReady = true,
   ...rowActions
 }: SubagentsGroupProps): ReactElement | null {
   const { t } = useTranslation();
@@ -200,11 +207,15 @@ function SubagentsGroup({
   const [visibleCount, setVisibleCount] = useState(24);
   const showMore = useCallback(() => setVisibleCount((count) => count + 24), []);
   const status = kind === "paseo" ? archiveFinishedStatus : IDLE_ARCHIVE_FINISHED_STATUS;
-  const archiveCount = countClearableSubagents(rows);
+  const groups = useMemo(() => groupSubagentRows(rows), [rows]);
+  // On a host with the shared rule the button and the confirmation count the finished group, as
+  // the heading and the fold do; on an older host they count main's rule, as main does.
+  const clearable = useMemo(() => rows.filter(isClearableSubagent), [rows]);
+  const archiveCount = clearable.length;
   const clearFinished = useCallback(async () => {
     if (kind === "paseo") {
-      const addresses = rows.flatMap((row) =>
-        row.kind === "paseo" && isClearableSubagent(row) ? [{ ...row.address }] : [],
+      const addresses = clearable.flatMap((row) =>
+        row.kind === "paseo" ? [{ ...row.address }] : [],
       );
       if (
         addresses.length > 1 &&
@@ -220,8 +231,8 @@ function SubagentsGroup({
       return;
     }
     const idsByParent = new Map<string, string[]>();
-    for (const row of rows) {
-      if (row.kind === "provider" && isFinishedSubagent(row)) {
+    for (const row of clearable) {
+      if (row.kind === "provider") {
         const ids = idsByParent.get(row.parentAgentId) ?? [];
         ids.push(row.id);
         idsByParent.set(row.parentAgentId, ids);
@@ -230,9 +241,8 @@ function SubagentsGroup({
     for (const [parentId, ids] of idsByParent) {
       useProviderSubagentStore.getState().hideFromTrack(serverId, parentId, ids);
     }
-  }, [kind, onArchiveFinished, rows, serverId, t]);
+  }, [clearable, kind, onArchiveFinished, serverId, t]);
   const title = kind === "paseo" ? t("subagents.workersTitle") : t("subagents.providerTitle");
-  const groups = useMemo(() => groupSubagentRows(rows), [rows]);
   const [finishedOpen, setFinishedOpen] = useState(false);
   const toggleFinished = useCallback(() => setFinishedOpen((value) => !value), []);
   // Finished over total, the way the Tasks card counts: a bare total cannot say how many are live.
@@ -282,7 +292,7 @@ function SubagentsGroup({
             inline
             eligibleCount={archiveCount}
             status={status}
-            disabled={status.kind === "archiving" || archiveCount === 0}
+            disabled={!archiveFinishedReady || status.kind === "archiving" || archiveCount === 0}
             onPress={clearFinished}
           />
         ) : null}
@@ -584,7 +594,12 @@ export function SubagentsTrackRow({
     if (row.kind === "paseo") onDetachSubagent?.(row.address);
   }, [onDetachSubagent, row]);
   const actionsAlwaysVisible = inline || isNative || isCompact;
-  const canArchive = row.kind === "paseo" || isFinishedSubagent(row);
+  // A provider row can be dismissed from its own row once it has stopped, failed included.
+  const canArchive =
+    row.kind === "paseo" ||
+    row.status === "completed" ||
+    row.status === "failed" ||
+    row.status === "canceled";
   const canDetach = row.kind === "paseo" && Boolean(onDetachSubagent);
   const detailsText = details.join("\n");
 

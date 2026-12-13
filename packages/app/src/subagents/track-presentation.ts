@@ -3,18 +3,11 @@ import type { AgentUsage } from "@getpaseo/protocol/agent-types";
 import { formatTokenCount } from "@/components/context-window-meter.utils";
 import type { ComposerTrackPillSegment } from "@/composer/tracks";
 import type { SidebarStateBucket } from "@/utils/sidebar-agent-state";
-import { deriveSidebarStateBucket, STATUS_BUCKET_ORDER } from "@/utils/sidebar-agent-state";
+import { STATUS_BUCKET_ORDER } from "@/utils/sidebar-agent-state";
 import type { SubagentRow } from "./select";
-import { isClearableSubagent, isFinishedSubagent } from "./archive-finished";
-import { providerSubagentLifecycleStatus } from "./provider-store";
+import { subagentRowBucket, subagentRowGroup, type SubagentRowGroup } from "./row-group";
 
-function presentationStatus(row: SubagentRow) {
-  if (row.kind === "paseo") {
-    if (row.turn.phase === "open") return "running";
-    return row.status === "running" ? "idle" : row.status;
-  }
-  return providerSubagentLifecycleStatus(row.status);
-}
+export { subagentRowGroup, type SubagentRowGroup } from "./row-group";
 
 export interface SubagentRowPresentationData {
   key: string;
@@ -42,38 +35,21 @@ export function buildSubagentRowPresentationData(row: SubagentRow): SubagentRowP
   const label = repeatsTitle ? title : (description ?? title);
   const secondaryTitle = description && !repeatsTitle ? title : null;
   const subtitle = resolveRowLabel(row.subtitle) ?? secondaryTitle;
-  const status = presentationStatus(row);
   return {
     key: `${row.kind}_subagent_${row.id}`,
     kind: "agent",
     label: label ?? "",
     subtitle: subtitle ?? "",
     titleState: label ? "ready" : "loading",
-    statusBucket: deriveSidebarStateBucket({
-      status,
-      // A worker stopped on a permission prompt keeps its turn open, so without this it would
-      // read as working. Finishing is not attention here: every child of a fan-out finishes.
-      pendingPermissionCount: row.kind === "paseo" ? row.pendingPermissionCount : 0,
-      requiresAttention: false,
-    }),
+    statusBucket: subagentRowBucket(row),
   };
 }
 
-/** What the reader would do about a row, which is how the list is ordered and coloured. */
-export type SubagentRowGroup = "needsYou" | "working" | "finished";
-
-export function subagentRowGroup(row: SubagentRow): SubagentRowGroup {
-  const bucket = buildSubagentRowPresentationData(row).statusBucket;
-  if (bucket === "needs_input" || bucket === "failed") return "needsYou";
-  if (bucket === "running") return "working";
-  // A worker that has not started its first turn is neither running nor finished.
-  return isFinishedSubagent(row) ? "finished" : "working";
-}
-
 /**
- * `finished` is the one meaning of "finished" in the card: the heading's count, the fold's label
- * and the quiet text all read it. A failed row has stopped too, but it is under `needsYou`, so
- * nothing calls it finished while it still asks for the reader.
+ * `finished` is the one meaning of "finished" in the card: the heading's count, the fold's label,
+ * the Clear button, its confirmation and the rows Clear archives all read it. A failed row has
+ * stopped too, but it is under `needsYou`, so nothing calls it finished while it still asks for
+ * the reader. A worker whose idle session was released (`closed`) is still finished.
  */
 export type GroupedSubagentRows = Record<SubagentRowGroup, SubagentRow[]>;
 
@@ -235,11 +211,6 @@ function summarizeSubagentStatus(rows: readonly SubagentRow[]): SubagentStatusCo
     const count = buckets.filter((candidate) => candidate === bucket).length;
     return count > 0 ? [{ bucket, count }] : [];
   });
-}
-
-/** Clear finished leaves failed managed workers visible for inspection. */
-export function countClearableSubagents(rows: readonly SubagentRow[]): number {
-  return rows.filter(isClearableSubagent).length;
 }
 
 export function resolveRowLabel(title: string | null | undefined): string | null {

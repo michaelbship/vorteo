@@ -1,5 +1,11 @@
-import { describe, expect, it } from "vitest";
-import { createArchiveFinishedSubagents, type ManagedSubagentSnapshot } from "./archive-finished";
+import { describe, expect, it, vi } from "vitest";
+import { MutationObserver, onlineManager, QueryClient } from "@tanstack/react-query";
+import {
+  clearArchiveMutationFn,
+  createArchiveFinishedSubagents,
+  type ClearArchiveConnection,
+  type ManagedSubagentSnapshot,
+} from "./archive-finished";
 import type { PaseoSubagentRow, ProviderSubagentRow } from "./select";
 
 function paseo(id: string, status: PaseoSubagentRow["status"] = "idle"): PaseoSubagentRow {
@@ -153,14 +159,97 @@ describe("createArchiveFinishedSubagents", () => {
       },
     );
 
-    expect(archive.getState().eligibleCount).toBe(3);
+    // A failed provider row stays for inspection too, like a failed managed worker.
+    expect(archive.getState().eligibleCount).toBe(2);
     await expect(archive.archiveFinished()).resolves.toEqual({
       archivedPaseoIds: ["done"],
-      dismissedProviderIds: ["native"],
+      dismissedProviderIds: [],
       skippedPaseoIds: ["flipped"],
       failures: [],
     });
-    expect(events).toEqual(["dismiss:native", "archive:done"]);
+    expect(events).toEqual(["archive:done"]);
+  });
+
+  it("counts and archives a worker whose idle session was released", async () => {
+    const released = paseo("released", "closed");
+    const failed = { ...paseo("failed", "closed"), lastError: "Turn failed" };
+    const current = new Map([
+      ["released", managed("released", "closed")],
+      ["failed", managed("failed", "closed", { lastError: "Turn failed" })],
+    ]);
+    const archive = createArchiveFinishedSubagents([released, failed], {
+      parentAgentId: "parent",
+      getManagedSubagent: ({ agentId: id }) => current.get(id),
+      archiveManagedSubagent: async () => {},
+      dismissProviderSubagents: () => {},
+    });
+
+    expect(archive.getState().eligibleCount).toBe(1);
+    expect((await archive.archiveFinished()).archivedPaseoIds).toEqual(["released"]);
+  });
+
+  // A released builder whose internal reviewer is running: the app cannot see the reviewer, so
+  // only the updated daemon's guarded archive may take the builder.
+  function fakeHost() {
+    const sent: string[] = [];
+    const host = {
+      sent,
+      handshake: null as { features: { finishedWorkerArchive: boolean } } | null,
+      connection: (): ClearArchiveConnection => ({
+        serverInfo: () => host.handshake,
+        archivePlain: async ({ agentId }) => {
+          sent.push(`plain:${agentId}`);
+          return { archivedAt: "2026-12-12T00:00:00.000Z" };
+        },
+        archiveGuarded: async ({ agentId }) => {
+          sent.push(`guarded:${agentId}`);
+          return { archivedAt: "2026-12-12T00:00:00.000Z" };
+        },
+      }),
+    };
+    return host;
+  }
+
+  it("sends nothing while reconnecting, then the archive the request was selected under", async () => {
+    const host = fakeHost();
+    const send = clearArchiveMutationFn(host.connection);
+    const builder = { serverId: "server-1", agentId: "builder", guarded: true };
+
+    // Reconnecting: the capability is unknown, so nothing is sent.
+    await expect(send(builder)).resolves.toBeNull();
+    expect(host.sent).toEqual([]);
+    host.handshake = { features: { finishedWorkerArchive: true } };
+    await send(builder);
+    expect(host.sent).toEqual(["guarded:builder"]);
+  });
+
+  // Clear is pressed, the browser goes offline before the request runs, and the same host comes
+  // back on another daemon version. The request sends only the archive it was selected under.
+  it.each([
+    { change: "selected guarded, run after rollback", guarded: true, after: false },
+    { change: "selected plain, run after update", guarded: false, after: true },
+  ])("a request paused offline sends nothing when $change", async ({ guarded, after }) => {
+    const host = fakeHost();
+    host.handshake = { features: { finishedWorkerArchive: guarded } };
+    const queryClient = new QueryClient();
+    // Mounted, as the app's client is, so it resumes paused requests when the browser is back.
+    queryClient.mount();
+    const clear = new MutationObserver(queryClient, {
+      mutationFn: clearArchiveMutationFn(host.connection),
+    });
+    onlineManager.setOnline(false);
+    try {
+      const done = clear.mutate({ serverId: "server-1", agentId: "builder", guarded });
+      await vi.waitFor(() => expect(clear.getCurrentResult().isPaused).toBe(true));
+      host.handshake = { features: { finishedWorkerArchive: after } };
+      onlineManager.setOnline(true);
+      await expect(done).resolves.toBeNull();
+    } finally {
+      onlineManager.setOnline(true);
+      queryClient.unmount();
+    }
+    // A rolled-back daemon's plain archive would take a running reviewer below the builder.
+    expect(host.sent).toEqual([]);
   });
 
   it("neither counts nor offers an idle worker whose turn is still open", async () => {

@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { RestartHoldError } from "./restart-hold.js";
+import { workerHold, type WorkerFinishFacts } from "@getpaseo/protocol/worker-finish";
 import { pendingCodexAsyncQuestions } from "./providers/codex/async-questions.js";
 import type { HeldRestart } from "@getpaseo/protocol/messages";
 import {
@@ -6232,19 +6233,19 @@ export class AgentManager {
       if (!current) return null;
 
       const parent = getParentAddressFromLabels(current.labels, workerServerId);
-      const lifecycle = live ? live.lifecycle : stored?.lastStatus;
       if (
         current.internal ||
         stored?.archivedAt ||
         parent?.agentId !== expectedParent.agentId ||
         parent.serverId !== expectedParent.serverId ||
-        lifecycle !== "idle" ||
-        live?.activeTurnId ||
-        this.hasInFlightRun(agentId) ||
-        this.automaticCloses.has(agentId)
+        !this.isFinishedWorker(agentId, live, stored)
       ) {
         return null;
       }
+      // The archive takes the workers below, so it waits until they are finished too, and the
+      // worker itself is checked again after that read.
+      if (await this.hasUnfinishedWorkerBelow(agentId, current)) return null;
+      if (!this.isFinishedWorker(agentId, this.agents.get(agentId), stored)) return null;
 
       // Hold run admission across queue persistence and archive. This path never cancels a turn.
       this.automaticCloses.set(agentId, "archive");
@@ -6259,6 +6260,92 @@ export class AgentManager {
         this.automaticCloses.delete(agentId);
       }
     });
+  }
+
+  /**
+   * A finished worker has no hold by the shared rule (`workerHold`, which the app's count also
+   * uses): it stopped (`idle`, or `closed` once its idle session was released) without an error,
+   * no permission prompt, async question or open question waits for the owner, and nothing on its
+   * record (a blocked or review checklist item, an undelivered answer, a usage or quota hold, an
+   * active goal) will wake it. A failed turn's `lastError` survives the release.
+   */
+  private isFinishedWorker(
+    agentId: string,
+    live: LiveManagedAgent | undefined,
+    stored: StoredAgentRecord | null | undefined,
+  ): boolean {
+    return workerHold(this.workerFinishFacts(agentId, live, stored)) === null;
+  }
+
+  /** A worker's facts for the shared rule: its live session when loaded, else its saved record. */
+  private workerFinishFacts(
+    agentId: string,
+    live: LiveManagedAgent | undefined,
+    stored: StoredAgentRecord | null | undefined,
+  ): WorkerFinishFacts {
+    const turnOpen =
+      Boolean(live?.activeTurnId) ||
+      this.hasInFlightRun(agentId) ||
+      this.automaticCloses.has(agentId);
+    if (!live) {
+      return {
+        status: stored?.lastStatus ?? "closed",
+        turnOpen,
+        lastError: stored?.lastError,
+        pendingPermissionCount: pendingCodexAsyncQuestions(stored?.persistence).length,
+        questions: stored?.questions,
+        tasks: stored?.tasks,
+        usageLimitHold: stored?.config?.usageLimitHold,
+        quotaPausedAt: stored?.config?.quotaPausedAt,
+      };
+    }
+    const record = this.registry?.getLoadedRecord(agentId) ?? stored;
+    return {
+      status: live.lifecycle,
+      turnOpen,
+      lastError: live.lastError,
+      pendingPermissionCount: live.pendingPermissions.size + live.inFlightPermissionResponses.size,
+      questions: record?.questions,
+      tasks: record?.tasks,
+      usageLimitHold: live.config.usageLimitHold,
+      quotaPausedAt: live.config.quotaPausedAt,
+      goalState: live.session.goals?.state,
+    };
+  }
+
+  /**
+   * True when a worker that archiving this one would take, at any depth, is not finished. It
+   * follows the cascade: a child in another workspace or with an open tab is detached, not
+   * archived, so it and the workers below it are left out. Internal children never reach the
+   * registry; they are always archived with their parent, so loaded ones are checked as well.
+   */
+  private async hasUnfinishedWorkerBelow(
+    agentId: string,
+    root: Pick<StoredAgentRecord, "workspaceId">,
+  ): Promise<boolean> {
+    const records = (await this.requireRegistry().list()).filter((record) => !record.archivedAt);
+    const childrenOf = (parentId: string, parent: Pick<StoredAgentRecord, "workspaceId">) =>
+      records.filter(
+        (record) =>
+          record.labels?.[PARENT_AGENT_ID_LABEL] === parentId &&
+          !shouldDetachFromArchivedParent(parent, record),
+      );
+    const below = (parentId: string, parent: Pick<StoredAgentRecord, "workspaceId">) => [
+      ...childrenOf(parentId, parent).map((record) => ({ id: record.id, record })),
+      ...[...this.agents.values()]
+        .filter((agent) => agent.internal && getParentAgentIdFromLabels(agent.labels) === parentId)
+        .map((agent) => ({ id: agent.id, record: null })),
+    ];
+    const seen = new Set<string>([agentId]);
+    const pending: Array<{ id: string; record: StoredAgentRecord | null }> = below(agentId, root);
+    while (pending.length > 0) {
+      const { id, record } = pending.pop()!;
+      if (seen.has(id)) continue;
+      seen.add(id);
+      if (!this.isFinishedWorker(id, this.agents.get(id), record)) return true;
+      pending.push(...below(id, record ?? { workspaceId: this.agents.get(id)?.workspaceId }));
+    }
+    return false;
   }
 
   private async archiveAgentUnlocked(
