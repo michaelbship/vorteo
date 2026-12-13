@@ -10,6 +10,7 @@ import { JournalCard } from "@/journal/card";
 import { OpenQuestionsCard } from "@/open-questions/card";
 import { PreviewsCard } from "@/previews/card";
 import { ContextCard } from "@/components/context-breakdown/card";
+import { BackgroundWorkCard } from "@/background-work/card";
 
 import { useIsCompactFormFactor } from "@/constants/layout";
 import type { AgentAddress } from "@getpaseo/protocol/addresses";
@@ -145,6 +146,11 @@ export const AgentTracks = memo(function AgentTracks({
         archiveFinishedResult={archiveFinishedResult}
         onDismissArchiveFinishedResult={onDismissArchiveFinishedResult}
         onDetachSubagent={canDetachSubagents ? detachSubagent : undefined}
+      />
+      <BackgroundWorkCard
+        key={`background-work:${agentId}`}
+        serverId={serverId}
+        agentId={agentId}
       />
       {hasPluginComposerPills ? (
         <CardColumnAccessory>

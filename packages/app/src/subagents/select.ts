@@ -81,30 +81,31 @@ interface SelectSubagentsParams {
 const EMPTY_SUBAGENT_ROWS: SubagentRow[] = [];
 const EMPTY_PROVIDER_SUBAGENT_ROWS: ProviderSubagentRow[] = [];
 
-type ChildIndex = Map<string, Agent[]>;
+/** The unarchived managed children of a parent, by the parent's host and thread. */
+type ChildIndex = (parentServerId: string, parentAgentId: string) => readonly Agent[];
 
 function parentKey(serverId: string, agentId: string): string {
   return `${serverId}:${agentId}`;
 }
 
-/** Unarchived managed agents by their parent's host and thread, across every connected host. */
+/**
+ * Children across every connected host, leaving out those whose archive is pending. It reads
+ * each host's cached child index, so repeated lookups do not walk an unchanged agents map.
+ */
 function buildChildIndex(
   state: SessionStoreSnapshot,
   pendingArchiveIds: ReadonlySet<string>,
 ): ChildIndex {
-  const index: ChildIndex = new Map();
-  for (const [serverId, session] of Object.entries(state.sessions)) {
-    for (const agent of session.agents.values()) {
-      if (agent.archivedAt || pendingArchiveIds.has(`${serverId}:${agent.id}`)) continue;
-      const parent = getParentAddressFromLabels(agent.labels, serverId);
-      if (!parent) continue;
-      const key = parentKey(parent.serverId, parent.agentId);
-      const children = index.get(key);
-      if (children) children.push(agent);
-      else index.set(key, [agent]);
+  return (parentServerId, parentAgentId) => {
+    const children: Agent[] = [];
+    for (const serverId in state.sessions) {
+      const params = { serverId: parentServerId, parentAgentId };
+      for (const agent of childAgentsInSession(state.sessions[serverId].agents, serverId, params)) {
+        if (!pendingArchiveIds.has(`${serverId}:${agent.id}`)) children.push(agent);
+      }
     }
-  }
-  return index;
+    return children;
+  };
 }
 
 function ownWorkerFacts(agent: Agent): ManagedWorkerFacts {
@@ -140,7 +141,7 @@ function hasUnfinishedWorkerBelow(
 ): boolean {
   const seen = new Set<string>([parentKey(root.serverId, root.id)]);
   const childrenOf = (parent: Pick<Agent, "serverId" | "id" | "workspaceId">) =>
-    (index.get(parentKey(parent.serverId, parent.id)) ?? []).filter(
+    index(parent.serverId, parent.id).filter(
       (child) =>
         !hasOpenAgentTab(child.labels) &&
         (parent.workspaceId === undefined ||
@@ -234,6 +235,48 @@ function toSubagentRow(
   };
 }
 
+type ChildrenByParent = ReadonlyMap<string, ReadonlyMap<string, readonly Agent[]>>;
+
+const EMPTY_CHILD_AGENTS: readonly Agent[] = [];
+const childIndexes = new WeakMap<
+  ReadonlyMap<string, Agent>,
+  { serverId: string; byParent: ChildrenByParent }
+>();
+
+// Parent server → parent agent → unarchived children, built once per agents map. The store
+// replaces the map whenever an agent changes, so every lookup until then skips the label parse.
+function getChildIndex(agents: ReadonlyMap<string, Agent>, serverId: string): ChildrenByParent {
+  const cached = childIndexes.get(agents);
+  if (cached?.serverId === serverId) return cached.byParent;
+  const byParent = new Map<string, Map<string, Agent[]>>();
+  for (const agent of agents.values()) {
+    if (agent.archivedAt) continue;
+    const parent = getParentAddressFromLabels(agent.labels, serverId);
+    if (!parent) continue;
+    let byAgent = byParent.get(parent.serverId);
+    if (!byAgent) {
+      byAgent = new Map();
+      byParent.set(parent.serverId, byAgent);
+    }
+    const children = byAgent.get(parent.agentId);
+    if (children) children.push(agent);
+    else byAgent.set(parent.agentId, [agent]);
+  }
+  childIndexes.set(agents, { serverId, byParent });
+  return byParent;
+}
+
+function childAgentsInSession(
+  agents: ReadonlyMap<string, Agent>,
+  serverId: string,
+  params: SelectSubagentsParams,
+): readonly Agent[] {
+  return (
+    getChildIndex(agents, serverId).get(params.serverId)?.get(params.parentAgentId) ??
+    EMPTY_CHILD_AGENTS
+  );
+}
+
 export function selectSubagentsForParent(
   state: SessionStoreSnapshot,
   params: SelectSubagentsParams,
@@ -241,7 +284,7 @@ export function selectSubagentsForParent(
   profiles: readonly AgentProfile[] = [],
 ): SubagentRow[] {
   const index = buildChildIndex(state, pendingArchiveIds);
-  const children = index.get(parentKey(params.serverId, params.parentAgentId)) ?? [];
+  const children = index(params.serverId, params.parentAgentId);
   if (children.length === 0) {
     return EMPTY_SUBAGENT_ROWS;
   }
@@ -251,10 +294,27 @@ export function selectSubagentsForParent(
   return rows;
 }
 
+/** Managed children of the parent that `isActiveSubagent` would count, without building rows. */
+export function countActiveSubagentsForParent(
+  state: SessionStoreSnapshot,
+  params: SelectSubagentsParams,
+  pendingArchiveIds: ReadonlySet<string>,
+): number {
+  let count = 0;
+  for (const serverId in state.sessions) {
+    for (const agent of childAgentsInSession(state.sessions[serverId].agents, serverId, params)) {
+      if (agent.turn.phase !== "open") continue;
+      if (pendingArchiveIds.size > 0 && pendingArchiveIds.has(`${serverId}:${agent.id}`)) continue;
+      count += 1;
+    }
+  }
+  return count;
+}
+
 /**
  * Working managed subagents of the given parents, as the sidebar badge counts them. The pending
- * archive state is keyed `<serverId>:<agentId>`, the key the row selector checks, so a child
- * whose archive is pending leaves the count at once.
+ * archive state is keyed `<serverId>:<agentId>`, the key the count checks, so a child whose
+ * archive is pending leaves the count at once.
  */
 export function countActiveManagedSubagents(
   state: SessionStoreSnapshot,
@@ -263,14 +323,10 @@ export function countActiveManagedSubagents(
   pendingArchive: Readonly<Record<string, unknown>>,
 ): number {
   const pendingKeys = new Set(Object.keys(pendingArchive));
-  return parentAgentIds.reduce(
-    (sum, parentAgentId) =>
-      sum +
-      selectSubagentsForParent(state, { serverId, parentAgentId }, pendingKeys).filter(
-        isActiveSubagent,
-      ).length,
-    0,
-  );
+  let count = 0;
+  for (const parentAgentId of parentAgentIds)
+    count += countActiveSubagentsForParent(state, { serverId, parentAgentId }, pendingKeys);
+  return count;
 }
 
 // Session-store selectors run on every store update, including every stream tick, which

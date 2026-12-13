@@ -1,3 +1,4 @@
+import { boundBackgroundWork, loseRunningBackgroundWork } from "./background-work.js";
 import { createLocalRunnerRuntime } from "../factory/lean/runner-adapters.js";
 import { initializeRunnerProvenance } from "../factory/lean/runner-provenance.js";
 import { createLeanStateStore, emptyLedger } from "../factory/lean/state.js";
@@ -21,6 +22,9 @@ import {
 import { expect, test, vi, onTestFinished } from "vitest";
 
 import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { createServer as createHttpServer } from "node:http";
+import { buildProviderRegistry } from "./provider-registry.js";
 
 import {
   mkdirSync,
@@ -55,6 +59,7 @@ import { AgentStorage, StoredAgentRecord } from "./agent-storage.js";
 import { cancelAgentRunCommand } from "./lifecycle-command.js";
 
 import { QuotaReservePolling } from "./quota-reserve/polling.js";
+import { usageLimitStopRowText } from "./quota-error.js";
 import { AccountQuotaGate } from "./usage-limit/account-quota-gate.js";
 
 import { ProviderUsageService } from "../../services/quota-fetcher/service.js";
@@ -753,6 +758,10 @@ test("saved timeline can be read without loading or starting a provider", async 
     text: "Permanent run history",
   });
   const manager = new AgentManager({ clients: {}, durableTimelineStore: store, logger });
+  const unpaged = await manager.readUnpagedHistory("saved-outbox", async () => {
+    throw new Error("A saved timeline must not require native replay.");
+  });
+  expect(unpaged).toBeNull();
   const result = await manager.fetchSavedTimeline("saved-outbox", { limit: 0 });
   expect(result.rows).toContainEqual(
     expect.objectContaining({
@@ -3304,6 +3313,16 @@ test("a usage limit holds a standalone thread for its reset without pausing it",
       Date.parse(resetsAt) > Date.now() ? resetsAt : null,
     );
 
+    // A Claude transcript replay uses this same row text.
+    await vi.waitFor(() =>
+      expect(manager.getTimeline(agent.id)).toContainEqual(
+        expect.objectContaining({
+          type: "assistant_message",
+          text: usageLimitStopRowText("You've hit your session limit"),
+        }),
+      ),
+    );
+
     // A reset credit ends the wait; Don't resume and Resume now are the owner's controls.
     const creditAt = new Date().toISOString();
     await manager.recoverQuotaAfterReset("claude", creditAt);
@@ -4370,6 +4389,67 @@ test("listDraftCommands uses explicit model config without default model fetchin
       model: "gpt-5.4",
     },
   ]);
+});
+
+test("listDraftCommands gets OpenCode commands from the registry client without creating a session", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-opencode-draft-"));
+  const requests: string[] = [];
+  const responses = new Map<string, unknown>([
+    ["/api/info", { version: "2.0.10", pid: 1, urls: [], paths: { tmp: workdir } }],
+    ["/api/plugin", { data: [{ id: "fixture", state: { status: "active" } }] }],
+    ["/api/command", { data: [{ name: "review", description: "Review changes" }] }],
+    ["/api/skill", { data: [] }],
+  ]);
+  const server = createHttpServer((request, response) => {
+    const path = new URL(request.url ?? "/", "http://127.0.0.1").pathname;
+    requests.push(`${request.method} ${path}`);
+    const payload = request.method === "GET" ? responses.get(path) : undefined;
+    response.writeHead(payload === undefined ? 404 : 200, { "Content-Type": "application/json" });
+    response.end(JSON.stringify(payload ?? {}));
+  });
+  onTestFinished(async () => {
+    await new Promise<void>((resolve) => {
+      server.close(() => resolve());
+      server.closeAllConnections();
+    });
+    rmSync(workdir, { recursive: true, force: true });
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("Missing OpenCode fixture port");
+  const client = buildProviderRegistry(logger, {
+    runtimeSettings: {
+      opencode: {
+        env: {
+          PASEO_OPENCODE_SERVER_URL: `http://127.0.0.1:${address.port}`,
+          PASEO_OPENCODE_SERVER_PASSWORD: "",
+        },
+      },
+    },
+  }).opencode.createClient(logger);
+  onTestFinished(() => client.shutdown?.());
+  const manager = new AgentManager({
+    clients: { opencode: client },
+    registry: new AgentStorage(join(workdir, "agents"), logger),
+    logger,
+  });
+
+  const commands = await manager
+    .listDraftCommands({ provider: "opencode", cwd: workdir, model: "fixture/model" })
+    .catch((error: unknown) => error);
+  expect(requests.toSorted()).toEqual([
+    "GET /api/command",
+    "GET /api/info",
+    "GET /api/plugin",
+    "GET /api/skill",
+  ]);
+  expect(commands).toContainEqual({
+    name: "review",
+    description: "Review changes",
+    argumentHint: "",
+    kind: "command",
+  });
 });
 
 test("listDraftSkillCatalog reads skills and built-in skills from one draft session", async () => {
@@ -10250,6 +10330,165 @@ test("replaceAgentRun stays running when a stale old terminal arrives before the
   await firstRunDrain;
   await secondRunDrain;
   unsubscribe();
+});
+
+test("prioritizes running background work and limits outcomes even on closure", () => {
+  const running = Array.from({ length: 41 }, (_, index) => ({
+    id: String(index),
+    kind: "command",
+    status: "running",
+    title: null,
+    startedAt: "2026-12-05T08:00:00.000Z",
+  }));
+  const finished = Array.from({ length: 10 }, (_, index) => ({
+    ...running[index],
+    id: `ended-${index}`,
+    status: "completed",
+    endedAt: new Date(Date.parse(running[index].startedAt) + (10 - index) * 1000).toISOString(),
+  }));
+  const extraRunning = finished.map((item) => ({ ...item, status: "running", endedAt: null }));
+  expect(boundBackgroundWork([...running, ...extraRunning]).map((item) => item.id)).toEqual(
+    [...running, ...extraRunning].slice(-50).map((item) => item.id),
+  );
+  const bounded = boundBackgroundWork([...running, ...finished]);
+  expect(bounded).toHaveLength(50);
+  expect(bounded.filter((item) => item.status === "running")).toEqual(running);
+  expect(bounded).not.toContainEqual(finished[9]);
+  const closed = loseRunningBackgroundWork(bounded, new Date("2026-12-05T09:00:00.000Z"));
+  expect(closed).toHaveLength(10);
+  expect(closed.every((item) => item.status === "lost")).toBe(true);
+});
+
+test("carries a provider's background work on the agent snapshot and marks it lost on closure", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-background-work-"));
+  let capturedSession: TestAgentSession | null = null;
+  class BackgroundWorkClient extends TestAgentClient {
+    override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+      capturedSession = new TestAgentSession(config);
+      return capturedSession;
+    }
+  }
+  const manager = new AgentManager({ clients: { codex: new BackgroundWorkClient() }, logger });
+  const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+    workspaceId: undefined,
+  });
+  const snapshots: ReturnType<typeof toAgentPayload>[] = [];
+  manager.subscribe(
+    (event) => {
+      if (event.type === "agent_state") snapshots.push(toAgentPayload(event.agent));
+    },
+    { agentId: agent.id, replayState: false },
+  );
+  const running = {
+    id: "task-1",
+    kind: "command",
+    status: "running",
+    title: "Dev server",
+    detail: "npm run dev",
+    summary: null,
+    startedAt: "2026-12-05T08:00:00.000Z",
+    endedAt: null,
+    toolCallId: null,
+    ownerSubagentId: null,
+  };
+  const finished = { ...running, id: "task-0", status: "completed" };
+
+  try {
+    // The list rides on every snapshot, so whatever a provider reports is bounded before it is kept.
+    capturedSession!.pushEvent({
+      type: "background_work",
+      provider: "codex",
+      items: [{ ...running, detail: "x".repeat(50_000) }],
+    });
+    await vi.waitFor(() => {
+      expect(snapshots.at(-1)?.backgroundWork?.[0]?.detail?.length).toBeLessThan(2_100);
+    });
+
+    capturedSession!.pushEvent({
+      type: "background_work",
+      provider: "codex",
+      items: [finished, running],
+    });
+    await vi.waitFor(() => {
+      expect(snapshots.at(-1)?.backgroundWork).toEqual([finished, running]);
+    });
+    expect(snapshots.at(-1)!.updatedAt > snapshots.at(-2)!.updatedAt).toBe(true);
+    const beforeClear = snapshots.at(-1)!.updatedAt;
+    capturedSession!.pushEvent({ type: "background_work", provider: "codex", items: [] });
+    await vi.waitFor(() => expect(snapshots.at(-1)?.backgroundWork).toEqual([]));
+    expect(snapshots.at(-1)!.updatedAt > beforeClear).toBe(true);
+    capturedSession!.pushEvent({
+      type: "background_work",
+      provider: "codex",
+      items: [finished, running],
+    });
+    await vi.waitFor(() => expect(snapshots.at(-1)?.backgroundWork).toEqual([finished, running]));
+  } finally {
+    await manager.closeAgent(agent.id);
+    rmSync(workdir, { recursive: true, force: true });
+  }
+
+  // Closing releases the provider runtime, and what it was still running with it.
+  expect(snapshots.at(-1)).toMatchObject({ status: "closed" });
+  expect(snapshots.at(-1)?.backgroundWork).toEqual([
+    finished,
+    { ...running, status: "lost", endedAt: expect.any(String) },
+  ]);
+});
+
+test("reload clears retired background work with a newer snapshot revision", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-reload-background-"));
+  const running = {
+    id: "watch",
+    kind: "monitor",
+    title: "Watch the build",
+    status: "running",
+    startedAt: "2026-12-05T08:00:00.000Z",
+  };
+  const lost = { ...running, status: "lost", endedAt: "2026-12-05T08:01:00.000Z" };
+  class ClosingSession extends TestAgentSession {
+    override async close(): Promise<void> {
+      this.pushEvent({ type: "background_work", provider: "codex", items: [lost] });
+    }
+  }
+  class ReloadClient extends TestAgentClient {
+    session: ClosingSession | undefined;
+    override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+      this.session = new ClosingSession(config);
+      return this.session;
+    }
+  }
+  const client = new ReloadClient();
+  const manager = new AgentManager({
+    clients: { codex: client },
+    registry: new AgentStorage(join(workdir, "agents"), logger),
+    logger,
+  });
+  const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+    workspaceId: undefined,
+  });
+  const snapshots: ReturnType<typeof toAgentPayload>[] = [];
+  const unsubscribe = manager.subscribe(
+    (event) => {
+      if (event.type === "agent_state") snapshots.push(toAgentPayload(event.agent));
+    },
+    { agentId: agent.id, replayState: false },
+  );
+  try {
+    client.session?.pushEvent({ type: "background_work", provider: "codex", items: [running] });
+    await vi.waitFor(() => expect(snapshots.at(-1)?.backgroundWork).toEqual([running]));
+
+    const replacement = toAgentPayload(await manager.reloadAgentSession(agent.id));
+    // A full response captured while the old provider shut down can arrive after the clear.
+    const retired = snapshots.find((snapshot) => snapshot.backgroundWork?.[0]?.status === "lost");
+    expect(retired?.backgroundWork).toEqual([lost]);
+    expect(replacement.backgroundWork).toBeUndefined();
+    expect(replacement.updatedAt > retired!.updatedAt).toBe(true);
+  } finally {
+    unsubscribe();
+    await manager.closeAgent(agent.id);
+    rmSync(workdir, { recursive: true, force: true });
+  }
 });
 
 test("applies live autonomous events and preserves usage omitted from completion", async () => {
@@ -19816,12 +20055,26 @@ async function idleReleaseFixture() {
   return { manager, storage, queue, agent, session, close, cleanup };
 }
 
-test("releasing an idle agent closes its provider session and the agent reopens on demand", async () => {
+test("releasing an idle agent with finished work preserves its activity and reopens on demand", async () => {
   const fixture = await idleReleaseFixture();
+  const completed = {
+    id: "build",
+    kind: "command",
+    status: "completed",
+    title: "Build the project",
+    startedAt: "2026-12-12T08:00:00.000Z",
+    endedAt: "2026-12-12T08:01:00.000Z",
+  };
   try {
+    fixture.session.pushEvent({ type: "background_work", provider: "codex", items: [completed] });
+    const current = () => fixture.manager.getAgent(fixture.agent.id);
+    await expect.poll(() => current()?.backgroundWork).toEqual([completed]);
+    const beforeRelease = current()!.updatedAt.toISOString();
     expect(await fixture.manager.releaseIdleSession(fixture.agent.id)).toBe(true);
     expect(fixture.close).toHaveBeenCalledTimes(1);
-    expect(fixture.manager.getAgent(fixture.agent.id)).toBeNull();
+    expect(current()).toBeNull();
+    const closed = await fixture.storage.get(fixture.agent.id);
+    expect(closed).toMatchObject({ updatedAt: beforeRelease, lastActivityAt: beforeRelease });
     const reopened = await ensureAgentLoaded(fixture.agent.id, {
       agentManager: fixture.manager,
       agentStorage: fixture.storage,
