@@ -13,8 +13,13 @@ import type {
   RelayHostConnection,
 } from "@/types/host-connection";
 
-vi.mock("./browser-download", () => ({
+const browserDownloadMock = vi.hoisted(() => ({
   triggerBrowserDownload: vi.fn().mockResolvedValue(undefined),
+}));
+
+vi.mock("./browser-download", () => ({
+  isAbortError: (error: unknown) => error instanceof Error && error.name === "AbortError",
+  triggerBrowserDownload: browserDownloadMock.triggerBrowserDownload,
 }));
 
 const FILE_BYTES = new TextEncoder().encode("relay download payload");
@@ -117,8 +122,19 @@ async function startDownload(input: StartInput): Promise<Download | undefined> {
   return activeDownloadId ? downloads.get(activeDownloadId) : undefined;
 }
 
+function waitForSignalAbort(signal?: AbortSignal): Promise<void> {
+  return new Promise<void>((_resolve, reject) => {
+    signal?.addEventListener("abort", () => {
+      const abortError = new Error("Download was cancelled.");
+      abortError.name = "AbortError";
+      reject(abortError);
+    });
+  });
+}
+
 describe("download store transport selection", () => {
   beforeEach(() => {
+    browserDownloadMock.triggerBrowserDownload.mockReset().mockResolvedValue(undefined);
     useDownloadStore.setState({ downloads: new Map(), activeDownloadId: null });
   });
 
@@ -265,5 +281,127 @@ describe("download store transport selection", () => {
       message: "File transfer incomplete: expected 6 bytes, received 0.",
     });
     expect(saver.savedFiles).toEqual([]);
+  });
+
+  it("cancels an in-flight HTTP download via AbortSignal without marking it failed", async () => {
+    let capturedSignal: AbortSignal | undefined;
+    browserDownloadMock.triggerBrowserDownload.mockImplementationOnce(
+      (_url, _fileName, _auth, options?: { signal?: AbortSignal }) => {
+        capturedSignal = options?.signal;
+        return waitForSignalAbort(options?.signal);
+      },
+    );
+
+    const pending = startDownload({
+      profile: profileWith([localTcpConnection]),
+      activeConnectionId: localTcpConnection.id,
+    });
+
+    await vi.waitFor(() => {
+      expect(capturedSignal).toBeDefined();
+    });
+    const id = useDownloadStore.getState().activeDownloadId;
+    expect(id).toBeTruthy();
+
+    useDownloadStore.getState().cancelDownload(id!);
+    await pending;
+
+    expect(capturedSignal?.aborted).toBe(true);
+    const download = useDownloadStore.getState().downloads.get(id!);
+    expect(download).toMatchObject({ status: "cancelled" });
+    expect(download?.finishedAt).toEqual(expect.any(Number));
+  });
+
+  it("cancels a session download in flight without saving once bytes arrive", async () => {
+    let resolveRead!: (value: { bytes: Uint8Array; size: number }) => void;
+    const reader = createFileReader(
+      () =>
+        new Promise((resolve) => {
+          resolveRead = resolve;
+        }),
+    );
+    const saver = createFileSaver();
+
+    const pending = startDownload({
+      profile: profileWith([relayConnection]),
+      activeConnectionId: relayConnection.id,
+      reader,
+      saver,
+    });
+
+    await vi.waitFor(() => {
+      expect(reader.requested).toEqual([FILE_PATH]);
+    });
+
+    const id = useDownloadStore.getState().activeDownloadId!;
+    useDownloadStore.getState().cancelDownload(id);
+    resolveRead({ bytes: FILE_BYTES, size: FILE_BYTES.byteLength });
+    await pending;
+
+    expect(useDownloadStore.getState().downloads.get(id)).toMatchObject({ status: "cancelled" });
+    expect(saver.savedFiles).toEqual([]);
+  });
+
+  it("tracks simultaneous downloads independently and forwards browser progress", async () => {
+    let finishFirst!: () => void;
+    let finishSecond!: () => void;
+
+    browserDownloadMock.triggerBrowserDownload
+      .mockImplementationOnce(
+        (_url, _fileName, _auth, options?: { onProgress?: (progress: unknown) => void }) =>
+          new Promise<void>((resolve) => {
+            options?.onProgress?.({
+              percent: 0.5,
+              bytesWritten: 500,
+              totalBytes: 1000,
+              speed: 250,
+              eta: 2,
+            });
+            finishFirst = resolve;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve) => {
+            finishSecond = resolve;
+          }),
+      );
+
+    const firstPromise = startDownload({
+      profile: profileWith([localTcpConnection]),
+      activeConnectionId: localTcpConnection.id,
+    });
+    await vi.waitFor(() => {
+      expect(finishFirst).toBeDefined();
+    });
+    const firstId = useDownloadStore.getState().activeDownloadId!;
+
+    const secondPromise = startDownload({
+      profile: profileWith([localTcpConnection]),
+      activeConnectionId: localTcpConnection.id,
+    });
+    await vi.waitFor(() => {
+      expect(finishSecond).toBeDefined();
+    });
+    const secondId = useDownloadStore.getState().activeDownloadId!;
+
+    expect(firstId).not.toBe(secondId);
+    expect(useDownloadStore.getState().downloads.size).toBe(2);
+    expect(useDownloadStore.getState().downloads.get(firstId)?.progress).toMatchObject({
+      percent: 0.5,
+      bytesWritten: 500,
+      totalBytes: 1000,
+    });
+
+    useDownloadStore.getState().cancelDownload(secondId);
+    expect(useDownloadStore.getState().downloads.get(firstId)?.status).toBe("downloading");
+    expect(useDownloadStore.getState().downloads.get(secondId)?.status).toBe("cancelled");
+
+    finishFirst();
+    finishSecond();
+    await Promise.all([firstPromise, secondPromise]);
+
+    expect(useDownloadStore.getState().downloads.get(firstId)?.status).toBe("complete");
+    expect(useDownloadStore.getState().downloads.get(secondId)?.status).toBe("cancelled");
   });
 });
