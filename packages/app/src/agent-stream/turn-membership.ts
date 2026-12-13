@@ -1,4 +1,8 @@
-import { continuesTimelineTurn, isTimelineTurnTrigger } from "@getpaseo/protocol/timeline-turn";
+import {
+  continuesTimelineTurn,
+  isAnonymousAssistantError,
+  isTimelineTurnTrigger,
+} from "@getpaseo/protocol/timeline-turn";
 import type { StreamItem } from "@/types/stream";
 
 /**
@@ -10,12 +14,16 @@ export function continuesTurn(previous: StreamItem | null, next: StreamItem | nu
   return continuesTimelineTurn(previous.turnId, next.turnId, isTurnTrigger(next));
 }
 
+export function isAssistantErrorNotice(item: StreamItem): boolean {
+  return item.kind === "assistant_message" && isAnonymousAssistantError(item);
+}
+
 /**
  * Every canonical turn owns its response, including system-triggered runs.
  */
 export function continuesResponse(previous: StreamItem | null, next: StreamItem | null): boolean {
   if (!previous || !next) return false;
-  return continuesTurn(previous, next);
+  return next.kind !== "profile_switch" && continuesTurn(previous, next);
 }
 
 export function isTurnBoundary(previous: StreamItem | null, next: StreamItem | null): boolean {
@@ -23,7 +31,11 @@ export function isTurnBoundary(previous: StreamItem | null, next: StreamItem | n
 }
 
 export function isResponseBoundary(previous: StreamItem | null, next: StreamItem | null): boolean {
-  return previous !== null && next !== null && !continuesResponse(previous, next);
+  return (
+    previous !== null &&
+    next !== null &&
+    (isAssistantErrorNotice(next) || !continuesResponse(previous, next))
+  );
 }
 
 /** Whether `item` begins a new chronological turn after `previous`. */

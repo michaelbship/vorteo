@@ -1,12 +1,21 @@
 # Vorteo changelog
 
-## 26.12.1200 - 2026-12-12
+## 26.12.1300 - 2026-12-13
 
-Review newly discovered models before updating conversations. Installation updates can now finish on the Host while Dev is offline and catch Dev up when it is reachable and idle.
-
-- Source upgrades can install a reviewed main commit over a tracked Host build when Git verifies preservation of installed changes. Installation status reports both the running and reviewed commits, including when Dev fails after the Host installs successfully. After rollback, status reports public provenance only when an earlier verified upgrade identifies the restored commit.
+Review newly discovered models before updating conversations. Installation updates can now finish on the Host while Dev is offline and catch Dev up when it is reachable and idle. - Source upgrades can install a reviewed main commit over a tracked Host build when Git verifies preservation of installed changes. Installation status reports both the running and reviewed commits, including when Dev fails after the Host installs successfully. After rollback, status reports public provenance only when an earlier verified upgrade identifies the restored commit. Review the exact text of proposed instruction changes and retain message times and reply models when older history loads.
 
 ### Fixes
+
+- Merge `main` into the reply model and message times branch, preserving both usage-limit stop boundaries (`isUsageLimitStopRowText` / `isQuotaExhaustionMessage`) and reply model/turn-boundary tracking (`agentReplyModel`, `agentDefaultModel`, `model`, `canCombineAssistantText`, `canInheritReplyMetadata`).
+- Add a collapsed-by-default "Show exact text" / "Hide exact text" expander in the instruction request review showing the exact selectable proposed and current instruction strings without whitespace markers.
+- Let a command error match its own live row during catch-up, while carrying reported reply models into fetched history
+- Keep sent times visible alongside the current attachment controls. Show the turn’s latest reported model next to its completion time and duration.
+- Keep the previous reply’s time and model with that reply when an unrelated command or daemon error arrives later.
+- Keep the earlier reply footer visible when a profile switch resumes work without a prompt. Restore missing timing on older replies and preserve reported models during catch-up.
+- Keep a command or daemon error separate when it immediately follows an assistant reply
+- Instruction approvals now distinguish an empty line from a space and show spaces, tabs and line boundaries even when text wraps. The outcome explains what the System prompt setting saves and when the daemon trims whitespace.
+- A reply's "Worked for" time no longer counts hours a thread sat idle: an account or model switch, an owner command or a plugin row added later no longer stretches the stopped turn to its own time.
+- The instruction change request no longer says that only running Cursor, Copilot, Kimi and Kiro sessions keep their instructions. Every running session keeps the instructions it has until it is reloaded or the daemon restarts, and ACP sessions keep the ones they started with.
 
 - Restore a workspace's artifact list as soon as the daemon restarts, including for threads whose sessions have yet to load.
 - Stabilize upgrade recovery checks when snapshots overlap and when settings load the model picker.
@@ -99,11 +108,34 @@ Review newly discovered models before updating conversations. Installation updat
 - A managed Claude account now reports when the coordinator can read its current credential but the Host cannot. These accounts stay out of the bulk reconnect list. On macOS, the message points to the Host LaunchAgent’s home and Keychain search list.
 - Constructed explicit `persistence.metadata` fixtures in `projectAgentSnapshotSummary` unit tests so summary prompt stripping and input non-mutation assertions remain valid both standalone and when combined with full-snapshot prompt stripping.
 
-### Enhancements
+### Tests
 
-- Sub-agent cards group workers before paging them. The activity ring excludes workers waiting for permission.
+- Synchronize the packaged `shared instructions save once while daemons reject divergent edits and retain local paths` browser test on both Host and Dev applying the saved `appendSystemPrompt` revision through `waitForSettingsConvergence` before reading back daemon configs, retaining both daemon-content assertions, divergent-edit refusal, local terminal path retention, and reload verification.
+- Switch `packages/app/playwright.installation.config.ts` tracing from unconditional `retain-on-failure` to `on-first-retry` (or `retain-on-failure` when `E2E_TRACE=1`), matching `playwright.config.ts` and eliminating the 5-minute Chromium context-teardown stall while retaining failure screenshots and daemon log attachments.
+- Make `timeline-shared-files.test.ts` build platform-native paths and `file:` URLs so it passes on Windows as well as POSIX.
+- Use `realpathSync.native` in `live-dev/readiness.test.ts` so Windows expands 8.3 temp paths to match `fs.promises.realpath`.
+- Explicitly skip the POSIX symlink-cutover test in `lab-self-update.test.ts` on Windows (`test.skipIf(process.platform === "win32")`), keeping full link-cutover coverage on macOS and Linux.
+- Update the stale composer picker button selector in `account-profile-picker.spec.ts` to match the current `"Choose profile, current configuration:"` accessible name without altering the caption or unrelated assertions.
+
+### Live tweaks
+
+- Replace the full-width download toast with a compact draggable, corner-anchored card that stacks simultaneous downloads, shows live status, streaming web progress and elapsed time, and supports cancelling active transfers.
+- Restore pointer-events: auto on the download card inside #overlay-root and attach React onPointerDown dragging across the card surface so mouse and touch dragging work reliably.
+- File panel toolbar downloads now save the exact bytes already authorized and loaded for the opened FileHandle instead of creating a fresh path-based download request against a broadened root.
+
+- Teach agents to post playable file links and attach original audio and video to individual question choices. Align the shared skills, question tool and agent guidance.
+- The message field gains space above and below its text in taller desktop windows, capped at one line. Phone and tablet spacing stays compact.
+- The profile chooser shows differences from the current conversation and can apply saved model and reasoning settings in place. New model notices open a review of reasoning, speed and optional updates to compatible workspace conversations.
+- Keep profile sync and installation update tests independent of model upgrade controls.
+- Review profiles and workspaces in compact, scrollable checklists with separate Select all controls.
+- Messages sent during a restart hold wait in the shared queue with their attachments. The composer provider ring and logo take up less space.
+- Move the message and focus hint three pixels lower while keeping the composer frame and toolbar in place.
+- The desktop message and focus shortcut share a top edge with the same inset as the submit button’s right and bottom edges.
 
 ### Maintenance
+
+- Bring current `main` into the instruction review whitespace change so it merges cleanly.
+- Point the Factory policy editor's change list at the instruction review's line helper, which replaced the old changed-lines helper.
 
 - Keep the subagent row, tooltip and key in agreement when a worker is waiting for permission.
 - Reconcile sidebar status tooltips with the workspace hover card and keep worker row actions in the composer track.
@@ -117,21 +149,13 @@ Review newly discovered models before updating conversations. Installation updat
 - Added the optional `searchScope` request field, the `agentHistoryMessageSearch` capability, and the optional `messageMatch` and `messageSearchSkipped` reply fields to the agent history protocol, all gated so older clients and daemons are unaffected.
 - The message queue's edit-hold test waits for the delivery its hold timer started before it removes the queue's folder, so a slow machine no longer ends the run with an unhandled delivery conflict.
 
-### Improvements
+### Changed
 
-- Keep project controls at full contrast when you tab to them. Hover over a folded project's arrow to read the status hidden by the arrow.
-- Put checklist tasks awaiting the owner's answer first and fold completed steps while work remains. Open the fold to read finished steps, or enter edit mode to see and reorder the full list.
-- The active usage-limit card above the message box names the account, shows when the thread will resume and offers the available recovery actions. The queue header says Held while waiting for quota.
-- Thread history groups repeated stops and their attempted continuations into an expandable line. Older hosts with account switching keep a recovery action on that line when they cannot show the active card.
-- Hover over sidebar project, folder and section controls to see what they do and what the numbers mean. The installation version also explains where to check for updates.
-- The composer shows the active account, model and reasoning when no preset matches. The picker’s accessible name includes the visible configuration caption and the full account name when the caption abbreviates it.
-- Connected schedule and sidebar updates to the installed Lean Factory integration while retaining quota holds and dashboard history access checks.
-- Add optional `projection: "summary"` support to agent directory reads and subscriptions so the app loads lightweight thread metadata in the sidebar while lazily hydrating full journals, closed questions, and task details for the viewed thread.
-- Add optional `includeAgent: false` on older timeline page requests so scrolling back through thread history skips resending the full agent snapshot on every page.
-- Add server-side cursor pagination to sequenced agent directory sync responses and prioritize outbound WebSocket control frames (`pong`, `server_info`, and `hello.rejected`) ahead of queued bulk frames.
-- Keep cold startup directory fetches for projects, workspaces, and lightweight agent summaries concurrent.
+- Agents are instructed to use the Open questions card for confirmations, clarifications, preferences and other questions whenever question tools are available. Agents may ask in plain conversation only when question tools are unavailable.
 
 ### Features
+
+- Show the send time on every message, and each reply's arrival time, turn duration and the model that wrote it in the reply footer.
 
 - The Artifacts card marks a new frozen version until you open the artifact on this device. The mark clears across threads in the workspace.
 - Cancel remaining installation steps during a safe pause, or defer Dev until it reconnects and finishes current work.
@@ -146,16 +170,26 @@ Review newly discovered models before updating conversations. Installation updat
 - The sub-agent heading counts finished over total, and a collapsed tile's ring counts only the sub-agents still working.
 - Add a Shared files tab that lists the files uploaded or linked by agents across a workspace's threads, with search, an image filter, and actions to open the file or the thread that shared it.
 
-### Live tweaks
+### Improvements
 
-- Teach agents to post playable file links and attach original audio and video to individual question choices. Align the shared skills, question tool and agent guidance.
-- The message field gains space above and below its text in taller desktop windows, capped at one line. Phone and tablet spacing stays compact.
-- The profile chooser shows differences from the current conversation and can apply saved model and reasoning settings in place. New model notices open a review of reasoning, speed and optional updates to compatible workspace conversations.
-- Keep profile sync and installation update tests independent of model upgrade controls.
-- Review profiles and workspaces in compact, scrollable checklists with separate Select all controls.
-- Messages sent during a restart hold wait in the shared queue with their attachments. The composer provider ring and logo take up less space.
-- Move the message and focus hint three pixels lower while keeping the composer frame and toolbar in place.
-- The desktop message and focus shortcut share a top edge with the same inset as the submit button’s right and bottom edges.
+- Agent instruction change requests in Installation controls now say in plain words what is asked and which setting it changes, separate what Vorteo confirmed (the sending environment) from what the agent typed (its name and reason), and show the instructions once with added and removed lines marked in place instead of repeating the text as a change list, a proposal and the current value.
+- Hidden characters in an instruction change request, such as zero-width and direction-control characters in the agent's name, are written out as their code points with a warning.
+
+- Keep project controls at full contrast when you tab to them. Hover over a folded project's arrow to read the status hidden by the arrow.
+- Put checklist tasks awaiting the owner's answer first and fold completed steps while work remains. Open the fold to read finished steps, or enter edit mode to see and reorder the full list.
+- The active usage-limit card above the message box names the account, shows when the thread will resume and offers the available recovery actions. The queue header says Held while waiting for quota.
+- Thread history groups repeated stops and their attempted continuations into an expandable line. Older hosts with account switching keep a recovery action on that line when they cannot show the active card.
+- Hover over sidebar project, folder and section controls to see what they do and what the numbers mean. The installation version also explains where to check for updates.
+- The composer shows the active account, model and reasoning when no preset matches. The picker’s accessible name includes the visible configuration caption and the full account name when the caption abbreviates it.
+- Connected schedule and sidebar updates to the installed Lean Factory integration while retaining quota holds and dashboard history access checks.
+- Add optional `projection: "summary"` support to agent directory reads and subscriptions so the app loads lightweight thread metadata in the sidebar while lazily hydrating full journals, closed questions, and task details for the viewed thread.
+- Add optional `includeAgent: false` on older timeline page requests so scrolling back through thread history skips resending the full agent snapshot on every page.
+- Add server-side cursor pagination to sequenced agent directory sync responses and prioritize outbound WebSocket control frames (`pong`, `server_info`, and `hello.rejected`) ahead of queued bulk frames.
+- Keep cold startup directory fetches for projects, workspaces, and lightweight agent summaries concurrent.
+
+### Enhancements
+
+- Sub-agent cards group workers before paging them. The activity ring excludes workers waiting for permission.
 
 ### Added
 

@@ -1065,6 +1065,7 @@ export const AgentTimelineItemPayloadSchema: z.ZodType<AgentTimelineItem, unknow
     type: z.literal("assistant_message"),
     text: z.string(),
     messageId: z.string().optional(),
+    model: z.string().optional(),
   }),
   z.object({
     type: z.literal("reasoning"),
@@ -4894,6 +4895,9 @@ export const ServerInfoStatusPayloadSchema = z
         // COMPAT(checklistProgress): added October 2026; send progress and checks only when advertised.
         checklistProgress: z.boolean().optional(),
         agentJournal: z.boolean().optional(),
+        // COMPAT(agentReplyModel): added in Vorteo 2026-12; show reply models only when advertised.
+        // Remove the gate after 2027-06-05 once the daemon floor includes it.
+        agentReplyModel: z.boolean().optional(),
         // COMPAT(agentDefaultModel): added 2026-12-08; agent snapshots may carry defaultModelId. Remove the gate after 2027-06-08, once the supported daemon floor includes it.
         agentDefaultModel: z.boolean().optional(),
         // COMPAT(agentQuestions): added in v0.11.0-beta.3.vorteo.690; gate the Open questions card until the daemon floor includes it.
