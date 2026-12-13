@@ -114,7 +114,11 @@ import {
 import { createLabSelfUpdateRuntime } from "./lab-self-update-runtime.js";
 import { LabUpdateCancelSchema, LabUpdateRequestSchema } from "@getpaseo/protocol/lab-self-update";
 import { ProfileSaveRefused, ProfileSharingConflict } from "./profiles/merge.js";
-import { ProfileLibraryInvalid, ProfileListUnavailable } from "./profiles/library.js";
+import {
+  ProfileLibraryInvalid,
+  ProfileListNotSaved,
+  ProfileListUnavailable,
+} from "./profiles/library.js";
 import { ProviderPreferencesValidationError } from "../agent/provider-preferences/validation.js";
 import type { InstallationProfiles } from "./profiles/service.js";
 import { createHash, timingSafeEqual } from "node:crypto";
@@ -570,14 +574,19 @@ function serverCoordinatorSettings(
  * A settings or profile save that saving again cannot fix answers 400 with the reason; 409
  * stays for a stale revision only.
  */
-function refusedSaveBody(error: unknown): Record<string, string> | null {
+function refusedSaveBody(
+  error: unknown,
+): { status: 400 | 503; body: Record<string, string> } | null {
   if (error instanceof ProfileLibraryInvalid)
-    return { error: error.message, profileId: error.profileId };
+    return { status: 400, body: { error: error.message, profileId: error.profileId } };
   if (error instanceof ProfileSaveRefused || error instanceof ProfileListUnavailable)
-    return { error: error.message, code: error.code };
+    return { status: 400, body: { error: error.message, code: error.code } };
   // The reason lets clients tell a stale primary connection choice from other refusals.
   if (error instanceof InstallationSettingsInvalidUpdate)
-    return { error: error.message, reason: error.reason };
+    return { status: 400, body: { error: error.message, reason: error.reason } };
+  // Saving again can succeed once the coordinator can write its state folder.
+  if (error instanceof ProfileListNotSaved)
+    return { status: 503, body: { error: error.message, code: error.code } };
   return null;
 }
 
@@ -3744,7 +3753,7 @@ export function createInstallationServer(
     }
     const refusal = refusedSaveBody(error);
     if (refusal) {
-      res.status(400).json(refusal);
+      res.status(refusal.status).json(refusal.body);
       return;
     }
     if (

@@ -37,6 +37,21 @@ export class ProfileListUnavailable extends Error {
   }
 }
 
+/**
+ * An earlier list save was confirmed, but its list is still only in the pending record because
+ * `library.json` could not be written. A new save would overwrite that record or make it stale,
+ * so it is refused until the list is on disk. Saving again later can succeed.
+ */
+export class ProfileListNotSaved extends Error {
+  readonly code = "profile_list_not_saved";
+  constructor(cause: string) {
+    super(
+      `The last profile save is not fully on disk yet (${cause}). Nothing was saved. Free some space or fix the coordinator's state folder, then save again.`,
+    );
+    this.name = "ProfileListNotSaved";
+  }
+}
+
 /** Version 2 fields; older readers of the per-provider groups never see them. */
 const LIBRARY_ONLY_FIELDS = ["profileVersion", "models", "legacyIds", "isDefault"] as const;
 const MODEL_FIELDS = ["model", "modeId", "thinkingOptionId", "featureValues"] as const;

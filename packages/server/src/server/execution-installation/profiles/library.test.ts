@@ -8,7 +8,7 @@ import {
 import type { ProviderPreferences, SharedProviderPreferences } from "@getpaseo/protocol/messages";
 import { resolveProfileLaunch } from "../../agent/create-agent/profile.js";
 import { PersistedConfigSchema } from "../../persisted-config.js";
-import { ProfileLibraryInvalid } from "./library.js";
+import { ProfileLibraryInvalid, ProfileListNotSaved } from "./library.js";
 import { ProfileSharingConflict } from "./merge.js";
 import { readInstallationProfileConfig, type InstallationProfileReader } from "./admission.js";
 import {
@@ -1089,6 +1089,61 @@ describe("review round 1: the list and the groups never disagree", () => {
     expect(keys(restarted.ownerProfileLibrary())).toEqual(["claude-opus-5-5", "claude-sonnet-5-5"]);
     expect(keys(journal.library)).toEqual(["claude-opus-5-5", "claude-sonnet-5-5"]);
     expect(journal.pending).toBeNull();
+  });
+
+  // Review round 3: a confirmed list save whose list is only in the pending record.
+  async function confirmedSaveOnlyPending(journal: Journal) {
+    const service = restart(journal);
+    const restore = failingLibraryWrites(journal);
+    const library = structuredClone(service.ownerProfileLibrary() as ProfileLibrary);
+    library.profiles[0] = withProfileModels(library.profiles[0], [OPUS, SONNET]);
+    await service.patchLibrary({ expectedRevision: journal.state.revision, library });
+    expect(journal.pending?.revision).toBe(journal.state.revision);
+    expect(keys(journal.library)).toEqual(["claude-opus-5-5"]);
+    return { service, restore };
+  }
+
+  test("a later older-app save waits until the confirmed list is on disk; the fallback survives a restart", async () => {
+    const journal = new Journal();
+    const { service, restore } = await confirmedSaveOnlyPending(journal);
+    const revision = journal.state.revision;
+    const groups = structuredClone(journal.state.providers);
+    groups.claude.workflows[0].name = "Planner 2";
+    await expect(service.patch({ expectedRevision: revision, providers: groups })).rejects.toThrow(
+      ProfileListNotSaved,
+    );
+    expect(journal.state.revision).toBe(revision);
+    expect(keys(restart(journal).ownerProfileLibrary())).toEqual([
+      "claude-opus-5-5",
+      "claude-sonnet-5-5",
+    ]);
+    // Once the list can be written, the same save goes through and keeps the fallback.
+    restore();
+    await service.patch({ expectedRevision: revision, providers: groups });
+    expect(journal.pending).toBeNull();
+    const restarted = restart(journal).ownerProfileLibrary();
+    expect(planner(restarted)?.name).toBe("Planner 2");
+    expect(keys(restarted)).toEqual(["claude-opus-5-5", "claude-sonnet-5-5"]);
+  });
+
+  test("a later list save that would fail never replaces the confirmed save's pending record", async () => {
+    const journal = new Journal();
+    const { service } = await confirmedSaveOnlyPending(journal);
+    const confirmed = structuredClone(journal.pending);
+    const next = structuredClone(service.ownerProfileLibrary() as ProfileLibrary);
+    next.profiles[1] = { ...next.profiles[1], name: "Quick worker" };
+    journal.write = () => {
+      throw new Error("The disk is full.");
+    };
+    await expect(
+      service.patchLibrary({ expectedRevision: journal.state.revision, library: next }),
+    ).rejects.toThrow(ProfileListNotSaved);
+    expect(journal.pending).toEqual(confirmed);
+    delete (journal as Partial<Journal>).write;
+    expect(keys(restart(journal).ownerProfileLibrary())).toEqual([
+      "claude-opus-5-5",
+      "claude-sonnet-5-5",
+    ]);
   });
 
   test("a rename that would make two profiles of one provider identical is refused, naming it", async () => {
