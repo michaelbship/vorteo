@@ -28,6 +28,7 @@ import {
   raceProviderRefreshAbort,
   runProviderRefreshWithDeadline,
 } from "./provider-refresh-deadline.js";
+import { ClaudeAuthenticationError } from "./providers/claude/authentication.js";
 import type { ManagedAgent } from "./agent-manager.js";
 import type { WorkspaceGitService } from "../workspace-git-service.js";
 import type { ManagedProcessRegistry } from "../managed-processes/managed-processes.js";
@@ -309,6 +310,10 @@ export class ProviderSnapshotManager {
   getSnapshot(cwd?: string): ProviderSnapshot {
     const target = resolveProviderSnapshotTarget(cwd);
     return this.getSnapshotForTarget(target);
+  }
+
+  getCachedGlobalSnapshot(): ProviderSnapshot | undefined {
+    return this.targets.get(GLOBAL_PROVIDER_SNAPSHOT_KEY)?.snapshot;
   }
 
   async refreshSnapshotForCwd(options: ProviderSnapshotRefreshOptions): Promise<void> {
@@ -1055,7 +1060,13 @@ export class ProviderSnapshotManager {
       catalogs.set(provider, catalog);
     }
     this.publishTargets([snapshotCwd]);
-    if (!force && (catalog.load || (catalog.result && !catalog.stale))) return catalog.load;
+    const cachedEntry = catalog.result?.entry;
+    const hostGrantExpired =
+      cachedEntry?.hostCredentialUnavailable &&
+      cachedEntry.hostGrantExpiresAt !== undefined &&
+      cachedEntry.hostGrantExpiresAt <= Date.now();
+    if (!force && (catalog.load || (cachedEntry && !catalog.stale && !hostGrantExpired)))
+      return catalog.load;
     catalog.stale = false;
 
     const current = catalog;
@@ -1148,11 +1159,22 @@ export class ProviderSnapshotManager {
         fetchedAt: new Date().toISOString(),
       });
     } catch (error) {
+      const hostGrantExpiresAt =
+        error instanceof ClaudeAuthenticationError && error.code === "HOST_CREDENTIAL_UNAVAILABLE"
+          ? error.hostGrantExpiresAt
+          : undefined;
       const emitted = setEntry({
         ...base,
         status: "error",
         enabled: true,
         error: toErrorMessage(error),
+        ...(hostGrantExpiresAt !== undefined
+          ? {
+              hostCredentialUnavailable: true,
+              hostGrantExpiresAt,
+              fetchedAt: new Date().toISOString(),
+            }
+          : {}),
       });
       if (emitted) {
         this.logger.warn(

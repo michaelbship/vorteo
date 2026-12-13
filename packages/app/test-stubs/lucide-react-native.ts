@@ -65,6 +65,7 @@ export const GitPullRequestClosed = StubIcon;
 export const GitPullRequestDraft = StubIcon;
 export const Globe = StubIcon;
 export const Grid2X2 = StubIcon;
+export const GripHorizontal = StubIcon;
 export const Heart = StubIcon;
 export const History = StubIcon;
 export const Home = StubIcon;
