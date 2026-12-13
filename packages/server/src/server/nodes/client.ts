@@ -1,21 +1,18 @@
-import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { constants as fsConstants } from "node:fs";
-import {
-  link,
-  lstat,
-  mkdir,
-  open,
-  realpath,
-  rename,
-  unlink,
-  type FileHandle,
-} from "node:fs/promises";
+import { createHash, timingSafeEqual } from "node:crypto";
+import { lstat, realpath } from "node:fs/promises";
 import https from "node:https";
 import path from "node:path";
 import type { Duplex } from "node:stream";
 import tls, { type PeerCertificate } from "node:tls";
 import type { HostNodeIdentity } from "./identity.js";
+import {
+  computeRelativeSegmentsInRoot,
+  openRootPullSession,
+  openRootPushSession,
+} from "./root-transfer-fs.js";
 import type { WireAuditReceipt } from "./witness.js";
+
+export { openRootPullSession, openRootPushSession } from "./root-transfer-fs.js";
 
 const CHUNK_BYTES = 4 * 1024 * 1024;
 
@@ -207,18 +204,6 @@ class PinnedNodeAgent extends https.Agent {
   }
 }
 
-async function assertDestinationAbsent(localPath: string): Promise<void> {
-  try {
-    await lstat(localPath);
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") {
-      return;
-    }
-    throw err;
-  }
-  throw new Error(`Destination file already exists and overwrite is false: ${localPath}`);
-}
-
 function isSameOrWithinDir(candidatePath: string, rootPath: string): boolean {
   const normRoot = path.resolve(rootPath);
   const normCandidate = path.resolve(candidatePath);
@@ -227,43 +212,16 @@ function isSameOrWithinDir(candidatePath: string, rootPath: string): boolean {
   return normCandidate.startsWith(prefix);
 }
 
-function computeRelativeSegmentsInRoot(
-  localPath: string,
-  authorizedRoot: string,
-  realRoot: string,
-): string[] {
-  const resolvedRoot = path.resolve(authorizedRoot);
-  const resolvedLocal = path.isAbsolute(localPath)
-    ? path.resolve(localPath)
-    : path.resolve(realRoot, localPath);
-  let rel: string;
-  if (isSameOrWithinDir(resolvedLocal, realRoot)) {
-    rel = path.relative(realRoot, resolvedLocal);
-  } else if (isSameOrWithinDir(resolvedLocal, resolvedRoot)) {
-    rel = path.relative(resolvedRoot, resolvedLocal);
-  } else {
-    throw new Error(
-      `Host transfer refused: path "${localPath}" is outside the authorized workspace root`,
-    );
-  }
-  const segments = rel.split(path.sep).filter((seg) => seg.length > 0 && seg !== ".");
-  if (segments.length === 0 || segments.includes("..")) {
-    throw new Error(
-      `Host transfer refused: path "${localPath}" is outside the authorized workspace root`,
-    );
-  }
-  return segments;
-}
-
 async function walkParentDirsNoSymlink(
   realRoot: string,
   parentSegments: readonly string[],
-  mode: "require-existing" | "allow-missing-tail" | "create-missing",
+  mode: "require-existing" | "allow-missing-tail",
 ): Promise<{ dirPath: string; exists: boolean }> {
   let cur = realRoot;
-  for (const seg of parentSegments) {
+  for (let i = 0; i < parentSegments.length; i++) {
+    const seg = parentSegments[i]!;
     const next = path.join(cur, seg);
-    let st: Awaited<ReturnType<typeof lstat>> | null = null;
+    let st: Awaited<ReturnType<typeof lstat>>;
     try {
       st = await lstat(next);
     } catch (err) {
@@ -271,14 +229,9 @@ async function walkParentDirsNoSymlink(
         throw err;
       }
       if (mode === "allow-missing-tail") {
-        const rest = parentSegments.slice(parentSegments.indexOf(seg));
-        return { dirPath: path.join(cur, ...rest), exists: false };
+        return { dirPath: path.join(cur, ...parentSegments.slice(i)), exists: false };
       }
-      if (mode === "require-existing") {
-        throw err;
-      }
-      await mkdir(next, { mode: 0o755 });
-      st = await lstat(next);
+      throw err;
     }
     if (st.isSymbolicLink()) {
       throw new Error(`Host transfer refused: parent directory traverses a symbolic link: ${next}`);
@@ -296,13 +249,13 @@ async function walkParentDirsNoSymlink(
 }
 
 /**
- * Resolves a transfer path step-by-step inside `authorizedRoot` without dereferencing the
- * final path component, rejecting any intermediate symlink traversal.
+ * Preflight check resolving a transfer path step-by-step inside `authorizedRoot` without
+ * dereferencing the final path component, preserving repeated segment traversal indices.
  */
 export async function resolveTransferPathInRoot(
   localPath: string,
   authorizedRoot: string,
-  mode: "require-existing" | "allow-missing-tail" | "create-missing",
+  mode: "require-existing" | "allow-missing-tail",
 ): Promise<{ finalPath: string; parentExists: boolean }> {
   const realRoot = await realpath(authorizedRoot);
   const segments = computeRelativeSegmentsInRoot(localPath, authorizedRoot, realRoot);
@@ -315,52 +268,22 @@ export async function resolveTransferPathInRoot(
   };
 }
 
-async function assertTargetNotSymlink(localPath: string): Promise<void> {
-  try {
-    const st = await lstat(localPath);
-    if (st.isSymbolicLink()) {
-      throw new Error(`Host transfer refused: destination is a symbolic link: ${localPath}`);
+async function findExistingAncestorRoot(localPath: string): Promise<string> {
+  let cur = path.dirname(path.resolve(localPath));
+  while (true) {
+    try {
+      const st = await lstat(cur);
+      if (st.isDirectory() && !st.isSymbolicLink()) {
+        return cur;
+      }
+    } catch {
+      // walk upward to existing directory
     }
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") {
-      return;
+    const parent = path.dirname(cur);
+    if (parent === cur) {
+      return cur;
     }
-    throw err;
-  }
-}
-
-export async function commitPulledFile(
-  tmpPath: string,
-  localPath: string,
-  allowOverwrite: boolean,
-  authorizedRoot?: string,
-  linkFn: typeof link = link,
-): Promise<string> {
-  let finalPath = localPath;
-  if (authorizedRoot) {
-    const resolved = await resolveTransferPathInRoot(localPath, authorizedRoot, "require-existing");
-    finalPath = resolved.finalPath;
-  }
-  await assertTargetNotSymlink(finalPath);
-  if (allowOverwrite) {
-    await rename(tmpPath, finalPath);
-    return finalPath;
-  }
-  try {
-    await linkFn(tmpPath, finalPath);
-    await unlink(tmpPath);
-    return finalPath;
-  } catch (err) {
-    const code = (err as NodeJS.ErrnoException)?.code;
-    if (code === "EEXIST") {
-      throw new Error(`Destination file already exists and overwrite is false: ${finalPath}`, {
-        cause: err,
-      });
-    }
-    throw new Error(
-      `Host transfer refused: atomic no-replace commit is unavailable (${code ?? "unknown error"})`,
-      { cause: err },
-    );
+    cur = parent;
   }
 }
 
@@ -492,14 +415,9 @@ export class NodeMtlsClient {
     attribution: Record<string, string | undefined>,
     options?: { overwrite?: boolean; transferId?: string; authorizedRoot?: string },
   ): Promise<{ transferId: string; bytes: number; sha256: string; path: string }> {
-    const effectivePath = options?.authorizedRoot
-      ? (await resolveTransferPathInRoot(localPath, options.authorizedRoot, "require-existing"))
-          .finalPath
-      : localPath;
-    const fd = await openRegularSourceNoFollow(effectivePath);
+    const root = options?.authorizedRoot ?? (await findExistingAncestorRoot(localPath));
+    const session = await openRootPushSession(root, localPath);
     try {
-      const st = await fd.stat();
-      const expectedSha256 = await hashOpenHandle(fd, st.size);
       const init = await this.requestJson<{
         transferId: string;
         receivedBytes: number;
@@ -509,15 +427,15 @@ export class NodeMtlsClient {
         transferId: options?.transferId,
         direction: "push",
         path: remotePath,
-        totalBytes: st.size,
-        expectedSha256,
+        totalBytes: session.size,
+        expectedSha256: session.sha256,
         overwrite: options?.overwrite ?? true,
       });
 
       let offset = init.receivedBytes ?? 0;
-      while (offset < st.size) {
-        const end = Math.min(st.size, offset + CHUNK_BYTES);
-        const chunk = await readHandleSlice(fd, offset, end - offset);
+      while (offset < session.size) {
+        const end = Math.min(session.size, offset + CHUNK_BYTES);
+        const chunk = await session.readChunk(offset, end - offset);
         const r = await this.requestRaw(
           target,
           "PUT",
@@ -551,7 +469,7 @@ export class NodeMtlsClient {
         path: done.path,
       };
     } finally {
-      await fd.close();
+      await session.close();
     }
   }
 
@@ -563,62 +481,22 @@ export class NodeMtlsClient {
     options?: { overwrite?: boolean; authorizedRoot?: string },
   ): Promise<{ transferId: string; bytes: number; sha256: string; localPath: string }> {
     const allowOverwrite = options?.overwrite ?? true;
-    let preflightPath = localPath;
-    if (options?.authorizedRoot) {
-      const preflight = await resolveTransferPathInRoot(
-        localPath,
-        options.authorizedRoot,
-        "allow-missing-tail",
-      );
-      preflightPath = preflight.finalPath;
-      if (preflight.parentExists) {
-        await assertTargetNotSymlink(preflightPath);
-        if (!allowOverwrite) {
-          await assertDestinationAbsent(preflightPath);
-        }
-      }
-    } else {
-      await assertTargetNotSymlink(preflightPath);
-      if (!allowOverwrite) {
-        await assertDestinationAbsent(preflightPath);
-      }
-    }
-
-    const init = await this.requestJson<{
-      transferId: string;
-      totalBytes: number;
-      sha256: string;
-    }>(target, "POST", "/v1/transfer/init", {
-      attribution,
-      direction: "pull",
-      path: remotePath,
-    });
-
-    let effectivePath = preflightPath;
-    if (options?.authorizedRoot) {
-      const created = await resolveTransferPathInRoot(
-        localPath,
-        options.authorizedRoot,
-        "create-missing",
-      );
-      effectivePath = created.finalPath;
-    } else {
-      await mkdir(path.dirname(effectivePath), { recursive: true });
-    }
-    await assertTargetNotSymlink(effectivePath);
-    if (!allowOverwrite) {
-      await assertDestinationAbsent(effectivePath);
-    }
-
-    const tmpPath = `${effectivePath}.vorteo-part-${process.pid}-${Date.now()}-${randomBytes(4).toString("hex")}`;
-    const hash = createHash("sha256");
-    const outFd = await open(
-      tmpPath,
-      fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_WRONLY | fsConstants.O_NOFOLLOW,
-      0o644,
-    );
+    const root = options?.authorizedRoot ?? (await findExistingAncestorRoot(localPath));
+    const session = await openRootPullSession(root, localPath, { allowOverwrite });
 
     try {
+      const init = await this.requestJson<{
+        transferId: string;
+        totalBytes: number;
+        sha256: string;
+      }>(target, "POST", "/v1/transfer/init", {
+        attribution,
+        direction: "pull",
+        path: remotePath,
+      });
+
+      await session.stage();
+
       let offset = 0;
       while (offset < init.totalBytes) {
         const len = Math.min(CHUNK_BYTES, init.totalBytes - offset);
@@ -635,86 +513,21 @@ export class NodeMtlsClient {
             `Transfer pull chunk failed (${res.status}): ${res.body.toString("utf8")}`,
           );
         }
-        hash.update(res.body);
-        await writeFullBuffer(outFd, res.body);
+        await session.writeChunk(res.body);
         offset += res.body.length;
         if (res.body.length === 0) break;
       }
-      await outFd.sync();
-      await outFd.close();
-      const actualSha = hash.digest("hex");
-      if (init.sha256 && actualSha !== init.sha256) {
-        throw new Error(`Pulled file SHA-256 mismatch (expected ${init.sha256}, got ${actualSha})`);
-      }
-      const committedPath = await commitPulledFile(
-        tmpPath,
-        effectivePath,
-        allowOverwrite,
-        options?.authorizedRoot,
-      );
+
+      const { sha256: actualSha } = await session.commit(init.sha256 || undefined);
       return {
         transferId: init.transferId,
         bytes: init.totalBytes,
         sha256: actualSha,
-        localPath: path.resolve(committedPath),
+        localPath: path.resolve(session.finalPath),
       };
     } catch (err) {
-      await outFd.close().catch(() => {});
-      await unlink(tmpPath).catch(() => {});
+      await session.abort();
       throw err;
     }
-  }
-}
-
-async function openRegularSourceNoFollow(filePath: string): Promise<FileHandle> {
-  let fd: FileHandle;
-  try {
-    fd = await open(filePath, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException)?.code === "ELOOP") {
-      throw new Error(`Host transfer refused: source is a symbolic link: ${filePath}`, {
-        cause: err,
-      });
-    }
-    throw err;
-  }
-  const st = await fd.stat();
-  if (!st.isFile()) {
-    await fd.close();
-    throw new Error(`Host transfer refused: source is not a regular file: ${filePath}`);
-  }
-  return fd;
-}
-
-async function hashOpenHandle(fd: FileHandle, totalBytes: number): Promise<string> {
-  const h = createHash("sha256");
-  const buf = Buffer.allocUnsafe(Math.min(Math.max(totalBytes, 1), 256 * 1024));
-  let offset = 0;
-  while (offset < totalBytes) {
-    const toRead = Math.min(buf.length, totalBytes - offset);
-    const { bytesRead } = await fd.read(buf, 0, toRead, offset);
-    if (bytesRead === 0) break;
-    h.update(buf.subarray(0, bytesRead));
-    offset += bytesRead;
-  }
-  return h.digest("hex");
-}
-
-async function readHandleSlice(fd: FileHandle, offset: number, length: number): Promise<Buffer> {
-  const out = Buffer.allocUnsafe(length);
-  let filled = 0;
-  while (filled < length) {
-    const { bytesRead } = await fd.read(out, filled, length - filled, offset + filled);
-    if (bytesRead === 0) break;
-    filled += bytesRead;
-  }
-  return filled === length ? out : out.subarray(0, filled);
-}
-
-async function writeFullBuffer(fd: FileHandle, buf: Buffer): Promise<void> {
-  let written = 0;
-  while (written < buf.length) {
-    const res = await fd.write(buf, written, buf.length - written);
-    written += res.bytesWritten;
   }
 }

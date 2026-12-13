@@ -1,5 +1,15 @@
 import { createHash, createPrivateKey, createSign, X509Certificate } from "node:crypto";
-import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import {
+  chmod,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rename,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import https from "node:https";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
@@ -8,7 +18,7 @@ import { NodeRegisterInputSchema } from "../../../../protocol/src/nodes.js";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   NodeMtlsClient,
-  commitPulledFile,
+  openRootPullSession,
   parseNodeTarget,
   verifyPinnedPeerCertificate,
 } from "./client.js";
@@ -196,6 +206,105 @@ function startPagedAuditServer(
       });
     });
   });
+}
+
+async function startControllableTransferServer(
+  nodeIdentity: HostNodeIdentity,
+  goodPayload: Buffer,
+  badPayload: Buffer,
+) {
+  const goodSha = createHash("sha256").update(goodPayload).digest("hex");
+  let holdChunkGate: (() => void) | null = null;
+  let onChunkRequested: (() => void) | null = null;
+  let serveCorrupt = false;
+  const pushedChunks: Buffer[] = [];
+
+  const readRequestBody = (req: import("node:http").IncomingMessage): Promise<Buffer> =>
+    new Promise((resolve) => {
+      const chunks: Buffer[] = [];
+      req.on("data", (c: Buffer) => chunks.push(c));
+      req.on("end", () => resolve(Buffer.concat(chunks)));
+    });
+
+  const srv = https.createServer(
+    { cert: nodeIdentity.certPem, key: nodeIdentity.keyPem, minVersion: "TLSv1.3" },
+    async (req, res) => {
+      if (req.url === "/v1/transfer/init") {
+        const body = JSON.parse((await readRequestBody(req)).toString("utf8")) as {
+          direction: string;
+        };
+        res.writeHead(200, { "Content-Type": "application/json" });
+        if (body.direction === "push") {
+          pushedChunks.length = 0;
+          res.end(JSON.stringify({ transferId: "xfer_push", receivedBytes: 0, state: "open" }));
+          return;
+        }
+        res.end(
+          JSON.stringify({
+            transferId: "xfer_pull",
+            totalBytes: goodPayload.length,
+            sha256: goodSha,
+          }),
+        );
+        return;
+      }
+      if (req.method === "PUT" && req.url?.includes("/chunk")) {
+        pushedChunks.push(await readRequestBody(req));
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: true }));
+        return;
+      }
+      if (req.method === "POST" && req.url?.includes("/complete")) {
+        const combined = Buffer.concat(pushedChunks);
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            transferId: "xfer_push",
+            totalBytes: combined.length,
+            sha256: createHash("sha256").update(combined).digest("hex"),
+            path: "/work/uploaded.bin",
+          }),
+        );
+        return;
+      }
+      if (req.method === "GET" && req.url?.includes("/chunk")) {
+        const sendChunk = () => {
+          res.writeHead(200, { "Content-Type": "application/octet-stream" });
+          res.end(serveCorrupt ? badPayload : goodPayload);
+        };
+        if (onChunkRequested) {
+          const notify = onChunkRequested;
+          onChunkRequested = null;
+          holdChunkGate = sendChunk;
+          notify();
+        } else {
+          sendChunk();
+        }
+        return;
+      }
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ headSeq: 0, headId: "", events: [] }));
+    },
+  );
+  await new Promise<void>((resolve) => srv.listen(0, "127.0.0.1", resolve));
+  const { port } = srv.address() as AddressInfo;
+  return {
+    port,
+    goodSha,
+    setCorrupt: (corrupt: boolean) => {
+      serveCorrupt = corrupt;
+    },
+    armChunkHold: () =>
+      new Promise<void>((resolve) => {
+        onChunkRequested = resolve;
+      }),
+    releaseChunk: () => {
+      const fn = holdChunkGate;
+      holdChunkGate = null;
+      fn?.();
+    },
+    close: () => new Promise<void>((resolve) => srv.close(() => resolve())),
+  };
 }
 
 describe("Execution Node security hardening", () => {
@@ -461,20 +570,29 @@ describe("Execution Node security hardening", () => {
         readFile(path.join(outsideParent, "should-not-create", "clip.bin")),
       ).rejects.toThrow();
 
-      // commitPulledFile fails closed when atomic no-replace link is unsupported (ENOSYS/EXDEV)
-      const existingDest = path.join(tmp, "nested", "existing.bin");
-      const stagedTmp = path.join(tmp, "nested", "staged.part");
-      await writeFile(existingDest, "preserve-existing");
-      await writeFile(stagedTmp, "new-content");
-      const enosysLink = async () => {
-        const err = new Error("ENOSYS: link not supported") as NodeJS.ErrnoException;
-        err.code = "ENOSYS";
-        throw err;
-      };
+      // Root-bound pull fails closed when atomic no-replace link is unsupported (ENOSYS) and cleans up temp file
+      const noReplaceDir = path.join(tmp, "nested", "noreplace");
+      await mkdir(noReplaceDir, { recursive: true });
+      const targetNoReplace = path.join(noReplaceDir, "fresh.bin");
+      const enosysSession = await openRootPullSession(path.join(tmp, "nested"), targetNoReplace, {
+        allowOverwrite: false,
+        simulateLinkErrorCode: "ENOSYS",
+      });
+      await enosysSession.stage();
+      await enosysSession.writeChunk(Buffer.from("new-content", "utf8"));
+      await expect(enosysSession.commit()).rejects.toThrow(
+        /atomic no-replace commit is unavailable/i,
+      );
+      await expect(readFile(targetNoReplace)).rejects.toThrow();
+      expect(await readdir(noReplaceDir)).toEqual([]);
+
+      // Fails closed when root-bound POSIX dir_fd helper is unavailable
       await expect(
-        commitPulledFile(stagedTmp, existingDest, false, path.join(tmp, "nested"), enosysLink),
-      ).rejects.toThrow(/atomic no-replace commit is unavailable/i);
-      expect(await readFile(existingDest, "utf8")).toBe("preserve-existing");
+        openRootPullSession(path.join(tmp, "nested"), targetNoReplace, {
+          allowOverwrite: true,
+          pythonExecutable: "/nonexistent/vorteo-missing-python3",
+        }),
+      ).rejects.toThrow(/root-bound POSIX dir_fd helper|ENOENT/i);
 
       // Public node_transfer entry point preserves in-workspace final symlink and rejects push & pull
       const workspaceDir = path.join(tmp, "ws-e2e");
@@ -546,6 +664,125 @@ describe("Execution Node security hardening", () => {
       expect(await readFile(realInWs, "utf8")).toBe("original-in-ws");
     } finally {
       await new Promise<void>((resolve) => srv.close(() => resolve()));
+    }
+  });
+
+  it("root-bound node_transfer preserves repeated directory names, pins parent directory identity across mid-transfer renames, and cleans up inside original dir_fd", async () => {
+    const nodeIdentity = generateSelfSignedEcdsaCert("dirfd-node");
+    const goodPayload = Buffer.from("root-bound-4k-master-bytes", "utf8");
+    const badPayload = Buffer.from("corrupted-chunk-bytes-!!!!", "utf8");
+    const srv = await startControllableTransferServer(nodeIdentity, goodPayload, badPayload);
+
+    const tmp = await makeTempDir("vorteo-dirfd-e2e-");
+    const workspaceDir = path.join(tmp, "ws");
+    const outsideDir = path.join(tmp, "outside");
+    await mkdir(workspaceDir, { recursive: true });
+    await mkdir(outsideDir, { recursive: true });
+
+    const home = await makeTempDir("vorteo-dirfd-home-");
+    const reg = new ExecutionNodeRegistry(home, { serverId: "srv_m5", label: "M5" });
+    await reg.registerNode({
+      nodeId: "node_dirfd",
+      label: "DirFD Node",
+      endpoint: `127.0.0.1:${srv.port}`,
+      nodeCertPem: nodeIdentity.certPem,
+    });
+    const toolHandlers = new Map<
+      string,
+      { config: PaseoToolConfig; handler: (input: unknown) => Promise<PaseoToolResult> }
+    >();
+    registerExecutionNodeTools(
+      (name, config, handler) => {
+        toolHandlers.set(name, { config, handler });
+      },
+      reg,
+      {
+        hostId: "srv_m5",
+        paseoHome: home,
+        callerAgentId: "agent_dirfd",
+        resolveScope: () => ({
+          workspaceId: "ws_dirfd",
+          workspaceCwd: workspaceDir,
+          attachedNodeIds: ["node_dirfd"],
+        }),
+      },
+    );
+    const xfer = toolHandlers.get("node_transfer")!.handler;
+
+    try {
+      // 1. Repeated directory names: a/b exists, a/b/a/c does not yet exist!
+      await mkdir(path.join(workspaceDir, "a", "b"), { recursive: true });
+      const repeatedDest = path.join(workspaceDir, "a", "b", "a", "c", "clip.bin");
+      await xfer({
+        nodeId: "node_dirfd",
+        direction: "pull",
+        localPath: repeatedDest,
+        remotePath: "/work/clip.bin",
+        overwrite: false,
+      });
+      expect(await readFile(repeatedDest, "utf8")).toBe("root-bound-4k-master-bytes");
+
+      // Push back from the repeated-directory path through public node_transfer
+      const pushRes = await xfer({
+        nodeId: "node_dirfd",
+        direction: "push",
+        localPath: repeatedDest,
+        remotePath: "/work/uploaded.bin",
+      });
+      expect((pushRes.structuredContent as { sha256: string }).sha256).toBe(srv.goodSha);
+
+      // 2. Concurrent directory swap mid-pull: commit stays pinned to original parent dir_fd!
+      const liveSub = path.join(workspaceDir, "sub");
+      const movedSub = path.join(workspaceDir, "sub-moved");
+      await mkdir(liveSub, { recursive: true });
+      const chunkReached = srv.armChunkHold();
+      const pullPromise = xfer({
+        nodeId: "node_dirfd",
+        direction: "pull",
+        localPath: path.join(liveSub, "pinned.bin"),
+        remotePath: "/work/pinned.bin",
+        overwrite: false,
+      });
+      await chunkReached;
+      // Swap workspace/sub -> outsideDir symlink AFTER stage() pinned parent_fd!
+      await rename(liveSub, movedSub);
+      await symlink(outsideDir, liveSub);
+      srv.releaseChunk();
+      await pullPromise;
+
+      // File committed strictly into original movedSub inode; outsideDir completely untouched!
+      expect(await readFile(path.join(movedSub, "pinned.bin"), "utf8")).toBe(
+        "root-bound-4k-master-bytes",
+      );
+      expect(await readdir(movedSub)).toEqual(["pinned.bin"]);
+      expect(await readdir(outsideDir)).toEqual([]);
+
+      // 3. Concurrent directory swap mid-pull + checksum failure: cleanup unlinks strictly in original dir_fd!
+      srv.setCorrupt(true);
+      const liveSub2 = path.join(workspaceDir, "sub2");
+      const movedSub2 = path.join(workspaceDir, "sub2-moved");
+      await mkdir(liveSub2, { recursive: true });
+      await writeFile(path.join(outsideDir, "decoy.txt"), "keep-outside");
+      const chunkReached2 = srv.armChunkHold();
+      const corruptPullPromise = xfer({
+        nodeId: "node_dirfd",
+        direction: "pull",
+        localPath: path.join(liveSub2, "corrupt.bin"),
+        remotePath: "/work/corrupt.bin",
+        overwrite: false,
+      });
+      await chunkReached2;
+      await rename(liveSub2, movedSub2);
+      await symlink(outsideDir, liveSub2);
+      srv.releaseChunk();
+      await expect(corruptPullPromise).rejects.toThrow(/SHA-256 mismatch/i);
+
+      // Staged .vorteo-part-* file cleaned up strictly from movedSub2; outsideDir untouched!
+      expect(await readdir(movedSub2)).toEqual([]);
+      expect(await readdir(outsideDir)).toEqual(["decoy.txt"]);
+      expect(await readFile(path.join(outsideDir, "decoy.txt"), "utf8")).toBe("keep-outside");
+    } finally {
+      await srv.close();
     }
   });
 
