@@ -734,6 +734,7 @@ class Tests(unittest.TestCase):
         from channel_identity import broker_lock
         self.c.update(runtime='native', daemonHome='/host')
         self.b.reload_config = lambda: self.c
+        self.b.runtime_factory = lambda config: self.runtime
         entry = self.b.reserve(self.request(), self.runtime.entry)
         entry.update(status='stopped', stoppedAt=990)
         self.runtime.entry.update(lifecycle='stopped')
@@ -756,7 +757,7 @@ class Tests(unittest.TestCase):
         with broker_lock(self.root):
             with self.assertRaises(BlockingIOError):
                 self.b.review_reservation('inspect', identity)
-        with patch('https_broker.runtime_for', return_value=self.runtime), patch.object(self.runtime, 'cli', return_value=[]):
+        with patch.object(self.runtime, 'cli', return_value=[]):
             binding = self.b.review_reservation('inspect', identity)
             def review(operation, value=binding, home=None):
                 return self.b.review_reservation(operation, value, home)
@@ -848,12 +849,57 @@ class Tests(unittest.TestCase):
     @patch('https_broker.time.time', return_value=1000)
     def test_stale_stop_refuses_to_report_newer_reservation_stopped(self, clock):
         self.b.ledger['retiredStops'] = {'wks_test.preview': 990}
+        queued_stop = dict(self.request('stop'), createdAt=995)
         self.b.handle(self.request())
+        self.b = Broker(self.c, self.runtime)
         before = self.b.ledger_path.read_bytes(), copy.deepcopy(self.runtime.config)
-        with self.assertRaisesRegex(ValueError, 'Stop predates the current reservation'):
-            self.b.handle(dict(self.request('stop'), createdAt=989))
+        for request in (dict(self.request('stop'), createdAt=989), queued_stop):
+            with self.assertRaisesRegex(ValueError, 'Stop predates the current reservation'):
+                self.b.handle(request)
         self.assertEqual(before, (self.b.ledger_path.read_bytes(), self.runtime.config))
         self.assertEqual(self.runtime.entry['lifecycle'], 'running')
+        clock.return_value = 1001
+        self.assertEqual(self.b.handle(self.request('stop')), {'status': 'stopped'})
+        self.assertEqual(self.runtime.entry['lifecycle'], 'stopped')
+
+    @patch('https_broker.time.time', return_value=1000)
+    def test_older_replacement_without_creation_time_accepts_a_fresh_stop_after_observation(self, clock):
+        self.b.ledger['retiredStops'] = {'wks_test.preview': 990}
+        self.b.handle(self.request())
+        del self.b.ledger['entries']['wks_test.preview']['reservedAt']
+        self.b.save()
+        self.b.run()
+        loaded = Broker(self.c, self.runtime)
+        with self.assertRaisesRegex(ValueError, 'Stop predates the current reservation'):
+            loaded.handle(dict(self.request('stop'), createdAt=995))
+        clock.return_value = 1001
+        self.assertEqual(loaded.handle(self.request('stop')), {'status': 'stopped'})
+        self.assertEqual(self.runtime.entry['lifecycle'], 'stopped')
+
+    @patch('https_broker.time.time', return_value=1000)
+    def test_locked_reconciliation_migrates_full_legacy_placeholder_ledger(self, clock):
+        entries = self.b.ledger['entries']
+        for i in range(32):
+            workspace = 'wks_old' + str(i)
+            entries[workspace + '.preview'] = dict(workspaceId=workspace, service='preview',
+                desired='stopped', status='stopped', stoppedAt=990, stopPending=i % 2 == 1)
+        self.b.save()
+        before = self.b.ledger_path.read_bytes()
+        with patch.object(self.b, 'save', side_effect=OSError('fixture migration write failed')), self.assertRaises(OSError):
+            self.b.run()
+        self.assertEqual(before, self.b.ledger_path.read_bytes())
+        self.b.run()
+        loaded = Broker(self.c, self.runtime)
+        self.assertEqual(loaded.ledger['entries'], {})
+        for i in range(32):
+            workspace = 'wks_old' + str(i)
+            key = workspace + '.preview'
+            self.assertEqual(loaded.ledger['retiredStopAttempts' if i % 2 else 'retiredStops'][key], 990)
+            self.assertNotIn(key, loaded.ledger['retiredStops' if i % 2 else 'retiredStopAttempts'])
+            for op in ('start', 'restart'):
+                with self.assertRaisesRegex(ValueError, 'predates'):
+                    loaded.handle(dict(self.request(op), workspaceId=workspace, createdAt=990))
+        self.assertEqual(loaded.handle(self.request())['frontendPort'], 44444)
 
     @patch('https_broker.time.time', return_value=1000)
     def test_reserving_after_legacy_stop_retains_its_cutoff(self, clock):

@@ -364,6 +364,7 @@ posixTest(
       },
       container: { endpoint: "127.0.0.1:6768", password: "dev-pass" },
     };
+    let writableMounts: string[] = [dir];
     const app = createInstallationServer(
       config,
       {
@@ -371,6 +372,7 @@ posixTest(
           throw Error("No daemon restart");
         },
         brokerCompatible: async () => true,
+        inspectPreviewMounts: async () => writableMounts,
         validateBrokerPlan: async () => {},
         installBroker: install,
       },
@@ -536,41 +538,40 @@ posixTest(
       const python = await pin(
         "fixture-python",
         `#!/usr/bin/python3 -I
-import ctypes, json, os, runpy, subprocess, sys
+import json, sys
 from pathlib import Path
 root = str(Path(__file__).parent)
-def proc_pidinfo(pid, flavor, arg, pointer, size):
-    info = pointer._obj
-    info.pid = pid
-    info.uid = info.ruid = info.svuid = os.getuid()
-    return size
-class Libproc:
-    proc_pidinfo = staticmethod(proc_pidinfo)
-def library(name, **kwargs):
-    assert name == '/usr/lib/libproc.dylib'
-    return Libproc()
-ctypes.CDLL = library
-def command(argv, **kwargs):
-    replies = {
-        ('/fixture/tailscale', 'status', '--json'): {'Self': {'ID': 'fixture', 'DNSName': 'fixture.example.ts.net.'}},
-        ('/fixture/tailscale', 'debug', 'netmap'): {'PacketFilter': []},
-        ('/fixture/tailscale', 'serve', 'status', '--json'): {},
-        ('/fixture/cli', '--home', root, 'workspace', 'ls', '--json'): [{'workspaceId':'wks_fixture','cwd':root,'isolation':'local'}],
-        ('/fixture/cli', '--home', root, 'script', 'ls', '--workspace', 'wks_fixture', '--json'): [{'scriptName':'preview','type':'service','lifecycle':'stopped'}],
-        ('/fixture/cli', '--home', root, 'terminal', 'ls', '--workspace', 'wks_fixture', '--json'): [],
-    }
-    if argv == ['/usr/sbin/lsof','-nP','-a','-iTCP:45001','-sTCP:LISTEN','-Fpn']:
-        output = b'p101\\nn127.0.0.1:45001\\n'
-    else:
-        output = json.dumps(replies[tuple(argv)]).encode()
-    return subprocess.CompletedProcess(argv, 0, stdout=output)
-subprocess.run = command
+def observed(config):
+    class FixtureRuntime(sys.modules['https_broker'].NativeRuntime):
+        def process_identity(self, pid):
+            assert pid == 101
+            return {'pid': pid, 'parent': 1, 'birth': '12:34'}
+
+        def command(self, argv, timeout=12):
+            replies = {
+                ('/fixture/tailscale', 'status', '--json'): {'Self': {'ID': 'fixture', 'DNSName': 'fixture.example.ts.net.'}},
+                ('/fixture/tailscale', 'debug', 'netmap'): {'PacketFilter': []},
+                ('/fixture/tailscale', 'serve', 'status', '--json'): {},
+                ('/fixture/cli', '--home', root, 'workspace', 'ls', '--json'): [{'workspaceId':'wks_fixture','cwd':root,'isolation':'local'}],
+                ('/fixture/cli', '--home', root, 'script', 'ls', '--workspace', 'wks_fixture', '--json'): [{'scriptName':'preview','type':'service','lifecycle':'stopped'}],
+                ('/fixture/cli', '--home', root, 'terminal', 'ls', '--workspace', 'wks_fixture', '--json'): [],
+            }
+            if argv == ['/usr/sbin/lsof','-nP','-a','-iTCP:45001','-sTCP:LISTEN','-Fpn']:
+                return 'p101\\nn127.0.0.1:45001\\n'
+            return json.dumps(replies[tuple(argv)])
+    return FixtureRuntime(config)
+
 assert sys.argv[1:3] == ['-I','-B']
 if sys.argv[3] == '-c':
-    exec(sys.argv[4], {'__name__': '__main__'})
+    namespace = {'__name__': 'fixture'}
+    exec(sys.argv[4], namespace)
+    print(json.dumps(namespace['issue_release'](observed)))
 else:
     sys.argv = sys.argv[3:]
-    runpy.run_path(sys.argv[0], run_name='__main__')
+    sys.path.insert(0, root)
+    import https_broker
+    assert sys.argv[0] == https_broker.__file__
+    https_broker.main(observed)
 `,
       );
       await chmod(python.path, 0o700);
@@ -587,16 +588,10 @@ else:
         recovery: { node: consumer, journal: consumer, queue: consumer, configModule: consumer },
       };
       config.deployment = { installRoot: dir, sourceDirectory: dir, hostHome: dir };
-      const mounts = vi
-        .spyOn(
-          await import("./coordinator-bootstrap-host.js"),
-          "inspectBootstrapWritableMountRoots",
-        )
-        .mockResolvedValue([dir]);
       try {
         const release = { decision: "release", reservation };
         expect((await request(releasePath, "owner", release)).status).toBe(409);
-        mounts.mockResolvedValue([]);
+        writableMounts = [];
         config.deployment.hostHome = "/different";
         expect((await request(releasePath, "owner", release)).status).toBe(409);
         config.deployment.hostHome = dir;
@@ -622,7 +617,6 @@ else:
         expect(retired.entries).toEqual({});
         expect(retired.retiredStops[key]).toBe(reservation.stoppedAt);
       } finally {
-        mounts.mockRestore();
         delete config.previewBroker;
         delete config.deployment;
       }

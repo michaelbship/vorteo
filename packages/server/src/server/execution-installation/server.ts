@@ -573,7 +573,7 @@ function serverCoordinatorSettings(
 
 export function createInstallationServer(
   config: InstallationConfig,
-  executor: RestartExecutor,
+  executor: RestartExecutor & { inspectPreviewMounts?: typeof inspectBootstrapWritableMountRoots },
   logger: Logger,
   profiles: InstallationProfiles = createInstallationProfiles(config),
   settings: InstallationSettingsService = createInstallationSettings(config),
@@ -2645,7 +2645,8 @@ export function createInstallationServer(
       return;
     }
     void (async () => {
-      const mounts = await inspectBootstrapWritableMountRoots(pins);
+      const inspectMounts = executor.inspectPreviewMounts ?? inspectBootstrapWritableMountRoots;
+      const mounts = await inspectMounts(pins);
       await verifyExecutable(pins.python, mounts);
       await assertBootstrapPathsProtected(pins.configPaths, mounts);
       const native: string[] = [];
@@ -2682,8 +2683,10 @@ export function createInstallationServer(
         "    config=m.load(request['file'],protected=True)",
         "    if config['deployment']!=request['directory']: raise ValueError('Deployment changed')",
         "    return config",
-        "b=m.Broker(load(),reload_config=load)",
-        "print(json.dumps(b.review_reservation('release',request['reservation'],request['home'])))",
+        "def issue_release(runtime_factory=m.runtime_for):",
+        "    b=m.Broker(load(),reload_config=load,runtime_factory=runtime_factory)",
+        "    return b.review_reservation('release',request['reservation'],request['home'])",
+        "if __name__=='__main__': print(json.dumps(issue_release()))",
       ].join("\n");
       const result = await monitorCommand({
         executable: pins.python.path,

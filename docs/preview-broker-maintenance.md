@@ -31,6 +31,11 @@ the ledger still reserves the port and retains the stop time. Retry retirement
 with the same reviewed binding. A successful ledger replacement frees the slot
 and preserves the stop time for later reservations of that workspace and service.
 Stopping a service without a reservation records its stop outside the 32 slots.
+On a locked broker pass, legacy stop placeholders move into the replay records
+in one ledger write. Confirmed stops and unconfirmed attempts retain their
+separate cutoffs. A stop queued before a replacement reservation was created
+is refused. For an older replacement without a recorded creation time, the
+broker uses its first locked observation. Submit a fresh stop after that point.
 
 Deploy compatible readers before using retirement. Older consumers ignore
 retired stop times. Rolling back to one requires holding all request consumption

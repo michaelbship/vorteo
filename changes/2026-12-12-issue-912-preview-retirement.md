@@ -4,6 +4,7 @@
 - A fresh stop after retirement checks the registered service and confirms it stopped, even when someone started it independently. The stop leaves the reclaimed slot free.
 - An unconfirmed stop still blocks stale starts after a broker reload. A queued stop can retry the service until a stop is confirmed.
 - Retirement withdraws the gallery claim before reusing the port. A stale stop reports a newer reservation, and stopping an unreserved service leaves capacity available.
+- A replacement preview refuses stops queued before its reservation was created. Legacy stop placeholders free their slots while preserving confirmed stops and unconfirmed attempts separately.
 
 ## Maintenance review
 

@@ -1019,12 +1019,13 @@ def runtime_for(config):
 
 
 class Broker:
-    def __init__(self, config, runtime=None, reload_config=None):
+    def __init__(self, config, runtime=None, reload_config=None, runtime_factory=runtime_for):
         self.c = config
         # Per-run memo for serving_worker(); None outside reconcile().
         self.serving_cache = None
         self.root = Path(config['deployment'])
-        self.runtime = runtime or runtime_for(config)
+        self.runtime_factory = runtime_factory
+        self.runtime = runtime or runtime_factory(config)
         self.reload_config = reload_config
         self.ledger_path = self.root / 'https-broker-ledger.json'
         self.channel = Path(config['channel'])
@@ -1052,7 +1053,7 @@ class Broker:
             verify_fence(fresh)
             verify_channel(fresh)
             self.c = fresh
-            self.runtime = runtime_for(fresh)
+            self.runtime = self.runtime_factory(fresh)
             self.runtime.preflight()
             worker = self.runtime.daemon_identity()
             self.ledger = json.loads(read_file(self.ledger_path, protected=True)[0])
@@ -1203,6 +1204,7 @@ class Broker:
                 continue
             entry = {'workspaceId': r['workspaceId'], 'service': r['service'], 'frontend': port, 'cwd': current['cwd'], 'fingerprint': current['fingerprint'], 'desired': 'stopped', 'stoppedAt': 0}
             entry['generation'] = str(uuid.uuid4())
+            entry['reservedAt'] = time.time()
             self.ledger['entries'][key] = entry
             self.save()
             return entry
@@ -1347,6 +1349,12 @@ class Broker:
         validate(r, now)
         key = self.key(r)
         entry = self.ledger['entries'].get(key)
+        if entry and 'reservedAt' not in entry and (
+                'frontend' not in entry or key in self.ledger.get('retiredStops', {})
+                or key in self.ledger.get('retiredStopAttempts', {})):
+            # A request can target an older row beyond this pass's migration batch.
+            self.migrate_legacy_entries(key)
+            entry = self.ledger['entries'].get(key)
         retired_at = self.ledger.get('retiredStops', {}).get(key, 0)
         attempted_at = self.ledger.get('retiredStopAttempts', {}).get(key, 0)
         stopped_at = max(retired_at, attempted_at, (entry or {}).get('stoppedAt', 0))
@@ -1371,6 +1379,8 @@ class Broker:
                     return {'status': 'pending', 'message': entry['error'], 'frontendPort': entry['frontend']}
                 raise outcome
         if r['operation'] == 'stop':
+            if entry and r['createdAt'] < entry.get('reservedAt', 0):
+                raise ValueError('Stop predates the current reservation')
             if retired_at and r['createdAt'] <= retired_at:
                 if entry and 'frontend' in entry:
                     raise ValueError('Stop predates the current reservation')
@@ -1658,12 +1668,45 @@ class Broker:
         self.save()
         return True
 
-    def reconcile(self):
+    def reconcile(self, *, migrate_legacy=True):
         self.serving_cache = {}
         try:
+            if migrate_legacy:
+                self.migrate_legacy_entries()
             self.reconcile_entries()
         finally:
             self.serving_cache = None
+
+    def migrate_legacy_entries(self, selected_key=None):
+        # The caller holds the broker lock. Publish the barriers and remove their
+        # old placeholder rows in a single durable replacement.
+        entries = self.ledger['entries'].copy()
+        confirmed = self.ledger.get('retiredStops', {}).copy()
+        attempts = self.ledger.get('retiredStopAttempts', {}).copy()
+        changed = False
+        batch = ([(selected_key, entries[selected_key])] if selected_key is not None
+                 else islice(self.ledger['entries'].items(), 32))
+        for key, entry in batch:
+            if 'frontend' in entry:
+                if 'reservedAt' in entry or (key not in confirmed and key not in attempts):
+                    continue
+                # The creation time of an older replacement is unknown. Fence
+                # requests already queued at the first locked observation.
+                entries[key] = dict(entry, reservedAt=time.time())
+            else:
+                stopped = entry.get('stoppedAt')
+                if (entry.get('desired') != 'stopped' or entry.get('status') != 'stopped'
+                        or type(stopped) not in (int, float) or not 0 < stopped < float('inf')
+                        or not isinstance(entry.get('workspaceId'), str) or not WS.fullmatch(entry['workspaceId'])
+                        or not isinstance(entry.get('service'), str) or not SERVICE.fullmatch(entry['service'])
+                        or self.key(entry) != key or entry.get('backend') or entry.get('removalPending')):
+                    continue
+                barriers = attempts if entry.get('stopPending') else confirmed
+                barriers[key] = max(barriers.get(key, 0), stopped)
+                del entries[key]
+            changed = True
+        if changed:
+            self.save(dict(self.ledger, entries=entries, retiredStops=confirmed, retiredStopAttempts=attempts))
 
     def reconcile_entries(self):
         deadline = time.monotonic() + RECONCILE_SECONDS
@@ -1705,13 +1748,14 @@ class Broker:
                 if fresh['deployment'] != str(self.root) or fresh['channel'] != str(self.channel):
                     raise ValueError('Broker topology changed while acquiring lock')
                 self.c = fresh
-                self.runtime = runtime_for(fresh)
+                self.runtime = self.runtime_factory(fresh)
             verify_fence(self.c)
             verify_channel(self.c)
             self.runtime.preflight()
             # Reload inside the lock to serialize concurrent consumers.
             if self.ledger_path.exists():
                 self.ledger = safe_read(self.ledger_path, 2 * 1024 * 1024)
+            self.migrate_legacy_entries()
             requests = []
             for path in islice((self.channel / 'inbox').iterdir(), 128):
                 if not ID.fullmatch(path.stem) or path.suffix != '.json':
@@ -1750,17 +1794,17 @@ class Broker:
                 if ID.fullmatch(receipt.stem) and receipt.suffix == '.json' and receipt.lstat().st_mtime < time.time() - 86400:
                     receipt.unlink(missing_ok=True)
             if time.monotonic() < deadline:
-                self.reconcile()
+                self.reconcile(migrate_legacy=False)
             self.publish_status()
 
 
-if __name__ == '__main__':
+def main(runtime_factory=runtime_for):
     try:
         if len(sys.argv) == 1:
-            Broker(load(protected=True), reload_config=lambda: load(protected=True)).run()
+            Broker(load(protected=True), reload_config=lambda: load(protected=True), runtime_factory=runtime_factory).run()
         elif sys.argv[1:] in (['inspect-reservation'], ['retire-reservation']):
             read_config = lambda: load(Path(__file__).with_name('host-config.json'), protected=True)
-            broker = Broker(read_config(), reload_config=read_config)
+            broker = Broker(read_config(), reload_config=read_config, runtime_factory=runtime_factory)
             data = sys.stdin.buffer.read(8193)
             if len(data) > 8192:
                 raise ValueError('Reservation review input exceeds size limit')
@@ -1773,3 +1817,7 @@ if __name__ == '__main__':
     except Exception as error:
         print('HTTPS broker check failed: ' + (str(error) if isinstance(error, ValueError) else type(error).__name__), file=sys.stderr)
         sys.exit(1)
+
+
+if __name__ == '__main__':
+    main()
