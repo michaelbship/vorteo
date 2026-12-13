@@ -276,6 +276,17 @@ Clients require `server_info.features.installationProviderRemoval === true` from
 
 Owner settings requests opt into this marker with `X-Vorteo-Provider-Removal: 1`. Responses to older clients omit it because their provider schema rejects unknown fields. While a removed provider exists, older clients cannot replace the provider catalog; they receive a revision conflict and must refresh to the current client. Other shared settings remain editable. Upgraded clients restore a definition explicitly with `removed: false`.
 
+## Installation profile list
+
+`COMPAT(profileLibrary)`, added 2026-12-09: the coordinator keeps one installation-wide profile list (version 2: ordered models per profile, an overall default, earlier ids) beside the per-provider groups that older builds read and write. Each piece is opt-in, so an older build on either side sees exactly what it saw before:
+
+- **Owner header `X-Vorteo-Profile-Library: 1`.** An owner client that sends it on the profile read and PATCH routes gets `profileLibrary` in the snapshot, and the response repeats the header. An older app never sends it, gets the snapshot it always got, and keeps editing the per-provider groups. A newer app talking to an older coordinator gets no list and no header back, and shows the per-provider settings as before.
+- **Daemon admission `?profileLibrary=1`.** A newer daemon asks for the list on `/api/installation/profiles/admission` and holds it in memory only; its `config.json` never stores it, because an older daemon parses that file strictly. An older daemon does not ask and gets no list, since it parses admission strictly too. An older coordinator ignores the query, and the newer daemon then resolves profiles by the per-provider groups. Without a list, an id only the list knows (an earlier id recorded in it) is refused with "Selected profile not found."; a multi-model profile launches on the model older readers see for it.
+- **`PUT /api/installation/owner/profiles/library`.** Only a client that read the list saves it. The save rewrites the per-provider groups in the same revision, so an older app's save in between makes it conflict (409). A list the groups cannot represent is refused with 400 `{ error, profileId }`. A refusal that saving again cannot fix answers 400 `{ error, code }`; 409 means only that the profiles changed since the caller read them. An older coordinator has no such route; a newer app never calls it without a list.
+- **`shared-profiles/library.json`.** The list lives in its own file, so an older coordinator never reads, rewrites or drops it. Edits an older build makes to the groups meanwhile, including a group's default, are adopted into the list at the next start. The first creation of the list writes a record of what it could not carry over to `shared-profiles/migration-issues/` and logs it once. A `library.json` this build cannot read (a later version or a damaged file) is left exactly as it is: the coordinator starts without the list, serves no list to owner or daemons, refuses a list save with 400 `code: "profile_list_unavailable"`, and keeps per-provider saves working. Restoring the file and restarting brings the list back with those edits adopted.
+
+The daemon also reports `server_info.features.profileLibrary: true`. Nothing reads it yet; the coordinator and the app rely on the opt-ins above instead.
+
 ## Automatic goal holds
 
 Queue and restart continuation holds use the existing native goal status `blocked`.

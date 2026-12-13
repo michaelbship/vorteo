@@ -105,6 +105,7 @@ const PINNED_EXCLUSIONS = [
   "/api/installation/owner/health-dismissals",
   "/api/installation/owner/instruction-requests/decision",
   "/api/installation/owner/profiles",
+  "/api/installation/owner/profiles/library",
   "/api/installation/owner/profiles/resolve",
   "/api/installation/owner/profiles/synchronize",
   "/api/installation/owner/settings/plugins/resolve",

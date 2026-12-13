@@ -72,7 +72,11 @@ import { createServer, request as httpRequest, type Server, type IncomingMessage
 import pino from "pino";
 import { hashDaemonPassword } from "../auth.js";
 import { createInstallationServer, type InstallationStartupFence } from "./server.js";
-import { InstallationProfiles, type ProfileSharingState } from "./profiles/service.js";
+import {
+  InstallationProfiles,
+  type ProfileSharingJournal,
+  type ProfileSharingState,
+} from "./profiles/service.js";
 import { createInstallationProfileReader } from "./profiles/admission.js";
 import { InstallationSettingsService } from "./settings/service.js";
 import { SettingsEnvironmentFake, SettingsJournalFake } from "./settings/fakes.js";
@@ -1306,7 +1310,9 @@ async function fixture(
   };
 }
 
-async function canonicalProfiles() {
+async function canonicalProfiles(
+  list: Pick<ProfileSharingJournal, "readLibrary" | "writeLibrary"> = {},
+) {
   let state: ProfileSharingState | null = null;
   const kinds: ExecutionEnvironmentKind[] = ["host", "container"];
   const environments = kinds.map((kind) => {
@@ -1357,6 +1363,7 @@ async function canonicalProfiles() {
         state = structuredClone(next);
       },
       backup: () => {},
+      ...list,
     },
     environments,
     "00000000-0000-4000-8000-000000000001",
@@ -1364,6 +1371,138 @@ async function canonicalProfiles() {
   await profiles.synchronize();
   return profiles;
 }
+
+async function ownerProfileRequests(profiles: InstallationProfiles) {
+  const { request, url } = await fixture(profiles);
+  const unlock = await request("/api/installation/owner/unlock", "owner-test-password", {});
+  const cookie = unlock.headers.get("set-cookie")?.split(";")[0];
+  if (!cookie) throw new Error("missing owner cookie");
+  const send = (route: string, method: string, body?: unknown) =>
+    requestWithHost(`${url}/api/installation/owner/${route}`, {
+      method,
+      headers: {
+        Host: "owner.example.test",
+        Origin: "https://owner.example.test",
+        Cookie: cookie,
+        "Content-Type": "application/json",
+        "X-Vorteo-Profile-Library": "1",
+      },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+  return { request, send };
+}
+
+test("S6: a profile refusal answers 400 with its sentence and code; only a stale revision answers 409", async () => {
+  const profiles = await canonicalProfiles();
+  const { send } = await ownerProfileRequests(profiles);
+  const snapshot = InstallationProfilesSnapshotSchema.parse(
+    await (await send("profiles/read", "POST", {})).json(),
+  );
+  const providers = structuredClone(snapshot.providers);
+  providers.codex.workflows[0].workerProfileIds = ["shared-profile/codex/review"];
+  const refused = await send("profiles", "PATCH", {
+    expectedRevision: snapshot.revision,
+    providers,
+  });
+  expect(refused.status).toBe(400);
+  expect(await refused.json()).toEqual({
+    error: "Update every environment before changing a worker team.",
+    code: "profile_sharing_refused",
+  });
+  // Another save moves the revision on; a save from the earlier read is the one conflict.
+  const renamed = structuredClone(snapshot.providers);
+  renamed.codex.workflows[0].name = "Review renamed";
+  const saved = await send("profiles", "PATCH", {
+    expectedRevision: snapshot.revision,
+    providers: renamed,
+  });
+  expect(saved.status).toBe(200);
+  const stale = await send("profiles", "PATCH", {
+    expectedRevision: snapshot.revision,
+    providers: snapshot.providers,
+  });
+  expect(stale.status).toBe(409);
+});
+
+test("N9: with an unreadable list neither owner nor daemon gets one, and a list save is refused without a write", async () => {
+  let writes = 0;
+  const profiles = await canonicalProfiles({
+    readLibrary: () => {
+      throw new Error("library.json: version 3 is not supported");
+    },
+    writeLibrary: () => {
+      writes += 1;
+    },
+  });
+  const { request, send } = await ownerProfileRequests(profiles);
+  const read = await send("profiles/read", "POST", {});
+  expect(read.status).toBe(200);
+  const snapshot = (await read.json()) as Record<string, unknown> & {
+    revision: number;
+  };
+  expect(snapshot).not.toHaveProperty("profileLibrary");
+  const admission = await request(
+    "/api/installation/profiles/admission?profileLibrary=1",
+    "host-agent-test-token",
+  );
+  expect(admission.status).toBe(200);
+  expect(await admission.json()).not.toHaveProperty("profileLibrary");
+  const saved = await send("profiles/library", "PUT", {
+    expectedRevision: snapshot.revision,
+    library: { version: 2, defaultProfileId: null, aliases: {}, profiles: [] },
+  });
+  expect(saved.status).toBe(400);
+  expect(await saved.json()).toMatchObject({
+    code: "profile_list_unavailable",
+  });
+  expect(writes).toBe(0);
+});
+
+test("owner canonical profile GET/PATCH use independent revisions and reject stale or guest writes", async () => {
+  const profiles = await canonicalProfiles();
+  const { request, url } = await fixture(profiles);
+  const route = "/api/installation/owner/profiles";
+  expect((await request(route, "guest-agent-test-token")).status).toBe(401);
+  expect(
+    (await request(route, "owner-test-password", undefined, "https://foreign.example.test")).status,
+  ).toBe(403);
+  const unlock = await request("/api/installation/owner/unlock", "owner-test-password", {});
+  const cookie = unlock.headers.get("set-cookie")?.split(";")[0];
+  if (!cookie) throw new Error("missing owner cookie");
+  const noOrigin = await requestWithHost(`${url}${route}`, {
+    method: "GET",
+    headers: { Host: "owner.example.test", Cookie: cookie },
+  });
+  expect(noOrigin.status).toBe(403);
+  const get = await request(`${route}/read`, undefined, {}, undefined, cookie);
+  expect(get.status).toBe(200);
+  expect(get.headers.get("cache-control")).toBe("no-store");
+  const snapshot = InstallationProfilesSnapshotSchema.parse(await get.json());
+  const providers = structuredClone(snapshot.providers);
+  providers.codex.workflows[0].excludedEnvironments = ["host"];
+  async function patch(expectedRevision: number) {
+    return requestWithHost(`${url}${route}`, {
+      method: "PATCH",
+      headers: {
+        Host: "owner.example.test",
+        Origin: "https://owner.example.test",
+        Cookie: cookie ?? "",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ expectedRevision, providers }),
+    });
+  }
+  const saved = await patch(snapshot.revision);
+  expect(saved.status).toBe(200);
+  expect(InstallationProfilesSnapshotSchema.parse(await saved.json()).revision).toBe(
+    snapshot.revision + 1,
+  );
+  expect((await patch(snapshot.revision)).status).toBe(409);
+  const final = InstallationProfilesSnapshotSchema.parse(
+    await (await request(route, undefined, undefined, undefined, cookie)).json(),
+  );
+  expect(final.providers).toEqual(providers);
+});
 
 test("owner canonical profile GET/PATCH use independent revisions and reject stale or guest writes", async () => {
   const profiles = await canonicalProfiles();
