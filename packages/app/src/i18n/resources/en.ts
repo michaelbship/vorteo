@@ -183,13 +183,8 @@ export const en = {
     unknownHost: "Environment",
     turnOnHint: "Open the project menu and choose Turn on Factory to get started.",
     agentStatuses: {
-      initializing: "Starting",
-      running: "Running",
-      idle: "Idle",
-      error: "Error",
       stopped: "Stopped",
       completed: "Completed",
-      failed: "Failed",
       canceled: "Canceled",
       unknown: "Status unavailable",
     },
@@ -1010,11 +1005,7 @@ export const en = {
         busy: "This thread is still working. Stop turn and switch works like Stop: it cancels the current turn, declines any open permission requests and pauses an active goal, then switches. Resume the goal after switching if you want it to continue.",
         newTask: "New task instead",
       },
-      quota: {
-        message:
-          "Account usage limit reached. Switch to another account to continue in this thread, or open the preset picker to reset utilization and send your next message here.",
-        action: "Switch account",
-      },
+      quota: { action: "Switch account" },
     },
   },
   importSession: {
@@ -1856,7 +1847,8 @@ export const en = {
       failed: "Failed",
       readyToReview: "Ready to review",
       working: "Working",
-      done: "Done",
+      done: "Idle",
+      waiting: "Waiting",
     },
     display: {
       showBackground: "Show background",
@@ -2726,6 +2718,7 @@ export const en = {
     pillLabelMany: "{{count}} subagents",
     pillLabelWorking: "{{count}} working",
     pillLabelFailed: "{{count}} failed",
+    finishedCount: "{{count}} finished",
     pillLabelNeedsInputOne: "1 needs input",
     pillLabelNeedsInputMany: "{{count}} need input",
     pillLabelReadyToReview: "{{count}} ready to review",
@@ -2742,13 +2735,6 @@ export const en = {
       "Created inside the coding provider’s session, outside Vorteo’s worker profile and concurrency controls. Model not reported means model metadata is missing. Dismiss hides finished children until this app reloads; it does not archive their sessions. Clear finished dismisses finished children in this section.",
     dismissAction: "Dismiss {{label}}",
     dismissTooltip: "Dismiss until the app reloads",
-    rowStatus: {
-      running: "Working",
-      needs_input: "Needs input",
-      failed: "Failed",
-      attention: "Ready to review",
-      done: "Idle",
-    },
     providerStatus: {
       running: "Working",
       completed: "Completed",
@@ -2756,6 +2742,35 @@ export const en = {
       canceled: "Canceled",
     },
     archiveFinishedRetry: "Retry ({{failed}}/{{total}})",
+  },
+  backgroundWork: {
+    title: "Background work",
+    runningCount: "{{count}} running",
+    info: "Commands and monitors this agent left running after its turn ended. When one finishes or reports something, the agent is told and this thread wakes by itself. They end if the agent’s runtime restarts.",
+    kind: {
+      command: "Background command",
+      monitor: "Monitor",
+      other: "Background task",
+    },
+    status: {
+      running: "Running",
+      completed: "Finished",
+      failed: "Failed",
+      stopped: "Stopped",
+      lost: "Lost",
+      other: "Unknown",
+    },
+    explain: {
+      commandRunning:
+        "Still running. When it exits, the agent is told and this thread wakes by itself.",
+      monitorRunning: "Watching. Each new report wakes this thread so the agent can react.",
+      otherRunning: "Still running. The agent is told when it ends.",
+      completed: "Ended without an error. The agent has the result.",
+      failed: "Ended with an error. The agent was told.",
+      stopped: "Ended on purpose. This is not an error.",
+      lost: "The agent’s runtime restarted and this ended with it. Ask the agent to start it again if you still need it.",
+      other: "This version of the app does not recognize its state.",
+    },
   },
   panels: {
     draft: {

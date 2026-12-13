@@ -1373,7 +1373,8 @@ export const zhCN: TranslationResources = {
       failed: "失败",
       readyToReview: "待查看",
       working: "运行中",
-      done: "已完成",
+      done: "空闲",
+      waiting: "等待中",
     },
     display: {
       showBackground: "显示后台工作区",
@@ -2208,6 +2209,7 @@ export const zhCN: TranslationResources = {
     pillLabelMany: "{{count}} 个 subagent",
     pillLabelWorking: "{{count}} 个运行中",
     pillLabelFailed: "{{count}} 个失败",
+    finishedCount: "{{count}} 个已完成",
     pillLabelNeedsInputOne: "1 个需要输入",
     pillLabelNeedsInputMany: "{{count}} 个需要输入",
     pillLabelReadyToReview: "{{count}} 个待查看",
@@ -2217,6 +2219,34 @@ export const zhCN: TranslationResources = {
     archiveTooltip: "归档 subagent",
     archiveFinishedAction: "清理已完成项",
     archiveFinishedRetry: "重试 ({{failed}}/{{total}})",
+  },
+  backgroundWork: {
+    title: "后台工作",
+    runningCount: "{{count}} 个正在运行",
+    info: "此代理在回合结束后仍保持运行的命令和监视器。其中一个结束或报告内容时，代理会收到通知，此会话会自行唤醒。如果代理的运行时重启，它们会随之结束。",
+    kind: {
+      command: "后台命令",
+      monitor: "监视器",
+      other: "后台任务",
+    },
+    status: {
+      running: "运行中",
+      completed: "已完成",
+      failed: "失败",
+      stopped: "已停止",
+      lost: "已丢失",
+      other: "未知",
+    },
+    explain: {
+      commandRunning: "仍在运行。它退出时，代理会收到通知，此会话会自行唤醒。",
+      monitorRunning: "正在监视。每次有新报告都会唤醒此会话，以便代理作出反应。",
+      otherRunning: "仍在运行。结束时代理会收到通知。",
+      completed: "已正常结束。代理已获得结果。",
+      failed: "因错误而结束。已通知代理。",
+      stopped: "已被有意结束。这不是错误。",
+      lost: "代理的运行时已重启，它也随之结束。如果仍然需要，请让代理重新启动它。",
+      other: "此版本的应用无法识别其状态。",
+    },
   },
   panels: {
     draft: {
