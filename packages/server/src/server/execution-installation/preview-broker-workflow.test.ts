@@ -331,7 +331,7 @@ const posixTest = test.skipIf(process.platform === "win32");
 posixTest(
   "real HTTP routes isolate Host request access from owner-only exact buttons",
   async () => {
-    const { mkdtemp, rm, writeFile, realpath } = await import("node:fs/promises");
+    const { mkdtemp, rm, writeFile, realpath, readFile } = await import("node:fs/promises");
     const { tmpdir } = await import("node:os");
     const path = await import("node:path");
     const { createHash } = await import("node:crypto");
@@ -434,6 +434,97 @@ posixTest(
       const guestCapability = await (await request("capabilities", "guest")).json();
       expect(guestCapability.previewBroker.available).toBe(false);
       const submitted = await request("broker-rebind-requests", "host", input);
+      const releasePath = "owner/preview-reservations/release";
+      for (const agent of ["host", "guest"] as const) {
+        expect((await request(releasePath, agent, {})).status).toBe(401);
+      }
+      expect((await request(releasePath, "owner", {}, "https://foreign.example.test")).status).toBe(
+        403,
+      );
+      expect((await request(releasePath, "owner", {})).status).toBe(400);
+      const reservation = {
+        workspaceId: "wks_fixture",
+        service: "preview",
+        cwd: "/fixture",
+        fingerprint: digest("preview"),
+        origin: "https://fixture.example.test:45000",
+        generation: randomUUID(),
+        stoppedAt: 123,
+      };
+      expect(
+        (await request(releasePath, "owner", { decision: "release", reservation })).status,
+      ).toBe(409);
+      // Run the owner route against a disposable broker. Only native Docker discovery
+      // and the installation's Python executable pin are supplied by fixture adapters.
+      const nativeConfig = path.join(dir, "host-config.json");
+      const guestConfig = path.join(dir, "guest.json");
+      await writeFile(
+        nativeConfig,
+        JSON.stringify({ runtime: "native", deployment: dir, daemonHome: dir }),
+      );
+      await writeFile(guestConfig, "{}");
+      const pin = async (name: string, source: string) => {
+        const file = path.join(dir, name);
+        await writeFile(file, source, { mode: 0o600 });
+        return { path: file, sha256: digest(source) };
+      };
+      const hostConfig = await pin(
+        "host_config.py",
+        "import json\ndef load(file,protected):\n assert protected\n with open(file) as f: return json.load(f)",
+      );
+      const identity = await pin("channel_identity.py", "");
+      const consumer = await pin(
+        "https_broker.py",
+        [
+          "from host_config import load",
+          "import json,os",
+          "class Broker:",
+          " def __init__(self,c,reload_config): self.reload=reload_config",
+          " def review_reservation(self,operation,binding,home):",
+          "  assert operation=='release' and self.reload()['daemonHome']==home",
+          "  with open(os.path.join(home,'issued.json'),'x') as f: json.dump(binding,f)",
+          "  return binding",
+        ].join("\n"),
+      );
+      config.previewBroker = {
+        configPaths: [nativeConfig, guestConfig],
+        consumerFiles: [identity, hostConfig, consumer],
+        python: { path: "/usr/bin/python3", sha256: "0".repeat(64) },
+        worker: consumer,
+        identityModule: identity,
+        evidenceRoot: dir,
+        docker: "/fixture/docker",
+        socket: "/fixture/socket",
+        containerId: "0".repeat(64),
+        recovery: { node: consumer, journal: consumer, queue: consumer, configModule: consumer },
+      };
+      config.deployment = { installRoot: dir, sourceDirectory: dir, hostHome: dir };
+      const mounts = vi
+        .spyOn(
+          await import("./coordinator-bootstrap-host.js"),
+          "inspectBootstrapWritableMountRoots",
+        )
+        .mockResolvedValue([dir]);
+      const executable = vi
+        .spyOn(await import("./preview-monitor-executor.js"), "verifyExecutable")
+        .mockResolvedValue(undefined);
+      try {
+        const release = { decision: "release", reservation };
+        expect((await request(releasePath, "owner", release)).status).toBe(409);
+        mounts.mockResolvedValue([]);
+        config.deployment.hostHome = "/different";
+        expect((await request(releasePath, "owner", release)).status).toBe(409);
+        config.deployment.hostHome = dir;
+        expect((await request(releasePath, "owner", release)).status).toBe(200);
+        expect(JSON.parse(await readFile(path.join(dir, "issued.json"), "utf8"))).toEqual(
+          reservation,
+        );
+      } finally {
+        mounts.mockRestore();
+        executable.mockRestore();
+        delete config.previewBroker;
+        delete config.deployment;
+      }
       expect(submitted.status).toBe(201);
       const job = (await submitted.json()) as PreviewBrokerJob;
       expect(job.stage).toBe("prepared");

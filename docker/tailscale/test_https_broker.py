@@ -661,7 +661,7 @@ class Fake:
     workspace_state = 'available'
     # The daemon is restarting: its CLI cannot connect.
     daemon_down = False
-    def current(self, w, s):
+    def current(self, w, s, allow_archived=False):
         if self.daemon_down: raise DaemonUnavailable('Daemon unreachable')
         if self.workspace_state != 'available': raise WorkspaceUnavailable('Unknown, archived or unsupported workspace')
         if w != 'wks_test' or s != 'preview': raise ValueError('Unknown service')
@@ -675,6 +675,7 @@ class Fake:
         if any(self.config.get('AllowFunnel', {}).values()): raise ValueError('Unexpected Funnel')
         return copy.deepcopy(self.config)
     def free(self, p, retained=False): self.free_calls.append(p)
+    def verify_backend_unused(self, port): self.free(port)
     def backend_ready(self, p): pass
     def listener_identity(self, p, terminal): return terminal
     def lifecycle(self, op, e):
@@ -727,6 +728,107 @@ class Tests(unittest.TestCase):
         before=copy.deepcopy(self.runtime.config)
         with self.assertRaises(ValueError):self.b.handle(self.request(preferredPort=44443))
         self.assertEqual(before,self.runtime.config)
+
+    @patch('https_broker.time.time', return_value=1000)
+    def test_reviewed_retirement_at_capacity(self, clock):
+        from channel_identity import broker_lock
+        self.c.update(runtime='native', daemonHome='/host')
+        self.b.reload_config = lambda: self.c
+        entry = self.b.reserve(self.request(), self.runtime.entry)
+        entry.update(status='stopped', stoppedAt=990)
+        self.runtime.entry.update(lifecycle='stopped')
+        entries = self.b.ledger['entries']
+        for index in range(31):
+            entries[str(index)] = {'desired': 'stopped', 'cwd': '/other', 'frontend': 45000 + index}
+        self.b.save()
+        unrelated = {k: v.copy() for k, v in entries.items() if k != 'wks_test.preview'}
+        publication = copy.deepcopy(self.runtime.config)
+        new = dict(self.request(), workspaceId='wks_other')
+        with self.assertRaisesRegex(ValueError, 'limit reached'):
+            self.b.reserve(new, self.runtime.entry)
+        identity = {'workspaceId': 'wks_test', 'service': 'preview'}
+        with broker_lock(self.root):
+            with self.assertRaises(BlockingIOError):
+                self.b.review_reservation('inspect', identity)
+        with patch('https_broker.runtime_for', return_value=self.runtime), patch.object(self.runtime, 'cli', return_value=[]):
+            binding = self.b.review_reservation('inspect', identity)
+            def review(operation, value=binding, home=None):
+                return self.b.review_reservation(operation, value, home)
+            original = self.b.ledger_path.read_bytes()
+            for operation, value, home in [('retire', binding, None), ('release', binding, '/other'),
+                                            ('release', dict(binding, generation='other'), '/host')]:
+                with self.assertRaises(ValueError):
+                    review(operation, value, home)
+                self.assertEqual(original, self.b.ledger_path.read_bytes())
+            review('release', home='/host')
+            released = self.b.ledger_path.read_bytes()
+            for field in ('Web', 'TCP'):
+                key = 'test.example.ts.net:44444' if field == 'Web' else '44444'
+                with patch.dict(self.runtime.config[field], {key: {}}), self.assertRaises(ValueError):
+                    review('retire')
+                self.assertEqual(released, self.b.ledger_path.read_bytes())
+            for pending in ('stopPending', 'removalPending'):
+                self.b.ledger['entries']['wks_test.preview'][pending] = True
+                self.b.save()
+                before = self.b.ledger_path.read_bytes()
+                with self.assertRaises(ValueError):
+                    review('retire')
+                self.assertEqual(before, self.b.ledger_path.read_bytes())
+                self.b.ledger_path.write_bytes(released)
+            with patch.dict(self.runtime.entry, lifecycle='running'), self.assertRaises(ValueError):
+                review('retire')
+            with patch.dict(self.runtime.entry, fingerprint='changed'), self.assertRaises(ValueError):
+                review('retire')
+            with patch.object(self.runtime, 'cli', return_value=[{'id': 'one'}]), self.assertRaises(ValueError):
+                review('retire')
+            self.b.ledger['entries']['wks_test.preview'].update(backend=33487, terminal='one', listener='321:12:34')
+            self.b.save()
+            with patch('https_broker.os.kill'), patch.object(self.runtime, 'process_identity', create=True, return_value={'birth': '12:34'}), self.assertRaises(ValueError):
+                review('retire')
+            self.b.ledger_path.write_bytes(released)
+            with patch.object(self.runtime, 'free', side_effect=subprocess.TimeoutExpired('probe', 1)), self.assertRaises(subprocess.TimeoutExpired):
+                review('retire')
+            self.assertEqual(released, self.b.ledger_path.read_bytes())
+            with patch('https_broker.atomic', side_effect=OSError('fixture write failure')), self.assertRaises(OSError):
+                review('retire')
+            self.assertEqual(released, self.b.ledger_path.read_bytes())
+            review('retire')
+        self.b = Broker(self.c, self.runtime)
+        self.assertEqual(self.b.ledger['entries'], unrelated)
+        self.assertEqual(self.b.ledger['retiredStops'], {'wks_test.preview': 990})
+        self.assertEqual(publication, self.runtime.config)
+        self.assertEqual((self.runtime.starts, self.runtime.sets), (0, 0))
+        def stale():
+            for operation in ('start', 'restart'):
+                for created in (989, 990):
+                    with self.assertRaisesRegex(ValueError, 'predates'):
+                        self.b.handle(dict(self.request(operation), createdAt=created))
+        stale()
+        self.b.handle(dict(self.request('stop'), createdAt=989))
+        self.assertEqual(self.b.ledger['entries'], unrelated)
+        retired = self.b.ledger_path.read_bytes()
+        with patch.object(self.runtime, 'current', return_value=dict(self.runtime.entry, workspaceId='wks_other', lifecycle='running')):
+            self.assertEqual(self.b.handle(new)['frontendPort'], 44444)
+        self.assertEqual(len(self.b.ledger['entries']), 32)
+        # Exercise same-workspace reallocation from the same retired snapshot.
+        self.b.ledger_path.write_bytes(retired)
+        self.b = Broker(self.c, self.runtime)
+        self.b.reserve(self.request(), self.runtime.entry)
+        self.b = Broker(self.c, self.runtime)
+        stale()
+
+    def test_oversized_ledger_write_preserves_readable_snapshot(self):
+        self.b.save()
+        original = self.b.ledger_path.read_bytes()
+        self.b.ledger['unrelated'] = 'x' * (2 * 1024 * 1024)
+        with self.assertRaisesRegex(ValueError, 'read limit'):
+            self.b.save()
+        self.assertEqual(original, self.b.ledger_path.read_bytes())
+
+    def test_reconcile_bounds_legacy_overflow(self):
+        self.b.ledger['entries'] = {str(i): {'desired': 'stopped'} for i in range(35)}
+        self.b.reconcile_entries()
+        self.assertEqual(sum('checkedAt' in e for e in self.b.ledger['entries'].values()), 32)
     def test_funnel_preflight_no_mutation(self):
         self.runtime.config['AllowFunnel']={'host':True}
         with self.assertRaises(ValueError):self.b.handle(self.request())
