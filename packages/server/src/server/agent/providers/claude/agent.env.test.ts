@@ -1,9 +1,11 @@
 import { once } from "node:events";
 import type { Query } from "@anthropic-ai/claude-agent-sdk";
+import type { ProviderOverride } from "@getpaseo/protocol/provider-config";
 import { describe, expect, test, vi } from "vitest";
 
 import { createTestLogger } from "../../../../test-utils/test-logger.js";
 import type { AgentLaunchContext } from "../../agent-sdk-types.js";
+import { buildProviderRegistry } from "../../provider-registry.js";
 import { ClaudeAgentClient } from "./agent.js";
 import { claudeQuery, type ClaudeQueryInput } from "./query.js";
 
@@ -78,6 +80,108 @@ describe("Claude SDK env", () => {
       }
     },
   );
+
+  // Synthetic stand-ins: a key configured on the built-in provider and credentials exported to
+  // the daemon. A managed account's binding below has lost the blanks account creation stores.
+  const managedId = "claude-account-00000000-0000-4000-8000-000000000301";
+  const managedHome = `/vorteo-home/claude-accounts/${managedId}`;
+  const builtIn = { env: { ANTHROPIC_API_KEY: "synthetic-builtin-key" } };
+  const inherited = { apiKey: "synthetic-builtin-key", authToken: "synthetic-daemon-token" };
+  const blanked = { apiKey: "", authToken: "" };
+  const account = (env: Record<string, string>): ProviderOverride => ({
+    extends: "claude",
+    label: "Account",
+    env,
+  });
+  interface CredentialRow {
+    name: string;
+    providerId: string;
+    overrides: Record<string, ProviderOverride>;
+    expected: { apiKey: string; authToken: string };
+  }
+  test.each<CredentialRow>([
+    { name: "the built-in account", providerId: "claude", overrides: {}, expected: inherited },
+    {
+      name: "a managed setup-token account",
+      providerId: managedId,
+      overrides: { [managedId]: account({ CLAUDE_CONFIG_DIR: managedHome }) },
+      expected: blanked,
+    },
+    {
+      name: "a managed full sign-in account",
+      providerId: managedId,
+      overrides: {
+        [managedId]: account({ CLAUDE_CONFIG_DIR: managedHome, VORTEO_CLAUDE_SIGN_IN: "full" }),
+      },
+      expected: blanked,
+    },
+    {
+      name: "a managed account given its own token",
+      providerId: managedId,
+      overrides: {
+        [managedId]: account({
+          CLAUDE_CONFIG_DIR: managedHome,
+          ANTHROPIC_AUTH_TOKEN: "synthetic-account-token",
+        }),
+      },
+      expected: { apiKey: "", authToken: "synthetic-account-token" },
+    },
+    {
+      name: "a custom provider in a look-alike directory",
+      providerId: "claude-custom",
+      overrides: { "claude-custom": account({ CLAUDE_CONFIG_DIR: managedHome }) },
+      expected: inherited,
+    },
+  ])("$name: Claude child receives the expected API credentials", async (row) => {
+    const registry = buildProviderRegistry(createTestLogger(), {
+      providerOverrides: { claude: builtIn, ...row.overrides },
+    });
+    let output = "";
+    let exited = Promise.resolve<unknown[]>([]);
+    const query = claudeQuery(
+      { prompt: "", options: {} },
+      {
+        runtimeSettings: registry[row.providerId]?.configuration?.runtimeSettings,
+        queryFactory: ({ options }) => {
+          if (!options.spawnClaudeCodeProcess) {
+            throw new Error("Missing Claude process launcher");
+          }
+          const child = options.spawnClaudeCodeProcess({
+            command: process.execPath,
+            args: [
+              "-e",
+              "process.stdout.write(JSON.stringify({ apiKey: process.env.ANTHROPIC_API_KEY ?? null, authToken: process.env.ANTHROPIC_AUTH_TOKEN ?? null }))",
+            ],
+            cwd: process.cwd(),
+            env: {
+              ...process.env,
+              ANTHROPIC_API_KEY: "synthetic-daemon-key",
+              ANTHROPIC_AUTH_TOKEN: "synthetic-daemon-token",
+            },
+            signal: new AbortController().signal,
+          });
+          child.stdout.on("data", (chunk: Buffer) => {
+            output += chunk.toString();
+          });
+          // The SDK's process type exposes only `exit`; wait for stdout too so the output is complete.
+          exited = Promise.all([
+            once(child.stdout, "end"),
+            new Promise<unknown[]>((resolve) => {
+              child.on("exit", (code, signal) => resolve([code, signal]));
+            }),
+          ]).then(([, exit]) => exit);
+          return createQueryMock([]);
+        },
+      },
+    );
+
+    try {
+      expect(await exited).toEqual([0, null]);
+      expect(JSON.parse(output)).toEqual(row.expected);
+    } finally {
+      query.close();
+    }
+  });
 
   test("forwards launch-context env through Claude process env", async () => {
     let capturedEnv: Record<string, string | undefined> | undefined;
