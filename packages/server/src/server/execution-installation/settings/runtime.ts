@@ -211,6 +211,53 @@ export function createSettingsJournal(
   };
 }
 
+const ACCOUNT_CREATION_CAPABILITY = {
+  codex: "codexAccountCreation",
+  claude: "claudeAccountCreation",
+  gateway: "installationGatewayAccounts",
+  generic: "genericAccountCreation",
+} as const;
+
+async function prepareProviderAccountDefinition(
+  client: DaemonClient,
+  serverId: string,
+  definition: InstallationProvider,
+  assertCurrent: () => void,
+): Promise<void> {
+  validateProviderAccountSetup(definition);
+  const setup = definition.accountSetup;
+  if (!setup || !Object.hasOwn(definition.bindings, serverId)) return;
+  const features = client.getLastServerInfoMessage()?.features;
+  // An older daemon never receives gateway definitions (see the projection filter
+  // below), so its binding waits for an update instead of holding back every other
+  // shared setting for this environment.
+  if (setup.provider === "gateway" && features?.installationGatewayAccounts !== true) return;
+  if (
+    features?.installationSettingsAuthority !== true ||
+    features[ACCOUNT_CREATION_CAPABILITY[setup.provider]] !== true ||
+    (setup.signIn === "full" && features.claudeFullSignIn !== true)
+  )
+    throw new Error("Update the daemon before creating shared account bindings.");
+  const name =
+    definition.policy.label ??
+    (setup.provider === "generic" ? setup.baseProviderId : setup.provider);
+  assertCurrent();
+  if (setup.provider === "gateway")
+    await client.createGatewayAccount({
+      creationId: setup.creationId,
+      name,
+      address: setup.address,
+      ...(setup.plainHttp ? { plainHttp: true } : {}),
+    });
+  else if (setup.provider === "codex") await client.createCodexAccount(setup.creationId, name);
+  else if (setup.provider === "generic")
+    await client.createProviderAccount(setup.baseProviderId, setup.creationId, name, setup.options);
+  // A setup-token binding whose definition was upgraded switches to full sign-in in place.
+  else if (setup.signIn === "full" && features.claudeSignInUpgrade === true)
+    await client.upgradeClaudeAccount(setup.creationId, name);
+  else await client.createClaudeAccount(setup.creationId, name, setup.signIn);
+}
+
 export function createInstallationSettings(
   config: InstallationConfig,
   assertRegistrationReadiness?: (target: "host" | "container-daemon") => void,
@@ -256,41 +303,12 @@ export function createInstallationSettings(
           assertReady(environment.kind === "host" ? "host" : "container-daemon");
         assertCurrent();
         for (const definition of definitions) {
-          validateProviderAccountSetup(definition);
-          const setup = definition.accountSetup;
-          if (!setup || !Object.hasOwn(definition.bindings, environment.serverId)) continue;
-          const features = client.getLastServerInfoMessage()?.features;
-          // An older daemon never receives gateway definitions (see the projection filter
-          // below), so its binding waits for an update instead of holding back every other
-          // shared setting for this environment.
-          if (setup.provider === "gateway" && features?.installationGatewayAccounts !== true)
-            continue;
-          const accountCapability = {
-            codex: "codexAccountCreation",
-            claude: "claudeAccountCreation",
-            gateway: "installationGatewayAccounts",
-          } as const;
-          if (
-            features?.installationSettingsAuthority !== true ||
-            features[accountCapability[setup.provider]] !== true ||
-            (setup.signIn === "full" && features.claudeFullSignIn !== true)
-          )
-            throw new Error("Update the daemon before creating shared account bindings.");
-          const name = definition.policy.label ?? setup.provider;
-          assertCurrent();
-          if (setup.provider === "gateway")
-            await client.createGatewayAccount({
-              creationId: setup.creationId,
-              name,
-              address: setup.address,
-              ...(setup.plainHttp ? { plainHttp: true } : {}),
-            });
-          else if (setup.provider === "codex")
-            await client.createCodexAccount(setup.creationId, name);
-          // A setup-token binding whose definition was upgraded switches to full sign-in in place.
-          else if (setup.signIn === "full" && features.claudeSignInUpgrade === true)
-            await client.upgradeClaudeAccount(setup.creationId, name);
-          else await client.createClaudeAccount(setup.creationId, name, setup.signIn);
+          await prepareProviderAccountDefinition(
+            client,
+            environment.serverId,
+            definition,
+            assertCurrent,
+          );
         }
       } finally {
         await client.close();

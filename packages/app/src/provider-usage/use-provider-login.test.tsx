@@ -73,3 +73,14 @@ it("keeps unrelated host sign-in available while installation controls are locke
   expect(hook.result.current.connected).toBe(true);
   expect(queries.filter((query) => query.enabled)).toHaveLength(1);
 });
+
+it("keeps generic per-environment providers off shared installation sign-in", () => {
+  owner.status = "unlocked";
+  const hook = renderHook(() =>
+    useSharedInstallationSignIn("host", "antigravity", "antigravity-account-1", {
+      loginMode: "oauth-code",
+      perEnvironmentSignIn: true,
+    }),
+  );
+  expect(hook.result.current).toBe(false);
+});

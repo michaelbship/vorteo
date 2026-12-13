@@ -4,6 +4,7 @@ import type { ProviderUsageListResult } from "../../../services/quota-fetcher/se
 import {
   antigravityTargetGroup,
   claudeModelFamily,
+  type QuotaBucketHooks,
   usageForLaunchModel,
 } from "../account-pool/model-windows.js";
 
@@ -14,7 +15,12 @@ export const USAGE_LIMIT_GRACE_MS = 2 * 60 * 1000;
 /** Minimum cooldown between forced usage polls per provider while a waiter stays at 0%. */
 export const FORCE_REFRESH_COOLDOWN_MS = 5 * 60 * 1000;
 
-export type QuotaBucketKey = "gemini" | "third_party" | `claude:${string}` | "*";
+export type QuotaBucketKey =
+  | "gemini"
+  | "third_party"
+  | `claude:${string}`
+  | `provider:${string}`
+  | "*";
 
 export type AccountQuotaCheck =
   | { allowed: true }
@@ -28,6 +34,7 @@ export interface AccountQuotaGateOptions {
   readCachedUsage: (options?: { forceRefresh?: boolean }) => Promise<ProviderUsageListResult>;
   readHeldThreads: (provider: string) => Promise<Array<{ model?: string; hold: UsageLimitHold }>>;
   resolveProviderType: (provider: string) => string;
+  resolveQuotaHooks?: (providerType: string) => QuotaBucketHooks | undefined;
   onQueueWake?: (agentId: string) => void;
   onProviderRecovered?: (provider: string) => void;
   /**
@@ -69,17 +76,22 @@ export interface AccountQuotaCheckOptions {
 
 /**
  * The quota bucket a `(providerType, model)` pair draws on: an Antigravity model group, a
- * Claude model family, or `"*"` when the provider shares one pool or the model cannot be
- * narrowed safely (for example orchestrator, or a model id the Claude manifest does not know).
+ * Claude model family, a custom provider bucket (`provider:<bucket>`), or `"*"` when the provider
+ * shares one pool or the model cannot be narrowed safely (for example orchestrator, or a model id
+ * the Claude manifest does not know).
  */
 export function quotaBucketKey(
   providerType: string,
   model: string | null | undefined,
+  quotaBucketForModel?: (model: string | null | undefined) => string | null,
 ): QuotaBucketKey {
   if (providerType === "antigravity") return antigravityTargetGroup(model) ?? "*";
-  if (providerType !== "claude") return "*";
-  const family = claudeModelFamily(model);
-  return family ? `claude:${family}` : "*";
+  if (providerType === "claude") {
+    const family = claudeModelFamily(model);
+    return family ? `claude:${family}` : "*";
+  }
+  const bucket = quotaBucketForModel?.(model)?.trim();
+  return bucket ? `provider:${bucket}` : "*";
 }
 
 /**
@@ -90,8 +102,9 @@ function stopBucketKey(
   providerType: string,
   model: string | null | undefined,
   family: ClaudeModelFamily | undefined,
+  quotaBucketForModel?: (model: string | null | undefined) => string | null,
 ): QuotaBucketKey {
-  if (providerType !== "claude") return quotaBucketKey(providerType, model);
+  if (providerType !== "claude") return quotaBucketKey(providerType, model, quotaBucketForModel);
   return family && claudeModelFamily(model) === family ? `claude:${family}` : "*";
 }
 
@@ -160,10 +173,12 @@ export class AccountQuotaGate {
     if (resetsAt && Number.isFinite(parsedReset) && parsedReset + this.graceMs <= now) {
       return;
     }
+    const providerType = this.options.resolveProviderType(provider);
     const bucket = stopBucketKey(
-      this.options.resolveProviderType(provider),
+      providerType,
       model,
       stop.usageLimit?.claudeModelFamily,
+      this.modelBucketHook(providerType),
     );
     this.invalidateCompletionMarkers(provider, bucket);
     const key = liveStopKey(provider, bucket);
@@ -185,9 +200,10 @@ export class AccountQuotaGate {
     options?: { recordCompletion?: boolean },
   ): void {
     const now = this.now();
+    const providerType = this.options.resolveProviderType(provider);
     const bucket: QuotaBucketKey =
       model !== undefined && model !== null
-        ? quotaBucketKey(this.options.resolveProviderType(provider), model)
+        ? quotaBucketKey(providerType, model, this.modelBucketHook(providerType))
         : "*";
     for (const [key, entry] of this.liveStops) {
       if (entry.provider !== provider) continue;
@@ -260,15 +276,32 @@ export class AccountQuotaGate {
   ): Promise<AccountQuotaCheck> {
     const now = this.now();
     const providerType = this.options.resolveProviderType(provider);
-    const targetBucket = quotaBucketKey(providerType, model);
+    const hooks = this.options.resolveQuotaHooks?.(providerType);
+    const modelBucket = hooks?.quotaBucketForModel
+      ? (candidate: string | null | undefined) => hooks.quotaBucketForModel!(candidate)
+      : undefined;
+    const targetBucket = quotaBucketKey(providerType, model, modelBucket);
 
     const liveBlocked = this.checkLiveStops(provider, targetBucket, now);
     if (liveBlocked) return liveBlocked;
 
-    const holdBlocked = await this.checkHeldThreads(provider, providerType, targetBucket, now);
+    const holdBlocked = await this.checkHeldThreads(
+      provider,
+      providerType,
+      targetBucket,
+      now,
+      modelBucket,
+    );
     if (holdBlocked) return holdBlocked;
 
-    return this.checkCachedTelemetry(provider, providerType, model, now, options);
+    return this.checkCachedTelemetry(provider, providerType, model, now, options, hooks);
+  }
+
+  private modelBucketHook(
+    providerType: string,
+  ): ((model: string | null | undefined) => string | null) | undefined {
+    const hooks = this.options.resolveQuotaHooks?.(providerType);
+    return hooks?.quotaBucketForModel ? (model) => hooks.quotaBucketForModel!(model) : undefined;
   }
 
   private invalidateCompletionMarkers(provider: string, bucket: QuotaBucketKey): void {
@@ -343,13 +376,19 @@ export class AccountQuotaGate {
     providerType: string,
     targetBucket: QuotaBucketKey,
     now: number,
+    quotaBucketForModel?: (model: string | null | undefined) => string | null,
   ): Promise<AccountQuotaCheck | null> {
     const heldThreads = await this.options.readHeldThreads(provider);
     let latestHoldMs = Number.NEGATIVE_INFINITY;
     let latestHoldEnd: string | undefined;
     for (const entry of heldThreads) {
       if (entry.hold.releasedAt) continue;
-      const holdBucket = stopBucketKey(providerType, entry.model, entry.hold.claudeModelFamily);
+      const holdBucket = stopBucketKey(
+        providerType,
+        entry.model,
+        entry.hold.claudeModelFamily,
+        quotaBucketForModel,
+      );
       if (!bucketsOverlap(targetBucket, holdBucket)) continue;
       if (this.isSupersededByCompletion(provider, holdBucket, Date.parse(entry.hold.stoppedAt))) {
         continue;
@@ -370,6 +409,7 @@ export class AccountQuotaGate {
     model: string | null | undefined,
     now: number,
     options?: AccountQuotaCheckOptions,
+    hooks?: QuotaBucketHooks,
   ): Promise<AccountQuotaCheck> {
     let usageResult: ProviderUsageListResult;
     try {
@@ -380,7 +420,7 @@ export class AccountQuotaGate {
     const usage = usageResult.providers.find((entry) => entry.providerId === provider);
     if (!usage || usage.status !== "available") return { allowed: true };
 
-    const scoped = usageForLaunchModel(usage, providerType, model);
+    const scoped = usageForLaunchModel(usage, providerType, model, hooks);
     const exhausted = scoped.windows.filter((window) =>
       isWindowExhausted(window, now, this.graceMs),
     );

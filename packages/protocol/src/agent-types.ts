@@ -1,5 +1,6 @@
 import type { CompactionInspection } from "./messages.js";
 import type { AgentAttachment, AgentProfileLaunch, ProviderCliUpdate } from "./messages.js";
+import type { ProviderAccountMetadata } from "./provider-login.js";
 import type { QuotaReserveConfig, QuotaReserveLaunchPolicy } from "./quota-reserve.js";
 import type { AgentMessage } from "./agent-message.js";
 
@@ -138,6 +139,7 @@ export interface ProviderSnapshotEntry {
   defaultModeId?: string | null;
   /** A stable code for `error`, such as gateway_key_rejected. */
   errorCode?: string;
+  accounts?: ProviderAccountMetadata;
 }
 
 export interface AgentFeatureToggle {

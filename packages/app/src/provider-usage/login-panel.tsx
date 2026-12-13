@@ -26,7 +26,10 @@ import {
   useProviderLogin,
   useSharedInstallationSignIn,
 } from "./use-provider-login";
-import type { ProviderLoginState } from "@getpaseo/protocol/provider-login";
+import type {
+  ProviderAccountMetadata,
+  ProviderLoginState,
+} from "@getpaseo/protocol/provider-login";
 import type { EditingTextInputHandle } from "@/components/ui/text-input";
 import { Field, FormTextInput } from "@/components/ui/form-field";
 import { Button } from "@/components/ui/button";
@@ -51,7 +54,9 @@ interface LoginPanelProps {
   serverId: string | null;
   providerId: string;
   name: string;
-  provider?: "codex" | "claude";
+  provider?: string;
+  providerLabel?: string;
+  accounts?: ProviderAccountMetadata;
   /**
    * Reports the latest outcome as the sign-in progresses: connected, failed, or null while
    * nothing has finished. The dialog turns the last report into its close result.
@@ -85,20 +90,30 @@ export function ProviderLoginPanel(props: LoginPanelProps) {
 }
 
 function UnlockedProviderLoginPanel(props: LoginPanelProps) {
-  const { serverId, provider = "codex", providerId } = props;
+  const { serverId, provider = "codex", providerId, accounts } = props;
+  const isGeneric = provider !== "claude" && provider !== "codex";
   const supported = useSessionStore(
     (state) => state.sessions[serverId ?? ""]?.serverInfo?.features?.providerAccountLogin === true,
   );
   const claudeSupported = useSessionStore(
     (state) => state.sessions[serverId ?? ""]?.serverInfo?.features?.claudeAccountCreation === true,
   );
+  const genericSupported = useSessionStore(
+    (state) =>
+      state.sessions[serverId ?? ""]?.serverInfo?.features?.genericAccountCreation === true,
+  );
   const permissions = useSessionStore(
     (state) => state.sessions[serverId ?? ""]?.serverInfo?.permissions,
   );
   const canManage = permissions?.includes("daemon.manage") !== false;
   // Installation accounts sign in through the coordinator, whichever environment opened this.
-  const shared = useSharedInstallationSignIn(serverId, provider, providerId);
-  if (!shared && (!supported || (provider === "claude" && !claudeSupported)))
+  const sharedInstallation = useSharedInstallationSignIn(serverId, provider, providerId, accounts);
+  const shared = isGeneric && accounts?.perEnvironmentSignIn !== false ? false : sharedInstallation;
+  if (accounts?.loginMode === "none") return null;
+  if (
+    !shared &&
+    (!supported || (provider === "claude" && !claudeSupported) || (isGeneric && !genericSupported))
+  )
     return <Text style={styles.text}>Update this host to connect accounts here.</Text>;
   if (!shared && !canManage)
     return (
@@ -108,8 +123,8 @@ function UnlockedProviderLoginPanel(props: LoginPanelProps) {
 }
 
 function LoginPanelContent(props: LoginPanelProps) {
-  const { provider = "codex", serverId, providerId } = props;
-  const shared = useSharedInstallationSignIn(serverId, provider, providerId);
+  const { provider = "codex", serverId, providerId, accounts } = props;
+  const shared = useSharedInstallationSignIn(serverId, provider, providerId, accounts);
   if (provider === "claude" && shared && !claudeProviderConnectsToInstallation(providerId))
     return (
       <Text style={styles.text}>
@@ -174,7 +189,9 @@ interface LayoutProps {
   login: Login;
   /** A setup-token Claude account's in-place upgrade, when the installation offers one. */
   upgrade: Login | null;
-  provider: "codex" | "claude";
+  provider: string;
+  providerLabel?: string;
+  accounts?: ProviderAccountMetadata;
   name: string;
   onUpgradeEngaged(engaged: boolean): void;
   onOutcome?: LoginPanelProps["onOutcome"];
@@ -191,19 +208,23 @@ function AccountLoginContent({
   providerId,
   name,
   provider = "codex",
+  providerLabel,
+  accounts,
   onOutcome,
   focusSignIn,
   statusId,
   startOnOpen,
   finishOnSuccess,
 }: LoginPanelProps) {
-  const login = useProviderLogin(serverId, providerId, provider);
+  const login = useProviderLogin(serverId, providerId, provider, "connect", accounts);
   const upgradeAvailable = useClaudeSignInUpgradeAvailable(serverId, providerId);
   // A running or finished upgrade stays on screen after the account stops offering it.
   const [upgradeEngaged, setUpgradeEngaged] = useState(false);
   const layout = {
     login,
     provider,
+    providerLabel,
+    accounts,
     name,
     onUpgradeEngaged: setUpgradeEngaged,
     onOutcome,
@@ -227,6 +248,25 @@ function UpgradeableLogin(layout: Omit<LayoutProps, "upgrade">) {
 const ACTIVE: ReadonlySet<LoginStatus | undefined> = new Set(["starting", "waiting", "verifying"]);
 const ENGAGED: ReadonlySet<LoginStatus | undefined> = new Set([...ACTIVE, "succeeded"]);
 
+function resolveProviderLabel(provider: string, providerLabel?: string): string {
+  if (providerLabel !== undefined) return providerLabel;
+  if (provider === "claude") return "Claude";
+  if (provider === "codex") return "Codex";
+  return provider;
+}
+
+function loginAttemptKey(state: ProviderLoginState | undefined): string | null {
+  return state && "attemptId" in state ? `${state.attemptId}:${state.status}` : null;
+}
+
+function focusStepKey(
+  flow: Flow,
+  attemptKey: string | null,
+  state: ProviderLoginState | undefined,
+): string {
+  return `${flow}:${attemptKey ?? state?.status ?? "loading"}`;
+}
+
 /**
  * The connect and reconnect dialog body. Exactly one status line sits at the top and changes in
  * place; a reserved details area holds the sign-in link, code or a one-line hint; actions stay
@@ -236,6 +276,8 @@ function LoginLayout({
   login,
   upgrade,
   provider,
+  providerLabel,
+  accounts,
   name,
   onUpgradeEngaged,
   onOutcome,
@@ -248,7 +290,7 @@ function LoginLayout({
 }: LayoutProps) {
   const generatedStatusId = `${useId()}-status`;
   const statusId = statusIdProp ?? generatedStatusId;
-  const label = provider === "claude" ? "Claude" : "Codex";
+  const label = resolveProviderLabel(provider, providerLabel);
   const { flow, current, upgradeEngaged, upgradeStopped } = activeFlow(login, upgrade);
   useEffect(() => onUpgradeEngaged(upgradeEngaged), [upgradeEngaged, onUpgradeEngaged]);
   const state = current.state;
@@ -261,11 +303,11 @@ function LoginLayout({
     setNoticeState(text ? { text, sequence: ++noticeSequence.current } : null);
   }, []);
   const [submitted, setSubmitted] = useState<string | null>(null);
-  const attemptKey = state && "attemptId" in state ? `${state.attemptId}:${state.status}` : null;
+  const attemptKey = loginAttemptKey(state);
   // A new attempt or step retires notices about the previous one.
   useEffect(() => setNotice(null), [attemptKey, flow, setNotice]);
   const root = useRef<View>(null);
-  useStepFocus(root, `${flow}:${attemptKey ?? state?.status ?? "loading"}`);
+  useStepFocus(root, focusStepKey(flow, attemptKey, state));
 
   const outcome = useReportOutcome(login, onOutcome);
   useRefreshAfterSignIn({ login, upgrade, outcome, serverId, providerId });
@@ -336,6 +378,7 @@ function LoginLayout({
     notice,
     requested,
     submitted: state?.status === "waiting" && submitted === state.attemptId,
+    startFailureMessage: accounts?.startFailureMessage,
   });
   const panel = useMemo(
     () => ({ statusId, onNotice: setNotice, onSubmitted: setSubmitted, onSubmitting: submitting }),
@@ -350,12 +393,20 @@ function LoginLayout({
         <LoginControls finishOnSuccess={finishOnSuccess} outcome={outcome} status={status}>
           <Details>
             {waiting ? (
-              <Challenge key={waiting.attemptId} state={waiting} login={current} />
+              <Challenge
+                key={waiting.attemptId}
+                state={waiting}
+                login={current}
+                provider={provider}
+                accounts={accounts}
+              />
             ) : (
               <Hint
                 login={login}
                 flow={flow}
                 provider={provider}
+                label={label}
+                accounts={accounts}
                 name={name}
                 upgradeOffered={Boolean(upgrade) && !upgradeEngaged}
               />
@@ -374,6 +425,7 @@ function LoginLayout({
                 login={login}
                 flow={flow}
                 label={label}
+                signInButtonLabel={accounts?.signInButtonLabel}
                 upgrade={upgrade}
                 upgradeEngaged={upgradeEngaged}
                 upgradeStopped={upgradeStopped}
@@ -487,6 +539,7 @@ function flowStatus({
   notice,
   requested,
   submitted,
+  startFailureMessage,
 }: {
   login: Login;
   flow: Flow;
@@ -494,13 +547,25 @@ function flowStatus({
   notice: Notice | null;
   requested: Requested | null;
   submitted: boolean;
+  startFailureMessage?: string;
 }): PanelStatus {
   const upgrade = flow === "upgrade";
   const kept = upgrade ? " Your setup token still works." : "";
   return (
-    interruptedStatus(login, upgrade, kept, notice, requested) ??
+    interruptedStatus(login, upgrade, kept, notice, requested, startFailureMessage) ??
     stateStatus(login, upgrade, kept, label, submitted)
   );
+}
+
+function interruptedFailureText(
+  upgrade: boolean,
+  kept: string,
+  actionFailed: boolean,
+  startFailureMessage?: string,
+): string {
+  if (upgrade) return `Could not confirm the upgrade.${kept}`;
+  if (actionFailed && startFailureMessage) return startFailureMessage;
+  return "Could not confirm the request. Refresh to check its status.";
 }
 
 /** Conditions that outrank the attempt's own state: lost connection, errors, pending requests. */
@@ -510,15 +575,14 @@ function interruptedStatus(
   kept: string,
   notice: Notice | null,
   requested: Requested | null,
+  startFailureMessage?: string,
 ): PanelStatus | null {
   if (!login.connected)
     return { tone: "error", text: "Connection to the host lost. Reconnect to continue." };
   if (login.readFailed || login.actionFailed)
     return {
       tone: "error",
-      text: upgrade
-        ? `Could not confirm the upgrade.${kept}`
-        : "Could not confirm the request. Refresh to check its status.",
+      text: interruptedFailureText(upgrade, kept, login.actionFailed, startFailureMessage),
     };
   if (notice) return { tone: "error", text: notice.text, sequence: notice.sequence };
   if (login.actionPending) return { tone: "busy", text: pendingText(requested) };
@@ -651,16 +715,26 @@ function Details({ children }: { children: ReactNode }) {
   return <View style={styles.details(controlHeightForLayout("md", compact))}>{children}</View>;
 }
 
+function hintAccountLabel(provider: string, label: string): string {
+  if (provider === "claude") return "Claude";
+  if (provider === "codex") return "ChatGPT";
+  return label;
+}
+
 function Hint({
   login,
   flow,
   provider,
+  label,
+  accounts,
   name,
   upgradeOffered,
 }: {
   login: Login;
   flow: Flow;
-  provider: "codex" | "claude";
+  provider: string;
+  label: string;
+  accounts?: ProviderAccountMetadata;
   name: string;
   upgradeOffered: boolean;
 }) {
@@ -671,8 +745,11 @@ function Hint({
       if (!login.synchronization?.connected || login.synchronization.needsSignIn)
         lines.push(`Sign in once. Every environment in this installation uses this connection.`);
     } else if (status !== "succeeded") {
-      const account = provider === "claude" ? "Claude" : "ChatGPT";
+      const account = hintAccountLabel(provider, label);
       lines.push(`Sign in to the ${account} account for ${name}.`);
+      if (accounts?.perEnvironmentSignIn && readExecutionInstallation()) {
+        lines.push("Sign-ins are stored separately on each environment.");
+      }
     }
   }
   if (upgradeOffered && flow === "connect")
@@ -689,20 +766,27 @@ function Hint({
   );
 }
 
-/** The sign-in link and either a one-time code to enter, or a field for the code Claude shows. */
+/** The sign-in link and either a one-time code to enter, or a field for the code a browser flow shows. */
 function Challenge({
   state,
   login,
+  provider,
+  accounts,
 }: {
   state: Extract<ProviderLoginState, { status: "waiting" }>;
   login: Login;
+  provider: string;
+  accounts?: ProviderAccountMetadata;
 }) {
   const { onNotice } = useContext(PanelContext);
   const copyFailed = useCallback(
     () => onNotice("Could not copy. Select the text and copy it instead."),
     [onNotice],
   );
-  if (!state.inputRequired)
+  const useBrowserCode =
+    accounts?.loginMode === "oauth-code" ||
+    (accounts?.loginMode !== "device-code" && Boolean(state.inputRequired));
+  if (!useBrowserCode)
     return (
       <View style={styles.fields} testID="provider-device-login">
         <CopyField
@@ -722,14 +806,38 @@ function Challenge({
       </View>
     );
   return (
-    <View style={styles.fields} testID="claude-browser-login">
+    <BrowserCodeChallenge
+      state={state}
+      login={login}
+      provider={provider}
+      codeInputPrompt={accounts?.codeInputPrompt}
+      onCopyFailed={copyFailed}
+    />
+  );
+}
+
+function BrowserCodeChallenge({
+  state,
+  login,
+  provider,
+  codeInputPrompt,
+  onCopyFailed,
+}: {
+  state: Extract<ProviderLoginState, { status: "waiting" }>;
+  login: Login;
+  provider: string;
+  codeInputPrompt?: string;
+  onCopyFailed: () => void;
+}) {
+  return (
+    <View style={styles.fields} testID={`${provider}-browser-login`}>
       <CopyField
         label="Sign-in link"
         value={state.verificationUrl}
-        onCopyFailed={copyFailed}
+        onCopyFailed={onCopyFailed}
         testID="provider-login-url"
       />
-      <CodeEntry login={login} />
+      <CodeEntry login={login} provider={provider} codeInputPrompt={codeInputPrompt} />
     </View>
   );
 }
@@ -738,7 +846,15 @@ function Challenge({
  * The pasted code is never shown or logged. The shared code-entry flow keeps it in the editor
  * only until it is submitted.
  */
-function CodeEntry({ login }: { login: Login }) {
+function CodeEntry({
+  login,
+  provider,
+  codeInputPrompt,
+}: {
+  login: Login;
+  provider: string;
+  codeInputPrompt?: string;
+}) {
   const { statusId, onNotice, onSubmitted, onSubmitting } = useContext(PanelContext);
   const input = useRef<EditingTextInputHandle>(null);
   const code = useRef("");
@@ -802,8 +918,8 @@ function CodeEntry({ login }: { login: Login }) {
             accessibilityLabel="Sign-in code"
             // Code errors are written to the status line, so the field points at it.
             {...({ "aria-describedby": statusId, "aria-invalid": invalid || undefined } as object)}
-            placeholder="Paste the code"
-            testID="claude-login-code"
+            placeholder={codeInputPrompt ?? "Paste the code"}
+            testID={`${provider}-login-code`}
           />
         </View>
         <Button
@@ -812,7 +928,7 @@ function CodeEntry({ login }: { login: Login }) {
           // Stays focusable without a code or while sending; pressing it explains or waits.
           disabled={login.busy || !login.connected}
           focusableWhenDisabled
-          testID="claude-login-submit"
+          testID={`${provider}-login-submit`}
         >
           Submit code
         </Button>
@@ -863,18 +979,20 @@ function ActiveActions({
   );
 }
 
-function startLabel(login: Login, label: string): string {
+function startLabel(login: Login, label: string, signInButtonLabel?: string): string {
   const status = login.state?.status;
   if (status === "failed" || status === "cancelled") return "Try again";
   if (status === "succeeded" || (login.shared && login.synchronization?.connected))
     return `Reconnect ${label}`;
-  return login.shared ? `Connect ${label}` : "Sign in";
+  if (login.shared) return `Connect ${label}`;
+  return signInButtonLabel ?? "Sign in";
 }
 
 function IdleActions({
   login,
   flow,
   label,
+  signInButtonLabel,
   upgrade,
   upgradeEngaged,
   upgradeStopped,
@@ -887,6 +1005,7 @@ function IdleActions({
   login: Login;
   flow: Flow;
   label: string;
+  signInButtonLabel?: string;
   upgrade: Login | null;
   upgradeEngaged: boolean;
   upgradeStopped: boolean;
@@ -943,7 +1062,7 @@ function IdleActions({
           disabled={disabled || !login.state || login.readFailed}
           focus={focusSignIn === true}
         >
-          {startLabel(login, label)}
+          {startLabel(login, label, signInButtonLabel)}
         </StartButton>
       ) : null}
     </>

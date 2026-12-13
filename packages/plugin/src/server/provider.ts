@@ -43,6 +43,65 @@ export const ProviderClientInfoSchema = z
 
 export type ProviderClientInfo = z.infer<typeof ProviderClientInfoSchema>;
 
+export type ProviderAccountLoginMode = "oauth-code" | "device-code" | "api-key" | "none";
+
+export interface ProviderAccountOptionField {
+  key: string;
+  label: string;
+  kind: "text" | "url" | "boolean";
+  required?: boolean;
+  placeholder?: string;
+  description?: string;
+  defaultValue?: string | boolean;
+}
+
+export interface ProviderAccountMetadata {
+  loginMode: ProviderAccountLoginMode;
+  fields?: readonly ProviderAccountOptionField[];
+  perEnvironmentSignIn?: boolean;
+  signInButtonLabel?: string;
+  codeInputPrompt?: string;
+  startFailureMessage?: string;
+}
+
+export interface ProviderAccountLoginChallenge {
+  verificationUrl: string;
+  userCode: string;
+  inputRequired?: boolean;
+}
+
+export interface ProviderAccountLoginSession {
+  readonly scope: string;
+  start(onComplete: (succeeded: boolean) => void): Promise<ProviderAccountLoginChallenge>;
+  submitCode?(code: string): Promise<void>;
+  readAccountLabel?(): Promise<string | null>;
+  cancel(): Promise<void>;
+  dispose(): Promise<void>;
+}
+
+export interface ProviderAccountSupport extends ProviderAccountMetadata {
+  buildEnv(context: {
+    accountDir: string;
+    options?: Readonly<Record<string, JsonValue>>;
+  }): Record<string, string> | Promise<Record<string, string>>;
+  validateEnv?(
+    env: Readonly<Record<string, string>>,
+    context: { accountDir: string; options?: Readonly<Record<string, JsonValue>> },
+  ): boolean | Promise<boolean>;
+  validateOptions?(
+    options: Readonly<Record<string, JsonValue>> | undefined,
+  ):
+    | { ok: true; value?: Record<string, JsonValue> }
+    | { ok: false; error: string }
+    | Promise<{ ok: true; value?: Record<string, JsonValue> } | { ok: false; error: string }>;
+  prepareDirectory?(context: { accountDir: string; realHome: string }): Promise<void>;
+  openLoginSession?(context: {
+    launch: ProviderLaunch;
+    accountDir: string;
+  }): Promise<ProviderAccountLoginSession>;
+  signOut?(context: { launch: ProviderLaunch; accountDir: string }): Promise<{ warning?: string }>;
+}
+
 export interface ProviderRegistration {
   /** Activate only while agents.providers contains this provider ID, independently of enabled. */
   requiresConfiguration?: boolean;
@@ -72,6 +131,9 @@ export interface ProviderRegistration {
   docsUrl?: string;
   /** How users install the provider's CLI and which version they run. Every member is optional. */
   installation?: ProviderInstallation;
+  accounts?: ProviderAccountSupport;
+  quotaBucketForModel?(model: string | null | undefined): string | null;
+  quotaBucketForWindow?(window: { id: string; label: string }): string | null;
   connect(request: ProviderConnectRequest): Promise<ProviderConnection>;
 }
 

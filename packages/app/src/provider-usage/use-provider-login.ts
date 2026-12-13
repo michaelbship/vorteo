@@ -17,7 +17,10 @@ import {
 } from "./codex-installation-login";
 import { useCallback, useEffect, useMemo } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import type { ProviderLoginState } from "@getpaseo/protocol/provider-login";
+import type {
+  ProviderAccountMetadata,
+  ProviderLoginState,
+} from "@getpaseo/protocol/provider-login";
 import { useFetchQuery } from "@/data/query";
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { useForceProviderUsageRefresh } from "./use-provider-usage";
@@ -34,13 +37,14 @@ export function useOwnerAllowed(serverId?: string | null) {
  * Whether this account signs in once for the installation through the coordinator. Claude always
  * does inside an installation. Codex does when the coordinator runs Host-owned Codex sign-in and,
  * given a `providerId`, the installation created that account; the coordinator refuses older
- * Codex accounts, so they keep their environment's own sign-in. Otherwise each environment keeps
- * its own sign-in.
+ * Codex accounts, so they keep their environment's own sign-in. Generic plugin providers sign in
+ * per environment when `accounts?.perEnvironmentSignIn !== false` (and have no coordinator sign-in).
  */
 export function useSharedInstallationSignIn(
   serverId: string | null,
-  provider: "claude" | "codex",
+  provider: string,
   providerId?: string,
+  accounts?: ProviderAccountMetadata,
 ): boolean {
   const ownerAllowed = useOwnerAllowed(serverId);
   const installation = readExecutionInstallation();
@@ -65,8 +69,12 @@ export function useSharedInstallationSignIn(
   });
   if (!inInstallation) return false;
   if (provider === "claude") return true;
-  // Until the account answers, keep the provider-wide answer.
-  return codex.data === true && codexAccount.data !== false;
+  if (provider === "codex") {
+    // Until the account answers, keep the provider-wide answer.
+    return codex.data === true && codexAccount.data !== false;
+  }
+  if (accounts?.perEnvironmentSignIn !== false) return false;
+  return false;
 }
 
 /**
@@ -208,17 +216,57 @@ export function signInUsageRefreshKey({
   return `${login.attemptId}:${delivered ? "delivered" : "completed"}`;
 }
 
+function useLoginSynchronization({
+  ownerAllowed,
+  shared,
+  flow,
+  provider,
+  sharedProvider,
+  installationId,
+  serverId,
+  providerId,
+}: {
+  ownerAllowed: boolean;
+  shared: boolean;
+  flow: ProviderLoginFlow;
+  provider: string;
+  sharedProvider: "claude" | "codex";
+  installationId: string | undefined;
+  serverId: string | null;
+  providerId: string;
+}) {
+  const synchronizing = ownerAllowed && shared && flow === "connect";
+  return useFetchQuery({
+    queryKey: [
+      provider === "claude" ? "claude-setup-connection" : "codex-installation-connection",
+      installationId,
+      serverId,
+      providerId,
+    ],
+    queryFn: async () =>
+      (await installationRequest(sharedProvider, serverId!, providerId, "read")).connection,
+    enabled: synchronizing,
+    refetchInterval: synchronizing ? 2000 : false,
+    staleTimeMs: 0,
+    dataShape: "value",
+    gcTime: 0,
+    retry: false,
+  });
+}
+
 export function useProviderLogin(
   serverId: string | null,
   providerId: string,
-  provider: "claude" | "codex" = "codex",
+  provider: string = "codex",
   flow: ProviderLoginFlow = "connect",
+  accounts?: ProviderAccountMetadata,
 ) {
   const client = useHostRuntimeClient(serverId ?? "");
   const hostConnected = useHostRuntimeIsConnected(serverId ?? "");
   const ownerAllowed = useOwnerAllowed(serverId);
   const installation = readExecutionInstallation();
-  const shared = useSharedInstallationSignIn(serverId, provider, providerId);
+  const shared = useSharedInstallationSignIn(serverId, provider, providerId, accounts);
+  const sharedProvider: "claude" | "codex" = provider === "claude" ? "claude" : "codex";
   const sharedClaude = shared && provider === "claude";
   const connected = ownerAllowed && (shared || hostConnected);
   const cache = useQueryClient();
@@ -237,10 +285,10 @@ export function useProviderLogin(
       await cache.cancelQueries({ queryKey: key });
       if (operation === "sign-out") {
         if (!shared) throw new Error("Installation subscription connection required.");
-        return installationLogin(provider, flow, serverId!, providerId, "sign-out");
+        return installationLogin(sharedProvider, flow, serverId!, providerId, "sign-out");
       }
       if (operation === "start") {
-        if (shared) return installationLogin(provider, flow, serverId!, providerId, "start");
+        if (shared) return installationLogin(sharedProvider, flow, serverId!, providerId, "start");
         return (await client!.startProviderLogin(providerId)).state;
       }
       const state = cache.getQueryData<ProviderLoginState>(key);
@@ -255,7 +303,7 @@ export function useProviderLogin(
       if (shared && typeof operation === "object")
         throw new Error("Codex sign-in uses a device code and takes no pasted code.");
       if (shared)
-        return installationLogin(provider, flow, serverId!, providerId, "cancel", {
+        return installationLogin(sharedProvider, flow, serverId!, providerId, "cancel", {
           attemptId: state.attemptId,
         });
       if (typeof operation === "object")
@@ -269,7 +317,7 @@ export function useProviderLogin(
   const query = useFetchQuery({
     queryKey: key,
     queryFn: async () => {
-      if (shared) return installationLogin(provider, flow, serverId!, providerId, "read");
+      if (shared) return installationLogin(sharedProvider, flow, serverId!, providerId, "read");
       if (!client) throw new Error("Host unavailable");
       return (await client.readProviderLogin(providerId)).state;
     },
@@ -280,22 +328,15 @@ export function useProviderLogin(
     gcTime: 0,
     retry: false,
   });
-  const synchronizing = ownerAllowed && shared && flow === "connect";
-  const synchronization = useFetchQuery({
-    queryKey: [
-      provider === "claude" ? "claude-setup-connection" : "codex-installation-connection",
-      installation?.installationId,
-      serverId,
-      providerId,
-    ],
-    queryFn: async () =>
-      (await installationRequest(provider, serverId!, providerId, "read")).connection,
-    enabled: synchronizing,
-    refetchInterval: synchronizing ? 2000 : false,
-    staleTimeMs: 0,
-    dataShape: "value",
-    gcTime: 0,
-    retry: false,
+  const synchronization = useLoginSynchronization({
+    ownerAllowed,
+    shared,
+    flow,
+    provider,
+    sharedProvider,
+    installationId: installation?.installationId,
+    serverId,
+    providerId,
   });
   const { mutate, reset } = action;
   const { refetch } = query;

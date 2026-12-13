@@ -1,4 +1,36 @@
 import { z } from "zod";
+import type { JsonValue } from "./agent-types.js";
+
+export const JsonValueSchema: z.ZodType<JsonValue> = z.json() as unknown as z.ZodType<JsonValue>;
+
+export const ProviderAccountLoginModeSchema = z.enum([
+  "oauth-code",
+  "device-code",
+  "api-key",
+  "none",
+]);
+export type ProviderAccountLoginMode = z.infer<typeof ProviderAccountLoginModeSchema>;
+
+export const ProviderAccountOptionFieldSchema = z.object({
+  key: z.string(),
+  label: z.string(),
+  kind: z.enum(["text", "url", "boolean"]),
+  required: z.boolean().optional(),
+  placeholder: z.string().optional(),
+  description: z.string().optional(),
+  defaultValue: z.union([z.string(), z.boolean()]).optional(),
+});
+export type ProviderAccountOptionField = z.infer<typeof ProviderAccountOptionFieldSchema>;
+
+export const ProviderAccountMetadataSchema = z.object({
+  loginMode: ProviderAccountLoginModeSchema,
+  fields: z.array(ProviderAccountOptionFieldSchema).optional(),
+  perEnvironmentSignIn: z.boolean().optional(),
+  signInButtonLabel: z.string().optional(),
+  codeInputPrompt: z.string().optional(),
+  startFailureMessage: z.string().optional(),
+});
+export type ProviderAccountMetadata = z.infer<typeof ProviderAccountMetadataSchema>;
 
 export const CodexAccountCreateRequestSchema = z.object({
   type: z.literal("provider.codex.create_account.request"),
@@ -132,3 +164,25 @@ export const ProviderLoginSubmitResponseSchema = z.object({
   type: z.literal("provider.login.submit_code.response"),
   payload: z.object({ requestId: z.string(), state: ProviderLoginStateSchema }),
 });
+
+/**
+ * Creates a generic plugin-owned provider account binding with optional validated provider
+ * options. Requires `features.genericAccountCreation`.
+ */
+export const ProviderAccountCreateRequestSchema = z.strictObject({
+  type: z.literal("provider.account.create.request"),
+  requestId: z.string(),
+  baseProviderId: z.string().min(1).max(64),
+  creationId: z.string().uuid(),
+  name: z.string().min(1).max(100),
+  options: z.record(z.string(), JsonValueSchema).optional(),
+});
+export type ProviderAccountCreateRequest = z.infer<typeof ProviderAccountCreateRequestSchema>;
+export type ProviderAccountCreateInput = Omit<ProviderAccountCreateRequest, "type" | "requestId">;
+
+export const ProviderAccountCreateResponseSchema = z.object({
+  type: z.literal("provider.account.create.response"),
+  payload: z.object({ requestId: z.string(), providerId: z.string(), name: z.string() }),
+});
+export type ProviderAccountCreateResponse = z.infer<typeof ProviderAccountCreateResponseSchema>;
+export type ProviderAccountCreated = Omit<ProviderAccountCreateResponse["payload"], "requestId">;

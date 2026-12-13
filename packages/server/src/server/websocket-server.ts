@@ -1029,14 +1029,23 @@ export class VoiceAssistantWebSocketServer {
     this.providerLoginService = new ProviderLoginService({
       logger: this.logger,
       startFailureMessage: (providerId) => {
-        const definition =
+        const snapshotDefinition = this.providerSnapshotManager.getProviderDefinition?.(providerId);
+        const stateDefinition =
           this.providerSnapshotManager.getAgentManagerProviderState().providerDefinitions[
             providerId
           ];
-        const kind = definition?.derivedFromProviderId ?? providerId;
+        const baseProviderId =
+          snapshotDefinition?.derivedFromProviderId ?? stateDefinition?.derivedFromProviderId;
+        const kind = baseProviderId ?? providerId;
         if (kind === "claude") return CLAUDE_START_FAILURE;
         if (kind === "codex") return CODEX_START_FAILURE;
-        return undefined;
+        const baseDefinition = baseProviderId
+          ? this.providerSnapshotManager.getProviderDefinition?.(baseProviderId)
+          : undefined;
+        return (
+          snapshotDefinition?.accounts?.startFailureMessage ??
+          baseDefinition?.accounts?.startFailureMessage
+        );
       },
       getClient: (providerId) => {
         const state = this.providerSnapshotManager.getAgentManagerProviderState();
@@ -2743,6 +2752,7 @@ export class VoiceAssistantWebSocketServer {
         codexAccountCreation: true,
         claudeAccountCreation: true,
         gatewayAccountCreation: true,
+        genericAccountCreation: true,
         installationGatewayAccounts: true,
         claudeFullSignIn: true,
         // COMPAT(claudeSignInUpgrade): added after v26.11.206, remove gate after 2027-05-02.

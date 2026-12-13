@@ -27,6 +27,7 @@ import {
   providerConnectionAction,
   resolveReconnectRecovery,
 } from "./connection-action";
+import { snapshotAccounts } from "./existing-connection";
 import { providerInstallHint } from "@/screens/settings/shared-providers-model";
 import { providerUsageQueryKey } from "./use-provider-usage";
 import { retainLastKnownUsage } from "./usage-cache";
@@ -71,11 +72,17 @@ export function ProviderReconnectControl({
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
 }) {
-  const { accountKind, claude, shared, action, snapshotEntry } = useConnectionAction(
-    serverId,
-    providerId,
-    usage,
-  );
+  const {
+    accountKind,
+    claude,
+    shared,
+    action,
+    snapshotEntry,
+    baseProviderId,
+    baseSnapshotEntry,
+    genericAccounts,
+    isGenericAccountBinding,
+  } = useConnectionAction(serverId, providerId, usage);
   // Opening snapshots the recovery method and title, so a reconnect that succeeds mid-dialog
   // cannot swap the body or rename the open dialog.
   const [opened, setOpened] = useState<{
@@ -138,6 +145,7 @@ export function ProviderReconnectControl({
         serverId={serverId}
         action={action}
         shared={shared}
+        genericAccount={isGenericAccountBinding}
         name={name}
         providerId={providerId}
         keep={used}
@@ -155,32 +163,107 @@ export function ProviderReconnectControl({
           footer={modalFooter1}
         >
           <View style={styles.body}>
-            {accountKind !== null &&
-            (opened.recovery.method === "device_code" || claude || shared) ? (
-              <ProviderLoginPanel
-                serverId={serverId}
-                providerId={providerId}
-                name={name}
-                provider={accountKind}
-                finishOnSuccess={opened.finishOnSuccess}
-                onOutcome={reportOutcome}
-                statusId={statusId}
-              />
-            ) : (
-              <ManualRecovery
-                serverId={serverId}
-                providerId={providerId}
-                name={name}
-                usage={usage}
-                instructions={opened.recovery.instructions}
-                outcome={outcome}
-                statusId={statusId}
-              />
-            )}
+            <ReconnectDialogBody
+              accountKind={accountKind}
+              opened={opened}
+              claude={claude}
+              shared={shared}
+              genericAccounts={genericAccounts}
+              serverId={serverId}
+              providerId={providerId}
+              name={name}
+              baseProviderId={baseProviderId}
+              baseSnapshotEntry={baseSnapshotEntry}
+              snapshotEntry={snapshotEntry}
+              usage={usage}
+              reportOutcome={reportOutcome}
+              outcome={outcome}
+              statusId={statusId}
+            />
           </View>
         </AdaptiveModalSheet>
       ) : null}
     </>
+  );
+}
+
+type SnapshotEntry = NonNullable<ReturnType<typeof useProvidersSnapshot>["entries"]>[number];
+
+function ReconnectDialogBody({
+  accountKind,
+  opened,
+  claude,
+  shared,
+  genericAccounts,
+  serverId,
+  providerId,
+  name,
+  baseProviderId,
+  baseSnapshotEntry,
+  snapshotEntry,
+  usage,
+  reportOutcome,
+  outcome,
+  statusId,
+}: {
+  accountKind: "codex" | "claude" | null;
+  opened: {
+    recovery: NonNullable<ProviderUsage["authRecovery"]>;
+    title: string;
+    finishOnSuccess: boolean;
+  };
+  claude: boolean;
+  shared: boolean;
+  genericAccounts: ReturnType<typeof snapshotAccounts>;
+  serverId: string | null;
+  providerId: string;
+  name: string;
+  baseProviderId: string;
+  baseSnapshotEntry: SnapshotEntry | undefined;
+  snapshotEntry: SnapshotEntry | undefined;
+  usage: ProviderUsage | undefined;
+  reportOutcome: (next: Exclude<ConnectionOutcome, "cancelled"> | null) => void;
+  outcome: { current: Exclude<ConnectionOutcome, "cancelled"> | null };
+  statusId: string;
+}) {
+  if (accountKind !== null && (opened.recovery.method === "device_code" || claude || shared)) {
+    return (
+      <ProviderLoginPanel
+        serverId={serverId}
+        providerId={providerId}
+        name={name}
+        provider={accountKind}
+        finishOnSuccess={opened.finishOnSuccess}
+        onOutcome={reportOutcome}
+        statusId={statusId}
+      />
+    );
+  }
+  if (genericAccounts) {
+    return (
+      <ProviderLoginPanel
+        serverId={serverId}
+        providerId={providerId}
+        name={name}
+        provider={baseProviderId}
+        providerLabel={baseSnapshotEntry?.label ?? snapshotEntry?.label}
+        accounts={genericAccounts}
+        finishOnSuccess={opened.finishOnSuccess}
+        onOutcome={reportOutcome}
+        statusId={statusId}
+      />
+    );
+  }
+  return (
+    <ManualRecovery
+      serverId={serverId}
+      providerId={providerId}
+      name={name}
+      usage={usage}
+      instructions={opened.recovery.instructions}
+      outcome={outcome}
+      statusId={statusId}
+    />
   );
 }
 /**
@@ -354,6 +437,74 @@ function ManualRecovery({
   );
 }
 
+function resolveGenericAccountContext({
+  accountKind,
+  providerId,
+  providers,
+  entries,
+}: {
+  accountKind: "codex" | "claude" | null;
+  providerId: string;
+  providers: Parameters<typeof accountProviderKind>[1];
+  entries: readonly SnapshotEntry[] | undefined;
+}) {
+  const snapshotEntry = entries?.find((entry) => entry.provider === providerId);
+  const baseProviderId = providers?.[providerId]?.extends ?? providerId;
+  const baseSnapshotEntry =
+    entries?.find((entry) => entry.provider === baseProviderId) ?? snapshotEntry;
+  const accountsMetadata = snapshotAccounts(snapshotEntry) ?? snapshotAccounts(baseSnapshotEntry);
+  const genericAccounts =
+    accountKind === null && accountsMetadata && accountsMetadata.loginMode !== "none"
+      ? accountsMetadata
+      : undefined;
+  const isGenericAccountBinding = Boolean(
+    genericAccounts &&
+    providers?.[providerId]?.extends === baseProviderId &&
+    providerId !== baseProviderId,
+  );
+  return {
+    snapshotEntry,
+    baseProviderId,
+    baseSnapshotEntry,
+    genericAccounts,
+    isGenericAccountBinding,
+  };
+}
+
+function resolveConnectionActionLabel({
+  coordinatorNeedsSignIn,
+  providerId,
+  providers,
+  usage,
+  snapshotEntry,
+  genericAccounts,
+}: {
+  coordinatorNeedsSignIn: boolean;
+  providerId: string;
+  providers: Parameters<typeof accountProviderKind>[1];
+  usage: ProviderUsage | undefined;
+  snapshotEntry: SnapshotEntry | undefined;
+  genericAccounts: ReturnType<typeof snapshotAccounts>;
+}): "Connect" | "Reconnect" | null {
+  if (coordinatorNeedsSignIn) return "Reconnect";
+  const baseAction = providerConnectionAction({
+    providerId,
+    providers,
+    usage,
+    snapshot: snapshotEntry,
+  });
+  if (baseAction) return baseAction;
+  if (!genericAccounts || providers?.[providerId]?.enabled === false) return null;
+  if (
+    usage?.status === "available" ||
+    snapshotEntry?.status === "ready" ||
+    snapshotEntry?.status === "loading"
+  ) {
+    return null;
+  }
+  return "Connect";
+}
+
 /** Which connection action an account row offers, and whether it signs in through the installation. */
 function useConnectionAction(
   serverId: string | null,
@@ -365,7 +516,18 @@ function useConnectionAction(
   const accountKind = accountProviderKind(providerId, config?.providers);
   const claude = accountKind === "claude";
   const codex = accountKind === "codex";
-  const snapshotEntry = entries?.find((entry) => entry.provider === providerId);
+  const {
+    snapshotEntry,
+    baseProviderId,
+    baseSnapshotEntry,
+    genericAccounts,
+    isGenericAccountBinding,
+  } = resolveGenericAccountContext({
+    accountKind,
+    providerId,
+    providers: config?.providers,
+    entries,
+  });
   // Installation accounts always offer their connection panel, which shows Dev synchronization.
   const installationSignIn = useSharedInstallationSignIn(
     accountKind ? serverId : null,
@@ -378,15 +540,25 @@ function useConnectionAction(
   // The coordinator knows when a named Claude account's Host grant is gone, even while its last
   // usage reading still looks fine.
   const coordinatorNeedsSignIn = useClaudeAccountNeedsSignIn(claude ? serverId : null, providerId);
-  const action = coordinatorNeedsSignIn
-    ? "Reconnect"
-    : providerConnectionAction({
-        providerId,
-        providers: config?.providers,
-        usage,
-        snapshot: snapshotEntry,
-      });
-  return { accountKind, claude, shared, action, snapshotEntry };
+  const action = resolveConnectionActionLabel({
+    coordinatorNeedsSignIn,
+    providerId,
+    providers: config?.providers,
+    usage,
+    snapshotEntry,
+    genericAccounts,
+  });
+  return {
+    accountKind,
+    claude,
+    shared,
+    action,
+    snapshotEntry,
+    baseProviderId,
+    baseSnapshotEntry,
+    genericAccounts,
+    isGenericAccountBinding,
+  };
 }
 
 function ConnectionButton({
@@ -394,6 +566,7 @@ function ConnectionButton({
   serverId,
   action,
   shared,
+  genericAccount,
   name,
   providerId,
   keep,
@@ -404,13 +577,14 @@ function ConnectionButton({
   serverId: string | null;
   action: "Connect" | "Reconnect" | null;
   shared: boolean;
+  genericAccount: boolean;
   name: string;
   providerId: string;
   onPress(event: GestureResponderEvent): void;
 }) {
   if (claude && shared && serverId && !claudeProviderConnectsToInstallation(providerId))
     return <AddClaudeAccountButton serverId={serverId} label="Add account" />;
-  if (!action && !shared && !keep) return null;
+  if (!action && !shared && !keep && !genericAccount) return null;
   const label = action ?? "Connection";
   return (
     <CompactAccountButton

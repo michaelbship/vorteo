@@ -26,6 +26,7 @@ import { useMutation } from "@tanstack/react-query";
 import { MoreHorizontal } from "lucide-react-native";
 import { AGENT_PROVIDER_DEFINITIONS } from "@getpaseo/protocol/provider-manifest";
 import type { InstallationProvider } from "@getpaseo/protocol/installation-provider";
+import type { ProviderAccountMetadata } from "@getpaseo/protocol/provider-login";
 import type { InstallationEnvironment } from "@getpaseo/protocol/execution-installation";
 import type {
   InstallationSettings,
@@ -61,6 +62,8 @@ import {
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
 import { ProviderReconnectControl } from "@/provider-usage/reconnect-control";
+import { ProviderLoginPanel } from "@/provider-usage/login-panel";
+import { snapshotAccounts } from "@/provider-usage/existing-connection";
 import { useProviderUsage } from "@/provider-usage/use-provider-usage";
 import { ProviderUsageWindowBar } from "@/provider-usage/window-bar";
 import { useHostFeature } from "@/runtime/host-features";
@@ -530,6 +533,36 @@ function useConnectionState(
   };
 }
 
+function resolveInteractiveGenericLogin({
+  baseProviderType,
+  entries,
+  signInEnvironment,
+  signInId,
+  name,
+}: {
+  baseProviderType: string;
+  entries: ReturnType<typeof useProvidersSnapshot>["entries"];
+  signInEnvironment: InstallationEnvironment | undefined;
+  signInId: string | undefined;
+  name: string;
+}): ConnectionDetailContent["login"] {
+  if (baseProviderType === "claude" || baseProviderType === "codex") return null;
+  if (!signInEnvironment || !signInId) return null;
+  const baseSnapshotEntry =
+    entries?.find((entry) => entry.provider === baseProviderType) ??
+    entries?.find((entry) => entry.provider === signInId);
+  const baseAccounts = snapshotAccounts(baseSnapshotEntry);
+  if (!baseAccounts || baseAccounts.loginMode === "none") return null;
+  return {
+    serverId: signInEnvironment.serverId,
+    providerId: signInId,
+    name,
+    provider: baseProviderType,
+    providerLabel: baseSnapshotEntry?.label,
+    accounts: baseAccounts,
+  };
+}
+
 /**
  * One connection on one line: name, status, usage and its actions. Sign-in hints, errors and
  * the usage bars are secondary, so they open under the row from its name.
@@ -570,6 +603,15 @@ function ConnectionRow({
   const toggleOpen = useCallback(() => setOpen((value) => !value), []);
   const connection = useConnectionState(account, environments, snapshot.settings);
   const { states, name, signInEnvironment, signInId } = connection;
+  const baseProviderType = primaryDefinition(account, environments).providerType;
+  const signInCatalog = useProvidersSnapshot(signInEnvironment?.serverId ?? null);
+  const interactiveGenericLogin = resolveInteractiveGenericLogin({
+    baseProviderType,
+    entries: signInCatalog.entries,
+    signInEnvironment,
+    signInId,
+    name,
+  });
   const openModels = useProviderSettingsStore((state) => state.open);
   const showModels = useCallback(() => {
     if (signInEnvironment && signInId)
@@ -611,10 +653,11 @@ function ConnectionRow({
     signIns: pendingSignIns(secrets, states),
   };
   // Only passive detail waits behind the disclosure.
-  const detail = {
+  const detail: ConnectionDetailContent = {
     cliLogin: account.id === "default/claude",
     // The usage bars, which also carry the summary the compact layout leaves off the line.
     windows: connection.windows,
+    login: interactiveGenericLogin,
   };
   const hasDetails = connectionHasDetails(detail);
   return (
@@ -678,11 +721,19 @@ function ConnectionRow({
 interface ConnectionDetailContent {
   cliLogin: boolean;
   windows: readonly ProviderUsageWindow[];
+  login?: {
+    serverId: string;
+    providerId: string;
+    name: string;
+    provider: string;
+    providerLabel?: string;
+    accounts: ProviderAccountMetadata;
+  } | null;
 }
 
 /** Only offer the disclosure when there is something under it. */
 function connectionHasDetails(detail: ConnectionDetailContent): boolean {
-  return Boolean(detail.cliLogin || detail.windows.length);
+  return Boolean(detail.cliLogin || detail.windows.length || detail.login);
 }
 
 /** The name and status, which open the row's details when it has any. */
@@ -784,11 +835,22 @@ function ConnectionDetails({
   accountId,
   cliLogin,
   windows,
+  login,
 }: ConnectionDetailContent & { accountId: string }) {
   return (
     <View style={styles.connectionDetails} testID={`provider-connection-details-${accountId}`}>
       {cliLogin ? (
         <Text style={settingsStyles.rowHint}>Uses the existing Claude CLI login.</Text>
+      ) : null}
+      {login ? (
+        <ProviderLoginPanel
+          serverId={login.serverId}
+          providerId={login.providerId}
+          name={login.name}
+          provider={login.provider}
+          providerLabel={login.providerLabel}
+          accounts={login.accounts}
+        />
       ) : null}
       {windows.length ? (
         <View style={styles.usage} testID={`provider-connection-usage-${accountId}`}>
@@ -1223,7 +1285,15 @@ function EnvironmentAccessRow({
 }) {
   const state = useEnvironmentState(provider, environment, snapshot.settings);
   const localId = provider.bindings[environment.serverId];
+  const catalog = useProvidersSnapshot(localId ? environment.serverId : null);
+  const baseAccounts = snapshotAccounts(
+    catalog.entries?.find((entry) => entry.provider === provider.providerType) ??
+      catalog.entries?.find((entry) => entry.provider === localId),
+  );
   const excluded = isExcluded(snapshot.settings, environment.serverId, provider.id);
+  const perEnvironmentSignIn = Boolean(
+    baseAccounts?.perEnvironmentSignIn && baseAccounts.loginMode !== "none" && localId && !excluded,
+  );
   const location = environmentLabel(environment);
   const toggle = useCallback(
     (included: boolean) => {
@@ -1261,6 +1331,14 @@ function EnvironmentAccessRow({
           <SettingsStatusLine message={!excluded ? state?.error : null} />
         </View>
         <View style={styles.controls}>
+          {perEnvironmentSignIn && localId ? (
+            <ProviderReconnectControl
+              serverId={environment.serverId}
+              providerId={localId}
+              name={`${providerName(provider)} (${location})`}
+              usage={state?.usage}
+            />
+          ) : null}
           <Switch
             value={!excluded}
             onValueChange={toggle}

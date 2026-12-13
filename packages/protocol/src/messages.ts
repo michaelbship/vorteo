@@ -83,6 +83,7 @@ import {
   CodexAccountCreateRequestSchema,
   ClaudeAccountCreateRequestSchema,
   GatewayAccountCreateRequestSchema,
+  ProviderAccountCreateRequestSchema,
   ClaudeAccountUpgradeRequestSchema,
   ProviderLoginReadRequestSchema,
   ProviderLoginStartRequestSchema,
@@ -91,11 +92,13 @@ import {
   CodexAccountCreateResponseSchema,
   ClaudeAccountCreateResponseSchema,
   GatewayAccountCreateResponseSchema,
+  ProviderAccountCreateResponseSchema,
   ClaudeAccountUpgradeResponseSchema,
   ProviderLoginReadResponseSchema,
   ProviderLoginStartResponseSchema,
   ProviderLoginCancelResponseSchema,
   ProviderLoginSubmitResponseSchema,
+  ProviderAccountMetadataSchema,
 } from "./provider-login.js";
 import {
   PluginSourceIdentitySchema,
@@ -704,6 +707,7 @@ export const ProviderSnapshotEntrySchema = z.object({
   // COMPAT(providerGateway): added 2026-12-08, retain until 2027-06-08. A stable code for
   // `error`, which stays filled for clients that do not read the code.
   errorCode: z.string().optional(),
+  accounts: ProviderAccountMetadataSchema.optional(),
 });
 
 export const CompactProviderSnapshotModelSchema = AgentModelDefinitionSchema.omit({
@@ -4460,6 +4464,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   CodexAccountCreateRequestSchema,
   ClaudeAccountCreateRequestSchema,
   GatewayAccountCreateRequestSchema,
+  ProviderAccountCreateRequestSchema,
   ClaudeAccountUpgradeRequestSchema,
   ProviderPreviewRemovalRequestSchema,
   ProviderRemoveRequestSchema,
@@ -5030,6 +5035,7 @@ export const ServerInfoStatusPayloadSchema = z
         // COMPAT(providerGateway): added 2026-12-08, retain until 2027-06-08. The daemon answers
         // `provider.gateway.create_account.request`.
         gatewayAccountCreation: z.boolean().optional(),
+        genericAccountCreation: z.boolean().optional(),
         installationGatewayAccounts: z.boolean().optional(),
         claudeFullSignIn: z.boolean().optional(),
         // COMPAT(claudeSignInUpgrade): added after v26.11.206, remove gate after 2027-05-02.
@@ -9162,6 +9168,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   CodexAccountCreateResponseSchema,
   ClaudeAccountCreateResponseSchema,
   GatewayAccountCreateResponseSchema,
+  ProviderAccountCreateResponseSchema,
   ClaudeAccountUpgradeResponseSchema,
   ProviderPreviewRemovalResponseSchema,
   ProviderRemoveResponseSchema,
