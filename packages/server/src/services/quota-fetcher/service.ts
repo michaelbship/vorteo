@@ -47,7 +47,12 @@ export interface ProviderUsageServiceOptions {
   now?: () => number;
   /** Where usage history persists across restarts; null keeps it in memory only. */
   historyFile?: string | null;
+  /** Replaces the history store; tests use it to hold the first load. */
+  history?: ProviderUsageHistory;
 }
+
+/** What one reader produced: a new reading, or "reuse the last one" while it waits. */
+type Fetched = { kind: "reuse" } | { kind: "read"; usage: ProviderUsage | undefined };
 
 export interface ProviderUsageListResult {
   fetchedAt: string;
@@ -74,6 +79,39 @@ export class ProviderUsageService {
   private readonly lastReading = new Map<string, ProviderUsage>();
   /** Timestamp of each provider's last executed fetch, for fetchers with a minimum poll interval. */
   private readonly lastFetchedAt = new Map<string, number>();
+  private readonly getProviderConfigs?: () => ProviderUsageConfigMap | undefined;
+  /** The providers switched off at the last read; undefined before the first read. */
+  private switchedOff: ReadonlySet<string> | undefined;
+  /** Bumped when a provider's switch changes, so a reading started before then is not used. */
+  private readonly switchEpochs = new Map<string, number>();
+
+  /**
+   * A provider switched off or on since the last read loses its cached list entry, its last
+   * reading and its back-off, so an off provider's reading is not shown and a provider switched
+   * back on is read afresh.
+   */
+  private forgetSwitchedProviders(): void {
+    if (!this.getProviderConfigs) return;
+    const now = this.providersSwitchedOff();
+    const before = this.switchedOff;
+    this.switchedOff = now;
+    if (!before) return;
+    for (const providerId of new Set([...before, ...now])) {
+      if (before.has(providerId) === now.has(providerId)) continue;
+      this.switchEpochs.set(providerId, (this.switchEpochs.get(providerId) ?? 0) + 1);
+      this.lastReading.delete(providerId);
+      this.backoff.delete(providerId);
+      this.invalidate(providerId);
+    }
+  }
+
+  private providersSwitchedOff(): Set<string> {
+    return new Set(
+      Object.entries(this.getProviderConfigs?.() ?? {}).flatMap(([providerId, config]) =>
+        config?.enabled === false ? [providerId] : [],
+      ),
+    );
+  }
 
   invalidate(providerId?: string): void {
     this.generation += 1;
@@ -96,6 +134,7 @@ export class ProviderUsageService {
   constructor(options: ProviderUsageServiceOptions) {
     this.logger = options.logger.child({ module: "provider-usage-service" });
     this.claudeLimitObservations = options.claudeLimitObservations ?? new ClaudeLimitObservations();
+    this.getProviderConfigs = options.getProviderConfigs;
     this.getFetchers = options.fetchers
       ? () => options.fetchers as ProviderUsageFetcher[]
       : () =>
@@ -109,11 +148,13 @@ export class ProviderUsageService {
     this.cacheTtlMs = options.cacheTtlMs ?? DEFAULT_PROVIDER_USAGE_CACHE_TTL_MS;
     this.now = options.now ?? Date.now;
     this.sampleIntervalMs = HISTORY_SAMPLE_INTERVAL_MS;
-    this.history = new ProviderUsageHistory({
-      file: options.historyFile ?? null,
-      logger: this.logger,
-      now: this.now,
-    });
+    this.history =
+      options.history ??
+      new ProviderUsageHistory({
+        file: options.historyFile ?? null,
+        logger: this.logger,
+        now: this.now,
+      });
   }
 
   /**
@@ -148,6 +189,7 @@ export class ProviderUsageService {
    * stalls queue or schedule dispatch.
    */
   peekCachedUsage(): ProviderUsageListResult | null {
+    this.forgetSwitchedProviders();
     const nowMs = this.now();
     if (this.cached && nowMs - this.cached.fetchedAtMs < this.cacheTtlMs) {
       return this.cached.result;
@@ -165,6 +207,7 @@ export class ProviderUsageService {
     background?: boolean;
     userRefresh?: boolean;
   }): Promise<ProviderUsageListResult> {
+    this.forgetSwitchedProviders();
     const nowMs = this.now();
     if (
       !options?.forceRefresh &&
@@ -198,13 +241,16 @@ export class ProviderUsageService {
   ): Promise<ProviderUsageListResult> {
     const generation = this.generation;
     const fetchers = this.getFetchers();
+    const epochs = new Map(
+      fetchers.map((fetcher) => [fetcher.providerId, this.switchEpochs.get(fetcher.providerId)]),
+    );
     const settled = await Promise.allSettled(
-      fetchers.map((fetcher) => {
+      fetchers.map(async (fetcher): Promise<Fetched> => {
         const previous = this.lastReading.get(fetcher.providerId);
         if (previous) {
           if (respectBackoff) {
             const waiting = this.backoff.get(fetcher.providerId);
-            if (waiting && nowMs < waiting.retryAtMs) return null;
+            if (waiting && nowMs < waiting.retryAtMs) return { kind: "reuse" };
           }
           const minInterval = fetcher.minPollIntervalMs;
           const lastAt = this.lastFetchedAt.get(fetcher.providerId);
@@ -214,22 +260,35 @@ export class ProviderUsageService {
             lastAt !== undefined &&
             nowMs - lastAt < minInterval
           ) {
-            return null;
+            return { kind: "reuse" };
           }
         }
-        return fetcher.fetchUsage({ userRefresh });
+        return { kind: "read", usage: await fetcher.fetchUsage({ userRefresh }) };
       }),
     );
+    // The last await before the check: history loads once, possibly from disk.
+    await this.history.load();
+    // One check, against the switches as they are now, with no await between it and the response
+    // or the history record: a provider that is off, or whose switch changed while its reader ran,
+    // contributes nothing and keeps nothing.
+    // Records any switch change seen now, as every read and peek does: the provider's epoch
+    // advances and the list cache is cleared, so switching it back on later reads it afresh.
+    this.forgetSwitchedProviders();
+    const switchedOff = this.providersSwitchedOff();
+    const current = (providerId: string) =>
+      !switchedOff.has(providerId) && this.switchEpochs.get(providerId) === epochs.get(providerId);
     const fresh: ProviderUsage[] = [];
-    const providers = settled.map((result, index) => {
+    const providers = settled.flatMap((result, index) => {
       const fetcher = fetchers[index];
-      if (result.status === "fulfilled" && result.value === null) {
+      if (!current(fetcher.providerId)) return [];
+      if (result.status === "fulfilled" && result.value.kind === "reuse") {
         // Backing off or within minPollIntervalMs: reuse the last reading and log nothing new.
-        return this.lastReading.get(fetcher.providerId)!;
+        const last = this.lastReading.get(fetcher.providerId);
+        return last ? [last] : [];
       }
       let usage: ProviderUsage;
-      if (result.status === "fulfilled" && result.value) {
-        usage = result.value;
+      if (result.status === "fulfilled" && result.value.kind === "read" && result.value.usage) {
+        usage = result.value.usage;
       } else {
         const reason = result.status === "rejected" ? result.reason : undefined;
         this.logger.debug(
@@ -245,11 +304,12 @@ export class ProviderUsageService {
       this.lastReading.set(fetcher.providerId, usage);
       this.lastFetchedAt.set(fetcher.providerId, nowMs);
       if (this.updateBackoff(fetcher.providerId, usage, nowMs)) fresh.push(usage);
-      return usage;
+      return [usage];
     });
 
+    // Loaded above, so recording does not wait: nothing runs between the check and the response.
     try {
-      await this.history.record(fresh, nowMs);
+      this.history.recordLoaded(fresh, nowMs);
     } catch (error) {
       this.logger.warn({ err: error }, "Could not record provider usage history");
     }

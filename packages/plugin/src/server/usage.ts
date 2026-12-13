@@ -65,7 +65,14 @@ export interface UsageAccount {
 }
 
 export const UsageScopeSchema = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("global") }),
+  z.object({
+    kind: z.literal("global"),
+    /**
+     * Providers switched off in the daemon's config. A source never reads a login that belongs
+     * to one of them, and keeps the logins of the others it covers. Older daemons omit it.
+     */
+    switchedOff: z.array(z.string()).optional(),
+  }),
   z.object({
     kind: z.literal("session"),
     provider: z.string(),
@@ -74,6 +81,11 @@ export const UsageScopeSchema = z.discriminatedUnion("kind", [
   }),
 ]);
 export type UsageScope = z.infer<typeof UsageScopeSchema>;
+
+/** Whether a global discovery asks a source to leave these providers' logins alone. */
+export function isSwitchedOff(scope: UsageScope, ...providerIds: string[]): boolean {
+  return scope.kind === "global" && providerIds.some((id) => scope.switchedOff?.includes(id));
+}
 
 export interface UsageSourceRegistration {
   id: string;
