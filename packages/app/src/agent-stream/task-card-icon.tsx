@@ -1,4 +1,5 @@
 import {
+  Activity,
   FileText,
   BookOpen,
   MessageCircleQuestion,
@@ -31,6 +32,7 @@ const icons = {
   messages: withUnistyles(MessagesSquare),
   goal: withUnistyles(Target),
   subagents: withUnistyles(Users),
+  backgroundWork: withUnistyles(Activity),
   plan: withUnistyles(FileText),
   question: withUnistyles(MessageCircleQuestion),
   permission: withUnistyles(ShieldCheck),
