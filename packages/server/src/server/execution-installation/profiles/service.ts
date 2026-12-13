@@ -33,6 +33,7 @@ import {
   ProfileLibraryInvalid,
   ProfileListNotSaved,
   ProfileListUnavailable,
+  ProfileSaveUnfinished,
   projectLibraryToProviders,
 } from "./library.js";
 import {
@@ -191,12 +192,15 @@ export class InstallationProfiles {
   /** The list in memory is newer than `library.json`; the next change or sync pass writes it. */
   private libraryWritePending = false;
   /**
-   * A confirmed list save whose list is only in the pending record. Until it reaches
-   * `library.json`, no new save may run: it would overwrite the record or make it stale.
+   * A list save that could be neither finished nor undone: its list is only in the pending
+   * record. Until it reaches `library.json`, no new save may run: it would overwrite the record
+   * or make it stale.
    */
-  private pendingRecordOutstanding = false;
+  private unfinishedSaveOutstanding = false;
   /** Why the last list write failed, for the refusal. */
   private lastLibraryWriteError = "";
+  /** A list save handles its own failed list write; the log notice is for derived writes. */
+  private listSaveInProgress = false;
   private notices: string[] = [];
   private queue: Promise<void> = Promise.resolve();
 
@@ -244,7 +248,7 @@ export class InstallationProfiles {
     ) {
       this.library = pending.library;
       this.libraryWritePending = true;
-      this.pendingRecordOutstanding = true;
+      this.unfinishedSaveOutstanding = true;
       return;
     }
     this.clearPendingLibraryFile();
@@ -315,11 +319,11 @@ export class InstallationProfiles {
     try {
       this.journal.writeLibrary?.(library);
       this.libraryWritePending = false;
-      this.pendingRecordOutstanding = false;
+      this.unfinishedSaveOutstanding = false;
       this.clearPendingLibraryFile();
     } catch (error) {
       this.lastLibraryWriteError = error instanceof Error ? error.message : String(error);
-      if (!this.libraryWritePending)
+      if (!this.libraryWritePending && !this.listSaveInProgress)
         this.notices.push(
           `The shared profile list could not be written (${error instanceof Error ? error.message : String(error)}). Vorteo serves the list it holds and writes it again on the next profile change or synchronization pass.`,
         );
@@ -328,14 +332,14 @@ export class InstallationProfiles {
   }
 
   /**
-   * Before any write that changes the groups: a confirmed list save still only in its pending
-   * record is first written to `library.json`. If that fails, the new save is refused before it
-   * writes anything, so the record stays the one recoverable copy of the confirmed save.
+   * Before any write that changes the groups: an unfinished list save, whose list is only in its
+   * pending record, is first written to `library.json`. If that fails, the new save is refused
+   * before it writes anything, so the record stays the one copy of that save.
    */
-  private assertConfirmedListDurable(): void {
-    if (!this.pendingRecordOutstanding || !this.library) return;
+  private assertNoUnfinishedSave(): void {
+    if (!this.unfinishedSaveOutstanding || !this.library) return;
     this.writeLibraryFile(this.library);
-    if (this.pendingRecordOutstanding) throw new ProfileListNotSaved(this.lastLibraryWriteError);
+    if (this.unfinishedSaveOutstanding) throw new ProfileListNotSaved(this.lastLibraryWriteError);
   }
 
   /** Logs once, and keeps, what the first migration to the list could not carry over. */
@@ -442,7 +446,7 @@ export class InstallationProfiles {
       throw new ProfileSharingConflict(["revision"]);
     const next = this.validatedProviders(state, input.providers);
     if (!isDeepStrictEqual(state.providers, next.providers)) {
-      this.assertConfirmedListDurable();
+      this.assertNoUnfinishedSave();
       this.commit(next);
     }
     const saved = this.snapshot();
@@ -489,17 +493,21 @@ export class InstallationProfiles {
       !isDeepStrictEqual(state.providers, next.providers) ||
       !isDeepStrictEqual(library, this.library)
     ) {
-      this.assertConfirmedListDurable();
-      // The save goes to a pending file first; library.json keeps the committed list until the
-      // groups are on disk. A failure here changes nothing and reaches the caller.
+      this.assertNoUnfinishedSave();
+      // The pending record first: it decides only the fate of a save nobody was told succeeded.
+      // A failure here changes nothing and reaches the caller.
       this.journal.writePendingLibrary?.({
         version: 1,
         revision: state.revision + 1,
         providers: next.providers,
         library,
       });
-      const previous = this.library;
-      const previousPending = this.libraryWritePending;
+      const undo = {
+        state,
+        next,
+        previous: this.library,
+        previousPending: this.libraryWritePending,
+      };
       // In memory before the commit, so the commit's refresh writes this list to library.json.
       this.library = library;
       this.libraryWritePending = true;
@@ -507,24 +515,83 @@ export class InstallationProfiles {
       // default) bumps the shared revision and re-projects unchanged groups to daemons; accepted
       // because one revision is what makes an older app's concurrent save conflict; to close:
       // give the list its own revision once older apps are retired.
+      // KNOWN-LIMITATION(list-save-needs-list-file): while library.json cannot be written, list
+      // saves are refused and older-app saves still work; accepted because a save answers success
+      // only once both files hold it; to close: nothing short of a writable state folder.
+      this.listSaveInProgress = true;
       try {
         this.commit(next);
-        // Confirmed; while library.json still lacks it, the pending record is its only copy.
-        if (this.libraryWritePending) this.pendingRecordOutstanding = true;
       } catch (error) {
-        // The groups were not saved, so the save did not happen: the committed list stays, in
-        // memory and in library.json, and the pending file goes.
-        if (this.state === state) {
-          this.library = previous;
-          this.libraryWritePending = previousPending;
-          this.clearPendingLibraryFile();
-        }
+        // The groups write threw; it may have landed after its rename. Check, don't assume.
+        this.undoListSave({ ...undo, listWritten: false });
         throw error;
+      } finally {
+        this.listSaveInProgress = false;
+      }
+      // Saved only once library.json holds the list too; otherwise both files go back.
+      if (this.libraryWritePending) {
+        const cause = this.lastLibraryWriteError;
+        this.undoListSave({ ...undo, listWritten: true });
+        throw new ProfileListNotSaved(cause);
       }
     }
     const saved = this.snapshot();
     if (!saved) throw new Error("Missing installation profiles");
     return saved;
+  }
+
+  /**
+   * Puts back a list save that is not confirmed: the list, then the groups, then the pending
+   * record. The groups are put back at the same revision; nothing outside this synchronous save
+   * saw the new one. If they cannot be put back, the save is unfinished: its pending record stays
+   * and later saves wait until its list is written.
+   */
+  private undoListSave(input: {
+    state: ProfileSharingState;
+    next: ProfileSharingState;
+    previous: ProfileLibrary | null;
+    previousPending: boolean;
+    listWritten: boolean;
+  }): void {
+    const { state, next, previous, previousPending, listWritten } = input;
+    if (listWritten && previous) {
+      try {
+        this.journal.writeLibrary?.(previous);
+      } catch {
+        // library.json still holds the previous list, or cannot be written at all.
+      }
+    }
+    if (listWritten || this.groupsMayHaveLanded(next)) {
+      try {
+        this.journal.write(state);
+      } catch {
+        // Memory mirrors the files: the groups on disk are this save's.
+        this.state = next;
+        this.libraryWritePending = true;
+        this.unfinishedSaveOutstanding = true;
+        throw new ProfileSaveUnfinished(
+          this.lastLibraryWriteError || "the groups could not be put back",
+        );
+      }
+    }
+    this.state = state;
+    this.library = previous;
+    this.libraryWritePending = previousPending;
+    this.clearPendingLibraryFile();
+  }
+
+  /** Whether a groups write that threw reached state.json anyway (read back; unknown counts). */
+  private groupsMayHaveLanded(next: ProfileSharingState): boolean {
+    try {
+      const stored = this.journal.read();
+      return (
+        stored !== null &&
+        stored.revision === next.revision &&
+        isDeepStrictEqual(stored.providers, next.providers)
+      );
+    } catch {
+      return true;
+    }
   }
 
   private validatedProviders(
@@ -671,7 +738,7 @@ export class InstallationProfiles {
     if (this.libraryWritePending && this.library) this.writeLibraryFile(this.library);
     // Starter profiles and consolidation change the groups; they wait while a confirmed list
     // save is only in its pending record. Environment refreshes do not change the groups.
-    const groupsMayChange = !this.pendingRecordOutstanding;
+    const groupsMayChange = !this.unfinishedSaveOutstanding;
     const observations = await Promise.allSettled(
       this.environments.map((environment) => environment.read()),
     );

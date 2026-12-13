@@ -38,17 +38,31 @@ export class ProfileListUnavailable extends Error {
 }
 
 /**
- * An earlier list save was confirmed, but its list is still only in the pending record because
- * `library.json` could not be written. A new save would overwrite that record or make it stale,
- * so it is refused until the list is on disk. Saving again later can succeed.
+ * A list save was refused because its list could not be written to `library.json` (or an earlier
+ * unfinished save still waits for it). The groups were put back, so nothing changed. Saving again
+ * once the coordinator can write its state folder can succeed.
  */
 export class ProfileListNotSaved extends Error {
   readonly code = "profile_list_not_saved";
   constructor(cause: string) {
     super(
-      `The last profile save is not fully on disk yet (${cause}). Nothing was saved. Free some space or fix the coordinator's state folder, then save again.`,
+      `The profile list could not be written (${cause}). Nothing was saved. Free some space or fix the coordinator's state folder, then save again.`,
     );
     this.name = "ProfileListNotSaved";
+  }
+}
+
+/**
+ * A list save could neither be finished nor undone: its groups may be on disk while its list is
+ * only in the pending record. It may still apply once the state folder can be written.
+ */
+export class ProfileSaveUnfinished extends Error {
+  readonly code = "profile_save_unfinished";
+  constructor(cause: string) {
+    super(
+      `Vorteo could not finish this save or undo it (${cause}). It may still apply once the state folder can be written. Reload before editing again.`,
+    );
+    this.name = "ProfileSaveUnfinished";
   }
 }
 

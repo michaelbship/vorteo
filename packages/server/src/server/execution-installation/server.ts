@@ -118,6 +118,7 @@ import {
   ProfileLibraryInvalid,
   ProfileListNotSaved,
   ProfileListUnavailable,
+  ProfileSaveUnfinished,
 } from "./profiles/library.js";
 import { ProviderPreferencesValidationError } from "../agent/provider-preferences/validation.js";
 import type { InstallationProfiles } from "./profiles/service.js";
@@ -585,7 +586,7 @@ function refusedSaveBody(
   if (error instanceof InstallationSettingsInvalidUpdate)
     return { status: 400, body: { error: error.message, reason: error.reason } };
   // Saving again can succeed once the coordinator can write its state folder.
-  if (error instanceof ProfileListNotSaved)
+  if (error instanceof ProfileListNotSaved || error instanceof ProfileSaveUnfinished)
     return { status: 503, body: { error: error.message, code: error.code } };
   return null;
 }
