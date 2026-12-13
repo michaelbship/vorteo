@@ -22,13 +22,13 @@ import type { ProviderSnapshotEntry } from "../../agent/agent-sdk-types.js";
 import { ProviderUsageService } from "../../../services/quota-fetcher/service.js";
 import type { ProviderQuotaObservationService } from "../../../services/quota-fetcher/governor-service.js";
 import { expandProviderSnapshot } from "@getpaseo/protocol/provider-snapshot-codec";
-import { MutableDaemonConfigSchema } from "@getpaseo/protocol/messages";
+import { MutableDaemonConfigSchema, type ProviderUsage } from "@getpaseo/protocol/messages";
 import { previewAutomaticPrimary } from "../../system-project/launch-selection.js";
 
 type SnapshotChangeHandler = (transition: ProviderSnapshotTransition) => void;
 
 interface MakeOptions {
-  usage?: Pick<ProviderUsageService, "listUsage">;
+  usage?: Partial<Pick<ProviderUsageService, "listUsage" | "withoutSwitchedOff">>;
   hostSignedIn?: (providerId: string) => Promise<boolean | undefined>;
   quota?: Pick<ProviderQuotaObservationService, "read">;
   reset?: ProviderResetService;
@@ -86,7 +86,10 @@ function makeSubsystem(options: MakeOptions = {}) {
     host,
     providerSnapshotManager,
     hostSignedIn: options.hostSignedIn,
-    providerUsageService: createStub<ProviderUsageService>(options.usage ?? {}),
+    providerUsageService: createStub<ProviderUsageService>({
+      withoutSwitchedOff: (providers: readonly ProviderUsage[]) => [...providers],
+      ...options.usage,
+    }),
     providerQuotaObservationService: options.quota,
     providerResetService: options.reset,
     logger: pino({ level: "silent" }),
@@ -731,6 +734,83 @@ describe("ProviderCatalogSession", () => {
     expect(refreshSettingsSnapshot).toHaveBeenCalledExactlyOnceWith({
       providers: [blocked.providerId],
     });
+  });
+
+  it("leaves out a provider switched off while a Host access check is pending", async () => {
+    const start = Date.now();
+    const blocked: ProviderUsage = {
+      providerId: "claude-account-example",
+      displayName: "Claude",
+      status: "unavailable",
+      planLabel: null,
+      windows: [],
+      credentialsMissing: true,
+    };
+    const cursor: ProviderUsage = {
+      providerId: "cursor",
+      displayName: "Cursor",
+      status: "available",
+      planLabel: null,
+      windows: [],
+    };
+    const snapshot = createProviderSnapshot([
+      {
+        provider: blocked.providerId,
+        status: "error",
+        enabled: true,
+        hostCredentialUnavailable: true,
+        hostGrantExpiresAt: start + 600_000,
+        error: "Host access error",
+      },
+    ]);
+    let providers: Record<string, { enabled?: boolean }> = {};
+    const usage = new ProviderUsageService({
+      logger: pino({ level: "silent" }),
+      historyFile: null,
+      getProviderConfigs: () => providers,
+      fetchers: [blocked, cursor].map((reading) => ({
+        providerId: reading.providerId,
+        displayName: reading.displayName,
+        fetchUsage: async () => reading,
+      })),
+    });
+    let finishCheck: (signedIn: boolean | undefined) => void = () => {};
+    const hostSignedIn = vi.fn(
+      () =>
+        new Promise<boolean | undefined>((resolve) => {
+          finishCheck = resolve;
+        }),
+    );
+    const previews: string[][] = [];
+    const { subsystem, emitted } = makeSubsystem({
+      hostSignedIn,
+      snapshot: { getCachedGlobalSnapshot: () => snapshot },
+      usage: {
+        listUsage: (options) => usage.listUsage(options),
+        withoutSwitchedOff: (list) => usage.withoutSwitchedOff(list),
+      },
+      host: {
+        previewAutomaticPrimary: async (list) => {
+          previews.push(list.map((provider) => provider.providerId));
+          return null;
+        },
+      },
+    });
+
+    const reply = subsystem.handleProviderUsageListRequest({
+      type: "provider.usage.list.request",
+      requestId: "switch-during-check",
+    });
+    await vi.waitFor(() => expect(hostSignedIn).toHaveBeenCalledOnce());
+    providers = { cursor: { enabled: false } };
+    finishCheck(true);
+    await reply;
+
+    const response = findByType(emitted, "provider.usage.list.response");
+    expect(response?.payload.providers.map((provider) => provider.providerId)).toEqual([
+      blocked.providerId,
+    ]);
+    expect(previews.at(-1)).toEqual([blocked.providerId]);
   });
 
   it("rechecks sign-out after an overlapping forced usage refresh", async () => {

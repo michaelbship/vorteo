@@ -100,9 +100,12 @@ function familyOnlyAccountWindow(
     families.add(family);
     if (window.remainingPct > 0) return window;
   }
-  const unknownFamily = usage?.windows.some(
-    (window) => window.claudeModelFamily && !families.has(window.claudeModelFamily),
-  );
+  // A reading from a limit message names only the family that stopped; the others are unknown.
+  const unknownFamily =
+    isLimitObservation(usage) ||
+    usage?.windows.some(
+      (window) => window.claudeModelFamily && !families.has(window.claudeModelFamily),
+    );
   return unknownFamily ? null : (windows[0] ?? null);
 }
 
@@ -233,7 +236,8 @@ export function quotaReading(
   const statusLabel = readingStatus(view, usage, window, now);
   const remaining = window?.remainingPct ?? null;
   const prepaidLabel = prepaidBalanceLabel(usage, remaining);
-  const observed = window !== null && isLimitObservation(usage);
+  // A family's stop shown only as a model note still names its source.
+  const observed = (window !== null || limits.modelLimits.length > 0) && isLimitObservation(usage);
   return {
     prepaidLabel,
     observed,

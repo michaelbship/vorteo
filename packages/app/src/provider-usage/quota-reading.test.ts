@@ -5,6 +5,7 @@ import {
   limitingWindow,
   nextReset,
   resetDescription,
+  withModelNote,
 } from "./quota-reading";
 import { retainLastKnownUsage } from "./usage-cache";
 import { providerUsageView } from "./usage-view";
@@ -330,6 +331,43 @@ it("shows a limit-message window as an ordinary reading and marks its source", (
   const observed = reading(observedUsage);
   expect(observed).toMatchObject({ remaining: 0, statusLabel: null, observed: true });
   expect(resetDescription(observed.usage, observed.window!)).toBe("Weekly resets in 9h");
+});
+
+it("keeps a limit message for one Claude family to that family", () => {
+  vi.useFakeTimers({ now: 0 });
+  const fableStop = {
+    ...payload.providers[0],
+    providerId: "claude-setup",
+    status: "available" as const,
+    windows: [
+      {
+        id: "weekly",
+        label: "Weekly",
+        remainingPct: 0,
+        resetsAt: new Date(9 * HOUR).toISOString(),
+        claudeModelFamily: "fable" as const,
+      },
+    ],
+    details: [
+      { id: "claude-setup-token", label: "Subscription", value: "Setup-token connection." },
+      { id: "claude-limit-observation", label: "Source", value: "From last limit message" },
+    ],
+  };
+  const stopView: ProviderUsageView = {
+    ...view,
+    payload: { ...payload, providers: [fableStop] },
+  };
+  const account = quotaReading(stopView, "claude-setup", 1);
+  expect(account).toMatchObject({ window: null, remaining: null, observed: true });
+  expect(withModelNote(account, null)).toBe("Fable out · back in 9h");
+  expect(quotaReading(stopView, "claude-setup", 1, { model: "claude-fable-5-2" })).toMatchObject({
+    remaining: 0,
+    observed: true,
+  });
+  expect(quotaReading(stopView, "claude-setup", 1, { model: "claude-opus-5-5" })).toMatchObject({
+    window: null,
+    remaining: null,
+  });
 });
 
 describe("per-model Claude limits", () => {

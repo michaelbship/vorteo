@@ -113,6 +113,17 @@ export class ProviderUsageService {
     );
   }
 
+  /**
+   * Drops readings of providers switched off now, recording any switch change as a read does.
+   * A caller that awaits after `listUsage` runs this immediately before sending the list.
+   */
+  withoutSwitchedOff(providers: readonly ProviderUsage[]): ProviderUsage[] {
+    if (!this.getProviderConfigs) return [...providers];
+    this.forgetSwitchedProviders();
+    const switchedOff = this.providersSwitchedOff();
+    return providers.filter((provider) => !switchedOff.has(provider.providerId));
+  }
+
   invalidate(providerId?: string): void {
     this.generation += 1;
     this.cached = null;
