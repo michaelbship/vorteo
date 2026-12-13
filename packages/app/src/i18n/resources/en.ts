@@ -2727,7 +2727,6 @@ export const en = {
       failed: "Failed",
       canceled: "Canceled",
     },
-    archiveFinishedRetry: "Retry ({{failed}}/{{total}})",
   },
   panels: {
     draft: {

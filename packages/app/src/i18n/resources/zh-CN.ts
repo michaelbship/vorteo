@@ -2191,7 +2191,6 @@ export const zhCN: TranslationResources = {
     archiveAction: "归档 {{label}}",
     archiveTooltip: "归档 subagent",
     archiveFinishedAction: "清理已完成项",
-    archiveFinishedRetry: "重试 ({{failed}}/{{total}})",
   },
   panels: {
     draft: {

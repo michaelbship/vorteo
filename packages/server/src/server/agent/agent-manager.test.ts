@@ -11773,7 +11773,7 @@ test("bulk archive rechecks a managed worker that failed after the client saw it
   // The client confirmed the previously idle worker before it received the failure update.
   await expect(
     manager.archiveAgent(worker.id, { parent, workerServerId: parent.serverId }),
-  ).resolves.toBeNull();
+  ).resolves.toEqual({ refused: "failed" });
   expect(manager.getAgent(worker.id)?.lifecycle).toBe("error");
   const stored = await storage.get(worker.id);
   expect(stored?.id).toBe(worker.id);
@@ -11825,15 +11825,16 @@ test("Clear finished's archive takes a worker released for sitting idle, not one
   // The idle release closes the session and saves the worker as `closed`. It is still finished.
   await manager.closeAgent(released.id);
   expect((await storage.get(released.id))?.lastStatus).toBe("closed");
-  await expect(manager.archiveAgent(released.id, guarded)).resolves.toEqual({
-    archivedAt: expect.any(String),
-  });
+  const archived = await manager.archiveAgent(released.id, guarded);
+  expect(archived).toEqual({ archivedAt: expect.any(String) });
+  // Asked again (a second client, or a retry), an archived worker is reported as archived.
+  await expect(manager.archiveAgent(released.id, guarded)).resolves.toEqual(archived);
 
   // A worker that failed and was then released keeps its error, so Clear leaves it.
   await expect(manager.runAgent(failed.id, "Try")).rejects.toThrow("Broke");
   await manager.closeAgent(failed.id);
   expect(await storage.get(failed.id)).toMatchObject({ lastStatus: "closed", lastError: "Broke" });
-  await expect(manager.archiveAgent(failed.id, guarded)).resolves.toBeNull();
+  await expect(manager.archiveAgent(failed.id, guarded)).resolves.toEqual({ refused: "failed" });
   expect((await storage.get(failed.id))?.archivedAt ?? null).toBeNull();
 });
 
@@ -11878,7 +11879,9 @@ test("Clear finished's archive keeps a released builder while its reviewer is st
   // The builder ended its turn to wait for its reviewer, and the idle release closed it.
   await manager.closeAgent(builder.id);
 
-  await expect(manager.archiveAgent(builder.id, guarded)).resolves.toBeNull();
+  await expect(manager.archiveAgent(builder.id, guarded)).resolves.toEqual({
+    refused: "subagents",
+  });
   expect(manager.getAgent(reviewer.id)?.lifecycle).toBe("running");
   expect((await storage.get(builder.id))?.archivedAt ?? null).toBeNull();
 
@@ -11896,6 +11899,8 @@ test("Clear finished's archive keeps a released builder while its reviewer is st
 // Each worker was released for sitting idle (`closed`) after its hold was recorded.
 test.each<{
   clause: string;
+  /** Commit 2's reason for the refusal, as the result line reports it. */
+  refused: "needs_you" | "waiting" | "subagents";
   below?: boolean;
   /** Recorded on the saved worker after its release, as a restart restores it. */
   afterRelease?: boolean;
@@ -11903,6 +11908,7 @@ test.each<{
 }>([
   {
     clause: "no async question waiting for an answer",
+    refused: "needs_you",
     afterRelease: true,
     hold: async (_manager, storage, agentId) => {
       const record = (await storage.get(agentId))!;
@@ -11928,6 +11934,7 @@ test.each<{
   },
   {
     clause: "no open question in the question box",
+    refused: "needs_you",
     hold: async (manager, _storage, agentId) => {
       await manager.mutateQuestions(agentId, {
         operation: "ask",
@@ -11940,6 +11947,7 @@ test.each<{
   },
   {
     clause: "nothing on record that will wake it",
+    refused: "waiting",
     hold: async (manager, _storage, agentId) => {
       await manager.mutateChecklist(agentId, {
         operation: "create",
@@ -11951,6 +11959,7 @@ test.each<{
   },
   {
     clause: "every worker below finished",
+    refused: "subagents",
     below: true,
     hold: async (manager, _storage, agentId) => {
       await manager.mutateQuestions(agentId, {
@@ -11963,7 +11972,7 @@ test.each<{
     },
   },
 ])("Clear finished's archive refuses a released worker: $clause", async (row) => {
-  const { below, afterRelease, hold } = row;
+  const { below, afterRelease, hold, refused } = row;
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-clear-rule-"));
   const storage = new AgentStorage(join(workdir, "agents"), logger);
   const manager = new AgentManager({
@@ -11994,7 +12003,7 @@ test.each<{
 
   await expect(
     manager.archiveAgent(worker.id, { parent, workerServerId: parent.serverId }),
-  ).resolves.toBeNull();
+  ).resolves.toEqual({ refused });
   expect((await storage.get(worker.id))?.archivedAt ?? null).toBeNull();
   expect((await storage.get(held.id))?.archivedAt ?? null).toBeNull();
 });

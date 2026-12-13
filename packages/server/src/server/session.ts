@@ -155,6 +155,22 @@ import type { DaemonConfigStore } from "./daemon-config-store.js";
 import { releaseWorkspaceServicePortPlan } from "./workspace-service-port-registry.js";
 import { getErrorMessage, getErrorMessageOr } from "@getpaseo/protocol/error-utils";
 import { getAgentStatusPriority } from "@getpaseo/protocol/agent-state-bucket";
+import {
+  archiveWorkerRefusalCode,
+  type ArchiveWorkerRefusal,
+} from "@getpaseo/protocol/archive-worker-refusal";
+
+/** Why Clear finished left a worker, in words a client can show as they are. */
+const ARCHIVE_WORKER_REFUSAL_MESSAGES: Record<ArchiveWorkerRefusal, string> = {
+  not_finished: "This worker is no longer eligible for Clear finished.",
+  needs_you: "Not archived: this worker is waiting for you to answer.",
+  working: "Not archived: this worker started working again.",
+  failed: "Not archived: this worker failed. Archive it once you have seen what happened.",
+  waiting: "Not archived: this worker is waiting on something that will wake it.",
+  subagents: "Not archived: a subagent it started has not finished.",
+  moved: "Not archived: this worker no longer belongs to this thread.",
+  gone: "Not archived: this worker no longer exists.",
+};
 import { getParentAgentIdFromLabels } from "@getpaseo/protocol/agent-labels";
 import type { WorkspaceGitRuntimeSnapshot, WorkspaceGitService } from "./workspace-git-service.js";
 import type { ProjectUpdate } from "./workspace-reconciliation-service.js";
@@ -4570,14 +4586,14 @@ export class Session {
           workerServerId: this.serverId ?? "",
         })
       : await this.archiveAgentForClose(agentId);
-    if (!result) {
+    if ("refused" in result) {
       this.emit({
         type: "rpc_error",
         payload: {
           requestId,
           requestType: "archive_agent_request",
-          code: "archive_worker_not_finished",
-          error: "This worker is no longer eligible for Clear finished.",
+          code: archiveWorkerRefusalCode(result.refused),
+          error: ARCHIVE_WORKER_REFUSAL_MESSAGES[result.refused],
         },
       });
       return;

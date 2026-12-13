@@ -9,6 +9,7 @@ import {
   groupSubagentRows,
   pageSubagentRows,
   resolveRowLabel,
+  showsSubagentsGroup,
 } from "./track-presentation";
 // From the controller's module, where Clear finished has always taken its rule from.
 import { isClearableSubagent } from "./archive-finished";
@@ -149,6 +150,15 @@ describe("Clear finished counts the finished group", () => {
     expect(ids(groups.finished)).toEqual(["idle", "released", "native-completed"]);
     // The badge, the fold, the button and the confirmation all read this one group.
     expect(ids(rows.filter(isClearableSubagent))).toEqual(ids(groups.finished));
+  });
+});
+
+describe("showsSubagentsGroup", () => {
+  it("keeps the managed card for the last Clear's result after its workers left", () => {
+    const empty = { rowCount: 0, clearing: false };
+    expect(showsSubagentsGroup({ kind: "paseo", ...empty, hasResult: true })).toBe(true);
+    expect(showsSubagentsGroup({ kind: "paseo", ...empty, hasResult: false })).toBe(false);
+    expect(showsSubagentsGroup({ kind: "provider", ...empty, hasResult: true })).toBe(false);
   });
 });
 

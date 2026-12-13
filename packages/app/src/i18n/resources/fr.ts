@@ -2179,7 +2179,6 @@ export const fr: TranslationResources = {
     archiveAction: "Archiver {{label}}",
     archiveTooltip: "Archiver le sous-agent",
     archiveFinishedAction: "Archiver les sous-agents terminés",
-    archiveFinishedRetry: "Réessayer ({{failed}}/{{total}})",
   },
   panels: {
     draft: {

@@ -2,12 +2,13 @@ import type { AgentAddress } from "@getpaseo/protocol/addresses";
 import { getParentAddressFromLabels, hasOpenAgentTab } from "@getpaseo/protocol/agent-labels";
 import { countOpenQuestions, hasRecordedWait } from "@getpaseo/protocol/worker-finish";
 import { useEffect, useMemo } from "react";
-import { usePendingArchiveAgentKeys } from "@/hooks/use-archive-agent";
+import { toArchiveKey, usePendingArchiveAgentKeys } from "@/hooks/use-archive-agent";
 import equal from "fast-deep-equal";
 import { useStoreWithEqualityFn } from "zustand/traditional";
 import { useSessionStore, type Agent } from "@/stores/session-store";
 import { refreshProviderSubagents, useProviderSubagentStore } from "./provider-store";
 import { managedWorkerGroup, type ManagedWorkerFacts } from "./row-group";
+import type { ManagedSubagentLookup } from "./archive-finished";
 import type { AgentProfile, ProviderSubagentDescriptorPayload } from "@getpaseo/protocol/messages";
 import { presetNickname } from "@/agent-profiles/nickname";
 import { useAgentProfiles } from "@/agent-profiles/internal/use-agent-profiles";
@@ -166,6 +167,28 @@ export function hostLacksFinishRule(state: SessionStoreSnapshot, serverId: strin
 
 function finishRuleMark(state: SessionStoreSnapshot, serverId: string) {
   return hostLacksFinishRule(state, serverId) ? { mainFinishRule: true } : {};
+}
+
+/**
+ * Clear finished's view of one worker in the store now. A local archive time counts as confirmed
+ * only when no individual archive of that thread is still pending: that archive writes the time
+ * before its host answers and takes it back if the host refuses, so until then the worker is
+ * treated as unsettled ("missing") and its host is asked.
+ */
+export function selectManagedSubagentLookup(
+  state: SessionStoreSnapshot,
+  address: AgentAddress,
+  parent: AgentAddress,
+  pendingArchive: Readonly<Record<string, unknown>>,
+): ManagedSubagentLookup {
+  const agent = state.sessions[address.serverId]?.agents.get(address.agentId);
+  if (!agent) return "missing";
+  if (agent.archivedAt) {
+    return pendingArchive[toArchiveKey(address)] ? "missing" : "archived";
+  }
+  const current = getParentAddressFromLabels(agent.labels, address.serverId);
+  if (current?.serverId !== parent.serverId || current.agentId !== parent.agentId) return "moved";
+  return selectManagedWorkerFacts(state, agent);
 }
 
 /** A managed worker's facts for Clear finished's rule, read from the store now. */

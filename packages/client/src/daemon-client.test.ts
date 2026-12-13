@@ -204,7 +204,7 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-test("guarded worker archive sends the parent and treats an ineligible reply as a skip", async () => {
+test("guarded worker archive sends the parent and returns the daemon's refusal reason", async () => {
   const mock = createMockTransport();
   const client = new DaemonClient({
     url: "ws://test",
@@ -232,12 +232,15 @@ test("guarded worker archive sends the parent and treats an ineligible reply as 
       payload: {
         requestId: request.requestId,
         requestType: "archive_agent_request",
-        code: "archive_worker_not_finished",
-        error: "This worker is no longer eligible for Clear finished.",
+        code: "archive_worker_failed",
+        error: "Not archived: this worker failed.",
       },
     }),
   );
-  await expect(archiving).resolves.toBeNull();
+  await expect(archiving).resolves.toEqual({
+    refused: "failed",
+    message: "Not archived: this worker failed.",
+  });
 });
 
 test("traces WebSocket frames, message types, and JSON parse duration", async () => {

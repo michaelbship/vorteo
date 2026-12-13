@@ -235,3 +235,17 @@ function formatTrackCost(usage: AgentUsage): string | null {
   }
   return null;
 }
+
+/**
+ * Whether a subagents group shows: it has rows, a Clear is running, or the managed card holds the
+ * last Clear's result line. That line stays until it is dismissed, Clear runs again or the thread
+ * is left, even when the workers it names have all left the card.
+ */
+export function showsSubagentsGroup(input: {
+  kind: SubagentRow["kind"];
+  rowCount: number;
+  clearing: boolean;
+  hasResult: boolean;
+}): boolean {
+  return input.rowCount > 0 || input.clearing || (input.kind === "paseo" && input.hasResult);
+}

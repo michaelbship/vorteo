@@ -95,6 +95,7 @@ import {
   PARENT_AGENT_ID_LABEL,
 } from "@getpaseo/protocol/agent-labels";
 import type { AgentAddress } from "@getpaseo/protocol/addresses";
+import type { ArchiveWorkerRefusal } from "@getpaseo/protocol/archive-worker-refusal";
 import type { Logger } from "pino";
 import {
   evaluateQuotaReserve,
@@ -1210,6 +1211,9 @@ export interface RetiredInternalAgent {
   record: ArchivedStoredAgentRecord;
   lastMessage: string | null;
 }
+
+/** Clear finished's archive answer: archived (or already archived), or why it was left alone. */
+export type GuardedWorkerArchiveResult = { archivedAt: string } | { refused: ArchiveWorkerRefusal };
 
 export class AgentManager {
   private creatorWatchProbe?: (creatorAgentId: string, childAgentId: string) => boolean;
@@ -6207,11 +6211,11 @@ export class AgentManager {
   async archiveAgent(
     agentId: string,
     worker: { parent: AgentAddress; workerServerId: string },
-  ): Promise<{ archivedAt: string } | null>;
+  ): Promise<GuardedWorkerArchiveResult>;
   async archiveAgent(
     agentId: string,
     worker?: { parent: AgentAddress; workerServerId: string },
-  ): Promise<{ archivedAt: string } | null> {
+  ): Promise<{ archivedAt: string } | GuardedWorkerArchiveResult> {
     if (worker) return this.archiveFinishedWorker(agentId, worker.parent, worker.workerServerId);
     const agent = this.requireAgent(agentId);
     if (agent.workspaceId) await this.assertThreadArchive(agent.workspaceId, agentId);
@@ -6223,29 +6227,27 @@ export class AgentManager {
     agentId: string,
     expectedParent: AgentAddress,
     workerServerId: string,
-  ): Promise<{ archivedAt: string } | null> {
+  ): Promise<GuardedWorkerArchiveResult> {
     return this.runLifecycleMutation(agentId, async () => {
       const live = this.agents.get(agentId);
       const stored = live
         ? this.registry?.getLoadedRecord(agentId)
         : await this.requireRegistry().get(agentId);
       const current = live ?? stored;
-      if (!current) return null;
-
+      if (!current) return { refused: "gone" };
+      // Already archived, by another client or with its parent: what Clear asked for is true.
+      if (stored?.archivedAt) return { archivedAt: stored.archivedAt };
+      if (current.internal) return { refused: "not_finished" };
       const parent = getParentAddressFromLabels(current.labels, workerServerId);
-      if (
-        current.internal ||
-        stored?.archivedAt ||
-        parent?.agentId !== expectedParent.agentId ||
-        parent.serverId !== expectedParent.serverId ||
-        !this.isFinishedWorker(agentId, live, stored)
-      ) {
-        return null;
-      }
+      if (parent?.agentId !== expectedParent.agentId || parent.serverId !== expectedParent.serverId)
+        return { refused: "moved" };
+      const refusal = this.finishedWorkerRefusal(agentId, live, stored);
+      if (refusal) return { refused: refusal };
       // The archive takes the workers below, so it waits until they are finished too, and the
       // worker itself is checked again after that read.
-      if (await this.hasUnfinishedWorkerBelow(agentId, current)) return null;
-      if (!this.isFinishedWorker(agentId, this.agents.get(agentId), stored)) return null;
+      if (await this.hasUnfinishedWorkerBelow(agentId, current)) return { refused: "subagents" };
+      const again = this.finishedWorkerRefusal(agentId, this.agents.get(agentId), stored);
+      if (again) return { refused: again };
 
       // Hold run admission across queue persistence and archive. This path never cancels a turn.
       this.automaticCloses.set(agentId, "archive");
@@ -6274,7 +6276,19 @@ export class AgentManager {
     live: LiveManagedAgent | undefined,
     stored: StoredAgentRecord | null | undefined,
   ): boolean {
-    return workerHold(this.workerFinishFacts(agentId, live, stored)) === null;
+    return this.finishedWorkerRefusal(agentId, live, stored) === null;
+  }
+
+  /** Why a worker is not finished by the rule above, or null when it is. */
+  private finishedWorkerRefusal(
+    agentId: string,
+    live: LiveManagedAgent | undefined,
+    stored: StoredAgentRecord | null | undefined,
+  ): ArchiveWorkerRefusal | null {
+    const hold = workerHold(this.workerFinishFacts(agentId, live, stored));
+    // A close or release in progress settles first; Clear can ask again afterwards.
+    if (hold === "working" && this.automaticCloses.has(agentId)) return "not_finished";
+    return hold;
   }
 
   /** A worker's facts for the shared rule: its live session when loaded, else its saved record. */

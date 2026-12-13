@@ -1,9 +1,11 @@
-import { getParentAddressFromLabels } from "@getpaseo/protocol/agent-labels";
 import { useEffect, useMemo, useSyncExternalStore } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { applyArchivedAgentCloseResults, setAgentArchiving } from "@/hooks/use-archive-agent";
-import { useHostRuntimeIsConnected } from "@/runtime/host-runtime";
+import { agentHistoryQueryKey, allAgentHistoryQueryRootKey } from "@/hooks/agent-history-query-key";
+import { applyArchivedAgentCloseResults, readPendingState } from "@/hooks/use-archive-agent";
+import { getHostRuntimeStore, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
+import { normalizeAgentSnapshot } from "@/utils/agent-snapshots";
+import { toErrorMessage } from "@/utils/error-messages";
 import {
   clearArchiveMutationFn,
   createArchiveFinishedSubagents,
@@ -11,9 +13,9 @@ import {
   type ArchiveFinishedSubagents,
 } from "./archive-finished";
 import { useProviderSubagentStore } from "./provider-store";
-import { selectManagedWorkerFacts, type SubagentRow } from "./select";
+import { selectManagedSubagentLookup, type SubagentRow } from "./select";
 
-export type { ArchiveFinishedStatus } from "./archive-finished";
+export type { ArchiveFinishedResult, ArchiveFinishedStatus } from "./archive-finished";
 
 export interface UseArchiveFinishedSubagentsInput {
   serverId: string;
@@ -25,6 +27,7 @@ export interface ArchiveFinishedSubagentsCapability extends ArchiveFinishedState
   archiveFinished: ArchiveFinishedSubagents["archiveFinished"];
   /** The host's handshake is in, so it is known which archive Clear may use. */
   ready: boolean;
+  dismissResult: ArchiveFinishedSubagents["dismissResult"];
 }
 
 export function useArchiveFinishedSubagents({
@@ -50,34 +53,48 @@ export function useArchiveFinishedSubagents({
   const archiveFinished = useMemo<ArchiveFinishedSubagents>(
     () =>
       createArchiveFinishedSubagents([], {
-        parentAgentId,
-        getManagedSubagent: (address) => {
-          const state = useSessionStore.getState();
-          const agent = state.sessions[address.serverId]?.agents.get(address.agentId);
-          if (!agent) return undefined;
-          const parent = getParentAddressFromLabels(agent.labels, address.serverId);
-          if (parent?.serverId !== serverId || parent.agentId !== parentAgentId) return undefined;
-          return {
-            ...agent,
-            ...selectManagedWorkerFacts(state, agent),
-            parentAgentId: parent.agentId,
-          };
-        },
+        getManagedSubagent: (address) =>
+          selectManagedSubagentLookup(
+            useSessionStore.getState(),
+            address,
+            { serverId, agentId: parentAgentId },
+            readPendingState(queryClient),
+          ),
         archiveManagedSubagent: async (address, { guarded }) => {
-          const pending = { ...address, queryClient };
-          setAgentArchiving({ ...pending, isArchiving: true });
-          try {
-            const result = await clearArchive({ ...address, guarded });
-            if (!result) return false;
-            applyArchivedAgentCloseResults({
-              queryClient,
-              serverId: address.serverId,
-              results: [{ agentId: address.agentId, archivedAt: result.archivedAt }],
-            });
-          } finally {
-            setAgentArchiving({ ...pending, isArchiving: false });
+          // The row stays where it is until the host has archived the worker.
+          const result = await clearArchive({ ...address, guarded });
+          if ("refused" in result) return { refused: result.refused };
+          // Each archive reaches the store at once; the lists refresh once per host after Clear.
+          applyArchivedAgentCloseResults({
+            queryClient,
+            serverId: address.serverId,
+            results: [{ agentId: address.agentId, archivedAt: result.archivedAt }],
+            invalidateQueries: false,
+          });
+          return { archived: true };
+        },
+        refreshManagedSubagent: async (address) => {
+          const client = useSessionStore.getState().sessions[address.serverId]?.client;
+          if (!client) throw new Error("this app lost its connection");
+          const snapshot = (await client.fetchAgent(address.agentId))?.agent;
+          const agent = snapshot ? normalizeAgentSnapshot(snapshot, address.serverId) : undefined;
+          // No such thread on its host: the row goes. Otherwise the card takes the host's copy.
+          getHostRuntimeStore().restoreAgentSnapshot(address.serverId, address.agentId, agent);
+          return Boolean(agent && !agent.archivedAt);
+        },
+        onArchivedOn: (serverIds) => {
+          for (const workerServerId of serverIds) {
+            for (const queryKey of [
+              ["sidebarAgentsList", workerServerId],
+              ["allAgents", workerServerId],
+              agentHistoryQueryKey(workerServerId),
+              allAgentHistoryQueryRootKey(),
+            ]) {
+              void queryClient.invalidateQueries({ queryKey });
+            }
           }
         },
+        describeError: toErrorMessage,
         dismissProviderSubagents: (ids) => {
           useProviderSubagentStore.getState().hideFromTrack(serverId, parentAgentId, ids);
         },
@@ -95,5 +112,10 @@ export function useArchiveFinishedSubagents({
   }, [archiveFinished, rows]);
 
   const ready = useHostRuntimeIsConnected(serverId);
-  return { ...state, archiveFinished: archiveFinished.archiveFinished, ready };
+  return {
+    ...state,
+    archiveFinished: archiveFinished.archiveFinished,
+    dismissResult: archiveFinished.dismissResult,
+    ready,
+  };
 }

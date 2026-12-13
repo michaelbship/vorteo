@@ -4,6 +4,7 @@ import {
   countActiveManagedSubagents,
   isActiveSubagent,
   createSubagentsForParentSelector,
+  selectManagedSubagentLookup,
   selectProviderSubagentsForParent,
   selectSubagentsForParent,
 } from "./select";
@@ -736,9 +737,8 @@ describe("Clear finished's rule", () => {
       EMPTY_PENDING_ARCHIVE_IDS,
     );
     const clear = createArchiveFinishedSubagents(select(useSessionStore.getState()), {
-      parentAgentId: "parent",
-      getManagedSubagent: () => undefined,
-      archiveManagedSubagent: async () => {},
+      getManagedSubagent: () => "missing",
+      archiveManagedSubagent: async () => ({ archived: true }),
       dismissProviderSubagents: () => {},
     });
     // Main's rule: a turn that ended counts, a failed one included.
@@ -747,6 +747,25 @@ describe("Clear finished's rule", () => {
     setHost();
     clear.setRows(select(useSessionStore.getState()));
     expect(clear.getState().eligibleCount).toBe(0);
+  });
+});
+
+describe("selectManagedSubagentLookup", () => {
+  it("does not take an archive time as confirmed while that archive is still pending", () => {
+    const archivedAt = new Date("2026-03-08T11:00:00.000Z");
+    setAgents([
+      makeAgent({ id: "parent" }),
+      makeAgent({ id: "worker", parentAgentId: "parent", archivedAt }),
+    ]);
+    const lookup = (pending: Record<string, true>) =>
+      selectManagedSubagentLookup(
+        useSessionStore.getState(),
+        { serverId: SERVER_ID, agentId: "worker" },
+        { serverId: SERVER_ID, agentId: "parent" },
+        pending,
+      );
+    expect(lookup({ [`${SERVER_ID}:worker`]: true })).toBe("missing");
+    expect(lookup({})).toBe("archived");
   });
 });
 
