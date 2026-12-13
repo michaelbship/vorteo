@@ -271,8 +271,12 @@ describe("live checkout starting point", () => {
         revision: published,
         lab: {
           verifiedInstalled: {
-            host: { release: realpathSync(hostReleaseLink), revision: published },
-            coordinator: { release: realpathSync(coordinatorReleaseLink), revision: published },
+            // Use native realpath so Windows expands 8.3 temp paths to match fs.promises.realpath.
+            host: { release: realpathSync.native(hostReleaseLink), revision: published },
+            coordinator: {
+              release: realpathSync.native(coordinatorReleaseLink),
+              revision: published,
+            },
           },
         },
       }),

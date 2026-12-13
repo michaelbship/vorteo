@@ -736,75 +736,83 @@ test("requests the recovery restart when a resumed job already restored the Host
   expect(calls).not.toContain("host-link /releases/old");
 });
 
-test("a running coordinator keeps its startup release when its entrypoint link changes", async () => {
-  const root = realpathSync(directory);
-  const oldRelease = path.join(root, "old");
-  const newRelease = path.join(root, "new");
-  const coordinatorLink = path.join(root, "coordinator-current");
-  const hostLink = path.join(root, "host-current");
-  const entrypoint =
-    "packages/server/dist/server/server/execution-installation/coordinator-main.js";
-  for (const release of [oldRelease, newRelease]) {
-    const file = path.join(release, entrypoint);
-    mkdirSync(path.dirname(file), { recursive: true });
-    writeFileSync(file, "");
-  }
-  symlinkSync(oldRelease, coordinatorLink);
-  symlinkSync(newRelease, hostLink);
+// Atomic symlink replacement over an existing directory link (`renameSync`) and POSIX
+// coordinator release paths (`releaseOfEntrypoint`) apply only to macOS/Linux installations.
+test.skipIf(process.platform === "win32")(
+  "a running coordinator keeps its startup release when its entrypoint link changes",
+  async () => {
+    const root = realpathSync(directory);
+    const oldRelease = path.join(root, "old");
+    const newRelease = path.join(root, "new");
+    const coordinatorLink = path.join(root, "coordinator-current");
+    const hostLink = path.join(root, "host-current");
+    const entrypoint =
+      "packages/server/dist/server/server/execution-installation/coordinator-main.js";
+    for (const release of [oldRelease, newRelease]) {
+      const file = path.join(release, entrypoint);
+      mkdirSync(path.dirname(file), { recursive: true });
+      writeFileSync(file, "");
+    }
+    symlinkSync(oldRelease, coordinatorLink);
+    symlinkSync(newRelease, hostLink);
 
-  const { ports, state } = fakePorts();
-  state.coordinator = oldRelease;
-  const updatesDir = path.join(root, "lab-updates");
-  const updates = new LabSelfUpdates(createLabUpdateJournal(updatesDir), ports);
-  const requested = await updates.request({}, "owner");
-  await updates.drain();
-  state.finishBuild!(newRelease);
-  await settle();
-  await updates.drain();
-  state.restarts[0].state = { status: "succeeded", detail: "Restarted" };
-  await updates.drain();
+    const { ports, state } = fakePorts();
+    state.coordinator = oldRelease;
+    const updatesDir = path.join(root, "lab-updates");
+    const updates = new LabSelfUpdates(createLabUpdateJournal(updatesDir), ports);
+    const requested = await updates.request({}, "owner");
+    await updates.drain();
+    state.finishBuild!(newRelease);
+    await settle();
+    await updates.drain();
+    state.restarts[0].state = { status: "succeeded", detail: "Restarted" };
+    await updates.drain();
 
-  const runtime = createLabSelfUpdateRuntime({
-    config: {
-      stateDir: root,
-      listenPort: 0,
-      host: { systemdService: "fixture-host.service" },
-      public: { installationId: "fixture-installation" },
-      deployment: {
-        hostReleaseLink: hostLink,
-        coordinator: {
-          releaseLink: coordinatorLink,
-          service: { systemdService: "fixture.service" },
+    const runtime = createLabSelfUpdateRuntime({
+      config: {
+        stateDir: root,
+        listenPort: 0,
+        host: { systemdService: "fixture-host.service" },
+        public: { installationId: "fixture-installation" },
+        deployment: {
+          hostReleaseLink: hostLink,
+          coordinator: {
+            releaseLink: coordinatorLink,
+            service: { systemdService: "fixture.service" },
+          },
         },
-      },
-    } as InstallationConfig,
-    entrypoint: path.join(coordinatorLink, entrypoint),
-    restarts: new InstallationRestarts({ read: () => [], write: () => {} }, {} as RestartExecutor),
-    logger: pino({ level: "silent" }),
-    conflict: () => null,
-  });
-  const replacement = path.join(root, "coordinator-next");
-  symlinkSync(newRelease, replacement);
-  renameSync(replacement, coordinatorLink);
-  const job = path.join(updatesDir, requested.id);
-  mkdirSync(job);
-  writeFileSync(
-    path.join(job, "coordinator-handoff.json"),
-    JSON.stringify({
-      id: requested.id,
-      status: "succeeded",
-      detail: "A new coordinator process answered.",
-      finishedAt: "2026-11-05T12:01:00.000Z",
-    }),
-  );
-  await runtime.updates.drain();
+      } as InstallationConfig,
+      entrypoint: path.join(coordinatorLink, entrypoint),
+      restarts: new InstallationRestarts(
+        { read: () => [], write: () => {} },
+        {} as RestartExecutor,
+      ),
+      logger: pino({ level: "silent" }),
+      conflict: () => null,
+    });
+    const replacement = path.join(root, "coordinator-next");
+    symlinkSync(newRelease, replacement);
+    renameSync(replacement, coordinatorLink);
+    const job = path.join(updatesDir, requested.id);
+    mkdirSync(job);
+    writeFileSync(
+      path.join(job, "coordinator-handoff.json"),
+      JSON.stringify({
+        id: requested.id,
+        status: "succeeded",
+        detail: "A new coordinator process answered.",
+        finishedAt: "2026-11-05T12:01:00.000Z",
+      }),
+    );
+    await runtime.updates.drain();
 
-  expect(await runtime.updates.get(requested.id)).toMatchObject({
-    status: "failed",
-    detail: expect.stringContaining("the coordinator runs old"),
-  });
-  expect(realpathSync(coordinatorLink)).toBe(newRelease);
-});
+    expect(await runtime.updates.get(requested.id)).toMatchObject({
+      status: "failed",
+      detail: expect.stringContaining("the coordinator runs old"),
+    });
+    expect(realpathSync(coordinatorLink)).toBe(newRelease);
+  },
+);
 
 test("cancelling during the build stops it and leaves both releases selected", async () => {
   const { ports, calls, state } = fakePorts();
@@ -833,7 +841,8 @@ test("installation management lists and cancels stuck Lab updates, source upgrad
   await updates.drain();
   expect((await updates.active())?.id).toBe(requested.id);
 
-  let sourceJob = { id: randomUUID(), revision: randomUUID(), status: "pending" };
+  // A running upgrade ends by the safe-wait decision, one awaiting dispatch by a plain cancel.
+  let sourceJob = { id: randomUUID(), revision: randomUUID(), status: "running" };
   let releaseJob = { id: randomUUID(), revision: randomUUID(), status: "approved" };
   const initialDelegation = maintenanceDelegationStatus(stateDir);
   changeMaintenanceDelegation(stateDir, {
@@ -865,7 +874,7 @@ test("installation management lists and cancels stuck Lab updates, source upgrad
           expect({ id, revision, decision }).toEqual({
             id: sourceJob.id,
             revision: sourceJob.revision,
-            decision: "cancel",
+            decision: "cancel-remaining",
           });
           sourceJob = { ...sourceJob, revision: randomUUID(), status: "cancelled" };
           return sourceJob;
