@@ -32,6 +32,7 @@ import {
 import {
   AGENT_LAUNCH_GUIDANCE,
   composeSystemPromptParts,
+  executionNodesGuidance,
   ownerTimeZoneGuidance,
 } from "./system-prompt.js";
 import {
@@ -520,7 +521,20 @@ function buildStoredAgentConfig(record: StoredAgentRecord): AgentSessionConfig {
   config.factoryCodexBoundary = record.config.factoryCodexBoundary;
   config.factoryReviewHead = record.config.factoryReviewHead;
   config.defaultModelId = record.config.defaultModelId;
+  restoreNodeBinding(config, record.config);
   return stripInternalPaseoMcpServer(config);
+}
+
+function restoreNodeBinding(
+  config: AgentSessionConfig,
+  stored: NonNullable<StoredAgentRecord["config"]>,
+): void {
+  if (stored.attachedNodeIds?.length) {
+    config.attachedNodeIds = [...stored.attachedNodeIds];
+  }
+  if (stored.primaryNodeId) {
+    config.primaryNodeId = stored.primaryNodeId;
+  }
 }
 
 /** A history loader may have read the record before re-import refreshed its settings. */
@@ -12078,9 +12092,11 @@ export class AgentManager {
   }
 
   private applyDaemonAppendSystemPrompt(config: AgentSessionConfig): AgentSessionConfig {
+    const nodeGuidance = config.internal ? undefined : executionNodesGuidance(config);
     const daemonAppendSystemPrompt = composeSystemPromptParts(
       config.internal ? undefined : AGENT_LAUNCH_GUIDANCE,
       config.internal ? undefined : ownerTimeZoneGuidance(this.ownerTimeZone),
+      nodeGuidance,
       this.appendSystemPrompt,
     );
     const next = { ...config };

@@ -129,6 +129,23 @@ import {
   HostsRouteFrameSchema,
   HostsRouteClosedSchema,
 } from "./hosts.js";
+import {
+  NodesListRequestSchema,
+  NodesPairCreateRequestSchema,
+  NodesRegisterRequestSchema,
+  NodesRemoveRequestSchema,
+  NodesRefreshRequestSchema,
+  NodesAuditListRequestSchema,
+  NodesDrainRequestSchema,
+  NodesListResponseSchema,
+  NodesPairCreateResponseSchema,
+  NodesRegisterResponseSchema,
+  NodesRemoveResponseSchema,
+  NodesRefreshResponseSchema,
+  NodesAuditListResponseSchema,
+  NodesDrainResponseSchema,
+} from "./nodes.js";
+export * from "./nodes.js";
 import { AgentProfileSchema, AgentSkillSelectionSchema } from "./agent-profile.js";
 export {
   AgentProfileSchema,
@@ -1260,6 +1277,9 @@ export const AgentSnapshotPayloadSchema = z.object({
   internal: z.boolean().optional(),
   // COMPAT(agentToolAccess): added 2026-11-04, remove gate after 2027-05-04; older daemons omit it.
   toolAccess: z.literal("none").optional(),
+  // COMPAT(executionNodes): added 2026-12-13; older daemons omit attached/primary execution nodes.
+  attachedNodeIds: z.array(z.string()).optional(),
+  primaryNodeId: z.string().optional(),
 });
 
 export type AgentSnapshotPayload = z.infer<typeof AgentSnapshotPayloadSchema>;
@@ -2541,6 +2561,9 @@ export const CreateAgentRequestMessageSchema = z.object({
   internal: z.boolean().optional(),
   // Workspace creation intent, rejected when selecting an existing workspace.
   background: z.boolean().optional(),
+  // COMPAT(executionNodes): added 2026-12-13; attaches execution nodes to a thread/workspace.
+  attachedNodeIds: z.array(z.string()).optional(),
+  primaryNodeId: z.string().optional(),
   labels: z.record(z.string(), z.string()).default({}),
   requestId: z.string(),
 });
@@ -4152,6 +4175,13 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   HostsRouteOpenRequestSchema,
   HostsRouteFrameRequestSchema,
   HostsRouteCloseRequestSchema,
+  NodesListRequestSchema,
+  NodesPairCreateRequestSchema,
+  NodesRegisterRequestSchema,
+  NodesRemoveRequestSchema,
+  NodesRefreshRequestSchema,
+  NodesAuditListRequestSchema,
+  NodesDrainRequestSchema,
 
   BrowserHostRegisterRequestSchema,
   SubscriptionReleaseRequestSchema,
@@ -4634,6 +4664,8 @@ export const ServerInfoStatusPayloadSchema = z
         prepaidQuotaAuthorization: z.boolean().optional(),
         connectedHosts: z.boolean().optional(),
         hostMultiplexing: z.boolean().optional(),
+        // COMPAT(executionNodes): added 2026-12-13; advertises vorteo-node execution targets and multi-node workspaces.
+        executionNodes: z.boolean().optional(),
         // COMPAT(servicePrincipals): added 2026-11-03, remove gate after 2027-05-03; older daemons reject serviceCredential hello auth.
         servicePrincipals: z.boolean().optional(),
         // COMPAT(serviceAgentGrants): added 2026-11-03, remove gate after 2027-05-03.
@@ -8524,6 +8556,13 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   HostsRouteOpenResponseSchema,
   HostsRouteFrameSchema,
   HostsRouteClosedSchema,
+  NodesListResponseSchema,
+  NodesPairCreateResponseSchema,
+  NodesRegisterResponseSchema,
+  NodesRemoveResponseSchema,
+  NodesRefreshResponseSchema,
+  NodesAuditListResponseSchema,
+  NodesDrainResponseSchema,
 
   BrowserHostRegisterResponseSchema,
   SubscriptionReleaseResponseSchema,

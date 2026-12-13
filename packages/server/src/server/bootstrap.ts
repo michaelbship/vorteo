@@ -2647,6 +2647,7 @@ export async function createPaseoDaemon(
       if (!wsServer) throw new Error("Daemon is not accepting host operations");
       return wsServer.toolHosts();
     },
+    executionNodes: () => wsServer?.executionNodes,
     agentManager,
     agentStorage,
     terminalManager,

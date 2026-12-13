@@ -1,0 +1,202 @@
+name: Vorteo Node Release
+
+# Independent build, manifest signing, and beta/stable channel publication for vorteo-node.
+# Uses non-v* tag prefixes (node-*) so it never collides with upstream Paseo release triggers.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "tools/vorteo-node/**"
+      - "scripts/vorteo-node/**"
+      - ".github/workflows/vorteo-node-release.yml"
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: "Release channel to publish (beta or stable)"
+        required: true
+        default: "beta"
+        type: choice
+        options:
+          - beta
+          - stable
+      version:
+        description: "Optional version override (e.g. 26.12.100-beta.1 or 26.12.100)"
+        required: false
+        type: string
+
+concurrency:
+  group: vorteo-node-release-${{ inputs.channel || 'beta' }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+          cache-dependency-path: tools/vorteo-node/go.mod
+      - name: Run Go race test suite
+        working-directory: tools/vorteo-node
+        run: go test -v -race ./...
+
+  build-darwin:
+    needs: test
+    runs-on: macos-15
+    strategy:
+      matrix:
+        goarch: [arm64, amd64]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+      - name: Compute version
+        id: meta
+        shell: bash
+        run: |
+          CHANNEL="${{ inputs.channel || 'beta' }}"
+          SHORT_SHA="${GITHUB_SHA::8}"
+          VER="${{ inputs.version }}"
+          if [ -z "$VER" ]; then
+            DATE_PART="$(date -u +%y.%m.%d)"
+            if [ "$CHANNEL" = "stable" ]; then
+              VER="${DATE_PART}.${GITHUB_RUN_NUMBER}"
+            else
+              VER="${DATE_PART}-beta.${GITHUB_RUN_NUMBER}"
+            fi
+          fi
+          echo "channel=$CHANNEL" >> "$GITHUB_OUTPUT"
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+      - name: Build darwin/${{ matrix.goarch }}
+        working-directory: tools/vorteo-node
+        env:
+          GOOS: darwin
+          GOARCH: ${{ matrix.goarch }}
+          CGO_ENABLED: ${{ matrix.goarch == 'arm64' && '1' || '0' }}
+        run: |
+          mkdir -p dist
+          go build -trimpath -ldflags "-s -w -X github.com/terran-labs/vorteo/tools/vorteo-node/internal/daemon.BuildVersion=${{ steps.meta.outputs.version }}" \
+            -o "dist/vorteo-node-darwin-${{ matrix.goarch }}" ./cmd/vorteo-node
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vorteo-node-darwin-${{ matrix.goarch }}
+          path: tools/vorteo-node/dist/vorteo-node-darwin-${{ matrix.goarch }}
+
+  build-linux:
+    needs: test
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        goarch: [amd64, arm64]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+      - name: Compute version
+        id: meta
+        shell: bash
+        run: |
+          CHANNEL="${{ inputs.channel || 'beta' }}"
+          VER="${{ inputs.version }}"
+          if [ -z "$VER" ]; then
+            DATE_PART="$(date -u +%y.%m.%d)"
+            if [ "$CHANNEL" = "stable" ]; then
+              VER="${DATE_PART}.${GITHUB_RUN_NUMBER}"
+            else
+              VER="${DATE_PART}-beta.${GITHUB_RUN_NUMBER}"
+            fi
+          fi
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+      - name: Build static linux/${{ matrix.goarch }}
+        working-directory: tools/vorteo-node
+        env:
+          GOOS: linux
+          GOARCH: ${{ matrix.goarch }}
+          CGO_ENABLED: "0"
+        run: |
+          mkdir -p dist
+          go build -trimpath -ldflags "-s -w -X github.com/terran-labs/vorteo/tools/vorteo-node/internal/daemon.BuildVersion=${{ steps.meta.outputs.version }}" \
+            -o "dist/vorteo-node-linux-${{ matrix.goarch }}" ./cmd/vorteo-node
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vorteo-node-linux-${{ matrix.goarch }}
+          path: tools/vorteo-node/dist/vorteo-node-linux-${{ matrix.goarch }}
+
+  publish:
+    needs: [build-darwin, build-linux]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-artifacts
+          merge-multiple: true
+      - name: Assemble checksums, signed manifest and publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VORTEO_NODE_RELEASE_KEY: ${{ secrets.VORTEO_NODE_RELEASE_KEY }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          CHANNEL="${{ inputs.channel || 'beta' }}"
+          VER="${{ inputs.version }}"
+          if [ -z "$VER" ]; then
+            DATE_PART="$(date -u +%y.%m.%d)"
+            if [ "$CHANNEL" = "stable" ]; then
+              VER="${DATE_PART}.${GITHUB_RUN_NUMBER}"
+            else
+              VER="${DATE_PART}-beta.${GITHUB_RUN_NUMBER}"
+            fi
+          fi
+          TAG="node-${VER}"
+          BASE_URL="https://github.com/${{ github.repository }}/releases/download/${TAG}"
+          chmod +x release-artifacts/vorteo-node-*
+          (cd release-artifacts && sha256sum vorteo-node-* > SHA256SUMS.txt)
+
+          # Build artifacts JSON map for manifest signing.
+          node -e '
+            const fs = require("node:fs");
+            const crypto = require("node:crypto");
+            const base = process.argv[1];
+            const platforms = ["darwin/arm64", "darwin/amd64", "linux/amd64", "linux/arm64"];
+            const out = {};
+            for (const p of platforms) {
+              const file = "vorteo-node-" + p.replace("/", "-");
+              const data = fs.readFileSync("release-artifacts/" + file);
+              out[p] = {
+                url: `${base}/${file}`,
+                sha256: crypto.createHash("sha256").update(data).digest("hex"),
+                size: data.length,
+              };
+            }
+            fs.writeFileSync("release-artifacts/artifacts.json", JSON.stringify(out, null, 2));
+          ' "$BASE_URL"
+
+          cp scripts/vorteo-node/install-node.sh release-artifacts/install-node.sh
+
+          if [ -n "${VORTEO_NODE_RELEASE_KEY:-}" ]; then
+            (cd tools/vorteo-node && go run ./cmd/vorteo-node manifest sign \
+              --channel "$CHANNEL" \
+              --version "$VER" \
+              --artifacts "../../release-artifacts/artifacts.json") > "release-artifacts/${CHANNEL}.json"
+          else
+            echo "Warning: VORTEO_NODE_RELEASE_KEY secret is not configured; publishing unsigned artifacts.json only."
+          fi
+
+          PRERELEASE_FLAG=""
+          if [ "$CHANNEL" = "beta" ]; then
+            PRERELEASE_FLAG="--prerelease"
+          fi
+          gh release create "$TAG" release-artifacts/* \
+            --title "Vorteo Node ${VER} (${CHANNEL})" \
+            --notes "Independent Vorteo Execution Node (${CHANNEL} channel) built for darwin/linux arm64+amd64." \
+            $PRERELEASE_FLAG

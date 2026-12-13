@@ -2,6 +2,7 @@ import { resolveProviderType } from "@getpaseo/protocol/provider-preferences";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { ChooserReveal } from "./chooser-reveal";
 import { ExecutionEnvironmentIcon } from "@/execution-installation/environment-icon";
+import { AttachedNodesPicker } from "@/task-environments/attached-nodes-picker";
 import { CliUpdateWarning } from "@/provider-selection/cli-update-warning";
 import { useVortonTouch } from "@/vorton-touch";
 import { ProfileAction } from "./profile-action";
@@ -190,6 +191,7 @@ export function AccountPresetMenu(props: AccountPresetMenuProps) {
             onSelect={selectEnvironment}
           />
         ))}
+        <AttachedNodesPicker serverId={props.serverId} />
       </View>
     ),
     [props.environments, props.serverId, props.inline, selectEnvironment],

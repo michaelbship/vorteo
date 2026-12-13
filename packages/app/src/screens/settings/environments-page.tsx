@@ -13,6 +13,7 @@ import type { HostProfile } from "@/types/host-connection";
 import { formatConnectionStatus } from "@/utils/daemons";
 import { settingsStyles } from "@/styles/settings";
 import { HostSettingsPage } from "./host-page";
+import { ExecutionNodesSection } from "./execution-nodes-section";
 import { useSettingsFocus } from "./settings-focus";
 
 /** How many shared resources an environment has turned off. */
@@ -76,6 +77,8 @@ function EnvironmentRow({
   );
 }
 
+const SUMMARY_STACK_STYLE = { gap: 16 } as const;
+
 /**
  * Every environment on one line with its connection status. Edit opens that environment's full
  * settings in a dialog, so nobody scrolls through each environment's details to reach the next
@@ -116,18 +119,22 @@ export function EnvironmentsSummary({ onHostRemoved }: { onHostRemoved: () => vo
   if (!hosts.length) {
     return <Text style={settingsStyles.rowHint}>Connect an environment to manage settings.</Text>;
   }
+  const activeHostId = selectedId ?? hosts[0]?.serverId ?? null;
   return (
-    <SettingsCard testID="settings-environment-scroll">
-      {hosts.map((host) => (
-        <EnvironmentRow
-          key={host.serverId}
-          host={host}
-          open={openId === host.serverId}
-          onOpenChange={change}
-          onHostRemoved={onHostRemoved}
-        />
-      ))}
-    </SettingsCard>
+    <View style={SUMMARY_STACK_STYLE}>
+      <SettingsCard testID="settings-environment-scroll">
+        {hosts.map((host) => (
+          <EnvironmentRow
+            key={host.serverId}
+            host={host}
+            open={openId === host.serverId}
+            onOpenChange={change}
+            onHostRemoved={onHostRemoved}
+          />
+        ))}
+      </SettingsCard>
+      <ExecutionNodesSection serverId={activeHostId} />
+    </View>
   );
 }
 
