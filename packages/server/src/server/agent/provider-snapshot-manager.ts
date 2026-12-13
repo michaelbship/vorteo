@@ -9,6 +9,7 @@ import type { Logger } from "pino";
 import pLimit, { type LimitFunction } from "p-limit";
 
 import { expandTilde } from "../../utils/path.js";
+import { withFreshExecutableProbes } from "../../executable-resolution/executable-resolution.js";
 import { withTimeout } from "../../utils/promise-timeout.js";
 import {
   filterSelectableAgentModels,
@@ -27,6 +28,7 @@ import {
   raceProviderRefreshAbort,
   runProviderRefreshWithDeadline,
 } from "./provider-refresh-deadline.js";
+import { ClaudeAuthenticationError } from "./providers/claude/authentication.js";
 import type { ManagedAgent } from "./agent-manager.js";
 import type { WorkspaceGitService } from "../workspace-git-service.js";
 import type { ManagedProcessRegistry } from "../managed-processes/managed-processes.js";
@@ -310,6 +312,10 @@ export class ProviderSnapshotManager {
     return this.getSnapshotForTarget(target);
   }
 
+  getCachedGlobalSnapshot(): ProviderSnapshot | undefined {
+    return this.targets.get(GLOBAL_PROVIDER_SNAPSHOT_KEY)?.snapshot;
+  }
+
   async refreshSnapshotForCwd(options: ProviderSnapshotRefreshOptions): Promise<void> {
     const snapshotCwd = resolveSnapshotCwd(options.cwd);
     const target = createWorkspaceSnapshotTarget(snapshotCwd);
@@ -336,10 +342,12 @@ export class ProviderSnapshotManager {
     // Refresh each known target: provider keys coalesce reads, while target-scoped
     // providers must discover again in their own execution context.
     await this.refreshProviders(target, providersToRefresh);
-    await Promise.all(
-      [...this.targets.keys()]
-        .filter((cwd) => cwd !== homeCwd)
-        .map((cwd) => this.warmUp(createWorkspaceSnapshotTarget(cwd), providersToRefresh)),
+    await withFreshExecutableProbes(() =>
+      Promise.all(
+        [...this.targets.keys()]
+          .filter((cwd) => cwd !== homeCwd)
+          .map((cwd) => this.warmUp(createWorkspaceSnapshotTarget(cwd), providersToRefresh)),
+      ),
     );
   }
 
@@ -650,7 +658,9 @@ export class ProviderSnapshotManager {
       };
     }
 
-    const baseDiagnosticPromise = this.getBaseProviderDiagnostic(provider, definition);
+    const baseDiagnosticPromise = withFreshExecutableProbes(() =>
+      this.getBaseProviderDiagnostic(provider, definition),
+    );
     const snapshotEntryPromise = this.refreshDiagnosticSnapshotEntry(provider);
     const [baseDiagnostic, entry] = await Promise.all([
       baseDiagnosticPromise,
@@ -987,7 +997,8 @@ export class ProviderSnapshotManager {
       options.provider,
       (this.activeProviderLoads.get(options.provider) ?? 0) + 1,
     );
-    binding.promise = this.resolveCatalog({ ...options, force: binding.force }, binding).finally(
+    const discover = () => this.resolveCatalog({ ...options, force: binding.force }, binding);
+    binding.promise = (binding.force ? withFreshExecutableProbes(discover) : discover()).finally(
       () => {
         const remaining = (this.activeProviderLoads.get(options.provider) ?? 1) - 1;
         if (remaining > 0) this.activeProviderLoads.set(options.provider, remaining);
@@ -1049,7 +1060,13 @@ export class ProviderSnapshotManager {
       catalogs.set(provider, catalog);
     }
     this.publishTargets([snapshotCwd]);
-    if (!force && (catalog.load || (catalog.result && !catalog.stale))) return catalog.load;
+    const cachedEntry = catalog.result?.entry;
+    const hostGrantExpired =
+      cachedEntry?.hostCredentialUnavailable &&
+      cachedEntry.hostGrantExpiresAt !== undefined &&
+      cachedEntry.hostGrantExpiresAt <= Date.now();
+    if (!force && (catalog.load || (cachedEntry && !catalog.stale && !hostGrantExpired)))
+      return catalog.load;
     catalog.stale = false;
 
     const current = catalog;
@@ -1142,11 +1159,22 @@ export class ProviderSnapshotManager {
         fetchedAt: new Date().toISOString(),
       });
     } catch (error) {
+      const hostGrantExpiresAt =
+        error instanceof ClaudeAuthenticationError && error.code === "HOST_CREDENTIAL_UNAVAILABLE"
+          ? error.hostGrantExpiresAt
+          : undefined;
       const emitted = setEntry({
         ...base,
         status: "error",
         enabled: true,
         error: toErrorMessage(error),
+        ...(hostGrantExpiresAt !== undefined
+          ? {
+              hostCredentialUnavailable: true,
+              hostGrantExpiresAt,
+              fetchedAt: new Date().toISOString(),
+            }
+          : {}),
       });
       if (emitted) {
         this.logger.warn(

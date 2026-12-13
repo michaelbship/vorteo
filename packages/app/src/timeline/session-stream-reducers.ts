@@ -1,6 +1,7 @@
 import { canCombineAssistantText } from "@getpaseo/protocol/timeline-turn";
 import type { AgentTimelineItem } from "@getpaseo/protocol/agent-types";
 import type { AgentStreamEventPayload } from "@getpaseo/protocol/messages";
+import { isQuotaExhaustionMessage } from "@/agent-stream/quota-notice";
 import { selectAgentTimelineState, useSessionStore } from "@/stores/session-store";
 import type { AssistantMessageItem, StreamItem, TodoEntry } from "@/types/stream";
 import type { TurnLivenessTransition } from "@/timeline/turn-liveness";
@@ -702,12 +703,26 @@ function mergePrependedCanonicalTail(olderTail: StreamItem[], currentTail: Strea
   const identityMerge = mergeTimelineIdentityBoundary(olderTail, currentTail);
   if (identityMerge) return identityMerge;
 
+  const mergedAssistant = mergePrependedAssistantBoundary(olderLast, currentFirst);
+  if (!mergedAssistant) {
+    return [...olderTail, ...currentTail];
+  }
+
+  return [...olderTail.slice(0, -1), mergedAssistant, ...currentTail.slice(1)];
+}
+
+function mergePrependedAssistantBoundary(
+  olderLast: StreamItem | undefined,
+  currentFirst: StreamItem | undefined,
+): AssistantMessageItem | null {
   if (
     olderLast?.kind !== "assistant_message" ||
     currentFirst?.kind !== "assistant_message" ||
-    !canCombineAssistantText(olderLast, currentFirst)
+    !canCombineAssistantText(olderLast, currentFirst) ||
+    isQuotaExhaustionMessage(olderLast.text) ||
+    isQuotaExhaustionMessage(currentFirst.text)
   ) {
-    return [...olderTail, ...currentTail];
+    return null;
   }
 
   const model = currentFirst.model ?? olderLast.model;
@@ -720,8 +735,7 @@ function mergePrependedCanonicalTail(olderTail: StreamItem[], currentTail: Strea
   if (mergedAssistant.messageId === undefined && olderLast.messageId !== undefined) {
     mergedAssistant.messageId = olderLast.messageId;
   }
-
-  return [...olderTail.slice(0, -1), mergedAssistant, ...currentTail.slice(1)];
+  return mergedAssistant;
 }
 
 function mergeTimelineIdentityBoundary(

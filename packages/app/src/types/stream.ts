@@ -17,6 +17,7 @@ import type {
   AgentStreamEventPayload,
 } from "@getpaseo/protocol/messages";
 import type { AttachmentMetadata } from "@/attachments/types";
+import { isQuotaExhaustionMessage } from "@/agent-stream/quota-notice";
 import { extractTaskEntriesFromToolCall } from "../utils/tool-call-parsers";
 
 /**
@@ -1071,6 +1072,8 @@ function continuesAssistantMessage(
 ): item is AssistantMessageItem {
   return (
     item?.kind === "assistant_message" &&
+    !isQuotaExhaustionMessage(incoming.text) &&
+    !isQuotaExhaustionMessage(item.text) &&
     (incoming.messageId === undefined || item.messageId === incoming.messageId) &&
     canCombineAssistantText(item, incoming, item.turnId, turnId)
   );
@@ -1092,7 +1095,6 @@ function extendAssistantMessage(
     ...(model ? { model } : {}),
   };
 }
-
 function appendAssistantMessage(
   state: StreamItem[],
   incoming: Extract<AgentTimelineItem, { type: "assistant_message" }>,
