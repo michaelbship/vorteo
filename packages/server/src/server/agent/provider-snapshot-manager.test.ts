@@ -4159,6 +4159,36 @@ describe("ProviderSnapshotManager found sign-ins on an installation", () => {
     }
   });
 
+  test("a found sign-in whose check failed after the snapshot settled is checked again and recovers", async ({
+    onTestFinished,
+  }) => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    vi.setSystemTime(1_000_000);
+    let attempts = 0;
+    const snapshots = manager({
+      installation: true,
+      isAvailable: async () => {
+        attempts += 1;
+        if (attempts === 1) throw new Error("Timed out checking claude");
+        return true;
+      },
+    });
+    try {
+      // An app has warmed the global snapshot, so the failure is a settled entry.
+      expect(await claudeEntry(snapshots)).toMatchObject({ detected: "check-failed" });
+      expect(snapshots.providersOutOfUse()).toContain("claude");
+      expect(snapshots.providersOutOfUse()).toContain("claude");
+      vi.setSystemTime(1_000_000 + 61_000);
+      snapshots.providersOutOfUse();
+      await vi.waitFor(() => expect(snapshots.providersOutOfUse()).not.toContain("claude"));
+    } finally {
+      snapshots.destroy();
+    }
+  });
+
   // Guards behaviour that must not change.
   test("a ready sign-in nobody chose is used, and a standalone daemon keeps today's error", async () => {
     const ready = manager({ installation: true, isAvailable: async () => true });

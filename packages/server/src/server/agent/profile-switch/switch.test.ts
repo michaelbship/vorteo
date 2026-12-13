@@ -1,6 +1,7 @@
 import { withProviderHome } from "../providers/test-utils/provider-home.js";
 import { MutableDaemonConfigSchema } from "@getpaseo/protocol/messages";
 import { expect, test } from "vitest";
+import { SessionHostOpeningError } from "../../session-host/hosted-agent-client.js";
 import { createAgentCommand } from "../create-agent/create.js";
 import { buildClaudeFeatures } from "../providers/claude/feature-definitions.js";
 import { getClaudeManifestModels } from "../providers/claude/model-manifest.js";
@@ -1443,6 +1444,36 @@ test.each([
     }
   },
 );
+
+test("a carried switch whose host may still be opening fails instead of opening again", async () => {
+  const { workdir, manager, codex, second, cleanup } = await fixture();
+  try {
+    const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    codex.locateNativeSession = async (handle) => ({
+      handle,
+      home: "/accounts/codex",
+      backend: "codex",
+    });
+    second.carryNativeSession = async (source) => ({ ...source.handle, provider: second.provider });
+    // The reply to the carried open was lost: the host may still be starting that session.
+    second.resumeError = new SessionHostOpeningError(agent.id);
+    const createdBefore = second.created.length;
+    await expect(
+      manager.switchAgentProfile(agent.id, {
+        config: { provider: second.provider, cwd: workdir },
+        reason: "manual",
+        carriedContextChars: 0,
+        carryContext: (text) => `recorded: ${text}`,
+      }),
+    ).rejects.toThrow(SessionHostOpeningError);
+    expect(second.created).toHaveLength(createdBefore);
+  } finally {
+    await manager.flush();
+    cleanup();
+  }
+});
 
 test("a second native carry skips the oversized fallback segment", async () => {
   const { manager, storage, agent, workdir, second, codex, record, historyDir, cleanup } =

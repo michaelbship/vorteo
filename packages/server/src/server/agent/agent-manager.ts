@@ -224,6 +224,10 @@ import { parseAgentMessage, projectAgentMessages } from "./agent-messages/index.
 import { isStaleProviderSessionError } from "./stale-provider-session-error.js";
 import { isSessionHostFrameTooLargeError } from "../session-host/client.js";
 import {
+  SessionHostOpeningError,
+  SessionHostUnresponsiveError,
+} from "../session-host/hosted-agent-client.js";
+import {
   PASEO_MCP_SERVER_NAME,
   stripInternalPaseoMcpServer,
   withRuntimePaseoMcpServer,
@@ -5857,6 +5861,10 @@ export class AgentManager {
       if (!handle) return null;
       return await client.resumeSession(handle, input.providerLaunchConfig, launchContext);
     } catch (error) {
+      // The host may still be opening the carried session, so a new session could attach to it
+      // under a record that says recorded context. Fail the switch; the next load settles it.
+      if (error instanceof SessionHostOpeningError || error instanceof SessionHostUnresponsiveError)
+        throw error;
       this.logger.warn(
         { err: error, agentId: input.agentId },
         "Could not carry the native session; switching with recorded context",

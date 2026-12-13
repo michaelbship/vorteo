@@ -279,6 +279,11 @@ export class ProviderSnapshotManager {
     AgentProvider,
     Promise<void> | boolean | { retryAt: number; failures: number }
   >();
+  /** Found sign-ins whose settled check failed: the failed entry and when to check again. */
+  private readonly failedSignInRechecks = new Map<
+    AgentProvider,
+    { entry: ProviderSnapshotEntry; retryAt: number; failures: number }
+  >();
   private readonly extraClients: Partial<Record<AgentProvider, AgentClient>>;
   private runtimeSettings: AgentProviderRuntimeSettingsMap | undefined;
   private providerOverrides: Record<string, ProviderOverride> | undefined;
@@ -902,6 +907,7 @@ export class ProviderSnapshotManager {
     for (const provider of this.generation.order) {
       const entry = global?.find((record) => record.entry.provider === provider)?.entry;
       const settled = entry && entry.status !== "loading";
+      if (settled) this.recheckFailedFoundSignIn(provider, entry);
       const state = accountState({
         choice: this.providerOverrides?.[provider]?.enabled,
         kind: this.foundKind(provider) ? "found" : "added",
@@ -912,6 +918,35 @@ export class ProviderSnapshotManager {
       if (state !== "on") off.add(provider);
     }
     return [...off].sort();
+  }
+
+  /**
+   * A found sign-in nobody chose whose settled check failed (a timeout, or a Host that could not
+   * read the credential) has no answer yet: its catalogue is checked again after 1, 5, then every
+   * 15 minutes, as an unsettled check is. A definite sign-out stays settled.
+   */
+  private recheckFailedFoundSignIn(provider: AgentProvider, entry: ProviderSnapshotEntry): void {
+    if (entry.detected !== "check-failed" || this.foundKind(provider) !== "found-only") {
+      this.failedSignInRechecks.delete(provider);
+      return;
+    }
+    const known = this.failedSignInRechecks.get(provider);
+    if (known?.entry !== entry) {
+      const failures = known?.failures ?? 0;
+      const delay = AVAILABILITY_RETRY_MS[Math.min(failures, AVAILABILITY_RETRY_MS.length - 1)]!;
+      this.failedSignInRechecks.set(provider, {
+        entry,
+        retryAt: Date.now() + delay,
+        failures: failures + 1,
+      });
+      return;
+    }
+    if (this.destroyed || Date.now() < known.retryAt) return;
+    // One recheck per failed entry; its result publishes a new entry.
+    known.retryAt = Number.POSITIVE_INFINITY;
+    void this.refreshSettingsSnapshot({ providers: [provider] }).catch((error: unknown) => {
+      this.logger.warn({ err: error, provider }, "Found sign-in recheck failed");
+    });
   }
 
   /**
@@ -1242,8 +1277,8 @@ export class ProviderSnapshotManager {
 
     const found = this.foundKind(provider);
     // A found sign-in nobody chose that cannot be used is not there: off, and never an error.
-    const notThere = (detected: ProviderDetection) =>
-      setEntry({ ...base, status: "unavailable", enabled: false, detected });
+    const notThere = (detected: ProviderDetection, host: Partial<ProviderSnapshotEntry> = {}) =>
+      setEntry({ ...base, status: "unavailable", enabled: false, detected, ...host });
     try {
       const catalog = await runProviderRefreshWithDeadline({
         label: definition.label,
@@ -1293,27 +1328,19 @@ export class ProviderSnapshotManager {
         fetchedAt: new Date().toISOString(),
       });
     } catch (error) {
+      // Kept on a found sign-in too, so the grant's expiry rechecks it (resolveCatalog).
+      const host = hostCredentialFields(error);
       if (found === "found-only") {
-        notThere(detectionOf(error));
+        notThere(detectionOf(error), host);
         return;
       }
-      const hostGrantExpiresAt =
-        error instanceof ClaudeAuthenticationError && error.code === "HOST_CREDENTIAL_UNAVAILABLE"
-          ? error.hostGrantExpiresAt
-          : undefined;
       const emitted = setEntry({
         ...base,
         status: "error",
         enabled: true,
         error: toErrorMessage(error),
         ...(found ? { detected: detectionOf(error) } : {}),
-        ...(hostGrantExpiresAt !== undefined
-          ? {
-              hostCredentialUnavailable: true,
-              hostGrantExpiresAt,
-              fetchedAt: new Date().toISOString(),
-            }
-          : {}),
+        ...host,
       });
       if (emitted) {
         this.logger.warn(
@@ -1481,6 +1508,19 @@ export function sameSnapshotRecords(
       );
     })
   );
+}
+
+/** The Host credential diagnosis a failed Claude check carries, if any. */
+function hostCredentialFields(error: unknown): Partial<ProviderSnapshotEntry> {
+  if (!(error instanceof ClaudeAuthenticationError) || error.code !== "HOST_CREDENTIAL_UNAVAILABLE")
+    return {};
+  const hostGrantExpiresAt = error.hostGrantExpiresAt;
+  if (hostGrantExpiresAt === undefined) return {};
+  return {
+    hostCredentialUnavailable: true,
+    hostGrantExpiresAt,
+    fetchedAt: new Date().toISOString(),
+  };
 }
 
 /** A failed key resolution follows the found-sign-in rule like any other failed check. */
