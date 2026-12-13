@@ -6,7 +6,7 @@ import { useIsCompactFormFactor } from "@/constants/layout";
 import { useVortonTouch } from "@/vorton-touch";
 import { useWorkspaceArchiveBlockReason } from "@/workspace/lifecycle/archive";
 import type { SidebarSurfaceBackdrop } from "@/styles/surface-backdrop";
-import { hoverStyle } from "@/styles/hover";
+import { followRowSurface, hoverStyle } from "@/styles/hover";
 import { useWorkspaceSessionMenu } from "@/workspace/use-workspace-session-menu";
 import {
   useCallback,
@@ -581,7 +581,7 @@ export function SidebarWorkspaceMenu({
   workspaceKey,
   projectViewKey,
   workspaceTitle,
-  backdrop = "surfaceSidebarHover",
+  backdrop = "surfaceSidebar",
   serverId,
   workspaceId,
   workspaceLabels,
@@ -841,9 +841,7 @@ export function SidebarWorkspaceContextMenu({
 }
 
 const styles = StyleSheet.create((theme) => ({
-  backdrop: (backdrop: SidebarSurfaceBackdrop) => ({
-    backgroundColor: theme.colors[backdrop],
-  }),
+  backdrop: (backdrop: SidebarSurfaceBackdrop) => followRowSurface(theme.colors[backdrop]),
   alignedTrigger: {
     marginLeft: 0,
     marginRight: 0,

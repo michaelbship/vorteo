@@ -34,7 +34,6 @@ import {
   SidebarWorkspaceRowFrame,
   SidebarWorkspaceRowContent,
   resolveTrailingActionVisibility,
-  sidebarMenuBackdrop,
   SidebarWorkspaceTrailingActionBase,
   SidebarWorkspaceMenuReveal,
   SidebarWorkspaceTrailingActionSlot,
@@ -426,7 +425,6 @@ function WorkspaceRowTrailingActions({
   });
   const sessionMenu = useWorkspaceSessionMenu(workspace.serverId, workspace.workspaceId);
   const kebab = useOpenKebabMenuVisibility(showKebabInSlot);
-  const menuBackdrop = sidebarMenuBackdrop(backdrop, kebab.menuProps.open);
 
   return (
     <>
@@ -444,13 +442,13 @@ function WorkspaceRowTrailingActions({
             visible={kebab.showKebab}
             reserved={reserveMenuSpace}
             pinned={kebab.menuProps.open}
-            backdrop={menuBackdrop}
+            backdrop={backdrop}
           >
             {kebab.showKebab && onArchive ? (
               <SidebarWorkspaceMenu
                 {...sessionMenu}
                 {...kebab.menuProps}
-                backdrop={menuBackdrop}
+                backdrop={backdrop}
                 workspaceKey={workspace.workspaceKey}
                 serverId={workspace.serverId}
                 workspaceId={workspace.workspaceId}

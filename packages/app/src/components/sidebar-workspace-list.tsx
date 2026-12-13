@@ -171,7 +171,6 @@ import {
 import {
   sidebarWorkspaceRowStyles,
   SIDEBAR_WORKSPACE_HOVER_GROUP,
-  sidebarMenuBackdrop,
   SidebarWorkspaceRowFrame,
   SidebarWorkspaceRowContent,
   SidebarWorkspaceShortcutBadge,
@@ -971,7 +970,6 @@ function WorkspaceRowRightGroup({
     showShortcut,
   });
   const kebab = useOpenKebabMenuVisibility(showKebabInSlot);
-  const menuBackdrop = sidebarMenuBackdrop(backdrop, kebab.menuProps.open);
 
   return (
     <>
@@ -991,13 +989,13 @@ function WorkspaceRowRightGroup({
             visible={kebab.showKebab}
             reserved={reserveMenuSpace}
             pinned={kebab.menuProps.open}
-            backdrop={menuBackdrop}
+            backdrop={backdrop}
           >
             {onArchive ? (
               <SidebarWorkspaceMenu
                 {...sessionMenu}
                 {...kebab.menuProps}
-                backdrop={menuBackdrop}
+                backdrop={backdrop}
                 workspaceKey={workspace.workspaceKey}
                 projectViewKey={workspace.projectViewKey}
                 workspaceTitle={workspace.name}

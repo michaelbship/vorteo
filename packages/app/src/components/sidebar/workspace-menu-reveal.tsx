@@ -2,6 +2,7 @@ import type { ComponentProps, ReactNode } from "react";
 import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { MenuTrigger } from "@/components/ui/menu/menu-root";
+import { followRowSurface } from "@/styles/hover";
 import type { SidebarSurfaceBackdrop } from "@/styles/surface-backdrop";
 import { useVortonTouch } from "@/vorton-touch";
 import { SIDEBAR_OPTIONAL_MARKS_WIDTH, useSidebarWidth } from "./sidebar-width";
@@ -177,7 +178,5 @@ const styles = StyleSheet.create((theme) => ({
     justifyContent: "center",
   },
   overlayMenu: { position: "absolute", end: "100%", zIndex: 1 },
-  menuBackdrop: (backdrop: SidebarSurfaceBackdrop) => ({
-    backgroundColor: theme.colors[backdrop],
-  }),
+  menuBackdrop: (backdrop: SidebarSurfaceBackdrop) => followRowSurface(theme.colors[backdrop]),
 }));

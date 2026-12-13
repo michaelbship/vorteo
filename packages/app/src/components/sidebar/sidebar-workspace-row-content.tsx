@@ -295,7 +295,7 @@ export const SidebarWorkspaceRowContent = memo(function SidebarWorkspaceRowConte
   const workspaceBranchTextStyle = useMemo(
     () => [
       styles.workspaceBranchText,
-      { minWidth: titleWidth },
+      inlineUnistylesStyle({ minWidth: titleWidth }),
       isCreating && styles.workspaceBranchTextCreating,
       calm && styles.managedText,
     ],
@@ -322,6 +322,7 @@ export const SidebarWorkspaceRowContent = memo(function SidebarWorkspaceRowConte
               serverId={workspace.serverId}
               workspaceId={workspace.workspaceId}
               bucket={workspace.statusBucket}
+              surface={backdrop}
               loading={isLoading}
               reserveIdleSpace={reserveIdleStatusIndicatorSpace}
               muted={calm}
@@ -363,6 +364,7 @@ export function WorkspaceStatusIndicator({
   serverId,
   workspaceId,
   bucket,
+  surface = "surfaceSidebar",
   loading = false,
   reserveIdleSpace = true,
   muted = false,
@@ -375,6 +377,7 @@ export function WorkspaceStatusIndicator({
   serverId: string;
   workspaceId: string;
   bucket: SidebarWorkspaceEntry["statusBucket"];
+  surface?: SidebarSurfaceBackdrop;
   loading?: boolean;
   reserveIdleSpace?: boolean;
   muted?: boolean;
@@ -421,7 +424,7 @@ export function WorkspaceStatusIndicator({
 
   const mark = (
     <View style={styles.workspaceStatusDot} testID={`workspace-status-indicator-${bucket}`}>
-      <StatusMark state={bucket} tone={muted ? "calm" : undefined} />
+      <StatusMark state={bucket} surface={surface} tone={muted ? "calm" : undefined} />
     </View>
   );
 
@@ -675,19 +678,6 @@ export function SidebarWorkspaceTrailingActionBase({
       {children}
     </SidebarWorkspaceFlexibleDetail>
   );
-}
-
-/**
- * The surface behind a revealed kebab. It shows while the row is hovered, so it paints the row's
- * hover fill over a resting backdrop, which is all the row reports; while its menu is open the
- * pointer is elsewhere, so it paints the row's resting backdrop.
- */
-export function sidebarMenuBackdrop(
-  backdrop: SidebarSurfaceBackdrop,
-  menuOpen: boolean,
-): SidebarSurfaceBackdrop {
-  if (menuOpen || backdrop !== "surfaceSidebar") return backdrop;
-  return "surfaceSidebarHover";
 }
 
 function useFactoryReviewMark(workspace: SidebarWorkspaceEntry) {

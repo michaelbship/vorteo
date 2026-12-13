@@ -947,7 +947,7 @@ function MobileSidebar({
         height:
           insetsTop +
           spacingInset +
-          (touch ? 44 : theme.shape.sidebarControlHeight) +
+          (touch ? SIDEBAR_TOUCH_CONTROL_HEIGHT : theme.shape.sidebarControlHeight) +
           theme.spacing[1],
       }),
     ],
@@ -1112,6 +1112,7 @@ function DesktopSidebarTopRow({
       }),
     [browserButtons?.width, toolbarWidth, buttonSize],
   );
+  const activeBesideWindow = children ? null : besideWindow;
   const chromeRowStyle = useMemo(
     () => [
       styles.desktopChromeRow,
@@ -1123,7 +1124,7 @@ function DesktopSidebarTopRow({
   );
   return (
     <>
-      {(ownsTopLeft && !besideWindow) || children ? (
+      {(ownsTopLeft && !activeBesideWindow) || children ? (
         <View style={chromeRowStyle}>
           <TitlebarDragRegion />
           {children}
@@ -1133,7 +1134,7 @@ function DesktopSidebarTopRow({
       )}
       {/* Measures the toolbar's full width without adding a box or moving the drag region. */}
       <View onLayout={measure} style={styles.widthProbe} />
-      <SidebarToolbarBesideWindow.Provider value={besideWindow ?? NOT_BESIDE_WINDOW}>
+      <SidebarToolbarBesideWindow.Provider value={activeBesideWindow ?? NOT_BESIDE_WINDOW}>
         {toolbar}
       </SidebarToolbarBesideWindow.Provider>
     </>
