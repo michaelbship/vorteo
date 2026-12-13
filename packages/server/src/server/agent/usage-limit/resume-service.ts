@@ -139,7 +139,14 @@ export class UsageLimitResumeService {
         const hold = waitingHold(record);
         if (!hold || continued.has(record.id)) continue;
         const held = byProvider.get(record.provider) ?? [];
-        held.push({ id: record.id, hold, model: quotaModelForThread(record) });
+        held.push({
+          id: record.id,
+          hold,
+          model: quotaModelForThread(
+            record,
+            this.options.agentManager.resolveProviderType(record.provider),
+          ),
+        });
         byProvider.set(record.provider, held);
       }
       for (const [provider, held] of byProvider) {

@@ -185,11 +185,17 @@ function hasReportedLimit(report: UsageLimitReport | undefined): boolean {
   return Boolean(report?.resetsAt || report?.window || report?.claudeModelFamily);
 }
 
-export type ClaudeLimitObservationReader = Pick<ClaudeLimitObservations, "read">;
+export type ClaudeLimitObservationReader = Pick<ClaudeLimitObservations, "readAll">;
 
-/** The latest usage-limit stop per provider account, kept until the limit should have reset. */
+const ACCOUNT_WIDE = "*";
+
+/**
+ * The live usage-limit stops per provider account: one for the whole account and one per model
+ * family, each kept until its own limit should have reset.
+ */
 export class ClaudeLimitObservations {
-  private readonly latest = new Map<string, ClaudeLimitObservation>();
+  /** Per account, by scope (a model family, or the whole account), oldest stop first. */
+  private readonly stops = new Map<string, Map<string, ClaudeLimitObservation>>();
   private readonly now: () => number;
 
   constructor(options: { now?: () => number } = {}) {
@@ -210,24 +216,39 @@ export class ClaudeLimitObservations {
       report?.window,
       report?.claudeModelFamily,
     );
-    this.latest.set(providerId, {
+    const stops = this.stops.get(providerId) ?? new Map<string, ClaudeLimitObservation>();
+    const scope = claudeModelFamily ?? ACCOUNT_WIDE;
+    // A family's stop means work ran after any earlier stop of the whole account, so that one is
+    // over. A stop of the whole account says nothing about when a family's own limit resets.
+    if (claudeModelFamily) stops.delete(ACCOUNT_WIDE);
+    stops.delete(scope);
+    stops.set(scope, {
       window: windowFromReport(report?.window) ?? parsed?.window ?? null,
       resetsAt: reportedReset ?? parsed?.resetsAt ?? null,
       observedAt: new Date(nowMs).toISOString(),
       ...(claudeModelFamily ? { claudeModelFamily } : {}),
     });
+    this.stops.set(providerId, stops);
     return true;
   }
 
-  /** The account's latest stop, or null once its reset passed or, without one, after 7 days. */
+  /** The account's stops still in force: each until its reset or, without one, for 7 days. */
+  readAll(providerId: string): ClaudeLimitObservation[] {
+    const stops = this.stops.get(providerId);
+    if (!stops) return [];
+    const nowMs = this.now();
+    for (const [scope, observation] of stops) {
+      const expiresAt = observation.resetsAt
+        ? Date.parse(observation.resetsAt)
+        : Date.parse(observation.observedAt) + UNKNOWN_RESET_RETENTION_MS;
+      if (nowMs >= expiresAt) stops.delete(scope);
+    }
+    if (stops.size === 0) this.stops.delete(providerId);
+    return [...stops.values()];
+  }
+
+  /** The account's latest stop still in force, or null. */
   read(providerId: string): ClaudeLimitObservation | null {
-    const observation = this.latest.get(providerId);
-    if (!observation) return null;
-    const expiresAt = observation.resetsAt
-      ? Date.parse(observation.resetsAt)
-      : Date.parse(observation.observedAt) + UNKNOWN_RESET_RETENTION_MS;
-    if (this.now() < expiresAt) return observation;
-    this.latest.delete(providerId);
-    return null;
+    return this.readAll(providerId).at(-1) ?? null;
   }
 }

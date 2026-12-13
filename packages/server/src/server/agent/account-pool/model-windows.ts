@@ -15,7 +15,10 @@ interface ThreadQuotaModel {
   runtimeInfo?: { model?: string | null; provider: string };
 }
 
-/** Existing Claude threads can resolve a default model after launch. */
+/**
+ * Existing Claude threads can resolve a default model after launch. Pass the provider type: a
+ * connected Claude account's runtime provider is its own id, not "claude".
+ */
 export function quotaModelForThread(
   thread: ThreadQuotaModel,
   providerType = thread.runtimeInfo?.provider,

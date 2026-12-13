@@ -220,7 +220,8 @@ function harness(
     agentStorage: { list: async () => [...byId.values()] },
     agentManager: {
       isRestartDraining: () => false,
-      resolveProviderType: (provider) => provider,
+      resolveProviderType: (provider) =>
+        provider.startsWith("claude-account") ? "claude" : provider,
       updateUsageLimitHold: update,
       resumeAfterUsageLimit: async (id, { text }) => {
         if (options.pausedQueues?.includes(id)) return false;
@@ -405,6 +406,18 @@ describe("UsageLimitResumeService", () => {
     h.at(T0 + 93 * MINUTE);
     await h.service.tick();
     expect(h.released.map(({ id }) => id)).toEqual(["unscoped", "teammate"]);
+  });
+
+  it("reads a connected Claude account's thread with its resolved model", async () => {
+    const h = harness([
+      record("connected", hold({ resetsAt: undefined }), {
+        provider: "claude-account-1",
+        runtimeInfo: { provider: "claude-account-1", model: "claude-opus-5-5", sessionId: null },
+      }),
+    ]);
+    h.at(T0 + 63 * MINUTE);
+    await h.service.tick();
+    expect(h.readingCalls).toEqual([{ provider: "claude-account-1", model: "claude-opus-5-5" }]);
   });
 
   it("forwards thread models to readUsage, notifies recovered providers, and rechecks waiting queues", async () => {

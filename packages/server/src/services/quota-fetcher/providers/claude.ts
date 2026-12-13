@@ -373,8 +373,13 @@ const OBSERVED_WINDOWS = {
 } as const;
 
 function observedLimitWindow(observation: ClaudeLimitObservation): ProviderUsageWindow {
+  const window = OBSERVED_WINDOWS[observation.window ?? "unknown"];
   return {
-    ...OBSERVED_WINDOWS[observation.window ?? "unknown"],
+    ...window,
+    // One family's window can sit beside the account's, so it gets its own id.
+    ...(observation.claudeModelFamily
+      ? { id: `${window.id}_model_${observation.claudeModelFamily}` }
+      : {}),
     usedPct: 100,
     remainingPct: 0,
     resetsAt: observation.resetsAt,
@@ -557,8 +562,8 @@ export class ClaudeQuotaProvider implements ProviderUsageFetcher {
   }
 
   /**
-   * A setup-token credential cannot read the usage API. The account's last usage-limit stop is
-   * the one reading it has, so show that window as exhausted until the stop's reset.
+   * A setup-token credential cannot read the usage API. The account's usage-limit stops still in
+   * force are the one reading it has, so show each one's window as exhausted until its reset.
    */
   private setupTokenUsage(): ProviderUsage {
     const setupToken: ProviderUsageDetail = {
@@ -567,14 +572,14 @@ export class ClaudeQuotaProvider implements ProviderUsageFetcher {
       value:
         "Setup-token connection. Usage and reset credits are unavailable with this credential.",
     };
-    const observation = this.limitObservations?.read(this.providerId);
-    if (!observation) return { ...unavailableUsage(this), details: [setupToken] };
+    const observations = this.limitObservations?.readAll(this.providerId) ?? [];
+    if (observations.length === 0) return { ...unavailableUsage(this), details: [setupToken] };
     return {
       providerId: this.providerId,
       displayName: this.displayName,
       status: "available",
       planLabel: null,
-      windows: [observedLimitWindow(observation)],
+      windows: observations.map(observedLimitWindow),
       balances: [],
       details: [
         setupToken,

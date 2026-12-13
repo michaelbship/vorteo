@@ -100,6 +100,31 @@ describe("ClaudeLimitObservations", () => {
     expect(observations.read("claude-two")).toMatchObject({ window: "session", resetsAt });
   });
 
+  test("keeps a family's stop through a shorter stop of the whole account", () => {
+    let now = NOW;
+    const observations = new ClaudeLimitObservations({ now: () => now });
+    observations.record("claude-two", {
+      error: "You've hit your Fable limit",
+      usageLimit: { resetsAt: new Date(NOW + 7 * 24 * HOUR).toISOString() },
+    });
+    observations.record("claude-two", {
+      error: "You've hit your session limit",
+      usageLimit: { window: "five_hour", resetsAt: new Date(NOW + 3 * HOUR).toISOString() },
+    });
+    now = NOW + 4 * HOUR;
+    expect(observations.read("claude-two")).toMatchObject({ claudeModelFamily: "fable" });
+    expect(observations.readAll("claude-two")).toEqual([
+      expect.objectContaining({ claudeModelFamily: "fable" }),
+    ]);
+    // A later family stop shows work ran after a stop of the whole account, which is then over.
+    observations.record("claude-two", { error: "You've hit your weekly limit" });
+    observations.record("claude-two", { error: "You've hit your Opus limit" });
+    expect(observations.readAll("claude-two").map((stop) => stop.claudeModelFamily)).toEqual([
+      "fable",
+      "opus",
+    ]);
+  });
+
   test("keeps the model family from the message or the reported window", () => {
     const observations = new ClaudeLimitObservations({ now: () => NOW });
     // A real Fable stop reported this window, which names no family.

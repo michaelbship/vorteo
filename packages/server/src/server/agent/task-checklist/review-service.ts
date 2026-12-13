@@ -114,7 +114,10 @@ export class BlockedTaskReviewService {
           this.attempts.set(record.id, now);
           continue;
         }
-        const model = quotaModelForThread(record);
+        const model = quotaModelForThread(
+          record,
+          this.options.agentManager.resolveProviderType(record.provider),
+        );
         const limitKey = `${record.provider}::${model ?? ""}`;
         if (!limited.has(limitKey))
           limited.set(

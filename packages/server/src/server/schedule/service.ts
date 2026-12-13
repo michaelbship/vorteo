@@ -331,7 +331,7 @@ type ScheduleAgentManager = Pick<
     | "waitForAgentEvent"
     | "waitForAgentClose"
   > &
-  Partial<Pick<AgentManager, "usageLimitedUntil">>;
+  Partial<Pick<AgentManager, "usageLimitedUntil" | "resolveProviderType">>;
 
 interface ScheduleWorkspaceCreateInput {
   cwd: string;
@@ -1538,6 +1538,13 @@ export class ScheduleService {
     return limitedUntil ? { allowed: false, resetsAt: limitedUntil } : { allowed: true };
   }
 
+  /** A connected Claude account's runtime provider is its own id, so resolve its type first. */
+  private threadQuotaModel(
+    thread: { provider: string } & Parameters<typeof quotaModelForThread>[0],
+  ) {
+    return quotaModelForThread(thread, this.agentManager.resolveProviderType?.(thread.provider));
+  }
+
   private async admitQuotaAndQueueCatchUp(schedule: StoredSchedule, now: Date): Promise<boolean> {
     let provider: string | null = null;
     let model: string | null = null;
@@ -1547,7 +1554,9 @@ export class ScheduleService {
       // Let deleted or archived targets proceed to executeSchedule so ScheduleTargetGoneError completes them.
       if (!record || record.archivedAt) return true;
       provider = record.provider;
-      model = quotaModelForThread(record) ?? null;
+      model =
+        quotaModelForThread(record, this.agentManager.resolveProviderType?.(record.provider)) ??
+        null;
       targetAgentId = record.id;
     } else if (schedule.target.type === "new-agent") {
       provider = schedule.target.config.provider;
@@ -1631,7 +1640,7 @@ export class ScheduleService {
       if (this.agentManager.hasInFlightRun(agent.id)) {
         throw new Error(`Agent ${agent.id} already has an active run`);
       }
-      await this.assertAccountHasRoom(agent.id, agent.provider, quotaModelForThread(agent));
+      await this.assertAccountHasRoom(agent.id, agent.provider, this.threadQuotaModel(agent));
       await startAgentRun(this.agentManager, agent.id, wrappedPrompt, this.logger, {
         replaceRunning: true,
         activeTurnBehavior: "steer",
