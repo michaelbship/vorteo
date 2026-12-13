@@ -1129,6 +1129,8 @@ class Broker:
                     raise ValueError('Preview address remains published')
                 barriers = self.ledger.get('retiredStops', {})
                 updated['retiredStops'] = {**barriers, key: max(barriers.get(key, 0), entry['stoppedAt'])}
+                updated['retiredGenerations'] = {**self.ledger.get('retiredGenerations', {}),
+                                                 key: identity['generation']}
                 del updated['entries'][key]
             else:
                 raise ValueError('Unsupported reservation operation')
@@ -1349,9 +1351,8 @@ class Broker:
         validate(r, now)
         key = self.key(r)
         entry = self.ledger['entries'].get(key)
-        if entry and 'reservedAt' not in entry and (
-                'frontend' not in entry or key in self.ledger.get('retiredStops', {})
-                or key in self.ledger.get('retiredStopAttempts', {})):
+        replaces_retired = key in self.ledger.get('retiredGenerations', {})
+        if entry and ('frontend' not in entry or (replaces_retired and 'reservedAt' not in entry)):
             # A request can target an older row beyond this pass's migration batch.
             self.migrate_legacy_entries(key)
             entry = self.ledger['entries'].get(key)
@@ -1379,7 +1380,7 @@ class Broker:
                     return {'status': 'pending', 'message': entry['error'], 'frontendPort': entry['frontend']}
                 raise outcome
         if r['operation'] == 'stop':
-            if entry and r['createdAt'] < entry.get('reservedAt', 0):
+            if entry and replaces_retired and r['createdAt'] < entry.get('reservedAt', 0):
                 raise ValueError('Stop predates the current reservation')
             if retired_at and r['createdAt'] <= retired_at:
                 if entry and 'frontend' in entry:
@@ -1688,7 +1689,7 @@ class Broker:
                  else islice(self.ledger['entries'].items(), 32))
         for key, entry in batch:
             if 'frontend' in entry:
-                if 'reservedAt' in entry or (key not in confirmed and key not in attempts):
+                if 'reservedAt' in entry or key not in self.ledger.get('retiredGenerations', {}):
                     continue
                 # The creation time of an older replacement is unknown. Fence
                 # requests already queued at the first locked observation.

@@ -845,10 +845,38 @@ class Tests(unittest.TestCase):
         self.b.reserve(self.request(), self.runtime.entry)
         self.b = Broker(self.c, self.runtime)
         stale()
+        with self.assertRaisesRegex(ValueError, 'Stop predates the current reservation'):
+            self.b.handle(dict(self.request('stop'), createdAt=995))
+
+    @patch('https_broker.time.time', return_value=1000)
+    def test_inbox_stop_during_first_allocation_withdraws_publication(self, clock):
+        before = copy.deepcopy(self.runtime.config)
+        self.runtime.entry['lifecycle'] = 'stopped'
+        start = self.request()
+        stop = self.request('stop')
+        inbox = self.b.channel / 'inbox'
+        receipts = self.b.channel / 'receipts'
+        def queue_stop(port, retained=False):
+            if port == 44444 and not retained:
+                clock.return_value = 1001
+                stop['createdAt'] = clock.return_value
+                atomic(inbox / (stop['id'] + '.json'), stop)
+                clock.return_value = 1002
+        atomic(inbox / (start['id'] + '.json'), start)
+        with patch.object(self.runtime, 'free', side_effect=queue_stop):
+            self.b.run()
+        self.assertEqual(self.runtime.entry['lifecycle'], 'running')
+        self.assertIn('44444', self.runtime.config['TCP'])
+        self.assertIn('test.example.ts.net:44444', self.runtime.config['Web'])
+        Broker(self.c, self.runtime).run()
+        self.assertEqual(safe_read(receipts / (stop['id'] + '.json')), {'id': stop['id'], 'status': 'stopped'})
+        self.assertEqual(self.runtime.entry['lifecycle'], 'stopped')
+        self.assertEqual(self.runtime.config, before)
 
     @patch('https_broker.time.time', return_value=1000)
     def test_stale_stop_refuses_to_report_newer_reservation_stopped(self, clock):
         self.b.ledger['retiredStops'] = {'wks_test.preview': 990}
+        self.b.ledger['retiredGenerations'] = {'wks_test.preview': str(uuid.uuid4())}
         queued_stop = dict(self.request('stop'), createdAt=995)
         self.b.handle(self.request())
         self.b = Broker(self.c, self.runtime)
@@ -865,6 +893,7 @@ class Tests(unittest.TestCase):
     @patch('https_broker.time.time', return_value=1000)
     def test_older_replacement_without_creation_time_accepts_a_fresh_stop_after_observation(self, clock):
         self.b.ledger['retiredStops'] = {'wks_test.preview': 990}
+        self.b.ledger['retiredGenerations'] = {'wks_test.preview': str(uuid.uuid4())}
         self.b.handle(self.request())
         del self.b.ledger['entries']['wks_test.preview']['reservedAt']
         self.b.save()
@@ -911,6 +940,7 @@ class Tests(unittest.TestCase):
         for operation in ('start', 'restart'):
             with self.assertRaisesRegex(ValueError, 'predates'):
                 loaded.handle(dict(self.request(operation), createdAt=990))
+        self.assertEqual(loaded.handle(dict(self.request('stop'), createdAt=995)), {'status': 'stopped'})
 
     @patch('https_broker.time.time', return_value=1000)
     def test_unreserved_stop_at_capacity_retains_barrier_outside_entries(self, clock):
