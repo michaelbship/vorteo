@@ -747,6 +747,12 @@ class Tests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'limit reached'):
             self.b.reserve(new, self.runtime.entry)
         identity = {'workspaceId': 'wks_test', 'service': 'preview'}
+        origins = self.b.channel / 'origins'
+        old_claim = origins / 'wks_test.preview.json'
+        atomic(old_claim, dict(identity, origin='https://test.example.ts.net:44444'))
+        unrelated_claim = origins / 'wks_neighbor.preview.json'
+        atomic(unrelated_claim, dict(identity, workspaceId='wks_neighbor', origin='https://test.example.ts.net:45000'))
+        other_bytes = unrelated_claim.read_bytes()
         with broker_lock(self.root):
             with self.assertRaises(BlockingIOError):
                 self.b.review_reservation('inspect', identity)
@@ -771,6 +777,10 @@ class Tests(unittest.TestCase):
                 self.assertEqual(original, self.b.ledger_path.read_bytes())
             review('release', home='/host')
             released = self.b.ledger_path.read_bytes()
+            with patch('https_broker.os.unlink', side_effect=OSError('fixture unlink failure')), self.assertRaises(OSError):
+                review('retire')
+            self.assertTrue(old_claim.exists())
+            self.assertEqual(released, self.b.ledger_path.read_bytes())
             for field in ('Web', 'TCP'):
                 key = 'test.example.ts.net:44444' if field == 'Web' else '44444'
                 with patch.dict(self.runtime.config[field], {key: {}}), self.assertRaises(ValueError):
@@ -801,6 +811,12 @@ class Tests(unittest.TestCase):
             with patch('https_broker.atomic', side_effect=OSError('fixture write failure')), self.assertRaises(OSError):
                 review('retire')
             self.assertEqual(released, self.b.ledger_path.read_bytes())
+            self.assertFalse(old_claim.exists())
+            interrupted = Broker(self.c, self.runtime)
+            with self.assertRaisesRegex(ValueError, 'limit reached'):
+                interrupted.reserve(new, self.runtime.entry)
+            with self.assertRaisesRegex(ValueError, 'predates'):
+                interrupted.handle(dict(self.request('restart'), createdAt=990))
             review('retire')
         self.b = Broker(self.c, self.runtime)
         self.assertEqual(self.b.ledger['entries'], unrelated)
@@ -819,12 +835,53 @@ class Tests(unittest.TestCase):
         with patch.object(self.runtime, 'current', return_value=dict(self.runtime.entry, workspaceId='wks_other', lifecycle='running')):
             self.assertEqual(self.b.handle(new)['frontendPort'], 44444)
         self.assertEqual(len(self.b.ledger['entries']), 32)
+        self.assertEqual(unrelated_claim.read_bytes(), other_bytes)
+        claims = [safe_read(path) for path in origins.glob('*.json')]
+        self.assertEqual([c['workspaceId'] for c in claims if c['origin'] == binding['origin']], ['wks_other'])
         # Exercise same-workspace reallocation from the same retired snapshot.
         self.b.ledger_path.write_bytes(retired)
         self.b = Broker(self.c, self.runtime)
         self.b.reserve(self.request(), self.runtime.entry)
         self.b = Broker(self.c, self.runtime)
         stale()
+
+    @patch('https_broker.time.time', return_value=1000)
+    def test_stale_stop_refuses_to_report_newer_reservation_stopped(self, clock):
+        self.b.ledger['retiredStops'] = {'wks_test.preview': 990}
+        self.b.handle(self.request())
+        before = self.b.ledger_path.read_bytes(), copy.deepcopy(self.runtime.config)
+        with self.assertRaisesRegex(ValueError, 'Stop predates the current reservation'):
+            self.b.handle(dict(self.request('stop'), createdAt=989))
+        self.assertEqual(before, (self.b.ledger_path.read_bytes(), self.runtime.config))
+        self.assertEqual(self.runtime.entry['lifecycle'], 'running')
+
+    @patch('https_broker.time.time', return_value=1000)
+    def test_reserving_after_legacy_stop_retains_its_cutoff(self, clock):
+        self.b.ledger['entries']['wks_test.preview'] = dict(workspaceId='wks_test', service='preview',
+            cwd=self.runtime.entry['cwd'], desired='stopped', status='stopped', stoppedAt=990)
+        self.b.handle(self.request())
+        loaded = Broker(self.c, self.runtime)
+        self.assertIn('frontend', loaded.ledger['entries']['wks_test.preview'])
+        for operation in ('start', 'restart'):
+            with self.assertRaisesRegex(ValueError, 'predates'):
+                loaded.handle(dict(self.request(operation), createdAt=990))
+
+    @patch('https_broker.time.time', return_value=1000)
+    def test_unreserved_stop_at_capacity_retains_barrier_outside_entries(self, clock):
+        entries = {str(i): {'desired': 'stopped', 'frontend': 45000 + i} for i in range(32)}
+        self.b.ledger['entries'] = copy.deepcopy(entries)
+        self.b.save()
+        with patch.object(self.runtime, 'lifecycle', side_effect=subprocess.TimeoutExpired('stop', 1)), self.assertRaises(subprocess.TimeoutExpired):
+            self.b.handle(self.request('stop'))
+        self.b = Broker(self.c, self.runtime)
+        self.assertEqual(self.b.ledger['entries'], entries)
+        self.assertEqual(self.b.handle(dict(self.request('stop'), createdAt=999)), {'status': 'stopped'})
+        self.assertEqual(self.runtime.entry['lifecycle'], 'stopped')
+        self.b = Broker(self.c, self.runtime)
+        for operation in ('start', 'restart'):
+            with self.assertRaisesRegex(ValueError, 'predates'):
+                self.b.handle(self.request(operation))
+        self.assertEqual(self.b.ledger['entries'], entries)
 
     @patch('https_broker.time.time', return_value=1000)
     def test_fresh_stop_after_retirement_stops_independently_started_service(self, clock):

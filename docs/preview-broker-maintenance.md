@@ -25,9 +25,12 @@ to the installed broker's `retire-reservation` command. The command takes the
 ordinary broker lock, verifies the service and its recorded backend have stopped,
 and checks the current Serve configuration. An unavailable daemon, unknown
 workspace, busy lock, changed binding or unverified publication leaves the
-reservation in place. A successful retirement makes its slot available and
-preserves its stop time in the same atomic ledger replacement. Historical stop
-times survive a later reservation of the same workspace and service.
+reservation in place. The broker removes the matching gallery origin claim and
+syncs its directory before freeing the port. If interrupted between those writes,
+the ledger still reserves the port and retains the stop time. Retry retirement
+with the same reviewed binding. A successful ledger replacement frees the slot
+and preserves the stop time for later reservations of that workspace and service.
+Stopping a service without a reservation records its stop outside the 32 slots.
 
 Deploy compatible readers before using retirement. Older consumers ignore
 retired stop times. Rolling back to one requires holding all request consumption

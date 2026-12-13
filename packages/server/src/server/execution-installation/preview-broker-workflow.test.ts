@@ -331,7 +331,8 @@ const posixTest = test.skipIf(process.platform === "win32");
 posixTest(
   "real HTTP routes isolate Host request access from owner-only exact buttons",
   async () => {
-    const { mkdtemp, rm, writeFile, realpath, readFile } = await import("node:fs/promises");
+    const { mkdtemp, mkdir, rm, writeFile, realpath, readFile, stat, chmod } =
+      await import("node:fs/promises");
     const { tmpdir } = await import("node:os");
     const path = await import("node:path");
     const { createHash } = await import("node:crypto");
@@ -450,51 +451,133 @@ posixTest(
       const reservation = {
         workspaceId: "wks_fixture",
         service: "preview",
-        cwd: "/fixture",
-        fingerprint: digest("preview"),
-        origin: "https://fixture.example.test:45000",
+        cwd: dir,
+        fingerprint: digest(JSON.stringify({ type: "service" })),
+        origin: "https://fixture.example.ts.net:45000",
         generation: randomUUID(),
         stoppedAt: 123,
       };
       expect(
         (await request(releasePath, "owner", { decision: "release", reservation })).status,
       ).toBe(409);
-      // Run the owner route against a disposable broker. Only native Docker discovery
-      // and the installation's Python executable pin are supplied by fixture adapters.
       const nativeConfig = path.join(dir, "host-config.json");
       const guestConfig = path.join(dir, "guest.json");
+      const channel = path.join(dir, "channel");
+      const channelIdentities: Record<string, number[]> = {};
+      for (const name of ["", "origins", "inbox", "receipts"]) {
+        const directory = path.join(channel, name);
+        await mkdir(directory);
+        const info = await stat(directory);
+        channelIdentities[name] = [info.dev, info.ino];
+      }
       await writeFile(
         nativeConfig,
-        JSON.stringify({ runtime: "native", deployment: dir, daemonHome: dir }),
+        JSON.stringify({
+          runtime: "native",
+          deployment: dir,
+          daemonHome: dir,
+          channel,
+          channelIdentities,
+          portStart: 45000,
+          portEnd: 45099,
+          workspacePolicy: "registered",
+          nodeId: "fixture",
+          hostname: "fixture.example.ts.net",
+          packetFilterHash: digest("[]"),
+          cliCommand: ["/fixture/cli"],
+          tailscale: "/fixture/tailscale",
+        }),
       );
       await writeFile(guestConfig, "{}");
+      await writeFile(path.join(dir, "https-broker.lock"), "", { mode: 0o600 });
+      await writeFile(
+        path.join(dir, "paseo.pid"),
+        JSON.stringify({ pid: 101, listen: "127.0.0.1:45001" }),
+      );
+      await writeFile(
+        path.join(dir, "paseo.json"),
+        JSON.stringify({ scripts: { preview: { type: "service" } } }),
+      );
+      const key = "wks_fixture.preview";
+      const ledger = path.join(dir, "https-broker-ledger.json");
+      await writeFile(
+        ledger,
+        JSON.stringify({
+          entries: {
+            [key]: {
+              ...reservation,
+              frontend: 45000,
+              desired: "stopped",
+              status: "stopped",
+            },
+          },
+          requests: {},
+        }),
+        { mode: 0o600 },
+      );
       const pin = async (name: string, source: string) => {
         const file = path.join(dir, name);
         await writeFile(file, source, { mode: 0o600 });
         return { path: file, sha256: digest(source) };
       };
-      const hostConfig = await pin(
-        "host_config.py",
-        "import json\ndef load(file,protected):\n assert protected\n with open(file) as f: return json.load(f)",
+      const production = async (name: string) =>
+        pin(
+          name,
+          await readFile(
+            new URL(`../../../../../docker/tailscale/${name}`, import.meta.url),
+            "utf8",
+          ),
+        );
+      const hostConfig = await production("host_config.py");
+      const identity = await production("channel_identity.py");
+      const consumer = await production("https_broker.py");
+      // Both Python processes run the pinned broker bytes. Supply only the macOS process
+      // identity, daemon CLI and Tailscale observations they would normally read.
+      const python = await pin(
+        "fixture-python",
+        `#!/usr/bin/python3 -I
+import ctypes, json, os, runpy, subprocess, sys
+from pathlib import Path
+root = str(Path(__file__).parent)
+def proc_pidinfo(pid, flavor, arg, pointer, size):
+    info = pointer._obj
+    info.pid = pid
+    info.uid = info.ruid = info.svuid = os.getuid()
+    return size
+class Libproc:
+    proc_pidinfo = staticmethod(proc_pidinfo)
+def library(name, **kwargs):
+    assert name == '/usr/lib/libproc.dylib'
+    return Libproc()
+ctypes.CDLL = library
+def command(argv, **kwargs):
+    replies = {
+        ('/fixture/tailscale', 'status', '--json'): {'Self': {'ID': 'fixture', 'DNSName': 'fixture.example.ts.net.'}},
+        ('/fixture/tailscale', 'debug', 'netmap'): {'PacketFilter': []},
+        ('/fixture/tailscale', 'serve', 'status', '--json'): {},
+        ('/fixture/cli', '--home', root, 'workspace', 'ls', '--json'): [{'workspaceId':'wks_fixture','cwd':root,'isolation':'local'}],
+        ('/fixture/cli', '--home', root, 'script', 'ls', '--workspace', 'wks_fixture', '--json'): [{'scriptName':'preview','type':'service','lifecycle':'stopped'}],
+        ('/fixture/cli', '--home', root, 'terminal', 'ls', '--workspace', 'wks_fixture', '--json'): [],
+    }
+    if argv == ['/usr/sbin/lsof','-nP','-a','-iTCP:45001','-sTCP:LISTEN','-Fpn']:
+        output = b'p101\\nn127.0.0.1:45001\\n'
+    else:
+        output = json.dumps(replies[tuple(argv)]).encode()
+    return subprocess.CompletedProcess(argv, 0, stdout=output)
+subprocess.run = command
+assert sys.argv[1:3] == ['-I','-B']
+if sys.argv[3] == '-c':
+    exec(sys.argv[4], {'__name__': '__main__'})
+else:
+    sys.argv = sys.argv[3:]
+    runpy.run_path(sys.argv[0], run_name='__main__')
+`,
       );
-      const identity = await pin("channel_identity.py", "");
-      const consumer = await pin(
-        "https_broker.py",
-        [
-          "from host_config import load",
-          "import json,os",
-          "class Broker:",
-          " def __init__(self,c,reload_config): self.reload=reload_config",
-          " def review_reservation(self,operation,binding,home):",
-          "  assert operation=='release' and self.reload()['daemonHome']==home",
-          "  with open(os.path.join(home,'issued.json'),'x') as f: json.dump(binding,f)",
-          "  return binding",
-        ].join("\n"),
-      );
+      await chmod(python.path, 0o700);
       config.previewBroker = {
         configPaths: [nativeConfig, guestConfig],
         consumerFiles: [identity, hostConfig, consumer],
-        python: { path: "/usr/bin/python3", sha256: "0".repeat(64) },
+        python,
         worker: consumer,
         identityModule: identity,
         evidenceRoot: dir,
@@ -510,9 +593,6 @@ posixTest(
           "inspectBootstrapWritableMountRoots",
         )
         .mockResolvedValue([dir]);
-      const executable = vi
-        .spyOn(await import("./preview-monitor-executor.js"), "verifyExecutable")
-        .mockResolvedValue(undefined);
       try {
         const release = { decision: "release", reservation };
         expect((await request(releasePath, "owner", release)).status).toBe(409);
@@ -520,13 +600,29 @@ posixTest(
         config.deployment.hostHome = "/different";
         expect((await request(releasePath, "owner", release)).status).toBe(409);
         config.deployment.hostHome = dir;
+        const { monitorCommand } = await import("./preview-monitor-executor.js");
+        const retire = () =>
+          monitorCommand({
+            executable: python.path,
+            args: ["-I", "-B", consumer.path, "retire-reservation"],
+            input: JSON.stringify(reservation),
+          });
+        expect(
+          (
+            await request(releasePath, "owner", {
+              decision: "release",
+              reservation: { ...reservation, fingerprint: digest("different") },
+            })
+          ).status,
+        ).toBe(409);
+        await expect(retire()).rejects.toThrow();
         expect((await request(releasePath, "owner", release)).status).toBe(200);
-        expect(JSON.parse(await readFile(path.join(dir, "issued.json"), "utf8"))).toEqual(
-          reservation,
-        );
+        expect(JSON.parse(await retire())).toEqual(reservation);
+        const retired = JSON.parse(await readFile(ledger, "utf8"));
+        expect(retired.entries).toEqual({});
+        expect(retired.retiredStops[key]).toBe(reservation.stoppedAt);
       } finally {
         mounts.mockRestore();
-        executable.mockRestore();
         delete config.previewBroker;
         delete config.deployment;
       }

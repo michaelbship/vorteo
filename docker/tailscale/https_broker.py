@@ -14,7 +14,7 @@ import time
 import uuid
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from host_config import load
-from channel_identity import broker_lock, read_file, verify_channel, verify_fence
+from channel_identity import broker_lock, file_identity, physical_directory, read_file, verify_channel, verify_fence
 
 MAX_BYTES = 4096
 ID = re.compile(r'^[a-f0-9-]{36}$')
@@ -1030,10 +1030,12 @@ class Broker:
         self.channel = Path(config['channel'])
         self.ledger = safe_read(self.ledger_path, 2 * 1024 * 1024) if self.ledger_path.exists() else {'entries': {}, 'requests': {}}
 
-    def save(self):
-        if len(json.dumps(self.ledger)) > 2 * 1024 * 1024:
+    def save(self, ledger=None):
+        ledger = self.ledger if ledger is None else ledger
+        if len(json.dumps(ledger)) > 2 * 1024 * 1024:
             raise ValueError('Broker ledger exceeds its read limit')
-        atomic(self.ledger_path, self.ledger)
+        atomic(self.ledger_path, ledger)
+        self.ledger = ledger
 
     def key(self, r):
         return r['workspaceId'] + '.' + r['service']
@@ -1080,10 +1082,11 @@ class Broker:
                 raise ValueError('Reviewed reservation differs')
             release = {'issuer': 'installation-owner', 'version': 1,
                        'configuration': digest(fresh), 'reservation': identity}
+            updated = dict(self.ledger, entries=self.ledger['entries'].copy())
             if operation == 'release':
                 if owner_home != fresh['daemonHome']:
                     raise ValueError('Workspace belongs to a different Host daemon')
-                entry['ownerRelease'] = release
+                updated['entries'][key] = dict(entry, ownerRelease=release)
             elif operation == 'retire':
                 if entry.get('ownerRelease') != release:
                     raise ValueError('Authenticated owner release required')
@@ -1123,16 +1126,36 @@ class Broker:
                 if (port in publication.get('TCP', {}) or any(address.endswith(':' + port)
                         for address in publication.get('Web', {}))):
                     raise ValueError('Preview address remains published')
-                barriers = self.ledger.setdefault('retiredStops', {})
-                barriers[key] = max(barriers.get(key, 0), entry['stoppedAt'])
-                del self.ledger['entries'][key]
+                barriers = self.ledger.get('retiredStops', {})
+                updated['retiredStops'] = {**barriers, key: max(barriers.get(key, 0), entry['stoppedAt'])}
+                del updated['entries'][key]
             else:
                 raise ValueError('Unsupported reservation operation')
             if worker != self.runtime.daemon_identity():
                 raise ValueError('Daemon changed during review')
             check()
-            self.save()
+            if operation == 'retire':
+                self.withdraw_origin(identity)
+            self.save(updated)
             return identity
+
+    def withdraw_origin(self, identity):
+        directory = self.channel / 'origins'
+        name = self.key(identity) + '.json'
+        with physical_directory(directory) as (_, recheck):
+            verify_channel(self.c)
+            fd = recheck.directory_fd
+            try:
+                raw, info = read_file(directory / name, MAX_BYTES)
+            except FileNotFoundError:
+                pass
+            else:
+                claim = {field: identity[field] for field in ('workspaceId', 'service', 'origin')}
+                if json.loads(raw) != claim or file_identity(info) != file_identity(os.stat(name, dir_fd=fd, follow_symlinks=False)):
+                    raise ValueError('Origin claim differs from the reviewed reservation')
+                os.unlink(name, dir_fd=fd)
+            # Sync even on retry. The previous process may have exited just after unlink.
+            os.fsync(fd)
 
     def route(self, entry):
         return {'Handlers': {'/': {'Proxy': f"http://127.0.0.1:{entry['backend']}"}}}
@@ -1349,28 +1372,32 @@ class Broker:
                 raise outcome
         if r['operation'] == 'stop':
             if retired_at and r['createdAt'] <= retired_at:
+                if entry and 'frontend' in entry:
+                    raise ValueError('Stop predates the current reservation')
                 return {'status': 'stopped'}
-            if retired_at and not entry:
+            if not entry or 'frontend' not in entry:
+                current = None
+                if not stopped_at:
+                    # Verify a previously unknown identity before creating durable state.
+                    current = self.runtime.current(r['workspaceId'], r['service'], require_unique=True)
                 stop_time = max(now, r['createdAt'])
                 attempts = self.ledger.setdefault('retiredStopAttempts', {})
-                attempts[key] = max(attempted_at, stop_time)
+                attempts[key] = max(stopped_at, stop_time)
+                if entry is not None:
+                    del self.ledger['entries'][key]
                 self.save()
-                current = self.runtime.current(r['workspaceId'], r['service'], require_unique=True)
+                if current is None:
+                    current = self.runtime.current(r['workspaceId'], r['service'], require_unique=True)
                 if current['lifecycle'] == 'running':
                     self.runtime.lifecycle('stop', current)
                     current = self.runtime.current(r['workspaceId'], r['service'], require_unique=True)
                 if current['lifecycle'] != 'stopped':
                     raise ValueError('Service stop was not confirmed')
-                self.ledger['retiredStops'][key] = stop_time
+                self.ledger.setdefault('retiredStops', {})[key] = stop_time
                 if attempts[key] <= stop_time:
                     del attempts[key]
                 self.save()
                 return {'status': 'stopped'}
-            if not entry:
-                current = self.runtime.current(r['workspaceId'], r['service'])
-                entry = {'workspaceId': r['workspaceId'], 'service': r['service'], 'cwd': current['cwd']}
-                # A stop without a reservation still needs a durable replay barrier.
-                self.ledger['entries'][key] = entry
             # stopPending stays until the daemon has stopped the process; reconcile()
             # repeats it if this request cannot reach the daemon.
             entry.update(desired='stopped', status='stopped', stoppedAt=now, stopReason='stopped', stopPending=True)
@@ -1391,6 +1418,7 @@ class Broker:
             return {'status': 'stopped'}
         current = self.runtime.current(r['workspaceId'], r['service'])
         if entry and 'frontend' not in entry:
+            self.ledger.setdefault('retiredStopAttempts', {})[key] = stopped_at
             del self.ledger['entries'][key]
             entry = None
         entry = self.reserve(r, current)
