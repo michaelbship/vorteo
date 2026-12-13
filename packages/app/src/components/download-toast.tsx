@@ -27,7 +27,14 @@ import {
 } from "lucide-react-native";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { PanResponder, Text, View, type LayoutChangeEvent, type ViewStyle } from "react-native";
+import {
+  PanResponder,
+  Text,
+  View,
+  type LayoutChangeEvent,
+  type PointerEvent as RNPointerEvent,
+  type ViewStyle,
+} from "react-native";
 import Animated, {
   cancelAnimation,
   Easing,
@@ -160,6 +167,133 @@ function isInteractiveEventTarget(target: EventTarget | null): boolean {
   return Boolean(target.closest('button, [role="button"], a, input, textarea, select'));
 }
 
+function measureWebCardBounds(
+  cardEl: HTMLElement | null,
+  position: CornerAnchorPosition,
+  fallbackSize: CardSize,
+  insets: { top: number; right: number; bottom: number; left: number },
+): { originLeft: number; originTop: number; width: number; height: number } {
+  const scale = getInterfaceScale();
+  const rect = cardEl?.getBoundingClientRect?.();
+  if (rect && rect.width > 0 && rect.height > 0) {
+    return {
+      originLeft: rect.left / scale,
+      originTop: rect.top / scale,
+      width: rect.width / scale,
+      height: rect.height / scale,
+    };
+  }
+  const fallback = coordsFromCornerPosition(
+    position,
+    fallbackSize,
+    { width: window.innerWidth / scale, height: window.innerHeight / scale },
+    insets,
+  );
+  return {
+    originLeft: fallback.left,
+    originTop: fallback.top,
+    width: fallbackSize.width,
+    height: fallbackSize.height,
+  };
+}
+
+function startWebCardDrag(params: {
+  cardEl: HTMLElement | null;
+  pointerId: number;
+  startX: number;
+  startY: number;
+  originLeft: number;
+  originTop: number;
+  width: number;
+  height: number;
+  getInsets: () => { top: number; right: number; bottom: number; left: number };
+  onPosition: (next: CornerAnchorPosition) => void;
+  onDraggingChange: (active: boolean) => void;
+  onComplete: () => void;
+}): () => void {
+  const {
+    cardEl,
+    pointerId,
+    startX,
+    startY,
+    originLeft,
+    originTop,
+    width,
+    height,
+    getInsets,
+    onPosition,
+    onDraggingChange,
+    onComplete,
+  } = params;
+
+  let moved = false;
+  let latestPosition: CornerAnchorPosition | null = null;
+  let previousBodyCursor = "";
+
+  const onPointerMove = (moveEvent: PointerEvent) => {
+    if (pointerId !== 0 && moveEvent.pointerId !== pointerId) return;
+    const dx = moveEvent.clientX - startX;
+    const dy = moveEvent.clientY - startY;
+    if (!moved) {
+      if (Math.hypot(dx, dy) < DRAG_THRESHOLD_PX) return;
+      moved = true;
+      onDraggingChange(true);
+      previousBodyCursor = document.body.style.cursor;
+      document.body.style.cursor = "grabbing";
+      try {
+        cardEl?.setPointerCapture?.(pointerId);
+      } catch {
+        // Synthetic pointer events in tests may not support capture.
+      }
+    }
+    moveEvent.preventDefault();
+    const scale = getInterfaceScale();
+    const next = cornerPositionFromCoords(
+      originLeft + dx / scale,
+      originTop + dy / scale,
+      { width, height },
+      { width: window.innerWidth / scale, height: window.innerHeight / scale },
+      getInsets(),
+    );
+    latestPosition = next;
+    onPosition(next);
+  };
+
+  const cleanup = () => {
+    window.removeEventListener("pointermove", onPointerMove);
+    window.removeEventListener("pointerup", finishDrag);
+    window.removeEventListener("pointercancel", finishDrag);
+    if (moved) {
+      try {
+        if (cardEl?.hasPointerCapture?.(pointerId)) {
+          cardEl.releasePointerCapture(pointerId);
+        }
+      } catch {
+        // Ignore capture cleanup errors.
+      }
+      document.body.style.cursor = previousBodyCursor;
+    }
+    onComplete();
+  };
+
+  const finishDrag = (endEvent: PointerEvent) => {
+    if (pointerId !== 0 && endEvent.pointerId !== pointerId) return;
+    const wasMoved = moved;
+    cleanup();
+    if (wasMoved) {
+      onDraggingChange(false);
+      if (latestPosition) {
+        writeStoredDownloadCardPosition(latestPosition);
+      }
+    }
+  };
+
+  window.addEventListener("pointermove", onPointerMove);
+  window.addEventListener("pointerup", finishDrag);
+  window.addEventListener("pointercancel", finishDrag);
+  return cleanup;
+}
+
 export function DownloadToast() {
   const { theme } = useUnistyles();
   const { t } = useTranslation();
@@ -198,6 +332,8 @@ export function DownloadToast() {
 
   const cardRef = useRef<View | null>(null);
   const headerRef = useRef<View | null>(null);
+  const webDragCleanupRef = useRef<(() => void) | null>(null);
+  const lastHeaderPressRef = useRef(0);
   const positionRef = useRef(position);
   positionRef.current = position;
   const cardSizeRef = useRef(cardSize);
@@ -206,6 +342,8 @@ export function DownloadToast() {
   viewportRef.current = viewport;
   const insetsRef = useRef(insets);
   insetsRef.current = insets;
+
+  useEffect(() => () => webDragCleanupRef.current?.(), []);
 
   // Reset collapsed state once all downloads clear so the next download starts expanded.
   useEffect(() => {
@@ -283,129 +421,63 @@ export function DownloadToast() {
     };
   }, [downloadList, dismissDownload, isHovered, isDragging]);
 
-  // Web pointer dragging + hover pause + double-click to reset to default lower-right corner.
+  // Web pointer dragging across the card (ignoring interactive buttons) + double-click header reset.
+  const handleWebPointerDown = useCallback((event: RNPointerEvent) => {
+    if (!isWeb || typeof window === "undefined" || webDragCleanupRef.current) return;
+    const native = event.nativeEvent as unknown as PointerEvent;
+    if ((native.button ?? 0) !== 0 && native.pointerType === "mouse") return;
+    if (isInteractiveEventTarget(native.target)) return;
+
+    const headerEl = headerRef.current as unknown as HTMLElement | null;
+    if (headerEl && native.target instanceof Node && headerEl.contains(native.target)) {
+      const nowMs = Date.now();
+      if (nowMs - lastHeaderPressRef.current < 350) {
+        lastHeaderPressRef.current = 0;
+        setPosition(DEFAULT_DOWNLOAD_CARD_POSITION);
+        writeStoredDownloadCardPosition(DEFAULT_DOWNLOAD_CARD_POSITION);
+        return;
+      }
+      lastHeaderPressRef.current = nowMs;
+    }
+
+    const cardEl =
+      (cardRef.current as unknown as HTMLElement | null) ??
+      (event.currentTarget as unknown as HTMLElement | null);
+    const bounds = measureWebCardBounds(
+      cardEl,
+      positionRef.current,
+      cardSizeRef.current,
+      insetsRef.current,
+    );
+
+    webDragCleanupRef.current = startWebCardDrag({
+      cardEl,
+      pointerId: native.pointerId ?? 0,
+      startX: native.clientX,
+      startY: native.clientY,
+      ...bounds,
+      getInsets: () => insetsRef.current,
+      onPosition: setPosition,
+      onDraggingChange: setIsDragging,
+      onComplete: () => {
+        webDragCleanupRef.current = null;
+      },
+    });
+  }, []);
+
+  // Pause auto-dismiss while hovering the card on web.
   const hasDownloads = downloadList.length > 0;
   useEffect(() => {
     if (!isWeb || !hasDownloads) return;
-    const headerEl = headerRef.current as unknown as HTMLElement | null;
     const cardEl = cardRef.current as unknown as HTMLElement | null;
-    if (!headerEl || typeof window === "undefined") return;
-
-    let drag: {
-      pointerId: number;
-      startX: number;
-      startY: number;
-      originLeft: number;
-      originTop: number;
-      width: number;
-      height: number;
-      moved: boolean;
-    } | null = null;
-    let latestPosition: CornerAnchorPosition | null = null;
-    let previousBodyCursor = "";
-
-    const onPointerDown = (event: PointerEvent) => {
-      if (event.button !== 0 && event.pointerType === "mouse") return;
-      if (isInteractiveEventTarget(event.target)) return;
-
-      const scale = getInterfaceScale();
-      const rect = cardEl?.getBoundingClientRect();
-      const currentViewport = {
-        width: window.innerWidth / scale,
-        height: window.innerHeight / scale,
-      };
-      const width = rect && rect.width > 0 ? rect.width / scale : cardSizeRef.current.width;
-      const height = rect && rect.height > 0 ? rect.height / scale : cardSizeRef.current.height;
-      const fallback = coordsFromCornerPosition(
-        positionRef.current,
-        { width, height },
-        currentViewport,
-        insetsRef.current,
-      );
-
-      drag = {
-        pointerId: event.pointerId,
-        startX: event.clientX,
-        startY: event.clientY,
-        originLeft: rect ? rect.left / scale : fallback.left,
-        originTop: rect ? rect.top / scale : fallback.top,
-        width,
-        height,
-        moved: false,
-      };
-      latestPosition = null;
-    };
-
-    const onPointerMove = (event: PointerEvent) => {
-      if (!drag || event.pointerId !== drag.pointerId) return;
-      const dx = event.clientX - drag.startX;
-      const dy = event.clientY - drag.startY;
-      if (!drag.moved) {
-        if (Math.hypot(dx, dy) < DRAG_THRESHOLD_PX) return;
-        drag.moved = true;
-        setIsDragging(true);
-        previousBodyCursor = document.body.style.cursor;
-        document.body.style.cursor = "grabbing";
-        try {
-          headerEl.setPointerCapture(event.pointerId);
-        } catch {
-          // Synthetic pointer events in tests may not support capture.
-        }
-      }
-      event.preventDefault();
-      const scale = getInterfaceScale();
-      const next = cornerPositionFromCoords(
-        drag.originLeft + dx / scale,
-        drag.originTop + dy / scale,
-        { width: drag.width, height: drag.height },
-        { width: window.innerWidth / scale, height: window.innerHeight / scale },
-        insetsRef.current,
-      );
-      latestPosition = next;
-      setPosition(next);
-    };
-
-    const finishDrag = (event: PointerEvent) => {
-      if (!drag || event.pointerId !== drag.pointerId) return;
-      const wasMoved = drag.moved;
-      drag = null;
-      if (wasMoved) {
-        setIsDragging(false);
-        document.body.style.cursor = previousBodyCursor;
-        if (latestPosition) {
-          writeStoredDownloadCardPosition(latestPosition);
-        }
-      }
-    };
-
-    const onDoubleClick = (event: MouseEvent) => {
-      if (isInteractiveEventTarget(event.target)) return;
-      setPosition(DEFAULT_DOWNLOAD_CARD_POSITION);
-      writeStoredDownloadCardPosition(DEFAULT_DOWNLOAD_CARD_POSITION);
-    };
-
-    const onPointerEnter = () => setIsHovered(true);
-    const onPointerLeave = () => setIsHovered(false);
-
-    headerEl.addEventListener("pointerdown", onPointerDown);
-    headerEl.addEventListener("dblclick", onDoubleClick);
-    window.addEventListener("pointermove", onPointerMove);
-    window.addEventListener("pointerup", finishDrag);
-    window.addEventListener("pointercancel", finishDrag);
-    cardEl?.addEventListener("pointerenter", onPointerEnter);
-    cardEl?.addEventListener("pointerleave", onPointerLeave);
-
+    if (!cardEl) return;
+    const onEnter = () => setIsHovered(true);
+    const onLeave = () => setIsHovered(false);
+    cardEl.addEventListener("pointerenter", onEnter);
+    cardEl.addEventListener("pointerleave", onLeave);
     return () => {
-      if (drag?.moved) {
-        document.body.style.cursor = previousBodyCursor;
-      }
-      headerEl.removeEventListener("pointerdown", onPointerDown);
-      headerEl.removeEventListener("dblclick", onDoubleClick);
-      window.removeEventListener("pointermove", onPointerMove);
-      window.removeEventListener("pointerup", finishDrag);
-      window.removeEventListener("pointercancel", finishDrag);
-      cardEl?.removeEventListener("pointerenter", onPointerEnter);
-      cardEl?.removeEventListener("pointerleave", onPointerLeave);
+      cardEl.removeEventListener("pointerenter", onEnter);
+      cardEl.removeEventListener("pointerleave", onLeave);
     };
   }, [hasDownloads]);
 
@@ -488,18 +560,23 @@ export function DownloadToast() {
   }
 
   const overlay = (
-    <View style={styles.viewportLayer} collapsable={false}>
+    <View
+      style={styles.viewportLayer}
+      pointerEvents={isWeb ? undefined : "box-none"}
+      collapsable={false}
+    >
       <View
         ref={cardRef}
         onLayout={handleCardLayout}
+        onPointerDown={isWeb ? handleWebPointerDown : undefined}
         testID="download-toast"
-        style={[styles.card, { width: cardWidth }, anchoredPositionStyle]}
+        style={[styles.card, { width: cardWidth }, anchoredPositionStyle, dragHandleStyle]}
       >
         <View
           ref={headerRef}
           testID="download-card-header"
           {...(nativePanResponder ? nativePanResponder.panHandlers : {})}
-          style={[styles.header, !collapsed ? styles.headerExpanded : null, dragHandleStyle]}
+          style={[styles.header, !collapsed ? styles.headerExpanded : null]}
         >
           <View style={styles.headerLeading}>
             <GripHorizontal size={14} color={theme.colors.foregroundExtraMuted} />
@@ -753,7 +830,7 @@ const styles = StyleSheet.create((theme) => ({
     bottom: 0,
     left: 0,
     zIndex: OVERLAY_Z.toast,
-    pointerEvents: "box-none",
+    ...(isWeb ? { pointerEvents: "none" as const } : {}),
   },
   card: {
     position: "absolute",
@@ -762,6 +839,13 @@ const styles = StyleSheet.create((theme) => ({
     borderWidth: theme.borderWidth[1],
     borderColor: theme.colors.border,
     overflow: "hidden",
+    ...(isWeb
+      ? {
+          pointerEvents: "auto" as const,
+          userSelect: "none" as const,
+          touchAction: "none" as const,
+        }
+      : {}),
     ...theme.shadow.lg,
   },
   header: {

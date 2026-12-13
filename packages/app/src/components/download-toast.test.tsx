@@ -237,4 +237,42 @@ describe("DownloadToast", () => {
     );
     expect(stored).toMatchObject({ anchorX: "left", anchorY: "top" });
   });
+
+  it("ignores drag initiation when pressing a button inside the card", () => {
+    const active = makeDownload({ id: "dl-btn", fileName: "clip.mp4" });
+    useDownloadStore.setState({
+      downloads: new Map([[active.id, active]]),
+      activeDownloadId: active.id,
+    });
+
+    render(<DownloadToast />);
+
+    const cancelBtn = screen.getByTestId("download-cancel-dl-btn");
+    act(() => {
+      cancelBtn.dispatchEvent(
+        new MouseEvent("pointerdown", {
+          bubbles: true,
+          button: 0,
+          clientX: 1150,
+          clientY: 720,
+        }),
+      );
+      window.dispatchEvent(
+        new MouseEvent("pointermove", {
+          bubbles: true,
+          clientX: 100,
+          clientY: 60,
+        }),
+      );
+      window.dispatchEvent(
+        new MouseEvent("pointerup", {
+          bubbles: true,
+          clientX: 100,
+          clientY: 60,
+        }),
+      );
+    });
+
+    expect(window.localStorage.getItem(DOWNLOAD_CARD_POSITION_STORAGE_KEY)).toBeNull();
+  });
 });
