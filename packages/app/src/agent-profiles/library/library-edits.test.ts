@@ -7,6 +7,8 @@ import {
 import {
   addModel,
   addModelChoices,
+  createProfile,
+  deleteProfile,
   groupProfiles,
   makeDefault,
   modelChipLabel,
@@ -122,6 +124,23 @@ describe("profile library edits", () => {
     expect(() => makeDefault(library, "missing")).toThrow();
   });
 
+  it("creates a profile only with its own provider's model, and deletes back to an empty list", () => {
+    const value = { name: "Reviewer", provider: "codex", model: "sol" };
+    const created = createProfile(library, "codex", "reviewer", value as never);
+    expect(profileModels(findIn(created.library, created.id))).toEqual([
+      { provider: "codex", model: "sol" },
+    ]);
+    expect(() =>
+      createProfile(library, "claude", "reviewer", { ...value, provider: "codex" } as never),
+    ).toThrow(/for claude/);
+    // Deleting the default makes the first remaining profile the default; the last leaves none.
+    const withoutDefault = deleteProfile(library, fastWorker.id);
+    expect(withoutDefault.defaultProfileId).toBe(planner.id);
+    const empty = deleteProfile(withoutDefault, planner.id);
+    expect(empty.profiles).toEqual([]);
+    expect(empty.defaultProfileId).toBeNull();
+  });
+
   it("labels a model chip with its speed", () => {
     expect(
       modelChipLabel({ provider: "claude", model: "fable-5.2", thinkingOptionId: "high" }),
@@ -225,3 +244,9 @@ describe('"Edit details" saves only what the owner changed (S9, real form shape)
     expect(JSON.stringify(saved)).toBe(JSON.stringify(planner));
   });
 });
+
+function findIn(list: ProfileLibrary, id: string): AgentProfile {
+  const found = list.profiles.find((profile) => profile.id === id);
+  if (!found) throw new Error(`missing ${id}`);
+  return found;
+}

@@ -275,6 +275,8 @@ describe("reconcileProfileLibrary", () => {
       (workflow) => workflow.id !== "fast-worker",
     );
     merged.workflowAliases = { claude: { "fast-worker": "planner" } };
+    // An earlier id the list recorded for Fast worker.
+    stored.aliases["earlier-fast-worker"] = fastId;
     const { library, issues } = reconcileProfileLibrary(stored, {
       agentProfiles: localProfiles,
       sharedProviderPreferences: merged,
@@ -286,6 +288,9 @@ describe("reconcileProfileLibrary", () => {
     expect(planner && profileModels(planner).map((entry) => entry.model)).toContain("gpt-6.2-sol");
     expect(planner?.legacyIds).toContain(fastId);
     expect(resolveProfileReference(library, fastId)?.id).toBe("shared-profile/claude/planner");
+    expect(resolveProfileReference(library, "earlier-fast-worker")?.id).toBe(
+      "shared-profile/claude/planner",
+    );
     expect(issues).toContainEqual({ profileId: fastId, reason: "merged-into-alias" });
   });
 

@@ -20,6 +20,7 @@ import { ProfileLibrarySchema } from "@getpaseo/protocol/agent-profile";
 import { connectInstallationDaemon, createInstallationRegistrationAdmission } from "../daemon.js";
 import {
   InstallationProfiles,
+  PendingProfileLibrarySchema,
   ProfileSharingStateSchema,
   type ProfileEnvironment,
 } from "./service.js";
@@ -35,6 +36,8 @@ export function createInstallationProfiles(
   const directory = path.join(config.stateDir, "shared-profiles");
   const file = path.join(directory, "state.json");
   const libraryFile = path.join(directory, "library.json");
+  // A list save in flight: promoted to library.json only once state.json holds its groups.
+  const pendingLibraryFile = path.join(directory, "library.pending.json");
   const environments: ProfileEnvironment[] = config.public.environments.map((environment) => {
     const target: ProfileEnvironment = {
       serverId: environment.serverId,
@@ -116,6 +119,26 @@ export function createInstallationProfiles(
       writeLibrary(library) {
         writePrivateFileAtomicSync(libraryFile, JSON.stringify(library, null, 2));
         syncReceipt(libraryFile);
+      },
+      readPendingLibrary() {
+        if (!existsSync(pendingLibraryFile)) return null;
+        // A cleared or unreadable pending save never happened; the committed list stays.
+        let raw: unknown = null;
+        try {
+          raw = JSON.parse(readFileSync(pendingLibraryFile, "utf8"));
+        } catch {
+          return null;
+        }
+        const parsed = PendingProfileLibrarySchema.safeParse(raw);
+        return parsed.success ? parsed.data : null;
+      },
+      writePendingLibrary(pending) {
+        writePrivateFileAtomicSync(pendingLibraryFile, JSON.stringify(pending, null, 2));
+        syncReceipt(pendingLibraryFile);
+      },
+      clearPendingLibrary() {
+        // Cleared rather than removed: an empty marker reads as no save in flight.
+        if (existsSync(pendingLibraryFile)) writePrivateFileAtomicSync(pendingLibraryFile, "null");
       },
       writeMigrationIssues(record) {
         const records = path.join(directory, "migration-issues");

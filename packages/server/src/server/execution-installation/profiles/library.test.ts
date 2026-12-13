@@ -13,6 +13,7 @@ import { ProfileSharingConflict } from "./merge.js";
 import { readInstallationProfileConfig, type InstallationProfileReader } from "./admission.js";
 import {
   InstallationProfiles,
+  type PendingProfileLibrary,
   type ProfileEnvironment,
   type ProfileSharingJournal,
   type ProfileSharingState,
@@ -109,6 +110,16 @@ class Journal implements ProfileSharingJournal {
   writeLibrary(library: ProfileLibrary) {
     this.libraryWrites++;
     this.library = structuredClone(library);
+  }
+  pending: PendingProfileLibrary | null = null;
+  readPendingLibrary() {
+    return structuredClone(this.pending);
+  }
+  writePendingLibrary(pending: PendingProfileLibrary) {
+    this.pending = structuredClone(pending);
+  }
+  clearPendingLibrary() {
+    this.pending = null;
   }
 }
 
@@ -966,22 +977,19 @@ describe("review round 1: the list and the groups never disagree", () => {
     expect(saved.revision).toBe(journal.state.revision);
     expect(planner(service.ownerProfileLibrary())?.name).toBe("Planner 2");
     expect(service.takeNotices().join(" ")).toContain("could not be written");
-    // A newer app reads that revision and saves an unrelated edit while the disk is still full:
-    // the save is refused cleanly and nothing changes.
+    // A newer app reads that revision and saves an unrelated edit while library.json still cannot
+    // be written: the groups are saved, the list is served and kept pending, and the rename stays.
     const library = structuredClone(service.ownerProfileLibrary() as ProfileLibrary);
     library.profiles[1] = { ...library.profiles[1], name: "Quick worker" };
-    const revision = journal.state.revision;
-    await expect(service.patchLibrary({ expectedRevision: revision, library })).rejects.toThrow(
-      "The disk is full.",
-    );
-    expect(journal.state.revision).toBe(revision);
-    expect(planner(service.ownerProfileLibrary())?.name).toBe("Planner 2");
-    // Once the disk recovers, the same save from that read succeeds and keeps the rename.
-    restore();
-    await service.patchLibrary({ expectedRevision: revision, library });
+    await service.patchLibrary({ expectedRevision: journal.state.revision, library });
     expect(journal.state.providers.claude.workflows[0].name).toBe("Planner 2");
     expect(journal.state.providers.claude.workflows[1].name).toBe("Quick worker");
+    expect(journal.pending?.revision).toBe(journal.state.revision);
+    // Once the disk recovers, the next synchronization pass writes the list and drops the pending file.
+    restore();
+    await service.synchronize();
     expect(planner(journal.library)?.name).toBe("Planner 2");
+    expect(journal.pending).toBeNull();
     // The older app saves again on the current revision.
     const again = structuredClone(journal.state.providers);
     again.codex.workflows[0].name = "Coder 2";
@@ -1025,42 +1033,62 @@ describe("review round 1: the list and the groups never disagree", () => {
     expect(journal.state.providers.codex.workflows[0].name).toBe("Coder 2");
   });
 
-  test("a list save whose groups write and write-back both fail comes back, after a restart, as it was before the save", async () => {
+  test("a failed list save that removed a fallback model keeps it after a restart, at the committed revision", async () => {
     const journal = new Journal();
     const service = restart(journal);
+    // Planner: Alpha (Opus), then the fallback Extra (Sonnet).
     const library = structuredClone(service.ownerProfileLibrary() as ProfileLibrary);
     library.profiles[0] = withProfileModels(library.profiles[0], [OPUS, SONNET]);
     await service.patchLibrary({ expectedRevision: journal.state.revision, library });
-    const before = structuredClone(journal.library);
-    // Reorder to Sonnet, Opus; the list file is written, then the groups write fails and so
-    // does putting the list file back.
-    const reordered = structuredClone(service.ownerProfileLibrary() as ProfileLibrary);
-    reordered.profiles[0] = withProfileModels(reordered.profiles[0], [SONNET, OPUS]);
+    const committed = journal.state.revision;
+    // The owner changes Alpha to Beta and removes Extra; the groups write fails, and so does any
+    // further list write.
+    const edited = structuredClone(service.ownerProfileLibrary() as ProfileLibrary);
+    edited.profiles[0] = withProfileModels(edited.profiles[0], [
+      { provider: "claude", model: "claude-haiku-5-5" },
+    ]);
     const write = journal.write.bind(journal);
     const writeLibrary = journal.writeLibrary.bind(journal);
     let libraryWrites = 0;
     journal.write = () => {
       throw new Error("The disk is full.");
     };
+    // Any list write made before the groups succeeds; every later one (a write-back) fails.
     journal.writeLibrary = (value) => {
       libraryWrites += 1;
       if (libraryWrites > 1) throw new Error("The disk is full.");
       writeLibrary(value);
     };
     await expect(
-      service.patchLibrary({ expectedRevision: journal.state.revision, library: reordered }),
+      service.patchLibrary({ expectedRevision: committed, library: edited }),
     ).rejects.toThrow("The disk is full.");
     journal.write = write;
     journal.writeLibrary = writeLibrary;
-    expect(keys(journal.library)).toEqual(["claude-sonnet-5-5", "claude-opus-5-5"]);
-    const restarted = restart(journal).ownerProfileLibrary();
-    expect(keys(restarted)).toEqual(keys(before));
-    // And the next list save is accepted.
-    const service2 = restart(journal);
-    await service2.patchLibrary({
-      expectedRevision: journal.state.revision,
-      library: service2.ownerProfileLibrary() as ProfileLibrary,
-    });
+    expect(keys(service.ownerProfileLibrary())).toEqual(["claude-opus-5-5", "claude-sonnet-5-5"]);
+    const restarted = restart(journal);
+    expect(journal.state.revision).toBe(committed);
+    expect(keys(restarted.ownerProfileLibrary())).toEqual(["claude-opus-5-5", "claude-sonnet-5-5"]);
+    expect(journal.pending).toBeNull();
+  });
+
+  test("a list save interrupted after its groups reached disk is completed at the next start", async () => {
+    const journal = new Journal();
+    const service = restart(journal);
+    const library = structuredClone(service.ownerProfileLibrary() as ProfileLibrary);
+    library.profiles[0] = withProfileModels(library.profiles[0], [OPUS, SONNET]);
+    // The coordinator stops after state.json is written, before library.json.
+    journal.writeLibrary = () => {
+      throw new Error("stopped");
+    };
+    await service.patchLibrary({ expectedRevision: journal.state.revision, library });
+    delete (journal as Partial<Journal>).writeLibrary;
+    journal.writeLibrary = Journal.prototype.writeLibrary.bind(journal);
+    expect(keys(journal.library)).toEqual(["claude-opus-5-5"]);
+    expect(journal.pending?.revision).toBe(journal.state.revision);
+    const restarted = restart(journal);
+    expect(keys(restarted.ownerProfileLibrary())).toEqual(["claude-opus-5-5", "claude-sonnet-5-5"]);
+    expect(keys(journal.library)).toEqual(["claude-opus-5-5", "claude-sonnet-5-5"]);
+    expect(journal.pending).toBeNull();
   });
 
   test("a rename that would make two profiles of one provider identical is refused, naming it", async () => {

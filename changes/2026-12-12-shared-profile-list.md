@@ -26,7 +26,6 @@
 - default-by-list-order: with several per-provider defaults and no overall one, the stored order of the provider groups decides. The choice is recorded as `default-chosen-by-order`.
 - legacy-override-dropped: an old account-bound ID that pinned its own model resolves to its workflow's model; the case is recorded by ID.
 - profile-list-unavailable-no-settings-notice: only the coordinator log says the list is unavailable.
-- profile-save-half-applied: if the coordinator stops between the two writes of a list save, the list keeps that save's further models and order while the groups do not.
 
 ## Maintenance review
 

@@ -54,6 +54,9 @@ export function createProfile(
 ): { library: ProfileLibrary; id: string } {
   const id = sharedProfileId(providerType, workflowId);
   if (findProfile(library, id)) throw new Error(`Profile ${id} already exists.`);
+  // The form is locked to the chosen provider type; a model of another provider never goes in.
+  if (value.provider && value.provider !== providerType)
+    throw new Error(`This profile is for ${providerType}; choose a ${providerType} model.`);
   const fields: Record<string, unknown> = {};
   for (const key of WIDE_FIELDS) if (value[key] !== undefined) fields[key] = value[key];
   const entry: ProfileModelEntry = { ...modelFields(value), provider: providerType } as never;
@@ -74,22 +77,17 @@ export function createProfile(
   };
 }
 
-/** Why a profile cannot be deleted from the list, or undefined when it can. */
-export function deleteProfileBlocker(library: ProfileLibrary, id: string): string | undefined {
-  if (library.defaultProfileId === id)
-    return "This is the default profile. Make another profile the default before deleting it.";
-  return undefined;
-}
-
 /**
- * Removes a profile. The coordinator still refuses one that an earlier id or a worker setting
- * uses, and says which.
+ * Removes a profile. Deleting the default makes the first remaining profile the default, or none
+ * when it was the last. The coordinator still refuses a profile that an earlier id or a worker
+ * setting uses, and says which.
  */
 export function deleteProfile(library: ProfileLibrary, id: string): ProfileLibrary {
-  const blocker = deleteProfileBlocker(library, id);
-  if (blocker) throw new Error(blocker);
   if (!findProfile(library, id)) throw new Error(`Unknown profile ${id}.`);
-  return { ...library, profiles: library.profiles.filter((profile) => profile.id !== id) };
+  const profiles = library.profiles.filter((profile) => profile.id !== id);
+  const defaultProfileId =
+    library.defaultProfileId === id ? (profiles[0]?.id ?? null) : library.defaultProfileId;
+  return { ...library, profiles, defaultProfileId };
 }
 
 export function makeDefault(library: ProfileLibrary, id: string): ProfileLibrary {

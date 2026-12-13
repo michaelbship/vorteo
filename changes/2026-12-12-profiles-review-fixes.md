@@ -15,7 +15,6 @@
 
 ### Known limitations
 
-- profile-save-half-applied (corrected): if the coordinator stops between the two writes of a list save, the next start puts the older groups' model back in its slot and moves the saved one to that model's old place, so no model is lost or doubled, but the save's order for that profile can be partly undone.
 - library-after-legacy (extended): the Lean Factory account policy and system-thread launch selection resolve profiles without the list, so an ID only the list knows gets no quota exemption there.
 
 ## Maintenance review

@@ -154,9 +154,26 @@ export interface ProfileSharingJournal {
    */
   readLibrary?(): ProfileLibrary | null;
   writeLibrary?(library: ProfileLibrary): void;
+  /**
+   * A list save in flight, written before the groups. The coordinator adopts it at start only
+   * when the stored groups are the ones it wrote; otherwise the committed list stays.
+   */
+  readPendingLibrary?(): PendingProfileLibrary | null;
+  writePendingLibrary?(pending: PendingProfileLibrary): void;
+  clearPendingLibrary?(): void;
   /** Keeps, once, what the first migration to the list could not carry over. */
   writeMigrationIssues?(record: ProfileMigrationRecord): void;
 }
+
+export const PendingProfileLibrarySchema = z.object({
+  version: z.literal(1),
+  /** The revision the groups get when this save is committed. */
+  revision: z.number().int().positive(),
+  /** The groups this save writes, so a later edit at the same revision is not mistaken for it. */
+  providers: ProvidersSchema,
+  library: ProfileLibrarySchema,
+});
+export type PendingProfileLibrary = z.infer<typeof PendingProfileLibrarySchema>;
 
 export interface ProfileMigrationRecord {
   version: 1;
@@ -195,7 +212,41 @@ export class InstallationProfiles {
         `The shared profile list could not be read (${this.libraryUnavailable}). The file is kept as it is; profiles are served from the per-provider settings until Vorteo restarts with a readable list.`,
       );
     }
+    if (this.libraryUnavailable === null) this.adoptPendingLibrary();
     this.refreshLibrary();
+  }
+
+  /**
+   * A list save interrupted after its groups reached disk is completed: its list replaces the
+   * committed one. A save whose groups never reached disk did not happen, so the committed list
+   * stays and the pending file goes.
+   */
+  private adoptPendingLibrary(): void {
+    let pending: PendingProfileLibrary | null = null;
+    try {
+      pending = this.journal.readPendingLibrary?.() ?? null;
+    } catch {
+      pending = null;
+    }
+    if (!pending) return;
+    if (
+      this.state &&
+      pending.revision === this.state.revision &&
+      isDeepStrictEqual(pending.providers, this.state.providers)
+    ) {
+      this.library = pending.library;
+      this.libraryWritePending = true;
+      return;
+    }
+    this.clearPendingLibraryFile();
+  }
+
+  private clearPendingLibraryFile(): void {
+    try {
+      this.journal.clearPendingLibrary?.();
+    } catch {
+      // A stale pending file is ignored at the next start: its groups no longer match.
+    }
   }
 
   /** Messages for the coordinator log, each returned once. */
@@ -255,6 +306,7 @@ export class InstallationProfiles {
     try {
       this.journal.writeLibrary?.(library);
       this.libraryWritePending = false;
+      this.clearPendingLibraryFile();
     } catch (error) {
       if (!this.libraryWritePending)
         this.notices.push(
@@ -412,13 +464,19 @@ export class InstallationProfiles {
       !isDeepStrictEqual(state.providers, next.providers) ||
       !isDeepStrictEqual(library, this.library)
     ) {
-      // The list first: after a crash between the two writes, loading reconciles it with the
-      // groups, whose visible fields win, so neither file can contradict the other. A failure
-      // here changes nothing and reaches the caller.
+      // The save goes to a pending file first; library.json keeps the committed list until the
+      // groups are on disk. A failure here changes nothing and reaches the caller.
+      this.journal.writePendingLibrary?.({
+        version: 1,
+        revision: state.revision + 1,
+        providers: next.providers,
+        library,
+      });
       const previous = this.library;
-      this.journal.writeLibrary?.(library);
+      const previousPending = this.libraryWritePending;
+      // In memory before the commit, so the commit's refresh writes this list to library.json.
       this.library = library;
-      this.libraryWritePending = false;
+      this.libraryWritePending = true;
       // KNOWN-LIMITATION(library-shares-revision): a list-only edit (another model, order, the
       // default) bumps the shared revision and re-projects unchanged groups to daemons; accepted
       // because one revision is what makes an older app's concurrent save conflict; to close:
@@ -426,19 +484,12 @@ export class InstallationProfiles {
       try {
         this.commit(next);
       } catch (error) {
-        // The groups were not saved, so the list goes back to what it was: a failed save
-        // changes nothing. A failed write-back keeps the previous list in memory and retries.
-        // KNOWN-LIMITATION(profile-save-half-applied): if the process stops between the two
-        // writes, or the write-back fails and the coordinator restarts before a retry, the next
-        // start reconciles the saved list with the older groups: the groups' model returns to
-        // its slot and the model the save put there takes that model's old place, so no model is
-        // lost or listed twice, but the save's order for that profile can be partly undone and
-        // its further models are kept; accepted because the owner sees a failed save and can
-        // save again; to close: write the list through a pending file stamped with the groups'
-        // revision and promote it only when state.json reached that revision.
+        // The groups were not saved, so the save did not happen: the committed list stays, in
+        // memory and in library.json, and the pending file goes.
         if (this.state === state) {
           this.library = previous;
-          if (previous) this.writeLibraryFile(previous);
+          this.libraryWritePending = previousPending;
+          this.clearPendingLibraryFile();
         }
         throw error;
       }

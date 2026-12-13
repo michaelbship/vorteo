@@ -543,7 +543,17 @@ test("an empty list: Add profile creates the first profile, which becomes the de
   await page.getByTestId("profile-library-add-profile").click();
   await page.getByTestId("profile-library-add-profile:claude").click();
   await expect.element(page.getByTestId("agent-profile-page")).toBeVisible();
+  // Locked to Claude: the form offers no provider picker.
+  await expect
+    .element(page.getByTestId("agent-profile-page").getByText("Applies to all claude accounts"))
+    .toBeVisible();
+  expect(
+    page.getByTestId("agent-profile-page").getByText("Provider", { exact: true }).query(),
+  ).toBeNull();
   await page.getByRole("textbox", { name: "Name", exact: true }).fill("Reviewer");
+  // Only Claude's models are offered; choose one.
+  await page.getByTestId("agent-profile-page").getByText("Choose", { exact: true }).click();
+  await page.getByText("Fable 5.2", { exact: true }).last().click();
   await act(async () => {
     (page.getByTestId("agent-profile-save-button").element() as HTMLElement).click();
   });
@@ -551,6 +561,10 @@ test("an empty list: Add profile creates the first profile, which becomes the de
   const created = coordinator.library.profiles[0]!;
   expect(created).toMatchObject({ name: "Reviewer", provider: "claude" });
   expect(created.id.startsWith("shared-profile/claude/")).toBe(true);
+  // Every stored model belongs to the profile's own provider and its catalog.
+  expect(profileModels(created)).toEqual([
+    expect.objectContaining({ provider: "claude", model: "fable-5.2" }),
+  ]);
   expect(coordinator.library.defaultProfileId).toBe(created.id);
   await expect.element(page.getByTestId("profile-library-editor")).toBeVisible();
 });
@@ -573,4 +587,24 @@ test("deleting a profile nothing else uses, from Edit details, after confirming"
   await expect
     .element(page.getByTestId("profile-library-row-shared-profile/codex/fast-worker"))
     .not.toBeInTheDocument();
+});
+
+test("deleting the only profile, which is the default, goes back to the empty list", async () => {
+  resetCoordinator();
+  coordinator.library = {
+    ...seed(),
+    profiles: seed().profiles.filter((profile) => profile.id === "shared-profile/claude/deep-work"),
+  };
+  vi.stubGlobal("confirm", () => true);
+  await openSettings("profiles", 1280, 900);
+  await page.getByTestId("profile-library-row-shared-profile/claude/deep-work").click();
+  await page.getByTestId("profile-library-details").getByText("Name", { exact: true }).click();
+  await expect.element(page.getByTestId("agent-profile-page")).toBeVisible();
+  await act(async () => {
+    (page.getByRole("button", { name: "Delete profile" }).element() as HTMLElement).click();
+  });
+  await expect.poll(() => coordinator.librarySaves).toBe(1);
+  expect(coordinator.library.profiles).toEqual([]);
+  expect(coordinator.library.defaultProfileId).toBeNull();
+  await expect.element(page.getByTestId("profile-library-empty")).toBeVisible();
 });

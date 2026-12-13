@@ -33,7 +33,6 @@ import {
   addModelChoices,
   createProfile,
   deleteProfile,
-  deleteProfileBlocker,
   findProfile,
   groupProfiles,
   makeDefault,
@@ -270,6 +269,9 @@ function NewProfilePage(
     [library, providerType, workflowId, save, revision],
   );
   const back = useCallback(() => onDone(created.current), [onDone]);
+  // Locked to the chosen provider type, as the per-provider editor's Add profile was: the form
+  // offers no provider picker, so its model and permissions belong to the profile's provider.
+  const scope = useMemo(() => ({ providerType, kind: "workflow" as const }), [providerType]);
   return (
     <AgentProfilePage
       serverId={props.serverId}
@@ -277,6 +279,7 @@ function NewProfilePage(
       mode="create"
       onBack={back}
       onSave={submit}
+      sharedScope={scope}
     />
   );
 }
@@ -421,8 +424,6 @@ function ProfileEditor(
   }, [run, props.library, draft.id, dirty]);
   const pressDefault = useCallback(() => void setDefault(), [setDefault]);
   const remove = useCallback(async () => {
-    const blocker = deleteProfileBlocker(props.library, draft.id);
-    if (blocker) throw new Error(blocker);
     try {
       await props.save(props.revision, deleteProfile(props.library, draft.id));
     } catch (error) {

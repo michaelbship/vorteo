@@ -374,10 +374,20 @@ export function reconcileProfileLibrary(
     delete profile.isDefault;
     if (profile.id === defaultProfileId) profile.isDefault = true;
   }
+  // An earlier id whose target was merged into another profile follows it to that profile.
+  const survivor = (id: string): string => {
+    const seen = new Set<string>();
+    let target = id;
+    while (!ids.has(target) && migrated.library.aliases[target] && !seen.has(target)) {
+      seen.add(target);
+      target = migrated.library.aliases[target];
+    }
+    return target;
+  };
   const aliases = Object.fromEntries(
-    Object.entries({ ...stored.aliases, ...migrated.library.aliases }).filter(
-      ([from, to]) => ids.has(to) && !ids.has(from),
-    ),
+    Object.entries({ ...stored.aliases, ...migrated.library.aliases })
+      .map(([from, to]) => [from, survivor(to)] as const)
+      .filter(([from, to]) => ids.has(to) && !ids.has(from)),
   );
   return {
     library: { ...stored, version: 2, profiles, defaultProfileId, aliases },
