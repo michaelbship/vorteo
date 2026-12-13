@@ -770,7 +770,7 @@ export class ProviderCatalogSession {
 
   /**
    * The usage rows and Automatic preview for a reply, without any provider switched off while
-   * this request awaits. The last check runs with no await before the caller sends the reply.
+   * this request awaits. The caller checks the switches once more right before it sends.
    */
   private async switchedOnUsageReply(
     usage: { fetchedAt: string; providers: ProviderUsage[] },
@@ -825,10 +825,14 @@ export class ProviderCatalogSession {
         forceRefresh: msg.forceRefresh,
         userRefresh: msg.forceRefresh === true,
       });
-      const { providers, automaticPrimary } = await this.switchedOnUsageReply(
-        usage,
-        msg.forceRefresh === true,
-      );
+      const reply = await this.switchedOnUsageReply(usage, msg.forceRefresh === true);
+      // The last Off check, after the last await: nothing runs between it and the send.
+      const providers = this.providerUsageService.withoutSwitchedOff(reply.providers);
+      const automaticPrimary =
+        reply.automaticPrimary &&
+        this.providerUsageService.isSwitchedOff(reply.automaticPrimary.providerId)
+          ? undefined
+          : reply.automaticPrimary;
       this.host.emit({
         type: "provider.usage.list.response",
         payload: {

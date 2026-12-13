@@ -889,6 +889,55 @@ describe("ProviderCatalogSession", () => {
     });
   });
 
+  it("sends nothing for a provider switched off between the last check and the send", async () => {
+    const reading = (providerId: string): ProviderUsage => ({
+      providerId,
+      displayName: providerId,
+      status: "available",
+      planLabel: null,
+      windows: [],
+    });
+    let providers: Record<string, { enabled?: boolean }> = {};
+    const usage = new ProviderUsageService({
+      logger: pino({ level: "silent" }),
+      historyFile: null,
+      getProviderConfigs: () => providers,
+      fetchers: ["claude-a", "claude-b"].map((providerId) => ({
+        providerId,
+        displayName: providerId,
+        fetchUsage: async () => reading(providerId),
+      })),
+    });
+    let checks = 0;
+    const { subsystem, emitted } = makeSubsystem({
+      usage: {
+        listUsage: (options) => usage.listUsage(options),
+        withoutSwitchedOff: (list) => {
+          checks += 1;
+          // A settings update lands after the reply's rows are checked, before they are sent.
+          if (checks === 2)
+            queueMicrotask(() => {
+              providers = { "claude-a": { enabled: false } };
+            });
+          return usage.withoutSwitchedOff(list);
+        },
+        isSwitchedOff: (providerId) => usage.isSwitchedOff(providerId),
+      },
+      host: { previewAutomaticPrimary: async () => ({ providerId: "claude-a", label: "A" }) },
+    });
+
+    await subsystem.handleProviderUsageListRequest({
+      type: "provider.usage.list.request",
+      requestId: "switch-before-send",
+    });
+
+    const response = findByType(emitted, "provider.usage.list.response");
+    expect(response?.payload.providers.map((provider) => provider.providerId)).toEqual([
+      "claude-b",
+    ]);
+    expect(response?.payload.automaticPrimary).toBeUndefined();
+  });
+
   it("rechecks sign-out after an overlapping forced usage refresh", async () => {
     const blocked = {
       providerId: "claude-account-example",

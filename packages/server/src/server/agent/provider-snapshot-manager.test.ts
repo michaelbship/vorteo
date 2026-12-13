@@ -4159,7 +4159,7 @@ describe("ProviderSnapshotManager found sign-ins on an installation", () => {
     }
   });
 
-  test("a found sign-in whose check failed after the snapshot settled is checked again and recovers", async ({
+  test("a found sign-in whose check keeps failing after the snapshot settled is still checked again", async ({
     onTestFinished,
   }) => {
     vi.useFakeTimers({ toFake: ["Date"] });
@@ -4172,7 +4172,8 @@ describe("ProviderSnapshotManager found sign-ins on an installation", () => {
       installation: true,
       isAvailable: async () => {
         attempts += 1;
-        if (attempts === 1) throw new Error("Timed out checking claude");
+        // Two identical timeouts publish the same entry; the third check succeeds.
+        if (attempts <= 2) throw new Error("Timed out checking claude");
         return true;
       },
     });
@@ -4181,8 +4182,16 @@ describe("ProviderSnapshotManager found sign-ins on an installation", () => {
       expect(await claudeEntry(snapshots)).toMatchObject({ detected: "check-failed" });
       expect(snapshots.providersOutOfUse()).toContain("claude");
       expect(snapshots.providersOutOfUse()).toContain("claude");
+      expect(attempts).toBe(1);
       vi.setSystemTime(1_000_000 + 61_000);
       snapshots.providersOutOfUse();
+      await vi.waitFor(() => expect(attempts).toBe(2));
+      // Each later usage read finds the next retry due once the last attempt has finished.
+      await vi.waitFor(() => {
+        vi.setSystemTime(Date.now() + 6 * 60_000);
+        snapshots.providersOutOfUse();
+        expect(attempts).toBe(3);
+      });
       await vi.waitFor(() => expect(snapshots.providersOutOfUse()).not.toContain("claude"));
     } finally {
       snapshots.destroy();

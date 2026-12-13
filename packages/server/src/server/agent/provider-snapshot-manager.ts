@@ -64,6 +64,11 @@ import { PluginAgentClientRegistry } from "./plugin-provider.js";
 const DEFAULT_REFRESH_TIMEOUT_MS = 120_000;
 /** How soon a found sign-in's availability check that could not finish is tried again. */
 const AVAILABILITY_RETRY_MS = [60_000, 5 * 60_000, 15 * 60_000] as const;
+
+/** The wait before retry number `attempt` (from 0): 1, then 5, then every 15 minutes. */
+function retryDelay(attempt: number): number {
+  return AVAILABILITY_RETRY_MS[Math.min(attempt, AVAILABILITY_RETRY_MS.length - 1)]!;
+}
 const MAX_REFRESH_TIMEOUT_MS = 2_147_483_647;
 const DEFAULT_DIAGNOSTIC_TIMEOUT_MS = 120_000;
 const PROVIDER_REFRESH_DEADLINE_ENV = "PASEO_PROVIDER_REFRESH_TIMEOUT_MS";
@@ -279,10 +284,10 @@ export class ProviderSnapshotManager {
     AgentProvider,
     Promise<void> | boolean | { retryAt: number; failures: number }
   >();
-  /** Found sign-ins whose settled check failed: the failed entry and when to check again. */
+  /** Found sign-ins whose settled check failed: attempts so far, and when to check again. */
   private readonly failedSignInRechecks = new Map<
     AgentProvider,
-    { entry: ProviderSnapshotEntry; retryAt: number; failures: number }
+    { retryAt: number; attempts: number; running: boolean }
   >();
   private readonly extraClients: Partial<Record<AgentProvider, AgentClient>>;
   private runtimeSettings: AgentProviderRuntimeSettingsMap | undefined;
@@ -761,6 +766,7 @@ export class ProviderSnapshotManager {
     for (const provider of changed) {
       this.generation.providerStates.get(provider)?.discoveryLimit.clearQueue();
       this.availabilityChecks.delete(provider);
+      this.failedSignInRechecks.delete(provider);
     }
     this.generation = generation;
     this.providerClients = clients;
@@ -922,8 +928,9 @@ export class ProviderSnapshotManager {
 
   /**
    * A found sign-in nobody chose whose settled check failed (a timeout, or a Host that could not
-   * read the credential) has no answer yet: its catalogue is checked again after 1, 5, then every
-   * 15 minutes, as an unsettled check is. A definite sign-out stays settled.
+   * read the credential) has no answer yet. Its catalogue is checked again 1, 5, then every 15
+   * minutes after the failure was seen, each delay counted from when the last attempt finished,
+   * for as long as the checks keep failing. A definite sign-out stays settled.
    */
   private recheckFailedFoundSignIn(provider: AgentProvider, entry: ProviderSnapshotEntry): void {
     if (entry.detected !== "check-failed" || this.foundKind(provider) !== "found-only") {
@@ -931,22 +938,26 @@ export class ProviderSnapshotManager {
       return;
     }
     const known = this.failedSignInRechecks.get(provider);
-    if (known?.entry !== entry) {
-      const failures = known?.failures ?? 0;
-      const delay = AVAILABILITY_RETRY_MS[Math.min(failures, AVAILABILITY_RETRY_MS.length - 1)]!;
+    if (!known) {
       this.failedSignInRechecks.set(provider, {
-        entry,
-        retryAt: Date.now() + delay,
-        failures: failures + 1,
+        retryAt: Date.now() + retryDelay(0),
+        attempts: 0,
+        running: false,
       });
       return;
     }
-    if (this.destroyed || Date.now() < known.retryAt) return;
-    // One recheck per failed entry; its result publishes a new entry.
-    known.retryAt = Number.POSITIVE_INFINITY;
-    void this.refreshSettingsSnapshot({ providers: [provider] }).catch((error: unknown) => {
-      this.logger.warn({ err: error, provider }, "Found sign-in recheck failed");
-    });
+    if (known.running || this.destroyed || Date.now() < known.retryAt) return;
+    known.running = true;
+    known.attempts += 1;
+    void this.refreshSettingsSnapshot({ providers: [provider] })
+      .catch((error: unknown) => {
+        this.logger.warn({ err: error, provider }, "Found sign-in recheck failed");
+      })
+      .finally(() => {
+        // Scheduled whatever the attempt published: a repeated failure may leave the same entry.
+        known.running = false;
+        known.retryAt = Date.now() + retryDelay(known.attempts);
+      });
   }
 
   /**
@@ -976,7 +987,7 @@ export class ProviderSnapshotManager {
         );
       } catch (error) {
         // Signed out is an answer; a timeout or failed check is not, so it is tried again later.
-        const delay = AVAILABILITY_RETRY_MS[Math.min(failures, AVAILABILITY_RETRY_MS.length - 1)]!;
+        const delay = retryDelay(failures);
         answer =
           detectionOf(error) === "signed-out"
             ? false
