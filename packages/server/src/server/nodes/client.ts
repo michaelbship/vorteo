@@ -1,12 +1,11 @@
 import { createHash, timingSafeEqual } from "node:crypto";
-import { lstat, realpath } from "node:fs/promises";
+import { lstat } from "node:fs/promises";
 import https from "node:https";
 import path from "node:path";
 import type { Duplex } from "node:stream";
 import tls, { type PeerCertificate } from "node:tls";
 import type { HostNodeIdentity } from "./identity.js";
 import {
-  computeRelativeSegmentsInRoot,
   openRootPullSession,
   openRootPushSession,
   validateSha256Hex,
@@ -16,10 +15,13 @@ import {
 import type { WireAuditReceipt } from "./witness.js";
 
 export {
+  computeRelativeSegmentsInRoot,
   openAuthorizedRootHandle,
   openRootPullSession,
   openRootPushSession,
+  preflightAuthorizedRootPath,
   type AuthorizedRootHandle,
+  type DeniedDirectoryIdentity,
 } from "./root-transfer-fs.js";
 
 const CHUNK_BYTES = 4 * 1024 * 1024;
@@ -210,74 +212,6 @@ class PinnedNodeAgent extends https.Agent {
     });
     return undefined;
   }
-}
-
-function isSameOrWithinDir(candidatePath: string, rootPath: string): boolean {
-  const normRoot = path.resolve(rootPath);
-  const normCandidate = path.resolve(candidatePath);
-  if (normCandidate === normRoot) return true;
-  const prefix = normRoot.endsWith(path.sep) ? normRoot : `${normRoot}${path.sep}`;
-  return normCandidate.startsWith(prefix);
-}
-
-async function walkParentDirsNoSymlink(
-  realRoot: string,
-  parentSegments: readonly string[],
-  mode: "require-existing" | "allow-missing-tail",
-): Promise<{ dirPath: string; exists: boolean }> {
-  let cur = realRoot;
-  for (let i = 0; i < parentSegments.length; i++) {
-    const seg = parentSegments[i]!;
-    const next = path.join(cur, seg);
-    let st: Awaited<ReturnType<typeof lstat>>;
-    try {
-      st = await lstat(next);
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") {
-        throw err;
-      }
-      if (mode === "allow-missing-tail") {
-        return { dirPath: path.join(cur, ...parentSegments.slice(i)), exists: false };
-      }
-      throw err;
-    }
-    if (st.isSymbolicLink()) {
-      throw new Error(`Host transfer refused: parent directory traverses a symbolic link: ${next}`);
-    }
-    if (!st.isDirectory()) {
-      throw new Error(`Host transfer refused: parent path component is not a directory: ${next}`);
-    }
-    cur = next;
-  }
-  const verifiedParent = await realpath(cur);
-  if (!isSameOrWithinDir(verifiedParent, realRoot)) {
-    throw new Error("Host transfer refused: parent directory escaped authorized workspace root");
-  }
-  return { dirPath: cur, exists: true };
-}
-
-/**
- * Preflight check resolving a transfer path step-by-step inside `authorizedRoot` without
- * dereferencing the final path component, preserving repeated segment traversal indices.
- */
-export async function resolveTransferPathInRoot(
-  localPath: string,
-  authorizedRoot: string | AuthorizedRootHandle,
-  mode: "require-existing" | "allow-missing-tail",
-  originalRootPath?: string,
-): Promise<{ finalPath: string; parentExists: boolean }> {
-  const realRoot =
-    typeof authorizedRoot === "string" ? await realpath(authorizedRoot) : authorizedRoot.realRoot;
-  const rootAlias =
-    originalRootPath ?? (typeof authorizedRoot === "string" ? authorizedRoot : realRoot);
-  const segments = computeRelativeSegmentsInRoot(localPath, rootAlias, realRoot);
-  const parentSegments = segments.slice(0, -1);
-  const finalName = segments[segments.length - 1]!;
-  const parent = await walkParentDirsNoSymlink(realRoot, parentSegments, mode);
-  return {
-    finalPath: path.join(parent.dirPath, finalName),
-    parentExists: parent.exists,
-  };
 }
 
 async function findExistingAncestorRoot(localPath: string): Promise<string> {

@@ -1,4 +1,4 @@
-import { lstat, realpath } from "node:fs/promises";
+import { realpath, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { NodeSummary } from "@getpaseo/protocol/nodes";
@@ -6,9 +6,11 @@ import { z } from "zod";
 import { ensureValidJson } from "../json-utils.js";
 import type { PaseoToolConfig, PaseoToolResult } from "../agent/tools/types.js";
 import {
+  computeRelativeSegmentsInRoot,
   openAuthorizedRootHandle,
-  resolveTransferPathInRoot,
+  preflightAuthorizedRootPath,
   type AuthorizedRootHandle,
+  type DeniedDirectoryIdentity,
 } from "./client.js";
 import type { ExecutionNodeRegistry } from "./registry.js";
 
@@ -84,21 +86,24 @@ async function assertNotDeniedSensitivePath(
   }
 }
 
-async function assertFinalComponentNotSymlink(
-  finalPath: string,
-  originalPath: string,
-): Promise<void> {
-  try {
-    const st = await lstat(finalPath);
-    if (st.isSymbolicLink()) {
-      throw new Error(`node_transfer refused: localPath "${originalPath}" is a symbolic link`);
-    }
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") {
-      return;
-    }
-    throw err;
+async function collectDeniedDirectoryIdentities(
+  paseoHome?: string,
+): Promise<DeniedDirectoryIdentity[]> {
+  const home = os.homedir();
+  const candidates = [path.join(home, ".ssh"), path.join(home, ".paseo")];
+  if (paseoHome?.trim()) {
+    candidates.push(path.resolve(paseoHome));
   }
+  const out: DeniedDirectoryIdentity[] = [];
+  for (const dir of candidates) {
+    try {
+      const st = await stat(dir);
+      out.push({ dev: Number(st.dev), ino: Number(st.ino) });
+    } catch {
+      // directory does not exist on this host
+    }
+  }
+  return out;
 }
 
 export async function resolveConfinedLocalPath(
@@ -113,28 +118,31 @@ export async function resolveConfinedLocalPath(
   if (!workspaceCwd) {
     throw new Error("node_transfer refused: caller workspace directory is unavailable");
   }
-  // Pin the authorized root directory descriptor right at the grant/check boundary so
-  // downstream transfer operations inherit this exact handle without re-opening by pathname.
-  const authorizedRoot = await openAuthorizedRootHandle(path.resolve(workspaceCwd));
+  const deniedIdentities = await collectDeniedDirectoryIdentities(options.paseoHome);
+  // Acquire the authorized root descriptor with O_NOFOLLOW and verify it from `/` via
+  // no-follow dir_fd traversal, then evaluate all path policy directly on that exact FD.
+  const authorizedRoot = await openAuthorizedRootHandle(
+    path.resolve(workspaceCwd),
+    deniedIdentities,
+  );
   try {
     const candidate = !path.isAbsolute(expanded)
       ? path.resolve(authorizedRoot.realRoot, expanded)
       : path.resolve(expanded);
 
-    // Check sensitive Host directories before root walk so protected paths emit a clear error.
+    // Reject explicit sensitive Host directories before segment computation for clear errors.
     await assertNotDeniedSensitivePath(candidate, localPath, options.paseoHome);
 
-    // Resolve step-by-step relative to the pinned root without dereferencing the final component.
-    const { finalPath, parentExists } = await resolveTransferPathInRoot(
+    const segments = computeRelativeSegmentsInRoot(
       candidate,
-      authorizedRoot,
-      "allow-missing-tail",
       workspaceCwd,
+      authorizedRoot.realRoot,
     );
+    const finalPath = path.join(authorizedRoot.realRoot, ...segments);
     await assertNotDeniedSensitivePath(finalPath, localPath, options.paseoHome);
-    if (parentExists) {
-      await assertFinalComponentNotSymlink(finalPath, localPath);
-    }
+
+    // Verify acquisition from `/` with O_NOFOLLOW and evaluate path policy directly on FD 3.
+    await preflightAuthorizedRootPath(authorizedRoot, segments);
 
     return { localPath: finalPath, authorizedRoot };
   } catch (err) {

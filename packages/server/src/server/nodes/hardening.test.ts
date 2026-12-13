@@ -18,8 +18,10 @@ import { NodeRegisterInputSchema } from "../../../../protocol/src/nodes.js";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   NodeMtlsClient,
+  openAuthorizedRootHandle,
   openRootPullSession,
   parseNodeTarget,
+  preflightAuthorizedRootPath,
   verifyPinnedPeerCertificate,
 } from "./client.js";
 import { registerExecutionNodeTools, resolveConfinedLocalPath } from "./agent-tools.js";
@@ -941,6 +943,32 @@ describe("Execution Node security hardening", () => {
       );
       expect(await readdir(liveOutside)).toEqual([]);
       expect(await readdir(privateStageDir)).toEqual([]);
+
+      // 6. Acquisition-window divergence: if the workspace root directory is replaced BEFORE preflight
+      // verifies it from `/`, preflightAuthorizedRootPath refuses (cannot diverge from acquired FD 3)!
+      const acqWs = path.join(tmp, "ws-acq");
+      const acqReplaced = path.join(tmp, "ws-acq-replaced");
+      const acqOther = path.join(tmp, "ws-acq-other");
+      await mkdir(acqWs, { recursive: true });
+      await mkdir(acqOther, { recursive: true });
+      const acqRoot = await openAuthorizedRootHandle(acqWs);
+      try {
+        // Swap acqWs on disk to a different directory AFTER openAuthorizedRootHandle opened FD 3
+        await rename(acqWs, acqReplaced);
+        await rename(acqOther, acqWs);
+        await expect(preflightAuthorizedRootPath(acqRoot, ["file.bin"])).rejects.toThrow(
+          /authorized root changed during acquisition/i,
+        );
+
+        // Replace acqWs with a symlink: O_NOFOLLOW walk from `/` rejects symlink traversal
+        await rename(acqWs, acqOther);
+        await symlink(acqReplaced, acqWs);
+        await expect(preflightAuthorizedRootPath(acqRoot, ["file.bin"])).rejects.toThrow(
+          /traverses a symbolic link/i,
+        );
+      } finally {
+        await acqRoot.handle.close().catch(() => {});
+      }
     } finally {
       await srv.close();
     }

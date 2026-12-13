@@ -82,10 +82,46 @@ def open_step_dir(parent_fd, seg, create_missing):
             raise OSError(errno.ENOTDIR, f"Host transfer refused: parent path component is not a directory: {seg}")
         raise
 
-def walk_parent_fd(root_fd, parent_segments, mode):
+def verify_root_from_slash(expected_dev, expected_ino, real_root):
+    if not isinstance(real_root, str) or not real_root.startswith("/"):
+        raise OSError(errno.EINVAL, "Host transfer refused: authorized root path must be absolute")
+    slash_fd = os.open("/", os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_CLOEXEC", 0))
+    cur_fd = slash_fd
+    try:
+        segs = [s for s in real_root.split("/") if s and s != "."]
+        for seg in segs:
+            next_fd = open_step_dir(cur_fd, seg, False)
+            os.close(cur_fd)
+            cur_fd = next_fd
+        st = os.fstat(cur_fd)
+        if st.st_dev != int(expected_dev) or st.st_ino != int(expected_ino):
+            raise OSError(errno.EACCES, "Host transfer refused: authorized root changed during acquisition")
+    finally:
+        try:
+            os.close(cur_fd)
+        except OSError:
+            pass
+
+def parse_denied_identities(raw):
+    denied = set()
+    for item in raw or []:
+        denied.add((int(item["dev"]), int(item["ino"])))
+    return denied
+
+def check_not_denied_fd(fd, denied_ids):
+    if not denied_ids:
+        return
+    st = os.fstat(fd)
+    if (st.st_dev, st.st_ino) in denied_ids:
+        raise OSError(errno.EACCES, "Host transfer refused: path targets a protected Host directory")
+
+def walk_parent_fd(root_fd, parent_segments, mode, denied_ids=None):
     cur_fd = os.dup(root_fd)
     try:
+        check_not_denied_fd(cur_fd, denied_ids)
         for seg in parent_segments:
+            if seg == ".ssh":
+                raise OSError(errno.EACCES, "Host transfer refused: path targets a protected .ssh path")
             try:
                 next_fd = open_step_dir(cur_fd, seg, mode == "create-missing")
             except FileNotFoundError:
@@ -95,6 +131,7 @@ def walk_parent_fd(root_fd, parent_segments, mode):
                 raise
             os.close(cur_fd)
             cur_fd = next_fd
+            check_not_denied_fd(cur_fd, denied_ids)
         return cur_fd
     except Exception:
         try:
@@ -102,6 +139,25 @@ def walk_parent_fd(root_fd, parent_segments, mode):
         except OSError:
             pass
         raise
+
+def run_preflight(cfg):
+    verify_inherited_dir_fd(ROOT_FD, cfg["expectedRootDev"], cfg["expectedRootIno"], "authorized root")
+    verify_root_from_slash(cfg["expectedRootDev"], cfg["expectedRootIno"], cfg["realRoot"])
+    denied_ids = parse_denied_identities(cfg.get("deniedIdentities"))
+    segs = cfg["segments"]
+    parent_segs = segs[:-1]
+    final_name = segs[-1]
+    if final_name == ".ssh":
+        raise OSError(errno.EACCES, "Host transfer refused: path targets a protected .ssh path")
+    pre_fd = walk_parent_fd(ROOT_FD, parent_segs, "allow-missing-tail", denied_ids)
+    if pre_fd is not None:
+        try:
+            st = assert_target_not_symlink(pre_fd, final_name)
+            if st is not None and (st.st_dev, st.st_ino) in denied_ids:
+                raise OSError(errno.EACCES, "Host transfer refused: path targets a protected Host directory")
+        finally:
+            os.close(pre_fd)
+    write_json({"ok": True, "parentExists": pre_fd is not None})
 
 def assert_target_not_symlink(parent_fd, name):
     try:
@@ -125,12 +181,15 @@ def read_exact(stream, length):
 
 def run_push(cfg):
     verify_inherited_dir_fd(ROOT_FD, cfg["expectedRootDev"], cfg["expectedRootIno"], "authorized root")
+    denied_ids = parse_denied_identities(cfg.get("deniedIdentities"))
     parent_fd = None
     file_fd = None
     try:
         segs = cfg["segments"]
-        parent_fd = walk_parent_fd(ROOT_FD, segs[:-1], "require-existing")
+        parent_fd = walk_parent_fd(ROOT_FD, segs[:-1], "require-existing", denied_ids)
         final_name = segs[-1]
+        if final_name == ".ssh":
+            raise OSError(errno.EACCES, "Host transfer refused: path targets a protected .ssh path")
         try:
             file_fd = os.open(final_name, READ_FLAGS, dir_fd=parent_fd)
         except OSError as e:
@@ -138,6 +197,8 @@ def run_push(cfg):
                 raise OSError(errno.ELOOP, f"Host transfer refused: source is a symbolic link: {final_name}")
             raise
         st = os.fstat(file_fd)
+        if (st.st_dev, st.st_ino) in denied_ids:
+            raise OSError(errno.EACCES, "Host transfer refused: path targets a protected Host directory")
         if not stat.S_ISREG(st.st_mode):
             raise OSError(errno.EINVAL, f"Host transfer refused: source is not a regular file: {final_name}")
         h = hashlib.sha256()
@@ -207,6 +268,7 @@ def cleanup_private_stage(stage_fd, stage_subdir, tmp_fd, payload_present):
 
 def run_pull(cfg):
     verify_inherited_dir_fd(ROOT_FD, cfg["expectedRootDev"], cfg["expectedRootIno"], "authorized root")
+    denied_ids = parse_denied_identities(cfg.get("deniedIdentities"))
     stage_root_st = verify_inherited_dir_fd(
         STAGE_ROOT_FD,
         cfg["expectedStageDev"],
@@ -223,6 +285,8 @@ def run_pull(cfg):
     segs = cfg["segments"]
     parent_segs = segs[:-1]
     final_name = segs[-1]
+    if final_name == ".ssh":
+        raise OSError(errno.EACCES, "Host transfer refused: path targets a protected .ssh path")
     allow_overwrite = bool(cfg["allowOverwrite"])
     sim_link_err = cfg.get("simulateLinkErrorCode")
     sim_cross_dev = bool(cfg.get("simulateCrossDevice"))
@@ -230,10 +294,12 @@ def run_pull(cfg):
     written_bytes = 0
     try:
         # Step 1: preflight without creating missing directories.
-        pre_fd = walk_parent_fd(ROOT_FD, parent_segs, "allow-missing-tail")
+        pre_fd = walk_parent_fd(ROOT_FD, parent_segs, "allow-missing-tail", denied_ids)
         if pre_fd is not None:
             try:
                 existing = assert_target_not_symlink(pre_fd, final_name)
+                if existing is not None and (existing.st_dev, existing.st_ino) in denied_ids:
+                    raise OSError(errno.EACCES, "Host transfer refused: path targets a protected Host directory")
                 if existing is not None and not allow_overwrite:
                     raise OSError(errno.EEXIST, f"Destination file already exists and overwrite is false: {final_name}")
             finally:
@@ -247,7 +313,7 @@ def run_pull(cfg):
             cmd = json.loads(line.decode("utf-8"))
             op = cmd.get("op")
             if op == "stage":
-                parent_fd = walk_parent_fd(ROOT_FD, parent_segs, "create-missing")
+                parent_fd = walk_parent_fd(ROOT_FD, parent_segs, "create-missing", denied_ids)
                 pst = os.fstat(parent_fd)
                 if sim_cross_dev or pst.st_dev != stage_root_st.st_dev:
                     raise OSError(
@@ -350,7 +416,9 @@ def main():
     try:
         require_dir_fd_support()
         cfg = json.loads(sys.argv[1])
-        if cfg["mode"] == "push":
+        if cfg["mode"] == "preflight":
+            run_preflight(cfg)
+        elif cfg["mode"] == "push":
             run_push(cfg)
         elif cfg["mode"] == "pull":
             run_pull(cfg)
@@ -439,27 +507,88 @@ function defaultPrivateStagingRoot(): string {
   return path.join(os.tmpdir(), `vorteo-node-stage-${uid}`);
 }
 
+export interface DeniedDirectoryIdentity {
+  dev: number;
+  ino: number;
+}
+
 export interface AuthorizedRootHandle {
   realRoot: string;
   handle: FileHandle;
   dev: number;
   ino: number;
+  deniedIdentities?: DeniedDirectoryIdentity[];
 }
 
 export async function openAuthorizedRootHandle(
   authorizedRoot: string,
+  deniedIdentities?: DeniedDirectoryIdentity[],
 ): Promise<AuthorizedRootHandle> {
   const realRoot = await realpath(authorizedRoot);
-  const handle = await open(realRoot, fsConstants.O_RDONLY | fsConstants.O_DIRECTORY);
+  const handle = await open(
+    realRoot,
+    fsConstants.O_RDONLY | fsConstants.O_DIRECTORY | fsConstants.O_NOFOLLOW,
+  );
   try {
     const st = await handle.stat();
     if (!st.isDirectory()) {
       throw new Error("Host transfer refused: authorized root is not a directory");
     }
-    return { realRoot, handle, dev: Number(st.dev), ino: Number(st.ino) };
+    return {
+      realRoot,
+      handle,
+      dev: Number(st.dev),
+      ino: Number(st.ino),
+      ...(deniedIdentities?.length ? { deniedIdentities } : {}),
+    };
   } catch (err) {
     await handle.close().catch(() => {});
     throw err;
+  }
+}
+
+/**
+ * Verifies the already-opened AuthorizedRootHandle from `/` using O_NOFOLLOW dir_fd traversal
+ * and evaluates path policy directly on that exact same handle (zero Node pathname walk).
+ */
+export async function preflightAuthorizedRootPath(
+  authorizedRoot: AuthorizedRootHandle,
+  segments: readonly string[],
+  options?: { pythonExecutable?: string; realRootOverride?: string },
+): Promise<{ parentExists: boolean }> {
+  let helper: Awaited<ReturnType<typeof spawnRootTransferHelper>>;
+  try {
+    helper = await spawnRootTransferHelper(
+      {
+        mode: "preflight",
+        realRoot: options?.realRootOverride ?? authorizedRoot.realRoot,
+        segments,
+        expectedRootDev: authorizedRoot.dev,
+        expectedRootIno: authorizedRoot.ino,
+        deniedIdentities: authorizedRoot.deniedIdentities ?? [],
+      },
+      [authorizedRoot.handle.fd],
+      options?.pythonExecutable,
+    );
+  } catch (err) {
+    throw new Error("Host transfer refused: root-bound POSIX dir_fd helper is unavailable", {
+      cause: err,
+    });
+  }
+  const { proc, stdin, reader, stderrRef } = helper;
+  try {
+    const res = await reader.readJsonLine<{
+      ok: boolean;
+      error?: string;
+      parentExists?: boolean;
+    }>();
+    if (!res.ok) {
+      throw formatHelperError(res, stderrRef.text, "Host transfer authorization preflight failed");
+    }
+    return { parentExists: Boolean(res.parentExists) };
+  } finally {
+    stdin.end();
+    proc.kill("SIGTERM");
   }
 }
 
@@ -642,6 +771,7 @@ export async function openRootPushSession(
         segments,
         expectedRootDev: root.dev,
         expectedRootIno: root.ino,
+        deniedIdentities: root.deniedIdentities ?? [],
       },
       [root.handle.fd],
       options?.pythonExecutable,
@@ -750,6 +880,7 @@ export async function openRootPullSession(
         expectedRootIno: root.ino,
         expectedStageDev: stageRoot.dev,
         expectedStageIno: stageRoot.ino,
+        deniedIdentities: root.deniedIdentities ?? [],
         ...(options.simulateLinkErrorCode
           ? { simulateLinkErrorCode: options.simulateLinkErrorCode }
           : {}),
