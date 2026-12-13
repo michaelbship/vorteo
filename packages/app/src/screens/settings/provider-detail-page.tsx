@@ -155,6 +155,7 @@ function useEnvironmentState(
   provider: InstallationProvider,
   environment: InstallationEnvironment | undefined,
   settings: InstallationSettings,
+  on: boolean,
 ): EnvironmentState | null {
   const serverId = environment?.serverId ?? null;
   const localId = serverId ? provider.bindings[serverId] : undefined;
@@ -176,10 +177,12 @@ function useEnvironmentState(
     usageSupported: Boolean(localId && usageSupported),
     usageFailed: view.kind === "error" || (view.kind === "ready" && Boolean(view.refreshError)),
     ...classifyEnvironment({
+      on,
       bound: Boolean(localId),
       excluded: isExcluded(settings, environment.serverId, provider.id),
       connected,
       needsSignIn: Boolean(usage?.authRecovery),
+      credentialsMissing: usage?.credentialsMissing,
       entry,
       settled: !catalog.isLoading,
     }),
@@ -496,10 +499,13 @@ function useConnectionState(
   const provider = primaryDefinition(account, environments);
   const host = environments.find((environment) => environment.kind === "host");
   const dev = environments.find((environment) => environment.kind === "container");
-  const hostState = useEnvironmentState(provider, host, settings);
-  const devState = useEnvironmentState(provider, dev, settings);
+  const hostState = useEnvironmentState(provider, host, settings, account.enabled);
+  const devState = useEnvironmentState(provider, dev, settings, account.enabled);
   const states = [hostState, devState].filter((state): state is EnvironmentState => !!state);
-  const usageState = states.find((state) => state.kind !== "none" && state.kind !== "excluded");
+  // An off connection shows no usage, so none is read for its row.
+  const usageState = states.find(
+    (state) => state.kind !== "none" && state.kind !== "excluded" && state.kind !== "off",
+  );
   const usageServerId = usageState?.environment.serverId;
   const { usage } = useRetainedUsage({
     identity: JSON.stringify([
@@ -517,7 +523,7 @@ function useConnectionState(
     host && provider.bindings[host.serverId] ? host : states[0]?.environment;
   return {
     states,
-    status: describeConnectionStatus(states),
+    status: describeConnectionStatus(states, account.enabled),
     attention: needsAttention(states),
     error: states.find((state) => state.error)?.error ?? null,
     windows: usage?.windows ?? [],
@@ -525,6 +531,9 @@ function useConnectionState(
     signInEnvironment,
     signInId: signInEnvironment ? provider.bindings[signInEnvironment.serverId] : undefined,
     signInUsage: states.find((state) => state.environment === signInEnvironment)?.usage,
+    signInCatchingUp: Boolean(
+      states.find((state) => state.environment === signInEnvironment)?.catchingUp,
+    ),
   };
 }
 
@@ -602,15 +611,19 @@ function ConnectionRow({
     [account, snapshot, save, primary, name, automaticSupported],
   );
   const summary = usageSummary(connection.windows);
-  // Errors, undelivered keys and pending sign-ins ask something of the owner, so they always show.
-  const notices = {
-    error: connection.error,
-    delivery: describeSecretDelivery(secrets),
-    signIns: pendingSignIns(secrets, states),
-  };
+  // Errors, undelivered keys and pending sign-ins ask something of the owner, so they always show,
+  // except on a connection the owner has switched off: it asks for nothing until switched on.
+  const notices = account.enabled
+    ? {
+        error: connection.error,
+        delivery: describeSecretDelivery(secrets),
+        signIns: pendingSignIns(secrets, states),
+      }
+    : { error: null, delivery: null, signIns: [] };
   // Only passive detail waits behind the disclosure.
+  // An off connection has nothing to disclose; the switch and menu stay.
   const detail = {
-    cliLogin: account.id === "default/claude",
+    cliLogin: account.enabled && account.id === "default/claude",
     // The usage bars, which also carry the summary the compact layout leaves off the line.
     windows: connection.windows,
   };
@@ -642,7 +655,7 @@ function ConnectionRow({
           </Text>
         ) : null}
         <View style={styles.controls}>
-          {signInEnvironment && signInId ? (
+          {account.enabled && signInEnvironment && signInId && !connection.signInCatchingUp ? (
             <ProviderReconnectControl
               serverId={signInEnvironment.serverId}
               providerId={signInId}
@@ -1145,6 +1158,7 @@ function EnvironmentAccessSheet({
             key={environment.serverId}
             provider={provider}
             environment={environment}
+            on={account.enabled}
             snapshot={snapshot}
             first={index === 0}
             busy={busy}
@@ -1207,6 +1221,7 @@ function EnvironmentRepairRow({
 function EnvironmentAccessRow({
   provider,
   environment,
+  on,
   snapshot,
   first,
   busy,
@@ -1214,12 +1229,14 @@ function EnvironmentAccessRow({
 }: {
   provider: InstallationProvider;
   environment: InstallationEnvironment;
+  /** Whether the connection's own switch reads on. */
+  on: boolean;
   snapshot: InstallationSettingsSnapshot & { settings: InstallationSettings };
   first: boolean;
   busy: boolean;
   save(update: InstallationSettingsUpdate): void;
 }) {
-  const state = useEnvironmentState(provider, environment, snapshot.settings);
+  const state = useEnvironmentState(provider, environment, snapshot.settings, on);
   const localId = provider.bindings[environment.serverId];
   const excluded = isExcluded(snapshot.settings, environment.serverId, provider.id);
   const location = environmentLabel(environment);
@@ -1255,7 +1272,10 @@ function EnvironmentAccessRow({
       <View style={styles.connectionHeading}>
         <View style={settingsStyles.rowContent}>
           <Text style={settingsStyles.rowTitle}>{location}</Text>
-          <Text style={settingsStyles.rowHint}>{state?.label ?? "Checking"}</Text>
+          {/* A connection switched off has no per-environment status; its row says "Off". */}
+          {state?.kind === "off" ? null : (
+            <Text style={settingsStyles.rowHint}>{state?.label ?? "Checking"}</Text>
+          )}
           <SettingsStatusLine message={!excluded ? state?.error : null} />
         </View>
         <View style={styles.controls}>
