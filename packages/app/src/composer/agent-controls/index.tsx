@@ -292,10 +292,10 @@ function useEditAgentProfilesNavigation(
 ): (() => void) | undefined {
   const handleEdit = useCallback(() => {
     if (!serverId) return;
-    // On an installation, profiles live on the shared Accounts page, not a host's.
+    // On an installation, profiles have one home: Settings › Profiles, the shared list.
     router.push(
       readExecutionInstallation()
-        ? buildSettingsSectionRoute("accounts")
+        ? buildSettingsSectionRoute("profiles")
         : buildSettingsHostSectionRoute(serverId, "providers"),
     );
   }, [serverId]);
