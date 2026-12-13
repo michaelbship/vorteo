@@ -24,6 +24,7 @@ import { pointLink } from "./steps.mjs";
 import {
   UPGRADE_JOURNAL,
   applyUpgrade,
+  cancelUpgrade,
   compareVersions,
   createUpgradePlan,
   describeInstalled,
@@ -301,9 +302,9 @@ async function upgradePlan(context, extra = {}) {
   });
 }
 
-async function apply(context, plan) {
+async function apply(context, plan, options) {
   const events = [];
-  const ok = await applyUpgrade(plan, context, (event) => events.push(event));
+  const ok = await applyUpgrade(plan, context, (event) => events.push(event), options);
   return { ok, events, failure: events.find((event) => event.status === "fail") };
 }
 
@@ -1226,6 +1227,242 @@ describe("upgrade", () => {
     expect((await apply(context, plan)).ok).toBe(true);
     expect(existsSync(path.join(context.root, "state", "upgrade.lock"))).toBe(false);
   });
+
+  test("a run told to leave Dev alone stops before the snapshot and any restart when Dev answers", async () => {
+    const { context, state } = machine({ devContainer: true });
+    const { plan } = await upgradePlan(context);
+    const { ok, failure } = await apply(context, plan, { leaveDev: true });
+    expect(ok).toBe(false);
+    expect(failure.step).toBe("upgrade-dev-build");
+    expect(state.snapshots).toBe(0);
+    expect(state.restarts).toEqual([]);
+    expect(touchedDev(context)).toEqual([]);
+    expect(describeInstalled(context.root)).toMatchObject({
+      revision: OLD,
+      coordinator: { revision: OLD },
+    });
+  });
+
+  // cancel-upgrade: ending a request from outside the coordinator.
+  const policyFile = (paths) => path.join(paths.coordinatorState, "update-policy.json");
+  const AUTOMATIC = { version: 1, policy: { mode: "automatic", channel: "beta" } };
+  async function cancel(context, options) {
+    const events = [];
+    try {
+      const ok = await cancelUpgrade(context, (event) => events.push(event), options);
+      return { ok, result: events.at(-1)?.result };
+    } catch (error) {
+      return { ok: false, error };
+    }
+  }
+  // The fake launchd never has the job loaded, so a stop and start shows as one bootstrap.
+  const coordinatorStarts = (context) =>
+    context.run
+      .commands()
+      .filter((command) => /^launchctl bootstrap .*\.installation\.plist$/.test(command)).length;
+
+  test("a cancel ends a Dev wait, keeps its finished steps and restarts only the coordinator", async () => {
+    const { context, state, paths } = machine({ devContainer: true });
+    waitingOnDev(paths);
+    writeJson(policyFile(paths), AUTOMATIC);
+    const waiting = readFileSync(upgradesJournal(paths), "utf8");
+    const [{ id, revision }] = upgradeRecords(paths);
+
+    // The check reports, and an automatic installation needs the caller's choice about the
+    // next release its coordinator would start. Neither changes anything.
+    const checked = await cancel(context, { checkOnly: true });
+    expect(checked.result).toMatchObject({
+      requests: [{ kind: "upgrade", id, step: "dev", cancellable: true }],
+      automaticUpdates: true,
+      coordinatorAnswers: true,
+    });
+    expect((await cancel(context)).ok).toBe(false);
+    expect((await cancel(context, { pauseUpdates: true, keepAutomatic: true })).ok).toBe(false);
+    expect(readFileSync(upgradesJournal(paths), "utf8")).toBe(waiting);
+    expect(coordinatorStarts(context)).toBe(0);
+
+    const { ok, result } = await cancel(context, { pauseUpdates: true, by: "the owner" });
+    expect(ok).toBe(true);
+    expect(result).toEqual({
+      cancelled: [{ kind: "upgrade", id, release: "release-26.11.206" }],
+      updatesPaused: true,
+    });
+    const [record] = upgradeRecords(paths);
+    // The record says who ended it, and stays the coordinator's own: same ID and revision.
+    expect(record).toMatchObject({ id, revision, status: "cancelled" });
+    expect(record.detail).toContain("the owner");
+    expect(record.steps.map((step) => step.status)).toEqual([
+      "succeeded",
+      "succeeded",
+      "succeeded",
+      "succeeded",
+      "skipped",
+    ]);
+    expect(JSON.parse(readFileSync(policyFile(paths), "utf8"))).toEqual({
+      version: 1,
+      policy: { mode: "manual", channel: "beta" },
+    });
+    // One coordinator stop and start on the release it ran. No Host restart, no Dev, no Docker.
+    expect(coordinatorStarts(context)).toBe(1);
+    expect(state.pid).toBe(101);
+    expect(context.run.commands().filter((command) => /\.host(\.plist)?$/.test(command))).toEqual(
+      [],
+    );
+    expect(touchedDev(context)).toEqual([]);
+    expect(describeInstalled(context.root)).toMatchObject({
+      revision: OLD,
+      coordinator: { revision: OLD },
+    });
+    expect(existsSync(path.join(context.root, "state", "upgrade.lock"))).toBe(false);
+    expect((await cancel(context)).result).toEqual({ cancelled: [] });
+  });
+
+  const HUNG = {
+    id: "u1",
+    revision: "r1",
+    release: "release-26.11.206",
+    status: "running",
+    steps: [
+      { name: "snapshot", status: "succeeded" },
+      { name: "host", status: "running" },
+    ],
+  };
+  const labUpdate = (status, ...steps) => ({
+    updates: [
+      {
+        id: "l1",
+        status,
+        steps: ["build", "host", "coordinator"].map((name, index) => ({
+          name,
+          status: steps[index] ?? "pending",
+        })),
+      },
+    ],
+  });
+  const hostBuild = (args) => (args[1].startsWith("host-release") ? "4242" : new Error("none"));
+
+  // `ends` is whether the request is cancelled; a refusal leaves everything as it is.
+  test.each([
+    ["refuses an upgrade whose record just changed", "upgrades", { upgrades: [HUNG] }, {}, false],
+    [
+      "refuses an upgrade whose Host build still runs",
+      "upgrades",
+      { upgrades: [HUNG] },
+      { stale: true, pgrep: hostBuild },
+      false,
+    ],
+    [
+      "refuses while a Host restart waits for idle agents",
+      "upgrades",
+      { upgrades: [HUNG] },
+      { stale: true, restartJob: { id: "r", target: "host", status: "approved", whenIdle: true } },
+      false,
+    ],
+    [
+      "refuses a Lab update that is restarting the Host",
+      "lab-updates",
+      labUpdate("running", "succeeded", "running"),
+      { stale: true },
+      false,
+    ],
+    [
+      "ends a hung upgrade nothing advances",
+      "upgrades",
+      { upgrades: [HUNG] },
+      { stale: true },
+      true,
+    ],
+    [
+      "ends an approved source upgrade",
+      "source-upgrades",
+      { upgrades: [{ id: "s1", sourceCommit: NEW, status: "approved", steps: [] }] },
+      {},
+      true,
+    ],
+    ["ends a pending Lab update", "lab-updates", labUpdate("pending"), {}, true],
+  ])("a cancel %s", async (_name, folder, journal, { stale, pgrep, restartJob }, ends) => {
+    const { context, state, paths } = machine(pgrep ? { pgrep } : {});
+    const file = path.join(paths.coordinatorState, folder, "journal.json");
+    writeJson(file, { version: 1, ...journal });
+    if (stale) utimesSync(file, STALE, STALE);
+    if (restartJob) writeJson(path.join(paths.coordinatorState, "restart-jobs.json"), [restartJob]);
+    const prepared = readFileSync(file, "utf8");
+    expect((await cancel(context, { by: "an agent" })).ok).toBe(ends);
+    if (!ends) {
+      expect(readFileSync(file, "utf8")).toBe(prepared);
+      expect(coordinatorStarts(context)).toBe(0);
+      return;
+    }
+    const stored = JSON.parse(readFileSync(file, "utf8"));
+    const [record] = stored.upgrades ?? stored.updates;
+    expect(record.status).toBe("cancelled");
+    expect(record.steps.every((step) => ["succeeded", "skipped"].includes(step.status))).toBe(true);
+    // The Lab update journal's schema wants an end time on a finished update.
+    expect(Boolean(record.finishedAt)).toBe(folder === "lab-updates");
+    expect(state.pid).toBe(101);
+  });
+
+  const STABLE = { version: 1, policy: { mode: "automatic", channel: "stable" } };
+  // What the coordinator saves in its last moment, while the cancel stops it.
+  const AS_IT_STOPS = {
+    raced: (paths) =>
+      writeJson(upgradesJournal(paths), {
+        version: 1,
+        upgrades: [{ ...upgradeRecords(paths)[0], status: "failed" }],
+      }),
+    restart: (paths) =>
+      writeJson(path.join(paths.coordinatorState, "restart-jobs.json"), [
+        { id: "r", target: "host", status: "approved", whenIdle: true },
+      ]),
+    channel: (paths) => writeJson(policyFile(paths), STABLE),
+  };
+
+  test.each([
+    ["the coordinator does not come back", "silent", "running", AUTOMATIC],
+    ["the coordinator ended the upgrade itself as it stopped", "raced", "failed", AUTOMATIC],
+    ["the coordinator approved a restart as it stopped", "restart", "running", AUTOMATIC],
+    ["the owner's update channel changed as it stopped", "channel", "running", STABLE],
+  ])(
+    "a cancel changes no request or update setting when %s",
+    async (_name, how, status, policy) => {
+      let box;
+      let starts = 0;
+      // A silent coordinator's first start never answers. The next one does.
+      const start = (args) => {
+        if (!args[2].endsWith(".installation.plist")) return;
+        starts += 1;
+        if (how !== "silent" || starts > 1) box.state.pid += 1;
+      };
+      let stopping = false;
+      const loaded = () => {
+        if (!stopping) AS_IT_STOPS[how]?.(box.paths);
+        stopping = true;
+        return new Error("Could not find service");
+      };
+      box = machine({
+        devContainer: true,
+        rules: [
+          ["launchctl bootstrap", start],
+          ["launchctl print", loaded],
+        ],
+      });
+      const { context, state, paths } = box;
+      waitingOnDev(paths);
+      writeJson(policyFile(paths), AUTOMATIC);
+      const waiting = readFileSync(upgradesJournal(paths), "utf8");
+
+      expect((await cancel(context, { pauseUpdates: true })).ok).toBe(false);
+      expect(upgradeRecords(paths).map((item) => item.status)).toEqual([status]);
+      if (how === "silent") {
+        // Bytes and times: the next attempt reads them for the 10-minute rule.
+        expect(readFileSync(upgradesJournal(paths), "utf8")).toBe(waiting);
+        expect(statSync(upgradesJournal(paths)).mtime).toEqual(STALE);
+      }
+      expect(JSON.parse(readFileSync(policyFile(paths), "utf8"))).toEqual(policy);
+      // The coordinator answers again either way.
+      expect(state.pid).toBe(101);
+    },
+  );
 
   test("a release without update offers upgrades and says so", async () => {
     const { context } = machine({ devContainer: true, targetHasPolicy: false });

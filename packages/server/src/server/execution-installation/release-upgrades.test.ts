@@ -1,6 +1,10 @@
+import { InstallationManagement } from "./management.js";
+import { changeMaintenanceDelegation, maintenanceDelegationStatus } from "./owner-delegation.js";
 import { ReleaseUpdates } from "./release-updates.js";
+import { InstallationRestarts, type RestartExecutor } from "./restarts.js";
 import { createInstallationSnapshots } from "./snapshots.js";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, test } from "vitest";
@@ -583,6 +587,68 @@ test.each(["cancel-remaining", "defer-dev"] as const)(
     );
   },
 );
+
+test("a delegated Host agent cancels a paused upgrade through installation management, never mid-poll", async () => {
+  if (typeof process.getuid !== "function") return;
+  const { ports, upgrades, calls, job } = await pausedDev();
+  mkdirSync(path.join(directory, "state"), { mode: 0o700 });
+  const stateDir = realpathSync(path.join(directory, "state"));
+  changeMaintenanceDelegation(stateDir, {
+    expectedRevision: maintenanceDelegationStatus(stateDir).revision,
+    enabled: true,
+  });
+  const management = new InstallationManagement(
+    stateDir,
+    new InstallationRestarts({ read: () => [], write: () => {} }, {} as RestartExecutor),
+    undefined,
+    () => ({
+      installationId: "inst-upgrade-test",
+      hostAgentTokenHash: "a".repeat(64),
+      containerAgentTokenHash: "b".repeat(64),
+      ownerPasswordHash: "c".repeat(64),
+    }),
+    {
+      follow: () => null,
+      settings: {
+        list: () => [],
+        decide: () => {
+          throw new Error("unused");
+        },
+      },
+      releaseUpgrades: () => upgrades,
+    },
+  );
+  const { authority, jobs } = await management.snapshot();
+  const entry = jobs.find((item) => item.id === job.id)!;
+  const exact = {
+    authorityRevision: authority.revision,
+    kind: entry.kind,
+    id: entry.id,
+    revision: entry.revision,
+    jobSha256: entry.jobSha256,
+  };
+
+  // A poll in flight may be about to build or replace Dev, so nothing stops until it ends.
+  const busy = Promise.withResolvers<string>();
+  ports.busy = () => busy.promise;
+  const poll = upgrades.drain();
+  await expect(management.cancel({ ...exact, receiptId: randomUUID() })).rejects.toThrow();
+  expect(upgrades.active()?.status).toBe("running");
+  busy.resolve("agents working");
+  await poll;
+
+  // The same request, by ID, revision and digest, is accepted once the upgrade is paused again.
+  const receiptId = randomUUID();
+  expect(await management.cancel({ ...exact, receiptId })).toMatchObject({
+    actor: "host-agent",
+    status: "completed",
+    result: { id: job.id, status: "cancelled" },
+  });
+  expect(management.receipt(receiptId)).toMatchObject({ status: "completed" });
+  expect(upgrades.active()).toBeNull();
+  expect(upgrades.list()[0].steps.slice(0, 4)).toEqual(job.steps.slice(0, 4));
+  expect(calls).not.toContain("dev-verify");
+});
 
 test("an expired Dev wait survives restart, releases the queue and retries only by owner decision", async () => {
   const { ports, advanceClock, calls, job, upgrades } = await pausedDev();
