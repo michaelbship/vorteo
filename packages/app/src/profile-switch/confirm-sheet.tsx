@@ -5,11 +5,20 @@ import { useTranslation } from "react-i18next";
 import { AdaptiveModalSheet } from "@/components/adaptive-modal-sheet";
 import { ActionFooter } from "@/components/ui/action-footer";
 import { Alert } from "@/components/ui/alert";
+import { Bullet, BulletList } from "@/components/ui/bullet-list";
 import { Button } from "@/components/ui/button";
 import { toErrorMessage } from "@/utils/error-messages";
 
 /** Progress the owner reports while a switch that first stops the turn is underway. */
 export type ProfileSwitchStage = "stopping" | "switching";
+
+/**
+ * What the thread is expected to keep: its whole native session, or a record of it handed to a
+ * new session. The daemon decides; a session it cannot move becomes a record, which the sheet
+ * says under the session. `unknown` is a move whose outcome the app cannot judge; the sheet then
+ * names no outcome in its lead and lists the whole session as conditional, with the fallback.
+ */
+export type ProfileSwitchCarry = "session" | "record" | "unknown";
 
 export interface ProfileSwitchRequest {
   /** Cancel the running turn, and decline its permission requests, before switching. */
@@ -25,6 +34,12 @@ interface ProfileSwitchSheetProps {
    * without a running turn keeps the plain switch and the daemon's refusal.
    */
   busy: boolean;
+  carries: ProfileSwitchCarry;
+  /**
+   * The host's record for a new session holds the latest summary and tool activity besides
+   * recent messages. Older hosts copy recent messages only.
+   */
+  fullerRecord?: boolean;
   /** Resolves once the daemon accepts the switch; the owner then closes the sheet. */
   onSwitch: (request: ProfileSwitchRequest) => Promise<void>;
   onNewTask?: () => void;
@@ -36,10 +51,123 @@ type SwitchState =
   | { status: "pending"; stage: ProfileSwitchStage }
   | { status: "failed"; error: string };
 
+/** What a new session receives: the host's fuller record, or recent messages on older hosts. */
+function RecordPoints({ fullerRecord }: { fullerRecord: boolean }) {
+  const { t } = useTranslation();
+  if (!fullerRecord) {
+    return (
+      <Bullet testID="profile-switch-goes-record">
+        {t("message.profileSwitch.confirm.goes.recentMessages")}
+      </Bullet>
+    );
+  }
+  return (
+    <>
+      <Bullet testID="profile-switch-goes-record">
+        {t("message.profileSwitch.confirm.goes.messages")}
+      </Bullet>
+      <Bullet testID="profile-switch-goes-tool-activity">
+        {t("message.profileSwitch.confirm.goes.toolActivity")}
+      </Bullet>
+    </>
+  );
+}
+
+/** What goes with the thread, what stays behind and what to keep in mind, for the move in hand. */
+function CarrySummary({
+  profileName,
+  carries,
+  fullerRecord,
+}: {
+  profileName: string;
+  carries: ProfileSwitchCarry;
+  fullerRecord: boolean;
+}) {
+  const { t } = useTranslation();
+  // A move that may keep the whole session lists it first, with what changes if it cannot.
+  const mayCarry = carries !== "record";
+  return (
+    <>
+      <Text style={styles.lead}>
+        {t(`message.profileSwitch.confirm.lead.${carries}`, { name: profileName })}
+      </Text>
+      <BulletList
+        label={t("message.profileSwitch.confirm.goes.label")}
+        testID="profile-switch-goes"
+      >
+        {mayCarry ? (
+          <>
+            <Bullet testID={`profile-switch-goes-${carries}`}>
+              {carries === "session"
+                ? t("message.profileSwitch.confirm.goes.session")
+                : t("message.profileSwitch.confirm.goes.sessionIfMovable")}
+            </Bullet>
+            <Bullet nested>{t("message.profileSwitch.confirm.goes.sessionFallback")}</Bullet>
+            <Bullet nested testID="profile-switch-fallback-stays">
+              {t("message.profileSwitch.confirm.goes.sessionFallbackStays")}
+            </Bullet>
+          </>
+        ) : (
+          <RecordPoints fullerRecord={fullerRecord} />
+        )}
+        <Bullet>{t("message.profileSwitch.confirm.goes.thread")}</Bullet>
+      </BulletList>
+      {mayCarry ? null : (
+        <BulletList
+          label={t("message.profileSwitch.confirm.stays.label")}
+          testID="profile-switch-stays"
+        >
+          <Bullet>{t("message.profileSwitch.confirm.stays.toolResults")}</Bullet>
+          <Bullet>{t("message.profileSwitch.confirm.stays.attachments")}</Bullet>
+          <Bullet>{t("message.profileSwitch.confirm.stays.providerState")}</Bullet>
+        </BulletList>
+      )}
+      <BulletList label={t("message.profileSwitch.confirm.mind.label")}>
+        {mayCarry ? null : (
+          <Bullet testID="profile-switch-sensitive">
+            {t("message.profileSwitch.confirm.mind.sensitive")}
+          </Bullet>
+        )}
+        <Bullet>{t("message.profileSwitch.confirm.mind.tokens")}</Bullet>
+        <Bullet>{t("message.profileSwitch.confirm.mind.when")}</Bullet>
+      </BulletList>
+    </>
+  );
+}
+
+/** What stopping the running turn does before the switch. */
+function BusyNotice() {
+  const { t } = useTranslation();
+  const steps = useMemo(
+    () => (
+      <View style={styles.busySteps}>
+        <Text style={styles.busyLead}>{t("message.profileSwitch.confirm.busy.lead")}</Text>
+        <BulletList>
+          <Bullet>{t("message.profileSwitch.confirm.busy.cancels")}</Bullet>
+          <Bullet>{t("message.profileSwitch.confirm.busy.declines")}</Bullet>
+          <Bullet>{t("message.profileSwitch.confirm.busy.pauses")}</Bullet>
+          <Bullet nested>{t("message.profileSwitch.confirm.busy.resume")}</Bullet>
+        </BulletList>
+      </View>
+    ),
+    [t],
+  );
+  return (
+    <Alert
+      variant="warning"
+      title={t("message.profileSwitch.confirm.busy.title")}
+      description={steps}
+      testID="profile-switch-busy"
+    />
+  );
+}
+
 /** Confirms moving the current thread to another account instead of starting a successor task. */
 export function ProfileSwitchSheet({
   profileName,
   busy,
+  carries,
+  fullerRecord = false,
   onSwitch,
   onNewTask,
   onClose,
@@ -112,14 +240,8 @@ export function ProfileSwitchSheet({
       testID="profile-switch-sheet"
     >
       <View style={styles.body}>
-        <Text style={styles.text}>{t("message.profileSwitch.confirm.warning")}</Text>
-        {busy && !pending ? (
-          <Alert
-            variant="warning"
-            description={t("message.profileSwitch.confirm.busy")}
-            testID="profile-switch-busy"
-          />
-        ) : null}
+        <CarrySummary profileName={profileName} carries={carries} fullerRecord={fullerRecord} />
+        {busy && !pending ? <BusyNotice /> : null}
         {state.status === "failed" ? (
           <Alert variant="error" description={state.error} testID="profile-switch-error" />
         ) : null}
@@ -129,8 +251,10 @@ export function ProfileSwitchSheet({
 }
 
 const styles = StyleSheet.create((theme) => ({
-  body: { padding: theme.spacing[4], gap: theme.spacing[3] },
-  text: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm },
+  body: { padding: theme.spacing[4], gap: theme.spacing[4] },
+  lead: { color: theme.colors.foreground, fontSize: theme.fontSize.base },
+  busySteps: { gap: theme.spacing[1.5] },
+  busyLead: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm },
   actions: {
     flexDirection: "row",
     flexWrap: "wrap",

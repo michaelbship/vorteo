@@ -4927,6 +4927,11 @@ export const ServerInfoStatusPayloadSchema = z
         agentProfileSwitchPreview: z.boolean().optional(),
         // COMPAT(agentProfileSwitchRecordedContext): added 2026-12-05.
         agentProfileSwitchRecordedContext: z.boolean().optional(),
+        // COMPAT(agentProfileSwitchFullerRecord): added 2026-12-12. When set, a new session after
+        // a switch gets the latest summary and tool activity besides recent messages. Its absence
+        // proves nothing: some daemons build that record without advertising it, and older ones
+        // copy recent messages only.
+        agentProfileSwitchFullerRecord: z.boolean().optional(),
         // COMPAT(workerTeams): gate worker team editing on daemon support.
         workerTeams: z.boolean().optional(),
         // COMPAT(agentProviderRecovery): added in Vorteo 2026-10, remove gate after 2027-04-28.

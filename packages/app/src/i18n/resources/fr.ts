@@ -476,7 +476,58 @@ export const fr: TranslationResources = {
       withTokens: "Contexte compacté ({{tokens}}K tokens)",
       completed: "Contexte compacté",
     },
-    profileSwitch: en.message.profileSwitch,
+    // The switch marker and recorded-context notes stay English; the dialog has its own wording.
+    profileSwitch: {
+      ...en.message.profileSwitch,
+      confirm: {
+        title: "Passer à {{name}}",
+        lead: {
+          session: "Ce fil passe à {{name}} avec toute sa conversation",
+          record: "Ce fil continue sur {{name}} dans une nouvelle session",
+          unknown: "Ce fil passe à {{name}}",
+        },
+        goes: {
+          label: "Suit le fil",
+          session: "La session entière : chaque message, résultat d’outil et contexte antérieur",
+          sessionIfMovable: "La session entière, si le fournisseur peut la déplacer",
+          sessionFallback:
+            "Si le fournisseur ne peut pas la déplacer, une nouvelle session y démarre à partir d’un historique du fil",
+          sessionFallbackStays:
+            "Les résultats d’outils, les pièces jointes et l’état de session privé de l’ancien fournisseur restent alors sur place, et les messages et résumés peuvent encore contenir du texte sensible",
+          recentMessages: "Messages récents, dans une limite de taille",
+          messages: "Un historique limité des messages récents, et le dernier résumé s’il existe",
+          toolActivity:
+            "Activité des outils : le type et l’état de chaque étape, plus le code de sortie des commandes shell",
+          thread: "Liste de tâches, journal et questions ouvertes",
+        },
+        stays: {
+          label: "Reste sur place",
+          toolResults: "Les résultats d’outils, comme les fichiers lus et les sorties de commandes",
+          attachments: "Les pièces jointes",
+          providerState: "L’état de session privé de l’ancien fournisseur",
+        },
+        mind: {
+          label: "À garder en tête",
+          sensitive: "Les messages et les résumés peuvent encore contenir du texte sensible",
+          tokens:
+            "Le nouveau compte relit la conversation, ce qui consomme des jetons supplémentaires",
+          when: "Utile quand un compte atteint sa limite, pas comme habitude",
+        },
+        busy: {
+          title: "Ce fil travaille encore",
+          lead: "Arrêter le tour et changer fonctionne comme Arrêter",
+          cancels: "Annule le tour en cours",
+          declines: "Refuse les demandes d’autorisation ouvertes",
+          pauses: "Met en pause un objectif actif",
+          resume: "Reprenez-le après le changement si vous voulez qu’il continue",
+        },
+        switch: "Changer dans ce fil",
+        switching: "Changement…",
+        stopAndSwitch: "Arrêter le tour et changer",
+        stopping: "Arrêt du tour…",
+        newTask: "Plutôt une nouvelle tâche",
+      },
+    },
   },
   importSession: {
     chooseHostTitle: en.importSession.chooseHostTitle,

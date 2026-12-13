@@ -475,7 +475,56 @@ export const ja: TranslationResources = {
       withTokens: "コンテキストを圧縮しました（{{tokens}}Kトークン）",
       completed: "コンテキストを圧縮しました",
     },
-    profileSwitch: en.message.profileSwitch,
+    // The switch marker and recorded-context notes stay English; the dialog has its own wording.
+    profileSwitch: {
+      ...en.message.profileSwitch,
+      confirm: {
+        title: "{{name}} に切り替え",
+        lead: {
+          session: "このスレッドは会話全体とともに {{name}} に移ります",
+          record: "このスレッドは {{name}} の新しいセッションで続きます",
+          unknown: "このスレッドは {{name}} に移ります",
+        },
+        goes: {
+          label: "スレッドと一緒に移るもの",
+          session: "セッション全体：すべてのメッセージ、ツール結果、以前のコンテキスト",
+          sessionIfMovable: "プロバイダーが移せる場合は、セッション全体",
+          sessionFallback:
+            "プロバイダーが移せない場合は、スレッドの記録から新しいセッションが始まります",
+          sessionFallbackStays:
+            "その場合、ツールの結果、添付ファイル、以前のプロバイダーの非公開のセッション状態は引き継がれず、メッセージや要約には機密性のある文章が含まれている可能性があります",
+          recentMessages: "最近のメッセージ(サイズの上限まで)",
+          messages: "最近のメッセージの限られた記録と、あれば最新の要約",
+          toolActivity: "ツールの動作:各ステップの種類と状態、およびシェルコマンドの終了コード",
+          thread: "チェックリスト、ジャーナル、未回答の質問",
+        },
+        stays: {
+          label: "残るもの",
+          toolResults: "ツール結果（読み込んだファイルやコマンド出力など）",
+          attachments: "添付ファイル",
+          providerState: "以前のプロバイダーの非公開セッション状態",
+        },
+        mind: {
+          label: "注意点",
+          sensitive: "メッセージや要約には機密性のある文章が含まれている可能性があります",
+          tokens: "新しいアカウントが会話を読み直すため、追加のトークンを消費します",
+          when: "日常的にではなく、アカウントが上限に達したときに向いています",
+        },
+        busy: {
+          title: "このスレッドはまだ作業中です",
+          lead: "「ターンを停止して切り替え」は「停止」と同じように動作します",
+          cancels: "現在のターンをキャンセルします",
+          declines: "未処理の権限リクエストを拒否します",
+          pauses: "アクティブなゴールを一時停止します",
+          resume: "続けたい場合は切り替え後に再開してください",
+        },
+        switch: "このスレッドで切り替え",
+        switching: "切り替え中...",
+        stopAndSwitch: "ターンを停止して切り替え",
+        stopping: "ターンを停止中...",
+        newTask: "代わりに新しいタスク",
+      },
+    },
   },
   importSession: {
     chooseHostTitle: en.importSession.chooseHostTitle,
