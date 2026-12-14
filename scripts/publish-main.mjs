@@ -487,6 +487,17 @@ const ENQUEUE_MUTATION = `mutation($pullRequestId: ID!, $expectedHeadOid: GitObj
 }`;
 
 /**
+ * Without a merge queue the ruleset requires an up-to-date branch, and the required checks
+ * must pass on that updated head. Refuses a pull request behind the base with the step to take.
+ */
+function assertUpToDate(plan, pr, view) {
+  if (view.mergeStateStatus !== "BEHIND") return;
+  throw new PublishRefusal(
+    `Pull request #${pr.number} is behind ${plan.branch}. Merge ${plan.remote}/${plan.branch} into the branch, commit with a change fragment, and publish again. Never force-push.`,
+  );
+}
+
+/**
  * Merges with a merge commit pinned to the tested head. With a merge queue, GitHub enqueues
  * it instead, using the queue's merge method. Waits until it is merged, then proves main
  * contains both the merge commit and the head.
@@ -513,13 +524,7 @@ export async function mergePullRequest(
   if (!current.isInMergeQueue && ruleset.rules.some((rule) => rule.type === "merge_queue")) {
     enqueue();
   } else if (!current.isInMergeQueue) {
-    // Without a merge queue the ruleset requires an up-to-date branch, and the required
-    // checks must pass on that updated head. Refuse with the step to take.
-    if (view.mergeStateStatus === "BEHIND") {
-      throw new PublishRefusal(
-        `Pull request #${pr.number} is behind ${plan.branch}. Merge ${plan.remote}/${plan.branch} into the branch, commit with a change fragment, and publish again. Never force-push.`,
-      );
-    }
+    assertUpToDate(plan, pr, view);
     try {
       gh([
         "pr",

@@ -512,6 +512,22 @@ function assertManualOnlyRouting(jobs, selected, all) {
   }
 }
 
+// The cheap unit suites run on pull requests, not again on the main push that follows.
+function assertLightRouting(jobs) {
+  const light = /^      light: \$\{\{ (.+) \}\}$/m.exec(jobs.get("changes").join("\n"))[1];
+  for (const [event, ref, expected] of [
+    ["pull_request", "refs/pull/1/merge", true],
+    ["push", "refs/heads/main", false],
+    ["push", "refs/tags/release-26.11.500-beta", true],
+    ["schedule", "refs/heads/main", true],
+  ]) {
+    assert.equal(runInNewContext(light, contextFor(event, ref)), expected, `light ${event} ${ref}`);
+  }
+  for (const jobId of ["quality", "app-tests", "cli-unit"]) {
+    assert.match(jobs.get(jobId).join("\n"), /needs\.changes\.outputs\.light != 'false'/, jobId);
+  }
+}
+
 test("heavy suites run only on manual and nightly runs and release tags", () => {
   const source = readFileSync(ciWorkflowPath, "utf8");
   const trigger = source.split("jobs:", 1)[0];
@@ -552,18 +568,7 @@ test("heavy suites run only on manual and nightly runs and release tags", () => 
     assert.equal(runInNewContext(heavy, contextFor(event, ref)), expected, `${event} ${ref}`);
   }
 
-  const light = /^      light: \$\{\{ (.+) \}\}$/m.exec(jobs.get("changes").join("\n"))[1];
-  for (const [event, ref, expected] of [
-    ["pull_request", "refs/pull/1/merge", true],
-    ["push", "refs/heads/main", false],
-    ["push", "refs/tags/release-26.11.500-beta", true],
-    ["schedule", "refs/heads/main", true],
-  ]) {
-    assert.equal(runInNewContext(light, contextFor(event, ref)), expected, `light ${event} ${ref}`);
-  }
-  for (const jobId of ["quality", "app-tests", "cli-unit"]) {
-    assert.match(jobs.get(jobId).join("\n"), /needs\.changes\.outputs\.light != 'false'/, jobId);
-  }
+  assertLightRouting(jobs);
 
   const condition = (job) => /^    if: \$\{\{ (.+) \}\}$/m.exec(job)?.[1] ?? "";
   const selected = (job, outputs, event = "workflow_dispatch") =>
