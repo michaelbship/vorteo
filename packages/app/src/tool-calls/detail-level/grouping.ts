@@ -65,6 +65,8 @@ export function describeToolCall(item: ToolCallItem): ToolCallDescriptor {
   };
 }
 
+import { publishedArtifactOfToolCall } from "@/previews/model";
+
 const UPDATE_QUESTIONS_TOOL_PATTERN = /(?:^|[_.:/])update_questions$/i;
 
 export function isGroupableToolCall(
@@ -80,7 +82,9 @@ export function isGroupableToolCall(
   return (
     descriptor.detail.type !== "plan" &&
     name !== "speak" &&
-    !UPDATE_QUESTIONS_TOOL_PATTERN.test(name)
+    !UPDATE_QUESTIONS_TOOL_PATTERN.test(name) &&
+    // A published artifact is drawn as a tile, which a collapsed run of tool calls would hide.
+    publishedArtifactOfToolCall(item) === null
   );
 }
 

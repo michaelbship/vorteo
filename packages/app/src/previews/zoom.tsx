@@ -20,19 +20,22 @@ import type { PreviewsActions } from "./use-previews";
 export function PreviewZoom({
   serverId,
   lineage,
+  initialVersionId,
   httpBase,
   actions,
   onClose,
 }: {
   serverId: string;
   lineage: PreviewLineage;
+  /** The version to show first; the newest when absent. */
+  initialVersionId?: string;
   httpBase: string | null;
   actions: PreviewsActions;
   onClose: () => void;
 }) {
   const compact = useIsCompactFormFactor();
   const reportError = useReportActionError();
-  const [selectedId, setSelectedId] = useState(lineage.newest.id);
+  const [selectedId, setSelectedId] = useState(initialVersionId ?? lineage.newest.id);
   const [compareId, setCompareId] = useState<string | null>(null);
   const [comparing, setComparing] = useState(false);
   const [expanded, setExpanded] = useState(false);
