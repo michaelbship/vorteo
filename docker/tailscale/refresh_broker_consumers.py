@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Refresh installed preview broker consumer files in place under broker_lock.
+"""Refresh installed native preview broker consumer files in place under broker_lock.
 
 Preserves host-config.json, https-broker-ledger.json, https-broker.lock, tailnet
 policy pins and channel identities. Validates all Python source files before
@@ -25,22 +25,6 @@ NATIVE_FILES = (
     'uninstall-https-broker.py',
     'paseo-preview.mjs',
     'preview-broker-client.mjs',
-)
-
-CONTAINER_FILES = (
-    'https_broker.py',
-    'channel_identity.py',
-    'host_config.py',
-    'launch_agent.py',
-    'https-preview.py',
-    'uninstall-https-broker.py',
-)
-
-CONTAINER_OPTIONAL_FILES = ('host-recovery.py',)
-
-CONTAINER_HOME_BIN_FILES = (
-    ('paseo-preview.mjs', 'paseo-preview'),
-    ('preview-broker-client.mjs', 'preview-broker-client.mjs'),
 )
 
 
@@ -112,49 +96,20 @@ def _compile_python_sources(source_dir, names):
     return loaded
 
 
-def _planned_targets(root, config, source_dir, home_dir):
+def _planned_native_targets(root, home_dir):
     """Return list of (label, source_name, destination_path, mode) tuples to refresh."""
-    runtime = 'native' if config.get('runtime') == 'native' else 'container'
-    targets = []
-    if runtime == 'native':
-        for name in NATIVE_FILES:
-            targets.append((name, name, root / name, 0o700))
-        if home_dir is not None:
-            config_dir = home_dir / '.config' / 'paseo-preview'
-            if config_dir.exists() and not config_dir.is_symlink():
-                _assert_safe_dir_chain(home_dir, ('.config', 'paseo-preview'))
-                targets.append((
-                    'AGENTS.md',
-                    'AGENT-INSTRUCTIONS.md',
-                    config_dir / 'AGENTS.md',
-                    0o644,
-                ))
-        return runtime, targets
-
-    for name in CONTAINER_FILES:
-        targets.append((name, name, root / name, 0o700))
-    for name in CONTAINER_OPTIONAL_FILES:
-        candidate = root / name
-        if candidate.exists() or candidate.is_symlink():
-            targets.append((name, name, candidate, 0o700))
-
-    container_home = root / 'data' / 'home'
-    if container_home.exists() and not container_home.is_symlink():
-        _assert_safe_dir_chain(root, ('data', 'home'))
-        bin_dir = container_home / '.local' / 'bin'
-        if bin_dir.exists() and not bin_dir.is_symlink():
-            _assert_safe_dir_chain(container_home, ('.local', 'bin'))
-            for source_name, dest_name in CONTAINER_HOME_BIN_FILES:
-                dest = bin_dir / dest_name
-                if dest.exists() or dest.is_symlink():
-                    targets.append((f'container-home/.local/bin/{dest_name}', source_name, dest, 0o755))
-        config_dir = container_home / '.config' / 'paseo-preview'
+    targets = [(name, name, root / name, 0o700) for name in NATIVE_FILES]
+    if home_dir is not None:
+        config_dir = home_dir / '.config' / 'paseo-preview'
         if config_dir.exists() and not config_dir.is_symlink():
-            _assert_safe_dir_chain(container_home, ('.config', 'paseo-preview'))
-            dest = config_dir / 'AGENTS.md'
-            if dest.exists() or dest.is_symlink():
-                targets.append(('container-home/.config/paseo-preview/AGENTS.md', 'AGENT-INSTRUCTIONS.md', dest, 0o644))
-    return runtime, targets
+            _assert_safe_dir_chain(home_dir, ('.config', 'paseo-preview'))
+            targets.append((
+                'AGENTS.md',
+                'AGENT-INSTRUCTIONS.md',
+                config_dir / 'AGENTS.md',
+                0o644,
+            ))
+    return targets
 
 
 def _acquire_broker_lock(root, timeout_seconds):
@@ -202,8 +157,14 @@ def refresh_broker_consumers(source_dir, root_dir, home_dir=None, lock_timeout=2
         config = json.loads(raw_config.decode('utf-8'))
         if not isinstance(config, dict):
             raise ValueError('Broker host-config.json must be a JSON object')
+        if config.get('runtime') != 'native':
+            return {
+                'status': 'skipped-non-native',
+                'root': str(root),
+                'reason': 'Only native Host preview brokers are refreshed automatically',
+            }
 
-        runtime, targets = _planned_targets(root, config, source, home)
+        targets = _planned_native_targets(root, home)
         source_names = sorted({source_name for _, source_name, _, _ in targets})
         loaded = _compile_python_sources(source, source_names)
 
@@ -218,7 +179,7 @@ def refresh_broker_consumers(source_dir, root_dir, home_dir=None, lock_timeout=2
             return {
                 'status': 'up-to-date',
                 'root': str(root),
-                'runtime': runtime,
+                'runtime': 'native',
                 'updated': [],
             }
 
@@ -237,7 +198,7 @@ def refresh_broker_consumers(source_dir, root_dir, home_dir=None, lock_timeout=2
                 return {
                     'status': 'up-to-date',
                     'root': str(root),
-                    'runtime': runtime,
+                    'runtime': 'native',
                     'updated': [],
                 }
 
@@ -269,7 +230,7 @@ def refresh_broker_consumers(source_dir, root_dir, home_dir=None, lock_timeout=2
             return {
                 'status': 'updated',
                 'root': str(root),
-                'runtime': runtime,
+                'runtime': 'native',
                 'updated': [label for label, _, _, _, _ in to_apply],
                 'backup': str(backup),
             }
@@ -278,9 +239,9 @@ def refresh_broker_consumers(source_dir, root_dir, home_dir=None, lock_timeout=2
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description='Refresh installed preview broker consumers under broker_lock.')
+    parser = argparse.ArgumentParser(description='Refresh installed native preview broker consumers under broker_lock.')
     parser.add_argument('--source', required=True, help='Path to release docker/tailscale directory')
-    parser.add_argument('--root', required=True, help='Path to installed preview broker deployment directory')
+    parser.add_argument('--root', required=True, help='Path to installed native preview broker deployment directory')
     parser.add_argument('--home', default=None, help='Host user home directory (for native AGENTS.md refresh)')
     parser.add_argument('--lock-timeout', type=float, default=25.0, help='Seconds to wait for broker_lock')
     args = parser.parse_args(argv)

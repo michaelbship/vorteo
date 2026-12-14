@@ -54,7 +54,6 @@ function makeFakeRelease(dir, version = "v2") {
     "launch_agent.py",
     "https-preview.py",
     "uninstall-https-broker.py",
-    "host-recovery.py",
   ]) {
     writeFile(path.join(tailscaleDir, py), `# ${py} ${version}\n`, 0o700);
   }
@@ -102,7 +101,7 @@ function makeInstalledNativeBroker(brokerDir, homeDir) {
 }
 
 describe("refresh-installed-companions", () => {
-  test("refreshes native preview broker and Host maintenance skill through hostReleaseLink", () => {
+  test("refreshes native preview broker and Host maintenance skill with backups", () => {
     const dir = sandbox();
     const home = path.join(dir, "home");
     const hostRoot = path.join(dir, "vorteo", "host");
@@ -123,11 +122,10 @@ describe("refresh-installed-companions", () => {
       }),
       0o600,
     );
-    writeFile(
-      path.join(hostRoot, "skills", "installation-maintenance", "SKILL.md"),
-      "# Old skill\n`'/usr/local/bin/node' '/old/release/scripts/installation-agent.mjs' --config '/x'`\n",
-      0o600,
-    );
+    const oldSkill =
+      "# Old skill\n`'/usr/local/bin/node' '/old/release/scripts/installation-agent.mjs' --config '/x'`\n";
+    const skillPath = path.join(hostRoot, "skills", "installation-maintenance", "SKILL.md");
+    writeFile(skillPath, oldSkill, 0o600);
 
     const result = refreshInstalledCompanions({
       release,
@@ -149,10 +147,9 @@ describe("refresh-installed-companions", () => {
     );
 
     assert.equal(result.skill.status, "updated");
-    const renderedSkill = readFileSync(
-      path.join(hostRoot, "skills", "installation-maintenance", "SKILL.md"),
-      "utf8",
-    );
+    assert.equal(result.skill.backup, `${skillPath}.previous`);
+    assert.equal(readFileSync(`${skillPath}.previous`, "utf8"), oldSkill);
+    const renderedSkill = readFileSync(skillPath, "utf8");
     assert.match(renderedSkill, /# Maintenance v2/);
     assert.match(renderedSkill, /host-current\/scripts\/installation-agent\.mjs/);
     assert.match(
@@ -233,9 +230,7 @@ describe("refresh-installed-companions", () => {
     const release = makeFakeRelease(path.join(dir, "release"), "v2");
     assert.deepEqual(
       refreshHostMaintenanceSkill({ release, hostRoot: path.join(dir, "missing") }),
-      {
-        status: "absent",
-      },
+      { status: "absent" },
     );
   });
 });

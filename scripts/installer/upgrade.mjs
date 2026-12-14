@@ -32,10 +32,8 @@ import { buildRelease, loadServerModules, waitForInstallation } from "./host-ins
 import {
   buildDevImage,
   buildDevRelease,
-  buildGateImage,
   currentDevRelease,
   devUpgradeMode,
-  isGateModeDeployment,
   pruneDevReleases,
   refreshDeploymentScripts,
 } from "./dev-release.mjs";
@@ -1166,7 +1164,6 @@ async function hostStep(s) {
     home: s.context.home,
     hostRoot: s.install.plan.paths.host,
     hostReleaseLink: s.install.plan.paths.hostReleaseLink,
-    containerDirectory: s.install.plan.paths.container,
     node: s.install.plan.executables.node,
     coordinatorConfig: current,
   });
@@ -1446,8 +1443,6 @@ function devEnvironment(s) {
 
 const devImage = (s) =>
   readEnvFile(path.join(s.install.plan.paths.container, ".env")).PASEO_IMAGE ?? null;
-const devGateImage = (s) =>
-  readEnvFile(path.join(s.install.plan.paths.container, ".env")).PASEO_GATE_IMAGE ?? null;
 
 /**
  * The image ID Dev's container runs, or null. update.sh writes .env before it recreates
@@ -1600,20 +1595,11 @@ async function devBuildStep(s) {
     return { message: `Built Dev's release from ${packedFrom}.` };
   }
   if (!s.outputs.devPreviousImage) journal.output({ devPreviousImage: devImage(s) });
-  const gateMode = isGateModeDeployment(input.deployment);
-  if (gateMode && !s.outputs.devPreviousGateImage)
-    journal.output({ devPreviousGateImage: devGateImage(s) });
-  let packedFrom;
   if (!s.outputs.devImage) {
-    const built = await buildDevImage(input);
-    packedFrom = built.packedFrom;
-    journal.output({ devImage: built.image });
+    const { image, packedFrom } = await buildDevImage(input);
+    journal.output({ devImage: image });
+    return { message: `Built Dev's image from ${packedFrom}.` };
   }
-  if (gateMode && !s.outputs.devGateImage) {
-    const { gateImage } = await buildGateImage(input);
-    journal.output({ devGateImage: gateImage });
-  }
-  if (packedFrom) return { message: `Built Dev's image from ${packedFrom}.` };
   return { skip: "Dev's image is already built." };
 }
 
@@ -1673,29 +1659,6 @@ async function devReleaseStep(s, input) {
   return { message: `Dev's daemon runs ${label(plan.to)}; its image was kept.` };
 }
 
-async function inspectCachedImage(context, docker, cached) {
-  if (!cached) return undefined;
-  try {
-    await context.run(docker, ["image", "inspect", cached]);
-    return cached;
-  } catch {
-    return undefined;
-  }
-}
-
-async function runDevImageSwap(s, deployment, image, gateImage) {
-  const args = [path.join(deployment, "update.sh"), image, ...(gateImage ? [gateImage] : [])];
-  await s.context.run("/bin/bash", args, {
-    env: devEnvironment(s),
-    timeout: 15 * 60_000,
-  });
-}
-
-async function devImagesNeedSwap(s, image, gateMode, gateImage) {
-  if ((await runningImage(s)) !== (await imageId(s, image))) return true;
-  return Boolean(gateMode && gateImage && devGateImage(s) !== gateImage);
-}
-
 /**
  * Builds Dev's image from the release and recreates Dev with the deployment's update.sh,
  * which waits for health and restores the previous image itself when the new one fails;
@@ -1706,35 +1669,37 @@ async function devImageStep(s, input) {
   const docker = install.plan.executables.docker;
   const deployment = install.plan.paths.container;
   if (!s.outputs.devPreviousImage) journal.output({ devPreviousImage: devImage(s) });
-  const gateMode = isGateModeDeployment(deployment);
-  if (gateMode && !s.outputs.devPreviousGateImage)
-    journal.output({ devPreviousGateImage: devGateImage(s) });
   const previous = s.outputs.devPreviousImage;
-  const previousGate = gateMode ? s.outputs.devPreviousGateImage : undefined;
-  let image = await inspectCachedImage(context, docker, s.outputs.devImage);
+  let image = s.outputs.devImage;
+  if (image) {
+    try {
+      await context.run(docker, ["image", "inspect", image]);
+    } catch {
+      image = undefined;
+    }
+  }
   if (!image) {
     ({ image } = await buildDevImage(input));
     journal.output({ devImage: image });
-  }
-  let gateImage = gateMode
-    ? await inspectCachedImage(context, docker, s.outputs.devGateImage)
-    : undefined;
-  if (gateMode && !gateImage) {
-    ({ gateImage } = await buildGateImage(input));
-    journal.output({ devGateImage: gateImage });
   }
   // After the build, which takes minutes, and outside the rollback below, so a refusal
   // never touches another upgrade's Dev.
   await assertNoInterfaceUpgrade(s);
   try {
-    if (await devImagesNeedSwap(s, image, gateMode, gateImage))
-      await runDevImageSwap(s, deployment, image, gateImage);
+    if ((await runningImage(s)) !== (await imageId(s, image)))
+      await context.run("/bin/bash", [path.join(deployment, "update.sh"), image], {
+        env: devEnvironment(s),
+        timeout: 15 * 60_000,
+      });
     await waitForDev(s);
   } catch (error) {
     let restored = "Dev runs the previous image again.";
     try {
-      if (previous && (await devImagesNeedSwap(s, previous, gateMode, previousGate)))
-        await runDevImageSwap(s, deployment, previous, previousGate);
+      if (previous && (await runningImage(s)) !== (await imageId(s, previous)))
+        await context.run("/bin/bash", [path.join(deployment, "update.sh"), previous], {
+          env: devEnvironment(s),
+          timeout: 15 * 60_000,
+        });
     } catch (rollbackError) {
       restored = `The previous image ${previous} did not come back either: ${rollbackError.message}`;
     }
@@ -1745,7 +1710,7 @@ async function devImageStep(s, input) {
     );
   }
   // Later repairs that recreate Dev use the new image.
-  s.installJournal.output({ devImage: image, ...(gateImage ? { gateImage } : {}) });
+  s.installJournal.output({ devImage: image });
   return { message: `Dev runs ${label(plan.to)}.` };
 }
 

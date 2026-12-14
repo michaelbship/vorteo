@@ -1,8 +1,7 @@
-// Refreshes installed Host companion artifacts (preview broker consumers, container
-// preview helpers/recovery, and Host installation-maintenance skill) from the selected
-// release whenever a Host upgrade completes. Never weakens broker security pins, never
-// touches host-config.json or ledgers, and never fails a Host upgrade that already
-// switched releases.
+// Refreshes installed native Host companion artifacts (native preview broker consumers
+// and Host installation-maintenance skill) from the selected release whenever a Host
+// upgrade completes. Never weakens broker security pins, never touches host-config.json
+// or ledgers, and never fails a Host upgrade that already switched releases.
 import { spawnSync } from "node:child_process";
 import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import os from "node:os";
@@ -43,7 +42,7 @@ function isOwnedRegularFile(file) {
   }
 }
 
-function isInstalledBrokerRoot(directory) {
+function isInstalledNativeBrokerRoot(directory) {
   if (typeof directory !== "string" || !directory) return false;
   try {
     const info = lstatSync(directory);
@@ -51,10 +50,9 @@ function isInstalledBrokerRoot(directory) {
   } catch {
     return false;
   }
-  return (
-    existsSync(path.join(directory, "host-config.json")) &&
-    existsSync(path.join(directory, "https_broker.py"))
-  );
+  const configFile = path.join(directory, "host-config.json");
+  if (!existsSync(configFile) || !existsSync(path.join(directory, "https_broker.py"))) return false;
+  return readJsonSafe(configFile)?.runtime === "native";
 }
 
 function pinnedBrokerRoots(coordinatorConfig) {
@@ -70,7 +68,7 @@ function pinnedBrokerRoots(coordinatorConfig) {
   return pinned;
 }
 
-function discoverBrokerRoots({ home, hostRoot, containerDirectory, coordinatorConfig }) {
+function discoverNativeBrokerRoots({ home, hostRoot }) {
   const candidates = [];
   if (home) {
     const markerFile = path.join(
@@ -87,14 +85,11 @@ function discoverBrokerRoots({ home, hostRoot, containerDirectory, coordinatorCo
     }
   }
   if (hostRoot) candidates.push(path.join(hostRoot, "preview-broker"));
-  const resolvedContainerDir =
-    containerDirectory ?? coordinatorConfig?.deployment?.containerDirectory;
-  if (resolvedContainerDir) candidates.push(resolvedContainerDir);
 
   const seen = new Set();
   const roots = [];
   for (const candidate of candidates) {
-    if (!isInstalledBrokerRoot(candidate)) continue;
+    if (!isInstalledNativeBrokerRoot(candidate)) continue;
     const canonical = safeRealpath(candidate);
     if (!canonical || seen.has(canonical)) continue;
     seen.add(canonical);
@@ -135,7 +130,7 @@ function runBrokerRefresher({ python, script, source, root, home, lockTimeoutSec
 }
 
 /**
- * Refreshes installed native and container preview broker consumers from `release`.
+ * Refreshes installed native preview broker consumers from `release`.
  * Respects `https-broker.lock` via `refresh_broker_consumers.py` and skips any root
  * explicitly pinned by `coordinatorConfig.previewBroker` / `previewBrokerDeployment`.
  */
@@ -143,7 +138,6 @@ export function refreshInstalledPreviewBrokers({
   release,
   home = os.homedir(),
   hostRoot,
-  containerDirectory,
   coordinatorConfig,
   python = "python3",
   lockTimeoutSeconds = 25,
@@ -152,7 +146,7 @@ export function refreshInstalledPreviewBrokers({
   const source = path.join(release, TAILSCALE_SOURCE);
   if (!existsSync(script) || !existsSync(source)) return [];
 
-  const roots = discoverBrokerRoots({ home, hostRoot, containerDirectory, coordinatorConfig });
+  const roots = discoverNativeBrokerRoots({ home, hostRoot });
   if (roots.length === 0) return [];
 
   const pinned = pinnedBrokerRoots(coordinatorConfig);
@@ -216,7 +210,8 @@ function resolveSkillParameters({
 /**
  * Re-renders `<hostRoot>/skills/installation-maintenance/SKILL.md` from `release`
  * while keeping the installation's origin and pointing the client command through
- * `hostReleaseLink` so future Host upgrades stay current automatically.
+ * `hostReleaseLink` so future Host upgrades stay current automatically. Keeps a
+ * `.previous` backup beside the skill file before replacing it.
  */
 export function refreshHostMaintenanceSkill({
   release,
@@ -260,8 +255,10 @@ export function refreshHostMaintenanceSkill({
       clientCommand,
     );
     if (rendered === existing) return { status: "up-to-date", path: skillFile };
+    const backupFile = `${skillFile}.previous`;
+    privateWrite(backupFile, existing);
     privateWrite(skillFile, rendered);
-    return { status: "updated", path: skillFile };
+    return { status: "updated", path: skillFile, backup: backupFile };
   } catch (error) {
     return {
       status: "failed",
@@ -292,7 +289,7 @@ export function formatCompanionRefreshSummary({ brokers, skill }) {
   return parts.join(" ");
 }
 
-/** Refreshes all installed Host companions for an upgraded release. Never throws. */
+/** Refreshes all installed native Host companions for an upgraded release. Never throws. */
 export function refreshInstalledCompanions(options) {
   const coordinatorConfig =
     options.coordinatorConfig ??
@@ -314,7 +311,6 @@ function matchPlanInFolder(folder, selected) {
   return {
     hostRoot: plan.paths?.host,
     hostReleaseLink: planLink,
-    containerDirectory: plan.paths?.container,
     node: plan.executables?.node,
     coordinatorConfig: configFile ? readJsonSafe(configFile) : undefined,
   };
@@ -334,7 +330,6 @@ function matchCoordinatorInFolder(folder, selected) {
       return {
         hostRoot: path.dirname(candidate),
         hostReleaseLink: link,
-        containerDirectory: coordinatorConfig?.deployment?.containerDirectory,
         coordinatorConfig,
       };
     }
@@ -348,7 +343,7 @@ function matchInstallationInFolder(folder, selected) {
 
 /**
  * Discovers the installation that runs `release` as its Host (matching `installReleaseCommand`
- * in `scripts/installer/command.mjs`) and refreshes its installed companions.
+ * in `scripts/installer/command.mjs`) and refreshes its installed native Host companions.
  */
 export function refreshReleaseCompanions({
   release,

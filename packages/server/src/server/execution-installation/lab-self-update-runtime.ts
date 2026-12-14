@@ -876,7 +876,6 @@ async function refreshLabHostCompanions(input: {
         home,
         hostRoot,
         hostReleaseLink: hostLink,
-        containerDirectory: config.deployment?.containerDirectory,
         node: process.execPath,
         coordinatorConfig: config,
       });

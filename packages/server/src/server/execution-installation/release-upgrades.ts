@@ -90,8 +90,6 @@ const journalFields = {
   hostInstallerVerified: z.literal(true).optional(),
   hostInstallerSettled: z.literal(true).optional(),
   deferredDev: z.enum(["offline", "resuming", "prepared"]).optional(),
-  devGateImage: z.string().min(1).optional(),
-  devPreviousGateImage: z.string().min(1).optional(),
 };
 const UpgradeRecordSchema = z.union([
   InstallationUpgradeSchema.omit({ effectiveCommit: true }).extend(journalFields),
@@ -272,15 +270,11 @@ export interface UpgradePorts {
   /** Removes old Dev releases, keeping the selected, previous and newest ones. */
   pruneDevReleases(): Promise<void>;
   devImage(): Promise<string>;
-  devGateImage?(): Promise<string | undefined>;
   buildDevImage(upgrade: UpgradeJob): Promise<string>;
-  buildGateImage?(upgrade: UpgradeJob): Promise<string | undefined>;
-  /** Recreates Dev on an image (and optional gate image). Throws when Dev does not become healthy. */
-  replaceDevImage(image: string, gateImage?: string): Promise<void>;
+  /** Recreates Dev on an image. Throws when Dev does not become healthy. */
+  replaceDevImage(image: string): Promise<void>;
   /** Throws unless the coordinator reaches the recreated Dev daemon. */
   verifyDev(): Promise<void>;
-  /** Refreshes Dev's copied installation client and skill from the new Host release. */
-  refreshDevGuestClient?(upgrade: UpgradeJob): Promise<void>;
   refreshDevTopology?(assertCurrent: () => void): Promise<void>;
   logDevTopologyWarning?(detail: string): void;
 }
@@ -1260,39 +1254,6 @@ abstract class UpgradePipeline<Ports extends UpgradePorts = UpgradePorts> {
     return this.runDevImage(record);
   }
 
-  private async ensureDevGateImages(
-    record: UpgradeRecord,
-    replacing: boolean,
-  ): Promise<{ previousGate: string | undefined; gateImage: string | undefined }> {
-    const latest = () => this.records.find((item) => item.id === record.id) ?? record;
-    let previousGate = latest().devPreviousGateImage;
-    if (!previousGate && this.ports.devGateImage) {
-      previousGate = await this.ports.devGateImage();
-      if (previousGate) this.save(latest(), { devPreviousGateImage: previousGate });
-    }
-    let gateImage = latest().devGateImage;
-    if (gateImage && !replacing && !(await this.ports.hasDevImage(gateImage))) {
-      gateImage = undefined;
-      this.save(latest(), { devGateImage: undefined });
-    }
-    if (!gateImage && this.ports.buildGateImage) {
-      gateImage = await this.ports.buildGateImage(project(record));
-      if (gateImage) this.save(latest(), { devGateImage: gateImage });
-    }
-    return { previousGate, gateImage };
-  }
-
-  private async replaceDevImages(image: string, gateImage: string | undefined): Promise<void> {
-    if (gateImage) await this.ports.replaceDevImage(image, gateImage);
-    else await this.ports.replaceDevImage(image);
-  }
-
-  private async devImagesDiffer(image: string, gateImage: string | undefined): Promise<boolean> {
-    if ((await this.ports.devImage()) !== image) return true;
-    if (!gateImage || !this.ports.devGateImage) return false;
-    return (await this.ports.devGateImage()) !== gateImage;
-  }
-
   private async runDevImage(record: UpgradeRecord): Promise<StepResult> {
     const { state: current, persist } = this.persister(record);
     let state = current();
@@ -1311,10 +1272,6 @@ abstract class UpgradePipeline<Ports extends UpgradePorts = UpgradePorts> {
       save({ devImage: undefined });
     const image = state.devImage ?? (await this.ports.buildDevImage(project(record)));
     save({ devImage: image });
-    const { previousGate, gateImage } = await this.ensureDevGateImages(
-      record,
-      state.devReplacing === true,
-    );
     if (record.restart === "after-work" && state.devReplacing !== true) {
       const busy = await this.ports.busy("container-daemon");
       const blocked = this.devTargetBlocker(record);
@@ -1328,17 +1285,16 @@ abstract class UpgradePipeline<Ports extends UpgradePorts = UpgradePorts> {
         };
     }
     // A coordinator that restarted while Dev was being recreated checks what runs now.
-    const resumed = state.devReplacing === true && !(await this.devImagesDiffer(image, gateImage));
+    const resumed = state.devReplacing === true && (await this.ports.devImage()) === image;
     const beforeSwap = this.devTargetBlocker(record);
     if (beforeSwap) return beforeSwap;
     save({ devReplacing: true });
     try {
-      if (!resumed) await this.replaceDevImages(image, gateImage);
+      if (!resumed) await this.ports.replaceDevImage(image);
       await this.ports.verifyDev();
     } catch (error) {
       try {
-        if (await this.devImagesDiffer(previous, previousGate))
-          await this.replaceDevImages(previous, previousGate);
+        if ((await this.ports.devImage()) !== previous) await this.ports.replaceDevImage(previous);
       } catch (rollbackError) {
         return {
           status: "failed",
@@ -1352,11 +1308,6 @@ abstract class UpgradePipeline<Ports extends UpgradePorts = UpgradePorts> {
         private: { devReplacing: false },
       };
     }
-    await this.ports.refreshDevGuestClient?.(project(record)).catch((error) => {
-      this.ports.logDevTopologyWarning?.(
-        `Dev guest client refresh after image upgrade failed: ${message(error)}`,
-      );
-    });
     return {
       status: "succeeded",
       detail: `Dev runs ${image}.`,
@@ -1404,15 +1355,6 @@ abstract class UpgradePipeline<Ports extends UpgradePorts = UpgradePorts> {
     }
     persist({ devPreviousImage: state().devPreviousImage ?? (await this.ports.devImage()) });
     if (!state().devImage) persist({ devImage: await this.ports.buildDevImage(project(record)) });
-    const latest = () => this.records.find((item) => item.id === record.id) ?? record;
-    if (!latest().devPreviousGateImage && this.ports.devGateImage) {
-      const previousGate = await this.ports.devGateImage();
-      if (previousGate) this.save(latest(), { devPreviousGateImage: previousGate });
-    }
-    if (!latest().devGateImage && this.ports.buildGateImage) {
-      const builtGate = await this.ports.buildGateImage(project(record));
-      if (builtGate) this.save(latest(), { devGateImage: builtGate });
-    }
   }
 
   /**
@@ -1469,11 +1411,6 @@ abstract class UpgradePipeline<Ports extends UpgradePorts = UpgradePorts> {
       };
     }
     await this.ports.pruneDevReleases().catch(() => undefined);
-    await this.ports.refreshDevGuestClient?.(project(record)).catch((error) => {
-      this.ports.logDevTopologyWarning?.(
-        `Dev guest client refresh after release upgrade failed: ${message(error)}`,
-      );
-    });
     return {
       status: "succeeded",
       detail: `Dev's daemon runs release ${record.sourceCommit.slice(0, 12)}; its image was kept.`,

@@ -14,7 +14,6 @@ import {
   rmSync,
 } from "node:fs";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
 import type { Logger } from "pino";
 import {
   SnapshotPartKindSchema,
@@ -206,15 +205,6 @@ function readEnvImage(directory: string): string {
     .find((item) => item.startsWith("PASEO_IMAGE="));
   if (!line) throw new Error("Dev's deployment has no PASEO_IMAGE");
   return line.slice("PASEO_IMAGE=".length).trim();
-}
-
-function readEnvGateImage(directory: string): string | undefined {
-  if (!existsSync(path.join(directory, ".gate-mode"))) return undefined;
-  const line = readFileSync(path.join(directory, ".env"), "utf8")
-    .split("\n")
-    .find((item) => item.startsWith("PASEO_GATE_IMAGE="));
-  const value = line?.slice("PASEO_GATE_IMAGE=".length).trim();
-  return value || undefined;
 }
 
 /**
@@ -1190,11 +1180,6 @@ export function createReleaseUpgradeRuntime(input: {
       if (!directory) throw new Error("Dev's deployment directory is unknown");
       return readEnvImage(directory);
     },
-    async devGateImage() {
-      const directory = config.deployment?.containerDirectory;
-      if (!directory) return undefined;
-      return readEnvGateImage(directory);
-    },
     async buildDevImage(upgrade) {
       const tool = devReleaseTool();
       if (tool)
@@ -1237,62 +1222,11 @@ export function createReleaseUpgradeRuntime(input: {
       );
       return readFileSync(iid, "utf8").trim();
     },
-    async buildGateImage(upgrade) {
-      const directory = config.deployment?.containerDirectory;
-      if (!directory || !existsSync(path.join(directory, ".gate-mode"))) return undefined;
-      const tool = devReleaseTool();
-      if (tool) {
-        const parsedGate = z
-          .object({ gateImage: z.string().min(1) })
-          .safeParse(
-            JSON.parse(
-              await devReleaseCommand(tool, "gate-image", upgrade.sourceCommit, 30 * 60_000),
-            ),
-          );
-        if (parsedGate.success) return parsedGate.data.gateImage;
-      }
-      const source = config.deployment?.sourceDirectory;
-      if (!source) throw new Error("The source directory is unknown");
-      const work = path.join(upgradeDirectory, upgrade.id);
-      const context = path.join(work, "gate-source");
-      rmSync(context, { recursive: true, force: true });
-      mkdirSync(context, { recursive: true, mode: 0o700 });
-      const archive = path.join(work, "gate-source.tar");
-      await git([
-        "-C",
-        source,
-        "archive",
-        "--format=tar",
-        `--output=${archive}`,
-        upgrade.sourceCommit,
-        "docker/gate",
-      ]);
-      await run("tar", ["-xf", archive, "-C", context], { timeoutMs: 300_000 });
-      const iid = path.join(work, "gate-image.iid");
-      rmSync(iid, { force: true });
-      await run(
-        "docker",
-        [
-          "build",
-          "--quiet",
-          "--label",
-          "sh.paseo.gate-contract=v1",
-          "--iidfile",
-          iid,
-          "--tag",
-          `vorteo-gate:${upgrade.sourceCommit}`,
-          path.join(context, "docker/gate"),
-        ],
-        { timeoutMs: 30 * 60_000 },
-      );
-      return readFileSync(iid, "utf8").trim();
-    },
-    async replaceDevImage(image, gateImage) {
+    async replaceDevImage(image) {
       const directory = config.deployment?.containerDirectory;
       if (!directory) throw new Error("Dev's deployment directory is unknown");
       // update.sh waits for health and restores the previous image itself on failure.
-      const args = [path.join(directory, "update.sh"), image, ...(gateImage ? [gateImage] : [])];
-      await run("/bin/bash", args, {
+      await run("/bin/bash", [path.join(directory, "update.sh"), image], {
         timeoutMs: 15 * 60_000,
       });
     },
@@ -1315,47 +1249,6 @@ export function createReleaseUpgradeRuntime(input: {
           await new Promise((resolve) => setTimeout(resolve, 3000));
         }
       }
-    },
-    async refreshDevGuestClient() {
-      const containerDirectory = config.deployment?.containerDirectory;
-      const hostLink =
-        config.deployment?.hostReleaseLink ?? config.sourceUpdates?.currentReleaseLink;
-      const containerName = devContainerName(containerDirectory);
-      const docker = findDocker();
-      if (!containerDirectory || !hostLink || !containerName || !docker) return;
-      const hostRoot = path.dirname(configFile);
-      const agentFile = path.join(hostRoot, "container-agent.json");
-      if (!existsSync(agentFile)) return;
-      const parsedAgent = z
-        .object({ origin: z.string().min(1), token: z.string().min(1) })
-        .safeParse(JSON.parse(readFileSync(agentFile, "utf8")));
-      if (!parsedAgent.success) return;
-      const hostInstallModule = path.join(
-        realpathSync(hostLink),
-        "scripts",
-        "installer",
-        "host-installation.mjs",
-      );
-      if (!existsSync(hostInstallModule)) return;
-      const loaded: unknown = await import(pathToFileURL(hostInstallModule).href);
-      if (
-        !loaded ||
-        typeof loaded !== "object" ||
-        !("installGuestClient" in loaded) ||
-        typeof loaded.installGuestClient !== "function"
-      ) {
-        return;
-      }
-      await loaded.installGuestClient({
-        docker,
-        containerName,
-        containerUser: config.containerSourceUpdates?.user ?? "paseo",
-        origin: parsedAgent.data.origin,
-        token: parsedAgent.data.token,
-        root: hostRoot,
-        release: hostLink,
-      });
-      logger.info({ containerName }, "Refreshed Dev guest client and maintenance skill");
     },
     refreshDevTopology: refreshDevMountTopology,
     logDevTopologyWarning: (detail) => logger.warn(detail),

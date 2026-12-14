@@ -566,7 +566,6 @@ export async function hostRelease(context, { revision, outcome, buildOnly = fals
       home: context.home,
       hostRoot: plan.paths.host,
       hostReleaseLink: plan.paths.hostReleaseLink,
-      containerDirectory: plan.paths.container,
       node: plan.executables.node,
       coordinatorConfigFile: plan.paths.coordinatorConfig,
     });

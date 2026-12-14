@@ -26,7 +26,6 @@ def _populate_source(source_dir, version='v2'):
         'launch_agent.py',
         'https-preview.py',
         'uninstall-https-broker.py',
-        'host-recovery.py',
     ):
         _write(source_dir / name, f'# {name} {version}\nVALUE = "{version}"\n', 0o700)
     for name in ('paseo-preview.mjs', 'preview-broker-client.mjs'):
@@ -57,19 +56,6 @@ class RefreshBrokerConsumersTests(unittest.TestCase):
         _write(home / '.config' / 'paseo-preview' / 'AGENTS.md', '# old instructions\n', 0o644)
         return root, home
 
-    def _make_container_broker(self):
-        root = self.base / 'container-deployment'
-        root.mkdir(parents=True, mode=0o700)
-        _write(root / 'host-config.json', json.dumps({'container': 'paseo', 'deployment': str(root)}), 0o600)
-        _write(root / 'https-broker-ledger.json', json.dumps({'version': 1, 'entries': {'b': 2}}), 0o600)
-        for name in (*refresh.CONTAINER_FILES, 'host-recovery.py'):
-            _write(root / name, f'# old {name}\n', 0o700)
-        data_home = root / 'data' / 'home'
-        _write(data_home / '.local' / 'bin' / 'paseo-preview', '// old bin\n', 0o755)
-        _write(data_home / '.local' / 'bin' / 'preview-broker-client.mjs', '// old client\n', 0o755)
-        _write(data_home / '.config' / 'paseo-preview' / 'AGENTS.md', '# old dev instructions\n', 0o644)
-        return root
-
     def test_refreshes_native_broker_preserves_config_and_is_idempotent(self):
         root, home = self._make_native_broker()
         config_before = (root / 'host-config.json').read_text()
@@ -97,25 +83,15 @@ class RefreshBrokerConsumersTests(unittest.TestCase):
         self.assertEqual(second['updated'], [])
         self.assertEqual(sorted((root / 'backups').iterdir()), backups_before)
 
-    def test_refreshes_container_broker_recovery_and_persistent_home_helpers(self):
-        root = self._make_container_broker()
-        result = refresh.refresh_broker_consumers(self.source, root)
-        self.assertEqual(result['status'], 'updated')
-        self.assertEqual(result['runtime'], 'container')
-        self.assertIn('https_broker.py', result['updated'])
-        self.assertIn('host-recovery.py', result['updated'])
-        self.assertIn('container-home/.local/bin/paseo-preview', result['updated'])
-        self.assertIn('container-home/.local/bin/preview-broker-client.mjs', result['updated'])
-        self.assertIn('container-home/.config/paseo-preview/AGENTS.md', result['updated'])
+    def test_skips_non_native_broker_without_modifying_files(self):
+        root = self.base / 'legacy-container-broker'
+        root.mkdir(parents=True, mode=0o700)
+        _write(root / 'host-config.json', json.dumps({'container': 'paseo', 'deployment': str(root)}), 0o600)
+        _write(root / 'https_broker.py', '# old container broker\n', 0o700)
 
-        self.assertEqual(
-            (root / 'data' / 'home' / '.local' / 'bin' / 'paseo-preview').read_text(),
-            (self.source / 'paseo-preview.mjs').read_text(),
-        )
-        self.assertEqual(
-            stat.S_IMODE((root / 'data' / 'home' / '.local' / 'bin' / 'paseo-preview').lstat().st_mode),
-            0o755,
-        )
+        result = refresh.refresh_broker_consumers(self.source, root)
+        self.assertEqual(result['status'], 'skipped-non-native')
+        self.assertEqual((root / 'https_broker.py').read_text(), '# old container broker\n')
 
     def test_rejects_broken_python_source_before_touching_disk(self):
         root, home = self._make_native_broker()

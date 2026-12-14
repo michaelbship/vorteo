@@ -2004,11 +2004,3 @@ describe("coordinator follow", () => {
     expect(realpathSync(paths.coordinatorReleaseLink)).toBe(realpathSync(paths.release));
   });
 });
-
-describe("dev-release gate and compose coverage", () => {
-  test("tracks docker/gate as an image input and compose.yaml as a refreshed deployment script", async () => {
-    const { DEV_IMAGE_INPUTS, DEPLOYMENT_SCRIPTS } = await import("./dev-release.mjs");
-    expect(DEV_IMAGE_INPUTS).toContain("docker/gate");
-    expect(DEPLOYMENT_SCRIPTS).toContain("compose.yaml");
-  });
-});
