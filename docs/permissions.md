@@ -35,6 +35,13 @@ Connected-host management uses `tunnel.manage`; source-owned connection and meta
 requires the producer or `access.manage`. Routed operations retain both caller and link authority,
 see [Connected hosts](connected-hosts.md#ownership-and-authority).
 
+Remote Worker management (`nodes.*`, gated on `server_info.features.executionNodes`) maps to
+`daemon.read` (`nodes.list`, `nodes.refresh`, `nodes.audit.list`), `tunnel.manage`
+(`nodes.pair.create`, `nodes.register`, `nodes.remove`), and `daemon.manage` (`nodes.drain`).
+None of the `nodes.*` operations are admitted for read-only service principals. On the Worker side,
+each linked Host is further bounded by its local non-escalatable execution profile; see
+[Workers](workers.md#6-execution-profiles-os-account-isolation-and-host-confinement).
+
 Owner, operator, and viewer are UI presets expanded into explicit permissions. Do not persist them as roles. Adding a permission must not silently widen an existing principal.
 
 Permissions are additive allows. Missing authority denies the operation. Do not add deny precedence.
