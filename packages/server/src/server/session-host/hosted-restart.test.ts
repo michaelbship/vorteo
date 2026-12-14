@@ -5,6 +5,7 @@ import pino from "pino";
 import { afterEach, expect, test } from "vitest";
 import { ensureAgentLoaded } from "../agent/agent-loading.js";
 import { AgentManager } from "../agent/agent-manager.js";
+import { NativeSessionBusyError } from "../agent/native-session-busy.js";
 import type { AgentClient, AgentSession, AgentTimelineItem } from "../agent/agent-sdk-types.js";
 import { AgentStorage } from "../agent/agent-storage.js";
 import {
@@ -1597,6 +1598,40 @@ test.each<InterruptedSwitch>([
     return;
   }
   await expectDriven(row, await load(), state, applied, agentId);
+});
+
+test("a native session busy refusal clears the hosted owner claim", async () => {
+  const home = scratch("hosted-busy-");
+  const paths = sessionHostPaths(home);
+  const agentId = "busy-thread";
+  const sessionId = "native-thread";
+  const applied = createAppliedSeqStore(paths);
+  const host = await startSessionHost({
+    socketPath: paths.socketPath,
+    token: await rotateSessionHostToken(paths),
+    mcpToken: "fixture-token",
+    async openSession() {
+      expect((await applied.readOwner(agentId))?.accounts).toEqual(["codex"]);
+      throw new NativeSessionBusyError({
+        provider: "codex",
+        sessionId,
+        holder: { kind: "codex_cli" },
+        canContinueInCopy: true,
+      });
+    },
+  });
+  cleanups.push(() => host.close());
+  const { routing } = startWorker(home, paths);
+  const worker = createHostedAgentClient({ inner: createTestAgentClient("codex"), routing });
+
+  await expect(
+    worker.resumeSession(
+      { provider: "codex", sessionId },
+      { provider: "codex", cwd: home },
+      { agentId },
+    ),
+  ).rejects.toThrow(NativeSessionBusyError);
+  expect(await applied.readOwner(agentId)).toBeNull();
 });
 
 test("a hosted Claude account records its registered provider id, not the base provider", async () => {

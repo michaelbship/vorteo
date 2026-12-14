@@ -765,8 +765,6 @@ export function createHostedAgentClient(input: {
         ...(factoryManagedCodex ? { factoryManagedCodex } : {}),
       });
     } catch (error) {
-      const busy = findNativeSessionBusyError(error);
-      if (busy) throw busy;
       // The host already runs this agent's session: take it over rather than start another.
       if (error instanceof SessionHostClientError && error.code === "conflict") {
         const known = prior ?? recorded;
@@ -779,6 +777,8 @@ export function createHostedAgentClient(input: {
         throw new SessionHostOpeningError(params.agentId);
       }
       await settleFailedOpen(error, client, params.agentId, params.requirePrivateAcceptance);
+      const busy = findNativeSessionBusyError(error);
+      if (busy) throw busy;
       if (factoryManagedCodex || params.requirePrivateAcceptance) throw error;
       logger.warn(
         { err: error, agentId: params.agentId },
