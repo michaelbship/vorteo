@@ -106,7 +106,7 @@ async function acquireTransitionLock(config: InstallationConfig) {
   }
   const identity = await fd.stat();
   try {
-    await fd.writeFile(JSON.stringify({ pid: process.pid }) + "\n");
+    await fd.writeFile(JSON.stringify({ pid: process.pid, kind: "dev-environment" }) + "\n");
   } finally {
     await fd.close();
   }

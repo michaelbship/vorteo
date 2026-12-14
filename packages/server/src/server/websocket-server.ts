@@ -2662,6 +2662,8 @@ export class VoiceAssistantWebSocketServer {
         // COMPAT(daemonStatusRpc): added in v0.1.76, remove gate after 2026-11-18.
         dashboardMetrics: true,
         dashboardScopedMetrics: dashboardScopedHistoryAvailable,
+        // COMPAT(dashboardNamedSources): added 2026-12-12; samples carry `namedSources`.
+        dashboardNamedSources: true,
         ...(this.advertiseDaemonStatusRpc ? { daemonStatusRpc: true } : {}),
         // COMPAT(daemonConfigReload): added in v0.4.0, remove gate after 2027-02-14.
         daemonConfigReload: true,
@@ -2939,6 +2941,8 @@ export class VoiceAssistantWebSocketServer {
         agentProfileSwitch: true,
         // COMPAT(agentProfileSwitchPreview): added 2026-11-17; retain gate through 2027-05-17.
         agentProfileSwitchPreview: true,
+        // COMPAT(agentProfileSwitchRecordedContext): added 2026-12-05.
+        agentProfileSwitchRecordedContext: true,
         // COMPAT(agentProviderRecovery): added in Vorteo 2026-10, remove gate after 2027-04-28.
         agentProviderRecovery: true,
       },

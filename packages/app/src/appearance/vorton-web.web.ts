@@ -1,3 +1,4 @@
+import { SIDEBAR_WORKSPACE_HOVER_GROUP } from "../components/sidebar/row-tone";
 import { observeWebViewport } from "../diagnostics/web-viewport.web";
 import { isAppleHandheldPlatform } from "../utils/terminal-keys";
 const CSS = `
@@ -61,6 +62,29 @@ html[data-vorton-touch="true"] :is(input, textarea, [contenteditable="true"]) { 
 html :is(button, a, [role="button"], [role="link"], [role="tab"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="option"], [role="combobox"], [role="switch"], [role="radio"], [role="checkbox"], [tabindex]):focus-visible {
   outline: 2px solid var(--colors-foreground, currentColor);
   outline-offset: 2px;
+}
+/* The menu's focus ring shares the slot's opacity. When the trigger has keyboard focus,
+   leave the slot fully opaque. */
+[data-workspace-menu-resting]:where(:not(:has(:focus-visible))) { opacity: 0.5; }
+@media (hover: hover) {
+  .vorteo-hover-${SIDEBAR_WORKSPACE_HOVER_GROUP}:hover [data-workspace-menu-resting] { opacity: 1; }
+}
+/* The narrow menu sits over the title so revealing it cannot move Schedules. */
+[data-workspace-menu-overlay] { opacity: 0; pointer-events: none; }
+.vorteo-hover-${SIDEBAR_WORKSPACE_HOVER_GROUP}:has(:focus-visible) [data-workspace-menu-overlay] {
+  opacity: 1;
+  pointer-events: auto;
+}
+@media (hover: hover) {
+  .vorteo-hover-${SIDEBAR_WORKSPACE_HOVER_GROUP}:hover [data-workspace-menu-overlay] {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+/* Labels and counts can give up space without adding to the fixed marks' intrinsic minimum. */
+[data-workspace-flexible-marks] {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
 }
 /* Theme bubbles animate size and shadow; respect a reduced-motion preference. */
 @media (prefers-reduced-motion: reduce) {

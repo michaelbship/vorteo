@@ -1,6 +1,6 @@
 import { createContext } from "react";
 import { StyleSheet } from "react-native-unistyles";
-import { FLOATING_PANEL_RADIUS, FLOATING_PANEL_CONTROL_HEIGHT } from "@/styles/floating-panel";
+import { FLOATING_PANEL_CONTROL_HEIGHT } from "@/styles/floating-panel";
 import { hoverStyle } from "@/styles/hover";
 import {
   LIST_ROW_HEIGHT,
@@ -23,10 +23,10 @@ export const TASK_CARD_TOUCH_ROW_HEIGHT = LIST_ROW_TOUCH_HEIGHT;
 
 export const taskCardStyles = StyleSheet.create((theme) => {
   const surface = {
-    backgroundColor: theme.colors.surfaceSidebar,
+    backgroundColor: theme.colors.surfacePanel,
     borderColor: theme.colors.border,
     borderWidth: theme.borderWidth[1],
-    borderRadius: FLOATING_PANEL_RADIUS,
+    borderRadius: theme.shape.panelRadius,
   };
   return {
     surface,
@@ -65,7 +65,7 @@ export const taskCardStyles = StyleSheet.create((theme) => {
     rowText: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm },
     actions: { flexDirection: "row", alignItems: "center", gap: 0, flexShrink: 0 },
     headingAction: {
-      borderRadius: FLOATING_PANEL_RADIUS,
+      borderRadius: theme.shape.panelRadius,
       height: FLOATING_PANEL_CONTROL_HEIGHT,
       minHeight: FLOATING_PANEL_CONTROL_HEIGHT,
       paddingVertical: 0,
@@ -85,7 +85,7 @@ export const taskCardStyles = StyleSheet.create((theme) => {
       minHeight: FLOATING_PANEL_CONTROL_HEIGHT,
       paddingHorizontal: 0,
       paddingVertical: 0,
-      borderRadius: FLOATING_PANEL_RADIUS,
+      borderRadius: theme.shape.panelRadius,
     },
     touchAction: { width: 44, height: 44, minWidth: 44, minHeight: 44 },
     // A sunken well, so an active mode toggle reads as a button held down.

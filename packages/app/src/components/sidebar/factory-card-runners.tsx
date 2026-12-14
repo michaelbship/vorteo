@@ -5,7 +5,7 @@ import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { CircleAlert } from "lucide-react-native";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { Tooltip, TooltipContent, TooltipText, TooltipTrigger } from "@/components/ui/tooltip";
-import { StatusRing } from "@/components/status-ring";
+import { StatusMark } from "@/components/status-mark";
 import { factoryAgentStatusKey } from "@/screens/factory/queue";
 import { hoverStyle } from "@/styles/hover";
 import {
@@ -215,7 +215,6 @@ const IdleRow = memo(function IdleRow({
             serverId={workspace.serverId}
             workspaceId={workspace.workspaceId}
             bucket={workspace.statusBucket}
-            workspaceKind={workspace.workspaceKind}
             muted
           />
         </View>
@@ -279,7 +278,7 @@ const RunnerRow = memo(function RunnerRow({
                 <ThemedCircleAlert size={14} uniProps={dangerColor} />
               ) : (
                 <View style={styles.ring}>
-                  <StatusRing variant="task" tempo="calm" />
+                  <StatusMark state="running" tone="lit" />
                 </View>
               )}
             </View>
@@ -355,9 +354,7 @@ function RunnerTooltip({ issue }: { issue: RunnerIssue }) {
           {track.danger ? (
             <ThemedCircleAlert size={12} uniProps={dangerColor} />
           ) : (
-            <View style={styles.runnerTooltipRing}>
-              <StatusRing variant="task" tempo="calm" />
-            </View>
+            <StatusMark state="running" surface="popover" />
           )}
         </View>
         <Text style={styles.runnerTooltipIconLabel}>{statusLabel}</Text>
@@ -439,7 +436,6 @@ const styles = StyleSheet.create((theme) => ({
   runnerTooltip: { gap: theme.spacing[1.5] },
   runnerTooltipIconRow: { flexDirection: "row", alignItems: "center", gap: theme.spacing[1.5] },
   runnerTooltipIconSlot: { width: 16, height: 16, alignItems: "center", justifyContent: "center" },
-  runnerTooltipRing: { transform: [{ scale: 0.65 }] },
   runnerTooltipIconLabel: {
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.sm,

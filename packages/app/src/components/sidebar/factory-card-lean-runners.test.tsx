@@ -15,7 +15,11 @@ vi.mock("react-i18next", () => ({
       options?.number ? `#${options.number} ${options.title}` : key,
   }),
 }));
-vi.mock("lucide-react-native", () => ({ CircleAlert: () => null }));
+vi.mock("lucide-react-native", () => ({
+  CircleAlert: () => null,
+  CircleX: () => null,
+  Hourglass: () => null,
+}));
 vi.mock("@/components/ui/press-highlight", () => ({
   PressHighlight: ({
     children,

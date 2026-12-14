@@ -1,6 +1,7 @@
 import React, { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { SidebarWidthContext } from "./sidebar/sidebar-width";
 import type { SidebarWorkspaceEntry } from "@/hooks/use-sidebar-workspaces-list";
 
 const state = vi.hoisted(() => ({
@@ -63,9 +64,6 @@ vi.mock("@/hooks/use-settings", () => ({
       sidebarRowItems: { activityBadges: true, labels: true },
     },
   }),
-}));
-vi.mock("@/components/sidebar/sidebar-width", () => ({
-  useSidebarWidth: () => 320,
 }));
 vi.mock("@/components/sidebar/factory-status", () => ({
   FactoryStatusLine: () => null,
@@ -203,7 +201,7 @@ describe("WorkspaceHoverCardContent sidebar icon parity", () => {
     }
   });
 
-  it("explains every active sidebar row icon with a matching icon row", () => {
+  it("explains configured marks even when the sidebar is too narrow to display them", () => {
     state.scheduled = "paused";
     state.openQuestions = 1;
     state.queuedMessages = 2;
@@ -216,21 +214,30 @@ describe("WorkspaceHoverCardContent sidebar icon parity", () => {
     try {
       act(() =>
         root.render(
-          <WorkspaceHoverIconRows
-            workspace={makeWorkspace({
-              protected: true,
-              statusBucket: "needs_input",
-              scripts: [
-                {
-                  scriptName: "web",
-                  type: "service",
-                  lifecycle: "running",
-                  health: "healthy",
-                } as SidebarWorkspaceEntry["scripts"][number],
-              ],
-            })}
-            showPinMarker
-          />,
+          <SidebarWidthContext.Provider value={279}>
+            <WorkspaceHoverIconRows
+              workspace={makeWorkspace({
+                protected: true,
+                statusBucket: "needs_input",
+                scripts: [
+                  {
+                    scriptName: "web",
+                    type: "service",
+                    lifecycle: "running",
+                    health: "healthy",
+                  } as SidebarWorkspaceEntry["scripts"][number],
+                  {
+                    scriptName: "docs",
+                    type: "service",
+                    lifecycle: "running",
+                    health: "healthy",
+                    publicProxyUrl: "https://docs.example.test",
+                  } as SidebarWorkspaceEntry["scripts"][number],
+                ],
+              })}
+              showPinMarker
+            />
+          </SidebarWidthContext.Provider>,
         ),
       );
 

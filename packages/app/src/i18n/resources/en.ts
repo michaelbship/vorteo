@@ -968,19 +968,27 @@ export const en = {
     profileSwitch: {
       caption: "Switched from {{from}} to {{to}}",
       captionQuota: "Switched from {{from}} to {{to}} after quota limit",
+      captionCarryAbandoned:
+        "Continued on {{to}} from recorded context in place of the carried conversation",
       fromProfile: "Previous profile: {{name}}",
       toProfile: "New profile: {{name}}",
       carriedContext: "Carried {{chars}} characters of recent conversation as context.",
+      carriedSession: "Carried the whole session, including tool results and earlier context.",
       confirm: {
         title: "Switch to {{name}}",
         warning:
-          "Switching moves this thread to the selected account and starts a new session there. The new model receives up to 30 recent messages as context, which uses extra tokens and loses tool results and other provider-private state, so avoid switching routinely. It is a good option when one of your accounts reaches its limit.",
+          "Switching moves this thread to the selected account or profile. Where the provider allows it, on the same account or between two accounts of the same provider, the whole session moves with it. Otherwise it starts a new session there with a limited record of recent messages, the latest summary if available, and tool activity. Tool entries show only the type and status, plus the exit code for shell commands. Messages and summaries may still contain sensitive text. Attachments and provider-private state stay behind. Either way the new account reads the conversation again, which uses extra tokens, so avoid switching routinely. It is a good option when one of your accounts reaches its limit.",
         switch: "Switch in this thread",
         switching: "Switching...",
         stopAndSwitch: "Stop turn and switch",
         stopping: "Stopping turn...",
         busy: "This thread is still working. Stop turn and switch works like Stop: it cancels the current turn, declines any open permission requests and pauses an active goal, then switches. Resume the goal after switching if you want it to continue.",
         newTask: "New task instead",
+      },
+      recordedContext: {
+        message:
+          "A turn failed on the carried conversation before any turn completed on it. If this account cannot use that conversation, you can continue here in a new session from recorded context. Nothing is sent again.",
+        action: "Continue with recorded context instead",
       },
       quota: { action: "Switch account" },
     },
@@ -3581,6 +3589,19 @@ export const en = {
         contentWidthAccessibility: "Content width in pixels",
         reset: "Reset",
         resetAccessibility: "Reset content width to default",
+        browserTitleBar: "Browser title bar",
+        browserTitleBarHidden: "Hidden",
+        browserTitleBarShown: "Shown",
+        browserTitleBarUnavailable: "Not available",
+        browserTitleBarHiddenHint:
+          "Vorteo's top row is the top of this window. To show the title bar again, click the arrow at the top right (Show title bar).",
+        browserTitleBarShownHint:
+          "To hide it, click the arrow at the right of the title bar (Hide title bar). No arrow? Close this window and open Vorteo again.",
+        browserTitleBarTabHint:
+          "Available when Vorteo is installed as an app from Chrome, Edge or Brave and opened in its own window.",
+        browserTitleBarUnsupportedHint:
+          "Available in Chrome, Edge and Brave on a computer, with Vorteo installed as an app.",
+        browserTitleBarDesktopAppHint: "The Vorteo desktop app draws its own title bar.",
       },
       syntax: {
         title: "Syntax",

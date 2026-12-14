@@ -441,6 +441,10 @@ its current state, so devices that discover the same new row converge without ov
 other's drags. Older daemons strip the field, so clients send whole-list replacements to them
 instead.
 
+## Dashboard named sources
+
+Daemons advertising `server_info.features.dashboardNamedSources` can include an optional `namedSources` list on Dashboard samples. The list contains only source kinds, such as `repositories` or `newsletter`, from the same private settings used for that observation's readings. A missing file or a settings object with no named sources yields an empty list. An unreadable file or invalid JSON object leaves the list absent. The app shows the explainer when all environments with current observations report empty lists and none needs attention. Older clients ignore the extra field. Older daemons and samples saved before this change omit it, so the app retains its existing summary in those cases. `COMPAT(dashboardNamedSources)` can be removed when the supported daemon floor advertises it.
+
 ## Installation worker-launch preparation
 
 Worker-launch hints and retained child records are optional additions to the existing installation request schema. They use pure structural declarations. Legacy restart digests omit absent hints, and ordinary HTTP restart replies remove the new fields for older strict requesters. Only explicit `workerLaunch=1` negotiation returns the child record.
@@ -516,6 +520,12 @@ On the canonical origin, coordinators with a `recoveryOrigin` write it to the se
 The optional `accountQuotaPolicy` key on the mutable daemon config and its patch, and the optional `accountQuotaPolicy` feature, mean the daemon stores the policy. They do not mean it enforces floors or pool membership. The wire and persisted shape checks only that the policy is an object with a numeric `version`, so a later version or a non-number entry still loads and stays readable to clients. A missing or non-number `version`, or an array or null as the policy, stops a daemon from starting, as any other invalid config entry does. A daemon reads a later version, or a version 1 policy that fails the strict version 1 shape, as unusable, and refuses a patch in any shape other than the strict, bounded version 1. Older clients ignore the key and the feature. `COMPAT(accountQuotaPolicy)` marks both.
 
 The persisted `daemon` config schema is strict, so a daemon older than this change refuses to start while the key is stored: clear it, by patching `accountQuotaPolicy: null` or removing it from `config.json`, before rolling back to an earlier daemon. A daemon with no stored policy needs no preparation.
+
+## Provider memory pools
+
+A provider definition accepts optional `memoryPool`, a name of 1 to 64 letters, digits, hyphens or underscores. No WebSocket message or capability changes. The client's provider config schema does not declare the field and passes unknown provider fields through, so an app of any age keeps it when it reads config and when it patches a provider; the daemon merges a provider patch over the stored entry, so a patch that omits it keeps it. A daemon older than the field strips it when it parses `config.json`, launches that provider without a pool, and writes the file back without it on its next settings write, so a rollback loses the setting. Set it again after upgrading. A future settings control must require a daemon capability before it writes the field, because an older daemon drops it silently.
+
+`COMPAT(claudeMemoryPool)` protects the private session-host protocol. A new worker requests support through the existing hello release label. Only a host that receives this request and supports pools replies with the optional `claudeMemoryPool` flag. Older workers receive the previous strict reply. A worker connected to an older host can attach to an existing session. It refuses new pooled opens, including resumes, until the host is updated. Unpooled launches are unchanged.
 
 ## Managed preview state and restart
 

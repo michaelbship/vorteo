@@ -20,6 +20,8 @@ export function resolveSidebarWorkspaceAccessibilityLabel(input: {
   hostBadgeLabel?: string | null;
   pullRequestLabel?: string | null;
   serviceLabel?: string | null;
+  checklistLabel?: string | null;
+  hiddenMarkLabels?: readonly string[];
   t: TFunction;
 }): string {
   return [
@@ -28,6 +30,8 @@ export function resolveSidebarWorkspaceAccessibilityLabel(input: {
     input.hostBadgeLabel,
     input.pullRequestLabel,
     input.serviceLabel,
+    input.checklistLabel,
+    ...(input.hiddenMarkLabels ?? []),
     input.workspace.statusBucket === "done"
       ? null
       : getStatusBucketLabel(input.workspace.statusBucket, input.t),
