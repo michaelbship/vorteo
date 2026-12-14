@@ -1760,3 +1760,86 @@ test.each([
     },
   },
 ])("coordinator follow $name", ({ run }) => run());
+
+test("image-mode Dev upgrade passes rebuilt gate image, refreshes guest client, and rolls back both images on failure", async () => {
+  let gateImage = "sha256:gate-old";
+  const replaced: Array<{ image: string; gateImage?: string }> = [];
+  let verifyAttempts = 0;
+  const fake = fakePorts({
+    devGateImage: async () => gateImage,
+    buildGateImage: async () => "sha256:gate-new",
+    replaceDevImage: async (image, nextGate) => {
+      replaced.push({ image, gateImage: nextGate });
+      fake.setDevImage(image);
+      if (nextGate) gateImage = nextGate;
+    },
+    verifyDev: async () => {
+      verifyAttempts += 1;
+      if (verifyAttempts === 1) throw new Error("dev failed health check");
+    },
+    refreshDevGuestClient: async () => {
+      fake.calls.push("dev-guest-client");
+    },
+  });
+  const upgrades = new InstallationUpgrades(journal, fake.ports);
+  await approved(upgrades);
+  await upgrades.drain();
+  fake.finishHost("succeeded");
+  await upgrades.drain();
+  fake.reportCoordinator("succeeded");
+  await upgrades.drain();
+  // Failed Dev verify must roll back BOTH Dev and Gate images and not refresh guest client.
+  expect(replaced).toEqual([
+    { image: "sha256:new", gateImage: "sha256:gate-new" },
+    { image: "sha256:old", gateImage: "sha256:gate-old" },
+  ]);
+  expect(fake.calls).not.toContain("dev-guest-client");
+  expect(upgrades.list()[0]?.status).toBe("failed");
+
+  // Second attempt succeeds and refreshes Dev guest client.
+  rmSync(directory, { recursive: true, force: true });
+  directory = mkdtempSync(path.join(tmpdir(), "release-upgrades-"));
+  journal = createUpgradeJournal(directory);
+  replaced.length = 0;
+  const fakeSuccess = fakePorts({
+    devGateImage: async () => gateImage,
+    buildGateImage: async () => "sha256:gate-new",
+    replaceDevImage: async (image, nextGate) => {
+      replaced.push({ image, gateImage: nextGate });
+      fakeSuccess.setDevImage(image);
+      if (nextGate) gateImage = nextGate;
+    },
+    refreshDevGuestClient: async () => {
+      fakeSuccess.calls.push("dev-guest-client");
+    },
+  });
+  const upgradesOk = new InstallationUpgrades(journal, fakeSuccess.ports);
+  await approved(upgradesOk);
+  await upgradesOk.drain();
+  fakeSuccess.finishHost("succeeded");
+  await upgradesOk.drain();
+  fakeSuccess.reportCoordinator("succeeded");
+  await upgradesOk.drain();
+  expect(replaced).toEqual([{ image: "sha256:new", gateImage: "sha256:gate-new" }]);
+  expect(fakeSuccess.calls).toContain("dev-guest-client");
+  expect(upgradesOk.list()[0]?.status).toBe("succeeded");
+});
+
+test("release-mode Dev upgrade refreshes Dev guest client after verification", async () => {
+  const fake = fakePorts({
+    prepareDev: async () => "release",
+    devUpgradeMode: async () => "release",
+    refreshDevGuestClient: async () => {
+      fake.calls.push("dev-guest-client");
+    },
+  });
+  const upgrades = new InstallationUpgrades(journal, fake.ports);
+  await approved(upgrades);
+  await upgrades.drain();
+  fake.finishHost("succeeded");
+  await upgrades.drain();
+  fake.reportCoordinator("succeeded");
+  await upgrades.drain();
+  expect(upgrades.list()[0]?.status).toBe("succeeded");
+  expect(fake.calls).toContain("dev-guest-client");
+});

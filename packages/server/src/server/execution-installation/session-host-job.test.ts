@@ -951,3 +951,27 @@ test.runIf(process.env.DURABLE_SESSIONS_LAUNCHD_E2E === "1" && process.platform 
   },
   120_000,
 );
+
+test("derives and inspects session host plans on installer-layout Hosts via deployment.hostReleaseLink", async () => {
+  const installerConfig = testConfig({
+    sourceUpdates: undefined,
+    deployment: {
+      installRoot: "/fixture/installation",
+      hostReleaseLink: CURRENT,
+    },
+  });
+  const fake = fakeInstallation();
+  const derivedPlan = await deriveSessionHostPlan({
+    config: installerConfig,
+    operation: "session-host-install",
+    ports: fake.ports,
+  });
+  expect(derivedPlan.entrypoint).toBe(ENTRYPOINT);
+  expect(derivedPlan.workingDirectory).toBe(`${CURRENT}/packages/server`);
+  const status = await inspectSessionHost({
+    config: installerConfig,
+    ports: fake.ports,
+    detail: false,
+  });
+  expect(status.supported).toBe(true);
+});

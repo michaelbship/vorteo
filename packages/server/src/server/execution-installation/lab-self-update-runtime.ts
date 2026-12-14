@@ -12,8 +12,9 @@ import {
   stat,
   writeFile,
 } from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import type { Logger } from "pino";
 import { z } from "zod";
 import type { LabUpdate, LabUpdateStatus } from "@getpaseo/protocol/lab-self-update";
@@ -768,6 +769,11 @@ export function createLabSelfUpdateRuntime(input: {
       // resolves host-current, so the worker it launches runs the selected release.
       await createServiceControl(services).restart("host");
       logger.info("Lab self-update restarted the Host service");
+      await refreshLabHostCompanions({
+        hostLink,
+        config,
+        logger,
+      });
     },
     cancelHostRestart(jobId) {
       const job = restarts.list().find((item) => item.id === jobId);
@@ -830,4 +836,82 @@ export function createLabSelfUpdateRuntime(input: {
       };
     },
   };
+}
+
+/**
+ * Refreshes installed preview brokers, Host maintenance skill, and the `vorteo` CLI shim
+ * from the newly selected Lab Host release. Failures log a warning without failing the update.
+ */
+async function refreshLabHostCompanions(input: {
+  hostLink: string | undefined;
+  config: InstallationConfig;
+  logger: Logger;
+}): Promise<void> {
+  const { hostLink, config, logger } = input;
+  if (!hostLink) return;
+  try {
+    const selected = await realpath(hostLink);
+    const home = os.homedir();
+    const installRoot = config.deployment?.installRoot;
+    const hostRoot = installRoot
+      ? path.join(installRoot, "host")
+      : path.dirname(path.dirname(hostLink));
+    const companionScript = path.join(
+      selected,
+      "scripts",
+      "lib",
+      "refresh-installed-companions.mjs",
+    );
+    const loadedCompanions: unknown = await import(pathToFileURL(companionScript).href).catch(
+      () => null,
+    );
+    if (
+      loadedCompanions &&
+      typeof loadedCompanions === "object" &&
+      "refreshInstalledCompanions" in loadedCompanions &&
+      typeof loadedCompanions.refreshInstalledCompanions === "function"
+    ) {
+      const result: unknown = loadedCompanions.refreshInstalledCompanions({
+        release: selected,
+        home,
+        hostRoot,
+        hostReleaseLink: hostLink,
+        containerDirectory: config.deployment?.containerDirectory,
+        node: process.execPath,
+        coordinatorConfig: config,
+      });
+      if (
+        result &&
+        typeof result === "object" &&
+        "summary" in result &&
+        typeof result.summary === "string" &&
+        result.summary
+      ) {
+        logger.info({ summary: result.summary }, "Lab self-update refreshed Host companions");
+      }
+    }
+    if (installRoot) {
+      const commandScript = path.join(selected, "scripts", "installer", "command.mjs");
+      const loadedCommand: unknown = await import(pathToFileURL(commandScript).href).catch(
+        () => null,
+      );
+      if (
+        loadedCommand &&
+        typeof loadedCommand === "object" &&
+        "installCommand" in loadedCommand &&
+        typeof loadedCommand.installCommand === "function"
+      ) {
+        loadedCommand.installCommand({
+          home,
+          root: installRoot,
+          source: hostLink,
+          node: process.execPath,
+          env: process.env,
+          platform: process.platform,
+        });
+      }
+    }
+  } catch (error) {
+    logger.warn({ err: error }, "Lab self-update companion refresh failed");
+  }
 }

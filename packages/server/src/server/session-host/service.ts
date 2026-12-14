@@ -60,6 +60,12 @@ export interface SessionHostServiceOptions {
    * to resolving it from process.argv; tests inject it. Undefined means it cannot be told.
    */
   installedRelease?: () => Promise<string | undefined>;
+  /**
+   * The resolved release root reached through the entrypoint path launchd ran. Detects
+   * same-version Host updates (Lab self-updates, source upgrades) where `host-current`
+   * moved to a new release folder without bumping `package.json` version.
+   */
+  installedReleaseRoot?: () => Promise<string | null>;
   /** Defaults to the setting file's releaseCheckMs, else one minute. */
   releaseCheckMs?: number;
 }
@@ -72,6 +78,17 @@ async function installedReleaseFromArgv(): Promise<string | undefined> {
     return resolveDaemonVersion(pathToFileURL(await realpath(entrypoint)).href);
   } catch {
     return undefined;
+  }
+}
+
+/** The release directory that process.argv names once symlinks are resolved. */
+async function installedReleaseRootFromArgv(): Promise<string | null> {
+  const entrypoint = process.argv[1];
+  if (!entrypoint) return null;
+  try {
+    return sessionHostReleaseRoot(await realpath(entrypoint));
+  } catch {
+    return null;
   }
 }
 
@@ -229,7 +246,9 @@ export async function startSessionHostService(
   const exit = options.exit ?? ((code: number) => process.exit(code));
   const shutdownDeadlineMs = options.shutdownDeadlineMs ?? DEFAULT_SHUTDOWN_DEADLINE_MS;
   const release = options.release ?? resolveDaemonVersion(import.meta.url);
+  const runningReleaseRoot = sessionHostReleaseRoot(fileURLToPath(import.meta.url));
   const installedRelease = options.installedRelease ?? installedReleaseFromArgv;
+  const installedReleaseRoot = options.installedReleaseRoot ?? installedReleaseRootFromArgv;
   const releaseCheckMs =
     options.releaseCheckMs ??
     readDurableSessionsSettings(paseoHome).releaseCheckMs ??
@@ -302,11 +321,27 @@ export async function startSessionHostService(
   async function checkInstalledRelease(): Promise<void> {
     if (upgradePending || shuttingDown) return;
     const installed = await installedRelease();
-    if (!shuttingDown && installed && installed !== release)
+    if (!shuttingDown && installed && installed !== release) {
       markUpgradePending("A newer release is installed; exiting once no session runs", {
         installed,
         running: release,
       });
+      return;
+    }
+    const shouldCheckReleaseRoot =
+      Boolean(options.installedReleaseRoot) ||
+      (Boolean(runningReleaseRoot) && !options.installedRelease);
+    if (!shuttingDown && shouldCheckReleaseRoot) {
+      const installedRoot = await installedReleaseRoot();
+      if (!shuttingDown && installedRoot && installedRoot !== runningReleaseRoot) {
+        markUpgradePending("A newer release is installed; exiting once no session runs", {
+          installed: installed ?? release,
+          running: release,
+          installedRoot,
+          runningRoot: runningReleaseRoot,
+        });
+      }
+    }
   }
 
   /** Exits for an upgrade only when no session runs, rechecking after the grace period. */

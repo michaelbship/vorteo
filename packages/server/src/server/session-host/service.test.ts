@@ -552,3 +552,34 @@ test("a hosted Claude session launches with its account's memory pool under the 
     autoMemoryDirectory: await claudeMemoryPoolDirectory({ paseoHome: home, pool: "team", cwd }),
   });
 }, 60_000);
+
+test("exits at idle when the current release link moves to a new release folder with the same version", async () => {
+  const home = mkdtempSync("/tmp/dsh-svc-");
+  cleanups.push(() => rmSync(home, { recursive: true, force: true }));
+  const entrypoint = path.join(home, "same-version-root.ts");
+  const servicePath = path.join(serverRoot, "src/server/session-host/service.ts");
+  writeFileSync(
+    entrypoint,
+    `import { startSessionHostService } from ${JSON.stringify(servicePath)};
+let checks = 0;
+void startSessionHostService({
+  paseoHome: ${JSON.stringify(home)},
+  release: "26.12.1401",
+  installedRelease: async () => "26.12.1401",
+  installedReleaseRoot: async () => {
+    checks += 1;
+    return checks >= 2 ? "/releases/lab-new-commit" : null;
+  },
+  releaseCheckMs: 50,
+});
+`,
+  );
+  const { exited } = spawnHost(home, {}, entrypoint);
+  expect(await exited).toEqual({ code: 0, signal: null });
+  const marker = JSON.parse(readFileSync(sessionHostPaths(home).upgradeMarkerPath, "utf8"));
+  expect(marker).toMatchObject({
+    installed: "26.12.1401",
+    running: "26.12.1401",
+    installedRoot: "/releases/lab-new-commit",
+  });
+}, 30_000);

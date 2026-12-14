@@ -8,6 +8,9 @@ import { installCommand } from "./command.mjs";
 import { describeServices, localOrigins } from "./coordinator-config.mjs";
 import { JOURNAL, assertGateMigrationSupported } from "./detect.mjs";
 import { buildRelease, serveRouteTarget } from "./host-installation.mjs";
+import { refreshInstalledCompanions } from "../lib/refresh-installed-companions.mjs";
+import { writeSystemSource } from "../lib/system-source.mjs";
+import { excludeFromTimeMachine } from "../lib/time-machine-exclusions.mjs";
 import { createJournalHandle, openJournal, readJournal } from "./journal.mjs";
 import { createLaunchdManager } from "./launchd.mjs";
 import { PLAN_VERSION, publicOrigin } from "./plan.mjs";
@@ -533,6 +536,7 @@ export async function hostRelease(context, { revision, outcome, buildOnly = fals
         marker,
         JSON.stringify({ revision, builtAt: context.now().toISOString() }) + "\n",
       );
+      excludeFromTimeMachine([release], { platform: context.platform });
     }
     const participation = await installedDevParticipation(plan);
     if (participation.revision && !existsSync(path.join(release, effectiveConfigModule)))
@@ -557,10 +561,27 @@ export async function hostRelease(context, { revision, outcome, buildOnly = fals
       env: context.env,
       platform: context.platform,
     });
+    const companions = refreshInstalledCompanions({
+      release,
+      home: context.home,
+      hostRoot: plan.paths.host,
+      hostReleaseLink: plan.paths.hostReleaseLink,
+      containerDirectory: plan.paths.container,
+      node: plan.executables.node,
+      coordinatorConfigFile: plan.paths.coordinatorConfig,
+    });
+    if (plan.paths.hostHome && existsSync(plan.paths.hostHome)) {
+      writeSystemSource({
+        paseoHome: plan.paths.hostHome,
+        checkout: plan.paths.source,
+        ref: revision,
+      });
+    }
+    const suffix = companions.summary ? ` ${companions.summary}` : "";
     report({
       status: "succeeded",
       release,
-      detail: `The Host runs ${revision.slice(0, 12)}. ${commandMessage}`,
+      detail: `The Host runs ${revision.slice(0, 12)}. ${commandMessage}${suffix}`,
     });
     return true;
   } catch (error) {

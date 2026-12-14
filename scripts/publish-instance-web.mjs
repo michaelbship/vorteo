@@ -174,14 +174,21 @@ try {
 // coordinator reads the sentence from stderr; stdout stays the release receipt. A missing
 // command never fails a publication that already switched.
 try {
+  const releaseDir = path.resolve(import.meta.dirname, "..");
   const { installReleaseCommand } = await import("./installer/command.mjs");
   const message = installReleaseCommand({
-    release: path.resolve(import.meta.dirname, ".."),
+    release: releaseDir,
     home: os.homedir(),
     env: process.env,
     platform: process.platform,
   });
   if (message) console.error(`vorteo-command: ${message}`);
+  const { refreshReleaseCompanions } = await import("./lib/refresh-installed-companions.mjs");
+  const companions = refreshReleaseCompanions({
+    release: releaseDir,
+    home: os.homedir(),
+  });
+  if (companions.summary) console.error(`vorteo-companions: ${companions.summary}`);
 } catch (error) {
   console.error(`vorteo-command: The vorteo command was not installed: ${error.message}`);
 }

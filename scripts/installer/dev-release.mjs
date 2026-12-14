@@ -32,6 +32,7 @@ const MOUNT = "/opt/vorteo/dev-releases";
 export const DEV_IMAGE_INPUTS = [
   "docker/base",
   "docker/tailscale",
+  "docker/gate",
   "docker/multiplex/compose.yaml",
   "docker/multiplex/dev-seccomp.json",
   "docker/multiplex/compose.gate.yaml",
@@ -42,12 +43,14 @@ export const DEPLOYMENT_SCRIPTS = [
   "update.sh",
   "gate.sh",
   "connect.sh",
+  "compose.yaml",
   "compose.gate.yaml",
   "dev-seccomp.json",
 ];
 const KEEP_NEWEST = 3;
 
 export const releasesOf = (deployment) => path.join(deployment, "dev-releases");
+export const isGateModeDeployment = (deployment) => existsSync(path.join(deployment, ".gate-mode"));
 
 function readEnv(file) {
   if (!existsSync(file)) return {};
@@ -319,6 +322,35 @@ export async function buildDevImage(input) {
   }
 }
 
+/** Builds the commit's gate image (`docker/gate`) and returns its image ID. */
+export async function buildGateImage({ run, docker, git, source, commit }) {
+  const work = path.join(os.tmpdir(), `vorteo-gate-image-${randomUUID()}`);
+  const context = path.join(work, "source");
+  const iid = path.join(work, "gate.iid");
+  try {
+    mkdirSync(work, { recursive: true, mode: 0o700 });
+    await extract(run, git, source, commit, ["docker/gate"], context);
+    await run(
+      docker,
+      [
+        "build",
+        "--quiet",
+        "--label",
+        "sh.paseo.gate-contract=v1",
+        "--iidfile",
+        iid,
+        "--tag",
+        `vorteo-gate:${commit}`,
+        path.join(context, "docker", "gate"),
+      ],
+      { timeout: 30 * 60_000 },
+    );
+    return { gateImage: readFileSync(iid, "utf8").trim() };
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+}
+
 /**
  * Removes old releases, keeping the selected one, the previous one and the newest three.
  * Only folders named by a commit are ever considered.
@@ -402,6 +434,8 @@ async function main(argv) {
       return await buildDevRelease(input);
     case "image":
       return await buildDevImage(input);
+    case "gate-image":
+      return await buildGateImage(input);
     case "current":
       return { release: currentDevRelease(input.deployment) };
     case "prune":
