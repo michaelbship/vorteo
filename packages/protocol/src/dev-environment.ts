@@ -2,6 +2,7 @@ import { z } from "zod";
 
 export const DevMigrationInventorySchema = z.object({
   sourceKind: z.enum(["bind-mount", "docker-cp", "unavailable"]),
+  sourceDigest: z.string().optional(),
   conversations: z.number().int().nonnegative(),
   newConversations: z.number().int().nonnegative(),
   alreadyOnHostConversations: z.number().int().nonnegative(),
@@ -14,10 +15,14 @@ export const DevMigrationInventorySchema = z.object({
   providerFiles: z.number().int().nonnegative(),
   totalBytes: z.number().int().nonnegative(),
   symlinksSkipped: z.number().int().nonnegative(),
+  unreadableEntries: z.number().int().nonnegative().optional(),
+  unreadablePaths: z.array(z.string()).optional(),
+  nonInertSkipped: z.number().int().nonnegative().optional(),
 });
 export type DevMigrationInventory = z.infer<typeof DevMigrationInventorySchema>;
 
 export const DevMigrationResultSchema = z.object({
+  sourceDigest: z.string().optional(),
   conversationsMigrated: z.number().int().nonnegative(),
   conversationsSkipped: z.number().int().nonnegative(),
   journalsMigrated: z.number().int().nonnegative(),
@@ -28,6 +33,10 @@ export const DevMigrationResultSchema = z.object({
   providerFilesMigrated: z.number().int().nonnegative(),
   filesCopied: z.number().int().nonnegative(),
   filesSkipped: z.number().int().nonnegative(),
+  conflictsCount: z.number().int().nonnegative().optional(),
+  conflictPaths: z.array(z.string()).optional(),
+  unreadableEntries: z.number().int().nonnegative().optional(),
+  unreadablePaths: z.array(z.string()).optional(),
   symlinksRejected: z.number().int().nonnegative(),
   bytesCopied: z.number().int().nonnegative(),
   cwdRemapped: z.number().int().nonnegative(),
@@ -36,6 +45,7 @@ export type DevMigrationResult = z.infer<typeof DevMigrationResultSchema>;
 
 export const DevMigrationStateSchema = z.object({
   stage: z.enum(["none", "inspected", "migrated", "converted"]),
+  sourceDigest: z.string().optional(),
   inspectedAt: z.string().optional(),
   migratedAt: z.string().optional(),
   convertedAt: z.string().optional(),
@@ -44,6 +54,7 @@ export const DevMigrationStateSchema = z.object({
   nodeProfile: z.enum(["full-user", "scoped-user"]).optional(),
   nodeBootstrapCommand: z.string().optional(),
   nodeInstalledInContainer: z.boolean().optional(),
+  workerHealthVerified: z.boolean().optional(),
   inventory: DevMigrationInventorySchema.optional(),
   result: DevMigrationResultSchema.optional(),
 });

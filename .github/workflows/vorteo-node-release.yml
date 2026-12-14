@@ -148,7 +148,9 @@ jobs:
           TAG="node-${VER}"
           BASE_URL="https://github.com/${{ github.repository }}/releases/download/${TAG}"
           chmod +x release-artifacts/vorteo-node-*
-          (cd release-artifacts && sha256sum vorteo-node-* > SHA256SUMS.txt)
+          cp scripts/vorteo-node/install-node.sh release-artifacts/install-node.sh
+          chmod +x release-artifacts/install-node.sh
+          (cd release-artifacts && sha256sum vorteo-node-* install-node.sh > SHA256SUMS.txt)
 
           # Build artifacts JSON map for manifest signing.
           node -e '
@@ -168,8 +170,6 @@ jobs:
             }
             fs.writeFileSync("release-artifacts/artifacts.json", JSON.stringify(out, null, 2));
           ' "$BASE_URL"
-
-          cp scripts/vorteo-node/install-node.sh release-artifacts/install-node.sh
 
           (cd tools/vorteo-node && go run ./cmd/vorteo-node manifest sign \
             --channel "$CHANNEL" \

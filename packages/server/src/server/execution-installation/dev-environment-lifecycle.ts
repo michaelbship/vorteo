@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { lstat, mkdir, open, rm } from "node:fs/promises";
+import { lstat, mkdir, open, rm, stat } from "node:fs/promises";
 import { readPrivateBootstrapConfigurationBytes } from "./coordinator-bootstrap-private-configuration.js";
 import path from "node:path";
 import type {
@@ -209,6 +209,7 @@ class Transition {
       migration: {
         ...this.record.migration,
         stage,
+        sourceDigest: inventory.sourceDigest,
         inspectedAt: new Date().toISOString(),
         inventory,
       },
@@ -232,6 +233,7 @@ class Transition {
       migration: {
         ...this.record.migration,
         stage: "migrated",
+        sourceDigest: migrated.result.sourceDigest,
         migratedAt: new Date().toISOString(),
         backupDir: migrated.backupDir,
         receiptPath: migrated.receiptPath,
@@ -239,34 +241,120 @@ class Transition {
       },
     });
   }
+  private assertSavedMigrationClean() {
+    const result = this.record.migration?.result;
+    if ((result?.conflictsCount ?? 0) > 0) {
+      throw new DevEnvironmentConflict(
+        `Migration reported ${result?.conflictsCount} file conflict(s) with existing Host files. Reconcile them and re-run migration before cutover.`,
+      );
+    }
+    if ((result?.unreadableEntries ?? 0) > 0) {
+      throw new DevEnvironmentConflict(
+        `Migration reported ${result?.unreadableEntries} unreadable Dev entry(ies). Fix permissions and re-run migration before cutover.`,
+      );
+    }
+  }
+  private async assertMigratedEvidenceFresh(expectedDigest?: string) {
+    const mig = this.record.migration;
+    if (mig?.stage !== "migrated" || !mig.backupDir || !mig.receiptPath) {
+      throw new DevEnvironmentConflict(
+        "Verified Dev data migration and backup are required before converting the container to a Worker.",
+      );
+    }
+    if (mig.sourceDigest !== expectedDigest) {
+      throw new DevEnvironmentConflict(
+        "Legacy Dev data changed after migration. Re-run data migration before converting.",
+      );
+    }
+    await stat(mig.backupDir).catch(() => {
+      throw new DevEnvironmentConflict(
+        "Pre-migration backup directory is missing; re-run migration.",
+      );
+    });
+    await stat(mig.receiptPath).catch(() => {
+      throw new DevEnvironmentConflict("Migration receipt is missing; re-run migration.");
+    });
+  }
+  async assertMigrationReconciledForCutover(requireMigrated: boolean) {
+    this.assertSavedMigrationClean();
+    const source = await resolveDevMigrationSource(this.input.config);
+    if (source.kind === "unavailable") return;
+    const hostPaseoHome =
+      this.input.config.deployment?.hostHome ?? this.input.config.host.startupValidation?.home;
+    if (!hostPaseoHome) {
+      if (requireMigrated) {
+        throw new DevEnvironmentConflict(
+          "Host data directory is not configured; cannot verify Dev migration before conversion.",
+        );
+      }
+      return;
+    }
+    const currentInv = await inspectLegacyDevData({ source, hostPaseoHome });
+    if ((currentInv.unreadableEntries ?? 0) > 0) {
+      throw new DevEnvironmentConflict(
+        `Legacy Dev source has ${currentInv.unreadableEntries} unreadable entry(ies). Fix permissions and re-run migration before cutover.`,
+      );
+    }
+    const totalFiles =
+      currentInv.conversations +
+      currentInv.journals +
+      currentInv.requests +
+      currentInv.uploads +
+      currentInv.creations +
+      currentInv.projects +
+      currentInv.schedules +
+      currentInv.providerFiles;
+    if (requireMigrated && totalFiles > 0) {
+      await this.assertMigratedEvidenceFresh(currentInv.sourceDigest);
+    }
+  }
   async convertToNode(request: DevEnvironmentChange) {
     if (request.confirmConvert !== true)
       throw new DevEnvironmentConflict(
-        "Confirm conversion before replacing the Dev environment with an Execution Node.",
+        "Confirm conversion before replacing the Dev environment with a Worker.",
       );
     if (this.record.state !== "active" && this.record.state !== "ignored")
       throw new DevEnvironmentConflict("Dev environment is already removed or converted.");
-    const target = await this.identify().catch(() => null);
+    await this.assertMigrationReconciledForCutover(true);
+    const target = await this.identify();
+    if (!target) {
+      throw new DevEnvironmentConflict(
+        "No registered Dev container was found in Docker. Start the registered container or remove the legacy Dev environment instead.",
+      );
+    }
     const nodeProfile = request.nodeProfile ?? "scoped-user";
-    const converted = await convertLegacyDevToNode({
-      target,
-      profile: nodeProfile,
-      run: this.run,
-    });
-    await this.save({
-      state: "converted",
-      ...(target ? { target } : {}),
-      ...(converted.recoveryImageId ? { recoveryImageId: converted.recoveryImageId } : {}),
-      detail: undefined,
-      migration: {
-        ...this.record.migration,
-        stage: "converted",
-        convertedAt: new Date().toISOString(),
-        nodeProfile,
-        nodeBootstrapCommand: converted.nodeBootstrapCommand,
-        nodeInstalledInContainer: converted.nodeInstalledInContainer,
-      },
-    });
+    try {
+      const converted = await convertLegacyDevToNode({
+        target,
+        profile: nodeProfile,
+        run: this.run,
+        onRecoveryImage: async (digest) => {
+          await this.save({ target, recoveryImageId: digest });
+        },
+      });
+      await this.save({
+        state: "converted",
+        target,
+        recoveryImageId: converted.recoveryImageId,
+        detail: undefined,
+        migration: {
+          ...this.record.migration,
+          stage: "converted",
+          convertedAt: new Date().toISOString(),
+          nodeProfile,
+          nodeBootstrapCommand: converted.nodeBootstrapCommand,
+          nodeInstalledInContainer: converted.nodeInstalledInContainer,
+          workerHealthVerified: converted.workerHealthVerified,
+        },
+      });
+    } catch (error) {
+      const detail =
+        error instanceof DevEnvironmentConflict
+          ? error.message
+          : "Container conversion did not complete. Check Docker and Worker status and retry.";
+      await this.save({ detail });
+      throw error instanceof DevEnvironmentConflict ? error : new DevEnvironmentConflict(detail);
+    }
   }
   async apply(request: DevEnvironmentChange) {
     switch (request.action) {
@@ -285,6 +373,7 @@ class Transition {
           throw new DevEnvironmentConflict("Confirm permanent removal of this Dev environment.");
         if (this.record.state !== "active" && this.record.state !== "ignored")
           throw new DevEnvironmentConflict("Dev removal is already pending or complete.");
+        await this.assertMigrationReconciledForCutover(false);
         await this.save({ state: "removing", detail: undefined });
         break;
       case "retry":

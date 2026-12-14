@@ -48,6 +48,9 @@ function InventorySummary({ inventory }: { inventory: DevMigrationInventory }) {
   if (inventory.symlinksSkipped > 0) {
     rows.push(["Symlinks skipped (safety)", String(inventory.symlinksSkipped)]);
   }
+  if ((inventory.unreadableEntries ?? 0) > 0) {
+    rows.push(["Unreadable entries (must resolve)", String(inventory.unreadableEntries)]);
+  }
   return (
     <View style={styles.card} testID="dev-migration-inventory">
       <Text style={styles.cardTitle}>Legacy Dev data inventory</Text>
@@ -57,6 +60,11 @@ function InventorySummary({ inventory }: { inventory: DevMigrationInventory }) {
           <Text style={styles.statValue}>{value}</Text>
         </View>
       ))}
+      {(inventory.unreadablePaths?.length ?? 0) > 0 ? (
+        <Text style={styles.errorText}>
+          {`Unreadable: ${inventory.unreadablePaths!.join(", ")}`}
+        </Text>
+      ) : null}
     </View>
   );
 }
@@ -77,6 +85,16 @@ function MigrationReceipt({
       {result.cwdRemapped > 0 ? (
         <Text style={styles.hint}>
           {`Remapped ${result.cwdRemapped} workspace path${result.cwdRemapped === 1 ? "" : "s"} from container paths to your Host projects directory.`}
+        </Text>
+      ) : null}
+      {(result.conflictsCount ?? 0) > 0 ? (
+        <Text style={styles.errorText}>
+          {`${result.conflictsCount} file conflict(s) detected with existing Host files (${result.conflictPaths?.join(", ") ?? ""}). Reconcile them and re-run migration before container cutover.`}
+        </Text>
+      ) : null}
+      {(result.unreadableEntries ?? 0) > 0 ? (
+        <Text style={styles.errorText}>
+          {`${result.unreadableEntries} unreadable Dev entry(ies) (${result.unreadablePaths?.join(", ") ?? ""}). Fix permissions and re-run migration before container cutover.`}
         </Text>
       ) : null}
       {backupDir ? (
@@ -213,6 +231,8 @@ function DisposeStep({
   onDelete: () => void;
   onConvert: () => void;
 }) {
+  const hasUnresolvedIssues =
+    (migrationResult?.conflictsCount ?? 0) > 0 || (migrationResult?.unreadableEntries ?? 0) > 0;
   return (
     <View style={styles.section}>
       {migrationResult ? <MigrationReceipt result={migrationResult} backupDir={backupDir} /> : null}
@@ -230,7 +250,7 @@ function DisposeStep({
             variant="destructive"
             size="sm"
             onPress={onDelete}
-            disabled={busy}
+            disabled={busy || hasUnresolvedIssues}
             testID="dev-migration-delete-container"
           >
             {busy ? "Removing…" : "Delete Dev container"}
@@ -249,7 +269,7 @@ function DisposeStep({
             variant={profile === "scoped-user" ? "default" : "outline"}
             size="sm"
             onPress={onSelectScoped}
-            disabled={busy}
+            disabled={busy || hasUnresolvedIssues}
           >
             Workspace only (confined folders)
           </Button>
@@ -257,7 +277,7 @@ function DisposeStep({
             variant={profile === "full-user" ? "default" : "outline"}
             size="sm"
             onPress={onSelectFull}
-            disabled={busy}
+            disabled={busy || hasUnresolvedIssues}
           >
             Full access (shell + files)
           </Button>
@@ -267,7 +287,7 @@ function DisposeStep({
             variant="secondary"
             size="sm"
             onPress={onConvert}
-            disabled={busy}
+            disabled={busy || hasUnresolvedIssues}
             testID="dev-migration-convert-node"
           >
             {busy ? "Converting…" : "Replace with Worker"}
