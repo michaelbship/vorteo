@@ -1230,6 +1230,10 @@ export async function createPaseoDaemon(
     providerSessionActivity: (providerId) => agentManager.providerSessionActivity(providerId),
     providerBusyTitles: (providerId) => agentManager.providerBusyTitles(providerId),
     providerInUse,
+    getProviderAccountSupport: (baseProviderId) =>
+      providerSnapshotManager.getProviderDefinition(baseProviderId)?.accountSupport,
+    releaseIdleProviderSessions: (providerId) =>
+      agentManager.releaseIdleSessionsForProvider(providerId),
     logger,
     onApplied: (providerId) => {
       void providerSnapshotManager

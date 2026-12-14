@@ -47,16 +47,26 @@ import {
   deleteManagedProviderCredentials,
   ProviderRemovalError,
   signOutClaudeFullSignIn,
+  signOutGenericAccount,
 } from "../services/provider-login/removal.js";
 import { QueueStoreError } from "./message-queue/store.js";
 import type { MessageQueueService } from "./message-queue/service.js";
 import { setAgentGoalWithContext } from "./agent/agent-goal.js";
 import {
+  AccountCreationError,
   createCodexAccount,
   createClaudeAccount,
   createGatewayAccount,
+  createGenericAccount,
   upgradeClaudeAccount,
 } from "../services/provider-login/create-account.js";
+import {
+  checkProviderLaunchAvailable,
+  createProviderEnv,
+  resolveProviderLaunch,
+  type ProviderRuntimeSettings,
+} from "./agent/provider-launch-config.js";
+import type { ProviderLaunch } from "@getpaseo/plugin/server/provider";
 import type { ProviderLoginService } from "../services/provider-login/service.js";
 import { WorkspaceTitleSuggestionError } from "./workspace-title-suggestions.js";
 import type { WorkspaceMatchSuggestions } from "./workspace-match-suggestions.js";
@@ -3970,9 +3980,39 @@ export class Session {
             payload: { requestId: msg.requestId, ...account },
           });
         });
+      case "provider.account.create.request":
+        return this.handleGenericAccountCreateRequest(msg);
       default:
         return undefined;
     }
+  }
+
+  private async handleGenericAccountCreateRequest(
+    msg: Extract<SessionInboundMessage, { type: "provider.account.create.request" }>,
+  ): Promise<void> {
+    const baseProvider = this.providerSnapshotManager.getProviderDefinition?.(msg.baseProviderId);
+    if (!baseProvider?.accountSupport || baseProvider.derivedFromProviderId !== null) {
+      throw new AccountCreationError(
+        `Provider '${msg.baseProviderId}' does not support additional accounts.`,
+      );
+    }
+    const created = await createGenericAccount({
+      paseoHome: this.paseoHome,
+      store: this.daemonConfigStore,
+      baseProviderId: msg.baseProviderId,
+      creationId: msg.creationId,
+      name: msg.name,
+      ...(msg.options !== undefined ? { options: msg.options } : {}),
+      accountSupport: baseProvider.accountSupport,
+    });
+    this.emit({
+      type: "provider.account.create.response",
+      payload: {
+        requestId: msg.requestId,
+        providerId: created.providerId,
+        name: created.name,
+      },
+    });
   }
 
   private dispatchOriginAdmissionMessage(msg: SessionInboundMessage): Promise<void> | undefined {
@@ -4268,12 +4308,26 @@ export class Session {
       });
     } else {
       // Sign a full sign-in Claude account out first; its grant can outlive the directory.
-      const warning = await signOutClaudeFullSignIn(input, msg.revision);
-      if (warning)
+      let warning: string | null | undefined = await signOutClaudeFullSignIn(input, msg.revision);
+      if (warning) {
         this.sessionLogger.warn(
           { providerId: msg.providerId },
           "Claude sign-out failed during account removal",
         );
+      } else {
+        warning = await this.signOutGenericManagedAccount(
+          input,
+          msg.providerId,
+          providers[msg.providerId],
+          msg.revision,
+        );
+        if (warning) {
+          this.sessionLogger.warn(
+            { providerId: msg.providerId },
+            "Generic account sign-out failed during account removal",
+          );
+        }
+      }
       const plan = deleteManagedProviderCredentials(input, msg.revision);
       await this.daemonConfigStore.patchFromClient(
         this.daemonConfigStore.get().sharedProviderPreferences?.installation ||
@@ -4285,6 +4339,132 @@ export class Session {
         type: "provider.connection.remove.response",
         payload: { requestId: msg.requestId, plan, ...(warning ? { warning } : {}) },
       });
+    }
+  }
+
+  private resolveGenericSignOutAccountDir(
+    providerId: string,
+    baseProviderId: string,
+    configured: { env?: Record<string, string> } | undefined,
+    definition: ReturnType<NonNullable<ProviderSnapshotManager["getProviderDefinition"]>>,
+  ): string {
+    const configuredHome =
+      configured?.env?.HOME?.trim() ||
+      definition?.configuration?.runtimeSettings?.env?.HOME?.trim();
+    return configuredHome
+      ? resolve(configuredHome)
+      : join(this.paseoHome, `${baseProviderId}-accounts`, providerId);
+  }
+
+  private resolveGenericSignOutTarget(
+    providerId: string,
+    baseProviderId: string,
+    configured: { command?: string[]; env?: Record<string, string> } | undefined,
+    definition: ReturnType<NonNullable<ProviderSnapshotManager["getProviderDefinition"]>>,
+  ) {
+    const baseDefinition = this.providerSnapshotManager.getProviderDefinition?.(baseProviderId);
+    const accountSupport = baseDefinition?.accountSupport ?? definition?.accountSupport;
+    if (!accountSupport?.signOut) {
+      return undefined;
+    }
+    return {
+      accountSupport,
+      accountDir: this.resolveGenericSignOutAccountDir(
+        providerId,
+        baseProviderId,
+        configured,
+        definition,
+      ),
+      runtimeSettings: definition?.configuration?.runtimeSettings,
+      defaultCommand: baseDefinition?.defaultCommand ?? definition?.defaultCommand,
+    };
+  }
+
+  private async signOutGenericManagedAccount(
+    input: Parameters<typeof planProviderRemoval>[0],
+    providerId: string,
+    configured: { extends?: string; command?: string[]; env?: Record<string, string> } | undefined,
+    expectedRevision: string,
+  ): Promise<string | undefined> {
+    const definition = this.providerSnapshotManager.getProviderDefinition?.(providerId);
+    const baseProviderId = configured?.extends ?? definition?.derivedFromProviderId;
+    if (
+      !baseProviderId ||
+      baseProviderId === "claude" ||
+      baseProviderId === "codex" ||
+      baseProviderId === "acp"
+    ) {
+      return undefined;
+    }
+    const plan = planProviderRemoval(input);
+    if (plan.revision !== expectedRevision || plan.credentials !== "managed") {
+      return undefined;
+    }
+    const target = this.resolveGenericSignOutTarget(
+      providerId,
+      baseProviderId,
+      configured,
+      definition,
+    );
+    if (!target) {
+      return undefined;
+    }
+    const launch = await this.resolveGenericAccountLaunch(
+      baseProviderId,
+      configured,
+      target.runtimeSettings,
+      target.defaultCommand,
+    );
+    return await signOutGenericAccount({
+      accountSupport: target.accountSupport,
+      launch,
+      accountDir: target.accountDir,
+    });
+  }
+
+  private async resolveGenericAccountLaunch(
+    baseProviderId: string,
+    configured: { command?: string[]; env?: Record<string, string> } | undefined,
+    definitionRuntimeSettings: ProviderRuntimeSettings | undefined,
+    defaultCommand?: readonly [string, ...string[]],
+  ): Promise<ProviderLaunch> {
+    const runtimeSettings: ProviderRuntimeSettings | undefined =
+      definitionRuntimeSettings ??
+      (configured
+        ? {
+            ...(configured.command?.length
+              ? {
+                  command: {
+                    mode: "replace" as const,
+                    argv: configured.command as [string, ...string[]],
+                  },
+                }
+              : {}),
+            ...(configured.env ? { env: configured.env } : {}),
+          }
+        : undefined);
+    const env = createProviderEnv({ runtimeSettings });
+    const defaultBinary = defaultCommand?.[0] ?? baseProviderId;
+    const defaultArgs = defaultCommand ? defaultCommand.slice(1) : [];
+    try {
+      const launch = await resolveProviderLaunch({
+        commandConfig:
+          runtimeSettings?.command ??
+          (defaultCommand
+            ? { mode: "replace", argv: [...defaultCommand] as [string, ...string[]] }
+            : undefined),
+        defaultBinary,
+        env,
+        includeFallbackDirs: runtimeSettings?.env?.PATH === undefined,
+      });
+      const available = await checkProviderLaunchAvailable(launch);
+      return {
+        command: available.resolvedPath ?? launch.command,
+        args: launch.args,
+        env,
+      };
+    } catch {
+      return { command: defaultBinary, args: defaultArgs, env };
     }
   }
 

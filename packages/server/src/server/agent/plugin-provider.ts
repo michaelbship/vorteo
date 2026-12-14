@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { homedir } from "node:os";
 import { PluginSessionHistory } from "./plugin-session-history.js";
 import { resolve as resolvePath } from "node:path";
 import type { Logger } from "pino";
@@ -66,6 +67,7 @@ import {
 } from "./provider-launch-config.js";
 import { describeExecutableSearch } from "../../executable-resolution/executable-resolution.js";
 import type { RegisteredProviderDefinition } from "./provider-registry.js";
+import type { ProviderLoginSession } from "../../services/provider-login/session.js";
 import { runProviderTurn } from "./providers/provider-runner.js";
 import { StaleProviderSessionError } from "./stale-provider-session-error.js";
 
@@ -183,12 +185,13 @@ class ProviderRuntime {
 
   private async resolveLaunch(): Promise<ProviderLaunch | undefined> {
     const command = this.registration.command;
-    if (!command) return undefined;
+    const commandConfig = this.runtimeSettings?.command;
+    if (!command && commandConfig?.mode !== "replace") return undefined;
     const launch = await resolveProviderLaunch({
-      commandConfig: this.runtimeSettings?.command,
-      defaultBinary: command[0],
+      commandConfig,
+      defaultBinary: command?.[0],
     });
-    if (launch.source !== "override") launch.args.unshift(...command.slice(1));
+    if (command && launch.source !== "override") launch.args.unshift(...command.slice(1));
     const includeFallbackDirs = this.runtimeSettings?.env?.PATH === undefined;
     const env = createProviderEnv({ runtimeSettings: this.runtimeSettings });
     const rawCommand = launch.command;
@@ -206,6 +209,16 @@ class ProviderRuntime {
       });
     }
     return { command: resolvePath(availability.resolvedPath), args: launch.args, env };
+  }
+
+  async resolveAccountLaunch(): Promise<ProviderLaunch> {
+    return (
+      (await this.resolveLaunch()) ?? {
+        command: this.registration.id,
+        args: [],
+        env: createProviderEnv({ runtimeSettings: this.runtimeSettings }),
+      }
+    );
   }
 
   async status(): Promise<ProviderStatus> {
@@ -994,6 +1007,8 @@ function createPluginProviderDefinition(
     defaultModeId: null,
     modes: [],
     supportsExactMcpPreapproval: true,
+    ...(registration.command ? { defaultCommand: registration.command } : {}),
+    ...(registration.accounts ? { accounts: registration.accounts } : {}),
     createClient,
   };
 }
@@ -1010,12 +1025,19 @@ class PluginAgentClient implements AgentClient {
   private readonly pendingChildren: PendingChild[] = [];
 
   readonly getCatalogCacheKey?: AgentClient["getCatalogCacheKey"];
+  readonly openAccountLoginSession?: AgentClient["openAccountLoginSession"];
 
-  constructor(registration: ProviderRegistration, runtimeSettings?: ProviderRuntimeSettings) {
+  constructor(
+    private readonly registration: ProviderRegistration,
+    private readonly runtimeSettings?: ProviderRuntimeSettings,
+  ) {
     this.provider = registration.id;
     this.runtime = new ProviderRuntime(registration, runtimeSettings);
     if (registration.getCatalogCacheKey)
       this.getCatalogCacheKey = (options) => this.runtime.catalogCacheKey(options);
+    if (registration.accounts?.openLoginSession) {
+      this.openAccountLoginSession = () => this.openAccountLoginSessionImpl();
+    }
     this.runtime.onSessionOpened((session, opened) => this.acceptChild(session, opened));
   }
 
@@ -1136,6 +1158,30 @@ class PluginAgentClient implements AgentClient {
 
   async shutdown(): Promise<void> {
     await this.runtime.close();
+  }
+
+  private async openAccountLoginSessionImpl(): Promise<ProviderLoginSession> {
+    const accounts = this.registration.accounts;
+    const openLoginSession = accounts?.openLoginSession;
+    if (!openLoginSession) {
+      throw new Error(`Provider '${this.provider}' does not support account sign-in`);
+    }
+    const launch = await this.runtime.resolveAccountLaunch();
+    const realHome = homedir();
+    const configuredHome = this.runtimeSettings?.env?.HOME?.trim();
+    const accountDir = configuredHome ? resolvePath(configuredHome) : realHome;
+    if (configuredHome && accountDir !== resolvePath(realHome)) {
+      await accounts.prepareDirectory?.({ accountDir, realHome });
+    }
+    const session = await openLoginSession.call(accounts, { launch, accountDir });
+    return {
+      scope: session.scope,
+      start: (onComplete) => session.start(onComplete),
+      ...(session.submitCode ? { submitCode: (code) => session.submitCode!(code) } : {}),
+      readAccountLabel: () => session.readAccountLabel?.() ?? Promise.resolve(null),
+      cancel: () => session.cancel(),
+      dispose: () => session.dispose(),
+    };
   }
 
   private async openSession(input: {

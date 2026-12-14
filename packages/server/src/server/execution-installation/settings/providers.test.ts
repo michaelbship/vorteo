@@ -1,4 +1,5 @@
 import { expect, test } from "vitest";
+import type { InstallationProvider } from "@getpaseo/protocol/installation-provider";
 import type { ProviderOverrides } from "@getpaseo/protocol/provider-config";
 import {
   persistInstallationProviders,
@@ -6,6 +7,7 @@ import {
   mergeInstallationProviders,
   projectInstallationProviders,
   installationAccountBindingsComplete,
+  validateProviderAccountSetup,
 } from "./providers.js";
 const accountId = "ef227b47-c914-4d5b-bd92-2e50d784407b";
 const host: ProviderOverrides = {
@@ -420,4 +422,51 @@ test("removed definitions disable local runtime without losing credentials or st
   expect(
     projectInstallationProviders([{ ...definition, removed: false }], "host", projected),
   ).toEqual(host);
+});
+
+test("generic managed accounts validate baseProviderId bindings and skip excluded environments in completeness checks", () => {
+  const creationId = "8c5d9e20-12ab-4cd3-9ef4-567890abcdef";
+  const localId = `antigravity-account-${creationId}`;
+  const definition: InstallationProvider = {
+    id: `managed/${creationId}`,
+    providerType: "antigravity",
+    accountSetup: {
+      provider: "generic",
+      baseProviderId: "antigravity",
+      creationId,
+      options: { profile: "work" },
+    },
+    bindings: { host: localId },
+    policy: { label: "Antigravity Work", enabled: true },
+  };
+  expect(() => validateProviderAccountSetup(definition)).not.toThrow();
+  expect(() => validateProviderAccountSetup({ ...definition, providerType: "generic" })).toThrow(
+    "deterministic binding IDs",
+  );
+  expect(() =>
+    validateProviderAccountSetup({
+      ...definition,
+      bindings: { host: `generic-account-${creationId}` },
+    }),
+  ).toThrow("deterministic binding IDs");
+
+  expect(installationAccountBindingsComplete([definition], "host")).toBe(true);
+  expect(installationAccountBindingsComplete([definition], "dev")).toBe(false);
+  expect(installationAccountBindingsComplete([definition], "dev", [definition.id])).toBe(true);
+
+  const localHost: ProviderOverrides = {
+    [localId]: {
+      extends: "antigravity",
+      label: "Local",
+      env: { HOME: "/private/host/antigravity" },
+    },
+  };
+  const projectedHost = projectInstallationProviders([definition], "host", localHost);
+  expect(projectedHost[localId]).toMatchObject({
+    extends: "antigravity",
+    label: "Antigravity Work",
+    enabled: true,
+    env: { HOME: "/private/host/antigravity" },
+  });
+  expect(projectInstallationProviders([definition], "dev", {}, [definition.id])).toEqual({});
 });

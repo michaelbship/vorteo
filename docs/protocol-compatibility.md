@@ -40,6 +40,30 @@ The app checks for the capability and either runs the feature or tells the user 
 
 Existing functionality keeps working across versions. Never gate an established request on a new enhancement: negotiate the optional enhancement at the client boundary and preserve the existing request for older hosts. Whole-turn pagination can require a capability; reading conversation history cannot.
 
+### Managed plugin account creation
+
+The optional `genericAccountCreation` capability gates `provider.account.create.request`.
+Clients and installation settings check the capability before requesting the binding.
+Provider catalog entries can carry optional account metadata. An absent entry leaves
+the existing connection controls in place.
+
+### Host-owned Antigravity installation sign-in
+
+The optional `antigravityInstallationSignIn` capability (`COMPAT(antigravityInstallationSignIn)`)
+gates Coordinator-managed Host-to-Dev Antigravity credential synchronization across the Host
+binding/lease routes (`/api/installation/antigravity/signin/{binding,lease}`), the Dev access-only
+projection route (`/api/installation/antigravity/signin/projection`), and the owner routes
+(`/api/installation/owner/antigravity/signin/{read,start,submit,cancel,sign-out}`).
+
+- Old apps ignore the optional `antigravityInstallationSignIn` feature flag.
+- New apps and coordinators fail closed in installations where any environment lacks
+  `antigravityInstallationSignIn` or the coordinator owner routes are disabled (`antigravityHostRefresh: false`),
+  rather than falling back to per-environment sign-in.
+- Dev receives strict access-only `StoredToken` projections (no `refresh_token`) and recycles idle
+  Antigravity ACP runtimes on rotation. Because `agy acp` reads `antigravity-oauth-token` only at
+  startup, a single uninterrupted active Dev ACP session has an approximately 55-minute ceiling
+  before reconnecting.
+
 ### Lean Factory discovery and owner actions
 
 The optional `server_info.features.factoryLean` flag means the daemon has native Lean read handlers

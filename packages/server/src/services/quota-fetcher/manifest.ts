@@ -84,18 +84,34 @@ function createClaudeFetcher(
   });
 }
 
+function mergeExtendedAntigravityEnv(
+  baseEnv: Record<string, string> | undefined,
+  configuredEnv: Record<string, string> | undefined,
+): Record<string, string> | undefined {
+  if (!baseEnv) return configuredEnv;
+  const merged: Record<string, string> = {};
+  for (const [key, value] of Object.entries(baseEnv)) {
+    if (key !== "HOME") merged[key] = value;
+  }
+  if (configuredEnv) {
+    Object.assign(merged, configuredEnv);
+  }
+  return Object.keys(merged).length > 0 ? merged : undefined;
+}
+
 function createAntigravityFetcher(
   providerId: string,
   configured: ConfiguredProvider | undefined,
   options: ProviderUsageFetcherFactoryOptions,
 ): ProviderUsageFetcher | null {
   if (configured?.enabled === false || configured?.removed === true) return null;
+  const base = providerId !== "antigravity" ? options.providers?.["antigravity"] : undefined;
   return new AntigravityQuotaProvider({
     logger: options.logger,
     providerId,
     displayName: configured?.label ?? (providerId === "antigravity" ? "Antigravity" : providerId),
-    command: configured?.command,
-    env: configured?.env,
+    command: configured?.command ?? base?.command,
+    env: mergeExtendedAntigravityEnv(base?.env, configured?.env),
   });
 }
 

@@ -919,11 +919,18 @@ export class DaemonConfigStore {
         throw new InstallationSettingsAdmissionError(
           "This account is excluded from this environment.",
         );
-      providers = projectInstallationProviders(definitions, admission.serverId, providers);
+      providers = projectInstallationProviders(
+        definitions,
+        admission.serverId,
+        providers,
+        excluded,
+      );
     }
     // A competing request may have committed while this request awaited authority. Compare the
     // current binding and write (if absent) without yielding between the two.
-    const existing = this.current.providers[providerId];
+    const existing = Object.hasOwn(this.current.providers, providerId)
+      ? this.current.providers[providerId]
+      : undefined;
     if (assertExistingBinding && existing) {
       const repaired = assertExistingBinding(existing);
       if (!repaired) return this.get();

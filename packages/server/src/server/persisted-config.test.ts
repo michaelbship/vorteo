@@ -491,15 +491,12 @@ describe("provider overrides (new format)", () => {
     expect(parsed.agents?.providers?.["plugin-agent"]).toEqual(override);
   });
 
-  test.each(["plugin.agent", "plugin_agent"])(
-    "keeps %s outside the config provider ID alphabet",
-    (id) => {
-      expect(
-        PersistedConfigSchema.safeParse({ agents: { providers: { [id]: { enabled: false } } } })
-          .success,
-      ).toBe(false);
-    },
-  );
+  test.each(["plugin.agent", "plugin_agent"])("accepts %s as a valid plugin provider ID", (id) => {
+    expect(
+      PersistedConfigSchema.safeParse({ agents: { providers: { [id]: { enabled: false } } } })
+        .success,
+    ).toBe(true);
+  });
 
   test("new provider without label → error", () => {
     const result = PersistedConfigSchema.safeParse({
@@ -530,19 +527,45 @@ describe("provider overrides (new format)", () => {
     expect(result.success).toBe(false);
   });
 
-  test("extends unknown provider → error", () => {
-    const result = PersistedConfigSchema.safeParse({
-      agents: {
-        providers: {
-          zai: {
-            extends: "unknown",
-            label: "ZAI",
+  test("extends plugin provider ID → accepted; self-extension or invalid extends → error", () => {
+    expect(
+      PersistedConfigSchema.safeParse({
+        agents: {
+          providers: {
+            "antigravity-account-1": {
+              extends: "antigravity",
+              label: "Example Work Account",
+            },
           },
         },
-      },
-    });
+      }).success,
+    ).toBe(true);
 
-    expect(result.success).toBe(false);
+    expect(
+      PersistedConfigSchema.safeParse({
+        agents: {
+          providers: {
+            zai: {
+              extends: "zai",
+              label: "ZAI",
+            },
+          },
+        },
+      }).success,
+    ).toBe(false);
+
+    expect(
+      PersistedConfigSchema.safeParse({
+        agents: {
+          providers: {
+            zai: {
+              extends: "BAD/ID",
+              label: "ZAI",
+            },
+          },
+        },
+      }).success,
+    ).toBe(false);
   });
 
   test("invalid provider ID format → error", () => {

@@ -1094,14 +1094,23 @@ export class VoiceAssistantWebSocketServer {
     this.providerLoginService = new ProviderLoginService({
       logger: this.logger,
       startFailureMessage: (providerId) => {
-        const definition =
+        const snapshotDefinition = this.providerSnapshotManager.getProviderDefinition?.(providerId);
+        const stateDefinition =
           this.providerSnapshotManager.getAgentManagerProviderState().providerDefinitions[
             providerId
           ];
-        const kind = definition?.derivedFromProviderId ?? providerId;
+        const baseProviderId =
+          snapshotDefinition?.derivedFromProviderId ?? stateDefinition?.derivedFromProviderId;
+        const kind = baseProviderId ?? providerId;
         if (kind === "claude") return CLAUDE_START_FAILURE;
         if (kind === "codex") return CODEX_START_FAILURE;
-        return undefined;
+        const baseDefinition = baseProviderId
+          ? this.providerSnapshotManager.getProviderDefinition?.(baseProviderId)
+          : undefined;
+        return (
+          snapshotDefinition?.accounts?.startFailureMessage ??
+          baseDefinition?.accounts?.startFailureMessage
+        );
       },
       getClient: (providerId) => {
         const state = this.providerSnapshotManager.getAgentManagerProviderState();
@@ -2922,10 +2931,13 @@ export class VoiceAssistantWebSocketServer {
         claudeAccountCreation: true,
         gatewayAccountCreation: true,
         installationGatewayAccounts: true,
+        genericAccountCreation: true,
         claudeFullSignIn: true,
         // COMPAT(claudeSignInUpgrade): added after v26.11.206, remove gate after 2027-05-02.
         claudeSignInUpgrade: true,
         codexInstallationSignIn: true,
+        // COMPAT(antigravityInstallationSignIn): added after v26.12.1302. Host binding/lease and Dev projection routes for Host-owned Antigravity sign-in.
+        antigravityInstallationSignIn: true,
         // COMPAT(codexAccountAdoption): added after v26.11.2100, remove gate after 2027-05-24.
         codexAccountAdoption: true,
         // COMPAT(codexLegacyPinByPath): added after v26.11.2100, remove gate after 2027-05-25.

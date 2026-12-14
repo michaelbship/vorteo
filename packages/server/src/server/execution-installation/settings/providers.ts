@@ -6,7 +6,10 @@ import {
   InstallationProviderPolicySchema,
   type InstallationProvider,
 } from "@getpaseo/protocol/installation-provider";
-import { type ProviderOverrides } from "@getpaseo/protocol/provider-config";
+import {
+  isValidGenericAccountBase,
+  type ProviderOverrides,
+} from "@getpaseo/protocol/provider-config";
 import { resolveProviderType } from "@getpaseo/protocol/provider-preferences";
 import { gatewayAddressAllowed } from "../../gateway/gateway-address.js";
 import { normalizeGatewayAddress } from "../../gateway/gateway-client.js";
@@ -189,9 +192,15 @@ export function installationAccountBindingsComplete(
 export function validateProviderAccountSetup(definition: InstallationProvider): void {
   const setup = definition.accountSetup;
   if (!setup) return;
-  const providerId = `${setup.provider}-account-${setup.creationId}`;
-  const providerType = setup.provider === "gateway" ? "claude" : setup.provider;
+  const providerId =
+    setup.provider === "generic"
+      ? `${setup.baseProviderId}-account-${setup.creationId}`
+      : `${setup.provider}-account-${setup.creationId}`;
+  let providerType: string = setup.provider;
+  if (setup.provider === "generic") providerType = setup.baseProviderId;
+  else if (setup.provider === "gateway") providerType = "claude";
   if (
+    (setup.provider === "generic" && !isValidGenericAccountBase(setup.baseProviderId)) ||
     definition.providerType !== providerType ||
     (setup.signIn !== undefined && setup.provider !== "claude") ||
     Object.values(definition.bindings).some((id) => id !== providerId)

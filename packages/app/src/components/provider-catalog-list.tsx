@@ -15,8 +15,14 @@ import {
   type AcpProviderCatalogItem,
 } from "@/hooks/use-acp-provider-catalog";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
+import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { SPACING, type Theme } from "@/styles/theme";
-import { AddCodexAccountButton, AddClaudeAccountButton } from "@/provider-usage/add-account";
+import {
+  AddCodexAccountButton,
+  AddClaudeAccountButton,
+  AddProviderAccountButton,
+} from "@/provider-usage/add-account";
+import { snapshotAccounts } from "@/provider-usage/existing-connection";
 
 import { ClaudeIcon as ClaudeMark } from "@/components/icons/claude-icon";
 import { CodexIcon as CodexMark } from "@/components/icons/codex-icon";
@@ -132,15 +138,43 @@ export function ProviderCatalogList({
   const { t } = useTranslation();
   const { entries: catalogEntries } = useAcpProviderCatalog();
   const { entries: providerEntries } = useProvidersSnapshot(serverId);
+  const { config } = useDaemonConfig(serverId);
   const [search, setSearch] = useState("");
-  const showCodex = "codex openai chatgpt account".includes(search.trim().toLowerCase());
+  const query = search.trim().toLowerCase();
+  const showCodex = "codex openai chatgpt account".includes(query);
   const [gridWidth, setGridWidth] = useState<number | null>(null);
 
-  const showClaude = "claude account anthropic".includes(search.trim().toLowerCase());
+  const showClaude = "claude account anthropic".includes(query);
   const installedIds = useMemo(
     () => new Set(providerEntries?.map((entry) => entry.provider) ?? []),
     [providerEntries],
   );
+
+  const genericAccountEntries = useMemo(() => {
+    const list = providerEntries ?? [];
+    return list.flatMap((entry) => {
+      if (entry.provider === "claude" || entry.provider === "codex") return [];
+      const isDerived =
+        Boolean(config?.providers[entry.provider]?.extends) ||
+        list.some(
+          (other) =>
+            other.provider !== entry.provider &&
+            entry.provider.startsWith(`${other.provider}-account-`),
+        );
+      if (isDerived) return [];
+      const accounts = snapshotAccounts(entry);
+      if (!accounts) return [];
+      const providerLabel = entry.label?.trim() || entry.provider;
+      if (
+        query &&
+        !`${entry.provider} ${providerLabel} ${entry.description ?? ""} account`
+          .toLowerCase()
+          .includes(query)
+      )
+        return [];
+      return [{ entry, accounts, providerLabel }];
+    });
+  }, [providerEntries, config?.providers, query]);
 
   const availableEntries = useMemo(
     () =>
@@ -175,7 +209,10 @@ export function ProviderCatalogList({
         />
       </View>
 
-      {availableEntries.length === 0 && !showCodex && !showClaude ? (
+      {availableEntries.length === 0 &&
+      !showCodex &&
+      !showClaude &&
+      genericAccountEntries.length === 0 ? (
         <View style={styles.stateBox}>
           <Text style={styles.stateText}>{t("providerCatalog.noProviders")}</Text>
         </View>
@@ -215,6 +252,43 @@ export function ProviderCatalogList({
               <AddClaudeAccountButton serverId={serverId} catalog style={styles.actionButton} />
             </View>
           ) : null}
+          {genericAccountEntries.map(({ entry, accounts, providerLabel }) => (
+            <View
+              key={entry.provider}
+              style={[settingsStyles.card, styles.tile, styles.tileFull]}
+              testID={`catalog-provider-${entry.provider}`}
+            >
+              <View style={styles.iconFrame}>
+                {entry.iconSvg ? (
+                  <ThemedSvgXml
+                    xml={entry.iconSvg}
+                    width={PROVIDER_REMOTE_ICON_SIZE}
+                    height={PROVIDER_REMOTE_ICON_SIZE}
+                    uniProps={foregroundColorMapping}
+                  />
+                ) : (
+                  <ThemedPackagePlus
+                    size={PROVIDER_FALLBACK_ICON_SIZE}
+                    uniProps={foregroundColorMapping}
+                  />
+                )}
+              </View>
+              <View style={styles.details}>
+                <Text style={styles.name}>{`${providerLabel} account`}</Text>
+                <Text style={styles.description}>
+                  {entry.description ?? `Add a separate ${providerLabel} account`}
+                </Text>
+              </View>
+              <AddProviderAccountButton
+                serverId={serverId}
+                baseProviderId={entry.provider}
+                providerLabel={providerLabel}
+                accounts={accounts}
+                catalog
+                style={styles.actionButton}
+              />
+            </View>
+          ))}
           {availableEntries.map((entry) => (
             <CatalogTile
               key={entry.id}

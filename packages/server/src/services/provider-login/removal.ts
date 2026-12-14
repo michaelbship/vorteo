@@ -1,10 +1,12 @@
 import type { ProviderRemovalPlan } from "@getpaseo/protocol/provider-removal";
+import type { ProviderAccountSupport, ProviderLaunch } from "@getpaseo/plugin/server/provider";
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, realpathSync, rmSync } from "node:fs";
 import path from "node:path";
 import { homedir } from "node:os";
 import type { MutableDaemonConfig } from "@getpaseo/protocol/messages";
 import {
+  isValidGenericAccountBase,
   ProviderOverrideSchema,
   type ProviderRuntimeSettings,
 } from "@getpaseo/protocol/provider-config";
@@ -18,6 +20,7 @@ import {
 import { claudeSignInMode } from "../../server/agent/providers/claude/sign-in-mode.js";
 import { execCommand } from "../../utils/spawn.js";
 import { claudeKeychainServiceForConfigDir } from "../quota-fetcher/providers/claude.js";
+import { isProjectedAntigravityHome } from "../../server/execution-installation/accounts/antigravity-signin-token-file.js";
 
 export class ProviderRemovalError extends Error {}
 
@@ -70,6 +73,48 @@ export async function signOutClaudeFullSignIn(
   }
 }
 
+const GENERIC_SIGN_OUT_TIMEOUT_MS = 15_000;
+const ACCOUNT_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/**
+ * Invokes plugin-provided account sign-out with a 15-second timeout and converts any failure
+ * into a non-blocking warning string so removal can still proceed.
+ */
+export async function signOutGenericAccount(input: {
+  accountSupport?: ProviderAccountSupport;
+  launch?: ProviderLaunch;
+  accountDir: string;
+}): Promise<string | undefined> {
+  const signOut = input.accountSupport?.signOut;
+  if (!signOut) return undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const signOutPromise = (async () => {
+      // Never run `agy logout` against a projected Dev home so Dev removal cannot revoke Host's grant.
+      if (await isProjectedAntigravityHome(input.accountDir)) return undefined;
+      return signOut({
+        launch: input.launch as ProviderLaunch,
+        accountDir: input.accountDir,
+      });
+    })();
+    // Avoid unhandled rejection if the 15s timeout wins the race.
+    void signOutPromise.catch(() => {});
+    const timeoutPromise = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        reject(new Error("Sign-out timed out."));
+      }, GENERIC_SIGN_OUT_TIMEOUT_MS);
+      (timer as { unref?: () => void }).unref?.();
+    });
+    const result = await Promise.race([signOutPromise, timeoutPromise]);
+    return result?.warning || undefined;
+  } catch (error) {
+    const detail = error instanceof Error && error.message ? `: ${error.message}` : ".";
+    return `Account sign-out did not finish${detail}`;
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
 interface RemovalInput {
   paseoHome: string;
   providers: MutableDaemonConfig["providers"];
@@ -93,7 +138,7 @@ export function assertProviderConfigRemoval(
     const provider = input.providers[providerId];
     if (!provider) continue;
     const parsed = ProviderOverrideSchema.parse(provider);
-    if (parsed.extends !== "codex" && parsed.extends !== "claude") continue;
+    if (!parsed.extends || parsed.extends === "acp") continue;
     const removal = {
       ...input,
       providerId,
@@ -127,6 +172,21 @@ function overlaps(left: string, right: string): boolean {
   return left === right || left.startsWith(right + path.sep) || right.startsWith(left + path.sep);
 }
 
+function isGenericAccountProvider(
+  providerId: string,
+  extendsId: string | undefined,
+): extendsId is string {
+  if (!extendsId || !isValidGenericAccountBase(extendsId)) return false;
+  const prefix = `${extendsId}-account-`;
+  return providerId.startsWith(prefix) && ACCOUNT_UUID.test(providerId.slice(prefix.length));
+}
+
+function configuredHomes(env: Record<string, string> | undefined): string[] {
+  return Object.entries(env ?? {})
+    .filter(([key, value]) => /(^HOME$|_HOME$|_CONFIG_DIR$)/.test(key) && path.isAbsolute(value))
+    .map(([, value]) => value);
+}
+
 function accountHome(input: RemovalInput): string | null {
   const configured = input.providers[input.providerId];
   if (!configured)
@@ -136,44 +196,132 @@ function accountHome(input: RemovalInput): string | null {
     throw new ProviderRemovalError("Built-in providers can be disabled, but cannot be deleted.");
   if (provider.extends === "claude")
     return provider.env?.CLAUDE_CONFIG_DIR ?? input.defaultClaudeHome;
-  if (provider.extends !== "codex") return null;
-  return provider.env?.CODEX_HOME ?? input.defaultCodexHome;
+  if (provider.extends === "codex") return provider.env?.CODEX_HOME ?? input.defaultCodexHome;
+  if (isGenericAccountProvider(input.providerId, provider.extends)) {
+    const managedPath = path.join(
+      input.paseoHome,
+      `${provider.extends}-accounts`,
+      input.providerId,
+    );
+    const homes = configuredHomes(provider.env);
+    if (homes.length === 0) return managedPath;
+    const managedHome = canonicalPath(managedPath);
+    return homes.find((home) => canonicalPath(home) === managedHome) ?? homes[0];
+  }
+  return null;
+}
+
+interface HomeInspectionResult {
+  credentials: "managed" | "external";
+  sharedWith: string[];
+  sharedProviderIds: string[];
+}
+
+function inspectBuiltinFamilyHome(
+  input: RemovalInput,
+  resolvedCanonicalHome: string,
+  baseProvider: "claude" | "codex",
+): HomeInspectionResult {
+  const homeVariable = baseProvider === "claude" ? "CLAUDE_CONFIG_DIR" : "CODEX_HOME";
+  const defaultHome = baseProvider === "claude" ? input.defaultClaudeHome : input.defaultCodexHome;
+  const root = path.join(canonicalPath(input.paseoHome), `${baseProvider}-accounts`);
+  const inManagedRoot = path.dirname(resolvedCanonicalHome) === root;
+  const isAccountDirectory = new RegExp(
+    `^${baseProvider}-account-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`,
+  ).test(path.basename(resolvedCanonicalHome));
+  const credentials: "managed" | "external" =
+    inManagedRoot && isAccountDirectory ? "managed" : "external";
+  const sharedWith: string[] = [];
+  const sharedProviderIds: string[] = [];
+  for (const [id, configured] of Object.entries(input.providers)) {
+    if (id === input.providerId) continue;
+    const candidate = ProviderOverrideSchema.parse(configured);
+    const candidateHome = candidate.env?.[homeVariable];
+    const usesDefault = id === baseProvider || candidate.extends === baseProvider;
+    const otherHome = candidateHome ?? (usesDefault ? defaultHome : null);
+    if (otherHome && overlaps(resolvedCanonicalHome, canonicalPath(otherHome))) {
+      sharedWith.push(candidate.label ?? id);
+      sharedProviderIds.push(id);
+    }
+  }
+  // Built-ins may be absent from the override map while still using the host's CLI home.
+  if (
+    !input.providers[baseProvider] &&
+    overlaps(resolvedCanonicalHome, canonicalPath(defaultHome))
+  ) {
+    sharedWith.push({ claude: "Claude", codex: "Codex" }[baseProvider]);
+    sharedProviderIds.push(baseProvider);
+  }
+  return { credentials, sharedWith, sharedProviderIds };
+}
+
+function inspectGenericFamilyHome(
+  input: RemovalInput,
+  resolvedCanonicalHome: string,
+  baseProvider: string,
+): HomeInspectionResult {
+  const root = path.join(canonicalPath(input.paseoHome), `${baseProvider}-accounts`);
+  const inManagedRoot = path.dirname(resolvedCanonicalHome) === root;
+  const isAccountDirectory =
+    path.basename(resolvedCanonicalHome) === input.providerId &&
+    isGenericAccountProvider(input.providerId, baseProvider);
+  const credentials: "managed" | "external" =
+    inManagedRoot && isAccountDirectory ? "managed" : "external";
+  const sharedWith: string[] = [];
+  const sharedProviderIds: string[] = [];
+  for (const [id, configured] of Object.entries(input.providers)) {
+    if (id === input.providerId) continue;
+    const candidate = ProviderOverrideSchema.parse(configured);
+    const candidatePaths = configuredHomes(candidate.env);
+    const sameFamily = id === baseProvider || candidate.extends === baseProvider;
+    if (
+      candidatePaths.length === 0 &&
+      isGenericAccountProvider(id, candidate.extends) &&
+      candidate.extends === baseProvider
+    ) {
+      candidatePaths.push(path.join(input.paseoHome, `${baseProvider}-accounts`, id));
+    }
+    if (
+      candidatePaths.some((otherHome) => {
+        const canonicalOther = canonicalPath(otherHome);
+        return sameFamily
+          ? overlaps(resolvedCanonicalHome, canonicalOther)
+          : canonicalOther === resolvedCanonicalHome ||
+              canonicalOther.startsWith(resolvedCanonicalHome + path.sep);
+      })
+    ) {
+      sharedWith.push(candidate.label ?? id);
+      sharedProviderIds.push(id);
+    }
+  }
+  return { credentials, sharedWith, sharedProviderIds };
 }
 
 export function planProviderRemoval(input: RemovalInput): ProviderRemovalPlan {
   const home = accountHome(input);
   const provider = ProviderOverrideSchema.parse(input.providers[input.providerId]);
-  const baseProvider = provider.extends === "claude" ? "claude" : "codex";
-  const homeVariable = baseProvider === "claude" ? "CLAUDE_CONFIG_DIR" : "CODEX_HOME";
-  const defaultHome = baseProvider === "claude" ? input.defaultClaudeHome : input.defaultCodexHome;
+  const isBuiltinFamily = provider.extends === "claude" || provider.extends === "codex";
   const name = provider.label ?? input.providerId;
-  const sharedWith: string[] = [];
-  const sharedProviderIds: string[] = [];
+  let sharedWith: string[] = [];
+  let sharedProviderIds: string[] = [];
   let credentials: ProviderRemovalPlan["credentials"] = "external";
   let canonicalHome: string | null = null;
   if (home) {
-    canonicalHome = canonicalPath(home);
-    const root = path.join(canonicalPath(input.paseoHome), `${baseProvider}-accounts`);
-    const inManagedRoot = path.dirname(canonicalHome) === root;
-    const isAccountDirectory = new RegExp(
-      `^${baseProvider}-account-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`,
-    ).test(path.basename(canonicalHome));
-    if (inManagedRoot && isAccountDirectory) credentials = "managed";
-    for (const [id, configured] of Object.entries(input.providers)) {
-      if (id === input.providerId) continue;
-      const candidate = ProviderOverrideSchema.parse(configured);
-      const candidateHome = candidate.env?.[homeVariable];
-      const usesDefault = id === baseProvider || candidate.extends === baseProvider;
-      const otherHome = candidateHome ?? (usesDefault ? defaultHome : null);
-      if (otherHome && overlaps(canonicalHome, canonicalPath(otherHome))) {
-        sharedWith.push(candidate.label ?? id);
-        sharedProviderIds.push(id);
-      }
-    }
-    // Built-ins may be absent from the override map while still using the host's CLI home.
-    if (!input.providers[baseProvider] && overlaps(canonicalHome, canonicalPath(defaultHome))) {
-      sharedWith.push({ claude: "Claude", codex: "Codex" }[baseProvider]);
-      sharedProviderIds.push(baseProvider);
+    const resolvedCanonicalHome = canonicalPath(home);
+    canonicalHome = resolvedCanonicalHome;
+    if (isBuiltinFamily) {
+      const baseProvider = provider.extends === "claude" ? "claude" : "codex";
+      ({ credentials, sharedWith, sharedProviderIds } = inspectBuiltinFamilyHome(
+        input,
+        resolvedCanonicalHome,
+        baseProvider,
+      ));
+    } else if (provider.extends) {
+      ({ credentials, sharedWith, sharedProviderIds } = inspectGenericFamilyHome(
+        input,
+        resolvedCanonicalHome,
+        provider.extends,
+      ));
     }
     if (sharedWith.length > 0) credentials = "shared";
   }

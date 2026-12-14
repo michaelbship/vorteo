@@ -29,9 +29,11 @@ import { createClaudeOAuthRuntime } from "./accounts/claude-oauth-runtime.js";
 import { createProviderSecretsRuntime } from "./accounts/provider-secrets-runtime.js";
 import { createProjectSyncRuntime } from "./project-sync.js";
 import { createCodexSignInRuntime } from "./accounts/codex-signin-runtime.js";
+import { createAntigravitySignInRuntime } from "./accounts/antigravity-signin-runtime.js";
 import { createInstallationProfiles, startProfileSynchronization } from "./profiles/runtime.js";
 import pino from "pino";
 import {
+  antigravityHostRefreshEnabled,
   claudeHostRefreshEnabled,
   codexHostRefreshEnabled,
   parseInstallationConfig,
@@ -356,6 +358,19 @@ const codexSignInTimer = codexSignIn
     }, 30_000)
   : undefined;
 codexSignInTimer?.unref();
+// Default-on: shared Antigravity accounts sign in once on the Host (`antigravityHostRefresh !== false`).
+const antigravitySignIn = antigravityHostRefreshEnabled(config)
+  ? createAntigravitySignInRuntime(config, settings, assertRegistrationReadiness)
+  : undefined;
+const antigravitySignInTimer = antigravitySignIn
+  ? setInterval(() => {
+      if (!synchronizing) return;
+      void antigravitySignIn
+        .reconcile()
+        .catch(() => logger.warn("Antigravity sign-in refresh is pending"));
+    }, 30_000)
+  : undefined;
+antigravitySignInTimer?.unref();
 /** The coordinator-private restart hold record; missing or unreadable means none. */
 function readRestartHolds(): unknown {
   try {
@@ -399,6 +414,7 @@ const app = createInstallationServer(
   undefined,
   readRestartHolds(),
   readRestartProgress(),
+  antigravitySignIn,
 );
 const telemetry = createOperationalTelemetry({
   enabled: config.operationalTelemetryEnabled === true,
@@ -490,9 +506,11 @@ for (const signal of ["SIGINT", "SIGTERM"] as const)
     clearInterval(providerSecretsTimer);
     if (claudeOAuthTimer) clearInterval(claudeOAuthTimer);
     if (codexSignInTimer) clearInterval(codexSignInTimer);
+    if (antigravitySignInTimer) clearInterval(antigravitySignInTimer);
     void claudeSetup.dispose();
     void claudeOAuth?.dispose();
     void codexSignIn?.dispose();
+    void antigravitySignIn?.dispose();
     stopProfileSynchronization?.();
     stopSettingsReconciliation?.();
     daemonConnections.close();

@@ -8,6 +8,7 @@ import type {
 } from "@getpaseo/plugin/server/provider";
 import { z } from "zod";
 import { mapToolCall } from "./tool-calls.js";
+import { createAntigravityAccountSupport, withIsolatedAccountQueue } from "./accounts.js";
 import { stripAcpSubcommand, type AntigravityUsage } from "./usage.js";
 
 const legacySession = z.object({
@@ -342,6 +343,7 @@ export function createAntigravityProvider(usage?: AntigravityUsage): ProviderReg
   });
   return {
     ...provider,
+    accounts: createAntigravityAccountSupport(),
     ...(provider.getCatalogCacheKey
       ? {
           async getCatalogCacheKey(options) {
@@ -351,8 +353,10 @@ export function createAntigravityProvider(usage?: AntigravityUsage): ProviderReg
         }
       : {}),
     async connect(request) {
-      if (request.launch) usage?.remember(request.launch);
-      return provider.connect(request);
+      if (!request.launch) return provider.connect(request);
+      const launch = withIsolatedAccountQueue(request.launch);
+      usage?.remember(launch);
+      return provider.connect({ ...request, launch });
     },
     docsUrl: "https://paseo.sh/docs/supported-providers/antigravity#troubleshooting",
     // agy documents no update command and no release source, so there is nothing to check or run.
