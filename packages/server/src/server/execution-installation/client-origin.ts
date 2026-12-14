@@ -1,3 +1,5 @@
+import { isDockerGateMode } from "./network-mode.js";
+
 /** The client kinds an installation client config names; see the coordinator's agent tokens. */
 export type InstallationClientKind = "host-agent" | "container-agent";
 
@@ -9,12 +11,14 @@ const GATE_ROUTE_PORT = /^\d{4,5}$/;
  * be bare (scheme, host and port only) and use HTTPS, except where nothing crosses an
  * untrusted network:
  *
- * - Host loopback, at `http://localhost` or `http://127.0.0.1`.
- * - A gate-mode Dev's route, at exactly `http://host.docker.internal:<listenPort>` from a
+ * - Loopback, at `http://localhost` or `http://127.0.0.1` (Host loopback or a plain-systemd
+ *   room's local loopback forwarder to the coordinator in `PASEO_NETWORK_MODE=room`).
+ * - A Docker gate-mode Dev's route, at exactly `http://host.docker.internal:<listenPort>` from a
  *   container client while `PASEO_NETWORK_MODE` is `gate`. Only the gate resolves that name,
  *   so the request crosses Dev's private network to the gate and on to the Host. Dev does
  *   not know the listen port; the gate's `routes` allowlist and the coordinator's
- *   `access.gateRoute` authority enforce it. See docs/execution-installation.md.
+ *   `access.gateRoute` authority enforce it. Plain-systemd rooms (`PASEO_NETWORK_MODE=room`)
+ *   do not use Docker and therefore refuse `host.docker.internal`. See docs/execution-installation.md.
  *
  * The managed Dev client and settings admission share this rule. `scripts/installation-agent.mjs`
  * keeps its own copy because it is installed into Dev without the server package.
@@ -38,6 +42,6 @@ export function installationClientOriginAllowed(
     origin.hostname === "host.docker.internal" &&
     GATE_ROUTE_PORT.test(origin.port) &&
     kind === "container-agent" &&
-    env.PASEO_NETWORK_MODE === "gate"
+    isDockerGateMode(env)
   );
 }

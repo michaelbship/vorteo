@@ -26,6 +26,7 @@ export const SUPPORTING_CARD_DEFAULTS = {
   /** Open by default: what runs and waits on each computer is read at a glance. */
   buildQueue: true,
   /** Left-sidebar cards that span every thread and account. */
+  globalSystem: true,
   globalPreviews: true,
   globalQuestions: true,
   globalQuota: true,
@@ -48,6 +49,9 @@ const SupportingCardStateSchema = z
     context: z.boolean(),
     previews: z.boolean(),
     buildQueue: z.boolean(),
+    // Added 11 December. The object is not strict, so an older build drops this key on read and
+    // simply forgets the System section's state; nothing fails.
+    globalSystem: z.boolean(),
     globalPreviews: z.boolean(),
     globalQuestions: z.boolean(),
     globalQuota: z.boolean(),

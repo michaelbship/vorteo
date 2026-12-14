@@ -2712,3 +2712,31 @@ it.each([false, true])(
   },
   45000,
 );
+
+it("gives a repository command's terminal the daemon's environment without its secrets", async () => {
+  const paseoHome = createTemporaryHome();
+  manager = await startRealWorkerManager({ paseoHome });
+  const secret = "fake-daemon-password-91fe";
+  process.env.PASEO_PASSWORD = secret;
+  process.env.ORDINARY_TERMINAL_VARIABLE = "kept";
+  try {
+    const terminal = await manager.createTerminal({
+      workspaceId: "ws-repository-command",
+      cwd: paseoHome,
+      commandSource: "repository",
+      ...nodeTerminalCommand(
+        "process.stdin.on('data', () => process.stdout.write('ordinary=' + process.env.ORDINARY_TERMINAL_VARIABLE + ' secret=' + (process.env.PASEO_PASSWORD === undefined ? 'absent' : 'present') + '\\n')); setInterval(() => {}, 1000)",
+      ),
+    });
+    const output: string[] = [];
+    terminal.subscribe((message) => {
+      if (message.type === "output") output.push(message.data);
+    });
+    terminal.send({ type: "input", data: "report\r" });
+    await waitForCondition(() => output.join("").includes("secret="), 10000);
+    expect(output.join("")).toContain("ordinary=kept secret=absent");
+  } finally {
+    delete process.env.PASEO_PASSWORD;
+    delete process.env.ORDINARY_TERMINAL_VARIABLE;
+  }
+}, 30000);

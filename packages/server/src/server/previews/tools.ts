@@ -8,6 +8,19 @@ import { artifactMarkdownLink, buildArtifactLink } from "@getpaseo/protocol/arti
 import type { PaseoToolDefinition, PaseoToolResult } from "../agent/tools/types.js";
 import type { PreviewsService } from "./service.js";
 
+// Keep discovery guidance on the primary tool. Aliases advertise the same
+// undecorated validation schemas and use the same handlers.
+const publishFields = PublishPreviewSchema.shape;
+const PublishArtifactToolSchema = PublishPreviewSchema.extend({
+  title: publishFields.title.describe("Title Case name describing what the owner will see."),
+  lineage: publishFields.lineage.describe("Reuse this key for new versions."),
+  path: publishFields.path.describe("Absolute file or directory path. Required except for url."),
+  entry: publishFields.entry.describe("Directory entry file. Defaults to index.html."),
+  url: publishFields.url.describe("Verified HTTPS preview link. Required for url."),
+  thumbnailPath: publishFields.thumbnailPath.describe("Absolute thumbnail image path for url."),
+  variantSet: publishFields.variantSet.describe("Shared key for gallery variants."),
+});
+
 function result(value: unknown): PaseoToolResult {
   return { content: [{ type: "text", text: JSON.stringify(value) }], structuredContent: value };
 }
@@ -41,15 +54,15 @@ export function createPreviewTools(
       name: "publish_artifact",
       title: "Publish an artifact or live preview for the owner",
       description:
-        "Publish anything made for the owner to look at (web page, report, mock, slide deck, image, PDF) so it appears as a tile in the conversation and in the Artifacts card, or register an active Tailscale live preview URL (kind: url with a vivid, memorable Title Case title—never a raw lowercase slug—plus description and optional thumbnailPath image). Do NOT use Artifacts for visual A/B decisions — attach preview images directly to update_questions choices instead. Reuse lineage for new versions of the same artifact. The result includes a markdown link; write it in your reply when you refer to the artifact. Publishing grants no ship, deploy, or send authority.",
-      inputSchema: PublishPreviewSchema,
+        "Publish a snapshot for owner review or register a verified Tailscale preview in Artifacts. Returns a markdown link to include in your reply. Publishing grants no delivery authority.",
+      inputSchema: PublishArtifactToolSchema,
       handler: publishHandler,
     },
     {
       name: "remove_artifact",
       title: "Remove an artifact or destroyed live preview",
       description:
-        "Remove an outdated artifact (by versionId or lineage) or remove a live preview row (by url or lineage) when you intentionally tear down a Tailscale preview that is no longer needed.",
+        "Remove an artifact by version or lineage, or retire a live preview by URL or lineage.",
       inputSchema: RemoveArtifactSchema,
       handler: async (input) => {
         if (!callerAgentId?.trim()) throw new Error("An agent-scoped caller identity is required");
@@ -62,7 +75,7 @@ export function createPreviewTools(
       name: "clear_artifacts",
       title: "Clear outdated artifacts",
       description:
-        "Remove stale or no-longer-relevant artifacts from this thread (or workspace). Live preview URL entries are preserved unless includeLiveUrls is true.",
+        "Clear stale artifacts from this thread or workspace. Set includeLiveUrls to also clear previews.",
       inputSchema: ClearArtifactsSchema,
       handler: async (input) => {
         if (!callerAgentId?.trim()) throw new Error("An agent-scoped caller identity is required");
@@ -74,8 +87,7 @@ export function createPreviewTools(
     {
       name: "get_artifact_feedback",
       title: "Read the owner's artifact ratings and comments",
-      description:
-        "Read owner 5-star ratings and comments on this workspace's artifacts (filter by lineage or versionId, or omit for all).",
+      description: "Read workspace artifact ratings and comments. Filter by lineage or versionId.",
       inputSchema: GetPreviewFeedbackSchema,
       handler: feedbackHandler,
     },
@@ -83,16 +95,14 @@ export function createPreviewTools(
     {
       name: "publish_preview",
       title: "Publish an artifact or live preview (alias of publish_artifact)",
-      description:
-        "Alias of publish_artifact. Publish standalone work (web, deck, image, pdf) or an active Tailscale live preview URL (kind: url with title and description) to the Artifacts card. Attach decision comparison images to update_questions options instead.",
+      description: "Alias of publish_artifact.",
       inputSchema: PublishPreviewSchema,
       handler: publishHandler,
     },
     {
       name: "get_preview_feedback",
       title: "Read artifact ratings and comments (alias of get_artifact_feedback)",
-      description:
-        "Alias of get_artifact_feedback. Read owner 5-star ratings and comments on this workspace's artifacts.",
+      description: "Alias of get_artifact_feedback.",
       inputSchema: GetPreviewFeedbackSchema,
       handler: feedbackHandler,
     },

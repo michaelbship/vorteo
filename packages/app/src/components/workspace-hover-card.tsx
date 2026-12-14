@@ -1,4 +1,5 @@
 import { isWeb } from "@/constants/platform";
+import { isSystemFactoryRole } from "@/workspace/lifecycle/system-workspace";
 import { WorkspacePreviewRows } from "@/components/workspace-preview-rows";
 import { WorkspaceHoverCardContext } from "@/components/workspace-hover-card-scope";
 import {
@@ -141,7 +142,7 @@ export function WorkspaceHoverCardContent({
     workspace.projectId ?? "",
     Boolean(
       workspace.factoryMembership?.installationId.startsWith("project-factory:") ||
-      workspace.systemMembership?.role === "optimization-runner",
+      isSystemFactoryRole(workspace.systemMembership?.role),
     ),
   );
   const factoryRole = factoryState.data?.roles.find(

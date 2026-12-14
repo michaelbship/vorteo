@@ -56,10 +56,19 @@ const TICKET_NAME = /^(\+0-urgent-|\+1-high-|low-|)(\d{15})-(\d+)\.json$/;
 // How long a low waiter waits before it counts as normal. The override is for tests.
 export const AGE_STEP_MS = Number(process.env.VORTEO_HEAVY_AGE_MS) || 20 * 60 * 1000;
 
+function canonicalDir(dir) {
+  try {
+    return fs.realpathSync(dir);
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+    return path.resolve(dir);
+  }
+}
+
 export function defaultQueueDir(env = process.env) {
-  return (
+  return canonicalDir(
     env.VORTEO_HEAVY_QUEUE_DIR ||
-    path.join(os.homedir(), ".local", "share", "vorteo-host", "state", "heavy-jobs")
+      path.join(os.homedir(), ".local", "share", "vorteo-host", "state", "heavy-jobs"),
   );
 }
 
@@ -274,7 +283,7 @@ export function enqueue(
   } = {},
 ) {
   fs.mkdirSync(dir, { recursive: true });
-  const file = path.join(dir, ticketName(now, pid, priority));
+  const file = path.join(canonicalDir(dir), ticketName(now, pid, priority));
   writeTicket(file, {
     pid,
     label: label || "heavy job",
@@ -303,6 +312,9 @@ export function acquireSlot(
   dir,
   { pid = process.pid, identity = processIdentity, live = identityAlive, ticket } = {},
 ) {
+  dir = canonicalDir(dir);
+  // Older readers compare this absolute path with the ticket in the real queue.
+  if (ticket) ticket = path.join(canonicalDir(path.dirname(ticket)), path.basename(ticket));
   if (nativeRunExists(dir)) return null;
   const slot = path.join(dir, ".slot");
   const candidate = fs.mkdtempSync(path.join(dir, `.claim-${pid}-`));
@@ -389,6 +401,7 @@ export function acquireSlot(
 
 /** Live tickets in grant order, with the Builds gate marker first when live. Prunes dead tickets. */
 export function readQueue(dir, { gateMarker = defaultGateMarker(), alive = processAlive } = {}) {
+  dir = canonicalDir(dir);
   const gate = readJson(gateMarker);
   const first =
     gate && alive(gate.pid)
@@ -557,6 +570,7 @@ async function keepNativeRun(dir, token) {
 }
 
 export async function recoverNativeHeavyJob(inspect, dir = defaultQueueDir()) {
+  dir = canonicalDir(dir);
   const observed = observeNativeRun(dir);
   if (!observed?.fingerprint || !mayRecoverNativeRun(dir, observed, false)) return;
   await clearObservedNativeRun(dir, observed.fingerprint, ({ run }) => inspect(run));
@@ -695,10 +709,11 @@ export async function tryReserveHeavyJob({
   gateMarker = defaultGateMarker(),
   memory = sampleMemory,
 } = {}) {
-  dir = path.resolve(dir);
+  const reservationDir = canonicalDir(dir);
+  dir = reservationDir;
   const read = () => readQueue(dir, { gateMarker });
-  if (nativeReservations.has(dir) || read().length) return null;
-  nativeReservations.add(dir);
+  if (nativeReservations.has(reservationDir) || read().length) return null;
+  nativeReservations.add(reservationDir);
   let ticket;
   let release;
   let granted = false;
@@ -706,7 +721,7 @@ export async function tryReserveHeavyJob({
     try {
       release?.();
     } finally {
-      nativeReservations.delete(dir);
+      nativeReservations.delete(reservationDir);
       if (ticket) fs.rmSync(ticket, { force: true });
       // The gate runs inside the long-lived daemon, whose pid never ends, so only this rewrite
       // takes it off the Build queue card.
@@ -718,6 +733,7 @@ export async function tryReserveHeavyJob({
     const identity = processIdentity(process.pid, { forStatus: true });
     if (!identity) return null;
     ticket = enqueue(dir, { label: "Factory heavy gate", identity });
+    dir = path.dirname(ticket);
     if (read()[0]?.file !== ticket) return null;
     release = acquireSlot(dir, { ticket });
     if (!release || read().some((entry) => entry.gate || (entry.startedAt && !entry.identity)))
@@ -865,18 +881,33 @@ function describePriority(entry) {
   return ` [priority ${current}${current === declared ? "" : moved[declared]}, declared]`;
 }
 
-/** One row per job: compatibility guards and child claims fold into the ticket they came from. */
+function jobKey(entry) {
+  if (entry.gate) return `gate:${entry.native ? "native" : path.basename(entry.file)}`;
+  return `ticket:${path.basename(entry.originTicket || entry.file)}`;
+}
+
+/** A ticket and its compatibility guards describe one job in the flat queue directory. */
 function liveJobs(entries) {
   const jobs = new Map();
   for (const entry of entries) {
-    const key = entry.originTicket || entry.file;
+    const key = jobKey(entry);
     const previous = jobs.get(key);
-    // Prefer the live wrapper ticket; if it died, show its surviving child.
-    const primary = entry.file === key;
-    const survivingChild = previous?.slotGuard && entry.identity?.group;
-    if (!previous || primary || survivingChild) {
-      jobs.set(key, { ...entry, startedAt: entry.startedAt || previous?.startedAt });
+    if (!previous) {
+      jobs.set(key, entry);
+      continue;
     }
+    // Prefer the live wrapper ticket; if it died, show its surviving child.
+    const primary = !entry.slotGuard && !entry.gate;
+    const survivingChild = previous.slotGuard && entry.identity?.group;
+    const preferred = primary || survivingChild ? entry : previous;
+    const fallback = preferred === entry ? previous : entry;
+    jobs.set(key, {
+      ...preferred,
+      startedAt: preferred.startedAt || fallback.startedAt,
+      agentId: preferred.agentId || fallback.agentId,
+      deferredBy: preferred.deferredBy ?? fallback.deferredBy,
+      processGroupId: preferred.processGroupId ?? fallback.processGroupId,
+    });
   }
   return [...jobs.values()];
 }
@@ -934,39 +965,52 @@ function ticketProcessStart(identity) {
 export function queueStatus(entries, now = Date.now()) {
   const groups = new Map();
   for (const entry of entries) {
-    if (entry.identity?.group) groups.set(entry.originTicket || entry.file, entry.identity);
+    if (entry.identity?.group) groups.set(jobKey(entry), entry.identity);
   }
   const hasNativeMarker = entries.some((entry) => entry.native);
   const live = liveJobs(entries).filter((entry) => !hasNativeMarker || !entry.nativeReservation);
-  const deferrals = new Map(
-    live.map((entry) => [path.basename(entry.originTicket || entry.file), entry.deferredBy]),
+  const deferrals = new Map(live.map((entry) => [jobKey(entry), entry.deferredBy]));
+  const ticketIds = new Set(
+    live
+      .filter((entry) => !entry.gate)
+      .map((entry) => path.basename(entry.originTicket || entry.file)),
   );
-  const jobs = live.map((entry) => {
-    const group = groups.get(entry.originTicket || entry.file);
+  const projected = live.map((entry) => {
+    const key = jobKey(entry);
+    const group = groups.get(key);
     const gate = buildsGateEvidence(entry);
+    const basename = path.basename(entry.originTicket || entry.file);
+    const id = entry.gate && !entry.native && ticketIds.has(basename) ? key : basename;
     return {
-      id: path.basename(entry.originTicket || entry.file),
-      label: entry.label,
-      state: entry.startedAt || entry.gate ? "running" : "waiting",
-      arrivedAt: entry.queuedAt ?? null,
-      startedAt: entry.startedAt ?? null,
-      pid: entry.native ? null : (entry.pid ?? null),
-      processGroupId: group?.pid,
-      processStart: gate?.processStart ?? ticketProcessStart(group ?? entry.identity),
-      buildsGateStamp: gate?.buildsGateStamp,
-      buildsGateLegacy: gate?.buildsGateLegacy,
-      agentId: entry.agentId ?? null,
+      key,
+      job: {
+        id,
+        label: entry.label,
+        state: entry.startedAt || entry.gate ? "running" : "waiting",
+        arrivedAt: entry.queuedAt ?? null,
+        startedAt: entry.startedAt ?? null,
+        pid: entry.native ? null : (entry.pid ?? null),
+        processGroupId: group?.pid,
+        processStart: gate?.processStart ?? ticketProcessStart(group ?? entry.identity),
+        buildsGateStamp: gate?.buildsGateStamp,
+        buildsGateLegacy: gate?.buildsGateLegacy,
+        agentId: entry.agentId ?? null,
+      },
     };
   });
-  const running = jobs.filter((job) => job.state === "running");
-  const waiting = jobs.filter((job) => job.state === "waiting");
-  for (const [index, job] of waiting.entries()) {
-    if (index > 0) job.wait = { reason: "slot", text: `Behind "${waiting[0].label}".` };
+  const running = projected.filter((item) => item.job.state === "running");
+  const waiting = projected.filter((item) => item.job.state === "waiting");
+  for (const [index, item] of waiting.entries()) {
+    const deferral = deferrals.get(item.key);
+    if (index > 0) item.job.wait = { reason: "slot", text: `Behind "${waiting[0].job.label}".` };
     else if (running.length > 0) {
-      job.wait = { reason: "slot", text: `Waiting for "${running[0].label}" to finish.` };
-    } else if (deferrals.get(job.id)) {
-      job.wait = { reason: "memory", text: deferrals.get(job.id) };
-    } else job.wait = { reason: "starting", text: "First in line; starting." };
+      item.job.wait = {
+        reason: "slot",
+        text: `Waiting for "${running[0].job.label}" to finish.`,
+      };
+    } else if (deferral) {
+      item.job.wait = { reason: "memory", text: deferral };
+    } else item.job.wait = { reason: "starting", text: "First in line; starting." };
   }
   const processNamespace = linuxProcessNamespace();
   return {
@@ -975,7 +1019,7 @@ export function queueStatus(entries, now = Date.now()) {
     observedAt: now,
     processIdentityVersion: 1,
     processNamespace,
-    jobs: [...running, ...waiting],
+    jobs: [...running, ...waiting].map((item) => item.job),
   };
 }
 
@@ -1103,15 +1147,15 @@ async function runQueuedCommand(args) {
     console.error(`heavy-job.mjs: ${error.message}`);
     return 2;
   }
-  const dir = defaultQueueDir();
   const waiter = {
-    file: enqueue(dir, {
+    file: enqueue(defaultQueueDir(), {
       label,
       priority,
       identity: processIdentity(process.pid, { forStatus: true }),
     }),
     priority,
   };
+  const dir = path.dirname(waiter.file);
   let releaseSlot;
   let released = false;
   const release = () => {
@@ -1198,7 +1242,8 @@ function status(args = []) {
   }
   queue.forEach((entry, index) => {
     let state = "queued";
-    if (index === 0) state = entry.startedAt || entry.gate ? "running" : "starting";
+    if (entry.startedAt || entry.gate) state = "running";
+    else if (index === 0) state = "starting";
     console.log(`${index + 1}. ${state}: ${describe(entry)}${describePriority(entry)}`);
     if (entry.native) nativeRunStatus(entry.native);
   });

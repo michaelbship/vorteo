@@ -1,6 +1,7 @@
 import { isAccountOrderHoldError } from "./agent/account-order/hold-error.js";
 import { readProfileRouteFacts } from "./agent/account-order/profile-facts.js";
 import { parseGitHubRemoteUrl } from "@getpaseo/protocol/git-remote";
+import { daemonRunsNoChats } from "./execution-installation/network-mode.js";
 import {
   createDashboardCollector,
   summarizeDashboard,
@@ -256,6 +257,7 @@ import {
   startSystemProjectSeeding,
 } from "./system-project/ensure-system-project.js";
 import type { SystemEnvironment } from "./system-project/manifest.js";
+import { startBuildsAgent } from "./system-project/builds-agent.js";
 import { startOptimizerAgent } from "./system-project/optimizer-agent.js";
 import { WorkspaceReconciliationService } from "./workspace-reconciliation-service.js";
 import {
@@ -392,6 +394,7 @@ import { PluginService } from "./plugins/index.js";
 
 import { BuiltinPluginLoader } from "./plugins/builtin/index.js";
 import { ManagedPluginSources } from "./plugins/managed-source.js";
+import { assertRepositoryIsolationAtStartup } from "../utils/repository-isolation-startup.js";
 
 const MCP_DEBUG_BATCH_LIMIT = 10;
 // Startup waits at most this long to re-link services that survived the previous daemon.
@@ -873,8 +876,11 @@ export async function createPaseoDaemon(
   rootLogger: Logger,
   dependencies: PaseoDaemonDependencies = {},
 ): Promise<PaseoDaemon> {
+  // A malformed or contradictory repository isolation setting stops the daemon here.
+  const repositoryIsolation = assertRepositoryIsolationAtStartup();
   configureDaemonGitPolicy(config);
   const logger = rootLogger.child({ module: "bootstrap" });
+  logger.info(repositoryIsolation, "Repository isolation");
   const obsoleteTimelineDirectory = path.join(config.paseoHome, "agent-timelines");
   await rm(obsoleteTimelineDirectory, { recursive: true, force: true }).catch((error) => {
     logger.warn(
@@ -1488,6 +1494,8 @@ export async function createPaseoDaemon(
   });
   const initialAgentManagerState = providerSnapshotManager.getAgentManagerProviderState();
   const agentManager = new AgentManager({
+    // C1: the core's Host daemon (PASEO_NO_CHATS) keeps no provider client and refuses chats.
+    runsNoChats: daemonRunsNoChats(process.env),
     getSharedProviderConfig: () => daemonConfigStore.get(),
     isProviderOutOfUse: (provider) => providersOutOfUse().includes(provider),
     assertWorkspaceArchiveAllowed: assertArchiveAllowed,
@@ -2698,25 +2706,33 @@ export async function createPaseoDaemon(
     onWorkspacesChanged: (workspaceIds) => void emitWorkspaceUpdatesExternal(workspaceIds),
     logger,
   });
-  let optimizerAgent: { stop: () => void } | null = null;
-  const startOptimizerSeeding = (environment: SystemEnvironment) =>
-    startOptimizerAgent({
+  let systemAgents: { stop: () => void } | null = null;
+  const startSystemAgents = (environment: SystemEnvironment) => {
+    const shared = {
       paseoHome: config.paseoHome,
       environment,
       workspaceRegistry,
       agentStorage,
       providers: providerSnapshotManager,
-      readUsage: (options) => providerUsageService.listUsage(options),
+      readUsage: (options: { forceRefresh: boolean }) => providerUsageService.listUsage(options),
       getSettings: () => daemonConfigStore.get(),
       refreshSupport: () => daemonConfigStore.refreshPrimaryConnectionSupport(),
       // Any settings change, such as a newly connected account or a new default profile.
-      onSettingsChange: (handler) => daemonConfigStore.onChange(() => handler()),
+      onSettingsChange: (handler: () => void) => daemonConfigStore.onChange(() => handler()),
       createAgent,
-      schedules: scheduleService,
       logger,
-    });
-  const activateOptimizerAgent = (environment: SystemEnvironment): void => {
-    if (optimizerAgent === null) optimizerAgent = startOptimizerSeeding(environment);
+    };
+    const optimizer = startOptimizerAgent({ ...shared, schedules: scheduleService });
+    const builds = startBuildsAgent(shared);
+    return {
+      stop: () => {
+        optimizer.stop();
+        builds.stop();
+      },
+    };
+  };
+  const activateSystemAgents = (environment: SystemEnvironment): void => {
+    if (systemAgents === null) systemAgents = startSystemAgents(environment);
   };
   logger.info({ elapsed: elapsed() }, "Loading persisted agent registry");
   const measureInterval = createDashboardIntervalUsage();
@@ -3312,8 +3328,8 @@ export async function createPaseoDaemon(
       if (!dashboardStopRequested) dashboard.start();
       blockedTaskReviews.start();
       usageLimitResumes.start();
-      // After listening, so the first Optimizer agent never delays startup.
-      void systemSeeded.then(activateOptimizerAgent);
+      // After listening, so the first system agents never delay startup.
+      void systemSeeded.then(activateSystemAgents);
     } catch (error) {
       await dashboard.stop();
       checklistMonitoring = false;
@@ -3373,10 +3389,10 @@ export async function createPaseoDaemon(
     dashboardStopRequested = true;
     const dashboardStopped = dashboard.stop();
     const step = options.onStep ?? (() => {});
-    optimizerAgent?.stop();
+    systemAgents?.stop();
     projectFactoryService?.stop();
-    // A stopped daemon never starts it later, even if seeding settles now.
-    optimizerAgent = { stop: () => {} };
+    // A stopped daemon never starts them later, even if seeding settles now.
+    systemAgents = { stop: () => {} };
     checklistMonitoring = false;
     checklistWakes.stop();
     blockedTaskReviews.stop();

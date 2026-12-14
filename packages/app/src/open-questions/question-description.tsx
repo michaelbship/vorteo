@@ -3,14 +3,56 @@ import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { LinkedText } from "@/components/ui/linked-text";
 import { isNative, isWeb } from "@/constants/platform";
-import type { ForgeShorthand } from "@/git/forge-shorthand";
+import { ForgeShorthandValueProvider, type ForgeShorthand } from "@/git/forge-shorthand";
+import { MarkdownRenderer } from "@/components/markdown/renderer";
 import { formatQuestionDescriptionBlocks } from "./forge-references";
+import { hasMarkdownStructure, questionMarkdown } from "./question-markdown";
 
 /**
- * Renders a question's `why` description with clean paragraph spacing, structured bullet rows,
- * comfortable line height, and clickable inline URLs and GitHub PR/issue references.
+ * Renders a question's `why`. Text with any structure (line breaks, lists, emphasis, code,
+ * links) is Markdown, in the app's renderer at its compact muted size; a single unstructured
+ * paragraph keeps the earlier layout, split at sentence breaks when long. Both link URLs and
+ * forge references (#123, owner/repo#12) with the question's own shorthand.
  */
 export function QuestionDescription({
+  why,
+  shorthand,
+  testID,
+}: {
+  why: string;
+  shorthand?: ForgeShorthand | null;
+  testID?: string;
+}) {
+  if (hasMarkdownStructure(why)) {
+    return <MarkdownDescription why={why} shorthand={shorthand} testID={testID} />;
+  }
+  return <PlainDescription why={why} shorthand={shorthand} testID={testID} />;
+}
+
+function MarkdownDescription({
+  why,
+  shorthand,
+  testID,
+}: {
+  why: string;
+  shorthand?: ForgeShorthand | null;
+  testID?: string;
+}) {
+  const markdown = useMemo(() => questionMarkdown(why), [why]);
+  const body = <MarkdownRenderer text={markdown} compact muted />;
+  return (
+    <View testID={testID}>
+      {shorthand === undefined ? (
+        body
+      ) : (
+        <ForgeShorthandValueProvider value={shorthand}>{body}</ForgeShorthandValueProvider>
+      )}
+    </View>
+  );
+}
+
+/** The earlier layout: paragraphs, single-level bullets, a long paragraph split at sentences. */
+function PlainDescription({
   why,
   shorthand,
   testID,

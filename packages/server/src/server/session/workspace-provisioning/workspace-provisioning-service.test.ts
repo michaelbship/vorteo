@@ -1092,3 +1092,47 @@ test("metadata discovery keeps shared local workspaces stable and missing checko
     await actualGit.dispose();
   }
 }, 30_000);
+
+test("findOrCreateWorkspaceForDirectory ignores system-managed workspaces sharing source.checkout", async () => {
+  const sourceCheckout = path.join(tmpDir, "vorteo-source");
+  mkdirSync(sourceCheckout, { recursive: true });
+  gitRoots.add(sourceCheckout);
+  gitBranches.set(sourceCheckout, "main");
+
+  await projectRegistry.writeSystemProject({
+    projectId: "prj_system",
+    rootPath: sourceCheckout,
+    kind: "git",
+    displayName: "vorteo",
+    customName: "Vorteo System",
+    projectKey: "system:srv_test",
+    archivedAt: null,
+    createdAt: "2026-01-01T00:00:00.000Z",
+    updatedAt: "2026-01-01T00:00:00.000Z",
+    systemProject: { kind: "vorteo-system" },
+  });
+  await workspaceRegistry.writeSystemWorkspace({
+    ...createPersistedWorkspaceRecord({
+      workspaceId: "wks_builds",
+      projectId: "prj_system",
+      cwd: sourceCheckout,
+      kind: "directory",
+      displayName: "builds-runner",
+      title: "Vorteo :: Builds",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+    }),
+    systemMembership: { role: "builds-runner" },
+    standing: true,
+    protected: true,
+  });
+
+  const opened = await provisioning.findOrCreateWorkspaceForDirectory(sourceCheckout);
+  expect(opened.workspaceId).not.toBe("wks_builds");
+  expect(opened.systemMembership).toBeUndefined();
+  expect(opened.kind).toBe("local_checkout");
+  expect(await workspaceRegistry.get("wks_builds")).toMatchObject({
+    kind: "directory",
+    systemMembership: { role: "builds-runner" },
+  });
+});

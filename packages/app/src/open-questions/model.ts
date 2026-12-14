@@ -2,6 +2,7 @@ import {
   questionOptions,
   type AgentQuestion,
   type QuestionAnswerSource,
+  type QuestionOption,
 } from "@getpaseo/protocol/agent-questions";
 import type { Agent } from "@/stores/session-store";
 import type { TodoEntry } from "@/types/stream";
@@ -100,6 +101,21 @@ export function composeOptionAnswer(
         ? "recommended"
         : "option",
   };
+}
+
+const TRAILING_ELLIPSIS = /\s*(…|\.\.\.)$/;
+
+/** The answer's name without any ellipsis, for "Send Change" and "Note for Change". */
+export function answerName(option: Pick<QuestionOption, "label">): string {
+  return option.label.replace(TRAILING_ELLIPSIS, "") || option.label;
+}
+
+/**
+ * An answer that needs the owner's words ends in an ellipsis, the usual sign that more input
+ * follows. Any other answer loses an ellipsis the agent wrote, since it sends in one tap.
+ */
+export function optionButtonLabel(option: Pick<QuestionOption, "label" | "needsNote">): string {
+  return option.needsNote ? `${answerName(option)}…` : answerName(option);
 }
 
 export function composeTextAnswer(question: AgentQuestion, text: string): ComposedAnswer {

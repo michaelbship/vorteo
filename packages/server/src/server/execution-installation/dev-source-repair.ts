@@ -5,6 +5,7 @@ import path from "node:path";
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { SourceUpdateSchema } from "@getpaseo/protocol/execution-installation";
+import { gitProcessEnv } from "../../utils/git-process-env.js";
 
 const execute = promisify(execFile);
 const commit = SourceUpdateSchema.shape.sourceCommit;
@@ -64,12 +65,20 @@ export async function prepareDevRepairBundle(input: PreparationInput) {
         repository,
         ...args,
       ],
-      { env, cwd: temporary, timeout: 120_000, maxBuffer: 16 * 1024 * 1024 },
+      {
+        env: await gitProcessEnv({ cwd: temporary, env, locationArgs: ["--git-dir", repository] }),
+        cwd: temporary,
+        timeout: 120_000,
+        maxBuffer: 16 * 1024 * 1024,
+      },
     );
     return result.stdout.trim();
   }
   try {
-    await execute("git", ["init", "--bare", "--template=", repository], { env, timeout: 15_000 });
+    await execute("git", ["init", "--bare", "--template=", repository], {
+      env: await gitProcessEnv({ cwd: temporary, env }),
+      timeout: 15_000,
+    });
     await git("check-ref-format", snapshot.integrationRef);
     await git(
       "fetch",

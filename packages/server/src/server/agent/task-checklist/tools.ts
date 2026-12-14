@@ -58,14 +58,14 @@ const ChecklistWakeConditionToolSchema = z.preprocess(
       "github_required_checks",
     ]),
     at: z.string().optional().describe("ISO UTC deadline."),
-    owner: z.string().optional().describe("Repo owner."),
-    repository: z.string().optional().describe("Repo name."),
-    number: z.number().optional().describe("PR number."),
+    owner: z.string().optional(),
+    repository: z.string().optional(),
+    number: z.number().optional(),
     state: z.enum(["merged", "closed"]).optional().describe("PR target state."),
-    runId: z.number().optional().describe("Workflow run ID."),
-    attempt: z.number().optional().describe("Run attempt."),
+    runId: z.number().optional(),
+    attempt: z.number().optional(),
     headSha: z.string().optional().describe("Pinned PR head SHA."),
-    checks: z.array(z.string()).optional().describe("Required check names."),
+    checks: z.array(z.string()).optional(),
   }),
 );
 
@@ -79,21 +79,24 @@ const ChecklistCheckToolSchema = z
 const ChecklistMutationToolSchema = z
   .object({
     operation: z.enum(["create", "update", "delete", "reorder"]),
-    id: z.string().optional().describe("Task ID."),
-    text: z.string().optional().describe("Task title (create)."),
+    id: z.string().optional(),
+    text: z.string().optional(),
     status: z.enum(["pending", "in_progress", "review", "blocked", "completed"]).optional(),
     description: z.string().optional().describe("Criteria or blocker."),
-    activeForm: z.string().optional().describe("Active label."),
+    activeForm: z.string().optional(),
     owner: z.string().optional().describe("Owner ('' clears)."),
-    blockedBy: z.array(z.string()).optional().describe("Prerequisite IDs."),
-    addBlocks: z.array(z.string()).optional().describe("Add dependent IDs."),
-    addBlockedBy: z.array(z.string()).optional().describe("Add prerequisite IDs."),
-    metadata: z.record(z.string(), z.unknown()).optional().describe("Metadata (<=8 KiB)."),
+    blockedBy: z.array(z.string()).optional().describe("Replace prerequisites."),
+    addBlocks: z.array(z.string()).optional().describe("Add dependents."),
+    addBlockedBy: z.array(z.string()).optional().describe("Add prerequisites."),
+    metadata: z
+      .record(z.string(), z.unknown())
+      .optional()
+      .describe("Merge by key. Null deletes. Limit 8 KiB."),
     progress: z.number().nullable().optional().describe("0-100 or null."),
     checks: z.array(ChecklistCheckToolSchema).optional().describe("Up to 20 checks."),
     wakeCondition: ChecklistWakeConditionToolSchema.nullable()
       .optional()
-      .describe("Blocked wake condition or null."),
+      .describe("Null clears the wake condition."),
     expectedTask: z
       .record(z.string(), z.unknown())
       .optional()
@@ -113,7 +116,7 @@ const UpdateChecklistToolSchema = z
         z.array(z.record(z.string(), z.unknown())).min(1).max(MAX_CHECKLIST_BATCH).optional(),
       )
       .optional()
-      .describe("Ordered all-or-nothing batch (1-20), same shape as mutation."),
+      .describe("Atomic batch of 1-20 items shaped like mutation."),
   })
   .strict();
 
@@ -225,7 +228,7 @@ export function createChecklistTools(
       name: "get_checklist",
       title: "Read your thread checklist",
       description:
-        "Read this thread's persistent checklist (Vorteo and native provider tasks). Omit id for compact summaries without metadata; pass id for full details (Vorteo ID wins unless source=provider). owner is an assignment label, not authority.",
+        "List this thread's tasks or get one by ID. Vorteo IDs take precedence unless source=provider.",
       inputSchema: ReadChecklistSchema,
       handler: async (input) => {
         if (!callerAgentId?.trim()) {
@@ -254,7 +257,7 @@ export function createChecklistTools(
       name: "update_checklist",
       title: "Update your thread checklist",
       description:
-        "Create, update, delete, or reorder persistent Vorteo tasks in this thread. Pass mutation or mutations (1-20 all-or-nothing; give creates an id to reference later in the batch). blockedBy replaces prerequisites; addBlockedBy/addBlocks add edges. metadata merges by key (null deletes). checks drive progress and block completion until all done. Edit provider-owned tasks via their native tool; updates grant no authority.",
+        "Edit or reorder Vorteo tasks in this thread. Use native tools for provider tasks. Give new tasks IDs to reference them later in a batch.",
       inputSchema: UpdateChecklistToolSchema,
       handler: async (input) => {
         if (!callerAgentId?.trim()) {

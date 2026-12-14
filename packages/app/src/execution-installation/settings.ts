@@ -1,12 +1,13 @@
 import { useOwnerAccess } from "./owner-access";
 import { useCallback, useEffect } from "react";
-import { useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { useQueryClient, type Query, type QueryClient } from "@tanstack/react-query";
 import {
   InstallationSettingsSnapshotSchema,
   type InstallationSettingsSnapshot,
   type InstallationSettingsUpdate,
 } from "@getpaseo/protocol/installation-settings";
 import { useFetchQuery } from "@/data/query";
+import { pollingInterval } from "@/runtime/polling";
 import { readExecutionInstallation } from "./policy";
 import { OwnerAccessExpired } from "./client";
 import { PrimaryConnectionUnavailableError } from "./primary-connection-error";
@@ -141,8 +142,19 @@ export function useInstallationSettings(enabled = true) {
       return cached && cached.revision > snapshot.revision ? cached : snapshot;
     },
     enabled: enabled && installation !== null && owner.status === "unlocked",
-    refetchInterval: (current) =>
-      isInstallationSettingsSyncPending(current.state.data) ? 5_000 : 60_000,
+    refetchInterval: pollingInterval(
+      (
+        current: Query<
+          InstallationSettingsSnapshot,
+          Error,
+          InstallationSettingsSnapshot,
+          readonly unknown[]
+        >,
+      ) => ({
+        activeMs: isInstallationSettingsSyncPending(current.state.data) ? 5_000 : 60_000,
+        idleMs: 60_000,
+      }),
+    ),
     retry: false,
     dataShape: "value",
     staleTimeMs: 5000,
