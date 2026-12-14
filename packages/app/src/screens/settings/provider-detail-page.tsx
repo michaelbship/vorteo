@@ -73,6 +73,8 @@ import {
 import type { ProviderSecretsStatus } from "@getpaseo/protocol/provider-secrets";
 import { SettingsInput } from "@/components/settings";
 import { settingsStyles } from "@/styles/settings";
+import { AccountOrderSettings } from "./account-order-settings";
+import { inSettingsOrder } from "./account-order-model";
 import { hoverStyle } from "@/styles/hover";
 import { isWeb } from "@/constants/platform";
 import type { Theme } from "@/styles/theme";
@@ -212,7 +214,7 @@ export function ProviderDetail({ providerType }: { providerType: string }) {
   const detection = useProviderDetection(environments);
   const family = useMemo(
     () =>
-      groupInstallationProviders(definitions ?? [], "active", detection).find(
+      groupInstallationProviders(inSettingsOrder(definitions ?? []), "active", detection).find(
         (entry) => entry.id === providerType,
       ),
     [definitions, providerType, detection],
@@ -426,6 +428,13 @@ function ConnectionsSection({
           </View>
         </AdaptiveModalSheet>
       ) : null}
+      <AccountOrderSettings
+        family={family}
+        snapshot={snapshot}
+        hostId={environments.find((environment) => environment.kind === "host")?.serverId ?? null}
+        busy={busy}
+        save={save}
+      />
       <AddConnectionSheet visible={adding} environments={environments} onClose={closeAdd} />
       {currentDetails ? (
         <EnvironmentAccessSheet
@@ -1443,7 +1452,14 @@ function ProviderProfiles({
       },
     ]).get(providerType) ?? (hostId ? { serverId: hostId, provider: providerType } : null);
   if (!target) return null;
-  return <SharedProviderSection serverId={target.serverId} provider={target.provider} embedded />;
+  return (
+    <SharedProviderSection
+      serverId={target.serverId}
+      provider={target.provider}
+      listProviderType={providerType}
+      embedded
+    />
+  );
 }
 
 function RemoveProviderRow({
@@ -1469,7 +1485,7 @@ function RemoveProviderRow({
       expectedRevision: snapshot.revision,
       settings: {
         providerDefinitions: snapshot.settings.providerDefinitions?.map((entry) =>
-          entry.providerType === family.id
+          entry.providerType === family.id && entry.accountSetup?.provider !== "gateway"
             ? {
                 ...entry,
                 removed: true,

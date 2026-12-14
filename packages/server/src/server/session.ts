@@ -1,3 +1,4 @@
+import { answerGatewayTest } from "./gateway/gateway-test.js";
 import { readDashboardHistory } from "./dashboard-history.js";
 import type { ExecutionNodeRegistry } from "./nodes/registry.js";
 import { ExecutionNodeSession } from "./nodes/session.js";
@@ -53,6 +54,7 @@ import { setAgentGoalWithContext } from "./agent/agent-goal.js";
 import {
   createCodexAccount,
   createClaudeAccount,
+  createGatewayAccount,
   upgradeClaudeAccount,
 } from "../services/provider-login/create-account.js";
 import type { ProviderLoginService } from "../services/provider-login/service.js";
@@ -398,6 +400,8 @@ import type { ForgeService } from "../services/forge-service.js";
 import type { ProviderUsageService } from "../services/quota-fetcher/service.js";
 import type { ProviderQuotaObservationService } from "../services/quota-fetcher/governor-service.js";
 import type { ProviderResetService } from "../services/quota-fetcher/reset-service.js";
+import type { AccountOrderStatus } from "@getpaseo/protocol/account-order";
+import type { ReadProfileRouteFacts } from "./agent/create-agent/profile-route-launch.js";
 import {
   activeWorkspaceRecords,
   resolveWorkspaceRootAgent,
@@ -820,6 +824,10 @@ export interface SessionOptions {
   providerQuotaObservationService?: Pick<ProviderQuotaObservationService, "read">;
   providerResetService?: ProviderResetService;
   providerLoginService?: ProviderLoginService;
+  /** What the move rule sees for each row of the order; absent on daemons that do not report it. */
+  readAccountOrderStatus?: (model?: string) => Promise<AccountOrderStatus>;
+  /** Facts for routing the profile of a new thread the owner starts from the app. */
+  readProfileRouteFacts?: ReadProfileRouteFacts;
   hubExecutionAgents?: HubExecutionAgents;
   hubRelationships?: HubRelationshipManagement;
   servicePrincipals?: ServicePrincipalManagement;
@@ -1037,6 +1045,7 @@ export class Session {
   private readonly authorization: SessionAuthorization;
   private readonly ownerEvidence: TaskOwnerEvidenceStore;
   private readonly principalId: string | null | undefined;
+  private readonly readProfileRouteFacts: ReadProfileRouteFacts | undefined;
   /** How each socket's own transport admission authenticated it; never request data. */
   private readonly sourceCredentials = new WeakMap<object, SessionCredentialKind | null>();
   private readonly clientType: SessionOptions["clientType"];
@@ -1216,6 +1225,7 @@ export class Session {
       providerQuotaObservationService,
       providerResetService,
       providerLoginService,
+      readAccountOrderStatus,
       serviceProxy,
       scriptRuntimeStore,
       workspaceSetupObservation,
@@ -1245,6 +1255,7 @@ export class Session {
     this.servicePrincipals = options.servicePrincipals ?? null;
     this.principalLabel = options.principalLabel;
     this.principalId = options.principalId;
+    this.readProfileRouteFacts = options.readProfileRouteFacts;
     this.clientType = options.clientType;
     this.ownerEvidence = new TaskOwnerEvidenceStore(paseoHome);
 
@@ -1446,6 +1457,7 @@ export class Session {
       emit: (msg) => this.emit(msg),
       runtime: pluginRuntime,
       logger: this.sessionLogger,
+      readAccountOrderStatus,
     });
     this.speechModelsSession = new SpeechModelsSession({
       emit: (msg) => this.emit(msg),
@@ -2744,6 +2756,23 @@ export class Session {
     return this.principalId ?? "owner";
   }
 
+  private isOwnerAccountOrderSend(): boolean {
+    return isOwnerAppClient(this.clientType) && !this.isServicePrincipal();
+  }
+
+  /**
+   * Only a new thread the owner starts from the app follows its profile's route; a request from
+   * an agent (local caller or delegated from another daemon), a CLI or a service keeps the
+   * account it names. Same test as the owner's account-order send.
+   */
+  // KNOWN-LIMITATION(profile-route-cli-unrouted): a create request from the command-line client
+  // keeps the account it names and is not routed by the profile; accepted because the CLI names
+  // its account explicitly, the way an owner's pick does; to close: let the CLI ask for routing
+  // (for example an --account-order flag that sends no account).
+  private isOwnerAppNewThread(msg: CreateAgentRequestMessage): boolean {
+    return !msg.callerAgentId && !msg.origin && this.isOwnerAccountOrderSend();
+  }
+
   private isServicePrincipal(): boolean {
     return this.principalId?.startsWith("service:") === true;
   }
@@ -3904,6 +3933,20 @@ export class Session {
           });
         });
       }
+      case "provider.gateway.create_account.request":
+        return createGatewayAccount({
+          paseoHome: this.paseoHome,
+          store: this.daemonConfigStore,
+          creationId: msg.creationId,
+          name: msg.name,
+          address: msg.address,
+          ...(msg.plainHttp ? { plainHttp: true } : {}),
+        }).then((account) =>
+          this.emit({
+            type: "provider.gateway.create_account.response",
+            payload: { requestId: msg.requestId, ...account },
+          }),
+        );
       case "provider.claude.upgrade_account.request":
         return upgradeClaudeAccount({
           paseoHome: this.paseoHome,
@@ -4269,6 +4312,8 @@ export class Session {
         return this.providerCatalogSession.handleProviderQuotaObservationRequest(msg);
       case "usage.list_reports.request":
         return this.usageSession.handleListReports(msg);
+      case "usage.account_order.status.request":
+        return this.usageSession.handleAccountOrderStatus(msg);
       default:
         return this.dispatchProviderAccountMessage(msg);
     }
@@ -4285,6 +4330,18 @@ export class Session {
       case "provider.reset.prepare.request":
       case "provider.reset.confirm.request":
         return this.providerCatalogSession.handleProviderResetRequest(msg);
+      case "provider.gateway.test.request":
+        return answerGatewayTest(msg).then((response) => {
+          // A confirmed owner Test reopens a cached rejection of the same key.
+          if (response.payload.outcome === "ok")
+            this.providerSnapshotManager.gatewayKeyAccepted({
+              key: msg.key,
+              address: msg.address,
+              plainHttp: msg.plainHttp === true,
+            });
+          this.emit(response);
+          return undefined;
+        });
       default:
         return undefined;
     }
@@ -5904,6 +5961,7 @@ export class Session {
         prompt,
         messageId,
         runOptions,
+        applyAccountOrder: this.isOwnerAccountOrderSend(),
         // A typed or spoken message from the human answers any permission the
         // agent is blocked on.
         clearPendingPermissions: true,
@@ -6548,9 +6606,11 @@ export class Session {
           getSharedProviderConfig: () => this.daemonConfigStore.get(),
           validateSharedConfiguration: (selection) =>
             this.providerSnapshotManager.validateAgentConfiguration(selection),
+          readProfileRouteFacts: this.readProfileRouteFacts,
         },
         {
           kind: "session",
+          routeProfile: this.isOwnerAppNewThread(msg),
           onAgentReady: async (agent) => {
             createdAgentId = agent.id;
             await onAgentReady?.(await this.buildAgentPayload(agent));
@@ -11915,10 +11975,13 @@ export class Session {
           activeTurnBehavior: msg.activeTurnBehavior ?? "interrupt",
           runOptions: msg.origin ? { origin: msg.origin } : undefined,
           sessionMode: msg.sessionMode,
+          applyAccountOrder: !msg.origin && this.isOwnerAccountOrderSend(),
           // A service message must not answer the owner's pending approvals for them.
           clearPendingPermissions: !this.isServicePrincipal(),
           logger: this.sessionLogger,
         });
+        // The owner's account order held the send: it waits in the thread's queue.
+        if (result.disposition === "queued") deliveryStatus = "queued";
         if (result.disposition === "turn_started") {
           await waitForAgentRunStartWithTimeout(
             this.agentManager,

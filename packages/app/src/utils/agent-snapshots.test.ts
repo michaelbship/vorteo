@@ -55,6 +55,19 @@ describe("normalizeAgentSnapshot", () => {
     expect("hosted" in projectAgentSnapshot(local)).toBe(false);
   });
 
+  it("round-trips defaultModelId through the snapshot boundary and omits it when absent", () => {
+    const withDefault = normalizeAgentSnapshot(
+      { ...createSnapshot({ model: "gpt-5.2" }), defaultModelId: "gpt-5.2" },
+      "server-1",
+    );
+    expect(withDefault.defaultModelId).toBe("gpt-5.2");
+    expect(projectAgentSnapshot(withDefault).defaultModelId).toBe("gpt-5.2");
+
+    const withoutDefault = normalizeAgentSnapshot(createSnapshot({ model: "gpt-5.2" }), "server-1");
+    expect(withoutDefault.defaultModelId).toBeUndefined();
+    expect("defaultModelId" in projectAgentSnapshot(withoutDefault)).toBe(false);
+  });
+
   it("round-trips identified active turns through the canonical snapshot boundary", () => {
     const snapshot = createSnapshot({
       status: "running",

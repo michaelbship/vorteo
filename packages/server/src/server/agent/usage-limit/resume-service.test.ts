@@ -9,6 +9,7 @@ import { usageForClaudeRetry } from "../account-pool/model-windows.js";
 import { reopenWorkerAfterUsageLimit } from "./worker-recovery.js";
 import {
   CONTINUED_FROM_LABEL,
+  USAGE_LIMIT_ORDER_CONTINUATION_TEXT,
   readingFromProviderUsage,
   usageLimitContinuationText,
   UsageLimitResumeService,
@@ -199,10 +200,13 @@ function harness(
     pausedQueues?: string[];
     onProviderRecovered?: (provider: string, model?: string) => void;
     recheckWaitingQueues?: () => Promise<void>;
+    /** Threads the owner's account order can move; omitted, the manager cannot move threads. */
+    movable?: string[];
   } = {},
 ) {
   let now = T0;
   const released: Array<{ id: string; text: string }> = [];
+  const moved: Array<{ id: string; text: string }> = [];
   const readings: string[] = [];
   const readingCalls: Array<{ provider: string; model?: string }> = [];
   const byId = new Map(records.map((entry) => [entry.id, entry]));
@@ -223,6 +227,17 @@ function harness(
       resolveProviderType: (provider) =>
         provider.startsWith("claude-account") ? "claude" : provider,
       updateUsageLimitHold: update,
+      ...(options.movable
+        ? {
+            continueUsageLimitOnNextAccount: async (id: string, text: string) => {
+              if (!options.movable?.includes(id)) return false;
+              moved.push({ id, text });
+              // The switch clears the hold, as the real profile switch does.
+              await update(id, () => null);
+              return true;
+            },
+          }
+        : {}),
       resumeAfterUsageLimit: async (id, { text }) => {
         if (options.pausedQueues?.includes(id)) return false;
         released.push({ id, text });
@@ -252,6 +267,7 @@ function harness(
   return {
     service,
     released,
+    moved,
     readings,
     readingCalls,
     byId,
@@ -464,6 +480,46 @@ describe("UsageLimitResumeService", () => {
     const empty = harness([], { recheckWaitingQueues });
     await empty.service.tick();
     expect(recheckWaitingQueues).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("UsageLimitResumeService account-order moves", () => {
+  it("continues a movable thread once on its next account without waiting for the reset", async () => {
+    const h = harness([record("movable", hold())], { movable: ["movable"] });
+
+    h.at(T0 + MINUTE);
+    await h.service.tick();
+    await h.service.tick();
+    h.at(T0 + 62 * MINUTE);
+    await h.service.tick();
+
+    expect(h.moved).toEqual([{ id: "movable", text: USAGE_LIMIT_ORDER_CONTINUATION_TEXT }]);
+    // Queued before the switch, it may run on either account, so it claims neither a move nor a
+    // reset.
+    expect(USAGE_LIMIT_ORDER_CONTINUATION_TEXT).not.toMatch(/moved|reset/i);
+    expect(h.released).toEqual([]);
+    expect(h.byId.get("movable")?.config?.usageLimitHold).toBeUndefined();
+  });
+
+  it("keeps the reset-time continuation for a thread the order cannot move", async () => {
+    const h = harness([record("staying", hold())], { movable: [] });
+
+    h.at(T0 + MINUTE);
+    await h.service.tick();
+    expect(h.released).toEqual([]);
+
+    h.at(T0 + 62 * MINUTE);
+    await h.service.tick();
+    expect(h.moved).toEqual([]);
+    expect(h.released.map(({ id }) => id)).toEqual(["staying"]);
+  });
+
+  it("leaves a thread alone when its account's automatic resume is off", async () => {
+    const h = harness([record("manual", hold())], { movable: ["manual"], autoResume: false });
+
+    h.at(T0 + MINUTE);
+    await h.service.tick();
+    expect(h.moved).toEqual([]);
   });
 });
 

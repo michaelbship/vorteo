@@ -302,8 +302,6 @@ export const SETTINGS_PANES: readonly SettingsPaneDefinition[] = [
     label: "Profiles",
     legacySlugs: ["accounts.profiles", "profiles"],
     requiresHost: true,
-    // Each provider's details show its profiles when an installation exists.
-    withoutInstallation: true,
   },
   {
     id: "accounts.usage",
@@ -666,18 +664,22 @@ export const SETTINGS_ENTRIES: readonly SettingsEntryDefinition[] = [
     keywords: ["reorder", "drag", "priority"],
     scope: installation,
   },
-  {
-    id: "accounts.profiles.default",
-    pane: "workspaces.newWorkspace",
-    label: "Default profile",
-    keywords: ["preset", "default configuration"],
-    scope: installation,
-  },
+  // No "Default profile" here: it led to the per-account default profiles in New workspace.
   {
     id: "accounts.profiles.list",
     pane: "accounts.profiles",
     label: "Profiles",
-    keywords: ["presets", "workflows", "model", "reasoning", "instructions", "workers"],
+    keywords: [
+      "presets",
+      "workflows",
+      "model",
+      "models",
+      "fallback",
+      "order",
+      "reasoning",
+      "instructions",
+      "workers",
+    ],
     scope: installation,
   },
   {
@@ -686,6 +688,9 @@ export const SETTINGS_ENTRIES: readonly SettingsEntryDefinition[] = [
     label: "Edit defaults",
     keywords: ["provider defaults", "launch defaults", "model picker"],
     scope: installation,
+    // On an installation these rows are in each provider's Model defaults (Settings › Providers);
+    // the Profiles pane there is the shared list, which has no such rows.
+    withoutInstallation: true,
   },
   {
     id: "accounts.profiles.olderCopies",
@@ -693,6 +698,9 @@ export const SETTINGS_ENTRIES: readonly SettingsEntryDefinition[] = [
     label: "Older copies",
     keywords: ["duplicate profiles", "legacy profiles", "migrated profiles"],
     scope: installation,
+    // On an installation these rows are in each provider's Model defaults (Settings › Providers);
+    // the Profiles pane there is the shared list, which has no such rows.
+    withoutInstallation: true,
   },
   {
     id: "accounts.profiles.preferredModels",
@@ -700,6 +708,9 @@ export const SETTINGS_ENTRIES: readonly SettingsEntryDefinition[] = [
     label: "Preferred models and reasoning",
     keywords: ["model picker", "favorites"],
     scope: installation,
+    // On an installation these rows are in each provider's Model defaults (Settings › Providers);
+    // the Profiles pane there is the shared list, which has no such rows.
+    withoutInstallation: true,
   },
   {
     id: "accounts.profiles.preferredReasoning",
@@ -707,6 +718,9 @@ export const SETTINGS_ENTRIES: readonly SettingsEntryDefinition[] = [
     label: "Preferred reasoning",
     keywords: ["thinking", "effort"],
     scope: installation,
+    // On an installation these rows are in each provider's Model defaults (Settings › Providers);
+    // the Profiles pane there is the shared list, which has no such rows.
+    withoutInstallation: true,
   },
   {
     id: "accounts.usage.plan",
@@ -1023,12 +1037,13 @@ export const SETTINGS_ENTRIES: readonly SettingsEntryDefinition[] = [
     keywords: ["new workspace", "host", "where new chats run"],
     scope: installation,
   },
+  // No "Default account": a workspace default account is no longer offered.
   {
-    id: "workspaces.newWorkspace.account",
+    id: "workspaces.newWorkspace.newThreadProvider",
     pane: "workspaces.newWorkspace",
-    label: "Default account",
-    keywords: ["new chat", "provider", "claude", "codex"],
-    scope: installation,
+    label: "New threads open on",
+    keywords: ["new chat", "last used", "subscription", "gateway", "account"],
+    scope: device,
   },
   {
     id: "workspaces.newWorkspace.relatedSuggestions",
@@ -1037,13 +1052,7 @@ export const SETTINGS_ENTRIES: readonly SettingsEntryDefinition[] = [
     keywords: ["duplicate", "related", "new chat", "same subject", "merge"],
     scope: installation,
   },
-  {
-    id: "workspaces.newWorkspace.profile",
-    pane: "workspaces.newWorkspace",
-    label: "Default profile",
-    keywords: ["new chat", "preset", "model"],
-    scope: installation,
-  },
+  // No per-account "Default profile" rows.
   {
     id: "workspaces.projects.list",
     pane: "workspaces.projects",

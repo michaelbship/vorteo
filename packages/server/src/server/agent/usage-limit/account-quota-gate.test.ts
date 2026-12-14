@@ -444,4 +444,72 @@ describe("AccountQuotaGate", () => {
     await gate.recheckWaitingAgents();
     expect(readCachedUsage).toHaveBeenCalledWith({ forceRefresh: true });
   });
+
+  it("wakes a queue held on an exhausted account when the account order has a move for it", async () => {
+    const now = T0;
+    const resetAt = new Date(T0 + 5 * 60 * MINUTE).toISOString();
+    const woken: string[] = [];
+    const recovered: string[] = [];
+    const gate = new AccountQuotaGate({
+      // Home stays out; only another account in the order has recovered.
+      readCachedUsage: async () => ({
+        fetchedAt: new Date(now).toISOString(),
+        providers: [
+          makeUsage("claude-home", [
+            { id: "weekly", label: "Weekly", remainingPct: 0, usedPct: 100, resetsAt: resetAt },
+          ]),
+        ],
+      }),
+      readHeldThreads: async () => [],
+      resolveProviderType: () => "claude",
+      onQueueWake: (agentId) => woken.push(agentId),
+      onProviderRecovered: (provider) => recovered.push(provider),
+      now: () => now,
+    });
+    const movable = new Set<string>();
+    gate.setAccountOrderMoveCheck(async (agentId) => movable.has(agentId));
+    gate.registerWaitingAgent("thread-1", "claude-home", "claude-opus-4-6", resetAt);
+
+    await gate.recheckWaitingAgents();
+    expect(woken).toEqual([]);
+
+    // Studio recovers first: the order now has a move for the thread, so its queue wakes and
+    // delivery moves it. Home itself has not recovered, so nothing reports that it did.
+    movable.add("thread-1");
+    await gate.recheckWaitingAgents();
+    expect(woken).toEqual(["thread-1"]);
+    expect(recovered).toEqual([]);
+  });
+
+  it("wakes a queue the account order holds only once the order admits its turn, not on quota", async () => {
+    const now = T0;
+    const woken: string[] = [];
+    const gate = new AccountQuotaGate({
+      // Studio has plenty of quota; the order holds the thread because Studio would bill.
+      readCachedUsage: async () => ({
+        fetchedAt: new Date(now).toISOString(),
+        providers: [
+          makeUsage("claude-studio", [
+            { id: "weekly", label: "Weekly", remainingPct: 70, usedPct: 30, resetsAt: null },
+          ]),
+        ],
+      }),
+      readHeldThreads: async () => [],
+      resolveProviderType: () => "claude",
+      onQueueWake: (agentId) => woken.push(agentId),
+      now: () => now,
+    });
+    let admits = false;
+    gate.setAccountOrderAdmissionCheck(async () => admits);
+    gate.registerWaitingAgent("thread-1", "claude-studio", "claude-opus-4-6", undefined, {
+      accountOrder: true,
+    });
+
+    await gate.recheckWaitingAgents();
+    expect(woken).toEqual([]);
+
+    admits = true;
+    await gate.recheckWaitingAgents();
+    expect(woken).toEqual(["thread-1"]);
+  });
 });

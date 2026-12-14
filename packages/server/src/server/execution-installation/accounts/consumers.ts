@@ -1,6 +1,7 @@
 import type { Express } from "express";
 import type { Logger } from "pino";
 import type { DaemonConfigStore } from "../../daemon-config-store.js";
+import type { HostKeyStore } from "../../host-keys/host-key-store.js";
 import { mountClaudeOAuthConsumer } from "./claude-oauth-consumer.js";
 import { mountClaudeSetupConsumer } from "./claude-setup-consumer.js";
 import { mountCodexSignInConsumer } from "./codex-signin-consumer.js";
@@ -10,8 +11,11 @@ import { mountProviderSecretsConsumer } from "./provider-secrets-consumer.js";
 export interface InstallationAccountConsumerOptions {
   paseoHome: string;
   store: DaemonConfigStore;
+  hostKeys: HostKeyStore;
   /** Called with the provider whose installation account credentials changed. */
   onApplied(providerId: string): void;
+  /** Called after a gateway key was delivered to this daemon, even an unchanged one. */
+  onGatewayKeyDelivered?(providerId: string): void;
   /**
    * `busy` while a session on this provider starts or runs a turn, `loaded` while one is idle.
    * Called only for requests after startup.

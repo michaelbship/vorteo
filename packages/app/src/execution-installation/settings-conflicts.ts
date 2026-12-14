@@ -33,6 +33,8 @@ const FIELD_LABELS: Record<InstallationSettingsField, string> = {
   projectPolicies: "Project policies",
   primaryConnection: "Primary connection",
   timeZone: "Time zone",
+  accountOrderMoves: "Move in order",
+  paidUsage: "When a plan runs out",
 };
 
 export function conflictFieldLabel(field: InstallationSettingsField): string {

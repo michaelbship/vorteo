@@ -97,7 +97,9 @@ export interface ProfileSwitchOptions {
   expectedQuotaModel?: string;
   /** Instructions retained ahead of the carried context, such as a daemon role charter. */
   standingInstructions?: string;
-  actor?: { kind: "agent" | "principal"; id: string; label?: string };
+  actor?: { kind: "agent" | "principal" | "daemon"; id: string; label?: string };
+  /** Presence marks an account-order switch and records the first safe return. */
+  accountOrderReturnAfter?: string | null;
   includeResult?: boolean;
   validateScope?: AgentProfileSwitchInput["validateScope"];
   /** A worker recovery keeps the source tool restrictions and rejects an active reserve. */
@@ -295,6 +297,24 @@ function captureSwitchSource(
   return { live, expectedSource, sourceConfig, sourceResult };
 }
 
+/** Archived and Vorteo-managed threads never switch accounts. */
+function assertSwitchableRecord(record: StoredAgentRecord): void {
+  if (record.archivedAt)
+    throw new ProfileSwitchError("Restore this thread before switching accounts.", "archived");
+  if (record.internal || record.config?.controllerExecutionId)
+    throw new ProfileSwitchError(
+      "This thread is managed by Vorteo and cannot switch accounts.",
+      "managed",
+    );
+}
+
+/** An account-order move is automatic; any other switch keeps the requested reason. */
+function switchReason(target: ProfileSwitchTarget, options: ProfileSwitchOptions) {
+  return options.accountOrderReturnAfter !== undefined
+    ? ("auto" as const)
+    : (target.reason ?? ("manual" as const));
+}
+
 async function prepareCommand(
   dependencies: ProfileSwitchDependencies,
   target: ProfileSwitchTarget,
@@ -315,13 +335,7 @@ async function prepareCommand(
     preserveSource,
   );
   captureSource(sourceResult);
-  if (record.archivedAt)
-    throw new ProfileSwitchError("Restore this thread before switching accounts.", "archived");
-  if (record.internal || record.config?.controllerExecutionId)
-    throw new ProfileSwitchError(
-      "This thread is managed by Vorteo and cannot switch accounts.",
-      "managed",
-    );
+  assertSwitchableRecord(record);
   if (target.dryRun) {
     await agentManager.previewAgentProfile(target.agentId, {
       expectedSource,
@@ -383,7 +397,8 @@ async function prepareCommand(
     storedSource,
     config,
     targetModels,
-    reason: target.reason ?? ("manual" as const),
+    reason: switchReason(target, options),
+    accountOrderReturnAfter: options.accountOrderReturnAfter,
     carriedContextChars: 0,
     recordedContextOnly,
     expectedSwitchId: target.expectedSwitchId,
@@ -455,6 +470,7 @@ async function resolveCommandTarget(input: {
     const systemPrompt = workerStandingInstructions(source.systemPrompt);
     return { ...source, ...preservedSettings, model: sourceModel, systemPrompt };
   }
+  const preserveProfile = options.workerRecovery || options.accountOrderReturnAfter !== undefined;
   return resolveProfileSwitchConfig(
     dependencies,
     switchTargetConfig(target, source, options),
@@ -463,7 +479,7 @@ async function resolveCommandTarget(input: {
           sourceProvider: source.provider,
           sourceModel,
           settings: preservedSettings,
-          frozenWorker: options.workerRecovery ? source.profileLaunch : undefined,
+          frozenWorker: preserveProfile ? source.profileLaunch : undefined,
         }
       : undefined,
   );
@@ -474,17 +490,16 @@ function switchTargetConfig(
   source: AgentSessionConfig,
   options: ProfileSwitchOptions,
 ): AgentSessionConfig {
+  const keepRestrictions = options.workerRecovery || options.accountOrderReturnAfter !== undefined;
   return {
     provider: target.provider,
     cwd: source.cwd,
     title: source.title,
     mcpServers: source.mcpServers,
-    systemPrompt: options.workerRecovery
+    systemPrompt: keepRestrictions
       ? workerStandingInstructions(source.systemPrompt)
       : options.standingInstructions,
-    ...(options.workerRecovery
-      ? { toolAccess: source.toolAccess, toolPolicy: source.toolPolicy }
-      : {}),
+    ...(keepRestrictions ? { toolAccess: source.toolAccess, toolPolicy: source.toolPolicy } : {}),
     ...(target.profileId ? { profileId: target.profileId } : {}),
     ...(target.model ? { model: target.model } : {}),
     ...(target.thinkingOptionId ? { thinkingOptionId: target.thinkingOptionId } : {}),
@@ -495,6 +510,7 @@ function describeActor(
   dependencies: ProfileSwitchDependencies,
   actor: NonNullable<ProfileSwitchOptions["actor"]>,
 ): string {
+  if (actor.kind === "daemon") return "Vorteo";
   if (actor.kind === "agent") {
     const title = dependencies.agentManager.getAgent(actor.id)?.config.title;
     return title ? `Thread “${title}”` : "The requesting thread";

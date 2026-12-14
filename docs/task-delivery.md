@@ -123,7 +123,7 @@ The branch is kept by default, so recovery branches and preservation holds survi
 
 **Why merge commits.** An installation installs its own commit before it is pushed. A merge commit keeps that exact commit in `main`, so ancestry proves the installed source is published; squash or rebase would not. The merge queue tests a merge group of `main` and the queued pull requests, then fast-forwards `main`, so a branch never needs `main` merged in just because `main` moved. Only release preparation changes the version, so two concurrent preparations conflict at the top of the changelog; change fragments are separate files, so clean merges keep them all.
 
-Required checks are a floor. They never replace the build role's integration and release checks, independent review, rollback plans or installation acceptance, and a merge is not an installation.
+Required checks are a floor. They never replace the build role's integration and release checks, independent review, rollback plans or installation acceptance, and a merge is not an installation. A rollback plan that installs an older daemon names its preparation; for model gateway accounts that is removing them first (see [removal and rollback](execution-installation.md#removal-and-rollback)).
 
 ### Delivery order
 

@@ -57,6 +57,16 @@ import {
 import { ScheduleStore } from "./store.js";
 
 import { QuotaSchedulePreflight } from "./quota-preflight.js";
+import { MutableDaemonConfigSchema } from "@getpaseo/protocol/messages";
+import type { ProviderUsageListResult } from "../../services/quota-fetcher/service.js";
+import {
+  accountOrderReservationHold,
+  liveView,
+  storedView,
+  type AccountOrderTurnOptions,
+} from "../agent/account-order/owner-send.js";
+import { createSharedAccountOrder } from "../agent/account-order/shared-order.js";
+import { getClaudeManifestModels } from "../agent/providers/claude/model-manifest.js";
 
 import type { ScheduleExecutionResult, StoredSchedule } from "@getpaseo/protocol/schedule/types";
 
@@ -4776,5 +4786,147 @@ describe("ScheduleService", () => {
       newAgentConfig: { model: "gemini-2.5-pro" },
     });
     expect(updated.quotaState).toBeUndefined();
+  });
+
+  test("holds a due schedule while the owner's account order holds its thread even when unloaded, using up nothing, then runs it once the order admits", async () => {
+    vi.restoreAllMocks();
+    const mgr = new AgentManager({ logger: createTestLogger() });
+    const model = getClaudeManifestModels()[0]!.id;
+    const targetAgentId = "11111111-1111-4111-8111-111111111113";
+    const settings = MutableDaemonConfigSchema.parse({
+      mcp: { injectIntoAgents: false },
+      providers: {
+        claude: {
+          label: "Home",
+          enabled: true,
+          order: 1,
+          env: { VORTEO_CLAUDE_SIGN_IN: "full", CLAUDE_CONFIG_DIR: join(tempDir, "claude-home") },
+        },
+        "claude-studio": {
+          label: "Studio",
+          enabled: true,
+          order: 2,
+          extends: "claude",
+          env: { VORTEO_CLAUDE_SIGN_IN: "full", CLAUDE_CONFIG_DIR: join(tempDir, "claude-studio") },
+        },
+      },
+      accountOrderMoves: { enabled: true, afterLast: "wait" },
+    });
+    let usage: ProviderUsageListResult = {
+      fetchedAt: new Date(now.getTime() - 10_000).toISOString(),
+      providers: [
+        {
+          providerId: "claude-studio",
+          displayName: "Studio",
+          status: "available",
+          planLabel: "Max 20x",
+          fetchedAt: new Date(now.getTime() - 10_000).toISOString(),
+          details: [{ id: "extra_usage", label: "Extra usage", value: "Enabled" }],
+          windows: [],
+        },
+      ],
+    };
+    const turns: AccountOrderTurnOptions = {
+      store: createSharedAccountOrder(() => settings),
+      getSettings: () => settings,
+      readUsage: () => usage,
+      readProviders: async () => [],
+      now: () => now.getTime(),
+      switchDependencies: {
+        agentManager: mgr,
+        agentStorage,
+        logger: createTestLogger(),
+        getSharedProviderConfig: () => settings,
+        providerSnapshotManager: {
+          async listModels() {
+            return [];
+          },
+          async resolveCreateConfig(input) {
+            return { modeId: input.requestedMode, featureValues: input.featureValues };
+          },
+          async *readSessionHistory() {},
+        },
+      },
+    };
+    mgr.setAccountOrderReservationCheck(
+      (agent) => accountOrderReservationHold(turns, liveView(agent)),
+      (record) => accountOrderReservationHold(turns, storedView(record)),
+    );
+    await agentStorage.upsert({
+      ...buildAgentRecord({ id: targetAgentId, cwd: tempDir, iso: now.toISOString() }),
+      provider: "claude-studio",
+      config: { modeId: "default", model },
+      profileSwitches: [
+        {
+          switchedAt: now.toISOString(),
+          accountOrderReturnAfter: null,
+          marker: {
+            type: "profile_switch",
+            switchId: "switch-1",
+            reason: "auto",
+            from: { provider: "claude", model },
+            to: { provider: "claude-studio", model },
+            carriedContextChars: 0,
+          },
+        },
+      ],
+    });
+    // Stored only — never loaded in AgentManager.
+    expect(mgr.getAgent(targetAgentId)).toBeNull();
+    const ran: string[] = [];
+    const service = createScheduleService({
+      paseoHome: tempDir,
+      logger: createTestLogger(),
+      agentManager: mgr,
+      agentStorage,
+      providerSnapshotManager: NO_UNATTENDED_SCHEDULE_POLICY,
+      now: () => now,
+      checkAccountQuota: async () => ({ allowed: true }),
+      isAgentQueueWaiting: async () => false,
+      runner: async () => {
+        ran.push("run");
+        return { agentId: targetAgentId, output: "ran" };
+      },
+    });
+    const created = await service.create({
+      name: "Hourly check",
+      prompt: "Deliver summary",
+      cadence: { type: "every", everyMs: 60_000 },
+      runOnCreate: false,
+      target: { type: "agent", agentId: targetAgentId },
+    });
+    const slot = created.nextRunAt!;
+
+    now = new Date(Date.parse(slot) + 5_000);
+    await service.tick();
+    expect(ran).toEqual([]);
+    expect(mgr.getAgent(targetAgentId)).toBeNull();
+    const held = await service.inspect(created.id);
+    expect(held.runs).toEqual([]);
+    expect(held.nextRunAt).toBe(slot);
+    expect(held.quotaState).toMatchObject({ state: "held", reason: "account_order_hold" });
+
+    // A newer reading establishes extra usage is off: the schedule now runs.
+    const clearedAt = new Date(Date.parse(slot) + 35_000).toISOString();
+    usage = {
+      fetchedAt: clearedAt,
+      providers: [
+        {
+          providerId: "claude-studio",
+          displayName: "Studio",
+          status: "available",
+          planLabel: "Max 20x",
+          fetchedAt: clearedAt,
+          details: [{ id: "extra_usage", label: "Extra usage", value: "Disabled" }],
+          windows: [],
+        },
+      ],
+    };
+    now = new Date(Date.parse(slot) + 40_000);
+    await service.tick();
+    expect(ran).toHaveLength(1);
+    const after = await service.inspect(created.id);
+    expect(after.quotaState).toBeUndefined();
+    expect(after.runs.map((run) => run.status)).toEqual(["succeeded"]);
   });
 });

@@ -144,6 +144,8 @@ export interface ProviderSnapshotEntry {
    * `foundAccounts`. A found sign-in nobody chose is then `unavailable` and `enabled: false`.
    */
   detected?: ProviderDetection;
+  /** A stable code for `error`, such as gateway_key_rejected. */
+  errorCode?: string;
 }
 
 export const PROVIDER_DETECTIONS = ["missing", "signed-out", "check-failed"] as const;

@@ -1,4 +1,9 @@
 import path from "node:path";
+import type {
+  GatewayAccountCreateInput,
+  GatewayAccountCreated,
+} from "@getpaseo/protocol/provider-login";
+import { ProviderGatewaySchema } from "@getpaseo/protocol/provider-config";
 import { z } from "zod";
 import type { DaemonConfigStore } from "../../server/daemon-config-store.js";
 import {
@@ -8,6 +13,10 @@ import {
   type ClaudeSignInMode,
 } from "../../server/agent/providers/claude/sign-in-mode.js";
 import { markClaudeAccountFullSignIn } from "../../server/agent/providers/claude/setup-token-runtime.js";
+import { CLAUDE_GATEWAY_PINNED_ENVIRONMENT } from "../../server/agent/providers/claude/gateway-auth.js";
+import { gatewayAddressAllowed } from "../../server/gateway/gateway-address.js";
+import { normalizeGatewayAddress } from "../../server/gateway/gateway-client.js";
+import { gatewayAccountsDirectory } from "../../server/gateway/gateway-entry.js";
 
 export class AccountCreationError extends Error {}
 
@@ -142,4 +151,67 @@ async function createAccount(
   });
   const label = saved.providers[providerId].label;
   return { providerId, name: typeof label === "string" ? label : name };
+}
+
+interface GatewayAccountCreationInput
+  extends GatewayAccountCreateInput, Pick<AccountCreationInput, "paseoHome" | "store"> {}
+
+/** Create the binding without a key. Its isolated Claude folder is initialized at launch. */
+export async function createGatewayAccount(
+  input: GatewayAccountCreationInput,
+): Promise<GatewayAccountCreated> {
+  const creationId = z.string().uuid().parse(input.creationId);
+  const name = input.name.trim();
+  if (!name || name.length > 100)
+    throw new AccountCreationError("Enter an account name of 1 to 100 characters.");
+  const address = normalizeGatewayAddress(input.address);
+  if (!address)
+    throw new AccountCreationError(
+      "Enter the gateway's address, starting with https:// or http://.",
+    );
+  const plainHttp = input.plainHttp === true;
+  if (!gatewayAddressAllowed(address, plainHttp))
+    throw new AccountCreationError(
+      "This address is plain http on another machine. Allow that for this account first.",
+    );
+
+  const providerId = `gateway-account-${creationId}`;
+  const home = path.join(gatewayAccountsDirectory(input.paseoHome), providerId);
+  const env = {
+    ...CLAUDE_GATEWAY_PINNED_ENVIRONMENT,
+    CLAUDE_CONFIG_DIR: home,
+    ANTHROPIC_BASE_URL: address,
+  };
+  const saved = await input.store.createProviderAccountBinding(
+    providerId,
+    { extends: "claude", label: name, enabled: true, gateway: plainHttp ? { plainHttp } : {}, env },
+    (existing) => {
+      if (existing.removed)
+        throw new AccountCreationError(
+          "This local connection was removed. Restore it in Settings before adding it again.",
+        );
+      const gateway = ProviderGatewaySchema.safeParse(existing.gateway);
+      const environment = AccountEnvironmentSchema.safeParse(existing.env);
+      // COMPAT(providerGateway): a daemon from before gateway accounts drops the mark, and the
+      // restored mark cannot carry the plain http approval. Plain http to another machine is
+      // only ever saved with that approval, so the coordinator's request may restore it.
+      const lostApproval =
+        plainHttp &&
+        gateway.success &&
+        gateway.data.plainHttp !== true &&
+        !gatewayAddressAllowed(address, false);
+      const matchesGateway =
+        existing.extends === "claude" &&
+        gateway.success &&
+        ((gateway.data.plainHttp === true) === plainHttp || lostApproval);
+      const matchesEnvironment =
+        environment.success &&
+        Object.entries(env).every(([key, value]) => environment.data[key] === value);
+      if (!matchesGateway || !matchesEnvironment)
+        throw new AccountCreationError("This account identifier is already in use.");
+      if (lostApproval) return { ...existing, gateway: { ...gateway.data, plainHttp: true } };
+    },
+  );
+  const label = saved.providers[providerId].label;
+  return { providerId, name: typeof label === "string" ? label : providerId };
 }

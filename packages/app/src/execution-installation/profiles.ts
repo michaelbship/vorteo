@@ -49,6 +49,10 @@ export function useInstallationProfiles() {
     async (patch: InstallationProfilesPatch) => {
       const saved = await requestProfiles(patch);
       queryClient.setQueryData(["installation-profiles", installation?.installationId], saved);
+      // The shared list follows a per-provider save; read it again rather than wait for a poll.
+      void queryClient.invalidateQueries({
+        queryKey: ["installation-profile-library", installation?.installationId],
+      });
       return saved;
     },
     [queryClient, installation?.installationId],

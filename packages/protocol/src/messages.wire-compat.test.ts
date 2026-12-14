@@ -1075,6 +1075,27 @@ test("account quota policy is optional and later shapes stay readable", () => {
   });
 });
 
+test("the retired per-daemon account order requests are no longer part of the protocol", () => {
+  // The order now comes from Settings; these requests never shipped in a release.
+  const set = {
+    type: "usage.account_order.set.request",
+    requestId: "set",
+    order: { version: 1, enabled: true, rows: [], afterLast: "ask" },
+    expectedRevision: null,
+  };
+  expect(SessionInboundMessageSchema.safeParse(set).success).toBe(false);
+  const get = { type: "usage.account_order.get.request", requestId: "get" };
+  expect(SessionInboundMessageSchema.safeParse(get).success).toBe(false);
+  const response = {
+    type: "usage.account_order.get.response",
+    payload: { requestId: "get", order: null, revision: null, problem: null },
+  };
+  expect(SessionOutboundMessageSchema.safeParse(response).success).toBe(false);
+  // The status read stays.
+  const status = { type: "usage.account_order.status.request", requestId: "status" };
+  expect(SessionInboundMessageSchema.safeParse(status).success).toBe(true);
+});
+
 test("forwarded governance on a create is optional, and an older Dev drops it (#360 C2)", () => {
   const create = {
     type: "create_agent_request",

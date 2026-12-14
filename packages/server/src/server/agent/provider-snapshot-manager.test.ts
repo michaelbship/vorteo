@@ -1,9 +1,12 @@
 import pino from "pino";
 import { ClaudeAuthenticationError } from "./providers/claude/authentication.js";
 import { mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdtempSync, rmSync } from "node:fs";
+import { createHostKeyStore, HostKeyStoreError } from "../host-keys/host-key-store.js";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { describe, expect, test, vi } from "vitest";
+import { BUILTIN_PROVIDER_IDS } from "@getpaseo/protocol/provider-manifest";
 import type {
   ProviderEvent,
   ProviderRegistration,
@@ -32,6 +35,7 @@ import {
   probeExecutable,
   readVersionOutput,
 } from "../../executable-resolution/executable-resolution.js";
+import type { GatewayAccountList } from "../gateway/gateway-source.js";
 
 const TEST_CAPABILITIES = {
   supportsStreaming: false,
@@ -422,6 +426,151 @@ describe("ProviderSnapshotManager public surface", () => {
       expect(codex?.defaultModeId).toBe("auto-review");
     } finally {
       manager.destroy();
+    }
+  });
+
+  test("a gateway account without its key on this host reports gateway_key_missing", async () => {
+    const daemonHome = mkdtempSync(resolve(tmpdir(), "gateway-snapshot-"));
+    let asked = 0;
+    const manager = new ProviderSnapshotManager({
+      logger: createTestLogger(),
+      providerOverrides: {
+        ...Object.fromEntries(
+          BUILTIN_PROVIDER_IDS.map((provider) => [provider, { enabled: false }]),
+        ),
+        "gateway-acme": {
+          extends: "claude",
+          label: "Acme gateway",
+          gateway: {},
+          env: { ANTHROPIC_BASE_URL: "https://gw.example.test", CLAUDE_CONFIG_DIR: "/tmp/acme" },
+        },
+      },
+      hostKeys: createHostKeyStore(daemonHome, { platform: "linux" }),
+      gatewayAccountsRoot: resolve(daemonHome, "gateway-accounts"),
+      gatewaySource: {
+        list: async () => {
+          asked += 1;
+          return { outcome: "ok", models: [] };
+        },
+        forget: () => {},
+      },
+    });
+    try {
+      expect(
+        await manager.getProvider({ cwd: "/tmp/project", provider: "gateway-acme", wait: true }),
+      ).toMatchObject({ status: "error", errorCode: "gateway_key_missing" });
+      expect(asked).toBe(0);
+    } finally {
+      manager.destroy();
+      rmSync(daemonHome, { recursive: true, force: true });
+    }
+  });
+
+  test("a gateway account whose key folder cannot be used reports gateway_key_store_unusable", async () => {
+    const daemonHome = mkdtempSync(resolve(tmpdir(), "gateway-snapshot-"));
+    const hostKeys = createHostKeyStore(daemonHome, { platform: "linux" });
+    hostKeys.keyFor = async () => {
+      throw new HostKeyStoreError("The host key folder has the wrong owner");
+    };
+    const manager = new ProviderSnapshotManager({
+      logger: createTestLogger(),
+      providerOverrides: {
+        ...Object.fromEntries(
+          BUILTIN_PROVIDER_IDS.map((provider) => [provider, { enabled: false }]),
+        ),
+        "gateway-acme": {
+          extends: "claude",
+          label: "Acme gateway",
+          gateway: {},
+          env: { ANTHROPIC_BASE_URL: "https://gw.example.test", CLAUDE_CONFIG_DIR: "/tmp/acme" },
+        },
+      },
+      hostKeys,
+      gatewayAccountsRoot: resolve(daemonHome, "gateway-accounts"),
+      gatewaySource: { list: async () => ({ outcome: "ok", models: [] }), forget: () => {} },
+    });
+    try {
+      expect(
+        await manager.getProvider({ cwd: "/tmp/project", provider: "gateway-acme", wait: true }),
+      ).toMatchObject({ status: "error", errorCode: "gateway_key_store_unusable" });
+    } finally {
+      manager.destroy();
+      rmSync(daemonHome, { recursive: true, force: true });
+    }
+  });
+
+  test("a gateway account's models come from its gateway, and a failure carries a code and the last list", async () => {
+    let answer: GatewayAccountList = {
+      outcome: "ok",
+      models: ["claude-test-model", "hidden-model"],
+    };
+    const cwd = "/tmp/project";
+    // A real Claude client, as the daemon builds it: availability is the key store's answer and
+    // the catalog the gateway's, with no Claude Code process started.
+    const daemonHome = mkdtempSync(resolve(tmpdir(), "gateway-snapshot-"));
+    const hostKeys = createHostKeyStore(daemonHome, { platform: "linux" });
+    await hostKeys.save("gateway-acme", {
+      address: "https://gw.example.test",
+      key: "sk-synthetic",
+    });
+    const manager = new ProviderSnapshotManager({
+      logger: createTestLogger(),
+      providerOverrides: {
+        ...Object.fromEntries(
+          BUILTIN_PROVIDER_IDS.map((provider) => [provider, { enabled: false }]),
+        ),
+        "gateway-acme": {
+          extends: "claude",
+          label: "Acme gateway",
+          gateway: { hiddenModels: ["hidden-model"] },
+          models: [
+            { id: "claude-test-model", label: "Configured gateway label" },
+            { id: "unadvertised-replacement", label: "Unadvertised replacement" },
+          ],
+          additionalModels: [
+            { id: "unadvertised-addition", label: "Unadvertised addition" },
+            { id: "hidden-model", label: "Hidden model" },
+          ],
+          env: { ANTHROPIC_BASE_URL: "https://gw.example.test", CLAUDE_CONFIG_DIR: "/tmp/acme" },
+        },
+      },
+      hostKeys,
+      gatewayAccountsRoot: resolve(daemonHome, "gateway-accounts"),
+      gatewaySource: { list: async () => answer, forget: () => {} },
+    });
+    try {
+      expect(
+        await manager.getProvider({ cwd, provider: "gateway-acme", wait: true }),
+      ).toMatchObject({
+        status: "ready",
+        models: [
+          expect.objectContaining({ id: "claude-test-model", label: "Configured gateway label" }),
+        ],
+      });
+      answer = { outcome: "key_rejected", lastModels: ["claude-test-model", "hidden-model"] };
+      await manager.refreshSnapshotForCwd({ cwd, providers: ["gateway-acme"] });
+      expect(
+        await manager.getProvider({ cwd, provider: "gateway-acme", wait: true }),
+      ).toMatchObject({
+        status: "error",
+        errorCode: "gateway_key_rejected",
+        models: [expect.objectContaining({ id: "claude-test-model" })],
+      });
+
+      answer = { outcome: "ok", models: ["claude-test-model", "hidden-model"] };
+      manager.applyMutableProviderConfig({
+        "gateway-acme": { gateway: { hiddenModels: ["claude-test-model"] } },
+      });
+      await manager.refreshSnapshotForCwd({ cwd, providers: ["gateway-acme"] });
+      expect(
+        await manager.getProvider({ cwd, provider: "gateway-acme", wait: true }),
+      ).toMatchObject({
+        status: "ready",
+        models: [expect.objectContaining({ id: "hidden-model" })],
+      });
+    } finally {
+      manager.destroy();
+      rmSync(daemonHome, { recursive: true, force: true });
     }
   });
 

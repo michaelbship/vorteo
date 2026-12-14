@@ -1,4 +1,5 @@
 import { quotaModelForThread } from "../agent/account-pool/model-windows.js";
+import { isAccountOrderHoldError } from "../agent/account-order/hold-error.js";
 import { formatSystemNotificationPrompt } from "../agent/agent-messages/index.js";
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
@@ -8,7 +9,7 @@ import { join } from "node:path";
 import type { Logger } from "pino";
 import type { AgentManager } from "../agent/agent-manager.js";
 import type { AgentSessionConfig } from "../agent/agent-sdk-types.js";
-import type { AgentStorage } from "../agent/agent-storage.js";
+import type { AgentStorage, StoredAgentRecord } from "../agent/agent-storage.js";
 import { curateAgentActivity } from "../agent/activity-curator.js";
 import { ensureAgentLoaded } from "../agent/agent-loading.js";
 import { startAgentRun, type AgentRunController } from "../agent/agent-prompt.js";
@@ -331,7 +332,12 @@ type ScheduleAgentManager = Pick<
     | "waitForAgentEvent"
     | "waitForAgentClose"
   > &
-  Partial<Pick<AgentManager, "usageLimitedUntil" | "resolveProviderType">>;
+  Partial<
+    Pick<
+      AgentManager,
+      "usageLimitedUntil" | "resolveProviderType" | "accountOrderWouldHold" | "queueOwnerMessage"
+    >
+  >;
 
 interface ScheduleWorkspaceCreateInput {
   cwd: string;
@@ -1549,6 +1555,7 @@ export class ScheduleService {
     let provider: string | null = null;
     let model: string | null = null;
     let targetAgentId: string | null = null;
+    let targetRecord: StoredAgentRecord | null = null;
     if (schedule.target.type === "agent") {
       const record = await this.agentStorage.get(schedule.target.agentId);
       // Let deleted or archived targets proceed to executeSchedule so ScheduleTargetGoneError completes them.
@@ -1558,6 +1565,7 @@ export class ScheduleService {
         quotaModelForThread(record, this.agentManager.resolveProviderType?.(record.provider)) ??
         null;
       targetAgentId = record.id;
+      targetRecord = record;
     } else if (schedule.target.type === "new-agent") {
       provider = schedule.target.config.provider;
       model = schedule.target.config.model ?? null;
@@ -1566,23 +1574,14 @@ export class ScheduleService {
 
     const quota = await this.checkScheduleAccountQuota(provider, model);
     if (!quota.allowed) {
-      this.quotaHoldRecheckAt.set(
-        schedule.id,
-        this.now().getTime() + SCHEDULE_QUOTA_HOLD_RECHECK_MS,
-      );
-      if (
-        schedule.quotaState?.state !== "held" ||
-        schedule.quotaState.reason !== "account_quota_exhausted"
-      ) {
-        await this.store.update(schedule.id, (current) => ({
-          ...current,
-          quotaState: {
-            state: "held",
-            reason: "account_quota_exhausted",
-            checkedAt: now.toISOString(),
-          },
-        }));
-      }
+      await this.holdForAccount(schedule, now, "account_quota_exhausted");
+      return false;
+    }
+    // The owner's account order holds turns on the thread's account (it would bill paid usage):
+    // the schedule is held like an exhausted account, uses up nothing, and runs once the order
+    // admits it.
+    if (targetAgentId && this.agentManager.accountOrderWouldHold?.(targetAgentId, targetRecord)) {
+      await this.holdForAccount(schedule, now, ACCOUNT_ORDER_HOLD_REASON);
       return false;
     }
 
@@ -1601,6 +1600,71 @@ export class ScheduleService {
 
     this.quotaHoldRecheckAt.delete(schedule.id);
     return true;
+  }
+
+  /**
+   * Starts a scheduled turn on an existing thread. Returns a result only when the owner's account
+   * order held it at the reservation.
+   */
+  private async startScheduledTurn(
+    agentId: string,
+    wrappedPrompt: string,
+    runId: string,
+  ): Promise<ScheduleExecutionResult | null> {
+    try {
+      await startAgentRun(this.agentManager, agentId, wrappedPrompt, this.logger, {
+        replaceRunning: true,
+        activeTurnBehavior: "steer",
+      });
+      return null;
+    } catch (error) {
+      if (!isAccountOrderHoldError(error) || !this.agentManager.queueOwnerMessage) throw error;
+      // KNOWN-LIMITATION(account-order-schedule-race): when the order holds the thread between
+      // the schedule's own hold check and the reservation, this occurrence is recorded as run and
+      // its prompt waits in the thread's queue, going out once the order admits it; accepted
+      // because taking back an opened run can undo a concurrent cadence edit (the round 4 finding
+      // behind R7-schedules); to close: R7-schedules' held occurrences.
+      await this.agentManager.queueOwnerMessage(agentId, `schedule-${runId}`, wrappedPrompt);
+      return {
+        agentId,
+        output: buildRunOutput({
+          output: null,
+          timelineText: "",
+          finalText: ACCOUNT_ORDER_HELD_RUN_OUTPUT,
+        }),
+      };
+    }
+  }
+
+  /** Waits for a scheduled turn on an existing thread to finish and reports it. */
+  private async awaitScheduledTurn(agentId: string): Promise<ScheduleExecutionResult> {
+    const waitResult = await this.agentManager.waitForAgentEvent(agentId, {
+      waitForActive: true,
+    });
+    if (waitResult.permission) {
+      throw new Error(`Scheduled agent ${agentId} is waiting for permission`);
+    }
+    if (waitResult.status === "error") {
+      throw new Error(waitResult.lastMessage ?? `Scheduled agent ${agentId} failed`);
+    }
+    return {
+      agentId,
+      output: buildRunOutput({
+        output: null,
+        timelineText: "",
+        finalText: waitResult.lastMessage ?? "",
+      }),
+    };
+  }
+
+  /** Holds a schedule before it opens a run, rechecked after the usual interval. */
+  private async holdForAccount(schedule: StoredSchedule, now: Date, reason: string): Promise<void> {
+    this.quotaHoldRecheckAt.set(schedule.id, this.now().getTime() + SCHEDULE_QUOTA_HOLD_RECHECK_MS);
+    if (schedule.quotaState?.state === "held" && schedule.quotaState.reason === reason) return;
+    await this.store.update(schedule.id, (current) => ({
+      ...current,
+      quotaState: { state: "held", reason, checkedAt: now.toISOString() },
+    }));
   }
 
   /** A run on an account known to be limited would only stop at the limit again. */
@@ -1641,27 +1705,10 @@ export class ScheduleService {
         throw new Error(`Agent ${agent.id} already has an active run`);
       }
       await this.assertAccountHasRoom(agent.id, agent.provider, this.threadQuotaModel(agent));
-      await startAgentRun(this.agentManager, agent.id, wrappedPrompt, this.logger, {
-        replaceRunning: true,
-        activeTurnBehavior: "steer",
-      });
-      const waitResult = await this.agentManager.waitForAgentEvent(agent.id, {
-        waitForActive: true,
-      });
-      if (waitResult.permission) {
-        throw new Error(`Scheduled agent ${agent.id} is waiting for permission`);
-      }
-      if (waitResult.status === "error") {
-        throw new Error(waitResult.lastMessage ?? `Scheduled agent ${agent.id} failed`);
-      }
-      return {
-        agentId: agent.id,
-        output: buildRunOutput({
-          output: null,
-          timelineText: "",
-          finalText: waitResult.lastMessage ?? "",
-        }),
-      };
+      return (
+        (await this.startScheduledTurn(agent.id, wrappedPrompt, runId)) ??
+        (await this.awaitScheduledTurn(agent.id))
+      );
     }
 
     const config = schedule.target.type === "new-agent" ? schedule.target.config : null;
@@ -1818,8 +1865,18 @@ function formatScheduleProviderModel(
   return formatProviderModel(config.provider, config.model);
 }
 
+/** A schedule held because the owner's account order holds turns on its thread's account. */
+const ACCOUNT_ORDER_HOLD_REASON = "account_order_hold";
+
+const ACCOUNT_ORDER_HELD_RUN_OUTPUT =
+  "Held by the owner's account order: the thread's account would bill paid usage, so this run's prompt waits in the thread's queue and goes out once the order admits it.";
+
 function clearAccountQuotaHold(schedule: StoredSchedule): StoredSchedule {
-  if (isProtectedSchedule(schedule) || schedule.quotaState?.reason !== "account_quota_exhausted") {
+  const reason = schedule.quotaState?.reason;
+  if (
+    isProtectedSchedule(schedule) ||
+    (reason !== "account_quota_exhausted" && reason !== ACCOUNT_ORDER_HOLD_REASON)
+  ) {
     return schedule;
   }
   return { ...schedule, quotaState: undefined };

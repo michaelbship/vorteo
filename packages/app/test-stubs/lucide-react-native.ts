@@ -1,4 +1,4 @@
-import type { ComponentType } from "react";
+import type { ComponentType, ReactNode } from "react";
 
 export type LucideIcon = ComponentType<{
   size?: number;
@@ -7,6 +7,11 @@ export type LucideIcon = ComponentType<{
 }>;
 
 const StubIcon: LucideIcon = () => null;
+
+/** The app wraps its tree in this; children render as they are. */
+export function LucideProvider({ children }: { children?: ReactNode }) {
+  return children;
+}
 
 export const Activity = StubIcon;
 export const BrushCleaning = StubIcon;
@@ -127,7 +132,6 @@ export const ShieldQuestionMark = StubIcon;
 export const Smartphone = StubIcon;
 export const Split = StubIcon;
 export const Square = StubIcon;
-export const SquareMinus = StubIcon;
 export const SquarePen = StubIcon;
 export const SquareTerminal = StubIcon;
 export const Star = StubIcon;
@@ -170,9 +174,9 @@ export const Images = StubIcon;
 export const Presentation = StubIcon;
 export const CirclePause = StubIcon;
 export const Factory = StubIcon;
+export const LayoutDashboard = StubIcon;
 export const LockKeyhole = StubIcon;
 export const Repeat2 = StubIcon;
-export const LayoutDashboard = StubIcon;
 export const Boxes = StubIcon;
 export const FolderInput = StubIcon;
 export const Pause = StubIcon;
@@ -192,27 +196,31 @@ export const AlignJustify = StubIcon;
 export const ArrowRightToLine = StubIcon;
 export const Ban = StubIcon;
 export const Bug = StubIcon;
+export const Cloud = StubIcon;
+export const Compass = StubIcon;
+export const Cpu = StubIcon;
+export const Database = StubIcon;
+export const Feather = StubIcon;
+export const FlaskConical = StubIcon;
+export const Hammer = StubIcon;
+export const Microscope = StubIcon;
+export const Package = StubIcon;
+export const TestTube = StubIcon;
+// Icons the app imports elsewhere, so whole screens can mount in browser tests.
 export const Camera = StubIcon;
 export const Captions = StubIcon;
 export const ChevronsRight = StubIcon;
 export const CircleDashed = StubIcon;
-export const Cloud = StubIcon;
-export const Compass = StubIcon;
 export const CopyPlus = StubIcon;
 export const CopyX = StubIcon;
 export const CornerDownRight = StubIcon;
 export const CornerUpLeft = StubIcon;
-export const Cpu = StubIcon;
-export const Database = StubIcon;
 export const Diff = StubIcon;
-export const Feather = StubIcon;
 export const FileDiff = StubIcon;
 export const FilePlus = StubIcon;
 export const FileWarning = StubIcon;
-export const FlaskConical = StubIcon;
 export const Focus = StubIcon;
 export const FolderClock = StubIcon;
-export const Hammer = StubIcon;
 export const HardDrive = StubIcon;
 export const Hash = StubIcon;
 export const House = StubIcon;
@@ -225,11 +233,9 @@ export const Maximize = StubIcon;
 export const MessageCircle = StubIcon;
 export const MessageSquareCode = StubIcon;
 export const MicVocal = StubIcon;
-export const Microscope = StubIcon;
 export const Minimize = StubIcon;
 export const Move = StubIcon;
 export const Network = StubIcon;
-export const Package = StubIcon;
 export const PanelRight = StubIcon;
 export const PanelRightOpen = StubIcon;
 export const Pilcrow = StubIcon;
@@ -237,7 +243,7 @@ export const SquareDot = StubIcon;
 export const SquarePlus = StubIcon;
 export const Summary = StubIcon;
 export const Tablet = StubIcon;
-export const TestTube = StubIcon;
+export const SquareMinus = StubIcon;
 export const TriangleAlertIcon = StubIcon;
 export const Type = StubIcon;
 export const WrapText = StubIcon;

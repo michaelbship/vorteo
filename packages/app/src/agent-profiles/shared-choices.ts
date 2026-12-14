@@ -11,6 +11,8 @@ export interface LaunchChoices {
   provider?: string;
   model?: string;
   thinkingOptionId?: string;
+  /** The owner pressed this account; automatic fills never set it. */
+  chosenByOwner?: boolean;
 }
 
 interface ChoiceOption {
@@ -152,7 +154,7 @@ export function sharedChoiceState(input: {
 }
 
 /** An unset model resolves to the catalog's default, as the daemon does at launch. */
-function effectiveModel(
+export function effectiveModel(
   entry: Pick<ProviderSnapshotEntry, "models"> | undefined,
   modelId: string | null | undefined,
 ) {

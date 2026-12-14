@@ -1,3 +1,4 @@
+import type { GatewayListResult } from "@getpaseo/protocol/provider-gateway-test";
 import type { SidebarStateChange } from "@getpaseo/protocol/sidebar-state";
 import {
   WORKSPACE_MATCH_DRAFT_MAX_LENGTH,
@@ -65,6 +66,7 @@ import type {
 } from "@getpaseo/protocol/messages";
 import { isSharedWorkflowProfile } from "@getpaseo/protocol/provider-preferences";
 import type { QuotaGovernorPolicy } from "@getpaseo/protocol/quota-governor";
+import type { GatewayAccountCreateInput } from "@getpaseo/protocol/provider-login";
 import type { z } from "zod";
 import type { SessionEventSubscription } from "@getpaseo/protocol/messages";
 import type { LocalSpeechModel } from "@getpaseo/protocol/speech/rpc-schemas";
@@ -7783,6 +7785,21 @@ export class DaemonClient {
     });
   }
 
+  async testGateway(input: {
+    address: string;
+    key: string;
+    plainHttp?: boolean;
+  }): Promise<GatewayListResult> {
+    if (this.lastServerInfoMessage?.features?.gatewayTest !== true)
+      throw new Error("Update the Host to test model gateways.");
+    const { requestId: _requestId, ...result } =
+      await this.sendNamespacedCorrelatedSessionRequest<"provider.gateway.test.response">({
+        message: { type: "provider.gateway.test.request", ...input },
+        timeout: 10_000,
+      });
+    return result;
+  }
+
   async createClaudeAccount(creationId: string, name: string, signIn?: "full") {
     return this.sendNamespacedCorrelatedSessionRequest<"provider.claude.create_account.response">({
       message: {
@@ -7790,6 +7807,22 @@ export class DaemonClient {
         creationId,
         name,
         ...(signIn ? { signIn } : {}),
+      },
+    });
+  }
+
+  /** Creates the local binding, not its credential. Managed daemons require catalog admission. */
+  async createGatewayAccount(input: GatewayAccountCreateInput) {
+    if (this.lastServerInfoMessage?.features?.gatewayAccountCreation !== true)
+      throw new Error("Update the host to add model gateway accounts.");
+    const { creationId, name, address, plainHttp } = input;
+    return this.sendNamespacedCorrelatedSessionRequest<"provider.gateway.create_account.response">({
+      message: {
+        type: "provider.gateway.create_account.request",
+        creationId,
+        name,
+        address,
+        ...(plainHttp ? { plainHttp } : {}),
       },
     });
   }
@@ -7873,6 +7906,13 @@ export class DaemonClient {
     return this.sendNamespacedCorrelatedSessionRequest<"provider.reset.confirm.response">({
       message: { type: "provider.reset.confirm.request", providerId, accountId, operationId },
       timeout: 120_000,
+    });
+  }
+
+  // COMPAT(accountOrderStatus): only daemons advertising `accountOrderStatus` answer this.
+  async getAccountOrderStatus(model?: string) {
+    return this.sendNamespacedCorrelatedSessionRequest<"usage.account_order.status.response">({
+      message: { type: "usage.account_order.status.request", ...(model ? { model } : {}) },
     });
   }
 

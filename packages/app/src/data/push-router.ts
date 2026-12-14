@@ -11,6 +11,7 @@ import { shareCheckoutDiff } from "@/git/diff-sharing";
 import { orderCheckoutDiffFiles } from "@/git/diff-order";
 import { daemonConfigQueryKey } from "@/data/daemon-config";
 import { daemonPairingOfferQueryKey } from "@/data/daemon-pairing";
+import { accountOrderStatusQueryKey } from "@/provider-usage/account-order-line";
 import { providerSnapshotCache, type ProviderSnapshotCache } from "@/data/provider-snapshot-cache";
 import {
   PROVIDERS_SNAPSHOT_QUERY_ROOT,
@@ -542,6 +543,11 @@ function applyDaemonConfigStatus(input: {
   void input.queryClient.resetQueries({ queryKey: ["providerReset", input.serverId] });
   void input.queryClient.invalidateQueries({
     queryKey: daemonPairingOfferQueryKey(input.serverId),
+  });
+  // The daemon applied new settings, such as the account order switch or an order change, so
+  // what its move rule sees may differ.
+  void input.queryClient.invalidateQueries({
+    queryKey: accountOrderStatusQueryKey(input.serverId),
   });
 }
 

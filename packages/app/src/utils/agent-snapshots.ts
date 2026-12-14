@@ -80,6 +80,15 @@ export function derivePendingPermissionKey(
   return `${agentId}:${fallbackId}`;
 }
 
+function projectOptionalModelFields(
+  agent: Agent,
+): Pick<AgentSnapshotPayload, "defaultModelId" | "features"> {
+  return {
+    ...(agent.defaultModelId ? { defaultModelId: agent.defaultModelId } : {}),
+    ...(agent.features ? { features: agent.features } : {}),
+  };
+}
+
 export function projectAgentSnapshot(agent: Agent): AgentSnapshotPayload {
   return {
     id: agent.id,
@@ -93,7 +102,7 @@ export function projectAgentSnapshot(agent: Agent): AgentSnapshotPayload {
     cwd: agent.cwd,
     ...(agent.workspaceId ? { workspaceId: agent.workspaceId } : {}),
     model: agent.model,
-    ...(agent.features ? { features: agent.features } : {}),
+    ...projectOptionalModelFields(agent),
     thinkingOptionId: agent.thinkingOptionId ?? null,
     createdAt: agent.createdAt.toISOString(),
     updatedAt: agent.updatedAt.toISOString(),
@@ -181,6 +190,7 @@ export function normalizeAgentSnapshot(
     cwd: snapshot.cwd,
     workspaceId: snapshot.workspaceId,
     model: snapshot.model ?? null,
+    ...(snapshot.defaultModelId ? { defaultModelId: snapshot.defaultModelId } : {}),
     features: snapshot.features,
     thinkingOptionId: snapshot.thinkingOptionId ?? null,
     requiresAttention: snapshot.requiresAttention ?? false,

@@ -128,7 +128,13 @@ import {
 } from "./installation-type.js";
 import { createLabSelfUpdateRuntime } from "./lab-self-update-runtime.js";
 import { LabUpdateCancelSchema, LabUpdateRequestSchema } from "@getpaseo/protocol/lab-self-update";
-import { ProfileSharingConflict } from "./profiles/merge.js";
+import { ProfileSaveRefused, ProfileSharingConflict } from "./profiles/merge.js";
+import {
+  ProfileLibraryInvalid,
+  ProfileListNotSaved,
+  ProfileListUnavailable,
+  ProfileSaveUnfinished,
+} from "./profiles/library.js";
 import { ProviderPreferencesValidationError } from "../agent/provider-preferences/validation.js";
 import type { InstallationProfiles } from "./profiles/service.js";
 import { createHash, timingSafeEqual } from "node:crypto";
@@ -137,7 +143,12 @@ import { RESTART_PROGRESS_FILE, type RestartProgressStore } from "./restart-prog
 export { hostPhaseState } from "./source-updates.js";
 import { writePrivateFileAtomicSync } from "../private-files.js";
 import path from "node:path";
-import express, { type Request, type Response, type NextFunction } from "express";
+import express, {
+  type ErrorRequestHandler,
+  type NextFunction,
+  type Request,
+  type Response,
+} from "express";
 import type { Logger } from "pino";
 import { z } from "zod";
 import {
@@ -150,6 +161,8 @@ import {
   RestartRequestSchema,
   RestartDecisionSchema,
   InstallationProfilesPatchSchema,
+  InstallationProfileLibraryPatchSchema,
+  type InstallationProfilesSnapshot,
 } from "@getpaseo/protocol/execution-installation";
 import { extractHttpBearerToken, isBearerTokenValidAsync } from "../auth.js";
 import { createWebUiMiddleware } from "../web-ui.js";
@@ -172,6 +185,7 @@ import {
   inspectInstallationCoordinator,
 } from "./daemon.js";
 import { CoordinatorBootstrapPreparationSchema } from "@getpaseo/protocol/coordinator-bootstrap";
+import { ProviderGatewayTestRequestSchema } from "@getpaseo/protocol/provider-gateway-test";
 import {
   ContainerAdmissionRefused,
   delegateToContainer,
@@ -179,6 +193,8 @@ import {
 } from "./delegation.js";
 import {
   InstallationSettingsUpdateSchema,
+  UNSET_ACCOUNT_ORDER_MOVES,
+  UNSET_PAID_USAGE,
   UNSET_TIME_ZONE,
   type InstallationSettings,
   type InstallationSettingsSnapshot,
@@ -243,6 +259,9 @@ function ownerSettingsSnapshot(
     primaryConnectionAware: boolean;
     timeZoneAware: boolean;
     automaticPrimaryAware: boolean;
+    accountOrderMovesAware: boolean;
+    paidUsageAware: boolean;
+    gatewayAccountsAware: boolean;
   },
 ) {
   const catalogs = [snapshot.settings, ...Object.values(snapshot.conflicts?.candidates ?? {})];
@@ -262,7 +281,17 @@ function ownerSettingsSnapshot(
     // newer ones read the key's presence as the coordinator's support.
     if (client.timeZoneAware) catalog.timeZone ??= { ...UNSET_TIME_ZONE };
     else delete catalog.timeZone;
+    // COMPAT(accountOrderMoves): added 2026-12-09, remove after 2027-06-09. Same strict clients;
+    // newer ones read the key's presence as the coordinator's support.
+    if (client.accountOrderMovesAware)
+      catalog.accountOrderMoves ??= { ...UNSET_ACCOUNT_ORDER_MOVES };
+    else delete catalog.accountOrderMoves;
+    // COMPAT(paidUsage): added 2026-12-11, remove after 2027-06-11. Same strict clients; newer
+    // ones read the key's presence as the coordinator's support.
+    if (client.paidUsageAware) catalog.paidUsage ??= structuredClone(UNSET_PAID_USAGE);
+    else delete catalog.paidUsage;
     if (!client.automaticPrimaryAware) withoutAutomaticPolicy(catalog);
+    if (!client.gatewayAccountsAware) withoutGatewayAccounts(catalog);
   }
   return snapshot;
 }
@@ -273,6 +302,13 @@ function withoutAutomaticPolicy(catalog: InstallationSettings) {
   for (const provider of catalog.providerDefinitions ?? []) delete provider.policy.automaticPrimary;
 }
 
+function withoutGatewayAccounts(catalog: InstallationSettings) {
+  if (catalog.providerDefinitions)
+    catalog.providerDefinitions = catalog.providerDefinitions.filter(
+      (provider) => provider.accountSetup?.provider !== "gateway",
+    );
+}
+
 function ownerSettingsClient(req: Request) {
   return {
     removalAware: req.get("X-Vorteo-Provider-Removal") === "1",
@@ -280,6 +316,9 @@ function ownerSettingsClient(req: Request) {
     primaryConnectionAware: req.get("X-Vorteo-Primary-Connection") === "1",
     timeZoneAware: req.get("X-Vorteo-Time-Zone") === "1",
     automaticPrimaryAware: req.get("X-Vorteo-Automatic-Primary") === "1",
+    accountOrderMovesAware: req.get("X-Vorteo-Account-Order-Moves") === "1",
+    paidUsageAware: req.get("X-Vorteo-Paid-Usage") === "1",
+    gatewayAccountsAware: req.get("X-Vorteo-Gateway-Accounts") === "1",
   };
 }
 
@@ -745,6 +784,26 @@ function serverCoordinatorSettings(
     followJob: (id) => releaseRuntime?.coordinatorFollow.job(id) ?? null,
     warn: (message) => input.logger.warn(message),
   });
+}
+
+/**
+ * A settings or profile save that saving again cannot fix answers 400 with the reason; 409
+ * stays for a stale revision only.
+ */
+function refusedSaveBody(
+  error: unknown,
+): { status: 400 | 503; body: Record<string, string> } | null {
+  if (error instanceof ProfileLibraryInvalid)
+    return { status: 400, body: { error: error.message, profileId: error.profileId } };
+  if (error instanceof ProfileSaveRefused || error instanceof ProfileListUnavailable)
+    return { status: 400, body: { error: error.message, code: error.code } };
+  // The reason lets clients tell a stale primary connection choice from other refusals.
+  if (error instanceof InstallationSettingsInvalidUpdate)
+    return { status: 400, body: { error: error.message, reason: error.reason } };
+  // Saving again can succeed once the coordinator can write its state folder.
+  if (error instanceof ProfileListNotSaved || error instanceof ProfileSaveUnfinished)
+    return { status: 503, body: { error: error.message, code: error.code } };
+  return null;
 }
 
 export function createInstallationServer(
@@ -2058,11 +2117,16 @@ export function createInstallationServer(
       return;
     }
     res.setHeader("Cache-Control", "no-store");
+    // COMPAT(profileLibrary): added 2026-12-09. Older daemons parse admission strictly. No
+    // list while the stored one is unreadable; the daemon then resolves by the groups.
+    const library =
+      req.query.profileLibrary === "1" ? profiles.profileLibrary(environment.serverId) : undefined;
     res.json({
       installationId: config.public.installationId,
       environment: kind,
       serverId: environment.serverId,
       preferences: profiles.admission(environment.serverId),
+      ...(library ? { profileLibrary: library } : {}),
     });
   });
 
@@ -2091,8 +2155,15 @@ export function createInstallationServer(
     // COMPAT(timeZoneSetting): added 2026-11-13, remove after 2027-05-13. Same strict readers.
     if (req.query.timeZone !== "1") delete snapshot.settings.timeZone;
     else snapshot.settings.timeZone ??= { ...UNSET_TIME_ZONE };
+    // COMPAT(accountOrderMoves): added 2026-12-09, remove after 2027-06-09. Same strict readers.
+    if (req.query.accountOrderMoves !== "1") delete snapshot.settings.accountOrderMoves;
+    else snapshot.settings.accountOrderMoves ??= { ...UNSET_ACCOUNT_ORDER_MOVES };
+    // COMPAT(paidUsage): added 2026-12-11, remove after 2027-06-11. Same strict readers.
+    if (req.query.paidUsage !== "1") delete snapshot.settings.paidUsage;
+    else snapshot.settings.paidUsage ??= structuredClone(UNSET_PAID_USAGE);
     const automaticAware = req.query.automaticPrimary === "1";
     if (!automaticAware) withoutAutomaticPolicy(snapshot.settings);
+    if (req.query.gatewayAccounts !== "1") withoutGatewayAccounts(snapshot.settings);
     res.json({
       installationId: config.public.installationId,
       serverId: environment.serverId,
@@ -3040,8 +3111,64 @@ export function createInstallationServer(
     sendConnections(req, res);
   });
   app.post("/api/installation/owner/profiles/query", (_req, res) => res.json(profiles.status()));
+  const ownerGatewayTestInput = ProviderGatewayTestRequestSchema.pick({
+    address: true,
+    key: true,
+    plainHttp: true,
+  }).strict();
+  /** Answers once and never rejects: every failure becomes "unreachable". */
+  async function testOwnerGateway(
+    input: z.infer<typeof ownerGatewayTestInput>,
+    res: Response,
+  ): Promise<void> {
+    try {
+      const host = await connectInstallationDaemon(config, "host");
+      try {
+        if (host.getLastServerInfoMessage()?.features?.gatewayTest !== true) {
+          res.status(409).json({ outcome: "update_required" });
+          return;
+        }
+        res.json(await host.testGateway(input));
+      } finally {
+        await host.close();
+      }
+    } catch {
+      if (!res.headersSent) res.json({ outcome: "unreachable" });
+    }
+  }
+  app.post("/api/installation/owner/gateway/test", (req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    const input = ownerGatewayTestInput.safeParse(req.body);
+    if (!input.success) {
+      res.status(400).json({ outcome: "refused" });
+      return;
+    }
+    void testOwnerGateway(input.data, res);
+  });
+  // A body that is not valid JSON can carry the typed key, and the parser keeps its raw text on the
+  // error. Answer here, before the final handler logs the error, as the key routes do.
+  const gatewayTestParseFailure: ErrorRequestHandler = (_error, _req, res, _next) => {
+    res.status(400).json({ outcome: "refused" });
+  };
+  app.use("/api/installation/owner/gateway/test", gatewayTestParseFailure);
+  /**
+   * The gateway headers of an owner settings answer, read or save alike, so a save's answer never
+   * drops the paused notice. COMPAT(gatewayDefinitionsPaused): added 2026-12-10. A header, never a
+   * body field, so a strict older reader is unaffected; only aware clients get it.
+   */
+  const setGatewaySettingsHeaders = (
+    res: Response,
+    client: ReturnType<typeof ownerSettingsClient>,
+  ) => {
+    if (!client.gatewayAccountsAware) return;
+    res.setHeader("X-Vorteo-Gateway-Accounts", "1");
+    if (settings.gatewayDefinitionsUnavailable())
+      res.setHeader("X-Vorteo-Gateway-Definitions-Unavailable", "1");
+  };
   app.post("/api/installation/owner/settings/read", (req, res) => {
-    res.json(ownerSettingsSnapshot(settings.snapshot(), ownerSettingsClient(req)));
+    const client = ownerSettingsClient(req);
+    setGatewaySettingsHeaders(res, client);
+    res.json(ownerSettingsSnapshot(settings.snapshot(), client));
   });
   app.post("/api/installation/owner/factory/lean", (req, res, next) => {
     // The common owner middleware also accepts the installation password. This route
@@ -3195,11 +3322,16 @@ export function createInstallationServer(
     const input = InstallationSettingsUpdateSchema.parse(req.body);
     const client = ownerSettingsClient(req);
     const current = settings.snapshot();
+    // The guards below judge the catalog this client could see: a gateway-unaware client never
+    // saw gateway entries, and its save puts them back as they are, markers included.
+    const visible = (current.settings?.providerDefinitions ?? []).filter(
+      (provider) => client.gatewayAccountsAware || provider.accountSetup?.provider !== "gateway",
+    );
     if (
       !client.removalAware &&
       input.settings.providerDefinitions &&
       (input.settings.providerDefinitions.some((provider) => provider.removed !== undefined) ||
-        current.settings?.providerDefinitions?.some((provider) => provider.removed))
+        visible.some((provider) => provider.removed))
     )
       throw new InstallationSettingsConflict(current.revision);
     // COMPAT(primaryConnectionAutomatic): added 2026-11-25, remove after 2027-05-25. An older
@@ -3207,23 +3339,38 @@ export function createInstallationServer(
     if (
       !client.automaticPrimaryAware &&
       input.settings.providerDefinitions &&
-      current.settings?.providerDefinitions?.some(
-        (provider) => provider.policy.automaticPrimary !== undefined,
-      )
+      visible.some((provider) => provider.policy.automaticPrimary !== undefined)
     )
       throw new InstallationSettingsConflict(current.revision);
+    // COMPAT(gatewayAccounts): added 2026-12-09. Older clients read the catalog without gateway
+    // entries; their saves keep the hidden entries in place instead of deleting them.
     void settings
-      .update(input)
-      .then((snapshot) => res.json(ownerSettingsSnapshot(snapshot, client)), next);
+      .update(input, { gatewayAccountsHidden: !client.gatewayAccountsAware })
+      .then((snapshot) => {
+        setGatewaySettingsHeaders(res, client);
+        return res.json(ownerSettingsSnapshot(snapshot, client));
+      }, next);
   });
-  const readProfiles = (_req: Request, res: Response) => {
+  // COMPAT(profileLibrary): added 2026-12-09. Only clients that send this header see the
+  // version 2 list; older clients keep editing the per-provider groups.
+  const withProfileLibrary = (
+    req: Request,
+    res: Response,
+    snapshot: InstallationProfilesSnapshot,
+  ) => {
+    if (req.get("X-Vorteo-Profile-Library") !== "1") return snapshot;
+    const library = profiles.ownerProfileLibrary();
+    res.setHeader("X-Vorteo-Profile-Library", "1");
+    return library ? { ...snapshot, profileLibrary: library } : snapshot;
+  };
+  const readProfiles = (req: Request, res: Response) => {
     const snapshot = profiles.snapshot();
     if (!snapshot) {
       res.sendStatus(503);
       return;
     }
     res.setHeader("Cache-Control", "no-store");
-    res.json(snapshot);
+    res.json(withProfileLibrary(req, res, snapshot));
   };
   app.get("/api/installation/owner/profiles", readProfiles);
   app.post("/api/installation/owner/profiles/read", readProfiles);
@@ -3233,7 +3380,22 @@ export function createInstallationServer(
       res.sendStatus(503);
       return;
     }
-    void profiles.patch(input).then((snapshot) => res.json(snapshot), next);
+    void profiles
+      .patch(input)
+      .then((snapshot) => res.json(withProfileLibrary(req, res, snapshot)), next);
+  });
+  // COMPAT(profileLibrary): added 2026-12-09. Only clients that read the list save it.
+  app.put("/api/installation/owner/profiles/library", (req, res, next) => {
+    const input = InstallationProfileLibraryPatchSchema.parse(req.body);
+    if (!profiles.snapshot()) {
+      res.sendStatus(503);
+      return;
+    }
+    void profiles.patchLibrary(input).then((snapshot) => {
+      const library = profiles.ownerProfileLibrary();
+      res.setHeader("X-Vorteo-Profile-Library", "1");
+      return res.json(library ? { ...snapshot, profileLibrary: library } : snapshot);
+    }, next);
   });
   app.post("/api/installation/owner/profiles/synchronize", (_req, res, next) => {
     void profiles.synchronize().then(() => res.json(profiles.status()), next);
@@ -3965,9 +4127,9 @@ export function createInstallationServer(
       res.status(502).json({ error: error.message });
       return;
     }
-    if (error instanceof InstallationSettingsInvalidUpdate) {
-      // The reason lets clients tell a stale primary connection choice from other refusals.
-      res.status(400).json({ error: error.message, reason: error.reason });
+    const refusal = refusedSaveBody(error);
+    if (refusal) {
+      res.status(refusal.status).json(refusal.body);
       return;
     }
     if (

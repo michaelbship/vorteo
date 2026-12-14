@@ -107,7 +107,8 @@ export function groupInstallationProviders(
   sources: readonly ProviderDetectionSource[] = [],
 ): ProviderFamily[] {
   const families = new Map<string, ProviderFamily>();
-  for (const definition of definitions) {
+  const subscriptions = definitions.filter((entry) => entry.accountSetup?.provider !== "gateway");
+  for (const definition of subscriptions) {
     if ((definition.removed === true) !== (visibility === "removed")) continue;
     const type = definition.providerType;
     const manifest = AGENT_PROVIDER_DEFINITIONS.find((entry) => entry.id === type);
@@ -115,7 +116,7 @@ export function groupInstallationProviders(
     if (!family) {
       family = {
         id: type,
-        name: familyName(type, definitions, manifest?.label),
+        name: familyName(type, subscriptions, manifest?.label),
         enabled: false,
         installed: false,
         controllable: false,

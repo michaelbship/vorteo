@@ -228,9 +228,10 @@ it("groups the sections by scope and preserves renamed section links", () => {
   });
   // Upstream's per-host voice links land on the top-level Voice section.
   expect(resolveSettingsTarget("voice")).toEqual({ section: "voice", pane: null });
-  expect(
-    SETTINGS_ENTRIES.filter((entry) => entry.label === "Default profile").every(
-      (entry) => entry.pane === "workspaces.newWorkspace",
-    ),
-  ).toBe(true);
+  // There is no default profile per account in New workspace, and so no "Default profile" row for search to find.
+  expect(SETTINGS_ENTRIES.filter((entry) => entry.label === "Default profile")).toEqual([]);
+  expect(SETTINGS_ENTRIES.map((entry) => entry.id)).not.toContain("accounts.profiles.default");
+  expect(SETTINGS_ENTRIES.map((entry) => entry.id)).not.toContain(
+    "workspaces.newWorkspace.profile",
+  );
 });

@@ -18,6 +18,14 @@ import { verifySkillSnapshot } from "../../../orchestration-skills/internal/poli
 import { ClaudeSetupTokenLoginSession } from "./setup-token-login.js";
 import { ClaudeLoginSession } from "./login.js";
 import { CLAUDE_SIGN_IN_ENV, claudeSignInMode } from "./sign-in-mode.js";
+import {
+  claudeGatewayEnvironment,
+  claudeGatewayProcessEnvironment,
+  ClaudeGatewayError,
+  type ClaudeGatewayAccount,
+} from "./gateway-auth.js";
+import { GatewayCatalogError } from "../../../gateway/gateway-provider.js";
+import { HostKeyStoreError } from "../../../host-keys/host-key-store.js";
 import { ClaudeResetCreditSession, noteClaudeCodeVersion } from "./reset-credits.js";
 import { claudeLimitFamily } from "./limit-observation.js";
 import {
@@ -634,6 +642,8 @@ interface ClaudeAgentClientOptions {
   /** Claude Code's version for the executable one launch uses; null when it cannot be told. */
   resolveBinaryVersion?: (executable: string) => Promise<string | null>;
   rewindSdk?: ClaudeRewindSdk;
+  /** A model gateway account: its key comes only from the host key store. */
+  gateway?: ClaudeGatewayAccount;
   /** The owner's setting for answering removal prompts in Bypass mode; absent means ask (#659). */
   autoAnswerSetting?: AutoAnswerSetting;
 }
@@ -655,6 +665,8 @@ interface ClaudeAgentSessionOptions {
   resolveBinary: () => Promise<string>;
   resolveBinaryVersion: (executable: string) => Promise<string | null>;
   rewindSdk?: ClaudeRewindSdk;
+  /** A model gateway account: its key comes only from the host key store. */
+  gateway?: ClaudeGatewayAccount;
   autoAnswerSetting?: AutoAnswerSetting;
 }
 
@@ -1905,6 +1917,7 @@ export class ClaudeAgentClient implements AgentClient {
   private readonly resolveVersion: (signal?: AbortSignal) => Promise<string>;
   private readonly resolveBinaryVersion: (executable: string) => Promise<string | null>;
   private readonly rewindSdk: ClaudeRewindSdk;
+  private readonly gateway?: ClaudeGatewayAccount;
   private readonly scheduleImportDescriptors = createImportDescriptorScheduler(
     (candidate: ClaudeSessionCandidate, signal) => this.readImportDescriptor(candidate, signal),
   );
@@ -1931,6 +1944,7 @@ export class ClaudeAgentClient implements AgentClient {
       options.resolveBinaryVersion ??
       ((executable) => claudeExecutableVersion(executable, this.runtimeSettings));
     this.rewindSdk = options.rewindSdk ?? realClaudeRewindSdk;
+    this.gateway = options.gateway;
   }
 
   resolveConfiguredModel(model: AgentModelDefinition): AgentModelDefinition {
@@ -1956,6 +1970,7 @@ export class ClaudeAgentClient implements AgentClient {
       resolveBinaryVersion: this.resolveBinaryVersion,
       rewindSdk: this.rewindSdk,
       autoAnswerSetting: this.autoAnswerSetting,
+      gateway: this.gateway,
     });
   }
 
@@ -1994,6 +2009,7 @@ export class ClaudeAgentClient implements AgentClient {
       resolveBinaryVersion: this.resolveBinaryVersion,
       rewindSdk: this.rewindSdk,
       autoAnswerSetting: this.autoAnswerSetting,
+      gateway: this.gateway,
     });
     await session.ensureHistoryReady();
     return session;
@@ -2008,6 +2024,8 @@ export class ClaudeAgentClient implements AgentClient {
     options: FetchCatalogOptions,
     context?: ProviderRefreshContext,
   ): Promise<ProviderCatalog> {
+    // A gateway's models come from the gateway, never from a Claude Code discovery probe.
+    if (this.gateway) return this.gatewayCatalog(this.gateway, options.force === true);
     const lifetime = this.shutdownController.signal;
     const signal = context ? AbortSignal.any([context.signal, lifetime]) : lifetime;
     signal.throwIfAborted();
@@ -2320,6 +2338,11 @@ export class ClaudeAgentClient implements AgentClient {
   }
 
   async openAccountLoginSession() {
+    if (this.gateway) {
+      throw new ClaudeGatewayError(
+        "A model gateway account uses its key and has no Claude sign-in.",
+      );
+    }
     if (process.env.VORTEO_INSTALLATION_CLIENT_CONFIG)
       throw new Error("Connect Claude through the installation subscription controls.");
     const launch = await resolveClaudeProviderLaunch(this.runtimeSettings);
@@ -2346,7 +2369,71 @@ export class ClaudeAgentClient implements AgentClient {
     });
   }
 
+  /** A gateway account's catalog: its gateway's own model list, without the hidden ones. */
+  private async gatewayCatalog(
+    gateway: ClaudeGatewayAccount,
+    force: boolean,
+  ): Promise<ProviderCatalog> {
+    const modes = claudeModeCatalog(this.buildProviderEnv());
+    const address = this.runtimeSettings?.env?.ANTHROPIC_BASE_URL;
+    if (!address || !gateway.source) throw new GatewayCatalogError("unreachable", null);
+    const listed = await gateway.source.list(
+      { id: gateway.accountId, address, plainHttp: gateway.plainHttp === true },
+      { force },
+    );
+    if (listed.outcome === "ok") {
+      return { models: this.gatewayModels(gateway, listed.models), ...modes };
+    }
+    throw new GatewayCatalogError(
+      listed.outcome,
+      listed.lastModels
+        ? { models: this.gatewayModels(gateway, listed.lastModels), modes: modes.modes }
+        : null,
+    );
+  }
+
+  private gatewayModels(gateway: ClaudeGatewayAccount, ids: readonly string[]) {
+    const hidden = new Set(gateway.hiddenModels ?? []);
+    return ids
+      .filter((id) => !hidden.has(id))
+      .map((id) => this.resolveConfiguredModel({ provider: "claude", id, label: id }));
+  }
+
+  /** A gateway account is ready when its key is on this host for its address. */
+  private async gatewayKeyPresent(gateway: ClaudeGatewayAccount): Promise<boolean> {
+    const address = this.runtimeSettings?.env?.ANTHROPIC_BASE_URL;
+    if (!address || !gateway.keys) return false;
+    try {
+      return (await gateway.keys.keyFor(gateway.accountId, address)).outcome === "ok";
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * A gateway whose key is not on this host for its address reports `gateway_key_missing`, the
+   * signal the coordinator uses to deliver the key again after a restore.
+   */
+  // KNOWN-LIMITATION(gateway-missing-key-status): a gateway without its key shows status "error" with gateway_key_missing, not "unavailable"; accepted because the error code is what tells the owner and the coordinator what to do, and isAvailable stays false so no thread starts; to close: let a snapshot entry be "unavailable" and still carry an errorCode, then show that.
+  async unavailableReason(): Promise<Error | null> {
+    const gateway = this.gateway;
+    const address = this.runtimeSettings?.env?.ANTHROPIC_BASE_URL;
+    if (!gateway || !address) return null;
+    try {
+      const found = gateway.keys ? await gateway.keys.keyFor(gateway.accountId, address) : null;
+      return found?.outcome === "ok" ? null : new GatewayCatalogError("key_missing", null);
+    } catch (error) {
+      // A folder with the wrong owner or permissions is not a missing key; delivery cannot fix it.
+      return error instanceof HostKeyStoreError
+        ? new GatewayCatalogError("key_store_unusable", null)
+        : null;
+    }
+  }
+
   async isAvailable(signal?: AbortSignal): Promise<boolean> {
+    // No Claude sign-in probe for a gateway: it would start Claude Code at the gateway's
+    // address with the daemon's own credentials.
+    if (this.gateway) return this.gatewayKeyPresent(this.gateway);
     const lifetime = this.shutdownController.signal;
     const probeSignal = signal ? AbortSignal.any([signal, lifetime]) : lifetime;
     probeSignal.throwIfAborted();
@@ -2383,6 +2470,13 @@ export class ClaudeAgentClient implements AgentClient {
   }
 
   async getDiagnostic(): Promise<{ diagnostic: string }> {
+    if (this.gateway) {
+      return {
+        diagnostic: (await this.gatewayKeyPresent(this.gateway))
+          ? "Model gateway account: its key is on this host for its address."
+          : "Model gateway account: no key on this host for its address.",
+      };
+    }
     try {
       const launch = await resolveClaudeProviderLaunch(this.runtimeSettings);
       const availability = await checkProviderLaunchAvailable(launch);
@@ -2934,6 +3028,7 @@ class ClaudeAgentSession implements AgentSession {
   private reviewHandshake: Promise<void> | null = null;
   private readonly runtimeSafety = new ClaudeRuntimeSafety();
   private processingSdkMessages = 0;
+  private readonly gateway?: ClaudeGatewayAccount;
   private harnessEnvironment: Record<string, string>;
   private readonly usageSessionKey = randomUUID();
   private childProcess: ChildProcess | null = null;
@@ -3084,6 +3179,7 @@ class ClaudeAgentSession implements AgentSession {
     this.autoAnswerSetting = options.autoAnswerSetting;
     this.resolveBinary = options.resolveBinary;
     this.resolveBinaryVersion = options.resolveBinaryVersion;
+    this.gateway = options.gateway;
     this.rewindSdk = options.rewindSdk ?? realClaudeRewindSdk;
     this.contextUsage = new ClaudeContextUsageState(
       getClaudeContextWindowMaxTokens(this.config.model),
@@ -4361,11 +4457,9 @@ class ClaudeAgentSession implements AgentSession {
     await this.ensureHistoryReady();
     this.assertOpen();
     this.adoptUpgradedSignIn();
-    const setupToken = await readClaudeSetupToken(this.harnessEnvironment);
+    const launchCredential = await this.resolveLaunchCredential();
     this.assertOpen();
-    const credentialDigest = setupToken
-      ? createHash("sha256").update(setupToken.accessToken).digest("hex")
-      : null;
+    const credentialDigest = launchCredential.digest;
     // Setup tokens are process-scoped. Renew by recreating the CLI while preserving its session ID.
     if (this.query && credentialDigest !== this.queryCredentialDigest)
       this.queryRestartNeeded = true;
@@ -4384,15 +4478,7 @@ class ClaudeAgentSession implements AgentSession {
     const input = createAsyncMessageInput<SDKUserMessage>();
     await this.protectPrivateNativeQuery();
     const options = await this.buildOptions(launchMode);
-    const authEnv = setupToken
-      ? claudeSetupTokenEnvironment(setupToken, claudeConfigDir(this.harnessEnvironment))
-      : undefined;
-    if (authEnv) {
-      options.env = { ...options.env, ...authEnv };
-      if (typeof options.settings === "string")
-        throw new Error("Claude subscription connection requires inline runtime settings.");
-      options.settings = { ...options.settings, apiKeyHelper: "" };
-    }
+    this.applyLaunchCredential(options, launchCredential);
     const configDir = claudeConfigDir(this.harnessEnvironment);
     const debugFile = isPrivateAcceptanceWorkspace(this.config.cwd)
       ? undefined
@@ -4428,7 +4514,9 @@ class ClaudeAgentSession implements AgentSession {
         {
           runtimeSettings: this.runtimeSettings,
           launchEnv: this.launchEnv,
-          authEnv,
+          ...(launchCredential.settingsEnv
+            ? { gatewayAuthEnv: launchCredential.env }
+            : { authEnv: launchCredential.env }),
           queryFactory: this.queryFactory,
           assertCanSpawn: () => this.assertOpen(),
           onChildProcess: (child) => {
@@ -4572,8 +4660,74 @@ class ClaudeAgentSession implements AgentSession {
     );
   }
 
+  /**
+   * The credential overlay for the next launch and its digest. A gateway account authenticates
+   * with its own key only; a setup token in its folder never replaces the gateway.
+   */
+  private async resolveLaunchCredential(): Promise<{
+    env: Record<string, string> | undefined;
+    digest: string | null;
+    /** A gateway's pinned flag settings environment; never the key. */
+    settingsEnv?: Record<string, string>;
+    /** A gateway's pinned key helper command; never the key. */
+    apiKeyHelper?: string;
+  }> {
+    if (this.gateway) {
+      const launch = await claudeGatewayEnvironment(this.gateway, this.runtimeSettings?.env);
+      return {
+        env: launch.env,
+        settingsEnv: launch.settingsEnv,
+        apiKeyHelper: launch.apiKeyHelper,
+        digest: createHash("sha256").update(launch.key).digest("hex"),
+      };
+    }
+    const setupToken = await readClaudeSetupToken(this.harnessEnvironment);
+    if (!setupToken) return { env: undefined, digest: null };
+    return {
+      env: claudeSetupTokenEnvironment(setupToken, claudeConfigDir(this.harnessEnvironment)),
+      digest: createHash("sha256").update(setupToken.accessToken).digest("hex"),
+    };
+  }
+
+  /**
+   * Puts the launch credential into the options, last. For a gateway account every inherited
+   * credential is blanked too, and the address and blanks are pinned in the flag settings, which
+   * rank above Claude Code's user, project and local settings files. The key stays out of them:
+   * flag settings travel on the command line.
+   */
+  private applyLaunchCredential(
+    options: ClaudeOptions,
+    credential: {
+      env: Record<string, string> | undefined;
+      settingsEnv?: Record<string, string>;
+      apiKeyHelper?: string;
+    },
+  ): void {
+    if (!credential.env) return;
+    if (typeof options.settings === "string")
+      throw new Error("Claude subscription connection requires inline runtime settings.");
+    if (credential.settingsEnv) {
+      options.env = claudeGatewayProcessEnvironment(
+        options.env,
+        this.runtimeSettings?.env,
+        credential.env,
+      );
+      options.settings = {
+        ...options.settings,
+        // The gateway key reaches Claude Code only through this helper (see gateway-auth.ts).
+        apiKeyHelper: credential.apiKeyHelper ?? "",
+        env: { ...options.settings?.env, ...credential.settingsEnv },
+      };
+      return;
+    }
+    options.env = { ...options.env, ...credential.env };
+    options.settings = { ...options.settings, apiKeyHelper: "" };
+  }
+
   usageSession() {
-    if (this.closed) return null;
+    // Nothing Anthropic-side applies to a gateway account, and the harness environment carries
+    // the daemon's own variables unblanked.
+    if (this.closed || this.gateway) return null;
     return {
       provider: "claude",
       model: this.config.model,
