@@ -1049,6 +1049,10 @@ npx expo-doctor
 
 Diagnoses version mismatches and native module issues.
 
+## Dictation debugging
+
+Set `EXPO_PUBLIC_ENABLE_AUDIO_DEBUG=1` before starting the app to render the in-app audio debug card. Pair it with the server-side `STT_DEBUG_AUDIO_DIR` flag so each dictation includes a copyable path to the saved raw audio file.
+
 ## Typecheck
 
 Always run typecheck after changes:

@@ -650,7 +650,24 @@ Key flags: `--profile`, `--roots`, `--listen`, `--state`, `--bin`, `--channel <b
      --tenant bob --os-user vorteo_bob --roots /Users/vorteo_bob/work --share-weight 1.0
    ```
 
-### Independent CI Pipeline & 60-Second Rollback Self-Updater
+### Building and Testing from Source
+
+From `tools/vorteo-node/`:
+
+```sh
+# Run the full Go test suite with the race detector
+go test -v -race ./...
+
+# Build for the current machine
+go build -trimpath -o dist/vorteo-worker ./cmd/vorteo-node
+
+# Cross-compile a static Linux binary pinned to a version
+GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath \
+  -ldflags "-s -w -X github.com/terran-labs/vorteo/tools/vorteo-node/internal/daemon.BuildVersion=<version>" \
+  -o dist/vorteo-node-linux-arm64 ./cmd/vorteo-node
+```
+
+### Independent CI Pipeline and 60-Second Rollback Self-Updater
 
 - **CI Pipeline (`.github/workflows/vorteo-node-release.yml`):** Triggers on `push` to `main` touching `tools/vorteo-node/**` or `scripts/vorteo-node/**`, or via `workflow_dispatch`. Runs `go test -v -race ./...`, cross-compiles all four POSIX targets (`darwin/{arm64,amd64}`, `linux/{arm64,amd64}`), generates `SHA256SUMS.txt`, signs the release manifest with Ed25519 using repository secret `VORTEO_NODE_RELEASE_KEY`, and publishes under `node-<version>`.
 - **Self-Updater (`internal/updater/updater.go`):** Verifies the Ed25519 manifest signature, prevents channel downgrades, checks the binary SHA-256 digest, atomically swaps `<stateDir>/current`, runs a live health check, and automatically rolls back to `<stateDir>/previous` within 60 seconds if health fails.

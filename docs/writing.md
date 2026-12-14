@@ -2,6 +2,10 @@
 
 Keep one owner for each subject. Update the section that became wrong, delete obsolete claims and link from other docs. Explain constraints, decisions and cross-package gotchas; keep implementation details beside the code. Use the [docs index](README.md) to find the owner and register new subjects there.
 
+## Subdirectory READMEs
+
+When a subject already has an owning document in `docs/`, keep any subdirectory `README.md` as an obvious three-line pointer stub: heading, one-line role, and link to the owning doc. Do not duplicate commands, version literals, or partial reference sections inside a subdirectory README, because partial files look like incomplete documentation and drift from their owner. Published package READMEs (such as `@getpaseo/client` and `@getpaseo/protocol`) and self-contained example directories are exceptions when they serve as the package's own landing page.
+
 ## Maintain the product README
 
 The root [README](../README.md) describes shipped features for developers deciding whether to use Vorteo. Review it when adding, changing or removing user-facing behavior. Update it in the same change when the overview or onboarding changes; put feature details and minor refinements in [Vorteo customizations](vorteo-customizations.md). Explain an unchanged README in the completion report.
