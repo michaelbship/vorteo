@@ -1,3 +1,4 @@
+import { z } from "zod";
 import { requiredDevParticipationModule } from "./effective-installation-config.js";
 import { createHash, randomUUID } from "node:crypto";
 import { execFile, spawn } from "node:child_process";
@@ -293,6 +294,14 @@ function directHostUpgrades(config: InstallationConfig): boolean {
 }
 
 const DIRECT_JOB_PREFIX = "installer-";
+const InstallerOutcome = z.discriminatedUnion("status", [
+  z.object({
+    status: z.literal("succeeded"),
+    release: z.string().refine(path.isAbsolute),
+    detail: z.string().min(1),
+  }),
+  z.object({ status: z.literal("failed"), detail: z.string().min(1) }),
+]);
 
 /** The revision the installer engine built into a release, from its marker file. */
 function installerRevision(release: string): string | null {
@@ -373,6 +382,7 @@ export function createReleaseUpgradeRuntime(input: {
   configFile: string;
   restarts: InstallationRestarts;
   hostUpdates: InstallationSourceUpdates | null;
+  verifyRunningHost?: UpgradePorts["verifyRunningHost"];
   logger: Logger;
   run?: CommandRunner;
   entrypoint?: string;
@@ -896,7 +906,15 @@ export function createReleaseUpgradeRuntime(input: {
   }
 
   const ports: UpgradePorts = {
-    effectiveCommit: (id) => upgradeJob(id)?.update?.sourceCommit ?? null,
+    verifyRunningHost: input.verifyRunningHost,
+    effectiveCommit: (id, hostJobId) => {
+      const job = hostJobId
+        ? restarts.list().find((item) => item.id === hostJobId && item.target === "host")
+        : upgradeJob(id);
+      if (!job) return null;
+      if (job.status === "succeeded") return job.update?.sourceCommit ?? null;
+      return hostJobId === job.id ? restarts.verifiedInstalledCommit(job) : null;
+    },
     now: () => new Date(),
     conflict: () => {
       // `coordinatorFollow` and `sourceUpgrades` are created below from these ports; they exist
@@ -1052,19 +1070,37 @@ export function createReleaseUpgradeRuntime(input: {
         ? { status: "succeeded", detail: String(result.detail) }
         : { status: "failed", detail: String(result.detail ?? "The Host release failed.") };
     },
-    hostUpdate(jobId) {
+    hostUpdate(jobId, approvedCommit) {
       if (jobId.startsWith(DIRECT_JOB_PREFIX)) {
         const outcome = directOutcome(jobId.slice(DIRECT_JOB_PREFIX.length));
         if (!existsSync(outcome))
           return { status: "running", detail: "Building the Host release." };
-        const result = JSON.parse(readFileSync(outcome, "utf8"));
-        return result.status === "succeeded"
-          ? { status: "succeeded", detail: String(result.detail) }
-          : { status: "failed", detail: String(result.detail ?? "The Host release failed.") };
+        const parsed = InstallerOutcome.safeParse(JSON.parse(readFileSync(outcome, "utf8")));
+        if (!parsed.success) throw new Error("The Host installer outcome is unrecognized.");
+        const result = parsed.data;
+        if (
+          result.status === "succeeded" &&
+          (currentCommit() !== approvedCommit ||
+            !config.deployment?.hostReleaseLink ||
+            result.release !== realpathSync(config.deployment.hostReleaseLink))
+        )
+          return {
+            status: "failed",
+            detail:
+              "The installer receipt and selected Host release do not identify the approved commit.",
+          };
+        return { status: result.status, detail: result.detail };
       }
       const job = restarts.list().find((item) => item.id === jobId);
       if (!job) return { status: "failed", detail: "The Host update request disappeared." };
-      if (job.status === "succeeded") return { status: "succeeded", detail: job.detail };
+      if (job.status === "succeeded") {
+        if (!job.update || currentCommit() !== job.update.sourceCommit)
+          return {
+            status: "failed",
+            detail: "The selected Host commit differs from the approved update.",
+          };
+        return { status: "succeeded", detail: job.detail };
+      }
       if (job.status === "failed" || job.status === "rejected")
         return { status: "failed", detail: job.detail };
       return { status: "running", detail: job.detail };
@@ -1436,10 +1472,13 @@ export function createReleaseUpgradeRuntime(input: {
       if (!snapshots || !restoreDirectory)
         throw new RestartRequestError("Snapshots are unavailable on this installation");
       if (typeof services === "string") throw new RestartRequestError(services);
-      if (upgrades?.active()?.status === "running" || sourceUpgrades?.dispatching())
-        throw new RestartRequestError("Wait for the running upgrade to finish before restoring");
-      if (readRestoreStatus()?.status === "running")
-        throw new RestartRequestError("A restore is already running");
+      const assertRestoreAvailable = () => {
+        if (upgrades?.dispatching() || sourceUpgrades?.dispatching())
+          throw new RestartRequestError("Wait for the running upgrade to finish before restoring");
+        if (readRestoreStatus()?.status === "running")
+          throw new RestartRequestError("A restore is already running");
+      };
+      assertRestoreAvailable();
       const snapshot = snapshots.read(request.id);
       const confirmed = [
         ...new Set(request.parts.map((part) => SnapshotPartKindSchema.parse(part))),
@@ -1456,6 +1495,7 @@ export function createReleaseUpgradeRuntime(input: {
       snapshots.storedParts(snapshot);
       // The current state stays restorable: take one more snapshot before replacing it.
       const before = await snapshots.take({ reason: "restore" });
+      assertRestoreAvailable();
       snapshots.prune([before.id, snapshot.id]);
       const id = randomUUID();
       const now = new Date().toISOString();
