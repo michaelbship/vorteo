@@ -31,13 +31,24 @@ export const NodeTelemetrySchema = z.object({
   reservedMemoryMiB: z.number(),
   availableMemoryMiB: z.number(),
   diskFreeBytes: z.number(),
+  minFreeDiskBytes: z.number().optional(),
   gpuDescription: z.string().optional(),
   pressure: NodePressureLevelSchema,
+  vmPressure: NodePressureLevelSchema.optional(),
   ladderRung: z.number(),
   activeJobs: z.number(),
   queuedJobs: z.number(),
 });
 export type NodeTelemetry = z.infer<typeof NodeTelemetrySchema>;
+
+export const NodeQueueStatsSchema = z.object({
+  completed1h: z.number(),
+  memGiBCompleted1h: z.number(),
+  medianRunSec24h: z.number(),
+  p90RunSec24h: z.number(),
+  totalQueued: z.number(),
+});
+export type NodeQueueStats = z.infer<typeof NodeQueueStatsSchema>;
 
 export const NodeFairShareSchema = z.object({
   tenant: z.string(),
@@ -47,6 +58,8 @@ export const NodeFairShareSchema = z.object({
   queuedJobs: z.number(),
   borrowedJobs: z.number(),
   pausedJobs: z.number(),
+  diskUsedBytes: z.number().optional(),
+  diskQuotaBytes: z.number().optional(),
 });
 export type NodeFairShare = z.infer<typeof NodeFairShareSchema>;
 
@@ -70,6 +83,7 @@ export const NodeSummarySchema = z.object({
   toolchains: z.record(z.string(), z.string()).optional(),
   telemetry: NodeTelemetrySchema.optional(),
   fairShare: NodeFairShareSchema.optional(),
+  queueStats: NodeQueueStatsSchema.optional(),
   auditHeadSeq: z.number(),
   auditHeadId: z.string().optional(),
   draining: z.boolean(),

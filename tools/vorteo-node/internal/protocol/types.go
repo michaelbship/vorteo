@@ -58,6 +58,8 @@ const (
 	CapAuditWitness Capability = "audit_witness"
 	CapSelfUpdate   Capability = "self_update"
 	CapReverseDial  Capability = "reverse_dial"
+	CapDrain        Capability = "drain"
+	CapAuditAll     Capability = "audit:all"
 )
 
 // PriorityClass selects scheduling tier and DRF cost multiplier.
@@ -189,28 +191,29 @@ type Attribution struct {
 
 // NodeInfo is returned by GET /v1/status (and pushed in heartbeats).
 type NodeInfo struct {
-	NodeID       string            `json:"nodeId"`
-	Name         string            `json:"name"`
-	Version      string            `json:"version"`
-	Channel      string            `json:"channel"`
-	WireVersion  int               `json:"wireVersion"`
-	Fingerprint  string            `json:"fingerprint"`
-	Profile      ExecutionProfile  `json:"profile"`
-	AuditMode    AuditMode         `json:"auditMode"`
-	OS           string            `json:"os"`
-	Arch         string            `json:"arch"`
-	Hostname     string            `json:"hostname"`
-	Capabilities []Capability      `json:"capabilities"`
-	AllowedRoots []string          `json:"allowedRoots,omitempty"`
-	DefaultRoot  string            `json:"defaultRoot,omitempty"`
-	Telemetry    TelemetrySnapshot `json:"telemetry"`
-	Toolchains   map[string]string `json:"toolchains,omitempty"`
-	FairShare    *FairShareView    `json:"fairShare,omitempty"`
-	AuditHeadSeq uint64            `json:"auditHeadSeq"`
-	AuditHeadID  string            `json:"auditHeadId,omitempty"`
-	Draining     bool              `json:"draining"`
-	TailscaleKey *TailscaleKeyInfo `json:"tailscaleKey,omitempty"`
-	ObservedAt   int64             `json:"observedAt"`
+	NodeID       string              `json:"nodeId"`
+	Name         string              `json:"name"`
+	Version      string              `json:"version"`
+	Channel      string              `json:"channel"`
+	WireVersion  int                 `json:"wireVersion"`
+	Fingerprint  string              `json:"fingerprint"`
+	Profile      ExecutionProfile    `json:"profile"`
+	AuditMode    AuditMode           `json:"auditMode"`
+	OS           string              `json:"os"`
+	Arch         string              `json:"arch"`
+	Hostname     string              `json:"hostname"`
+	Capabilities []Capability        `json:"capabilities"`
+	AllowedRoots []string            `json:"allowedRoots,omitempty"`
+	DefaultRoot  string              `json:"defaultRoot,omitempty"`
+	Telemetry    TelemetrySnapshot   `json:"telemetry"`
+	Toolchains   map[string]string   `json:"toolchains,omitempty"`
+	FairShare    *FairShareView      `json:"fairShare,omitempty"`
+	QueueStats   *QueueStatsSnapshot `json:"queueStats,omitempty"`
+	AuditHeadSeq uint64              `json:"auditHeadSeq"`
+	AuditHeadID  string              `json:"auditHeadId,omitempty"`
+	Draining     bool                `json:"draining"`
+	TailscaleKey *TailscaleKeyInfo   `json:"tailscaleKey,omitempty"`
+	ObservedAt   int64               `json:"observedAt"`
 }
 
 // TailscaleKeyInfo warns when a Tailscale node key is approaching expiry.
@@ -223,30 +226,44 @@ type TailscaleKeyInfo struct {
 
 // TelemetrySnapshot reports live machine resources for placement decisions.
 type TelemetrySnapshot struct {
-	CPUCores        int           `json:"cpuCores"`
-	Load1           float64       `json:"load1"`
-	Load5           float64       `json:"load5"`
-	TotalMemoryMiB  int64         `json:"totalMemoryMiB"`
-	FreeMemoryMiB   int64         `json:"freeMemoryMiB"`
-	ReservedMemMiB  int64         `json:"reservedMemoryMiB"`
-	AvailableMemMiB int64         `json:"availableMemoryMiB"`
-	DiskFreeBytes   int64         `json:"diskFreeBytes"`
-	GPUDescription  string        `json:"gpuDescription,omitempty"`
-	Pressure        PressureLevel `json:"pressure"`
-	LadderRung      int           `json:"ladderRung"`
-	ActiveJobs      int           `json:"activeJobs"`
-	QueuedJobs      int           `json:"queuedJobs"`
+	CPUCores         int           `json:"cpuCores"`
+	Load1            float64       `json:"load1"`
+	Load5            float64       `json:"load5"`
+	TotalMemoryMiB   int64         `json:"totalMemoryMiB"`
+	FreeMemoryMiB    int64         `json:"freeMemoryMiB"`
+	ReservedMemMiB   int64         `json:"reservedMemoryMiB"`
+	AvailableMemMiB  int64         `json:"availableMemoryMiB"`
+	DiskFreeBytes    int64         `json:"diskFreeBytes"`
+	MinFreeDiskBytes int64         `json:"minFreeDiskBytes,omitempty"`
+	GPUDescription   string        `json:"gpuDescription,omitempty"`
+	Pressure         PressureLevel `json:"pressure"`
+	VMPressure       PressureLevel `json:"vmPressure,omitempty"`
+	LadderRung       int           `json:"ladderRung"`
+	ActiveJobs       int           `json:"activeJobs"`
+	QueuedJobs       int           `json:"queuedJobs"`
 }
 
-// FairShareView exposes a tenant's live DRF standing and queue posture.
+// QueueStatsSnapshot exposes privacy-preserving rolling queue drain metrics without
+// leaking peer commands or identities.
+type QueueStatsSnapshot struct {
+	Completed1h       int     `json:"completed1h"`
+	MemGiBCompleted1h float64 `json:"memGiBCompleted1h"`
+	MedianRunSec24h   int64   `json:"medianRunSec24h"`
+	P90RunSec24h      int64   `json:"p90RunSec24h"`
+	TotalQueued       int     `json:"totalQueued"`
+}
+
+// FairShareView exposes a tenant's live DRF standing, storage usage, and queue posture.
 type FairShareView struct {
-	Tenant        string  `json:"tenant"`
-	ShareFraction float64 `json:"shareFraction"`
-	DecayedUsage  float64 `json:"decayedUsage"`
-	ActiveJobs    int     `json:"activeJobs"`
-	QueuedJobs    int     `json:"queuedJobs"`
-	BorrowedJobs  int     `json:"borrowedJobs"`
-	PausedJobs    int     `json:"pausedJobs"`
+	Tenant         string  `json:"tenant"`
+	ShareFraction  float64 `json:"shareFraction"`
+	DecayedUsage   float64 `json:"decayedUsage"`
+	ActiveJobs     int     `json:"activeJobs"`
+	QueuedJobs     int     `json:"queuedJobs"`
+	BorrowedJobs   int     `json:"borrowedJobs"`
+	PausedJobs     int     `json:"pausedJobs"`
+	DiskUsedBytes  int64   `json:"diskUsedBytes,omitempty"`
+	DiskQuotaBytes int64   `json:"diskQuotaBytes,omitempty"`
 }
 
 // ExecStartRequest starts a managed command/job on a Node.
@@ -260,7 +277,8 @@ type ExecStartRequest struct {
 	MemoryMiB      int64             `json:"memoryMiB,omitempty"`
 	CPUCores       int               `json:"cpuCores,omitempty"`
 	Priority       PriorityClass     `json:"priority,omitempty"`
-	LocalRank      int               `json:"localRank,omitempty"` // reorders only this tenant's queue
+	LocalRank      int               `json:"localRank,omitempty"`    // reorders only this tenant's queue
+	EstimatedSec   int               `json:"estimatedSec,omitempty"` // optional advisory duration hint (1..86400s)
 	Restartable    bool              `json:"restartable,omitempty"`
 	TimeoutSec     int               `json:"timeoutSec,omitempty"`
 }
@@ -279,23 +297,28 @@ const (
 
 // JobSnapshot describes a managed job's state, placement, and resource usage.
 type JobSnapshot struct {
-	JobID          string        `json:"jobId"`
-	IdempotencyKey string        `json:"idempotencyKey,omitempty"`
-	Tenant         string        `json:"tenant"`
-	HostID         string        `json:"hostId"`
-	Cwd            string        `json:"cwd"`
-	State          JobState      `json:"state"`
-	Priority       PriorityClass `json:"priority"`
-	Borrowed       bool          `json:"borrowed"`
-	MemoryMiB      int64         `json:"memoryMiB"`
-	MeasuredRSSMiB int64         `json:"measuredRssMiB"`
-	CPUTimeSec     float64       `json:"cpuTimeSec"`
-	ExitCode       *int          `json:"exitCode,omitempty"`
-	Error          string        `json:"error,omitempty"`
-	CreatedAt      int64         `json:"createdAt"`
-	StartedAt      int64         `json:"startedAt,omitempty"`
-	FinishedAt     int64         `json:"finishedAt,omitempty"`
-	LogBytes       int64         `json:"logBytes"`
+	JobID                 string        `json:"jobId"`
+	IdempotencyKey        string        `json:"idempotencyKey,omitempty"`
+	Tenant                string        `json:"tenant"`
+	HostID                string        `json:"hostId"`
+	Cwd                   string        `json:"cwd"`
+	State                 JobState      `json:"state"`
+	Priority              PriorityClass `json:"priority"`
+	Borrowed              bool          `json:"borrowed"`
+	MemoryMiB             int64         `json:"memoryMiB"`
+	MeasuredRSSMiB        int64         `json:"measuredRssMiB"`
+	CPUTimeSec            float64       `json:"cpuTimeSec"`
+	ExitCode              *int          `json:"exitCode,omitempty"`
+	Error                 string        `json:"error,omitempty"`
+	CreatedAt             int64         `json:"createdAt"`
+	StartedAt             int64         `json:"startedAt,omitempty"`
+	FinishedAt            int64         `json:"finishedAt,omitempty"`
+	LogBytes              int64         `json:"logBytes"`
+	QueuePosition         int           `json:"queuePosition,omitempty"`
+	TenantQueuePosition   int           `json:"tenantQueuePosition,omitempty"`
+	QueuedAheadMemMiB     int64         `json:"queuedAheadMemMiB,omitempty"`
+	EstimatedSec          int           `json:"estimatedSec,omitempty"`
+	EstimatedRemainingSec int           `json:"estimatedRemainingSec,omitempty"`
 }
 
 // ExecWaitRequest waits up to TimeoutSec (clamped to <=50s) for job progress or completion.
@@ -345,15 +368,15 @@ type FSEntry struct {
 
 // FSResponse is returned by /v1/fs.
 type FSResponse struct {
-	Path       string         `json:"path"`
-	Entries    []FSEntry      `json:"entries,omitempty"`
-	Entry      *FSEntry       `json:"entry,omitempty"`
-	Content    string         `json:"content,omitempty"`
-	TotalLines int            `json:"totalLines,omitempty"`
-	Matches    []FSSearchHit  `json:"matches,omitempty"`
-	Bytes      int64          `json:"bytes,omitempty"`
-	SHA256     string         `json:"sha256,omitempty"`
-	Truncated  bool           `json:"truncated,omitempty"`
+	Path       string        `json:"path"`
+	Entries    []FSEntry     `json:"entries,omitempty"`
+	Entry      *FSEntry      `json:"entry,omitempty"`
+	Content    string        `json:"content,omitempty"`
+	TotalLines int           `json:"totalLines,omitempty"`
+	Matches    []FSSearchHit `json:"matches,omitempty"`
+	Bytes      int64         `json:"bytes,omitempty"`
+	SHA256     string        `json:"sha256,omitempty"`
+	Truncated  bool          `json:"truncated,omitempty"`
 }
 
 // FSSearchHit represents a single content search match.

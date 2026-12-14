@@ -389,13 +389,14 @@ func TestSchedCancelTimeoutRaceIdempotencyLogCapDRFAndStepDown(t *testing.T) {
 	}
 	borrowedEntry := &jobEntry{
 		snap: protocol.JobSnapshot{JobID: "j_borrow", Tenant: "t1", State: protocol.JobPaused, Priority: protocol.PriorityNormal, Borrowed: true, StartedAt: 20},
+		req:  protocol.ExecStartRequest{Restartable: true},
 	}
 	sc.mu.Lock()
 	sc.running = append(sc.running, normalEntry, borrowedEntry)
 	sc.ladderRung = 2
-	effOps := sc.applyLadderLocked()
+	prioOps := sc.applyLadderLocked()
 	sc.mu.Unlock()
-	applyEfficiencyOps(effOps)
+	applyPriorityOps(prioOps)
 
 	normalEntry.mu.Lock()
 	normState := normalEntry.snap.State
