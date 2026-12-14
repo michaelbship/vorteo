@@ -1512,4 +1512,103 @@ describe("archiveByScope preview broker cleanup", () => {
       okFixture.snapshot.id,
     ]);
   });
+
+  test("preserves unretired newly reserved URLs when origin registry and fresh status disagree, and preserves broker URLs on unreadable origin inventory", async () => {
+    // Mixed disagreement: fresh status lists only `web`, while origin registry has `web` and newly reserved `api`.
+    const mixedWorkspace = "wks_mixed";
+    const mixedFixture = await seedArchivePreviewFixture(mixedWorkspace);
+    const secondBrokerUrl = await mixedFixture.previews.publish(
+      {
+        title: "Second Broker App",
+        kind: "url",
+        lineage: "broker-api",
+        url: "https://lab.example.ts.net:32791/",
+      },
+      "agent-1",
+    );
+    const mixedChannel = makeDisposableBrokerChannel();
+    const mixedRestarter = new PreviewBrokerRestarter({
+      channel: mixedChannel,
+      onChange: () => {},
+      logger: pino({ level: "silent" }),
+      pollMs: 5,
+    });
+    mixedFixture.deps.previewBroker = {
+      restarter: mixedRestarter,
+      readStatus: async () => ({
+        publishedAt: 2_000,
+        lastVisitAt: 2_000,
+        supportsRetire: true,
+        services: new Map([
+          [
+            `${mixedWorkspace}.web`,
+            { workspaceId: mixedWorkspace, service: "web", desired: "stopped", checkedAt: 2_000 },
+          ],
+        ]),
+      }),
+      readWorkspaceOrigins: async () =>
+        new Map([
+          ["web", "https://lab.example.ts.net:32790"],
+          ["api", "https://lab.example.ts.net:32791"],
+        ]),
+      nowSeconds: () => 2_005,
+    };
+
+    const mixedArchive = archiveByScope(mixedFixture.deps, {
+      scope: { kind: "workspace", workspaceId: mixedWorkspace },
+      requestId: "archive-mixed-disagreement",
+    });
+    let mixedReqFile: string | undefined;
+    await vi.waitFor(() => {
+      mixedReqFile = findArchiveInboxJson(mixedChannel);
+      expect(mixedReqFile).toBeDefined();
+    });
+    const mixedReq = JSON.parse(
+      readFileSync(path.join(mixedChannel, "inbox", mixedReqFile!), "utf8"),
+    );
+    expect(mixedReq).toMatchObject({
+      operation: "retire",
+      workspaceId: mixedWorkspace,
+      service: "web",
+    });
+    writeFileSync(
+      path.join(mixedChannel, "receipts", `${mixedReq.id}.json`),
+      '{"status":"retired"}',
+    );
+    await mixedArchive;
+    // Positively retired `web` and standalone external URL are removed; unretired `api` and frozen snapshot survive.
+    expect(
+      (await mixedFixture.previews.galleryFor("agent-1")).versions.map((v) => v.id).sort(),
+    ).toEqual([secondBrokerUrl.id, mixedFixture.snapshot.id].sort());
+
+    // Unreadable origin inventory (`null` from checked origin read) preserves broker-backed URLs even when status has 0 entries.
+    const unreadableWorkspace = "wks_unreadable_origins";
+    const unreadableFixture = await seedArchivePreviewFixture(unreadableWorkspace);
+    const unreadableChannel = makeDisposableBrokerChannel();
+    const unreadableRestarter = new PreviewBrokerRestarter({
+      channel: unreadableChannel,
+      onChange: () => {},
+      logger: pino({ level: "silent" }),
+      pollMs: 5,
+    });
+    unreadableFixture.deps.previewBroker = {
+      restarter: unreadableRestarter,
+      readStatus: async () => ({
+        publishedAt: 2_000,
+        lastVisitAt: 2_000,
+        supportsRetire: true,
+        services: new Map(),
+      }),
+      readWorkspaceOrigins: async () => null,
+      nowSeconds: () => 2_005,
+    };
+
+    await archiveByScope(unreadableFixture.deps, {
+      scope: { kind: "workspace", workspaceId: unreadableWorkspace },
+      requestId: "archive-unreadable-origins",
+    });
+    expect(
+      (await unreadableFixture.previews.galleryFor("agent-1")).versions.map((v) => v.id).sort(),
+    ).toEqual([unreadableFixture.brokerUrl.id, unreadableFixture.snapshot.id].sort());
+  });
 });
