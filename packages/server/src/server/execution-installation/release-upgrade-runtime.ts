@@ -1493,6 +1493,9 @@ export function createReleaseUpgradeRuntime(input: {
     upgradeStatus() {
       const commit = currentCommit();
       const installed = commit ? installedRelease(commit) : null;
+      // The version the update check compares releases against, so a failure the Host was
+      // installed past by any route, the installer included, resolves in the interface too.
+      const version = commit ? installedVersion() : null;
       return {
         available: upgrades !== null,
         detail: upgradeDetail(),
@@ -1503,6 +1506,7 @@ export function createReleaseUpgradeRuntime(input: {
               ...(installed?.reviewedCommit ? { reviewedCommit: installed.reviewedCommit } : {}),
               release: installed?.release ?? null,
               ...(installed?.aheadOf ? { aheadOf: installed.aheadOf } : {}),
+              ...(version ? { version } : {}),
             }
           : null,
         container: managedDev(config),

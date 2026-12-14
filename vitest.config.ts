@@ -41,6 +41,11 @@ export default defineConfig({
         find: /^@getpaseo\/relay$/,
         replacement: path.resolve(__dirname, "packages/relay/src/index.ts"),
       },
+      // Resolve protocol subpaths from source so root vitest suites run without prebuilding dist.
+      {
+        find: /^@getpaseo\/protocol\/(.*)$/,
+        replacement: path.resolve(__dirname, "packages/protocol/src/$1"),
+      },
       { find: "@", replacement: path.resolve(appDir, "src") },
       // The website's `~/` path alias, as in packages/website/tsconfig.json.
       { find: /^~\/(.*)$/, replacement: path.resolve(__dirname, "packages/website/src/$1") },

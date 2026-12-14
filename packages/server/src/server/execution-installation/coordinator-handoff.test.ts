@@ -1,3 +1,6 @@
+import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { expect, test } from "vitest";
 import {
   runCoordinatorConfigChange,
@@ -83,6 +86,82 @@ test("refuses to act when the release link moved", async () => {
   fake.readLink = () => "/elsewhere";
   expect((await runCoordinatorSwap(plan, fake)).status).toBe("failed");
   expect(calls).toEqual([]);
+});
+
+test.each(["before switch", "before restore"])(
+  "a Lab handoff observes the installer lock %s",
+  async (phase) => {
+    const root = mkdtempSync(path.join(os.tmpdir(), "lab-handoff-"));
+    try {
+      const directory = path.join(root, "state");
+      mkdirSync(directory);
+      const hold = () => writeFileSync(path.join(directory, "upgrade.lock"), "");
+      const { fake, calls } = ports(() => true);
+      if (phase === "before switch") hold();
+      else
+        fake.fetchHealth = async () => {
+          hold();
+          throw new Error("Coordinator did not become ready");
+        };
+      const outcome = await runCoordinatorSwap(
+        Object.assign({}, plan, { labInstallRoot: root }),
+        fake,
+      );
+      expect(outcome).toMatchObject({
+        status: "failed",
+        detail: expect.stringMatching(/Installer or Dev environment/),
+      });
+      expect(calls).toEqual(
+        phase === "before switch" ? [] : [`link ${plan.next}`, "restart coordinator"],
+      );
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  },
+);
+
+test("a failed coordinator readiness wait preserves an external selection", async () => {
+  const { fake, calls } = ports(() => false);
+  fake.fetchHealth = async () => {
+    fake.readLink = () => "/releases/external";
+    throw new Error("Coordinator did not become ready");
+  };
+  const outcome = await runCoordinatorSwap(plan, fake);
+  expect(outcome).toMatchObject({
+    status: "failed",
+    detail: expect.stringContaining("left in place"),
+  });
+  expect(calls).toEqual([`link ${plan.next}`, "restart coordinator"]);
+});
+
+test("a Lab handoff restores the coordinator after a transient installer lock clears", async () => {
+  const root = mkdtempSync(path.join(os.tmpdir(), "lab-handoff-"));
+  try {
+    const state = path.join(root, "state");
+    mkdirSync(state);
+    const lock = path.join(state, "upgrade.lock");
+    const { fake, calls } = ports((target) => target === plan.previous);
+    const health = fake.fetchHealth;
+    fake.fetchHealth = async (url) => {
+      if (fake.readLink(plan.releaseLink) === plan.next) writeFileSync(lock, "");
+      return health(url);
+    };
+    const sleep = fake.sleep;
+    fake.sleep = async (ms) => {
+      if (ms === 500) renameSync(lock, path.join(state, "installer-refused"));
+      await sleep(ms);
+    };
+    const outcome = await runCoordinatorSwap({ ...plan, labInstallRoot: root }, fake);
+    expect(outcome.status).toBe("rolled-back");
+    expect(calls).toEqual([
+      `link ${plan.next}`,
+      "restart coordinator",
+      `link ${plan.previous}`,
+      "restart coordinator",
+    ]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test("restores the previous configuration when the coordinator fails on the new one", async () => {

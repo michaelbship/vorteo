@@ -80,10 +80,16 @@ async function createDashboardHome() {
 
 // Credential files are missing, so configured sources fail before any network request.
 test.each([
-  { setup: "no sources file", sources: undefined, unavailable: [] },
-  { setup: "release repositories only", sources: () => ({ repositories: [] }), unavailable: [] },
+  { setup: "no sources file", namedSources: [], unavailable: [] },
+  {
+    setup: "an empty repository list",
+    sources: () => ({ repositories: [] }),
+    namedSources: [],
+    unavailable: [],
+  },
   {
     setup: "a newsletter campaign without audience settings",
+    namedSources: ["newsletterCampaign"],
     sources: (dir: string) => ({ newsletterCampaign: { apiKeyFile: path.join(dir, "key") } }),
     unavailable: [
       "Newsletter read credentials are not configured.",
@@ -92,19 +98,75 @@ test.each([
   },
   {
     setup: "Mira with an unreadable token",
+    namedSources: ["syn3h"],
     sources: (dir: string) => ({
       syn3h: { accountId: "0".repeat(32), tokenFile: path.join(dir, "token") },
     }),
     unavailable: ["Mira unavailable at this observation."],
   },
-])("reports optional sources only once configured: $setup", async ({ sources, unavailable }) => {
+  {
+    setup: "an unreadable source file",
+    namedSources: undefined,
+    unreadable: true,
+    unavailable: [
+      "Dashboard source configuration could not be read.",
+      "Newsletter read credentials are not configured.",
+      "Mira read credentials are not configured.",
+    ],
+  },
+])("reports optional source settings: $setup", async (fixture) => {
+  const { sources, namedSources, unavailable, unreadable } = fixture;
   const home = await createDashboardHome();
   const dir = path.join(home, "dashboard");
-  if (sources) await writeFile(path.join(dir, "sources.json"), JSON.stringify(sources(dir)));
+  const file = path.join(dir, "sources.json");
+  if (unreadable) await mkdir(file);
+  else if (sources) await writeFile(file, JSON.stringify(sources(dir)));
   const values: Record<string, number> = {};
   await expect(
     collectDashboardSources(home, new Date(), values, new AbortController().signal),
-  ).resolves.toEqual(unavailable);
+  ).resolves.toEqual({ unavailable, namedSources });
+});
+
+test("keeps source names with the readings collected before a settings change", async () => {
+  const home = await createDashboardHome();
+  const dir = path.join(home, "dashboard");
+  const file = path.join(dir, "sources.json");
+  await writeFile(
+    file,
+    JSON.stringify({ newsletter: { listId: 1, apiKeyFile: path.join(dir, "missing-key") } }),
+  );
+  const collector = createDashboardCollector(
+    home,
+    async () => ({ values: {} }),
+    logger,
+    (paseoHome, now, values, signal) =>
+      collectDashboardSources(paseoHome, now, values, signal, [], {
+        async collect({ provider, listId }) {
+          await writeFile(file, "{}");
+          return {
+            audience: {
+              provider: provider.id,
+              listId,
+              observedAt: now.toISOString(),
+              eligible: 3,
+              interests: {},
+              sources: {},
+            },
+            growth: [],
+          };
+        },
+      }),
+  );
+  collector.start();
+  try {
+    await vi.waitFor(async () => expect(await readDashboardHistory(home)).toHaveLength(1));
+    expect((await readDashboardHistory(home))[0]).toMatchObject({
+      namedSources: ["newsletter"],
+      values: { newsletterEligible: 3 },
+    });
+  } finally {
+    await collector.stop();
+  }
 });
 
 test("stopping aborts an active source before committing a partial sample", async () => {
@@ -127,7 +189,7 @@ test("stopping aborts an active source before committing a partial sample", asyn
         signal.addEventListener("abort", () => resolve(), { once: true });
         notifyStarted();
       });
-      return [];
+      return { unavailable: [] };
     },
   );
   collector.start();
@@ -229,7 +291,7 @@ test.each(["broken JSON", "invalid row"])("preserves damaged history with %s", a
       const retained = recoverable ? [original] : [];
       expect(samples).toEqual([
         ...retained,
-        { at: expect.any(String), values: { projects: 4 }, unavailable: expect.any(Array) },
+        { at: expect.any(String), values: { projects: 4 }, unavailable: [], namedSources: [] },
       ]);
     });
     const backups = (await readdir(dir)).filter((name) => name.startsWith("hourly.json.corrupt-"));
