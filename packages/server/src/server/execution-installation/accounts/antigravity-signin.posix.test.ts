@@ -293,4 +293,15 @@ describe("Antigravity token file POSIX security invariants", () => {
     linkSync(journal, alias);
     expect(() => readClaudeSetupFile(journal)).toThrow();
   });
+
+  it("refuses withdrawal when local token file is corrupt or half-written", async () => {
+    const home = makeTempDir("ag-corrupt-withdraw-");
+    const tokenDir = join(home, ".gemini", "antigravity-cli");
+    mkdirSync(tokenDir, { recursive: true, mode: 0o700 });
+    const tokenPath = join(tokenDir, "antigravity-oauth-token");
+    writeFileSync(tokenPath, "{ truncated-local-signin", { mode: 0o600 });
+
+    await expect(writeAntigravityAccessProjection(home, null)).rejects.toThrow();
+    expect(readFileSync(tokenPath, "utf8")).toBe("{ truncated-local-signin");
+  });
 });

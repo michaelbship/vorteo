@@ -2931,6 +2931,7 @@ export class VoiceAssistantWebSocketServer {
         claudeAccountCreation: true,
         gatewayAccountCreation: true,
         installationGatewayAccounts: true,
+        // COMPAT(genericAccountCreation): added after v26.12.1401; older daemons omit it and older apps ignore it.
         genericAccountCreation: true,
         claudeFullSignIn: true,
         // COMPAT(claudeSignInUpgrade): added after v26.11.206, remove gate after 2027-05-02.

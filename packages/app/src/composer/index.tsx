@@ -1889,9 +1889,15 @@ function ComposerContentImpl({
         refuse("The command could not be run.");
         return;
       }
+      setSendError(null);
+      setUncertainCommand(undefined);
+      const submissionKey =
+        client.getLastServerInfoMessage()?.features?.ownerCommandSubmissionKey === true
+          ? crypto.randomUUID()
+          : undefined;
       const run = async () => {
         try {
-          const result = await client.runOwnerCommand(agentId, command, undefined, undefined, {
+          const result = await client.runOwnerCommand(agentId, command, submissionKey, undefined, {
             origin: "reply",
           });
           if (!result.accepted) refuse(result.error ?? "The command could not be run.");

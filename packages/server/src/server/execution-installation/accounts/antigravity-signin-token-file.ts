@@ -392,6 +392,9 @@ export async function writeAntigravityAccessProjection(
 
   if (!access) {
     const existing = await inspectForWrite();
+    if (existing.corrupt && !existing.hasLocalRefreshToken) {
+      throw new AntigravitySignInDeliveryError();
+    }
     if (existing.exists && !existing.hasLocalRefreshToken) {
       try {
         await unlink(file);

@@ -5102,6 +5102,7 @@ export const ServerInfoStatusPayloadSchema = z
         // `provider.gateway.create_account.request`.
         gatewayAccountCreation: z.boolean().optional(),
         installationGatewayAccounts: z.boolean().optional(),
+        // COMPAT(genericAccountCreation): added after v26.12.1401; older daemons omit it and older apps ignore it.
         genericAccountCreation: z.boolean().optional(),
         claudeFullSignIn: z.boolean().optional(),
         // COMPAT(claudeSignInUpgrade): added after v26.11.206, remove gate after 2027-05-02.
