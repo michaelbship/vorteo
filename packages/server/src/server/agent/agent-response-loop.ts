@@ -105,8 +105,6 @@ export interface StructuredAgentGenerationWithFallbackOptions<T> {
     "provider" | "cwd" | "model" | "thinkingOptionId"
   >;
   persistSession?: boolean;
-  /** Run internal metadata calls without tools and with a minimal system prompt when supported. */
-  lean?: boolean;
   maxRetries?: number;
   schemaName?: string;
   logger?: StructuredGenerationLogger;
@@ -146,7 +144,7 @@ function leanMetadataConfig(
   if (options.lean !== true || overrides?.internal !== true) return {};
   if (!manager.supportsToolLessLaunch(provider)) return {};
   return {
-    toolAccess: "none",
+    ...(strictRepositoryIsolation() ? { toolAccess: "none" as const } : {}),
     leanMetadata: true,
     ...(overrides.systemPrompt ? {} : { systemPrompt: METADATA_SYSTEM_PROMPT }),
   };
@@ -548,7 +546,6 @@ export async function generateStructuredAgentResponseWithFallback<T>(
     providers,
     agentConfigOverrides,
     persistSession,
-    lean,
     maxRetries,
     schemaName,
     logger,

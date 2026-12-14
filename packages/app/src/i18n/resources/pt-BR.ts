@@ -562,6 +562,7 @@ export const ptBR: TranslationResources = {
     profileSwitch: {
       ...en.message.profileSwitch,
       confirm: {
+        ...en.message.profileSwitch.confirm,
         title: "Trocar para {{name}}",
         lead: {
           session: "Esta thread passa para {{name}} com toda a conversa",

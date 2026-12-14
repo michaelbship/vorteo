@@ -526,6 +526,7 @@ export const ko: TranslationResources = {
     profileSwitch: {
       ...en.message.profileSwitch,
       confirm: {
+        ...en.message.profileSwitch.confirm,
         title: "{{name}}(으)로 전환",
         lead: {
           session: "이 스레드는 대화 전체와 함께 {{name}}(으)로 이동합니다",

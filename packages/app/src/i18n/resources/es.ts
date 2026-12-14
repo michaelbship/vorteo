@@ -644,6 +644,7 @@ export const es: TranslationResources = {
     profileSwitch: {
       ...en.message.profileSwitch,
       confirm: {
+        ...en.message.profileSwitch.confirm,
         title: "Cambiar a {{name}}",
         lead: {
           session: "Este hilo pasa a {{name}} con toda su conversación",

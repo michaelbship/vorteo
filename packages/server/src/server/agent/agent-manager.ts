@@ -3318,12 +3318,13 @@ export class AgentManager {
             }
             if (!claimsAllowStart()) return null;
             if (
-              !(await this.isThreadQuotaAllowed(
-                agentId,
-                agent.provider,
-                this.usageLimitModel(agent),
-              ))
-                .allowed
+              !(
+                await this.isThreadQuotaAllowed(
+                  agentId,
+                  agent.provider,
+                  this.usageLimitModel(agent),
+                )
+              ).allowed
             )
               return null;
             if (!claimsAllowStart()) return null;
@@ -3374,6 +3375,8 @@ export class AgentManager {
     accountOrderOverride = false,
   ): AsyncGenerator<AgentStreamEvent> | null {
     if (!this.canStartQueuedMessage(agentId)) return null;
+    const agent = this.getAgent(agentId);
+    if (!agent) return null;
     // streamAgent checks reserve state and reserves the run synchronously.
     // Never route automatic delivery through replacement or steering.
     try {
@@ -6494,6 +6497,23 @@ export class AgentManager {
       targetLaunchEnv: launchContext.env,
     });
     const earlierSwitches = await this.judgeEarlierSwitchVendors(source.profileSwitches);
+    const resolveSwitchInstructions = (
+      nativeSession: boolean,
+      handoffText: string | null,
+    ): string | undefined => {
+      if (nativeSession) return readCarriedInstructions(source.config.systemPrompt);
+      return handoffText === null ? undefined : input.carryContext?.(handoffText);
+    };
+    const appendSwitchInstructions = (
+      config: AgentSessionConfig,
+      instructions: string | undefined,
+    ): AgentSessionConfig =>
+      instructions && !config.systemPrompt?.includes(instructions)
+        ? {
+            ...config,
+            systemPrompt: [config.systemPrompt, instructions].filter(Boolean).join("\n\n"),
+          }
+        : config;
     // A carried native session keeps its own history, so it needs no recorded context; it keeps
     // the context an earlier switch recorded, which its native history does not hold.
     const planSwitch = (nativeSession: boolean): ProfileSwitchPlan => {
@@ -6509,17 +6529,8 @@ export class AgentManager {
               ),
               handoffBudgetChars(input.targetModels ?? [], launchConfig.model),
             );
-      let instructions: string | undefined;
-      if (nativeSession) instructions = readCarriedInstructions(source.config.systemPrompt);
-      else if (handoff !== null) instructions = input.carryContext?.(handoff.text);
-      const withInstructions = (config: AgentSessionConfig): AgentSessionConfig =>
-        instructions && !config.systemPrompt?.includes(instructions)
-          ? {
-              ...config,
-              systemPrompt: [config.systemPrompt, instructions].filter(Boolean).join("\n\n"),
-            }
-          : config;
-      const planned = withInstructions(storedConfig);
+      const instructions = resolveSwitchInstructions(nativeSession, handoff?.text ?? null);
+      const planned = appendSwitchInstructions(storedConfig, instructions);
       // Another account must confirm the carry. A profile change on the same account
       // resumes the same session, so its carry status follows the new switch.
       const unconfirmedCarry =
@@ -6527,7 +6538,7 @@ export class AgentManager {
       return {
         storedConfig: planned,
         providerLaunchConfig: this.resolveProviderLaunchConfig(
-          withInstructions(launchConfig),
+          appendSwitchInstructions(launchConfig, instructions),
           launchContext,
         ),
         record: {

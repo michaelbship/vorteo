@@ -617,6 +617,7 @@ export const zhCN: TranslationResources = {
     profileSwitch: {
       ...en.message.profileSwitch,
       confirm: {
+        ...en.message.profileSwitch.confirm,
         title: "切换到 {{name}}",
         lead: {
           session: "此话题将连同整个对话移到 {{name}}",

@@ -458,6 +458,26 @@ const ACCOUNT_CREATION_CAPABILITY = {
   generic: "genericAccountCreation",
 } as const;
 
+function isProviderAccountSetupSupported(
+  features: ReturnType<DaemonClient["getLastServerInfoMessage"]> extends infer T
+    ? T extends { features?: infer F }
+      ? F
+      : undefined
+    : undefined,
+  setup: NonNullable<InstallationProvider["accountSetup"]>,
+): boolean {
+  if (features?.installationSettingsAuthority !== true) return false;
+  if (features[ACCOUNT_CREATION_CAPABILITY[setup.provider]] !== true) return false;
+  if (setup.signIn === "full" && features.claudeFullSignIn !== true) return false;
+  if (
+    setup.provider === "generic" &&
+    setup.baseProviderId === "antigravity" &&
+    features.antigravityInstallationSignIn !== true
+  )
+    return false;
+  return true;
+}
+
 async function prepareProviderAccountDefinition(
   client: DaemonClient,
   serverId: string,
@@ -472,14 +492,7 @@ async function prepareProviderAccountDefinition(
   // below), so its binding waits for an update instead of holding back every other
   // shared setting for this environment.
   if (setup.provider === "gateway" && features?.installationGatewayAccounts !== true) return;
-  if (
-    features?.installationSettingsAuthority !== true ||
-    features[ACCOUNT_CREATION_CAPABILITY[setup.provider]] !== true ||
-    (setup.signIn === "full" && features.claudeFullSignIn !== true) ||
-    (setup.provider === "generic" &&
-      setup.baseProviderId === "antigravity" &&
-      features.antigravityInstallationSignIn !== true)
-  )
+  if (!isProviderAccountSetupSupported(features, setup))
     throw new Error("Update the daemon before creating shared account bindings.");
   const name =
     definition.policy.label ??
@@ -496,7 +509,7 @@ async function prepareProviderAccountDefinition(
   else if (setup.provider === "generic")
     await client.createProviderAccount(setup.baseProviderId, setup.creationId, name, setup.options);
   // A setup-token binding whose definition was upgraded switches to full sign-in in place.
-  else if (setup.signIn === "full" && features.claudeSignInUpgrade === true)
+  else if (setup.signIn === "full" && features?.claudeSignInUpgrade === true)
     await client.upgradeClaudeAccount(setup.creationId, name);
   else await client.createClaudeAccount(setup.creationId, name, setup.signIn);
 }

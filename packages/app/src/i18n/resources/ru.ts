@@ -533,6 +533,7 @@ export const ru: TranslationResources = {
     profileSwitch: {
       ...en.message.profileSwitch,
       confirm: {
+        ...en.message.profileSwitch.confirm,
         title: "Переключить на {{name}}",
         lead: {
           session: "Этот тред переходит на {{name}} со всей перепиской",

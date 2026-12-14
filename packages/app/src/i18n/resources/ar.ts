@@ -549,6 +549,7 @@ export const ar: TranslationResources = {
     profileSwitch: {
       ...en.message.profileSwitch,
       confirm: {
+        ...en.message.profileSwitch.confirm,
         title: "التبديل إلى {{name}}",
         lead: {
           session: "تنتقل هذه السلسلة إلى {{name}} مع محادثتها كاملة",

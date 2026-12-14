@@ -534,6 +534,7 @@ export const ja: TranslationResources = {
     profileSwitch: {
       ...en.message.profileSwitch,
       confirm: {
+        ...en.message.profileSwitch.confirm,
         title: "{{name}} に切り替え",
         lead: {
           session: "このスレッドは会話全体とともに {{name}} に移ります",

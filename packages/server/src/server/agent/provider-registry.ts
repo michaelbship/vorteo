@@ -1214,6 +1214,22 @@ function addPluginDerivedProvider(
   });
 }
 
+function canDeferUnresolvedPluginExtend(
+  allowUnresolvedPluginExtends: BuildProviderRegistryOptions["allowUnresolvedPluginExtends"],
+  providerId: string,
+  baseProviderId: string,
+): boolean {
+  const allowUnresolved =
+    allowUnresolvedPluginExtends === true ||
+    (allowUnresolvedPluginExtends instanceof Set && allowUnresolvedPluginExtends.has(providerId));
+  return (
+    allowUnresolved &&
+    baseProviderId !== providerId &&
+    baseProviderId !== "acp" &&
+    !BUILTIN_PROVIDER_IDS.includes(baseProviderId)
+  );
+}
+
 function addDerivedProviders(
   resolvedProviders: Map<string, ResolvedProvider>,
   providerOverrides: Record<string, ProviderOverride>,
@@ -1248,15 +1264,12 @@ function addDerivedProviders(
     const baseProviderId = override.extends;
     const baseProvider = resolvedProviders.get(baseProviderId);
     if (!baseProvider) {
-      const allowUnresolved =
-        options.allowUnresolvedPluginExtends === true ||
-        (options.allowUnresolvedPluginExtends instanceof Set &&
-          options.allowUnresolvedPluginExtends.has(providerId));
       if (
-        allowUnresolved &&
-        baseProviderId !== providerId &&
-        baseProviderId !== "acp" &&
-        !BUILTIN_PROVIDER_IDS.includes(baseProviderId)
+        canDeferUnresolvedPluginExtend(
+          options.allowUnresolvedPluginExtends,
+          providerId,
+          baseProviderId,
+        )
       ) {
         continue;
       }

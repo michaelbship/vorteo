@@ -2095,10 +2095,7 @@ function createToolCatalog(
         "Archive a workspace and its threads. May remove its managed worktree. Set onlyIfEmpty to refuse if any thread or terminal remains.",
       inputSchema: {
         workspaceId: z.string().min(1),
-        onlyIfEmpty: z
-          .boolean()
-          .optional()
-          .describe("Refuse when any thread or terminal remains."),
+        onlyIfEmpty: z.boolean().optional().describe("Refuse when any thread or terminal remains."),
       },
       outputSchema: {
         workspaceId: z.string(),

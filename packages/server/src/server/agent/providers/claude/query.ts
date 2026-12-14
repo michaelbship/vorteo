@@ -61,6 +61,16 @@ function resolveClaudeSpawnCommand(
   };
 }
 
+function resolveClaudeFinalSpawnEnv(
+  gatewayAuthEnv: Record<string, string> | undefined,
+  selfNodeEnv: Record<string, string> | undefined,
+  providerEnv: Record<string, string>,
+  runtimeEnv: Record<string, string> | undefined,
+): Record<string, string | undefined> | undefined {
+  if (!gatewayAuthEnv) return selfNodeEnv;
+  return claudeGatewayProcessEnvironment(selfNodeEnv ?? providerEnv, runtimeEnv, gatewayAuthEnv);
+}
+
 function applyRuntimeSettingsToClaudeOptions(
   options: ClaudeOptions,
   context: ClaudeQueryContext,
@@ -95,13 +105,12 @@ function applyRuntimeSettingsToClaudeOptions(
           ? buildSelfNodeCommand(configFiles.args, providerEnv)
           : null;
         // The SDK, launch hooks, and self-Node fallback can all supply environment values.
-        const finalEnv = gatewayAuthEnv
-          ? claudeGatewayProcessEnvironment(
-              selfNodeCommand?.env ?? providerEnv,
-              runtimeSettings?.env,
-              gatewayAuthEnv,
-            )
-          : selfNodeCommand?.env;
+        const finalEnv = resolveClaudeFinalSpawnEnv(
+          gatewayAuthEnv,
+          selfNodeCommand?.env,
+          providerEnv,
+          runtimeSettings?.env,
+        );
         const command = selfNodeCommand?.command ?? resolved.command;
         const args = selfNodeCommand?.args ?? configFiles.args;
         child = spawnProcess(command, args, {

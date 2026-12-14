@@ -1147,6 +1147,32 @@ export class ProviderSnapshotManager {
     }
   }
 
+  private buildInitialEntry(
+    provider: AgentProvider,
+    definition: ProviderDefinition,
+    definitions: Record<AgentProvider, ProviderDefinition>,
+    custom: boolean,
+    foundOnly: boolean,
+  ): ProviderSnapshotRecord {
+    const accounts = toProviderAccountMetadata(
+      definition.accounts ??
+        (definition.derivedFromProviderId
+          ? definitions[definition.derivedFromProviderId]?.accounts
+          : undefined),
+    );
+    return identifyEntry({
+      provider,
+      status: definition.enabled ? "loading" : "unavailable",
+      enabled: definition.enabled && !foundOnly,
+      source: custom ? "custom" : "builtin",
+      label: definition.label,
+      description: definition.description,
+      iconSvg: definition.iconSvg,
+      defaultModeId: definition.defaultModeId ?? null,
+      ...(accounts ? { accounts } : {}),
+    });
+  }
+
   private createGeneration(
     definitions: Record<AgentProvider, ProviderDefinition>,
     overrides: Record<string, ProviderOverride> | undefined,
@@ -1175,25 +1201,9 @@ export class ProviderSnapshotManager {
       const custom =
         this.pluginProviders.has(provider) ||
         (!BUILTIN_PROVIDER_IDS.includes(provider) && !!overrides?.[provider]?.extends);
-      const accounts = toProviderAccountMetadata(
-        definition.accounts ??
-          (definition.derivedFromProviderId
-            ? definitions[definition.derivedFromProviderId]?.accounts
-            : undefined),
-      );
       providerStates.set(provider, {
         discoveryLimit: previous?.discoveryLimit ?? pLimit({ concurrency: 4, rejectOnClear: true }),
-        initial: identifyEntry({
-          provider,
-          status: definition.enabled ? "loading" : "unavailable",
-          enabled: definition.enabled && !foundOnly,
-          source: custom ? "custom" : "builtin",
-          label: definition.label,
-          description: definition.description,
-          iconSvg: definition.iconSvg,
-          defaultModeId: definition.defaultModeId ?? null,
-          ...(accounts ? { accounts } : {}),
-        }),
+        initial: this.buildInitialEntry(provider, definition, definitions, custom, foundOnly),
         foundOnly,
       });
     }

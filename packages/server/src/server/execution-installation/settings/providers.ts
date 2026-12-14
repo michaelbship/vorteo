@@ -189,6 +189,14 @@ export function installationAccountBindingsComplete(
   });
 }
 
+function providerTypeForAccountSetup(
+  setup: NonNullable<InstallationProvider["accountSetup"]>,
+): string {
+  if (setup.provider === "gateway") return "claude";
+  if (setup.provider === "generic") return setup.baseProviderId;
+  return setup.provider;
+}
+
 export function validateProviderAccountSetup(definition: InstallationProvider): void {
   const setup = definition.accountSetup;
   if (!setup) return;
@@ -196,12 +204,7 @@ export function validateProviderAccountSetup(definition: InstallationProvider): 
     setup.provider === "generic"
       ? `${setup.baseProviderId}-account-${setup.creationId}`
       : `${setup.provider}-account-${setup.creationId}`;
-  const providerType =
-    setup.provider === "gateway"
-      ? "claude"
-      : setup.provider === "generic"
-        ? setup.baseProviderId
-        : setup.provider;
+  const providerType = providerTypeForAccountSetup(setup);
   if (
     (setup.provider === "generic" && !isValidGenericAccountBase(setup.baseProviderId)) ||
     definition.providerType !== providerType ||
