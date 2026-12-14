@@ -352,6 +352,8 @@ describe("server data push router", () => {
     const pairingOfferKey = daemonPairingOfferQueryKey(serverId);
     const resetKey = ["providerReset", serverId, "primary"];
     const otherResetKey = ["providerReset", "other-host", "primary"];
+    const accountOrderKey = ["accountOrderStatus", serverId];
+    queryClient.setQueryData(accountOrderKey, { enabled: false });
     queryClient.setQueryData(resetKey, { previousAccount: true });
     queryClient.setQueryData(otherResetKey, { otherAccount: true });
     queryClient.setQueryData(pairingOfferKey, { relayEnabled: true, url: "https://pairing" });
@@ -374,6 +376,8 @@ describe("server data push router", () => {
     expect(queryClient.getQueryData(resetKey)).toBeUndefined();
     expect(queryClient.getQueryData(otherResetKey)).toEqual({ otherAccount: true });
     expect(queryClient.getQueryState(pairingOfferKey)?.isInvalidated).toBe(true);
+    // A status read that said "off" is read again once the daemon applies new settings.
+    expect(queryClient.getQueryState(accountOrderKey)?.isInvalidated).toBe(true);
 
     unmount();
     fake.emit(providerUpdate("2026-01-01T00:00:01.000Z"));

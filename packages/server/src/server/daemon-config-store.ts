@@ -1,4 +1,10 @@
+import {
+  assertAccountOrderMovesProjection,
+  changesAccountOrderMoves,
+} from "./execution-installation/settings/account-order-moves-admission.js";
 import { type SpeechSecretSite } from "@getpaseo/protocol/provider-secrets";
+import { writeAccountOrderMovesFile } from "./agent/account-order/moves-file.js";
+import { UNSET_ACCOUNT_ORDER_MOVES } from "@getpaseo/protocol/installation-settings";
 import {
   changesInstallationProviders,
   assertInstallationProviderProjection,
@@ -105,6 +111,8 @@ interface SupportedMutableConfigPatch {
   installationPrimaryConnectionSupported?: boolean;
   installationPrimaryConnectionAutomatic?: boolean;
   timeZone?: MutableDaemonConfig["timeZone"];
+  /** Kept in memory and in its own file; never merged into config.json. */
+  accountOrderMoves?: MutableDaemonConfig["accountOrderMoves"];
   agentProfiles?: MutableDaemonConfig["agentProfiles"];
   sharedProviderPreferences?: MutableDaemonConfig["sharedProviderPreferences"];
   skills?: MutableDaemonConfig["skills"];
@@ -443,8 +451,19 @@ function changesInstallationCopies(
   return (
     changesProjectPolicies(current, patch) ||
     changesPrimaryConnectionCopy(current, patch) ||
-    changesTimeZone(current, patch)
+    changesTimeZone(current, patch) ||
+    changesAccountOrderMoves(current, patch)
   );
+}
+
+/** Only the two documented fields, replaced whole. */
+function pickAccountOrderMovesPatch(patch: {
+  accountOrderMoves?: MutableDaemonConfig["accountOrderMoves"];
+}): SupportedMutableConfigPatch {
+  const moves = patch.accountOrderMoves;
+  return moves === undefined
+    ? {}
+    : { accountOrderMoves: { enabled: moves.enabled, afterLast: moves.afterLast } };
 }
 
 function pickProjectPolicies(patch: MutableDaemonConfigPatch): SupportedMutableConfigPatch {
@@ -534,6 +553,7 @@ function pickSupportedPatchFields(patch: MutableDaemonConfigPatch): SupportedMut
     ...pickProjectPolicies(patch),
     ...pickPrimaryConnection(patch),
     ...pickTimeZonePatch(patch),
+    ...pickAccountOrderMovesPatch(patch),
     ...(patch.agentProfiles !== undefined ? { agentProfiles: patch.agentProfiles } : {}),
     ...(patch.sharedProviderPreferences !== undefined
       ? { sharedProviderPreferences: patch.sharedProviderPreferences }
@@ -645,6 +665,9 @@ export class DaemonConfigStore {
     }
     this.current = MutableDaemonConfigSchema.parse({
       ...initial,
+      // Always present, so the coordinator sees this daemon follows the setting. Startup reads
+      // the daemon's own file into `initial`; see moves-file.ts.
+      accountOrderMoves: initial.accountOrderMoves ?? { ...UNSET_ACCOUNT_ORDER_MOVES },
       relay: initial.relay ?? { enabled: true },
       ...this.readSpeech(this.lastKnownPersisted),
     });
@@ -1019,6 +1042,7 @@ export class DaemonConfigStore {
     assertProjectPoliciesProjection({ current: this.current, patch: parsed, admission });
     assertPrimaryConnectionProjection({ current: this.current, patch: parsed, admission });
     assertTimeZoneProjection({ current: this.current, patch: parsed, admission });
+    assertAccountOrderMovesProjection({ current: this.current, patch: parsed, admission });
     const marker = reconciledSupportMarker(this.current, parsed, admission);
     if (marker !== undefined) parsed.installationPrimaryConnectionSupported = marker;
     const automatic = reconciledAutomaticMarker(this.current, parsed, admission);
@@ -1205,6 +1229,7 @@ export class DaemonConfigStore {
     if (parsedPatch.plugins !== undefined) merged.plugins = parsedPatch.plugins;
     Object.assign(merged, pickPrimaryConnection(parsedPatch));
     Object.assign(merged, pickTimeZonePatch(parsedPatch));
+    Object.assign(merged, pickAccountOrderMovesPatch(parsedPatch));
     Object.assign(merged, replacementProviderPreferences(parsedPatch));
     replaceAccountQuotaPolicy(merged, parsedPatch);
     const next = MutableDaemonConfigSchema.parse(
@@ -1233,7 +1258,13 @@ export class DaemonConfigStore {
         );
         Object.assign(next, this.readSpeech(knownNext));
         const speechChanged = this.speechPersistedChanged(this.lastKnownPersisted, knownNext);
+        const previousMoves = this.current.accountOrderMoves;
+        const movesChanged =
+          next.accountOrderMoves !== undefined &&
+          !isEqualValue(next.accountOrderMoves, previousMoves);
         try {
+          // Inside the rollback: a failed setting write restores config.json too.
+          if (movesChanged) writeAccountOrderMovesFile(this.paseoHome, next.accountOrderMoves!);
           this.applyReplacement(
             next,
             { removedProviders },
@@ -1243,6 +1274,8 @@ export class DaemonConfigStore {
         } catch (error) {
           try {
             writer.save(persistedBeforePatch);
+            if (previousMoves && movesChanged)
+              writeAccountOrderMovesFile(this.paseoHome, previousMoves);
           } catch (rollbackError) {
             throw new ConfigWriterError("uncertain", true, {
               cause: new AggregateError([error, rollbackError], "Configuration rollback failed"),
@@ -1302,6 +1335,7 @@ export class DaemonConfigStore {
           ...resolved.mutable,
           providers: { ...this.registeredProviderDefaults, ...resolved.mutable.providers },
           plugins: this.current.plugins,
+          accountOrderMoves: this.current.accountOrderMoves,
           ...(this.current.sharedProviderPreferences?.installation
             ? {
                 agentProfiles: this.current.agentProfiles,

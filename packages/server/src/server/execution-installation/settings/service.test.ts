@@ -1,3 +1,4 @@
+import { readSharedAccountOrder } from "../../agent/account-order/shared-order.js";
 import { expect, test, vi } from "vitest";
 import {
   InstallationSettingsSnapshotSchema,
@@ -1764,4 +1765,120 @@ test("the owner's time zone persists, reaches daemons that know it and resolves 
   expect(applied.sources.container.error).toBeNull();
   const restarted = new InstallationSettingsService(journal, [host, container]);
   expect((await restarted.reconcile()).settings?.timeZone?.override).toBe("Europe/Berlin");
+});
+
+test("state saved before stored places gets them once, as one revision with a backup", async () => {
+  const { host, container, journal, service } = fixture();
+  host.config.providers = {
+    "claude-home": { extends: "claude", label: "Home", enabled: true },
+    "claude-work": { extends: "claude", label: "Work", enabled: true },
+  };
+  await service.reconcile();
+  // The same state as a release before stored places wrote it: no account carries a place.
+  const earlier = structuredClone(journal.state!);
+  for (const entry of earlier.settings!.providerDefinitions!) delete entry.policy.order;
+  journal.state = earlier;
+  journal.backups = [];
+  const upgraded = new InstallationSettingsService(journal, [host, container]);
+  const clientCopy = upgraded.snapshot();
+
+  const first = await upgraded.reconcile();
+  expect(first.revision).toBe(clientCopy.revision + 1);
+  expect(journal.backups.filter(({ reason }) => reason === "account-order-places")).toHaveLength(1);
+  const places = (first.settings?.providerDefinitions ?? [])
+    .filter((entry) => entry.providerType === "claude")
+    .map((entry) => [entry.policy.label, entry.policy.order]);
+  expect(places).toEqual([
+    ["Home", expect.any(Number)],
+    ["Work", expect.any(Number)],
+  ]);
+  expect(places[0]![1]).toBeLessThan(places[1]![1] as number);
+
+  // Idempotent: the next passes change nothing and loop on nothing.
+  const second = await upgraded.reconcile();
+  expect(second.revision).toBe(first.revision);
+  expect(journal.backups.filter(({ reason }) => reason === "account-order-places")).toHaveLength(1);
+
+  // A client still holding the earlier copy is refused, not merged.
+  await expect(
+    upgraded.update({
+      expectedRevision: clientCopy.revision,
+      settings: { appendSystemPrompt: "From an open Settings page" },
+    }),
+  ).rejects.toBeInstanceOf(InstallationSettingsConflict);
+});
+
+test("the coordinator stamps the Settings order so daemons follow it before anyone reorders", async () => {
+  const { service, host } = fixture();
+  host.config.accountOrderMoves = { enabled: false, afterLast: "wait" };
+  // This daemon lists Work before Home.
+  host.config.providers = {
+    "claude-work": { extends: "claude", label: "Work", enabled: true },
+    "claude-home": { extends: "claude", label: "Home", enabled: true },
+  };
+  const initial = await service.reconcile();
+  const definitions = initial.settings?.providerDefinitions ?? [];
+  const home = definitions.find((entry) => entry.policy.label === "Home")!;
+  const work = definitions.find((entry) => entry.policy.label === "Work")!;
+  // An older client puts Home first without stamping places; moves stay off.
+  const saved = await service.update({
+    expectedRevision: initial.revision,
+    settings: {
+      providerDefinitions: [home, work, ...definitions.filter((e) => e !== home && e !== work)],
+    },
+  });
+  await service.reconcile();
+  const claudeRows = readSharedAccountOrder(host.config)
+    .order.rows.map(({ account }) => account)
+    .filter((account) => account.startsWith("claude-"));
+  expect(claudeRows).toEqual(["claude-home", "claude-work"]);
+  // Stamped once: another pass changes nothing.
+  const revision = service.snapshot().revision;
+  await service.reconcile();
+  expect(service.snapshot().revision).toBe(revision);
+  expect(revision).toBeGreaterThanOrEqual(saved.revision);
+});
+
+test("the account order setting reaches daemons that know it, and an older client's save keeps the order", async () => {
+  const { service, host, container } = fixture();
+  // Dev predates the setting and reports no key; it must stay synchronized without one.
+  host.config.accountOrderMoves = { enabled: false, afterLast: "wait" };
+  host.config.providers = {
+    "claude-home": { extends: "claude", label: "Home", enabled: true },
+    "claude-work": { extends: "claude", label: "Work", enabled: true },
+  };
+  const initial = await service.reconcile();
+  const definitions = initial.settings?.providerDefinitions ?? [];
+  const names = (list: typeof definitions) => list.map((entry) => entry.policy.label);
+  expect(names(definitions)).toEqual(["Home", "Work"]);
+
+  // The owner's app moves Work above Home inside the Claude family and turns moves on.
+  const moved = await service.update({
+    expectedRevision: initial.revision,
+    settings: {
+      providerDefinitions: [definitions[1]!, definitions[0]!],
+      accountOrderMoves: { enabled: true, afterLast: "ask" },
+    },
+  });
+  expect(names(moved.settings?.providerDefinitions ?? [])).toEqual(["Work", "Home"]);
+
+  // An older app never sees the setting. Its family reorder rewrites every definition's family
+  // rank in place and sends no accountOrderMoves.
+  const older = await service.update({
+    expectedRevision: moved.revision,
+    settings: {
+      providerDefinitions: (moved.settings?.providerDefinitions ?? []).map((entry) =>
+        Object.assign(structuredClone(entry), { policy: { ...entry.policy, order: 0 } }),
+      ),
+    },
+  });
+  expect(names(older.settings?.providerDefinitions ?? [])).toEqual(["Work", "Home"]);
+  expect(older.settings?.accountOrderMoves).toEqual({ enabled: true, afterLast: "ask" });
+
+  const applied = await service.reconcile();
+  expect(host.config.accountOrderMoves).toEqual({ enabled: true, afterLast: "ask" });
+  expect(container.config.accountOrderMoves).toBeUndefined();
+  expect(applied.sources.host.error).toBeNull();
+  // Dev lacks these Host accounts; the setting it predates must not fail its verification.
+  expect(applied.sources.container.error).not.toBe("verification_failed");
 });

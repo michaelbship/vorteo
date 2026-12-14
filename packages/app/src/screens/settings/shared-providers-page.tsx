@@ -1,3 +1,4 @@
+import { accountPlaces, rankedOrder } from "./account-order-model";
 import { DisclosureCaret, disclosureProps } from "@/components/settings/disclosure";
 import { DraggableList, type DraggableRenderItemInfo } from "@/components/draggable-list";
 import type { DraggableListDragHandleProps } from "@/components/draggable-list.types";
@@ -574,14 +575,20 @@ function ProviderCatalog({
       let next = 0;
       const merged = families.map((family) => (ids.has(family.id) ? ordered[next++] : family));
       const rank = new Map(merged.map((family, index) => [family.id, index]));
+      // Accounts keep their place inside the family, so the picker and moves keep the order.
+      const places = accountPlaces(data.settings.providerDefinitions);
       return change.mutateAsync({
         expectedRevision: data.revision,
         settings: {
+          // Every account gets its family's rank plus its place in the family (one account order).
           providerDefinitions: data.settings.providerDefinitions.map((entry) => ({
             ...entry,
             policy: {
               ...entry.policy,
-              order: rank.get(entry.providerType) ?? merged.length,
+              order: rankedOrder(
+                rank.get(entry.providerType) ?? merged.length,
+                places.get(entry.id) ?? 0,
+              ),
             },
           })),
         },

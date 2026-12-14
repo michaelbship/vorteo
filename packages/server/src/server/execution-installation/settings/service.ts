@@ -1,3 +1,7 @@
+import {
+  settingsWithAccountOrderPlaces,
+  snapshotWithAccountOrderPlaces,
+} from "./account-order-places.js";
 import { validateProviderAccountSetup } from "./providers.js";
 import { assertTimeZoneUpdate, pickTimeZone } from "./time-zone.js";
 import {
@@ -98,6 +102,7 @@ export const SettingsBackupSchema = z.strictObject({
     "skill-catalog-migration",
     "provider-catalog-migration",
     "plugin-provider-enrollment",
+    "account-order-places",
     "primary-connection-adoption",
     "owner-update",
     "environment-projection",
@@ -265,8 +270,10 @@ export class InstallationSettingsService {
     } else {
       base = previous.settings;
     }
-    const settings = InstallationSettingsSchema.parse({ ...base, ...request.settings });
-    pruneUnspecified(settings, request.settings);
+    const requested = InstallationSettingsSchema.parse({ ...base, ...request.settings });
+    pruneUnspecified(requested, request.settings);
+    // An older client's unstamped copy of the stored order is the same order.
+    const settings = settingsWithAccountOrderPlaces(requested);
     if (request.settings.primaryConnection) assertPrimaryConnectionChoice(settings);
     assertTimeZoneUpdate(
       request.settings.timeZone,
@@ -315,6 +322,7 @@ export class InstallationSettingsService {
       if (this.state.settings?.primaryConnection === undefined && this.state.settings !== null)
         await this.adoptPrimaryConnection();
       if (this.state.settings !== null) {
+        this.storeAccountOrderPlaces();
         const unavailable = await this.enrollPluginProviders();
         for (const environment of this.environments)
           if (!unavailable.has(environment.serverId))
@@ -322,6 +330,20 @@ export class InstallationSettingsService {
       }
       return this.snapshot();
     });
+  }
+
+  /**
+   * Stores each account's place once for state saved before this release or by an older client,
+   * as one revision with a backup. Afterwards every commit keeps them, so this changes nothing.
+   */
+  private storeAccountOrderPlaces(): void {
+    const previous = this.snapshot();
+    // A snapshot in conflict gets its places with the owner's resolving update.
+    if (!previous.settings || snapshotWithAccountOrderPlaces(previous) === previous) return;
+    const next = { ...previous, revision: previous.revision + 1, settings: previous.settings };
+    for (const source of Object.values(next.sources)) source.pendingRevision = next.revision;
+    this.journal.backup({ reason: "account-order-places", previous, observations: {} });
+    this.commit(next);
   }
 
   private async enrollPluginProviders(): Promise<Set<string>> {
@@ -441,7 +463,9 @@ export class InstallationSettingsService {
     return { version: 1, revision: 0, settings: null, sources };
   }
 
-  private commit(next: InstallationSettingsSnapshot): void {
+  private commit(proposed: InstallationSettingsSnapshot): void {
+    // Every commit stores each account's place, whichever path or client produced it.
+    const next = snapshotWithAccountOrderPlaces(proposed);
     if (isDeepStrictEqual(next, this.state)) return;
     this.journal.write(structuredClone(next));
     this.state = next;
@@ -1130,7 +1154,8 @@ export class InstallationSettingsService {
             verifiedConfig.installationPrimaryConnectionSupported ===
               patch.installationPrimaryConnectionSupported &&
             automaticMarkerSettled(verifiedConfig, patch))) &&
-        timeZoneSettled(verifiedConfig, patch)
+        timeZoneSettled(verifiedConfig, patch) &&
+        accountOrderMovesSettled(verifiedConfig, patch)
         ? null
         : "verification_failed",
     );
@@ -1198,7 +1223,25 @@ function environmentCopiesSettled(
         local.installationPrimaryConnectionSupported ===
           patch.installationPrimaryConnectionSupported &&
         automaticMarkerSettled(local, patch))) &&
-    timeZoneSettled(local, patch)
+    timeZoneSettled(local, patch) &&
+    accountOrderMovesSettled(local, patch)
+  );
+}
+
+/** The daemon's account order setting matches, or this daemon predates the setting. */
+function accountOrderMovesSettled(
+  local: MutableDaemonConfig,
+  patch: ReturnType<typeof projectInstallationSettings>,
+): boolean {
+  return (
+    patch.accountOrderMoves === undefined ||
+    isDeepStrictEqual(
+      local.accountOrderMoves && {
+        enabled: local.accountOrderMoves.enabled,
+        afterLast: local.accountOrderMoves.afterLast,
+      },
+      patch.accountOrderMoves,
+    )
   );
 }
 

@@ -171,6 +171,7 @@ import {
 } from "./delegation.js";
 import {
   InstallationSettingsUpdateSchema,
+  UNSET_ACCOUNT_ORDER_MOVES,
   UNSET_TIME_ZONE,
   type InstallationSettings,
   type InstallationSettingsSnapshot,
@@ -235,6 +236,7 @@ function ownerSettingsSnapshot(
     primaryConnectionAware: boolean;
     timeZoneAware: boolean;
     automaticPrimaryAware: boolean;
+    accountOrderMovesAware: boolean;
   },
 ) {
   const catalogs = [snapshot.settings, ...Object.values(snapshot.conflicts?.candidates ?? {})];
@@ -254,6 +256,11 @@ function ownerSettingsSnapshot(
     // newer ones read the key's presence as the coordinator's support.
     if (client.timeZoneAware) catalog.timeZone ??= { ...UNSET_TIME_ZONE };
     else delete catalog.timeZone;
+    // COMPAT(accountOrderMoves): added 2026-12-09, remove after 2027-06-09. Same strict clients;
+    // newer ones read the key's presence as the coordinator's support.
+    if (client.accountOrderMovesAware)
+      catalog.accountOrderMoves ??= { ...UNSET_ACCOUNT_ORDER_MOVES };
+    else delete catalog.accountOrderMoves;
     if (!client.automaticPrimaryAware) withoutAutomaticPolicy(catalog);
   }
   return snapshot;
@@ -272,6 +279,7 @@ function ownerSettingsClient(req: Request) {
     primaryConnectionAware: req.get("X-Vorteo-Primary-Connection") === "1",
     timeZoneAware: req.get("X-Vorteo-Time-Zone") === "1",
     automaticPrimaryAware: req.get("X-Vorteo-Automatic-Primary") === "1",
+    accountOrderMovesAware: req.get("X-Vorteo-Account-Order-Moves") === "1",
   };
 }
 
@@ -1927,6 +1935,9 @@ export function createInstallationServer(
     // COMPAT(timeZoneSetting): added 2026-11-13, remove after 2027-05-13. Same strict readers.
     if (req.query.timeZone !== "1") delete snapshot.settings.timeZone;
     else snapshot.settings.timeZone ??= { ...UNSET_TIME_ZONE };
+    // COMPAT(accountOrderMoves): added 2026-12-09, remove after 2027-06-09. Same strict readers.
+    if (req.query.accountOrderMoves !== "1") delete snapshot.settings.accountOrderMoves;
+    else snapshot.settings.accountOrderMoves ??= { ...UNSET_ACCOUNT_ORDER_MOVES };
     const automaticAware = req.query.automaticPrimary === "1";
     if (!automaticAware) withoutAutomaticPolicy(snapshot.settings);
     res.json({

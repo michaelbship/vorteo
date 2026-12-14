@@ -244,6 +244,8 @@ export interface AgentRunOptions {
   resumeFrom?: AgentPersistenceHandle;
   maxThinkingTokens?: number;
   clientMessageId?: string;
+  /** Trusted runtime-only: the owner's own "send now" overrides the account order's hold. */
+  accountOrderOverride?: boolean;
 }
 
 export interface AgentSteerOptions extends AgentRunOptions {

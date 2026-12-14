@@ -2952,6 +2952,93 @@ test("usage policy persists across restart and live reload", async () => {
     rmSync(paseoHome, { recursive: true, force: true });
   }
 });
+describe("account order under an installation coordinator", () => {
+  const tempDirs: string[] = [];
+  afterEach(() => {
+    for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  });
+  const binding = {
+    installationId: "4c07b582-7d41-4be4-9725-36f975708983",
+    serverId: "host",
+    environment: "host" as const,
+    revision: 1,
+  };
+  // Two connected Claude accounts that carry no place, as accounts added through Settings do.
+  const providers = {
+    "claude-home": { extends: "claude", label: "Home", enabled: true },
+    "claude-work": { extends: "claude", label: "Work", enabled: true },
+  };
+
+  function managedStore(home: string, admission: () => InstallationSettingsAdmission) {
+    const initial = { ...reloadableConfig({}), providers: structuredClone(providers) };
+    writeFileSync(
+      path.join(home, "config.json"),
+      JSON.stringify({ agents: { providers: initial.providers } }),
+    );
+    return {
+      initial,
+      store: new DaemonConfigStore(
+        home,
+        {
+          ...initial,
+          sharedProviderPreferences: {
+            version: 1,
+            revision: 1,
+            providers: {},
+            legacyProfiles: {},
+            installation: binding,
+          },
+        },
+        undefined,
+        { installationSettingsReader: { read: async () => admission() } },
+      ),
+    };
+  }
+
+  test("the coordinator's stored places pass the daemon's admission and launch checks", async () => {
+    const home = mkdtempSync(path.join(tmpdir(), "vorteo-account-order-places-"));
+    tempDirs.push(home);
+    let admission!: InstallationSettingsAdmission;
+    const { initial, store } = managedStore(home, () => admission);
+    // What the coordinator stores: the definitions with each account's place.
+    const stored = settingsWithAccountOrderPlaces({
+      ...readInstallationSettings(initial),
+      providerDefinitions: readInstallationProviders("host", initial.providers),
+    });
+    admission = { ...binding, installationInstructions: "", settings: stored };
+    const { installationProviderPolicy } = projectInstallationSettings(stored, "host", store.get());
+    await store.patchFromClient({ installationProviderPolicy });
+    expect(store.get().providers["claude-home"]?.order).toBeLessThan(
+      store.get().providers["claude-work"]!.order as number,
+    );
+    for (const id of ["claude-home", "claude-work"])
+      expect(() => assertInstallationProviderLaunch(store.get(), id, admission)).not.toThrow();
+  });
+
+  test("a daemon copies the switch only as the coordinator holds it", async () => {
+    const home = mkdtempSync(path.join(tmpdir(), "vorteo-account-order-switch-"));
+    tempDirs.push(home);
+    let admission!: InstallationSettingsAdmission;
+    const { initial, store } = managedStore(home, () => admission);
+    admission = {
+      ...binding,
+      installationInstructions: "",
+      settings: {
+        ...readInstallationSettings(initial),
+        providerDefinitions: readInstallationProviders("host", initial.providers),
+        accountOrderMoves: { enabled: false, afterLast: "wait" },
+      },
+    };
+    await expect(
+      store.patchFromClient({ accountOrderMoves: { enabled: true, afterLast: "wait" } }),
+    ).rejects.toThrow("Move threads in this order");
+    expect(store.get().accountOrderMoves?.enabled).toBe(false);
+    admission.settings.accountOrderMoves = { enabled: true, afterLast: "wait" };
+    await store.patchFromClient({ accountOrderMoves: { enabled: true, afterLast: "wait" } });
+    expect(store.get().accountOrderMoves?.enabled).toBe(true);
+  });
+});
+
 import { readInstallationProviders } from "./execution-installation/settings/providers.js";
 
 import {
@@ -2960,6 +3047,8 @@ import {
 } from "./execution-installation/settings/projection.js";
 
 import type { InstallationSettingsAdmission } from "./execution-installation/settings/admission.js";
+import { settingsWithAccountOrderPlaces } from "./execution-installation/settings/account-order-places.js";
+import { assertInstallationProviderLaunch } from "./execution-installation/settings/provider-admission.js";
 
 import { installationResourceRevision } from "./execution-installation/settings/resource-bindings.js";
 

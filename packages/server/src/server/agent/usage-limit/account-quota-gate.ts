@@ -42,6 +42,8 @@ interface WaitingAgentEntry {
   provider: string;
   model?: string | null;
   resetsAt?: string;
+  /** Held by the owner's account order rather than by quota; woken only when it admits. */
+  accountOrder?: boolean;
 }
 
 /**
@@ -162,12 +164,40 @@ export class AccountQuotaGate {
     provider: string,
     model?: string | null,
     resetsAt?: string,
+    options?: { accountOrder?: boolean },
   ): void {
-    this.waitingAgents.set(agentId, { provider, model, resetsAt });
+    this.waitingAgents.set(agentId, {
+      provider,
+      model,
+      resetsAt,
+      ...(options?.accountOrder ? { accountOrder: true } : {}),
+    });
   }
 
   clearWaitingAgent(agentId: string): void {
     this.waitingAgents.delete(agentId);
+  }
+
+  private accountOrderMove: ((agentId: string) => Promise<boolean>) | null = null;
+
+  /**
+   * A waiting queue also wakes when the owner's account order would move its thread now, such as
+   * when another account in the order recovered before the thread's own. Delivery then moves the
+   * thread and admits quota on the account it is actually on.
+   */
+  setAccountOrderMoveCheck(check: (agentId: string) => Promise<boolean>): void {
+    this.accountOrderMove = check;
+  }
+
+  private accountOrderAdmission: ((agentId: string) => Promise<boolean>) | null = null;
+
+  /**
+   * A queue held by the account order (its account would bill per use and no other account can
+   * take the turn) wakes only when the same admission would now let the turn go out or move it;
+   * its account's quota alone says nothing about billing.
+   */
+  setAccountOrderAdmissionCheck(check: (agentId: string) => Promise<boolean>): void {
+    this.accountOrderAdmission = check;
   }
 
   /**
@@ -186,18 +216,42 @@ export class AccountQuotaGate {
 
     for (const [agentId, entry] of entries) {
       if (this.waitingAgents.get(agentId) !== entry) continue;
+      if (entry.accountOrder) {
+        if (!(await this.admitsAlongAccountOrder(agentId))) continue;
+        if (this.waitingAgents.get(agentId) !== entry) continue;
+        this.waitingAgents.delete(agentId);
+        this.options.onQueueWake?.(agentId);
+        continue;
+      }
       const forceRefresh = this.shouldForceRefresh(entry, now, refreshedProviders);
       const verdict = await this.check(entry.provider, entry.model, { forceRefresh });
-      if (!verdict.allowed) continue;
+      if (!verdict.allowed && !(await this.movesAlongAccountOrder(agentId))) continue;
       if (this.waitingAgents.get(agentId) !== entry) continue;
 
       this.waitingAgents.delete(agentId);
-      recoveredProviders.add(entry.provider);
+      // Only a real recovery of the thread's own account counts as one.
+      if (verdict.allowed) recoveredProviders.add(entry.provider);
       this.options.onQueueWake?.(agentId);
     }
 
     for (const provider of recoveredProviders) {
       this.options.onProviderRecovered?.(provider);
+    }
+  }
+
+  private async admitsAlongAccountOrder(agentId: string): Promise<boolean> {
+    try {
+      return (await this.accountOrderAdmission?.(agentId)) !== false;
+    } catch {
+      return false;
+    }
+  }
+
+  private async movesAlongAccountOrder(agentId: string): Promise<boolean> {
+    try {
+      return (await this.accountOrderMove?.(agentId)) === true;
+    } catch {
+      return false;
     }
   }
 

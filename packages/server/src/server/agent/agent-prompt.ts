@@ -7,6 +7,8 @@ import { getParentAgentIdFromLabels } from "@getpaseo/protocol/agent-labels";
 import type { AgentPermissionRequest } from "./agent-sdk-types.js";
 import { prepareAgentMessage, type AgentPromptSource } from "./agent-messages/index.js";
 import type { Logger } from "pino";
+import { randomUUID } from "node:crypto";
+import { isAccountOrderHoldError } from "./account-order/hold-error.js";
 
 import type { AgentPromptInput, AgentRunOptions } from "./agent-sdk-types.js";
 import type { AgentManager, ManagedAgent } from "./agent-manager.js";
@@ -28,12 +30,17 @@ export type AgentRunController = Pick<
   | "streamAgent"
 > & {
   reloadAgentSession(agentId: string): Promise<unknown>;
+  prepareAccountOrderTurn?(agentId: string): Promise<"ready" | "hold">;
+  queueOwnerMessage?(agentId: string, messageId: string, text: string): Promise<void>;
+  appendDaemonJournal?(agentId: string, text: string): Promise<void>;
 };
 
 export interface StartAgentRunOptions {
   /** Called after selecting the run, before consuming its events. */
   onDispatch?: (disposition: PromptDispatchDisposition) => void;
   replaceRunning?: boolean;
+  /** Set only for an owner send that can follow the account order. */
+  applyAccountOrder?: boolean;
   activeTurnBehavior?: ActiveTurnBehavior;
   runOptions?: AgentRunOptions;
   /** Ask the provider to deny permissions blocking this steer. */
@@ -46,8 +53,45 @@ export interface StartAgentRunOptions {
 }
 
 export type PromptDispatchDisposition = "out_of_band" | "steered" | "turn_started";
-/** "deferred" means nothing reached the provider; only deferWhenBusy callers receive it. */
-export type AgentRunDispatchDisposition = PromptDispatchDisposition | "deferred";
+/**
+ * "deferred" means nothing reached the provider; only deferWhenBusy callers receive it. "queued"
+ * means the owner's account order held an owner send, which now waits in the thread's queue.
+ */
+export type AgentRunDispatchDisposition = PromptDispatchDisposition | "deferred" | "queued";
+
+/** Said when an owner send the account order holds cannot wait in the thread's queue. */
+export const ACCOUNT_ORDER_HOLD_REFUSAL =
+  "Not sent: this thread's account would now bill per use, and no other account in your order has usage left. Your message and its images or attachments are still in the composer. Send it again when an account has usage, or send the text alone to queue it.";
+
+async function accountOrderHolds(
+  agentManager: AgentRunController,
+  agentId: string,
+  options: StartAgentRunOptions | undefined,
+): Promise<boolean> {
+  if (!options?.applyAccountOrder) return false;
+  return (await agentManager.prepareAccountOrderTurn?.(agentId)) === "hold";
+}
+
+/**
+ * An owner send the account order holds waits in the thread's queue and goes out when the order
+ * admits it. The queue carries text and uploaded files only, so a send with images or
+ * attachments is refused instead; the composer keeps it for the owner to send again.
+ */
+async function holdForAccountOrder(
+  agentManager: AgentRunController,
+  agentId: string,
+  prompt: AgentPromptInput,
+  options: StartAgentRunOptions | undefined,
+): Promise<{ disposition: AgentRunDispatchDisposition }> {
+  if (typeof prompt !== "string" || !agentManager.queueOwnerMessage)
+    throw new Error(ACCOUNT_ORDER_HOLD_REFUSAL);
+  await agentManager.queueOwnerMessage(
+    agentId,
+    options?.runOptions?.clientMessageId ?? randomUUID(),
+    prompt,
+  );
+  return { disposition: "queued" };
+}
 
 async function steerOrReplaceActiveRun(
   agentManager: AgentRunController,
@@ -157,7 +201,12 @@ async function startAgentRunInner(
   options?: StartAgentRunOptions,
 ): Promise<{ disposition: AgentRunDispatchDisposition }> {
   const snapshot = agentManager.getAgent(agentId);
-  const steered = await steerOrReplaceActiveRun(agentManager, agentId, prompt, options);
+  let steered: Awaited<ReturnType<typeof steerOrReplaceActiveRun>>;
+  try {
+    steered = await steerOrReplaceActiveRun(agentManager, agentId, prompt, options);
+  } catch (error) {
+    return await ownerSendHeld(error, agentManager, agentId, prompt, options);
+  }
   if (steered?.disposition === "steered") {
     options?.onDispatch?.("steered");
     return steered;
@@ -167,9 +216,34 @@ async function startAgentRunInner(
   if (options?.deferWhenBusy && agentManager.hasInFlightRun(agentId)) {
     return { disposition: "deferred" };
   }
-  const { iterator, replaced } = steered
-    ? { iterator: steered.iterator, replaced: true }
-    : await startOrReplaceRun(agentManager, agentId, prompt, options);
+  // The owner's account order: this asynchronous admission may move the thread or hold the turn
+  // early, but never authorizes it. The reservation's own synchronous check does, whichever
+  // route reaches it (start, replace, steer fallback, deferred load, stale retry).
+  if (!steered && (await accountOrderHolds(agentManager, agentId, options)))
+    return await holdForAccountOrder(agentManager, agentId, prompt, options);
+  let started: Awaited<ReturnType<typeof startOrReplaceRun>>;
+  try {
+    started = steered
+      ? { iterator: steered.iterator, replaced: true }
+      : await startOrReplaceRun(agentManager, agentId, prompt, options);
+  } catch (error) {
+    return await ownerSendHeld(error, agentManager, agentId, prompt, options);
+  }
+  options?.onDispatch?.("turn_started");
+  drainInBackground(agentManager, agentId, prompt, started, logger, options, snapshot);
+  return { disposition: "turn_started" };
+}
+
+/** Drains a started turn in the background, reopening a stale session once. */
+function drainInBackground(
+  agentManager: AgentRunController,
+  agentId: string,
+  prompt: AgentPromptInput,
+  { iterator, replaced }: Awaited<ReturnType<typeof startOrReplaceRun>>,
+  logger: Logger,
+  options: StartAgentRunOptions | undefined,
+  snapshot: ReturnType<AgentRunController["getAgent"]>,
+): void {
   logger.trace(
     {
       agentId,
@@ -179,7 +253,6 @@ async function startAgentRunInner(
     },
     "agent.session.start_stream.iterator_returned",
   );
-  options?.onDispatch?.("turn_started");
   void (async () => {
     try {
       try {
@@ -203,6 +276,12 @@ async function startAgentRunInner(
         "agent.session.iterator.drained",
       );
     } catch (error) {
+      // A deferred load or a stale retry reached the reservation after the reply said
+      // "turn_started", and the account order held it there.
+      if (isAccountOrderHoldError(error)) {
+        await keepHeldTurn(agentManager, agentId, prompt, options, logger);
+        return;
+      }
       logger.trace(
         {
           agentId,
@@ -215,7 +294,48 @@ async function startAgentRunInner(
       logger.error({ err: error, agentId }, "Agent stream failed");
     }
   })();
-  return { disposition: "turn_started" };
+}
+
+/** An owner send the reservation held becomes the existing hold; any other failure stays. */
+async function ownerSendHeld(
+  error: unknown,
+  agentManager: AgentRunController,
+  agentId: string,
+  prompt: AgentPromptInput,
+  options: StartAgentRunOptions | undefined,
+): Promise<{ disposition: AgentRunDispatchDisposition }> {
+  if (!options?.applyAccountOrder || !isAccountOrderHoldError(error)) throw error;
+  return await holdForAccountOrder(agentManager, agentId, prompt, options);
+}
+
+/**
+ * A turn held after its caller was already told it started: its text waits in the thread's
+ * queue; one with images or attachments cannot, so the thread's journal says it was not sent.
+ */
+async function keepHeldTurn(
+  agentManager: AgentRunController,
+  agentId: string,
+  prompt: AgentPromptInput,
+  options: StartAgentRunOptions | undefined,
+  logger: Logger,
+): Promise<void> {
+  try {
+    if (typeof prompt === "string" && agentManager.queueOwnerMessage) {
+      await agentManager.queueOwnerMessage(
+        agentId,
+        options?.runOptions?.clientMessageId ?? randomUUID(),
+        prompt,
+      );
+      return;
+    }
+    logger.warn({ agentId }, "A held turn with images or attachments was not sent");
+    await agentManager.appendDaemonJournal?.(
+      agentId,
+      "Not sent: this thread's account would bill paid usage, and a message with images or attachments cannot wait in the queue. Send it again when an account has usage.",
+    );
+  } catch (error) {
+    logger.error({ err: error, agentId }, "Could not keep a turn the account order held");
+  }
 }
 
 /**
@@ -244,6 +364,7 @@ export interface SendPromptToAgentParams {
   prompt: AgentPromptInput;
   source?: AgentPromptSource;
   messageId?: string;
+  applyAccountOrder?: boolean;
   activeTurnBehavior?: ActiveTurnBehavior;
   runOptions?: AgentRunOptions;
   /** Optional mode to set on the agent before the run starts. */
@@ -388,6 +509,7 @@ export async function sendPreparedPromptToAgent(
 
   return await startAgentRun(params.agentManager, params.agentId, params.prompt, params.logger, {
     replaceRunning: true,
+    applyAccountOrder: params.applyAccountOrder,
     onDispatch: params.onDispatch,
     activeTurnBehavior: params.activeTurnBehavior,
     clearPendingPermissions: params.clearPendingPermissions,
@@ -556,15 +678,22 @@ export function setupFinishNotification(params: SetupFinishNotificationParams): 
       permissionRequest,
     });
 
-    await sendPromptToAgent({
-      agentManager,
-      agentStorage,
-      agentId: callerAgentId,
-      prompt: formatSystemNotificationPrompt(body),
-      activeTurnBehavior: "steer",
-      unarchive: false,
-      logger,
-    });
+    const prompt = formatSystemNotificationPrompt(body);
+    try {
+      await sendPromptToAgent({
+        agentManager,
+        agentStorage,
+        agentId: callerAgentId,
+        prompt,
+        activeTurnBehavior: "steer",
+        unarchive: false,
+        logger,
+      });
+    } catch (error) {
+      // The caller's account would bill: the notification waits in its queue instead.
+      if (!isAccountOrderHoldError(error)) throw error;
+      await agentManager.queueOwnerMessage(callerAgentId, randomUUID(), prompt);
+    }
   }
 
   function notifySafely(reason: FinishNotificationReason, options: NotifySafelyOptions = {}): void {

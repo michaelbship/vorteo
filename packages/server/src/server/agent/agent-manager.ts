@@ -1,3 +1,4 @@
+import { AccountOrderHoldError, isAccountOrderHoldError } from "./account-order/hold-error.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { RestartHoldError } from "./restart-hold.js";
 import { pendingCodexAsyncQuestions } from "./providers/codex/async-questions.js";
@@ -321,10 +322,21 @@ const SWITCH_SEGMENT_MAX_BYTES = 256 * 1024 * 1024;
 /** Saved transcripts read at once; each read holds one thread's history transiently. */
 const SAVED_TIMELINE_CONCURRENT_READS = 2;
 
+/** How the account order reaches threads that are not loaded. */
+export interface AccountOrderClosedThreads {
+  /** Whether the saved record would move now; reads no provider. */
+  hasCandidate(record: StoredAgentRecord): Promise<boolean>;
+  /** Whether the order would let the saved thread's next turn go out (or move it) now. */
+  admits?(record: StoredAgentRecord): Promise<boolean>;
+  load(agentId: string): Promise<void>;
+}
+
 export interface AgentProfileSwitchInput {
   /** Fully resolved launch configuration for the target account and profile. */
   config: AgentSessionConfig;
   reason: ProfileSwitchTimelineItem["reason"];
+  /** Server-local cooldown for automatic moves. */
+  accountOrderReturnAfter?: string | null;
   carriedContextChars: number;
   /** Effective source settings captured before profile resolution. */
   preservedSettings?: Pick<AgentSessionConfig, "modeId" | "thinkingOptionId" | "featureValues">;
@@ -812,7 +824,11 @@ export class QuotaLatchError extends Error {}
 
 /** The recipient refused a prompt at admission because of a quota latch or reserve. */
 export function isQuotaAdmissionRefusal(error: unknown): boolean {
-  return error instanceof QuotaLatchError || error instanceof QuotaReserveAdmissionError;
+  return (
+    error instanceof QuotaLatchError ||
+    error instanceof QuotaReserveAdmissionError ||
+    isAccountOrderHoldError(error)
+  );
 }
 
 /**
@@ -1249,6 +1265,10 @@ export class AgentManager {
   >();
   private readonly manualQuotaOverrideAgents = new Set<string>();
   private accountQuotaGate: AccountQuotaGate | null = null;
+  private accountOrderTurnPreparer?: (agentId: string) => Promise<"ready" | "hold">;
+  private accountOrderClosedThreads?: AccountOrderClosedThreads;
+  /** One load per stop or hold episode keeps closed-thread checks from loading every pass. */
+  private readonly accountOrderLoadAttempts = new Set<string>();
   private readonly now: () => number;
   private quotaReserveObservationReader:
     | ((
@@ -1270,6 +1290,151 @@ export class AgentManager {
   ): void {
     this.accountQuotaGate = gate;
     this.autoResumeEnabledLookup = autoResumeEnabled ?? null;
+  }
+
+  /** Writes a question the daemon owns on a thread, whether or not the thread is loaded. */
+  async askDaemonQuestion(
+    agentId: string,
+    mutation: import("@getpaseo/protocol/agent-questions").QuestionMutation,
+  ): Promise<void> {
+    const questions = await this.requireRegistry().mutateQuestions(agentId, mutation);
+    this.refreshLiveQuestions(agentId, questions);
+  }
+
+  /** Records a daemon note in a thread's journal, whether or not the thread is loaded. */
+  async appendDaemonJournal(agentId: string, text: string): Promise<void> {
+    await this.requireRegistry().appendJournal(agentId, { entryId: randomUUID(), text });
+    const agent = this.agents.get(agentId);
+    if (!agent) return;
+    agent.journal = await this.readJournal(agentId);
+    this.emitState(agent, { persist: false });
+  }
+
+  private refreshLiveQuestions(
+    agentId: string,
+    questions: import("@getpaseo/protocol/agent-questions").AgentQuestion[],
+  ): void {
+    const agent = this.agents.get(agentId);
+    if (!agent) return;
+    agent.questions = questions;
+    this.emitState(agent, { persist: false });
+  }
+
+  setAccountOrderTurnPreparer(
+    prepare: (agentId: string) => Promise<"ready" | "hold">,
+    closedThreads?: AccountOrderClosedThreads,
+  ): void {
+    this.accountOrderTurnPreparer = prepare;
+    this.accountOrderClosedThreads = closedThreads;
+  }
+
+  /**
+   * The owner's account order admits the turn about to start, moving the thread first when it
+   * should. "hold" means the turn must not go out now: the account the order chose would bill per
+   * use and no other account in the order can take it.
+   */
+  async prepareAccountOrderTurn(agentId: string): Promise<"ready" | "hold"> {
+    return (await this.accountOrderTurnPreparer?.(agentId)) ?? "ready";
+  }
+
+  private accountOrderReservationCheck?: (
+    agent: ManagedAgent,
+  ) => { account: string; cause: "plan" | "extra-usage" | "unknown" } | null;
+
+  private accountOrderStoredReservationCheck?: (
+    record: StoredAgentRecord,
+  ) => { account: string; cause: "plan" | "extra-usage" | "unknown" } | null;
+
+  /**
+   * The one check that authorizes a turn on an account the owner's order chose. It runs inside
+   * every reservation, whoever starts the turn; asynchronous admission only moves or holds early.
+   * The optional stored-record check lets callers such as schedules hold unloaded threads too.
+   */
+  setAccountOrderReservationCheck(
+    check: (
+      agent: ManagedAgent,
+    ) => { account: string; cause: "plan" | "extra-usage" | "unknown" } | null,
+    checkStored?: (
+      record: StoredAgentRecord,
+    ) => { account: string; cause: "plan" | "extra-usage" | "unknown" } | null,
+  ): void {
+    this.accountOrderReservationCheck = check;
+    this.accountOrderStoredReservationCheck = checkStored;
+  }
+
+  /** Whether the account order would hold a new turn on this thread now (loaded or stored). */
+  accountOrderWouldHold(agentId: string, record?: StoredAgentRecord | null): boolean {
+    const agent = this.agents.get(agentId);
+    if (agent) return Boolean(this.accountOrderReservationCheck?.(agent));
+    const stored = record ?? this.registry?.getLoadedRecord(agentId);
+    return Boolean(stored && this.accountOrderStoredReservationCheck?.(stored));
+  }
+
+  /**
+   * An automatic start the account order holds takes its caller's existing "not now" exit and
+   * comes back on that caller's next pass.
+   */
+  private streamUnlessHeld(
+    agentId: string,
+    prompt: AgentPromptInput,
+    options?: AgentRunOptions,
+  ): AsyncGenerator<AgentStreamEvent> | null {
+    try {
+      return this.streamAgent(agentId, prompt, options);
+    } catch (error) {
+      if (isAccountOrderHoldError(error)) return null;
+      throw error;
+    }
+  }
+
+  private assertAccountOrderAdmits(agent: ManagedAgent, options?: AgentRunOptions): void {
+    if (options?.accountOrderOverride) return;
+    const hold = this.accountOrderReservationCheck?.(agent);
+    if (hold) throw new AccountOrderHoldError(hold.account, hold.cause);
+  }
+
+  /** Holds a thread's queue until the account order would let its next turn go out. */
+  holdForAccountOrder(agentId: string): void {
+    const agent = this.agents.get(agentId);
+    if (!agent) return;
+    this.accountQuotaGate?.registerWaitingAgent(
+      agentId,
+      agent.provider,
+      agent.runtimeInfo?.model ?? agent.config.model,
+      undefined,
+      { accountOrder: true },
+    );
+  }
+
+  /** Whether the owner's account order would let this thread's next turn go out now. */
+  async accountOrderAdmits(agentId: string): Promise<boolean> {
+    const record = await this.registry?.get(agentId);
+    const closed = this.accountOrderClosedThreads;
+    if (!record || !closed?.admits) return true;
+    return closed.admits(record);
+  }
+
+  /** Whether the owner's account order would move this thread now, from its saved record. */
+  async hasAccountOrderMove(agentId: string): Promise<boolean> {
+    const closed = this.accountOrderClosedThreads;
+    const record = await this.registry?.get(agentId);
+    return Boolean(closed && record && (await closed.hasCandidate(record)));
+  }
+
+  /**
+   * Loads a closed thread only when its saved record shows a real account-order move now, and at
+   * most once per attempt key (a stop). Returns true when the thread is live.
+   */
+  async loadForAccountOrder(agentId: string, attemptKey: string): Promise<boolean> {
+    if (this.agents.has(agentId)) return true;
+    const closed = this.accountOrderClosedThreads;
+    const key = `${agentId}:${attemptKey}`;
+    if (!closed || this.accountOrderLoadAttempts.has(key)) return false;
+    if (!(await this.hasAccountOrderMove(agentId))) return false;
+    if (this.accountOrderLoadAttempts.size >= 1_000) this.accountOrderLoadAttempts.clear();
+    this.accountOrderLoadAttempts.add(key);
+    await closed.load(agentId);
+    return this.agents.has(agentId);
   }
 
   resolveProviderType(provider: AgentProvider): string {
@@ -1671,6 +1836,41 @@ export class AgentManager {
       return false;
     }
     return updatedHold;
+  }
+
+  /** A closed thread with a saved stop loads once for that stop, and only for a real move. */
+  private async loadStoppedThreadForAccountOrder(agentId: string): Promise<boolean> {
+    if (this.agents.has(agentId)) return true;
+    const stored = (await this.registry?.get(agentId))?.config?.usageLimitHold;
+    return stored ? this.loadForAccountOrder(agentId, `stop:${stored.stoppedAt}`) : false;
+  }
+
+  /**
+   * Moves a thread held at a usage limit along the owner's account order, with its one
+   * continuation. The continuation is queued first, under the stop's own key, so a move never
+   * leaves the thread without it: if the switch is then refused or the daemon stops, the hold
+   * stays, and the reset path's queue call with the same key finds it and adds nothing. A paused
+   * queue means no move.
+   */
+  async continueUsageLimitOnNextAccount(agentId: string, text: string): Promise<boolean> {
+    if (!(await this.loadStoppedThreadForAccountOrder(agentId))) return false;
+    const agent = this.agents.get(agentId);
+    const hold = agent?.config.usageLimitHold;
+    const queue = this.messageQueueControl?.queueUsageLimitContinuation;
+    if (!agent || !hold || hold.releasedAt || hold.optOut || hold.gaveUp) return false;
+    if (!this.accountOrderTurnPreparer || !queue || this.hasInFlightRun(agentId)) return false;
+    if (!(await this.hasAccountOrderMove(agentId))) return false;
+    const queued = await queue.call(
+      this.messageQueueControl,
+      agentId,
+      `${hold.stoppedAt}-${hold.attempts}`,
+      text,
+    );
+    if (queued === "paused") return false;
+    const from = agent.provider;
+    await this.prepareAccountOrderTurn(agentId);
+    const moved = this.agents.get(agentId);
+    return Boolean(moved && moved.provider !== from);
   }
 
   private async prepareUsageLimitRelease(
@@ -2829,7 +3029,7 @@ export class AgentManager {
             if (!(await registry.claimBlockedReview(agentId, this.now()))) return null;
             if (!admissionAllowsStart()) return null;
             // No await between the last admission check and synchronous run reservation.
-            return this.streamAgent(agentId, BLOCKED_REVIEW_PROMPT, { origin: "agent" });
+            return this.streamUnlessHeld(agentId, BLOCKED_REVIEW_PROMPT, { origin: "agent" });
           }
           const claims = await registry.claimChecklistWakeGenerations(
             agentId,
@@ -2864,8 +3064,8 @@ export class AgentManager {
               ". Recheck current evidence and continue only within existing authorization. " +
               "This notification does not complete work, change goals, or override any pause or budget.";
             // Account usage was checked above; streamAgent checks quota and reserves synchronously.
-            const stream = this.streamAgent(agentId, prompt, { origin: "agent" });
-            reserved = true;
+            const stream = this.streamUnlessHeld(agentId, prompt, { origin: "agent" });
+            reserved = stream !== null;
             return stream;
           } finally {
             if (!reserved) await registry.releaseChecklistWakeClaims(agentId, claims);
@@ -2875,32 +3075,50 @@ export class AgentManager {
     );
   }
 
+  private canStartQueuedMessage(agentId: string): boolean {
+    if (
+      this.isRestartDraining() ||
+      this.collectingRuntimes.has(agentId) ||
+      this.automaticCloses.has(agentId)
+    )
+      return false;
+    const agent = this.getAgent(agentId);
+    const stored = this.registry?.getLoadedRecord(agentId);
+    if (!agent || stored?.archivedAt || agent.lifecycle !== "idle") return false;
+    const busy =
+      agent.activeTurnId !== null || agent.pendingPermissions.size > 0 || this.runs.hasRun(agentId);
+    if (busy) return false;
+    if (agent.session.goals) {
+      const state = agent.session.goals.state;
+      if (state.status !== "ready" || state.goal?.status === "active") return false;
+    }
+    return true;
+  }
+
   startQueuedMessage(
     agentId: string,
     prompt: AgentPromptInput,
     item: QueueItem,
     clientMessageId?: string,
+    accountOrderOverride = false,
   ): AsyncGenerator<AgentStreamEvent> | null {
-    if (this.isRestartDraining() || this.automaticCloses.has(agentId)) return null;
-    const agent = this.getAgent(agentId);
-    const stored = this.registry?.getLoadedRecord(agentId);
-    if (!agent || stored?.archivedAt || agent.lifecycle !== "idle") return null;
-    const busy =
-      agent.activeTurnId !== null || agent.pendingPermissions.size > 0 || this.runs.hasRun(agentId);
-    if (busy) return null;
-    if (agent.session.goals) {
-      const state = agent.session.goals.state;
-      if (state.status !== "ready" || state.goal?.status === "active") return null;
-    }
+    if (!this.canStartQueuedMessage(agentId)) return null;
     // streamAgent checks reserve state and reserves the run synchronously.
     // Never route automatic delivery through replacement or steering.
     try {
       return this.streamAgent(agentId, prompt, {
         clientMessageId: clientMessageId ?? item.id,
         queuedMessage: item,
+        ...(accountOrderOverride ? { accountOrderOverride } : {}),
       });
     } catch (error) {
       this.manualQuotaOverrideAgents.delete(agentId);
+      // Held by the account order: nothing started, so delivery releases the item to the queue
+      // and the gate wakes it once the order admits it.
+      if (isAccountOrderHoldError(error)) {
+        this.holdForAccountOrder(agentId);
+        return null;
+      }
       throw error;
     }
   }
@@ -2954,7 +3172,8 @@ export class AgentManager {
         this.emitState(target);
       }
       if (!canStart()) return null;
-      const stream = this.startQueuedMessage(agentId, prompt, item, clientMessageId);
+      // Send now is the owner's explicit override of the account order's hold.
+      const stream = this.startQueuedMessage(agentId, prompt, item, clientMessageId, true);
       if (!stream) throw new Error("The task changed before the queued message could start.");
       return stream;
     });
@@ -5689,6 +5908,9 @@ export class AgentManager {
 
     const record: ProfileSwitchRecord = {
       switchedAt: new Date().toISOString(),
+      ...(input.accountOrderReturnAfter === undefined
+        ? {}
+        : { accountOrderReturnAfter: input.accountOrderReturnAfter }),
       marker: {
         type: "profile_switch",
         switchId: randomUUID(),
@@ -5707,8 +5929,12 @@ export class AgentManager {
 
     // History and launch preparation yield. Recheck before closing the source; settings
     // setters share this lifecycle lane and resolve their session only after acquiring it.
-    await this.checkProfileSwitchScope(input, expectedSource);
+    // The scope check runs last: it is the switch's commit point, the last check before the
+    // first step that cannot be undone, closing the source session. Nothing awaits between it
+    // and that close. After it the switch completes; a reading that arrives later is a new
+    // event for the next turn's own admission on the new account, never a rollback.
     await this.recheckProfileSwitchSource(agentId, input, expectedSource, existing);
+    await this.checkProfileSwitchScope(input, expectedSource);
 
     const session = await this.openSwitchedProfileSession({
       agentId,
@@ -6037,6 +6263,7 @@ export class AgentManager {
             );
           } finally {
             this.collectingRuntimes.delete(agent.id);
+            this.messageQueueControl?.wake(agent.id);
           }
         },
       });
@@ -6680,10 +6907,11 @@ export class AgentManager {
           if (!eligible() || !queueAllowsStart()) return null;
           // No await between the final check and synchronous run reservation. Keep
           // all lanes until startTurn acknowledges; later mutations invalidate this permit.
-          const stream = this.streamAgent(agentId, prompt, {
+          const stream = this.streamUnlessHeld(agentId, prompt, {
             origin: "agent",
             automaticRecoveryPermit: permit,
           });
+          if (!stream) return null;
           reservedRun = this.runs.getPendingRun(agentId) ?? null;
           const first = await stream.next();
           return (async function* () {
@@ -8124,6 +8352,8 @@ export class AgentManager {
     this.assertQuotaNotPaused(agentId);
     existingAgent.session.assertPromptFits?.(prompt, options);
     options?.automaticRecoveryPermit?.assertValidForDispatch();
+    // The money check: synchronous, with nothing between it and the reservation below.
+    this.assertAccountOrderAdmits(existingAgent, options);
     this.takeOverUsageLimitHold(existingAgent, options);
     this.assertManagedWorkerStartAllowed(existingAgent, agentId);
     this.logger.trace(
@@ -8356,10 +8586,7 @@ export class AgentManager {
       await this.cancelAgentRunBefore(agentId, "replace");
       return this.streamAgent(agentId, prompt, options);
     } catch (error) {
-      const latest = this.agents.get(agentId);
-      if (latest) {
-        latest.pendingReplacement = false;
-      }
+      this.endFailedReplacement(agentId, error);
       throw error;
     }
   }
@@ -8561,12 +8788,23 @@ export class AgentManager {
       await this.cancelAgentRunBefore(agent.id, "replace");
       return this.streamAgent(agent.id, prompt, options);
     } catch (error) {
-      const latest = this.agents.get(agent.id);
-      if (latest) {
-        latest.pendingReplacement = false;
-      }
+      this.endFailedReplacement(agent.id, error);
       throw error;
     }
+  }
+
+  /**
+   * A replacement that did not reserve its new turn. When the account order held it, the owner's
+   * cancel already ran, so the thread is idle rather than running.
+   */
+  private endFailedReplacement(agentId: string, error: unknown): void {
+    const latest = this.agents.get(agentId);
+    if (!latest) return;
+    latest.pendingReplacement = false;
+    if (!isAccountOrderHoldError(error) || this.runs.hasRun(agentId)) return;
+    const idle = latest as unknown as ManagedAgentIdle;
+    idle.lifecycle = "idle";
+    this.emitState(idle);
   }
 
   private async recordAcceptedSteer(

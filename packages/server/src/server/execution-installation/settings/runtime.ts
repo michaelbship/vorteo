@@ -1,4 +1,15 @@
 import { validateProviderAccountSetup } from "./providers.js";
+import {
+  ACCOUNT_ORDER_MOVES_SETTINGS_FILE,
+  type HeldAccountOrderMoves,
+  accountOrderStateDigest,
+  committedAccountOrderMoves,
+  holdsAccountOrderMoves,
+  mergeAccountOrderMoves,
+  parseHeldAccountOrderMoves,
+  splitAccountOrderMoves,
+  withoutAccountOrderMoves,
+} from "./account-order-moves-file.js";
 import type { InstallationProvider } from "@getpaseo/protocol/installation-provider";
 import { InstallationSkillPackages } from "./skill-packages.js";
 import {
@@ -45,10 +56,88 @@ function syncFileAndDirectory(file: string): void {
 }
 
 /** directory belongs to the protected installation, outside guest writable mounts. */
-export function createSettingsJournal(directory: string): SettingsJournal {
+export interface SettingsJournalOptions {
+  /** The atomic write of one file; tests inject a failure at one exact boundary. */
+  writeFile?: (file: string, text: string) => void;
+  /** Flushes a file and its directory to disk; tests inject a failure. */
+  sync?: (file: string) => void;
+  /** Told, without any values, when the account order setting's mark could not be written. */
+  warn?: (message: string) => void;
+}
+
+export function createSettingsJournal(
+  directory: string,
+  options: SettingsJournalOptions = {},
+): SettingsJournal {
+  const writeFile = options.writeFile ?? writePrivateFileAtomicSync;
+  const sync = options.sync ?? syncFileAndDirectory;
+  const warn = options.warn ?? ((message: string) => process.emitWarning(message));
   ensurePrivateDirectory(directory);
   syncFileAndDirectory(directory);
   const file = path.join(directory, "state.json");
+  const movesFile = path.join(directory, ACCOUNT_ORDER_MOVES_SETTINGS_FILE);
+  const readHeld = () =>
+    parseHeldAccountOrderMoves(existsSync(movesFile) ? readFileSync(movesFile, "utf8") : null);
+  const readCommittedMoves = (stateText: string) =>
+    committedAccountOrderMoves(readHeld(), stateText);
+  /**
+   * The account order setting counts as committed only once state.json is on disk: its mark is
+   * written after state.json has been flushed, never before. Until then the setting stays
+   * pending, paired by digest with the exact state.json text it belongs to, so whichever
+   * state.json survives a crash is read with its own setting.
+   */
+  const flushState = () => {
+    try {
+      sync(file);
+    } catch {
+      warn("A saved settings file could not be flushed to disk; retrying.");
+      sync(file);
+    }
+  };
+  /**
+   * Writes and flushes state.json. If the write reports a failure but state.json already holds
+   * the new text, only the flush is left. If the flush fails twice the save fails and the
+   * setting stays pending.
+   */
+  const commitState = (text: string) => {
+    try {
+      writeFile(file, text);
+    } catch (error) {
+      if (!existsSync(file) || readFileSync(file, "utf8") !== text) throw error;
+      warn("The settings were saved but their file could not be finished; continuing.");
+    }
+    flushState();
+  };
+  /** Called only after state.json is on disk. A failed mark warns; the next read repairs it. */
+  const markCommitted = (held: HeldAccountOrderMoves) => {
+    try {
+      writeFile(movesFile, JSON.stringify({ ...held, committed: true }, null, 2));
+      sync(movesFile);
+    } catch {
+      warn("The account order setting was saved but its file could not be marked; retrying later.");
+    }
+  };
+  /**
+   * Whether the visible state.json is safe to build on: no unmarked setting belongs to it, or it
+   * is now on disk. A missing mark is finished once the flush succeeds.
+   */
+  const settledOnDisk = (stateText: string): boolean => {
+    const held = readHeld();
+    if (
+      held.committed !== false ||
+      held.stateDigest === undefined ||
+      held.stateDigest !== accountOrderStateDigest(stateText)
+    )
+      return true;
+    try {
+      sync(file);
+    } catch {
+      warn("The settings file could not be flushed to disk; its account order mark waits.");
+      return false;
+    }
+    markCommitted(held);
+    return true;
+  };
   const packages = new InstallationSkillPackages(path.join(directory, "skill-packages"));
   return {
     validateSkillCatalog(definitions) {
@@ -56,15 +145,44 @@ export function createSettingsJournal(directory: string): SettingsJournal {
     },
     read() {
       if (!existsSync(file)) return null;
-      return InstallationSettingsSnapshotSchema.parse(JSON.parse(readFileSync(file, "utf8")));
+      const text = readFileSync(file, "utf8");
+      const stored = InstallationSettingsSnapshotSchema.parse(JSON.parse(text));
+      settledOnDisk(text);
+      return mergeAccountOrderMoves(stored, readCommittedMoves(text));
     },
     write(snapshot) {
       const validated = InstallationSettingsSnapshotSchema.parse(snapshot);
-      writePrivateFileAtomicSync(file, JSON.stringify(validated, null, 2));
-      syncFileAndDirectory(file);
+      // The account order setting lives in its own file, so an older coordinator can always read
+      // state.json.
+      const currentText = existsSync(file) ? readFileSync(file, "utf8") : null;
+      // The record of an earlier save is replaced only once the state.json it describes is on
+      // disk; otherwise a crash could pair this save's record with an older state.json.
+      if (currentText !== null && !settledOnDisk(currentText))
+        throw new Error("The last settings save has not reached the disk yet. Try again.");
+      const committed =
+        currentText !== null ? readCommittedMoves(currentText) : parseHeldAccountOrderMoves(null);
+      const { state, held } = splitAccountOrderMoves(validated, committed);
+      const text = JSON.stringify(state, null, 2);
+      // The setting is written first, marked with the exact state.json text it belongs to, then
+      // state.json and its flush, then the mark that the save landed. A stop before state.json is
+      // on disk leaves the earlier values in force, whatever an older coordinator writes
+      // afterwards. Installations
+      // that never set it get no file; a cleared value is written as cleared.
+      const keep = holdsAccountOrderMoves(held) || existsSync(movesFile);
+      const pending = { ...held, stateDigest: accountOrderStateDigest(text), committed: false };
+      if (keep) {
+        writeFile(movesFile, JSON.stringify(pending, null, 2));
+        sync(movesFile);
+      }
+      commitState(text);
+      if (keep) markCommitted(pending);
     },
     backup(backup) {
-      const validated = SettingsBackupSchema.parse(backup);
+      // KNOWN-LIMITATION(account-order-moves-backups): backups drop the "Move in order" setting
+      // so an older coordinator can always read them; accepted because the live value is kept in
+      // its own file and the backups exist to recover policy differences; to close: keep a copy
+      // beside each backup.
+      const validated = SettingsBackupSchema.parse(withoutAccountOrderMoves(backup));
       const backups = path.join(directory, "backups");
       ensurePrivateDirectory(backups);
       const receipt = path.join(backups, `${randomUUID()}.json`);
