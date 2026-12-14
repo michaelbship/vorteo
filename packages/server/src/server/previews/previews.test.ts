@@ -613,13 +613,29 @@ test("global owner delete removes artifacts across workspaces even when authorin
   delete workspaces.a1;
   delete workspaces.b1;
 
+  // Mismatched versionId and lineage is refused without modifying either lineage.
+  const otherInA = await service.publish(
+    {
+      title: "Sibling A",
+      kind: "url",
+      lineage: "other-slug",
+      url: "https://h:32771/",
+    },
+    "a1",
+  );
+  await expect(
+    service.actGlobal({ kind: "removeLineage", lineage: "other-slug", versionId: aV2.id }),
+  ).rejects.toThrow(/does not match/);
+  expect(await store.getVersion(otherInA.id)).not.toBeNull();
+  expect(await store.getVersion(aV2.id)).not.toBeNull();
+
   // Global lineage delete uses versionId to scope strictly to wks_a, leaving wks_b intact.
   const afterGlobal = await service.actGlobal({
     kind: "removeLineage",
     lineage: "shared-slug",
     versionId: aV2.id,
   });
-  expect(afterGlobal.gallery.versions.map((v) => v.id)).toEqual([bV1.id]);
+  expect(afterGlobal.gallery.versions.map((v) => v.id)).toEqual([bV1.id, otherInA.id]);
   expect(await store.getVersion(aV1.id)).toBeNull();
   expect(await store.getVersion(aV2.id)).toBeNull();
 
@@ -628,8 +644,19 @@ test("global owner delete removes artifacts across workspaces even when authorin
     service.actGlobal({ kind: "removeLineage", lineage: "shared-slug" }),
   ).rejects.toThrow(/versionId/);
 
-  // Legacy thread-scoped act() delete from older clients also falls back when the authoring thread is gone.
-  await service.act({ kind: "removeLineage", lineage: "shared-slug" }, "b1");
+  // Without explicit owner fallback authorization, unloaded-author cross-scope delete is refused.
+  await expect(
+    service.act({ kind: "removeLineage", lineage: "shared-slug" }, "b1"),
+  ).rejects.toThrow(/not in this workspace/);
+  expect(await store.getVersion(bV1.id)).not.toBeNull();
+
+  // With authenticated owner fallback authorization, legacy clients can delete unloaded-author artifacts.
+  await service.act({ kind: "removeLineage", lineage: "shared-slug" }, "b1", {
+    allowUnloadedAuthorFallback: true,
+  });
+  expect(await store.getVersion(bV1.id)).toBeNull();
+  expect(await store.getVersion(otherInA.id)).not.toBeNull();
+  await service.actGlobal({ kind: "remove", versionId: otherInA.id });
   expect((await service.globalLiveUrls()).versions).toHaveLength(0);
 
   // removeWorkspaceLiveUrls cleans only url artifacts in the archived workspace.

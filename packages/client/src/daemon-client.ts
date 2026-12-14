@@ -1608,6 +1608,7 @@ export class DaemonClient {
   });
   private transport: DaemonTransport | null = null;
   private chunkedTransport: ChunkedTransport | null = null;
+  private lastBrokerSupportsRetire: boolean | null = null;
   private helloAuth: HelloAuth;
   private transportCleanup: Array<() => void> = [];
   private rawMessageListeners: Set<(message: SessionOutboundMessage) => void> = new Set();
@@ -3434,20 +3435,27 @@ export class DaemonClient {
       { type: "workspace.script.restart_preview.response" }
     >["payload"]
   > {
-    if (mode === "retire" && this.lastServerInfoMessage?.features?.previewRetire !== true) {
-      return {
-        requestId: requestId ?? "",
-        workspaceId,
-        scriptName,
-        accepted: false,
-        refusalCode: "broker_unavailable",
-        error: "Update the daemon to retire preview reservations.",
-      };
+    if (mode === "retire") {
+      const supported =
+        this.lastBrokerSupportsRetire === true ||
+        (this.lastBrokerSupportsRetire === null &&
+          this.lastServerInfoMessage?.features?.previewRetire === true);
+      if (!supported) {
+        return {
+          requestId: requestId ?? "",
+          workspaceId,
+          scriptName,
+          accepted: false,
+          refusalCode: "broker_unavailable",
+          error: "The installed preview broker does not support retiring reservations.",
+        };
+      }
     }
     return this.sendCorrelatedSessionRequest({
       requestId,
       message: { type: "workspace.script.restart_preview.request", workspaceId, scriptName, mode },
       responseType: "workspace.script.restart_preview.response",
+      ...(mode === "retire" ? { timeout: 120_000 } : {}),
     });
   }
 
@@ -4616,6 +4624,7 @@ export class DaemonClient {
   /** Live preview URL metadata (plus optional broker slot capacity & orphans) across every workspace on this host. */
   async listGlobalLivePreviews(): Promise<
     import("@getpaseo/protocol/previews").PreviewGallery & {
+      brokerSupportsRetire?: boolean;
       brokerCapacity?: import("@getpaseo/protocol/previews").PreviewBrokerCapacity;
       orphanedReservations?: import("@getpaseo/protocol/previews").OrphanedPreviewReservation[];
     }
@@ -4627,8 +4636,14 @@ export class DaemonClient {
     });
     if (result.error || !result.gallery)
       throw new Error(result.error ?? "Live previews unavailable");
+    if (typeof result.brokerSupportsRetire === "boolean") {
+      this.lastBrokerSupportsRetire = result.brokerSupportsRetire;
+    }
     return {
       ...result.gallery,
+      ...(typeof result.brokerSupportsRetire === "boolean"
+        ? { brokerSupportsRetire: result.brokerSupportsRetire }
+        : {}),
       ...(result.brokerCapacity ? { brokerCapacity: result.brokerCapacity } : {}),
       ...(result.orphanedReservations ? { orphanedReservations: result.orphanedReservations } : {}),
     };

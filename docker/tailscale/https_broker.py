@@ -1839,6 +1839,7 @@ class Broker:
             {
                 'version': 1,
                 'publishedAt': time.time(),
+                'capabilities': {'retire': True},
                 'capacity': self.capacity_summary(),
                 'services': services,
             },

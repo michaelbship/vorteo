@@ -911,6 +911,7 @@ class Tests(unittest.TestCase):
         self.assertIn(str(port), self.b.ledger['retiredPorts'])
         self.b.publish_status()
         status = safe_read(self.b.channel / 'preview-status.json')
+        self.assertEqual(status['capabilities'], {'retire': True})
         self.assertEqual(status['capacity'], {'active': 0, 'activeLimit': 32, 'stopped': 0, 'stoppedLimit': 64, 'total': 0})
 
     @patch('https_broker.time.time', return_value=1000)

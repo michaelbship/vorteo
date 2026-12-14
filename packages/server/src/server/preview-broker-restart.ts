@@ -34,6 +34,10 @@ const MAX_RECEIPT_BYTES = 16 * 1024;
 /** A failed outcome stays visible this long unless a newer restart replaces it. */
 const OUTCOME_TTL_MS = 10 * 60_000;
 
+export type PreviewBrokerTerminalOutcome =
+  | { status: "ready" | "stopped" | "retired" }
+  | { status: "failed" | "unconfirmed"; error: string | null };
+
 interface BrokerReceipt {
   status?: string;
   error?: string;
@@ -127,6 +131,30 @@ export class PreviewBrokerRestarter {
     mode: PreviewRestartMode,
     requester: string,
   ): Promise<void> {
+    const { key, id } = await this.enqueueRequest(workspaceId, scriptName, mode, requester);
+    void this.followSafely(key, workspaceId, scriptName, mode, id);
+  }
+
+  /**
+   * Submits the request and awaits that exact request's terminal broker receipt before returning.
+   * Used for `retire` so callers never clear UI state or artifact metadata until retirement is confirmed.
+   */
+  async submitAndWait(
+    workspaceId: string,
+    scriptName: string,
+    mode: PreviewRestartMode,
+    requester: string,
+  ): Promise<PreviewBrokerTerminalOutcome> {
+    const { key, id } = await this.enqueueRequest(workspaceId, scriptName, mode, requester);
+    return this.followSafely(key, workspaceId, scriptName, mode, id);
+  }
+
+  private async enqueueRequest(
+    workspaceId: string,
+    scriptName: string,
+    mode: PreviewRestartMode,
+    requester: string,
+  ): Promise<{ key: string; id: string }> {
     if (!WORKSPACE_ID.test(workspaceId) || !SERVICE.test(scriptName)) {
       throw new Error("Invalid preview identity");
     }
@@ -157,13 +185,26 @@ export class PreviewBrokerRestarter {
       throw error;
     }
     this.deps.onChange(workspaceId);
-    void this.follow(key, workspaceId, scriptName, mode, id).catch((error: unknown) => {
+    return { key, id };
+  }
+
+  private async followSafely(
+    key: string,
+    workspaceId: string,
+    scriptName: string,
+    mode: PreviewRestartMode,
+    id: string,
+  ): Promise<PreviewBrokerTerminalOutcome> {
+    try {
+      return await this.follow(key, workspaceId, scriptName, mode, id);
+    } catch (error: unknown) {
       this.deps.logger.warn(
         { err: error, workspaceId, scriptName },
         "Preview restart follow failed",
       );
       this.record(key, workspaceId, { status: "unconfirmed", mode, error: null });
-    });
+      return { status: "unconfirmed", error: null };
+    }
   }
 
   private record(
@@ -215,7 +256,7 @@ export class PreviewBrokerRestarter {
     service: string,
     mode: PreviewRestartMode,
     id: string,
-  ) {
+  ): Promise<PreviewBrokerTerminalOutcome> {
     let result = await this.receipt(id);
     const deadline = this.now() + PENDING_FOLLOW_MS;
     // Same rule as the helper: re-ask with a new request while the broker says pending.
@@ -229,13 +270,16 @@ export class PreviewBrokerRestarter {
       result?.status === "retired"
     ) {
       this.record(key, workspaceId, null);
-    } else if (result?.status === "failed") {
+      return { status: result.status };
+    }
+    if (result?.status === "failed") {
       const error = typeof result.error === "string" ? result.error.slice(0, 300) : null;
       this.record(key, workspaceId, { status: "failed", mode, error });
-    } else {
-      // No receipt, or still pending: the request may yet finish. Never replay it.
-      this.record(key, workspaceId, { status: "unconfirmed", mode, error: null });
+      return { status: "failed", error };
     }
+    // No receipt, or still pending: the request may yet finish. Never replay it.
+    this.record(key, workspaceId, { status: "unconfirmed", mode, error: null });
+    return { status: "unconfirmed", error: null };
   }
 }
 
@@ -278,6 +322,8 @@ export function admitPreviewRestart(input: {
   credential: SessionCredentialKind | null;
   restarter: Pick<PreviewBrokerRestarter, "inFlight" | "atCapacity"> | null;
   brokerAvailable: boolean;
+  /** Must be positively true for `mode: "retire"` so older broker consumers never receive retire. */
+  brokerSupportsRetire?: boolean;
   workspace: { archivedAt: string | null } | null;
   hasReservation: boolean;
   broker: PreviewBrokerService | null;
@@ -290,7 +336,8 @@ export function admitPreviewRestart(input: {
 }): PreviewRestartRefusal | null {
   // Stopping and retiring are always safe to attempt, so review, archived workspaces and queued
   // starts never refuse them here. Retiring also admits orphaned reservations whose workspace
-  // record or origin claim is already gone, as long as the broker still holds an entry.
+  // record or origin claim is already gone, as long as the broker holds an entry and positively
+  // advertises retire support.
   const stop = input.mode === "stop";
   const retire = input.mode === "retire";
   const teardown = stop || retire;
@@ -299,6 +346,12 @@ export function admitPreviewRestart(input: {
   }
   if (!input.restarter || !input.brokerAvailable || !input.broker) {
     return { code: "broker_unavailable", message: "The preview broker is not available" };
+  }
+  if (retire && input.brokerSupportsRetire !== true) {
+    return {
+      code: "broker_unavailable",
+      message: "The installed preview broker does not support retiring reservations",
+    };
   }
   if ((!input.workspace && !retire) || (input.workspace?.archivedAt && !teardown)) {
     return { code: "workspace_unavailable", message: "The workspace is archived or missing" };

@@ -86,6 +86,7 @@ export function usePreviewsGallery(serverId: string, agentId: string, enabled: b
 }
 
 export type GlobalLivePreviewsResult = PreviewGallery & {
+  brokerSupportsRetire?: boolean;
   brokerCapacity?: PreviewBrokerCapacity;
   orphanedReservations?: OrphanedPreviewReservation[];
 };

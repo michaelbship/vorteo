@@ -61,9 +61,13 @@ const brokerCapacitySchema = z.object({
   stoppedLimit: z.number().int().nonnegative(),
   total: z.number().int().nonnegative(),
 });
+const brokerCapabilitiesSchema = z.object({
+  retire: z.boolean().optional(),
+});
 const brokerStatusSchema = z.object({
   version: z.literal(1),
   publishedAt: seconds,
+  capabilities: brokerCapabilitiesSchema.optional(),
   capacity: brokerCapacitySchema.optional(),
   services: z.array(z.unknown()).max(256),
 });
@@ -76,9 +80,27 @@ export interface PreviewBrokerStatus {
   publishedAt: number;
   /** The newest visit to any entry: whether the broker's reconcile pass is moving. */
   lastVisitAt: number;
+  /** True only when the running broker consumer positively advertised `capabilities.retire`. */
+  supportsRetire: boolean;
   /** Optional broker slot counts published by newer brokers. */
   capacity?: PreviewBrokerCapacityStatus;
   services: Map<string, PreviewBrokerService>;
+}
+
+export function previewBrokerSupportsRetire(
+  status: PreviewBrokerStatus | null | undefined,
+  nowSeconds = Date.now() / 1000,
+): boolean {
+  if (!status || !status.supportsRetire) return false;
+  return !previewBrokerIsStale(status, nowSeconds);
+}
+
+/**
+ * Whether the most recently observed broker status positively advertises `retire` support
+ * and is not stale. False whenever no status has been read yet or an older broker is running.
+ */
+export function cachedPreviewBrokerSupportsRetire(nowSeconds = Date.now() / 1000): boolean {
+  return previewBrokerSupportsRetire(cached?.status, nowSeconds);
 }
 
 export function previewServiceKey(workspaceId: string, service: string): string {
@@ -133,6 +155,7 @@ function parsePreviewBrokerStatus(json: unknown): PreviewBrokerStatus | null {
   return {
     publishedAt: parsed.data.publishedAt,
     lastVisitAt,
+    supportsRetire: parsed.data.capabilities?.retire === true,
     ...(parsed.data.capacity ? { capacity: parsed.data.capacity } : {}),
     services,
   };

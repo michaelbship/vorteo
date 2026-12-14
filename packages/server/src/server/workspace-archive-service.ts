@@ -26,7 +26,7 @@ import { createRealpathAwarePathMatcher } from "../utils/path.js";
 import { runWithGitCommandPriority } from "../utils/run-git-command.js";
 import { WorkspaceAutomationBlockedError } from "./workspace-automation-gate.js";
 import { previewBrokerRestarter } from "./preview-broker-restart.js";
-import { readPreviewBrokerStatus } from "./preview-broker-status.js";
+import { previewBrokerSupportsRetire, readPreviewBrokerStatus } from "./preview-broker-status.js";
 
 export type ActiveWorkspaceRef = Pick<
   PersistedWorkspaceRecord,
@@ -329,6 +329,60 @@ async function assertBackingNotFactoryManaged(
   }
 }
 
+async function teardownBrokerReservationsForArchive(
+  workspaceId: string,
+  services: string[],
+  supportsRetire: boolean,
+  restarter: NonNullable<ReturnType<typeof previewBrokerRestarter>>,
+  dependencies: ArchiveDependencies,
+  requestId: string,
+): Promise<boolean> {
+  if (!supportsRetire) {
+    // Older broker consumers reject `retire`; stop running previews and preserve live URL metadata.
+    for (const service of services) {
+      if (restarter.inFlight(workspaceId, service)) continue;
+      try {
+        await restarter.submit(workspaceId, service, "stop", "workspace-archive");
+      } catch (error) {
+        dependencies.sessionLogger?.warn(
+          { err: error, workspaceId, service, requestId },
+          "Failed to stop preview during workspace archive on older broker; continuing",
+        );
+      }
+    }
+    return false;
+  }
+  let allRetired = true;
+  for (const service of services) {
+    if (restarter.inFlight(workspaceId, service)) {
+      allRetired = false;
+      continue;
+    }
+    try {
+      const outcome = await restarter.submitAndWait(
+        workspaceId,
+        service,
+        "retire",
+        "workspace-archive",
+      );
+      if (outcome.status !== "retired") {
+        allRetired = false;
+        dependencies.sessionLogger?.warn(
+          { workspaceId, service, outcome, requestId },
+          "Preview broker reservation did not reach terminal retired state during archive; preserving live preview metadata",
+        );
+      }
+    } catch (error) {
+      allRetired = false;
+      dependencies.sessionLogger?.warn(
+        { err: error, workspaceId, service, requestId },
+        "Failed to retire preview broker reservation during workspace archive; preserving live preview metadata",
+      );
+    }
+  }
+  return allRetired;
+}
+
 async function cleanupArchivedWorkspacePreviews(
   dependencies: ArchiveDependencies,
   workspaceIds: string[],
@@ -351,7 +405,32 @@ async function cleanupArchivedWorkspacePreviews(
   const restarter = previewBrokerRestarter();
   const brokerAvailable = restarter ? await restarter.available().catch(() => false) : false;
   const brokerStatus = brokerAvailable ? await readPreviewBrokerStatus().catch(() => null) : null;
+  if (brokerAvailable && !brokerStatus) {
+    dependencies.sessionLogger?.warn(
+      { workspaceIds, requestId },
+      "Preview broker status unavailable during workspace archive; preserving live preview metadata",
+    );
+    return;
+  }
+  const supportsRetire = previewBrokerSupportsRetire(brokerStatus, Date.now() / 1000);
   for (const workspaceId of workspaceIds) {
+    const services = brokerStatus
+      ? Array.from(brokerStatus.services.values())
+          .filter((entry) => entry.workspaceId === workspaceId)
+          .map((entry) => entry.service)
+      : [];
+    const safeToRemoveUrls =
+      services.length === 0 || !restarter
+        ? true
+        : await teardownBrokerReservationsForArchive(
+            workspaceId,
+            services,
+            supportsRetire,
+            restarter,
+            dependencies,
+            requestId,
+          );
+    if (!safeToRemoveUrls) continue;
     try {
       await dependencies.agentManager.previews?.removeWorkspaceLiveUrls(workspaceId);
     } catch (error) {
@@ -359,19 +438,6 @@ async function cleanupArchivedWorkspacePreviews(
         { err: error, workspaceId, requestId },
         "Failed to remove live preview URLs during workspace archive; continuing",
       );
-    }
-    if (!restarter || !brokerAvailable || !brokerStatus) continue;
-    for (const entry of brokerStatus.services.values()) {
-      if (entry.workspaceId !== workspaceId) continue;
-      if (restarter.inFlight(workspaceId, entry.service)) continue;
-      try {
-        await restarter.submit(workspaceId, entry.service, "retire", "workspace-archive");
-      } catch (error) {
-        dependencies.sessionLogger?.warn(
-          { err: error, workspaceId, service: entry.service, requestId },
-          "Failed to retire preview broker reservation during workspace archive; continuing",
-        );
-      }
     }
   }
 }

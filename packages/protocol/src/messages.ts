@@ -6053,6 +6053,8 @@ export const WorkspaceScriptRestartPreviewResponseMessageSchema = z.object({
      * is in use). Clients show the error text for a code they do not know.
      */
     refusalCode: z.string().nullable().optional(),
+    // COMPAT(previewRetire): added December 2026; terminal broker outcome for mode "retire".
+    outcome: z.enum(["retired", "failed", "unconfirmed"]).optional(),
     error: z.string().nullable(),
   }),
 });

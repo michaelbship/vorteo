@@ -259,7 +259,8 @@ export const PreviewsListResponseSchema = z.object({
   payload: z.object({
     requestId: z.string(),
     gallery: PreviewGallerySchema.nullable(),
-    // COMPAT(previewRetire): added December 2026; optional broker slot counts and orphaned reservations.
+    // COMPAT(previewRetire): added December 2026; optional broker capability, slot counts and orphaned reservations.
+    brokerSupportsRetire: z.boolean().optional(),
     brokerCapacity: PreviewBrokerCapacitySchema.optional(),
     orphanedReservations: z.array(OrphanedPreviewReservationSchema).optional(),
     error: z.string().nullable(),
