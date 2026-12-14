@@ -351,7 +351,7 @@ Single scoped filesystem endpoint supporting 9 actions:
 | `mkdir`  | `fs:write`          | `path`                                                 | `path`                                                  |
 | `delete` | `fs:write`          | `path`                                                 | `path`                                                  |
 
-Every write and delete checks audit persistence before mutation in `strict` mode, refuses symlinks and escaping paths via Go 1.24 `os.OpenRoot`, and delegates to `_fs-helper` under `multi-tenant-system`.
+Every write and delete checks audit persistence before mutation in `strict` mode and refuses symlinks and escaping paths via Go 1.24 `os.OpenRoot`.
 
 ### Resumable Transfers (`/v1/transfer/*`)
 
@@ -598,9 +598,12 @@ bash install-worker.sh \
 # In-place upgrade preserving identity, linked Hosts, and signed audit logs:
 bash install-worker.sh --payload-dir ./worker-payload --upgrade --yes
 
-# From an independent GitHub node-* release (once VORTEO_NODE_RELEASE_KEY is configured):
-curl -fsSL https://raw.githubusercontent.com/terran-labs/vorteo/main/scripts/vorteo-node/install-worker.sh \
-  | bash -s -- --channel beta --yes
+# From a tagged GitHub node-* release (download and verify SHA-256 before running):
+TAG="node-<version>"
+curl -fsSLO "https://github.com/terran-labs/vorteo/releases/download/${TAG}/install-worker.sh"
+curl -fsSLO "https://github.com/terran-labs/vorteo/releases/download/${TAG}/SHA256SUMS.txt"
+shasum -a 256 -c --ignore-missing SHA256SUMS.txt
+bash install-worker.sh --tag "${TAG}" --yes
 ```
 
 ### Shared Multi-User Machines (Zero-Root + Steward)

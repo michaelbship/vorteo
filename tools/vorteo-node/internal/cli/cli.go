@@ -104,7 +104,10 @@ func Run(args []string) error {
 	}
 	switch args[0] {
 	case "version", "--version", "-V":
-		fmt.Printf("vorteo-worker %s (%s/%s, wire v%d)\n", daemon.BuildVersion, runtime.GOOS, runtime.GOARCH, protocol.WireVersion)
+		// Keep legacy "vorteo-node <ver>" token in output so older binaries performing
+		// `vorteo-node update apply` health checks recognize the upgraded binary.
+		fmt.Printf("vorteo-worker %s (vorteo-node %s, %s/%s, wire v%d)\n",
+			daemon.BuildVersion, daemon.BuildVersion, runtime.GOOS, runtime.GOARCH, protocol.WireVersion)
 		return nil
 	case "install":
 		return cmdInstall(args[1:])

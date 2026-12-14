@@ -116,8 +116,14 @@ func cmdInstall(args []string) error {
 	}
 
 	// Detect existing installation for in-place upgrade awareness.
+	// Fail closed if config.json or node.key already exists on disk and Open fails
+	// (for example legacy multi-tenant-system, permissive dir mode, or corrupt peers.json).
+	hasExistingFiles := pathExists(filepath.Join(*stateDir, "config.json")) || pathExists(filepath.Join(*stateDir, "node.key"))
 	existingStore, existingErr := identity.Open(*stateDir)
 	isExisting := existingErr == nil
+	if !isExisting && hasExistingFiles {
+		return fmt.Errorf("refusing to overwrite existing Worker state at %s: %w", *stateDir, existingErr)
+	}
 	if (*upgrade || *repair) && !isExisting {
 		return fmt.Errorf("no existing Worker found at %s (run `vorteo-worker install` first)", *stateDir)
 	}
@@ -150,31 +156,34 @@ func cmdInstall(args []string) error {
 	}
 	resolvedRoots := strings.TrimSpace(*roots)
 
-	// Non-interactive agent mode: ask structured questions and exit 3 when fresh choices are needed.
-	if *nonInteractive && !autoYes && !isExisting && resolvedProf == "" {
-		qs := []agentQuestion{
-			{
-				ID:      "profile",
-				Prompt:  "Choose Worker execution profile: full-user (shell + files as your OS user) or scoped-user (files only inside allowed roots)",
-				Options: []string{"full-user", "scoped-user"},
-				Default: "full-user",
-				Flag:    "--profile",
-			},
-			{
-				ID:      "governor",
-				Prompt:  "Choose host resource governor (steward reads /Library/Steward/run/guard/host.json and wraps >=4 GiB jobs with steward-run)",
-				Options: []string{"steward", "none"},
-				Default: resolvedGov,
-				Flag:    "--governor",
-			},
+	// Non-TTY / agent mode: never silently choose a profile or bind address without --yes or explicit flags.
+	if !interactiveTTY && !autoYes && !isExisting && resolvedProf == "" {
+		if *nonInteractive {
+			qs := []agentQuestion{
+				{
+					ID:      "profile",
+					Prompt:  "Choose Worker execution profile: full-user (shell + files as your OS user) or scoped-user (files only inside allowed roots)",
+					Options: []string{"full-user", "scoped-user"},
+					Default: "full-user",
+					Flag:    "--profile",
+				},
+				{
+					ID:      "governor",
+					Prompt:  "Choose host resource governor (steward reads /Library/Steward/run/guard/host.json and wraps >=4 GiB jobs with steward-run)",
+					Options: []string{"steward", "none"},
+					Default: resolvedGov,
+					Flag:    "--governor",
+				},
+			}
+			fmt.Println("VORTEO_QUESTIONS_BEGIN")
+			for _, q := range qs {
+				raw, _ := json.Marshal(q)
+				fmt.Printf("VORTEO_QUESTION %s\n", string(raw))
+			}
+			fmt.Println("VORTEO_QUESTIONS_END")
+			return &ExitError{Code: 3}
 		}
-		fmt.Println("VORTEO_QUESTIONS_BEGIN")
-		for _, q := range qs {
-			raw, _ := json.Marshal(q)
-			fmt.Printf("VORTEO_QUESTION %s\n", string(raw))
-		}
-		fmt.Println("VORTEO_QUESTIONS_END")
-		return &ExitError{Code: 3}
+		return errors.New("non-interactive terminal requires --yes or explicit --profile (full-user|scoped-user)")
 	}
 
 	// Render Matrix collider banner header.
@@ -350,19 +359,29 @@ func cmdInstall(args []string) error {
 	}
 
 	if serviceLive {
-		var liveErr error
-		for i := 0; i < 8; i++ {
-			if _, liveErr = probeLiveHealth(store, 2*time.Second); liveErr == nil {
-				break
+		var (
+			liveHealth *daemon.HealthResponse
+			liveErr    error
+		)
+		for i := 0; i < 10; i++ {
+			liveHealth, liveErr = probeLiveHealth(store, 2*time.Second)
+			if liveErr == nil {
+				if daemon.BuildVersion != "" && daemon.BuildVersion != "dev" && liveHealth.Version != daemon.BuildVersion {
+					liveErr = fmt.Errorf("live worker serves version %q, expected %q", liveHealth.Version, daemon.BuildVersion)
+				} else {
+					break
+				}
 			}
 			time.Sleep(350 * time.Millisecond)
 		}
 		if liveErr == nil {
 			steps[3].Status = "done"
-			steps[3].Detail = fmt.Sprintf("live mTLS health verified on %s", store.Config().ListenAddr)
+			steps[3].Detail = fmt.Sprintf("live mTLS health verified on %s (v%s)", store.Config().ListenAddr, liveHealth.Version)
 		} else {
-			steps[3].Status = "warn"
-			steps[3].Detail = fmt.Sprintf("service registered, health check pending: %v", liveErr)
+			steps[3].Status = "failed"
+			steps[3].Detail = fmt.Sprintf("service health/version verification failed: %v", liveErr)
+			printStepLine(steps[3], color)
+			return fmt.Errorf("post-install live verification failed: %w", liveErr)
 		}
 	} else {
 		steps[3].Status = "done"
@@ -605,8 +624,15 @@ func registerUserService(store *identity.Store) (string, bool, error) {
 			return "", false, err
 		}
 		guiDomain := fmt.Sprintf("gui/%d", os.Getuid())
+		serviceTarget := guiDomain + "/com.terranlabs.vorteo.node"
 		if exec.Command("launchctl", "print", guiDomain).Run() == nil {
-			_ = exec.Command("launchctl", "bootout", guiDomain+"/com.terranlabs.vorteo.node").Run()
+			_ = exec.Command("launchctl", "bootout", serviceTarget).Run()
+			for i := 0; i < 10; i++ {
+				if exec.Command("launchctl", "print", serviceTarget).Run() != nil {
+					break
+				}
+				time.Sleep(200 * time.Millisecond)
+			}
 			if out, err := exec.Command("launchctl", "bootstrap", guiDomain, plist).CombinedOutput(); err != nil {
 				return "", false, fmt.Errorf("launchctl bootstrap failed: %w (%s)", err, strings.TrimSpace(string(out)))
 			}
@@ -625,11 +651,19 @@ func registerUserService(store *identity.Store) (string, bool, error) {
 			return "", false, err
 		}
 		_ = exec.Command("systemctl", "--user", "daemon-reload").Run()
-		if out, err := exec.Command("systemctl", "--user", "enable", "--now", "vorteo-node.service").CombinedOutput(); err != nil {
+		if out, err := exec.Command("systemctl", "--user", "enable", "vorteo-node.service").CombinedOutput(); err != nil {
 			return "", false, fmt.Errorf("systemctl enable failed: %w (%s)", err, strings.TrimSpace(string(out)))
+		}
+		if out, err := exec.Command("systemctl", "--user", "restart", "vorteo-node.service").CombinedOutput(); err != nil {
+			return "", false, fmt.Errorf("systemctl restart failed: %w (%s)", err, strings.TrimSpace(string(out)))
 		}
 		return "systemd user service active (" + unitPath + ")", true, nil
 	default:
 		return "manual service startup required on " + runtime.GOOS, false, nil
 	}
+}
+
+func pathExists(p string) bool {
+	_, err := os.Lstat(p)
+	return err == nil
 }

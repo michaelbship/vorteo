@@ -261,6 +261,17 @@ elif [ -n "$PAYLOAD_URL" ]; then
     echo "Refusing --payload-url without explicit --version <ver>." >&2
     exit 2
   fi
+  case "$PAYLOAD_URL" in
+    http://*)
+      if [ -z "$PINNED_SHA256" ]; then
+        echo "Refusing plain http:// --payload-url without explicit --sha256 <64-hex>." >&2
+        exit 2
+      fi ;;
+    https://*) ;;
+    *)
+      echo "Invalid --payload-url '${PAYLOAD_URL}': must use https:// (or http:// with --sha256)." >&2
+      exit 2 ;;
+  esac
   VERSION="$PINNED_VERSION"
   BASE_URL="${PAYLOAD_URL%/}"
   echo "Installing vorteo-worker ${VERSION} (${OS}/${ARCH}) from pinned payload URL..."
@@ -321,10 +332,30 @@ else
   SOURCE_BIN="${TMP_DIR}/${ASSET}"
 fi
 
+# Validate existing Worker config BEFORE swapping `current` so an incompatible
+# legacy directory never leaves a running service crash-looping.
+if [ -f "${STATE_DIR}/config.json" ]; then
+  EXISTING_PROFILE="$(sed -n 's/.*"profile"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "${STATE_DIR}/config.json" | head -n 1)"
+  if [ "$EXISTING_PROFILE" = "multi-tenant-system" ]; then
+    echo "Refusing to upgrade legacy 'multi-tenant-system' Worker at ${STATE_DIR}: zero-root vorteo-worker runs one unprivileged full-user Worker per OS user account. Existing state and service were left untouched." >&2
+    exit 1
+  fi
+  if [ -n "$EXISTING_PROFILE" ] && [ "$EXISTING_PROFILE" != "$PROFILE" ]; then
+    echo "Existing worker config at ${STATE_DIR}/config.json uses profile '${EXISTING_PROFILE}', not requested '${PROFILE}'." >&2
+    exit 1
+  fi
+fi
+
 RELEASE_DIR="${STATE_DIR}/releases/${VERSION}"
 mkdir -p "$STATE_DIR" "$RELEASE_DIR" "$(dirname "$BIN_LINK")"
 chmod 700 "$STATE_DIR"
 install -m 755 "$SOURCE_BIN" "${RELEASE_DIR}/vorteo-worker"
+if [ -L "${STATE_DIR}/current" ]; then
+  PREV_TARGET="$(readlink "${STATE_DIR}/current" || true)"
+  if [ -n "$PREV_TARGET" ] && [ "$PREV_TARGET" != "${RELEASE_DIR}/vorteo-worker" ]; then
+    atomic_symlink "$PREV_TARGET" "${STATE_DIR}/previous"
+  fi
+fi
 atomic_symlink "${RELEASE_DIR}/vorteo-worker" "${STATE_DIR}/current"
 atomic_symlink "${STATE_DIR}/current" "$BIN_LINK"
 WORKER_LINK="$(dirname "$BIN_LINK")/vorteo-worker"

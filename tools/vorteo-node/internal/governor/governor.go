@@ -17,7 +17,8 @@ type HostHeadroom struct {
 	GovernorName        string
 	ObservedAt          time.Time
 	EffectivePoolMiB    int64                  // 0 = use local auto-detect
-	ExternalUsedMiB     int64                  // memory consumed outside this worker
+	OtherBuildUsedMiB   int64                  // build RAM consumed by other users outside this worker
+	ExternalUsedMiB     int64                  // total memory consumed outside this worker (AI + other builds)
 	FreeForBurstMiB     int64                  // remaining shared build pool headroom
 	SharedDiskFreeBytes int64                  // 0 = use local statfs only
 	AIActive            bool                   // shared local AI inference active (e.g. oMLX)

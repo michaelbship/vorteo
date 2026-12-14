@@ -153,8 +153,11 @@ type Scheduler struct {
 	reservedOSMiB   int64
 	extReservedMiB  int64
 	govPoolMiB      int64
+	govExtUsedMiB   int64
 	govDiskFree     int64
 	govQueueDepth   int
+	govAIActive     bool
+	govVMPressure   protocol.PressureLevel
 	pressureLevel   protocol.PressureLevel
 	vmPressure      protocol.PressureLevel
 	pressureExpires time.Time
@@ -376,14 +379,33 @@ func (s *Scheduler) QueueStats() protocol.QueueStatsSnapshot {
 	return stats
 }
 
+func (s *Scheduler) effectivePressureLocked() protocol.PressureLevel {
+	level := s.pressureLevel
+	if level == "" {
+		level = protocol.PressureGreen
+	}
+	if s.govAIActive && level == protocol.PressureGreen {
+		level = protocol.PressureDegraded
+	}
+	for _, p := range []protocol.PressureLevel{s.vmPressure, s.govVMPressure} {
+		if p == protocol.PressureCritical {
+			return protocol.PressureCritical
+		}
+		if p == protocol.PressureDegraded && level == protocol.PressureGreen {
+			level = protocol.PressureDegraded
+		}
+	}
+	return level
+}
+
 // PressureStatus returns current reservation, pressure level, ladder rung, and queue depth.
 func (s *Scheduler) PressureStatus() PressureState {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return PressureState{
-		Level:           s.pressureLevel,
+		Level:           s.effectivePressureLocked(),
 		LadderRung:      s.ladderRung,
-		ReservedMemMiB:  s.reservedOSMiB + s.extReservedMiB,
+		ReservedMemMiB:  s.reservedOSMiB + s.extReservedMiB + s.govExtUsedMiB,
 		AvailableMemMiB: s.freeBuildMemLocked(),
 		TotalBuildMiB:   s.buildPoolMemLocked(),
 		ActiveJobs:      len(s.running),
@@ -1187,54 +1209,57 @@ func (s *Scheduler) sampleAndMaintain() {
 	var prioOps []priorityOp
 	s.vmPressure = vmPressure
 	if hasGov {
-		s.govPoolMiB = govSnap.EffectivePoolMiB
+		// EffectivePoolMiB already excludes Steward's AI reservation; subtract only other users' build RAM
+		// (or fall back to FreeForBurstMiB + ownRSSMiB when EffectivePoolMiB is unset).
+		if govSnap.EffectivePoolMiB > 0 {
+			s.govPoolMiB = max(int64(512), govSnap.EffectivePoolMiB-govSnap.OtherBuildUsedMiB)
+		} else if govSnap.FreeForBurstMiB > 0 {
+			s.govPoolMiB = max(int64(512), govSnap.FreeForBurstMiB+ownRSSMiB)
+		} else {
+			s.govPoolMiB = 0
+		}
+		s.govExtUsedMiB = govSnap.ExternalUsedMiB
 		s.govDiskFree = govSnap.SharedDiskFreeBytes
 		s.govQueueDepth = govSnap.ExternalQueueDepth
-		s.extReservedMiB = govSnap.ExternalUsedMiB
-		if govSnap.VMPressure == protocol.PressureCritical {
-			vmPressure = protocol.PressureCritical
-		} else if govSnap.VMPressure == protocol.PressureDegraded && vmPressure == protocol.PressureGreen {
-			vmPressure = protocol.PressureDegraded
-		}
-		if govSnap.AIActive && s.pressureLevel == protocol.PressureGreen {
-			s.pressureLevel = protocol.PressureDegraded
-			s.pressureExpires = now.Add(30 * time.Second)
-			if s.ladderRung < 1 {
-				s.ladderRung = 1
-				prioOps = s.applyLadderLocked()
-			}
-		}
+		s.govAIActive = govSnap.AIActive
+		s.govVMPressure = govSnap.VMPressure
 	} else {
 		s.govPoolMiB = 0
+		s.govExtUsedMiB = 0
 		s.govDiskFree = 0
 		s.govQueueDepth = 0
+		s.govAIActive = false
+		s.govVMPressure = ""
 	}
-	if (s.pressureLevel != protocol.PressureGreen || s.extReservedMiB > 0) && !s.pressureExpires.IsZero() && now.After(s.pressureExpires) {
-		s.pressureLevel = protocol.PressureGreen
-		if !hasGov {
-			s.extReservedMiB = 0
+	// Expire pressure.sock reservations once when their TTL elapses.
+	if !s.pressureExpires.IsZero() && now.After(s.pressureExpires) {
+		if s.pressureLevel != protocol.PressureGreen {
+			s.lastCalmAt = now
 		}
-		s.lastCalmAt = now
+		s.pressureLevel = protocol.PressureGreen
+		s.extReservedMiB = 0
+		s.pressureExpires = time.Time{}
 	}
-	// Escalate ladder if native kernel VM pressure is elevated even without pressure.sock input.
-	effectiveLevel := s.pressureLevel
-	if vmPressure == protocol.PressureCritical {
-		effectiveLevel = protocol.PressureCritical
+	effectiveLevel := s.effectivePressureLocked()
+	switch effectiveLevel {
+	case protocol.PressureCritical:
+		s.lastCalmAt = now
 		if s.ladderRung < 3 {
 			s.ladderRung = 3
 			prioOps = s.applyLadderLocked()
 		}
-	} else if vmPressure == protocol.PressureDegraded && effectiveLevel == protocol.PressureGreen {
-		effectiveLevel = protocol.PressureDegraded
+	case protocol.PressureDegraded:
+		s.lastCalmAt = now
 		if s.ladderRung < 1 {
 			s.ladderRung = 1
 			prioOps = s.applyLadderLocked()
 		}
-	}
-	if effectiveLevel == protocol.PressureGreen && s.ladderRung > 0 && now.Sub(s.lastCalmAt) >= calmStepDownInterval {
-		s.ladderRung--
-		s.lastCalmAt = now
-		prioOps = s.applyLadderLocked()
+	case protocol.PressureGreen:
+		if s.ladderRung > 0 && now.Sub(s.lastCalmAt) >= calmStepDownInterval {
+			s.ladderRung--
+			s.lastCalmAt = now
+			prioOps = s.applyLadderLocked()
+		}
 	}
 	runningCopy = append([]*jobEntry(nil), s.running...)
 	s.mu.Unlock()
@@ -1409,7 +1434,7 @@ func (s *Scheduler) applyLadderLocked() []priorityOp {
 
 func (s *Scheduler) buildPoolMemLocked() int64 {
 	if s.govPoolMiB > 0 {
-		pool := s.govPoolMiB
+		pool := s.govPoolMiB - s.extReservedMiB
 		if pool < 512 {
 			return 512
 		}

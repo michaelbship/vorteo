@@ -1,13 +1,16 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -173,5 +176,80 @@ func TestInstallDemoFreshInPlaceUpgradeAndAgentMode(t *testing.T) {
 	// 5. multi-tenant-system is rejected cleanly in init.
 	if err := Run([]string{"init", "--state", filepath.Join(tmp, "mt"), "--profile", "multi-tenant-system"}); err == nil {
 		t.Fatal("expected init to reject removed multi-tenant-system profile")
+	}
+
+	// 6. Non-TTY install without --yes and without --profile fails closed.
+	freshNoYes := filepath.Join(tmp, "no-yes")
+	if err := Run([]string{"install", "--state", freshNoYes, "--no-service"}); err == nil {
+		t.Fatal("expected non-TTY install without --yes or --profile to fail closed")
+	}
+	if _, statErr := os.Stat(filepath.Join(freshNoYes, "config.json")); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatal("failed non-TTY install must not create config.json")
+	}
+}
+
+func TestInstallRefusesToOverwriteBrokenOrLegacyStateDir(t *testing.T) {
+	tmp := t.TempDir()
+
+	// Case A: Legacy multi-tenant-system state dir with existing peer must fail closed without touching config.json.
+	mtDir := filepath.Join(tmp, "legacy-mt")
+	if err := os.MkdirAll(mtDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	legacyCfg := `{"nodeId":"node_legacy_mt","name":"shared","profile":"multi-tenant-system","auditMode":"strict","listenAddr":"100.64.0.1:9443"}`
+	if err := os.WriteFile(filepath.Join(mtDir, "config.json"), []byte(legacyCfg), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(mtDir, "peers.json"), []byte(`[{"hostId":"srv_old","tenant":"alice"}]`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	err := Run([]string{"install", "--state", mtDir, "--yes", "--no-service"})
+	if err == nil || !strings.Contains(err.Error(), "multi-tenant-system") {
+		t.Fatalf("expected multi-tenant-system refusal error, got %v", err)
+	}
+	gotCfg, _ := os.ReadFile(filepath.Join(mtDir, "config.json"))
+	if string(gotCfg) != legacyCfg {
+		t.Fatalf("legacy config.json was overwritten! got:\n%s", string(gotCfg))
+	}
+
+	// Case B: Healthy full-user dir whose permissions drifted to 0750 must fail closed without resetting config.json.
+	permDir := filepath.Join(tmp, "perm-drift")
+	if err := Run([]string{"install", "--state", permDir, "--profile", "full-user", "--yes", "--no-service"}); err != nil {
+		t.Fatalf("seed full-user state: %v", err)
+	}
+	origCfg, err := os.ReadFile(filepath.Join(permDir, "config.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(permDir, 0750); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(permDir, 0700) })
+	if err := Run([]string{"install", "--state", permDir, "--yes", "--no-service"}); err == nil {
+		t.Fatal("expected install to fail closed on 0750 state dir instead of resetting it")
+	}
+	afterCfg, _ := os.ReadFile(filepath.Join(permDir, "config.json"))
+	if !bytes.Equal(origCfg, afterCfg) {
+		t.Fatal("install overwrote existing config.json after Open failed on 0750 dir")
+	}
+}
+
+func TestVersionOutputRetainsLegacyTokenForSelfUpdate(t *testing.T) {
+	origStdout := os.Stdout
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stdout = w
+	runErr := Run([]string{"version"})
+	_ = w.Close()
+	os.Stdout = origStdout
+	if runErr != nil {
+		t.Fatalf("version failed: %v", runErr)
+	}
+	out, _ := io.ReadAll(r)
+	s := string(out)
+	if !strings.Contains(s, "vorteo-worker ") || !strings.Contains(s, "vorteo-node ") {
+		t.Fatalf("version output must contain both 'vorteo-worker ' and 'vorteo-node ' for self-update compat, got %q", s)
 	}
 }

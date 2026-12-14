@@ -3,6 +3,7 @@ package sched
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -456,4 +457,115 @@ func TestStewardGovernorWrapsLargeJobAndReadsHeadroom(t *testing.T) {
 	if !strings.Contains(argsStr, "--mem") || !strings.Contains(argsStr, "4") || !strings.Contains(argsStr, "--est-min") {
 		t.Fatalf("expected steward-run flags in wrapper args, got:\n%s", argsStr)
 	}
+}
+
+func TestStewardPressureLadderStepsDownWithExternalMemoryAndStaleRecovery(t *testing.T) {
+	root := t.TempDir()
+	work := filepath.Join(root, "work")
+	_ = os.MkdirAll(work, 0700)
+	statusPath := filepath.Join(root, "host.json")
+
+	store, err := identity.Init(filepath.Join(root, "state"), identity.Config{
+		Profile:       protocol.ProfileFullUser,
+		MaxMemoryMiB:  32768,
+		ReservedOSMiB: 4096,
+		DefaultRoot:   work,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	aud, err := audit.Open(store.Path("audit"), store.Config().NodeID, store.FP, store.Key, protocol.AuditModeBuffered)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer aud.Close()
+	sc, err := New(store.Path("jobs"), store, aud)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Date(2026, 12, 14, 13, 0, 0, 0, time.UTC)
+	sc.mu.Lock()
+	sc.now = func() time.Time { return now }
+	sc.mu.Unlock()
+
+	writeHost := func(ts time.Time, aiActive bool, aiGiB, effPoolGiB, buildGiB float64, vm string) {
+		body := `{"updated_at":"` + ts.Format(time.RFC3339) +
+			`","ai_active":` + boolStr(aiActive) +
+			`,"ram_ai_used_gib":` + floatStr(aiGiB) +
+			`,"ram_pool_effective_gib":` + floatStr(effPoolGiB) +
+			`,"ram_build_used_gib":` + floatStr(buildGiB) +
+			`,"ram_free_for_burst_gib":` + floatStr(effPoolGiB-buildGiB) +
+			`,"vm_pressure":"` + vm + `","user_pool_free_gib":200}`
+		if err := os.WriteFile(statusPath, []byte(body), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	gov := governor.NewSteward(governor.Config{Kind: "steward", StatusPath: statusPath})
+	// Use wall-clock freshness in host.json while advancing scheduler clock for step-down.
+	sc.SetGovernor(gov)
+
+	// 1. Tick 1: AIActive=true escalates to Rung 1, and buildPoolMemLocked subtracts both otherBuildGiB and pressure.sock extReservedMiB.
+	writeHost(time.Now().UTC(), true, 32, 100, 10, "normal")
+	extRes := int64(2048)
+	if err := sc.ApplyPressure(PressureUpdate{Source: "omlx", Level: protocol.PressureGreen, ReservedMemMiB: &extRes, TTLSeconds: 300}); err != nil {
+		t.Fatal(err)
+	}
+	sc.sampleAndMaintain()
+	if st := sc.PressureStatus(); st.LadderRung != 1 {
+		t.Fatalf("expected rung 1 under AIActive, got %+v", st)
+	}
+	// EffectivePool(100 GiB) - OtherBuild(10 GiB) - extReserved(2 GiB) = 88 GiB.
+	wantPool := int64((100-10)*1024 - 2048)
+	if st := sc.PressureStatus(); st.TotalBuildMiB != wantPool {
+		t.Fatalf("expected build pool %d MiB (subtracts other build + extReservedMiB), got %d", wantPool, st.TotalBuildMiB)
+	}
+
+	// 2. Tick 2: AI stops, but Steward still reports 2 GiB external build memory.
+	// Advancing calm time past calmStepDownInterval MUST step rung 1 -> 0 (B2 regression).
+	writeHost(time.Now().UTC(), false, 0, 100, 2, "normal")
+	now = now.Add(5 * time.Second)
+	sc.sampleAndMaintain()
+	now = now.Add(2 * time.Minute)
+	sc.sampleAndMaintain()
+	if st := sc.PressureStatus(); st.LadderRung != 0 || st.Level != protocol.PressureGreen {
+		t.Fatalf("expected rung 0 after calm period despite Steward ExternalUsedMiB>0, got %+v", st)
+	}
+
+	// 3. Single critical VM pressure reading pins Rung 3, then steps down cleanly 3 -> 2 -> 1 -> 0 once normal.
+	writeHost(time.Now().UTC(), false, 0, 100, 2, "critical")
+	sc.sampleAndMaintain()
+	if st := sc.PressureStatus(); st.LadderRung != 3 {
+		t.Fatalf("expected rung 3 on critical vm_pressure, got %+v", st)
+	}
+	writeHost(time.Now().UTC(), false, 0, 100, 2, "normal")
+	for want := 2; want >= 0; want-- {
+		now = now.Add(65 * time.Second)
+		sc.sampleAndMaintain()
+		if st := sc.PressureStatus(); st.LadderRung != want {
+			t.Fatalf("expected step-down to rung %d, got %+v", want, st)
+		}
+	}
+
+	// 4. Stale host.json (>30s old) clears govPoolMiB and govExtUsedMiB cleanly.
+	writeHost(time.Now().UTC().Add(-5*time.Minute), false, 0, 100, 20, "normal")
+	sc.sampleAndMaintain()
+	sc.mu.Lock()
+	govPool, govExt := sc.govPoolMiB, sc.govExtUsedMiB
+	sc.mu.Unlock()
+	if govPool != 0 || govExt != 0 {
+		t.Fatalf("expected stale host.json to clear governor pool/ext memory, got pool=%d ext=%d", govPool, govExt)
+	}
+}
+
+func boolStr(b bool) string {
+	if b {
+		return "true"
+	}
+	return "false"
+}
+
+func floatStr(f float64) string {
+	return fmt.Sprintf("%.1f", f)
 }

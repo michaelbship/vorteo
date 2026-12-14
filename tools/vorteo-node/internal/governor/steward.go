@@ -7,6 +7,7 @@ import (
 	"math"
 	"os"
 	"os/exec"
+	"strings"
 	"time"
 
 	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/protocol"
@@ -89,20 +90,18 @@ func (g *StewardGovernor) Snapshot(ownRSSMiB int64) (HostHeadroom, bool) {
 	if err := json.Unmarshal(raw, &snap); err != nil {
 		return HostHeadroom{}, false
 	}
-	var observed time.Time
-	if snap.UpdatedAt != "" {
-		ts, err := time.Parse(time.RFC3339, snap.UpdatedAt)
-		if err != nil {
-			return HostHeadroom{}, false
-		}
-		age := g.now().Sub(ts)
-		if age > stewardMaxStaleness || age < -5*time.Second {
-			return HostHeadroom{}, false
-		}
-		observed = ts
-	} else {
-		observed = g.now()
+	if strings.TrimSpace(snap.UpdatedAt) == "" {
+		return HostHeadroom{}, false
 	}
+	ts, err := time.Parse(time.RFC3339, strings.TrimSpace(snap.UpdatedAt))
+	if err != nil {
+		return HostHeadroom{}, false
+	}
+	age := g.now().Sub(ts)
+	if age > stewardMaxStaleness || age < -5*time.Second {
+		return HostHeadroom{}, false
+	}
+	observed := ts
 
 	// Subtract this worker's own live RSS so we never double-count our own jobs.
 	otherBuildMiB := max(int64(0), int64(snap.RAMBuildUsedGiB*1024)-ownRSSMiB)
@@ -125,6 +124,7 @@ func (g *StewardGovernor) Snapshot(ownRSSMiB int64) (HostHeadroom, bool) {
 		GovernorName:        "steward",
 		ObservedAt:          observed,
 		EffectivePoolMiB:    int64(snap.RAMPoolEffectiveGiB * 1024),
+		OtherBuildUsedMiB:   otherBuildMiB,
 		ExternalUsedMiB:     extUsedMiB,
 		FreeForBurstMiB:     int64(snap.RAMFreeForBurstGiB * 1024),
 		SharedDiskFreeBytes: sharedDiskFree,

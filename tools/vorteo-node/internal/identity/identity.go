@@ -312,6 +312,9 @@ func Open(root string) (*Store, error) {
 		return nil, err
 	}
 	if !cfg.Profile.Valid() {
+		if cfg.Profile == "multi-tenant-system" {
+			return nil, errors.New("profile \"multi-tenant-system\" was removed in zero-root vorteo-worker: run one unprivileged \"full-user\" Worker per OS user account instead (preserving your existing state directory untouched)")
+		}
 		return nil, fmt.Errorf("invalid profile in config.json: %q", cfg.Profile)
 	}
 	cert, err := tls.LoadX509KeyPair(filepath.Join(root, "node.crt"), filepath.Join(root, "node.key"))

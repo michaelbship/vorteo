@@ -54,6 +54,14 @@ func TestStewardGovernorSnapshotAndStaleness(t *testing.T) {
 	if _, ok := gov.Snapshot(0); ok {
 		t.Fatal("expected stale Steward snapshot to be rejected")
 	}
+
+	// Missing updated_at must NOT be treated as fresh.
+	delete(fresh, "updated_at")
+	rawNoTS, _ := json.Marshal(fresh)
+	_ = os.WriteFile(hostPath, rawNoTS, 0644)
+	if _, ok := gov.Snapshot(0); ok {
+		t.Fatal("expected Steward snapshot without updated_at to be rejected")
+	}
 }
 
 func TestStewardGovernorWrapCommand(t *testing.T) {

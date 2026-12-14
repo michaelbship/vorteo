@@ -275,6 +275,8 @@ test("install-node.sh verifies SHA-256 on --payload-url and refuses tampered dow
           baseUrl,
           "--version",
           pinnedVersion,
+          "--sha256",
+          binDigest,
           "--no-service",
         ]),
       /SHA-256 verification failed/i,
@@ -438,6 +440,59 @@ test("install-worker.sh runs unified Matrix installer UX (--help, --demo, --yes,
     const cfg2 = JSON.parse(readFileSync(path.join(stateDir, "config.json"), "utf8"));
     assert.equal(cfg2.nodeId, cfg1.nodeId);
     assert.equal(cfg2.governor, "steward");
+
+    // Refuses plain http:// --payload-url without --sha256
+    assert.throws(
+      () =>
+        execFileSync(
+          "bash",
+          [
+            WORKER_SCRIPT,
+            "--yes",
+            "--payload-url",
+            "http://127.0.0.1:1",
+            "--version",
+            pinnedVersion,
+            "--no-service",
+          ],
+          { encoding: "utf8", stdio: "pipe" },
+        ),
+      /plain http:\/\/ --payload-url without explicit --sha256/i,
+    );
+
+    // Refuses legacy multi-tenant-system state dir BEFORE swapping `current` symlink
+    const legacyState = path.join(tmp, "legacy-state");
+    mkdirSync(legacyState, { recursive: true });
+    writeFileSync(
+      path.join(legacyState, "config.json"),
+      JSON.stringify({ nodeId: "node_old", profile: "multi-tenant-system" }),
+    );
+    const sentinelBin = path.join(legacyState, "old-bin");
+    writeFileSync(sentinelBin, "#!/bin/sh\necho old\n");
+    execFileSync("ln", ["-s", sentinelBin, path.join(legacyState, "current")]);
+    assert.throws(
+      () =>
+        execFileSync(
+          "bash",
+          [
+            WORKER_SCRIPT,
+            "--yes",
+            "--state",
+            legacyState,
+            "--bin",
+            path.join(binDir, "vorteo-worker"),
+            "--payload-dir",
+            payloadDir,
+            "--no-service",
+          ],
+          { encoding: "utf8", stdio: "pipe" },
+        ),
+      /multi-tenant-system/i,
+    );
+    const currentTarget = execFileSync("readlink", [path.join(legacyState, "current")], {
+      encoding: "utf8",
+    }).trim();
+    assert.equal(currentTarget, sentinelBin);
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
