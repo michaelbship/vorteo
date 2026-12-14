@@ -134,18 +134,26 @@ manifest.icons = [192, 512].map((size) => ({
   type: "image/png",
   purpose: "any maskable",
 }));
-fs.writeFileSync(
-  `${publicDir}/manifest-vorteo-${hash}.json`,
-  JSON.stringify(manifest, null, 2) + "\n",
+// Format before choosing the URL so the hash covers exactly what gets published.
+const manifestBytes = execFileSync(
+  path.join(root, "node_modules/.bin/oxfmt"),
+  ["--stdin-filepath", `${publicDir}/manifest-vorteo.json`],
+  { cwd: root, input: JSON.stringify(manifest) },
 );
-execFileSync("npm", ["run", "format:files", "--", `${publicDir}/manifest-vorteo-${hash}.json`], {
-  cwd: root,
-  stdio: "inherit",
-});
+const manifestHash = crypto.createHash("sha256").update(manifestBytes).digest("hex").slice(0, 12);
+const manifestName = `manifest-vorteo-${manifestHash}.json`;
+const manifestPath = path.join(root, publicDir, manifestName);
+if (fs.existsSync(manifestPath)) {
+  if (!fs.readFileSync(manifestPath).equals(manifestBytes)) {
+    throw new Error(`Manifest URL collision: ${manifestName}`);
+  }
+} else {
+  fs.writeFileSync(manifestPath, manifestBytes, { flag: "wx" });
+}
 let html = fs.readFileSync(`${publicDir}/index.html`, "utf8");
 html = html
   .replace(/href="\/vorteo-favicon-[^"]+\.png"/, `href="/vorteo-favicon-${hash}.png"`)
-  .replace(/href="\/manifest-[^"]+\.json"/, `href="/manifest-vorteo-${hash}.json"`)
+  .replace(/href="\/manifest-[^"]+\.json"/, `href="/${manifestName}"`)
   .replace(
     /<link\s+rel="apple-touch-icon"[^>]*>/,
     `<link rel="apple-touch-icon" sizes="1024x1024" href="/vorteo-apple-touch-1024-${hash}.png" />`,
