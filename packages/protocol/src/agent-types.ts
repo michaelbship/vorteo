@@ -1,5 +1,6 @@
 import type { CompactionInspection } from "./messages.js";
 import type { AgentAttachment, AgentProfileLaunch, ProviderCliUpdate } from "./messages.js";
+import type { ProviderAccountMetadata } from "./provider-login.js";
 import type { QuotaReserveConfig, QuotaReserveLaunchPolicy } from "./quota-reserve.js";
 import type { AgentMessage } from "./agent-message.js";
 
@@ -146,6 +147,7 @@ export interface ProviderSnapshotEntry {
    * `foundAccounts`. A found sign-in nobody chose is then `unavailable` and `enabled: false`.
    */
   detected?: ProviderDetection;
+  accounts?: ProviderAccountMetadata;
 }
 
 export const PROVIDER_DETECTIONS = ["missing", "signed-out", "check-failed"] as const;

@@ -31,6 +31,7 @@ import type {
   ProviderResetOutcome,
   ProviderResetSnapshot,
 } from "@getpaseo/protocol/provider-reset";
+import type { ProviderAccountMetadata } from "@getpaseo/protocol/provider-login";
 import type { AgentMessage } from "@getpaseo/protocol/agent-message";
 import type { AgentBackgroundWorkItem } from "@getpaseo/protocol/agent-background-work";
 import type { PaseoToolCatalog } from "./tools/types.js";
@@ -173,6 +174,7 @@ export interface ProviderSnapshotEntry {
   errorCode?: string;
   /** Why a provider's own sign-in cannot be used; see the protocol's ProviderSnapshotEntry. */
   detected?: ProviderDetection;
+  accounts?: ProviderAccountMetadata;
 }
 
 export interface AgentCreateConfigParent {

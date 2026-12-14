@@ -23,9 +23,16 @@ import { Text, View, type StyleProp, type ViewStyle } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { useQueryClient } from "@tanstack/react-query";
 import { useFetchQuery } from "@/data/query";
+import type { JsonValue } from "@getpaseo/protocol/agent-types";
+import type {
+  ProviderAccountCreated,
+  ProviderAccountMetadata,
+  ProviderAccountOptionField,
+} from "@getpaseo/protocol/provider-login";
 import { AdaptiveModalSheet } from "@/components/adaptive-modal-sheet";
 import { Button } from "@/components/ui/button";
 import { Field, FormTextInput } from "@/components/ui/form-field";
+import { Switch } from "@/components/ui/switch";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { useHostFeature, useHostFeatureMap } from "@/runtime/host-features";
@@ -41,10 +48,12 @@ import { daemonConfigQueryKey } from "@/data/daemon-config";
 import { ProviderLoginPanel, type ConnectionOutcome } from "./login-panel";
 import { LiveAnnouncement } from "@/components/ui/visually-hidden";
 import { claudeFullSignInAvailable } from "./claude-setup-login";
+import { antigravityInstallationSignInAvailable } from "./antigravity-installation-login";
 import { openAccountForm, suggestedAccountName, type CreatedCodexAccount } from "./account-form";
 import { useProviderUsage } from "./use-provider-usage";
 import {
   ACCOUNT_PROVIDER_LABELS,
+  accountProviderLabel,
   describeExistingConnection,
   existingConnections,
   type ExistingConnection,
@@ -386,7 +395,8 @@ interface ExistingConnections {
  */
 function useExistingConnections(
   serverId: string,
-  provider: "codex" | "claude",
+  provider: string,
+  providerLabel?: string,
 ): ExistingConnections {
   const installation = readExecutionInstallation();
   const inInstallation = Boolean(
@@ -405,24 +415,27 @@ function useExistingConnections(
     () =>
       existingConnections({
         provider,
+        providerLabel,
         definitions: inInstallation ? (definitions ?? []) : undefined,
         serverId: host,
         usage,
         entries,
       }),
-    [provider, inInstallation, definitions, host, usage, entries],
+    [provider, providerLabel, inInstallation, definitions, host, usage, entries],
   );
   return { connections, where: inInstallation ? "Host" : "host" };
 }
 
 function ExistingConnectionNotice({
   provider,
+  providerLabel,
   existing,
 }: {
-  provider: "codex" | "claude";
+  provider: string;
+  providerLabel?: string;
   existing: ExistingConnections;
 }) {
-  const label = ACCOUNT_PROVIDER_LABELS[provider];
+  const label = accountProviderLabel(provider, providerLabel);
   const names = existing.connections
     .map((connection) => describeExistingConnection(connection, existing.where))
     .join(", ");
@@ -477,4 +490,527 @@ function useClaudeFullSignInAvailable(serverId: string, provider: "codex" | "cla
     retry: false,
   });
   return sharedClaude && daemonsReady && coordinator.data === true;
+}
+
+export interface AddProviderAccountProps {
+  serverId: string;
+  baseProviderId: string;
+  providerLabel: string;
+  accounts: ProviderAccountMetadata;
+  onCreated?: (account: ProviderAccountCreated) => void;
+  catalog?: boolean;
+  label?: string;
+  onFinished?: (result: ConnectionOutcome) => void;
+  style?: StyleProp<ViewStyle>;
+}
+
+/**
+ * Adds a separate account for any plugin-defined provider that advertises `accounts` metadata.
+ */
+export function AddProviderAccountButton(props: AddProviderAccountProps) {
+  return (
+    <OwnerSettingsGate
+      title="Add provider account"
+      required={findInstallationEnvironment(readExecutionInstallation(), props.serverId) !== null}
+    >
+      <UnlockedAddProviderAccountButton {...props} />
+    </OwnerSettingsGate>
+  );
+}
+
+function UnlockedAddProviderAccountButton({
+  catalog = false,
+  label,
+  style,
+  onFinished,
+  ...props
+}: AddProviderAccountProps) {
+  const installation = readExecutionInstallation();
+  const belongsToInstallation = Boolean(
+    installation?.environments.some((environment) => environment.serverId === props.serverId),
+  );
+  const hostId = installation?.environments.find(
+    (environment) => environment.kind === "host",
+  )?.serverId;
+  const serverId = belongsToInstallation && hostId ? hostId : props.serverId;
+  const [open, setOpen] = useState(false);
+  const text = label ?? (catalog ? "Add" : `Add ${props.providerLabel} account`);
+  const outcome = useRef<Exclude<ConnectionOutcome, "cancelled"> | null>(null);
+  const reportOutcome = useCallback((next: Exclude<ConnectionOutcome, "cancelled"> | null) => {
+    outcome.current = next;
+  }, []);
+  const show = useCallback(() => {
+    outcome.current = null;
+    setOpen(true);
+  }, []);
+  const close = useCallback(() => {
+    setOpen(false);
+    onFinished?.(outcome.current ?? "cancelled");
+    outcome.current = null;
+  }, [onFinished]);
+
+  return (
+    <>
+      <Button
+        variant={catalog ? "default" : "outline"}
+        size={catalog ? "sm" : "md"}
+        style={style}
+        onPress={show}
+        accessibilityLabel={accessibleAccountLabel(text, props.providerLabel)}
+        testID={`add-${props.baseProviderId}-account`}
+      >
+        {text}
+      </Button>
+      {open ? (
+        <GenericAccountSheet
+          key={serverId}
+          {...props}
+          serverId={serverId}
+          onClose={close}
+          onOutcome={reportOutcome}
+        />
+      ) : null}
+    </>
+  );
+}
+
+function resolveGenericSheetGate(input: {
+  supported: boolean;
+  serverCount: number;
+  canManage: boolean;
+  inInstallation: boolean;
+  interactiveGeneric: boolean;
+  isAntigravity: boolean;
+  antigravityDaemonSupported: boolean;
+  antigravityCoordinatorData: boolean | undefined;
+  antigravityCoordinatorError: boolean;
+}): { message: string | null; waitingCoordinator: boolean } {
+  if (!input.supported) {
+    return {
+      message:
+        input.serverCount > 1
+          ? "Update every installation environment to add accounts here."
+          : "Update this host to add accounts here.",
+      waitingCoordinator: false,
+    };
+  }
+  if (!input.canManage) {
+    return {
+      message: "This connection needs permission to manage the host before it can add an account.",
+      waitingCoordinator: false,
+    };
+  }
+  if (!input.inInstallation || !input.interactiveGeneric) {
+    return { message: null, waitingCoordinator: false };
+  }
+  if (!input.isAntigravity) {
+    return {
+      message:
+        input.serverCount > 1
+          ? "Adding this provider's accounts in a multi-environment installation is not supported yet."
+          : null,
+      waitingCoordinator: false,
+    };
+  }
+  if (
+    !input.antigravityDaemonSupported ||
+    input.antigravityCoordinatorData === false ||
+    input.antigravityCoordinatorError
+  ) {
+    return {
+      message:
+        "Update every installation environment to add Antigravity accounts with shared sign-in.",
+      waitingCoordinator: false,
+    };
+  }
+  return {
+    message: null,
+    waitingCoordinator: input.antigravityCoordinatorData !== true,
+  };
+}
+
+function GenericAccountSheet({
+  onClose,
+  onOutcome,
+  ...props
+}: AddProviderAccountProps & SheetCallbacks) {
+  const { config } = useDaemonConfig(props.serverId);
+  const existing = useExistingConnections(
+    props.serverId,
+    props.baseProviderId,
+    props.providerLabel,
+  );
+  const another = existing.connections.length > 0;
+  const header = useMemo(
+    () => ({
+      title: `Add ${another ? "another " : ""}${props.providerLabel} account`,
+    }),
+    [another, props.providerLabel],
+  );
+  const installation = readExecutionInstallation();
+  const installationServerIds = installation?.environments.map(({ serverId }) => serverId) ?? [];
+  const inInstallation = installationServerIds.includes(props.serverId);
+  const serverIds = inInstallation ? installationServerIds : [props.serverId];
+  const support = useHostFeatureMap(serverIds, "genericAccountCreation");
+  const supported = serverIds.every((serverId) => support.get(serverId) === true);
+  const interactiveGeneric =
+    props.accounts.loginMode === "oauth-code" || props.accounts.loginMode === "device-code";
+  const isAntigravity = props.baseProviderId === "antigravity";
+  const antigravitySupport = useHostFeatureMap(
+    inInstallation && isAntigravity ? serverIds : [],
+    "antigravityInstallationSignIn",
+  );
+  const antigravityDaemonSupported =
+    !inInstallation ||
+    !isAntigravity ||
+    serverIds.every((serverId) => antigravitySupport.get(serverId) === true);
+  const antigravityCoordinator = useFetchQuery({
+    queryKey: ["antigravity-installation-sign-in", installation?.installationId],
+    queryFn: antigravityInstallationSignInAvailable,
+    enabled: inInstallation && isAntigravity && supported && antigravityDaemonSupported,
+    staleTimeMs: 60_000,
+    dataShape: "value",
+    retry: false,
+  });
+  const permissions = useSessionStore(
+    (state) => state.sessions[props.serverId]?.serverInfo?.permissions,
+  );
+  const canManage = permissions?.includes("daemon.manage") !== false;
+  const renderSheet = useCallback(
+    (body: ReactNode, footer: ReactNode, extras: SheetExtras = {}) => (
+      <AdaptiveModalSheet
+        visible
+        header={header}
+        onClose={onClose}
+        desktopMaxWidth={520}
+        accessibilityLabel={header.title}
+        accessibilityDescribedBy={extras.describedBy}
+        testID={`add-${props.baseProviderId}-account-dialog`}
+        footer={footer}
+      >
+        <View style={styles.body}>
+          {body}
+          <LiveAnnouncement message={extras.announcement ?? null} />
+        </View>
+      </AdaptiveModalSheet>
+    ),
+    [header, onClose, props.baseProviderId],
+  );
+  const { message, waitingCoordinator } = resolveGenericSheetGate({
+    supported,
+    serverCount: serverIds.length,
+    canManage,
+    inInstallation,
+    interactiveGeneric,
+    isAntigravity,
+    antigravityDaemonSupported,
+    antigravityCoordinatorData: antigravityCoordinator.data,
+    antigravityCoordinatorError: antigravityCoordinator.isError,
+  });
+  if (!message && !waitingCoordinator && config) {
+    return (
+      <GenericAccountForm
+        {...props}
+        existing={existing}
+        initialName={suggestedGenericAccountName(
+          config.providers,
+          props.baseProviderId,
+          props.providerLabel,
+        )}
+        onClose={onClose}
+        onOutcome={onOutcome}
+        renderSheet={renderSheet}
+      />
+    );
+  }
+  return renderSheet(<Text style={styles.text}>{message ?? "Loading accounts..."}</Text>, null);
+}
+
+function suggestedGenericAccountName(
+  providers: Record<string, { extends?: string; enabled?: boolean; label?: string }>,
+  baseProviderId: string,
+  providerLabel: string,
+): string {
+  const accounts = Object.entries(providers).filter(
+    ([id, entry]) => id !== baseProviderId && entry.extends === baseProviderId,
+  );
+  const active = accounts.filter(([, entry]) => entry.enabled !== false);
+  const names = new Set<string>();
+  for (const [, entry] of accounts) {
+    if (typeof entry.label === "string") names.add(entry.label.trim().toLowerCase());
+  }
+  let number = active.length + 1;
+  while (names.has(`${providerLabel.toLowerCase()} ${number}`)) number += 1;
+  return `${providerLabel} ${number}`;
+}
+
+function initialFieldValues(
+  fields: readonly ProviderAccountOptionField[] | undefined,
+): Record<string, string | boolean> {
+  const values: Record<string, string | boolean> = {};
+  for (const field of fields ?? []) {
+    if (field.kind === "boolean") {
+      values[field.key] = typeof field.defaultValue === "boolean" ? field.defaultValue : false;
+    } else {
+      values[field.key] = typeof field.defaultValue === "string" ? field.defaultValue : "";
+    }
+  }
+  return values;
+}
+
+function buildValidatedOptions(
+  fields: readonly ProviderAccountOptionField[] | undefined,
+  values: Readonly<Record<string, string | boolean>>,
+): Record<string, JsonValue> | undefined {
+  if (!fields?.length) return undefined;
+  const options: Record<string, JsonValue> = {};
+  for (const field of fields) {
+    if (field.kind === "boolean") {
+      options[field.key] = Boolean(values[field.key]);
+      continue;
+    }
+    const trimmed = String(values[field.key] ?? "").trim();
+    if (field.required && !trimmed) {
+      throw new Error(`${field.label} is required.`);
+    }
+    if (field.kind === "url" && trimmed) {
+      try {
+        const parsed = new URL(trimmed);
+        if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+          throw new Error(`Enter a valid URL for ${field.label}.`);
+        }
+      } catch {
+        throw new Error(`Enter a valid URL for ${field.label}.`);
+      }
+    }
+    if (trimmed) options[field.key] = trimmed;
+  }
+  return Object.keys(options).length > 0 ? options : undefined;
+}
+
+function useGenericAccountForm({
+  serverId,
+  onCreated,
+  initialName,
+  baseProviderId,
+  accounts,
+  fieldValues,
+}: AddProviderAccountProps & {
+  initialName: string;
+  fieldValues: Record<string, string | boolean>;
+}) {
+  const client = useHostRuntimeClient(serverId);
+  const cache = useQueryClient();
+  const live = useRef({ client, onCreated, fieldValues });
+  live.current = { client, onCreated, fieldValues };
+  const [model] = useState(() =>
+    openAccountForm(globalThis.crypto.randomUUID(), {
+      initialName,
+      async create(creationId, name) {
+        const current = live.current.client;
+        if (!current) throw new Error("Reconnect to the host and try again.");
+        const options = buildValidatedOptions(accounts.fields, live.current.fieldValues);
+        const installation = readExecutionInstallation();
+        if (installation?.environments.some((environment) => environment.serverId === serverId)) {
+          const shared = await createSharedAccountDefinition(
+            {
+              creationId,
+              name,
+              provider: "generic",
+              baseProviderId,
+              serverIds: installation.environments.map((environment) => environment.serverId),
+              ...(options ? { options } : {}),
+            },
+            { read: () => requestInstallationSettings(), save: requestInstallationSettings },
+          );
+          name = shared.name;
+          await cache.invalidateQueries({
+            queryKey: ["installation-settings", installation.installationId],
+          });
+        }
+        const account = await current.createProviderAccount(
+          baseProviderId,
+          creationId,
+          name,
+          options,
+        );
+        await cache.invalidateQueries({ queryKey: daemonConfigQueryKey(serverId) });
+        await refreshAndApplyProvidersSnapshot({
+          client: current,
+          queryClient: cache,
+          serverId,
+          cwd: null,
+          providers: [account.providerId],
+        });
+        return account;
+      },
+      created(account) {
+        live.current.onCreated?.(account);
+      },
+    }),
+  );
+  useEffect(() => () => model.close(), [model]);
+  return { model, state: useSyncExternalStore(model.subscribe, model.getState, model.getState) };
+}
+
+function GenericOptionField({
+  field,
+  baseProviderId,
+  value,
+  disabled,
+  size,
+  onChange,
+}: {
+  field: ProviderAccountOptionField;
+  baseProviderId: string;
+  value: string | boolean;
+  disabled: boolean;
+  size: "sm" | "md";
+  onChange: (key: string, value: string | boolean) => void;
+}) {
+  const handleText = useCallback(
+    (next: string) => onChange(field.key, next),
+    [field.key, onChange],
+  );
+  const handleToggle = useCallback(
+    (next: boolean) => onChange(field.key, next),
+    [field.key, onChange],
+  );
+  if (field.kind === "boolean") {
+    return (
+      <Field label={field.label} hint={field.description}>
+        <Switch
+          value={Boolean(value)}
+          onValueChange={handleToggle}
+          disabled={disabled}
+          accessibilityLabel={field.label}
+          testID={`${baseProviderId}-account-field-${field.key}`}
+        />
+      </Field>
+    );
+  }
+  return (
+    <Field label={field.label} hint={field.description}>
+      <FormTextInput
+        initialValue={String(value)}
+        onChangeText={handleText}
+        editable={!disabled}
+        size={size}
+        placeholder={field.placeholder}
+        autoCapitalize="none"
+        autoCorrect={false}
+        keyboardType={field.kind === "url" ? "url" : "default"}
+        testID={`${baseProviderId}-account-field-${field.key}`}
+      />
+    </Field>
+  );
+}
+
+function GenericAccountForm({
+  onClose,
+  onOutcome,
+  renderSheet,
+  existing,
+  ...props
+}: AddProviderAccountProps &
+  SheetCallbacks & {
+    initialName: string;
+    renderSheet: RenderSheet;
+    existing: ExistingConnections;
+  }) {
+  const [fieldValues, setFieldValues] = useState(() => initialFieldValues(props.accounts.fields));
+  const setFieldValue = useCallback((key: string, value: string | boolean) => {
+    setFieldValues((current) => ({ ...current, [key]: value }));
+  }, []);
+  const { model, state } = useGenericAccountForm({ ...props, fieldValues });
+  const connected = useHostRuntimeIsConnected(props.serverId);
+  const size = useIsCompactFormFactor() ? "md" : "sm";
+  const id = useId();
+  const statusId = `${id}-status`;
+  const noInteractiveLogin = props.accounts.loginMode === "none";
+  useEffect(() => {
+    if (state.phase === "created" && noInteractiveLogin) {
+      onOutcome("connected");
+    }
+  }, [state.phase, noInteractiveLogin, onOutcome]);
+  if (state.phase === "created") {
+    return renderSheet(
+      noInteractiveLogin ? (
+        <Text style={styles.text} testID={`${props.baseProviderId}-account-created`}>
+          {`${state.account.name} added.`}
+        </Text>
+      ) : (
+        <ProviderLoginPanel
+          serverId={props.serverId}
+          providerId={state.account.providerId}
+          name={state.account.name}
+          provider={props.baseProviderId}
+          providerLabel={props.providerLabel}
+          accounts={props.accounts}
+          onOutcome={onOutcome}
+          focusSignIn
+          statusId={statusId}
+        />
+      ),
+      <Button variant="outline" onPress={onClose} testID={`${props.baseProviderId}-account-done`}>
+        Done
+      </Button>,
+      {
+        announcement: noInteractiveLogin
+          ? `${state.account.name} added.`
+          : `${state.account.name} added. Sign in to finish.`,
+        describedBy: noInteractiveLogin ? undefined : statusId,
+      },
+    );
+  }
+  const creating = state.phase === "creating";
+  const another = existing.connections.length > 0;
+  return renderSheet(
+    <>
+      {another ? (
+        <ExistingConnectionNotice
+          provider={props.baseProviderId}
+          providerLabel={props.providerLabel}
+          existing={existing}
+        />
+      ) : null}
+      <Field label={another ? "Additional account name" : "Account name"}>
+        <FormTextInput
+          initialValue={state.name}
+          onChangeText={model.setName}
+          editable={!creating}
+          size={size}
+          testID={`${props.baseProviderId}-account-name`}
+        />
+      </Field>
+      {props.accounts.fields?.map((field) => (
+        <GenericOptionField
+          key={field.key}
+          field={field}
+          baseProviderId={props.baseProviderId}
+          value={fieldValues[field.key] ?? (field.kind === "boolean" ? false : "")}
+          disabled={creating}
+          size={size}
+          onChange={setFieldValue}
+        />
+      ))}
+      {state.error ? <Text style={styles.error}>{state.error}</Text> : null}
+      {!connected ? (
+        <Text style={styles.error}>Reconnect to the host to add this account.</Text>
+      ) : null}
+    </>,
+    <Button
+      onPress={model.submit}
+      disabled={!connected}
+      focusableWhenDisabled
+      loading={creating}
+      testID={`${props.baseProviderId}-account-create`}
+    >
+      {another ? "Create additional account" : "Create account"}
+    </Button>,
+    {
+      announcement:
+        state.error ?? (connected ? null : "Reconnect to the host to add this account."),
+    },
+  );
 }

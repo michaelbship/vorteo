@@ -721,6 +721,7 @@ it("keeps unsupported guide refresh unavailable and reports a supported rejectio
   vi.spyOn(providerLogin, "useInstallationConnectOnce").mockReturnValue({
     claude: false,
     codex: false,
+    antigravity: false,
   });
   const onUse = vi.fn(async (_providerId: string) => {});
   const onSkip = vi.fn();

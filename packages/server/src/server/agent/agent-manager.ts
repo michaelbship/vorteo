@@ -4757,6 +4757,24 @@ export class AgentManager {
     return Array.from(this.agents.values()).some((agent) => agent.provider === provider);
   }
 
+  /**
+   * Releases every idle non-internal session on `provider` so its runtime process exits and
+   * reloads freshly projected credentials on the next turn. Never interrupts active turns.
+   */
+  async releaseIdleSessionsForProvider(provider: AgentProvider): Promise<number> {
+    const candidates = Array.from(this.agents.values())
+      .filter(
+        (agent) => agent.provider === provider && agent.lifecycle === "idle" && !agent.internal,
+      )
+      .map((agent) => agent.id);
+    let released = 0;
+    for (const agentId of candidates) {
+      const closed = await this.releaseIdleSession(agentId).catch(() => false);
+      if (closed) released += 1;
+    }
+    return released;
+  }
+
   /** Archived internal agents still readable by id; see getRetiredInternalAgent. */
   listRetiredInternalAgents(): RetiredInternalAgent[] {
     const now = Date.now();

@@ -230,6 +230,11 @@ export const InstallationConfigSchema = z.strictObject({
   /** Off by default. Shared Codex accounts sign in once on the Host and reach Dev; `true` opts in. */
   codexHostRefresh: z.boolean().optional(),
   /**
+   * On by default when absent (`!== false`). Shared Antigravity accounts sign in once on the Host,
+   * which refreshes and projects access-only tokens to Dev. Set `false` to disable.
+   */
+  antigravityHostRefresh: z.boolean().optional(),
+  /**
    * How long Dev keeps the local Codex sign-in an adoption replaced, so un-adopt can restore it.
    * Absent means 7 days after the adoption is proven, and 30 days at most. See
    * `codexAdoptionRetention`.
@@ -467,6 +472,13 @@ export function codexAdoptionRetention(
 /** Same rule as Claude: only an explicit `codexHostRefresh: true` enables it. */
 export function codexHostRefreshEnabled(config: Pick<InstallationConfig, "codexHostRefresh">) {
   return config.codexHostRefresh === true;
+}
+
+/** Enabled by default when absent; explicit `false` disables as a safe kill switch. */
+export function antigravityHostRefreshEnabled(
+  config: Pick<InstallationConfig, "antigravityHostRefresh">,
+) {
+  return config.antigravityHostRefresh !== false;
 }
 
 export function hostLaunchdService(config: InstallationConfig): string {

@@ -21,6 +21,7 @@ import {
 import os from "node:os";
 import path from "node:path";
 import { expect, test, vi } from "vitest";
+import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import {
   InstallationSettingsSchema,
   type InstallationSettings,
@@ -29,6 +30,7 @@ import { writePrivateFileAtomicSync } from "../../private-files.js";
 import { ACCOUNT_ORDER_MOVES_SETTINGS_FILE } from "./account-order-moves-file.js";
 import { z } from "zod";
 import type { InstallationProvider } from "@getpaseo/protocol/installation-provider";
+import type { InstallationConfig } from "../config.js";
 import {
   createGatewayDefinitionsStore,
   GATEWAY_DEFINITIONS_FILE,
@@ -36,6 +38,7 @@ import {
   splitGatewayDefinitions,
 } from "./gateway-definitions-file.js";
 import {
+  createInstallationSettings,
   createSettingsJournal,
   gatewayDefinitionsStore,
   installationHostInstructions,
@@ -1091,5 +1094,102 @@ test("a gateway file that breaks while running says so, and the gateways held ar
     ]);
   } finally {
     rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("prepareProviderAccounts requires genericAccountCreation and dispatches generic accounts to createProviderAccount", async () => {
+  const creationId = "3a6c8e12-4b5d-4f7a-9c10-1234567890ab";
+  const providerId = `antigravity-account-${creationId}`;
+  const withOptions: InstallationProvider = {
+    id: `managed/${creationId}`,
+    providerType: "antigravity",
+    accountSetup: {
+      provider: "generic",
+      baseProviderId: "antigravity",
+      creationId,
+      options: { workspace: "alpha", dryRun: true },
+    },
+    bindings: { "host-id": providerId },
+    policy: { label: "Antigravity Work" },
+  };
+  const withoutLabelOrOptions: InstallationProvider = {
+    id: `managed/default-${creationId}`,
+    providerType: "antigravity",
+    accountSetup: {
+      provider: "generic",
+      baseProviderId: "antigravity",
+      creationId,
+    },
+    bindings: { "host-id": providerId },
+    policy: {},
+  };
+  let genericSupported = true;
+  let antigravitySyncSupported = true;
+  const client = {
+    getLastServerInfoMessage: () => ({
+      features: {
+        installationSettingsAuthority: true,
+        ...(genericSupported ? { genericAccountCreation: true } : {}),
+        ...(antigravitySyncSupported ? { antigravityInstallationSignIn: true } : {}),
+      },
+    }),
+    createProviderAccount: vi.fn(async () => ({ providerId, name: "Antigravity Work" })),
+    close: vi.fn(async () => undefined),
+  };
+  const stateDir = mkdtempSync(path.join(os.tmpdir(), "settings-runtime-generic-"));
+  try {
+    const config = {
+      stateDir,
+      ownerPasswordFile: path.join(stateDir, "owner-password"),
+      public: { environments: [{ serverId: "host-id", kind: "host" }] },
+    } as unknown as InstallationConfig;
+    const service = createInstallationSettings(
+      config,
+      undefined,
+      async () => client as unknown as DaemonClient,
+    );
+    const [environment] = service["environments"];
+
+    await expect(
+      environment.prepareProviderAccounts([withOptions, withoutLabelOrOptions]),
+    ).resolves.toBeUndefined();
+    expect(client.createProviderAccount).toHaveBeenNthCalledWith(
+      1,
+      "antigravity",
+      creationId,
+      "Antigravity Work",
+      { workspace: "alpha", dryRun: true },
+    );
+    expect(client.createProviderAccount).toHaveBeenNthCalledWith(
+      2,
+      "antigravity",
+      creationId,
+      "antigravity",
+      undefined,
+    );
+
+    client.createProviderAccount.mockClear();
+    antigravitySyncSupported = false;
+    await expect(environment.prepareProviderAccounts([withOptions])).rejects.toThrow(
+      "Update the daemon before creating shared account bindings.",
+    );
+    expect(client.createProviderAccount).not.toHaveBeenCalled();
+
+    antigravitySyncSupported = true;
+    genericSupported = false;
+    await expect(environment.prepareProviderAccounts([withOptions])).rejects.toThrow(
+      "Update the daemon before creating shared account bindings.",
+    );
+    expect(client.createProviderAccount).not.toHaveBeenCalled();
+
+    // Unbound environments do not block or require genericAccountCreation.
+    await expect(
+      environment.prepareProviderAccounts([
+        { ...withOptions, bindings: { "other-env": providerId } },
+      ]),
+    ).resolves.toBeUndefined();
+    expect(client.createProviderAccount).not.toHaveBeenCalled();
+  } finally {
+    rmSync(stateDir, { recursive: true, force: true });
   }
 });

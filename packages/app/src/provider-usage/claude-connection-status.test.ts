@@ -75,3 +75,34 @@ test("Codex uses the same installation-wide readiness with its own name", () => 
     ).tone,
   ).toBe("busy");
 });
+
+test("Antigravity uses installation-wide readiness including Host-only, pending Dev, and expiry", () => {
+  expect(
+    installationConnectionStatus(
+      {
+        connected: true,
+        needsSignIn: false,
+        accountLabel: "owner@example.com",
+        environments: [{ serverId: "dev", status: "pending" }],
+      },
+      "Antigravity",
+    ),
+  ).toMatchObject({ tone: "busy", text: expect.stringContaining("Syncing") });
+  expect(
+    installationConnectionStatus(
+      {
+        connected: true,
+        needsSignIn: false,
+        accountLabel: "owner@example.com",
+        environments: [],
+      },
+      "Antigravity",
+    ),
+  ).toEqual({ tone: "success", text: "Connected as owner@example.com" });
+  expect(
+    installationConnectionStatus(
+      { connected: false, needsSignIn: true, environments: [] },
+      "Antigravity",
+    ).text,
+  ).toBe("Antigravity sign-in expired. Sign in again.");
+});

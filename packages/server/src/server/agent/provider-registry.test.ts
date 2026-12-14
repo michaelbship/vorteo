@@ -1,5 +1,11 @@
+import { homedir } from "node:os";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 import type { ToolPolicy } from "@getpaseo/protocol/agent-types";
+import type {
+  ProviderAccountSupport,
+  ProviderConnection,
+  ProviderRegistration,
+} from "@getpaseo/plugin/server/provider";
 
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import { createHostKeyStore } from "../host-keys/host-key-store.js";
@@ -526,6 +532,7 @@ import {
   buildProviderRegistry,
   createAllClients,
 } from "./provider-registry.js";
+import { PluginAgentClientRegistry } from "./plugin-provider.js";
 import type { HostedSessionRouting } from "../session-host/hosted-agent-client.js";
 import { FakeOmp } from "./providers/omp/test-utils/fake-omp.js";
 
@@ -1906,5 +1913,228 @@ describe("fetchCatalog", () => {
     expect(injectedClient.fetchCatalog).toHaveBeenCalledTimes(1);
     expect(catalog.models.map((model) => model.id)).toEqual(["catalog-model"]);
     expect(catalog.modes.map((mode) => mode.id)).toEqual(["ask"]);
+  });
+});
+
+describe("plugin-derived providers and account hooks", () => {
+  test("extending a plugin provider delegates to plugin createClient, merges runtimeSettings, and exposes accounts metadata", async () => {
+    let closedConnections = 0;
+    const accountSupport: ProviderAccountSupport = {
+      loginMode: "oauth-code",
+      fields: [{ key: "email", label: "Email", kind: "text", required: true }],
+      signInButtonLabel: "Sign in with Google",
+      codeInputPrompt: "Paste code",
+      startFailureMessage: "Failed to start",
+      buildEnv: ({ accountDir }) => ({ HOME: accountDir }),
+    };
+    const seenEnvs: Array<Record<string, string>> = [];
+    const connection: ProviderConnection = {
+      version: 1,
+      capabilities: [],
+      async send(input) {
+        if (input.type === "session.open") {
+          seenEnvs.push({ ...input.config.env });
+        }
+      },
+      onEvent: () => () => {},
+      async close() {
+        closedConnections += 1;
+      },
+    };
+    const registration: ProviderRegistration = {
+      id: "antigravity",
+      label: "Antigravity",
+      accounts: accountSupport,
+      async connect(request) {
+        if (request.launch?.env) {
+          seenEnvs.push({ ...request.launch.env });
+        }
+        return connection;
+      },
+    };
+
+    const pluginRegistry = new PluginAgentClientRegistry(logger);
+    pluginRegistry.replace([registration]);
+
+    const registry = buildProviderRegistry(logger, {
+      pluginProviders: pluginRegistry.definitions(),
+      runtimeSettings: {
+        antigravity: {
+          env: { BASE_ONLY: "base", SHARED_KEY: "from-base" },
+        },
+      },
+      providerOverrides: {
+        "antigravity-work": {
+          extends: "antigravity",
+          label: "Antigravity Work",
+          description: "Work account",
+          env: { HOME: "/tmp/ag-work", SHARED_KEY: "from-derived" },
+        },
+      },
+    });
+
+    const derived = registry["antigravity-work"];
+    expect(derived).toBeDefined();
+    expect(derived.derivedFromProviderId).toBe("antigravity");
+    expect(derived.label).toBe("Antigravity Work");
+    expect(derived.description).toBe("Work account");
+    expect(derived.configuration?.runtimeSettings?.env).toEqual({
+      BASE_ONLY: "base",
+      HOME: "/tmp/ag-work",
+      SHARED_KEY: "from-derived",
+    });
+    expect(derived.accounts).toEqual({
+      loginMode: "oauth-code",
+      fields: [{ key: "email", label: "Email", kind: "text", required: true }],
+      signInButtonLabel: "Sign in with Google",
+      codeInputPrompt: "Paste code",
+      startFailureMessage: "Failed to start",
+    });
+    expect(Reflect.get(derived.accounts!, "buildEnv")).toBeUndefined();
+    expect(derived.accountSupport).toBe(accountSupport);
+
+    const client = derived.createClient(logger);
+    expect(client.provider).toBe("antigravity-work");
+    // Without openLoginSession defined on accounts, openAccountLoginSession stays undefined.
+    expect(client.openAccountLoginSession).toBeUndefined();
+
+    // Verify PluginAgentClientRegistry tracks the derived client for shutdown.
+    await expect(client.isAvailable()).resolves.toBe(true);
+    await pluginRegistry.shutdown();
+    expect(closedConnections).toBe(1);
+    expect(seenEnvs).toEqual([]);
+  });
+
+  test("PluginAgentClient.openAccountLoginSession() calls prepareDirectory and delegates to registration.accounts.openLoginSession", async () => {
+    const calls: string[] = [];
+    let receivedPrepare: { accountDir: string; realHome: string } | undefined;
+    let receivedOpen: { launch: unknown; accountDir: string } | undefined;
+
+    const registration: ProviderRegistration = {
+      id: "antigravity",
+      label: "Antigravity",
+      accounts: {
+        loginMode: "oauth-code",
+        buildEnv: ({ accountDir }) => ({ HOME: accountDir }),
+        async prepareDirectory(context) {
+          calls.push("prepareDirectory");
+          receivedPrepare = context;
+        },
+        async openLoginSession(context) {
+          calls.push("openLoginSession");
+          receivedOpen = context;
+          return {
+            scope: context.accountDir,
+            async start() {
+              calls.push("start");
+              return { verificationUrl: "https://example.test/auth", userCode: "CODE-123" };
+            },
+            async submitCode(code) {
+              calls.push(`submitCode:${code}`);
+            },
+            async cancel() {
+              calls.push("cancel");
+            },
+            async dispose() {
+              calls.push("dispose");
+            },
+          };
+        },
+      },
+      async connect() {
+        throw new Error("not opened");
+      },
+    };
+
+    const pluginRegistry = new PluginAgentClientRegistry(logger);
+    pluginRegistry.replace([registration]);
+
+    try {
+      const registry = buildProviderRegistry(logger, {
+        pluginProviders: pluginRegistry.definitions(),
+        providerOverrides: {
+          "antigravity-work": {
+            extends: "antigravity",
+            label: "Antigravity Work",
+            env: { HOME: "/tmp/ag-account-home", CUSTOM_TOKEN: "val" },
+          },
+        },
+      });
+
+      const client = registry["antigravity-work"].createClient(logger);
+      const session = await client.openAccountLoginSession!();
+      expect(calls).toEqual(["prepareDirectory", "openLoginSession"]);
+      expect(receivedPrepare).toEqual({
+        accountDir: "/tmp/ag-account-home",
+        realHome: homedir(),
+      });
+      expect(receivedOpen).toMatchObject({
+        accountDir: "/tmp/ag-account-home",
+        launch: {
+          command: "antigravity",
+          args: [],
+          env: expect.objectContaining({
+            HOME: "/tmp/ag-account-home",
+            CUSTOM_TOKEN: "val",
+          }),
+        },
+      });
+
+      await expect(session.start(() => {})).resolves.toEqual({
+        verificationUrl: "https://example.test/auth",
+        userCode: "CODE-123",
+      });
+      await expect(session.readAccountLabel()).resolves.toBeNull();
+      await session.submitCode?.("abc");
+      await session.cancel();
+      await session.dispose();
+      expect(calls).toEqual([
+        "prepareDirectory",
+        "openLoginSession",
+        "start",
+        "submitCode:abc",
+        "cancel",
+        "dispose",
+      ]);
+    } finally {
+      await pluginRegistry.shutdown();
+    }
+  });
+
+  test("allowUnresolvedPluginExtends defers plugin-extending entries before registration while rejecting self and built-in errors", () => {
+    const deferred = buildProviderRegistry(logger, {
+      allowUnresolvedPluginExtends: true,
+      providerOverrides: {
+        "antigravity-account-1": {
+          extends: "antigravity",
+          label: "Example Work Account",
+          env: { HOME: "/tmp/ag-2" },
+        },
+      },
+    });
+    expect(deferred["antigravity-account-1"]).toBeUndefined();
+
+    expect(() =>
+      buildProviderRegistry(logger, {
+        providerOverrides: {
+          "antigravity-account-1": {
+            extends: "antigravity",
+            label: "Example Work Account",
+          },
+        },
+      }),
+    ).toThrow("Custom provider 'antigravity-account-1' extends unknown provider 'antigravity'");
+
+    expect(() =>
+      buildProviderRegistry(logger, {
+        allowUnresolvedPluginExtends: true,
+        providerOverrides: {
+          loop: {
+            extends: "loop",
+            label: "Loop",
+          },
+        },
+      }),
+    ).toThrow("Custom provider 'loop' extends unknown provider 'loop'");
   });
 });

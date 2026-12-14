@@ -923,9 +923,8 @@ export class DaemonConfigStore {
     }
     // A competing request may have committed while this request awaited authority. Compare the
     // current binding and write (if absent) without yielding between the two.
-    const existing = this.current.providers[providerId];
-    if (assertExistingBinding && existing) {
-      const repaired = assertExistingBinding(existing);
+    if (assertExistingBinding && Object.hasOwn(this.current.providers, providerId)) {
+      const repaired = assertExistingBinding(this.current.providers[providerId]);
       if (!repaired) return this.get();
       return this.applyPatch({ providers: { [providerId]: repaired } }, admission ?? undefined);
     }

@@ -206,6 +206,7 @@ import type {
   AgentProviderNotice,
   AgentProvider,
   AgentSessionConfig,
+  JsonValue,
 } from "@getpaseo/protocol/agent-types";
 import type {
   AgentConfigApply,
@@ -7864,6 +7865,26 @@ export class DaemonClient {
   async createCodexAccount(creationId: string, name: string) {
     return this.sendNamespacedCorrelatedSessionRequest<"provider.codex.create_account.response">({
       message: { type: "provider.codex.create_account.request", creationId, name },
+    });
+  }
+
+  /** Creates a generic plugin-owned provider account binding. */
+  async createProviderAccount(
+    baseProviderId: string,
+    creationId: string,
+    name: string,
+    options?: Record<string, JsonValue>,
+  ): Promise<{ providerId: string; name: string }> {
+    if (this.lastServerInfoMessage?.features?.genericAccountCreation !== true)
+      throw new Error("Update the host to add accounts for this provider.");
+    return this.sendNamespacedCorrelatedSessionRequest<"provider.account.create.response">({
+      message: {
+        type: "provider.account.create.request",
+        baseProviderId,
+        creationId,
+        name,
+        ...(options !== undefined ? { options } : {}),
+      },
     });
   }
 

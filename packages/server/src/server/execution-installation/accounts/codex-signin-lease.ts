@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 
 /** The daemon ends every lease after this long, whatever the coordinator does. */
 export const CODEX_REFRESH_LEASE_MS = 30_000;
+export const PROVIDER_REFRESH_LEASE_MS = CODEX_REFRESH_LEASE_MS;
 
 export interface CodexRefreshLease {
   leaseId: string;
@@ -98,3 +99,8 @@ export class CodexRefreshLeases {
     lease.release();
   }
 }
+
+/** Shared Host-daemon refresh lease tracker for Host-owned rotating OAuth providers (Codex, Antigravity). */
+export const ProviderRefreshLeases = CodexRefreshLeases;
+export type ProviderRefreshLeases = CodexRefreshLeases;
+export type ProviderRefreshLease = CodexRefreshLease;

@@ -43,6 +43,11 @@ vi.mock("./codex-installation-login", () => ({
   codexInstallationRequest: vi.fn(),
   codexInstallationSignInAvailable: vi.fn(),
 }));
+vi.mock("./antigravity-installation-login", () => ({
+  antigravityAccountUsesInstallationSignIn: vi.fn(),
+  antigravityInstallationRequest: vi.fn(),
+  antigravityInstallationSignInAvailable: vi.fn(),
+}));
 afterEach(() => {
   cleanup();
   queries.length = 0;
@@ -64,7 +69,7 @@ it("starts availability and login reads after unlock", () => {
     useInstallationConnectOnce(true);
     return useProviderLogin("host", "claude-account-one", "claude");
   });
-  expect(queries.filter((query) => query.enabled)).toHaveLength(4);
+  expect(queries.filter((query) => query.enabled)).toHaveLength(5);
 });
 
 it("keeps unrelated host sign-in available while installation controls are locked", () => {
@@ -72,4 +77,27 @@ it("keeps unrelated host sign-in available while installation controls are locke
   const hook = renderHook(() => useProviderLogin("other-host", "claude-account-one", "claude"));
   expect(hook.result.current.connected).toBe(true);
   expect(queries.filter((query) => query.enabled)).toHaveLength(1);
+});
+
+it("probes coordinator sign-in for managed Antigravity accounts and excludes default antigravity", () => {
+  owner.status = "unlocked";
+  const managed = renderHook(() =>
+    useSharedInstallationSignIn("host", "antigravity", "antigravity-account-1", {
+      loginMode: "oauth-code",
+    }),
+  );
+  expect(managed.result.current).toBe(false);
+  expect(
+    queries.some(
+      (query) => query.queryKey[0] === "antigravity-installation-sign-in" && query.enabled === true,
+    ),
+  ).toBe(true);
+
+  queries.length = 0;
+  const unlinked = renderHook(() =>
+    useSharedInstallationSignIn("host", "antigravity", "antigravity", {
+      loginMode: "oauth-code",
+    }),
+  );
+  expect(unlinked.result.current).toBe(false);
 });
