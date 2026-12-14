@@ -85,6 +85,48 @@ describe("reconcileRetainedWorkspaceSelections", () => {
     ]);
   });
 
+  it("keeps unsaved work through a rapid switch and the inactive deadline", () => {
+    const modifiedWorkspaceKeys = new Set(["server:A"]);
+    const recentIds = Array.from(
+      { length: WORKSPACE_DECK_MAX_MOUNTED_WORKSPACES - 1 },
+      (_, index) => String(index + 1),
+    );
+    const activeSelection = workspace("C");
+    const entries = reconcileRetainedWorkspaceSelections({
+      currentEntries: [...recentIds.map((id) => retained(id, 400)), retained("A", 0)],
+      activeSelection,
+      modifiedWorkspaceKeys,
+      now: 500,
+    });
+    expect(retainedWorkspaceIds(entries)).toEqual(["C", ...recentIds, "A"]);
+
+    const afterDeadline = reconcileRetainedWorkspaceSelections({
+      currentEntries: entries,
+      activeSelection,
+      modifiedWorkspaceKeys,
+      now: 400 + WORKSPACE_DECK_INACTIVE_TTL_MS,
+    });
+    expect(retainedWorkspaceIds(afterDeadline)).toEqual(["C", "A"]);
+    expect(
+      getNextWorkspaceDeckExpirationDelay({
+        entries: afterDeadline,
+        activeSelection,
+        modifiedWorkspaceKeys,
+        now: 400 + WORKSPACE_DECK_INACTIVE_TTL_MS,
+      }),
+    ).toBeNull();
+
+    expect(
+      retainedWorkspaceIds(
+        reconcileRetainedWorkspaceSelections({
+          currentEntries: afterDeadline,
+          activeSelection,
+          now: 400 + WORKSPACE_DECK_INACTIVE_TTL_MS,
+        }),
+      ),
+    ).toEqual(["C"]);
+  });
+
   it("starts the TTL when the active workspace becomes inactive", () => {
     const retainedEntries = reconcileRetainedWorkspaceSelections({
       currentEntries: [retained("A", null), retained("B", 2_000)],
