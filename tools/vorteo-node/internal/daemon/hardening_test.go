@@ -21,27 +21,24 @@ func withPeer(ctx context.Context, peer identity.PeerGrant) context.Context {
 	return context.WithValue(ctx, ctxKeyPeer{}, peer)
 }
 
-func TestMultiTenantAuditScopingAndDrainAuthorization(t *testing.T) {
+func TestDrainAuthorizationAndGovernorStatus(t *testing.T) {
 	root := t.TempDir()
-	aliceRoot := filepath.Join(root, "alice")
-	bobRoot := filepath.Join(root, "bob")
-	_ = os.MkdirAll(aliceRoot, 0700)
-	_ = os.MkdirAll(bobRoot, 0700)
+	workRoot := filepath.Join(root, "work")
+	_ = os.MkdirAll(workRoot, 0700)
 
 	store, err := identity.Init(filepath.Join(root, "state"), identity.Config{
-		Name:      "shared-worker",
-		Profile:   protocol.ProfileMultiTenantSystem,
-		AuditMode: protocol.AuditModeBuffered,
+		Name:         "user-worker",
+		Profile:      protocol.ProfileScopedUser,
+		AuditMode:    protocol.AuditModeBuffered,
+		AllowedRoots: []string{workRoot},
+		DefaultRoot:  workRoot,
+		Governor:     "steward",
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	certA, _, fpA, err := identity.GenerateSelfSignedCert("host-alice")
-	if err != nil {
-		t.Fatal(err)
-	}
-	certB, _, fpB, err := identity.GenerateSelfSignedCert("host-bob")
+	certA, _, fpA, err := identity.GenerateSelfSignedCert("host-standard")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -50,30 +47,13 @@ func TestMultiTenantAuditScopingAndDrainAuthorization(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Note: use current user's name only for profile.Resolve check (non-root in test).
-	osUser := os.Getenv("USER")
-	if osUser == "" || osUser == "root" {
-		t.Skip("requires non-root USER env for multi-tenant profile test")
-	}
-
-	alicePeer := identity.PeerGrant{
-		HostID:       "host_alice",
-		Label:        "Alice",
+	standardPeer := identity.PeerGrant{
+		HostID:       "host_std",
+		Label:        "Standard",
 		Fingerprint:  fpA,
 		CertPEM:      string(certA),
-		Tenant:       "alice",
-		OSUser:       osUser,
-		AllowedRoots: []string{aliceRoot},
-		Capabilities: []protocol.Capability{protocol.CapExec, protocol.CapFSRead, protocol.CapFSWrite, protocol.CapTransfer, protocol.CapTelemetry},
-	}
-	bobPeer := identity.PeerGrant{
-		HostID:       "host_bob",
-		Label:        "Bob",
-		Fingerprint:  fpB,
-		CertPEM:      string(certB),
-		Tenant:       "bob",
-		OSUser:       osUser,
-		AllowedRoots: []string{bobRoot},
+		Tenant:       "aubrey",
+		AllowedRoots: []string{workRoot},
 		Capabilities: []protocol.Capability{protocol.CapExec, protocol.CapFSRead, protocol.CapFSWrite, protocol.CapTransfer, protocol.CapTelemetry},
 	}
 	adminPeer := identity.PeerGrant{
@@ -81,12 +61,11 @@ func TestMultiTenantAuditScopingAndDrainAuthorization(t *testing.T) {
 		Label:        "Admin",
 		Fingerprint:  fpAdmin,
 		CertPEM:      string(certAdmin),
-		Tenant:       "admin",
-		OSUser:       osUser,
-		AllowedRoots: []string{aliceRoot},
-		Capabilities: []protocol.Capability{protocol.CapExec, protocol.CapFSRead, protocol.CapDrain, protocol.CapAuditAll},
+		Tenant:       "aubrey",
+		AllowedRoots: []string{workRoot},
+		Capabilities: []protocol.Capability{protocol.CapExec, protocol.CapFSRead, protocol.CapDrain},
 	}
-	for _, p := range []identity.PeerGrant{alicePeer, bobPeer, adminPeer} {
+	for _, p := range []identity.PeerGrant{standardPeer, adminPeer} {
 		if err := store.AddOrUpdatePeer(p); err != nil {
 			t.Fatal(err)
 		}
@@ -98,24 +77,13 @@ func TestMultiTenantAuditScopingAndDrainAuthorization(t *testing.T) {
 	}
 	defer d.Close()
 
-	// Seed audit events for both alice and bob.
 	if _, err := d.Audit.Append(audit.Event{
 		Action:         "exec.submit",
 		Decision:       "allowed",
-		HostID:         "host_alice",
-		Tenant:         "alice",
-		CommandSummary: "echo alice-secret",
-		Path:           aliceRoot,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := d.Audit.Append(audit.Event{
-		Action:         "exec.submit",
-		Decision:       "allowed",
-		HostID:         "host_bob",
-		Tenant:         "bob",
-		CommandSummary: "echo bob-secret",
-		Path:           bobRoot,
+		HostID:         "host_std",
+		Tenant:         "aubrey",
+		CommandSummary: "echo ok",
+		Path:           workRoot,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -128,44 +96,40 @@ func TestMultiTenantAuditScopingAndDrainAuthorization(t *testing.T) {
 		return rec
 	}
 
-	// 1. Alice calling GET /v1/audit/events must ONLY see alice's events (never bob-secret).
-	recAlice := doReq(alicePeer, http.MethodGet, "/v1/audit/events?after=0&limit=50", nil)
-	if recAlice.Code != http.StatusOK {
-		t.Fatalf("alice audit status = %d: %s", recAlice.Code, recAlice.Body.String())
+	// 1. Linked peer sees signed audit trail and configured governor in /v1/status.
+	recAudit := doReq(standardPeer, http.MethodGet, "/v1/audit/events?after=0&limit=50", nil)
+	if recAudit.Code != http.StatusOK || !strings.Contains(recAudit.Body.String(), "echo ok") {
+		t.Fatalf("expected audit events, got %d: %s", recAudit.Code, recAudit.Body.String())
 	}
-	if strings.Contains(recAlice.Body.String(), "bob-secret") {
-		t.Fatalf("cross-tenant audit leak: alice received bob's audit record: %s", recAlice.Body.String())
+	recStatus := doReq(standardPeer, http.MethodGet, "/v1/status", nil)
+	if recStatus.Code != http.StatusOK {
+		t.Fatalf("status HTTP %d", recStatus.Code)
 	}
-	if !strings.Contains(recAlice.Body.String(), "alice-secret") {
-		t.Fatalf("expected alice's own audit record, got: %s", recAlice.Body.String())
+	var info protocol.NodeInfo
+	if err := json.Unmarshal(recStatus.Body.Bytes(), &info); err != nil {
+		t.Fatal(err)
 	}
-
-	// 2. Admin with CapAuditAll sees both records.
-	recAdmin := doReq(adminPeer, http.MethodGet, "/v1/audit/events?after=0&limit=50", nil)
-	if recAdmin.Code != http.StatusOK {
-		t.Fatalf("admin audit status = %d", recAdmin.Code)
-	}
-	if !strings.Contains(recAdmin.Body.String(), "alice-secret") || !strings.Contains(recAdmin.Body.String(), "bob-secret") {
-		t.Fatalf("expected admin with CapAuditAll to see all events, got: %s", recAdmin.Body.String())
+	if info.Telemetry.Governor != "steward" {
+		t.Fatalf("expected Telemetry.Governor=steward, got %q", info.Telemetry.Governor)
 	}
 
-	// 3. Ordinary tenant Alice MUST NOT be allowed to drain a shared multi-tenant Worker.
+	// 2. Peer without CapDrain is refused on POST /v1/drain.
 	drainBody := []byte(`{"draining":true}`)
-	recDrainAlice := doReq(alicePeer, http.MethodPost, "/v1/drain", drainBody)
-	if recDrainAlice.Code != http.StatusForbidden {
-		t.Fatalf("expected 403 Forbidden for non-admin drain, got %d: %s", recDrainAlice.Code, recDrainAlice.Body.String())
+	recDrainDenied := doReq(standardPeer, http.MethodPost, "/v1/drain", drainBody)
+	if recDrainDenied.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 Forbidden for peer without CapDrain, got %d: %s", recDrainDenied.Code, recDrainDenied.Body.String())
 	}
 	if d.Scheduler.PressureStatus().Draining {
 		t.Fatal("worker should NOT be draining after forbidden peer request")
 	}
 
-	// 4. Admin with CapDrain CAN drain the Worker.
-	recDrainAdmin := doReq(adminPeer, http.MethodPost, "/v1/drain", drainBody)
-	if recDrainAdmin.Code != http.StatusOK {
-		t.Fatalf("expected 200 OK for admin drain, got %d: %s", recDrainAdmin.Code, recDrainAdmin.Body.String())
+	// 3. Peer with CapDrain can drain the Worker.
+	recDrainOK := doReq(adminPeer, http.MethodPost, "/v1/drain", drainBody)
+	if recDrainOK.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK for authorized drain, got %d: %s", recDrainOK.Code, recDrainOK.Body.String())
 	}
 	if !d.Scheduler.PressureStatus().Draining {
-		t.Fatal("expected worker to enter draining state after admin request")
+		t.Fatal("expected worker to enter draining state after authorized request")
 	}
 }
 

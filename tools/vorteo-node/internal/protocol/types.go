@@ -29,15 +29,14 @@ const (
 type ExecutionProfile string
 
 const (
-	ProfileFullUser          ExecutionProfile = "full-user"
-	ProfileScopedUser        ExecutionProfile = "scoped-user"
-	ProfileMultiTenantSystem ExecutionProfile = "multi-tenant-system"
+	ProfileFullUser   ExecutionProfile = "full-user"
+	ProfileScopedUser ExecutionProfile = "scoped-user"
 )
 
-// Valid reports whether p is a recognized execution profile.
+// Valid reports whether p is a recognized unprivileged execution profile.
 func (p ExecutionProfile) Valid() bool {
 	switch p {
-	case ProfileFullUser, ProfileScopedUser, ProfileMultiTenantSystem:
+	case ProfileFullUser, ProfileScopedUser:
 		return true
 	default:
 		return false
@@ -236,6 +235,7 @@ type TelemetrySnapshot struct {
 	DiskFreeBytes    int64         `json:"diskFreeBytes"`
 	MinFreeDiskBytes int64         `json:"minFreeDiskBytes,omitempty"`
 	GPUDescription   string        `json:"gpuDescription,omitempty"`
+	Governor         string        `json:"governor,omitempty"`
 	Pressure         PressureLevel `json:"pressure"`
 	VMPressure       PressureLevel `json:"vmPressure,omitempty"`
 	LadderRung       int           `json:"ladderRung"`

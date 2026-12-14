@@ -1,10 +1,12 @@
-package main
+package cli
 
 import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"net/http"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -41,7 +43,6 @@ func TestDoctorLiveProbeAndSelfCertIsolation(t *testing.T) {
 	}
 	listenAddr := ln.Addr().String()
 
-	// Update config with actual ephemeral listen port so cmdDoctor --live dials it.
 	cfg := store.Config()
 	cfg.ListenAddr = listenAddr
 	if err := identity.SaveJSON(store.Path("config.json"), cfg); err != nil {
@@ -58,7 +59,6 @@ func TestDoctorLiveProbeAndSelfCertIsolation(t *testing.T) {
 		serveErr <- d.ServeListener(ctx, ln)
 	}()
 
-	// 1. Live probe passes against running daemon with matching identity & profile.
 	health, err := probeLiveHealth(store, 3*time.Second)
 	if err != nil {
 		t.Fatalf("expected live probe to pass, got: %v", err)
@@ -67,17 +67,13 @@ func TestDoctorLiveProbeAndSelfCertIsolation(t *testing.T) {
 		t.Fatalf("unexpected live health payload: %+v", health)
 	}
 
-	// 2. cmdDoctor --live with matching --expect-profile passes (even with 0 linked hosts).
 	if err := cmdDoctor([]string{"--state", stateDir, "--live", "--expect-profile", "scoped-user"}); err != nil {
 		t.Fatalf("expected cmdDoctor --live to pass, got: %v", err)
 	}
-
-	// 3. cmdDoctor --live with wrong --expect-profile fails non-zero.
 	if err := cmdDoctor([]string{"--state", stateDir, "--live", "--expect-profile", "full-user"}); err == nil {
 		t.Fatal("expected cmdDoctor --live to fail on profile mismatch")
 	}
 
-	// 4. Security check: node self-certificate MUST NOT access /v1/status or other operational routes.
 	certPEM, err := store.CertPEM()
 	if err != nil {
 		t.Fatalf("cert pem: %v", err)
@@ -96,7 +92,6 @@ func TestDoctorLiveProbeAndSelfCertIsolation(t *testing.T) {
 		t.Fatalf("expected self-cert /v1/status to be forbidden (403), got %d", resp.StatusCode)
 	}
 
-	// 5. Stop daemon: cmdDoctor --live MUST fail non-zero!
 	cancel()
 	<-serveErr
 
@@ -106,9 +101,77 @@ func TestDoctorLiveProbeAndSelfCertIsolation(t *testing.T) {
 	if err := cmdDoctor([]string{"--state", stateDir, "--live", "--expect-profile", "scoped-user", "--timeout", "1s"}); err == nil {
 		t.Fatal("expected cmdDoctor --live to fail non-zero against stopped daemon")
 	}
-	// Verify JSON encoding helper stays valid.
 	b, _ := json.Marshal(health)
 	if len(b) == 0 {
 		t.Fatal("expected non-empty health JSON")
+	}
+}
+
+func TestInstallDemoFreshInPlaceUpgradeAndAgentMode(t *testing.T) {
+	// 1. --demo succeeds without touching any files.
+	if err := Run([]string{"install", "--demo"}); err != nil {
+		t.Fatalf("install --demo failed: %v", err)
+	}
+
+	tmp := t.TempDir()
+	stateDir := filepath.Join(tmp, "worker-state")
+
+	// 2. --non-interactive without --yes returns exit code 3 with agent questions.
+	err := Run([]string{"install", "--state", stateDir, "--non-interactive", "--no-service"})
+	var exitErr *ExitError
+	if !errors.As(err, &exitErr) || exitErr.Code != 3 {
+		t.Fatalf("expected ExitError(3) in --non-interactive mode, got %v", err)
+	}
+	if _, statErr := os.Stat(filepath.Join(stateDir, "config.json")); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatal("non-interactive question exit must not create state files")
+	}
+
+	// 3. Fresh install --yes --no-service creates identity & config.
+	if err := Run([]string{
+		"install",
+		"--state", stateDir,
+		"--name", "m5-test",
+		"--profile", "full-user",
+		"--governor", "none",
+		"--min-free-disk", "25G",
+		"--yes",
+		"--no-service",
+	}); err != nil {
+		t.Fatalf("fresh install failed: %v", err)
+	}
+	store1, err := identity.Open(stateDir)
+	if err != nil {
+		t.Fatalf("open freshly installed store: %v", err)
+	}
+	origNodeID := store1.Config().NodeID
+	origFP := store1.FP
+	if store1.Config().MinFreeDiskBytes != 25<<30 {
+		t.Fatalf("expected 25G min-free-disk, got %d", store1.Config().MinFreeDiskBytes)
+	}
+
+	// 4. In-place upgrade preserves nodeId + fingerprint while updating governor config.
+	if err := Run([]string{
+		"upgrade",
+		"--state", stateDir,
+		"--governor", "steward",
+		"--yes",
+		"--no-service",
+	}); err != nil {
+		t.Fatalf("in-place upgrade failed: %v", err)
+	}
+	store2, err := identity.Open(stateDir)
+	if err != nil {
+		t.Fatalf("reopen upgraded store: %v", err)
+	}
+	if store2.Config().NodeID != origNodeID || store2.FP != origFP {
+		t.Fatalf("in-place upgrade changed identity! before=(%s,%s) after=(%s,%s)", origNodeID, origFP, store2.Config().NodeID, store2.FP)
+	}
+	if store2.Config().Governor != "steward" {
+		t.Fatalf("expected upgraded governor=steward, got %q", store2.Config().Governor)
+	}
+
+	// 5. multi-tenant-system is rejected cleanly in init.
+	if err := Run([]string{"init", "--state", filepath.Join(tmp, "mt"), "--profile", "multi-tenant-system"}); err == nil {
+		t.Fatal("expected init to reject removed multi-tenant-system profile")
 	}
 }

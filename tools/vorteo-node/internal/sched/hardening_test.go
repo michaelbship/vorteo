@@ -10,11 +10,10 @@ import (
 	"time"
 
 	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/audit"
+	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/governor"
 	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/identity"
-	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/ledger"
 	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/profile"
 	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/protocol"
-	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/sys"
 )
 
 func TestParseByteSize(t *testing.T) {
@@ -53,17 +52,12 @@ func TestPressureTTLExpiryReleasesReservedMemory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	led, err := ledger.Open(store.Path("jobs"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer led.Close()
 	aud, err := audit.Open(store.Path("audit"), store.Config().NodeID, store.FP, store.Key, protocol.AuditModeBuffered)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer aud.Close()
-	sc, err := New(store.Path("jobs"), store, led, aud)
+	sc, err := New(store.Path("jobs"), store, aud)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -111,17 +105,12 @@ func TestFloorOnlyLadderAvoidsSIGSTOPForNonRestartableJobs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	led, err := ledger.Open(store.Path("jobs"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer led.Close()
 	aud, err := audit.Open(store.Path("audit"), store.Config().NodeID, store.FP, store.Key, protocol.AuditModeBuffered)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer aud.Close()
-	sc, err := New(store.Path("jobs"), store, led, aud)
+	sc, err := New(store.Path("jobs"), store, aud)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -168,22 +157,15 @@ func TestMinimalEnvPreservesAndSteersTMPDIR(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Setenv("TMPDIR", "/custom/steward/tmp")
 
-	singleEnv := minimalEnv(nil, false)
+	singleEnv := minimalEnv()
 	if !envHas(singleEnv, "TMPDIR=/custom/steward/tmp") {
 		t.Fatalf("expected single-user minimalEnv to preserve TMPDIR, got %v", singleEnv)
 	}
 
 	t.Setenv("TMPDIR", "")
-	fallbackEnv := minimalEnv(nil, false)
+	fallbackEnv := minimalEnv()
 	if !envHas(fallbackEnv, "TMPDIR="+dotTmp) {
 		t.Fatalf("expected single-user minimalEnv to fall back to $HOME/.tmp when present, got %v", fallbackEnv)
-	}
-
-	tenantHome := t.TempDir()
-	multiEnv := minimalEnv(&sys.OSUserInfo{Username: "alice", HomeDir: tenantHome}, true)
-	expectedTenantTmp := filepath.Join(tenantHome, ".tmp")
-	if !envHas(multiEnv, "TMPDIR="+expectedTenantTmp) {
-		t.Fatalf("expected multi-tenant minimalEnv to steer TMPDIR into %s, got %v", expectedTenantTmp, multiEnv)
 	}
 }
 
@@ -288,17 +270,12 @@ func TestQueuePositionsEstimatedRemainingAndRollingStats(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	led, err := ledger.Open(store.Path("jobs"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer led.Close()
 	aud, err := audit.Open(store.Path("audit"), store.Config().NodeID, store.FP, store.Key, protocol.AuditModeBuffered)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer aud.Close()
-	sc, err := New(store.Path("jobs"), store, led, aud)
+	sc, err := New(store.Path("jobs"), store, aud)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -388,5 +365,95 @@ func TestQueuePositionsEstimatedRemainingAndRollingStats(t *testing.T) {
 	stats := sc.QueueStats()
 	if stats.Completed1h < 3 || stats.MedianRunSec24h <= 0 || stats.P90RunSec24h <= 0 {
 		t.Fatalf("expected populated rolling QueueStats, got %+v", stats)
+	}
+}
+
+func TestStewardGovernorWrapsLargeJobAndReadsHeadroom(t *testing.T) {
+	root := t.TempDir()
+	work := filepath.Join(root, "work")
+	_ = os.MkdirAll(work, 0700)
+
+	// Write a fresh Steward host.json fixture.
+	statusPath := filepath.Join(root, "host.json")
+	hostJSON := `{"updated_at":"` + time.Now().UTC().Format(time.RFC3339) + `","ai_active":true,"ram_free_for_burst_gib":180,"user_pool_free_gib":420,"vm_pressure":"normal"}`
+	if err := os.WriteFile(statusPath, []byte(hostJSON), 0644); err != nil {
+		t.Fatal(err)
+	}
+	// Write a fake steward-run wrapper that records its arguments and executes the command after "--".
+	argsFile := filepath.Join(root, "steward-args.txt")
+	wrapperPath := filepath.Join(root, "fake-steward-run.sh")
+	wrapperScript := "#!/bin/sh\nprintf '%s\\n' \"$@\" > " + argsFile + "\nwhile [ \"$#\" -gt 0 ]; do\n  if [ \"$1\" = \"--\" ]; then shift; break; fi\n  shift\ndone\nexec \"$@\"\n"
+	if err := os.WriteFile(wrapperPath, []byte(wrapperScript), 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	store, err := identity.Init(filepath.Join(root, "state"), identity.Config{
+		Profile:      protocol.ProfileFullUser,
+		MaxMemoryMiB: 16384,
+		DefaultRoot:  work,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	aud, err := audit.Open(store.Path("audit"), store.Config().NodeID, store.FP, store.Key, protocol.AuditModeBuffered)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer aud.Close()
+	sc, err := New(store.Path("jobs"), store, aud)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gov, err := governor.New(governor.Config{
+		Kind:        "steward",
+		StatusPath:  statusPath,
+		WrapCommand: wrapperPath,
+		WrapMinMiB:  2048,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sc.SetGovernor(gov)
+	sc.sampleAndMaintain()
+
+	if sc.GovernorName() != "steward" {
+		t.Fatalf("expected governor name steward, got %q", sc.GovernorName())
+	}
+	if sc.GovernorSharedDiskFree() != 420*(1<<30) {
+		t.Fatalf("expected 420 GiB shared disk free, got %d", sc.GovernorSharedDiskFree())
+	}
+	if sc.PressureStatus().Level != protocol.PressureDegraded {
+		t.Fatalf("expected AI-active steward snapshot to set degraded pressure, got %s", sc.PressureStatus().Level)
+	}
+
+	access := profile.AccessContext{
+		Profile:     protocol.ProfileFullUser,
+		DefaultRoot: work,
+		Peer: identity.PeerGrant{
+			HostID:       "host_a",
+			Tenant:       "alice",
+			Capabilities: []protocol.Capability{protocol.CapExec},
+		},
+	}
+	job, err := sc.Submit(access, protocol.ExecStartRequest{
+		Command:      "echo steward-wrapped-ok",
+		Cwd:          work,
+		MemoryMiB:    4096,
+		EstimatedSec: 300,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := sc.Wait(context.Background(), "alice", protocol.ExecWaitRequest{JobID: job.JobID, TimeoutSec: 5})
+	if err != nil || w.Job.State != protocol.JobSucceeded {
+		t.Fatalf("expected wrapped job to succeed, got %+v err=%v", w, err)
+	}
+	rawArgs, err := os.ReadFile(argsFile)
+	if err != nil {
+		t.Fatalf("expected fake steward-run to be invoked: %v", err)
+	}
+	argsStr := string(rawArgs)
+	if !strings.Contains(argsStr, "--mem") || !strings.Contains(argsStr, "4") || !strings.Contains(argsStr, "--est-min") {
+		t.Fatalf("expected steward-run flags in wrapper args, got:\n%s", argsStr)
 	}
 }

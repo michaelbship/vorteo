@@ -1,10 +1,8 @@
 package profile_test
 
 import (
-	"errors"
 	"os"
 	"os/exec"
-	"os/user"
 	"path/filepath"
 	"testing"
 
@@ -117,34 +115,19 @@ func TestScopedUserDisablesCapExec(t *testing.T) {
 	}
 }
 
-func TestLookupOSUserRejectsRootAndPopulatesGroups(t *testing.T) {
-	if _, err := sys.LookupOSUser("root"); !errors.Is(err, sys.ErrPrivilegedOSUser) {
-		t.Fatalf("expected ErrPrivilegedOSUser for root, got %v", err)
-	}
-	if _, err := sys.LookupOSUser("0"); !errors.Is(err, sys.ErrPrivilegedOSUser) {
-		t.Fatalf("expected ErrPrivilegedOSUser for '0', got %v", err)
+func TestMultiTenantRejectedAndConfigureCommandSetsPgid(t *testing.T) {
+	if _, err := profile.Resolve(identity.Config{
+		Profile: protocol.ExecutionProfile("multi-tenant-system"),
+	}, identity.PeerGrant{
+		HostID:       "h1",
+		AllowedRoots: []string{t.TempDir()},
+	}); err == nil {
+		t.Fatal("expected multi-tenant-system profile to be rejected in zero-root worker")
 	}
 
-	cur, err := user.Current()
-	if err != nil {
-		t.Skip("user.Current unavailable")
-	}
-	if cur.Uid == "0" || cur.Gid == "0" {
-		t.Skip("running as root/gid 0")
-	}
-	info, err := sys.LookupOSUser(cur.Username)
-	if err != nil {
-		t.Fatalf("LookupOSUser(%q): %v", cur.Username, err)
-	}
-	if info.UID == 0 || info.GID == 0 {
-		t.Fatalf("expected non-zero uid/gid, got %+v", info)
-	}
 	cmd := exec.Command("/bin/true")
-	sys.ConfigureCommand(cmd, &info)
-	if cmd.SysProcAttr == nil || cmd.SysProcAttr.Credential == nil {
-		t.Fatal("expected Credential populated")
-	}
-	if len(info.Groups) > 0 && len(cmd.SysProcAttr.Credential.Groups) != len(info.Groups) {
-		t.Fatalf("expected %d groups on Credential, got %d", len(info.Groups), len(cmd.SysProcAttr.Credential.Groups))
+	sys.ConfigureCommand(cmd)
+	if cmd.SysProcAttr == nil || !cmd.SysProcAttr.Setpgid {
+		t.Fatal("expected Setpgid=true on ConfigureCommand")
 	}
 }

@@ -338,3 +338,107 @@ test("install-node.sh verifies SHA-256 on --payload-url and refuses tampered dow
     rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test("install-worker.sh runs unified Matrix installer UX (--help, --demo, --yes, --upgrade, --governor steward)", () => {
+  const WORKER_SCRIPT = path.join(REPO_ROOT, "scripts/vorteo-node/install-worker.sh");
+  const tmp = mkdtempSync(path.join(os.tmpdir(), "vorteo-install-worker-test-"));
+  try {
+    const osName = process.platform === "darwin" ? "darwin" : "linux";
+    const archName = process.arch === "arm64" ? "arm64" : "amd64";
+    const asset = `vorteo-worker-${osName}-${archName}`;
+    const pinnedVersion = "26.12.1401";
+    const payloadDir = path.join(tmp, "payload");
+    mkdirSync(payloadDir, { recursive: true });
+    const builtBin = path.join(payloadDir, asset);
+    execFileSync(
+      "go",
+      [
+        "build",
+        "-ldflags",
+        `-X github.com/terran-labs/vorteo/tools/vorteo-node/internal/daemon.BuildVersion=${pinnedVersion}`,
+        "-o",
+        builtBin,
+        "./cmd/vorteo-worker",
+      ],
+      { cwd: GO_MODULE_DIR, stdio: "pipe" },
+    );
+    const binDigest = sha256File(builtBin);
+    writeFileSync(path.join(payloadDir, "VERSION"), `${pinnedVersion}\n`);
+    writeFileSync(path.join(payloadDir, "SHA256SUMS.txt"), `${binDigest}  ${asset}\n`);
+
+    const helpOut = execFileSync("bash", [WORKER_SCRIPT, "--help"], { encoding: "utf8" });
+    assert.match(helpOut, /Vorteo Worker Installer/);
+    assert.match(helpOut, /--governor/);
+    assert.match(helpOut, /--demo/);
+
+    // Reject removed multi-tenant-system profile
+    assert.throws(
+      () =>
+        execFileSync("bash", [WORKER_SCRIPT, "--profile", "multi-tenant-system"], {
+          encoding: "utf8",
+          stdio: "pipe",
+        }),
+      /Invalid --profile/i,
+    );
+
+    // Demo mode previews Matrix banner and steps without creating state files
+    const stateDir = path.join(tmp, "state");
+    const binDir = path.join(tmp, "bin");
+    mkdirSync(binDir, { recursive: true });
+    const demoOut = execFileSync("bash", [WORKER_SCRIPT, "--demo", "--payload-dir", payloadDir], {
+      encoding: "utf8",
+    });
+    assert.match(demoOut, /YOUR MACHINE\. YOUR AGENTS\. YOUR COMMAND\./);
+    assert.equal(existsSync(path.join(stateDir, "config.json")), false);
+
+    // Fresh --yes install + in-place --upgrade preserving nodeId
+    execFileSync(
+      "bash",
+      [
+        WORKER_SCRIPT,
+        "--yes",
+        "--profile",
+        "full-user",
+        "--governor",
+        "steward",
+        "--min-free-disk",
+        "30G",
+        "--state",
+        stateDir,
+        "--bin",
+        path.join(binDir, "vorteo-worker"),
+        "--payload-dir",
+        payloadDir,
+        "--no-service",
+      ],
+      { encoding: "utf8", stdio: "pipe" },
+    );
+    const cfg1 = JSON.parse(readFileSync(path.join(stateDir, "config.json"), "utf8"));
+    assert.equal(cfg1.profile, "full-user");
+    assert.equal(cfg1.governor, "steward");
+    assert.equal(existsSync(path.join(binDir, "vorteo-worker")), true);
+    assert.equal(existsSync(path.join(binDir, "vorteo-node")), true);
+
+    execFileSync(
+      "bash",
+      [
+        WORKER_SCRIPT,
+        "--upgrade",
+        "--yes",
+        "--state",
+        stateDir,
+        "--bin",
+        path.join(binDir, "vorteo-worker"),
+        "--payload-dir",
+        payloadDir,
+        "--no-service",
+      ],
+      { encoding: "utf8", stdio: "pipe" },
+    );
+    const cfg2 = JSON.parse(readFileSync(path.join(stateDir, "config.json"), "utf8"));
+    assert.equal(cfg2.nodeId, cfg1.nodeId);
+    assert.equal(cfg2.governor, "steward");
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});

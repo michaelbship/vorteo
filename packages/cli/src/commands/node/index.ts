@@ -127,12 +127,12 @@ export function createNodeCommand(): Command {
   addJsonAndDaemonHostOptions(
     node
       .command("register")
-      .description("Pin and register a linked Execution Node certificate and endpoint")
-      .requiredOption("--label <name>", "Display label for the node")
-      .requiredOption("--endpoint <host:port>", "Tailscale address and port of the node")
-      .requiredOption("--cert-file <path>", "Path to the node's PEM certificate (node.crt)")
-      .option("--node-id <id>", "Explicit node ID from `vorteo-node link` output")
-      .option("--profile <profile>", "full-user | scoped-user | multi-tenant-system", "full-user")
+      .description("Pin and register a linked Worker certificate and endpoint")
+      .requiredOption("--label <name>", "Display label for the Worker")
+      .requiredOption("--endpoint <host:port>", "Tailscale address and port of the Worker")
+      .requiredOption("--cert-file <path>", "Path to the Worker's PEM certificate (node.crt)")
+      .option("--node-id <id>", "Explicit node ID from `vorteo-worker link` output")
+      .option("--profile <profile>", "full-user | scoped-user", "full-user")
       .option("--direction <dir>", "inbound | outbound | both", "inbound"),
   ).action(
     withOutput(

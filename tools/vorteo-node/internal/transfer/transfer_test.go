@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -203,58 +202,5 @@ func TestTransferSessionTTLEvictionAndHelperModes(t *testing.T) {
 	now = now.Add(15 * time.Minute)
 	if _, err := mgr.Status("t1", st.TransferID); err == nil {
 		t.Fatal("expected expired transfer session to be evicted")
-	}
-
-	// Test transfer.RunHelper directly (publish + pull-stat + pull-chunk) without root.
-	data := []byte("helper-stream-payload-12345")
-	sum := sha256.Sum256(data)
-	digest := hex.EncodeToString(sum[:])
-	target := filepath.Join(jail, "sub", "via-helper.bin")
-
-	hdr, _ := json.Marshal(transfer.PushPublishRequest{
-		Access:         access,
-		TargetPath:     target,
-		ExpectedSHA256: digest,
-		ExpectedSize:   int64(len(data)),
-		Overwrite:      false,
-	})
-	var pubIn bytes.Buffer
-	pubIn.Write(hdr)
-	pubIn.WriteByte('\n')
-	pubIn.Write(data)
-	var pubOut bytes.Buffer
-	if err := transfer.RunHelper("transfer-push-publish", &pubIn, &pubOut); err != nil {
-		t.Fatalf("RunHelper push-publish: %v", err)
-	}
-	var pubResp transfer.PushPublishResponse
-	if err := json.Unmarshal(pubOut.Bytes(), &pubResp); err != nil || pubResp.Error != "" {
-		t.Fatalf("push-publish resp error: %+v err=%v", pubResp, err)
-	}
-
-	// pull-stat via RunHelper.
-	statIn, _ := json.Marshal(transfer.PullStatRequest{Access: access, Path: target})
-	var statOut bytes.Buffer
-	if err := transfer.RunHelper("transfer-pull-stat", bytes.NewReader(statIn), &statOut); err != nil {
-		t.Fatalf("RunHelper pull-stat: %v", err)
-	}
-	var statResp transfer.PullStatResponse
-	if err := json.Unmarshal(statOut.Bytes(), &statResp); err != nil || statResp.Error != "" || statResp.SHA256 != digest {
-		t.Fatalf("pull-stat resp unexpected: %+v err=%v", statResp, err)
-	}
-
-	// pull-chunk via RunHelper.
-	chunkIn, _ := json.Marshal(transfer.PullChunkRequest{
-		Access:         access,
-		Path:           target,
-		ExpectedFileID: statResp.FileID,
-		Offset:         7,
-		Length:         6,
-	})
-	var chunkOut bytes.Buffer
-	if err := transfer.RunHelper("transfer-pull-chunk", bytes.NewReader(chunkIn), &chunkOut); err != nil {
-		t.Fatalf("RunHelper pull-chunk: %v", err)
-	}
-	if chunkOut.String() != "stream" {
-		t.Fatalf("expected chunk 'stream', got %q", chunkOut.String())
 	}
 }

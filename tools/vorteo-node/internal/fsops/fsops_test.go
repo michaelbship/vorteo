@@ -1,8 +1,6 @@
 package fsops_test
 
 import (
-	"bytes"
-	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -131,45 +129,5 @@ func TestFSSearchAndWriteRejectDanglingAndEscapingSymlinks(t *testing.T) {
 	}
 	if len(resp.Matches) != 1 || filepath.Base(resp.Matches[0].Path) != "safe.txt" {
 		t.Fatalf("unexpected search matches (possible symlink leak): %+v", resp.Matches)
-	}
-}
-
-func TestRunHelperDirectlyWithoutRoot(t *testing.T) {
-	jail := filepath.Join(t.TempDir(), "tenant")
-	_ = os.MkdirAll(jail, 0700)
-
-	access := profile.AccessContext{
-		Profile:      protocol.ProfileScopedUser,
-		AllowedRoots: []string{jail},
-		DefaultRoot:  jail,
-		Peer: identity.PeerGrant{
-			HostID:       "h1",
-			Tenant:       "t1",
-			Capabilities: []protocol.Capability{protocol.CapFSRead, protocol.CapFSWrite},
-		},
-	}
-
-	reqBytes, _ := json.Marshal(fsops.HelperRequest{
-		Access: access,
-		Request: protocol.FSRequest{
-			Action:  "write",
-			Path:    filepath.Join(jail, "sub", "hello.txt"),
-			Content: "helper-ok",
-		},
-	})
-	var out bytes.Buffer
-	if err := fsops.RunHelper(bytes.NewReader(reqBytes), &out); err != nil {
-		t.Fatalf("RunHelper write: %v", err)
-	}
-	var hresp fsops.HelperResponse
-	if err := json.Unmarshal(out.Bytes(), &hresp); err != nil {
-		t.Fatalf("unmarshal helper resp: %v", err)
-	}
-	if hresp.Error != "" || hresp.Response.Bytes != 9 {
-		t.Fatalf("unexpected helper write resp: %+v", hresp)
-	}
-	got, err := os.ReadFile(filepath.Join(jail, "sub", "hello.txt"))
-	if err != nil || string(got) != "helper-ok" {
-		t.Fatalf("unexpected file contents: %q err=%v", string(got), err)
 	}
 }

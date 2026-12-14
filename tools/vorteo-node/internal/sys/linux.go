@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"os/user"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -94,55 +93,9 @@ func FreeDiskBytes(path string) (int64, error) {
 	return int64(st.Bavail) * int64(st.Bsize), nil
 }
 
-// LookupOSUser resolves a non-root OS account by username.
-func LookupOSUser(username string) (OSUserInfo, error) {
-	if username == "" || username == "root" || username == "0" {
-		return OSUserInfo{}, fmt.Errorf("%w: %q", ErrPrivilegedOSUser, username)
-	}
-	u, err := user.Lookup(username)
-	if err != nil {
-		return OSUserInfo{}, err
-	}
-	uid, err := strconv.ParseUint(u.Uid, 10, 32)
-	if err != nil {
-		return OSUserInfo{}, err
-	}
-	gid, err := strconv.ParseUint(u.Gid, 10, 32)
-	if err != nil {
-		return OSUserInfo{}, err
-	}
-	if uid == 0 || gid == 0 {
-		return OSUserInfo{}, fmt.Errorf("%w: %s (uid=%d, gid=%d)", ErrPrivilegedOSUser, u.Username, uid, gid)
-	}
-	var groups []uint32
-	if gids, err := u.GroupIds(); err == nil {
-		groups = make([]uint32, 0, len(gids))
-		for _, gs := range gids {
-			if g, err := strconv.ParseUint(gs, 10, 32); err == nil {
-				groups = append(groups, uint32(g))
-			}
-		}
-	}
-	return OSUserInfo{
-		Username: u.Username,
-		UID:      uint32(uid),
-		GID:      uint32(gid),
-		Groups:   groups,
-		HomeDir:  u.HomeDir,
-	}, nil
-}
-
-// ConfigureCommand sets process-group isolation and optional multi-tenant OS credential switching.
-func ConfigureCommand(cmd *exec.Cmd, osUser *OSUserInfo) {
-	attr := &syscall.SysProcAttr{Setpgid: true}
-	if osUser != nil {
-		attr.Credential = &syscall.Credential{
-			Uid:    osUser.UID,
-			Gid:    osUser.GID,
-			Groups: append([]uint32(nil), osUser.Groups...),
-		}
-	}
-	cmd.SysProcAttr = attr
+// ConfigureCommand sets process-group isolation for child execution.
+func ConfigureCommand(cmd *exec.Cmd) {
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 }
 
 // ApplyPriority adjusts POSIX nice level for a process group.

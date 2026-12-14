@@ -16,13 +16,11 @@ import (
 
 	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/audit"
 	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/identity"
-	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/ledger"
 	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/profile"
 	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/protocol"
-	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/sys"
 )
 
-func TestDRFOrderingUrgentAndPressureSocket(t *testing.T) {
+func TestPriorityOrderingUrgentAndPressureSocket(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "node")
 	store, err := identity.Init(root, identity.Config{
 		Name:          "studio-test",
@@ -52,52 +50,39 @@ func TestDRFOrderingUrgentAndPressureSocket(t *testing.T) {
 		}
 	}
 
-	led, err := ledger.Open(store.Path("jobs"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer led.Close()
 	aud, err := audit.Open(store.Path("audit"), store.Config().NodeID, store.FP, store.Key, protocol.AuditModeBuffered)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer aud.Close()
 
-	sc, err := New(store.Path("jobs"), store, led, aud)
+	sc, err := New(store.Path("jobs"), store, aud)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer sc.Stop()
 
-	// Charge heavy prior usage to aubrey so michael wins next fair-share slot.
-	if err := led.Charge("aubrey", 500, 100, 0, 10); err != nil {
-		t.Fatal(err)
-	}
-	if err := led.Charge("michael", 10, 2, 0, 1); err != nil {
-		t.Fatal(err)
-	}
-
-	// Verify pickNextQueuedLocked picks michael (lowest usage/share) over aubrey,
-	// unless christian submits an Urgent job (which jumps ahead at 2x cost).
+	// Verify pickNextQueuedLocked orders urgent > normal > background, and lower LocalRank first.
 	sc.mu.Lock()
 	sc.queue = []*jobEntry{
-		{snap: protocol.JobSnapshot{JobID: "j_aubrey", Tenant: "aubrey", MemoryMiB: 512, Priority: protocol.PriorityNormal, CreatedAt: 1}},
-		{snap: protocol.JobSnapshot{JobID: "j_michael", Tenant: "michael", MemoryMiB: 512, Priority: protocol.PriorityNormal, CreatedAt: 2}},
+		{snap: protocol.JobSnapshot{JobID: "j_bg", Tenant: "aubrey", MemoryMiB: 512, Priority: protocol.PriorityBackground, CreatedAt: 1}},
+		{snap: protocol.JobSnapshot{JobID: "j_norm_rank5", Tenant: "aubrey", MemoryMiB: 512, Priority: protocol.PriorityNormal, CreatedAt: 2}, req: protocol.ExecStartRequest{LocalRank: 5}},
+		{snap: protocol.JobSnapshot{JobID: "j_norm_rank1", Tenant: "aubrey", MemoryMiB: 512, Priority: protocol.PriorityNormal, CreatedAt: 3}, req: protocol.ExecStartRequest{LocalRank: 1}},
 	}
 	idx, _ := sc.pickNextQueuedLocked(2048)
-	if idx != 1 {
-		sc.mu.Unlock()
-		t.Fatalf("expected least-used michael (idx 1) to win over aubrey, got idx=%d", idx)
-	}
-
-	// Add an urgent job from aubrey; urgent jumps ahead.
-	sc.queue = append(sc.queue, &jobEntry{
-		snap: protocol.JobSnapshot{JobID: "j_aubrey_urgent", Tenant: "aubrey", MemoryMiB: 512, Priority: protocol.PriorityUrgent, CreatedAt: 3},
-	})
-	idx, _ = sc.pickNextQueuedLocked(2048)
 	if idx != 2 {
 		sc.mu.Unlock()
-		t.Fatalf("expected urgent job (idx 2) to jump ahead, got idx=%d", idx)
+		t.Fatalf("expected lower LocalRank normal job (idx 2) to win, got idx=%d", idx)
+	}
+
+	// Add an urgent job; urgent jumps ahead of all normal/background jobs.
+	sc.queue = append(sc.queue, &jobEntry{
+		snap: protocol.JobSnapshot{JobID: "j_urgent", Tenant: "aubrey", MemoryMiB: 512, Priority: protocol.PriorityUrgent, CreatedAt: 4},
+	})
+	idx, _ = sc.pickNextQueuedLocked(2048)
+	if idx != 3 {
+		sc.mu.Unlock()
+		t.Fatalf("expected urgent job (idx 3) to jump ahead, got idx=%d", idx)
 	}
 	sc.queue = nil
 	sc.mu.Unlock()
@@ -137,7 +122,7 @@ func TestDRFOrderingUrgentAndPressureSocket(t *testing.T) {
 		t.Fatalf("unexpected pressure state: %+v", st)
 	}
 
-	// Charge external GPU-seconds for christian over the hook.
+	// External charge hook remains accepted (204 No Content) for wire compatibility.
 	cBody, _ := json.Marshal(ExternalCharge{
 		Source:        "omlx",
 		Tenant:        "christian",
@@ -149,9 +134,6 @@ func TestDRFOrderingUrgentAndPressureSocket(t *testing.T) {
 		t.Fatalf("POST /v1/charge failed: err=%v", err)
 	}
 	resp2.Body.Close()
-	if got := led.Usage("christian"); got < 42.0 {
-		t.Fatalf("expected external GPU charge reflected in ledger, got %f", got)
-	}
 
 	// Verify real job submission + process execution + idempotency key deduplication.
 	workDir := t.TempDir()
@@ -211,18 +193,13 @@ func TestSchedCancelTimeoutRaceIdempotencyLogCapDRFAndStepDown(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	led, err := ledger.Open(store.Path("jobs"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer led.Close()
 	aud, err := audit.Open(store.Path("audit"), store.Config().NodeID, store.FP, store.Key, protocol.AuditModeBuffered)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer aud.Close()
 
-	sc, err := New(store.Path("jobs"), store, led, aud)
+	sc, err := New(store.Path("jobs"), store, aud)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -244,14 +221,11 @@ func TestSchedCancelTimeoutRaceIdempotencyLogCapDRFAndStepDown(t *testing.T) {
 		t.Fatal("expected NUL byte in Env value to be rejected")
 	}
 
-	// 2. Multi-tenant env strips dangerous loader vars and uses safe fixed PATH.
-	mtEnv := buildJobEnv(protocol.ProfileMultiTenantSystem, &sys.OSUserInfo{
-		Username: "tenant1", HomeDir: "/home/tenant1",
-	}, map[string]string{
-		"LD_PRELOAD":            "/tmp/evil.so",
-		"DYLD_INSERT_LIBRARIES": "/tmp/evil.dylib",
-		"BASH_ENV":              "/tmp/evil.sh",
-		"SAFE_VAR":              "ok",
+	// 2. Job env rejects malformed keys/NUL values while preserving safe vars.
+	mtEnv := buildJobEnv(map[string]string{
+		"BAD=KEY":  "nope",
+		"NUL_VAL":  "abc\x00def",
+		"SAFE_VAR": "ok",
 	})
 	envMap := make(map[string]string)
 	for _, kv := range mtEnv {
@@ -259,21 +233,17 @@ func TestSchedCancelTimeoutRaceIdempotencyLogCapDRFAndStepDown(t *testing.T) {
 			envMap[k] = v
 		}
 	}
-	if _, found := envMap["LD_PRELOAD"]; found {
-		t.Fatal("LD_PRELOAD should be stripped in multi-tenant-system")
+	if _, found := envMap["BAD"]; found {
+		t.Fatal("key with '=' should be skipped in job env")
 	}
-	if _, found := envMap["DYLD_INSERT_LIBRARIES"]; found {
-		t.Fatal("DYLD_INSERT_LIBRARIES should be stripped in multi-tenant-system")
+	if _, found := envMap["NUL_VAL"]; found {
+		t.Fatal("value with NUL should be skipped in job env")
 	}
-	if _, found := envMap["BASH_ENV"]; found {
-		t.Fatal("BASH_ENV should be stripped in multi-tenant-system")
-	}
-	if envMap["PATH"] != safeDefaultPath || envMap["SAFE_VAR"] != "ok" {
-		t.Fatalf("unexpected multi-tenant env: %+v", envMap)
+	if envMap["SAFE_VAR"] != "ok" || envMap["PATH"] == "" {
+		t.Fatalf("unexpected job env: %+v", envMap)
 	}
 
-	// 3. Sub-5s short job MUST record non-zero DRF usage on completion + respect log cap!
-	beforeUsage := led.Usage("t1")
+	// 3. Short job respects log cap cleanly!
 	shortJob, err := sc.Submit(access, protocol.ExecStartRequest{
 		Command:   "python3 -c 'print(\"X\" * 2000)' || awk 'BEGIN{for(i=0;i<2000;i++) printf \"X\"}'",
 		Cwd:       workDir,
@@ -294,9 +264,6 @@ func TestSchedCancelTimeoutRaceIdempotencyLogCapDRFAndStepDown(t *testing.T) {
 	}
 	if wShort.Job.State != protocol.JobSucceeded {
 		t.Fatalf("expected short job succeeded, got %+v", wShort.Job)
-	}
-	if led.Usage("t1") <= beforeUsage {
-		t.Fatalf("expected sub-5s job to bill DRF usage in finishJob, before=%f after=%f", beforeUsage, led.Usage("t1"))
 	}
 	if st, err := os.Stat(filepath.Join(store.Path("jobs"), shortJob.JobID+".log")); err != nil || st.Size() > 400 {
 		t.Fatalf("expected capped log file <=400 bytes, got size=%d err=%v", st.Size(), err)
