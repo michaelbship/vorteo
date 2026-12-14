@@ -1,21 +1,17 @@
 import { useCallback } from "react";
 import { Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
-import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { CircleAlert } from "lucide-react-native";
+import { StyleSheet } from "react-native-unistyles";
+import { StatusMark } from "@/components/status-mark";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { isNative } from "@/constants/platform";
 import type { LeanRunner, LeanRunnerGroup } from "@/screens/factory/lean/lean-model";
 import { LIST_ROW_HEIGHT, LIST_ROW_TOUCH_HEIGHT } from "@/styles/list-row-metrics";
 import { hoverStyle } from "@/styles/hover";
-import type { Theme } from "@/styles/theme";
 import { navigateToAgent } from "@/utils/navigate-to-agent";
 import { useVortonTouch } from "@/vorton-touch";
 import { FactoryGroup } from "./factory-group";
 import { sidebarIndentStyle } from "./indent";
-
-const ThemedCircleAlert = withUnistyles(CircleAlert);
-const dangerColor = (theme: Theme) => ({ color: theme.colors.statusDanger });
 
 export function FactoryNeedsYou({
   summary,
@@ -40,7 +36,7 @@ export function FactoryNeedsYou({
     >
       <View style={styles.summary}>
         <View style={styles.activity}>
-          <ThemedCircleAlert size={14} uniProps={dangerColor} />
+          <StatusMark state="needs_input" surface="surfaceSidebar" />
         </View>
         <Text style={styles.number}>{t("sidebar.factoryCard.needsYou")}</Text>
         <Text style={styles.title} numberOfLines={1}>

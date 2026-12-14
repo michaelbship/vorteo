@@ -1,5 +1,6 @@
 import { getIsElectronRuntime } from "@/constants/layout";
 import { isNative } from "@/constants/platform";
+import { useWindowChromeSource } from "@/utils/desktop-window";
 
 /**
  * VS Code-style titlebar drag region for Electron.
@@ -43,11 +44,13 @@ const TOP_RESIZER_STYLE: React.CSSProperties = {
 };
 
 /**
- * Static drag overlay and top-edge resizer. Returns null on non-Electron.
+ * Static drag overlay and top-edge resizer. Returns null outside Electron, except in a browser
+ * app window whose title bar is hidden: the browser then moves the window from these regions.
  * Place as FIRST child of any positioned container that should be draggable.
  */
 export function TitlebarDragRegion() {
-  if (isNative || !getIsElectronRuntime()) {
+  const source = useWindowChromeSource();
+  if (isNative || (source !== "browser" && !getIsElectronRuntime())) {
     return null;
   }
 

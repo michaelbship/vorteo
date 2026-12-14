@@ -14,7 +14,7 @@ import { ArrowRight } from "lucide-react-native";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { useFetchQueries } from "@/data/query";
-import { projectNameForWorkspace } from "@/hooks/sidebar-workspaces-view-model";
+import { hostProjectName } from "@/screens/factory/project-names";
 import { useInstalledPlugins } from "@/plugins/registry";
 import type { InstalledPlugin } from "@/plugins/types";
 import { useHosts } from "@/runtime/host-runtime";
@@ -59,12 +59,7 @@ interface ListedFactory {
 type SessionSnapshot = ReturnType<typeof useSessionStore.getState>["sessions"][string];
 
 function factoryProjectName(session: SessionSnapshot | undefined, projectId: string): string {
-  const member = Array.from(session?.workspaces.values() ?? []).find(
-    (workspace) => workspace.projectId === projectId,
-  );
-  if (member) return projectNameForWorkspace(member);
-  const stored = session?.projects.get(projectId);
-  return stored?.projectCustomName ?? stored?.projectDisplayName ?? projectId;
+  return hostProjectName(session, projectId) ?? projectId;
 }
 
 /**

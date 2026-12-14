@@ -19,7 +19,6 @@ import { PLUGIN_SURFACE_MESSAGES } from "@/plugins/surface-contribution";
 import { useFetchQuery } from "@/data/query";
 import { quotaAccounts } from "@/provider-usage/global-quota";
 import { useProviderUsage } from "@/provider-usage/use-provider-usage";
-import { useSessionStore } from "@/stores/session-store";
 import { navigateToAgent } from "@/utils/navigate-to-agent";
 import {
   activeDrains,
@@ -49,6 +48,7 @@ import {
   sampleQuotaAccounts,
 } from "./overview-sample";
 import { useAllFactories, useFactoryHosts, useProjectNames, useStopAll } from "./overview-sources";
+import { useFactoryAgentsByHost } from "./session-reads";
 import { factoryListQueryKey } from "./factory-reads";
 import { projectFactoryOverviewRoute, projectFactorySettingsRoute } from "./routes";
 import { useFactoryPlugin, type FactoryAvailability } from "./availability";
@@ -273,7 +273,7 @@ function useOverviewData(input: {
   active: boolean;
 }): FactoryOverviewData {
   const { scope, serverId, focus, entries, queue, active, sample = false } = input;
-  const sessions = useSessionStore((store) => store.sessions);
+  const agentsByHost = useFactoryAgentsByHost();
   const usage = useProviderUsage(serverId, { pollUsage: true, enabled: active });
   const factoryHosts = useFactoryHosts();
   // Global stop and resume act on whole hosts, so only All Factories, which sees every project
@@ -297,7 +297,7 @@ function useOverviewData(input: {
     const lookup: FactoryAgentLookup = sample
       ? sampleAgentLookup(now)
       : (agentId, host) => {
-          const agent = sessions[host]?.agents.get(agentId);
+          const agent = agentsByHost[host]?.get(agentId);
           return agent
             ? { provider: agent.provider, usage: agent.lastUsage, createdAt: agent.createdAt }
             : undefined;
@@ -351,7 +351,7 @@ function useOverviewData(input: {
     serverId,
     now,
     entries,
-    sessions,
+    agentsByHost,
     usage.view,
     queue,
     focus,

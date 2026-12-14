@@ -2350,6 +2350,38 @@ export const ko: TranslationResources = {
   sidebarCallout: {
     dismiss: "닫기",
   },
+  buildQueue: {
+    counts: "실행 중 {{running}} · 대기 중 {{waiting}}",
+    holdsUp: "스레드 {{n}}개 대기 중",
+    holdsUpOne: "스레드 1개 대기 중",
+    spoken: {
+      running: "실행 중",
+      position: "대기 순서 {{n}}번",
+      startedBy: "{{thread}}에서 시작",
+      noThread: "스레드 밖에서 시작됨",
+      opens: "시작한 스레드를 엽니다.",
+    },
+    title: "빌드 대기열",
+    scope: "이 컴퓨터의 모든 스레드",
+    scopeMany: "이 컴퓨터들의 모든 스레드",
+    idleLine: "유휴",
+    asOf: "{{time}} 기준",
+    now: "지금",
+    minutesAgo: "−{{n}}분",
+    running: "실행 중",
+    waiting: "대기 중, 순서대로",
+    next: "다음",
+    yours: "내 작업",
+    unknownThread: "알 수 없는 스레드",
+    noThread: "스레드에서 시작되지 않음",
+    legendRunning: "실행 중",
+    legendWaiting: "대기 시작",
+    reason: {
+      slot: "1번은 {{job}} 종료 대기",
+      starting: "1번 시작 중",
+      memory: "보류: 메모리 부족",
+    },
+  },
   contextWindow: {
     noData: "컨텍스트 데이터 없음",
     accessibilityNoData: "컨텍스트 창: 컨텍스트 데이터 없음",
@@ -2854,6 +2886,19 @@ export const ko: TranslationResources = {
         contentWidthAccessibility: "콘텐츠 너비(픽셀)",
         reset: "재설정",
         resetAccessibility: "콘텐츠 너비를 기본값으로 재설정",
+        browserTitleBar: "브라우저 제목 표시줄",
+        browserTitleBarHidden: "숨김",
+        browserTitleBarShown: "표시",
+        browserTitleBarUnavailable: "사용할 수 없음",
+        browserTitleBarHiddenHint:
+          "Vorteo의 상단 행이 이 창의 맨 위입니다. 제목 표시줄을 다시 표시하려면 오른쪽 위의 화살표를 클릭하세요.",
+        browserTitleBarShownHint:
+          "숨기려면 제목 표시줄 오른쪽의 화살표를 클릭하세요. 화살표가 없나요? 이 창을 닫고 Vorteo를 다시 여세요.",
+        browserTitleBarTabHint:
+          "Chrome, Edge 또는 Brave에서 Vorteo를 앱으로 설치하고 자체 창에서 열면 사용할 수 있습니다.",
+        browserTitleBarUnsupportedHint:
+          "컴퓨터의 Chrome, Edge, Brave에서 Vorteo를 앱으로 설치하면 사용할 수 있습니다.",
+        browserTitleBarDesktopAppHint: "Vorteo 데스크톱 앱은 자체 제목 표시줄을 그립니다.",
       },
       syntax: {
         title: "구문",

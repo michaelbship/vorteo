@@ -67,9 +67,26 @@ export function parseHexColor(hex: string): [number, number, number] | null {
   ];
 }
 
-/** Adds alpha to a theme-owned hex color in a format accepted by Canvas and Skia. */
+/**
+ * The opaque `#rrggbb` form of a 3-, 6- or 8-digit hex color: a 3-digit color is expanded and an
+ * 8-digit color's alpha is dropped. A 6-digit color comes back unchanged.
+ */
+export function opaqueHexColor(hex: string): string {
+  const body = hex.startsWith("#") ? hex.slice(1) : hex;
+  if (/^[0-9a-fA-F]{6}$/.test(body)) return `#${body}`;
+  if (/^[0-9a-fA-F]{8}$/.test(body)) return `#${body.slice(0, 6)}`;
+  if (/^[0-9a-fA-F]{3}$/.test(body)) {
+    return `#${body[0]}${body[0]}${body[1]}${body[1]}${body[2]}${body[2]}`;
+  }
+  throw new TypeError(`Expected a hex color, received ${hex}`);
+}
+
+/**
+ * Adds alpha to a theme-owned hex color in a format accepted by Canvas and Skia. An 8-digit
+ * color's own alpha is replaced.
+ */
 export function hexColorWithAlpha(hex: string, alpha: number): string {
-  const rgb = parseHexColor(hex);
+  const rgb = parseHexColor(opaqueHexColor(hex));
   if (!rgb) throw new TypeError(`Expected a hex color, received ${hex}`);
   if (!Number.isFinite(alpha) || alpha < 0 || alpha > 1) {
     throw new RangeError(`Color alpha must be between 0 and 1, received ${alpha}`);

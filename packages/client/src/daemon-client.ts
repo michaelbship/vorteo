@@ -5543,6 +5543,13 @@ export class DaemonClient {
     ) {
       throw new Error("Update the host to preview or audit profile switches.");
     }
+    if (
+      target.recordedContext &&
+      this.lastServerInfoMessage?.features?.agentProfileSwitchRecordedContext !== true
+    ) {
+      // An older host would ignore the field and carry the session again.
+      throw new Error("Update the host to continue a carried thread with recorded context.");
+    }
     const requestId = this.createRequestId();
     const message = SessionInboundMessageSchema.parse({
       type: "agent.profile.switch.request",
@@ -7613,6 +7620,17 @@ export class DaemonClient {
     return this.sendNamespacedCorrelatedSessionRequest<"provider.quota.get_observation.response">({
       message: { type: "provider.quota.get_observation.request", providerId },
       timeout: 100_000,
+    });
+  }
+
+  /** What this environment's heavy-job queue is doing, for the Build queue card. */
+  async getHeavyJobStatus() {
+    // COMPAT(heavyJobStatus): added 2026-12-07, remove gate after 2027-06-07.
+    if (this.lastServerInfoMessage?.features?.heavyJobStatus !== true) {
+      throw new Error("Update the host to show its build queue.");
+    }
+    return this.sendNamespacedCorrelatedSessionRequest<"heavy_jobs.get_status.response">({
+      message: { type: "heavy_jobs.get_status.request" },
     });
   }
 

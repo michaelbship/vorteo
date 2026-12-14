@@ -129,6 +129,8 @@ export interface BuildProviderRegistryOptions {
   openCodeBridge?: OpenCodeBridge;
   /** Routes eligible Claude sessions through the durable session host. */
   sessionHost?: HostedSessionRouting;
+  /** The daemon's home folder, which holds the Claude memory pools. */
+  paseoHome?: string;
 }
 
 interface ProviderClientFactoryOptions extends Pick<
@@ -138,6 +140,7 @@ interface ProviderClientFactoryOptions extends Pick<
   | "ompRuntime"
   | "sessionHost"
   | "resolveFactoryManagedCodexAccount"
+  | "paseoHome"
 > {
   openCodeBridge?: OpenCodeBridge;
   customProvider?: {
@@ -209,7 +212,11 @@ const HUB_E2E_PROVIDER_CONTRACT: ProviderContract = {
 
 const PROVIDER_CLIENT_FACTORIES: Record<string, ProviderClientFactory> = {
   claude: (logger, runtimeSettings, options) => {
-    const client = new ClaudeAgentClient({ logger, runtimeSettings });
+    const client = new ClaudeAgentClient({
+      logger,
+      runtimeSettings,
+      paseoHome: options?.paseoHome,
+    });
     // Durable sessions phase 1 hosts Claude only; the wrapper defers to the setting per session.
     return options?.sessionHost
       ? createHostedAgentClient({ inner: client, runtimeSettings, routing: options.sessionHost })
@@ -328,6 +335,17 @@ function mergeRuntimeSettings(
         ? [...(base?.disallowedTools ?? []), ...(override?.disallowedTools ?? [])]
         : undefined,
   };
+}
+
+/**
+ * A provider shares memory only when its own definition names a pool: an account that extends
+ * `claude` never inherits the built-in entry's pool, which merging leaves behind.
+ */
+function withOwnMemoryPool(
+  settings: ProviderRuntimeSettings | undefined,
+  override: ProviderOverride | undefined,
+): ProviderRuntimeSettings | undefined {
+  return override?.memoryPool ? { ...settings, memoryPool: override.memoryPool } : settings;
 }
 
 function applyOverrideToDefinition(
@@ -656,6 +674,19 @@ function wrapClientProvider(
           { ...options, configuredModelIds },
         ),
       ),
+    locateNativeSession: inner.locateNativeSession
+      ? (handle, launchEnv) =>
+          inner.locateNativeSession!({ ...handle, provider: inner.provider }, launchEnv)
+      : undefined,
+    carryNativeSession: inner.carryNativeSession
+      ? async (source, launchEnv) => {
+          const carried = await inner.carryNativeSession!(
+            { ...source, handle: { ...source.handle, provider: inner.provider } },
+            launchEnv,
+          );
+          return carried ? { ...carried, provider } : null;
+        }
+      : undefined,
     fetchCatalog: async (options, context) => {
       const catalog = await inner.fetchCatalog({ ...options, providerOptions }, context);
       return {
@@ -868,7 +899,10 @@ interface RegisteredProvider {
 
 function resolveRegisteredProvider(input: RegisteredProvider): ResolvedProvider {
   const { definition, override, contract } = input;
-  const runtimeSettings = mergeRuntimeSettings(input.runtimeSettings, toRuntimeSettings(override));
+  const runtimeSettings = withOwnMemoryPool(
+    mergeRuntimeSettings(input.runtimeSettings, toRuntimeSettings(override)),
+    override,
+  );
   return {
     definition: applyOverrideToDefinition(definition, override),
     runtimeSettings,
@@ -894,6 +928,7 @@ function buildResolvedBuiltinProviders(
     | "openCodeBridge"
     | "sessionHost"
     | "resolveFactoryManagedCodexAccount"
+    | "paseoHome"
   >,
   isDev: boolean,
 ): Map<string, ResolvedProvider> {
@@ -920,6 +955,7 @@ function buildResolvedBuiltinProviders(
             openCodeBridge: options.openCodeBridge,
             sessionHost: options.sessionHost,
             resolveFactoryManagedCodexAccount: options.resolveFactoryManagedCodexAccount,
+            paseoHome: options.paseoHome,
           }),
         contract: PROVIDER_CONTRACTS[definition.id] ?? UNSUPPORTED_PROVIDER_CONTRACT,
       }),
@@ -934,7 +970,11 @@ function addDerivedProviders(
   providerOverrides: Record<string, ProviderOverride>,
   options: Pick<
     BuildProviderRegistryOptions,
-    "managedProcesses" | "openCodeBridge" | "sessionHost" | "resolveFactoryManagedCodexAccount"
+    | "managedProcesses"
+    | "openCodeBridge"
+    | "sessionHost"
+    | "resolveFactoryManagedCodexAccount"
+    | "paseoHome"
   >,
 ): void {
   for (const [providerId, override] of Object.entries(providerOverrides)) {
@@ -1011,9 +1051,9 @@ function addDerivedProviders(
       );
     }
 
-    const mergedRuntimeSettings = mergeRuntimeSettings(
-      baseProvider.runtimeSettings,
-      toRuntimeSettings(override),
+    const mergedRuntimeSettings = withOwnMemoryPool(
+      mergeRuntimeSettings(baseProvider.runtimeSettings, toRuntimeSettings(override)),
+      override,
     );
     const baseDefinition = baseProvider.definition;
     const baseFactory = getProviderClientFactory(baseProviderId);
@@ -1034,6 +1074,7 @@ function addDerivedProviders(
           openCodeBridge: options.openCodeBridge,
           sessionHost: options.sessionHost,
           resolveFactoryManagedCodexAccount: options.resolveFactoryManagedCodexAccount,
+          paseoHome: options.paseoHome,
           customProvider: {
             id: providerId,
             label: override.label ?? providerId,
@@ -1090,6 +1131,7 @@ export function buildProviderRegistry(
     openCodeBridge: options?.openCodeBridge,
     sessionHost: options?.sessionHost,
     resolveFactoryManagedCodexAccount: options?.resolveFactoryManagedCodexAccount,
+    paseoHome: options?.paseoHome,
   };
   const resolvedProviders = buildResolvedBuiltinProviders(
     providerOverrides,

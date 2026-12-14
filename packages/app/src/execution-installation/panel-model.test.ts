@@ -717,6 +717,7 @@ test("restart summaries identify Dev requests and durable Host automatic approva
 
 test("helper model observes without approving and refuses stale decisions", async () => {
   let decisions = 0;
+  let helper = helperReviewFixture;
   const failureReason = "Decision unconfirmed; refresh before retrying";
   const model = new InstallationPanelModel({
     restartSummary: async () => null,
@@ -731,9 +732,13 @@ test("helper model observes without approving and refuses stale decisions", asyn
     decide: async () => {
       throw new Error("Unexpected restart");
     },
-    listHelpers: async () => [helperReviewFixture],
-    decideHelper: async () => {
+    listHelpers: async () => [helper],
+    decideHelper: async (job, action) => {
       decisions++;
+      if (action === "verify-installed") {
+        helper = { ...job, stage: "recovered" };
+        return helper;
+      }
       throw new Error(`${failureReason}\nAdditional diagnostic detail`);
     },
   });
@@ -758,6 +763,11 @@ test("helper model observes without approving and refuses stale decisions", asyn
   model.dismissHelperError();
   expect(model.getState().helperError).toBeNull();
   expect(decisions).toBe(1);
+  helper = { ...helperReviewFixture, status: "failed", stage: "recovery_required" };
+  await model.refresh();
+  await model.decideHelper(helper, "verify-installed");
+  expect(decisions).toBe(2);
+  expect(model.getState().helperJobs[0].stage).toBe("recovered");
   await model.lock();
   expect(model.getState().helperJobs).toEqual([]);
 });

@@ -195,6 +195,7 @@ import {
   AgentContextGetBreakdownRequestSchema,
   AgentContextGetBreakdownResponseSchema,
 } from "./agent-context.js";
+import { HeavyJobsGetStatusRequestSchema, HeavyJobsGetStatusResponseSchema } from "./heavy-jobs.js";
 import {
   AgentUsageLimitSetResumeRequestSchema,
   AgentUsageLimitSetResumeResponseSchema,
@@ -1057,6 +1058,22 @@ const ProfileSwitchEndpointSchema = z.object({
   profileName: z.string().optional(),
 });
 
+const ProfileSwitchHandoffCountsSchema = z.object({
+  userMessages: z.number().nonnegative(),
+  assistantMessages: z.number().nonnegative(),
+  agentMessages: z.number().nonnegative(),
+  toolCalls: z.number().nonnegative(),
+  compactionSummaries: z.number().nonnegative(),
+});
+
+const ProfileSwitchHandoffReportSchema = z.object({
+  budgetChars: z.number().nonnegative(),
+  usedChars: z.number().nonnegative(),
+  included: ProfileSwitchHandoffCountsSchema,
+  omitted: ProfileSwitchHandoffCountsSchema,
+  shortened: z.number().nonnegative(),
+});
+
 export const ProfileSwitchTimelineItemSchema = z.object({
   type: z.literal("profile_switch"),
   switchId: z.string(),
@@ -1064,6 +1081,10 @@ export const ProfileSwitchTimelineItemSchema = z.object({
   from: ProfileSwitchEndpointSchema,
   to: ProfileSwitchEndpointSchema,
   carriedContextChars: z.number().nonnegative(),
+  nativeSession: z.boolean().optional(),
+  carryAbandoned: z.boolean().optional(),
+  // Optional: older daemons and retained markers have no report.
+  handoff: ProfileSwitchHandoffReportSchema.optional(),
 });
 
 // zod-aot 0.20.4 miscompiles this as a nested discriminated union by omitting
@@ -1240,6 +1261,10 @@ export const AgentSnapshotPayloadSchema = z.object({
   id: z.string(),
   profile: z.object({ id: z.string(), name: z.string() }).optional(),
   quotaPausedAt: z.string().optional(),
+  // COMPAT(agentProfileSwitchRecordedContext): added 2026-12-05; older daemons omit it. Names the
+  // switch whose carried session had a turn fail before any turn completed on it. While it is
+  // set, a switch request with `recordedContext` replaces that session.
+  failedCarrySwitchId: z.string().optional(),
   // COMPAT(usageLimitResume): added 2026-10-22; older daemons omit it.
   usageLimitHold: UsageLimitHoldSchema.optional(),
   provider: AgentProviderSchema,
@@ -2037,6 +2062,11 @@ export const DashboardSampleSchema = z.object({
   values: z.record(z.string(), z.number()),
   unavailable: z.array(z.string()),
   newsletter: DashboardNewsletterSchema.optional(),
+  // COMPAT(dashboardNamedSources): added 2026-12-12. The optional sources this daemon's private
+  // settings name at this observation, such as "repositories" or "newsletter"; empty when none,
+  // absent when the settings could not be read or the daemon predates the field. Clients read it
+  // only from daemons that advertise `dashboardNamedSources`.
+  namedSources: z.array(z.string()).optional(),
 });
 export type DashboardSample = z.infer<typeof DashboardSampleSchema>;
 
@@ -2897,6 +2927,13 @@ export const AgentProfileSwitchRequestMessageSchema = z.object({
   model: z.string().nullable().optional(),
   thinkingOptionId: z.string().nullable().optional(),
   reason: z.enum(["manual", "quota"]).optional(),
+  // COMPAT(agentProfileSwitchRecordedContext): added 2026-12-05. Starts a new session with
+  // recorded context where the native session would be carried. Accepted only while the thread's
+  // snapshot names a `failedCarrySwitchId`. An older daemon ignores it and carries the session,
+  // so clients send it only when `server_info.features` advertises it.
+  recordedContext: z.boolean().optional(),
+  // The offer the owner selected. A later failed switch must require a new choice.
+  expectedSwitchId: z.string().optional(),
   dryRun: z.boolean().optional(),
   explanation: z.string().optional(),
   sourceScope: z
@@ -4377,6 +4414,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   AgentGoalSetRequestSchema,
   AgentGoalClearRequestSchema,
   AgentContextGetBreakdownRequestSchema,
+  HeavyJobsGetStatusRequestSchema,
   AgentUsageLimitSetResumeRequestSchema,
   CoordinatorBootstrapListRequestSchema,
   BootstrapPreclaimRecoveryListRequestSchema,
@@ -4768,6 +4806,8 @@ export const ServerInfoStatusPayloadSchema = z
         dashboardMetrics: z.boolean().optional(),
         // COMPAT(dashboardScopedMetrics): clients gate the separate scoped request on this flag.
         dashboardScopedMetrics: z.boolean().optional(),
+        // COMPAT(dashboardNamedSources): added 2026-12-12; samples carry `namedSources`.
+        dashboardNamedSources: z.boolean().optional(),
         daemonStatusRpc: z.boolean().optional(),
         // COMPAT(daemonConfigReload): added in v0.4.0, remove gate after 2027-02-14.
         daemonConfigReload: z.boolean().optional(),
@@ -4920,6 +4960,9 @@ export const ServerInfoStatusPayloadSchema = z
         agentGoals: z.boolean().optional(),
         // COMPAT(agentContextBreakdown): added 2026-10-21; gate the on-demand context breakdown request.
         agentContextBreakdown: z.boolean().optional(),
+        // COMPAT(heavyJobStatus): added 2026-12-07; gate the heavy-job queue status request. Remove the
+        // gate after 2027-06-07 once the daemon floor answers it.
+        heavyJobStatus: z.boolean().optional(),
         // COMPAT(usageLimitResume): added 2026-10-22; gate the usage-limit resume controls.
         usageLimitResume: z.boolean().optional(),
         coordinatorBootstrapReview: z.boolean().optional(),
@@ -5116,6 +5159,8 @@ export const ServerInfoStatusPayloadSchema = z
         agentProfileSwitch: z.boolean().optional(),
         // COMPAT(agentProfileSwitchPreview): added 2026-11-17; retain gate through 2027-05-17.
         agentProfileSwitchPreview: z.boolean().optional(),
+        // COMPAT(agentProfileSwitchRecordedContext): added 2026-12-05.
+        agentProfileSwitchRecordedContext: z.boolean().optional(),
         // COMPAT(workerTeams): gate worker team editing on daemon support.
         workerTeams: z.boolean().optional(),
         // COMPAT(agentProviderRecovery): added in Vorteo 2026-10, remove gate after 2027-04-28.
@@ -8841,6 +8886,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   AgentGoalSetResponseSchema,
   AgentGoalClearResponseSchema,
   AgentContextGetBreakdownResponseSchema,
+  HeavyJobsGetStatusResponseSchema,
   AgentUsageLimitSetResumeResponseSchema,
   CoordinatorBootstrapListResponseSchema,
   BootstrapPreclaimRecoveryListResponseSchema,

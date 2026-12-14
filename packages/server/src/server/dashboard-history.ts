@@ -143,8 +143,18 @@ export function createDashboardCollector(
       observation = await collect(signal, now, history.at(-1)?.at);
       const { values } = observation;
       signal.throwIfAborted();
-      const unavailable = await collectSources(home, new Date(now), values, signal);
-      history.push({ at: new Date(now).toISOString(), values, unavailable });
+      const { unavailable, namedSources } = await collectSources(
+        home,
+        new Date(now),
+        values,
+        signal,
+      );
+      history.push({
+        at: new Date(now).toISOString(),
+        values,
+        unavailable,
+        ...(namedSources ? { namedSources } : {}),
+      });
     }
     signal.throwIfAborted();
     const file = historyFile(home);

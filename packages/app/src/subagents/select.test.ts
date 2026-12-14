@@ -2,6 +2,7 @@ import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   countActiveManagedSubagents,
+  countActiveProviderSubagentsForParent,
   countActiveSubagentsForParent,
   isActiveSubagent,
   createSubagentsForParentSelector,
@@ -1015,5 +1016,142 @@ describe("createSubagentsForParentSelector", () => {
       unsubscribe();
       useSessionStore.getState().clearSession(SERVER_ID);
     }
+  });
+});
+
+describe("countActiveProviderSubagentsForParent", () => {
+  type Descriptors = ReturnType<typeof useProviderSubagentStore.getState>["descriptors"];
+  type Descriptor = Descriptors extends Map<string, infer Value> ? Value : never;
+
+  class WalkCountingDescriptors extends Map<string, Descriptor> {
+    walks = 0;
+    override entries() {
+      this.walks += 1;
+      return super.entries();
+    }
+    override [Symbol.iterator]() {
+      this.walks += 1;
+      return super[Symbol.iterator]();
+    }
+  }
+
+  const SERVERS = [SERVER_ID, "server-2"];
+  const PARENTS = Array.from({ length: 100 }, (_, index) => `parent-${index}`);
+  // Per parent: running, failed, running beneath the first, running but hidden, completed.
+  const STATUSES = ["running", "failed", "running", "running", "completed"] as const;
+
+  function seedProviderChildren(): WalkCountingDescriptors {
+    const descriptors = new WalkCountingDescriptors();
+    const hiddenFromTrack = new Set<string>();
+    for (const serverId of SERVERS) {
+      for (const parentAgentId of PARENTS) {
+        STATUSES.forEach((status, index) => {
+          const key = `${serverId}\0${parentAgentId}\0child-${index}`;
+          descriptors.set(key, {
+            id: `child-${index}`,
+            parentAgentId,
+            parentSubagentId: index === 2 ? "child-0" : null,
+            provider: "claude",
+            title: "general-purpose",
+            description: null,
+            subtitle: null,
+            status,
+            createdAt: "2026-09-04T10:00:00.000Z",
+            updatedAt: "2026-09-04T10:00:00.000Z",
+            toolCallId: null,
+          });
+          if (index === 3) hiddenFromTrack.add(key);
+        });
+      }
+    }
+    useProviderSubagentStore.setState({ descriptors, hiddenFromTrack });
+    return descriptors;
+  }
+
+  function countAll(supported: boolean, nestingSupported: boolean): number[] {
+    const state = useProviderSubagentStore.getState();
+    return SERVERS.flatMap((serverId) =>
+      PARENTS.map((parentAgentId) =>
+        countActiveProviderSubagentsForParent(
+          state,
+          { serverId, parentAgentId },
+          supported,
+          nestingSupported,
+        ),
+      ),
+    );
+  }
+
+  function countAllFromRows(supported: boolean, nestingSupported: boolean): number[] {
+    const state = useProviderSubagentStore.getState();
+    return SERVERS.flatMap((serverId) =>
+      PARENTS.map(
+        (parentAgentId) =>
+          selectProviderSubagentsForParent(
+            state,
+            { serverId, parentAgentId },
+            supported,
+            nestingSupported,
+          ).filter(isActiveSubagent).length,
+      ),
+    );
+  }
+
+  // The sidebar asks for one number per parent on every provider-store write. Counting through
+  // the row selector walked all descriptors once per parent; 200 parents here walked 200 times.
+  it("counts every parent like the row selector from one walk of the descriptors", () => {
+    const descriptors = seedProviderChildren();
+
+    for (const supported of [true, false]) {
+      for (const nestingSupported of [false, true]) {
+        const expected = countAllFromRows(supported, nestingSupported);
+        descriptors.walks = 0;
+        expect(countAll(supported, nestingSupported)).toEqual(expected);
+        // One walk the first time a nesting mode is asked for, none when unsupported.
+        expect(descriptors.walks).toBe(supported ? 1 : 0);
+        expect(countAll(supported, nestingSupported)).toEqual(expected);
+        expect(descriptors.walks).toBe(supported ? 1 : 0);
+      }
+    }
+    expect(countAll(true, false).slice(0, PARENTS.length)).toEqual(PARENTS.map(() => 2));
+    expect(countAll(true, true).slice(0, PARENTS.length)).toEqual(PARENTS.map(() => 1));
+
+    // A child's timeline event rewrites the store but not the descriptors: nothing is recounted.
+    const beforeTimeline = countAllFromRows(true, true);
+    useProviderSubagentStore.getState().applyUpdate(SERVER_ID, {
+      kind: "timeline",
+      parentAgentId: "parent-0",
+      subagentId: "child-0",
+      provider: "claude",
+      item: { type: "assistant_message", text: "working" },
+      timestamp: "2026-09-04T10:00:01.000Z",
+      seq: 1,
+      epoch: "epoch-1",
+    });
+    expect(useProviderSubagentStore.getState().descriptors).toBe(descriptors);
+    descriptors.walks = 0;
+    expect(countAll(true, true)).toEqual(beforeTimeline);
+    expect(descriptors.walks).toBe(0);
+  });
+
+  it("recounts when a child changes state or is dismissed", () => {
+    seedProviderChildren();
+    const store = useProviderSubagentStore.getState();
+    const first = useProviderSubagentStore
+      .getState()
+      .descriptors.get(`${SERVER_ID}\0parent-0\0child-0`);
+    if (!first) throw new Error("seeded child is missing");
+    expect(countAll(true, true)[0]).toBe(1);
+
+    store.applyUpdate(SERVER_ID, { kind: "upsert", subagent: { ...first, status: "completed" } });
+    expect(countAll(true, true)[0]).toBe(0);
+    expect(countAll(true, true)).toEqual(countAllFromRows(true, true));
+
+    // Dismissing replaces only the hidden set; the descriptors keep their identity.
+    useProviderSubagentStore.setState((state) => ({
+      hiddenFromTrack: new Set(state.hiddenFromTrack).add(`${SERVER_ID}\0parent-1\0child-0`),
+    }));
+    expect(countAll(true, true)[1]).toBe(0);
+    expect(countAll(true, false)).toEqual(countAllFromRows(true, false));
   });
 });

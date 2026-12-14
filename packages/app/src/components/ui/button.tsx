@@ -155,7 +155,7 @@ const styles = StyleSheet.create((theme) => {
       color: theme.colors.foreground,
     }),
     hoveredPrimary: hoverStyle({
-      backgroundColor: theme.colors.accentBright,
+      backgroundColor: theme.colors.accentHover,
       borderColor: "transparent",
     }),
     hoveredSolidSecondary: hoverStyle({

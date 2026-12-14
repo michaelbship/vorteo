@@ -1,0 +1,5 @@
+{
+  "id": "classic",
+  "description": "Classic Dark and Classic Light: stock Paseo's colors and compact desktop sizes",
+  "requirements": { "paseo": ">=0.8.0" }
+}
